@@ -544,6 +544,14 @@ public interface IPdmRepository
         Task.FromResult(DocumentOperationRuleSettings.Default);
     Task<DocumentOperationRuleSettings> SetDocumentOperationRuleAsync(string ruleId, bool enabled, long expectedRevision, CancellationToken cancellationToken) =>
         throw new NotSupportedException("当前存储未实现图档规则设置。");
+    Task<BomEntryOptions> ReadBomEntryOptionsAsync(Guid companyId, CancellationToken ct);
+    Task<CycleTimeSchemePage> ListCycleTimeSchemesAsync(Guid companyId, Guid viewerId, CycleTimeSchemeQuery query, CancellationToken ct);
+    Task<CycleTimeSchemeRecord?> FindCycleTimeSchemeAsync(Guid companyId, Guid ownerId, Guid id, CancellationToken ct);
+    Task<CycleTimeSchemeSummary> SaveCycleTimeSchemeAsync(Guid companyId, CycleTimeSchemeRecord scheme,
+        DateTimeOffset? expectedSavedAt, CancellationToken ct);
+    Task<int> EditCycleTimeSchemesAsync(Guid companyId, Guid actorId, CycleTimeSchemeBatch batch, DateTimeOffset savedAt, CancellationToken ct);
+    Task DeleteCycleTimeSchemeAsync(Guid companyId, Guid ownerId, Guid id, DateTimeOffset expectedSavedAt, CancellationToken ct);
+    Task<BomEntryOptions> SaveBomEntryOptionsAsync(Guid companyId, BomEntryOptions options, CancellationToken ct);
     Task<PdmSystemSettings> UpdateSystemSettingsAsync(PdmSystemSettings settings, CancellationToken cancellationToken, bool preservePreviewConversion = false);
     Task<PreviewConversionSettings> UpdatePreviewConversionAsync(Func<PreviewConversionSettings, PreviewConversionSettings> update, CancellationToken cancellationToken);
     async Task SetBrowserCadArchiveEnabledAsync(bool enabled, CancellationToken ct) =>

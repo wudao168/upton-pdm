@@ -15,6 +15,7 @@ internal static partial class Program
         var calls = new List<string>();
         var uiActive = false;
         var addin = New("PdmAddin");
+        var deferredDuringNativeReturn = false;
         var appType = Type("PdmAddin").GetField("application", Flags).FieldType.Assembly
             .GetType("SolidWorks.Interop.sldworks.SldWorks", true);
         var app = new Proxy(appType, call =>
@@ -24,6 +25,15 @@ internal static partial class Program
             {
                 case "get_StartupProcessCompleted": return true;
                 case "get_ActiveDoc": return null;
+                case "OpenDoc6":
+                    var path = (string)call.Args[0];
+                    TreeCall(addin, "OnFileOpening", path);
+                    TreeCall(addin, "OnFileOpened", path);
+                    var beforeIdle = calls.Count;
+                    TreeCall(addin, "OnSolidWorksIdle");
+                    TreeCall(addin, "OnActiveDocumentChanged");
+                    deferredDuringNativeReturn = (bool)TreeCall(addin, "IsSolidWorksCommandActive") && calls.Count == beforeIdle;
+                    return new ReturnMessage(null, call.Args, call.ArgCount, call.LogicalCallContext, call);
                 case "GetRunningCommandInfo": return new ReturnMessage(null, new object[] { uiActive ? 13 : -3, uiActive ? "插入组件" : "", uiActive }, 3, call.LogicalCallContext, call);
                 default:
                     if (call.MethodName.StartsWith("add_", StringComparison.Ordinal)
@@ -64,6 +74,9 @@ internal static partial class Program
         calls.Clear();
         Check(!(bool)TreeCall(addin, "IsSolidWorksCommandActive") && calls.Contains("GetRunningCommandInfo"), "收到打开完成事件后恢复正常命令检查");
         Check((int)Field(addin, "pendingTreeRefresh") == 1, "打开完成后安排实际设计树刷新");
+        TreeCall(addin, "InvokeNativeOpenDoc6", Path.Combine(output, "配套工程图.SLDDRW"), 3, 1, "", 0, 0);
+        Check(deferredDuringNativeReturn && !(bool)TreeCall(addin, "IsSolidWorksCommandActive"),
+            "工程图打开完成通知早于原生调用返回时仍禁止重入，调用返回后恢复");
         foreach (var command in new[] { 2, 13, 1258, 585 })
         {
             TreeCall(addin, "OnAssemblyCommandOpening", command, 0);

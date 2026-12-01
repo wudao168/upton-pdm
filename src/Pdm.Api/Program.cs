@@ -441,6 +441,11 @@ var requestErrorLogger = app.Services.GetRequiredService<ILoggerFactory>().Creat
 app.UseExceptionHandler(exceptionHandler => exceptionHandler.Run(async context =>
 {
     var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+    if (ArchiveBatchPayloadLimit.RejectionMessage(context, exception) is { } archiveRejection)
+    {
+        await Results.Json(new { message = archiveRejection }, statusCode: StatusCodes.Status413PayloadTooLarge).ExecuteAsync(context);
+        return;
+    }
     if (exception is not null)
         requestErrorLogger.LogError(exception, "Unhandled request {Method} {Path} (trace {TraceIdentifier})", context.Request.Method, context.Request.Path, context.TraceIdentifier);
     var status = exception switch
@@ -520,6 +525,7 @@ app.MapPdmMaterialEndpoints();
 app.MapBomFileEndpoints();
 app.MapSparePartEndpoints();
 app.MapPurchaseAnalysisEndpoints();
+app.MapDesignToolsEndpoints();
 app.MapPdmAi();
 app.MapQualityReviewEndpoints();
 app.MapPdmInventoryEndpoints();

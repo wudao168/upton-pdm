@@ -1326,6 +1326,32 @@ public static class PdmEndpointExtensions
             return Results.Ok(summary == true && bomKind is (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical) ? BomSummaryProjection.Group(items) : items);
         });
 
+        api.MapGet("/bom-entry-options/{projectId:guid}", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            var companyId = await RequireBomEntryOptionsProjectAsync(repository, projectId, actor, ct);
+            var options = await repository.ReadBomEntryOptionsAsync(companyId, ct);
+            var canManage = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.BomEntryOptionsManage, ct);
+            return Results.Ok(new { options, canManage });
+        });
+        api.MapPut("/bom-entry-options/{projectId:guid}", async (Guid projectId, BomEntryOptions request, HttpContext context, IPdmRepository repository, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            var companyId = await RequireBomEntryOptionsProjectAsync(repository, projectId, actor, ct);
+            if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.BomEntryOptionsManage, ct))
+                throw new UnauthorizedAccessException("当前账号未获得BOM属性候选项维护权限。");
+            if (request.Revision is < 0 or long.MaxValue) throw new PdmRuleException("候选项配置版本无效，请重新读取。");
+            if (request.MaterialRules is null && request.Revision > 0)
+            {
+                var previous = await repository.ReadBomEntryOptionsAsync(companyId, ct);
+                request = request with { MaterialRules = previous.MaterialRules };
+            }
+            var saved = await repository.SaveBomEntryOptionsAsync(companyId, BomEntryOptionsRules.Normalize(request), ct);
+            await repository.AppendAuditAsync(new(Guid.NewGuid(), DateTimeOffset.UtcNow, actor, "bom.entry-options.update",
+                "BomEntryOptions", companyId.ToString(), $"更新BOM属性候选项，配置版本 {saved.Revision}"), ct);
+            return Results.Ok(saved);
+        });
+
         api.MapGet("/projects/{projectId:guid}/bom-source-data", async (Guid projectId, Guid? rootDocumentId, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -1804,14 +1830,15 @@ public static class PdmEndpointExtensions
             return Results.Ok(await workflow.ObsoleteDocumentAsync(documentId, actor, role, request.Comment, cancellationToken));
         });
 
-        api.MapPost("/archive-batches", async (HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, TimeProvider timeProvider, CancellationToken cancellationToken) =>
+        api.MapPost("/archive-batches", async (HttpContext context, PdmWorkflowService workflow, TimeProvider timeProvider, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            var maximumBytes = (await repository.GetArchiveWarningPolicyAsync(cancellationToken)).GetMaxBatchRequestBytes();
             ArchiveBatchRequest request;
-            try { request = await ArchiveBatchPayloadLimit.ReadAsync(context, maximumBytes, cancellationToken); }
-            catch (BadHttpRequestException error) when (error.StatusCode == StatusCodes.Status413PayloadTooLarge)
-            { return Results.Json(new { message = $"整批提交数据超过管理员设置的{maximumBytes / (1024 * 1024)} MiB上限，本批尚未提交。请联系管理员调整上限后重试。" }, statusCode: StatusCodes.Status413PayloadTooLarge); }
+            try
+            {
+                request = await context.Request.ReadFromJsonAsync<ArchiveBatchRequest>(cancellationToken)
+                    ?? throw new JsonException("整批提交数据为空。");
+            }
             catch (JsonException)
             { return Results.BadRequest(new { message = "整批提交数据格式无效，本批尚未提交，请更新插件后重试。" }); }
             if (request.Files is null) return Results.BadRequest(new { message = "整批提交缺少图档清单，本批尚未提交。" });
@@ -1824,7 +1851,7 @@ public static class PdmEndpointExtensions
                 file.Request.Comment, file.Request.IsProjectRoot, file.Request.ExpectedVersionId,
                 file.Request.DrawingNumber, file.Request.Name, file.Request.FileName, file.Request.DrawingReviewWritebackId, file.Request.KeepEditing, file.Request.HandoffTo)).ToArray();
             return Results.Ok(await workflow.CheckInBatchAsync(request.BatchId, requestHash, actor, role, request.CheckoutSessionId, inputs, cancellationToken));
-        });
+        }).WithMetadata(new ArchiveBatchPayloadLimit());
         api.MapGet("/archive-batches/{batchId:guid}", async (Guid batchId, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -2468,6 +2495,15 @@ public static class PdmEndpointExtensions
         {
             return Results.Json(new { status = "degraded", service = "upton-pdm-api", database = "MySql", error = exception.Message, apiPort = 5080, mysqlPort = 3308 }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
+    }
+
+    private static async Task<Guid> RequireBomEntryOptionsProjectAsync(IPdmRepository repository, Guid projectId, string actor, CancellationToken ct)
+    {
+        var project = await AuthorizationPolicy.CreateContextAsync(repository, projectId, actor, ct);
+        if (TenantContext.CompanyId is not { } companyId || project is null || project.Project.OrganizationId != companyId
+            || !AuthorizationPolicy.Decide(await repository.GetAuthorizationSettingsAsync(ct), project, ProjectCenterPermissions.Tab("bom")).Allowed)
+            throw new UnauthorizedAccessException("当前账号无权访问该公司的项目BOM。");
+        return companyId;
     }
 
     internal static (string Actor, UserRole Role) CurrentUser(ClaimsPrincipal principal)

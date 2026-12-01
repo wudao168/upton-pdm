@@ -32,10 +32,15 @@ internal static partial class Program
    var plugin=New("PdmAddin");SetField(plugin,"application",app);
    var nodes=(IList)Activator.CreateInstance(typeof(System.Collections.Generic.List<>).MakeGenericType(Type("CadTreeNode")));nodes.Add(node);nodes.Add(node);
    Exception failure=null;try{TreeCall(plugin,"ValidateSavedModelConfigurations",nodes,CancellationToken.None);}catch(Exception e){failure=e;}
-   if(mode=="missing"&&strict)Check(failure!=null&&failure.ToString().Contains("PreviewCfg")&&failure.ToString().Contains("可用配置：默认"),"实际缺失配置在完整打开前报告，并提供可用配置");
-   else if(mode=="unreadable"&&strict)Check(failure!=null&&failure.ToString().Contains("核对未完成")&&!failure.ToString().Contains("未找到“PreviewCfg”"),"无法读取目录不被误报为配置确定不存在");
-   else Check(failure==null,mode+"：有效配置目录通过，不依赖配置COM对象");
-   if(mode=="missing"||mode=="unreadable")Check(((IList)Get(node,"ReferenceWarnings")).Count==1,"警告随图档保留且去重");
+   Check(failure==null,mode+"：配置核对不改变存档可操作性，管理员策略："+strict);
+   var warnings=((IList)Get(node,"ReferenceWarnings")).Cast<string>().ToArray();
+   if(mode=="missing")
+    Check(warnings.Length==1&&warnings[0].Contains("[MissingConfiguration]")
+     &&warnings[0].Contains("PreviewCfg")&&warnings[0].Contains("可用配置：默认"),"缺失配置在原生打开前仅记一次诊断，列出可用配置");
+   else if(mode=="unreadable")
+    Check(warnings.Length==1&&warnings[0].Contains("[ConfigurationUnreadable]")
+     &&warnings[0].Contains("核对未完成")&&!warnings[0].Contains("未找到“PreviewCfg”"),"读取失败仅记一次诊断，保留引用配置的待核对状态");
+   else Check(warnings.Length==0,"配置已核对或不在范围内，不产生引用提醒");
    Check(reads==(mode=="outside"?0:1),mode+"：同一文件多个实例只读一次配置目录");
    Check(forbidden==0&&WorkingReuseHash(path)==hash&&(string)Get(node,"Configuration")=="PreviewCfg",mode+"：未打开、修改或替换引用配置");
   }

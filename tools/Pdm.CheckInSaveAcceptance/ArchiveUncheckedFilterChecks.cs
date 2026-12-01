@@ -51,7 +51,7 @@ internal static partial class Program
             Check(uncheckedButton.Size==new Size(92,28)&&uncheckedButton.Right<=uncheckedButton.Parent.ClientSize.Width,
                 "新增按钮完整显示于原操作栏，保持统一高度与分组");
             uncheckedButton.PerformClick();
-            Check(Scope()==before&&summary.Text.Contains("已勾选 4 个图档，未勾选 4 个图档"),"未勾选筛选不改变勾选计数和实际提交范围");
+            Check(Scope()==before&&summary.Text.Contains("已勾选【 4 】个图档，未勾选【 4 】个图档"),"未勾选筛选不改变勾选计数和实际提交范围");
             Check(new[]{part,drawing,uncheckedOwner,orphan,repeated}.All(Has),"未勾选零件、工程图、子装配、重复实例及补充文件全部可见");
             Check(!Has(selectedOwner)&&!Has(hiddenEmbedded),"已勾选且不承载未选子件的宿主及嵌入层级隐藏");
             Check(new[]{root,branch,selected}.All(model=>Find(model).StateImageIndex==1&&Find(model).ToolTipText.Contains("仅显示层级，已勾选")),
@@ -62,7 +62,7 @@ internal static partial class Program
             Check(Has(embedded)&&Has(nested)&&Find(embedded).IsExpanded,"未选宿主的完整嵌入层级随父文件展示，不作为独立未选文件计数");
             using(var bitmap=new Bitmap(dialog.Width,dialog.Height)){dialog.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(Path.Combine(output,"unchecked-filter.png"));}
             TreeCall(dialog,"ToggleNode",Find(part));
-            Check(!Has(part)&&!Has(repeated)&&summary.Text.Contains("已勾选 5 个图档，未勾选 3 个图档"),"补勾后全部重复实例即时移出未选视图，计数按文件同步变化");
+            Check(!Has(part)&&!Has(repeated)&&summary.Text.Contains("已勾选【 5 】个图档，未勾选【 3 】个图档"),"补勾后全部重复实例即时移出未选视图，计数按文件同步变化");
             var updated=Scope();checkedButton.PerformClick();
             Check((bool)Field(dialog,"showCheckedOnlyActive")&&!(bool)Field(dialog,"showUncheckedOnlyActive")&&Scope()==updated,
                 "两种筛选互斥切换且保留完整已选范围");
@@ -71,13 +71,13 @@ internal static partial class Program
                 &&!Find(branch).IsExpanded&&Find(selectedOwner).IsExpanded&&!Find(uncheckedOwner).IsExpanded,
                 "显示全部恢复进入筛选前各实例的展开状态");
             uncheckedButton.PerformClick();TreeCall(dialog,"SetAllChecked",true);
-            Check(summary.Text.Contains("未勾选 0 个图档")&&tree.Nodes.Count==1&&tree.Nodes[0].Text=="没有未勾选图档",
+            Check(summary.Text.Contains("未勾选【 0 】个图档")&&tree.Nodes.Count==1&&tree.Nodes[0].Text=="没有未勾选图档",
                 "全部勾选后显示清晰空态，嵌入组件不产生虚假的未选项");
             TreeCall(dialog,"SetAllChecked",false);
-            Check(summary.Text.Contains("已勾选 0 个图档，未勾选 8 个图档")&&new[]{part,drawing,orphan,repeated}.All(Has),
+            Check(summary.Text.Contains("已勾选【 0 】个图档，未勾选【 8 】个图档")&&new[]{part,drawing,orphan,repeated}.All(Has),
                 "清除后未选清单完整显示，数量按独立文件去重");
             await (Task)TreeCall(dialog,"AnalyzeArchiveSelectionAsync",false);
-            Check(summary.Text.Contains("未勾选 8 个图档")&&CheckedParents(Find(drawing)).All(parent=>parent.IsExpanded),
+            Check(summary.Text.Contains("未勾选【 8 】个图档")&&CheckedParents(Find(drawing)).All(parent=>parent.IsExpanded),
                 "重新检查保留未选筛选及手动选择，不把条目藏回折叠层级");
             TreeCall(dialog,"SetAllChecked",true);TreeCall(dialog,"ToggleShowUncheckedOnly");TreeCall(dialog,"ToggleNode",Find(part));
             var frozen=Scope();TreeCall(dialog,"SetWorkflowBusy");uncheckedButton.PerformClick();

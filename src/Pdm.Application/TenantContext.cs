@@ -11,6 +11,7 @@ public sealed record CurrentTenant(
     IReadOnlyList<string>? RoleCodes = null)
 {
     public Guid? ResourceProjectId { get; init; }
+    public string? UserDisplayName { get; init; }
     public Upton.Pdm.Domain.AuthorizationSettings? Authorization { get; init; }
     public IReadOnlyList<string> EffectiveRoleCodes => (RoleCodes ?? [])
         .Prepend(RoleCode)

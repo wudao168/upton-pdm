@@ -59,6 +59,189 @@ internal static partial class Program
   check(!docs.ContainsKey(regularPath) && docs.ContainsKey(outsidePath),"同一次失败中只关闭工作区内正常新增的干净窗口，保留其他目录窗口");
  }
 
+ static void VerifyOmittedAuxiliarySameName(string output, Type identity, Action<bool, string> check)
+ {
+  var root = Path.Combine(output, "omitted-auxiliary");
+  var working = Path.Combine(root, "View");
+  var external = Path.Combine(root, "unapproved");
+  var otherSource = Path.Combine(root, "separate-path");
+  foreach (var directory in new[] { working, external, otherSource }) Directory.CreateDirectory(directory);
+  const string sourceName = "SOURCE.STEP";
+  var planned = Path.Combine(working, sourceName);
+  var omitted = Path.Combine(external, sourceName);
+  var sameOwnerOtherPath = Path.Combine(otherSource, sourceName);
+  var owner = Path.Combine(working, "OWNER.SLDPRT");
+  var neighboringOwner = Path.Combine(working, "NEIGHBOR.SLDPRT");
+  File.WriteAllText(owner, "saved native owner");
+  File.WriteAllText(neighboringOwner, "saved native neighboring owner");
+  File.WriteAllText(planned, "authorized stored auxiliary data");
+  File.WriteAllText(omitted, "different outside auxiliary data");
+  File.WriteAllText(sameOwnerOtherPath, "authorized stored auxiliary data");
+
+  var manifest = New("ControlledOpenManifestDto");
+  var project = Guid.NewGuid();
+  Set(manifest, "ProjectId", project);
+  var entries = (IList)Activator.CreateInstance(Property(manifest, "Files").PropertyType);
+  foreach (var path in new[] { owner, neighboringOwner, planned })
+  {
+   var file = New("ControlledOpenFileDto");
+   Set(file, "DocumentId", Guid.NewGuid());
+   Set(file, "VersionId", Guid.NewGuid());
+   Set(file, "FileName", Path.GetFileName(path));
+   Set(file, "RelativePath", Path.GetFileName(path));
+   Set(file, "Sha256", WorkingReuseHash(path));
+   Set(file, "FileLength", new FileInfo(path).Length);
+   entries.Add(file);
+   check((bool)identity.GetMethod("TryWriteControlledVersion", Flags).Invoke(null, new[] {
+    (object)path, Get(file, "DocumentId"), project, Get(file, "VersionId"), "W1", Get(file, "Sha256"), Get(file, "FileLength")
+   }), "工作区文件已核对版本与内容：" + Path.GetFileName(path));
+  }
+  Set(manifest, "Files", entries);
+  var issues = (IList)Get(manifest, "ReferenceIssues");
+  var issue = New("OpenReferenceIssueDto");
+  Set(issue, "OwnerDocumentId", Get(entries[0], "DocumentId"));
+  Set(issue, "Reason", "存档引用提示：" + omitted + "；辅助引用位于已确认的源目录之外，未上传其内容；原有关联保留");
+  issues.Add(issue);
+
+  var nativePaths = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+  {
+   [owner] = new[] { omitted, sameOwnerOtherPath },
+   [neighboringOwner] = new[] { omitted }
+  };
+  var interop = Type("PdmAddin").GetField("application", Flags).FieldType;
+  var application = new Proxy(interop, call =>
+  {
+   switch (call.MethodName)
+   {
+    case "GetDocuments":
+     return Array.Empty<object>();
+    case "GetDocumentDependencies2":
+     return nativePaths[(string)call.Args[0]].SelectMany((path, index) => new[] { "dependency-" + index, path }).ToArray();
+    case "ReplaceReferencedDocument":
+     var document = (string)call.Args[0];
+     var index = Array.IndexOf(nativePaths[document], (string)call.Args[1]);
+     if (index < 0) throw new InvalidOperationException("原生依赖不包含请求替换的实际保存路径");
+     nativePaths[document][index] = (string)call.Args[2];
+     return true;
+    default:
+     throw new InvalidOperationException("引用准备不得打开或修改用户模型：" + call.MethodName);
+   }
+  }).GetTransparentProxy();
+  Type("ControlledReferenceMaterializer").GetMethod("Prepare", Flags).Invoke(null, new[] { application, (object)owner, manifest });
+
+  var isolated = nativePaths[owner][0];
+  check(isolated.StartsWith(Path.Combine(working, ".uplm-omitted") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+      && !File.Exists(isolated), "指定所属图档的精确包外来源先隔离，未替换为清单中的同名 STEP");
+  check(nativePaths[owner][1] == planned && nativePaths[neighboringOwner][0] == planned,
+      "同一所属图档的不同路径及其他所属图档的同路径走各自正常来源解析");
+  check(File.ReadAllText(omitted) == "different outside auxiliary data" && File.ReadAllText(planned) == "authorized stored auxiliary data",
+      "范围外原文件和合法同名受控副本均保持原样");
+ }
+
+ static void VerifyScopedStepNotification(string output, Action<bool, string> check)
+ {
+  var type = Type("ControlledReferenceSearchScope");
+  var scope = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+  var current = type.GetField("current", Flags);
+  var previous = current.GetValue(null);
+  var redirect = type.GetMethod("RedirectOmittedStep", Flags);
+  var saved = Path.Combine(output, "external", "source.STEP");
+  var managed = Path.Combine(output, "managed", "source.STEP");
+  var isolated = Path.Combine(output, "missing-target.STEP");
+  var requested = new List<string>();
+  var interop = Type("PdmAddin").GetField("application", Flags).FieldType;
+  var application = new Proxy(interop, call =>
+  {
+   if (call.MethodName != "SetPromptFilename2") throw new InvalidOperationException(call.MethodName);
+   requested.Add((string)call.Args[0]);
+   return null;
+  }).GetTransparentProxy();
+  type.GetField("application", Flags).SetValue(scope, application);
+  type.GetField("omittedStepTargets", Flags).SetValue(scope,
+   new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [saved] = isolated });
+  int Notify(string source) => (int)redirect.Invoke(scope, new object[] { source, 0 });
+  try
+  {
+   current.SetValue(null, null);
+   check(Notify(saved) == 0 && requested.Count == 0, "离开受控打开范围后不再处理包外STEP通知");
+   current.SetValue(null, scope);
+   check(Notify(managed) == 0 && requested.Count == 0, "同名受控STEP文件不受包外重定位影响");
+   check(Notify(saved) == 1 && requested.SequenceEqual(new[] { isolated }) && !File.Exists(isolated),
+    "包外STEP的精确原生请求定向到唯一的不存在路径");
+   File.WriteAllText(isolated, "unexpected file");
+   check(Notify(saved) == 1 && requested.Count == 1 && type.GetField("redirectFailure", Flags).GetValue(scope) is IOException,
+    "检测到隔离位置新增文件时不加载其内容并记录验证失败");
+  }
+  finally { current.SetValue(null, previous); }
+ }
+
+ static void VerifyUnavailableOmittedAuxiliary(string output, Action<bool, string> check)
+ {
+  var working = Path.Combine(output, "unavailable-auxiliary", "View");
+  var searchFolder = Path.Combine(working, "other-controlled-folder");
+  var oldFolder = Path.Combine(output, "unavailable-auxiliary", "original");
+  foreach (var directory in new[] { working, searchFolder, oldFolder }) Directory.CreateDirectory(directory);
+  var owner = Path.Combine(working, "OWNER.SLDPRT");
+  var other = Path.Combine(searchFolder, "PEER.SLDPRT");
+  var nativeSource = Path.Combine(oldFolder, "MISSING.STEP");
+  var localSource = Path.Combine(searchFolder, Path.GetFileName(nativeSource));
+  File.WriteAllText(owner, "saved native owner");
+  File.WriteAllText(other, "other controlled document");
+
+  var manifest = New("ControlledOpenManifestDto");
+  Set(manifest, "ProjectId", Guid.NewGuid());
+  var entries = (IList)Activator.CreateInstance(Property(manifest, "Files").PropertyType);
+  foreach (var path in new[] { owner, other })
+  {
+   var entry = New("ControlledOpenFileDto");
+   Set(entry, "DocumentId", Guid.NewGuid());
+   Set(entry, "VersionId", Guid.NewGuid());
+   Set(entry, "FileName", Path.GetFileName(path));
+   Set(entry, "RelativePath", path.Substring(working.Length + 1));
+   Set(entry, "Sha256", WorkingReuseHash(path));
+   Set(entry, "FileLength", new FileInfo(path).Length);
+   entries.Add(entry);
+  }
+  Set(manifest, "Files", entries);
+  var issue = New("OpenReferenceIssueDto");
+  Set(issue, "OwnerDocumentId", Get(entries[0], "DocumentId"));
+  Set(issue, "Reason", "存档引用提示：" + nativeSource + "；辅助引用位于已确认的源目录之外，未上传其内容；原有关联保留");
+  ((IList)Get(manifest, "ReferenceIssues")).Add(issue);
+  var attempts = 0;
+  var app = new Proxy(Type("PdmAddin").GetField("application", Flags).FieldType, call =>
+  {
+   switch (call.MethodName)
+   {
+    case "GetDocuments": return Array.Empty<object>();
+    case "GetDocumentDependencies2":
+     return (string)call.Args[0] == owner ? new[] { "auxiliary", nativeSource } : Array.Empty<string>();
+    case "ReplaceReferencedDocument":
+     attempts++;
+     if ((string)call.Args[0] != owner || (string)call.Args[1] != nativeSource
+         || File.Exists((string)call.Args[2])) throw new InvalidOperationException("辅助引用隔离必须针对原路径和独立位置");
+     File.AppendAllText(owner, "partial native rewrite");
+     return false;
+    default: throw new InvalidOperationException(call.MethodName);
+   }
+  }).GetTransparentProxy();
+  var prepare = Type("ControlledReferenceMaterializer").GetMethod("Prepare", Flags);
+  prepare.Invoke(null, new[] { app, (object)owner, manifest });
+  check(attempts == 0 && File.ReadAllText(owner) == "saved native owner", "包外 STEP 和工作区同名文件均不存在时，不调用通用替换并保留原关联");
+  check(!((IDictionary)Get(manifest, "CompletedReferencePrepasses")).Contains(owner), "未匹配的包外来源不生成引用准备成功记录");
+
+  foreach (var source in new[] { nativeSource, localSource })
+  {
+   File.WriteAllText(source, "unconfirmed auxiliary bytes");
+   var previousAttempts = attempts;
+   var stopped = false;
+   try { prepare.Invoke(null, new[] { app, (object)owner, manifest }); }
+   catch (System.Reflection.TargetInvocationException error) when (error.InnerException is IOException) { stopped = true; }
+   check(stopped && attempts == previousAttempts + 1 && File.ReadAllText(owner) == "saved native owner"
+       && File.ReadAllText(source) == "unconfirmed auxiliary bytes", "发现可访问的包外资源时仍核对隔离并恢复失败副本：" + source);
+   File.Delete(source);
+  }
+ }
+
  static async Task ControlledOpenBoundaryScenario(string output)
  {
   output=Path.GetFullPath(output);Directory.CreateDirectory(output);
@@ -70,6 +253,9 @@ internal static partial class Program
   {
    var directory=Path.Combine(output,"View","controlled");var original=Path.Combine(output,"original");Directory.CreateDirectory(directory);Directory.CreateDirectory(original);
    CheckLargeDesignReviewOpenAndRollback(directory,original,Check);
+   VerifyOmittedAuxiliarySameName(output, identity, Check);
+   VerifyScopedStepNotification(output, Check);
+   VerifyUnavailableOmittedAuxiliary(output, Check);
    var manifest=New("ControlledOpenManifestDto");Set(manifest,"ProjectId",Guid.NewGuid());var files=(IList)Activator.CreateInstance(Property(manifest,"Files").PropertyType);
    foreach(var name in new[]{"ROOT.SLDASM","PART.SLDPRT","DRAWING.SLDDRW"})
    {var file=New("ControlledOpenFileDto");Set(file,"FileName",name);Set(file,"RelativePath",name);files.Add(file);File.WriteAllText(Path.Combine(directory,name),"controlled");File.WriteAllText(Path.Combine(original,name),"different original geometry");}

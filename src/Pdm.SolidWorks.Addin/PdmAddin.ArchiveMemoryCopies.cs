@@ -273,18 +273,23 @@ public sealed partial class PdmAddin
         }
     }
 
-    private async Task WaitForArchiveCopyComponentLoadAsync(IModelDoc2 owner, string path, int epoch, int commandSequence,
+    private Task WaitForArchiveCopyComponentLoadAsync(IModelDoc2 owner, string path, int epoch, int commandSequence,
         string[] notifiedPaths, int idleAtReturn, CancellationToken token)
+        => WaitForOwnedComponentLoadAsync(owner, path, epoch, commandSequence, NativeOpenComponentFileCommand,
+            notifiedPaths, idleAtReturn, "提交副本已生成，正在核对本次组件加载完成", token);
+
+    private async Task WaitForOwnedComponentLoadAsync(IModelDoc2 owner, string path, int epoch, int commandSequence,
+        int loadCommand, string[] notifiedPaths, int idleAtReturn, string stage, CancellationToken token)
     {
         if (notifiedPaths.Length == 0 || notifiedPaths.Any(source => !IsNativeModelReference(source) || PathsEqual(source, path)))
-            throw new InvalidOperationException("副本调用未能确认组件文件通知");
+            throw new InvalidOperationException("本次原生操作未能确认组件文件通知");
         bool SameLoad() => !disconnecting && !ControlledOpenBoundary.IsActive && nativeFileOpenInProgress != 0
             && nativeCommandSequence == commandSequence && nativeLoadEpoch == epoch
-            && nativeFileOpenCommandId == NativeOpenComponentFileCommand
-            && (nativeUiCommandId == 0 || nativeUiCommandId == NativeOpenComponentFileCommand)
+            && nativeFileOpenCommandId == loadCommand
+            && (nativeUiCommandId == 0 || nativeUiCommandId == loadCommand)
             && pendingNativeOpenPaths.SetEquals(notifiedPaths);
 
-        ArchiveSession.Current?.SetStage("提交副本已生成，正在核对本次组件加载完成：" + Path.GetFileName(path));
+        ArchiveSession.Current?.SetStage(stage + "：" + Path.GetFileName(path));
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         (int Count, int Stamp, IModelDoc2 Active)? previous = null;
         var sampledIdle = idleAtReturn;
@@ -298,9 +303,13 @@ public sealed partial class PdmAddin
             if (!SameLoad()) throw new InvalidOperationException("等待组件期间发生了另一项文件加载或命令");
             if (pendingOpenIdleEpoch != epoch || nativeIdleSequence == sampledIdle) continue;
             sampledIdle = nativeIdleSequence;
-            application.GetRunningCommandInfo(out _, out _, out var busy);
+            if (IsSolidWorksBusy(out _, allowOwnedFileLoad: true))
+            {
+                previous = null;
+                continue;
+            }
             var active = application.ActiveDoc as IModelDoc2;
-            if (busy || application.CommandInProgress || !application.StartupProcessCompleted
+            if (application.CommandInProgress || !application.StartupProcessCompleted
                 || active == null || active.GetBlockingState() != 0 || owner.GetBlockingState() != 0
                 || !PathsEqual(owner.GetPathName(), path) || !ReferenceEquals(owner, application.GetOpenDocumentByName(path))
                 || notifiedPaths.Any(source => application.GetOpenDocumentByName(source) is IModelDoc2 reference
@@ -316,9 +325,11 @@ public sealed partial class PdmAddin
                 && count > 0 && ReferenceEquals(previous.Value.Active, active) && ReferenceEquals(application.ActiveDoc, active)
                 && !application.CommandInProgress && SameLoad())
             {
-                if (nativeUiCommandId == NativeOpenComponentFileCommand) nativeUiCommandId = 0;
+                if (nativeUiCommandId == loadCommand) nativeUiCommandId = 0;
                 CompleteNativeFileOpen(pendingOpenPath);
-                LogOperation("提交副本组件加载已核对完成，复用已生成副本：" + path
+                var completion = loadCommand == NativeOpenComponentFileCommand
+                    ? "提交副本组件加载已核对完成，复用已生成副本" : "本轮候选引用加载已核对完成";
+                LogOperation(completion + "：" + path
                     + "；组件数=" + notifiedPaths.Length + "；耗时毫秒=" + elapsed.ElapsedMilliseconds);
                 return;
             }

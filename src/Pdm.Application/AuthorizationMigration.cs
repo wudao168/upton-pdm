@@ -13,13 +13,44 @@ public static class AuthorizationMigration
         return settings with
         {
             HistoricalProjectImportDefaultsApplied = true,
-            Templates = settings.Templates.Select(role =>
-                role.RoleCode == nameof(UserRole.Administrator)
-                && !role.Grants.Any(grant => grant.Permission == PermissionCodes.ProjectHistoricalImport)
-                ? role with { Grants = [..role.Grants, new AuthorizationGrant(PermissionCodes.ProjectHistoricalImport, ["company"])] }
-                : role).ToArray()
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectHistoricalImport)
         };
     }
+
+    public static AuthorizationSettings EnableDesignToolsDefaults(AuthorizationSettings settings) =>
+        settings.DesignToolsDefaultsApplied ? settings : settings with
+        {
+            DesignToolsDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.DesignToolsCycleTimeUse)
+        };
+
+    public static AuthorizationSettings EnableCycleTimeSchemeDefaults(AuthorizationSettings settings) =>
+        settings.CycleTimeSchemeDefaultsApplied ? settings : settings with
+        {
+            CycleTimeSchemeDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.DesignToolsCycleTimeSchemesView, PermissionCodes.DesignToolsCycleTimeSchemesSave)
+        };
+
+    public static AuthorizationSettings EnableBomEntryOptionsDefaults(AuthorizationSettings settings) =>
+        settings.BomEntryOptionsDefaultsApplied ? settings : settings with
+        {
+            BomEntryOptionsDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.BomEntryOptionsManage)
+        };
+
+    public static AuthorizationSettings EnableCycleTimeSchemeDeleteDefaults(AuthorizationSettings settings) =>
+        settings.CycleTimeSchemeDeleteDefaultsApplied ? settings : settings with
+        {
+            CycleTimeSchemeDeleteDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.DesignToolsCycleTimeSchemesDelete)
+        };
+
+    private static AuthorizationTemplate[] GrantAdministratorDefaults(AuthorizationSettings settings, params string[] permissions) =>
+        settings.Templates.Select(role => role.RoleCode == nameof(UserRole.Administrator)
+            ? role with { Grants = [..role.Grants, ..permissions
+                .Where(permission => !role.Grants.Any(grant => grant.Permission == permission))
+                .Select(permission => new AuthorizationGrant(permission, ["company"]))] }
+            : role).ToArray();
 
     public static AuthorizationSettings EnableUserManagementDefaults(AuthorizationSettings settings)
     {

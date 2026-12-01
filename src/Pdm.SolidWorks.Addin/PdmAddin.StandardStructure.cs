@@ -33,7 +33,9 @@ public sealed partial class PdmAddin
                 throw new InvalidOperationException("当前活动图档已切换，请返回本次选中的图档后重新存档。");
             originalDocumentPath = model.GetPathName();
             var structureScanner = new SolidWorksReferenceTreeScanner(application);
-            var root = structureScanner.ScanDocument(model, true);
+            CadTreeNode root;
+            using (var search = BeginControlledArchiveRead(originalDocumentPath))
+                root = structureScanner.ScanArchiveDocument(model, search);
             await ReadMissingSuppressedStructuresAsync(root, ArchiveOperationToken);
             ArchiveOperationToken.ThrowIfCancellationRequested();
             if (root.Status == CadReferenceStatus.Virtual || IsSolidWorksTemporaryVirtualComponentPath(root.FullPath))

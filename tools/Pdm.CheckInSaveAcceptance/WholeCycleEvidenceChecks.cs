@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Web.Script.Serialization;
 using System.Runtime.Remoting.Messaging;
+using System.Threading.Tasks;
 internal static partial class Program
 {
  static void WholeCycleEvidenceScenario(string snapshotPath,string proofPath)
@@ -21,7 +22,9 @@ internal static partial class Program
   var analyzer=Type("ArchiveReferenceCycles").GetMethod("Analyze",Flags);var validator=Type("ArchiveReferenceCycles").GetMethod("Validate",Flags);
   Check(((IEnumerable)analyzer.Invoke(null,new object[]{items})).Cast<object>().Count()==11,"生产失败图一次返回全部11组候选环");
   var policyType=assembly.GetType("Upton.Pdm.Domain.ArchiveWarningPolicy",true);var strict=Activator.CreateInstance(policyType);Set(strict,"BlockAll",true);Type("ArchiveWarningGate").GetMethod("Configure",Flags).Invoke(null,new[]{strict});
-  try{validator.Invoke(null,new object[]{items});throw new Exception("未阻止未知关系");}catch(System.Reflection.TargetInvocationException e){Check(e.InnerException.Message.Contains("管理员存档警告策略")&&e.InnerException.Message.Contains("引用类型待核对"),"未知类型不会伪装成已确认普通循环，并给出完整组数");}
+  validator.Invoke(null,new object[]{items});
+  Check(nodes.Values.Any(n=>(bool)Get(n,"ReferenceTypeUnverified")&&!(bool)Get(n,"IsContextReference")),
+   "现有强制提示规则下，未知引用保留待核对标记");
   Type("ArchiveWarningGate").GetMethod("Configure",Flags).Invoke(null,new[]{Activator.CreateInstance(policyType)});
   var proof=(Dictionary<string,object>)json.DeserializeObject(File.ReadAllText(proofPath));var raw=((object[])proof["rows"]).Cast<Dictionary<string,object>>().ToArray();
   var plugin=New("PdmAddin");var classify=Type("PdmAddin").GetMethod("ClassifyReferenceLinks",Flags);
@@ -38,9 +41,26 @@ internal static partial class Program
    }).GetTransparentProxy();
    modelIndex[(string)row["path"]]=new AssemblyProxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true),call=>call.MethodName=="GetPathName"?row["path"]:call.MethodName=="GetType"?(object)1:call.MethodName=="get_Extension"?extension:call.MethodName=="get_FeatureManager"?manager:call.MethodName=="get_SketchManager"?sketches:call.MethodName=="GetEquationMgr"||call.MethodName=="GetDesignTable"?null:throw new Exception("禁止额外读取或写图："+call.MethodName)).GetTransparentProxy();
   }
-  var app=new Proxy(appType,call=>{if(call.MethodName=="get_ActiveDoc")return null;if(call.MethodName=="GetOpenDocumentByName")return modelIndex.TryGetValue((string)call.Args[0],out var model)?model:null;throw new Exception("禁止打开或修改图档："+call.MethodName);}).GetTransparentProxy();
+  var host=StableReferenceHost(interop,(string)Get(nodes[(string)root["Root"]],"FullPath"));
+  var app=new Proxy(appType,call=>
+  {
+   if(call.MethodName=="GetOpenDocumentByName")return modelIndex.TryGetValue((string)call.Args[0],out var model)?model:null;
+   return StableReferenceApplicationState(call,host);
+  }).GetTransparentProxy();
   SetField(plugin,"application",app);
-  var task=(System.Threading.Tasks.Task)Type("PdmAddin").GetMethod("CompleteCycleEvidenceAsync",Flags).Invoke(plugin,new object[]{items,System.Threading.CancellationToken.None});task.GetAwaiter().GetResult();
+  SetField(plugin,"currentTree",nodes[(string)root["Root"]]);
+  SetField(plugin,"nativeUiCommandId",38);
+  var task=(Task)Type("PdmAddin").GetMethod("CompleteCycleEvidenceAsync",Flags).Invoke(plugin,new object[]{items,System.Threading.CancellationToken.None});
+  var idles=Task.Run(async ()=>
+  {
+   for(int idle=1;idle<=10&&!task.IsCompleted;idle++)
+   {
+    await Task.Delay(80);
+    SetField(plugin,"nativeIdleSequence",idle);
+   }
+  });
+  task.GetAwaiter().GetResult();idles.GetAwaiter().GetResult();
+  Check((int)Field(plugin,"nativeUiCommandId")==0,"现场引用图在稳定空闲后清除上一图档的智能尺寸命令记录");
   Check(((IEnumerable)analyzer.Invoke(null,new object[]{items})).Cast<object>().Count()==0,"自动补证据产品入口用18份真实数据消除全部11组候选环");
   foreach(var owner in nodes.Values)
   {
@@ -57,5 +77,31 @@ internal static partial class Program
   var isContext=Type("NativeDesignDependencies").GetMethod("IsAssemblyContext",Flags);
   Check((bool)isContext.Invoke(null,new object[]{@"C:\总装.SLDASM","零件<1>","草图",5}),"悬空状态不改变已有装配环境类型");
   Check(!(bool)isContext.Invoke(null,new object[]{@"C:\总装.SLDASM","","派生",5}),"悬空的普通派生来源不被上下文规则掩盖");
+ }
+
+ static object StableReferenceHost(System.Reflection.Assembly interop,string path) =>
+  new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true),call=>
+  {
+   switch(call.MethodName)
+   {
+    case "GetPathName":return path;
+    case "GetBlockingState":return 0;
+    case "GetUpdateStamp":return 1;
+    case "GetComponentByName":return null;
+    default:throw new Exception("禁止修改引用核对宿主："+call.MethodName);
+   }
+  }).GetTransparentProxy();
+
+ static object StableReferenceApplicationState(IMethodCallMessage call,object host)
+ {
+  switch(call.MethodName)
+  {
+   case "get_ActiveDoc":return host;
+   case "get_StartupProcessCompleted":return true;
+   case "get_CommandInProgress":return false;
+   case "GetDocumentCount":return 1;
+   case "GetRunningCommandInfo":return new ReturnMessage(null,new object[]{-3,"",false},3,call.LogicalCallContext,call);
+   default:throw new Exception("禁止额外打开、保存或修改图档："+call.MethodName);
+  }
  }
 }

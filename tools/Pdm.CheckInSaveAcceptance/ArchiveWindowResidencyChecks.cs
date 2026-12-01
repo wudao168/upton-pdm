@@ -73,9 +73,13 @@ internal static partial class Program
                     LayerRaise(handle, cadFrame.Handle, 0, 0, 0, 0, 0x13);
                     Check(LayerDepth(cadFrame.Handle) < LayerDepth(handle), "隔离复现SolidWorks新图档窗口遮住存档窗口");
                     TreeCall(ArchiveWindow(session), "MaintainResidency", cadFrame.Handle);
-                    Check(LayerDepth(handle) < LayerDepth(cadFrame.Handle), "SolidWorks前端的新图档窗口不会持续遮住存档窗口");
                     return true;
                 });
+                // The native position change may be queued across input threads.
+                bool AboveCadFrame() => ArchiveUi(session, () => LayerDepth(handle) < LayerDepth(cadFrame.Handle));
+                for (var attempt = 0; attempt < 8 && !AboveCadFrame(); attempt++)
+                    await Task.Delay(100);
+                Check(AboveCadFrame(), "SolidWorks前端的新图档窗口不会持续遮住存档窗口");
                 var beforeActivation = ArchiveUi(session, () => (int)Get(ArchiveWindow(session), "RefreshTicks"));
                 cadFrame.Activate();
                 Thread.Sleep(1200);

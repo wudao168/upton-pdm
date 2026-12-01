@@ -50,10 +50,11 @@ internal static partial class Program
    var sketches=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.SketchManager",true),call=>call.MethodName=="GetSketchBlockDefinitions"?new object[0]:throw new Exception(call.MethodName)).GetTransparentProxy();
    return new AssemblyProxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true),call=>call.MethodName=="GetPathName"?path:call.MethodName=="GetType"?(object)1:call.MethodName=="get_Extension"?ext:call.MethodName=="get_FeatureManager"?manager:call.MethodName=="get_SketchManager"?sketches:call.MethodName=="GetEquationMgr"||call.MethodName=="GetDesignTable"?null:throw new Exception("禁止改图："+call.MethodName)).GetTransparentProxy();
   }
+  var host=StableReferenceHost(interop,(string)Get(selected[0],"FullPath"));
+  SetField(plugin,"currentTree",selected[0]);
   SetField(plugin,"application",new Proxy(appType,call=>{
-   if(call.MethodName=="get_ActiveDoc")return null;
    if(call.MethodName=="GetOpenDocumentByName"){var path=(string)call.Args[0];reads[path]=reads.TryGetValue(path,out var count)?count+1:1;return evidenceMode?Model(path):null;}
-   throw new Exception("禁止整装加载、保存、改名或上传："+call.MethodName);
+   return StableReferenceApplicationState(call,host);
   }).GetTransparentProxy());
   await (Task)TreeCall(plugin,"CompleteCycleEvidenceAsync",items,CancellationToken.None);
   Check(reads.Count==2&&reads.Values.All(count=>count==1),"只核对两个未分类来源，每个文件只读一次");
@@ -69,7 +70,8 @@ internal static partial class Program
    File.WriteAllText(Path.Combine(output,name+".json"),json.Serialize(roots));
   }
   Frozen("unknown-final-roots");Check(true,"真实现场图默认警告后最终快照通过，未知类型在原生清单中保留");
-  Policy(true);try{validate.Invoke(null,new object[]{items});throw new Exception("严格策略未阻止");}catch(TargetInvocationException e){Check(e.InnerException.Message.Contains("管理员存档警告策略"),"管理员严格策略在早期阻止未知回指");}
+  Policy(true);validate.Invoke(null,new object[]{items});
+  Check(unverified.All(n=>(bool)Get(n,"ReferenceTypeUnverified")),"现有强制提示规则在严格策略下仍保留未知标记");
   Policy(false);foreach(var n in unverified)Set(n,"ReferenceTypeVerified",true);
   try{validate.Invoke(null,new object[]{items});throw new Exception("真实环未阻止");}catch(TargetInvocationException e){Check(e.InnerException.Message.Contains("已确认文件依赖存在循环"),"虚拟层级内已确认的真实循环仍强制阻止");}
   foreach(var n in unverified){Set(n,"ReferenceTypeVerified",false);Set(n,"ReferenceTypeUnverified",false);}

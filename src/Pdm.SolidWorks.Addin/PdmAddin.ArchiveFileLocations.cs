@@ -15,6 +15,7 @@ public sealed partial class PdmAddin
             throw new InvalidOperationException("请先完成SolidWorks当前命令，再核对存档引用位置。");
         var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var restore = new List<Action>();
+        var suppressedCandidates = new List<(CadTreeNode Node, CadTreeNode Owner)>();
         var inventories = new Dictionary<string, Tuple<string[], string[]>>(StringComparer.OrdinalIgnoreCase);
         var identicalCopies = new Dictionary<(string Source, string Copy), bool>();
         var visited = new HashSet<CadTreeNode>();
@@ -133,12 +134,36 @@ public sealed partial class PdmAddin
                         node.Status = node.IsSuppressed ? CadReferenceStatus.Suppressed : CadReferenceStatus.Normal;
                     PluginDiagnosticLog.Record("存档引用定位", owner.FileName + "：" + old + " → " + actual + "；仅更新本次存档位置，原文件与名称保留。");
                 }
+                else if (node.IsSuppressed && node.Kind == CadDocumentKind.Part && !node.DocumentId.HasValue
+                    && !node.IsModifiedInSolidWorks && !node.IsRenamePendingSave && File.Exists(old))
+                    suppressedCandidates.Add((node, owner));
             }
             var childOwner = node.Kind == CadDocumentKind.Assembly || node.Kind == CadDocumentKind.Drawing ? node : owner;
             foreach (var child in node.Children) Visit(child, childOwner);
             foreach (var model in node.ReferencedModels) Visit(model, childOwner);
         }
-        try { Visit(root, null); }
+        try
+        {
+            Visit(root, null);
+            var omittedModels = new Dictionary<CadTreeNode, CadTreeNode>();
+            foreach (var candidate in suppressedCandidates)
+            {
+                var path = candidate.Node.FullPath;
+                var directory = Path.GetDirectoryName(candidate.Owner.FullPath);
+                if (string.IsNullOrWhiteSpace(rootDirectory) || !IsPathWithinDirectory(candidate.Owner.FullPath, rootDirectory)
+                    || PdmDocumentIdentityStore.IsControlledWorkspacePath(candidate.Owner.FullPath)
+                    || IsPathWithinDirectory(path, rootDirectory) || string.IsNullOrWhiteSpace(directory)) continue;
+                var peer = Path.Combine(directory, candidate.Node.FileName);
+                if (!File.Exists(peer) || PdmDocumentIdentityStore.TryReadLocalMetadata(path, out _)
+                    || PdmDocumentIdentityStore.TryReadLocalMetadata(peer, out _)
+                    || !PathsEqual(candidate.Node.SourceReferencePath, path) && !Inventory(candidate.Owner).Item1.Any(saved => PathsEqual(saved, path))
+                    || FindLoadedDocument(path) != null) continue;
+                ArchiveMissingReferencePolicy.OmitUnverifiedCopiedReference(candidate.Owner, candidate.Node);
+                omittedModels.Add(candidate.Node, candidate.Owner);
+            }
+            if (aliases.Count != 0 || omittedModels.Count != 0)
+                (scanner ?? new SolidWorksReferenceTreeScanner(application)).ReconcileRelocatedArchiveDrawings(root, aliases, omittedModels);
+        }
         catch { foreach (var undo in restore.AsEnumerable().Reverse()) undo(); throw; }
         return aliases;
     }

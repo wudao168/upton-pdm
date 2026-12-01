@@ -37,6 +37,10 @@ public static class PermissionCodes
     public const string ProjectView = "project.view";
     public const string ProjectCreate = "project.create";
     public const string ProjectHistoricalImport = "project.history.import";
+    public const string DesignToolsCycleTimeUse = "design-tools.cycle-time.use";
+    public const string DesignToolsCycleTimeSchemesView = "design-tools.cycle-time.schemes.view";
+    public const string DesignToolsCycleTimeSchemesSave = "design-tools.cycle-time.schemes.save";
+    public const string DesignToolsCycleTimeSchemesDelete = "design-tools.cycle-time.schemes.delete";
     public const string ProjectApplicationSubmit = "project.application.submit";
     public const string ProjectApplicationApprove = "project.application.approve";
     public const string ProjectEdit = "project.edit";
@@ -53,6 +57,7 @@ public static class PermissionCodes
     public const string DocumentLockForceRelease = "document.lock.force-release";
     public const string DocumentLockEmergencyRelease = "document.lock.emergency-release";
     public const string BomEdit = "bom.edit";
+    public const string BomEntryOptionsManage = "bom.entry-options.manage";
     public const string BomMechanicalEdit = "bom.mechanical.edit";
     public const string BomElectricalEdit = "bom.electrical.edit";
     public const string ValidationPlanEdit = "validation-plan.edit";

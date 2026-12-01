@@ -48,6 +48,8 @@ internal static partial class Program
         var dependencies = targets.SelectMany(path => new[] { Path.GetFileName(path), path }).ToArray();
         var app = ProxyFor("ISldWorks", call => call.MethodName == "GetDocuments" ? Array.Empty<object>()
             : call.MethodName == "GetOpenDocumentByName" ? (loaded ? model : null)
+            : call.MethodName == "GetCurrentWorkingDirectory" ? output
+            : call.MethodName == "SetCurrentWorkingDirectory" ? (object)string.Equals((string)call.Args[0], output, StringComparison.Ordinal)
             : call.MethodName == "GetDocumentDependencies2" ? dependencies
             : throw new Exception("未授权原生调用：" + call.MethodName));
         var plugin = New("PdmAddin"); SetField(plugin, "application", app); SetField(plugin, "currentTree", owner);

@@ -13,13 +13,16 @@ internal sealed class ControlledOpenBoundary : IDisposable
     private readonly Dictionary<string, string> paths;
     private readonly Dictionary<string, RetainedLocalReference> localReferences;
     private readonly string rootFileName;
+    private readonly string controlledDirectory;
     private readonly HashSet<string> archivedToolboxPaths;
     private readonly HashSet<string> blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private string inspectionFile;
     internal static bool IsActive => current != null;
 
     internal ControlledOpenBoundary(string directory, ControlledOpenManifestDto manifest)
     {
         paths = Paths(directory, manifest);
+        controlledDirectory = Path.GetFullPath(directory);
         localReferences = manifest.RetainedLocalReferences;
         rootFileName = Path.GetFileName(manifest.RootRelativePath);
         archivedToolboxPaths = new HashSet<string>((manifest.ReferenceIssues ?? new List<OpenReferenceIssueDto>())
@@ -42,14 +45,25 @@ internal sealed class ControlledOpenBoundary : IDisposable
         return paths;
     }
 
-    internal static void RequireLoadedSources(ISldWorks application, string rootPath, ControlledOpenManifestDto manifest)
+    internal static HashSet<string> RequireLoadedSources(ISldWorks application, string rootPath, ControlledOpenManifestDto manifest)
     {
         var expected = Paths(Path.GetDirectoryName(rootPath), manifest);
+        return VerifyLoadedSourcePaths(application, rootPath, expected, manifest.RetainedLocalReferences);
+    }
+
+    internal void RequireArchiveSources(ISldWorks application, string rootPath)
+        => VerifyLoadedSourcePaths(application, rootPath, paths, localReferences);
+
+    private static HashSet<string> VerifyLoadedSourcePaths(ISldWorks application, string rootPath,
+        Dictionary<string, string> expected, Dictionary<string, RetainedLocalReference> retained)
+    {
+        var loadedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var browser = new Lazy<string>(() => SolidWorksToolboxPaths.BrowserDirectory(application));
         foreach (var model in (application.GetDocuments() as Array)?.OfType<IModelDoc2>() ?? Enumerable.Empty<IModelDoc2>())
         {
             var actual = model.GetPathName();
-            if (!string.IsNullOrWhiteSpace(actual) && manifest.RetainedLocalReferences.TryGetValue(Path.GetFileName(actual), out var local)
+            if (!string.IsNullOrWhiteSpace(actual)) loadedPaths.Add(actual);
+            if (!string.IsNullOrWhiteSpace(actual) && retained.TryGetValue(Path.GetFileName(actual), out var local)
                 && local.Matches(actual))
             {
                 if (local.Managed && !local.Editable && model.GetSaveFlag())
@@ -65,12 +79,14 @@ internal sealed class ControlledOpenBoundary : IDisposable
                     + "\r\n当前来源：" + actual + "\r\nPLM工作副本：" + target);
             }
         }
+        return loadedPaths;
     }
 
     internal static bool Reject(string path)
     {
         if (current == null || string.IsNullOrWhiteSpace(path)) return false;
         var full = Path.GetFullPath(path);
+        if (string.Equals(full, current.inspectionFile, StringComparison.OrdinalIgnoreCase)) return false;
         if (current.localReferences.TryGetValue(Path.GetFileName(full), out var local) && local.Allows(full)) return false;
         if (current.paths.TryGetValue(Path.GetFileName(full), out var expected))
         {
@@ -78,6 +94,10 @@ internal sealed class ControlledOpenBoundary : IDisposable
         }
         else
         {
+            // Inspection can resolve newly added native files already in this working
+            // directory. A known archived name still requires its exact controlled path.
+            if (current.inspectionFile != null && ManagedCadPaths.IsWithin(full, current.controlledDirectory)
+                && PdmAddin.IsNativeModelReference(full)) return false;
             // Generated embedded documents are verified against their native owner
             // after loading; they are never substituted by an ordinary disk file.
             if (PdmAddin.IsSolidWorksTemporaryVirtualComponentPath(full) || NativeArchiveManifest.IsInterconnectCachePath(full)) return false;
@@ -85,6 +105,15 @@ internal sealed class ControlledOpenBoundary : IDisposable
         current.blocked.Add(full);
         PluginDiagnosticLog.Record("受控打开拦截", "已阻止加载受控清单之外的文件：" + full);
         return true;
+    }
+
+    internal void SetInspectionFile(string path)
+    {
+        if (path == null) { inspectionFile = null; return; }
+        var full = Path.GetFullPath(path);
+        if (inspectionFile != null || paths.ContainsKey(Path.GetFileName(full)))
+            throw new InvalidOperationException("临时读取副本与已受控图档发生路径冲突。");
+        inspectionFile = full;
     }
 
     internal void Verify(ISet<string> missingComponents = null, ISldWorks application = null)

@@ -15,6 +15,10 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool UserManagementDefaultsApplied { get; init; }
     public bool DocumentReleaseDefaultsApplied { get; init; }
     public bool HistoricalProjectImportDefaultsApplied { get; init; }
+    public bool DesignToolsDefaultsApplied { get; init; }
+    public bool CycleTimeSchemeDefaultsApplied { get; init; }
+    public bool CycleTimeSchemeDeleteDefaultsApplied { get; init; }
+    public bool BomEntryOptionsDefaultsApplied { get; init; }
 }
 
 public static class AuthorizationActions

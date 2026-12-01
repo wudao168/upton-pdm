@@ -38,6 +38,12 @@ internal static partial class Program
             var node=New("CadTreeNode");Set(node,"FullPath",source);Set(node,"FileName",Path.GetFileName(source));Set(node,"DisplayName","新零件");
             Set(node,"Kind",Enum.Parse(Type("CadDocumentKind"),"Part"));Set(node,"Role",Enum.Parse(Type("CadReferenceRole"),"ExternalFileDependency"));
             Set(node,"NativeFileScopeVerified",true);Set(node,"NativeFileScopePaths",new HashSet<string>(StringComparer.OrdinalIgnoreCase){source});
+            Set(node, "ArchiveInspectedProperties", new Dictionary<string, string>
+            {
+                ["UPLM.CustomPropertiesRead"] = "1",
+                ["UPLM.CustomPropertyConfigurations"] = "[]"
+            });
+            Set(node, "ArchiveInspectedPropertiesSha256", hash);
             var journal=Type("ArchiveBatchJournal").GetField("directory",Flags);var previous=journal.GetValue(null);journal.SetValue(null,Path.Combine(folder,"journal"));
             try
             {

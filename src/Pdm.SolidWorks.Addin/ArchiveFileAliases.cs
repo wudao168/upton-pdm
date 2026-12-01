@@ -30,6 +30,9 @@ internal static class ArchiveFileAliases
     }
 
     internal static IReadOnlyDictionary<string, string> Normalize(CadTreeNode root)
+        => NormalizeRoots(new[] { root });
+
+    internal static IReadOnlyDictionary<string, string> NormalizeRoots(IEnumerable<CadTreeNode> roots)
     {
         var nodes = new List<CadTreeNode>();
         var visited = new HashSet<CadTreeNode>();
@@ -40,7 +43,7 @@ internal static class ArchiveFileAliases
             foreach (var child in node.Children) Visit(child);
             foreach (var model in node.ReferencedModels) Visit(model);
         }
-        Visit(root);
+        foreach (var root in roots) Visit(root);
         var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var group in nodes.Where(node => node.Status != CadReferenceStatus.Virtual && !string.IsNullOrWhiteSpace(node.FullPath))
             .GroupBy(node => node.FileName, StringComparer.OrdinalIgnoreCase))

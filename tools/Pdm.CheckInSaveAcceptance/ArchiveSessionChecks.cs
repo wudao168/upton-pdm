@@ -253,7 +253,8 @@ internal static partial class Program
             await TreeWait(() => ArchiveCurrent != null && ((Task)Get(ArchiveCurrent, "Ready")).IsCompleted, "存档入口没有先显示窗口");
             var session = ArchiveCurrent;
             await (Task)Get(session, "Ready");
-            TreeCheck(timer.ElapsedMilliseconds < 1500, "存档窗口首帧等待过长：" + timer.ElapsedMilliseconds);
+            var firstFrameMs = timer.ElapsedMilliseconds;
+            TreeCheck(firstFrameMs < 1500, "存档窗口首帧等待过长：" + firstFrameMs);
             await TreeWait(() => handler.ProjectRequests == 1 && handler.LibraryRequests == 1, "项目和标准库权限读取未进入慢网络边界");
             TreeCheck(ReferenceEquals(root, Field(plugin, "currentTree")), "工程图作为提交候选时切换了原3D上下文");
             var docked = Type("ArchiveSession").GetProperty("IsDocked", Flags)?.GetValue(session) as bool? == true;
@@ -262,7 +263,7 @@ internal static partial class Program
             var handle = ArchiveUi(session, () => ArchiveWindow(session).Handle);
             TreeCall(plugin, "OnCheckInRequested", null, args);
             TreeCheck(ReferenceEquals(session, ArchiveCurrent) && handler.ProjectRequests == 1 && handler.LibraryRequests == 1 && handler.Requests == 2, "重复点击创建了新的会话或重复检查");
-            Console.WriteLine("PASS: Real archive entry shows its first frame before blocked network work; duplicate click reuses session; firstFrameMs=" + timer.ElapsedMilliseconds);
+            Console.WriteLine("PASS: Real archive entry shows its first frame before blocked network work; duplicate click reuses session; firstFrameMs=" + firstFrameMs);
             TreeCall(session, "RequestCancellation");
             await TreeWait(() => (bool)Get(session, "IsFinished"), "慢网络取消后未在原窗口结束");
             TreeCheck(handler.Canceled && handler.ProjectRequests == 1 && handler.LibraryRequests == 1 && handler.Requests == 2 && (docked ? presentation.Handle : ArchiveUi(session, () => ArchiveWindow(session).Handle)) == handle,

@@ -14,9 +14,12 @@ public sealed partial class InMemoryPdmRepository
         {
             if (authorizationSettings is not null) return authorizationSettings;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(migrated));
-            var unified = AuthorizationPolicy.BindRoles(
+            var unified = AuthorizationPolicy.BindRoles(AuthorizationMigration.EnableDesignToolsDefaults(
                 AuthorizationMigration.EnableHistoricalProjectImportDefaults(
-                    AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
+                    AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults)))));
+            unified = AuthorizationMigration.EnableBomEntryOptionsDefaults(unified);
+            unified = AuthorizationMigration.EnableCycleTimeSchemeDefaults(unified);
+            unified = AuthorizationMigration.EnableCycleTimeSchemeDeleteDefaults(unified);
             SyncAuthorizationRoles(migrated, unified);
             return authorizationSettings = unified;
         }
@@ -38,7 +41,11 @@ public sealed partial class InMemoryPdmRepository
                 AiWebDefaultsApplied = authorizationSettings.AiWebDefaultsApplied,
                 UserManagementDefaultsApplied = authorizationSettings.UserManagementDefaultsApplied,
                 DocumentReleaseDefaultsApplied = authorizationSettings.DocumentReleaseDefaultsApplied,
-                HistoricalProjectImportDefaultsApplied = authorizationSettings.HistoricalProjectImportDefaultsApplied
+                HistoricalProjectImportDefaultsApplied = authorizationSettings.HistoricalProjectImportDefaultsApplied,
+                DesignToolsDefaultsApplied = authorizationSettings.DesignToolsDefaultsApplied,
+                CycleTimeSchemeDefaultsApplied = authorizationSettings.CycleTimeSchemeDefaultsApplied,
+                CycleTimeSchemeDeleteDefaultsApplied = authorizationSettings.CycleTimeSchemeDeleteDefaultsApplied,
+                BomEntryOptionsDefaultsApplied = authorizationSettings.BomEntryOptionsDefaultsApplied
             };
             if (updateRoles) SyncAuthorizationRoles(authorizationSettings, next);
             authorizationSettings = next;

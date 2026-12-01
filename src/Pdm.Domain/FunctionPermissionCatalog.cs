@@ -11,6 +11,9 @@ public static class FunctionPermissionCatalog
     public static bool RequiresExplicitGrant(string code) => code is PermissionCodes.MaterialRelationActivity
         or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
         or PermissionCodes.UserDeactivate or PermissionCodes.UserDelete or PermissionCodes.ProjectHistoricalImport
+        or PermissionCodes.DesignToolsCycleTimeUse or PermissionCodes.DesignToolsCycleTimeSchemesView
+        or PermissionCodes.DesignToolsCycleTimeSchemesSave or PermissionCodes.DesignToolsCycleTimeSchemesDelete
+        or PermissionCodes.BomEntryOptionsManage
         || ProjectFileFormPermissions.RequiresExplicitGrant(code)
         || ProductionMobilePermissions.RequiresExplicitGrant(code)
         || QualityReviewPermissions.RequiresExplicitGrant(code)
@@ -25,6 +28,19 @@ public static class FunctionPermissionCatalog
         var result = existing.Select(Describe).ToList();
         result.AddRange(AuthorizationActions.Definitions);
         result.AddRange([
+            new(PermissionCodes.BomEntryOptionsManage, "维护BOM属性候选项", "标准件／非标件BOM", "维护当前公司的材质、表面处理和热处理候选项。", Sensitive: true)
+                { Scope = "company", Action = "edit", Dependencies = [PermissionCodes.ProjectView], Routes = [new("PUT", "/api/bom-entry-options/{projectId:guid}")] },
+            new(PermissionCodes.DesignToolsCycleTimeUse, "使用节拍计算", "设计工具", "在授权公司使用节拍计算工具。", Sensitive: false)
+                { Scope = "company", Action = "view", Routes = [new("GET", "/api/design-tools/cycle-time")] },
+            new(PermissionCodes.DesignToolsCycleTimeSchemesView, "查看节拍方案", "设计工具", "查看本人在当前公司提交的节拍方案。", Sensitive: true)
+                { Scope = "company", Action = "view", Dependencies = [PermissionCodes.DesignToolsCycleTimeUse],
+                    Routes = [new("GET", CycleTimeSchemeRoutes.Collection), new("GET", CycleTimeSchemeRoutes.Detail)] },
+            new(PermissionCodes.DesignToolsCycleTimeSchemesSave, "保存节拍方案", "设计工具", "在当前公司提交节拍方案，或修改本人提交的方案。", Sensitive: true)
+                { Scope = "company", Action = "create", Dependencies = [PermissionCodes.DesignToolsCycleTimeUse, PermissionCodes.DesignToolsCycleTimeSchemesView],
+                    Routes = [new("POST", CycleTimeSchemeRoutes.Collection), new("PATCH", CycleTimeSchemeRoutes.Batch)] },
+            new(PermissionCodes.DesignToolsCycleTimeSchemesDelete, "删除节拍方案", "设计工具", "删除本人在当前公司提交的节拍方案。", Sensitive: true)
+                { Scope = "company", Action = "delete", Dependencies = [PermissionCodes.DesignToolsCycleTimeUse, PermissionCodes.DesignToolsCycleTimeSchemesView],
+                    Routes = [new("DELETE", CycleTimeSchemeRoutes.Detail)] },
             new(PermissionCodes.ProjectHistoricalImport, "导入历史项目", "项目管理", "在当前公司按原项目号、设备型号和序列号整批导入项目。", Sensitive: true)
                 { Scope = "company", Action = "create", Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectCreate], Routes = [new("POST", "/api/projects/history/import")] },
             new(PermissionCodes.ProjectExpenseView, "查看费用申请", "费用申请", "按申请人、审批或抄送关系及财务数据范围显示。", Sensitive: true)

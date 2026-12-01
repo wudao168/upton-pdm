@@ -220,6 +220,7 @@ public sealed partial class PdmAddin
             var openStamp = dirtyOnOpen ? document.GetUpdateStamp() : 0;
             if (memory == null && !opened && document.GetSaveFlag())
                 throw new ArchiveUnsavedPropertySourceException();
+            var readAlias = memory == null && !opened && !PathsEqual(document.GetPathName(), node.FullPath);
             var configurations = SavedPropertyConfigurations(node);
             var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var complete = ReadArchivePropertyScopes(document, node, configurations, values);
@@ -228,6 +229,7 @@ public sealed partial class PdmAddin
                 || dirtyOnOpen && (document.GetUpdateStamp() != openStamp || !document.IsOpenedReadOnly())))
                 throw new InvalidOperationException("临时只读图档在读取属性期间发生变化，请重新检查。");
             else if (!opened && document.GetSaveFlag()) throw new ArchiveUnsavedPropertySourceException();
+            if (readAlias) ValidateArchiveReadAlias(node, document);
             source.Refresh();
             if (dirtyOnOpen || !source.Exists || source.Length != length || source.LastWriteTimeUtc != lastWrite)
             {
@@ -253,7 +255,7 @@ public sealed partial class PdmAddin
         catch (Exception error)
         {
             LogDiagnostic("自定义属性读取失败，未提交原生文件：" + node.FullPath, error);
-            if (error is ArchiveSavedPropertyPathConflictException) throw;
+            if (error is ArchiveSavedPropertyPathConflictException || error is ArchiveReadAliasConflictException) throw;
             if (error is ArchiveUnsavedPropertySourceException)
                 throw new InvalidOperationException("图档存在尚未固定到提交副本的内存修改：" + node.FileName
                     + "。本批尚未上传，当前窗口和修改已保留。请结束当前编辑后重新检查；只读文件无需强行保存回原目录，"

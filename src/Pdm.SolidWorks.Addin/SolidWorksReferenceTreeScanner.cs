@@ -46,6 +46,16 @@ internal sealed class SolidWorksReferenceTreeScanner
     }
 
     public CadTreeNode ScanDocument(IModelDoc2 model, bool requireCompleteStructure = false)
+        => ScanDocumentCore(model, requireCompleteStructure, null);
+
+    internal CadTreeNode ScanArchiveDocument(IModelDoc2 model, ControlledReferenceSearchScope search)
+    {
+        var result = ScanDocumentCore(model, true, search);
+        search?.VerifyArchiveSources();
+        return result;
+    }
+
+    private CadTreeNode ScanDocumentCore(IModelDoc2 model, bool requireCompleteStructure, ControlledReferenceSearchScope search)
     {
         scannedModel = model;
         strictStructure = requireCompleteStructure;
@@ -116,7 +126,7 @@ internal sealed class SolidWorksReferenceTreeScanner
         root.Configuration = configuration.Name ?? string.Empty;
         if (ExpandEmbeddedStructure && strictStructure)
         {
-            try { EmbeddedAssemblyStructure.Complete(application, model, root); }
+            try { EmbeddedAssemblyStructure.Complete(application, model, root, search); }
             catch (Exception error) when (!strictStructure)
             {
                 root.ArchiveReadError = "嵌入结构尚未读取完成，已保留当前设计树；存档时将重新核对。";
@@ -918,11 +928,63 @@ internal sealed class SolidWorksReferenceTreeScanner
         return links.OrderBy(value => value, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
+    internal void ReconcileRelocatedArchiveDrawings(CadTreeNode root, IDictionary<string, string> aliases,
+        IReadOnlyDictionary<CadTreeNode, CadTreeNode> omittedModels)
+    {
+        var relocatedModels = new HashSet<string>(aliases.Values, StringComparer.OrdinalIgnoreCase);
+        var models = ModelNodes(root).ToArray();
+        string WorkingDirectory(CadTreeNode model) =>
+            Path.GetDirectoryName(omittedModels.TryGetValue(model, out var owner) ? owner.FullPath : model.FullPath);
+        bool IsDiscoveredDrawing(CadTreeNode child) => child.Kind == CadDocumentKind.Drawing
+            && !child.DocumentId.HasValue && !child.IsModifiedInSolidWorks && !child.IsRenamePendingSave
+            && !string.IsNullOrWhiteSpace(child.FullPath);
+        var drawings = models.Where(model => relocatedModels.Contains(model.FullPath) || omittedModels.ContainsKey(model))
+            .SelectMany(model => model.Children.Where(IsDiscoveredDrawing).Select(drawing => (Owner: model, Drawing: drawing)))
+            .ToArray();
+        var copies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in drawings.GroupBy(link => link.Drawing.FullPath, StringComparer.OrdinalIgnoreCase))
+        {
+            var candidates = group.Select(link => Path.Combine(WorkingDirectory(link.Owner), Path.GetFileName(group.Key)))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Where(path => !string.Equals(path, group.Key, StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(path)).ToArray();
+            if (candidates.Length == 1) copies.Add(group.Key, candidates[0]);
+        }
+        AddRelatedDrawingPathsCore(root, copies.Values, false, aliases, WorkingDirectory);
+        foreach (var link in drawings)
+        {
+            if (!copies.TryGetValue(link.Drawing.FullPath, out var copy)
+                || !link.Owner.Children.Any(child => child.Kind == CadDocumentKind.Drawing
+                    && string.Equals(child.FullPath, copy, StringComparison.OrdinalIgnoreCase))) continue;
+            link.Owner.Children.Remove(link.Drawing);
+            if (aliases.ContainsKey(link.Drawing.FullPath)) continue;
+            aliases.Add(link.Drawing.FullPath, copy);
+            PluginDiagnosticLog.Record("工程图来源", "按实际关联采用当前目录配图：" + copy + "；旧目录同名图已排除：" + link.Drawing.FullPath);
+        }
+        foreach (var pair in omittedModels)
+        {
+            // A local drawing can retain its saved views while the original model
+            // remains an unresolved reference in this batch.
+            foreach (var drawing in pair.Key.Children.Where(IsDiscoveredDrawing).Where(child =>
+                string.Equals(Path.GetDirectoryName(child.FullPath), WorkingDirectory(pair.Key), StringComparison.OrdinalIgnoreCase)).ToArray())
+            {
+                drawing.StructureIndexPending = true;
+                pair.Key.Children.Remove(drawing);
+                if (!pair.Value.Children.Any(child => child.Kind == CadDocumentKind.Drawing
+                    && string.Equals(child.FullPath, drawing.FullPath, StringComparison.OrdinalIgnoreCase))) pair.Value.Children.Add(drawing);
+            }
+        }
+    }
+
     internal void AddRelatedDrawingPaths(CadTreeNode root, IEnumerable<string> paths, bool requireRelated = false)
+        => AddRelatedDrawingPathsCore(root, paths, requireRelated, null);
+
+    private void AddRelatedDrawingPathsCore(CadTreeNode root, IEnumerable<string> paths, bool requireRelated,
+        IDictionary<string, string> locationAliases, Func<CadTreeNode, string> preferredDirectory = null)
     {
         var drawingPaths = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (drawingPaths.Length == 0) return;
         var models = ModelNodes(root).Where(node => !string.IsNullOrWhiteSpace(node.FullPath)).ToArray();
+        string DirectoryOf(CadTreeNode model) => preferredDirectory?.Invoke(model) ?? Path.GetDirectoryName(model.FullPath);
         // The same native file can appear in thousands of component instances.
         // Normalize each distinct path and read its binding once for this batch.
         var resolveModels = BuildDrawingModelLookup(models);
@@ -932,11 +994,11 @@ internal sealed class SolidWorksReferenceTreeScanner
             // A drawing next to the actual working model takes precedence over an
             // old same-named copy rediscovered through saved source directories.
             if (!models.Any(model => model.Status != CadReferenceStatus.Virtual
-                && string.Equals(Path.GetDirectoryName(model.FullPath), Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
+                && string.Equals(DirectoryOf(model), Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase))
                 && models.Any(model => model.Children.Any(child => child.Kind == CadDocumentKind.Drawing
                 && string.Equals(child.FileName, Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(child.FullPath, path, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(Path.GetDirectoryName(child.FullPath), Path.GetDirectoryName(model.FullPath), StringComparison.OrdinalIgnoreCase))))
+                && string.Equals(Path.GetDirectoryName(child.FullPath), DirectoryOf(model), StringComparison.OrdinalIgnoreCase))))
             {
                 if (!root.UnmanagedReferences.Contains(path)) root.UnmanagedReferences.Add(path);
                 continue;
@@ -944,7 +1006,8 @@ internal sealed class SolidWorksReferenceTreeScanner
             var known = requireRelated || models.Any(model => model.Children.Any(child => child.Kind == CadDocumentKind.Drawing
                 && string.Equals(child.FullPath, path, StringComparison.OrdinalIgnoreCase)));
             var references = ReadDrawingReferences(path, out var readError);
-            var referencedModels = references.SelectMany(resolveModels)
+            var referencedModels = references.SelectMany(reference => resolveModels(
+                    locationAliases != null && locationAliases.TryGetValue(reference, out var actual) ? actual : reference))
                 .Distinct().ToArray();
             // C02/C03: a readable drawing can be pure 2D or have pending view indexing.
             // Preserve known files; never require a guessed model relation.
@@ -966,10 +1029,10 @@ internal sealed class SolidWorksReferenceTreeScanner
                     && string.Equals(child.FullPath, path, StringComparison.OrdinalIgnoreCase))) continue;
                 // A peer model in the old directory does not make this drawing its
                 // drawing. Prefer the copy beside this specific referenced model.
-                if (!string.Equals(Path.GetDirectoryName(model.FullPath), Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase)
+                if (!string.Equals(DirectoryOf(model), Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase)
                     && model.Children.Any(child => child.Kind == CadDocumentKind.Drawing
                         && string.Equals(child.FileName, Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)
-                        && string.Equals(Path.GetDirectoryName(child.FullPath), Path.GetDirectoryName(model.FullPath), StringComparison.OrdinalIgnoreCase)))
+                        && string.Equals(Path.GetDirectoryName(child.FullPath), DirectoryOf(model), StringComparison.OrdinalIgnoreCase)))
                 {
                     if (!root.UnmanagedReferences.Contains(path)) root.UnmanagedReferences.Add(path);
                     continue;

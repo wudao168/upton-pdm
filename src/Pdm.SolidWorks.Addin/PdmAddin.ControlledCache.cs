@@ -96,9 +96,7 @@ public sealed partial class PdmAddin
         return previous;
     }
 
-    private ControlledCacheUsage MaintainControlledCache(string root, string[] paths, Guid[] ids, long limit, bool manual) =>
-        CacheInstanceRegistry.WithGate(root, () => MaintainControlledCacheCore(root, paths, ids, limit, manual));
-    private ControlledCacheUsage MaintainControlledCacheCore(string root, string[] paths, Guid[] ids, long limit, bool manual)
+    private ControlledCacheUsage MaintainControlledCache(string root, string[] paths, Guid[] ids, long limit, bool manual)
     {
         var other = CacheInstanceRegistry.Read(root);
         paths = paths.Concat(other.Paths).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -111,8 +109,10 @@ public sealed partial class PdmAddin
             kept.Notice = other.Notice;
             return kept;
         }
-        return ControlledCacheMaintenance.Clean(root, paths, ids, limit, manual, () =>
-            ArchiveTemporaryCopyCleanupBusy() || CacheInstanceRegistry.Read(root).Revision != other.Revision);
+        return ControlledCacheMaintenance.CleanWithGate(root, paths, ids, limit, manual,
+            () => ArchiveTemporaryCopyCleanupBusy() || CacheInstanceRegistry.Read(root).Revision != other.Revision,
+            ArchiveTemporaryCopyCleanupBusy,
+            commit => CacheInstanceRegistry.WithGate(root, () => { commit(); return true; }));
     }
 
     private Task<ControlledCacheUsage> ReadControlledCacheUsageAsync()

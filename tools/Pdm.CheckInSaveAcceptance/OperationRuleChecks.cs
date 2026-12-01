@@ -34,6 +34,11 @@ internal static partial class Program
    if(!(bool)Get(missing,"IsOutsideNativeFileScope"))throw new Exception("Outside-package historical address was made mandatory");
    var items=((IEnumerable)Type("PdmAddin").GetMethod("BuildBatchOperationItems",Flags).Invoke(null,new[]{root})).Cast<object>().ToArray();
    if(items.Length!=2)throw new Exception("Historical address entered registration scope");
+   var confirmedNodes = Array.CreateInstance(Type("CadTreeNode"), 2);
+   confirmedNodes.SetValue(root, 0);
+   confirmedNodes.SetValue(part, 1);
+   Type("ArchiveMissingReferencePolicy").GetMethod("Prepare", Flags)
+    .Invoke(null, new object[] { root, confirmedNodes, new[] { rootPath, partPath } });
    File.Delete(partPath);
    var blocked=false;
    try{Type("NativeArchiveManifest").GetMethod("Validate",Flags).Invoke(null,new object[]{root,new[]{rootPath,partPath}});}

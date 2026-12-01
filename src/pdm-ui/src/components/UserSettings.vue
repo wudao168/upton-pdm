@@ -261,11 +261,9 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
     </nav>
 
     <section v-if="activeSection !== 'roles'" class="pdm-panel user-company-context" aria-label="当前公司主体">
-      <div><strong>当前公司主体</strong><small>用户以主公司归属，组织关系和负责人按当前公司隔离维护</small></div>
       <CompanyNameField :name="activeCompany?.name"><select :value="activeOrganizationId" aria-label="选择当前公司主体" @change="emit('updateActiveOrganizationId', ($event.target as HTMLSelectElement).value)">
         <option v-for="company in directory.organizations.filter(item => item.isActive !== false)" :key="company.id" :value="company.id">{{ company.name }}</option>
       </select></CompanyNameField>
-      <CompanyName :name="activeCompany?.name || '请选择公司'" />
     </section>
 
     <section v-if="activeSection === 'users'" class="pdm-panel user-directory" aria-label="用户列表">
@@ -353,7 +351,8 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
 .user-settings-tabs button { min-width: 74px; min-height: var(--pdm-tab-primary); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--pdm-text); cursor: pointer; }
 .user-settings-tabs button:hover { color:var(--pdm-text); }.user-settings-tabs button:focus-visible { outline: 2px solid var(--pdm-theme-accent-focus); outline-offset: -3px; }
 .user-settings-tabs button.is-active { border-bottom-color: var(--pdm-blue); background: transparent; color:var(--pdm-text); font-weight: 500; }
-.user-company-context { display: grid; grid-template-columns: minmax(210px, auto) minmax(260px, 390px) minmax(180px, 1fr); align-items: center; gap: 18px; margin-bottom: 12px; padding: 12px 16px; }.user-company-context > div { display: grid; gap: 3px; }.user-company-context small { color: var(--pdm-muted); }.user-company-context select { min-height: 36px; border: 1px solid var(--pdm-border); border-radius: 6px; padding: 0 10px; background: var(--pdm-surface); color: var(--pdm-text); }.user-company-context > span { overflow: hidden; color: var(--pdm-muted); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.user-company-context { display: grid; grid-template-columns: minmax(0, 390px); margin-bottom: 12px; padding: 12px 16px; }
+.user-company-context select { min-height: 36px; border: 1px solid var(--pdm-border); border-radius: 6px; padding: 0 10px; background: var(--pdm-surface); color: var(--pdm-text); }
 .user-directory { min-height: 0; display: flex; flex: 1 1 auto; flex-direction: column; padding: 16px; overflow: hidden; }
 .user-directory-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }.user-directory-heading h2 { margin: 0 0 4px; font-size: var(--pdm-font-size-heading); }.user-directory-heading p { margin: 0; color: var(--pdm-muted); font-size: 11px; }
 .user-directory-actions { display: flex; align-items: center; gap: 8px; }.user-directory-actions input { width: 280px; min-height: 36px; border: 1px solid var(--pdm-border); border-radius: 6px; padding: 0 11px; background: var(--pdm-surface); color: var(--pdm-text); }
@@ -364,5 +363,5 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
 .user-status-actions { gap: 4px; flex-wrap: wrap; }
 .user-delete-check { margin-inline-start: 6px; color: var(--pdm-muted); font-weight: normal; white-space: nowrap; }
 .user-form { display: grid; gap: 14px; }.user-form label { display: grid; gap: 7px; color: var(--pdm-text-soft); font-size: 12px; }.user-form input:not([type='checkbox']), .user-form select { min-height: 38px; border: 1px solid var(--pdm-border); border-radius: 6px; padding: 0 10px; background: var(--pdm-surface); }.user-form input:disabled { background: var(--pdm-surface-muted); color: var(--pdm-muted); }.user-form small { color: var(--pdm-muted); line-height: 1.4; }.user-form .user-checkbox { display: flex; align-items: center; gap: 8px; }
-@media (max-width: 900px) { .user-company-context { grid-template-columns: 1fr; }.user-company-context > span { text-align: left; }.user-directory-heading { align-items: stretch; flex-direction: column; }.user-directory-actions input { width: 100%; }.user-directory-actions { align-items: stretch; }.user-settings-tabs button { min-width: 0; flex: 1; } }
+@media (max-width: 900px) { .user-directory-heading { align-items: stretch; flex-direction: column; }.user-directory-actions input { width: 100%; }.user-directory-actions { align-items: stretch; }.user-settings-tabs button { min-width: 0; flex: 1; } }
 </style>

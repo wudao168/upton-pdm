@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -97,6 +97,7 @@ public sealed partial class PdmAddin
             var brokenReference = BrokenReferencePredicate(owner, token);
             foreach (var source in sources)
             {
+                if (OmitAuxiliaryOutsideConfirmation(owner, source)) continue;
                 if (owner.UnverifiedToolboxReferences.Contains(source)
                     || scope.Contains(source) || aliases.ContainsKey(source) || File.Exists(source)
                     || TryGetRecoveredArchiveReference(owner.FullPath, source, out _)
@@ -118,6 +119,7 @@ public sealed partial class PdmAddin
         IReadOnlyList<BatchOperationItem> selected, Guid projectId, CancellationToken token)
     {
         var items = selected.ToList();
+        var submissionPaths = new HashSet<string>(selected.Select(item => item.Node.FullPath), StringComparer.OrdinalIgnoreCase);
         var virtualOwners = NativeArchiveManifest.SelectedVirtualStorageOwners(currentTree, selected.Select(item => item.Node));
         var nodes = selected.SelectMany(item => EnumerateArchiveNodes(item.Node))
             .Concat(EnumerateArchiveNodes(currentTree))
@@ -148,7 +150,7 @@ public sealed partial class PdmAddin
             var references = (values ?? Array.Empty<object>()).Cast<object>().Where((value, index) => index % 2 == 1)
                 .SelectMany(value => (Convert.ToString(value) ?? "").Split('|')).Where(value => !string.IsNullOrWhiteSpace(value)).ToList();
             var loaded = reads.FindLoaded(owner.FullPath);
-            var design = loaded == null ? null : ArchiveReadContext.Read(owner, "读取检入设计来源与特征", () => NativeDesignDependencies.ReadCheckIn(loaded));
+            var design = ReadArchiveDesignSources(owner, loaded, projectId, "读取检入设计来源与特征", token);
             var designSources = design?.Sources ?? Array.Empty<string>();
             if (design != null)
             {
@@ -170,6 +172,7 @@ public sealed partial class PdmAddin
             {
                 var path = ArchiveReferencePath.Resolve(source, Path.GetDirectoryName(owner.FullPath), "检入引用核对", owner.FullPath);
                 if (owner.UnverifiedToolboxReferences.Contains(path)) continue;
+                if (OmitAuxiliaryOutsideConfirmation(owner, path)) continue;
                 if (TryGetRecoveredArchiveReference(owner.FullPath, path, out var recovered)) path = recovered;
                 if (nativeAliases.TryGetValue(path, out var actual))
                 {
@@ -235,8 +238,19 @@ public sealed partial class PdmAddin
                         InstancePath = owner.InstancePath + "/受控引用/" + Path.GetFileName(path) };
                     nodes.Add(path, dependency);
                 }
+                var alreadySelected = submissionPaths.Contains(dependency.FullPath);
+                var unselectedAuxiliary = dependency.IsImportedSourceFile && !alreadySelected && owner.ConfirmedArchivePaths != null;
+                var hasBinding = PdmDocumentIdentityStore.TryReadArchiveMetadata(dependency.FullPath, projectId, out var binding);
+                // The preparation phase can add verified auxiliary files to the
+                // plan. Later discovery can only reuse a verified, stored version.
+                if (unselectedAuxiliary && (!hasBinding || binding.ProjectId != projectId || !binding.VersionId.HasValue
+                    || !File.Exists(dependency.FullPath)))
+                {
+                    ArchiveMissingReferencePolicy.RecordUnselected(owner, dependency);
+                    continue;
+                }
                 ArchiveSourceIdentity.RestoreForProject(dependency, projectId);
-                if (PdmDocumentIdentityStore.TryReadArchiveMetadata(dependency.FullPath, projectId, out var binding))
+                if (hasBinding)
                 {
                     if (binding.ProjectId != projectId)
                     {
@@ -252,6 +266,11 @@ public sealed partial class PdmAddin
                     {
                         projectDocuments = projectDocuments ?? await apiClient.GetDocumentsAsync(projectId, token);
                         var registered = projectDocuments.FirstOrDefault(document => document.Id == binding.DocumentId);
+                        if (registered == null && unselectedAuxiliary)
+                        {
+                            ArchiveMissingReferencePolicy.RecordUnselected(owner, dependency);
+                            continue;
+                        }
                         if (registered == null && PdmDocumentIdentityStore.IsControlledWorkspacePath(dependency.FullPath))
                             throw new InvalidOperationException("依赖文件的受控身份已失效，请从项目工作区重新获取：" + dependency.FileName);
                         if (registered != null)
@@ -281,7 +300,7 @@ public sealed partial class PdmAddin
                     }
                     else dependency.IndependentImportDependency = true;
                 }
-                if (dependency.IsImportedSourceFile)
+                if (dependency.IsImportedSourceFile && !unselectedAuxiliary)
                 {
                     dependency.IsOutsideNativeFileScope = false;
                     owner.ConfirmedArchivePaths?.Add(dependency.FullPath);
@@ -306,20 +325,24 @@ public sealed partial class PdmAddin
                     if (design != null) reference.IsContextReference = owner.DesignContextPaths.Contains(source) || owner.DesignContextPaths.Contains(dependency.FullPath);
                 // Existing controlled references keep their recorded version.
                 // Unchanged dependencies never gain a checkout or a new version.
-                var alreadySelected = items.Any(item => PathsEqual(item.Node.FullPath, dependency.FullPath));
                 if (!alreadySelected && owner.ConfirmedArchivePaths != null && !owner.ConfirmedArchivePaths.Contains(dependency.FullPath)
                     && !dependency.DocumentId.HasValue)
                 {
-                    ArchiveMissingReferencePolicy.OmitUnselected(owner, dependency);
+                    if (unselectedAuxiliary) ArchiveMissingReferencePolicy.RecordUnselected(owner, dependency);
+                    else ArchiveMissingReferencePolicy.OmitUnselected(owner, dependency);
                     continue;
                 }
-                var locallyChanged = dependency.DocumentId.HasValue && PdmDocumentIdentityStore.TryReadArchiveMetadata(dependency.FullPath, projectId, out var baseline)
-                    && baseline.DocumentId == dependency.DocumentId && baseline.VersionId.HasValue
-                    && !string.Equals(ArchiveFileFingerprint.Read(dependency.FullPath), baseline.Sha256, StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(ArchiveFileFingerprint.Read(dependency.FullPath), baseline.ResolvedReferenceSha256, StringComparison.OrdinalIgnoreCase);
+                var locallyChanged = false;
+                if (dependency.DocumentId.HasValue && hasBinding && binding.DocumentId == dependency.DocumentId && binding.VersionId.HasValue)
+                {
+                    var hash = ArchiveFileFingerprint.Read(dependency.FullPath);
+                    locallyChanged = !string.Equals(hash, binding.Sha256, StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(hash, binding.ResolvedReferenceSha256, StringComparison.OrdinalIgnoreCase);
+                }
                 if (!alreadySelected && locallyChanged && owner.ConfirmedArchivePaths != null)
                 {
-                    ArchiveMissingReferencePolicy.OmitUnselected(owner, dependency);
+                    if (unselectedAuxiliary) ArchiveMissingReferencePolicy.RecordUnselected(owner, dependency);
+                    else ArchiveMissingReferencePolicy.OmitUnselected(owner, dependency);
                     continue;
                 }
                 if (!alreadySelected && locallyChanged && !IsCheckedOutByCurrentUser(dependency))
@@ -327,6 +350,7 @@ public sealed partial class PdmAddin
                 if (!alreadySelected && (!dependency.DocumentId.HasValue || locallyChanged))
                 {
                     items.Add(new BatchOperationItem(dependency, 1));
+                    submissionPaths.Add(dependency.FullPath);
                     pending.Enqueue(dependency);
                     LogOperation("检入收集新增或已修改依赖：" + owner.FileName + " → " + dependency.FileName);
                 }

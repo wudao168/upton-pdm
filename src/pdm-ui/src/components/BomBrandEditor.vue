@@ -2,9 +2,10 @@
 import { ElAutocomplete } from 'element-plus'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listMaterialBrands } from '../api'
+import { bomMaterialKey } from '../bomEntryOptions'
 import { ElMessage } from '../statusMessage'
 
-const props = defineProps<{ value: string; token?: string; persistent?: boolean; label?: string }>()
+const props = defineProps<{ value: string; token?: string; persistent?: boolean; label?: string; options?: readonly string[]; optionNotes?: ReadonlyMap<string, string> }>()
 const emit = defineEmits<{ commit: [value: string]; update: [value: string]; cancel: [] }>()
 const value = ref(props.value)
 const editor = ref<{ focus: () => void; close: () => void }>()
@@ -21,6 +22,11 @@ function update(next: string | number) {
 }
 
 async function suggestions(query: string, callback: (items: { value: string }[]) => void) {
+  if (props.options) {
+    const keyword = query === committedValue ? '' : query.trim().toLocaleLowerCase()
+    callback(props.options.filter(option => option.toLocaleLowerCase().includes(keyword)).map(value => ({ value })))
+    return
+  }
   const current = ++request
   if (disposed || !props.token) return callback([])
   try {
@@ -56,12 +62,21 @@ onBeforeUnmount(() => { disposed = true; request++ })
 <template>
   <div class="pdm-bom-brand-editor" @keydown.enter.prevent="commit" @keydown.esc.capture.prevent="cancel">
     <ElAutocomplete ref="editor" :model-value="value" :aria-label="label ?? '内联编辑品牌'" @update:model-value="update"
-      :fetch-suggestions="suggestions" :debounce="200" :select-when-unmatched="true" size="small"
-      @select="commit" @blur="commit" />
+      :fetch-suggestions="suggestions" :debounce="options ? 0 : 200" :select-when-unmatched="true" size="small"
+      @select="commit" @blur="commit">
+      <template #default="{ item }">
+        <div class="pdm-bom-option" :title="optionNotes?.get(bomMaterialKey(item.value))">
+          <span>{{ item.value }}</span>
+          <small v-if="optionNotes?.get(bomMaterialKey(item.value))">{{ optionNotes.get(bomMaterialKey(item.value)) }}</small>
+        </div>
+      </template>
+    </ElAutocomplete>
   </div>
 </template>
 
 <style scoped>
+.pdm-bom-option { display: flex; flex-direction: column; justify-content: center; min-height: 32px; line-height: 1.25; }
+.pdm-bom-option small { display: block; line-height: 1.4; color: var(--pdm-text-secondary); overflow: hidden; text-overflow: ellipsis; }
 .pdm-bom-brand-editor { width: 100%; }
 .pdm-bom-brand-editor :deep(.el-autocomplete) { width: 100%; }
 .pdm-bom-brand-editor :deep(.el-input__wrapper) { padding: 0 4px; }

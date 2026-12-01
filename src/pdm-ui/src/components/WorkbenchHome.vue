@@ -444,13 +444,13 @@ const overviewAlerts = computed(() => [
   <section class="pdm-workbench" aria-label="工作台主页面">
     <div class="pdm-overview-layout">
       <section class="pdm-panel pdm-overview-status" aria-label="项目状态与下一步">
-        <header><span><CheckCircle2 :size="18" /></span><h2>项目状态与下一步</h2><p>{{ projectStageLabel }}阶段 · {{ projectHealth.label }} · 项目进度 {{ projectProgress === null ? '—' : `${projectProgress}%` }} · 计划完成 {{ projectFinish }}</p><button class="pdm-overview-refresh pdm-text-action" type="button" :disabled="refreshingOverview" aria-label="刷新项目概览" title="自动每5分钟更新，也可手动刷新" @click="refreshOverview"><RefreshCw :size="13" />刷新</button></header>
+        <header class="pdm-overview-panel-heading"><span><CheckCircle2 :size="18" /></span><h2>项目状态与下一步</h2><p>{{ projectStageLabel }}阶段 · {{ projectHealth.label }} · 项目进度 {{ projectProgress === null ? '—' : `${projectProgress}%` }} · 计划完成 {{ projectFinish }}</p><button class="pdm-overview-refresh pdm-text-action" type="button" :disabled="refreshingOverview" aria-label="刷新项目概览" title="自动每5分钟更新，也可手动刷新" @click="refreshOverview"><RefreshCw :size="13" />刷新</button></header>
         <div class="pdm-overview-status__body">
           <OverviewTimeline :plan="activePlan" :baseline="initialBaseline" :baseline-unavailable="baselineUnavailable" :progress-tone="projectHealth.tone" @open-task="taskId => emit('projectPlan', taskId)" />
         </div>
       </section>
       <section class="pdm-panel pdm-overview-risk" aria-label="项目待办与风险">
-        <header><span><ListTodo :size="18" /></span><h2>项目待办与风险</h2></header>
+        <header class="pdm-overview-panel-heading"><span><ListTodo :size="18" /></span><h2>项目待办与风险</h2></header>
           <div class="pdm-overview-alerts">
             <article class="pdm-overview-shipping" :class="`is-${shippingCountdownState.tone}`" aria-label="发货倒计时"><span>{{ shippingCountdownState.label }}</span><strong>{{ shippingCountdownState.value }}<small v-if="shippingDate">天</small></strong><em>{{ shippingCountdownState.detail }}</em></article>
             <button v-for="alert in overviewAlerts" :key="alert.key" type="button" :class="`is-${alert.tone}`" :aria-label="`查看${alert.label}`" @click="alertDetail = alert.key">
@@ -470,7 +470,7 @@ const overviewAlerts = computed(() => [
 
       <div class="pdm-overview-bottom">
         <article class="pdm-panel pdm-project-portfolio" aria-label="项目总览">
-          <header><span><FolderTree :size="18" /></span><h2>项目总览</h2><p>当前主项目及全部子项目的阶段、负责人和计划风险</p><button v-if="!portfolioRows.length && token" type="button" class="pdm-text-action" @click="openManagerNote(activeProject.id, activeProject.code, activeProject.name)">查看记录</button><button type="button" class="pdm-overview-link" @click="emit('projectPlan')">进入项目计划 <ChevronRight :size="13" /></button></header>
+          <header class="pdm-overview-panel-heading"><span><FolderTree :size="18" /></span><h2>项目总览</h2><p>当前主项目及全部子项目的阶段、负责人和计划风险</p><button v-if="!portfolioRows.length && token" type="button" class="pdm-text-action" @click="openManagerNote(activeProject.id, activeProject.code, activeProject.name)">查看记录</button><button type="button" class="pdm-overview-link" @click="emit('projectPlan')">进入项目计划 <ChevronRight :size="13" /></button></header>
           <div class="pdm-project-portfolio__table-wrap">
             <table><thead><tr><th>项目</th><th>执行</th><th>阶段</th><th>计划完成</th><th>剩余工期</th><th>进度</th><th>负责人</th><th>当前</th><th>状态</th><th>备注</th></tr></thead><tbody>
               <tr v-for="row in portfolioRows" :key="row.projectId" :class="{ 'is-root': row.isRoot }" tabindex="0" @click="emit('openPortfolioPlan', row.planProjectId)" @keydown.enter.self.prevent="emit('openPortfolioPlan', row.planProjectId)" @keydown.space.self.prevent="emit('openPortfolioPlan', row.planProjectId)">

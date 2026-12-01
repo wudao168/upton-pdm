@@ -625,7 +625,7 @@ public sealed partial class PdmAddin : ISwAddin
 
     private int OnActiveDocumentChanged()
     {
-        if (Volatile.Read(ref nativeFileOpenInProgress) != 0)
+        if (nativeOpenCallDepth != 0 || Volatile.Read(ref nativeFileOpenInProgress) != 0)
         {
             if (savedAssemblyActivation != null) savedAssemblyActivation.ActivationObserved = true;
             ScheduleTreeRefresh(forceScan: false);
@@ -781,7 +781,7 @@ public sealed partial class PdmAddin : ISwAddin
 
     private int OnSolidWorksSelectionChanged()
     {
-        if (disconnecting || selectingFromPluginTree || Volatile.Read(ref nativeFileOpenInProgress) != 0
+        if (disconnecting || selectingFromPluginTree || nativeOpenCallDepth != 0 || Volatile.Read(ref nativeFileOpenInProgress) != 0
             || taskPaneControl == null || currentTree == null) return 0;
         try
         {
@@ -909,14 +909,17 @@ public sealed partial class PdmAddin : ISwAddin
 
     private int OnSolidWorksIdle()
     {
+        // Native opens can pump messages after file-open notifications have fired.
+        // Wait for the original call to return before running any idle COM work.
+        if (nativeOpenCallDepth != 0) return 0;
         // A document passed at process launch can emit idle while native loading is
         // still initializing. Resolving its components in that window is unsafe.
         try { if (application == null || !application.StartupProcessCompleted) return 0; }
         catch (COMException) { return 0; }
+        nativeIdleSequence++;
         if (nativeFileOpenInProgress != 0)
         {
             pendingOpenIdleEpoch = nativeLoadEpoch;
-            nativeIdleSequence++;
             TryCompleteClosedDocumentLoad();
         }
         TryCompleteFinishedNativeOpen();
@@ -937,15 +940,19 @@ public sealed partial class PdmAddin : ISwAddin
 
     private bool commandDeferred;
 
-    private bool IsSolidWorksCommandActive()
+    private bool IsSolidWorksCommandActive() => IsSolidWorksBusy(out _);
+
+    private bool IsSolidWorksBusy(out int commandId, bool allowOwnedFileLoad = false)
     {
+        commandId = 0;
         // Native file opening pumps OnIdleNotify while configuration workers still
         // load references. GetRunningCommandInfo can report inactive in that pump.
-        if (application == null || disconnecting || Volatile.Read(ref nativeFileOpenInProgress) != 0
+        if (application == null || disconnecting || nativeOpenCallDepth != 0
+            || !allowOwnedFileLoad && Volatile.Read(ref nativeFileOpenInProgress) != 0
             || Volatile.Read(ref draftSnapshotInProgress) != 0 || managedSaveInProgress) return true;
         try
         {
-            application.GetRunningCommandInfo(out var commandId, out var title, out var active);
+            application.GetRunningCommandInfo(out commandId, out var title, out var active);
             if (active && !commandDeferred)
                 LogOperation("正在执行SolidWorks命令，暂缓后台扫描和草稿保存：" + title + "（" + commandId + "）");
             else if (!active && commandDeferred)
@@ -969,6 +976,7 @@ public sealed partial class PdmAddin : ISwAddin
             var activeDocument = application?.ActiveDoc as IModelDoc2;
             if (activeDocument == null)
             {
+                observedEditActivation = null;
                 UnwireAssemblyEvents();
                 UnwirePartEvents();
                 UnwireDrawingEvents();
@@ -987,6 +995,7 @@ public sealed partial class PdmAddin : ISwAddin
             }
 
             var activePath = activeDocument.GetPathName();
+            ObserveActivatedWorkingEdit(activeDocument, activePath);
             var activeIdentity = string.IsNullOrWhiteSpace(activePath)
                 ? activeDocument.GetTitle()
                 : activePath;
@@ -6479,9 +6488,14 @@ public sealed partial class PdmAddin : ISwAddin
     }
 
     private static IEnumerable<CadTreeNode> EnumerateArchiveNodes(CadTreeNode root)
+        => EnumerateArchiveScopeNodes(root, Array.Empty<CadTreeNode>());
+
+    private static IEnumerable<CadTreeNode> EnumerateArchiveScopeNodes(CadTreeNode root,
+        IEnumerable<CadTreeNode> independentRoots)
     {
         var pending = new Stack<CadTreeNode>();
         var visited = new HashSet<CadTreeNode>();
+        foreach (var branch in independentRoots) pending.Push(branch);
         if (root != null) pending.Push(root);
         while (pending.Count > 0)
         {
@@ -7323,15 +7337,19 @@ public sealed partial class PdmAddin : ISwAddin
     private static IReadOnlyList<BatchOperationItem> BuildBatchOperationItems(CadTreeNode root)
         => BuildScopedBatchOperationItems(root, null);
 
-    private static IReadOnlyList<BatchOperationItem> BuildScopedBatchOperationItems(CadTreeNode root, Func<string, bool> includeDrawing)
+    private static IReadOnlyList<BatchOperationItem> BuildPreparedArchiveItems(CadTreeNode root)
+        => BuildScopedBatchOperationItems(root, null, root.ConfirmedArchivePaths);
+
+    private static IReadOnlyList<BatchOperationItem> BuildScopedBatchOperationItems(CadTreeNode root,
+        Func<string, bool> includeDrawing, ISet<string> confirmedPaths = null)
     {
         var result = new List<BatchOperationItem>();
         var itemsByPath = new Dictionary<string, BatchOperationItem>(StringComparer.OrdinalIgnoreCase);
-        CollectBatchOperationItems(root, 0, result, itemsByPath, Array.Empty<CadTreeNode>(), includeDrawing);
+        CollectBatchOperationItems(root, 0, result, itemsByPath, Array.Empty<CadTreeNode>(), includeDrawing, confirmedPaths);
         for (var index = 0; index < result.Count; index++)
             foreach (var model in result[index].Node.ReferencedModels)
                 if (!string.IsNullOrWhiteSpace(model.FullPath) && !itemsByPath.ContainsKey(model.FullPath))
-                    CollectBatchOperationItems(model, result[index].Depth + 1, result, itemsByPath, Array.Empty<CadTreeNode>(), includeDrawing);
+                    CollectBatchOperationItems(model, result[index].Depth + 1, result, itemsByPath, Array.Empty<CadTreeNode>(), includeDrawing, confirmedPaths);
         return result;
     }
 
@@ -7487,11 +7505,20 @@ public sealed partial class PdmAddin : ISwAddin
         ICollection<BatchOperationItem> target,
         IDictionary<string, BatchOperationItem> itemsByPath,
         IReadOnlyList<CadTreeNode> ancestors,
-        Func<string, bool> includeDrawing)
+        Func<string, bool> includeDrawing,
+        ISet<string> confirmedPaths,
+        bool detached = false)
     {
-        if (node == null || node.IsOutsideNativeFileScope
-            || (node.Kind == CadDocumentKind.Drawing && includeDrawing != null && !includeDrawing(node.FullPath)))
+        if (node == null || node.Kind == CadDocumentKind.Drawing && includeDrawing != null && !includeDrawing(node.FullPath))
+            return;
+
+        if (node.IsOutsideNativeFileScope || detached && !confirmedPaths.Contains(node.FullPath))
         {
+            // A diagnostic-only parent can contain an independently confirmed file.
+            // Keep that file in the batch without linking it through an omitted assembly.
+            if (confirmedPaths != null)
+                foreach (var child in node.Children)
+                    CollectBatchOperationItems(child, 0, target, itemsByPath, Array.Empty<CadTreeNode>(), includeDrawing, confirmedPaths, true);
             return;
         }
 
@@ -7516,7 +7543,7 @@ public sealed partial class PdmAddin : ISwAddin
 
         foreach (var child in node.Children)
         {
-            CollectBatchOperationItems(child, depth + 1, target, itemsByPath, childAncestors, includeDrawing);
+            CollectBatchOperationItems(child, depth + 1, target, itemsByPath, childAncestors, includeDrawing, confirmedPaths, detached);
         }
     }
 
@@ -8745,7 +8772,6 @@ public sealed partial class PdmAddin : ISwAddin
                 throw new ArchiveUnsavedPropertySourceException();
             if (CanArchiveSavedModelBytes(node, false))
             {
-                if (readAlias) ValidateArchiveReadAlias(node, document);
                 return ReadSavedNativeProperties(node, sourceHash ?? ComputeRegistrationFileHash(node), knownVersion);
             }
             if (node.Kind == CadDocumentKind.Drawing)
@@ -8818,6 +8844,7 @@ public sealed partial class PdmAddin : ISwAddin
             throw new InvalidOperationException("请先完成SolidWorks当前操作，再读取压缩子装配体并存档。");
         if (string.IsNullOrWhiteSpace(node.Configuration))
             throw new InvalidOperationException("压缩子装配体缺少引用配置，请刷新设计树后重试：" + node.FileName);
+        using var search = BeginControlledArchiveRead(node.FullPath);
         var document = FindLoadedDocument(node.FullPath);
         var opened = false;
         try
@@ -8837,7 +8864,7 @@ public sealed partial class PdmAddin : ISwAddin
                 throw new InvalidOperationException("子装配体存在未保存修改，请先保存后再整体存档：" + node.FileName);
             if (!string.Equals(document.ConfigurationManager?.ActiveConfiguration?.Name, node.Configuration, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("子装配体当前打开配置与总装引用配置不同，请关闭该子装配体窗口后重试：" + node.FileName + "，引用配置：" + node.Configuration);
-            var structure = new SolidWorksReferenceTreeScanner(application).ScanDocument(document, true);
+            var structure = new SolidWorksReferenceTreeScanner(application).ScanArchiveDocument(document, search);
             ResolveArchiveFileLocations(structure);
             RestorePersistedDocumentIdentities(structure);
             PluginDiagnosticLog.Record("结构", "已只读读取压缩子装配体：" + node.FileName + "，配置：" + node.Configuration
@@ -8990,7 +9017,10 @@ public sealed partial class PdmAddin : ISwAddin
                 PluginDiagnosticLog.Record("引用", $"已核对当前子项目的受控图档：{first.FileName}，版本{matching.Revision}。");
             }
         }
-        var references = items.SelectMany(item => EnumerateArchiveNodes(item.Node))
+        // Some verified files have a native inventory entry with no indexed
+        // occurrence. Resolve the same physical files the frozen snapshot will send.
+        var references = items.SelectMany(item => EnumerateArchiveNodes(item.Node)
+            .Concat(PdmApiClient.EnumerateArchiveNativeInventory(item.Node)))
             .Where(node => (node.Kind != CadDocumentKind.Drawing || node.Role == CadReferenceRole.ExternalFileDependency)
                 && node.Status != CadReferenceStatus.Virtual && !IsSolidWorksTemporaryVirtualComponentPath(node.FullPath)
                 && node.DocumentId.HasValue
@@ -9570,6 +9600,7 @@ public sealed partial class PdmAddin : ISwAddin
             ShowWorkspaceOperationBusy();
             return;
         }
+        string failure = null;
         try
         {
             await DiscardSelectedWorkingFilesAsync(requestedNodes);
@@ -9577,13 +9608,16 @@ public sealed partial class PdmAddin : ISwAddin
         }
         catch (Exception exception)
         {
-            ShowError(exception.Message);
+            LogDiagnostic("放弃编辑", exception);
+            failure = DiscardRecoveryError(exception);
         }
         finally
         {
             EndWorkspaceOperation();
             SchedulePermissionStateRefresh();
         }
+        if (!string.IsNullOrWhiteSpace(failure))
+            taskPaneControl?.SetCheckoutReminder(failure, true);
     }
 
     private IReadOnlyList<CadTreeNode> FindMatchingDocumentInstances(CadTreeNode source, Guid documentId)
@@ -9989,7 +10023,7 @@ public sealed partial class PdmAddin : ISwAddin
             var openErrors = 0;
             var openWarnings = 0;
             LogOperation(string.Concat("OpenDoc6 start path=", fullPath));
-            document = application.OpenDoc6(
+            document = InvokeNativeOpenDoc6(
                 fullPath,
                 documentType,
                 (int)(swOpenDocOptions_e.swOpenDocOptions_Silent | (readOnly ? swOpenDocOptions_e.swOpenDocOptions_ReadOnly : 0)),
@@ -10078,7 +10112,7 @@ public sealed partial class PdmAddin : ISwAddin
         var openWarnings = 0;
         LogOperation(string.Concat("Batch fallback OpenDoc6 start path=", fullPath));
         if (readOnly) LogCheckInCheckpoint("open-start", fullPath);
-        var document = application.OpenDoc6(
+        var document = InvokeNativeOpenDoc6(
             fullPath,
             documentType,
             (int)(swOpenDocOptions_e.swOpenDocOptions_Silent
@@ -10100,6 +10134,16 @@ public sealed partial class PdmAddin : ISwAddin
         }
 
         return document;
+    }
+
+    private int nativeOpenCallDepth;
+
+    private IModelDoc2 InvokeNativeOpenDoc6(string fullPath, int documentType, int options, string configuration,
+        ref int errors, ref int warnings)
+    {
+        nativeOpenCallDepth++;
+        try { return application.OpenDoc6(fullPath, documentType, options, configuration, ref errors, ref warnings); }
+        finally { nativeOpenCallDepth--; }
     }
 
     private IModelDoc2 OpenDrawingForArchive(string fullPath)

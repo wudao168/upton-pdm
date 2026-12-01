@@ -133,6 +133,12 @@ public sealed partial class PdmAddin
                 await RestoreDiscardedWorkingPathsAsync(combined, paths);
                 completed.AddRange(project.Select(item => item.Item1));
             }
+            catch (DiscardWindowRestoreException error)
+            {
+                LogDiagnostic("放弃编辑后部分窗口尚未恢复", error);
+                completed.AddRange(project.Select(item => item.Item1));
+                failures.Add("服务器已释放编辑权限，" + error.Message);
+            }
             catch (Exception error)
             {
                 LogDiagnostic("服务器已放弃编辑，本地工作文件恢复未完成", error);
@@ -427,37 +433,46 @@ public sealed partial class PdmAddin
 
     private void RestoreDiscardWorkingWindows(PlmOpenWindow[] previous, ISet<string> closedPaths, ISet<string> discardedPaths)
     {
-        var failures = new List<string>();
+        var failures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var window in previous.Where(window => closedPaths.Contains(window.Path))
             .OrderByDescending(window => window.DocumentType == (int)swDocumentTypes_e.swDocASSEMBLY))
+            Restore(window);
+        var active = previous.FirstOrDefault(window => window.WasActive);
+        if (active != null && !failures.Contains(active.Path)
+            && !PathsEqual((application.ActiveDoc as IModelDoc2)?.GetPathName(), active.Path))
         {
+            // A loaded window only needs activation. Any actual reopen still uses the
+            // same controlled preparation and validation as the other restored windows.
+            if (FindLoadedDocument(active.Path) == null) Restore(active);
+            else if (OpenOrActivateDocumentOnSolidWorksThread(active.Path, active.DocumentType, active.Configuration,
+                active.ReadOnly || discardedPaths.Contains(active.Path)) == null) failures.Add(active.Path);
+        }
+        if (failures.Count > 0) throw new DiscardWindowRestoreException(failures);
+        LogOperation("放弃编辑前窗口已恢复 count=" + previous.Count(window => closedPaths.Contains(window.Path)) + " active=" + active?.Path);
+
+        void Restore(PlmOpenWindow window)
+        {
+            var priorNotification = System.Threading.Volatile.Read(ref blockedControlledOpenMessage);
             try
             {
                 var context = controlledOpenManifests.FirstOrDefault(pair => IsPathWithinDirectory(window.Path, pair.Key));
-                using (var search = context.Value == null ? null : new ControlledReferenceSearchScope(application, window.Path, context.Value))
-                {
-                    var opened = OpenOrActivateDocumentOnSolidWorksThread(window.Path, window.DocumentType, window.Configuration,
-                        window.ReadOnly || discardedPaths.Contains(window.Path));
-                    if (opened == null) throw new IOException("原工作窗口尚未恢复：" + window.Path);
-                    if (context.Value != null)
-                    {
-                        var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        var directory = Path.Combine(context.Key, context.Value.RootRelativePath);
-                        ValidateControlledLoadedSources(opened, directory, context.Value, application, missing,
-                            allowMissingDrawingModels: window.ReadOnly || discardedPaths.Contains(window.Path));
-                        search.VerifyLoadedSources(missing);
-                        ReportMissingComponentsOnOpen(missing, "已恢复窗口");
-                    }
-                }
+                var readOnly = window.ReadOnly || discardedPaths.Contains(window.Path);
+                var opened = context.Value == null
+                    ? OpenOrActivateDocumentOnSolidWorksThread(window.Path, window.DocumentType, window.Configuration, readOnly)
+                    : OpenControlledDocumentCore(window.Path, window.DocumentType, window.Configuration, context.Value,
+                        preserveLoadedContext: true, preserveWorkingEdits: true, allowMissingComponents: true,
+                        requireDrawingModels: false, restoredWindowReadOnly: readOnly);
+                if (opened == null) throw new IOException("原工作窗口尚未恢复：" + window.Path);
             }
             catch (Exception error) { LogDiagnostic("恢复放弃编辑前窗口：" + window.Path, error); failures.Add(window.Path); }
+            finally { ClearReportedNativeOpenNotification(priorNotification); }
         }
-        var active = previous.FirstOrDefault(window => window.WasActive);
-        if (active != null && !PathsEqual((application.ActiveDoc as IModelDoc2)?.GetPathName(), active.Path))
-            if (OpenOrActivateDocumentOnSolidWorksThread(active.Path, active.DocumentType, active.Configuration,
-                active.ReadOnly || discardedPaths.Contains(active.Path)) == null) failures.Add(active.Path);
-        if (failures.Count > 0) throw new IOException("文件已恢复，但部分原窗口尚未恢复；文件和恢复记录已保留：" + string.Join("；", failures));
-        LogOperation("放弃编辑前窗口已恢复 count=" + previous.Count(window => closedPaths.Contains(window.Path)) + " active=" + active?.Path);
+    }
+
+    private sealed class DiscardWindowRestoreException : IOException
+    {
+        internal DiscardWindowRestoreException(IEnumerable<string> paths)
+            : base("工作文件已恢复为只读，部分原窗口尚未恢复。恢复副本已保留，请从PLM工作区重开：" + string.Join("、", paths.Select(Path.GetFileName))) { }
     }
 
     private bool KeepUnchangedAssemblyWorkingReferences(IModelDoc2 loaded, string path, ControlledOpenFileDto file,
@@ -565,6 +580,8 @@ public sealed partial class PdmAddin
                 local.Revision = file.Revision;
                 local.Sha256 = file.Sha256;
                 local.FileLength = file.FileLength;
+                context.Value.ResumedDocumentIds.Remove(file.DocumentId);
+                context.Value.RetainedWorkingHashes.Remove(file.DocumentId);
                 if (context.Value.RootDocumentId == file.DocumentId && PathsEqual(path, Path.Combine(context.Key, context.Value.RootRelativePath)))
                 { context.Value.RootVersionId = file.VersionId; context.Value.RootRevision = file.Revision; }
             }

@@ -42,6 +42,7 @@ internal sealed class ArchiveSession : IDisposable
     internal Guid? ArchiveProjectId { get; set; }
     internal string[] ConfirmedSourcePaths { get; set; }
     internal bool ArchiveContextPrepared { get; set; }
+    internal PdmAddin.ArchiveDesignReadEvidence DesignReads { get; } = new PdmAddin.ArchiveDesignReadEvidence();
     internal bool StartInStandardLibrary { get; set; }
     internal string ArchiveRootPath { get; set; }
     internal IntPtr OwnerHandle { get; private set; }

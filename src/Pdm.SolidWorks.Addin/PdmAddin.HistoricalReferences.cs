@@ -44,9 +44,10 @@ public sealed partial class PdmAddin
         if (tree == null || planned.Count == 0) return planned;
         var required = new HashSet<string>(planned.SelectMany(item => EnumerateArchiveNodes(item.Node))
             .Select(node => node.FullPath), StringComparer.OrdinalIgnoreCase);
-        var historical = BuildBatchOperationItems(tree).Where(item => required.Contains(item.Node.FullPath)
+        var historical = BuildPreparedArchiveItems(tree).Where(item => required.Contains(item.Node.FullPath)
             && HistoricalReferenceRepair.Owner(item) != null).ToArray();
         if (historical.Length == 0) return planned;
+        var scopeInstances = EnumerateArchiveScopeNodes(tree, planned.Select(item => item.Node)).ToArray();
 
         var documents = await apiClient.GetDocumentsAsync(projectId, token);
         var additions = new List<BatchOperationItem>();
@@ -78,7 +79,7 @@ public sealed partial class PdmAddin
             var fileHash = await Task.Run(() => ArchiveFileFingerprint.Read(node.FullPath, token), token);
             var configurations = (application.GetConfigurationNames(node.FullPath) as Array)?.Cast<object>()
                 .Select(Convert.ToString).ToArray();
-            var requiredConfigurations = EnumerateArchiveNodes(tree).Where(candidate => PathsEqual(candidate.FullPath, node.FullPath))
+            var requiredConfigurations = scopeInstances.Where(candidate => PathsEqual(candidate.FullPath, node.FullPath))
                 .Select(candidate => candidate.Configuration).Where(configuration => !string.IsNullOrWhiteSpace(configuration))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (requiredConfigurations.Length > 0 && (configurations == null || configurations.Length == 0
@@ -103,7 +104,7 @@ public sealed partial class PdmAddin
         foreach (var entry in verified)
         {
             var node = entry.Item1.Node;
-            foreach (var instance in EnumerateArchiveNodes(tree).Where(candidate => PathsEqual(candidate.FullPath, node.FullPath)))
+            foreach (var instance in scopeInstances.Where(candidate => PathsEqual(candidate.FullPath, node.FullPath)))
             {
                 instance.HistoricalRepair = entry.Item2;
                 if (entry.Item3 == null) continue;
@@ -128,7 +129,7 @@ public sealed partial class PdmAddin
         var paths = new HashSet<string>(planned.Select(item => item.Node.FullPath), StringComparer.OrdinalIgnoreCase);
         var required = new HashSet<string>(planned.SelectMany(item => EnumerateArchiveNodes(item.Node))
             .Select(node => node.FullPath), StringComparer.OrdinalIgnoreCase);
-        var unverified = BuildBatchOperationItems(tree).Where(item => required.Contains(item.Node.FullPath)
+        var unverified = BuildPreparedArchiveItems(tree).Where(item => required.Contains(item.Node.FullPath)
             && HistoricalReferenceRepair.Owner(item) != null && item.Node.HistoricalRepair == null).Select(item => item.Node.FileName).ToArray();
         if (unverified.Length > 0) throw new InvalidOperationException("历史遗漏引用尚未完成自动核对，尚未上传：" + string.Join("、", unverified));
         var pending = planned.SelectMany(item => EnumerateArchiveNodes(item.Node)).Where(node => node.HistoricalRepair != null

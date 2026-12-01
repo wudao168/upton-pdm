@@ -108,6 +108,18 @@ public static class ProductionTrackingEndpoints
             var (actor, role) = User(context);
             return Results.Ok(await service.CancelUnassignedDemandAsync(id, input, actor, role, ct));
         });
+        api.MapGet("/releases/{id:guid}/batch-control-actions", async (Guid id, HttpContext context,
+            ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.BatchControlActionsAsync(id, actor, role, ct));
+        });
+        api.MapPost("/releases/{id:guid}/batch-controls", async (Guid id, BatchProductionControl input,
+            HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.BatchControlsAsync(id, input, actor, role, ct));
+        });
         api.MapPost("/releases/{id:guid}/movements", async (Guid id, RecordProductionMovement input,
             HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
         {

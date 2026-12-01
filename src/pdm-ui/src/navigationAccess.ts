@@ -1,4 +1,4 @@
-export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'tasks' | 'admin'
+export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'design-tools' | 'tasks' | 'admin'
 type PermissionCheck = (permission: string) => boolean
 
 const productionOperations = ['production.assign', 'production.schedule', 'production.execute', 'production.inspect', 'production.issue', 'production.capacity.manage', 'production.drawing.manage', 'production.scan.manage']
@@ -51,6 +51,7 @@ export function canViewNavigation(key: NavigationKey | 'workspace', can: Permiss
       return can('standard-library.view')
     case 'stocked-materials': return can('stock.view')
     case 'program-templates': return can('program-template.view')
+    case 'design-tools': return can('design-tools.cycle-time.use')
     case 'materials': return can('material.view')
     case 'production-drawings':
       return ['tracking', 'capacity', 'drawings', 'execution', 'suppliers'].some(tab => canViewProductionTab(tab, can))

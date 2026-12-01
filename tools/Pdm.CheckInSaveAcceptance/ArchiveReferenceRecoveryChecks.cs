@@ -14,10 +14,14 @@ using System.Web.Script.Serialization;
 
 internal static partial class Program
 {
- static async Task ArchiveReferenceRecoveryScenario(string output)
+ static async Task ArchiveReferenceRecoveryScenario(string output, bool sharedSourcesOnly = false, bool rescanOnly = false)
  {
   Directory.CreateDirectory(output);
-  foreach(var mode in new[]{"original","library","identical","ambiguous","missing-batch","missing-source-node","missing-component","project","other-project","standard","unreadable-project","unsafe-package","changed-copy","nested","later-directory","rescan","removed","embedded","stored-import","cancel"})
+  var sharedSourceCases = new[] { "shared-local-source", "different-local-sources", "confirmed-local-sources" };
+  var remainingCases = new[]{"original","library","identical","ambiguous","missing-batch","missing-source-node","missing-component","project","other-project","standard","unreadable-project","unsafe-package","changed-copy","nested","later-directory","rescan","removed","embedded","stored-import","cancel"};
+  var cases = rescanOnly ? new[] { "rescan", "removed" }
+   : sharedSourcesOnly ? sharedSourceCases : sharedSourceCases.Concat(remainingCases);
+  foreach(var mode in cases)
   {
    var folder=Path.Combine(Path.GetFullPath(output),mode);Directory.CreateDirectory(folder);
    Type("PdmDocumentIdentityStore").GetMethod("ConfigureBrowserReadScope",Flags).Invoke(null,new object[]{Path.Combine(folder,"workspace")});
@@ -25,13 +29,28 @@ internal static partial class Program
    var library=Path.Combine(folder,"library");Directory.CreateDirectory(library);
    var nested=Path.Combine(library,"nested");Directory.CreateDirectory(nested);
    var owner=Path.Combine(source,mode=="stored-import"||mode=="missing-component"?"LHH.SLDASM":"BP1-直线滑轨HG30.SLDPRT");File.WriteAllText(owner,"original smart component; never changed");
-   var old=mode=="stored-import"?@"C:\Users\li.pw\AppData\Local\Temp\swx14872\IC~~\LHH.STEP.SLDASM":Path.Combine(folder,"old-profile","BP1-滑块HG.SLDPRT");
+   var confirmedScope = mode == "confirmed-local-sources";
+   var pairedSources = mode == "shared-local-source" || mode == "different-local-sources" || confirmedScope;
+   var old=mode=="stored-import"?@"C:\Users\li.pw\AppData\Local\Temp\swx14872\IC~~\LHH.STEP.SLDASM"
+    :Path.Combine(confirmedScope ? source : Path.Combine(folder, "old-profile"),pairedSources?"IMPORTED.STP":"BP1-滑块HG.SLDPRT");
    var needed=Path.Combine(nested,Path.GetFileName(old));var bytes=Encoding.UTF8.GetBytes("original associated component data");
+   var secondOwner = Path.Combine(source, "SECOND-OWNER.SLDPRT");
+   var secondSource = Path.Combine(folder, "another-profile", Path.GetFileName(old));
+   if (pairedSources)
+   {
+    File.WriteAllText(secondOwner, "second native owner");
+    Directory.CreateDirectory(Path.GetDirectoryName(old));
+    Directory.CreateDirectory(Path.GetDirectoryName(secondSource));
+    File.WriteAllBytes(old, bytes);
+    File.WriteAllBytes(secondSource, mode == "shared-local-source" ? bytes : Encoding.UTF8.GetBytes("different auxiliary bytes"));
+   }
    if(new[]{"library","identical","ambiguous","changed-copy","nested","later-directory","rescan","removed"}.Contains(mode))File.WriteAllBytes(needed,bytes);
    if(mode=="nested")File.WriteAllBytes(Path.Combine(nested,"SECOND.SLDPRT"),bytes);
    if(mode=="later-directory"){var later=Path.Combine(folder,"later","subfolder");Directory.CreateDirectory(later);File.WriteAllBytes(Path.Combine(later,"SECOND.SLDPRT"),bytes);}
    var virtualFile=Path.Combine(source,"INNER.SLDPRT");if(mode=="embedded")File.WriteAllBytes(virtualFile,bytes);
-   if(mode=="original"){Directory.CreateDirectory(Path.GetDirectoryName(old));File.WriteAllBytes(old,bytes);}
+   if(mode=="original"||mode=="rescan"||mode=="removed"){
+    Directory.CreateDirectory(Path.GetDirectoryName(old));File.WriteAllBytes(old,bytes);
+   }
    if(mode=="identical"||mode=="ambiguous"){
     var other=Path.Combine(library,"another");Directory.CreateDirectory(other);File.WriteAllBytes(Path.Combine(other,Path.GetFileName(old)),mode=="identical"?bytes:Encoding.UTF8.GetBytes("different source geometry"));
    }
@@ -73,6 +92,7 @@ internal static partial class Program
       case "GetSearchFolders":case "GetUserPreferenceStringListValue":return library;
       case "GetDocumentDependencies2":
        if(referenceRemoved)return new string[0];
+       if(pairedSources && (string)call.Args[0] == secondOwner) return new[] { "imported source", secondSource };
        if((string)call.Args[0]!=owner)return (mode=="nested"||mode=="later-directory")&&Path.GetFileName((string)call.Args[0])==Path.GetFileName(old)
         ?new[]{"nested source",Path.Combine(folder,mode=="later-directory"?"later":"absent","SECOND.SLDPRT")}:new string[0];
        if(changeDuringRescan)File.AppendAllText(owner," concurrent save");
@@ -100,7 +120,21 @@ internal static partial class Program
      var child=New("CadTreeNode");Set(child,"FullPath",old);Set(child,"FileName",Path.GetFileName(old));
      Set(child,"Role",Enum.Parse(Type("CadReferenceRole"),"ExternalFileDependency"));((IList)Get(node,"Children")).Add(child);
     }
-    var item=New("BatchOperationItem",node,0);var selection=Array.CreateInstance(Type("BatchOperationItem"),1);selection.SetValue(item,0);
+    var item=New("BatchOperationItem",node,0);
+    var selection=Array.CreateInstance(Type("BatchOperationItem"), pairedSources ? 2 : 1);
+    selection.SetValue(item,0);
+    object secondNode = null;
+    if (pairedSources)
+    {
+     secondNode = LinkedNode(source, Path.GetFileName(secondOwner), "Part");
+     selection.SetValue(New("BatchOperationItem", secondNode, 1), 1);
+    }
+    if (confirmedScope)
+    {
+     var confirmed = new HashSet<string>(new[] { owner, secondOwner }, StringComparer.OrdinalIgnoreCase);
+     Set(node, "ConfirmedArchivePaths", confirmed);
+     Set(secondNode, "ConfirmedArchivePaths", confirmed);
+    }
     var method=Type("PdmAddin").GetMethod("RecoverPdmReferencesAsync",Flags);
     using(var cancel=new CancellationTokenSource()){
      if(mode=="cancel")cancel.Cancel();
@@ -108,7 +142,48 @@ internal static partial class Program
      try{task=(Task)method.Invoke(plugin,new object[]{selection,project,cancel.Token});await task;result=task.GetType().GetProperty("Result").GetValue(task);}
      catch(Exception error){failure=error is TargetInvocationException invocation?invocation.InnerException:error;}
      void Check(bool condition,string text){if(!condition)throw new Exception(mode+"："+text+(failure==null?"":"；"+failure));Console.WriteLine("PASS: "+mode+"："+text);}
-     if(mode=="ambiguous"||mode=="missing-component"){
+     if (confirmedScope)
+     {
+      Check(failure == null, "两个已确认原生图档可以继续准备存档");
+      var actualPaths = ((IEnumerable)result).Cast<object>().Select(entry => (string)Get(Get(entry, "Node"), "FullPath")).ToArray();
+      var staged = actualPaths.Where(path => !path.Equals(owner, StringComparison.OrdinalIgnoreCase)
+          && !path.Equals(secondOwner, StringComparison.OrdinalIgnoreCase)).ToArray();
+      Check(staged.Length == 1 && File.ReadAllBytes(staged[0]).SequenceEqual(bytes),
+          "只暂存确认目录内精确引用的 STEP，同名异内容的套件外文件不进入清单");
+      var workspace = Path.Combine(folder, "workspace");
+      Check(Directory.GetFiles(workspace, "IMPORTED.STP", SearchOption.AllDirectories).Length == 1,
+          "辅助来源范围外的文件不被复制到受控工作区");
+      var warnings = (IList)Get(secondNode, "ReferenceWarnings");
+      Check(warnings.Cast<string>().Count(warning => warning.Contains(secondSource)
+          && warning.Contains("辅助引用位于已确认的源目录之外，未上传其内容")) == 1,
+          "所属图档保留一条含范围外原生保存路径的版本诊断");
+      Check(((IList)Get(secondNode, "Children")).Count == 0 && fileGets == 0,
+          "只提醒，不创建外部资源链接或向 PLM 取回同名候选");
+      Type("PdmAddin").GetMethod("ValidatePdmNativeDependencyPaths", Flags).Invoke(plugin, new[] { result, (object)CancellationToken.None });
+      var completed = (Task)Type("PdmAddin").GetMethod("CompletePdmCheckInDependenciesAsync", Flags)
+          .Invoke(plugin, new[] { result, (object)project, CancellationToken.None });
+      await completed;
+      var finalItems = (IEnumerable)completed.GetType().GetProperty("Result").GetValue(completed);
+      Check(finalItems.Cast<object>().Count() == 3 && ((IList)Get(secondNode, "Children")).Count == 0
+          && warnings.Cast<string>().Count(warning => warning.Contains(secondSource)) == 1,
+          "提交前两次引用检查继续保留诊断，不把包外同名文件重新加入");
+      Check(File.ReadAllText(secondSource) == "different auxiliary bytes"
+          && File.ReadAllBytes(old).SequenceEqual(bytes), "两份实际源文件内容均保持原样");
+     }
+     else if (pairedSources)
+     {
+      Check(failure == null, "分别读取两个原生图档保存的导入引用");
+      var resolve = Type("PdmAddin").GetMethod("TryGetRecoveredArchiveReference", Flags);
+      object[] firstLookup = { owner, old, null };
+      object[] secondLookup = { secondOwner, secondSource, null };
+      Check((bool)resolve.Invoke(plugin, firstLookup) && (bool)resolve.Invoke(plugin, secondLookup), "两条原引用分别保留所属图档与保存路径");
+      var same = mode == "shared-local-source";
+      Check(Equals(firstLookup[2], secondLookup[2]) == same, "同名同字节只暂存一次，同名不同字节继续独立");
+      Check(((IEnumerable)result).Cast<object>().Count() == (same ? 3 : 4), "待提交清单包含正确数量的辅助文件");
+      if (same)
+       Type("PdmAddin").GetMethod("ValidateBatchFileNames", Flags).Invoke(null, new[] { result });
+     }
+     else if(mode=="ambiguous"||mode=="missing-component"){
       Check(failure is InvalidOperationException,"未找到或多候选时在上传前停止");
       if(mode=="ambiguous")Check(failure.Message.Contains("不同内容"),"不从不同内容的同名文件中任选");
       if(mode=="missing-component")Check(((IList)Get(node,"ReferenceWarnings")).Count==0,"实际装配子件缺失不能伪装为旧来源提示");
@@ -156,14 +231,26 @@ internal static partial class Program
       if(mode=="rescan"||mode=="removed"){
        File.WriteAllText(owner,"legitimate normal owner save");referenceRemoved=mode=="removed";
        var fresh=New("CadTreeNode");Set(fresh,"FullPath",owner);Set(fresh,"FileName",Path.GetFileName(owner));Set(fresh,"Kind",Enum.Parse(Type("CadDocumentKind"),"Part"));
-       var restored=(IEnumerable)Type("PdmAddin").GetMethod("RestoreRecoveredArchiveReferences",Flags).Invoke(plugin,new[]{fresh,result});
+       var scopeRoot=fresh;
+       var inspectionRoots=Array.CreateInstance(Type("CadTreeNode"),0);
+       if(!referenceRemoved){
+        scopeRoot=LinkedNode(output,"RESCAN-ROOT.SLDASM","Assembly");
+        var omitted=LinkedNode(output,"NOT-SELECTED-PARENT.SLDASM","Assembly");
+        Set(omitted,"IsOutsideNativeFileScope",true);
+        ((IList)Get(scopeRoot,"Children")).Add(omitted);
+        ((IList)Get(omitted,"Children")).Add(fresh);
+        inspectionRoots=Array.CreateInstance(Type("CadTreeNode"),1);
+        inspectionRoots.SetValue(fresh,0);
+       }
+       var restored=(IEnumerable)Type("PdmAddin").GetMethod("RestoreRecoveredArchiveReferences",Flags)
+        .Invoke(plugin,new[]{scopeRoot,result,(object)inspectionRoots});
        Check(restored.Cast<object>().Count()==(referenceRemoved?1:2),"正常保存后复核范围，不误报补齐文件消失");
        Check(((IList)Get(fresh,"Children")).Count==(referenceRemoved?0:1),referenceRemoved?"删除关联后不继续收集旧依赖":"保留关联时恢复已校验的补齐依赖");
        if(!referenceRemoved){
         var getReference=Type("PdmAddin").GetMethod("TryGetRecoveredArchiveReference",Flags);
         Check((bool)getReference.Invoke(plugin,new object[]{owner,old,null}),"正常保存后更新基准，保留补齐目标校验");
         changeDuringRescan=true;
-        try{Type("PdmAddin").GetMethod("RestoreRecoveredArchiveReferences",Flags).Invoke(plugin,new[]{fresh,result});throw new Exception("重扫期间的写入未被拦截");}
+        try{Type("PdmAddin").GetMethod("RestoreRecoveredArchiveReferences",Flags).Invoke(plugin,new[]{scopeRoot,result,(object)inspectionRoots});throw new Exception("重扫期间的写入未被拦截");}
         catch(TargetInvocationException error)when(error.InnerException is InvalidOperationException){Check(true,"重扫期间主图档再次写入时停止，避免采信过期的引用列表");}
         Check(File.ReadAllText(owner).EndsWith(" concurrent save",StringComparison.Ordinal),"拦截后保留并发保存的新内容");
         File.WriteAllText(owner,"legitimate normal owner save");

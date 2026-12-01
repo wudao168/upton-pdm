@@ -21,6 +21,7 @@ export const mainNavigationGroups = [
     { key: 'standard-library', label: '标准物料', icon: Library, iconColor: '#30a46c' },
     { key: 'program-templates', label: '标准程序', icon: FileCode, iconColor: '#0090ff' },
     { key: 'materials', label: '料品管理', icon: Boxes, iconColor: '#d6409f' },
+    { key: 'design-tools', label: '设计工具', icon: Clock, iconColor: '#009688' },
   ] },
   { key: 'purchase', label: '总结', items: [
     { key: 'purchase-analysis', label: '采购分析', icon: LayoutDashboard, iconColor: '#009688' },

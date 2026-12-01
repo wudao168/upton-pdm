@@ -13,6 +13,16 @@ internal static class ArchiveMissingReferencePolicy
     private const string ToolboxWarningPrefix = ArchiveWarningPolicy.ToolboxReferenceWarningPrefix;
     private const string MissingReason = "引用文件缺失，未勾选，本次不上传";
     private const string ToolboxReason = ArchiveWarningPolicy.ToolboxReferenceWarningReason;
+    private const string OutsideAuxiliaryReason = "辅助引用位于已确认的源目录之外，未上传其内容";
+
+    internal static string OmittedAuxiliarySource(string warning)
+    {
+        if (warning == null || !warning.StartsWith(WarningPrefix, StringComparison.Ordinal)) return null;
+        var end = warning.IndexOf("；" + OutsideAuxiliaryReason + "；", WarningPrefix.Length, StringComparison.Ordinal);
+        if (end <= WarningPrefix.Length) return null;
+        var path = warning.Substring(WarningPrefix.Length, end - WarningPrefix.Length);
+        return Path.IsPathRooted(path) ? path : null;
+    }
     internal static IEnumerable<string> ArchivedMissingPaths(IEnumerable<string> warnings)
         => ReadArchivedMissingReferences(warnings).Select(reference => reference.Path);
 
@@ -109,14 +119,45 @@ internal static class ArchiveMissingReferencePolicy
     {
         if (reference.IsUnverifiedToolboxFallback || owner?.UnverifiedToolboxReferences.Contains(reference.FullPath) == true) return;
         if (owner?.ConfirmedArchivePaths == null || owner.ConfirmedArchivePaths.Contains(reference.FullPath)) return;
-        // Available auxiliary sources are copied with their selected native owner.
-        // This does not select unrelated native models or their design changes.
-        if (reference.IsImportedSourceFile && File.Exists(reference.FullPath)) return;
+        if (reference.IsImportedSourceFile)
+        {
+            if (!CanIncludeAuxiliarySource(owner, reference.FullPath)) RecordUnselected(owner, reference);
+            return;
+        }
         ArchiveWarningGate.Check("OutsideVault", owner.FileName + " → " + reference.FileName + "：引用未纳入本次勾选；请调整提交范围或联系管理员。");
+        RecordUnselected(owner, reference);
+    }
+
+    internal static bool CanIncludeAuxiliarySource(CadTreeNode owner, string source)
+    {
+        var confirmed = owner?.ConfirmedArchivePaths;
+        if (confirmed == null || confirmed.Contains(source)) return true;
+        if (!Path.IsPathRooted(source)) return false;
+
+        // Only folders of confirmed native files can contribute implicit auxiliary
+        // sources. A staged STEP must not create a new source root on a rescan.
+        bool IsInSourceDirectory(string native) => confirmed.Contains(native)
+            && new[] { ".SLDPRT", ".SLDASM", ".SLDDRW", ".SLDLFP" }.Contains(Path.GetExtension(native), StringComparer.OrdinalIgnoreCase)
+            && ManagedCadPaths.IsWithin(source, Path.GetDirectoryName(native));
+
+        return IsInSourceDirectory(owner.FullPath) || confirmed.Any(IsInSourceDirectory);
+    }
+
+    internal static void RecordUnselected(CadTreeNode owner, CadTreeNode reference)
+    {
         reference.IsOutsideNativeFileScope = true;
         foreach (var node in Walk(owner).Where(node => node != owner && string.Equals(node.FullPath, reference.FullPath, StringComparison.OrdinalIgnoreCase)))
             node.IsOutsideNativeFileScope = true;
-        Record(owner, reference.FullPath, "引用未纳入本次勾选，未上传其内容或修改");
+        var reason = reference.IsImportedSourceFile && !CanIncludeAuxiliarySource(owner, reference.FullPath)
+            ? OutsideAuxiliaryReason : "引用未纳入本次勾选，未上传其内容或修改";
+        Record(owner, reference.FullPath, reason,
+            structureAffected: !reference.IsImportedSourceFile);
+    }
+
+    internal static void OmitUnverifiedCopiedReference(CadTreeNode owner, CadTreeNode reference)
+    {
+        reference.IsOutsideNativeFileScope = true;
+        Record(owner, reference.FullPath, MissingReason + "；旧目录压缩零件与当前目录副本尚未确认一致，保留原引用证据");
     }
 
     internal static void WarnToolbox(CadTreeNode owner, CadTreeNode reference, IReadOnlyList<string> savedPaths)
@@ -168,12 +209,13 @@ internal static class ArchiveMissingReferencePolicy
         public override int GetHashCode() => StringComparer.OrdinalIgnoreCase.GetHashCode(SourcePath);
     }
 
-    private static void Record(CadTreeNode owner, string path, string reason, string warningPrefix = WarningPrefix)
+    private static void Record(CadTreeNode owner, string path, string reason, string warningPrefix = WarningPrefix,
+        bool structureAffected = true)
     {
         var prefix = warningPrefix + path + "；";
-        owner.StructureIndexPending = true;
+        owner.StructureIndexPending |= structureAffected;
         if (owner.ReferenceWarnings.Any(message => message.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) return;
-        var message = prefix + reason + "；原有关联保留，结构待补全";
+        var message = prefix + reason + (structureAffected ? "；原有关联保留，结构待补全" : "；原有关联保留");
         owner.ReferenceWarnings.Add(message);
         PluginDiagnosticLog.Record("引用提示", owner.FileName + "：" + message);
 

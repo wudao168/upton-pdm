@@ -155,6 +155,27 @@ internal static partial class Program
    var belowDir=Path.Combine(belowRoot,"View","QA","装配工作区",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(belowDir);
    var belowFile=Path.Combine(belowDir,"ROOT.SLDASM");File.WriteAllText(belowFile,"verified cached bytes",new UTF8Encoding(false));File.SetAttributes(belowFile,FileAttributes.ReadOnly);
    Record(belowRoot,belowDir,belowPackage,"working");
+   var registry=Type("CacheInstanceRegistry");
+   var enteredCommit=false;
+   var concurrentOperation=false;
+   var publishedDuringScan=false;
+   Func<bool> startDuringScan=()=>
+   {
+    if(!publishedDuringScan)
+     publishedDuringScan=Task.Run(()=>(bool)registry.GetMethod("TryPublish",Flags).Invoke(null,
+      new object[]{belowRoot,true,new[]{belowFile},Array.Empty<Guid>()})).GetAwaiter().GetResult();
+    return false;
+   };
+   Action<Action> startBeforeDelete=commit=>
+   {
+    enteredCommit=true;
+    concurrentOperation=true;
+    commit();
+   };
+   var interrupted=cleaner.GetMethod("CleanWithGate",Flags).Invoke(null,new object[]{belowRoot,Array.Empty<string>(),
+    Array.Empty<Guid>(),0L,false,new Func<bool>(()=>concurrentOperation),startDuringScan,startBeforeDelete});
+   Check(publishedDuringScan&&enteredCommit&&File.Exists(belowFile)&&(long)Get(interrupted,"FreedBytes")==0,
+    "候选扫描时其他操作可登记缓存保护，真正删除前检测到操作开始即保留文件");
    using(var held=new FileStream(belowFile,FileMode.Open,FileAccess.Read,FileShare.None))
    {
     var below=Clean(belowRoot,new string[0],new Guid[0],long.MaxValue,false);

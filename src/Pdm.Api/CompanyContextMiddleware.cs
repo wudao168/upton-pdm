@@ -30,7 +30,8 @@ public sealed class CompanyContextMiddleware(RequestDelegate next)
                 var permissions = await repository.GetUserPermissionsAsync(account.Username, account.Role, context.RequestAborted);
                 TenantContext.Set(new CurrentTenant(account.Id, company.ActiveCompanyId, company.PrimaryCompanyId, account.Username,
                     account.EffectiveRoleCode, company.CrossCompanyView, permissions, account.EffectiveRoleCodes)
-                    { Authorization = await repository.GetAuthorizationSettingsAsync(context.RequestAborted) });
+                    { UserDisplayName = account.DisplayName, Authorization = await repository.GetAuthorizationSettingsAsync(context.RequestAborted) });
+                await ArchiveBatchPayloadLimit.ApplyAsync(context, repository);
                 if (await AuthorizationResource.ProjectAsync(context, repository) is Guid projectId)
                 {
                     var resource = await AuthorizationPolicy.CreateContextAsync(repository, projectId, username, context.RequestAborted);

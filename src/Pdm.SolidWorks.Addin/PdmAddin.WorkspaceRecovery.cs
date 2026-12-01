@@ -50,8 +50,12 @@ public sealed partial class PdmAddin
         {
             const string editRecoveryManifest = "edit-recovery.json";
             var draftFiles = records.Where(entry => !string.IsNullOrWhiteSpace(entry.DraftPath) && File.Exists(entry.DraftPath))
-                .Select(entry => new { Source = entry.DraftPath, RelativePath = "drafts/" + entry.SessionId.ToString("N")
-                    + "-" + entry.DocumentId.ToString("N") + Path.GetExtension(entry.DraftPath) }).ToArray();
+                .Select((entry, index) => new
+                {
+                    Source = entry.DraftPath,
+                    RelativePath = "drafts/" + (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        + Path.GetExtension(entry.DraftPath)
+                }).ToArray();
             var editRecoveryPaths = draftFiles.Select(file => file.RelativePath).Append(editRecoveryManifest).ToArray();
             var result = controlledWorkspace.BackupWorkingConflicts(manifest, conflict, lifetime.Token, editRecoveryPaths);
             var drafts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

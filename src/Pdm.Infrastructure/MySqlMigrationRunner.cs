@@ -16,7 +16,9 @@ public sealed class MySqlMigrationRunner(IOptions<PdmDatabaseOptions> options, I
             return;
         }
 
-        await using var connection = new MySqlConnection(settings.ConnectionString);
+        // Embedded migrations use MySQL session variables for retry-safe conditional DDL.
+        var connectionString = new MySqlConnectionStringBuilder(settings.ConnectionString) { AllowUserVariables = true };
+        await using var connection = new MySqlConnection(connectionString.ConnectionString);
         await connection.OpenAsync(cancellationToken);
         // Even CREATE IF NOT EXISTS requests an exclusive metadata lock. Existing installations
         // only need to read this table; avoid blocking startup behind an unrelated open reader.

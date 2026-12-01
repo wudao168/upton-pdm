@@ -492,7 +492,8 @@ public sealed partial class PdmAddin
         var selectedModelPaths = new HashSet<string>(selectedForInspection.Select(item => item.Node.FullPath), StringComparer.OrdinalIgnoreCase);
         ValidateSavedModelConfigurations(EnumerateCadNodes(verified).Where(node => selectedModelPaths.Contains(node.FullPath)), token);
         ArchiveMissingReferencePolicy.Prepare(verified, inspectedNodes, confirmedSelection);
-        var inspectionRoots = ArchiveInspectionRoots(verified, selectedForInspection);
+        var inspectionRoots = ArchiveInspectionRoots(verified, BuildPreparedArchiveItems(verified)
+            .Where(item => verified.ConfirmedArchivePaths.Contains(item.Node.FullPath)).ToArray());
         stage("核对压缩组件及引用完整性");
         foreach (var scope in inspectionRoots)
         {
@@ -548,9 +549,9 @@ public sealed partial class PdmAddin
             }
         // Every actual drawing view remains a dependency, including models outside
         // the selected assembly. Otherwise the drawing cannot reopen independently.
-        selected = RestoreRecoveredArchiveReferences(verified, selected);
-        var aliases = ArchiveFileAliases.Normalize(verified);
-        var all = BuildBatchOperationItems(verified);
+        selected = RestoreRecoveredArchiveReferences(verified, selected, inspectionRoots);
+        var aliases = ArchiveFileAliases.NormalizeRoots(new[] { verified }.Concat(inspectionRoots));
+        var all = BuildPreparedArchiveItems(verified);
         bool MatchesSelection(BatchOperationItem candidate, BatchOperationItem original) =>
             PathsEqual(candidate.Node.FullPath, original.Node.FullPath)
             || locationAliases.TryGetValue(original.Node.FullPath, out var relocated) && PathsEqual(candidate.Node.FullPath, relocated)
@@ -607,9 +608,12 @@ public sealed partial class PdmAddin
     internal static IReadOnlyList<CadTreeNode> ArchiveInspectionRoots(CadTreeNode root, IReadOnlyList<BatchOperationItem> selected)
     {
         var items = DistinctBatchItems(selected);
-        if (items.Any(item => PathsEqual(item.Node.FullPath, root.FullPath))) return new[] { root };
-        return items.Where(item => !item.Ancestors.Any(ancestor => items.Any(parent =>
-                parent.Node.Kind == CadDocumentKind.Assembly && PathsEqual(parent.Node.FullPath, ancestor.FullPath))))
+        var rootSelected = items.Any(item => PathsEqual(item.Node.FullPath, root.FullPath));
+        if (rootSelected && root.ConfirmedArchivePaths == null) return new[] { root };
+        var selectedOwners = new HashSet<string>(items.Where(item => item.Node.Kind == CadDocumentKind.Assembly
+                || rootSelected && PathsEqual(item.Node.FullPath, root.FullPath))
+            .Select(item => item.Node.FullPath), StringComparer.OrdinalIgnoreCase);
+        return items.Where(item => !item.Ancestors.Any(ancestor => selectedOwners.Contains(ancestor.FullPath)))
             .Select(item => item.Node).ToArray();
     }
 

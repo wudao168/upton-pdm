@@ -15,6 +15,56 @@ using System.Web.Script.Serialization;
 
 internal static partial class Program
 {
+    static void DeepWorkingPathReplacementScenario(string output)
+    {
+        var root = Path.GetFullPath(output);
+        var leaf = "零件-SOURCE.SLDPRT";
+        var parent = Path.Combine(root, "working");
+        var directory = Path.Combine(parent, new string('深', 254 - parent.Length - leaf.Length - 2));
+        var path = Path.Combine(directory, leaf);
+        var sourceVersion = Path.Combine(root, "archive.SLDPRT");
+        var draft = Path.Combine(root, "draft.SLDPRT");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(path, "受控原版");
+        File.WriteAllText(sourceVersion, "受控原版");
+        File.WriteAllText(draft, "本地草稿");
+        if (path.Length != 254 || directory.Length >= 248)
+            throw new Exception("样本图档路径必须有效并接近原生路径上限。");
+        var journal = New("EditDraftJournal", Path.Combine(root, "journal"), "deep-working-path");
+        var entry = New("LocalEditDraft");
+        var version = Guid.NewGuid();
+        var baseHash = WorkingReuseHash(sourceVersion);
+        Set(entry, "DocumentId", Guid.NewGuid());
+        Set(entry, "SessionId", Guid.NewGuid());
+        Set(entry, "SourcePath", path);
+        Set(entry, "BaseVersionId", version);
+        Set(entry, "BaseSha256", baseHash);
+        Set(entry, "DiskSha256", baseHash);
+        Set(entry, "RestoreOnOpen", true);
+        Set(entry, "DraftPath", draft);
+        Set(entry, "DraftSha256", WorkingReuseHash(draft));
+        if (!(bool)DiscardCall(journal, "Restore", entry, path, (Guid?)version, baseHash)
+            || WorkingReuseHash(path) != WorkingReuseHash(draft)
+            || Directory.GetFiles(directory).Length != 1)
+            throw new Exception("深路径草稿未正确恢复或遗留临时文件。");
+
+        DiscardCall(journal, "MarkDiscarded", entry);
+        DiscardCall(journal, "RestoreDiscardedFile", entry, sourceVersion, baseHash);
+        var backup = (string)Get(entry, "DiscardBackupPath");
+        if (WorkingReuseHash(path) != baseHash || WorkingReuseHash(backup) != WorkingReuseHash(draft)
+            || (File.GetAttributes(path) & FileAttributes.ReadOnly) == 0 || Directory.GetFiles(directory).Length != 1)
+            throw new Exception("深路径放弃编辑未恢复原版、保留草稿备份和只读状态。");
+
+        File.SetAttributes(path, FileAttributes.Normal);
+        var temporary = Path.Combine(directory, "prep");
+        File.Copy(draft, temporary);
+        TreeCallStatic("EditDraftJournal", "ReplaceByRenaming", temporary, path, baseHash, WorkingReuseHash(draft));
+        if (WorkingReuseHash(path) != WorkingReuseHash(draft)
+            || Directory.GetFiles(directory).Count(candidate => candidate != path && WorkingReuseHash(candidate) == baseHash) != 1)
+            throw new Exception("同目录重命名未保留原版副本。");
+        Console.WriteLine("PASS: 254字符路径可恢复草稿、放弃编辑及同目录替换，保留原件校验值");
+    }
+
     static async Task DiscardWorkingPathScenario()
     {
         foreach(var mode in new[]{"missing-reference","unknown-existing-reference","deleted-working-file"})
@@ -290,7 +340,7 @@ internal static partial class Program
 
     sealed class DiscardDownloadHandler : HttpMessageHandler
     {
-        public bool Fail;public int Downloads,LimitedVersionReads;public object OperationManifest;public Action OnOperation;
+        public bool Fail;public int Downloads,LimitedVersionReads,FullVersionReads;public object OperationManifest;public Action OnOperation;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             if (OperationManifest == null && request.Method == HttpMethod.Get && request.RequestUri.AbsolutePath.EndsWith("/versions")
@@ -299,7 +349,7 @@ internal static partial class Program
             if(OperationManifest!=null&&!request.RequestUri.AbsolutePath.EndsWith("/file"))
             {
                 var path=request.RequestUri.AbsolutePath;object value;OnOperation?.Invoke();
-                if(path.EndsWith("/versions")){if(request.RequestUri.Query=="?take=1")LimitedVersionReads++;value=new[]{new{id=Get(OperationManifest,"RootVersionId")}};}
+                if(path.EndsWith("/versions")){if(request.RequestUri.Query=="?take=1")LimitedVersionReads++;else FullVersionReads++;value=new[]{new{id=Get(OperationManifest,"RootVersionId")}};}
                 else if(path.EndsWith("/discard-checkout"))value=new{id=Guid.Parse(path.Split('/')[3]),projectId=Get(OperationManifest,"ProjectId")};
                 else if(path.EndsWith("/open-manifest"))value=OperationManifest;
                 else throw new Exception("Unexpected discard operation request "+path);

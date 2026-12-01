@@ -23,6 +23,7 @@ import type { ProjectTab } from './components/ProjectWorkspaceHeader.vue'
 import SideNav from './components/SideNav.vue'
 import SystemVersionInfo from './components/SystemVersionInfo.vue'
 import { canViewNavigation, type NavigationKey } from './navigationAccess'
+import { cycleTimeDeletePermission, cycleTimeHistoryPermission, cycleTimeSavePermission } from './designTools/cycleTimeHistory'
 import QuickCommand from './components/QuickCommand.vue'
 import { currentMaterialSyncTasks } from './materialWorkflow'
 import SquareLoader from './components/SquareLoader.vue'
@@ -64,6 +65,7 @@ const ProcurementTracking = defineAsyncComponent(() => import('./components/Proc
 const ProductionWorkbench = defineAsyncComponent(() => import('./components/ProductionWorkbench.vue'))
 const SparePartWorkbench = defineAsyncComponent(() => import('./components/SparePartWorkbench.vue'))
 const PurchaseAnalysis = defineAsyncComponent(() => import('./components/PurchaseAnalysis.vue'))
+const DesignTools = defineAsyncComponent(() => import('./components/DesignTools.vue'))
 const AiAssistant = defineAsyncComponent(() => import('./components/AiAssistant.vue'))
 const QualityReviewWorkbench = defineAsyncComponent(() => import('./components/QualityReviewWorkbench.vue'))
 const ProjectRetrospective = defineAsyncComponent(() => import('./components/ProjectRetrospective.vue'))
@@ -154,7 +156,7 @@ const selectedWorkspaceLocalState = computed(() => workspace.selectedNode.value.
 const canNavigate = (key: ActiveView) => canViewNavigation(key, workspace.hasPermission)
 const canManageSystem = computed(() => canNavigate('admin'))
 const visibleNavigationKeys = computed(() => {
-  const keys: NavKey[] = ['project-center', 'ai-assistant', 'quality-review', 'work-hours', 'tasks', 'production-drawings', 'spare-parts', 'purchase-analysis', 'standard-library', 'program-templates', 'materials', 'admin']
+  const keys: NavKey[] = ['project-center', 'ai-assistant', 'quality-review', 'work-hours', 'tasks', 'production-drawings', 'spare-parts', 'purchase-analysis', 'standard-library', 'program-templates', 'materials', 'design-tools', 'admin']
   return [...(projectNavigationTabs.some(tab => canNavigate(tab.key)) ? ['project-workbench'] : []), ...keys.filter(canNavigate)]
 })
 const requestedPlanTaskId = ref<string>()
@@ -194,7 +196,7 @@ const requestedQualitySection = ref('quality')
 const requestedBomKind = ref<'Overview' | 'Source' | 'WearPart' | 'Release' | import('./types').BomKind>()
 const visitedViews = ref(new Set<ActiveView>())
 // 这些页面自行按当前账号读取数据，不依赖项目工作区的全局初始化。
-const independentViews = new Set<ActiveView>(['project-reports', 'ai-assistant', 'purchase-analysis', 'quality-review', 'spare-parts', 'work-hours', 'standard-library', 'stocked-materials', 'program-templates', 'production-drawings'])
+const independentViews = new Set<ActiveView>(['project-reports', 'ai-assistant', 'purchase-analysis', 'quality-review', 'spare-parts', 'work-hours', 'standard-library', 'stocked-materials', 'program-templates', 'production-drawings', 'design-tools'])
 const activePageReady = computed(() => workspace.ready.value || (workspace.authenticated.value && independentViews.has(activeView.value) && canNavigate(activeView.value)))
 watch(activeView, (view, previous) => {
   workspace.setProjectPageActive(view === 'workspace')
@@ -659,7 +661,7 @@ function readRememberedNavigation(): NavKey | null {
     const saved = ownPage
       ?? ([null, navigationContextKey.value].includes(owner)
         ? window.localStorage.getItem(activeNavigationMemoryKey) : null)
-    const pages: NavKey[] = ['project-center', 'ai-assistant', 'project-reports', 'project-workbench', 'project-calendar', 'projects', 'project-applications', 'production-drawings', 'spare-parts', 'purchase-analysis', 'quality-review', 'work-hours', 'tasks', 'materials', 'standard-library', 'stocked-materials', 'standard-structure', 'program-templates', 'admin']
+    const pages: NavKey[] = ['project-center', 'ai-assistant', 'project-reports', 'project-workbench', 'project-calendar', 'projects', 'project-applications', 'production-drawings', 'spare-parts', 'purchase-analysis', 'quality-review', 'work-hours', 'tasks', 'materials', 'standard-library', 'stocked-materials', 'standard-structure', 'program-templates', 'design-tools', 'admin']
     if (!pages.includes(saved as NavKey)) return null
     if (!canNavigate(saved as NavKey)) return null
     return saved as NavKey
@@ -766,7 +768,7 @@ async function handleNavigation(key: NavKey) {
     rememberNavigation(key)
   }
   if (key === 'projects') openProjectList()
-  if (key === 'production-drawings' || key === 'spare-parts' || key === 'purchase-analysis' || key === 'quality-review' || key === 'ai-assistant') {
+  if (key === 'production-drawings' || key === 'spare-parts' || key === 'purchase-analysis' || key === 'quality-review' || key === 'ai-assistant' || key === 'design-tools') {
     activeView.value = key
     rememberNavigation(key)
   }
@@ -1592,6 +1594,20 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         <div v-if="activeView === 'purchase-analysis' && canNavigate('purchase-analysis')" class="pdm-navigation-page" data-navigation-page="purchase-analysis">
           <PurchaseAnalysis :key="navigationContextKey" :token="workspace.getAccessToken()" />
         </div>
+        <div v-if="visitedViews.has('design-tools') && canNavigate('design-tools')" v-show="activeView === 'design-tools'" class="pdm-navigation-page" data-navigation-page="design-tools">
+          <DesignTools
+            :token="workspace.getAccessToken()"
+            :scope="navigationContextKey"
+            :author="workspace.currentUser.value"
+            :active="activeView === 'design-tools'"
+            :can-view-history="workspace.hasPermission(cycleTimeHistoryPermission)"
+            :can-save="workspace.hasPermission(cycleTimeSavePermission)"
+            :can-delete="workspace.hasPermission(cycleTimeDeletePermission)"
+            :company-name="companyName"
+            :projects="workspace.projects.value"
+            :customers="workspace.customers.value"
+          />
+        </div>
         <div v-if="activeView === 'quality-review' && canNavigate('quality-review')" class="pdm-navigation-page" data-navigation-page="quality-review">
           <QualityReviewWorkbench :show-company-review-entry="canOpenCompanyReview" :company-review-revision="qualityThemeRevision" @open-company-review="openCompanyReview" :key="navigationContextKey" :token="workspace.getAccessToken()" :company-id="workspace.activeCompanyId.value" @open-issue="openQualityIssue" @updated="workspace.refreshApprovalInbox()" />
         </div>
@@ -1871,5 +1887,5 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
 </style>
 
 <style>
-@media print { html:has([data-project-print-allowed="false"]) body { display: none !important; } }
+@media print { html:not(.pdm-cycle-time-printing):has([data-project-print-allowed="false"]) body { display: none !important; } }
 </style>

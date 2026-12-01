@@ -554,6 +554,32 @@ internal sealed partial class PdmApiClient : IDisposable
         return ids.ToArray();
     }
 
+    internal static IEnumerable<CadTreeNode> EnumerateArchiveNativeInventory(CadTreeNode root)
+    {
+        if (!root.NativeFileScopeVerified || root.NativeFileScopePaths?.Contains(root.FullPath) != true)
+            yield break;
+
+        var pending = new Stack<CadTreeNode>();
+        var visited = new HashSet<CadTreeNode>();
+        var inventoryIds = new HashSet<Guid>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            if (!visited.Add(node)) continue;
+            // Associated drawings consume model files. Their model links cannot add
+            // reverse or sibling dependencies to a model's native inventory.
+            if (node != root && node.Kind == CadDocumentKind.Drawing) continue;
+            foreach (var child in node.Children.Concat(node.ReferencedModels)) pending.Push(child);
+            if (node.IsOutsideNativeFileScope || node == root || node.Kind == CadDocumentKind.Drawing
+                || node.Status == CadReferenceStatus.Virtual || !node.DocumentId.HasValue || node.DocumentId == root.DocumentId
+                || !root.NativeFileScopePaths.Contains(node.FullPath)) continue;
+            if (root.Kind == CadDocumentKind.Drawing && root.ReferencedModels.Any(model => model.DocumentId == node.DocumentId))
+                continue;
+            if (inventoryIds.Add(node.DocumentId.Value)) yield return node;
+        }
+    }
+
     internal static ArchiveReferenceSnapshot CaptureArchiveSnapshot(CadTreeNode root, ICollection<string> plannedPaths)
     {
         // Capture on the SolidWorks thread, before an await can refresh the held tree.
@@ -566,24 +592,8 @@ internal sealed partial class PdmApiClient : IDisposable
             // File inventory and structure indexing have different completion states.
             // Keep exact, registered inventory files even when an occurrence cannot be indexed.
             var inventory = new List<object>();
-            var pendingNodes = new Stack<CadTreeNode>(); pendingNodes.Push(root);
-            var visitedNodes = new HashSet<CadTreeNode>();
-            var inventoryIds = new HashSet<Guid>();
-            while (pendingNodes.Count > 0)
+            foreach (var node in EnumerateArchiveNativeInventory(root))
             {
-                var node = pendingNodes.Pop();
-                if (!visitedNodes.Add(node)) continue;
-                // A model's associated drawings are consumers, not its native-file
-                // dependencies. Following their model links invents reverse/sibling
-                // assembly dependencies in multi-model drawings.
-                if (node != root && node.Kind == CadDocumentKind.Drawing) continue;
-                foreach (var child in node.Children.Concat(node.ReferencedModels)) pendingNodes.Push(child);
-                if (node.IsOutsideNativeFileScope || node == root || node.Kind == CadDocumentKind.Drawing || node.Status == CadReferenceStatus.Virtual
-                    || !node.DocumentId.HasValue || node.DocumentId == root.DocumentId
-                    || !root.NativeFileScopePaths.Contains(node.FullPath) || !inventoryIds.Add(node.DocumentId.Value)) continue;
-                // Drawing model associations already identify these files. A second
-                // inventory child would duplicate the same model relationship.
-                if (root.Kind == CadDocumentKind.Drawing && root.ReferencedModels.Any(model => model.DocumentId == node.DocumentId)) continue;
                 var entry = (Dictionary<string, object>)json.DeserializeObject(json.Serialize(ToRequestNode(node, false, plannedPaths)));
                 entry["children"] = Array.Empty<object>();
                 entry["role"] = (int)CadReferenceRole.ExternalFileDependency;

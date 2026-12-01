@@ -73,7 +73,12 @@ const deleteBlockedReason = computed(() => {
   if (draft.value?.assignments.some(assignment => assignment.templateKey === selected.value)) return '请先撤销该角色的指定授权。'
   return ''
 })
-const filteredTemplates = computed(() => draft.value?.templates.filter(t => matches(templateSearch.value, t.name)) ?? [])
+const roleNameOrder = new Intl.Collator('zh-CN-u-co-pinyin', { numeric: true, sensitivity: 'base' })
+const filteredTemplates = computed(() =>
+  (draft.value?.templates ?? [])
+    .filter(role => matches(templateSearch.value, role.name))
+    .sort((a, b) => roleNameOrder.compare(a.name.trim(), b.name.trim())),
+)
 const filteredUsers = computed(() => data.value?.users.filter(u => matches(userSearch.value, u.displayName, u.username)) ?? [])
 const filteredProjects = computed(() => data.value?.projects.filter(p => matches(projectSearch.value, p.code, p.name)) ?? [])
 const projectById = computed(() => new Map(data.value?.projects.map(project => [project.id, project])))

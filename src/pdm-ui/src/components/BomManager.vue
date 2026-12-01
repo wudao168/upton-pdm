@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { bomMaterialKey, readBomEntryOptions, saveBomEntryOptions } from '../bomEntryOptions'
+import type { BomEntryOptions, BomTreatmentField } from '../bomEntryOptions'
+import BomEntryOptionsEditor from './BomEntryOptionsEditor.vue'
 import { previousReleaseBaseline } from '../frozenBomChanges'
 import ColumnSettingsList from './ColumnSettingsList.vue'
 import { orderColumns, useColumnSettings } from '../columnSettings'
@@ -8,7 +11,6 @@ import { previewBomConfigurationQuantity, requestJson } from '../api'
 import type { BomConfigurationQuantityChange, BomQuantityDifference } from '../types'
 import SearchField from './SearchField.vue'
 import ObjectInspector from './ObjectInspector.vue'
-import MoreActions from './MoreActions.vue'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, download: projectDownload, export: projectExport } = useProjectCenterAccess()
 import { vQuantity } from '../quantityInput'
@@ -317,6 +319,62 @@ const batchValidation = ref('')
 const editingCell = ref<{ itemId: string; field: EditableBomField; initialValue: string | number | BomClassification } | null>(null)
 // The input owns keystrokes; only opening/committing an edit should render the BOM table.
 let inlineValue: string | number | BomClassification = ''
+const entryOptions = ref<BomEntryOptions>()
+const canManageEntryOptions = ref(false)
+const entryOptionsOpen = ref(false)
+const entryOptionsSaving = ref(false)
+const entryOptionsError = ref('')
+const materialRules = computed(() => new Map(entryOptions.value?.materialRules?.map(rule => [bomMaterialKey(rule.material), rule])))
+const materialNotes = computed(() => new Map([...materialRules.value].map(([name, rule]) => [name, rule.note])))
+function treatmentOptions(field: BomTreatmentField, material?: string): readonly string[] {
+  const preferred = materialRules.value.get(bomMaterialKey(material))?.[field]
+  return preferred?.length ? preferred : (entryOptions.value?.[field] ?? [])
+}
+
+watch([() => props.projectId, () => props.token, kind], async ([projectId, token, view], _, onCleanup) => {
+  entryOptions.value = undefined
+  canManageEntryOptions.value = false
+  entryOptionsOpen.value = false
+  if (!projectId || !token || view !== 'NonStandard') return
+
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const result = await readBomEntryOptions(projectId, token)
+    if (!active) return
+    entryOptions.value = result.options
+    canManageEntryOptions.value = result.canManage
+  } catch (error) {
+    if (active) console.warn('BOM属性候选项读取失败', error)
+  }
+}, { immediate: true })
+
+function openEntryOptions() {
+  if (!entryOptions.value || !canManageEntryOptions.value) return
+  entryOptionsError.value = ''
+  entryOptionsOpen.value = true
+}
+
+async function saveEntryOptions(options: BomEntryOptions) {
+  const { projectId, token } = props
+  if (!projectId || !token || !canManageEntryOptions.value || entryOptionsSaving.value) return
+  entryOptionsSaving.value = true
+  entryOptionsError.value = ''
+  try {
+    const saved = await saveBomEntryOptions(projectId, token, options)
+    if (projectId !== props.projectId || token !== props.token || kind.value !== 'NonStandard') return
+    entryOptions.value = saved
+    entryOptionsOpen.value = false
+    ElMessage.success('BOM属性候选项已保存')
+  } catch (error) {
+    if (projectId === props.projectId && token === props.token && entryOptionsOpen.value)
+      entryOptionsError.value = error instanceof Error && /[\u3400-\u9fff]/.test(error.message)
+        ? error.message : 'BOM属性候选项保存失败，请重试。'
+  } finally {
+    entryOptionsSaving.value = false
+  }
+}
+
 type InlineMaterialMatch = {
   status: 'pending' | 'duplicate' | 'failed'
   field: MaterialLookupField
@@ -4403,7 +4461,7 @@ function cancelInlineEdit() {
   editingCell.value = null
 }
 
-function commitInlineBrand(row: BomItem, value: string) {
+function commitInlineText(row: BomItem, value: string) {
   inlineValue = value
   void commitInlineEdit(row)
 }
@@ -4902,8 +4960,8 @@ async function submitBatchUpdate() {
         <small v-if="comparison.removed.length">已移除：{{ comparison.removed.map(item => item.drawingNumber || item.name).join('、') }}</small>
       </div>
     </div>
-    <div v-if="canSelectCurrentView || !isSourceView" class="pdm-bom-selection-toolbar pdm-toolbar" :style="!isSourceView && !isWearPartView && !releaseComparisonActive ? 'display: grid !important' : undefined" :class="{ 'is-release-comparison': releaseComparisonActive, 'is-category-bom': !isSourceView && !isWearPartView }">
-      <div v-if="!isWearPartView && !releaseComparisonActive" class="pdm-bom-selection-actions pdm-toolbar__group">
+    <div v-if="canSelectCurrentView || !isSourceView" class="pdm-bom-selection-toolbar pdm-toolbar" :style="!isWearPartView && !releaseComparisonActive ? 'display: grid !important' : undefined" :class="{ 'is-release-comparison': releaseComparisonActive, 'is-category-bom': !isWearPartView }">
+      <div v-if="!isWearPartView && !releaseComparisonActive" class="pdm-bom-selection-actions pdm-toolbar__group" role="group" aria-label="BOM操作" tabindex="0">
         <template v-if="canClassifySourceView">
           <button type="button" class="pdm-secondary-action" :disabled="pending || reclassifyPending || selectedIds.length === 0" title="已分类物料也可重新归类，并同步最新图档源属性" @click="classifySelected('Standard')">归标准件</button>
           <button type="button" class="pdm-secondary-action" :disabled="pending || reclassifyPending || selectedIds.length === 0" title="已分类物料也可重新归类，并同步最新图档源属性" @click="classifySelected('NonStandard')">归非标件</button>
@@ -4925,7 +4983,11 @@ async function submitBatchUpdate() {
         </template>
         <template v-if="isSourceView"><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" @click="addSelectedSpareParts">加入备件</button></template>
         <span v-if="canSelectSpareParts && sparePartMessage" role="status">{{ sparePartMessage }}</span>
-        <template v-if="!isSourceView"><template v-if="canEditCurrentView"><button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="deleteItems(selectedPersistedIds)">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button></template><div class="pdm-bom-operation-menu"><MoreActions><label v-if="kind === 'Standard' || kind === 'NonStandard' || kind === 'Electrical'" class="pdm-bom-multiplier-control" :title="'整套倍率：单套数量乘以此倍率得到发布总量，历史版本保留冻结值。' + (selectedVersion ? '版本冻结' : categoryVersions[0]?.isMultiplierOverridden ? '手动设置' : '项目默认')">
+        <template v-if="!isSourceView"><template v-if="canEditCurrentView"><button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="deleteItems(selectedPersistedIds)">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button></template>
+        <button v-if="kind === 'NonStandard' && canManageEntryOptions" type="button" class="pdm-secondary-action" :disabled="pending" @click="openEntryOptions">属性候选项</button>
+        <button v-if="canEditCurrentView" type="button" class="pdm-primary-action pdm-bom-save-action" :disabled="pending" @click="saveCurrentBom">{{ pending ? '保存中…' : '保存BOM' }}</button>
+        <button v-if="canManageCurrentRelease && !releaseComparisonActive" type="button" class="pdm-primary-action" @click="openReleaseDrawer()">发起发布</button>
+        <label v-if="kind === 'Standard' || kind === 'NonStandard' || kind === 'Electrical'" class="pdm-bom-multiplier-control" :title="'整套倍率：单套数量乘以此倍率得到发布总量，历史版本保留冻结值。' + (selectedVersion ? '版本冻结' : categoryVersions[0]?.isMultiplierOverridden ? '手动设置' : '项目默认')">
         <span>倍率</span><input ref="multiplierInput" class="pdm-bom-multiplier" type="number" min="1" max="1000" step="1" aria-label="BOM整套倍率" :value="selectedVersion?.wholeSetMultiplier ?? currentBomMultiplier" :readonly="!multiplierEditEnabled" :disabled="pending || !canOperateCurrentView || hasStagedEdits" :title="canOperateCurrentView ? multiplierEditEnabled ? '修改后离开输入框保存；按Esc取消' : '点击确认后修改整套倍率' : undefined" @click="requestMultiplierEdit" @keydown.enter.prevent="multiplierEditEnabled ? ($event.target as HTMLInputElement).blur() : requestMultiplierEdit()" @keydown.esc.stop.prevent="lockMultiplierEdit" @blur="lockMultiplierEdit" @change="saveMultiplier">
       </label><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button v-if="editable && !releaseComparisonActive" type="button" class="pdm-secondary-action" :class="{ 'is-reconcile-needed': reconciliationReminderCount > 0 }" aria-label="对比源数据" :title="reconcileActionTitle" :disabled="pending || reconciliationPreviewLoading" @click="requestGenerate">{{ reconciliationPreviewLoading ? '生成中…' : '对账源数据' }}</button><button type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id || latestPublishedPackage?.id)">{{ activeReleasePackages.length ? `处理审批 ${activeReleasePackages.length}` : '发布记录' }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))])">申请料号</button>
           <button v-if="hasRetainableSelection" type="button" class="pdm-secondary-action" :disabled="pending || !canRetainSelected" :title="!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : ''" @click="retainSelected">{{ selectedIds.length > 1 ? '批量确认保留' : '确认保留' }}</button>
@@ -4934,9 +4996,7 @@ async function submitBatchUpdate() {
           <button v-if="hasSelectedKitRows" type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="removeSelectedKitReferences">移除套件</button>
           <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="restoreSelectedFromSource" aria-label="恢复源数据">恢复所选源数据</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" @click="addSelectedSpareParts">加入备件</button><button type="button" class="pdm-secondary-action" v-if="projectExport" @click="openExportDialog(kind as BomKind)" title="导出XLSX">导出</button>
 <button v-if="canEditCurrentView && supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-inventory-action" :disabled="pending || !token || !projectId || !rows.length" title="扫描当前子项目完整BOM的库存相似型号，不受筛选和分页影响" @click="openInventoryRecommendations()">库存推荐</button>
-<button v-if="canEditCurrentView" type="button" class="pdm-secondary-action" :disabled="pending || u9BomReading || !selectedRows.length" @click="previewU9BomDifferences">{{ u9BomReading ? '读取U9…' : '按U9校正' }}</button></MoreActions>
-        <button v-if="canEditCurrentView" type="button" class="pdm-primary-action pdm-bom-save-action" :disabled="pending" @click="saveCurrentBom">{{ pending ? '保存中…' : '保存BOM' }}</button>
-        <button v-if="canManageCurrentRelease && !releaseComparisonActive" type="button" class="pdm-primary-action" @click="openReleaseDrawer()">发起发布</button></div>
+<button v-if="canEditCurrentView" type="button" class="pdm-secondary-action" :disabled="pending || u9BomReading || !selectedRows.length" @click="previewU9BomDifferences">{{ u9BomReading ? '读取U9…' : '按U9校正' }}</button>
         <span v-if="hasStagedEdits" class="pdm-bom-unsaved-count" role="status" aria-live="polite">未保存 {{ stagedEditCount }} 条物料</span>
         <button v-if="canEditCurrentView && hasStagedEdits" type="button" class="pdm-secondary-action pdm-bom-discard-action" :disabled="pending" @click="discardStagedEdits">撤销修改</button></template>
         <label v-if="isSourceView" class="pdm-bom-pending-filter"><input v-model="showPendingOnly" type="checkbox" aria-label="仅显示待处理"><span>仅显示待处理</span></label>
@@ -5110,26 +5170,32 @@ async function submitBatchUpdate() {
               <span v-else class="pdm-bom-cell-value" :title="row.remark">{{ displayValue(row.remark) }}</span>
             </td>
             <td v-if="column.key === 'brand'">
-              <BomBrandEditor v-if="isInlineEditing(row, 'brand')" :value="String(inlineValue)" :token="token" @commit="value => commitInlineBrand(row, value)" @cancel="cancelInlineEdit" />
+              <BomBrandEditor v-if="isInlineEditing(row, 'brand')" :value="String(inlineValue)" :token="token" @commit="value => commitInlineText(row, value)" @cancel="cancelInlineEdit" />
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.brand || '点击编辑品牌'" aria-label="编辑品牌" @click="beginInlineEdit(row, 'brand')">{{ displayValue(row.brand) }}</button>
               <BomBrandEditor v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" :value="row.brand ?? ''" :token="token" persistent label="品牌" @update="value => row.brand = value" @commit="value => commitDraftBrand(row, value)" />
               <span v-else class="pdm-bom-cell-value" :title="row.brand">{{ displayValue(row.brand) }}</span>
             </td>
             <td v-if="column.key === 'material'">
-              <input v-if="isInlineEditing(row, 'material')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑材质" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
+              <BomBrandEditor v-if="kind === 'NonStandard' && isInlineEditing(row, 'material')" :value="String(inlineValue)" :options="entryOptions?.material ?? []" :option-notes="materialNotes" label="内联编辑材质" @commit="value => commitInlineText(row, value)" @cancel="cancelInlineEdit" />
+              <input v-else-if="isInlineEditing(row, 'material')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑材质" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.material || '点击编辑材质'" aria-label="编辑材质" @click="beginInlineEdit(row, 'material')">{{ displayValue(row.material) }}</button>
+              <BomBrandEditor v-else-if="kind === 'NonStandard' && canEditCurrentView && !row._configurationChild" :value="row.material ?? ''" :options="entryOptions?.material ?? []" :option-notes="materialNotes" persistent label="材质" @update="value => row.material = value" @commit="value => row.material = value.trim()" />
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.material" aria-label="材质">
               <span v-else class="pdm-bom-cell-value" :title="row.material">{{ displayValue(row.material) }}</span>
             </td>
             <td v-if="column.key === 'surfaceTreatment'">
-              <input v-if="isInlineEditing(row, 'surfaceTreatment')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑表面处理" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
+              <BomBrandEditor v-if="kind === 'NonStandard' && isInlineEditing(row, 'surfaceTreatment')" :value="String(inlineValue)" :options="treatmentOptions('surfaceTreatment', row.material)" label="内联编辑表面处理" @commit="value => commitInlineText(row, value)" @cancel="cancelInlineEdit" />
+              <input v-else-if="isInlineEditing(row, 'surfaceTreatment')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑表面处理" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.surfaceTreatment || '点击编辑表面处理'" aria-label="编辑表面处理" @click="beginInlineEdit(row, 'surfaceTreatment')">{{ displayValue(row.surfaceTreatment) }}</button>
+              <BomBrandEditor v-else-if="kind === 'NonStandard' && canEditCurrentView && !row._configurationChild" :value="row.surfaceTreatment ?? ''" :options="treatmentOptions('surfaceTreatment', row.material)" persistent label="表面处理" @update="value => row.surfaceTreatment = value" @commit="value => row.surfaceTreatment = value.trim()" />
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.surfaceTreatment" aria-label="表面处理">
               <span v-else class="pdm-bom-cell-value" :title="row.surfaceTreatment">{{ displayValue(row.surfaceTreatment) }}</span>
             </td>
             <td v-if="column.key === 'heatTreatment'">
-              <input v-if="isInlineEditing(row, 'heatTreatment')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑热处理" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
+              <BomBrandEditor v-if="kind === 'NonStandard' && isInlineEditing(row, 'heatTreatment')" :value="String(inlineValue)" :options="treatmentOptions('heatTreatment', row.material)" label="内联编辑热处理" @commit="value => commitInlineText(row, value)" @cancel="cancelInlineEdit" />
+              <input v-else-if="isInlineEditing(row, 'heatTreatment')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑热处理" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.heatTreatment || '点击编辑热处理'" aria-label="编辑热处理" @click="beginInlineEdit(row, 'heatTreatment')">{{ displayValue(row.heatTreatment) }}</button>
+              <BomBrandEditor v-else-if="kind === 'NonStandard' && canEditCurrentView && !row._configurationChild" :value="row.heatTreatment ?? ''" :options="treatmentOptions('heatTreatment', row.material)" persistent label="热处理" @update="value => row.heatTreatment = value" @commit="value => row.heatTreatment = value.trim()" />
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.heatTreatment" aria-label="热处理">
               <span v-else class="pdm-bom-cell-value" :title="row.heatTreatment">{{ displayValue(row.heatTreatment) }}</span>
             </td>
@@ -5229,6 +5295,13 @@ async function submitBatchUpdate() {
     <el-dialog v-model="drawingPreviewOpen" :title="drawingPreviewTitle" width="90vw" top="5vh" append-to-body destroy-on-close @closed="clearDrawingPreview">
       <div style="margin-bottom:12px"><a v-if="drawingPreviewUrl && projectDownload" :href="drawingPreviewUrl" :download="drawingPreviewFileName" class="el-button el-button--primary">下载 PDF</a></div>
       <PdfDrawingViewer v-if="drawingPreviewOpen && drawingPreviewUrl" :url="drawingPreviewUrl" />
+    </el-dialog>
+    <el-dialog v-model="entryOptionsOpen" title="非标件BOM属性候选项" width="min(850px, calc(100vw - 32px))" append-to-body destroy-on-close :close-on-click-modal="false">
+      <BomEntryOptionsEditor v-if="entryOptionsOpen && entryOptions" :options="entryOptions" :saving="entryOptionsSaving" :error="entryOptionsError" @save="saveEntryOptions" />
+      <template #footer>
+        <button type="button" class="pdm-secondary-action" :disabled="entryOptionsSaving" @click="entryOptionsOpen = false">取消</button>
+        <button type="submit" form="bom-entry-options-form" data-pdm-primary :disabled="entryOptionsSaving">{{ entryOptionsSaving ? '保存中…' : '保存' }}</button>
+      </template>
     </el-dialog>
     <el-dialog v-model="bomColumnSettingsOpen" title="BOM列设置" width="520px" append-to-body>
       <p class="pdm-bom-column-settings-note">可按账号和BOM类型选择显示列并调整顺序，保存后在不同客户端自动恢复。非标件、易损件默认显示热处理，标准件、电气件默认隐藏。</p>
@@ -5553,7 +5626,7 @@ async function submitBatchUpdate() {
 @media(max-width:1200px){.pdm-bom-release-strip{flex-wrap:wrap}}
 .pdm-bom-release-picker-actions{display:flex;align-items:center;gap:8px;white-space:nowrap}
 .pdm-bom-release-picker-actions .pdm-bom-start-release-comparison{box-sizing:border-box;width:60px;min-width:60px;height:var(--pdm-button-default);padding:0 2px;font-size:12px}
-@media(max-width:1200px){.pdm-bom-selection-toolbar:not(.is-release-comparison){grid-template-columns:minmax(0,1fr)}.pdm-bom-selection-actions,.pdm-bom-version-picker{flex-wrap:wrap}}
+@media(max-width:1200px){.pdm-bom-selection-toolbar:not(.is-release-comparison){grid-template-columns:minmax(0,1fr)}.pdm-bom-version-picker{flex-wrap:wrap}}
 .pdm-bom-release-picker-content>header{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}.pdm-bom-release-picker-content small{display:block;color:var(--pdm-muted);font-size:11px;margin-top:4px}.pdm-bom-release-picker-options{max-height:320px;overflow:auto;margin-bottom:10px}.pdm-bom-release-picker-options>label{display:flex;gap:8px;align-items:center;padding:9px 5px;border-bottom:1px solid var(--pdm-border)}.pdm-bom-release-picker-options>label>span{min-width:0}.pdm-bom-release-picker-options strong{font-size:12px}.pdm-bom-release-picker-options input{accent-color:var(--pdm-theme-accent)}.pdm-bom-single-version-in-picker{margin-top:12px;border-top:1px solid var(--pdm-border);padding-top:8px}.pdm-bom-single-version-in-picker select{width:100%;margin-top:8px}.pdm-bom-selection-toolbar.is-release-comparison{display:flex;justify-content:flex-end}.pdm-bom-selection-toolbar .pdm-bom-version-picker .pdm-bom-release-picker-trigger{width:180px!important;min-width:180px!important;max-width:180px!important;flex:0 0 180px!important;white-space:nowrap!important;overflow:hidden;text-overflow:ellipsis;line-height:18px!important}.pdm-bom-release-picker-content{max-width:calc(100vw - 48px)}
 
 
@@ -5706,13 +5779,34 @@ async function submitBatchUpdate() {
 .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) > .pdm-bom-version-picker { grid-area: 1 / 2; }
 .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) > .pdm-bom-selection-actions {
   grid-area: 2 / 1 / 3 / -1;
-  flex-wrap: wrap;
+  min-width: 0;
+  overflow-x: auto;
+  padding-block: 3px;
 }
-.pdm-bom-operation-menu {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--pdm-control-gap);
+.pdm-bom-selection-actions:focus-visible {
+  outline: 2px solid var(--pdm-theme-accent);
+  outline-offset: -2px;
+}
+@layer pdm-button-sizing {
+  :root body .pdm-bom-selection-toolbar.is-category-bom > .pdm-bom-selection-actions {
+    flex-wrap: nowrap !important;
+  }
+  :root body .pdm-bom-selection-toolbar.is-category-bom > .pdm-bom-selection-actions > * {
+    flex-shrink: 0 !important;
+  }
+  :root body .pdm-bom-selection-actions > label.pdm-bom-multiplier-control {
+    flex: 0 0 auto;
+    width: auto;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+  }
+  :root body .pdm-bom-selection-actions > label.pdm-bom-multiplier-control > input.pdm-bom-multiplier {
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
 }
 :root body .pdm-bom-row-actions .pdm-bom-row-drag-handle {
   border: 0 !important;
@@ -5724,7 +5818,8 @@ async function submitBatchUpdate() {
   background: var(--pdm-theme-accent-soft) !important;
 }
 @media (max-width: 1100px) {
-  .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) { display: flex !important; padding-inline-end: 6px !important; }
+  .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) { grid-template-columns: minmax(0, 1fr); }
+  .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) > .pdm-bom-version-picker { grid-area: 3 / 1; }
 }
 
 .pdm-bom-release-strip > .pdm-bom-inline-baseline {

@@ -6,6 +6,89 @@ using System.Runtime.Remoting.Messaging;
 
 internal static partial class Program
 {
+ private static async System.Threading.Tasks.Task ActivatedWorkingEditScenario(string output)
+ {
+  var identity = Type("PdmDocumentIdentityStore");
+  var bindings = identity.GetField("bindingDirectory", Flags);
+  var resolver = identity.GetField("workspaceRootResolver", Flags);
+  var oldBindings = bindings.GetValue(null); var oldResolver = resolver.GetValue(null);
+  try
+  {
+   foreach (var mode in new[] { "active", "revoked", "expired", "wrong-copy", "version-changed", "native-busy", "other-window", "disk-readonly" })
+   {
+    var working = System.IO.Path.GetFullPath(System.IO.Path.Combine(output, mode));
+    var folder = System.IO.Directory.CreateDirectory(System.IO.Path.Combine(working, "View", "P700031-23")).FullName;
+    bindings.SetValue(null, System.IO.Path.Combine(working, "bindings"));
+    resolver.SetValue(null, new Func<string>(() => working));
+    var plug = New("PdmAddin");
+    var node = LinkedNode(folder, "拟检出装配.SLDASM", "Assembly");
+    var path = (string)Get(node, "FullPath");
+    var id = (Guid)Get(node, "DocumentId");
+    var project = Guid.NewGuid(); var version = Guid.NewGuid(); var now = DateTime.UtcNow;
+    var checkoutAt = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+    var owner = (Guid)Field(plug,"checkoutSessionId"); var hash = WorkingReuseHash(path);
+    void Bind(Guid requested) => identity.GetMethod("TryWriteControlledVersion", Flags).Invoke(null,
+     new object[] {path,id,project,requested,"W1",hash,new System.IO.FileInfo(path).Length});
+    Bind(version);
+    var draft = New("LocalEditDraft");
+    Set(draft,"DocumentId",id); Set(draft,"ProjectId",project); Set(draft,"SessionId",owner);
+    Set(draft,"SourcePath",mode=="wrong-copy"?System.IO.Path.Combine(working,"拟检出装配.SLDASM"):path);
+    Set(draft,"BaseVersionId",version); Set(draft,"BaseSha256",hash); Set(draft,"CheckedOutAt",checkoutAt);
+    ((System.Collections.IDictionary)Field(plug,"localEdits")).Add(id,draft);
+    if(mode=="disk-readonly")System.IO.File.SetAttributes(path,System.IO.FileAttributes.ReadOnly);
+    var type = Type("PdmAddin").GetField("application",Flags).FieldType;
+    var readOnly = true; var toggles = 0; var queries = 0; var stillActive = true;
+    var model = new Proxy(type.Assembly.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true), call =>
+    {
+     switch(call.MethodName)
+     {
+      case "GetPathName":return path;
+      case "IsOpenedReadOnly":return readOnly;
+      case "IsOpenedViewOnly":return false;
+      case "SetReadOnlyState":toggles++;readOnly=(bool)call.Args[0];return true;
+      default:throw new InvalidOperationException("Unexpected CAD mutation "+call.MethodName);
+     }
+    }).GetTransparentProxy();
+    var application = new Proxy(type,call =>
+    {
+     if(call.MethodName=="get_ActiveDoc") return stillActive?model:null;
+     if(call.MethodName=="GetRunningCommandInfo"){
+      return new System.Runtime.Remoting.Messaging.ReturnMessage(null,new object[]{mode=="native-busy"?42:0,"",mode=="native-busy"},3,call.LogicalCallContext,call);
+     }
+     throw new InvalidOperationException("Unexpected CAD application call "+call.MethodName);
+    }).GetTransparentProxy();
+    var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+    using var handler = new ReferenceRecoveryHandler(request =>
+    {
+     queries++;
+     if(request.Method.Method!="GET" || request.RequestUri.AbsolutePath!="/api/documents/"+id)
+      throw new InvalidOperationException("Activation must not obtain a new checkout.");
+     if(mode=="other-window")stillActive=false;
+     if(mode=="version-changed")Bind(Guid.NewGuid());
+     var card = new { id, projectId=project, checkedOutBy="tester", checkoutSessionId=mode=="revoked"?Guid.NewGuid():owner,
+      checkedOutAt=checkoutAt, checkoutLeaseExpiresAt=DateTime.UtcNow.AddMinutes(mode=="expired"?-5:5) };
+     return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+     {Content=new System.Net.Http.StringContent(json.Serialize(card),System.Text.Encoding.UTF8,"application/json")};
+    });
+    using var connection = new System.Net.Http.HttpClient(handler){BaseAddress=new Uri("http://checkout-fixture.invalid/")};
+    connection.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer","fixture");
+    using var client = (IDisposable)New("PdmApiClient","http://checkout-fixture.invalid/");
+    using var lifetime = new System.Threading.CancellationTokenSource();
+    SetField(client,"httpClient",connection);
+    SetField(plug,"apiClient",client); SetField(plug,"application",application);
+    SetField(plug,"lifetime",lifetime); SetField(plug,"authenticatedUsername","tester");
+    var restore = Type("PdmAddin").GetMethod("RestoreActivatedWorkingEditAsync",Flags);
+    await (System.Threading.Tasks.Task)restore.Invoke(plug,new[]{model,path,draft});
+    var authorized = mode=="active";
+    if(readOnly==authorized || toggles!=(authorized?1:0) || queries!=(mode=="wrong-copy"||mode=="disk-readonly"?0:1)
+     || WorkingReuseHash(path)!=hash)
+     throw new InvalidOperationException("活动窗口授权核对结果不符 "+mode+"；原生只读="+readOnly+"；切换次数="+toggles+"；查询次数="+queries);
+    Console.WriteLine("PASS: native edit window activation " + mode + ", authorization reads=" + queries);
+   }
+  }
+  finally { bindings.SetValue(null,oldBindings); resolver.SetValue(null,oldResolver); }
+ }
+
  static void OpenActivationIdentityScenario()
  {
   var failures=new List<string>();

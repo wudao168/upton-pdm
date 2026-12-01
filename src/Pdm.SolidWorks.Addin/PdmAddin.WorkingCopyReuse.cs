@@ -70,10 +70,13 @@ public sealed partial class PdmAddin
             throw new InvalidOperationException("上次放弃编辑后的本地恢复尚未完成。请先从PLM工作区打开最新版本完成恢复，再获取权限；原文件及草稿记录仍保留。");
 
         await apiClient.RefreshDocumentRulesAsync(lifetime.Token);
-        var latest = await apiClient.CreateControlledOpenManifestAsync(rootId, null, false, true, lifetime.Token, allowMissingComponents: true,
+        var manifestRequest = apiClient.CreateControlledOpenManifestAsync(rootId, null, false, true, lifetime.Token, allowMissingComponents: true,
             useLatestModelReferences: context.Value.UsesLatestModelReferences);
+        var relationsRequest = apiClient.GetDocumentRelationsAsync(projectId, lifetime.Token);
+        await Task.WhenAll(manifestRequest, relationsRequest);
+        var latest = await manifestRequest;
         var requestedIds = new HashSet<Guid>(selected.Where(item => item.Node.DocumentId.HasValue).Select(item => item.Node.DocumentId.Value));
-        var relations = FilterDrawingRelations(await apiClient.GetDocumentRelationsAsync(projectId, lifetime.Token), context.Key, true, requestedIds);
+        var relations = FilterDrawingRelations(await relationsRequest, context.Key, true, requestedIds);
         var requiredDrawings = new HashSet<Guid>(selected.Where(item => item.Node.Kind == CadDocumentKind.Drawing && item.Node.DocumentId.HasValue)
             .Select(item => item.Node.DocumentId.Value).Concat(relations.Where(relation => requestedIds.Contains(relation.ModelDocumentId)).Select(relation => relation.DrawingDocumentId)));
         await RefreshClosedConfirmedDrawingsAsync(context.Key, projectId, latest, requiredDrawings, lifetime.Token);

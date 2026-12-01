@@ -11,6 +11,25 @@ const fixture = (): api.AuthorizationDirectory => ({
 })
 describe('统一权限中心', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.mocked(api.getAuthorization).mockResolvedValue(fixture()) })
+  it('按角色名称拼音展示并保持筛选顺序', async () => {
+    const directory = fixture()
+    const role = directory.settings.templates[0]!
+    directory.settings.templates = ['系统管理员', '机械经理', '标准化主管', '标准化工程师']
+      .map((name, index) => ({ ...role, key: String(index), name }))
+    vi.mocked(api.getAuthorization).mockResolvedValue(directory)
+    const wrapper = mount(PermissionCenter, { props: { token: 'token', companyId: 'company' }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      const list = wrapper.get('[aria-label="角色列表"]')
+      const names = () => list.findAll('.authorization-pick > span').map(label => label.text())
+      expect(names()).toEqual(['标准化工程师', '标准化主管', '机械经理', '系统管理员'])
+      expect(list.get('[aria-pressed="true"]').text()).toBe('系统管理员')
+      await list.get('[aria-label="搜索角色"]').setValue('标准化')
+      expect(names()).toEqual(['标准化工程师', '标准化主管'])
+      expect(api.saveAuthorization).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
   it('撤销前置查看会同步撤销依赖操作，确认后保存', async () => {
     const wrapper = mount(PermissionCenter, { props: { token: 'token', companyId: 'company' }, global: { plugins: [ElementPlus] } })
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockImplementation(async () => 'confirm' as never)

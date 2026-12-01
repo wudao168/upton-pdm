@@ -46,7 +46,7 @@ internal static partial class Program
     var managedDeferred=mode.StartsWith("archived-managed-reference",StringComparison.Ordinal);
     var previousSession=mode.StartsWith("previous-session-",StringComparison.Ordinal);
     var archivedMissing=previousSession||mode.StartsWith("archived-suppressed-reference",StringComparison.Ordinal);
-    var retryUnlock=mode is "native-write-transient" or "previous-session-suppressed-reference";
+    var retryUnlock=mode=="native-write-transient"||mode.StartsWith("previous-session-suppressed-reference",StringComparison.Ordinal);
     Set(root,"Configuration","Default");Set(part,"Configuration","Default");Set(removed,"Configuration","Default");
     ((IList)Get(root,"Children")).Add(part);((IList)Get(root,"Children")).Add(removed);SetField(plugin,"currentTree",root);
     if(managedDeferred) ((IList)Get(root,"Children")).Add(part);
@@ -398,9 +398,9 @@ internal static partial class Program
       }
      }catch(Exception error){failure=error;}
      var ignoredDrawing=new[]{"new-drawing-no-receipt","source-modified-after-receipt","receipt-other-path","receipt-other-server","receipt-other-user"}.Contains(mode);
-     var blocked=new[]{"root-version-conflict","child-version-conflict","foreign-child-copy","unknown-component","component-configuration-change","race-after-checkout","foreign-lease","root-disk-change","reinsert-altered-file","reinsert-foreign-project","reinsert-old-version","reinsert-wrong-configuration","reinsert-root-race","archived-suppressed-reference-other-path","archived-suppressed-reference-resolved","archived-managed-reference-other-path","archived-managed-reference-extra-instance","archived-managed-reference-resolved"}.Contains(mode);
+     var blocked=new[]{"root-version-conflict","child-version-conflict","foreign-child-copy","unknown-component","component-configuration-change","race-after-checkout","foreign-lease","root-disk-change","reinsert-altered-file","reinsert-foreign-project","reinsert-old-version","reinsert-wrong-configuration","reinsert-root-race","archived-managed-reference-other-path","archived-managed-reference-extra-instance","archived-managed-reference-resolved"}.Contains(mode);
      blocked|=mode is "retain-child-unowned" or "retain-child-revoked";
-     if(nativeMissing!=null)blocked=mode!="stored-missing-unchanged-pair";
+     if(nativeMissing!=null)blocked=mode=="stored-missing-resolved";
      var nativeWriteFailure=mode is "native-write-revoked" or "native-write-blocked";
      var foreignCheckout=mode=="previous-session-foreign-owner";
      blocked|=nativeWriteFailure||previousSession&&!retryUnlock||mode=="reuse-load-version-conflict";
@@ -408,6 +408,14 @@ internal static partial class Program
      var acquisitionSucceeded=failure==null&&result;
      if(acquisitionSucceeded==blocked||!indexedOccurrence&&blocked&&failure==null)
        throw new Exception("装配体获取结果不符："+mode,failure);
+     if(mode.StartsWith("archived-suppressed-reference",StringComparison.Ordinal)||mode.StartsWith("previous-session-suppressed-reference",StringComparison.Ordinal))
+     {
+      var retainedManifest=((IDictionary)Field(plugin,"controlledOpenManifests"))[folder];
+      var diagnosed=((IEnumerable)Get(retainedManifest,"ReferenceIssues")).Cast<object>()
+       .Any(issue=>string.Equals((string)Get(issue,"OriginalPath"),oldReference,StringComparison.OrdinalIgnoreCase));
+      if(!diagnosed||handler.ArchivedDownloads!=0||File.Exists(oldReference))
+       throw new Exception("缺件必须保留诊断，仅继续本次范围内的获取，且无需另读历史原件："+mode);
+     }
      reuseLoad?.Verify();
      if(!blocked&&(handler.Checkouts!=1||unlocks!=(retryUnlock?2:1)||rootReadOnly||dirty!=initiallyDirty))throw new Exception("未原位获取或丢掉未保存修改："+mode);
      if(blocked&&!nativeWriteFailure&&(unlocks!=0||handler.Checkouts!=(mode=="race-after-checkout"||mode=="reinsert-root-race"||mode=="cold-occurrence-reference-race"||mode=="stored-missing-checkout-race"||mode=="retain-child-revoked"||foreignCheckout?1:0)))throw new Exception("冲突校验前已改变权限："+mode);
@@ -423,7 +431,13 @@ internal static partial class Program
      if((mode=="race-after-checkout"||mode=="cold-occurrence-reference-race"||mode=="stored-missing-checkout-race")&&((IDictionary)Field(plugin,"localEdits"))[rootId]==null)throw new Exception("获取后并发冲突丢掉恢复记录");
      foreach(var pair in before){if(WorkingReuseHash(pair.Key)!=pair.Value.Item1||pair.Key!=rootPath&&File.GetAttributes(pair.Key)!=pair.Value.Item2)throw new Exception("获取覆盖文件或解锁无关零件："+mode);}
      if(nativeMutations.Count!=0||handler.OtherWrites!=0)throw new Exception("获取执行了保存、开关窗口或升版："+mode);
-     if(nativeMissing!=null)nativeMissing.Verify(mode,handler.ArchivedDownloads,handler.Checkouts);
+     if(nativeMissing!=null)
+     {
+      var retainedManifest=((IDictionary)Field(plugin,"controlledOpenManifests"))[folder];
+      var diagnosed=((IEnumerable)Get(retainedManifest,"ReferenceIssues")).Cast<object>()
+       .Select(issue=>Get(issue,"OriginalPath") as string).Where(path=>path!=null).ToHashSet(StringComparer.OrdinalIgnoreCase);
+      nativeMissing.Verify(mode,directory,handler.ArchivedDownloads,handler.Checkouts,diagnosed);
+     }
      if(indexedOccurrence)
      {
       TreeCheck(rootReadOnly==blocked&&dirty==initiallyDirty,"获取结果与窗口可写状态或内存修改标记不符："+mode);

@@ -52,7 +52,7 @@ watch([() => props.projectId, () => props.token, () => props.active, () => props
 
 <template>
   <article class="pdm-panel project-release-change-overview" aria-label="发布详情" :aria-busy="pending">
-    <header>
+    <header class="pdm-overview-panel-heading">
       <span class="release-overview-icon"><PackageCheck :size="18" aria-hidden="true" /></span>
       <h2>发布详情</h2>
       <select v-model="category" aria-label="发布物料类别">
@@ -60,7 +60,7 @@ watch([() => props.projectId, () => props.token, () => props.active, () => props
       </select>
     </header>
     <div class="release-overview-content">
-      <div class="pdm-stat-card release-count" aria-label="增补／变更总次数">
+      <div class="pdm-stat-card pdm-stat-card--overview release-count" aria-label="增补／变更总次数">
         <span class="pdm-stat-card__label"><span class="pdm-stat-card__icon"><PackageCheck :size="15" aria-hidden="true" /></span>增补／变更次数</span>
         <strong aria-live="polite">{{ current?.count ?? '—' }}<small v-if="current">次</small></strong>
       </div>
@@ -88,10 +88,7 @@ watch([() => props.projectId, () => props.token, () => props.active, () => props
 
 <style scoped>
 .project-release-change-overview { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.project-release-change-overview > header {
-  min-height: 42px; flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
-  padding: 8px 13px; border-bottom: 1px solid var(--pdm-border-soft);
-}
+.project-release-change-overview > header { flex-wrap: wrap; }
 .release-overview-icon {
   display: grid; place-items: center; width: 30px; height: 30px; border-radius: 7px;
   color: var(--pdm-green); background: var(--pdm-green-soft);
@@ -101,8 +98,12 @@ watch([() => props.projectId, () => props.token, () => props.active, () => props
   margin-inline-start: auto; width: 105px; height: 28px; border-radius: 999px;
   border: 1px solid var(--pdm-container-border, var(--pdm-border));
 }
-.release-overview-content { min-height: 0; padding: 12px 13px 14px; overflow: auto; }
-.project-release-change-overview .release-count.pdm-stat-card { max-width: 260px; min-height: 0; }
+.release-overview-content {
+  container: overview-alerts / inline-size;
+  min-height: 0;
+  padding: 12px var(--pdm-content-inset) 18px;
+  overflow: auto;
+}
 .release-reasons { margin-top: 16px; }
 .release-reason-chart { display: grid; gap: 8px; list-style: none; padding: 0; margin: 8px 0 0; }
 .release-reason-chart li {

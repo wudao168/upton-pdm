@@ -20,6 +20,104 @@ internal static partial class Program
             catch (Exception error) { errors.Add(mode + ": " + error); }
         }
         if (errors.Count != 0) throw new InvalidOperationException(string.Join("\n", errors));
+        RelocatedDrawingDiscoveryScenario(Path.Combine(output, "relocated-drawing-discovery"));
+        SuppressedRelocatedDrawingScenario(Path.Combine(output, "suppressed-relocated-drawing"));
+    }
+
+    private static void RelocatedDrawingDiscoveryScenario(string work)
+    {
+        var current = Directory.CreateDirectory(Path.Combine(work, "current")).FullName;
+        var previous = Directory.CreateDirectory(Path.Combine(work, "old")).FullName;
+        var model = LinkedNode(current, "MODEL.SLDPRT", "Part");
+        var modelPath = (string)Get(model, "FullPath");
+        var previousModel = Path.Combine(previous, "MODEL.SLDPRT");
+        File.Copy(modelPath, previousModel, true);
+        var oldDrawing = LinkedNode(previous, "MODEL.SLDDRW", "Drawing");
+        Set(oldDrawing, "DocumentId", null);
+        var oldPath = (string)Get(oldDrawing, "FullPath");
+        var selectedCopy = Path.Combine(current, "MODEL.SLDDRW");
+        File.WriteAllText(selectedCopy, "current drawing with different contents");
+        var oldHash = WorkingReuseHash(oldPath);
+        var currentHash = WorkingReuseHash(selectedCopy);
+        var children = (IList)Get(model, "Children");
+        children.Add(oldDrawing);
+        var appType = Type("PdmAddin").GetField("application", Flags).FieldType;
+        var reference = Path.Combine(work, "unrelated", "MODEL.SLDPRT");
+        var app = new Proxy(appType, call =>
+        {
+            if (call.MethodName == "GetType") return appType;
+            if (call.MethodName == "GetOpenDocumentByName") return null;
+            if (call.MethodName == "GetCurrentWorkingDirectory") return current;
+            if (call.MethodName == "SetCurrentWorkingDirectory") return true;
+            if (call.MethodName == "GetDocumentDependencies2") return new[] { "MODEL.SLDPRT", reference };
+            throw new Exception("Unexpected native call: " + call.MethodName);
+        }).GetTransparentProxy();
+        var scanner = New("SolidWorksReferenceTreeScanner", app);
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [previousModel] = modelPath };
+        var nodeType = Type("CadTreeNode");
+        var omittedModels = Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(nodeType, nodeType));
+        DiscardCall(scanner, "ReconcileRelocatedArchiveDrawings", model, aliases, omittedModels);
+        if (!children.Contains(oldDrawing) || aliases.ContainsKey(oldPath))
+            throw new Exception("A drawing of an unrelated same-name model displaced the discovered drawing.");
+
+        reference = previousModel;
+        scanner = New("SolidWorksReferenceTreeScanner", app);
+        DiscardCall(scanner, "ReconcileRelocatedArchiveDrawings", model, aliases, omittedModels);
+        if (children.Count != 1 || (string)Get(children[0], "FullPath") != selectedCopy || aliases[oldPath] != selectedCopy
+            || oldHash == currentHash || WorkingReuseHash(oldPath) != oldHash || WorkingReuseHash(selectedCopy) != currentHash)
+            throw new Exception("Archive did not prefer the independently verified current drawing while retaining both originals.");
+        Console.WriteLine("PASS: 首存采用已核对关联的当前目录配套工程图，两份同名工程图内容均保留。");
+    }
+
+    private static void SuppressedRelocatedDrawingScenario(string work)
+    {
+        var current = Directory.CreateDirectory(Path.Combine(work, "current")).FullName;
+        var previous = Directory.CreateDirectory(Path.Combine(work, "old")).FullName;
+        var root = LinkedNode(current, "ROOT.SLDASM", "Assembly");
+        var rootChildren = (IList)Get(root, "Children");
+        var model = LinkedNode(previous, "CLAMP.SLDPRT", "Part");
+        var oldModelPath = (string)Get(model, "FullPath");
+        var oldDrawing = LinkedNode(previous, "CLAMP.SLDDRW", "Drawing");
+        var oldDrawingPath = (string)Get(oldDrawing, "FullPath");
+        Set(model, "DocumentId", null);
+        Set(model, "SourceReferencePath", oldModelPath);
+        Set(model, "Status", Enum.Parse(Type("CadReferenceStatus"), "Suppressed"));
+        Set(model, "IsSuppressed", true);
+        Set(oldDrawing, "DocumentId", null);
+        ((IList)Get(model, "Children")).Add(oldDrawing);
+        rootChildren.Add(model);
+        var localModel = Path.Combine(current, "CLAMP.SLDPRT");
+        var localDrawing = Path.Combine(current, "CLAMP.SLDDRW");
+        File.WriteAllText(localModel, "current model with different bytes");
+        File.WriteAllText(localDrawing, "current native drawing package");
+        var appType = Type("PdmAddin").GetField("application", Flags).FieldType;
+        var app = new Proxy(appType, call =>
+        {
+            switch (call.MethodName)
+            {
+                case "GetType": return appType;
+                case "GetRunningCommandInfo":
+                    call.Args[0] = 0; call.Args[1] = string.Empty; call.Args[2] = false; return true;
+                case "GetDocuments":
+                case "GetOpenDocumentByName": return null;
+                case "GetCurrentWorkingDirectory": return current;
+                case "SetCurrentWorkingDirectory": return true;
+                case "GetDocumentDependencies2": return new[] { "CLAMP.SLDPRT", oldModelPath };
+                default: throw new InvalidOperationException("Unexpected native call: " + call.MethodName);
+            }
+        }).GetTransparentProxy();
+        var addin = New("PdmAddin");
+        SetField(addin, "application", app);
+        var aliases = (IDictionary)DiscardCall(addin, "ResolveArchiveFileLocations", root);
+        var selected = ((IEnumerable)Type("PdmAddin").GetMethod("BuildBatchOperationItems", Flags).Invoke(null, new[] { root }))
+            .Cast<object>().Select(item => (string)Get(Get(item, "Node"), "FullPath")).ToArray();
+        var retainedDrawing = rootChildren.Cast<object>().Single(child => (string)Get(child, "FullPath") == localDrawing);
+        if (!Equals(Get(model, "IsOutsideNativeFileScope"), true)
+            || !Equals(Get(retainedDrawing, "StructureIndexPending"), true)
+            || aliases.Contains(oldModelPath) || !Equals(aliases[oldDrawingPath], localDrawing)
+            || !selected.Contains(localDrawing) || selected.Contains(oldDrawingPath) || selected.Contains(oldModelPath) || selected.Contains(localModel))
+            throw new InvalidOperationException("Expected the verified local drawing without assuming a model version or including old source files.");
+        Console.WriteLine("PASS: 未加载的同名压缩件只记录来源诊断，已核实的当前配图保留原视图和待补关联。");
     }
 
     static void CheckDrawingBatchSources(string work, string mode)

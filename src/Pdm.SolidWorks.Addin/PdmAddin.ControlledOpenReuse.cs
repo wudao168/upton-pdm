@@ -11,13 +11,21 @@ public sealed partial class PdmAddin
 {
     private string blockedControlledOpenMessage;
 
-    private KeyValuePair<string, ControlledOpenManifestDto> FindControlledDrawingContext(string fullPath)
+    private KeyValuePair<string, ControlledOpenManifestDto> FindControlledDocumentContext(string fullPath)
         => controlledOpenManifests.FirstOrDefault(pair => pair.Value.Files.Any(file =>
             PathsEqual(fullPath, ControlledReferenceMaterializer.ManifestPath(pair.Key, file))));
 
+    private ControlledReferenceSearchScope BeginControlledArchiveRead(string path)
+    {
+        var context = FindControlledDocumentContext(path);
+        if (context.Value == null) return null;
+        var root = ManagedCadPaths.Resolve(context.Key, context.Value.RootRelativePath);
+        return new ControlledReferenceSearchScope(application, root, context.Value);
+    }
+
     private IModelDoc2 OpenControlledArchiveDrawing(string fullPath, bool readOnly)
     {
-        var context = FindControlledDrawingContext(fullPath);
+        var context = FindControlledDocumentContext(fullPath);
         if (context.Value != null)
             return OpenControlledReadOnlyDocumentCore(fullPath, ToSolidWorksDocumentType(CadDocumentKind.Drawing),
                 string.Empty, context.Value, true, true);

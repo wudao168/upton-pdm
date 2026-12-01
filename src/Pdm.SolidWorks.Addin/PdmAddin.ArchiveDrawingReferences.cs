@@ -46,7 +46,7 @@ public sealed partial class PdmAddin
         opened = loaded == null;
         if (plan.NewReferences == null || plan.NewReferences.Count == 0)
             return loaded ?? OpenDrawingForArchive(path);
-        var context = FindControlledDrawingContext(path);
+        var context = FindControlledDocumentContext(path);
         if (context.Value == null) return loaded ?? OpenDrawingForArchive(path);
         var scope = CreateArchiveDrawingManifest(context.Key, context.Value, drawing, plan, projectId);
         if (loaded == null)

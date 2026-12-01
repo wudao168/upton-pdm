@@ -101,76 +101,102 @@ internal static class ControlledCacheMaintenance
 
     private static ControlledCacheUsage InspectCore(string root, IReadOnlyCollection<string> protectedPaths, IReadOnlyCollection<Guid> checkedOut, bool inspectReclaimable)
     {
-        lock (Sync)
+        var usage = new ControlledCacheUsage { ReclaimableBytesKnown = inspectReclaimable };
+        foreach (var storageRoot in MaintenanceRoots(root))
         {
-            var usage = new ControlledCacheUsage { ReclaimableBytesKnown = inspectReclaimable };
-            foreach (var storageRoot in MaintenanceRoots(root))
+            var entries = Entries(storageRoot);
+            foreach (var directory in Directories(storageRoot, entries))
             {
-                foreach (var directory in Directories(storageRoot))
+                try { usage.UsedBytes += Files(directory, storageRoot).Sum(path => new FileInfo(path).Length); }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { usage.SkippedItems++; }
+            }
+            usage.ManagedItems += entries.Length;
+            if (!inspectReclaimable) continue;
+            foreach (var entry in entries)
+            {
+                try
                 {
-                    try { usage.UsedBytes += Files(directory, storageRoot).Sum(path => new FileInfo(path).Length); }
-                    catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { usage.SkippedItems++; }
-                }
-                foreach (var entry in Entries(storageRoot))
-                {
-                    usage.ManagedItems++;
-                    // Automatic capacity checks only need file lengths. Candidates
-                    // actually removed still receive full content verification.
-                    if (!inspectReclaimable) continue;
                     if (CanRemove(storageRoot, entry, protectedPaths, checkedOut))
                         usage.ReclaimableBytes += Files(entry.Directory, storageRoot).Sum(path => new FileInfo(path).Length);
                     else usage.SkippedItems++;
                 }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { usage.SkippedItems++; }
             }
-            return usage;
         }
+        return usage;
     }
     internal static ControlledCacheUsage Clean(string root, IReadOnlyCollection<string> protectedPaths,
         IReadOnlyCollection<Guid> checkedOut, long limitBytes, bool manual, Func<bool> isBusy)
+        => CleanWithGate(root, protectedPaths, checkedOut, limitBytes, manual, isBusy, isBusy,
+            commit => CacheInstanceRegistry.WithGate(root, () => { commit(); return true; }));
+
+    internal static ControlledCacheUsage CleanWithGate(string root, IReadOnlyCollection<string> protectedPaths,
+        IReadOnlyCollection<Guid> checkedOut, long limitBytes, bool manual, Func<bool> isBusy,
+        Func<bool> localOperationStarted, Action<Action> underGate)
     {
-        lock (Sync)
+        if (isBusy == null || isBusy()) throw new InvalidOperationException("当前有图档操作正在进行，暂不清理缓存。请待操作完成后重试。");
+        var entries = MaintenanceRoots(root).SelectMany(storageRoot => Entries(storageRoot)
+            .Select(entry => (StorageRoot: storageRoot, Entry: entry))).OrderBy(item => item.Entry.LastUsedUtc).ToArray();
+        var usage = InspectCore(root, protectedPaths, checkedOut, false);
+        long freed = 0;
+        int occupied = 0;
+        foreach (var (storageRoot, entry) in entries)
         {
-            if (isBusy == null || isBusy()) throw new InvalidOperationException("当前有图档操作正在进行，暂不清理缓存。请待操作完成后重试。");
-            var entries = MaintenanceRoots(root).SelectMany(storageRoot => Entries(storageRoot)
-                .Select(entry => (StorageRoot: storageRoot, Entry: entry))).OrderBy(item => item.Entry.LastUsedUtc).ToArray();
-            var usage = InspectCore(root, protectedPaths, checkedOut, manual); long freed = 0; int occupied = 0;
-            foreach (var (storageRoot, entry) in entries)
+            if (isBusy()) break;
+            var obsolete = entry.Kind == "snapshot" && entries.Any(other => other.Entry.Kind == "working"
+                && other.Entry.Manifest.ProjectId == entry.Manifest.ProjectId
+                && other.Entry.Manifest.RootDocumentId == entry.Manifest.RootDocumentId);
+            if (!manual && !obsolete && usage.UsedBytes - freed <= limitBytes) continue;
+            if (!CanRemove(storageRoot, entry, protectedPaths, checkedOut, abort: localOperationStarted)) continue;
+            try { underGate(Commit); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
             {
-                if (isBusy()) break;
-                var obsolete = entry.Kind == "snapshot" && entries.Any(other => other.Entry.Kind == "working"
-                    && other.Entry.Manifest.ProjectId == entry.Manifest.ProjectId
-                    && other.Entry.Manifest.RootDocumentId == entry.Manifest.RootDocumentId);
-                if (!manual && !obsolete && usage.UsedBytes - freed <= limitBytes) continue;
-                if (!CanRemove(storageRoot, entry, protectedPaths, checkedOut)) continue;
-                var handles = new List<FileStream>();
-                try
-                {
-                    var paths = Files(entry.Directory, storageRoot).ToArray();
-                    // Hold every main stream against concurrent CAD loading/writing until removal.
-                    foreach (var path in paths) handles.Add(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Delete));
-                    if (isBusy() || !CanRemove(storageRoot, entry, protectedPaths, checkedOut, handles)) continue;
-                    foreach (var path in paths)
-                    {
-                        Ordinary(path, storageRoot); var length = new FileInfo(path).Length;
-                        File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly);
-                        try { File.Delete(path); freed += length; }
-                        catch { if (File.Exists(path)) File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly); throw; }
-                    }
-                    foreach (var handle in handles) handle.Dispose(); handles.Clear();
-                    RemoveEmpty(entry.Directory, storageRoot);
-                    File.Delete(Path.Combine(IndexRoot(storageRoot), Key(entry.Directory) + ".json"));
-                }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                { occupied++; PluginDiagnosticLog.Record("安全清理缓存", "占用或归属变化，停止处理该副本：" + error); }
-                finally { foreach (var handle in handles) handle.Dispose(); }
+                occupied++;
+                PluginDiagnosticLog.Record("安全清理缓存", "占用或归属变化，停止处理该副本：" + error);
             }
-            var result = freed == 0 && !manual ? usage : InspectCore(root, protectedPaths, checkedOut, manual);
-            result.FreedBytes = freed; result.SkippedItems += occupied;
-            return result;
+
+            void Commit()
+            {
+                lock (Sync)
+                {
+                    // Refresh the index and process protection before taking any exclusive handles.
+                    var indexPath = Path.Combine(IndexRoot(storageRoot), Key(entry.Directory) + ".json");
+                    if (isBusy()) return;
+                    var current = ReadEntry(storageRoot, indexPath);
+                    if (current == null || current.LastUsedUtc != entry.LastUsedUtc
+                        || current.Kind != entry.Kind || current.Manifest.Id != entry.Manifest.Id) return;
+                    var handles = new List<FileStream>();
+                    try
+                    {
+                        var paths = Files(current.Directory, storageRoot).ToArray();
+                        foreach (var path in paths)
+                        {
+                            if (localOperationStarted()) return;
+                            handles.Add(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Delete));
+                        }
+                        if (!CanRemove(storageRoot, current, protectedPaths, checkedOut, handles, localOperationStarted) || isBusy()) return;
+                        foreach (var path in paths)
+                        {
+                            Ordinary(path, storageRoot); var length = new FileInfo(path).Length;
+                            File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly);
+                            try { File.Delete(path); freed += length; }
+                            catch { if (File.Exists(path)) File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly); throw; }
+                        }
+                        foreach (var handle in handles) handle.Dispose();
+                        handles.Clear();
+                        RemoveEmpty(current.Directory, storageRoot);
+                        File.Delete(indexPath);
+                    }
+                    finally { foreach (var handle in handles) handle.Dispose(); }
+                }
+            }
         }
+        var result = freed == 0 && !manual ? usage : InspectCore(root, protectedPaths, checkedOut, manual);
+        result.FreedBytes = freed; result.SkippedItems += occupied;
+        return result;
     }
     private static bool CanRemove(string root, ControlledCacheEntry entry, IReadOnlyCollection<string> protectedPaths,
-        IReadOnlyCollection<Guid> checkedOut, List<FileStream> held = null)
+        IReadOnlyCollection<Guid> checkedOut, List<FileStream> held = null, Func<bool> abort = null)
     {
         try
         {
@@ -181,6 +207,7 @@ internal static class ControlledCacheMaintenance
             if (paths.Length != expected.Count || paths.Any(path => !expected.ContainsKey(path))) return false;
             foreach (var path in paths)
             {
+                if (abort?.Invoke() == true) return false;
                 var file = expected[path];
                 if ((checkedOut ?? Array.Empty<Guid>()).Contains(file.DocumentId) || (File.GetAttributes(path) & FileAttributes.ReadOnly) == 0) return false;
                 if (held == null && !ControlledReferenceMaterializer.Matches(path, file)) return false;
@@ -205,17 +232,27 @@ internal static class ControlledCacheMaintenance
         foreach (var path in Directory.GetFiles(folder, "*.json"))
             try
             {
-                Ordinary(path, root); var entry = Json().Deserialize<ControlledCacheEntry>(File.ReadAllText(path));
-                if (entry?.Manifest?.Files != null && Owned(root, entry.Directory) && Directory.Exists(entry.Directory)
-                    && Path.GetFileNameWithoutExtension(path) == Key(entry.Directory)) entries.Add(entry);
+                var entry = ReadEntry(root, path);
+                if (entry != null) entries.Add(entry);
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is ArgumentException || error is InvalidOperationException)
             { PluginDiagnosticLog.Record("缓存索引", "索引无法确认，保留原文件：" + error); }
         return entries.ToArray();
     }
-    private static string[] Directories(string root)
+    private static ControlledCacheEntry ReadEntry(string root, string path)
     {
-        var candidates = Entries(root).Select(entry => entry.Directory).ToList();
+        Ordinary(path, root);
+        if (!File.Exists(path)) return null;
+        // Index writers replace complete files atomically. Allow replacement while inspecting.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        var entry = Json().Deserialize<ControlledCacheEntry>(reader.ReadToEnd());
+        return entry?.Manifest?.Files != null && Owned(root, entry.Directory) && Directory.Exists(entry.Directory)
+            && Path.GetFileNameWithoutExtension(path) == Key(entry.Directory) ? entry : null;
+    }
+    private static string[] Directories(string root, ControlledCacheEntry[] entries)
+    {
+        var candidates = entries.Select(entry => entry.Directory).ToList();
         var snapshot = Path.Combine(root, ".uplm", "Snapshots");
         if (Directory.Exists(snapshot)) { Ordinary(snapshot, root); candidates.Add(snapshot); }
         var view = Path.Combine(root, "View");

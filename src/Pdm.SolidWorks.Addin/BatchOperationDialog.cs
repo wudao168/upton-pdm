@@ -130,7 +130,7 @@ internal sealed partial class BatchOperationDialog : Form
     private bool showUncheckedOnlyActive;
     private bool SelectionFilterActive => showCheckedOnlyActive || showUncheckedOnlyActive;
     private HashSet<Guid> expandedAllFileNodes;
-    private readonly Label selectionSummary = new Label
+    private readonly Label selectionSummary = new SelectionSummaryLabel
     {
         AutoSize = true,
         ForeColor = Color.FromArgb(90, 107, 128),
@@ -661,9 +661,39 @@ internal sealed partial class BatchOperationDialog : Form
             .Select(item => SelectionKey(item.Node)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var permissions = checkIn.Checked && !ArchiveToStandardLibrary ? selected.Count(item => SelectionStateFor(item.Node) == ArchiveSelectionState.Unchanged) : 0;
         var drawingUpdates = checkIn.Checked ? selected.Count(item => SelectionStateFor(item.Node) == ArchiveSelectionState.DrawingUpdate) : 0;
-        return string.Concat("已勾选 ", selected.Length, " 个图档，未勾选 ", total - selected.Length, " 个图档",
+        return string.Concat("已勾选【 ", selected.Length, " 】个图档，未勾选【 ", total - selected.Length, " 】个图档",
             checkIn.Checked ? "（存档" + (selected.Length - permissions) + "个，仅处理权限" + permissions + "个"
                 + (drawingUpdates == 0 ? string.Empty : "，其中工程图待更新" + drawingUpdates + "个") + "）" : string.Empty);
+    }
+
+    private sealed class SelectionSummaryLabel : Label
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var segments = Text.Split('【', '】');
+            if (segments.Length != 5)
+            {
+                base.OnPaint(e);
+                return;
+            }
+
+            using var bold = new Font(Font, Font.Style | FontStyle.Bold);
+            const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping;
+            var bounds = Rectangle.FromLTRB(Padding.Left, Padding.Top, ClientSize.Width - Padding.Right,
+                ClientSize.Height - Padding.Bottom);
+            var left = bounds.Left;
+            for (var index = 0; index < segments.Length && left < bounds.Right; index++)
+            {
+                var isCount = index % 2 == 1;
+                var text = isCount ? "【" + segments[index] + "】" : segments[index];
+                var font = isCount ? bold : Font;
+                var width = TextRenderer.MeasureText(e.Graphics, text, font, Size.Empty, flags).Width;
+                TextRenderer.DrawText(e.Graphics, text, font,
+                    new Rectangle(left, bounds.Top, Math.Min(width, bounds.Right - left), bounds.Height), ForeColor, flags);
+                left += width;
+            }
+        }
     }
 
     private void SetSelectionHint(string message)

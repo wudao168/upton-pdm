@@ -123,14 +123,17 @@ internal static partial class Program
    var call=Expression.Invoke(Expression.Constant(read),parameters[1],parameters[2],parameters[3]);
    field.SetValue(plugin,Expression.Lambda(field.FieldType,Expression.Convert(call,invoke.ReturnType),parameters).Compile());
   }
-  internal void Verify(string mode,int downloads,int checkouts)
+  internal void Verify(string mode,string directory,int downloads,int checkouts,ISet<string> diagnosed)
   {
-   if(mode=="stored-missing-unchanged-pair"&&(downloads!=1||checkouts!=1||nativeOwner==null&&readerCalls!=1))
-    throw new InvalidOperationException("未读取父版本原件或未完成所选装配获取");
-   if(mode!="stored-missing-unchanged-pair"&&checkouts!=(mode=="stored-missing-checkout-race"?1:0))
-    throw new InvalidOperationException("证据不一致时已经变更权限");
-   if((mode=="stored-missing-unavailable"||mode=="stored-missing-corrupt")&&downloads==0)
-    throw new InvalidOperationException("未尝试读取对应原件");
+   var loadedExternalSource=mode=="stored-missing-resolved";
+   if(checkouts!=(loadedExternalSource?0:1))
+    throw new InvalidOperationException("真实已加载外部模型与仅有的历史缺件应使用不同的获取判定："+mode);
+   if(!loadedExternalSource)
+   {
+    var paths=Current(mode,directory).Select(row=>row.Path).Distinct(StringComparer.OrdinalIgnoreCase);
+    if(downloads!=0||readerCalls!=0||paths.Any(path=>!diagnosed.Contains(path)||File.Exists(path)))
+     throw new InvalidOperationException("历史缺件须保留诊断和路径，且无需下载父版本或打开额外原生会话："+mode);
+   }
    Console.WriteLine("PASS: immutable owner acquisition "+mode+"; original downloads="+downloads+", checkouts="+checkouts+", native="+(nativeOwner!=null));
   }
  }

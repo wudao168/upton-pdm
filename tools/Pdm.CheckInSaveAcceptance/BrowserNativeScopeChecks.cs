@@ -26,6 +26,7 @@ internal static partial class Program
     var missing=Path.Combine(fixture,"old-location","HISTORY.SLDASM");
     ((IList)Get(drawing,"ReferencedModels")).Add(actual);
     var inventory=listed?new[]{drawingPath,actualPath,missing}:new[]{drawingPath,actualPath};
+    Set(drawing,"ConfirmedArchivePaths",new HashSet<string>(inventory,StringComparer.OrdinalIgnoreCase));
     Type("NativeArchiveManifest").GetMethod("ConfirmFileScope",Flags).Invoke(null,new object[]{drawing,inventory});
     var drawingBytes=File.ReadAllBytes(drawingPath);var actualBytes=File.ReadAllBytes(actualPath);
     var appType=Type("PdmAddin").GetField("application",Flags).FieldType;var interop=appType.Assembly;
@@ -33,7 +34,8 @@ internal static partial class Program
      call.MethodName=="GetPathName"?actualPath:throw new Exception("Unexpected model operation: "+call.MethodName)).GetTransparentProxy();
     object View(bool historical)=>new AssemblyProxy(interop.GetType("SolidWorks.Interop.sldworks.View",true),call=>
      call.MethodName=="get_ReferencedDocument"?(historical?null:model):call.MethodName=="GetReferencedModelName"?(historical?missing:actualPath)
-     :call.MethodName=="get_ReferencedConfiguration"?(historical?"":"Default"):throw new Exception("Unexpected view operation: "+call.MethodName)).GetTransparentProxy();
+     :call.MethodName=="get_ReferencedConfiguration"?(historical?"":"Default")
+     :call.MethodName=="get_Name"?(historical?"历史视图":"当前视图"):throw new Exception("Unexpected view operation: "+call.MethodName)).GetTransparentProxy();
     var sheet=new AssemblyProxy(interop.GetType("SolidWorks.Interop.sldworks.View",true),call=>
      call.MethodName=="get_ReferencedDocument"?null:call.MethodName=="GetReferencedModelName"?Path.Combine(fixture,"SHEET-OLD-PROPERTY-SOURCE.SLDPRT")
      :call.MethodName=="get_ReferencedConfiguration"?"":throw new Exception("Unexpected sheet operation: "+call.MethodName)).GetTransparentProxy();
@@ -59,7 +61,7 @@ internal static partial class Program
      if(!(bool)gate.GetMethod("IsEnabled",Flags).Invoke(null,new object[]{"B09"})||!(failure is InvalidOperationException)
       ||!failure.Message.Contains("以下存档所需文件尚未定位")||!failure.Message.Contains("HISTORY.SLDASM"))
       throw new Exception("A missing model explicitly listed by the native inventory was not blocked by B09",failure);
-     Console.WriteLine("PASS: a newly read missing view model inside native scope still fails B09");
+     Console.WriteLine("PASS: a missing model in the explicitly confirmed archive selection still fails B09");
     }
     else
     {

@@ -135,7 +135,7 @@ internal static partial class Program
   const string longBackup="backup-long-workspace";
   foreach(var choice in new[]{"cancel","backup","backup-retained",longBackup,"restore","checkout-denied","other-session"})
   using(var f=new WorkspaceRecoveryFixture(choice==longBackup
-      ? System.IO.Path.Combine(output,new string('深',Math.Max(8,126-output.Length))) : output,
+      ? System.IO.Path.Combine(output,new string('深',Math.Max(8,155-System.IO.Path.GetFullPath(output).Length))) : output,
       choice!="cancel"&&choice!="backup"&&choice!=longBackup))
   using(var pane=(Control)New("PdmTaskPaneControl","工作区恢复流程隔离验证"))
   using(var lifetime=new CancellationTokenSource())
@@ -144,7 +144,7 @@ internal static partial class Program
    var plugin=New("PdmAddin");SetField(plugin,"apiClient",f.Client);SetField(plugin,"controlledWorkspace",f.Manager);SetField(plugin,"taskPaneControl",pane);SetField(plugin,"lifetime",lifetime);SetField(plugin,"authenticatedUsername","tester");
    var appType=Type("PdmAddin").GetField("application",Flags).FieldType;
    SetField(plugin,"application",new Proxy(appType,call=>call.MethodName=="GetDocuments"?Array.Empty<object>():throw new Exception("恢复不应开关、保存CAD图档："+call.MethodName)).GetTransparentProxy());
-   var journal=New("EditDraftJournal",System.IO.Path.Combine(f.Root,"journal"),"fixture");SetField(plugin,"editJournal",journal);SetField(plugin,"editJournalScope",(string)Get(f.Client,"EditJournalScope")+"|tester");
+   var journal=New("EditDraftJournal",System.IO.Path.Combine(output,"edit-journals",f.Id.ToString("N").Substring(0,8)),"fixture");SetField(plugin,"editJournal",journal);SetField(plugin,"editJournalScope",(string)Get(f.Client,"EditJournalScope")+"|tester");
    string originalDraft=null;
    if(choice.StartsWith("backup"))
    {
@@ -186,6 +186,12 @@ internal static partial class Program
      {
       var directory=(string)Get(backup,"RecoveryDirectory");
       var draft=Directory.GetFiles(System.IO.Path.Combine(directory,"drafts")).Single();
+      var recovery=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(
+       File.ReadAllText(System.IO.Path.Combine(directory,"edit-recovery.json")));
+      var sources=(IDictionary)recovery["drafts"];var hashes=(IDictionary)recovery["draftHashes"];
+      var mapped=System.IO.Path.GetFullPath(System.IO.Path.Combine(directory,(string)sources[originalDraft]));
+      TreeCheck(string.Equals(mapped,draft,StringComparison.OrdinalIgnoreCase)
+       &&Equals(hashes[originalDraft],WorkingReuseHash(originalDraft)),"备份清单未保留原草稿到简短副本的对应关系或校验值");
       TreeCheck(System.IO.Path.GetDirectoryName(directory)==System.IO.Path.Combine(f.Root,".uplm","c")
        &&WorkingReuseHash(draft)==WorkingReuseHash(originalDraft),"深层工作区未为完整恢复备份选择短目录，或草稿内容不一致");
      }

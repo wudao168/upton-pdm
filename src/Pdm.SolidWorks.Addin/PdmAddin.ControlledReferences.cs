@@ -36,6 +36,12 @@ public sealed partial class PdmAddin
     private IModelDoc2 OpenControlledReadOnlyDocumentCore(string path, int documentType, string configuration,
         ControlledOpenManifestDto manifest, bool preserveLoadedContext, bool preserveWorkingEdits = false,
         bool allowMissingComponents = true, bool requireDrawingModels = false)
+        => OpenControlledDocumentCore(path, documentType, configuration, manifest, preserveLoadedContext, preserveWorkingEdits,
+            allowMissingComponents, requireDrawingModels, null);
+
+    private IModelDoc2 OpenControlledDocumentCore(string path, int documentType, string configuration,
+        ControlledOpenManifestDto manifest, bool preserveLoadedContext, bool preserveWorkingEdits,
+        bool allowMissingComponents, bool requireDrawingModels, bool? restoredWindowReadOnly)
     {
         using var retainedWorking = new ControlledWorkingCopyScope(path, manifest);
         var resumedPaths = new HashSet<string>(manifest.Files.Where(file => manifest.ResumedDocumentIds.Contains(file.DocumentId))
@@ -48,8 +54,9 @@ public sealed partial class PdmAddin
             ? ((application.GetDocuments() as Array)?.OfType<IModelDoc2>() ?? Enumerable.Empty<IModelDoc2>())
                 .Select(model => model.GetPathName()).Where(value => !string.IsNullOrWhiteSpace(value))
             : Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
-        var nativeFirst = documentType == (int)swDocumentTypes_e.swDocASSEMBLY && !manifest.ForEdit
-            && IsCurrentProjectWorkingPath(path, manifest.ProjectCode);
+        var nativeFirst = !restoredWindowReadOnly.HasValue && documentType == (int)swDocumentTypes_e.swDocASSEMBLY && !manifest.ForEdit
+            && IsCurrentProjectWorkingPath(path, manifest.ProjectCode)
+            && manifest.ReferenceIssues?.Any(issue => ArchiveMissingReferencePolicy.OmittedAuxiliarySource(issue.Reason) != null) != true;
         var wasLoaded = FindLoadedDocument(path) != null;
         if (nativeFirst && !wasLoaded)
         {
@@ -86,7 +93,8 @@ public sealed partial class PdmAddin
             {
                 if (prepareReferences)
                 {
-                    if (preserveLoadedContext && preserveWorkingEdits) ControlledReferenceMaterializer.PrepareEditableDrawingOnly(application, path, manifest);
+                    if (restoredWindowReadOnly.HasValue) ControlledReferenceMaterializer.PrepareEditable(application, path, manifest);
+                    else if (preserveLoadedContext && preserveWorkingEdits) ControlledReferenceMaterializer.PrepareEditableDrawingOnly(application, path, manifest);
                     else if (preserveLoadedContext) ControlledReferenceMaterializer.PrepareDrawingOnly(application, path, manifest);
                     else ControlledReferenceMaterializer.Prepare(application, path, manifest);
                     if (documentType == (int)swDocumentTypes_e.swDocDRAWING && preserveLoadedContext && preserveWorkingEdits)
@@ -94,7 +102,7 @@ public sealed partial class PdmAddin
                     PreloadControlledNativeSources(path, manifest);
                 }
                 opened = OpenOrActivateDocumentOnSolidWorksThread(path, documentType, configuration,
-                    !preserved.Contains(path) && !resumedPaths.Contains(path));
+                    restoredWindowReadOnly ?? (!preserved.Contains(path) && !resumedPaths.Contains(path)));
                 verifyBoundary = search.VerifyLoadedSources;
             }
             if (opened == null) { verifyBoundary(null); return null; }
@@ -119,13 +127,14 @@ public sealed partial class PdmAddin
                         && !expected.Contains(Path.GetFullPath(actual)) && !embeddedSources.Contains(actual)
                         && !manifest.UnverifiedToolboxSources.Contains(actual))
                         throw new InvalidOperationException("本次打开加载了受控范围之外的上下文文件，尚未认定打开成功：" + actual);
-                    if (!string.IsNullOrWhiteSpace(actual) && expected.Contains(Path.GetFullPath(actual)) && !preserved.Contains(actual)
+                    if (!restoredWindowReadOnly.HasValue && !string.IsNullOrWhiteSpace(actual)
+                        && expected.Contains(Path.GetFullPath(actual)) && !preserved.Contains(actual)
                         && !resumedPaths.Contains(actual))
                         EnsureDocumentOpenedReadOnly(loaded, actual);
                 }
                 LogOperation("Controlled read-only open completed path=" + path + " referencePrepass=" + prepareReferences
                     + " exactSources=" + (nativeFirst && attempt == 0) + " elapsedMs=" + timer.ElapsedMilliseconds);
-                foreach (var file in manifest.Files.Where(file => manifest.ResumedDocumentIds.Contains(file.DocumentId)))
+                foreach (var file in manifest.Files.Where(file => !restoredWindowReadOnly.HasValue && manifest.ResumedDocumentIds.Contains(file.DocumentId)))
                 {
                     var editablePath = ControlledReferenceMaterializer.LocalPath(Path.GetDirectoryName(path), file);
                     SetFileReadOnly(editablePath, false);
@@ -138,8 +147,8 @@ public sealed partial class PdmAddin
                             manifest.UnverifiedToolboxSources.Count > 0 || missingComponents?.Count > 0);
                 }
                 catch (Exception cacheError) { LogDiagnostic("保存已核对的引用准备记录，本次打开已完成", cacheError); }
-                ReportMissingComponentsOnOpen(missingComponents, "已打开", path);
-                if (documentType == (int)swDocumentTypes_e.swDocASSEMBLY && !wasLoaded && !beforeOpen.Contains(path)
+                ReportMissingComponentsOnOpen(missingComponents, restoredWindowReadOnly.HasValue ? "已恢复窗口" : "已打开", path);
+                if ((restoredWindowReadOnly ?? true) && documentType == (int)swDocumentTypes_e.swDocASSEMBLY && !wasLoaded && !beforeOpen.Contains(path)
                     && !IsReadOnlyPreviewPath(path) && !IsHistoricalDerivedPath(path))
                     RememberReadOnlyAssemblyOpen(opened, path, manifest);
                 return opened;
@@ -585,7 +594,7 @@ public sealed partial class PdmAddin
         return embeddedSources;
     }
 
-    private static bool IsNativeModelReference(string path)
+    internal static bool IsNativeModelReference(string path)
         => string.Equals(Path.GetExtension(path), ".SLDPRT", StringComparison.OrdinalIgnoreCase)
             || string.Equals(Path.GetExtension(path), ".SLDASM", StringComparison.OrdinalIgnoreCase);
 

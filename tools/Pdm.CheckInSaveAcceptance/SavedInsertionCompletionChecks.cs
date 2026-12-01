@@ -135,6 +135,8 @@ internal static partial class Program
         internal string ReportedOwnerPath;
         internal bool UiActive, Dirty, FailStartupQuery, FailCommandQuery;
         internal bool StartupComplete = true;
+        internal bool HostBlocked;
+        internal int OwnerStamp;
         internal Action OnCommandRead, OnSaveFlagRead;
         readonly string directory;
         readonly List<string> calls = new List<string>();
@@ -161,6 +163,8 @@ internal static partial class Program
                     case "GetPathName": return owner ? ReportedOwnerPath : OtherPath;
                     case "GetTitle": return Path.GetFileName(owner ? ReportedOwnerPath : OtherPath);
                     case "GetType": return 2;
+                    case "GetBlockingState": return owner && HostBlocked ? 1 : 0;
+                    case "GetUpdateStamp": return owner ? OwnerStamp : 0;
                     case "GetSaveFlag":
                         var callback = OnSaveFlagRead; OnSaveFlagRead = null; callback?.Invoke();
                         return owner && Dirty;
@@ -175,6 +179,12 @@ internal static partial class Program
                 switch (call.MethodName)
                 {
                     case "get_ActiveDoc": return Active;
+                    case "get_CommandInProgress": return false;
+                    case "GetDocumentCount": return 2;
+                    case "GetOpenDocumentByName":
+                        if (string.Equals((string)call.Args[0], OwnerPath, StringComparison.OrdinalIgnoreCase)) return Owner;
+                        if (string.Equals((string)call.Args[0], OtherPath, StringComparison.OrdinalIgnoreCase)) return Other;
+                        return null;
                     case "get_StartupProcessCompleted":
                         if (FailStartupQuery) throw new InvalidOperationException("模拟启动状态查询失败");
                         return StartupComplete;

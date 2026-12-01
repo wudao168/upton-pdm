@@ -190,12 +190,15 @@ public sealed partial class PdmAddin
     private const string ArchiveDraftReminder = "正在备份本机草稿，请等待备份和引用加载完成后再点击“存档”。本次尚未开始存档。";
     private const string ArchiveSaveReminder = "已有本地保存请求，请等待保存完成后再点击“存档”。本次尚未开始存档。";
 
-    private string ArchiveRequestBusyReason()
+    private string ArchiveRequestBusyReason() => ArchiveNativeBusyReason(out _);
+
+    private string ArchiveNativeBusyReason(out int commandId)
     {
+        commandId = 0;
         if (Volatile.Read(ref draftSnapshotInProgress) != 0) return ArchiveDraftReminder;
         if (Volatile.Read(ref nativeFileOpenInProgress) != 0) return ArchiveLoadReminder;
         if (pendingManagedSave != null || managedSaveInProgress) return ArchiveSaveReminder;
-        return IsSolidWorksCommandActive() ? ArchiveBusyReminder : null;
+        return IsSolidWorksBusy(out commandId) ? ArchiveBusyReminder : null;
     }
 
     private void ClearArchiveBusyReminders()
