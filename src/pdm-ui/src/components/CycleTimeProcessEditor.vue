@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ElMessageBox } from 'element-plus'
+import { ChevronDown } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, useId, watch } from 'vue'
 import type { CycleTimeConfig, CycleTimeStep } from '../designTools/cycleTimeEngine.js'
 import { makeBlankStep, stepModuleNames } from '../designTools/cycleTimeScheme'
@@ -14,7 +15,7 @@ const minimumTableWidth = 900
 const moduleSeparator = '、'
 const modulePresets = new Set(['操作者', '机器人'])
 const columns = [
-  ['排序、操作', 'Actions', '150px'],
+  ['操作', 'Actions', '150px'],
   ['序号', 'No.', '5%'],
   ['工序名称', 'Step', '22%'],
   ['模块或设备', 'Modules or equipment', '18%', 'cte-module-heading'],
@@ -398,6 +399,18 @@ onBeforeUnmount(() => closePicker())
 
 <template>
   <div ref="root" class="table-wrap editor-host">
+    <details class="cte-handoff-guide">
+      <summary>交接方式说明 <small>/ Handoff rules</small></summary>
+      <dl>
+        <dt>普通 <small>/ Normal</small></dt>
+        <dd>本工序完成即释放所用模块或设备。后续工序在前置完成、资源可用时开工。</dd>
+        <dt>经缓存 <small>/ Buffer</small></dt>
+        <dd>本工序完成即释放资源，工件在缓存位等待指定后续工序。缓存按不限容量计算。</dd>
+        <dt>直交 <small>/ Direct</small></dt>
+        <dd>本工序完成后继续占用所用资源，直到指定后续工序开工并接走工件。等待可能推迟下一循环。</dd>
+      </dl>
+      <p>经缓存和直交须指定直接后续工序。只有一个直接后续工序时自动选中。</p>
+    </details>
     <div class="cte-wrap">
       <table
         aria-label="工序设置 / Operations"
@@ -468,7 +481,7 @@ onBeforeUnmount(() => closePicker())
                   :aria-expanded="picked?.step.id === step.id && picked.type === 'modules'"
                   title="选择模块 / Select modules"
                   @click="openPicker($event, step, 'modules')"
-                ><span aria-hidden="true">▾</span></button>
+                ><ChevronDown class="cte-picker-chevron" :size="14" aria-hidden="true" /></button>
               </div>
             </td>
             <td>
@@ -487,11 +500,14 @@ onBeforeUnmount(() => closePicker())
               ><span>{{ predecessorLabel(step) }}</span></button>
             </td>
             <td>
-              <select class="cte-choice" aria-label="交接方式 / Handoff" :value="step.handoff || 'none'" @change="updateHandoff(step, $event)">
-                <option value="none">普通 / Normal</option>
-                <option value="buffer">经缓存 / Buffer</option>
-                <option value="direct">直交 / Direct</option>
-              </select>
+              <div class="cte-handoff-choice">
+                <select class="cte-choice" aria-label="交接方式 / Handoff" :value="step.handoff || 'none'" @change="updateHandoff(step, $event)">
+                  <option value="none">普通 / Normal</option>
+                  <option value="buffer">经缓存 / Buffer</option>
+                  <option value="direct">直交 / Direct</option>
+                </select>
+                <ChevronDown class="cte-picker-chevron" :size="14" aria-hidden="true" />
+              </div>
               <div v-if="step.handoff === 'buffer' || step.handoff === 'direct'" class="cte-extra">
                 <details :key="step.handoff" :open="handoffOpen(step)" @toggle="recordHandoffOpen(step, $event)">
                   <summary :title="`编辑交接 / Edit handoff · ${handoffSummary(step)}`">{{ handoffSummary(step) }}</summary>
@@ -562,7 +578,16 @@ onBeforeUnmount(() => closePicker())
 .cte-table tr.cte-dragging{opacity:.5}
 .cte-input,.cte-choice,.cte-preds{box-sizing:border-box;display:block;width:100%;min-width:0;max-width:100%;border:1px solid var(--border);border-radius:4px;background:var(--panel);color:var(--ink);height:31px;padding:4px 6px;font:inherit;font-size:12px;text-align:center}
 .cte-choice{text-align-last:center}
-.cte-input:focus-visible,.cte-choice:focus-visible,.cte-preds:focus-visible,.cte-action:focus-visible,.cte-close:focus-visible,.cte-module-picker:focus-visible,.cte-options input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.cte-handoff-choice{position:relative}
+.cte-handoff-choice .cte-choice{appearance:none;padding-inline:18px}
+.cte-handoff-choice .cte-picker-chevron{position:absolute;inset-inline-end:6px;inset-block-start:50%;transform:translateY(-50%)}
+.cte-preds:focus-visible,.cte-action:focus-visible,.cte-close:focus-visible,.cte-module-picker:focus-visible,.cte-options input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.cte-handoff-guide{margin:0 0 6px;color:var(--muted);font-size:12px}
+.cte-handoff-guide summary{width:fit-content;padding:2px 0;cursor:pointer;color:var(--ink);font-weight:600}
+.cte-handoff-guide small{color:var(--muted);font-size:inherit;font-weight:450}
+.cte-handoff-guide dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:4px 0 6px}
+.cte-handoff-guide dt{color:var(--ink);font-weight:600}
+.cte-handoff-guide dd{margin:0}
 .cte-input[type=number]{font-family:ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
 .cte-preds{position:relative;cursor:pointer;display:flex;align-items:center;justify-content:center;padding-inline:16px}
 .cte-preds span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

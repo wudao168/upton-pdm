@@ -107,7 +107,9 @@ public static class AuthorizationPolicy
         if (!user.IsActive) return new HashSet<string>();
         var explicitKeys = settings.Assignments.Where(a => Same(a.Username, user.Username) && a.CompanyId == companyId).Select(a => a.TemplateKey).ToHashSet();
         var codes = settings.Templates.Where(t => t.IsActive && (t.RoleCode is not null && user.EffectiveRoleCodes.Contains(t.RoleCode, StringComparer.OrdinalIgnoreCase) || explicitKeys.Contains(t.Key)))
-            .SelectMany(t => t.Grants).Where(g => g.Scopes.Count > 0).Select(g => g.Permission).ToHashSet(StringComparer.Ordinal);
+            .SelectMany(t => t.Grants).Where(g => g.Scopes.Any(scope =>
+                !AuthorizationActions.TryGetCompanyScope(scope, out var target) || target == companyId))
+            .Select(g => g.Permission).ToHashSet(StringComparer.Ordinal);
         // 旧聚合权限只作接口兼容查询；不反向展开成已撤销的细粒度操作。
         foreach (var definition in RolePermissionCatalog.Permissions.Where(p => p.LegacyPermission is not null && codes.Contains(p.Code))) codes.Add(definition.LegacyPermission!);
         codes.RemoveWhere(code => RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == code) is { Scope: not "project" } && !GlobalAllows(settings, user, companyId, code));
@@ -120,7 +122,8 @@ public static class AuthorizationPolicy
         if (!user.IsActive) return false;
         var codes = settings.Templates.Where(t => t.IsActive && (t.RoleCode is not null && user.EffectiveRoleCodes.Contains(t.RoleCode, StringComparer.OrdinalIgnoreCase)
             || settings.Assignments.Any(a => a.TemplateKey == t.Key && Same(a.Username, user.Username) && a.CompanyId == companyId && a.Scope == "company")))
-            .SelectMany(t => t.Grants).Where(g => g.Scopes.Contains("company")).Select(g => g.Permission).ToHashSet();
+            .SelectMany(t => t.Grants).Where(g => g.Scopes.Any(scope => scope == "company"
+                || AuthorizationActions.TryGetCompanyScope(scope, out var target) && target == companyId)).Select(g => g.Permission).ToHashSet();
         foreach (var p in RolePermissionCatalog.Permissions.Where(p => p.LegacyPermission is not null && codes.Contains(p.Code))) codes.Add(p.LegacyPermission!);
         bool Allows(string code, HashSet<string> visiting)
         {
@@ -231,6 +234,7 @@ public static class AuthorizationPolicy
 
     public static bool ScopeMatches(string scope, Context c, IReadOnlyList<ProjectPositionDefinition> positions)
     {
+        if (AuthorizationActions.TryGetCompanyScope(scope, out var companyId)) return c.Project.OrganizationId == companyId;
         var actor = c.User.Username;
         bool Manager(Project p) => Same(p.PrimaryProjectManager, actor) || p.CollaborativeProjectManagers.Any(x => Same(x, actor));
         bool Lead(Project p) => Same(p.DesignLead, actor) || p.DesignLeads.Any(x => Same(x, actor));

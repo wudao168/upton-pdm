@@ -12,6 +12,11 @@ public sealed class FunctionPermissionMiddleware(RequestDelegate next)
     private static readonly (PermissionDefinition Permission, FunctionRoute Route, Regex Pattern)[] Operations = RolePermissionCatalog.Permissions
         .SelectMany(permission => permission.Routes.Select(route => (permission, route, new Regex("^" + string.Join("/", route.Path.Split('/').Select(segment => segment.StartsWith('{') ? "[^/]+" : Regex.Escape(segment))) + "/?$", RegexOptions.Compiled | RegexOptions.IgnoreCase))))
         .ToArray();
+    private static readonly (PermissionDefinition Permission, FunctionRoute Route, Regex Pattern)[] HandlerAuthorizedOperations =
+        Operations.Where(item => item.Route.ProjectAuthorizedByHandler).ToArray();
+
+    internal static bool ProjectAuthorizedByHandler(HttpRequest request) =>
+        HandlerAuthorizedOperations.Any(item => item.Route.Method == request.Method && item.Pattern.IsMatch(request.Path.Value ?? ""));
 
     public async Task InvokeAsync(HttpContext context, IPdmRepository repository)
     {

@@ -19,10 +19,22 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool CycleTimeSchemeDefaultsApplied { get; init; }
     public bool CycleTimeSchemeDeleteDefaultsApplied { get; init; }
     public bool BomEntryOptionsDefaultsApplied { get; init; }
+    public bool ProductionFlowControlDefaultsApplied { get; init; }
 }
 
 public static class AuthorizationActions
 {
+    private const string CompanyScopePrefix = "company:";
+    public static string CompanyScope(Guid companyId) => CompanyScopePrefix + companyId.ToString("D");
+
+    public static bool TryGetCompanyScope(string? scope, out Guid companyId)
+    {
+        companyId = Guid.Empty;
+        return scope is not null && scope.StartsWith(CompanyScopePrefix, StringComparison.Ordinal)
+            && Guid.TryParseExact(scope.AsSpan(CompanyScopePrefix.Length), "D", out companyId)
+            && companyId != Guid.Empty;
+    }
+
     public const string FinancialBudgetRead = "financial.budget.read";
     public const string FinancialActualRead = "financial.actual.read";
     public const string FinancialBudgetMaintain = "financial.budget.maintain";

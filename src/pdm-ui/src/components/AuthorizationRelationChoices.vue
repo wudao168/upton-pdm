@@ -8,7 +8,7 @@ const selected = defineModel<string[]>({ required: true })
 <template>
   <div class="authorization-scope-options">
     <label v-for="option in options" :key="option.key" class="authorization-scope-option">
-      <input v-model="selected" type="checkbox" :value="option.key" :disabled="disabled" :aria-label="option.label">
+      <input v-model="selected" type="checkbox" :value="option.key" :disabled="disabled || option.disabled" :aria-label="option.label">
       <span><strong>{{ option.label }}</strong><small v-if="option.description">{{ option.description }}</small></span>
     </label>
   </div>

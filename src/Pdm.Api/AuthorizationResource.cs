@@ -6,10 +6,35 @@ namespace Upton.Pdm.Api;
 
 internal static class AuthorizationResource
 {
+    private static readonly Regex ProductionFlowReleasePath = new(
+        @"^/api/production-tracking/releases/([0-9a-f-]{36})(?:/([^/]+))?/?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    internal static bool TryProductionFlowRelease(HttpRequest request, out Guid releaseId, out string action)
+    {
+        var match = ProductionFlowReleasePath.Match(request.Path.Value ?? "");
+        action = match.Groups[2].Value.ToLowerInvariant();
+        if (!Guid.TryParse(match.Groups[1].Value, out releaseId)) return false;
+        return HttpMethods.IsGet(request.Method) && action is "" or "actions" or "batch-control-actions"
+            || HttpMethods.IsPost(request.Method) && action is "batch-controls" or "cancel-unassigned-demand" or "movements";
+    }
+
     public static async Task<Guid?> ProjectAsync(HttpContext http, IPdmRepository repository)
     {
         const string key = "authorization.resource.project";
         if (http.Items.TryGetValue(key, out var cached)) return cached as Guid?;
+        if (TryProductionFlowRelease(http.Request, out var flowRelease, out _))
+        {
+            var project = (await repository.FindReleasePackageAsync(flowRelease, http.RequestAborted))?.ProjectId;
+            http.Items[key] = project;
+            return project;
+        }
+        // 这类操作由业务入口从实际资源读取归属。项目查询参数和表单字段无法确定资源归属。
+        if (FunctionPermissionMiddleware.ProjectAuthorizedByHandler(http.Request))
+        {
+            http.Items[key] = null;
+            return null;
+        }
         var ct = http.RequestAborted;
         var path = http.Request.Path.Value ?? "";
         Guid? id = null;

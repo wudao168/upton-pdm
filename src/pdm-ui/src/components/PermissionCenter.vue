@@ -7,7 +7,7 @@ import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '../statusMessage'
 import { diagnosticRequestId } from '../clientDiagnostics'
 import { getAuthorization, saveAuthorization, previewAuthorization, type AuthorizationAssignment, type AuthorizationDirectory, type AuthorizationSettings, type AuthorizationDecision } from '../authorization'
-import { authorizationRelationGroups, authorizationRelationLabel, type RelationOption } from '../authorizationRelations'
+import { authorizationRelationGroups, authorizationRelationLabel, isNamedCompanyScope, type RelationOption } from '../authorizationRelations'
 import { authorizationNavigationGroups, permissionNavigationLocation } from '../authorizationNavigation'
 import AuthorizationRelationChoices from './AuthorizationRelationChoices.vue'
 import type { RolePermissionSettings } from '../types'
@@ -174,7 +174,7 @@ const budgetGuide = computed(() => {
 const relationPermission = computed(() => relationEdit.value ? permissionByCode.value.get(relationEdit.value.code) : undefined)
 const savedRelationScopes = computed(() => relationEdit.value ? grant(relationEdit.value.code)?.scopes ?? [] : [])
 const relationGroups = computed(() => relationPermission.value
-  ? authorizationRelationGroups(relationPermission.value, scopes.value, draft.value?.positions ?? [], savedRelationScopes.value)
+  ? authorizationRelationGroups(relationPermission.value, scopes.value, draft.value?.positions ?? [], savedRelationScopes.value, data.value?.editableCompanyScope)
   : [])
 const commonRelationGroups = computed(() => relationGroups.value.filter(group => !group.secondary))
 const extraRelationGroups = computed(() => relationGroups.value.filter(group => group.secondary))
@@ -226,6 +226,12 @@ function hasSavedRelation(options: RelationOption[]) {
 }
 function selectedRelationCount(options: RelationOption[]) {
   return options.filter(option => relationEdit.value?.scopes.includes(option.key)).length
+}
+function updateRelations(next: string[]) {
+  const edit = relationEdit.value
+  if (!edit) return
+  const added = next.find(key => !edit.scopes.includes(key))
+  edit.scopes = added ? next.filter(key => isNamedCompanyScope(key) === isNamedCompanyScope(added)) : next
 }
 function finishRelations() {
   const edit = relationEdit.value
@@ -406,17 +412,17 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
         <p class="authorization-scope-help">先看岗位，再选适用范围。勾选多项时，满足任一项即可匹配。</p>
         <fieldset v-for="group in commonRelationGroups" :key="group.title" class="authorization-scope-group">
           <legend>{{ group.title }}</legend>
-          <AuthorizationRelationChoices v-model="relationEdit.scopes" :options="group.options" :disabled="!editable" />
+          <AuthorizationRelationChoices :model-value="relationEdit.scopes" :options="group.options" :disabled="!editable" @update:model-value="updateRelations" />
           <details v-if="group.advanced?.length" class="authorization-scope-details" :open="hasSavedRelation(group.advanced)">
             <summary>细分范围 <small v-if="selectedRelationCount(group.advanced)">已选 {{ selectedRelationCount(group.advanced) }} 项</small></summary>
-            <AuthorizationRelationChoices v-model="relationEdit.scopes" :options="group.advanced" :disabled="!editable" />
+            <AuthorizationRelationChoices :model-value="relationEdit.scopes" :options="group.advanced" :disabled="!editable" @update:model-value="updateRelations" />
           </details>
         </fieldset>
         <details v-if="extraRelationGroups.length" class="authorization-scope-details authorization-scope-extra" :open="hasSavedRelation(extraRelationOptions)">
           <summary>其他适用条件 <small v-if="selectedRelationCount(extraRelationOptions)">已选 {{ selectedRelationCount(extraRelationOptions) }} 项</small></summary>
           <fieldset v-for="group in extraRelationGroups" :key="group.title" class="authorization-scope-group">
             <legend>{{ group.title }}</legend>
-            <AuthorizationRelationChoices v-model="relationEdit.scopes" :options="group.options" :disabled="!editable" />
+            <AuthorizationRelationChoices :model-value="relationEdit.scopes" :options="group.options" :disabled="!editable" @update:model-value="updateRelations" />
           </fieldset>
         </details>
       </div>

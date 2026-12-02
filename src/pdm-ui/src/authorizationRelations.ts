@@ -5,6 +5,7 @@ export interface RelationOption {
   label: string
   description: string
   summary?: string
+  disabled?: boolean
 }
 
 interface RelationGroup {
@@ -59,18 +60,25 @@ const labels = new Map(groups.flatMap(group => [...group.options, ...(group.adva
   .map(option => [option.key, option.summary ?? option.label] as const))
 const folderPermissions = new Set(['folder.view', 'folder.download', 'folder.upload', 'folder.edit', 'folder.manage'])
 
+export const isNamedCompanyScope = (key: string) => key.startsWith('company:')
+
 export function authorizationRelationLabel(key: string, permissionScope: string | undefined, available: Record<string, string>) {
   if (key === 'company' && permissionScope !== 'project') return '授权公司内'
   return labels.get(key) ?? available[key] ?? key
 }
 
 export function authorizationRelationGroups(permission: { code: string; scope?: string }, available: Record<string, string>,
-  positions: ProjectPositionDefinition[], saved: string[]): RelationGroup[] {
+  positions: ProjectPositionDefinition[], saved: string[], editableCompanyScope?: string | null): RelationGroup[] {
   if (permission.scope !== 'project') {
     return [{ title: '授权范围', options: available.company ? [
       { key: 'company', label: '授权公司内', description: '在已授予该角色的公司范围内适用。' },
     ] : [] }]
   }
+
+  const namedCompanies = Object.entries(available)
+    .filter(([key]) => isNamedCompanyScope(key) && (saved.includes(key) || key === editableCompanyScope))
+    .map(([key, label]) => ({ key, label, description: '按项目实际归属的公司匹配。', disabled: key !== editableCompanyScope }))
+  if (saved.some(isNamedCompanyScope)) return [{ title: '授权范围', options: namedCompanies }]
 
   const hasFolder = folderPermissions.has(permission.code)
   const availableOptions = (options: RelationOption[]) => options.filter(option => Object.hasOwn(available, option.key))
@@ -81,7 +89,7 @@ export function authorizationRelationGroups(permission: { code: string; scope?: 
       options: group.title === '文件目录' && !hasFolder
         ? options.filter(option => saved.includes(option.key))
           .map(option => ({ ...option, description: '此操作不涉及文件目录，保留显示以便核对已有配置。' }))
-        : options,
+        : group.title === '授权范围' ? [...options, ...namedCompanies] : options,
       advanced: availableOptions(group.advanced ?? []),
     }
   }).filter(group => group.options.length > 0 || group.advanced.length > 0)
@@ -101,7 +109,7 @@ export function authorizationRelationGroups(permission: { code: string; scope?: 
     })
   }
   const known = new Set([...labels.keys(), ...custom.map(position => position.key)])
-  const additional = Object.entries(available).filter(([key]) => !known.has(key))
+  const additional = Object.entries(available).filter(([key]) => !known.has(key) && !isNamedCompanyScope(key))
   if (additional.length) {
     extra.push({ title: '其他关系', secondary: true,
       options: additional.map(([key, label]) => ({ key, label, description: '' })) })

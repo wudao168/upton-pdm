@@ -37,7 +37,7 @@ it('发布跟踪右侧只为已勾选物料读取可办动作，并在整批回�
   ] }
   const list = vi.spyOn(api, 'listProductionTrackingProjects').mockResolvedValue(projects)
   const readRecord = vi.spyOn(api, 'readProductionTrackingRelease').mockResolvedValue(record)
-  vi.spyOn(api, 'readProductionTrackingSupplierChoices').mockResolvedValue({ companyId: 'company', categories: [], suppliers: [] })
+  vi.spyOn(api, 'readProductionTrackingSupplierChoices').mockRejectedValue(new api.PdmApiError('未获供应商库权限。', 403))
   const preflight = vi.spyOn(api, 'readProductionBatchControlActions').mockResolvedValue(context)
   const wrapper = shallowMount(ProductionWorkbench, {
     props: { token: 'token', username: 'operator', permissions: ['project.content.view'] },
@@ -49,22 +49,23 @@ it('发布跟踪右侧只为已勾选物料读取可办动作，并在整批回�
     const check = (number: number) => wrapper.get<HTMLInputElement>(`input[aria-label="选择物料 D-00${number} W1"]`)
     const actionStates = () => Object.fromEntries(right.findAll<HTMLButtonElement>('button').map(button =>
       [button.text(), button.element.disabled]))
-    const disabled = { 批量暂停: true, 批量恢复: true, 批量取消加工任务: true, 批量取消业务需求: true }
-    expect(right.text()).toContain('勾选物料后可办理。')
+    const disabled = { 暂停: true, 恢复: true, 取消加工: true, 取消需求: true }
+    expect(right.find('h4').exists()).toBe(false)
+    expect(right.text()).not.toContain('勾选物料后可办理。')
     expect(actionStates()).toEqual(disabled)
     expect(preflight).not.toHaveBeenCalled()
 
     await check(1).setValue(true)
     await flushPromises()
     expect(preflight).toHaveBeenCalledExactlyOnceWith('release', 'token', expect.any(AbortSignal))
-    expect(actionStates()).toEqual({ ...disabled, 批量暂停: false })
+    expect(actionStates()).toEqual({ ...disabled, 暂停: false })
 
     await check(2).setValue(true)
     await flushPromises()
     expect(preflight).toHaveBeenCalledTimes(1)
-    expect(actionStates()).toEqual({ ...disabled, 批量暂停: false, 批量恢复: false })
+    expect(actionStates()).toEqual({ ...disabled, 暂停: false, 恢复: false })
 
-    const pause = right.findAll('button').find(button => button.text() === '批量暂停')!
+    const pause = right.findAll('button').find(button => button.text() === '暂停')!
     await pause.trigger('click')
     const dialog = wrapper.getComponent(ProductionBatchControlPanel)
     expect(dialog.props()).toMatchObject({ initialKind: 'Pause', lineIds: ['line-one', 'line-two'], record, context })
@@ -85,6 +86,20 @@ it('发布跟踪右侧只为已勾选物料读取可办动作，并在整批回�
     expect(list).toHaveBeenCalledTimes(2)
     expect(readRecord).toHaveBeenCalledTimes(1)
     expect(preflight).toHaveBeenCalledTimes(1)
+
+    preflight.mockResolvedValueOnce({ canControl: false, actions: [], hint: '未授权' })
+    await check(1).setValue(true)
+    await flushPromises()
+    expect(actionStates()).toEqual(disabled)
+    expect(right.text()).toContain('权限中心 → 制造中心 → 发布跟踪')
+    expect(right.text()).toContain('暂停、恢复与取消生产')
+
+    preflight.mockResolvedValueOnce({ ...context, controlCancellationHint: '取消还需「分配非标件自制与外协」权限。' })
+    await check(1).setValue(false)
+    await check(2).setValue(true)
+    await flushPromises()
+    expect(actionStates()).toEqual({ ...disabled, 恢复: false })
+    expect(right.text()).toContain('取消还需「分配非标件自制与外协」权限。')
   } finally {
     wrapper.unmount()
   }

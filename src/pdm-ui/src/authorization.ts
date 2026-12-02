@@ -6,6 +6,7 @@ export interface AuthorizationAssignment { id: string; username: string; templat
 export interface AuthorizationSettings { revision: number; templates: AuthorizationTemplate[]; assignments: AuthorizationAssignment[]; positions: ProjectPositionDefinition[]; migratedAt: string }
 export interface AuthorizationDirectory {
   settings: AuthorizationSettings; permissions: PermissionDefinition[]; scopes: Record<string, string>; canEdit: boolean
+  editableCompanyScope?: string | null
   defaultRoleGrants?: AuthorizationGrant[]
   users: { username: string; displayName: string; companyId: string; roles?: string[]; role: string; isActive: boolean }[]
   projects: { id: string; code: string; name: string; parentProjectId?: string; organizationId: string }[]

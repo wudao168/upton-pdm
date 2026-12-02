@@ -18,9 +18,11 @@ internal static partial class Program
  {
   Directory.CreateDirectory(output);
   var sharedSourceCases = new[] { "shared-local-source", "different-local-sources", "confirmed-local-sources" };
+  var confirmedSaveCases = new[] { "saved-retry", "unrecorded-save", "wrong-before-hash", "wrong-save-project",
+   "missing-current-save", "changed-copy-after-save" };
   var remainingCases = new[]{"original","library","identical","ambiguous","missing-batch","missing-source-node","missing-component","project","other-project","standard","unreadable-project","unsafe-package","changed-copy","nested","later-directory","rescan","removed","embedded","stored-import","cancel"};
-  var cases = rescanOnly ? new[] { "rescan", "removed" }
-   : sharedSourcesOnly ? sharedSourceCases : sharedSourceCases.Concat(remainingCases);
+  var cases = rescanOnly ? new[] { "rescan", "removed" }.Concat(confirmedSaveCases)
+   : sharedSourcesOnly ? sharedSourceCases : sharedSourceCases.Concat(remainingCases).Concat(confirmedSaveCases);
   foreach(var mode in cases)
   {
    var folder=Path.Combine(Path.GetFullPath(output),mode);Directory.CreateDirectory(folder);
@@ -30,6 +32,7 @@ internal static partial class Program
    var nested=Path.Combine(library,"nested");Directory.CreateDirectory(nested);
    var owner=Path.Combine(source,mode=="stored-import"||mode=="missing-component"?"LHH.SLDASM":"BP1-直线滑轨HG30.SLDPRT");File.WriteAllText(owner,"original smart component; never changed");
    var confirmedScope = mode == "confirmed-local-sources";
+   var confirmedSave = confirmedSaveCases.Contains(mode);
    var pairedSources = mode == "shared-local-source" || mode == "different-local-sources" || confirmedScope;
    var old=mode=="stored-import"?@"C:\Users\li.pw\AppData\Local\Temp\swx14872\IC~~\LHH.STEP.SLDASM"
     :Path.Combine(confirmedScope ? source : Path.Combine(folder, "old-profile"),pairedSources?"IMPORTED.STP":"BP1-滑块HG.SLDPRT");
@@ -48,7 +51,7 @@ internal static partial class Program
    if(mode=="nested")File.WriteAllBytes(Path.Combine(nested,"SECOND.SLDPRT"),bytes);
    if(mode=="later-directory"){var later=Path.Combine(folder,"later","subfolder");Directory.CreateDirectory(later);File.WriteAllBytes(Path.Combine(later,"SECOND.SLDPRT"),bytes);}
    var virtualFile=Path.Combine(source,"INNER.SLDPRT");if(mode=="embedded")File.WriteAllBytes(virtualFile,bytes);
-   if(mode=="original"||mode=="rescan"||mode=="removed"){
+   if(mode=="original"||mode=="rescan"||mode=="removed"||confirmedSave){
     Directory.CreateDirectory(Path.GetDirectoryName(old));File.WriteAllBytes(old,bytes);
    }
    if(mode=="identical"||mode=="ambiguous"){
@@ -85,12 +88,14 @@ internal static partial class Program
     var plugin=New("PdmAddin");SetField(plugin,"apiClient",client);
     SetField(plugin,"controlledWorkspace",New("ControlledWorkspaceManager",client,Path.Combine(folder,"workspace")));
     var appType=Type("PdmAddin").GetField("application",Flags).FieldType;var directory=source;var referenceRemoved=false;var changeDuringRescan=false;
+    var ownerDependencyReads = 0;
     var app=new Proxy(appType,call=>{
      switch(call.MethodName){
       case "GetDocuments":return new object[0];case "GetOpenDocumentByName":return null;
       case "GetCurrentWorkingDirectory":return directory;case "SetCurrentWorkingDirectory":directory=(string)call.Args[0];return true;
       case "GetSearchFolders":case "GetUserPreferenceStringListValue":return library;
       case "GetDocumentDependencies2":
+       if ((string)call.Args[0] == owner && !(bool)call.Args[2]) ownerDependencyReads++;
        if(referenceRemoved)return new string[0];
        if(pairedSources && (string)call.Args[0] == secondOwner) return new[] { "imported source", secondSource };
        if((string)call.Args[0]!=owner)return (mode=="nested"||mode=="later-directory")&&Path.GetFileName((string)call.Args[0])==Path.GetFileName(old)
@@ -228,8 +233,55 @@ internal static partial class Program
        try{Type("PdmAddin").GetMethod("TryGetRecoveredArchiveReference",Flags).Invoke(plugin,new object[]{owner,old,null});throw new Exception("未拦截补齐副本变化");}
        catch(TargetInvocationException error)when(error.InnerException is InvalidOperationException){Console.WriteLine("PASS: changed-copy：补齐副本被修改后重新核对，不静默使用");}
       }
+      // Match the real order: recovery, a confirmed source save, then the
+      // check-in dependency pass. No scope rescan refreshes the older proof.
+      if (confirmedSave || mode == "removed")
+      {
+       var beforeSave = Hash(File.ReadAllBytes(owner));
+       File.WriteAllText(owner, "legitimate normal owner save");
+       var afterSave = Hash(File.ReadAllBytes(owner));
+       var recordSave = Type("PdmAddin").GetMethod("RecordRecoveredArchiveOwnerSave", Flags);
+       var records = (IDictionary)Field(plugin, "recoveredArchiveReferences");
+       var record = records[owner + "|" + old];
+       SetField(record, "IsContext", true);
+       var savedHashes = (IDictionary)Field(plugin, "savedArchiveSourceHashes");
+       if (mode != "unrecorded-save")
+        recordSave?.Invoke(plugin, new object[] { owner, mode == "wrong-save-project" ? Guid.NewGuid() : project,
+         mode == "wrong-before-hash" ? Hash(bytes) : beforeSave, afterSave });
+       if (mode != "missing-current-save") savedHashes[owner] = afterSave;
+       if (mode == "changed-copy-after-save") File.WriteAllText(path, "recovered target changed after recording the save");
+
+       if (confirmedSave)
+       {
+        var originalReads = ownerDependencyReads;
+        var complete = Type("PdmAddin").GetMethod("CompletePdmCheckInDependenciesAsync", Flags);
+        var retry = (Task)complete.Invoke(plugin, new[] { result, (object)project, CancellationToken.None });
+        Exception retryFailure = null;
+        try { await retry; }
+        catch (InvalidOperationException error) { retryFailure = error; }
+        Check(ownerDependencyReads > originalReads, "重新读取所属图档本轮的原生保存引用");
+        if (mode == "saved-retry")
+        {
+         Check(retryFailure == null, "本次确认保存后的精确原引用通过检入核对");
+         var lookup = new object[] { owner, old, null };
+         var resolve = Type("PdmAddin").GetMethod("TryGetRecoveredArchiveReference", Flags);
+         Check((bool)resolve.Invoke(plugin, lookup) && Equals(lookup[2], path)
+          && File.ReadAllBytes(path).SequenceEqual(bytes), "继续使用原补齐路径和已核对内容");
+         Check(Equals(Field(record, "OwnerHash"), afterSave) && Field(record, "SavedOwnerHash") == null
+          && Equals(Field(record, "IsContext"), false), "更新所属图档指纹并清除旧上下文证据和一次性保存凭证");
+        }
+        else
+        {
+         Check(retryFailure != null && retryFailure.Message.Contains("自动补齐后图档或引用文件发生变化"),
+          "凭证或补齐文件校验失败，阻止复用");
+         Check(Equals(Field(record, "OwnerHash"), beforeSave) && Equals(Field(record, "IsContext"), true),
+          "拒绝时保留原证据，不登记新内容");
+        }
+       }
+      }
       if(mode=="rescan"||mode=="removed"){
-       File.WriteAllText(owner,"legitimate normal owner save");referenceRemoved=mode=="removed";
+       if (mode == "rescan") File.WriteAllText(owner,"legitimate normal owner save");
+       referenceRemoved=mode=="removed";
        var fresh=New("CadTreeNode");Set(fresh,"FullPath",owner);Set(fresh,"FileName",Path.GetFileName(owner));Set(fresh,"Kind",Enum.Parse(Type("CadDocumentKind"),"Part"));
        var scopeRoot=fresh;
        var inspectionRoots=Array.CreateInstance(Type("CadTreeNode"),0);
@@ -246,6 +298,15 @@ internal static partial class Program
         .Invoke(plugin,new[]{scopeRoot,result,(object)inspectionRoots});
        Check(restored.Cast<object>().Count()==(referenceRemoved?1:2),"正常保存后复核范围，不误报补齐文件消失");
        Check(((IList)Get(fresh,"Children")).Count==(referenceRemoved?0:1),referenceRemoved?"删除关联后不继续收集旧依赖":"保留关联时恢复已校验的补齐依赖");
+       if (referenceRemoved)
+       {
+        var complete = Type("PdmAddin").GetMethod("CompletePdmCheckInDependenciesAsync", Flags);
+        var retry = (Task)complete.Invoke(plugin, new[] { (object)restored, project, CancellationToken.None });
+        await retry;
+        var final = (IEnumerable)retry.GetType().GetProperty("Result").GetValue(retry);
+        Check(final.Cast<object>().Count() == 1 && ((IList)Get(fresh, "Children")).Count == 0,
+         "检入重试不使用保存凭证恢复已经删除的引用");
+       }
        if(!referenceRemoved){
         var getReference=Type("PdmAddin").GetMethod("TryGetRecoveredArchiveReference",Flags);
         Check((bool)getReference.Invoke(plugin,new object[]{owner,old,null}),"正常保存后更新基准，保留补齐目标校验");
@@ -257,7 +318,7 @@ internal static partial class Program
        }
       }
      }
-     Check(File.ReadAllText(owner)==(mode=="rescan"||mode=="removed"?"legitimate normal owner save":"original smart component; never changed")&&directory==source,"原图档和SolidWorks工作目录均保留");
+     Check(File.ReadAllText(owner)==(mode=="rescan"||mode=="removed"||confirmedSave?"legitimate normal owner save":"original smart component; never changed")&&directory==source,"原图档和SolidWorks工作目录均保留");
      Check(requests.Count(value=>value=="GET /api/projects")<=1,"同批引用只读取一次PLM目录");
     }
     ((IDisposable)client).Dispose();

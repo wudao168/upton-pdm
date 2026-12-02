@@ -298,12 +298,13 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
     public async Task<ProductionTrackingRecord> CancelUnassignedDemandAsync(Guid id, CancelUnassignedProductionDemand input,
         string actor, UserRole role, CancellationToken ct)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ProductionAssign, ct);
         if (input.RequestId == Guid.Empty || input.Quantity <= 0 || string.IsNullOrWhiteSpace(input.Reason))
             throw new PdmRuleException("请填写大于零的取消数量及需求取消原因。");
         var current = await FindAsync(id, actor, role, ct);
-        if (!(await scanService.ActionsAsync(current.State, actor, role, ct)).CanCancelUnassignedDemand)
-            throw new UnauthorizedAccessException("当前账号未获授权取消制造需求。");
+        var permissions = await scanService.ControlPermissionsAsync(current.State.ProjectId, actor, ct);
+        // 按发布包实际归属检查流程控制及分配权限，支持权限中心指定项目授权。
+        RequireFlowControl(permissions);
+        RequireControlAssignment(permissions);
         return await MutateAsync(id, actor, role, state =>
         {
             if (state.DemandCancellations.FirstOrDefault(item => item.RequestId == input.RequestId) is { } existing)
@@ -984,6 +985,15 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
     {
         if (input.RequestId == Guid.Empty || input.Quantity <= 0) throw new PdmRuleException("请输入有效的操作编号和大于零的本次数量。");
         var current = await FindAsync(id, actor, role, ct);
+        var control = ProductionDepartmentFlow.IsControl(input.Kind);
+        if (control)
+        {
+            var permissions = await scanService.ControlPermissionsAsync(current.State.ProjectId, actor, ct);
+            RequireFlowControl(permissions);
+            if (ProductionScanService.RequiresAssignmentPermission(input.Kind)) RequireControlAssignment(permissions);
+            if (input.Kind == "StageScrap" && !ProductionScanService.CanStageScrapProject(permissions))
+                throw new UnauthorizedAccessException("环节报废仍需该项目的质量检验、采购页签查看和项目编辑权限。");
+        }
         var originalLot = current.State.Lots.FirstOrDefault(item => item.Id == input.LotId)
             ?? throw new PdmNotFoundException("生产批次不存在，请重新扫码或刷新页面。");
         await ProductionDocumentGuard.RequireAsync(repository, current.State, originalLot.LineId, ct);
@@ -1001,7 +1011,8 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
         }
         if (!ProductionFlowRules.Labels.ContainsKey(input.Kind) && ProductionDepartmentFlow.Node(current.State, originalLot, input.Kind) is null)
             throw new PdmRuleException("生产操作类型无效，请刷新可办理步骤。");
-        await RequirePermissionAsync(actor, role, ProductionFlowRules.Permission(current.State, originalLot, input.Kind), ct);
+        if (!control)
+            await RequirePermissionAsync(actor, role, ProductionFlowRules.Permission(current.State, originalLot, input.Kind), ct);
         if (current.State.ControlBatches.Any(item => item.RequestId == input.RequestId))
             throw new PdmConflictException("本次操作编号已用于整批生产控制，请通过原批量操作重试。");
         void CheckReplay(ProductionMovement movement)
@@ -1014,12 +1025,13 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
                 throw new PdmConflictException("本次操作编号已用于其他内容，请刷新后重新确认。");
         }
         if (current.State.Movements.FirstOrDefault(item => item.RequestId == input.RequestId) is { } replay) { CheckReplay(replay); return current; }
-        if ((originalLot.Frozen || originalLot.Paused) && !ProductionDepartmentFlow.IsControl(input.Kind)) throw new PdmConflictException("该生产批次已暂停或因图纸变更冻结，请先处理后再操作。");
+        if ((originalLot.Frozen || originalLot.Paused) && !control) throw new PdmConflictException("该生产批次已暂停或因图纸变更冻结，请先处理后再操作。");
         if (ProductionTrackingRules.Total(current.State, originalLot.Id, "Transferred") + ProductionTrackingRules.Total(current.State, originalLot.Id, "Cancelled")
             + ProductionTrackingRules.Total(current.State, originalLot.Id, "TaskCancelled") >= originalLot.Quantity)
             throw new PdmConflictException("该批次剩余数量已转版或取消，不能继续登记旧版生产记录。");
-        var context = await scanService.ActionsAsync(current.State, actor, role, ct);
-        var options = context.Actions.Where(item => item.LotId == input.LotId && item.Kind == input.Kind
+        var actions = control ? ProductionScanService.ControlActions(current.State, [originalLot], [input.Kind])
+            : (await scanService.ActionsAsync(current.State, actor, role, ct, includeControls: false)).Actions;
+        var options = actions.Where(item => item.LotId == input.LotId && item.Kind == input.Kind
             && (!input.WorkstationId.HasValue || item.WorkstationId == input.WorkstationId)
             && (input.SourceKind is null || item.SourceKind == input.SourceKind)).ToArray();
         if (options.Length != 1) throw new PdmRuleException(options.Length == 0
@@ -1092,28 +1104,29 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
             return after with { Movements = state.Movements.Append(movement).ToArray() };
     }
 
-    private async Task<IReadOnlySet<string>> BatchControlPermissionsAsync(Guid projectId, string actor, CancellationToken ct)
+    private static void RequireFlowControl(IReadOnlySet<string> permissions)
     {
-        var context = await AuthorizationPolicy.CreateContextAsync(repository, projectId, actor, ct);
-        return context is null ? new HashSet<string>() : AuthorizationPolicy.Decisions(await repository.GetAuthorizationSettingsAsync(ct), context)
-            .Where(decision => decision.Allowed).Select(decision => decision.Permission).ToHashSet();
+        if (!ProductionScanService.CanControlProject(permissions))
+            throw new UnauthorizedAccessException(ProductionScanService.FlowControlDenied);
     }
 
-    private static bool CanBatchControlProject(IReadOnlySet<string> permissions) =>
-        permissions.Contains(ProjectCenterPermissions.Tab("procurement")) && permissions.Contains(ProjectCenterPermissions.Write);
+    private static void RequireControlAssignment(IReadOnlySet<string> permissions)
+    {
+        if (!permissions.Contains(PermissionCodes.ProductionAssign))
+            throw new UnauthorizedAccessException(ProductionScanService.ControlCancellationDenied);
+    }
 
     public async Task<ProductionScanContext> BatchControlActionsAsync(Guid id, string actor, UserRole role, CancellationToken ct)
     {
         var current = await FindAsync(id, actor, role, ct);
-        var permissions = await BatchControlPermissionsAsync(current.State.ProjectId, actor, ct);
-        if (!CanBatchControlProject(permissions))
-            return new([], "当前账号没有该项目的生产维护权限，不能批量暂停、恢复或取消。");
-        var context = await scanService.ActionsAsync(current.State, actor, role, ct, permissions);
-        if (!context.CanControl) return context with { Actions = [], CanCancelUnassignedDemand = false, CanPrintLabels = false,
-            Hint = "当前账号未获授权办理生产暂停、恢复或取消。" };
-        var actions = context.Actions.Where(action => action.Post == "Control"
-            && action.Kind is "Pause" or "Resume" or "TaskCancelled" or "Cancelled").ToArray();
-        return context with { Actions = actions, CanCancelUnassignedDemand = false, CanPrintLabels = false };
+        var permissions = await scanService.ControlPermissionsAsync(current.State.ProjectId, actor, ct);
+        if (!ProductionScanService.CanControlProject(permissions)) return new([], ProductionScanService.FlowControlDenied);
+        var canCancel = permissions.Contains(PermissionCodes.ProductionAssign);
+        var kinds = canCancel ? ProductionFlowRules.BatchControlKinds
+            : ProductionFlowRules.BatchControlKinds.Where(kind => !ProductionScanService.RequiresAssignmentPermission(kind)).ToArray();
+        var actions = ProductionScanService.ControlActions(current.State, current.State.Lots, kinds).ToArray();
+        return new(actions, "") { CanControl = true, CanCancelUnassignedDemand = canCancel,
+            ControlCancellationHint = canCancel ? null : ProductionScanService.ControlCancellationDenied };
     }
 
     public async Task<ProductionTrackingRecord> BatchControlsAsync(Guid id, BatchProductionControl input,
@@ -1121,7 +1134,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
     {
         if (input.ExpectedRowVersion is null)
             throw new PdmRuleException("缺少生产记录版本，请刷新后重新批量办理。");
-        if (input.RequestId == Guid.Empty || input.Kind is not ("Pause" or "Resume" or "TaskCancelled" or "Cancelled")
+        if (input.RequestId == Guid.Empty || !ProductionFlowRules.BatchControlKinds.Contains(input.Kind)
             || input.Items is null || input.Items.Count == 0 || input.Items.Any(item => item is null || item.LotId == Guid.Empty || item.Quantity <= 0))
             throw new PdmRuleException("请选择暂停、恢复、取消任务或取消需求，并填写有效批次及大于零的数量。");
         if (string.IsNullOrWhiteSpace(input.Reason))
@@ -1130,18 +1143,12 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
             throw new PdmRuleException("同一批次的同一环节不能重复选择，请合并数量后重试。");
         var items = input.Items.OrderBy(item => item.LotId).ThenBy(item => item.SourceKind, StringComparer.Ordinal).ToArray();
         var current = await FindAsync(id, actor, role, ct);
-        var permissions = await BatchControlPermissionsAsync(current.State.ProjectId, actor, ct);
-        if (!CanBatchControlProject(permissions))
-            throw new UnauthorizedAccessException("没有维护该项目生产资料的权限。");
+        var permissions = await scanService.ControlPermissionsAsync(current.State.ProjectId, actor, ct);
+        RequireFlowControl(permissions);
+        if (ProductionScanService.RequiresAssignmentPermission(input.Kind)) RequireControlAssignment(permissions);
         var lots = current.State.Lots.ToDictionary(item => item.Id);
         var selectedLots = items.Select(item => lots.GetValueOrDefault(item.LotId)
             ?? throw new PdmNotFoundException("所选生产批次不属于当前发布包，请刷新后重新选择。")).DistinctBy(lot => lot.Id).ToArray();
-        foreach (var permission in selectedLots.Select(lot => ProductionFlowRules.Permission(current.State, lot, input.Kind)).Distinct())
-            if (!permissions.Contains(permission))
-                throw new UnauthorizedAccessException("没有执行该项目生产操作的权限。");
-        var context = await scanService.ActionsAsync(current.State, actor, role, ct, permissions);
-        if (!context.CanControl) throw new UnauthorizedAccessException("当前账号未获授权办理生产暂停、恢复或取消。");
-
         bool Replay(ProductionTrackingRecord record)
         {
             var existing = record.State.ControlBatches.FirstOrDefault(batch => batch.RequestId == input.RequestId);
@@ -1159,7 +1166,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
         if (current.RowVersion != input.ExpectedRowVersion)
             throw new PdmConflictException("生产记录已被其他人员修改，请刷新后重新批量办理。");
         var lines = current.State.Lines.ToDictionary(item => item.Id);
-        var actions = context.Actions.Where(action => action.Kind == input.Kind && action.Post == "Control")
+        var actions = ProductionScanService.ControlActions(current.State, selectedLots, [input.Kind])
             .ToLookup(action => (action.LotId, action.SourceKind));
         var account = await repository.FindUserAsync(actor, ct);
         var updated = current.State;

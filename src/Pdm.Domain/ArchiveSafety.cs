@@ -133,6 +133,11 @@ public static class ArchiveSafety
         owner.UsesNativeFileInventory && child.Role == ReferenceRole.ExternalFileDependency && child.DocumentId is Guid id
         && string.Equals(child.InstancePath, owner.InstancePath.TrimEnd('/') + "/native-file/" + id.ToString("N"), StringComparison.OrdinalIgnoreCase);
 
+    public static IEnumerable<DocumentReferenceNode> PinnedNativeSupportingFiles(DocumentReferenceNode owner) =>
+        owner.Children.Where(child => child.Kind == DocumentKind.Other && child.Status == ReferenceNodeStatus.Normal
+            && child.Revision.HasValue && !child.IsContextReference && !child.ReferenceTypeUnverified
+            && IsNativeInventoryEntry(owner, child));
+
     private static HashSet<string> FileClosure(DocumentReferenceNode node) => (node.UsesNativeFileInventory ? node.Children : [])
         .Where(child => child.Role == ReferenceRole.ExternalFileDependency && !IsNativeInventoryEntry(node, child))
         .Select(child => $"{child.DocumentId:N}|{child.FileName}|{child.Kind}|{child.Revision?.Display}|{child.StructureIndexPending}")

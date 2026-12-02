@@ -30,68 +30,88 @@ describe('节拍计算引擎', () => {
     ]))
 
     expect(result).toMatchObject({ first: 16, total: 46, mean: 30, steady: { value: 30 }, capacity: { value: 8 } })
-    expect(result.outputs).toEqual([{ piece: 1, time: 16 }, { piece: 2, time: 46 }])
+    expect(result.outputs).toEqual([{ piece: 1, cycle: 1, time: 16 }, { piece: 2, cycle: 2, time: 46 }])
   })
 
   it('按公用模块的独占规则调度多工位并记录等待区间', () => {
     const result = run(scheme([step('检测', 6)], { feed: 0, stations: 2, sharedResources: ['检测'] }))
 
-    expect(result.outputs).toEqual([{ piece: 1, time: 6, station: 1 }, { piece: 2, time: 12, station: 2 }])
+    expect(result.outputs).toEqual([{ piece: 1, cycle: 1, time: 6, station: 1 }, { piece: 2, cycle: 2, time: 12, station: 2 }])
     expect(result.conflicts).toMatchObject([{
       piece: 2, station: 2, resource: '公用 / Shared · 检测', start: 0, end: 6, readyAt: 0, actualStart: 6, blockerPiece: 1,
     }])
     expect(result.capacity?.value).toBe(6)
   })
 
-  it('按投料批次排程，最后一批只补足生产数量，按件计算平均节拍', () => {
+  it.each([[1, 100], [2, 50], [5, 20]])('100 秒的循环每次投 %i 件时按 %i 秒每件计算', (feedQuantity, perPiece) => {
+    const result = run(scheme([step('检测', 100)], { quantity: 1, feed: 20, feedQuantity }))
+    expect(result).toMatchObject({ first: 100, total: 100, mean: null,
+      steady: { value: perPiece, period: 100, count: feedQuantity, cycleCount: 1, intervals: [100] },
+      capacity: { value: perPiece, period: 100, count: feedQuantity, cycleCount: 1 } })
+    expect(result.cycles).toEqual([{ cycle: 1, firstPiece: 1, pieceCount: 1, arrival: 0, time: 100 }])
+    expect(result.events).toHaveLength(1)
+  })
+
+  it('每次循环只执行一次工序，末批只补足生产数量', () => {
     const config = scheme([step('上料', 2), step('检测', 1, ['上料'])], {
       quantity: 7, feed: 20, feedQuantity: 3,
     })
     const result = run(config)
-    expect(result.outputs.map(output => output.time)).toEqual([3, 5, 7, 23, 25, 27, 43])
-    expect(result.mean).toBeCloseTo(40 / 6)
-    expect(result.steady).toMatchObject({ value: 20 / 3, period: 20, count: 3, intervals: [16, 2, 2] })
-    expect(result.capacity?.value).toBe(2)
+    expect(result.cycles).toEqual([
+      { cycle: 1, firstPiece: 1, pieceCount: 3, arrival: 0, time: 3 },
+      { cycle: 2, firstPiece: 4, pieceCount: 3, arrival: 20, time: 23 },
+      { cycle: 3, firstPiece: 7, pieceCount: 1, arrival: 40, time: 43 },
+    ])
+    expect(result.events.map(event => event.cycle)).toEqual([1, 1, 2, 2, 3, 3])
+    expect(result.outputs.map(output => output.time)).toEqual([3, 3, 3, 23, 23, 23, 43])
+    expect(result.mean).toBe(10)
+    expect(result.steady).toMatchObject({ value: 20 / 3, period: 20, count: 3, cycleCount: 1, intervals: [20] })
+    expect(result.capacity?.value).toBe(2 / 3)
     expect(result.outputs.map(output => cycleTimeArrivalTime(output.piece, config.feed, config.feedQuantity)))
       .toEqual([0, 0, 0, 20, 20, 20, 40])
   })
 
   it('按实际设备负载计算受产能限制的单件节拍', () => {
-    const result = run(scheme([step('工装', 7), step('检测', 2, ['工装'])], {
-      quantity: 5, feed: 10, feedQuantity: 3,
+    const result = run(scheme([step('工装', 7), step('检测', 2, ['工装'], { resources: ['工装'] })], {
+      quantity: 5, feed: 7, feedQuantity: 3,
     }))
-    expect(result.outputs.map(output => output.time)).toEqual([9, 16, 23, 30, 37])
-    expect(result.steady?.value).toBe(7)
-    expect(result.capacity?.value).toBe(7)
+    expect(result.outputs.map(output => output.time)).toEqual([9, 9, 9, 18, 18])
+    expect(result.mean).toBe(9 / 2)
+    expect(result.steady?.value).toBe(3)
+    expect(result.capacity?.value).toBe(3)
   })
 
-  it('多工位同时投料时保留并行出件和重复间隔', () => {
-    const result = run(scheme([step('检测', 2)], { quantity: 5, feed: 10, feedQuantity: 3, stations: 2 }))
-    expect(result.outputs.map(output => output.time)).toEqual([2, 2, 4, 12, 12])
-    expect(result.steady).toMatchObject({ value: 10 / 3, period: 10, count: 3, intervals: [8, 0, 2] })
-    expect(result.capacity?.value).toBe(1)
+  it('多工位按循环并行并对公用模块记录跨循环等待', () => {
+    const config = scheme([step('检测', 6)], { quantity: 5, feed: 0, feedQuantity: 3, stations: 2 })
+    const parallel = run(config)
+    expect(parallel.cycles.map(cycle => [cycle.cycle, cycle.station, cycle.time])).toEqual([[1, 1, 6], [2, 2, 6]])
+    expect(parallel.steady).toMatchObject({ value: 1, period: 6, count: 6, cycleCount: 2, intervals: [0, 6] })
+    const shared = run({ ...config, sharedResources: ['检测'] })
+    expect(shared.cycles.map(cycle => [cycle.cycle, cycle.station, cycle.time])).toEqual([[1, 1, 6], [2, 2, 12]])
+    expect(shared.conflicts).toMatchObject([{ cycle: 2, blockerCycle: 1, start: 0, end: 6 }])
+    expect(shared.capacity?.value).toBe(2)
   })
 
-  it('零间隔时全部到料，大批次只记录有限的间隔样本，投料数量须为有效整数', () => {
+  it('零间隔时循环可同时到料且投料数量须为有效整数', () => {
     const steps = [step('检测', 2)]
-    expect(run(scheme(steps, { quantity: 3, feed: 0, feedQuantity: 2 })))
-      .toEqual(run(scheme(steps, { quantity: 3, feed: 0 })))
+    const immediate = run(scheme(steps, { quantity: 3, feed: 0, feedQuantity: 2 }))
+    expect(immediate.cycles.map(cycle => [cycle.arrival, cycle.time])).toEqual([[0, 2], [0, 4]])
     const large = run(scheme(steps, { quantity: 3, feed: 2 * maxCycleTimeJobs, feedQuantity: maxCycleTimeJobs }))
-    expect(large.outputs.map(output => output.time)).toEqual([2, 4, 6])
-    expect(large.steady).toMatchObject({ value: 2, count: maxCycleTimeJobs })
-    expect(large.steady?.intervals).toHaveLength(64)
+    expect(large.outputs.map(output => output.time)).toEqual([2, 2, 2])
+    expect(large.steady).toMatchObject({ value: 2, count: maxCycleTimeJobs, cycleCount: 1, intervals: [2 * maxCycleTimeJobs] })
     for (const feedQuantity of [0, -1, 1.5, '', '0x2', maxCycleTimeJobs + 1]) {
       expect(validate(scheme(steps, { feedQuantity })).map(issue => issue.message)).toContain('投料数量须为 1–150000 的整数')
     }
   })
 
-  it('复用已经完成的首批结果计算超过观察窗口的批次', () => {
+  it('大投料数量无需逐件重复模拟工序', () => {
     const result = run(scheme([step('上料', 2), step('检测', 1, ['上料'])], {
       quantity: 2051, feed: 5000, feedQuantity: 2050,
     }))
+    expect(result.cycles.map(cycle => cycle.pieceCount)).toEqual([2050, 1])
+    expect(result.events).toHaveLength(4)
     expect(result.outputs.at(-1)?.time).toBe(5003)
-    expect(result.steady).toMatchObject({ value: 5000 / 2050, period: 5000, count: 2050 })
-    expect(result.steady?.intervals.slice(0, 2)).toEqual([902, 2])
+    expect(result.steady).toMatchObject({ value: 5000 / 2050, period: 5000, count: 2050, cycleCount: 1, intervals: [5000] })
   })
 
   it('保留旧方案同步组和同时占用独占模块的校验', () => {

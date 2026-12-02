@@ -68,18 +68,22 @@ internal static partial class Program
             var rows = new List<object> { Component(childPath, child), Component(leafPath, leaf, mode == "virtual") };
             if (mode == "multiple-instances") rows.Add(Component(childPath, child));
             if (mode == "reordered") rows.Reverse();
-            if (mode == "suppressed-history" || mode == "missing-lightweight") rows.Add(Component(Path.Combine(output, "missing", "History.SLDPRT"), null));
+            var missingReference = mode == "suppressed-history" || mode == "missing-lightweight";
+            var missingPath = Path.GetFullPath(Path.Combine(output, "missing", "History.SLDPRT"));
+            if (missingReference) rows.Add(Component(missingPath, null));
             rootComponents = rows.ToArray();
             var root = Model(rootPath, true, true);
-            var app = new Proxy(appType, call => throw new Exception("来源核对不能重新打开任何图档：" + call.MethodName)).GetTransparentProxy();
+            var app = new Proxy(appType, call => call.MethodName == "GetUserPreferenceStringValue" ? string.Empty
+                : throw new Exception("来源核对不能重新打开任何图档：" + call.MethodName)).GetTransparentProxy();
             var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             Exception failure = null;
             try { TreeCallStatic("PdmAddin", "ValidateControlledLoadedSources", root, rootPath, manifest, app, missing, true); }
             catch (TargetInvocationException error) { failure = error.InnerException; }
             TreeCheck(scans == 1 && reroots == 0, "重复读取了实例或切换到子装配活动配置：" + mode);
-            TreeCheck(mode == "foreign-descendant" || mode == "missing-lightweight" ? failure is InvalidOperationException : failure == null,
+            TreeCheck(mode == "foreign-descendant" ? failure is InvalidOperationException : failure == null,
                 "来源核对结果错误：" + mode + " " + failure);
-            TreeCheck(missing.Count == (mode == "suppressed-history" ? 1 : 0), "历史缺件记录错误");
+            TreeCheck(missingReference ? missing.Count == 1 && missing.Contains(missingPath) : missing.Count == 0,
+                "历史缺件记录错误：" + mode);
             Console.WriteLine("PASS: loaded source context " + mode + "; one root scan, no child reroot or native mutations");
         }
         DrawingOccurrenceSourceScenario(output);

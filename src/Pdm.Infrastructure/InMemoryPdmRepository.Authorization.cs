@@ -20,6 +20,7 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableBomEntryOptionsDefaults(unified);
             unified = AuthorizationMigration.EnableCycleTimeSchemeDefaults(unified);
             unified = AuthorizationMigration.EnableCycleTimeSchemeDeleteDefaults(unified);
+            unified = AuthorizationMigration.EnableProductionFlowControlDefaults(unified);
             SyncAuthorizationRoles(migrated, unified);
             return authorizationSettings = unified;
         }
@@ -45,7 +46,8 @@ public sealed partial class InMemoryPdmRepository
                 DesignToolsDefaultsApplied = authorizationSettings.DesignToolsDefaultsApplied,
                 CycleTimeSchemeDefaultsApplied = authorizationSettings.CycleTimeSchemeDefaultsApplied,
                 CycleTimeSchemeDeleteDefaultsApplied = authorizationSettings.CycleTimeSchemeDeleteDefaultsApplied,
-                BomEntryOptionsDefaultsApplied = authorizationSettings.BomEntryOptionsDefaultsApplied
+                BomEntryOptionsDefaultsApplied = authorizationSettings.BomEntryOptionsDefaultsApplied,
+                ProductionFlowControlDefaultsApplied = authorizationSettings.ProductionFlowControlDefaultsApplied
             };
             if (updateRoles) SyncAuthorizationRoles(authorizationSettings, next);
             authorizationSettings = next;

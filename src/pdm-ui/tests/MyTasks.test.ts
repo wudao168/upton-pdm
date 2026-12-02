@@ -1,7 +1,11 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import MyTasks from '../src/components/MyTasks.vue'
 import type { MyApprovalTask, UserNotification } from '../src/types'
+
+async function showList(wrapper: VueWrapper) {
+  await wrapper.get('[aria-label="待办显示方式"] button:last-child').trigger('click')
+}
 
 describe('MyTasks', () => {
   it('发布审批抄送保留服务端项目和审批结果标题及完整正文，普通消息沿用原样式', () => {
@@ -10,7 +14,7 @@ describe('MyTasks', () => {
       content: '主项目：P700017；子项目：P700017-2；发布包：RP-001\n请按冻结发布内容安排后续工作。',
       projectId: 'child-project', releasePackageId: 'release-copy', sourceKey: 'approval-copy:task:1', createdAt: '2026-11-19T06:00:00Z' }
     const ordinary = { ...copy, id: 'ordinary', category: 'System', title: '普通系统消息', content: '原有消息内容', projectId: undefined, releasePackageId: undefined }
-    const wrapper = mount(MyTasks, { props: { tasks: [], notifications: [copy, ordinary], locks: [], materialCodeTasks: [], passwordResetTasks: [],
+    const wrapper = mount(MyTasks, { props: { displayModes: false, tasks: [], notifications: [copy, ordinary], locks: [], materialCodeTasks: [], passwordResetTasks: [],
       pending: false, onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
     expect(wrapper.findAll('.pdm-task-copy-title')).toHaveLength(1)
     expect(wrapper.get('.pdm-task-copy-title').text()).toBe(copy.title)
@@ -22,12 +26,16 @@ describe('MyTasks', () => {
     expect(ordinaryRow.findAll('td')[1]!.classes()).not.toContain('pdm-task-copy-title')
     wrapper.unmount()
   })
-  it.each(['', 'zhangsan'])('密码重置申请缺少姓名或误填账号时不展示账号：%s', displayName => {
+  it.each(['', 'zhangsan'])('系统消息中的密码重置申请缺少姓名或误填账号时不展示账号：%s', async displayName => {
     const wrapper = mount(MyTasks, { props: { tasks: [], locks: [], materialCodeTasks: [],
       passwordResetTasks: [{ id: 'reset', username: 'zhangsan', displayName, requestedAt: '2026-11-11T00:00:00Z' }],
       pending: false, onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
+    await showList(wrapper)
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('系统消息'))!.trigger('click')
     expect(wrapper.text()).toContain('姓名待补充 密码重置申请')
     expect(wrapper.text()).not.toContain('zhangsan')
+    expect(wrapper.findAll('[role="tab"]').some(tab => tab.text().startsWith('密码重置'))).toBe(false)
+    expect(wrapper.get('tbody .pdm-text-action').text()).toBe('重置密码')
     wrapper.unmount()
   })
   it('刷新位于工具栏最左侧并保留刷新事件与禁用状态', async () => {
@@ -139,6 +147,7 @@ describe('MyTasks', () => {
       { id: 'closed', recipient: 'manager', category: 'ReleaseManagementRisk', title: '生产资料未齐，需协调', content: 'P700016 · RP-02', sourceKey: 'closed', createdAt: '2026-11-01T00:00:00Z', readAt: '2026-11-01T01:00:00Z', resolvedAt: '2026-11-01T01:00:00Z' },
       { id: 'old', recipient: 'manager', category: 'ReleasePreviewResult', title: '图纸转换已完成', content: '历史记录', sourceKey: 'old', createdAt: '2026-10-31T00:00:00Z', readAt: '2026-11-01T01:00:00Z' },
     ], locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false, onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
+    await showList(wrapper)
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.get('[role="tab"]').text()).toBe('全部待办（1）')
     await wrapper.get('.pdm-history-toggle input').setValue(true)
@@ -154,6 +163,7 @@ describe('MyTasks', () => {
     }))
     const wrapper = mount(MyTasks, { props: { tasks: [], notifications, locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
       onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
+    await showList(wrapper)
     expect(wrapper.text()).not.toContain('隐藏的工时催填')
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
     await wrapper.get('.pdm-history-toggle input').setValue(true)
@@ -172,8 +182,67 @@ describe('MyTasks', () => {
       locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false, onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
     expect(wrapper.get('[role="tab"]').text()).toBe('全部待办（0）')
     expect(wrapper.findAll('tbody tr')).toHaveLength(0)
-    expect(wrapper.text()).toContain('当前没有待办或消息')
+    expect(wrapper.get('[aria-label="按待办类型分组"]').findAll('.opl-board-count').map(count => count.text())).toEqual(Array(4).fill('0'))
     expect(wrapper.findAll('button').some(button => button.text() === '全部已读')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('类型视图固定显示四类待办，程序模板和系统消息可在列表查找', async () => {
+    const wrapper = mount(MyTasks, { props: { tasks: [], notifications: [], locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
+      onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
+    const groups = () => wrapper.findAll('.pdm-task-board > section')
+    const tab = (name: string) => wrapper.findAll('[role="tab"]').find(button => button.text().startsWith(name))
+    const names = ['项目待办', '审批任务', '料号审批', '编辑权限']
+    expect(groups().map(group => group.attributes('aria-label'))).toEqual(names)
+    expect(groups().every(group => group.get('.opl-board-count').text() === '0' && group.get('.opl-board-empty').text() === '暂无记录')).toBe(true)
+
+    await wrapper.setProps({
+      notifications: [{ id: 'message', recipient: 'engineer', category: 'System', title: '测试消息',
+        content: '消息正文', sourceKey: 'message', createdAt: '2026-11-01T00:00:00Z' }],
+      programTemplateTasks: [{ id: 'program', templateId: 'template', templateCode: 'PROG-01', revisionId: 'revision',
+        templateName: '测试模板', version: 'V1', stage: 'Review', state: 'PendingReview', requiredChecklist: [],
+        createdAt: '2026-11-01T00:00:00Z', rowVersion: 1 }],
+      passwordResetTasks: [{ id: 'reset', username: 'zhangsan', displayName: '张三', requestedAt: '2026-11-01T00:00:00Z' }],
+    })
+    expect(groups().map(group => group.attributes('aria-label'))).toEqual(names)
+    expect(tab('全部待办')?.text()).toBe('全部待办（0）')
+    expect(tab('程序模板')).toBeUndefined()
+    expect(tab('系统消息')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('测试消息')
+    expect(wrapper.findAll('button').some(button => button.text() === '全部已读')).toBe(false)
+    await tab('审批任务')!.trigger('click')
+    expect(groups().map(group => group.attributes('aria-label'))).toEqual(['审批任务'])
+    expect(groups()[0]!.get('.opl-board-empty').text()).toBe('暂无记录')
+    await showList(wrapper)
+    expect(groups()).toHaveLength(0)
+    expect(wrapper.get('.pdm-task-empty').text()).toContain('当前没有待办或消息')
+    expect(tab('全部待办')?.text()).toBe('全部待办（3）')
+    await tab('程序模板')!.trigger('click')
+    expect(wrapper.get('tbody').text()).toContain('测试模板')
+    await wrapper.get('tbody button').trigger('click')
+    expect(wrapper.emitted('openProgramTemplate')).toEqual([['template']])
+    expect(tab('系统消息')?.text()).toBe('系统消息（2）')
+    expect(tab('密码重置')).toBeUndefined()
+    await tab('系统消息')!.trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+    expect(wrapper.get('tbody').text()).toContain('测试消息')
+    expect(wrapper.get('tbody').text()).toContain('张三 密码重置申请')
+    await wrapper.get('[aria-label="待办显示方式"] button:first-child').trigger('click')
+    expect(tab('全部待办')?.attributes('aria-selected')).toBe('true')
+    expect(groups().map(group => group.attributes('aria-label'))).toEqual(names)
+
+    await wrapper.setProps({ showSystemMessagesInType: true })
+    expect(groups().map(group => group.attributes('aria-label'))).toEqual([...names, '系统消息'])
+    expect(tab('全部待办')?.text()).toBe('全部待办（2）')
+    await tab('系统消息')!.trigger('click')
+    expect(groups().map(group => group.attributes('aria-label'))).toEqual(['系统消息'])
+    expect(groups()[0]!.get('.opl-board-count').text()).toBe('2')
+    expect(groups()[0]!.get('tbody').text()).toContain('张三 密码重置申请')
+
+    await wrapper.setProps({ showSystemMessagesInType: false })
+    expect(tab('全部待办')?.attributes('aria-selected')).toBe('true')
+    expect(tab('系统消息')).toBeUndefined()
+    expect(groups().map(group => group.attributes('aria-label'))).toEqual(names)
     wrapper.unmount()
   })
 
@@ -192,6 +261,7 @@ describe('MyTasks', () => {
       notifications, locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
       onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn(),
     } })
+    await showList(wrapper)
     const approval = wrapper.findAll('[role="tab"]').find(button => button.text().includes('审批任务'))!
     const system = wrapper.findAll('[role="tab"]').find(button => button.text().includes('系统消息'))!
     expect(approval.text()).toBe('审批任务（12）')
@@ -225,6 +295,7 @@ describe('MyTasks', () => {
       notifications, locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
       onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn(),
     } })
+    await showList(wrapper)
     const tab = (name: string) => wrapper.findAll('[role="tab"]').find(button => button.text().startsWith(name))!
     expect(tab('全部待办').text()).toBe('全部待办（4）')
     expect(tab('审批任务').text()).toBe('审批任务（2）')
@@ -264,6 +335,7 @@ describe('MyTasks', () => {
       tasks: [], notifications, locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
       onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn(),
     } })
+    await showList(wrapper)
     expect(wrapper.get('[role="tab"]').text()).toBe('全部待办（1）')
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     await wrapper.get('.pdm-history-toggle input').setValue(true)
@@ -295,6 +367,7 @@ describe('MyTasks', () => {
     expect(wrapper.text()).toContain('结构需修改')
     await wrapper.findAll('button').find(button => button.text() === '查看发布包')!.trigger('click')
     expect(wrapper.emitted('openNotification')).toEqual([[notification]])
+    await showList(wrapper)
     await wrapper.findAll('button').find(button => button.text() === '全部已读')!.trigger('click')
     expect(onMarkAllNotificationsRead).toHaveBeenCalledOnce()
   })
@@ -356,6 +429,7 @@ describe('MyTasks', () => {
   it('uses one CRM-style message list with task type filters', async () => {
     const wrapper = mount(MyTasks, {
       props: {
+        displayModes: false,
         tasks: [{
           id: 'task-1', projectId: 'project-1', projectCode: 'P700001', projectName: '气密设备',
           releasePackageId: 'release-1', releasePackageNumber: 'RP-P700001-0', stage: 'MainDesigner', packageState: 'Approval', createdAt: '2026-08-21T08:00:00Z',
@@ -383,7 +457,7 @@ describe('MyTasks', () => {
     expect(wrapper.text()).not.toContain('P700001 · 气密设备')
     expect(wrapper.text()).toContain('张三 密码重置申请')
 
-    await wrapper.get('[role="tab"][aria-selected="false"]:nth-of-type(4)').trigger('click')
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('编辑权限'))!.trigger('click')
     expect(wrapper.text()).toContain('P700001 · 气密设备')
     expect(wrapper.text()).not.toContain('P700001 BOM发布审批')
     expect(wrapper.text()).not.toContain('张三 密码重置申请')
@@ -408,7 +482,7 @@ describe('MyTasks', () => {
       },
     })
 
-    expect(wrapper.get('[role="tab"]:nth-of-type(3)').text()).toBe('料号审批（1）')
+    expect(wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('料号审批'))?.text()).toBe('料号审批（1）')
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.text()).toContain('P700002 BOM料号审批（4项）')
     expect(wrapper.text()).toContain('项目主BOM、标准件BOM、非标件BOM、电气件BOM')
@@ -459,10 +533,13 @@ describe('MyTasks', () => {
     })
 
     expect(wrapper.get('[role="tab"]:first-of-type').text()).toBe('全部待办（0）')
-    const lockTab = wrapper.get('[role="tab"]:nth-of-type(4)')
+    const lockTab = wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('编辑权限'))!
     expect(lockTab.text()).toBe('编辑权限（2）')
     expect(wrapper.findAll('tbody tr')).toHaveLength(0)
-    await lockTab.trigger('click')
+    const lockGroup = wrapper.get('.pdm-task-board > section[aria-label="编辑权限"]')
+    expect(lockGroup.get('.opl-board-count').text()).toBe('2')
+    await lockGroup.get('button').trigger('click')
+    expect(lockTab.attributes('aria-selected')).toBe('true')
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
     expect(wrapper.text()).toContain('P700001-1 · 机架')
     expect(wrapper.text()).toContain('2 个图档')

@@ -9,10 +9,9 @@ const maxObservedPeriod = 64;
 const clean = value => String(value ?? '').trim();
 const finiteInput = value => value !== null && value !== undefined && clean(value) !== '' && Number.isFinite(Number(value));
 const decimalInput = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
-const arrivalTicks = (index, feed, feedQuantity) => Math.floor(index / feedQuantity) * feed;
-
 export function cycleTimeArrivalTime(piece, feed, feedQuantity = defaultCycleTimeFeedQuantity) {
-  return arrivalTicks(piece - 1, Math.round(Number(feed) * ticks), Number(feedQuantity)) / ticks;
+  const cycleIndex = Math.floor((piece - 1) / Number(feedQuantity));
+  return cycleIndex * Math.round(Number(feed) * ticks) / ticks;
 }
 
 function compile(config) {
@@ -25,16 +24,20 @@ function compile(config) {
   const feedQuantity = rawFeedQuantity === undefined ? defaultCycleTimeFeedQuantity
     : typeof rawFeedQuantity === 'number' || (typeof rawFeedQuantity === 'string' && decimalInput.test(rawFeedQuantity.trim()))
       ? Number(rawFeedQuantity) : NaN;
+  const validFeedQuantity = Number.isSafeInteger(feedQuantity) && feedQuantity >= 1 && feedQuantity <= maxCycleTimeJobs;
+  const cycleCount = validFeedQuantity ? Math.ceil(quantity / feedQuantity) : NaN;
   const stationCount = Number(config?.stations ?? 1);
   const sharedResources = new Set(Array.isArray(config?.sharedResources) ? config.sharedResources.map(clean) : []);
   if (!Number.isSafeInteger(quantity) || quantity < 1)
     issue(null, '生产数量须为正整数', 'Quantity must be a positive integer.');
+  else if (quantity > maxCycleTimeJobs)
+    issue(null, `本次模拟最多支持 ${maxCycleTimeJobs} 件产品`, `The simulation supports up to ${formattedJobLimit} pieces.`);
   if (!finiteInput(config?.feed) || Number(config.feed) < 0 || !Number.isSafeInteger(feed))
     issue(null, '供料间隔须为有效的非负秒数', 'Feed interval must be a valid nonnegative duration.');
-  if (!Number.isSafeInteger(feedQuantity) || feedQuantity < 1 || feedQuantity > maxCycleTimeJobs)
+  if (!validFeedQuantity)
     issue(null, `投料数量须为 1–${maxCycleTimeJobs} 的整数`, `Feed quantity must be a whole number from 1 to ${formattedJobLimit}.`);
   if (!rows.length) issue(null, '请至少添加一个步骤', 'Add at least one step.');
-  if (quantity * rows.length > maxCycleTimeJobs)
+  if (quantity <= maxCycleTimeJobs && cycleCount * rows.length > maxCycleTimeJobs)
     issue(null, `本次模拟最多支持 ${maxCycleTimeJobs} 个动作实例，请减少数量或步骤`, `The simulation supports up to ${formattedJobLimit} step instances.`);
   if (!Number.isSafeInteger(stationCount) || stationCount < 1 || stationCount > maxCycleTimeStations)
     issue(null, `工位数须为 1–${maxCycleTimeStations} 的整数`, `Station count must be a whole number from 1 to ${maxCycleTimeStations}.`);
@@ -141,10 +144,10 @@ function compile(config) {
     issue(steps[groups[g].members[0]].id, '前序或同步设置形成循环，请检查工序关系', 'Predecessor or simultaneous relationships contain a cycle.');
   }
   const totalTicks = steps.reduce((sum, step) => sum + step.duration, 0);
-  if (Number.isSafeInteger(quantity) && quantity >= 1 && Number.isSafeInteger(feedQuantity) && feedQuantity >= 1 &&
-    !Number.isSafeInteger(totalTicks * quantity + arrivalTicks(quantity - 1, feed, feedQuantity)))
+  if (Number.isSafeInteger(quantity) && quantity >= 1 && validFeedQuantity &&
+    !Number.isSafeInteger(totalTicks * cycleCount + (cycleCount - 1) * feed))
     issue(null, '总时长超出可精确计算的范围', 'Total duration exceeds the precision range.');
-  return {errors, steps, groups, roots, quantity, feed, feedQuantity, resourceNames, stationCount, sharedClaims};
+  return {errors, steps, groups, roots, quantity, feed, feedQuantity, cycleCount, resourceNames, stationCount, sharedClaims};
 }
 
 class Queue {
@@ -176,8 +179,8 @@ class Queue {
   }
 }
 
-function simulate(model, quantity, collect) {
-  const {steps, groups, roots, feed, feedQuantity, stationCount, sharedClaims} = model;
+function simulate(model, cycleCount, collect) {
+  const {steps, groups, roots, feed, stationCount, sharedClaims} = model;
   const parallel = stationCount > 1;
   const stationLabels = Array.from({length: stationCount}, (_, i) => '工位 ' + (i + 1) + ' / Station ' + (i + 1));
   const resourceNames = [], sharedIds = new Map();
@@ -191,27 +194,27 @@ function simulate(model, quantity, collect) {
       return index;
     })
   );
-  const priority = (a, b) => a.job.piece - b.job.piece || a.g - b.g;
+  const priority = (a, b) => a.job.cycle - b.job.cycle || a.g - b.g;
   const ready = new Queue(priority);
-  const ends = new Queue((a, b) => a.time - b.time || a.job.piece - b.job.piece || a.i - b.i);
+  const ends = new Queue((a, b) => a.time - b.time || a.job.cycle - b.job.cycle || a.i - b.i);
   const resources = Array.from({length: resourceNames.length}, () => ({
     owner: null, heldFor: -1, waking: false, wait: new Queue(priority), history: collect ? [] : null
   }));
-  const events = [], outputs = [], conflicts = [];
+  const events = [], cycles = [], conflicts = [];
   let conflictsTruncated = false;
   const freeStations = Array.from({length: stationCount}, (_, station) => station);
   let arrived = 0, assigned = 0, now = 0, nextArrival = 0;
 
   const event = (job, s, start, end, kind, resource) => {
     if (!collect) return;
-    const entry = {piece: job.piece, stepId: s.id, resource, name: s.name, start: start / ticks, end: end / ticks, kind};
+    const entry = {piece: job.cycle, cycle: job.cycle, stepId: s.id, resource, name: s.name, start: start / ticks, end: end / ticks, kind};
     if (parallel) entry.station = job.station + 1;
     events.push(entry);
   };
   function dispatch() {
     while (assigned < arrived && (!parallel || freeStations.length)) {
       const station = parallel ? freeStations.shift() : 0;
-      const job = {piece: ++assigned, station, unfinished: steps.length, transfers: new Map(), remaining: groups.map(g => g.predecessors.size)};
+      const job = {cycle: ++assigned, station, unfinished: steps.length, transfers: new Map(), remaining: groups.map(g => g.predecessors.size)};
       for (const g of roots) ready.push({job, g, wokenBy: -1, readyAt: now});
     }
   }
@@ -226,7 +229,7 @@ function simulate(model, quantity, collect) {
   function release(r) {
     const resource = resources[r];
     if (collect && resource.since < now)
-      resource.history.push({start: resource.since, end: now, piece: resource.owner.piece, i: resource.step});
+      resource.history.push({start: resource.since, end: now, cycle: resource.owner.cycle, i: resource.step});
     resource.owner = null;
     resource.heldFor = -1;
     wake(r);
@@ -249,15 +252,14 @@ function simulate(model, quantity, collect) {
       const step = steps[group.claimants.get(claim)];
       for (let k = lo; k < history.length && history[k].start < now; k++) {
         const interval = history[k];
-        // One part running successive actions on its own machine is normal.
-        // A queue annotation describes a different part holding this resource.
-        if (job.piece === interval.piece) continue;
+        // Queue annotations describe a different production cycle holding this resource.
+        if (job.cycle === interval.cycle) continue;
         const blocker = steps[interval.i];
         if (conflicts.length === conflictLimit) { conflictsTruncated = true; return; }
-        const entry = {piece: job.piece, stepId: step.id, name: step.name, resource: resourceNames[r],
+        const entry = {piece: job.cycle, cycle: job.cycle, stepId: step.id, name: step.name, resource: resourceNames[r],
           start: Math.max(readyAt, interval.start) / ticks, end: Math.min(now, interval.end) / ticks,
           readyAt: readyAt / ticks, actualStart: now / ticks,
-          kind: 'conflict', blockerPiece: interval.piece, blockerStepId: blocker.id, blockerName: blocker.name};
+          kind: 'conflict', blockerPiece: interval.cycle, blockerCycle: interval.cycle, blockerStepId: blocker.id, blockerName: blocker.name};
         if (parallel) entry.station = job.station + 1;
         conflicts.push(entry);
       }
@@ -276,12 +278,12 @@ function simulate(model, quantity, collect) {
     for (const g of s.downstream)
       if (--job.remaining[g] === 0) ready.push({job, g, wokenBy: -1, readyAt: now});
     if (--job.unfinished === 0) {
-      const output = {piece: job.piece, time: now / ticks};
+      const output = {cycle: job.cycle, time: now / ticks};
       if (parallel) {
         output.station = job.station + 1;
         freeStations.push(job.station);
       }
-      outputs.push(output);
+      cycles.push(output);
     }
   }
   function start(candidate) {
@@ -327,13 +329,13 @@ function simulate(model, quantity, collect) {
     }
     if (wokenBy !== -1) wake(wokenBy);
   }
-  while (outputs.length < quantity) {
+  while (cycles.length < cycleCount) {
     now = Math.min(nextArrival, ends.first?.time ?? Infinity);
     if (!Number.isFinite(now))
       throw new Error('直接交接导致资源互相等待，请检查交接对象或设置缓存。 / Direct handoffs are deadlocked. Review handoff targets or add a buffer.');
     if (nextArrival === now) {
-      arrived = feed === 0 ? quantity : Math.min(quantity, arrived + feedQuantity);
-      nextArrival = arrived < quantity ? nextArrival + feed : Infinity;
+      arrived = feed === 0 ? cycleCount : arrived + 1;
+      nextArrival = arrived < cycleCount ? nextArrival + feed : Infinity;
     }
     do {
       while (ends.first?.time === now) finish(ends.pop());
@@ -341,83 +343,50 @@ function simulate(model, quantity, collect) {
       if (ready.first) start(ready.pop());
     } while (ready.first || ends.first?.time === now);
   }
-  return {events, outputs, conflicts, conflictsTruncated};
+  return {events, cycles, conflicts, conflictsTruncated};
 }
 
 // Observe a longer run and reject periods faster than the resource or feed
-// capacity. In parallel mode, an unassigned part waits for a free station,
+// capacity. In parallel mode, an unassigned cycle waits for a free station,
 // so a full arrival queue continues to behave the same after the last arrival.
 function capacityFloor(model) {
   const {stationCount,sharedClaims,steps} = model;
   const loads = new Array(model.resourceNames.length).fill(0);
   for (const step of steps)
     for (const r of step.claims) loads[r] += step.duration;
-  // Express the capacity floor over stationCount parts to keep tick comparisons exact.
+  // Express the capacity floor over stationCount cycles to keep tick comparisons exact.
   const resourceFloor = loads.reduce((max, load, i) =>
     Math.max(max, load * (sharedClaims.has(i) ? stationCount : 1)), 0);
-  const isolatedTime = stationCount > 1 ? Math.round(simulate(model,1,false).outputs[0].time * ticks) : 0;
+  const isolatedTime = stationCount > 1 ? Math.round(simulate(model,1,false).cycles[0].time * ticks) : 0;
   return Math.max(resourceFloor, isolatedTime);
 }
-function estimate(model, floor, actualOutputs = []) {
+function estimate(model, floor) {
   const unknown = (zh, en) => ({steady: null, steadyReason: {zh, en}});
   const {stationCount,sharedClaims,feed,feedQuantity,steps} = model;
   const parallel = stationCount > 1;
   const cost = steps.reduce((sum, step) => sum + step.duration, 0);
-  const capacityPerPiece = floor / stationCount;
-  const feedPerPiece = feed / feedQuantity;
-  const lowerBound = Math.max(capacityPerPiece, feedPerPiece);
-  const cycle = (period, count, intervals = []) => ({
-    steady: {value: period / (count * ticks), period: period / ticks, count, intervals: intervals.map(gap => gap / ticks)}, steadyReason: null,
-  });
-  const singleStep = steps.length === 1;
-  if ((cost === 0 || singleStep) && (feedQuantity === 1 || feed === 0)) {
+  const lowerBound = Math.max(floor / stationCount, feed);
+  const cycle = (period, cycleCount, intervals) => {
+    const count = cycleCount * feedQuantity;
+    return {steady: {value: period / (count * ticks), period: period / ticks, count, cycleCount,
+      intervals: intervals.map(gap => gap / ticks)}, steadyReason: null};
+  };
+  if (cost === 0 || steps.length === 1) {
     const parallelBurst = parallel && cost > feed * stationCount && steps[0].claims.every(claim => !sharedClaims.has(claim));
     if (!parallelBurst) return cycle(lowerBound, 1, [lowerBound]);
     const intervals = [...Array(stationCount - 1).fill(feed), cost - (stationCount - 1) * feed];
     return cycle(cost, stationCount, intervals);
   }
-  if (cost === 0 || singleStep) {
-    const stations = steps[0].claims.some(claim => sharedClaims.has(claim)) ? 1 : stationCount;
-    const last = Math.ceil(feedQuantity / stations) * cost;
-    if (last <= feed) {
-      const intervals = Array.from({length:Math.min(feedQuantity, maxObservedPeriod)}, (_, index) =>
-        index === 0 ? feed - last + cost : index % stations === 0 ? cost : 0);
-      return cycle(feed, feedQuantity, intervals);
-    }
-  }
   const limit = Math.min(2048, Math.floor(maxCycleTimeJobs / model.steps.length));
-  // A batch that fully exits before the next release has an exact repeating period.
-  // This also handles bursts longer than the general periodic-observation window.
-  if (!singleStep && feedQuantity > 1 && feed > 0 && feedPerPiece >= capacityPerPiece) {
-    const drainedCycle = outputs => {
-      const last = Math.round(outputs[feedQuantity - 1]?.time * ticks);
-      if (last < feed || (last === feed && outputs.slice(0, feedQuantity).every(output => output.piece <= feedQuantity))) {
-        const intervals = outputs.slice(0, Math.min(feedQuantity, maxObservedPeriod)).map((output, index) =>
-          Math.round(output.time * ticks) - (index === 0 ? last - feed : Math.round(outputs[index - 1].time * ticks)));
-        return cycle(feed, feedQuantity, intervals);
-      }
-    };
-    const observed = drainedCycle(actualOutputs);
-    if (observed) return observed;
-    if (feedQuantity > actualOutputs.length && feedQuantity <= limit && Number.isSafeInteger(cost * feedQuantity)) {
-      try {
-        const independent = drainedCycle(simulate(model, feedQuantity, false).outputs);
-        if (independent) return independent;
-      } catch (error) {
-        if (!String(error.message).includes('Direct handoffs are deadlocked')) throw error;
-      }
-    }
-  }
-  if (singleStep && feedQuantity >= limit) return cycle(lowerBound, 1, [lowerBound]);
-  if (limit < 64) return unknown(`${maxCycleTimeJobs} 个动作实例的上限仅容许模拟 ${limit} 件，稳态验证至少需要 64 件。`,
-    `The ${formattedJobLimit}-instance limit permits ${limit} pieces. The steady-state check needs at least 64.`);
+  if (limit < 64) return unknown(`${maxCycleTimeJobs} 个动作实例的上限仅容许模拟 ${limit} 次循环，稳态验证至少需要 64 次。`,
+    `The ${formattedJobLimit}-instance limit permits ${limit} cycles. The steady-state check needs at least 64.`);
   let n = Math.min(limit, 128), width = 0;
   while (true) {
-    const lastArrival = arrivalTicks(n - 1, feed, feedQuantity);
+    const lastArrival = (n - 1) * feed;
     if (!Number.isSafeInteger(cost * n + lastArrival))
       return unknown('长批次模拟超出微秒时间轴的精确范围。', 'The long-run simulation exceeds the microsecond time range.');
     let out;
-    try { out = simulate(model, n, false).outputs; } catch (error) {
+    try { out = simulate(model, n, false).cycles; } catch (error) {
       if (!String(error.message).includes('Direct handoffs are deadlocked')) throw error;
       return unknown('独立长批次模拟中的直接交接发生资源死锁。', 'Direct handoffs deadlocked in the independent long run.');
     }
@@ -444,23 +413,18 @@ function estimate(model, floor, actualOutputs = []) {
     if (n === limit) break;
     n = Math.min(n * 2, limit);
   }
-  // Identical one-step jobs use all available independent stations whenever
-  // the queue is nonempty, so the mean is exact even when a burst is too
-  // large to observe its complete sequence of output intervals.
-  if (singleStep) return cycle(lowerBound, 1, [lowerBound]);
-  if (width < 12) return unknown('已独立模拟 ' + n + ' 件，排除启停阶段后仅剩 ' + width + ' 个间隔，至少需 12 个。',
-    'After startup and drain were excluded, the ' + n + '-piece run yielded only ' + width + ' intervals. At least 12 are required.');
-  return unknown('已独立模拟 ' + n + ' 件，在 ' + width + ' 个有效出件间隔中未识别到持续重复的稳态周期。',
-    'No persistent steady cycle was found in ' + width + ' eligible output intervals of the ' + n + '-piece independent run.');
+  if (width < 12) return unknown('已独立模拟 ' + n + ' 次循环，排除启停阶段后仅剩 ' + width + ' 个间隔，至少需 12 个。',
+    'After startup and drain were excluded, the ' + n + '-cycle run yielded only ' + width + ' intervals. At least 12 are required.');
+  return unknown('已独立模拟 ' + n + ' 次循环，在 ' + width + ' 个有效出料间隔中未识别到持续重复的稳态周期。',
+    'No persistent steady cycle was found in ' + width + ' eligible output intervals of the ' + n + '-cycle independent run.');
 }
 function estimateCapacity(model, floor, current) {
   const idealFeed = Math.ceil(floor / model.stationCount);
-  if (current.steady?.value === floor / (model.stationCount * ticks)) return current;
-  const paced = model.feed === idealFeed && model.feedQuantity === defaultCycleTimeFeedQuantity ? current
-    : estimate({...model,feed:idealFeed,feedQuantity:defaultCycleTimeFeedQuantity},floor);
+  if (current.steady?.value === floor / (model.stationCount * ticks * model.feedQuantity)) return current;
+  const paced = model.feed === idealFeed ? current : estimate({...model,feed:idealFeed},floor);
   // Feed at the capacity bound to regularize arrivals. The bound alone is
   // never shown: the resulting throughput must be observed with all claims enforced.
-  if (paced.steady?.value === idealFeed / ticks) return paced;
+  if (paced.steady?.value === idealFeed / (ticks * model.feedQuantity)) return paced;
   const saturated = model.feed === 0 ? current : estimate({...model,feed:0},floor);
   return [saturated,current].reduce((best, candidate) =>
     candidate.steady && (!best.steady || candidate.steady.value < best.steady.value) ? candidate : best, paced);
@@ -468,14 +432,25 @@ function estimateCapacity(model, floor, current) {
 export function run(config) {
   const model = compile(config);
   if (model.errors.length) throw new Error(model.errors[0].message + ' / ' + model.errors[0].en);
-  const result = simulate(model, model.quantity, true);
-  const outputs = result.outputs;
-  const first = outputs[0].time, total = outputs[outputs.length - 1].time;
-  const mean = outputs.length === 1 ? null : (total - first) / (outputs.length - 1);
+  const result = simulate(model, model.cycleCount, true);
+  const outputs = [];
+  for (const cycle of result.cycles) {
+    cycle.firstPiece = (cycle.cycle - 1) * model.feedQuantity + 1;
+    cycle.pieceCount = Math.min(model.feedQuantity, model.quantity - cycle.firstPiece + 1);
+    cycle.arrival = (cycle.cycle - 1) * model.feed / ticks;
+    for (let offset = 0; offset < cycle.pieceCount; offset++) {
+      const output = {piece: cycle.firstPiece + offset, cycle: cycle.cycle, time: cycle.time};
+      if (cycle.station !== undefined) output.station = cycle.station;
+      outputs.push(output);
+    }
+  }
+  const [firstCycle] = result.cycles;
+  const first = firstCycle.time, total = result.cycles[result.cycles.length - 1].time;
+  const mean = result.cycles.length === 1 ? null : (total - first) / (model.quantity - firstCycle.pieceCount);
   const floor = capacityFloor(model);
-  const current = estimate(model, floor, outputs);
+  const current = estimate(model, floor);
   const capacity = estimateCapacity(model, floor, current);
-  return {...result, first, total, mean, ...current, capacity:capacity.steady, capacityReason:capacity.steadyReason};
+  return {...result, outputs, first, total, mean, ...current, capacity:capacity.steady, capacityReason:capacity.steadyReason};
 }
 export function savedSyncGroups(config) {
   const groups = new Map();

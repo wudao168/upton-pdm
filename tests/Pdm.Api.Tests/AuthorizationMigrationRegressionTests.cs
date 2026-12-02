@@ -133,6 +133,57 @@ public sealed class AuthorizationMigrationRegressionTests
     }
 
     [Fact]
+    public async Task ProductionFlowControlDefaultsGrantOnlySystemAdministratorAndPreserveRevocation()
+    {
+        const string permission = PermissionCodes.ProductionFlowControl;
+        var definition = Assert.Single(RolePermissionCatalog.Permissions, item => item.Code == permission);
+        Assert.True(definition.Sensitive);
+        Assert.Equal("project", definition.Scope);
+        Assert.Equal("role", definition.ProjectAuthorization);
+        Assert.Equal(new[] { PermissionCodes.ProjectContentView }, definition.Dependencies);
+        Assert.Equal(new[] { "batch-controls", "cancel-unassigned-demand" }, definition.Routes.Select(route => route.Path.Split('/')[^1]));
+        Assert.All(definition.Routes, route => Assert.True(route.ProjectAuthorizedByHandler));
+
+        var repository = new InMemoryPdmRepository(TimeProvider.System);
+        var initial = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.True(initial.ProductionFlowControlDefaultsApplied);
+        var administrator = Assert.Single(initial.Templates, item => item.Grants.Any(grant => grant.Permission == permission));
+        Assert.Equal(nameof(UserRole.Administrator), administrator.RoleCode);
+        var grant = Assert.Single(administrator.Grants, item => item.Permission == permission);
+        Assert.Equal(new[] { "company" }, grant.Scopes);
+
+        var previous = initial with
+        {
+            ProductionFlowControlDefaultsApplied = false,
+            Templates = initial.Templates.Select(role => role == administrator
+                ? role with { Grants = role.Grants.Where(item => item.Permission != permission).ToArray() }
+                : role).ToArray()
+        };
+        var upgraded = AuthorizationMigration.EnableProductionFlowControlDefaults(previous);
+        Assert.True(upgraded.ProductionFlowControlDefaultsApplied);
+        Assert.Same(previous.Assignments, upgraded.Assignments);
+        foreach (var role in previous.Templates)
+        {
+            var current = upgraded.Templates.Single(item => item.Key == role.Key);
+            if (role.RoleCode == nameof(UserRole.Administrator))
+            {
+                Assert.Equal(role.Grants, current.Grants.Where(item => item.Permission != permission));
+                Assert.Equal(grant.Scopes, Assert.Single(current.Grants, item => item.Permission == permission).Scopes);
+            }
+            else
+            {
+                Assert.Same(role, current);
+            }
+        }
+
+        var saved = await repository.SaveAuthorizationSettingsAsync(previous, initial.Revision, default);
+        Assert.True(saved.ProductionFlowControlDefaultsApplied);
+        var reloaded = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.Same(reloaded, AuthorizationMigration.EnableProductionFlowControlDefaults(reloaded));
+        Assert.DoesNotContain(reloaded.Templates.SelectMany(role => role.Grants), item => item.Permission == permission);
+    }
+
+    [Fact]
     public async Task DocumentReleaseDefaultsAddOnlyConfirmedScopesAndPreserveRevocations()
     {
         const string permission = PermissionCodes.DocumentLockEmergencyRelease;

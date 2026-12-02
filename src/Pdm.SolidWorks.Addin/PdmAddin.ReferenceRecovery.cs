@@ -12,8 +12,9 @@ public sealed partial class PdmAddin
 {
     private sealed class RecoveredArchiveReference
     {
-        internal string OwnerHash, Path, Hash, Scope;
+        internal string OwnerHash, SavedOwnerHash, Path, Hash, Scope;
         internal string Owner, Source;
+        internal Guid ProjectId;
         internal CadTreeNode Node;
         internal bool IsContext;
         internal string OwnerConfiguration;
@@ -33,11 +34,34 @@ public sealed partial class PdmAddin
     {
         path = null;
         if (!recoveredArchiveReferences.TryGetValue(owner + "|" + source, out var found)) return false;
-        if (found.Scope != apiClient?.EditJournalScope || !File.Exists(found.Path)
-            || found.OwnerHash != ArchiveFileFingerprint.Read(owner) || found.Hash != ArchiveFileFingerprint.Read(found.Path))
-            throw new InvalidOperationException("自动补齐后图档或引用文件发生变化，请重新检查存档范围：" + Path.GetFileName(owner));
+        InvalidOperationException Changed() => new InvalidOperationException("自动补齐后图档或引用文件发生变化，请重新检查存档范围：" + Path.GetFileName(owner));
+        if (found.Scope != apiClient?.EditJournalScope || !File.Exists(found.Path)) throw Changed();
+        var ownerHash = ArchiveFileFingerprint.Read(owner);
+        var savedInThisArchive = found.SavedOwnerHash == ownerHash
+            && savedArchiveSourceHashes.TryGetValue(owner, out var savedHash) && savedHash == ownerHash;
+        if ((found.OwnerHash != ownerHash && !savedInThisArchive) || found.Hash != ArchiveFileFingerprint.Read(found.Path)) throw Changed();
+        if (found.OwnerHash != ownerHash)
+        {
+            // The current reference reader returned this exact source again from
+            // the confirmed save. Older native context evidence cannot follow it.
+            found.OwnerHash = ownerHash;
+            found.SavedOwnerHash = null;
+            found.IsContext = false;
+        }
         path = found.Path;
         return true;
+    }
+
+    private void RecordRecoveredArchiveOwnerSave(string owner, Guid projectId, string beforeHash, string afterHash)
+    {
+        if (beforeHash == afterHash) return;
+        savedArchiveSourceHashes.TryGetValue(owner, out var priorSave);
+        foreach (var record in recoveredArchiveReferences.Values)
+        {
+            if (record.ProjectId == projectId && record.Scope == apiClient?.EditJournalScope && PathsEqual(record.Owner, owner)
+                && (record.OwnerHash == beforeHash || record.SavedOwnerHash == beforeHash && priorSave == beforeHash))
+                record.SavedOwnerHash = afterHash;
+        }
     }
 
     private async Task<IReadOnlyList<BatchOperationItem>> RecoverPdmReferencesAsync(
@@ -90,7 +114,7 @@ public sealed partial class PdmAddin
                 if (contextOwnersRead.Contains(owner.FullPath)) link.IsContextReference = owner.DesignContextPaths.Contains(source) || owner.DesignContextPaths.Contains(target.FullPath);
             if (recovered)
                 recoveredArchiveReferences[owner.FullPath + "|" + source] = new RecoveredArchiveReference {
-                    Owner = owner.FullPath, Source = source, Node = target,
+                    Owner = owner.FullPath, Source = source, Node = target, ProjectId = projectId,
                     OwnerHash = ArchiveFileFingerprint.Read(owner.FullPath), Path = target.FullPath,
                     IsContext = owner.DesignContextPaths.Contains(source) || owner.DesignContextPaths.Contains(target.FullPath),
                     OwnerConfiguration = owner.Configuration,
@@ -334,6 +358,7 @@ public sealed partial class PdmAddin
                     // This exact saved document still refers to the verified file.
                     // A different owner revision cannot carry forward context proof.
                     record.OwnerHash = ownerHash;
+                    record.SavedOwnerHash = null;
                     record.OwnerConfiguration = owner.Configuration;
                     record.IsContext = sameOwner && record.IsContext;
                 }

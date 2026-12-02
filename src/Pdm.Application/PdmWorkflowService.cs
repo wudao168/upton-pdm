@@ -2345,6 +2345,12 @@ public sealed partial class PdmWorkflowService(
             scopedRoot = WorkingReferenceTree.Resolve(scopedRoot, currentDesigns, effectiveIndexes);
         }
         var nodes = FlattenOpenNodes(scopedRoot).OrderBy(node => node.IsContextReference || node.ReferenceTypeUnverified ? 1 : 0).ToList();
+        var declaredDocuments = nodes.Where(node => node.DocumentId.HasValue && node.Revision.HasValue
+                && !node.IsContextReference && !node.ReferenceTypeUnverified
+                && node.Status is not (ReferenceNodeStatus.Virtual or ReferenceNodeStatus.Missing))
+            .Select(node => node.DocumentId!.Value).ToHashSet();
+        var addedNativeSupportingPins = new HashSet<(Guid DocumentId, RevisionLabel Revision)>();
+        var addedNativeSupportingIndexes = new HashSet<int>();
         var contextExpansionIndexes = new HashSet<int>();
         var expandedContextVersions = new HashSet<Guid>();
         var expandedDrawingModelVersions = new HashSet<Guid>();
@@ -2360,6 +2366,8 @@ public sealed partial class PdmWorkflowService(
             var requiredDrawingModel = !allowMissingComponents && forEdit && nativeComponent && rootDocument.Kind == DocumentKind.Drawing
                 && scopedRoot.Children.Contains(node);
             var optionalMissingComponent = allowMissingComponents && !isRoot;
+            var supplementalNativeResource = addedNativeSupportingIndexes.Contains(index);
+            var allowReferenceVersionFallback = allowCurrentVersionFallback && !supplementalNativeResource;
             try
             {
             if (node.Status == ReferenceNodeStatus.Missing)
@@ -2481,7 +2489,7 @@ public sealed partial class PdmWorkflowService(
                 {
                     var referencedRevision = node.Revision.GetValueOrDefault().Display;
                     version = versions.FirstOrDefault(item => item.Revision.Display.Equals(referencedRevision, StringComparison.OrdinalIgnoreCase));
-                    if (version is null && allowCurrentVersionFallback && (!optionalMissingComponent || resolveLegacyReferences))
+                    if (version is null && allowReferenceVersionFallback && (!optionalMissingComponent || resolveLegacyReferences))
                     {
                         if (versions.Count > 0 && !resolveLegacyReferences)
                             throw new PdmReferenceVersionConfirmationException($"引用文件{node.FileName}的存档版本{referencedRevision}不存在，采用最新受控版本需要明确确认。");
@@ -2533,7 +2541,7 @@ public sealed partial class PdmWorkflowService(
                 }
                 if (existing.VersionId != version.Id)
                 {
-                    if (!allowCurrentVersionFallback)
+                    if (!allowReferenceVersionFallback)
                     {
                         throw new PdmRuleException($"同一图档{node.FileName}在快照中引用了不同版本，不能安全打开。");
                     }
@@ -2622,6 +2630,19 @@ public sealed partial class PdmWorkflowService(
             files.Add(item);
             filesByDocument.Add(referencedDocumentId, item);
             fileNames[fileName] = referencedDocumentId;
+            // A compact occurrence may omit auxiliary files recorded on its exact native version.
+            // Keep the enclosing snapshot's pins and complete only the verified file inventory.
+            if (!treeScopeOnly && !isContext && nativeComponent && version.ReferenceSnapshot.UsesNativeFileInventory)
+            {
+                foreach (var support in ArchiveSafety.PinnedNativeSupportingFiles(version.ReferenceSnapshot))
+                {
+                    var supportId = support.DocumentId!.Value;
+                    if (declaredDocuments.Contains(supportId)
+                        || !addedNativeSupportingPins.Add((supportId, support.Revision!.Value))) continue;
+                    addedNativeSupportingIndexes.Add(nodes.Count);
+                    nodes.Add(support);
+                }
+            }
             foreach (var warning in version.ReferenceSnapshot.ReferenceWarnings ?? [])
                 if (ArchiveWarningPolicy.TryReadToolboxReferenceWarning(warning, out var toolboxPath, out var toolboxInstance))
                     referenceIssues.Add(new(toolboxInstance, Path.GetFileName(toolboxPath.Replace('\\', '/')), toolboxPath, warning)
@@ -2632,6 +2653,10 @@ public sealed partial class PdmWorkflowService(
             catch (PdmNotFoundException) when (optionalMissingComponent)
             {
                 MissingReference(node, $"引用图档{node.FileName}缺少已登记的文件或版本。");
+            }
+            catch (UnauthorizedAccessException) when (optionalMissingComponent && supplementalNativeResource)
+            {
+                MissingReference(node, $"辅助引用{node.FileName}无读取权限，本次按缺失引用打开。");
             }
             catch (Exception error) when (optionalCurrentDrawing && (error is UnauthorizedAccessException || error is PdmRuleException || error is PdmNotFoundException || error is PdmConflictException || error is IOException))
             {

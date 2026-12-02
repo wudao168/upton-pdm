@@ -3,15 +3,18 @@ import type { AuthorizationDirectory, AuthorizationSettings } from '../../src/au
 import type { PermissionDefinition } from '../../src/types'
 
 /** 系统权限、消息提示和项目岗位均通过同一权限中心维护。 */
-export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo, mode: 'notice' | 'directory' | 'positions' | 'preserve') {
+export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo, mode: 'notice' | 'directory' | 'positions' | 'preserve' | 'production-control') {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  const companyScope = 'company:70000000-0000-0000-0000-000000000001'
   const target: PermissionDefinition = mode === 'notice'
     ? { code: 'material.notify', name: '接收料品管理消息提示', module: '料品管理', scope: 'system', sensitive: false, dependencies: ['material.view'] }
     : mode === 'positions'
       ? { code: 'project.change.create', name: '创建项目变更', module: '项目变更', scope: 'project', sensitive: true, dependencies: ['project.view'] }
-      : { code: 'document.edit', name: '编辑项目图档', module: '项目内容', scope: 'project', sensitive: true, dependencies: ['project.content.view'] }
+      : mode === 'production-control'
+        ? { code: 'production.flow.control', name: '暂停、恢复与取消生产', module: '生产跟踪', scope: 'project', sensitive: true, dependencies: ['project.content.view'] }
+        : { code: 'document.edit', name: '编辑项目图档', module: '项目内容', scope: 'project', sensitive: true, dependencies: ['project.content.view'] }
   const directory: AuthorizationDirectory = {
     settings: { revision: 7, migratedAt: '', templates: [
       { key: 'reviewer', name: '验收角色', description: '明确授权的测试角色', roleCode: null, isActive: true, projectAssignable: true, grants: [{ permission: 'project.view', scopes: ['company'] }] },
@@ -24,6 +27,10 @@ export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo
       { code: 'material.view', name: '查看料品管理', module: '料品管理', scope: 'system', sensitive: false, dependencies: [] },
       { code: 'future-module.view', name: '查看新增模块', module: '新增模块', scope: 'system', sensitive: false, dependencies: [] }, target,
     ], scopes: { company: '授权范围内全部', 'Custom:change-review': '变更复核', 'Custom:budget-review': '预算复核' }, users: [], projects: [], departments: [], canEdit: true,
+  }
+  if (mode === 'production-control') {
+    directory.scopes[companyScope] = '仅限昆山阿普顿自动化系统有限公司'
+    directory.editableCompanyScope = companyScope
   }
   const originalBudget = structuredClone(directory.settings.templates[1])
   const originalAssignments = structuredClone(directory.settings.assignments)
@@ -49,6 +56,10 @@ export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo
   const panel = page.getByRole('region', { name: '权限中心', exact: true })
   await expect(panel).toContainText('查看新增模块')
   const checkbox = panel.getByRole('checkbox', { name: `授权${target.name}`, exact: true })
+  if (mode === 'production-control') {
+    await panel.getByRole('searchbox', { name: '搜索权限' }).fill(target.name)
+    await expect(panel.getByText('制造中心 → 发布跟踪', { exact: true })).toBeVisible()
+  }
   if (mode === 'directory') {
     const categoryPanel = panel.getByRole('region', { name: '权限模块' })
     const search = categoryPanel.getByRole('searchbox', { name: '搜索权限' })
@@ -64,6 +75,13 @@ export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo
   }
   await expect(checkbox).not.toBeChecked()
   await checkbox.check()
+  if (mode === 'production-control') {
+    await panel.getByRole('button', { name: `${target.name}适用关系`, exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: `适用关系 · ${target.name}`, exact: true })
+    await dialog.getByRole('checkbox', { name: '仅限昆山阿普顿自动化系统有限公司' }).check()
+    await expect(dialog.getByRole('checkbox', { name: '授权范围内的所有项目' })).not.toBeChecked()
+    await dialog.getByRole('button', { name: '完成', exact: true }).click()
+  }
   if (mode === 'directory') {
     const view = panel.getByRole('checkbox', { name: '授权查看项目内容', exact: true })
     await expect(view).toBeChecked()
@@ -86,6 +104,10 @@ export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo
   expect(saved?.positions).toEqual(originalPositions)
   if (mode === 'notice') expect(saved?.templates[0]?.grants.map(grant => grant.permission)).toContain('material.view')
   if (mode === 'positions') expect(saved?.templates[0]?.grants.find(grant => grant.permission === target.code)?.scopes).toContain('Custom:change-review')
+  if (mode === 'production-control') {
+    expect(saved?.templates[0]?.grants.map(grant => grant.permission)).toContain('project.content.view')
+    expect(saved?.templates[0]?.grants.find(grant => grant.permission === target.code)?.scopes).toEqual([companyScope])
+  }
   await expect(panel).toContainText('配置版本 8')
   await page.screenshot({ path: testInfo.outputPath(`permission-center-${mode}-desktop.png`) })
   await page.setViewportSize({ width: 834, height: 900 })

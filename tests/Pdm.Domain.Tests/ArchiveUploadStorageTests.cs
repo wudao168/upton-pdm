@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Cryptography;
 using Microsoft.Extensions.Options;
 using Upton.Pdm.Application;
@@ -8,6 +9,83 @@ namespace Pdm.Domain.Tests;
 
 public sealed class ArchiveUploadStorageTests
 {
+    [Fact]
+    public async Task ParallelArchiveUploadSessionsPublishCompleteMetadataAfterRegistration()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pdm-archive-upload-registration", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var clock = TimeProvider.System;
+            var repository = new InMemoryPdmRepository(clock);
+            var project = await repository.CreateProjectAsync(new("QA-UPLOAD-REG", "并行上传会话验收", "admin",
+                Path.Combine(root, "vault"), Path.Combine(root, "release")), "admin", default);
+            var checkoutSession = Guid.NewGuid();
+            var documents = new[]
+            {
+                await Upton.Pdm.Domain.Tests.ArchiveBatchTests.Register(repository, project, "QA-REG-A", DocumentKind.Part, checkoutSession),
+                await Upton.Pdm.Domain.Tests.ArchiveBatchTests.Register(repository, project, "QA-REG-B", DocumentKind.Part, checkoutSession)
+            };
+            var options = new PdmStorageOptions { UploadTempRoot = Path.Combine(root, "uploads") };
+            var proxy = DispatchProxy.Create<IPdmRepository, ArchiveUploadRegistrationProbe>();
+            var probe = (ArchiveUploadRegistrationProbe)proxy;
+            probe.Target = repository;
+            probe.StorageOptions = options;
+            var storage = new LocalFileStorage(Options.Create(options), proxy, clock);
+            var batchId = Guid.NewGuid();
+            var bytes = "archive-session"u8.ToArray();
+            var sha256 = Convert.ToHexString(SHA256.HashData(bytes));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+            var sessions = await Task.WhenAll(documents.Select(document => storage.StartArchiveUploadAsync(
+                project.Id, document.FileName, bytes.Length, sha256, "admin",
+                new ArchiveUploadContext(batchId, document.Id, checkoutSession), timeout.Token)));
+
+            Assert.NotEqual(sessions[0].Id, sessions[1].Id);
+            for (var i = 0; i < sessions.Length; i++)
+            {
+                var session = sessions[i];
+                var document = documents[i];
+                var published = await storage.GetUploadSessionAsync(session.Id, timeout.Token);
+                Assert.Equal(session, published);
+                Assert.Equal(project.Id, published.ProjectId);
+                Assert.Equal(new ArchiveUploadContext(batchId, document.Id, checkoutSession), published.ArchiveContext);
+                Assert.Equal(Path.Combine(".versions", document.Id.ToString("N"), session.Id.ToString("N"), document.FileName),
+                    published.TargetRelativePath);
+                Assert.Equal("admin", published.Owner);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    public class ArchiveUploadRegistrationProbe : DispatchProxy
+    {
+        private readonly TaskCompletionSource registrationsInFlight = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int registrations;
+        public IPdmRepository Target { get; set; } = null!;
+        public PdmStorageOptions StorageOptions { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            if (method!.Name == nameof(IPdmRepository.RegisterArchiveUploadAsync))
+                return RegisterAsync((UploadSession)args![0]!, (CancellationToken)args[1]!);
+            return method.Invoke(Target, args);
+        }
+
+        private async Task RegisterAsync(UploadSession session, CancellationToken cancellationToken)
+        {
+            var metadata = StorageOptions.UploadPath(Path.Combine(session.Id.ToString("N"), "session.json"));
+            Assert.False(File.Exists(metadata), "登记归档身份前不得公开上传会话元数据。");
+            await Target.RegisterArchiveUploadAsync(session, cancellationToken);
+            if (Interlocked.Increment(ref registrations) == 2) registrationsInFlight.SetResult();
+            // Hold both repository calls open so the two storage operations must overlap.
+            await registrationsInFlight.Task.WaitAsync(cancellationToken);
+            Assert.False(File.Exists(metadata), "归档会话登记返回前不得公开上传会话元数据。");
+        }
+    }
+
     [Fact]
     public async Task ExpiredOwnedStagingIsCollectedButAdoptedAndLegacyFilesRemain()
     {

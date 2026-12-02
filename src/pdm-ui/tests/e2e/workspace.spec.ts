@@ -1215,9 +1215,16 @@ test('BOM hides on document navigation while cached tab state and unavailable-pr
   expectNoRuntimeErrors(errors)
 })
 
+async function expectTaskBoardToFillWidth(board: ReturnType<Page['locator']>) {
+  const remainingWidth = await board.evaluate(element => Math.abs(
+    element.getBoundingClientRect().right - element.lastElementChild!.getBoundingClientRect().right,
+  ))
+  expect(remainingWidth).toBeLessThanOrEqual(3)
+}
+
 test('release approval copies display project numbers and approval results in the task page and message drawer', async ({ page }, testInfo) => {
   await mockPlanCompanionPanels(page)
-  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.setViewportSize({ width: 1707, height: 974 })
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
@@ -1230,6 +1237,16 @@ test('release approval copies display project numbers and approval results in th
       sourceKey: 'ordinary-message', createdAt: '2026-11-19T05:00:00Z' },
   ]
   await page.route('**/api/notifications/mine**', route => route.fulfill({ json: messages }))
+  await page.route('**/api/approval-tasks/mine', route => route.fulfill({
+    json: [{ id: 'board-approval', projectId, projectCode: 'P700017-9', projectName: '设备',
+      releasePackageId: 'board-package', releasePackageNumber: 'RP-BOARD', stage: 20, packageState: 1,
+      createdAt: '2026-11-20T00:00:00Z' }],
+  }))
+  await page.addInitScript(() => localStorage.setItem('upton-pdm-active-navigation', 'project-center'))
+  const requestedProjectDetails: string[] = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === `/api/projects/${projectId}`) requestedProjectDetails.push(request.url())
+  })
   await page.goto('/')
   await expect(page).toHaveTitle('UPTON-PLM')
   expect(new URL(page.url()).protocol).toBe('http:')
@@ -1237,15 +1254,58 @@ test('release approval copies display project numbers and approval results in th
   await login.getByRole('textbox', { name: '账号' }).fill('engineer')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
-  await page.locator('.pdm-sidebar').getByRole('button', { name: /^我的待办/ }).click()
-  const titleCell = page.locator('.pdm-task-copy-title')
+  const inbox = page.getByRole('region', { name: '我的待办', exact: true })
+  const modes = inbox.getByRole('group', { name: '待办显示方式' })
+  await expect(modes.getByRole('button', { name: '类型', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  const board = inbox.locator('.pdm-task-board')
+  const groups = board.locator('.opl-board-column')
+  await expect(groups.locator('h3')).toHaveText(['项目待办', '审批任务', '料号审批', '编辑权限'])
+  await expect(groups.locator('.opl-board-count')).toHaveText(['0', '1', '0', '0'])
+  await expect(groups.locator('.opl-board-empty')).toHaveCount(3)
+  await expect(inbox.getByRole('tab', { name: /^系统消息/ })).toHaveCount(0)
+  await expect(board.getByText(title, { exact: true })).toHaveCount(0)
+  expect(await board.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  await expectTaskBoardToFillWidth(board)
+  const category = board.getByRole('region', { name: '审批任务' })
+  const card = category.locator('.opl-board-card').filter({ hasText: 'P700017-9 BOM发布审批' })
+  await expect(card.getByRole('button', { name: '查看', exact: true })).toBeVisible()
+  const overlappingCards = await category.locator('.opl-board-card').evaluateAll(cards => cards.some((item, index) => {
+    const bounds = item.getBoundingClientRect()
+    const next = cards[index + 1]?.getBoundingClientRect()
+    return (next && next.top < bounds.bottom) || Array.from(item.children).some(cell => cell.getBoundingClientRect().bottom > bounds.bottom + 1)
+  }))
+  expect(overlappingCards).toBe(false)
+  expect(requestedProjectDetails).toEqual([])
+  await page.screenshot({ path: testInfo.outputPath('approval-copy-task-type.png'), animations: 'disabled' })
+  await modes.getByRole('button', { name: '列表', exact: true }).click()
+  await inbox.getByRole('tab', { name: '系统消息（2）' }).click()
+  const list = inbox.locator('.pdm-task-list-table')
+  const titleCell = list.locator('.pdm-task-copy-title')
   await expect(titleCell).toHaveText(title)
   await expect(titleCell).toHaveAttribute('title', title)
-  await expect(titleCell).toHaveCSS('white-space', 'normal')
-  await expect(page.locator('.pdm-task-table tbody tr').filter({ hasText: title }).locator('td').nth(2)).toHaveAttribute('title', content)
-  await expect(page.locator('.pdm-task-table tbody tr').filter({ hasText: '普通系统消息' }).locator('td').nth(1)).toHaveCSS('white-space', 'nowrap')
+  await expect(titleCell).toHaveCSS('white-space', 'pre-line')
+  const body = list.locator('tbody tr').filter({ hasText: title }).locator('td').nth(2)
+  await expect(body).toHaveAttribute('title', content)
+  await expect(body).toHaveCSS('white-space', 'pre-line')
+  const widths = await list.getByRole('columnheader').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().width))
+  expect(widths[2]!).toBeGreaterThan(widths[1]!)
+  expect(widths[1]!).toBeGreaterThan(Math.max(widths[0]!, widths[3]!, widths[4]!))
+  const linePositions = await body.evaluate(cell => {
+    const range = document.createRange()
+    range.selectNodeContents(cell)
+    return new Set(Array.from(range.getClientRects()).filter(rect => rect.width > 0).map(rect => rect.top)).size
+  })
+  expect(linePositions).toBeGreaterThan(1)
   await page.screenshot({ path: testInfo.outputPath('approval-copy-task-page.png'), animations: 'disabled' })
-  await page.getByRole('button', { name: /^消息\s*2$/ }).click()
+  await page.setViewportSize({ width: 814, height: 900 })
+  await expect(list.locator('tbody tr').filter({ hasText: title }).getByRole('button', { name: '查看发布包' })).toBeVisible()
+  await modes.getByRole('button', { name: '类型', exact: true }).click()
+  await expect(inbox.getByRole('tab', { name: '全部待办（1）' })).toHaveAttribute('aria-selected', 'true')
+  await expect(card.getByRole('button', { name: '查看', exact: true })).toBeVisible()
+  await expect(groups).toHaveCount(4)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('approval-copy-task-type-814.png'), animations: 'disabled' })
+  await page.getByRole('button', { name: /^消息\s*3$/ }).click()
   const drawer = page.getByRole('dialog', { name: '消息', exact: true })
   await expect(drawer).toBeVisible()
   await page.setViewportSize({ width: 814, height: 900 })
@@ -1256,6 +1316,76 @@ test('release approval copies display project numbers and approval results in th
   await expect(drawer.locator('.pdm-task-table tbody tr').filter({ hasText: title }).locator('td').nth(2)).toHaveAttribute('title', content)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('approval-copy-message-drawer-814.png'), animations: 'disabled' })
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  expectNoRuntimeErrors(errors)
+})
+
+test('opening home starts at tasks and reloading restores the selected project tab', async ({ page }) => {
+  await mockPlanCompanionPanels(page)
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  const inbox = page.getByRole('region', { name: '我的待办', exact: true })
+  await expect(inbox).toBeVisible()
+  await enterProject(page)
+  const budgetTab = page.getByRole('navigation', { name: '项目功能' }).getByRole('button', { name: '预算', exact: true })
+  await budgetTab.click()
+  await expect(page.locator('.pdm-budget')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => {
+    const key = `upton-pdm-project-center:${JSON.stringify(['engineer', 'org-ks'])}`
+    return JSON.parse(sessionStorage.getItem(key) ?? 'null')?.tab
+  })).toBe('budget')
+  await page.evaluate(id => {
+    const key = `upton-pdm-project-center:${JSON.stringify(['engineer', 'org-ks'])}`
+    localStorage.setItem(key, JSON.stringify({ projectId: id, tab: 'overview', username: 'engineer', companyId: 'org-ks' }))
+  }, projectId)
+  await page.reload()
+  await expect(budgetTab).toHaveClass(/is-active/)
+  await expect(page.locator('.pdm-budget')).toBeVisible()
+  await expect(inbox).toBeHidden()
+  await page.goto('/?open-home')
+  await expect(inbox).toBeVisible()
+})
+
+test('administrator task board fits the columns and groups reset requests with system messages', async ({ page }, testInfo) => {
+  await mockPlanCompanionPanels(page)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  await page.route('**/api/notifications/mine**', route => route.fulfill({ json: [{
+    id: 'system-board-message', title: '管理员测试消息', content: '系统消息正文', category: 'System',
+    recipient: 'admin', sourceKey: 'system-board-message', createdAt: '2026-12-01T01:01:00Z',
+  }] }))
+  await page.route('**/api/password-reset-requests', route => route.fulfill({ json: [{
+    id: 'board-password-reset', username: 'engineer', displayName: '真实工程师', requestedAt: '2026-12-01T01:00:00Z',
+  }] }))
+  await page.setViewportSize({ width: 1707, height: 974 })
+  await page.goto('/')
+  await expect(page).toHaveTitle('UPTON-PLM')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('admin')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  const inbox = page.getByRole('region', { name: '我的待办', exact: true })
+  const board = inbox.locator('.pdm-task-board')
+  const columns = board.locator('.opl-board-column')
+  const system = board.getByRole('region', { name: '系统消息', exact: true })
+  await expect(columns.locator('h3')).toHaveText(['项目待办', '审批任务', '料号审批', '编辑权限', '系统消息'])
+  await expect(inbox.getByRole('tab', { name: '全部待办（2）' })).toBeVisible()
+  await expect(inbox.getByRole('tab', { name: /^密码重置/ })).toHaveCount(0)
+  await expect(system).toContainText('管理员测试消息')
+  await expect(system.getByRole('button', { name: '重置密码' })).toBeVisible()
+  await expectTaskBoardToFillWidth(board)
+  await page.screenshot({ path: testInfo.outputPath('administrator-task-board.png'), animations: 'disabled' })
+  await inbox.getByRole('tab', { name: '系统消息（2）' }).click()
+  await expect(columns).toHaveCount(1)
+  await page.setViewportSize({ width: 814, height: 900 })
+  await expectTaskBoardToFillWidth(board)
+  await expect(system.getByRole('button', { name: '重置密码' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('administrator-task-board-narrow.png'), animations: 'disabled' })
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   expectNoRuntimeErrors(errors)
 })
@@ -1284,6 +1414,7 @@ test('manager inbox keeps one actionable risk and retains archived technical mes
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await page.locator('.pdm-sidebar').getByRole('button', { name: /我的待办/ }).click()
+  await page.getByRole('group', { name: '待办显示方式' }).getByRole('button', { name: '列表', exact: true }).click()
   const systemTab = page.getByRole('tab', { name: /^系统消息/ })
   await systemTab.click()
   await expect(systemTab).toHaveText('系统消息（1）')
@@ -2336,7 +2467,7 @@ test('work hours assistant edits several department rosters together on one page
   expectNoRuntimeErrors(errors);await expect(page.locator('vite-error-overlay')).toHaveCount(0)
 })
 
-test('refresh restores navigation, internal tabs and native and Element Plus column widths', async ({ page }) => {
+test('refresh opens my tasks and preserves internal tabs and native and Element Plus column widths', async ({ page }) => {
   test.setTimeout(90_000)
   await mockPlanCompanionPanels(page)
   await page.setViewportSize({ width: 1916, height: 1080 })
@@ -2369,7 +2500,9 @@ test('refresh restores navigation, internal tabs and native and Element Plus col
   const projectHeader = page.locator('[data-navigation-page="projects"] .pdm-project-table thead th').nth(1)
   const projectWidth = await resize(projectHeader)
   await page.reload()
-  await expect(page.locator('[data-navigation-page="projects"]')).toBeVisible()
+  await expect(page.getByRole('region', { name: '我的待办', exact: true })).toBeVisible()
+  await sidebar.getByRole('button', { name: '项目总览', exact: true }).click()
+  await page.locator('.pdm-navigation-tabs').getByRole('tab', { name: '立项信息', exact: true }).click()
   await page.getByRole('tab', { name: '全部项目', exact: true }).click()
   await sameWidth(projectHeader, projectWidth)
   await page.screenshot({ path: join(tmpdir(),'pdm-refresh-project-columns.png'), fullPage: false })
@@ -2380,6 +2513,7 @@ test('refresh restores navigation, internal tabs and native and Element Plus col
   const hoursHeader = panel.locator('.wh-report-table thead th').nth(2)
   const hoursWidth = await resize(hoursHeader)
   await page.reload()
+  await sidebar.getByRole('button', { name: '工时管理', exact: true }).click()
   await expect(panel.getByRole('button', { name: '汇总工时', exact: true })).toHaveClass(/active/)
   await expect(panel.getByRole('button', { name: '填报明细', exact: true })).toHaveClass(/active/)
   await sameWidth(hoursHeader, hoursWidth)
@@ -2388,12 +2522,14 @@ test('refresh restores navigation, internal tabs and native and Element Plus col
   const materialHeader = page.locator('[data-navigation-page="materials"] .material-table .el-table__header th').nth(2)
   const materialWidth = await resize(materialHeader, 60)
   await page.reload()
+  await sidebar.getByRole('button', { name: '料品管理', exact: true }).click()
   await expect(page.locator('[data-navigation-page="materials"]')).toBeVisible()
   await sameWidth(materialHeader, materialWidth)
   await page.screenshot({ path: join(tmpdir(),'pdm-refresh-material-columns.png'), fullPage: false })
   await sidebar.getByRole('button', { name: '项目中心', exact: true }).click()
   await page.locator('.pdm-project-tabs').getByRole('button', { name: 'BOM', exact: true }).click()
   await page.reload()
+  await sidebar.getByRole('button', { name: '项目中心', exact: true }).click()
   await expect(page.locator('.pdm-project-tabs').getByRole('button', { name: 'BOM', exact: true })).toHaveClass(/is-active/)
   expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('upton-pdm:table-preferences:v1:')).flatMap(key => Object.keys(JSON.parse(localStorage.getItem(key) ?? '{}'))).filter(key=>key.startsWith('upton-pdm-column-widths:v1:')).length)).toBeGreaterThanOrEqual(3)
   expectNoRuntimeErrors(errors)
@@ -3891,6 +4027,7 @@ test('release approval notifications merge with the pending task over LAN HTTP i
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await page.locator('.pdm-sidebar').getByRole('button', { name: /^我的待办/ }).click()
+  await page.getByRole('group', { name: '待办显示方式' }).getByRole('button', { name: '列表', exact: true }).click()
   const task = { id: 'reused-approval-task', projectId, projectCode: 'PRJ-REAL-001', projectName: '真实装配项目', releasePackageId: 'resubmitted-package', releasePackageNumber: 'RP-RETRY', stage: 20, packageState: 1, createdAt: '2026-10-27T08:20:00Z' }
   const notice = { id: 'round-1-notice', category: 'ReleaseApprovalPending', title: 'BOM发布已重新提交审批', content: 'RP-RETRY 待您审批', projectId, releasePackageId: task.releasePackageId, sourceKey: 'approval-round-1', createdAt: task.createdAt, readAt: null as string | null }
   tasks = [task]
@@ -4529,7 +4666,12 @@ let materialCodeApplications: Array<Record<string, unknown>> = []
 async function enterProject(page: Page) {
   const projectNavigation = page.getByRole('navigation', { name: '项目功能' })
   const projectEntry = page.locator('button.pdm-project-code-link').first()
-  await expect.poll(async () => await projectNavigation.isVisible() || await projectEntry.isVisible()).toBe(true)
+  const inbox = page.getByRole('region', { name: '我的待办', exact: true })
+  await expect.poll(async () => await projectNavigation.isVisible() || await projectEntry.isVisible() || await inbox.isVisible()).toBe(true)
+  if (await inbox.isVisible()) {
+    await page.locator('.pdm-sidebar').getByRole('button', { name: '项目中心', exact: true }).click()
+    await expect.poll(async () => await projectNavigation.isVisible() || await projectEntry.isVisible()).toBe(true)
+  }
   if (await projectNavigation.isVisible()) return
   await projectEntry.evaluate(button => (button as HTMLButtonElement).click())
   await expect(projectNavigation).toBeVisible()
@@ -6076,6 +6218,7 @@ test('project settings keeps the confirmed project-copy scope', async ({ page },
   await login.getByRole('textbox', { name: '账号' }).fill('admin')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
   await expect(page.locator('section.pdm-project-workspace')).toBeVisible()
   const projectTabs = page.getByRole('navigation', { name: '项目功能' })
   await expect(projectTabs.getByRole('button').last()).toHaveAccessibleName('项目设置')
@@ -8148,6 +8291,10 @@ test('role permissions follow the system module directory and include future mod
   await exerciseAuthorizationCenter(page, testInfo, 'directory')
 })
 
+test('production flow control can be configured from release tracking permissions', async ({ page }, testInfo) => {
+  await exerciseAuthorizationCenter(page, testInfo, 'production-control')
+})
+
 test('custom project positions consume future directory operations without UI changes', async ({ page }, testInfo) => {
   await exerciseAuthorizationCenter(page, testInfo, 'positions')
 })
@@ -8799,7 +8946,7 @@ test('retired notification settings stay absent and production flow cards and ta
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByRole('button', { name: '系统设置', exact: true }).click()
-  await expect(page.getByRole('navigation', { name: '系统管理功能' }).getByRole('button')).toHaveText(['生产扫码设置'])
+  await expect(page.getByRole('navigation', { name: '系统管理功能' }).getByRole('button')).toHaveText(['生产扫码设置', '系统信息'])
   await expect(page.getByRole('button', { name: '发布通知', exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '生产扫码设置', exact: true }).click()
   const panel = page.getByLabel('生产扫码设置', { exact: true })
@@ -8818,6 +8965,10 @@ test('retired notification settings stay absent and production flow cards and ta
   await expect(editor.locator('.el-select').first().getByText('机加人员', { exact: true })).toBeVisible()
   await panel.getByRole('button', { name: '保存扫码配置', exact: true }).click()
   await expect.poll(() => saved?.bindings.length).toBe(1)
+  await panel.getByRole('button', { name: '流程控制与标签', exact: true }).click()
+  await expect(panel.getByLabel('流程控制与标签', { exact: true })).toContainText('权限中心 → 制造中心 → 发布跟踪')
+  await expect(panel.getByLabel('流程管理授权角色', { exact: true })).toHaveCount(0)
+  expect(saved).not.toHaveProperty('controlRoleCodes')
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   expect(legacyRequests).toEqual([])
   expectNoRuntimeErrors(errors)
@@ -9215,6 +9366,7 @@ test('validation plan selector keeps selections across categories and skips comp
   await loginForm.getByRole('textbox', { name: '账号' }).fill('engineer')
   await loginForm.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await loginForm.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
   await page.getByRole('button', { name: '质量', exact: true }).click()
   await page.locator('.validation-plan-summary__table tbody tr').first().click()
   await page.getByRole('button', { name: '选取内容' }).click()

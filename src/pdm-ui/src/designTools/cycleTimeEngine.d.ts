@@ -49,7 +49,9 @@ export interface CycleTimeIssue {
 }
 
 interface CycleTimeInterval {
+  /** Compatibility alias for the production cycle number. */
   piece: number
+  cycle: number
   stepId: string
   resource: string
   name: string
@@ -67,12 +69,23 @@ export interface CycleTimeConflict extends CycleTimeInterval {
   readyAt: number
   actualStart: number
   blockerPiece: number
+  blockerCycle: number
   blockerStepId: string
   blockerName: string
 }
 
 export interface CycleTimeOutput {
   piece: number
+  cycle: number
+  time: number
+  station?: number
+}
+
+export interface CycleTimeCompletedCycle {
+  cycle: number
+  firstPiece: number
+  pieceCount: number
+  arrival: number
   time: number
   station?: number
 }
@@ -80,7 +93,10 @@ export interface CycleTimeOutput {
 export interface CycleTimeSteadyEstimate {
   value: number
   period: number
+  /** Piece count for a recurring period with nominal cycle loads. */
   count: number
+  cycleCount: number
+  /** Time between cycle completions, in seconds. */
   intervals: number[]
 }
 
@@ -91,6 +107,7 @@ interface CycleTimeEstimateReason {
 
 export interface CycleTimeResult {
   events: CycleTimeEvent[]
+  cycles: CycleTimeCompletedCycle[]
   outputs: CycleTimeOutput[]
   conflicts: CycleTimeConflict[]
   conflictsTruncated: boolean

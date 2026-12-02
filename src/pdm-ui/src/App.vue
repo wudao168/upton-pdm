@@ -17,7 +17,7 @@ import LoginView from './components/LoginView.vue'
 import { pagePreferenceScopeKey, readPagePreference, writePagePreference } from './pagePreference'
 import { refreshTablePreferences } from './tablePreferences'
 import { refreshMaterialStockPlans, setMaterialStockContext } from './materialStockPlans'
-import { listEditLocks, listMaterialStockPlans, listReleaseDrawingReviews } from './api'
+import { listEditLocks, listMaterialStockPlans, listReleaseDrawingReviews, requestJson } from './api'
 import ProjectWorkspaceHeader from './components/ProjectWorkspaceHeader.vue'
 import type { ProjectTab } from './components/ProjectWorkspaceHeader.vue'
 import SideNav from './components/SideNav.vue'
@@ -118,7 +118,8 @@ async function chooseCommand(item: { id: string; kind: string }) {
     if (projectTab.value === 'documents' && workspace.selectDocument(item.id)) activeView.value = 'workspace'
   }
 }
-const activeView = ref<ActiveView>('project-center')
+const defaultView: NavKey = 'tasks'
+const activeView = ref<ActiveView>(defaultView)
 const projectNavigationTabs = [
   { key: 'project-reports', label: '项目报表' },
   { key: 'project-workbench', label: '项目明细' },
@@ -600,6 +601,19 @@ function navigationMemoryKey(key: string) {
   return `${key}:${JSON.stringify([workspace.currentUsername.value, workspace.activeCompanyId.value])}`
 }
 
+function readWindowNavigation(): NavKey | null {
+  try {
+    const saved = window.sessionStorage.getItem(navigationMemoryKey(activeNavigationMemoryKey))
+    return saved && saved !== 'workspace' && canNavigate(saved as NavKey) ? saved as NavKey : null
+  } catch { return null }
+}
+
+function rememberWindowNavigation(view: ActiveView) {
+  try {
+    window.sessionStorage.setItem(navigationMemoryKey(activeNavigationMemoryKey), view === 'workspace' ? 'project-center' : view)
+  } catch { /* 浏览器禁用会话存储时仍可正常切换页面。 */ }
+}
+
 function readRememberedProjectTab(projectId: string): ProjectTab {
   const page = readRememberedProjectCenterPage()
   if (page?.projectId === projectId) return page.tab
@@ -618,21 +632,18 @@ function rememberProjectTab(projectId: string, tab: ProjectTab) {
   } catch {
     // Session storage may be unavailable in restricted WebView environments.
   }
-  try {
-    window.localStorage.setItem(navigationMemoryKey(projectCenterMemoryKey), JSON.stringify({
-      projectId,
-      tab,
-      username: workspace.currentUsername.value,
-      companyId: workspace.activeCompanyId.value,
-    }))
-  } catch {
-    // Local storage may be unavailable in restricted WebView environments.
-  }
+  writePagePreference(navigationMemoryKey(projectCenterMemoryKey), JSON.stringify({
+    projectId,
+    tab,
+    username: workspace.currentUsername.value,
+    companyId: workspace.activeCompanyId.value,
+  }))
 }
 
 function readRememberedProjectCenterPage() {
   try {
-    const page = JSON.parse(window.localStorage.getItem(navigationMemoryKey(projectCenterMemoryKey)) ?? window.localStorage.getItem(projectCenterMemoryKey) ?? 'null') as { projectId?: string; tab?: ProjectTab; username?: string; companyId?: string } | null
+    const saved = readPagePreference(navigationMemoryKey(projectCenterMemoryKey)) ?? window.localStorage.getItem(projectCenterMemoryKey)
+    const page = JSON.parse(saved ?? 'null') as { projectId?: string; tab?: ProjectTab; username?: string; companyId?: string } | null
     if (page?.projectId
       && page.tab
       && page.username === workspace.currentUsername.value
@@ -642,30 +653,6 @@ function readRememberedProjectCenterPage() {
     // Ignore stale or unavailable local storage and use the first accessible project.
   }
   return null
-}
-
-function rememberNavigation(key: NavKey) {
-  writePagePreference(navigationMemoryKey(activeNavigationMemoryKey), key)
-  try {
-    window.localStorage.setItem(activeNavigationMemoryKey, key)
-    window.localStorage.setItem(`${activeNavigationMemoryKey}:owner`, navigationContextKey.value)
-  } catch {
-    // Local storage may be unavailable in restricted WebView environments.
-  }
-}
-
-function readRememberedNavigation(): NavKey | null {
-  try {
-    const ownPage = readPagePreference(navigationMemoryKey(activeNavigationMemoryKey))
-    const owner = ownPage ? null : window.localStorage.getItem(`${activeNavigationMemoryKey}:owner`)
-    const saved = ownPage
-      ?? ([null, navigationContextKey.value].includes(owner)
-        ? window.localStorage.getItem(activeNavigationMemoryKey) : null)
-    const pages: NavKey[] = ['project-center', 'ai-assistant', 'project-reports', 'project-workbench', 'project-calendar', 'projects', 'project-applications', 'production-drawings', 'spare-parts', 'purchase-analysis', 'quality-review', 'work-hours', 'tasks', 'materials', 'standard-library', 'stocked-materials', 'standard-structure', 'program-templates', 'design-tools', 'admin']
-    if (!pages.includes(saved as NavKey)) return null
-    if (!canNavigate(saved as NavKey)) return null
-    return saved as NavKey
-  } catch { return null }
 }
 
 async function openProjectTab(tab: ProjectTab, planView?: 'single') {
@@ -744,7 +731,6 @@ function handleBomKindChange(kind: string) {
 function openProjectList() {
   if (!canNavigate('projects')) return
   activeView.value = 'projects'
-  rememberNavigation('projects')
 }
 
 function handleSidebarNavigation(key: NavKey) {
@@ -760,52 +746,13 @@ function handleNavigationTabChange(name: string | number) {
 
 async function handleNavigation(key: NavKey) {
   if (!canNavigate(key)) return
-  initialPageRestored = true
+  initializeWindowNavigation()
   navigationRevision += 1
   if (key === 'project-center') return openProjectCenter()
-  if (key === 'project-reports' || key === 'project-workbench' || key === 'project-calendar' || key === 'project-applications') {
-    activeView.value = key
-    rememberNavigation(key)
-  }
-  if (key === 'projects') openProjectList()
-  if (key === 'production-drawings' || key === 'spare-parts' || key === 'purchase-analysis' || key === 'quality-review' || key === 'ai-assistant' || key === 'design-tools') {
-    activeView.value = key
-    rememberNavigation(key)
-  }
-  if (key === 'materials') {
-    activeView.value = 'materials'
-    rememberNavigation(key)
-  }
-  if (key === 'standard-library') {
-    activeView.value = 'standard-library'
-    rememberNavigation(key)
-  }
-  if (key === 'stocked-materials') {
-    activeView.value = key
-    rememberNavigation(key)
-  }
-  if (key === 'standard-structure') {
-    activeView.value = 'standard-structure'
-    rememberNavigation(key)
-  }
-  if (key === 'program-templates') {
-    activeView.value = 'program-templates'
-    rememberNavigation(key)
-  }
-  if (key === 'tasks') {
-    activeView.value = 'tasks'
-    rememberNavigation(key)
-    await workspace.loadMyApprovalTasks()
-  }
-  if (key === 'work-hours') {
-    activeView.value = key
-    rememberNavigation(key)
-  }
-  if (key === 'admin') {
-    activeView.value = 'admin'
-    rememberNavigation(key)
-    if (workspace.hasPermission('audit.view')) await workspace.loadAuditEntries()
-  }
+  if (key === 'projects') return openProjectList()
+  activeView.value = key
+  if (key === 'tasks') await workspace.loadMyApprovalTasks()
+  if (key === 'admin' && workspace.hasPermission('audit.view')) await workspace.loadAuditEntries()
 }
 
 async function openMaterialApprovals() {
@@ -816,7 +763,6 @@ async function openMaterialApprovals() {
   }
   materialRequestedTab.value = 'code-approvals'
   activeView.value = 'materials'
-  rememberNavigation('materials')
 }
 
 async function openManagedProject(projectId: string, requestedTab?: ProjectTab, planView?: 'single') {
@@ -833,7 +779,6 @@ async function openManagedProject(projectId: string, requestedTab?: ProjectTab, 
       throw new Error(workspace.loadError.value || '项目数据未能加载，请重试')
     }
     activeView.value = 'workspace'
-    rememberNavigation('project-center')
     await openProjectTab(requestedTab ?? readRememberedProjectTab(projectId), planView)
     return true
   } catch (error) {
@@ -988,24 +933,28 @@ async function openProgramTemplate(templateId: string) {
   }
   requestedProgramTemplateId.value = templateId
   activeView.value = 'program-templates'
-  rememberNavigation('program-templates')
 }
 
-type ProjectNavigationRequest = { projectId: string; tab: ProjectTab }
+type VersionComparisonRequest = { documentId: string; leftVersionId?: string; rightVersionId?: string }
+type ProjectNavigationRequest = { projectId: string; tab: ProjectTab } | VersionComparisonRequest
 const supportedProjectTabs: ProjectTab[] = ['overview', 'information', 'project-plan', 'opl', 'summary', 'budget', 'files', 'validation-plan', 'documents', 'bom', 'release', 'procurement', 'records']
 let pendingProjectNavigation: ProjectNavigationRequest | null = null
 let projectNavigationInProgress = false
-let initialPageRestored = false
+let openedFromHomepage = (window.performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'navigate'
+let initializedNavigationContext = ''
 let navigationRevision = 0
 let projectSwitchPromise: Promise<boolean> | null = null
+
+function initializeWindowNavigation() {
+  initializedNavigationContext = navigationContextKey.value
+  openedFromHomepage = false
+}
 
 async function openProjectCenter() {
   if (!canNavigate('project-center')) { await handleNavigation('tasks'); return }
   if (projectCenterOpening.value) return
-  rememberNavigation('project-center')
   if (!workspace.ready.value) {
     activeView.value = 'project-center'
-    initialPageRestored = false
     return
   }
   if (workspace.project.value.id) {
@@ -1044,33 +993,43 @@ async function openProjectCenter() {
   }
 }
 
-async function restoreLastPage() {
-  if (initialPageRestored
-    || pendingProjectNavigation
-    || projectNavigationInProgress
-    || !workspace.authenticated.value
-    || !workspace.ready.value) return
-  initialPageRestored = true
-  const remembered = readRememberedNavigation()
-  if (remembered) await handleNavigation(remembered)
-  else await openProjectCenter()
-}
-
 async function applyPendingProjectNavigation() {
   if (!pendingProjectNavigation
     || projectNavigationInProgress
     || !workspace.authenticated.value
     || !workspace.ready.value) return
 
+  initializeWindowNavigation()
   const request = pendingProjectNavigation
   pendingProjectNavigation = null
   projectNavigationInProgress = true
-  initialPageRestored = true
   try {
-    await openManagedProject(request.projectId, request.tab)
+    if ('documentId' in request) await openRequestedVersionComparison(request)
+    else await openManagedProject(request.projectId, request.tab)
   } finally {
     projectNavigationInProgress = false
     if (pendingProjectNavigation) void applyPendingProjectNavigation()
+  }
+}
+
+async function openRequestedVersionComparison(request: VersionComparisonRequest) {
+  const context = navigationContextKey.value
+  const revision = navigationRevision
+  try {
+    const documentId = encodeURIComponent(request.documentId)
+    const document = await requestJson<{ id: string; projectId: string }>(
+      `/api/documents/${documentId}`, {}, workspace.getAccessToken())
+    if (!workspace.authenticated.value || navigationContextKey.value !== context || navigationRevision !== revision || pendingProjectNavigation) return
+    if (!document?.projectId || document.id?.toLowerCase() !== request.documentId.toLowerCase())
+      throw new Error('图档归属或编号无法确认。')
+    if (!await openManagedProject(document.projectId, 'documents') || projectTab.value !== 'documents') return
+    if (!workspace.authenticated.value || navigationContextKey.value !== context || pendingProjectNavigation) return
+    if (!workspace.selectDocument(document.id)) throw new Error('该图档不在当前项目的可查看图档中。')
+    await workspace.openVersionDrawer(request.leftVersionId, request.rightVersionId)
+  } catch (error) {
+    if (!workspace.authenticated.value || navigationContextKey.value !== context) return
+    console.error('桌面请求的图档版本对比读取失败', error)
+    ElMessage.error('无法打开此图档的版本对比，请检查图档是否存在及当前账号的查看权限。')
   }
 }
 
@@ -1082,30 +1041,55 @@ function handleProjectNavigation(event: Event) {
   void applyPendingProjectNavigation()
 }
 
+function handleVersionComparisonNavigation(event: Event) {
+  const detail = (event as CustomEvent<VersionComparisonRequest | undefined>).detail
+  if (!detail || typeof detail.documentId !== 'string' || !detail.documentId.trim()) return
+  pendingProjectNavigation = { documentId: detail.documentId.trim(), leftVersionId: detail.leftVersionId, rightVersionId: detail.rightVersionId }
+  void applyPendingProjectNavigation()
+}
+
 watch([workspace.authenticated, workspace.ready, navigationContextKey], ([authenticated, ready, context], previous) => {
-  if (previous && previous[2] !== context) initialPageRestored = false
   if (!authenticated) {
-    initialPageRestored = false
-    activeView.value = 'project-center'
+    initializedNavigationContext = ''
+    activeView.value = defaultView
     projectTab.value = 'overview'
     return
   }
-  if (!ready) {
-    const remembered = readRememberedNavigation()
-    if (!initialPageRestored && !validReleaseLink && !pendingProjectNavigation && remembered && independentViews.has(remembered)) void handleNavigation(remembered)
-    return
+  if (previous?.[0] && previous[2] !== context) {
+    navigationRevision += 1
+    activeView.value = defaultView
   }
+  if (initializedNavigationContext !== context
+    && !(validReleaseLink && !releaseLinkOpened)
+    && !pendingProjectNavigation && !projectNavigationInProgress) {
+    const remembered = openedFromHomepage ? null : readWindowNavigation()
+    if (ready || remembered && independentViews.has(remembered)) {
+      initializeWindowNavigation()
+      if (remembered && remembered !== defaultView) {
+        void handleNavigation(remembered)
+        return
+      }
+      activeView.value = defaultView
+      rememberWindowNavigation(defaultView)
+    }
+  }
+  if (!ready) return
   void (async () => {
     if (validReleaseLink && !releaseLinkOpened) {
       releaseLinkOpened = true
-      initialPageRestored = true
+      initializeWindowNavigation()
       await openReleasePackage(releaseLinkProject, releaseLinkPackage)
       return
     }
+    if (projectNavigationInProgress) return
     await applyPendingProjectNavigation()
-    await restoreLastPage()
+    if (activeView.value === 'project-center') await openProjectCenter()
   })()
 }, { immediate: true })
+
+watch(activeView, view => {
+  if (workspace.authenticated.value && initializedNavigationContext === navigationContextKey.value) rememberWindowNavigation(view)
+})
 
 watch([workspace.currentPermissions, canManageSystem, activeView, workspace.ready, workspace.loading], () => {
   if (!workspace.authenticated.value) return
@@ -1138,6 +1122,7 @@ watch([() => workspace.project.value.id, () => workspace.root.value], () => requ
 onMounted(() => {
   window.addEventListener('pdm-refresh-current-bom', refreshCurrentBom)
   window.addEventListener('pdm-open-project', handleProjectNavigation)
+  window.addEventListener('pdm-open-version-compare', handleVersionComparisonNavigation)
   window.addEventListener('pdm-workspace-local-state', handleWorkspaceLocalState)
   window.addEventListener('pdm-solidworks-status', handleWorkspaceSolidWorksStatus)
   window.addEventListener('pdm-client-version', handleClientVersion)
@@ -1152,6 +1137,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('pdm-refresh-current-bom', refreshCurrentBom)
   window.removeEventListener('pdm-open-project', handleProjectNavigation)
+  window.removeEventListener('pdm-open-version-compare', handleVersionComparisonNavigation)
   window.removeEventListener('pdm-workspace-local-state', handleWorkspaceLocalState)
   window.removeEventListener('pdm-solidworks-status', handleWorkspaceSolidWorksStatus)
   window.removeEventListener('pdm-client-version', handleClientVersion)
@@ -1479,6 +1465,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         </AppHeader>
         <el-drawer v-model="messageDrawerOpen" class="pdm-message-drawer" title="消息" size="920px" append-to-body>
           <MyTasks
+            :display-modes="false"
             :tasks="workspace.myApprovalTasks.value"
             :notifications="workspace.notifications.value"
             :material-code-tasks="materialApprovalNotices"
@@ -1621,7 +1608,8 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
           <WorkHoursManager :token="workspace.getAccessToken()" :company-id="workspace.activeCompanyId.value" :active="activeView === 'work-hours'" @changed="workHoursReminder.refresh" />
         </div>
         <div v-if="visitedViews.has('tasks')" v-show="activeView === 'tasks'" class="pdm-navigation-page" data-navigation-page="tasks">
-        <MyTasks  :tasks="workspace.myApprovalTasks.value" :notifications="workspace.notifications.value" :material-code-tasks="materialApprovalNotices" :program-template-tasks="workspace.programTemplateTasks.value" :locks="workspace.editLocks.value" :password-reset-tasks="workspace.passwordResetTasks.value" :pending="workspace.operationPending.value" :on-request-release="workspace.requestEditLockRelease" :on-force-release="workspace.forceReleaseEditLock" :on-emergency-release="workspace.emergencyReleaseEditLock" :on-reset-password="workspace.resetRequestedPassword" :on-mark-all-notifications-read="workspace.markAllNotificationsRead" @refresh="runOperation(workspace.loadMyApprovalTasks, '待办任务已刷新')" @open="openReleasePackage" @open-validation-plan="openValidationPlan" @open-notification="openNotification" @open-material-approvals="openMaterialApprovals" @open-program-template="openProgramTemplate" />
+        <MyTasks :show-system-messages-in-type="workspace.hasPermission('settings.organization.manage')"
+          :tasks="workspace.myApprovalTasks.value" :notifications="workspace.notifications.value" :material-code-tasks="materialApprovalNotices" :program-template-tasks="workspace.programTemplateTasks.value" :locks="workspace.editLocks.value" :password-reset-tasks="workspace.passwordResetTasks.value" :pending="workspace.operationPending.value" :on-request-release="workspace.requestEditLockRelease" :on-force-release="workspace.forceReleaseEditLock" :on-emergency-release="workspace.emergencyReleaseEditLock" :on-reset-password="workspace.resetRequestedPassword" :on-mark-all-notifications-read="workspace.markAllNotificationsRead" @refresh="runOperation(workspace.loadMyApprovalTasks, '待办任务已刷新')" @open="openReleasePackage" @open-validation-plan="openValidationPlan" @open-notification="openNotification" @open-material-approvals="openMaterialApprovals" @open-program-template="openProgramTemplate" />
         </div>
         <div v-if="visitedViews.has('program-templates')" v-show="activeView === 'program-templates'" class="pdm-navigation-page" data-navigation-page="program-templates">
         <ProgramTemplateLibrary

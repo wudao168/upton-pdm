@@ -175,6 +175,7 @@ onBeforeUnmount(() => mutationRequest?.abort())
 <template>
   <section class="cycle-history" aria-label="节拍方案查询">
     <div class="cycle-history__toolbar">
+      <slot name="toolbar-start" />
       <el-input
         v-model="customerText"
         class="cycle-history__customer"

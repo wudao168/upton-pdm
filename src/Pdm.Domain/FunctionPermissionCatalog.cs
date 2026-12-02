@@ -2,7 +2,10 @@ using System.Text.RegularExpressions;
 
 namespace Upton.Pdm.Domain;
 
-public sealed record FunctionRoute(string Method, string Path);
+public sealed record FunctionRoute(string Method, string Path)
+{
+    public bool ProjectAuthorizedByHandler { get; init; }
+}
 
 /// <summary>功能、权限依赖和接口操作在此声明一次，两种授权页面共用此目录。</summary>
 public static class FunctionPermissionCatalog
@@ -13,7 +16,7 @@ public static class FunctionPermissionCatalog
         or PermissionCodes.UserDeactivate or PermissionCodes.UserDelete or PermissionCodes.ProjectHistoricalImport
         or PermissionCodes.DesignToolsCycleTimeUse or PermissionCodes.DesignToolsCycleTimeSchemesView
         or PermissionCodes.DesignToolsCycleTimeSchemesSave or PermissionCodes.DesignToolsCycleTimeSchemesDelete
-        or PermissionCodes.BomEntryOptionsManage
+        or PermissionCodes.BomEntryOptionsManage or PermissionCodes.ProductionFlowControl
         || ProjectFileFormPermissions.RequiresExplicitGrant(code)
         || ProductionMobilePermissions.RequiresExplicitGrant(code)
         || QualityReviewPermissions.RequiresExplicitGrant(code)
@@ -28,6 +31,13 @@ public static class FunctionPermissionCatalog
         var result = existing.Select(Describe).ToList();
         result.AddRange(AuthorizationActions.Definitions);
         result.AddRange([
+            new(PermissionCodes.ProductionFlowControl, "暂停、恢复与取消生产", "生产跟踪", "在授权项目中暂停、恢复或取消生产批次及需求，支持单项与批量操作。取消还需分配非标件自制与外协权限。", Sensitive: true)
+                { Scope = "project", Action = "edit", ProjectAuthorization = "role",
+                    Dependencies = [PermissionCodes.ProjectContentView],
+                    Routes = [
+                        new("POST", "/api/production-tracking/releases/{id:guid}/batch-controls") { ProjectAuthorizedByHandler = true },
+                        new("POST", "/api/production-tracking/releases/{id:guid}/cancel-unassigned-demand") { ProjectAuthorizedByHandler = true }
+                    ] },
             new(PermissionCodes.BomEntryOptionsManage, "维护BOM属性候选项", "标准件／非标件BOM", "维护当前公司的材质、表面处理和热处理候选项。", Sensitive: true)
                 { Scope = "company", Action = "edit", Dependencies = [PermissionCodes.ProjectView], Routes = [new("PUT", "/api/bom-entry-options/{projectId:guid}")] },
             new(PermissionCodes.DesignToolsCycleTimeUse, "使用节拍计算", "设计工具", "在授权公司使用节拍计算工具。", Sensitive: false)

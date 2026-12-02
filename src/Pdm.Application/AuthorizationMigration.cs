@@ -38,6 +38,13 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.BomEntryOptionsManage)
         };
 
+    public static AuthorizationSettings EnableProductionFlowControlDefaults(AuthorizationSettings settings) =>
+        settings.ProductionFlowControlDefaultsApplied ? settings : settings with
+        {
+            ProductionFlowControlDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProductionFlowControl)
+        };
+
     public static AuthorizationSettings EnableCycleTimeSchemeDeleteDefaults(AuthorizationSettings settings) =>
         settings.CycleTimeSchemeDeleteDefaultsApplied ? settings : settings with
         {

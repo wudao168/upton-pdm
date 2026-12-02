@@ -233,6 +233,7 @@ function installApiMock(projectsBeforeDefault: Array<Record<string, unknown>> = 
     if (url.endsWith('/release-packages')) {
       return json([{ id: 'package-1', number: 'RP-REAL-001', state: 2, approvalTasks: [{ stage: 1, assignee: '工艺工程师', decisionBy: '工艺工程师', decision: 0, decidedAt: '2026-08-11T01:00:00Z' }, { stage: 2, assignee: '批准人', decisionBy: null, decision: null, decidedAt: null }], publishedAt: null }])
     }
+    if (url.endsWith('/api/documents/doc-root')) return json({ id: 'doc-root', projectId })
     if (url.endsWith('/api/documents/doc-root/versions')) {
       return json([
         { id: 'version-w2', documentId: 'doc-root', revision: { display: 'W2' }, status: 'Work', fileLength: 20, sha256: 'B'.repeat(64), createdBy: 'engineer', createdAt: '2026-08-11T02:00:00Z', changeNote: '调整材料' },
@@ -251,13 +252,18 @@ function installApiMock(projectsBeforeDefault: Array<Record<string, unknown>> = 
   }))
 }
 
-async function login(wrapper: ReturnType<typeof mount>, openProject = true, username = 'engineer') {
+async function signIn(wrapper: ReturnType<typeof mount>, username = 'engineer') {
   await openLogin(wrapper)
   await wrapper.get('input[name="username"]').setValue(username)
   await wrapper.get('input[name="password"]').setValue('correct-password')
   await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
   await flushPromises()
+}
+
+async function login(wrapper: ReturnType<typeof mount>, openProject = true, username = 'engineer') {
+  await signIn(wrapper, username)
   if (openProject) {
+    await navigateTo(wrapper, '项目中心')
     await projectTabByText(wrapper, '图档').trigger('click')
     await flushPromises()
   } else {
@@ -544,9 +550,9 @@ describe('PLM client workspace', () => {
     passwordResetRequestsForbidden = true
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     try {
-      await login(wrapper, false)
+      await signIn(wrapper)
       expect(wrapper.find('.pdm-workspace-state.is-error').exists()).toBe(false)
-      expect(wrapper.find('[aria-label="项目列表"]').exists()).toBe(true)
+      expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
       expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/api/password-reset-requests'))).toBe(true)
     } finally { wrapper.unmount() }
   })
@@ -646,14 +652,7 @@ describe('PLM client workspace', () => {
 
   it('does not grant a new workflow action from an administrator name or stale session permissions', async () => {
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
-    await openLogin(wrapper)
-    await wrapper.get('input[name="username"]').setValue('admin')
-    await wrapper.get('input[name="password"]').setValue('correct-password')
-    await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
-    await flushPromises()
-
-    await projectTabByText(wrapper, '图档').trigger('click')
-    await flushPromises()
+    await login(wrapper, true, 'admin')
 
     expect(wrapper.find('[aria-label="图纸审核面板"]').exists()).toBe(true)
     await wrapper.get('button[aria-label="展开图纸审核栏"]').trigger('click')
@@ -682,7 +681,7 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
-  it.each(['standard-library', 'program-templates'])('opens independent %s while unrelated global data is still pending', async page => {
+  it.each([['standard-library', '标准物料'], ['program-templates', '标准程序']])('opens independent %s only on request while unrelated global data is still pending', async (page, label) => {
     window.localStorage.setItem('upton-pdm-active-navigation', page)
     window.localStorage.setItem('upton-pdm-session', JSON.stringify({
       accessToken: 'test-token', expiresAt: '2099-01-01T00:00:00Z',
@@ -692,13 +691,16 @@ describe('PLM client workspace', () => {
     vi.mocked(fetch).mockImplementation((input, init) => String(input).endsWith('/api/customers') ? new Promise<Response>(() => {}) : originalFetch(input, init))
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await flushPromises()
+    expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('我的待办')
+    expect(wrapper.find(`[data-navigation-page="${page}"]`).exists()).toBe(false)
+    await navigateTo(wrapper, label)
     expect(wrapper.find(`[data-navigation-page="${page}"]`).isVisible()).toBe(true)
     expect(wrapper.text()).not.toContain('正在加载权限内项目和待办任务')
     wrapper.unmount()
   })
 
   it('does not open an unauthorized independent remembered page while global data is pending', async () => {
-    window.localStorage.setItem('upton-pdm-active-navigation', 'standard-library')
+    window.sessionStorage.setItem('upton-pdm-active-navigation:' + JSON.stringify(['engineer', '']), 'standard-library')
     window.localStorage.setItem('upton-pdm-session', JSON.stringify({accessToken:'test-token', expiresAt:'2099-01-01T00:00:00Z', username:'engineer', role:'Engineer', permissions:['project.view']}))
     const originalFetch = vi.mocked(fetch).getMockImplementation()!
     vi.mocked(fetch).mockImplementation((input, init) => String(input).endsWith('/api/customers') ? new Promise<Response>(() => {}) : originalFetch(input, init))
@@ -766,7 +768,7 @@ describe('PLM client workspace', () => {
     expect(standardStructurePage.text()).toContain('分类筛选')
     expect(standardStructurePage.get('[aria-label="标准结构功能"]').findAll('button').map(button => button.text()).filter(Boolean)).toEqual(['图档', 'BOM'])
     expect(standardStructurePage.text()).not.toContain('审核')
-    expect(window.localStorage.getItem('upton-pdm-active-navigation')).toBe('standard-structure')
+    expect(window.sessionStorage.getItem('upton-pdm-active-navigation:' + JSON.stringify(['engineer', '']))).toBe('standard-structure')
     wrapper.unmount()
   })
 
@@ -917,68 +919,89 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
-  it('restores independent pages per account and gives this window priority over another window', async () => {
+  it('starts my tasks when a new homepage inherits another window’s tab storage or a new account signs in', async () => {
     let wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper, false)
-    await navigateTo(wrapper, '我的待办'); await flushPromises()
     wrapper.unmount()
-    window.localStorage.setItem('upton-pdm-active-navigation:' + JSON.stringify(['engineer','']), 'projects')
-    wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
-    await flushPromises()
+    const memoryKey = 'upton-pdm-active-navigation:' + JSON.stringify(['engineer', ''])
+    window.sessionStorage.setItem(memoryKey, 'projects')
+    window.localStorage.setItem(memoryKey, 'projects')
+    const descriptor = Object.getOwnPropertyDescriptor(window.performance, 'getEntriesByType')
+    Object.defineProperty(window.performance, 'getEntriesByType', { configurable: true, value: () => [{ type: 'navigate' }] })
+    try {
+      wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+      await flushPromises()
+      expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+      expect(wrapper.find('.pdm-project-workspace').exists()).toBe(false)
+      expect(window.sessionStorage.getItem(memoryKey)).toBe('tasks')
+      await buttonByText(wrapper, '退出').trigger('click'); await flushPromises()
+      await signIn(wrapper, 'admin')
+      expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('我的待办')
+      expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      if (descriptor) Object.defineProperty(window.performance, 'getEntriesByType', descriptor)
+      else Reflect.deleteProperty(window.performance, 'getEntriesByType')
+    }
+  })
+  it.each(['engineer', 'admin'])('opens my tasks for %s without project details or duplicate task requests', async username => {
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    await signIn(wrapper, username)
+
     expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+    expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('我的待办')
     expect(wrapper.find('.pdm-project-workspace').exists()).toBe(false)
-    await buttonByText(wrapper, '退出').trigger('click'); await flushPromises()
-    await wrapper.get('input[name="username"]').setValue('admin')
-    await wrapper.get('input[name="password"]').setValue('correct-password')
-    await wrapper.get('form[aria-label="登录PLM"]').trigger('submit'); await flushPromises()
-    expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('项目中心')
+    const requestedUrls = vi.mocked(fetch).mock.calls.map(([input]) => String(input))
+    expect(requestedUrls.filter(url => url.endsWith('/api/approval-tasks/mine'))).toHaveLength(1)
+    expect(requestedUrls.filter(url => url.endsWith('/api/edit-locks'))).toHaveLength(1)
+    expect(requestedUrls.some(url => url.includes('/api/projects/' + projectId))).toBe(false)
     wrapper.unmount()
   })
-  it('uses the project center as the first home and restores the current page and project tab after refresh', async () => {
-    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
-    await openLogin(wrapper)
-    await wrapper.get('input[name="username"]').setValue('engineer')
-    await wrapper.get('input[name="password"]').setValue('correct-password')
-    await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
-    await flushPromises()
 
-    expect(wrapper.find('.pdm-project-workspace').exists()).toBe(true)
+  it('opens my tasks with no available projects or optional module permissions', async () => {
+    installApiMock([], ['Engineer'], [])
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).endsWith('/api/projects')
+      ? Promise.resolve(json([]))
+      : originalFetch(input, init))
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    await signIn(wrapper)
+    expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+    expect(wrapper.find('.pdm-project-workspace').exists()).toBe(false)
+    expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('我的待办')
+  })
+
+  it('restores the selected project and tab on reload, and on request from a new window', async () => {
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    await signIn(wrapper)
+
     expect(wrapper.findAll('.pdm-sidebar__nav .pdm-nav-item').map(item => item.text().trim())).toEqual(['项目总览', '项目中心', '工时管理', '我的待办', '制造中心', '标准物料', '标准程序', '料品管理'])
-    expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('项目中心')
+    await navigateTo(wrapper, '项目中心')
     await projectTabByText(wrapper, 'BOM').trigger('click')
     await flushPromises()
+    const memoryKey = 'upton-pdm-project-center:' + JSON.stringify(['engineer', ''])
+    expect(JSON.parse(window.localStorage.getItem(memoryKey) ?? '{}')).toMatchObject({ projectId, tab: 'bom', username: 'engineer' })
 
     wrapper.unmount()
+    window.localStorage.setItem(memoryKey, JSON.stringify({ projectId, tab: 'information', username: 'engineer', companyId: '' }))
+    const reloaded = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    expect(reloaded.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
+    expect(reloaded.get('.pdm-project-workspace').text()).toContain('PRJ-REAL-001')
+    window.dispatchEvent(new Event('pdm-authorization-changed'))
+    await flushPromises()
+    expect(reloaded.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
+    reloaded.unmount()
+
     window.sessionStorage.clear()
     const restoredProjectPage = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await flushPromises()
-    expect(restoredProjectPage.find('.pdm-project-workspace').exists()).toBe(true)
+    expect(restoredProjectPage.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+    expect(restoredProjectPage.find('.pdm-project-workspace').exists()).toBe(false)
+    await navigateTo(restoredProjectPage, '项目中心')
     expect(restoredProjectPage.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
-
-    await navigateTo(restoredProjectPage, '项目列表')
-    expect(restoredProjectPage.get('[aria-label="项目中心"]').text()).toContain('PRJ-REAL-001')
-    expect(restoredProjectPage.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('项目总览')
-    expect(window.localStorage.getItem('upton-pdm-active-navigation')).toBe('projects')
-
+    expect(restoredProjectPage.get('.pdm-project-workspace').text()).toContain('PRJ-REAL-001')
     restoredProjectPage.unmount()
-    const restoredHome = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
-    await flushPromises()
-    expect(restoredHome.text()).toContain('PRJ-REAL-001')
-    expect(restoredHome.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('项目总览')
-    expect(restoredHome.find('.pdm-project-workspace').exists()).toBe(false)
-    expect(restoredHome.get('[data-navigation-page="projects"]').isVisible()).toBe(true)
-    expect(JSON.parse(window.localStorage.getItem('upton-pdm-project-center:' + JSON.stringify(['engineer', ''])) ?? '{}')).toMatchObject({ projectId, tab: 'bom', username: 'engineer' })
-    expect(window.localStorage.getItem('upton-pdm-active-navigation')).toBe('projects')
-    await navigateTo(restoredHome, '项目中心')
-    await flushPromises()
-    expect(restoredHome.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
-
-    restoredHome.unmount()
-    const restored = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
-    await flushPromises()
-    expect(restored.find('.pdm-project-workspace').exists()).toBe(true)
-    expect(restored.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
-    restored.unmount()
   })
 
   it('keeps the project available when only BOM versions fail to load', async () => {
@@ -1138,7 +1161,7 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
-  it.each([false, true])('restores the most recently used project and tab after restart (desktop: %s)', async desktop => {
+  it.each([false, true])('opens the recent project and tab on request for the active account (desktop: %s)', async desktop => {
     const fallbackProject = { id: 'project-fallback', code: 'PRJ-FALLBACK-001', name: '回退项目', owner: 'engineer', responsibleUsers: ['engineer'], vaultLocation: 'D:\\PDM\\PRJ-FALLBACK-001', releaseLocation: 'D:\\Release\\PRJ-FALLBACK-001', isActive: true, quantity: 1, serialNumbers: [] }
     installApiMock([fallbackProject])
     window.localStorage.setItem('upton-pdm-project-center', JSON.stringify({ projectId, tab: 'bom', username: 'engineer', companyId: '' }))
@@ -1150,11 +1173,9 @@ describe('PLM client workspace', () => {
 
     let wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     try {
-      await openLogin(wrapper)
-      await wrapper.get('input[name="username"]').setValue('engineer')
-      await wrapper.get('input[name="password"]').setValue('correct-password')
-      await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
-      await flushPromises()
+      await signIn(wrapper)
+      expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+      await navigateTo(wrapper, '项目中心')
 
       expect(wrapper.find('.pdm-project-workspace').exists()).toBe(true)
       expect(wrapper.text()).toContain('PRJ-REAL-001')
@@ -1164,25 +1185,23 @@ describe('PLM client workspace', () => {
       expect(JSON.parse(window.localStorage.getItem('upton-pdm-project-center:' + JSON.stringify(['engineer', ''])) ?? '{}')).toMatchObject({ projectId, tab: 'bom', username: 'engineer' })
       await buttonByText(wrapper, '退出').trigger('click')
       await flushPromises()
-      await wrapper.get('input[name="username"]').setValue('admin')
-      await wrapper.get('input[name="password"]').setValue('correct-password')
-      await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
-      await flushPromises()
+      await signIn(wrapper, 'admin')
+      expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+      await navigateTo(wrapper, '项目中心')
       expect(wrapper.get('.pdm-project-tabs button.is-active').text()).toBe('概览')
       await projectTabByText(wrapper, '信息').trigger('click')
       await flushPromises()
       await buttonByText(wrapper, '退出').trigger('click')
       await flushPromises()
-      await wrapper.get('input[name="username"]').setValue('engineer')
-      await wrapper.get('input[name="password"]').setValue('correct-password')
-      await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
-      await flushPromises()
+      await signIn(wrapper)
       expect(wrapper.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
       expect(JSON.parse(window.localStorage.getItem('upton-pdm-project-center:' + JSON.stringify(['admin', ''])) ?? '{}')).toMatchObject({ projectId, tab: 'information', username: 'admin' })
       wrapper.unmount()
       window.sessionStorage.clear()
       wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
       await flushPromises()
+      expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+      await navigateTo(wrapper, '项目中心')
       expect(wrapper.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
       expect(wrapper.text()).toContain('PRJ-REAL-001')
     } finally {
@@ -1224,7 +1243,8 @@ describe('PLM client workspace', () => {
       payload: { username: 'engineer', password: 'correct-password' },
     })
     expect(wrapper.find('form[aria-label="登录PLM"]').exists()).toBe(false)
-    expect(window.localStorage.getItem('upton-pdm-project-center:' + JSON.stringify(['engineer', '']))).toContain(projectId)
+    expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+    expect(window.localStorage.getItem('upton-pdm-project-center:' + JSON.stringify(['engineer', '']))).toBeNull()
     expect([...Array(window.localStorage.length)].map((_, index) => window.localStorage.key(index)).join(' ')).not.toContain('credential')
     expect([...Array(window.localStorage.length)].map((_, index) => window.localStorage.getItem(window.localStorage.key(index) ?? '')).join(' ')).not.toContain('correct-password')
     expect(window.localStorage.getItem('upton-pdm-session')).not.toContain('correct-password')
@@ -1733,6 +1753,7 @@ describe('PLM client workspace', () => {
     await wrapper.get('input[name="password"]').setValue('correct-password')
     await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
     await flushPromises()
+    await navigateTo(wrapper, '项目中心')
     await projectTabByText(wrapper, '图档').trigger('click')
     await flushPromises()
     await wrapper.get('[aria-label="项目设计树"] input[aria-label="搜索图号或名称"]').setValue('REAL-PRT-001')
@@ -1999,7 +2020,7 @@ describe('PLM client workspace', () => {
 
     await projectTabByText(wrapper, 'BOM').trigger('click')
     await flushPromises()
-    expect(wrapper.get('button[role="tab"][aria-selected="true"]').text()).toContain('多级总览')
+    expect(wrapper.get('.pdm-project-workspace button[role="tab"][aria-selected="true"]').text()).toContain('多级总览')
     expect(wrapper.get('[aria-label="BOM多级总览"]').text()).toContain('本级BOM料号')
     expect(wrapper.get('[aria-label="BOM多级总览"]').text()).toContain('上级BOM料号')
     await wrapper.findAll('button[role="tab"]').find(button => button.text().includes('源数据'))!.trigger('click')
@@ -2392,16 +2413,33 @@ describe('PLM client workspace', () => {
   it('keeps a SolidWorks comparison request until login and real workspace loading finish', async () => {
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     window.dispatchEvent(new CustomEvent('pdm-open-version-compare', { detail: { documentId: 'doc-root', leftVersionId: 'version-w1', rightVersionId: 'version-w2' } }))
-    await login(wrapper)
-    await flushPromises()
+    await signIn(wrapper)
 
+    expect(wrapper.get('.pdm-project-tabs .is-active').text()).toContain('图档')
     expect(document.body.textContent).toContain('图档历史版本对比')
     expect(document.body.textContent).toContain('W1')
     expect(document.body.textContent).toContain('W2')
     expect(document.body.textContent).toContain('数量变化')
+    const urls = vi.mocked(fetch).mock.calls.map(([input]) => String(input))
+    expect(urls.filter(url => url.endsWith('/api/documents/doc-root'))).toHaveLength(1)
+    expect(urls.filter(url => url.includes('/api/documents/doc-root/versions/compare?'))).toHaveLength(1)
   }, 10_000)
 
+  it('keeps my tasks open when the requested comparison document is outside the account scope', async () => {
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).endsWith('/api/documents/doc-root')
+      ? Promise.resolve(json({ title: '当前账号没有此图档的查看权限。' }, 403))
+      : originalFetch(input, init))
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    window.dispatchEvent(new CustomEvent('pdm-open-version-compare', { detail: { documentId: 'doc-root' } }))
+    await signIn(wrapper)
+    expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/api/projects/' + projectId))).toBe(false)
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('/api/documents/doc-root/versions'))).toBe(false)
+  })
+
   it('keeps a SolidWorks project request until login and opens that project on the documents tab', async () => {
+    window.sessionStorage.setItem('upton-pdm-active-navigation:' + JSON.stringify(['engineer', '']), 'projects')
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     window.dispatchEvent(new CustomEvent('pdm-open-project', { detail: { projectId, tab: 'documents' } }))
 

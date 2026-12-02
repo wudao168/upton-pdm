@@ -91,7 +91,7 @@ export interface ProductionPostBinding { id: string; subjectType: 'User' | 'Role
 export interface ProductionFlowNode { id: string; name: string; stage: string; post: string; kind: string; required: boolean; afterNodeId?: string | null }
 export interface ProductionScanCatalog { companyId: string; workstations: ProductionWorkstation[]; bindings: ProductionPostBinding[]; rowVersion: number; flowMode?: 'ResourceOperations' | 'DepartmentHandover'; flowNodes?: ProductionFlowNode[] | null; controlRoleCodes?: string[]; labelWidthMm?: number; labelHeightMm?: number }
 export interface ProductionScanAction { lotId: string; kind: ProductionMovementKind; label: string; remainingQuantity: number; bindingId: string; post: string; workstationId: string; workstationName: string; resourceGroup: string; sourceKind?: string | null; sourceName?: string | null }
-export interface ProductionScanContext { actions: ProductionScanAction[]; hint: string; relatedDemands?: ProductionScanResult[]; canControl?: boolean; canCancelUnassignedDemand?: boolean; canPrintLabels?: boolean; labelWidthMm?: number; labelHeightMm?: number }
+export interface ProductionScanContext { actions: ProductionScanAction[]; hint: string; relatedDemands?: ProductionScanResult[]; canControl?: boolean; canCancelUnassignedDemand?: boolean; controlCancellationHint?: string; canPrintLabels?: boolean; labelWidthMm?: number; labelHeightMm?: number }
 
 export type ProductionBatchControlKind = 'Pause' | 'Resume' | 'TaskCancelled' | 'Cancelled'
 export interface ProductionBatchControlInput {

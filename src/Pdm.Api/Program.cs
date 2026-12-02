@@ -463,7 +463,7 @@ app.UseExceptionHandler(exceptionHandler => exceptionHandler.Run(async context =
     {
         Status = status,
         Type = exception is PdmReferenceVersionConfirmationException ? "urn:uplm:reference-version-confirmation" : null,
-        Title = status == 500 ? "PLM服务发生内部错误" : exception?.Message,
+        Title = status == 500 && exception is not UploadStagingException ? "PLM服务发生内部错误" : exception?.Message,
         Detail = status == 500 && !app.Environment.IsDevelopment() ? null : exception?.Message
     });
 }));

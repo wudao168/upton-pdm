@@ -59,6 +59,216 @@ internal static partial class Program
   check(!docs.ContainsKey(regularPath) && docs.ContainsKey(outsidePath),"同一次失败中只关闭工作区内正常新增的干净窗口，保留其他目录窗口");
  }
 
+ static void CheckCachedDependencyRollback(string prepared,string original,Action<bool,string> check)
+ {
+  var plugin=New("PdmAddin");
+  var appType=Type("PdmAddin").GetField("application",Flags).FieldType;
+  var interop=appType.Assembly;
+  var modelType=interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true);
+  var visiblePath=Path.Combine(original,"PRIOR-VISIBLE.SLDASM");
+  var hiddenPath=Path.Combine(prepared,"PRIOR-HIDDEN.SLDPRT");
+  var introducedPath=Path.Combine(prepared,"NEW-OPEN.SLDPRT");
+  var fixturePaths=new[]{visiblePath,hiddenPath,introducedPath};
+  foreach(var path in fixturePaths)File.WriteAllText(path,Path.GetFileName(path));
+  const string visibleConfiguration="Alternate";
+  var configuration=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.Configuration",true),call=>
+   call.MethodName=="get_Name"?visibleConfiguration:throw new InvalidOperationException(call.MethodName)).GetTransparentProxy();
+  var manager=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ConfigurationManager",true),call=>
+   call.MethodName=="get_ActiveConfiguration"?configuration:throw new InvalidOperationException(call.MethodName)).GetTransparentProxy();
+
+  object Window(string path,bool visible,bool dirty,int kind)=>new AssemblyProxy(modelType,call=>
+  {
+   switch(call.MethodName)
+   {
+    case "GetPathName":return path;
+    case "GetTitle":return Path.GetFileName(path);
+    case "GetType":return kind;
+    case "get_Visible":return visible;
+    case "GetSaveFlag":return dirty;
+    case "IsOpenedReadOnly" when visible:return true;
+    case "get_ConfigurationManager" when visible:return manager;
+    default:throw new InvalidOperationException("回滚不应操作原有隐藏依赖："+call.MethodName);
+   }
+  }).GetTransparentProxy();
+
+  var visibleWindow=Window(visiblePath,true,false,2);
+  var hiddenWindow=Window(hiddenPath,false,true,1);
+  var introducedWindow=Window(introducedPath,true,false,1);
+  var docs=new Dictionary<string,object>(StringComparer.OrdinalIgnoreCase){{visiblePath,visibleWindow},{hiddenPath,hiddenWindow}};
+  object active=visibleWindow;
+  var closed=new List<string>();
+  var opened=new List<string>();
+  var app=new Proxy(appType,call=>
+  {
+   switch(call.MethodName)
+   {
+    case "get_ActiveDoc":return active;
+    case "GetDocuments":return docs.Values.ToArray();
+    case "CloseDoc":
+     var closedPath=docs.Keys.Single(path=>Path.GetFileName(path)==(string)call.Args[0]);
+     if(closedPath!=introducedPath)throw new InvalidOperationException("回滚试图关闭原有图档："+closedPath);
+     closed.Add(closedPath);
+     if(ReferenceEquals(active,docs[closedPath]))active=null;
+     docs.Remove(closedPath);
+     return null;
+    case "OpenDoc6":
+     var openedPath=(string)call.Args[0];
+     if(openedPath!=visiblePath||(int)call.Args[1]!=2||((int)call.Args[2]&2)==0||(string)call.Args[3]!=visibleConfiguration)
+      throw new InvalidOperationException("回滚未按原路径、只读状态和配置恢复可见装配："+openedPath);
+     opened.Add(openedPath);
+     docs.Add(openedPath,visibleWindow);
+     active=visibleWindow;
+     return visibleWindow;
+    default:throw new InvalidOperationException("回滚出现额外原生操作："+call.MethodName);
+   }
+  }).GetTransparentProxy();
+  SetField(plugin,"application",app);
+
+  var visibleOnly=(Array)TreeCall(plugin,"CapturePlmOpenWindows",false);
+  check(visibleOnly.Length==1&&(string)Field(visibleOnly.GetValue(0),"Path")==visiblePath,"普通窗口快照仍只记录可见或活动图档");
+  var previous=(Array)TreeCall(plugin,"CapturePlmOpenWindows",true);
+  var hidden=previous.Cast<object>().SingleOrDefault(window=>(string)Field(window,"Path")==hiddenPath);
+  check(previous.Length==2&&hidden!=null&&(bool)Field(hidden,"IsLoadedDependency"),"获取前按路径记录已加载的隐藏依赖，避免混入新窗口清理");
+
+  docs.Remove(visiblePath);
+  docs.Add(introducedPath,introducedWindow);
+  active=introducedWindow;
+  TreeCall(plugin,"RestorePlmOpenWindows",previous,introducedPath);
+  var getSaveFlag=interop.GetType("SolidWorks.Interop.sldworks.IModelDoc2",true).GetMethod("GetSaveFlag");
+  check(ReferenceEquals(docs[hiddenPath],hiddenWindow)&&(bool)getSaveFlag.Invoke(hiddenWindow,null)
+   &&closed.SequenceEqual(new[]{introducedPath})&&opened.SequenceEqual(new[]{visiblePath})&&ReferenceEquals(active,visibleWindow),
+   "获取失败后保留原隐藏依赖及待保存状态，清理新增干净图档并恢复原可见窗口");
+  docs.Remove(hiddenPath);
+  TreeCall(plugin,"RestorePlmOpenWindows",previous,introducedPath);
+  check(!docs.ContainsKey(hiddenPath)&&opened.Count==1&&closed.Count==1
+   &&fixturePaths.All(path=>File.ReadAllText(path)==Path.GetFileName(path)),
+   "隐藏依赖已由原生会话卸载时不重开独立窗口，原有及新工作文件均保留");
+ }
+
+ static void CheckControlledImportAliases(string prepared,string original,Type identity,Action<bool,string> check)
+ {
+  var appType=Type("PdmAddin").GetField("application",Flags).FieldType;
+  var interop=appType.Assembly;
+  var modelType=interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true);
+  var componentType=interop.GetType("SolidWorks.Interop.sldworks.Component2",true);
+  var featureType=interop.GetType("SolidWorks.Interop.sldworks.Feature",true);
+  const string stepName="GEAR.stp";
+  const string stepBytes="archived STEP bytes";
+  var externalPath=Path.Combine(original,stepName);
+  File.WriteAllText(externalPath,stepBytes);
+  foreach(var mode in new[]{"owned-hidden","unloaded-occurrence","unproven-feature","external-file","dirty","active","visible","wrong-owner-version","wrong-source-version"})
+  {
+   var directory=Path.Combine(prepared,"import",mode);
+   Directory.CreateDirectory(directory);
+   var ownerPath=Path.Combine(directory,"OWNER.SLDASM");
+   var sourcePath=Path.Combine(directory,stepName);
+   var historicalPath=Path.Combine(@"K:\original-models",stepName);
+   var aliasPath=mode=="external-file"?externalPath:Path.Combine(Path.GetTempPath(),"swx-fixture","IC~~",stepName+".SLDASM");
+   File.WriteAllText(ownerPath,"archived native import owner");
+   File.WriteAllText(sourcePath,stepBytes);
+   var project=Guid.NewGuid();
+   var manifest=New("ControlledOpenManifestDto");
+   Set(manifest,"ProjectId",project);
+   Set(manifest,"RootRelativePath",Path.GetFileName(ownerPath));
+   var files=(IList)Activator.CreateInstance(Property(manifest,"Files").PropertyType);
+   foreach(var path in new[]{ownerPath,sourcePath})
+   {
+    var file=New("ControlledOpenFileDto");
+    var id=Guid.NewGuid();
+    var version=Guid.NewGuid();
+    var owner=path==ownerPath;
+    Set(file,"FileName",Path.GetFileName(path));
+    Set(file,"RelativePath",Path.GetFileName(path));
+    Set(file,"DocumentId",id);
+    Set(file,"VersionId",version);
+    Set(file,"IsRoot",owner);
+    Set(file,"Sha256",WorkingReuseHash(path));
+    Set(file,"FileLength",new FileInfo(path).Length);
+    if(owner)Set(manifest,"RootDocumentId",id);
+    files.Add(file);
+    if(mode==(owner?"wrong-owner-version":"wrong-source-version"))version=Guid.NewGuid();
+    if(!(bool)identity.GetMethod("TryWriteControlledVersion",Flags).Invoke(null,
+       new[]{(object)path,id,project,version,"W1",Get(file,"Sha256"),Get(file,"FileLength")}))
+     throw new InvalidOperationException("无法建立导入所有者及STEP文件的工作区版本绑定："+mode);
+   }
+   Set(manifest,"Files",files);
+
+   object alias=null;
+   alias=new AssemblyProxy(modelType,call=>
+   {
+    switch(call.MethodName)
+    {
+     case "GetPathName":return aliasPath;
+     case "GetTitle":return stepName;
+     case "GetHashCode":return 1;
+     case "Equals":return ReferenceEquals(alias,call.Args[0]);
+     case "get_Visible":return mode=="visible";
+     case "GetSaveFlag":return mode=="dirty";
+     case "GetComponents":return Array.Empty<object>();
+     default:throw new InvalidOperationException("不得操作准备范围内的导入缓存："+call.MethodName);
+    }
+   }).GetTransparentProxy();
+   object Occurrence(string name)=>new Proxy(componentType,call=>
+   {
+    switch(call.MethodName)
+    {
+     case "GetModelDoc2":return mode=="unloaded-occurrence"?null:alias;
+     case "GetPathName":return aliasPath;
+     case "GetImportedPath":return historicalPath;
+     case "GetParent":return null;
+     case "get_Name2":return name;
+     default:throw new InvalidOperationException("不得改变导入实例："+call.MethodName);
+    }
+   }).GetTransparentProxy();
+   var occurrences=new[]{Occurrence("GEAR-1"),Occurrence("GEAR-2")};
+   var featureReads=0;
+   object ownerModel=null;
+   ownerModel=new AssemblyProxy(modelType,call=>
+   {
+    switch(call.MethodName)
+    {
+     case "GetPathName":return ownerPath;
+     case "GetTitle":return Path.GetFileName(ownerPath);
+     case "GetType":return 2;
+     case "GetHashCode":return 2;
+     case "Equals":return ReferenceEquals(ownerModel,call.Args[0]);
+     case "GetComponents":return occurrences;
+     case "FeatureByName":
+      featureReads++;
+      var featureName=(string)call.Args[0];
+      return new Proxy(featureType,feature=>feature.MethodName=="get_Name"?featureName
+       :feature.MethodName=="get_Is3DInterconnectFeature"?(object)(mode!="unproven-feature")
+       :throw new InvalidOperationException("不得改变原生导入特征："+feature.MethodName)).GetTransparentProxy();
+     default:throw new InvalidOperationException("不得改变已绑定的原生装配："+call.MethodName);
+    }
+   }).GetTransparentProxy();
+   var nativeMutations=0;
+   var app=new Proxy(appType,call=>
+   {
+    if(call.MethodName=="GetDocuments")return new[]{ownerModel,alias};
+    if(call.MethodName=="get_ActiveDoc")return mode=="active"?alias:ownerModel;
+    nativeMutations++;
+    throw new InvalidOperationException("别名核对时不得关闭、激活、保存或打开图档："+call.MethodName);
+   }).GetTransparentProxy();
+   var plugin=New("PdmAddin");
+   SetField(plugin,"application",app);
+   Exception failure=null;
+   try{TreeCall(plugin,"CloseLocalContextsForPlmOpenCore",manifest,true,ownerPath);}
+   catch(System.Reflection.TargetInvocationException error){failure=error.InnerException;}
+   if(mode=="owned-hidden")
+   {
+    check(failure==null&&featureReads==1,"保留所属装配中两处实例共用的隐藏导入别名："+failure);
+    TreeCallStatic("ControlledOpenBoundary","RequireLoadedSources",app,ownerPath,manifest);
+   }
+   else
+    check(failure is InvalidOperationException&&failure.Message.Contains("其他来源的同名图档")&&failure.Message.Contains(stepName),
+     "同名导入对照保持来源保护："+mode+"；结果："+failure);
+   check(nativeMutations==0&&File.ReadAllText(ownerPath)=="archived native import owner"
+    &&File.ReadAllText(sourcePath)==stepBytes&&File.ReadAllText(externalPath)==stepBytes,
+    "保留装配、导入缓存和原STEP字节："+mode);
+  }
+ }
+
  static void VerifyOmittedAuxiliarySameName(string output, Type identity, Action<bool, string> check)
  {
   var root = Path.Combine(output, "omitted-auxiliary");
@@ -253,6 +463,8 @@ internal static partial class Program
   {
    var directory=Path.Combine(output,"View","controlled");var original=Path.Combine(output,"original");Directory.CreateDirectory(directory);Directory.CreateDirectory(original);
    CheckLargeDesignReviewOpenAndRollback(directory,original,Check);
+   CheckCachedDependencyRollback(directory,original,Check);
+   CheckControlledImportAliases(directory,original,identity,Check);
    VerifyOmittedAuxiliarySameName(output, identity, Check);
    VerifyScopedStepNotification(output, Check);
    VerifyUnavailableOmittedAuxiliary(output, Check);

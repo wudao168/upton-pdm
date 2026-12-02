@@ -1,12 +1,12 @@
 /* Cycle-time timeline and paginated A4 report, without network dependencies. */
-import { cycleTimeArrivalTime, savedSyncGroups } from './cycleTimeEngine.js';
-import printLogo from '../assets/upton-full-brand.svg?inline';
+import { savedSyncGroups } from './cycleTimeEngine.js';
+import printLogo from '../assets/upton-nav-lockup.svg?inline';
 
 export const cycleTimeReportTitle = '节拍分析报告';
 
 const ns = 'http://www.w3.org/2000/svg';
 const colors = ['#10b981', '#2672d8', '#995128', '#715487', '#436f3a', '#94681c', '#4d6083', '#954b59'];
-const partColor = n => colors[(Math.max(1, Number(n)||1)-1) % colors.length];
+const cycleColor = n => colors[(Math.max(1, Number(n)||1)-1) % colors.length];
 const axisHeight = 30;
 const rowHeight = 40;
 const outputRadius = 7;
@@ -15,6 +15,10 @@ const mounted = new WeakMap();
 const numberFormat = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 6, useGrouping: false});
 const number = value => Number.isFinite(value) ? numberFormat.format(value) : '—';
 const seconds = value => Number.isFinite(value) ? number(value) + ' s' : '—';
+export function cyclePieceRange({firstPiece,pieceCount}) {
+  return pieceCount===1?String(firstPiece):firstPiece+'–'+(firstPiece+pieceCount-1);
+}
+export const cycleReference = (cycle,batched) => (batched?'C':'P')+cycle;
 const el = (tag, cls, value) => {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -43,7 +47,7 @@ function moduleScope(resource) {
   if (!match) return {label:resource, scope:'', groupOrder:sortLast};
   return {label:match[3], scope:match[1], groupOrder:match[2] ? Number(match[2]) : sortLast};
 }
-const activityKey=e=>JSON.stringify([e.piece,e.stepId,e.kind||'work',e.start,e.end]);
+const activityKey=e=>JSON.stringify([e.cycle,e.stepId,e.kind||'work',e.start,e.end]);
 // A buffer with overlapping entries can share one display lane.
 function bufferSegments(events) {
   const points=[];
@@ -71,10 +75,13 @@ function orderedRows(groups, outputs) {
     return group.rows;
   }).concat(outputs);
 }
-function build(config, result, view, piece, expanded=new Set(), rowOrder=config.ganttRowOrder) {
+function build(config, result, view, selectedCycle, expanded=new Set(), rowOrder=config.ganttRowOrder) {
   const parallel = Number(config.stations) > 1;
+  const batched = Number(config.feedQuantity) > 1;
   const steps = new Map(config.steps.map(step => [String(step.id), step]));
-  const stations = parallel ? new Map(result.outputs.map(o => [o.piece,o.station])) : new Map();
+  const visibleCycles = selectedCycle ? result.cycles.filter(cycle => cycle.cycle === selectedCycle) : result.cycles;
+  const pieceRanges = batched ? new Map(visibleCycles.map(cycle => [cycle.cycle,cyclePieceRange(cycle)])) : null;
+  const stations = parallel ? new Map(visibleCycles.map(cycle => [cycle.cycle,cycle.station])) : null;
   const groups = new Map();
   function group(stepId, name, resource, station) {
     const byStep = view==='step';
@@ -90,24 +97,24 @@ function build(config, result, view, piece, expanded=new Set(), rowOrder=config.
   const activities=new Map();
   let end = 0;
   for (const source of result.events) {
-    if ((piece && Number(source.piece) !== piece) || !Number.isFinite(source.start) || !Number.isFinite(source.end)) continue;
+    if ((selectedCycle && source.cycle !== selectedCycle) || !Number.isFinite(source.start) || !Number.isFinite(source.end)) continue;
     const step = steps.get(String(source.stepId));
     const kind = source.kind || 'work';
     const name = source.name || step?.name || String(source.stepId);
     const resource = source.resource || equipment(step)[0] || name;
-    const station = source.station ?? stations.get(source.piece);
+    const station = source.station ?? stations?.get(source.cycle);
     const activity=view==='step'&&kind!=='buffer'?activityKey(source):null;
     const existing=activity&&activities.get(activity);
     if(existing) {
       existing.devices.push(resource);
     } else {
-      const event={...source,name,resource,kind,station,devices:[resource],color:partColor(source.piece)};
+      const event={...source,name,resource,kind,station,devices:[resource],color:cycleColor(source.cycle),pieceRange:pieceRanges?.get(source.cycle)};
       group(source.stepId,name,resource,station).events.push(event);
       if(activity) activities.set(activity,event);
     }
     end = Math.max(end, source.end);
   }
-  // Group ordering stays stable even when the event engine interleaves pieces.
+  // Group ordering stays stable even when the event engine interleaves cycles.
   const configuredOrder = new Map();
   const remember = key => { if (!configuredOrder.has(key)) configuredOrder.set(key,configuredOrder.size); };
   for (const s of config.steps) {
@@ -158,7 +165,7 @@ function build(config, result, view, piece, expanded=new Set(), rowOrder=config.
     lanes.forEach((lane,i)=>rows.push({label:label+(lanes.length>1?' · '+(i+1):''),scope,events:lane.events,toggle:i===0?toggle:'',open:expanded.has(toggle),isChild}));
   }
   for (const group of ordered) {
-    group.events.sort((a,b) => a.start - b.start || a.end - b.end || a.piece - b.piece);
+    group.events.sort((a,b) => a.start - b.start || a.end - b.end || a.cycle - b.cycle);
     const children=new Map();
     if(view==='resource') for(const e of group.events) {
       if(!children.has(e.stepId)) children.set(e.stepId,[]);
@@ -170,9 +177,10 @@ function build(config, result, view, piece, expanded=new Set(), rowOrder=config.
     if(toggle&&expanded.has(toggle)) for(const events of children.values()) appendLanes(rows,events[0].name,events,'',true,group.scope);
     rowGroups.push({key:group.key,rows});
   }
-  const outputs = result.outputs.filter(o => (!piece || Number(o.piece) === piece) && Number.isFinite(o.time)).map(o => ({
-    piece:o.piece,station:o.station,start:o.time,end:o.time,kind:'output',name:'成品出线 / Output'
-  })).sort((a,b) => a.start-b.start || a.piece-b.piece);
+  const outputs = visibleCycles.filter(o => Number.isFinite(o.time)).map(o => ({
+    cycle:o.cycle,station:o.station,start:o.time,end:o.time,kind:'output',name:'成品出线 / Output',
+    pieceRange:pieceRanges?.get(o.cycle)
+  }));
   const outputRows=[];
   if (outputs.length) {
     const byStation=new Map();
@@ -186,15 +194,15 @@ function build(config, result, view, piece, expanded=new Set(), rowOrder=config.
     }
     end = Math.max(end, outputs[outputs.length-1].end);
   }
-  return {rows:orderedRows(rowGroups,outputRows),groups:rowGroups,outputRows,end:Math.max(0,end)};
+  return {rows:orderedRows(rowGroups,outputRows),groups:rowGroups,outputRows,end:Math.max(0,end),batched};
 }
-function legend(quantity,piece,visibleKinds) {
+function legend(cycleCount,selectedCycle,batched,visibleKinds) {
   const line = el('div','ct-legend');
-  const parts = piece ? [piece] : Array.from({length:Math.min(4,quantity)},(_,i)=>i+1);
-  for (const p of parts) {
+  const cycles = selectedCycle ? [selectedCycle] : Array.from({length:Math.min(4,cycleCount)},(_,i)=>i+1);
+  for (const cycle of cycles) {
     const item = el('span'), swatch = el('i','ct-key');
-    swatch.style.backgroundColor = partColor(p);
-    item.append(swatch,document.createTextNode('第 '+p+' 件 / P'+p));
+    swatch.style.backgroundColor = cycleColor(cycle);
+    item.append(swatch,document.createTextNode('第 '+cycle+(batched?' 循环 / ':' 件 / ')+cycleReference(cycle,batched)));
     line.appendChild(item);
   }
   for (const [key,label] of [['hold',kinds.hold],['buffer',kinds.buffer],['out','出料 / Output']]) {
@@ -219,11 +227,12 @@ function shorten(str,max) {
   }
   return chars.join('');
 }
-function detail(e) {
-  const part = e => 'P'+e.piece+(e.station?' · '+stationName(e.station):'');
-  if (e.kind === 'output') return '出料 / Output  ' + (e.station?part(e):'#'+e.piece) + '\n' + seconds(e.start);
-  if(e.kind==='buffer'&&e.sample) return kinds.buffer+' · '+e.resource+'\n'+seconds(e.start)+' → '+seconds(e.end)+'\n'+e.count+' 件 / pcs　'+e.sample.map(c=>part(c)+' '+c.name).join(', ')+(e.count>e.sample.length?' …':'');
-  const operation = e.station ? part(e) : '#'+e.piece;
+function detail(e,batched) {
+  const identify = item => cycleReference(item.cycle,batched)
+    +(item.pieceRange?' · 第 '+item.pieceRange+' 件':'')+(item.station?' · '+stationName(item.station):'');
+  const operation = batched || e.station ? identify(e) : '#'+e.cycle;
+  if (e.kind === 'output') return '出料 / Output  ' + operation + '\n' + seconds(e.start);
+  if(e.kind==='buffer'&&e.sample) return kinds.buffer+' · '+e.resource+'\n'+seconds(e.start)+' → '+seconds(e.end)+'\n'+e.count+(batched?' 个循环 / cycles　':' 件 / pcs　')+e.sample.map(c=>identify(c)+' '+c.name).join(', ')+(e.count>e.sample.length?' …':'');
   return operation + ' · ' + e.name + '\n' + (kinds[e.kind] || kinds.work) + ' · ' + (e.devices?.join(' + ')||e.resource) + '\n' + seconds(e.start) + ' → ' + seconds(e.end) + '  (' + seconds(e.end-e.start) + ')';
 }
 function firstVisible(events, start) {
@@ -322,11 +331,11 @@ function plot(model, {w,h,left,t0,t1,top=0,offset=0,printing=false,sortable=fals
         const wait=e.kind==='hold'||e.kind==='buffer';
         if(wait) visibleKinds.add(e.kind);
         mark=svg('g',{});
-        const index=(e.piece-1)%colors.length, ink=wait?'#182926':index===0?'#102f25':'#fff';
+        const index=(e.cycle-1)%colors.length, ink=wait?'#182926':index===0?'#102f25':'#fff';
         const fill=wait?'url(#'+id+e.kind+index+')':e.color;
         mark.appendChild(svg('rect',{x,y:y+7,width:barWidth,height:rowHeight-14,rx:2,fill}));
         if(barWidth>=22) {
-          const range=number(e.start)+'–'+number(e.end)+(printing?'':' s'), p='P'+e.piece;
+          const range=number(e.start)+'–'+number(e.end)+(printing?'':' s'), p=cycleReference(e.cycle,model.batched);
           const str=e.count>1 ? '×'+e.count :
             barWidth>=(p.length+range.length+2)*7+10 ? p+'  '+range : barWidth>=range.length*7+10 ? range : p;
           const text=label(shorten(str,barWidth-4),x+barWidth/2,y+rowHeight/2+4,{fill:ink,'font-size':11,'font-weight':600,'text-anchor':'middle'});
@@ -340,7 +349,7 @@ function plot(model, {w,h,left,t0,t1,top=0,offset=0,printing=false,sortable=fals
         }
       }
       if(!printing) {
-        const description = detail(e);
+        const description = detail(e,model.batched);
         mark.dataset.ctTip = description;
         mark.appendChild(svg('title', {}, description));
       }
@@ -368,11 +377,11 @@ export function render(mount,config,result,options={}) {
   clear(mount);
   if(!result) return;
   const expanded=new Set();
-  const view=options.view||'resource', piece=Number(options.piece)||0;
+  const view=options.view||'resource', selectedCycle=Number(options.cycle)||0;
   const sortable=typeof options.onRowOrderChange==='function';
   let rowOrder=options.rowOrder??config.ganttRowOrder;
   let fullKeys;
-  const currentModel=()=>build(config,result,view,piece,expanded,rowOrder);
+  const currentModel=()=>build(config,result,view,selectedCycle,expanded,rowOrder);
   let model=currentModel();
   if(!model.rows.length) {mount.appendChild(el('div','ct-empty','暂无排程 / No scheduled events'));return;}
   const scroll=el('div','ct-scroll');
@@ -417,7 +426,7 @@ export function render(mount,config,result,options={}) {
     viewport.replaceChildren(plot(model,{w,h,left,t0,t1,top:Math.floor(y/rowHeight),offset:y%rowHeight,sortable},visibleKinds));
     const signature=[...visibleKinds].sort().join(',');
     if(signature!==legendSignature){
-      const items=legend(config.quantity,Number(options.piece)||0,visibleKinds);
+      const items=legend(result.cycles.length,selectedCycle,model.batched,visibleKinds);
       legendHost.replaceChildren(...items.childNodes);
       legendSignature=signature;
     }
@@ -427,7 +436,7 @@ export function render(mount,config,result,options={}) {
     const index=Number(control.dataset.ctRowIndex), direction=Number(control.dataset.ctRowDirection);
     const next=index+direction, groups=model.groups;
     if(!sortable||!groups[index]||!groups[next]) return;
-    if(piece&&!fullKeys) fullKeys=build(config,result,view,0,new Set(),rowOrder).groups.map(group=>group.key);
+    if(selectedCycle&&!fullKeys) fullKeys=build(config,result,view,0,new Set(),rowOrder).groups.map(group=>group.key);
     [groups[index], groups[next]]=[groups[next], groups[index]];
     const visibleKeys=groups.map(group=>group.key);
     if(fullKeys) {
@@ -523,10 +532,11 @@ function paperSection(paper,title,subheading='') {
 function reportMetrics(section,config,result) {
   const grid=el('div','ct-paper-kpis');
   const {steady,capacity}=result, target=Number(config.project.requiredCycleTime);
+  const partsPerCycle=Number(config.feedQuantity)||1, batched=partsPerCycle>1;
   for(const [label,value,unit] of [
     ['当前供料稳态节拍',steady?.value,' s/件'],
     ['供料充足稳态节拍',capacity?.value,' s/件'],
-    ['整批完成',result.total,' s'],['平均出件间隔',result.mean,' s']
+    ['整批完成',result.total,' s'],['平均出件间隔',result.mean,batched?' s/件':' s']
   ]) {
     const cell=el('div'), reading=el('div','ct-paper-reading');
     cell.append(el('span','',label),reading);
@@ -541,10 +551,14 @@ function reportMetrics(section,config,result) {
   }
   section.appendChild(grid);
   const notes=[];
+  if (batched) notes.push('稳态节拍按每循环 '+partsPerCycle+' 件折算。');
   if (!steady&&result.steadyReason) notes.push('当前供料稳态节拍暂无法估算。'+result.steadyReason.zh);
-  else if (steady?.count>1) {
-    const gaps=steady.intervals.map(number).join(' / ')+(steady.count>steady.intervals.length?' / …':'');
-    notes.push('当前供料周期内出件间隔 '+gaps+' s');
+  else if (steady) {
+    if(batched) notes.push('当前供料 '+seconds(steady.period)+' 出 '+steady.count+' 件。');
+    if(steady.cycleCount>1) {
+      const gaps=steady.intervals.slice(0,8).map(number).join(' / ')+(steady.cycleCount>8?' / …':'');
+      notes.push((batched?'当前供料循环出料间隔 ':'当前供料周期内出件间隔 ')+gaps+' s。');
+    }
   }
   if (!capacity&&result.capacityReason) notes.push('供料充足稳态节拍暂无法估算。'+result.capacityReason.zh);
   else if (capacity&&(capacity.count>1||capacity.period!==capacity.value)) notes.push('满供料模拟 '+seconds(capacity.period)+' 出 '+capacity.count+' 件');
@@ -555,10 +569,11 @@ export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
   mount.replaceChildren();
   if(!result) return;
   const project=config.project, stationCount=Number(config.stations)||1, parallel=stationCount>1;
+  const batched=Number(config.feedQuantity)>1, cycleCount=result.cycles.length;
   const paper=el('article','ct-paper'), header=el('header','ct-paper-header');
   const brand=el('div','ct-paper-brand'), logo=el('img');
   logo.src=printLogo;
-  logo.alt='UPTON';
+  logo.alt='PLM · UPTON';
   brand.appendChild(logo);
   const heading=el('div','ct-paper-heading');
   heading.append(el('h1','',cycleTimeReportTitle),el('p','','Cycle Time Analysis Report'));
@@ -573,14 +588,14 @@ export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
   ]) meta.appendChild(paperLabel(label,value));
   job.appendChild(meta);
   const notes=el('div','ct-paper-notes');
-  notes.append(el('span','','节拍说明'),el('p','',project.notes?.trim()?project.notes:'—'));
+  notes.append(el('span','','备注信息'),el('p','',project.notes?.trim()?project.notes:'—'));
   job.appendChild(notes);
 
   const setup=paperSection(paper,'工序设置'), params=el('div','ct-paper-params');
   const configuredModules=new Set(config.steps.flatMap(equipment));
   const sharedNames=(config.sharedResources||[]).filter(name=>configuredModules.has(name)).join('、');
   for(const [label,value] of [
-    ['生产件数',config.quantity+' 件'],['来料间隔',seconds(Number(config.feed))],['投料数量',(config.feedQuantity??1)+' 件/次'],['工位数',String(stationCount)],
+    ['生产件数',config.quantity+' 件'],['来料间隔',seconds(Number(config.feed))],['投料数量',(config.feedQuantity??1)+' 件/循环'],['工位数',String(stationCount)],
     ['公用模块',sharedNames||'无']
   ]) params.appendChild(paperLabel(label,value));
   setup.appendChild(params);
@@ -590,14 +605,14 @@ export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
     for(const id of step.preds) if(!nextById.has(id)) nextById.set(id,step.id);
   });
   const nameOf=id=>stepsById.get(id)||'—';
-  const pieceCount=Number(config.quantity), timed=pieceCount<=2;
-  const headers=['序号','工序名称','模块或设备','时长（s）','前置步骤','交接方式'];
-  const widths=timed?(pieceCount===2?[6,20,16,8,20,14,8,8]:[6,22,19,8,20,15,10]):[6,23,20,9,24,18];
+  const timed=cycleCount<=2;
+  const headers=['序号','工序名称','模块或设备',batched?'循环时长（s）':'时长（s）','前置步骤','交接方式'];
+  const widths=timed?(cycleCount===2?[6,20,16,8,20,14,8,8]:[6,22,19,8,20,15,10]):[6,23,20,9,24,18];
   const workTimes=new Map();
   if(timed) {
-    for(let piece=1;piece<=pieceCount;piece++) headers.push('第 '+piece+' 件（s）');
+    for(let cycle=1;cycle<=cycleCount;cycle++) headers.push('第 '+cycle+(batched?' 循环（s）':' 件（s）'));
     for(const event of result.events) {
-      if(event.kind==='work') workTimes.set(JSON.stringify([event.piece,event.stepId]),number(event.start)+'–'+number(event.end));
+      if(event.kind==='work') workTimes.set(JSON.stringify([event.cycle,event.stepId]),number(event.start)+'–'+number(event.end));
     }
   }
   const stepRows=config.steps.map((step,index)=>{
@@ -607,7 +622,7 @@ export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
       ? '经缓存 · '+(step.buffer||step.name+' · 缓存')+' → '+nameOf(target)
       : step.handoff==='direct'?'直接 → '+nameOf(target):'普通';
     const values=[String(index+1).padStart(2,'0'),step.name,equipment(step).join('、')||'—',number(Number(step.duration)),after||'无',handoff];
-    if(timed) for(let piece=1;piece<=pieceCount;piece++) values.push(workTimes.get(JSON.stringify([piece,step.id]))||'—');
+    if(timed) for(let cycle=1;cycle<=cycleCount;cycle++) values.push(workTimes.get(JSON.stringify([cycle,step.id]))||'—');
     return values;
   });
   paperTable(setup,headers,widths,stepRows);
@@ -630,7 +645,7 @@ export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
     elapsed+=event.end-event.start;
   }
   const averageWork=distinctWork.size?elapsed/distinctWork.size:full;
-  const targetWindow=pieceCount<=2?full:interval(Math.max(averageWork*24,full/64));
+  const targetWindow=cycleCount<=2?full:interval(Math.max(averageWork*24,full/64));
   const windowCount=Math.max(1,Math.ceil(full/targetWindow)), rowsPerPage=9;
   const chart=paperSection(paper,'工序甘特图','按模块或设备');
   let firstChart=true;
@@ -648,17 +663,18 @@ export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
       const graphic=plot(model,{w:1040,h:axisSize+count*rowSize,left:parallel?218:126,t0,t1,top,printing:true,rowSize,axisSize},visibleKinds);
       graphic.classList.add('ct-paper-chart');
       if(showSlice) slice.appendChild(el('p','ct-paper-caption','工序甘特图　'+number(t0)+'–'+number(t1)+' s　·　第 '+(top+1)+'–'+(top+count)+' 行'));
-      if(showSlice||firstChart) slice.appendChild(legend(pieceCount,0,visibleKinds));
+      if(showSlice||firstChart) slice.appendChild(legend(cycleCount,0,batched,visibleKinds));
       slice.appendChild(graphic);
       chart.appendChild(slice);
       firstChart=false;
     }
   }
-  const output=paperSection(paper,'逐件出料明细',result.conflicts?.length?'':'本次模拟无跨件等待');
-  const outputRows=result.outputs.map((out,index)=>{
-    const arrival=cycleTimeArrivalTime(out.piece,config.feed,config.feedQuantity), fields=['第 '+out.piece+' 件'];
+  const output=paperSection(paper,batched?'循环出料明细':'逐件出料明细',result.conflicts?.length?'':(batched?'本次模拟无跨循环等待':'本次模拟无跨件等待'));
+  const outputRows=result.cycles.map((out,index)=>{
+    const pieces='第 '+cyclePieceRange(out)+' 件';
+    const fields=[batched?'第 '+out.cycle+' 循环 · '+pieces:pieces];
     if(parallel) fields.push(number(out.station));
-    return [...fields,number(arrival),number(out.time),number(out.time-arrival),index?number(out.time-result.outputs[index-1].time):'—'];
+    return [...fields,number(out.arrival),number(out.time),number(out.time-out.arrival),index?number(out.time-result.cycles[index-1].time):'—'];
   });
   if (outputRows.length<=2) {
     const group=el('div','ct-paper-output-summary');
@@ -666,26 +682,31 @@ export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
       const station=parallel?details.shift():'', [arrival,completion,lead,gap]=details;
       const item=el('div');
       item.append(el('span','',piece+(station?' · 工位 '+station:'')),el('strong','','出料 '+completion+' s'),
-        el('span','','到料 '+arrival+' s · 流经 '+lead+' s · '+(gap==='—'?'首件出料':'距上件 '+gap+' s')));
+        el('span','','到料 '+arrival+' s · 流经 '+lead+' s · '+(gap==='—'?(batched?'首循环出料':'首件出料'):(batched?'距上一循环 ':'距上件 ')+gap+' s')));
       group.appendChild(item);
     }
     output.appendChild(group);
   } else {
-    const headers=parallel?['件号','工位']:['件号'];
-    paperTable(output,[...headers,'到料（s）','出料（s）','流经时间（s）','出件间隔（s）'],
-      parallel?[10,12,18,18,20,22]:[13,20,22,22,23],outputRows);
+    const headers=[batched?'循环 · 件号':'件号'];
+    if(parallel) headers.push('工位');
+    paperTable(output,[...headers,'到料（s）','出料（s）','流经时间（s）',batched?'循环出料间隔（s）':'出件间隔（s）'],
+      batched?(parallel?[23,12,15,15,17,18]:[26,18,18,18,20]):(parallel?[10,12,18,18,20,22]:[13,20,22,22,23]),outputRows);
   }
   if(result.conflicts?.length) {
     const waits=paperSection(paper,'模块争用明细',result.conflictsTruncated?'已达到明细记录上限':'');
     paperTable(waits,['占用模块','等待方','占用方','阻塞时段（s）','就绪（s）','实际开工（s）'],[17,21,21,15,13,13],
-      result.conflicts.map(item=>[item.resource,'P'+item.piece+' · '+item.name,'P'+item.blockerPiece+' · '+item.blockerName,
+      result.conflicts.map(item=>[item.resource,cycleReference(item.cycle,batched)+' · '+item.name,cycleReference(item.blockerCycle,batched)+' · '+item.blockerName,
         number(item.start)+'–'+number(item.end),number(item.readyAt),number(item.actualStart)]));
   }
-  if(companyName) {
-    const footer=JSON.stringify(companyName.replace(/\s+/g,' ').trim());
+  const reportCompany=companyName?.replace(/\s+/g,' ').trim();
+  if(reportCompany) {
+    const footer=JSON.stringify(reportCompany);
     mount.appendChild(el('style','','@page pdm-cycle-time { @bottom-left { content: '+footer+'; } }'));
   }
-  mount.appendChild(paper);
+  const watermarks=el('div','ct-paper-watermarks');
+  watermarks.setAttribute('aria-hidden','true');
+  for(let index=0;index<16;index++) watermarks.appendChild(el('span','',reportCompany||'PLM'));
+  mount.append(paper,watermarks);
 }
 
 export function clear(mount) {

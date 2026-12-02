@@ -63,8 +63,8 @@ function submit() {
         </el-input>
       </div>
       <div class="cycle-scheme-batch__field">
-        <el-checkbox v-model="fields.notes" :disabled="saving">节拍说明</el-checkbox>
-        <el-input v-model="form.notes" aria-label="批量节拍说明" type="textarea" :rows="3" maxlength="12000" :disabled="!fields.notes || saving" />
+        <el-checkbox v-model="fields.notes" :disabled="saving">备注信息</el-checkbox>
+        <el-input v-model="form.notes" aria-label="批量备注信息" type="textarea" :rows="3" maxlength="12000" :disabled="!fields.notes || saving" />
       </div>
       <p v-if="error" class="cycle-scheme-batch__error" role="alert">{{ error }}</p>
     </form>

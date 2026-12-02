@@ -55,12 +55,20 @@ public static class AuthorizationEndpoints
             var settings = await repository.GetAuthorizationSettingsAsync(ct);
             var directory = await repository.GetOrganizationDirectoryAsync(ct);
             var company = TenantContext.CompanyId;
-            return Results.Ok(new { settings = settings with { Assignments = settings.Assignments.Where(a => company is null || a.CompanyId == company).ToArray() }, permissions = RolePermissionCatalog.Permissions.Where(p => !p.Hidden), scopes = AuthorizationActions.Scopes,
+            var canEdit = await repository.HasUserPermissionAsync(Actor(http), Role(http), PermissionCodes.RoleSettingsEdit, ct);
+            var currentCompany = directory.Organizations.FirstOrDefault(item => item.Id == company);
+            var editableCompanyScope = canEdit && currentCompany is { IsActive: true } ? AuthorizationActions.CompanyScope(currentCompany.Id) : null;
+            var scopes = new Dictionary<string, string>(AuthorizationActions.Scopes);
+            foreach (var (_, _, scope) in FixedCompanyScopes(settings))
+                scopes[scope] = "已保留的其他公司范围";
+            if (currentCompany is not null)
+                scopes[AuthorizationActions.CompanyScope(currentCompany.Id)] = $"仅限{currentCompany.Name}";
+            return Results.Ok(new { settings = settings with { Assignments = settings.Assignments.Where(a => company is null || a.CompanyId == company).ToArray() }, permissions = RolePermissionCatalog.Permissions.Where(p => !p.Hidden), scopes,
                 defaultRoleGrants = AuthorizationPolicy.NewRoleDefaultGrants,
                 users = directory.Users.Where(u => company is null || u.CompanyId == company).Select(u => new { u.Username, u.DisplayName, u.CompanyId, role = u.EffectiveRoleCode, roles = u.EffectiveRoleCodes, u.IsActive }),
                 projects = (await repository.ListProjectsAsync(ct)).Select(p => new { p.Id, p.Code, p.Name, p.ParentProjectId, p.OrganizationId }),
                 departments = directory.Units.Where(u => u.IsActive && (company is null || u.OrganizationId == company)),
-                canEdit = await repository.HasUserPermissionAsync(Actor(http), Role(http), PermissionCodes.RoleSettingsEdit, ct) });
+                canEdit, editableCompanyScope });
         });
         api.MapPut("/", async (AuthorizationSettings settings, HttpContext http, IPdmRepository repository, CancellationToken ct) =>
         {
@@ -70,6 +78,7 @@ public static class AuthorizationEndpoints
             settings = settings with { Templates = settings.Templates.Select(role => role.RoleCode is null ? AuthorizationPolicy.ApplyNewRoleDefaults(role) : role).ToArray() };
             if (TenantContext.CompanyId is Guid activeCompany && settings.Assignments.Any(a => a.CompanyId != activeCompany)) throw new UnauthorizedAccessException("只能修改当前公司的人员授权。");
             var directory = await repository.GetOrganizationDirectoryAsync(ct);
+            ValidateFixedCompanyScopes(settings, previous, directory.Organizations.FirstOrDefault(item => item.IsActive && item.Id == TenantContext.CompanyId)?.Id);
             var projects = await repository.ListProjectsAsync(ct);
             foreach (var assignment in settings.Assignments)
             {
@@ -149,10 +158,14 @@ public static class AuthorizationEndpoints
                     throw new PdmRuleException($"角色「{template.Name}」包含内部权限「{permission.Name}」。请刷新权限中心后重新勾选。");
                 if (!seen.Add(grant.Permission))
                     throw new PdmRuleException($"角色「{template.Name}」重复配置了「{permission.Name}」。");
-                if (grant.Scopes is null || grant.Scopes.Any(scope => !scopes.Contains(scope)))
+                if (grant.Scopes is null || grant.Scopes.Any(scope => !scopes.Contains(scope)
+                    && (!AuthorizationActions.TryGetCompanyScope(scope, out var company) || scope != AuthorizationActions.CompanyScope(company))))
                     throw new PdmRuleException($"角色「{template.Name}」的「{permission.Name}」适用关系无效，请重新选择。");
                 if (permission.Scope != "project" && grant.Scopes.Any(scope => scope != "company"))
                     throw new PdmRuleException($"角色「{template.Name}」的「{permission.Name}」是公司级操作，请选择公司范围。");
+                if (grant.Scopes.Any(scope => AuthorizationActions.TryGetCompanyScope(scope, out _))
+                    && grant.Scopes.Any(scope => !AuthorizationActions.TryGetCompanyScope(scope, out _)))
+                    throw new PdmRuleException($"角色「{template.Name}」的「{permission.Name}」不能同时指定公司和通用适用关系。");
             }
             if (template.RoleCode != previousRoles.GetValueOrDefault(template.Key)?.RoleCode)
                 throw new PdmRuleException("角色编码由系统维护，请刷新角色后重试。");
@@ -164,6 +177,26 @@ public static class AuthorizationEndpoints
                 || !settings.Templates.Any(t => t.Key == assignment.TemplateKey) || assignment.Scope is not ("company" or "department" or "project" or "subtree")
                 || (assignment.Scope == "company") != (assignment.TargetId is null)) throw new PdmRuleException("人员授权的模板或适用范围无效。");
     }
+    private static HashSet<(string TemplateKey, string Permission, string Scope)> FixedCompanyScopes(AuthorizationSettings settings) =>
+        settings.Templates.SelectMany(template => template.Grants.SelectMany(grant => grant.Scopes
+            .Where(scope => AuthorizationActions.TryGetCompanyScope(scope, out _))
+            .Select(scope => (template.Key, grant.Permission, scope)))).ToHashSet();
+
+    private static void ValidateFixedCompanyScopes(AuthorizationSettings settings, AuthorizationSettings previous, Guid? companyId)
+    {
+        var before = FixedCompanyScopes(previous);
+        var after = FixedCompanyScopes(settings);
+        var editableScope = companyId is Guid company ? AuthorizationActions.CompanyScope(company) : null;
+        if (before.Except(after).Concat(after.Except(before)).Any(item => item.Scope != editableScope))
+            throw new UnauthorizedAccessException("只能修改当前公司的指定公司授权范围。");
+
+        var previouslyFixed = before.Select(item => (item.TemplateKey, item.Permission)).ToHashSet();
+        if (settings.Templates.Any(template => template.Grants.Any(grant =>
+            previouslyFixed.Contains((template.Key, grant.Permission))
+            && grant.Scopes.Any(scope => !AuthorizationActions.TryGetCompanyScope(scope, out _)))))
+            throw new PdmRuleException("指定公司授权不能直接改为通用适用关系，请先核对并撤销原授权。");
+    }
+
     private static bool BlocksProjectAssignment(AuthorizationGrant grant) =>
         grant.Permission != PermissionCodes.DingTalkSelfBind && RolePermissionCatalog.Permissions.First(p => p.Code == grant.Permission).Scope != "project";
 

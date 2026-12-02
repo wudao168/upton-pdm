@@ -25,7 +25,7 @@ public sealed class ProductionBatchControlTests(ITestOutputHelper output) : IDis
             "B", "B", [], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "release")
         { Scope = ReleaseScope.NonStandardWithDrawing, NonStandardBomSnapshot = boms, SelectedBomItemIds = boms.Select(item => item.Id).ToArray() };
         await repository.CreateReleasePackageAsync(release, default);
-        await store.SaveScanCatalogAsync(new(company, [], []) { ControlRoleCodes = ["Administrator"], FlowMode = "DepartmentHandover" }, 0, default);
+        await store.SaveScanCatalogAsync(new(company, [], []) { FlowMode = "DepartmentHandover" }, 0, default);
         var initial = await Service.ReceiveAsync(release.Id, Guid.NewGuid(), "admin", UserRole.Administrator, default);
         var record = await Service.BatchAllocateAsync(release.Id, new(initial.State.Lines.Select(line => line.Id).ToArray(), route,
             route == "External" ? "模拟供应商" : null, null, DateOnly.FromDateTime(DateTime.UtcNow), "批量模拟分配", Guid.NewGuid(), initial.RowVersion),
@@ -111,7 +111,10 @@ public sealed class ProductionBatchControlTests(ITestOutputHelper output) : IDis
         await Assert.ThrowsAsync<PdmConflictException>(() => Service.RecordAsync(initial.State.ReleasePackageId,
             new(request.Items[0].LotId, request.Kind, 10, request.RequestId, request.Reason, SourceKind: "Assigned"), "admin", UserRole.Administrator, default));
         var catalog = await store.ScanCatalogAsync(company, default);
-        await store.SaveScanCatalogAsync(catalog with { ControlRoleCodes = [] }, catalog.RowVersion, default);
+        await store.SaveScanCatalogAsync(catalog with { ControlRoleCodes = ["Administrator"] }, catalog.RowVersion, default);
+        var administrator = await repository.GetRolePermissionsAsync(UserRole.Administrator, default);
+        await repository.SetRolePermissionsAsync("Administrator",
+            administrator.Where(code => code != PermissionCodes.ProductionFlowControl).ToArray(), default);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Batch(initial, request));
         var actions = await Service.BatchControlActionsAsync(initial.State.ReleasePackageId, "admin", UserRole.Administrator, default);
         Assert.False(actions.CanControl);
@@ -213,6 +216,19 @@ public sealed class ProductionBatchControlTests(ITestOutputHelper output) : IDis
         const int count = 100;
         var initial = await Create(count);
         var batchInput = Input(initial, "Pause", 2);
+        await Service.BatchControlActionsAsync(initial.State.ReleasePackageId, "admin", UserRole.Administrator, default);
+        store.Reset();
+        const int preflightSamples = 10;
+        var preflight = Stopwatch.StartNew();
+        for (var i = 0; i < preflightSamples; i++)
+        {
+            var context = await Service.BatchControlActionsAsync(initial.State.ReleasePackageId, "admin", UserRole.Administrator, default);
+            if (context.Actions.Count(action => action.Kind == "Pause") != count)
+                throw new InvalidOperationException("应返回每个生产批次的暂停动作。");
+        }
+        preflight.Stop();
+        output.WriteLine($"同一进程/内存仓储，{count}批次，预热1次后测量{preflightSamples}次候选检查：均值{preflight.Elapsed.TotalMilliseconds / preflightSamples:F1}ms；状态读取{store.Reads / preflightSamples}次/请求、扫码配置读取{store.CatalogReads / preflightSamples}次/请求、保存{store.Saves}次。");
+        store.Reset();
         var timer = Stopwatch.StartNew();
         var batch = await Batch(initial, batchInput);
         var batchElapsed = timer.Elapsed.TotalMilliseconds;

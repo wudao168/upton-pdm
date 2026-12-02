@@ -41,13 +41,15 @@ public sealed partial class MySqlPdmRepository
             if (stored.RolesUnified && stored.DingTalkSelfBindingDefaultsApplied && stored.AiWebDefaultsApplied
                 && stored.UserManagementDefaultsApplied && stored.DocumentReleaseDefaultsApplied
                 && stored.HistoricalProjectImportDefaultsApplied && stored.DesignToolsDefaultsApplied && stored.BomEntryOptionsDefaultsApplied
-                && stored.CycleTimeSchemeDefaultsApplied && stored.CycleTimeSchemeDeleteDefaultsApplied) return stored;
+                && stored.CycleTimeSchemeDefaultsApplied && stored.CycleTimeSchemeDeleteDefaultsApplied
+                && stored.ProductionFlowControlDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableDesignToolsDefaults(AuthorizationMigration.EnableHistoricalProjectImportDefaults(
                 AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
             upgraded = AuthorizationMigration.EnableBomEntryOptionsDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableCycleTimeSchemeDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableCycleTimeSchemeDeleteDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProductionFlowControlDefaults(upgraded);
             try { return await CommitAuthorizationSettingsAsync(upgraded, stored.Revision, !stored.RolesUnified, ct); }
             catch (PdmConflictException)
             {
@@ -90,7 +92,8 @@ public sealed partial class MySqlPdmRepository
             DesignToolsDefaultsApplied = previous.DesignToolsDefaultsApplied || settings.DesignToolsDefaultsApplied,
             CycleTimeSchemeDefaultsApplied = previous.CycleTimeSchemeDefaultsApplied || settings.CycleTimeSchemeDefaultsApplied,
             CycleTimeSchemeDeleteDefaultsApplied = previous.CycleTimeSchemeDeleteDefaultsApplied || settings.CycleTimeSchemeDeleteDefaultsApplied,
-            BomEntryOptionsDefaultsApplied = previous.BomEntryOptionsDefaultsApplied || settings.BomEntryOptionsDefaultsApplied
+            BomEntryOptionsDefaultsApplied = previous.BomEntryOptionsDefaultsApplied || settings.BomEntryOptionsDefaultsApplied,
+            ProductionFlowControlDefaultsApplied = previous.ProductionFlowControlDefaultsApplied || settings.ProductionFlowControlDefaultsApplied
         };
         if (updateRoles) await SyncAuthorizationRolesAsync(connection, transaction, previous, saved, ct);
         await connection.ExecuteAsync(new CommandDefinition(

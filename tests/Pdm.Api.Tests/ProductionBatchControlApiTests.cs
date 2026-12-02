@@ -33,8 +33,8 @@ public sealed class ProductionBatchControlApiTests
                     if (codes.Add(dependency)) pending.Enqueue(dependency);
             return new(key, "批量控制接口验收", "隔离授权", codes.Select(code => new AuthorizationGrant(code, ["company"])).ToArray());
         }
-        var viewer = Template(roleCode, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("procurement")) with { RoleCode = roleCode };
-        var controller = Template(actor + "-control", ProjectCenterPermissions.Write, PermissionCodes.ProductionAssign) with { ProjectAssignable = true };
+        var viewer = Template(roleCode, PermissionCodes.ProjectContentView) with { RoleCode = roleCode };
+        var controller = Template(actor + "-control", PermissionCodes.ProductionFlowControl, PermissionCodes.ProductionAssign) with { ProjectAssignable = true };
         settings = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [.. settings.Templates, viewer, controller] }, settings.Revision, default);
         await repository.CreateUserAsync(new(Guid.NewGuid(), actor, "批量验收人员", "unused", UserRole.Engineer, true, RoleCode: roleCode, CompanyId: company), default);
         var service = new ProductionTrackingService(repository, store, TimeProvider.System, new ProductionDrawingService(repository));
@@ -54,7 +54,7 @@ public sealed class ProductionBatchControlApiTests
         var first = await Seed("A");
         var second = await Seed("B");
         var catalog = await store.ScanCatalogAsync(company, default);
-        Assert.True(await store.SaveScanCatalogAsync(catalog with { ControlRoleCodes = [roleCode], FlowMode = "DepartmentHandover" }, catalog.RowVersion, default));
+        Assert.True(await store.SaveScanCatalogAsync(catalog with { FlowMode = "DepartmentHandover" }, catalog.RowVersion, default));
         var token = new JwtSecurityToken("upton-pdm", "upton-pdm-clients",
             [new Claim(ClaimTypes.Name, actor), new Claim(ClaimTypes.Role, UserRole.Engineer.ToString())], expires: DateTime.UtcNow.AddMinutes(10),
             signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")), SecurityAlgorithms.HmacSha256));
@@ -65,13 +65,32 @@ public sealed class ProductionBatchControlApiTests
             record.State.Lots.Select(lot => new ProductionControlItem(lot.Id, "Assigned", 2)).ToArray(), "核实实物后批量控制", Guid.NewGuid(), record.RowVersion);
         var request = Input(first);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request)).StatusCode);
-        Assert.False((await client.GetFromJsonAsync<ProductionScanContext>(Path(first) + "/batch-control-actions"))!.CanControl);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Path(first) + "/batch-control-actions")).StatusCode);
+        var single = new RecordProductionMovement(first.State.Lots[0].Id, "TaskCancelled", 1, Guid.NewGuid(), "取消测试任务", SourceKind: "Assigned");
+        var unassigned = new CancelUnassignedProductionDemand(first.State.Lines[0].Id, 1, "核对后取消需求", Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/movements", single)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/cancel-unassigned-demand", unassigned)).StatusCode);
         var assignment = new AuthorizationAssignment(Guid.NewGuid(), actor, controller.Key, company, "project", first.State.ProjectId);
         settings = await repository.SaveAuthorizationSettingsAsync(settings with { Assignments = [.. settings.Assignments, assignment] }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"{Path(first)}?projectId={second.State.ProjectId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"{Path(second)}?projectId={first.State.ProjectId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Path(first) + "/external-suppliers")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Path(first) + "?download=true")).StatusCode);
         var actions = (await client.GetFromJsonAsync<ProductionScanContext>(Path(first) + "/batch-control-actions"))!;
         Assert.True(actions.CanControl);
         Assert.Contains(actions.Actions, action => action.Kind == "Pause");
+        Assert.True((await client.GetFromJsonAsync<ProductionScanContext>(Path(first) + "/actions"))!.CanCancelUnassignedDemand);
         Assert.All(actions.Actions, action => Assert.Contains(action.Kind, new[] { "Pause", "Resume", "TaskCancelled", "Cancelled" }));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/movements",
+            single with { Kind = "ProductionReceived", RequestId = Guid.NewGuid() })).StatusCode);
+        using var conflictingKind = new StringContent(
+            $$"""{"lotId":"{{single.LotId}}","kind":"Pause","Kind":"ProductionReceived","quantity":1,"requestId":"{{Guid.NewGuid()}}","note":"核对重复字段"}""",
+            Encoding.UTF8, "application/json");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(Path(first) + "/movements", conflictingKind)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/movements",
+            single with { Kind = "StageScrap", RequestId = Guid.NewGuid() })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(Path(first) + "/delivery",
+            new { lineId = first.State.Lines[0].Id, priority = "Urgent", requestId = Guid.NewGuid() })).StatusCode);
         var noVersion = await client.PostAsJsonAsync(Path(first) + "/batch-controls", new { request.Kind, request.Items, request.Reason, request.RequestId });
         Assert.Equal(HttpStatusCode.BadRequest, noVersion.StatusCode);
         var invalid = request with { Items = [request.Items[0], request.Items[1] with { Quantity = 11 }] };
@@ -85,26 +104,39 @@ public sealed class ProductionBatchControlApiTests
         Assert.Equal(saved.RowVersion, (await (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request)).Content.ReadFromJsonAsync<ProductionTrackingRecord>())!.RowVersion);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request with { Reason = "更改说明" })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request with { Kind = "Resume", RequestId = Guid.NewGuid() })).StatusCode);
-        Assert.False((await client.GetFromJsonAsync<ProductionScanContext>(Path(second) + "/batch-control-actions"))!.CanControl);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Path(second) + "/batch-control-actions")).StatusCode);
         var secondInput = Input(second);
         // 伪造正文 projectId 也不能把 A 的编辑授权用于 B。
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(second) + "/batch-controls", new
         { secondInput.Kind, secondInput.Items, secondInput.Reason, secondInput.RequestId, secondInput.ExpectedRowVersion, projectId = first.State.ProjectId })).StatusCode);
-        var pauseOnly = Template(controller.Key, ProjectCenterPermissions.Write) with { ProjectAssignable = true };
+        var lot = saved.State.Lots[0];
+        var taskResponse = await client.PostAsJsonAsync(Path(first) + "/movements", single with { LotId = lot.Id });
+        Assert.True(taskResponse.IsSuccessStatusCode, await taskResponse.Content.ReadAsStringAsync());
+        var cancelResponse = await client.PostAsJsonAsync(Path(first) + "/cancel-unassigned-demand", unassigned with { LineId = lot.LineId });
+        Assert.True(cancelResponse.IsSuccessStatusCode, await cancelResponse.Content.ReadAsStringAsync());
+        saved = (await cancelResponse.Content.ReadFromJsonAsync<ProductionTrackingRecord>())!;
+        var pauseOnly = Template(controller.Key, PermissionCodes.ProductionFlowControl) with { ProjectAssignable = true };
         settings = await repository.SaveAuthorizationSettingsAsync(settings with
         { Templates = settings.Templates.Select(template => template.Key == controller.Key ? pauseOnly : template).ToArray() }, settings.Revision, default);
         actions = (await client.GetFromJsonAsync<ProductionScanContext>(Path(first) + "/batch-control-actions"))!;
         Assert.Contains(actions.Actions, action => action.Kind == "Pause");
         Assert.DoesNotContain(actions.Actions, action => action.Kind is "TaskCancelled" or "Cancelled");
+        Assert.False(actions.CanCancelUnassignedDemand);
+        Assert.Contains("分配非标件自制与外协", actions.ControlCancellationHint);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", Input(saved, "Cancelled"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/movements", single)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/cancel-unassigned-demand", unassigned)).StatusCode);
         settings = await repository.SaveAuthorizationSettingsAsync(settings with { Assignments = settings.Assignments.Where(item => item.Id != assignment.Id).ToArray() }, settings.Revision, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request)).StatusCode);
-        Assert.Empty((await client.GetFromJsonAsync<ProductionScanContext>(Path(first) + "/batch-control-actions"))!.Actions);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Path(first) + "/batch-control-actions")).StatusCode);
         settings = await repository.SaveAuthorizationSettingsAsync(settings with { Assignments = [.. settings.Assignments, assignment] }, settings.Revision, default);
+        var assignmentOnly = Template(controller.Key, ProjectCenterPermissions.Write, PermissionCodes.ProductionAssign) with { ProjectAssignable = true };
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        { Templates = settings.Templates.Select(template => template.Key == controller.Key ? assignmentOnly : template).ToArray() }, settings.Revision, default);
         catalog = await store.ScanCatalogAsync(company, default);
-        Assert.True(await store.SaveScanCatalogAsync(catalog with { ControlRoleCodes = [] }, catalog.RowVersion, default));
+        Assert.True(await store.SaveScanCatalogAsync(catalog with { ControlRoleCodes = [roleCode] }, catalog.RowVersion, default));
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request)).StatusCode);
-        Assert.False((await client.GetFromJsonAsync<ProductionScanContext>(Path(first) + "/batch-control-actions"))!.CanControl);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Path(first) + "/batch-control-actions")).StatusCode);
         client.DefaultRequestHeaders.Remove("X-Company-Id");
         client.DefaultRequestHeaders.Add("X-Company-Id", Guid.NewGuid().ToString());
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request)).StatusCode);

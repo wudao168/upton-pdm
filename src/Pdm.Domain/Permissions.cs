@@ -72,6 +72,7 @@ public static class PermissionCodes
     public const string ReleaseManage = "release.manage";
     public const string ProductionDrawingManage = "production.drawing.manage";
     public const string ProductionAssign = "production.assign";
+    public const string ProductionFlowControl = "production.flow.control";
     public const string ProductionSupplierView = "production.supplier.view";
     public const string ProductionSupplierManage = "production.supplier.manage";
     public const string ProductionExecute = "production.execute";

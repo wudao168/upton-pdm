@@ -6,7 +6,7 @@ import { ElOption, ElSelect } from 'element-plus'
 const select = (wrapper: ReturnType<typeof mount>, label: string) => wrapper.findAllComponents(ElSelect).find(item => item.props('ariaLabel') === label)!
 afterEach(() => vi.restoreAllMocks())
 describe('生产扫码设置', () => {
-  it('可生成七环节初版流程并编辑流程管理角色，包装PDA尚未指定', async () => {
+  it('可生成七环节初版流程，并引导到权限中心管理暂停、恢复和取消', async () => {
     const roles = ['生产经理', '生产助理', '技术助理', '机加主管', '机加人员', '质量经理', '质检员', '生产物料员'].map((name, index) => ({ role: `role-${index}`, name }))
     vi.spyOn(api, 'readProductionScanSettings').mockResolvedValue({ companyId: 'company', workstations: [], bindings: [], rowVersion: 0 })
     vi.spyOn(api, 'readProductionScanOptions').mockResolvedValue({ users: [], roles })
@@ -15,11 +15,12 @@ describe('生产扫码设置', () => {
     await wrapper.findAll('button').find(button => button.text() === '生成初版流程')!.trigger('click')
     expect(wrapper.findAll('.production-scan-settings__node')).toHaveLength(7)
     expect(wrapper.text()).toContain('待配置办理人')
-    const control = select(wrapper, '流程管理授权角色')
-    expect(control.props('modelValue')).toHaveLength(3)
-    control.vm.$emit('update:modelValue', ['role-0', 'role-1']); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '流程控制与标签')!.trigger('click')
+    expect(wrapper.get('[aria-label="流程控制与标签"]').text()).toContain('权限中心 → 制造中心 → 发布跟踪')
+    expect(select(wrapper, '流程管理授权角色')).toBeUndefined()
     await wrapper.get('form').trigger('submit'); await flushPromises()
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({ flowMode: 'DepartmentHandover', controlRoleCodes: ['role-0', 'role-1'], labelWidthMm: 60, labelHeightMm: 40 }), 'token')
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ flowMode: 'DepartmentHandover', labelWidthMm: 60, labelHeightMm: 40 }), 'token')
+    expect(save.mock.calls[0]![0]).not.toHaveProperty('controlRoleCodes')
     wrapper.unmount()
   })
   it('无固定账号或角色绑定，可配置工位和角色岗位并保存版本', async () => {

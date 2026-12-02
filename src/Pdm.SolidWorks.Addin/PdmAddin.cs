@@ -3231,7 +3231,7 @@ public sealed partial class PdmAddin : ISwAddin
 
             if (requestsLatestEdit)
             {
-                previousWindows = CapturePlmOpenWindows();
+                previousWindows = CapturePlmOpenWindows(includeLoadedDependencies: true);
                 // Native reference preparation may itself open a same-name document.
                 // Keep window recovery evidence, then resolve authorized contexts first.
             }
@@ -10641,7 +10641,7 @@ public sealed partial class PdmAddin : ISwAddin
                     "正在由", ResolveUserDisplayName(existingCheckout.CheckedOutBy), "编辑，请先完成或放弃该编辑后重试。"));
             }
             derivedRootPath = await controlledWorkspace.PrepareHistoricalDerivedCopyAsync(manifest, lifetime.Token);
-            historicalPreviousWindows = CapturePlmOpenWindows();
+            historicalPreviousWindows = CapturePlmOpenWindows(includeLoadedDependencies: true);
             CloseLocalContextsForPlmOpenCore(manifest, true, derivedRootPath);
             ControlledOpenBoundary.RequireLoadedSources(application, derivedRootPath, manifest);
             ControlledReferenceMaterializer.PrepareWorkingCopyBeforeOpen(application, derivedRootPath, manifest);

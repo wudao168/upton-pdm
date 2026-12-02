@@ -24,7 +24,7 @@ function attachBindings() {
   for (const binding of bindings.value) if (!binding.flowNodeId) binding.flowNodeId = nodes.value.find(node => node.post === binding.post)?.id
 }
 function setCatalog(value: ProductionScanCatalog) {
-  catalog.value = { ...value, flowNodes: value.flowNodes || defaultProductionFlow(), flowMode: value.flowMode || 'ResourceOperations', controlRoleCodes: value.controlRoleCodes || [], labelWidthMm: value.labelWidthMm || 60, labelHeightMm: value.labelHeightMm || 40 }
+  catalog.value = { ...value, flowNodes: value.flowNodes || defaultProductionFlow(), flowMode: value.flowMode || 'ResourceOperations', labelWidthMm: value.labelWidthMm || 60, labelHeightMm: value.labelHeightMm || 40 }
   bindings.value = editProductionBindings(value.bindings); attachBindings()
   if (!nodes.value.some(node => node.id === selectedId.value)) selectedId.value = nodes.value.find(node => node.post === 'Packing')?.id || nodes.value[0]?.id || ''
   deleteNodeId.value = ''; deleteStationId.value = ''
@@ -100,7 +100,7 @@ async function save() {
   pending.value = true
   try {
     setCatalog(await saveProductionScanSettings({ workstations: catalog.value.workstations, bindings: saveProductionBindings(bindings.value), expectedRowVersion: catalog.value.rowVersion,
-      flowMode: catalog.value.flowMode, flowNodes: catalog.value.flowNodes, controlRoleCodes: catalog.value.controlRoleCodes, labelWidthMm: catalog.value.labelWidthMm, labelHeightMm: catalog.value.labelHeightMm }, props.token))
+      flowMode: catalog.value.flowMode, flowNodes: catalog.value.flowNodes, labelWidthMm: catalog.value.labelWidthMm, labelHeightMm: catalog.value.labelHeightMm }, props.token))
     notice.value = '扫码流程及工位配置已保存，将用于下一次扫码和数量确认。'
   } catch (cause) { error.value = userErrorMessage(cause instanceof Error ? cause.message : '') }
   finally { pending.value = false }
@@ -140,7 +140,18 @@ async function save() {
             </li>
           </ul></div><p v-if="!catalog.workstations.length">尚未配置工位，请先新增实际使用的工位。</p></section>
         </div>
-        <section v-show="tab === 'global'" class="production-scan-settings__pane" aria-label="流程控制与标签"><h3>暂停、取消与环节报废</h3><label>流程管理角色<ElSelect v-model="catalog.controlRoleCodes" multiple filterable size="small" aria-label="流程管理授权角色" placeholder="选择可暂停、恢复及取消的角色"><ElOption v-for="role in options.roles" :key="role.role" :label="role.name" :value="role.role" /></ElSelect></label><p>适用于自制和外协，可按环节处理部分数量。取消加工任务保留需求，取消业务需求减少需求；环节报废需质量权限，取消需分配权限。必须填写原因及实物处理说明。</p><h3>二维码信息标签</h3><div class="production-scan-settings__label-size"><label>标签宽<input v-model.number="catalog.labelWidthMm" aria-label="标签宽度（毫米）" type="number" min="40" max="150" required></label><span>×</span><label>标签高<input v-model.number="catalog.labelHeightMm" aria-label="标签高度（毫米）" type="number" min="25" max="150" required></label><span>毫米</span></div><p>通过系统打印窗口选择已连接的打印机，按设置尺寸打印包装标签。</p></section>
+        <section v-show="tab === 'global'" class="production-scan-settings__pane" aria-label="流程控制与标签">
+          <h3>暂停、恢复与取消生产</h3>
+          <p>在「权限中心 → 制造中心 → 发布跟踪」配置「暂停、恢复与取消生产」。取消还需「分配非标件自制与外协」权限，环节报废还需「登记生产质量检验」权限。</p>
+          <h3>二维码信息标签</h3>
+          <div class="production-scan-settings__label-size">
+            <label>标签宽<input v-model.number="catalog.labelWidthMm" aria-label="标签宽度（毫米）" type="number" min="40" max="150" required></label>
+            <span>×</span>
+            <label>标签高<input v-model.number="catalog.labelHeightMm" aria-label="标签高度（毫米）" type="number" min="25" max="150" required></label>
+            <span>毫米</span>
+          </div>
+          <p>通过系统打印窗口选择已连接的打印机，按设置尺寸打印包装标签。</p>
+        </section>
       </fieldset>
     </form>
   </section>

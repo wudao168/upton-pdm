@@ -4,7 +4,7 @@ import { ElMessageBox } from 'element-plus'
 import { requestJson } from '../api'
 import { createClientUuid } from '../clientId'
 import { cycleTimeHistoryLabel, readCycleTimeScheme, type CycleTimeSchemeIdentity } from '../designTools/cycleTimeHistory'
-import { schemeStorageKey } from '../designTools/cycleTimeScheme'
+import { DRAFT_SUFFIX, schemeStorageKey } from '../designTools/cycleTimeScheme'
 import type { PdmCustomer, ProjectSummary } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
 import CycleTimeCalculator from './CycleTimeCalculator.vue'
@@ -26,7 +26,7 @@ type CalculatorTab = {
   id: string; title: string; customTitle?: string; fallbackTitle: string; copied: boolean
   initialScheme?: unknown; initialRecord?: CycleTimeSchemeIdentity
 }
-type CalculatorHandle = { getSchemeSnapshot(): unknown }
+type CalculatorHandle = { getSchemeSnapshot(): unknown; isSaving(): boolean }
 
 const calculatorHome = 'calculator-home'
 const historyPane = 'scheme-history'
@@ -41,13 +41,17 @@ const historyOpening = ref(false)
 const historyError = ref('')
 const handles = new Map<string, CalculatorHandle>()
 const renaming = ref(false)
-const tabCommands = ref<{ handleOpen(): void }>()
+const deleting = ref(false)
 let request: AbortController | undefined
 let historyRequest: AbortController | undefined
 let disposed = false
 
-function initialTabs(): CalculatorTab[] {
-  return [{ id: calculatorHome, title: '', fallbackTitle: '节拍计算器', copied: false }]
+function blankCalculator(id = calculatorHome): CalculatorTab {
+  return { id, title: '', fallbackTitle: '节拍计算器', copied: false }
+}
+
+function calculatorId() {
+  return `calculator-${createClientUuid()}`
 }
 
 function boundedTitle(value: unknown) {
@@ -55,46 +59,47 @@ function boundedTitle(value: unknown) {
 }
 
 function restoreTabs(scope: string) {
-  const tabs = initialTabs()
-  let selected = calculatorHome
+  const tabs: CalculatorTab[] = []
+  let selected = ''
   try {
     const raw = localStorage.getItem(schemeStorageKey(scope, tabStorageSuffix))
-    if (raw) {
-      const stored = JSON.parse(raw)
-      tabs[0].customTitle = boundedTitle(stored?.primaryTitle)
-      const entryIds = new Set([calculatorHome, historyPane])
-      if (Array.isArray(stored?.tabs)) {
-        for (const tab of stored.tabs) {
-          if (typeof tab?.id !== 'string' || !/^calculator-[a-f0-9-]+$/.test(tab.id) || entryIds.has(tab.id)) continue
-          entryIds.add(tab.id)
-          tabs.push({
-            id: tab.id,
-            title: boundedTitle(tab.title),
-            customTitle: boundedTitle(tab.customTitle),
-            fallbackTitle: boundedTitle(tab.fallbackTitle) || `方案 ${tabs.length + 1}`,
-            copied: tab.copied === true,
-          })
-        }
+    const stored = raw ? JSON.parse(raw) : null
+    if (stored?.primaryClosed !== true) tabs.push({ ...blankCalculator(), customTitle: boundedTitle(stored?.primaryTitle) })
+    const entryIds = new Set([calculatorHome, historyPane])
+    if (Array.isArray(stored?.tabs)) {
+      for (const tab of stored.tabs) {
+        if (typeof tab?.id !== 'string' || !/^calculator-[a-f0-9-]+$/.test(tab.id) || entryIds.has(tab.id)) continue
+        entryIds.add(tab.id)
+        tabs.push({
+          id: tab.id,
+          title: boundedTitle(tab.title),
+          customTitle: boundedTitle(tab.customTitle),
+          fallbackTitle: boundedTitle(tab.fallbackTitle) || `方案 ${tabs.length + 1}`,
+          copied: tab.copied === true,
+        })
       }
-      if (tabs.some(tab => tab.id === stored?.selected) || (stored?.selected === historyPane && props.canViewHistory)) selected = stored.selected
     }
-  } catch { /* Tab preferences are optional. */ }
-  return { tabs, selected }
+    if (!tabs.length) tabs.push(blankCalculator(calculatorId()))
+    if (tabs.some(tab => tab.id === stored?.selected) || (stored?.selected === historyPane && props.canViewHistory)) selected = stored.selected
+  } catch { if (!tabs.length) tabs.push(blankCalculator()) }
+  return { tabs, selected: selected || tabs[0].id }
 }
 
 const initialWorkspace = restoreTabs(props.scope)
 const calculators = shallowRef(initialWorkspace.tabs)
 const activePane = ref(initialWorkspace.selected)
-const activeCalculator = computed(() => calculators.value.find(tab => tab.id === activePane.value))
 const visiblePanes = computed(() => props.canViewHistory
   ? [queryTab, ...calculators.value]
   : calculators.value)
 
 function persistTabs() {
   try {
-    const tabs = calculators.value.slice(1).map(({ id, title, customTitle, fallbackTitle, copied }) => ({ id, title, customTitle, fallbackTitle, copied }))
-    const primaryTitle = calculators.value[0].customTitle
-    localStorage.setItem(schemeStorageKey(props.scope, tabStorageSuffix), JSON.stringify({ tabs, primaryTitle, selected: activePane.value }))
+    const tabs = calculators.value.filter(tab => tab.id !== calculatorHome)
+      .map(({ id, title, customTitle, fallbackTitle, copied }) => ({ id, title, customTitle, fallbackTitle, copied }))
+    const primary = calculators.value.find(tab => tab.id === calculatorHome)
+    localStorage.setItem(schemeStorageKey(props.scope, tabStorageSuffix), JSON.stringify({
+      tabs, primaryTitle: primary?.customTitle, primaryClosed: !primary, selected: activePane.value,
+    }))
   } catch { /* Local tab preferences are optional. */ }
 }
 
@@ -137,8 +142,19 @@ async function renameCalculator(tab: CalculatorTab) {
   finally { renaming.value = false }
 }
 
+function requestTabRename(event: Event) {
+  const target = event.target instanceof Element ? event.target.closest('[role="tab"]') : null
+  const id = target?.querySelector<HTMLElement>('[data-cycle-calculator-tab]')?.dataset.cycleCalculatorTab
+  const tab = calculators.value.find(entry => entry.id === id)
+  if (!tab) return
+  event.preventDefault()
+  event.stopPropagation()
+  void renameCalculator(tab)
+}
+
 function setCalculatorHandle(id: string, value: Element | ComponentPublicInstance | null) {
-  if (!value || !('getSchemeSnapshot' in value) || typeof value.getSchemeSnapshot !== 'function') {
+  if (!value || !('getSchemeSnapshot' in value) || typeof value.getSchemeSnapshot !== 'function'
+    || !('isSaving' in value) || typeof value.isSaving !== 'function') {
     handles.delete(id)
     return
   }
@@ -153,7 +169,7 @@ function setCalculatorHandle(id: string, value: Element | ComponentPublicInstanc
 }
 
 function addCalculator({ initialScheme, initialRecord, title = '', copied = false }: Partial<CalculatorTab> = {}) {
-  const id = `calculator-${createClientUuid()}`
+  const id = calculatorId()
   const occupied = new Set(calculators.value.map(tab => tab.fallbackTitle))
   let number = 2
   while (occupied.has(`方案 ${number}`)) number++
@@ -161,29 +177,34 @@ function addCalculator({ initialScheme, initialRecord, title = '', copied = fals
   activePane.value = id
 }
 
-function closeCalculator(value: string | number) {
-  const index = calculators.value.findIndex(tab => tab.id === value)
-  if (index <= 0) return
-  const next = calculators.value.filter(tab => tab.id !== value)
-  if (activePane.value === value) activePane.value = next[index - 1].id
-  calculators.value = next
+function deleteDisabled(id: string) {
+  return deleting.value || handles.get(id)?.isSaving() === true
 }
 
-function handleCommand(command: string | number | object) {
-  if (command === 'new') {
-    addCalculator()
-    return
-  }
-  const current = activeCalculator.value
-  if (!current) return
-  if (command === 'rename') {
-    void renameCalculator(current)
-    return
-  }
-  if (command !== 'copy') return
-  const calculator = handles.get(current.id)
+async function deleteCalculator(tab: CalculatorTab) {
+  if (deleteDisabled(tab.id)) return
+  const scope = props.scope
+  deleting.value = true
+  try {
+    await ElMessageBox.confirm(`删除「${calculatorTitle(tab)}」页签及其本机草稿？已保存的方案仍可在记录查询中打开。`, '删除页签', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'pdm-danger-confirm',
+    })
+    const index = calculators.value.findIndex(entry => entry.id === tab.id)
+    if (disposed || props.scope !== scope || index < 0 || handles.get(tab.id)?.isSaving()) return
+    const next = calculators.value.filter(entry => entry.id !== tab.id)
+    if (!next.length) next.push(blankCalculator(calculatorId()))
+    calculators.value = next
+    if (activePane.value === tab.id) activePane.value = next[Math.max(0, index - 1)].id
+    try { localStorage.removeItem(schemeStorageKey(calculatorScope(tab.id), DRAFT_SUFFIX)) }
+    catch { /* Draft storage is optional. */ }
+  } catch { /* Closing the confirmation leaves the tab intact. */ }
+  finally { deleting.value = false }
+}
+
+function copyCalculator(tab: CalculatorTab) {
+  const calculator = handles.get(tab.id)
   if (calculator) addCalculator({
-    initialScheme: calculator.getSchemeSnapshot(), title: current.customTitle || current.title || current.fallbackTitle, copied: true,
+    initialScheme: calculator.getSchemeSnapshot(), title: tab.customTitle || tab.title || tab.fallbackTitle, copied: true,
   })
 }
 
@@ -244,7 +265,7 @@ watch([() => props.token, () => props.scope], () => {
   void authorize()
 }, { immediate: true })
 watch([() => props.active, () => props.canViewHistory, activePane], ([active, canViewHistory, pane]) => {
-  if (!canViewHistory && pane === historyPane) activePane.value = calculatorHome
+  if (!canViewHistory && pane === historyPane) activePane.value = calculators.value[0].id
   if (!active || !canViewHistory || pane !== historyPane) cancelHistoryOpen()
 })
 watch([calculators, activePane], persistTabs)
@@ -263,40 +284,19 @@ onBeforeUnmount(() => {
           v-model="activePane"
           class="design-tools__panes"
           aria-label="节拍方案页签"
-          addable
-          @tab-add="tabCommands?.handleOpen()"
-          @tab-remove="closeCalculator"
+          @dblclick="requestTabRename"
+          @contextmenu="requestTabRename"
+          @keydown.f2="requestTabRename"
         >
-          <template #add-icon>
-            <el-dropdown ref="tabCommands" trigger="click" placement="bottom-start" @command="handleCommand">
-              <button
-                type="button"
-                class="design-tools__add"
-                aria-label="添加节拍计算页签"
-                aria-haspopup="menu"
-                title="添加节拍计算页签"
-                @click.stop
-                @keydown.stop
-              >＋</button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="new">新建</el-dropdown-item>
-                  <el-dropdown-item command="copy" :disabled="!activeCalculator">复制当前方案</el-dropdown-item>
-                  <el-dropdown-item command="rename" :disabled="!activeCalculator || renaming">重命名当前页签</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-          </template>
           <el-tab-pane
             v-for="tab in visiblePanes"
             :key="tab.id"
             :label="'history' in tab ? cycleTimeHistoryLabel : calculatorTitle(tab)"
             :name="tab.id"
-            :closable="tab.id !== calculatorHome && tab.id !== historyPane"
             lazy
           >
             <template v-if="!('history' in tab)" #label>
-              <span :title="`双击重命名：${calculatorTitle(tab)}`" @dblclick.stop="renameCalculator(tab)">{{ calculatorTitle(tab) }}</span>
+              <span :data-cycle-calculator-tab="tab.id" title="双击、右键或按 F2 重命名">{{ calculatorTitle(tab) }}</span>
             </template>
             <div v-if="'history' in tab" class="design-tools__history">
               <p v-if="historyOpening || historyError" class="design-tools__notice" :role="historyError ? 'alert' : 'status'">
@@ -305,7 +305,11 @@ onBeforeUnmount(() => {
               <CycleTimeSchemeHistory
                 :token="token" :active="active && selectedTab === 'cycle-time' && activePane === historyPane"
                 :revision="historyRevision" :can-edit="!!canSave" :can-delete="!!canDelete" @open="openHistoryScheme"
-              />
+              >
+                <template #toolbar-start>
+                  <button type="button" data-pdm-primary @click="addCalculator()">新建</button>
+                </template>
+              </CycleTimeSchemeHistory>
             </div>
             <CycleTimeCalculator
               v-else
@@ -315,7 +319,13 @@ onBeforeUnmount(() => {
               :can-save="canSave" :initial-scheme="tab.initialScheme" :initial-record="tab.initialRecord" :id-suffix="tab.id === calculatorHome ? '' : tab.id"
               :active="active && selectedTab === 'cycle-time' && activePane === tab.id"
               @saved="historyRevision++" @title-change="title => updateCalculatorTitle(tab.id, title)"
-            />
+            >
+              <template #tab-actions>
+                <button type="button" data-pdm-primary @click="addCalculator()">新建</button>
+                <button type="button" class="pdm-secondary-action" title="复制当前页签的参数" @click="copyCalculator(tab)">复制</button>
+                <button type="button" class="pdm-danger-action" title="删除当前页签及本机草稿" :disabled="deleteDisabled(tab.id)" @click="deleteCalculator(tab)">删除</button>
+              </template>
+            </CycleTimeCalculator>
           </el-tab-pane>
         </el-tabs>
 
@@ -335,12 +345,6 @@ onBeforeUnmount(() => {
 .design-tools :deep(.el-tab-pane) { display:flex; flex:1; min-height:0; min-width:0; }
 .design-tools__workspace { position:relative; display:flex; flex:1; min-height:0; min-width:0; }
 .design-tools__panes { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }
-.design-tools__panes > :deep(.el-tabs__header) { display:flex; align-items:center; justify-content:flex-start; gap:4px; }
-.design-tools__panes > :deep(.el-tabs__header > .el-tabs__nav-wrap) { flex:0 1 auto; min-width:0; }
-.design-tools__panes > :deep(.el-tabs__header > .el-tabs__new-tab) { display:contents; }
-.design-tools__panes > :deep(.el-tabs__header > .el-tabs__new-tab > .el-dropdown) { flex:none; }
-.design-tools__add { display:grid; place-items:center; width:28px; height:28px; padding:0; border:1px solid var(--pdm-container-border,var(--pdm-border)); border-radius:999px; background:var(--pdm-surface); color:var(--pdm-text); cursor:pointer; }
-.design-tools__add:hover { background:var(--pdm-surface-muted); }
 .design-tools__history { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }
 .design-tools__notice { margin:8px 0 0; color:var(--pdm-muted); }
 .design-tools__notice[role="alert"] { color:var(--pdm-danger); }

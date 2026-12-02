@@ -1019,6 +1019,8 @@ public sealed class U9MaterialCodeConflictException(string materialCode)
     public string MaterialCode { get; } = materialCode;
 }
 
+public sealed class UploadStagingException(string message, Exception innerException) : IOException(message, innerException);
+
 public sealed class PdmNotFoundException(string message) : KeyNotFoundException(message);
 
 public sealed class PdmConflictException(string message) : InvalidOperationException(message);

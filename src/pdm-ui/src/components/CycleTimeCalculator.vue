@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElAutocomplete } from 'element-plus'
+import { ChevronDown } from '@lucide/vue'
 import CycleTimeProcessEditor from './CycleTimeProcessEditor.vue'
 import CycleTimeResults from './CycleTimeResults.vue'
 import type { PdmCustomer, ProjectSummary } from '../types'
@@ -27,7 +28,7 @@ const props = defineProps<{
 const emit = defineEmits<{ saved: []; 'title-change': [title: string] }>()
 const { config, result, issues, chartMessage, notice, saving, canSaveRecord, revision, saveDraft, saveScheme, openScheme, clearScheme, copyScheme, calculate, edited } = useCycleTimeScheme(props, () => emit('saved'))
 const idFor = (id: string) => props.idSuffix ? `${id}-${props.idSuffix}` : id
-defineExpose({ getSchemeSnapshot: copyScheme })
+defineExpose({ getSchemeSnapshot: copyScheme, isSaving: () => saving.value })
 watch(() => config.value.project.name.trim() || config.value.project.number.trim(), title => emit('title-change', title), { immediate: true })
 const root = ref<HTMLElement>()
 const report = ref<HTMLElement>()
@@ -46,7 +47,7 @@ const mode = ref(readMode())
 
 const referenceSuggestionLimit = 30
 const availableCustomers = computed(() => props.customers?.filter(customer => customer.isActive || customer.id === config.value.project.customerId))
-type ReferenceOption = Pick<ProjectSummary, 'id' | 'code' | 'name'>
+type ReferenceOption = Pick<ProjectSummary, 'id' | 'code' | 'name' | 'customerCode' | 'customerName'>
 type ReferenceSuggestion = ReferenceOption & { value: string }
 
 function matchingReferences(references: readonly ReferenceOption[] | undefined, query: string, valueField: 'code' | 'name') {
@@ -54,7 +55,8 @@ function matchingReferences(references: readonly ReferenceOption[] | undefined, 
   const matches: ReferenceSuggestion[] = []
   for (const entry of references ?? []) {
     if (!entry.code.toLocaleLowerCase().includes(keyword) && !entry.name.toLocaleLowerCase().includes(keyword)) continue
-    matches.push({ id: entry.id, code: entry.code, name: entry.name, value: entry[valueField] })
+    matches.push({ id: entry.id, code: entry.code, name: entry.name, value: entry[valueField],
+      customerCode: entry.customerCode, customerName: entry.customerName })
     if (matches.length === referenceSuggestionLimit) break
   }
   return matches
@@ -105,9 +107,15 @@ function updateProjectNumber(value: string | number) {
 
 function selectProject(item: ReferenceSuggestion) {
   const project = config.value.project
+  const customerName = item.customerName?.trim() ?? ''
+  const customerCode = item.customerCode?.trim().toLowerCase()
+  const linkedCustomer = customerCode ? props.customers?.find(customer =>
+    customer.code.trim().toLowerCase() === customerCode && (!customerName || customer.name.trim() === customerName)) : undefined
   project.projectId = item.id
   project.number = item.code
   project.name = item.name
+  project.customer = customerName || linkedCustomer?.name || ''
+  project.customerId = linkedCustomer?.id ?? ''
   saveDraft()
 }
 
@@ -288,6 +296,9 @@ onBeforeUnmount(() => {
   <div ref="root" class="cycle-time" :data-mode="mode" @dragover="onDragOver" @drop="onDrop">
     <div class="app-shell">
       <header class="topbar">
+        <div v-if="$slots['tab-actions']" class="cycle-time-tab-tools" role="group" aria-label="节拍页签操作">
+          <slot name="tab-actions" />
+        </div>
         <div class="toptools">
           <span class="date-chip">日期 / Date <time :datetime="date">{{ date }}</time></span>
           <button type="button" class="btn-print" :disabled="!result" @click="printReport">打印</button>
@@ -335,40 +346,49 @@ onBeforeUnmount(() => {
             </ElAutocomplete>
           </label>
           <label class="field"><span>方案人员 <span class="en">/ Prepared by</span></span><input :id="idFor('pAuthor')" :value="author" readonly></label>
-          <label class="field">
-            <span>需求节拍 <span class="en">/ Required cycle</span></span>
-            <span class="field-value">
-              <input :id="idFor('pRequiredCycleTime')" v-model.number="config.project.requiredCycleTime" type="number" min="0" step="any" @input="saveDraft()">
-              <span>s/pc</span>
-            </span>
-          </label>
           <label class="field"><span>产品名称 <span class="en">/ Product Name</span></span><input :id="idFor('pProductName')" v-model="config.project.productName" maxlength="240" @input="saveDraft()"></label>
-          <label class="field project-note"><span>节拍说明 <span class="en">/ Cycle notes</span></span><textarea :id="idFor('pNotes')" v-model="config.project.notes" rows="2" placeholder="填写动作条件、测量依据或方案假设 / Add timing conditions or assumptions" @input="saveDraft()"></textarea></label>
+          <label class="field project-note"><span>备注信息 <span class="en">/ Remarks</span></span><textarea :id="idFor('pNotes')" v-model="config.project.notes" rows="2" placeholder="填写动作条件、测量依据或方案假设 / Add timing conditions or assumptions" @input="saveDraft()"></textarea></label>
         </div>
       </section>
 
       <section class="section">
         <div class="section-bar"><h2>工序设置 <span class="en">/ Process Setup</span></h2></div>
-        <div class="form-grid process-fields">
-          <label class="field"><span>生产件数 <span class="en">/ Quantity</span></span><input :id="idFor('quantity')" v-model.number="config.quantity" type="number" min="1" step="1" @input="edited"></label>
-          <label class="field">
-            <span>来料间隔 <span class="en">/ Feed interval</span></span>
-            <span class="field-value"><input :id="idFor('feed')" v-model.number="config.feed" type="number" min="0" step="any" @input="edited"><span>s</span></span>
-          </label>
-          <label class="field">
-            <span>投料数量 <span class="en">/ Parts per feed</span></span>
-            <input :id="idFor('feedQuantity')" v-model.number="config.feedQuantity" type="number" min="1" :max="maxCycleTimeJobs" step="1" title="每次投料投入的件数" @input="edited">
-          </label>
-          <label class="field"><span>工位数 <span class="en">/ Stations</span></span><input :id="idFor('stations')" v-model.number="config.stations" type="number" min="1" :max="maxCycleTimeStations" step="1" :aria-describedby="idFor('cycle-time-station-help')" @input="edited"></label>
-          <div class="field">
-            <span :id="idFor('cycle-time-shared-label')">公用模块 <span class="en">/ Shared modules</span></span>
-            <button ref="sharedButton" type="button" class="module-select" :aria-labelledby="idFor('cycle-time-shared-label') + ' ' + idFor('cycle-time-shared-count')" :aria-controls="idFor('cycle-time-shared-popover')" :aria-expanded="sharedOpen" :data-selected="visibleSharedModules.length ? '' : undefined" :title="sharedTitle" @click="toggleSharedPopover">
+        <div class="metrics process-fields" role="group" aria-label="工序参数">
+          <div class="metric">
+            <label :for="idFor('pRequiredCycleTime')">需求节拍 <span class="en">Required cycle</span></label>
+            <span class="field-value process-measure">
+              <input :id="idFor('pRequiredCycleTime')" v-model.number="config.project.requiredCycleTime" class="process-number" type="number" min="0" step="any" @input="saveDraft()">
+              <small>s/pc</small>
+            </span>
+          </div>
+          <div class="metric">
+            <label :for="idFor('quantity')">生产件数 <span class="en">Quantity</span></label>
+            <input :id="idFor('quantity')" v-model.number="config.quantity" class="process-number" type="number" min="1" step="1" title="本次计划生产的总件数" @input="edited">
+          </div>
+          <div class="metric">
+            <label :for="idFor('feed')">来料间隔 <span class="en">Feed interval</span></label>
+            <span class="field-value process-measure"><input :id="idFor('feed')" v-model.number="config.feed" class="process-number" type="number" min="0" step="any" title="相邻两次循环投料的间隔" @input="edited"><small>s</small></span>
+          </div>
+          <div class="metric">
+            <label :for="idFor('feedQuantity')">投料数量 <span class="en">Parts per cycle</span></label>
+            <input :id="idFor('feedQuantity')" v-model.number="config.feedQuantity" class="process-number" type="number" min="1" :max="maxCycleTimeJobs" step="1" title="每次加工循环同时处理的件数" @input="edited">
+          </div>
+          <div class="metric">
+            <label :for="idFor('stations')">工位数 <span class="en">Stations</span></label>
+            <input :id="idFor('stations')" v-model.number="config.stations" class="process-number" type="number" min="1" :max="maxCycleTimeStations" step="1" :aria-describedby="idFor('cycle-time-station-help')" @input="edited">
+          </div>
+          <div class="metric">
+            <span :id="idFor('cycle-time-shared-label')" class="metric-label">公用模块 <span class="en">Shared modules</span></span>
+            <button ref="sharedButton" type="button" class="module-select" :aria-labelledby="idFor('cycle-time-shared-label') + ' ' + idFor('cycle-time-shared-count')" :aria-controls="idFor('cycle-time-shared-popover')" :aria-expanded="sharedOpen" :title="sharedTitle" @click="toggleSharedPopover">
               <strong :id="idFor('cycle-time-shared-count')" class="module-count">{{ visibleSharedModules.length }}</strong>
-              <span aria-hidden="true">▾</span>
+              <ChevronDown class="cte-picker-chevron" :size="14" aria-hidden="true" />
             </button>
           </div>
         </div>
-        <p v-show="Number(config.stations) > 1" :id="idFor('cycle-time-station-help')" class="station-help">每件产品进入首个空闲工位，完工后释放工位。公用模块在全线独占，其他模块每个工位各一套。 / Each part uses the first available station until completion. Shared modules serve the whole line one at a time. Other modules are separate at each station.</p>
+        <p v-show="Number(config.feedQuantity) > 1 || Number(config.stations) > 1" :id="idFor('cycle-time-station-help')" class="station-help">
+          <template v-if="Number(config.feedQuantity) > 1">工序时长按一次循环填写。单件节拍＝循环节拍÷每循环投料件数。</template>
+          <template v-if="Number(config.stations) > 1">每个循环进入首个空闲工位，完工后释放工位。公用模块在全线独占，其他模块每个工位各一套。</template>
+        </p>
         <div v-show="sharedOpen" :id="idFor('cycle-time-shared-popover')" ref="sharedPopover" class="shared-popover" role="group" :aria-labelledby="idFor('cycle-time-shared-heading')">
           <p :id="idFor('cycle-time-shared-heading')" class="shared-heading">公用模块 / Shared modules</p>
           <p class="shared-help">勾选所有工位共用的模块，例如上下料机器人。 / Select modules shared across stations, such as a loading robot.</p>

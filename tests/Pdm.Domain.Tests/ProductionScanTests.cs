@@ -26,8 +26,11 @@ public sealed class ProductionScanTests : IDisposable
     private async Task<ProductionTrackingRecord> CreateAsync()
     {
         await repository.CreateUserAsync(new(Guid.NewGuid(), "admin", "管理员", "unused", UserRole.Administrator, true, CompanyId: company), default);
+        await repository.SetRolePermissionsAsync("ProductionViewer",
+            [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProductionExecute,
+                PermissionCodes.ProductionInspect, PermissionCodes.ProductionIssue], default);
         foreach (var name in new[] { "receive", "machine", "packing", "quality", "issue" })
-            await repository.CreateUserAsync(new(Guid.NewGuid(), name, "人员-" + name, "unused", UserRole.Administrator, true, CompanyId: company), default);
+            await repository.CreateUserAsync(new(Guid.NewGuid(), name, "人员-" + name, "unused", UserRole.ProductionViewer, true, CompanyId: company), default);
         var project = await repository.CreateProjectAsync(new("SCAN-" + Guid.NewGuid().ToString("N"), "扫码回归", "admin", "vault", "release"), "admin", default);
         var item = new BomItem(Guid.NewGuid(), project.Id, BomKind.NonStandard, 1, "0204001", "支架", 4, "件", "钢", "MODEL-001", "W1", true);
         var package = new ReleasePackage(Guid.NewGuid(), project.Id, "RP-SCAN", ReleasePackageState.Published, null, "W1", "W1", [], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "release")
@@ -55,13 +58,14 @@ public sealed class ProductionScanTests : IDisposable
     private async Task ConfigureDepartmentAsync()
     {
         var managerPermissions = (await repository.GetRolePermissionDirectoryAsync(default)).Roles.Single(item => item.Role == "ProductionManager").Permissions;
-        await repository.SetRolePermissionsAsync("ProductionManager", managerPermissions.Append(PermissionCodes.ProductionAssign).ToArray(), default);
+        await repository.SetRolePermissionsAsync("ProductionManager", [.. managerPermissions, PermissionCodes.ProductionAssign,
+            PermissionCodes.ProductionFlowControl, ProjectCenterPermissions.Tab("procurement"), ProjectCenterPermissions.Write], default);
         await repository.CreateUserAsync(new(Guid.NewGuid(), "control-manager", "流程经理", "unused", UserRole.Administrator, true,
             CompanyId: company, RoleCode: "ProductionManager"), default);
         await Scan.SaveAsync(new(Stations, [Bind("receive", "Reception", reception), Bind("machine", "MachiningReception", cnc),
             Bind("machine", "Trace", cnc, lathe), Bind("packing", "Packing", packing), Bind("quality", "QualityReceiving", quality),
             Bind("quality", "Inspection", quality), Bind("issue", "Issue", issue)], 0)
-        { FlowMode = "DepartmentHandover", ControlRoleCodes = ["ProductionManager"] }, "admin", UserRole.Administrator, default);
+        { FlowMode = "DepartmentHandover" }, "admin", UserRole.Administrator, default);
     }
 
     [Fact]
@@ -94,14 +98,14 @@ public sealed class ProductionScanTests : IDisposable
     }
 
     [Fact]
-    public async Task ConfiguredControlRolesCanPauseResumeAndCancelOnlyOutstandingQuantityWithAudit()
+    public async Task ScopedFlowPermissionAllowsPauseResumeAndCancellationOnlyForOutstandingQuantity()
     {
         var record = await CreateAsync(); await ConfigureDepartmentAsync();
         record = await Move(record, "receive", "ProductionReceived", 4, reception);
         record = await Plan(record);
         async Task<ProductionTrackingRecord> Control(string actor, string kind, decimal quantity, string? note = "流程调整", Guid? request = null) =>
             await Tracking.RecordAsync(record.State.ReleasePackageId, new(record.State.Lots[0].Id, kind, quantity, request ?? Guid.NewGuid(), note), actor, UserRole.Administrator, default);
-        await Assert.ThrowsAsync<PdmRuleException>(() => Control("machine", "Pause", 4));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Control("machine", "Pause", 4));
         await Assert.ThrowsAsync<PdmRuleException>(() => Control("control-manager", "Pause", 4, null));
         record = await Control("control-manager", "Pause", 2);
         Assert.False(record.State.Lots[0].Paused);
@@ -129,7 +133,7 @@ public sealed class ProductionScanTests : IDisposable
     }
 
     [Fact]
-    public async Task DepartmentPackingAcceptsRolesAndControlRolesAndLabelSizesAreValidated()
+    public async Task DepartmentPackingAcceptsRolesAndPreservesLegacyControlConfiguration()
     {
         await CreateAsync();
         var input = new SaveProductionScanCatalog(Stations, [new(Guid.NewGuid(), "Role", "Administrator", "Packing", [packing.Id], true)], 0)
@@ -137,8 +141,11 @@ public sealed class ProductionScanTests : IDisposable
         var saved = await Scan.SaveAsync(input, "admin", UserRole.Administrator, default);
         Assert.Equal("Role", Assert.Single(saved.Bindings).SubjectType);
         input = input with { ExpectedRowVersion = saved.RowVersion };
-        await Assert.ThrowsAsync<PdmRuleException>(() => Scan.SaveAsync(input with { Bindings = [], ControlRoleCodes = ["missing-role"] }, "admin", UserRole.Administrator, default));
         await Assert.ThrowsAsync<PdmRuleException>(() => Scan.SaveAsync(input with { Bindings = [], LabelWidthMm = 1 }, "admin", UserRole.Administrator, default));
+        await store.SaveScanCatalogAsync(saved with { ControlRoleCodes = ["ProductionManager"], RowVersion = saved.RowVersion + 1 }, saved.RowVersion, default);
+        var updated = await Scan.SaveAsync(input with { ExpectedRowVersion = saved.RowVersion + 1, ControlRoleCodes = ["missing-role"] },
+            "admin", UserRole.Administrator, default);
+        Assert.Equal("ProductionManager", Assert.Single(updated.ControlRoleCodes));
     }
 
     [Fact]
@@ -207,7 +214,7 @@ public sealed class ProductionScanTests : IDisposable
         var record = await CreateAsync();
         Assert.Empty((await Scan.ActionsAsync(record.State, "receive", UserRole.Administrator, default)).Actions);
         await Assert.ThrowsAsync<PdmRuleException>(() => Move(record, "receive", "ProductionReceived", 4, reception));
-        var role = new ProductionPostBinding(Guid.NewGuid(), "Role", "Administrator", "Reception", [reception.Id], true);
+        var role = new ProductionPostBinding(Guid.NewGuid(), "Role", "ProductionViewer", "Reception", [reception.Id], true);
         var personal = Bind("receive", "Packing", packing);
         var catalog = await Scan.SaveAsync(new(Stations, [role, personal], 0), "admin", UserRole.Administrator, default);
         Assert.Empty((await Scan.ActionsAsync(record.State, "receive", UserRole.Administrator, default)).Actions);

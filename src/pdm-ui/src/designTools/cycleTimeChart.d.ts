@@ -1,9 +1,11 @@
 import type { CycleTimeConfig, CycleTimeGanttRowOrder, CycleTimeResult } from './cycleTimeEngine.js'
 
 export const cycleTimeReportTitle: string
+export function cyclePieceRange(cycle: { firstPiece: number; pieceCount: number }): string
+export function cycleReference(cycle: number, batched: boolean): string
 
 export interface CycleTimeChartOptions {
-  piece?: number
+  cycle?: number
   zoom?: number
   view?: 'resource' | 'step'
   legendMount?: HTMLElement

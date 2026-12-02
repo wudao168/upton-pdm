@@ -73,6 +73,7 @@ public sealed partial class PdmAddin
             if (copy.Model.GetSaveFlag() || !PathsEqual(copy.Model.GetPathName(), node.FullPath))
                 throw new InvalidOperationException("图档保存后仍有待保存修改，已保留当前窗口，请核对后重新存档：" + node.FileName);
             var hash = ComputeFileHash(node.FullPath);
+            RecordRecoveredArchiveOwnerSave(node.FullPath, projectId, copy.SourceHash, hash);
             savedArchiveSourceHashes[node.FullPath] = hash;
             node.IsModifiedInSolidWorks = false;
             node.WorkState = CadWorkState.PendingCheckIn;

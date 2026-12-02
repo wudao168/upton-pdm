@@ -324,7 +324,6 @@ export function usePdmWorkspace() {
   const projectAuditProjects = ref<ProjectSummary[]>([])
   const storageStatus = ref<{ vaultAvailable: boolean; releaseAvailable: boolean } | null>(null)
   let accessToken = ''
-  let pendingVersionComparison: { documentId: string; leftVersionId?: string; rightVersionId?: string } | null = null
   let projectSummaryTimer: number | undefined
   let releaseStatusTimer: number | undefined
   let approvalInboxTimer: number | undefined
@@ -1653,12 +1652,6 @@ export function usePdmWorkspace() {
       ready.value = true
       loadError.value = auxiliaryErrors.join('；')
       serviceOnline.value = true
-      if (pendingVersionComparison) {
-        const request = pendingVersionComparison
-        pendingVersionComparison = null
-        selectDocument(request.documentId)
-        await openVersionDrawer(request.leftVersionId, request.rightVersionId)
-      }
     } catch (error) {
       if (requestSequence !== reloadRequestSequence) return
       ready.value = wasReady
@@ -2212,17 +2205,6 @@ export function usePdmWorkspace() {
     window.addEventListener('focus', refreshApprovalInbox)
     projectSummaryTimer = window.setInterval(() => void refreshProjectSummaries(), 60_000)
     projectDocumentTimer = window.setInterval(() => void refreshOpenProjectDocuments(), 300_000)
-    window.addEventListener('pdm-open-version-compare', async (event) => {
-      const detail = (event as CustomEvent<{ documentId?: string; leftVersionId?: string; rightVersionId?: string }>).detail
-      if (!detail?.documentId) return
-      pendingVersionComparison = { documentId: detail.documentId, leftVersionId: detail.leftVersionId, rightVersionId: detail.rightVersionId }
-      if (accessToken && ready.value) {
-        const request = pendingVersionComparison
-        pendingVersionComparison = null
-        selectedId.value = request.documentId
-        await openVersionDrawer(request.leftVersionId, request.rightVersionId)
-      }
-    })
 
     const controller = new AbortController()
     const timer = window.setTimeout(() => controller.abort(), 1600)
