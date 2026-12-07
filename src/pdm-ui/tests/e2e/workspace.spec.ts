@@ -10100,6 +10100,7 @@ test('project calendar month cards and grouped toolbar stay usable', async ({ pa
   await page.locator('.pdm-sidebar').getByRole('button', { name: '项目总览', exact: true }).click()
   await page.locator('.pdm-navigation-tabs').getByRole('tab', { name: '项目日历', exact: true }).click()
   const calendar = page.getByRole('region', { name: '项目日历', exact: true })
+  await calendar.locator('.pc-controls').getByRole('button', { name: '双月', exact: true }).click()
   await expect(calendar.locator('.pc-month')).toHaveCount(2)
   await expect(calendar.locator('.pc-controls').getByRole('button', { name: '双月', exact: true })).toBeVisible()
   await expect(calendar.locator('.pc-toolbar .pc-filters')).toBeVisible()
