@@ -216,7 +216,7 @@
   line-height: 28px;
   overflow-wrap: anywhere;
 }
-:root body .pdm-plan-shipping-card .pdm-plan-summary__value > strong { white-space: nowrap; }
+:root body .pdm-plan-shipping-card .pdm-plan-summary__value > strong { font-size:20px; line-height:24px; white-space:nowrap; }
 :root body .pdm-budget__card-value > .pdm-budget__ratio { margin-inline-start: auto; font-size: 18px; }
 :root body .pdm-plan-summary .pdm-plan-progress {
   flex: 0 0 clamp(64px, 30%, 150px);

@@ -913,8 +913,8 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
     <template v-if="view === 'summary'">
       <div v-if="loading" class="validation-plan__empty pdm-loading-page"><SquareLoader label="正在加载项目验证计划列表…" /><span class="pdm-loading-copy">正在加载项目验证计划列表…</span></div>
       <div v-else class="validation-plan__table-scroll">
-        <table class="validation-plan-summary__table" data-pdm-min-width="1240">
-          <thead><tr><th>项目代号</th><th>项目名称</th><th>项目类型</th><th>{{ qualityAcceptance ? '验收项数' : '验证项数' }}</th><th>编制人</th><th>编制日期</th><th>最近保存</th><th>状态</th><th>{{ qualityAcceptance ? '质量验收' : '验证计划' }}</th><th>附件</th><th>操作</th></tr></thead>
+        <table class="validation-plan-summary__table" data-pdm-min-width="1240" data-pdm-column-layout="custom">
+          <thead><tr><th data-pdm-column-key="项目代号">项目号</th><th>项目名称</th><th>项目类型</th><th>{{ qualityAcceptance ? '验收项数' : '验证项数' }}</th><th>编制人</th><th>编制日期</th><th>最近保存</th><th>状态</th><th>{{ qualityAcceptance ? '质量验收' : '验证计划' }}</th><th>附件</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="project in familyProjects" :key="project.id" :class="{ 'is-disabled': !project.canReadContent }" :tabindex="project.canReadContent ? 0 : -1" @click="openProjectPlan(project)" @keydown.enter.self.prevent="openProjectPlan(project)" @keydown.space.self.prevent="openProjectPlan(project)">
               <td><strong>{{ project.code }}</strong></td>
@@ -985,7 +985,7 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
     </header>
 
     <div class="validation-plan__meta">
-      <label>项目代号<input :value="activeDetailProject?.code" readonly></label>
+      <label>项目号<input :value="activeDetailProject?.code" readonly></label>
       <label>项目名称<input class="validation-plan__project-name" :value="activeDetailProject?.name" readonly></label>
       <label>编制人<input :value="preparedBy" readonly></label>
       <label>编制日期<input :value="planDate" readonly type="date"></label>
@@ -1085,7 +1085,10 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
 .validation-plan__table { width:100%; min-width:1440px; border-collapse:collapse; table-layout:fixed; font-size:12px; }
 .validation-plan-summary__table { width:100%; min-width:1240px; border-collapse:collapse; table-layout:fixed; font-size:12px; }
 .validation-plan-summary__table th { position:sticky; top:0; z-index:1; padding:9px 6px; border:0; background:var(--pdm-table-header); color:var(--pdm-muted); font-weight:500; text-align:center; vertical-align:middle; }
-.validation-plan-summary__table th:nth-child(7), .validation-plan-summary__table td:nth-child(7) { width:180px; white-space:nowrap; }
+.validation-plan-summary__table th:nth-child(1), .validation-plan-summary__table th:nth-child(2) { box-sizing:border-box; }
+.validation-plan-summary__table th:nth-child(1) { width:8%; }
+.validation-plan-summary__table th:nth-child(2) { width:16%; }
+.validation-plan-summary__table th:nth-child(7), .validation-plan-summary__table td:nth-child(7) { white-space:nowrap; }
 .validation-plan-summary__table tbody tr { background:var(--pdm-surface); cursor:pointer; }
 .validation-plan-summary__table tbody tr:hover,.validation-plan-summary__table tbody tr:focus { background:var(--pdm-theme-accent-soft); outline:none; }
 .validation-plan-summary__table tbody tr.is-disabled { cursor:not-allowed; opacity:.55; }

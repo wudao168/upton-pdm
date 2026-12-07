@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import DepartmentSelectField from './DepartmentSelectField.vue'
 import DepartmentName from './DepartmentName.vue'
 import CompanyName from './CompanyName.vue'
 import PersonName from './PersonName.vue'
@@ -246,21 +245,38 @@ onBeforeUnmount(() => { generation++; noteGeneration++; clearInterval(timer); wi
       <header><h2>运行中项目 <em>{{ filteredRoots.length }}</em></h2><button aria-label="刷新项目总览" :disabled="loading" @click="load()"><RefreshCw :size="14" /></button></header>
       <nav class="wr-tabs pdm-tabs" aria-label="项目范围"><button v-for="key in scopeOptions" :key="key" :aria-pressed="scope === key" :disabled="loading" @click="unit = ''; phaseFilter = ''; managerFilter = ''; load(key)">{{ scopeLabels[key] }}</button></nav>
       <SearchField><input v-model="query" type="search" aria-label="搜索总览项目" placeholder="项目号、名称、客户"></SearchField>
-      <div class="wr-filter"><DepartmentSelectField :name="unit"><select v-model="unit" aria-label="筛选事业部"><option value="">全部事业部</option><option v-for="value in units" :key="value">{{ value }}</option></select></DepartmentSelectField></div>
-      <div class="wr-filter"><select v-model="phaseFilter" aria-label="筛选阶段"><option value="">全部阶段</option><option v-for="value in phaseOptions" :key="value">{{ value }}</option></select><UserSelect v-model="managerFilter" aria-label="筛选项目经理"><option value="">全部项目经理</option><option v-for="option in managerOptions" :key="option.value" :value="option.value">{{ option.label }}</option></UserSelect></div>
+      <div class="wr-filter">
+        <select v-model="unit" aria-label="筛选事业部"><option value="">全部事业部</option><option v-for="value in units" :key="value">{{ value }}</option></select>
+        <select v-model="phaseFilter" aria-label="筛选阶段"><option value="">全部阶段</option><option v-for="value in phaseOptions" :key="value">{{ value }}</option></select>
+        <UserSelect v-model="managerFilter" aria-label="筛选项目经理"><option value="">全部项目经理</option><option v-for="option in managerOptions" :key="option.value" :value="option.value">{{ option.label }}</option></UserSelect>
+      </div>
       <p v-if="error" class="wr-error" role="alert">{{ error }} <button @click="load()">重试</button></p>
       <div class="wr-project-list" aria-label="运行中项目列表">
         <button v-for="item in filteredRoots" :id="`workbench-project-${item.project.id}`" :key="item.project.id" class="wr-project" :class="{ selected: selectedId === item.project.id }" :data-project-warning="projectWarnings(item).length ? 'warning' : undefined" :title="projectWarnings(item).join('；') || listAttention.error.value || undefined" :aria-label="`选择项目 ${item.project.code}`" :aria-pressed="selectedId === item.project.id" @click="selectProject(item.project.id)">
           <ReleaseAttentionBorder v-if="projectWarnings(item).length" tone="error" />
           <span class="wr-project-first"><b>{{ item.project.code }}</b><span :title="item.project.name">{{ item.project.name }}</span></span>
-          <span class="wr-project-second"><span :title="nameOf(item.project.primaryProjectManager)"><PersonName :name="nameOf(item.project.primaryProjectManager)" /></span><span :title="progressPhase(item)">{{ progressPhase(item) }}</span><time :class="{ danger: rootDelivery(item) && rootDelivery(item)! < today }" :title="rootDelivery(item) || '未排程'">{{ rootDelivery(item)?.slice(5) || '未排程' }}</time></span>
+          <span class="wr-project-second">
+            <PersonName :name="nameOf(item.project.primaryProjectManager)" />
+            <span>{{ progressPhase(item) }}</span>
+          </span>
         </button>
         <p v-if="!filteredRoots.length" class="wr-empty">{{ loading ? '正在读取授权项目…' : '暂无符合条件的运行中项目' }}</p>
       </div>
       <footer>共 {{ filteredRoots.length }} 个项目 · 当前第 {{ index + 1 }} 个</footer>
     </aside>
     <main v-if="selected" class="wr-content" :style="{ '--pdm-opl-height': Math.min(340, 160 + Math.max(1, visibleIssues.length) * 30) + 'px' }">
-      <section class="pdm-panel wr-identity"><div><h2>{{ selected.project.code }} · {{ selected.project.name }}</h2><p><CompanyName :name="selected.project.customerName || '客户待补充'" /> · <DepartmentName :name="selected.project.executionUnitName" fallback="事业部待分配" /> · 项目经理 <PersonName :name="nameOf(selected.project.primaryProjectManager)" /> · 主设计 <PersonName :name="nameOf(selected.project.designLead)" /></p></div><div class="wr-controls"><button @click="emit('open', selectedId, 'overview')">打开项目</button><button :disabled="index <= 0" aria-label="上一项目" @click="move(-1)"><ChevronLeft :size="14" /></button><span>{{ index + 1 }} / {{ filteredRoots.length }}</span><button :disabled="index >= filteredRoots.length - 1" aria-label="下一项目" @click="move(1)"><ChevronRight :size="14" /></button><button :aria-label="maximized ? '退出看板' : '最大化看板'" @click="maximized = !maximized"><component :is="maximized ? Minimize2 : Maximize2" :size="14" /></button></div></section>
+      <section class="pdm-panel wr-identity">
+        <div>
+          <h2>{{ selected.project.code }} · {{ selected.project.name }}</h2>
+          <p class="wr-identity-meta">
+            <CompanyName :name="selected.project.customerName || '客户待补充'" />
+            <DepartmentName :name="selected.project.executionUnitName" fallback="事业部待分配" />
+            <span class="wr-identity-field">项目经理 <PersonName :name="nameOf(selected.project.primaryProjectManager)" /></span>
+            <span class="wr-identity-field">主设计 <PersonName :name="nameOf(selected.project.designLead)" /></span>
+          </p>
+        </div>
+        <div class="wr-controls"><button @click="emit('open', selectedId, 'overview')">打开项目</button><button :disabled="index <= 0" aria-label="上一项目" @click="move(-1)"><ChevronLeft :size="14" /></button><span>{{ index + 1 }} / {{ filteredRoots.length }}</span><button :disabled="index >= filteredRoots.length - 1" aria-label="下一项目" @click="move(1)"><ChevronRight :size="14" /></button><button :aria-label="maximized ? '退出看板' : '最大化看板'" @click="maximized = !maximized"><component :is="maximized ? Minimize2 : Maximize2" :size="14" /></button></div>
+      </section>
       <section class="pdm-panel wr-status" aria-label="项目状态与下一步"><div><div v-if="phases.length" class="wr-phases" role="list" aria-label="项目阶段进度"><span v-for="phase in phases" :key="phase.code" :class="phaseStatus(phase.code)" :aria-current="phaseStatus(phase.code) === 'current' ? 'step' : undefined" :title="phase.name" role="listitem"><i aria-hidden="true" /><small>{{ phase.name }}</small></span></div><span v-else>{{ isEffective(selected) ? stageName(selected) : '计划待审批／未排程' }}</span></div><div>整体进度<strong>{{ progress(selected) == null ? '—' : progress(selected) + '%' }}</strong></div><div>距交期<strong>{{ deliveryCountdown }}</strong></div><div>计划交付<strong>{{ rootDelivery(selected) || '未排程' }}</strong></div><button class="wr-next" @click="emit('open', currentNext?.item.project.id || selectedId, 'project-plan', currentNext?.task.id)"><span class="wr-next-title">下一节点：<strong>{{ currentNext?.task.name || '暂无未完成节点' }}</strong></span><small>{{ currentNext ? `${currentNext.task.plannedFinish} · ${nameOf(currentNext.task.assignee)}` : '—' }}</small></button></section>
       <section class="pdm-panel wr-panel wr-opl" aria-label="OPL优先解决问题">
         <header><h2>OPL · 优先解决问题</h2><div><button :disabled="!selectedOpl || preparingIssue" v-if="projectWritable" @click="openIssue(null)">新增问题</button><button @click="emit('open', selectedId, 'opl')">全部OPL</button><button :disabled="loading" @click="ensureOpl(selectedId)">刷新</button></div></header>
@@ -298,8 +314,39 @@ onBeforeUnmount(() => { generation++; noteGeneration++; clearInterval(timer); wi
 .review-workbench{height:100%;min-height:0;min-width:0;display:grid;grid-template-columns:minmax(310px,28%) minmax(0,1fr);gap:5px;overflow:hidden;color:var(--pdm-text);font-size:12px;container-type:inline-size}
 .review-workbench.is-maximized{position:fixed;inset:0;z-index:1000;padding:5px;background:var(--pdm-bg,var(--pdm-surface-muted));height:100dvh;box-sizing:border-box}
 .review-workbench h2{font-size:var(--pdm-font-size-heading,14px);font-weight:600;margin:0}.review-workbench button,.review-workbench input,.review-workbench select,.wr-form input,.wr-form select,.wr-form textarea,.wr-form button{font:inherit;color:var(--pdm-text);border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-surface);padding:5px 7px;box-sizing:border-box;min-width:0}.review-workbench button,.wr-form button{cursor:pointer}.review-workbench button:disabled,.wr-form button:disabled{opacity:.5;cursor:default}.review-workbench button:focus-visible{outline:2px solid var(--pdm-blue);outline-offset:-2px}.review-workbench em{font-style:normal; color:var(--pdm-text)}
-.wr-projects{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;gap:5px;padding:5px}.wr-projects>header,.wr-panel>header{display:flex;justify-content:space-between;align-items:center;gap:5px}.wr-projects>header{padding:5px}.wr-projects>footer{padding:5px;color:var(--pdm-muted);font-size:11px;flex-shrink:0}.wr-tabs{display:flex;gap:3px;min-width:0;flex-wrap:wrap}.wr-tabs button{border:0;background:transparent;padding:5px 8px;white-space:nowrap;color:var(--pdm-muted)}.wr-tabs button[aria-pressed=true]{ color:var(--pdm-text);background:var(--pdm-theme-accent-soft);box-shadow:inset 0 -2px var(--pdm-blue)}.wr-filter{display:flex;gap:5px;align-items:center}.wr-filter select{flex:1;width:0}.wr-project-list{flex:1;overflow:auto;min-height:0;padding:0 7px 8px}.wr-project-list .wr-project{display:grid;align-content:center;gap:3px;width:100%;min-height:49px;padding:7px 8px 7px 10px;border:0;border-radius:5px;text-align:left;background:transparent}.wr-project-list .wr-project+.wr-project{margin-top:2px}.wr-project-list .wr-project.selected{background:var(--pdm-theme-accent-soft);border-left-color:var(--pdm-blue)}.wr-project:hover{background:var(--pdm-surface-muted)}.wr-project-first{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:6px;line-height:1.4}.wr-project-first>b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}.wr-project-first>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wr-project-second time{font-size:11px;white-space:nowrap}.wr-project-second{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:5px;font-size:11px;line-height:1.4;color:var(--pdm-muted)}.wr-project-second>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wr-content{min-width:0;min-height:0;display:grid;grid-template-rows:auto auto minmax(130px,1.6fr) minmax(100px,1fr) minmax(90px,.85fr);gap:5px;overflow:hidden}.wr-identity{padding:8px;display:flex;align-items:center;justify-content:space-between;gap:6px}.wr-identity>div:first-child{min-width:0}.wr-identity h2,.wr-identity p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wr-identity p{font-size:11px;margin:4px 0 0;color:var(--pdm-muted)}.wr-controls{display:flex;align-items:center;gap:5px;flex-shrink:0}.wr-controls button{display:flex;align-items:center;white-space:nowrap}.wr-status{display:grid;grid-template-columns:minmax(150px,1.5fr) auto auto minmax(140px,1fr);align-items:center;gap:12px;padding:8px;font-size:11px}.wr-status strong{display:block;font-size:13px;margin-top:5px; color:var(--pdm-text)}.wr-status>div:first-child{min-width:0}.wr-status .wr-next{border:0;text-align:left;background:transparent;padding:0;overflow:hidden}.wr-next strong,.wr-next small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wr-projects{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;gap:5px;padding:5px}.wr-projects>header,.wr-panel>header{display:flex;justify-content:space-between;align-items:center;gap:5px}.wr-projects>header{padding:5px}.wr-projects>footer{padding:5px;color:var(--pdm-muted);font-size:11px;flex-shrink:0}.wr-tabs{display:flex;gap:3px;min-width:0;flex-wrap:wrap}.wr-tabs button{border:0;background:transparent;padding:5px 8px;white-space:nowrap;color:var(--pdm-muted)}.wr-tabs button[aria-pressed=true]{ color:var(--pdm-text);background:var(--pdm-theme-accent-soft);box-shadow:inset 0 -2px var(--pdm-blue)}.wr-filter { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.wr-filter > * { width: 100%; min-width: 0; }
+.wr-project-list{flex:1;overflow:auto;min-height:0;padding:0 7px 8px}.wr-project-list .wr-project{display:grid;align-content:center;gap:3px;width:100%;min-height:49px;padding:7px 8px 7px 10px;border:0;border-radius:5px;text-align:left;background:transparent}.wr-project-list .wr-project+.wr-project{margin-top:2px}.wr-project-list .wr-project.selected{background:var(--pdm-theme-accent-soft);border-left-color:var(--pdm-blue)}.wr-project:hover{background:var(--pdm-surface-muted)}.wr-project-first{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:6px;line-height:1.4}.wr-project-first>b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}.wr-project-first>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wr-project-second {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--pdm-muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.wr-project-second > span:last-child { min-width: 0; text-align: right; }
+.wr-project-second :deep(.pdm-person-names) { display: flex; flex-wrap: wrap; align-items: center; }
+.wr-project-second :deep(.pdm-person-name__text) { white-space: normal; }
+.wr-content{min-width:0;min-height:0;display:grid;grid-template-rows:auto auto minmax(130px,1.6fr) minmax(100px,1fr) minmax(90px,.85fr);gap:5px;overflow:hidden}.wr-identity{padding:8px;display:flex;align-items:center;justify-content:space-between;gap:6px}.wr-identity>div:first-child{min-width:0}.wr-identity h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr-identity-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--pdm-muted);
+}
+.wr-identity-meta > * { min-width: 0; max-width: 100%; }
+.wr-identity-field, .wr-identity-meta :deep(.pdm-person-names), .wr-identity-meta :deep(.pdm-department-names) {
+  display: inline-flex;
+  align-items: center;
+}
+.wr-identity-field { gap: 4px; white-space: nowrap; }
+.wr-controls{display:flex;align-items:center;gap:5px;flex-shrink:0}.wr-controls button{display:flex;align-items:center;white-space:nowrap}.wr-status{display:grid;grid-template-columns:minmax(150px,1.5fr) auto auto minmax(140px,1fr);align-items:center;gap:12px;padding:8px;font-size:11px}.wr-status strong{display:block;font-size:13px;margin-top:5px; color:var(--pdm-text)}.wr-status>div:first-child{min-width:0}.wr-status .wr-next{border:0;text-align:left;background:transparent;padding:0;overflow:hidden}.wr-next strong,.wr-next small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wr-panel{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}.wr-panel>header{padding:5px 8px;border-bottom:1px solid var(--pdm-border);flex-shrink:0;min-height:28px}.wr-panel>header>div{display:flex;gap:5px}.wr-panel-tools{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:3px 5px;flex-shrink:0}.wr-panel-tools>small{color:var(--pdm-muted);font-size:10px;white-space:nowrap}.wr-scroll{overflow:auto;min-height:0;flex:1}.wr-scroll table{border-collapse:collapse;width:100%;font-size:12px;min-width:660px}.wr-scroll th,.wr-scroll td{border-bottom:1px solid var(--pdm-border-soft);padding:5px 7px;text-align:center;white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}.wr-scroll th{background:var(--pdm-table-header);font-weight:500;position:sticky;top:0;z-index:1}.wr-scroll tr:hover td{background:var(--pdm-theme-accent-soft)}.wr-scroll td button{border:0;background:transparent; color:var(--pdm-text);padding:2px 5px}.wr-scroll .wr-description{max-width:200px}.wr-scroll .wr-note-content{max-width:400px;white-space:nowrap}.wr-empty{padding:12px;margin:0;color:var(--pdm-muted);text-align:center}.wr-no-selection{display:grid;place-items:center}.wr-error{color:var(--pdm-danger);padding:6px;margin:0;font-size:12px}.danger{color:var(--pdm-danger)!important}.warning{color:var(--pdm-orange)!important}
 .wr-form{display:grid;gap:12px;font-size:12px;color:var(--pdm-text)}.wr-form label{display:grid;gap:5px}.wr-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.wr-form footer{display:flex;gap:8px;justify-content:flex-end}.wr-form textarea{resize:vertical}.wr-form button[type=submit]{background:var(--pdm-blue);color:var(--pdm-on-accent,#fff)}
 @container(max-width:1100px){.wr-content{grid-template-rows:auto auto minmax(130px,1.6fr) minmax(90px,1fr) minmax(85px,.85fr)}.wr-identity{align-items:flex-start;flex-wrap:wrap}.wr-status{gap:6px;grid-template-columns:minmax(100px,1fr) auto auto}.wr-next{grid-column:1/-1;display:flex;align-items:center;gap:7px}.wr-status .wr-next strong{margin:0}.wr-panel-tools{flex-wrap:wrap}.wr-panel-tools>small{display:none}.wr-panel>header{flex-wrap:wrap}}

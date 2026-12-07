@@ -54,6 +54,54 @@ public sealed class ServerStorageAdministration(
         Apply(settings);
     }
 
+    public async Task VerifyFreshInstallAccessAsync(CancellationToken ct)
+    {
+        var settings = await store.ReadAsync(ct);
+        if (settings is not { UsesFixedRuntimeDirectories: true })
+            throw new PdmRuleException("首装目录权限校验只适用于已初始化的首装配置。");
+        var system = await repository.GetSystemSettingsAsync(ct);
+        (string Path, string Kind)[] roots =
+        [
+            (system.VaultRoot, "图档库"), (system.ReleaseRoot, "生产发包"), (system.MaterialAttachmentRoot, "料品附件"),
+            (settings.ProjectFileRoot, "普通项目文件"), (settings.OplAttachmentRoot, "OPL附件"),
+            (settings.ProgramTemplateRoot, "程序模板"), (storage.Value.StandardStructureRoot, "标准结构"),
+            (settings.UploadTempRoot, "上传暂存"), (settings.BrowserCadArchiveRoot, "网页CAD任务"),
+            (settings.ConversionWorkRoot, "转图工作"), (settings.ClientLogRoot, "集中日志")
+        ];
+        foreach (var (path, kind) in roots.DistinctBy(root => root.Path, StringComparer.OrdinalIgnoreCase))
+            await VerifyDirectoryAccessAsync(path, kind, ct);
+    }
+
+    private static async Task VerifyDirectoryAccessAsync(string root, string kind, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var directory = StorageLocationPolicy.ResolveUnder(root, ".uplm-install-" + Guid.NewGuid().ToString("N"));
+        var original = Path.Combine(directory, "verify.tmp");
+        var renamed = Path.Combine(directory, "verified.tmp");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            try
+            {
+                const string value = "UPLM";
+                await File.WriteAllTextAsync(original, value, ct);
+                File.Move(original, renamed);
+                if (await File.ReadAllTextAsync(renamed, ct) != value)
+                    throw new IOException("写入内容与读回内容不一致。");
+            }
+            finally
+            {
+                File.Delete(original);
+                File.Delete(renamed);
+                Directory.Delete(directory);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            throw new IOException($"PDM 服务账号无法完整访问{kind}目录，请检查服务器路径和服务账号权限。", error);
+        }
+    }
+
     public async Task<object> ViewAsync(CancellationToken ct)
     {
         var settings = await ReadAsync(ct);
@@ -79,14 +127,26 @@ public sealed class ServerStorageAdministration(
         if (input.Version != current.Version) throw new PdmConflictException("存储设置已变化，请重新加载后保存。");
         string Required(string path) => StorageLocationPolicy.Normalize(path);
         string Optional(string path) => string.IsNullOrWhiteSpace(path) ? "" : Required(path);
+        string RuntimeDirectory(string path, string previous)
+        {
+            var normalized = Required(path);
+            if (!current.UsesFixedRuntimeDirectories) return normalized;
+            if (!string.Equals(normalized, previous, StringComparison.OrdinalIgnoreCase))
+                throw new PdmRuleException("上传暂存、网页CAD、转图和集中日志目录由首装配置固定，不能在这里修改。");
+            return previous;
+        }
         var history = current.HistoricalRoots.ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
         var next = input with
         {
             ProjectFileRoot = Required(input.ProjectFileRoot), OplAttachmentRoot = Required(input.OplAttachmentRoot),
             LegacyOplAttachmentRoot = current.LegacyOplAttachmentRoot,
-            ProgramTemplateRoot = Required(input.ProgramTemplateRoot), UploadTempRoot = Required(input.UploadTempRoot),
-            BrowserCadArchiveRoot = Required(input.BrowserCadArchiveRoot), ConversionWorkRoot = Required(input.ConversionWorkRoot),
-            ClientLogRoot = Required(input.ClientLogRoot), BackupRoot = Optional(input.BackupRoot),
+            ProgramTemplateRoot = Required(input.ProgramTemplateRoot),
+            UploadTempRoot = RuntimeDirectory(input.UploadTempRoot, current.UploadTempRoot),
+            BrowserCadArchiveRoot = RuntimeDirectory(input.BrowserCadArchiveRoot, current.BrowserCadArchiveRoot),
+            ConversionWorkRoot = RuntimeDirectory(input.ConversionWorkRoot, current.ConversionWorkRoot),
+            ClientLogRoot = RuntimeDirectory(input.ClientLogRoot, current.ClientLogRoot),
+            UsesFixedRuntimeDirectories = current.UsesFixedRuntimeDirectories,
+            BackupRoot = Optional(input.BackupRoot),
             DatabaseDataTarget = Optional(input.DatabaseDataTarget), SecretsTarget = Optional(input.SecretsTarget),
             PreviewAgentWorkTarget = Optional(input.PreviewAgentWorkTarget), HistoricalRoots = history
         };

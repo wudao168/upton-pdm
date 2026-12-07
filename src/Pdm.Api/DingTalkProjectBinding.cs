@@ -8,9 +8,7 @@ public sealed partial class DingTalkConfigurationService
 {
     public async Task<object> CreateBindingCommandAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
-        var access = await ProjectAccessAsync(projectId, actor, role, ct);
-        if (!access.CanManage) throw new UnauthorizedAccessException("仅项目经理或管理员可生成项目绑定指令。");
-        var root = await projects.FindProjectAsync(access.RootId, ct) ?? throw new PdmNotFoundException("主项目不存在。");
+        var root = await RequireProjectBindingManageAsync(projectId, actor, role, ct);
         var value = await LoadAsync(TenantContext.CompanyId, ct);
         if (!root.IsActive || !value.Enabled || string.IsNullOrWhiteSpace(value.AppKey) || string.IsNullOrWhiteSpace(value.AppSecret) || string.IsNullOrWhiteSpace(value.RobotCode))
             throw new PdmRuleException("请先启用钉钉企业应用并配置机器人，再生成项目绑定指令。");
@@ -31,20 +29,23 @@ public sealed partial class DingTalkConfigurationService
         var ticket = bindingCodes.Take(companyId, parts[1], parts[2]);
         if (ticket is null) return null;
         var previous = TenantContext.Current;
-        TenantContext.Set(ticket.Tenant);
+        TenantContext.Clear();
         try
         {
-            var user = await projects.FindUserAsync(ticket.Tenant.Username, ct);
-            if (user is null || !user.IsActive) throw new PdmRuleException("生成指令的账号已停用，请由项目经理重新生成。");
-            var access = await ProjectAccessAsync(ticket.ProjectId, ticket.Tenant.Username, user.Role, ct);
-            if (!access.CanManage) throw new PdmRuleException("项目绑定权限已变更，请由项目经理重新生成指令。");
+            var user = await projects.FindUserAsync(ticket.Username, ct);
+            if (user is null || !user.IsActive || user.Id != ticket.UserId)
+                throw new PdmRuleException("生成指令的账号已失效，请由具备绑定权限的人员重新生成。");
+            var company = await companySessions.ResolveAsync(user, ticket.CompanyId.ToString(), ct);
+            TenantContext.Set(new CurrentTenant(user.Id, company.ActiveCompanyId, company.PrimaryCompanyId, user.Username,
+                user.EffectiveRoleCode, company.CrossCompanyView, new HashSet<string>(), user.EffectiveRoleCodes));
             for (var attempt = 0; attempt < 3; attempt++)
             {
+                var root = await RequireProjectBindingManageAsync(ticket.ProjectId, user.Username, user.Role, ct);
+                if (root.Id != ticket.ProjectId || !root.IsActive)
+                    throw new PdmRuleException("项目已停用或归属已变更，不能绑定钉钉群。");
                 var value = await LoadAsync(companyId, ct);
                 if (!value.Enabled || value.CorpId != expectedCorpId || value.AppKey != expectedAppKey || value.RobotCode != expectedRobotCode || ticket.AppKey != expectedAppKey || ticket.RobotCode != expectedRobotCode)
                     throw new PdmRuleException("企业应用配置已变更，请重新生成项目绑定指令。");
-                var root = await projects.FindProjectAsync(ticket.ProjectId, ct);
-                if (root is null || !root.IsActive) throw new PdmRuleException("项目已停用或删除，不能绑定钉钉群。");
                 var existing = value.Bindings.GetValueOrDefault(ticket.ProjectId);
                 if (existing != Guid.Empty && value.Groups.TryGetValue(existing, out var current) && !string.IsNullOrWhiteSpace(current.OpenConversationId) && current.OpenConversationId != conversation
                     || value.Projects.TryGetValue(ticket.ProjectId, out var legacyGroup) && !string.IsNullOrWhiteSpace(legacyGroup.OpenConversationId) && legacyGroup.OpenConversationId != conversation)
@@ -57,7 +58,7 @@ public sealed partial class DingTalkConfigurationService
                 value.Bindings[ticket.ProjectId] = groupId; value.Projects.Remove(ticket.ProjectId);
                 try
                 {
-                    await PersistAsync(value, value.RowVersion, ticket.Tenant.Username, "project.dingtalk.bind.command", ct);
+                    await PersistAsync(value, value.RowVersion, user.Username, "project.dingtalk.bind.command", ct);
                     bindingCodes.Complete(ticket, $"已将项目 {root.Code} 直接绑定到钉钉群“{name}”。");
                     return groupId;
                 }

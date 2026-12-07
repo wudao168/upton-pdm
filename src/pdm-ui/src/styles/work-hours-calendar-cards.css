@@ -15,9 +15,10 @@
 }
 @layer pdm-button-sizing {
   .wh-day-quick-hours {
+    --pdm-control-gap: 4px 2px;
     display: grid;
     grid-template-columns: repeat(4, max-content);
-    gap: 4px;
+    gap: var(--pdm-control-gap);
   }
   :root body .work-hours .wh-day-quick-hours > button {
     width: 48px !important;

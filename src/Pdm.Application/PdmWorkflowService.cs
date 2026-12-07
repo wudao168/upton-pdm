@@ -6356,7 +6356,7 @@ public sealed partial class PdmWorkflowService(
                     ? item with
                     {
                         ReconciliationStatus = "SourceMatched",
-                        ReconciliationNote = "BOM维护值已与最新图档源数据及料品主档一致。",
+                        ReconciliationNote = "BOM维护值与可用对账数据一致。",
                         ReconciliationUpdatedBy = actor,
                         ReconciliationUpdatedAt = reconciliationTime
                     }

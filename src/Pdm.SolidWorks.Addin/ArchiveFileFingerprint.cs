@@ -56,6 +56,32 @@ internal static class ArchiveFileFingerprint
     private static FileStream Open(string path) => new FileStream(path, FileMode.Open, FileAccess.Read,
         FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan);
 
+    internal static string HeldFileIdentity(FileStream source)
+    {
+        var state = State(source);
+        return $"{state.VolumeSerialNumber:X8}{state.FileIndexHigh:X8}{state.FileIndexLow:X8}";
+    }
+
+    internal static string ReadHeldFile(FileStream source, CancellationToken token, out long length)
+    {
+        var before = State(source);
+        source.Position = 0;
+        length = 0;
+        using var sha = SHA256.Create();
+        var buffer = new byte[64 * 1024];
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var read = source.Read(buffer, 0, buffer.Length);
+            if (read == 0) break;
+            length += read;
+            sha.TransformBlock(buffer, 0, read, null, 0);
+        }
+        sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        RequireSame(before, State(source), source.Name);
+        return BitConverter.ToString(sha.Hash).Replace("-", "");
+    }
+
     private static string ReadProtected(string path, CancellationToken cancellationToken)
     {
         using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,

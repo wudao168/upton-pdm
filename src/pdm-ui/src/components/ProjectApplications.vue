@@ -24,7 +24,12 @@ const loading = ref(false), pending = ref(false), error = ref('')
 const query = ref(''), status = ref(''), kind = ref('')
 const formOpen = ref(false), detailOpen = ref(false), approvalOpen = ref(false)
 const editing = ref<ProjectApplication | null>(null)
-const canEditBudget = computed(() => editing.value ? editing.value.data.canViewBudget === true : view.value?.canViewBudget === true)
+const formBudgetAccess = computed(() => editing.value?.data ?? view.value)
+const canViewFormBudget = computed(() => formBudgetAccess.value?.canViewBudget === true)
+const canEditFormBudget = computed(() => canViewFormBudget.value && formBudgetAccess.value?.canEditBudget === true)
+const approvalBudgetAccess = computed(() => detail.value?.application.data)
+const canViewApprovalBudget = computed(() => approvalBudgetAccess.value?.canViewBudget === true)
+const canEditApprovalBudget = computed(() => canViewApprovalBudget.value && approvalBudgetAccess.value?.canEditBudget === true)
 const customerChoice = ref('')
 const blank = (): ProjectApplicationInput & { contract: ProjectApplicationContractDraft } => ({ customerId: null, customerName: '', projectName: '', orderDate: null, deliveryDate: null, salesUsername: '', presalesUsernames: [], remarks: '', isSpecial: false, budgetAmounts: copyApplicationBudget(), settlementLines: [], contract: copyContractDraft() })
 const form = reactive(blank())
@@ -40,6 +45,7 @@ const filtered = computed(() => (view.value?.applications ?? []).filter(x => {
     && (!needle || [x.number, x.data.input.customerName, x.data.input.projectName, x.applicantName, x.data.salesName, x.projectCode].some(v => v?.toLowerCase().includes(needle)))
 }))
 let loadGeneration = 0
+let detailGeneration = 0
 async function load() {
   const generation = ++loadGeneration
   loading.value = true; error.value = ''
@@ -49,12 +55,15 @@ async function load() {
 }
 function failure(cause: unknown, fallback: string) { return cause instanceof PdmApiError ? cause.message : fallback }
 async function show(id: string) {
+  const generation = ++detailGeneration
   try {
-    detail.value = await readProjectApplication(id, props.token)
-    contractSupplement.value = copyContractDraft(detail.value.application.contract)
+    const value = await readProjectApplication(id, props.token)
+    if (generation !== detailGeneration) return
+    detail.value = value
+    contractSupplement.value = copyContractDraft(value.application.contract)
     returnReason.value = ''; approvalOpen.value = false; detailOpen.value = true
   }
-  catch (cause) { ElMessage.error(failure(cause, '申请详情读取失败，请刷新重试。')) }
+  catch (cause) { if (generation === detailGeneration) ElMessage.error(failure(cause, '申请详情读取失败，请刷新重试。')) }
 }
 function edit(value?: ProjectApplication) {
   editing.value = value ?? null
@@ -74,8 +83,9 @@ async function save(submit: boolean) {
   if (contractError) return ElMessage.warning(contractError)
   const settlementError = applicationSettlementError(data.settlementLines, submit)
   if (settlementError) return ElMessage.warning(settlementError)
-  if (!canEditBudget.value) data.budgetAmounts = null
-  if (submit && canEditBudget.value && !completeApplicationBudget(data.budgetAmounts)) return ElMessage.warning('请补齐物料成本和人工成本预算；无费用的项目请填写0，也可先保存草稿。')
+  if (!canEditFormBudget.value) delete data.budgetAmounts
+  if (submit && formBudgetAccess.value?.requiresBudget === true && !completeApplicationBudget(form.budgetAmounts))
+    return ElMessage.warning('请补齐物料成本和人工成本预算；无费用的项目请填写0，也可先保存草稿。')
   pending.value = true
   try {
     const saved = await saveProjectApplication(editing.value?.id, { data, expectedRowVersion: editing.value?.rowVersion ?? 0, submit }, props.token)
@@ -102,14 +112,16 @@ async function act(action: 'withdraw' | 'return' | 'approve') {
   if (contractError) return ElMessage.warning(contractError)
   const settlementError = action === 'approve' ? applicationSettlementError(approvalData.settlementLines, true) : null
   if (settlementError) return ElMessage.warning(settlementError)
-  if (detail.value.application.data.canViewBudget !== true) approvalData.budgetAmounts = null
-  if (action === 'approve' && detail.value.application.data.canViewBudget === true && !completeApplicationBudget(approvalData.budgetAmounts)) return ElMessage.warning('请补齐物料成本和人工成本预算；无费用的项目请填写0。')
+  if (action === 'approve' && approvalBudgetAccess.value?.requiresBudget === true && !completeApplicationBudget(approvalData.budgetAmounts))
+    return ElMessage.warning('请补齐物料成本和人工成本预算；无费用的项目请填写0。')
   pending.value = true
   try {
     const app = detail.value.application
     if (action === 'approve') {
-      const saved = await approveProjectApplication(app.id, { ...approval, projectData: { ...approvalData, projectName, customerId: approval.customerId,
-        orderDate: approvalData.orderDate || null, deliveryDate: approvalData.deliveryDate || null, presalesUsernames: [...approvalData.presalesUsernames], settlementLines: copyApplicationSettlement(approvalData.settlementLines) } }, props.token)
+      const projectData: ProjectApplicationInput = { ...approvalData, projectName, customerId: approval.customerId,
+        orderDate: approvalData.orderDate || null, deliveryDate: approvalData.deliveryDate || null, presalesUsernames: [...approvalData.presalesUsernames], settlementLines: copyApplicationSettlement(approvalData.settlementLines) }
+      if (!canEditApprovalBudget.value) delete projectData.budgetAmounts
+      const saved = await approveProjectApplication(app.id, { ...approval, projectData }, props.token)
       ElMessage.success(saved.status === pendingApplicationContract ? '主项目已创建，请申请人补齐合同资料。' : '申请已批准，主项目已自动创建。')
     } else {
       await actProjectApplication(app.id, action, { expectedRowVersion: app.rowVersion, comment: returnReason.value }, props.token)
@@ -133,8 +145,20 @@ async function saveContractSupplement() {
   finally { pending.value = false }
 }
 function formatTime(value: string) { return new Date(value).toLocaleString('zh-CN', { hour12: false }) }
-watch(() => [props.active, props.token] as const, ([active]) => { if (active) void load() }, { immediate: true })
-watch(() => [props.active, props.requestedId] as const, ([active, id]) => { if (active && id) void show(id) }, { immediate: true })
+watch(() => props.token, () => {
+  loadGeneration++
+  detailGeneration++
+  view.value = null
+  detail.value = null
+  editing.value = null
+  formOpen.value = false
+  detailOpen.value = false
+  approvalOpen.value = false
+  Object.assign(form, blank())
+  Object.assign(approvalData, blank())
+}, { flush: 'sync' })
+watch(() => [props.active, props.token] as const, ([active, token]) => { if (active && token) void load() }, { immediate: true })
+watch(() => [props.active, props.requestedId, props.token] as const, ([active, id, token]) => { if (active && id && token) void show(id) }, { immediate: true })
 </script>
 
 <template>
@@ -170,8 +194,8 @@ watch(() => [props.active, props.requestedId] as const, ([active, id]) => { if (
         <label>售前工程师 <em>*</em><UserSelect v-model="form.presalesUsernames" aria-label="售前工程师" multiple filterable placeholder="可选择多位工程师"><el-option v-for="person in view?.people" :key="person.username" :value="person.username" :label="person.displayName" /></UserSelect></label>
         <label class="application-wide">备注<textarea v-model="form.remarks" aria-label="备注" maxlength="2000" rows="2" placeholder="特殊立项可在此说明提前启动原因"></textarea></label>
         <ProjectApplicationSettlement v-model="form.settlementLines" class="application-wide" :disabled="pending" />
-        <ProjectApplicationBudget v-if="canEditBudget" v-model="form.budgetAmounts" class="application-wide" />
-        <p v-else class="application-wide">预算由事业部负责人或建项后的主设计维护，当前账号不展示预算金额。</p>
+        <ProjectApplicationBudget v-if="canViewFormBudget" v-model="form.budgetAmounts" class="application-wide" :readonly="!canEditFormBudget" />
+        <p v-else class="application-wide application-hint">当前账号无立项预算查看权限。</p>
       </form>
       <template #footer><button class="pdm-secondary-action" :disabled="pending" @click="formOpen = false">取消</button><button v-if="editing?.status !== '待审批'" class="pdm-secondary-action" :disabled="pending" @click="save(false)">保存草稿</button><button class="pdm-primary-action" :disabled="pending" @click="save(true)">{{ pending ? '正在保存…' : editing?.status === '待审批' ? '保存修改并重新提交' : '提交申请' }}</button></template>
     </el-dialog>
@@ -218,7 +242,7 @@ watch(() => [props.active, props.requestedId] as const, ([active, id]) => { if (
               <label class="application-wide">项目别名<input v-model="approval.projectAlias" aria-label="项目别名" maxlength="200"></label>
               <label class="application-wide">审批意见<textarea v-model="approval.comment" aria-label="审批意见" rows="2" maxlength="2000"></textarea></label>
               <ProjectApplicationSettlement v-model="approvalData.settlementLines" class="application-wide" :disabled="pending" />
-              <ProjectApplicationBudget v-if="detail.application.data.canViewBudget === true" v-model="approvalData.budgetAmounts" class="application-wide" />
+              <ProjectApplicationBudget v-if="canViewApprovalBudget" v-model="approvalData.budgetAmounts" class="application-wide" :readonly="!canEditApprovalBudget" />
             </div><button class="pdm-primary-action" :disabled="pending" @click="act('approve')">{{ pending ? '正在处理…' : '批准并创建主项目' }}</button>
           </template>
           <div class="application-return"><label>退回原因（退回时必填）<textarea v-model="returnReason" aria-label="退回原因" rows="2" maxlength="2000"></textarea></label><button class="pdm-secondary-action" :disabled="pending" @click="act('return')">退回修改</button></div>

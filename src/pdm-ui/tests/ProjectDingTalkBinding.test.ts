@@ -47,6 +47,20 @@ it('refreshes a command-created binding on focus without an extra save',async()=
  expect(wrapper.get('input[aria-label="当前项目群"]').element).toHaveProperty('value','本项目群');expect(wrapper.text()).toContain('直接绑定')
  expect(api.saveDingTalkBinding).not.toHaveBeenCalled()
 })
+it('clears a pending code when the project binding permission is revoked', async () => {
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } })
+  await bound()
+  await wrapper.get('[aria-label="生成并复制项目绑定码"]').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('input[aria-label="项目绑定码"]').element).toHaveProperty('value', command)
+
+  api.readDingTalkBinding.mockResolvedValue({ ...binding, canManage: false })
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  expect(wrapper.get('input[aria-label="项目绑定码"]').element).toHaveProperty('value', '')
+  expect(wrapper.get('[aria-label="生成并复制项目绑定码"]').attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('当前账号未获得本项目的钉钉群绑定权限')
+})
 it('requires confirmation to unlink and clears the generated command after unlinking',async()=>{
  const confirm=vi.spyOn(ElMessageBox,'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as never)
  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:vi.fn().mockResolvedValue(undefined)}})

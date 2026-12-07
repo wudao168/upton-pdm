@@ -42,7 +42,11 @@ public sealed partial class MySqlPdmRepository
                 && stored.UserManagementDefaultsApplied && stored.DocumentReleaseDefaultsApplied
                 && stored.HistoricalProjectImportDefaultsApplied && stored.DesignToolsDefaultsApplied && stored.BomEntryOptionsDefaultsApplied
                 && stored.CycleTimeSchemeDefaultsApplied && stored.CycleTimeSchemeDeleteDefaultsApplied
-                && stored.ProductionFlowControlDefaultsApplied) return stored;
+                && stored.ProductionFlowControlDefaultsApplied && stored.ProjectApplicationBudgetDefaultsApplied
+                && stored.ProductionStatusViewDefaultsApplied && stored.ProductionCenterViewDefaultsApplied
+                && stored.SparePartPriceViewDefaultsApplied
+                && stored.ProjectDingTalkBindingDefaultsApplied
+                && stored.ProjectReportingDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableDesignToolsDefaults(AuthorizationMigration.EnableHistoricalProjectImportDefaults(
                 AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
@@ -50,7 +54,15 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableCycleTimeSchemeDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableCycleTimeSchemeDeleteDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionFlowControlDefaults(upgraded);
-            try { return await CommitAuthorizationSettingsAsync(upgraded, stored.Revision, !stored.RolesUnified, ct); }
+            upgraded = AuthorizationMigration.EnableProductionStatusViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProductionCenterViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableSparePartPriceViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectDingTalkBindingDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectApplicationBudgetDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectReportingDefaults(upgraded);
+            var addedRoles = upgraded.Templates.Select(role => role.RoleCode).OfType<string>()
+                .Except(stored.Templates.Select(role => role.RoleCode).OfType<string>(), StringComparer.OrdinalIgnoreCase).Any();
+            try { return await CommitAuthorizationSettingsAsync(upgraded, stored.Revision, !stored.RolesUnified || addedRoles, ct); }
             catch (PdmConflictException)
             {
                 // Retry with the latest revision if another request changed the configuration.
@@ -93,7 +105,13 @@ public sealed partial class MySqlPdmRepository
             CycleTimeSchemeDefaultsApplied = previous.CycleTimeSchemeDefaultsApplied || settings.CycleTimeSchemeDefaultsApplied,
             CycleTimeSchemeDeleteDefaultsApplied = previous.CycleTimeSchemeDeleteDefaultsApplied || settings.CycleTimeSchemeDeleteDefaultsApplied,
             BomEntryOptionsDefaultsApplied = previous.BomEntryOptionsDefaultsApplied || settings.BomEntryOptionsDefaultsApplied,
-            ProductionFlowControlDefaultsApplied = previous.ProductionFlowControlDefaultsApplied || settings.ProductionFlowControlDefaultsApplied
+            ProductionFlowControlDefaultsApplied = previous.ProductionFlowControlDefaultsApplied || settings.ProductionFlowControlDefaultsApplied,
+            ProductionStatusViewDefaultsApplied = previous.ProductionStatusViewDefaultsApplied || settings.ProductionStatusViewDefaultsApplied,
+            ProductionCenterViewDefaultsApplied = previous.ProductionCenterViewDefaultsApplied || settings.ProductionCenterViewDefaultsApplied,
+            SparePartPriceViewDefaultsApplied = previous.SparePartPriceViewDefaultsApplied || settings.SparePartPriceViewDefaultsApplied,
+            ProjectDingTalkBindingDefaultsApplied = previous.ProjectDingTalkBindingDefaultsApplied || settings.ProjectDingTalkBindingDefaultsApplied,
+            ProjectApplicationBudgetDefaultsApplied = previous.ProjectApplicationBudgetDefaultsApplied || settings.ProjectApplicationBudgetDefaultsApplied,
+            ProjectReportingDefaultsApplied = previous.ProjectReportingDefaultsApplied || settings.ProjectReportingDefaultsApplied
         };
         if (updateRoles) await SyncAuthorizationRolesAsync(connection, transaction, previous, saved, ct);
         await connection.ExecuteAsync(new CommandDefinition(
@@ -112,7 +130,7 @@ public sealed partial class MySqlPdmRepository
         var definitions = (await connection.QueryAsync<RoleDefinitionDataRow>(new CommandDefinition(
             "SELECT role_code RoleCode, is_system IsSystem FROM role_definition FOR UPDATE", transaction: transaction, cancellationToken: ct)))
             .ToDictionary(role => role.RoleCode, StringComparer.OrdinalIgnoreCase);
-        var activeCodes = next.Templates.Select(role => role.RoleCode!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var activeCodes = next.Templates.Select(role => role.RoleCode).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var code in previous.Templates.Select(role => role.RoleCode).OfType<string>().Where(code => !activeCodes.Contains(code)))
         {
             if (!definitions.TryGetValue(code, out var role)) continue;

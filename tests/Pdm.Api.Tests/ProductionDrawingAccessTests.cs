@@ -181,6 +181,17 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
     public async Task ViewPermissionAloneCannotDownloadProductionFiles()
     {
         using var fixture = await CreateFixtureAsync();
+        await ApiTestAuthorization.GrantRoleAsync(fixture.Repository, nameof(UserRole.Engineer), ProductionCenterPermissions.DrawingView);
+        Authorize(fixture.Client, "engineer", nameof(UserRole.Engineer));
+        var drawings = await fixture.Client.GetFromJsonAsync<ProductionDrawingItem[]>(
+            $"/api/production-drawings?includeHistory=false&projectId={fixture.Project.Id}");
+        Assert.Equal(fixture.DrawingVersion.Id, Assert.Single(drawings!).VersionId);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fixture.Client.GetAsync(fixture.PreviewUrl(false))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fixture.Client.GetAsync(fixture.PreviewUrl(true))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fixture.DownloadArchiveAsync(false)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await fixture.DownloadArchiveAsync(true)).StatusCode);
+
+        await ApiTestAuthorization.GrantRoleAsync(fixture.Repository, nameof(UserRole.Engineer), ProductionCenterPermissions.DrawingDownload);
         var folders = await fixture.Repository.ListProjectFoldersAsync(fixture.Project.Id, "admin", UserRole.Administrator, default);
         var folder = folders.Single(item => item.Id == fixture.Drawing.FolderId);
         await fixture.Repository.SetProjectFolderPermissionsAsync(fixture.Project.Id, folder.Id,
@@ -291,6 +302,10 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
         await repository.CreateReleasePackageAsync(package, default);
         var drawingVersion = await ReleasedVersionAsync(drawing, package.Id, root, DocumentPreviewFormat.Pdf, "正式PDF");
         var modelVersion = await ReleasedVersionAsync(model, package.Id, root, DocumentPreviewFormat.Step, "正式STEP");
+        drawingVersion = drawingVersion with
+        {
+            ReferenceSnapshot = drawingVersion.ReferenceSnapshot with { Children = [modelVersion.ReferenceSnapshot] }
+        };
         var versions = Store<DocumentVersion>(repository, "versions");
         versions[drawingVersion.Id] = drawingVersion;
         versions[modelVersion.Id] = modelVersion;

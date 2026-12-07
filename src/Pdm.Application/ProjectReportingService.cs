@@ -37,17 +37,17 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
 
     public async Task<ProjectReportingView> GetAsync(string actor, UserRole role, CancellationToken ct)
     {
-        if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, ct))
+        if (!await repository.HasUserPermissionAsync(actor, role, AuthorizationActions.ProjectReporting, ct)
+            || !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, ct))
             throw new UnauthorizedAccessException("当前账号无权查看项目报表。");
         var user = await repository.FindUserAsync(actor, ct) ?? throw new UnauthorizedAccessException("登录信息无效，请重新登录。");
         var company = TenantContext.CompanyId ?? user.CompanyId;
         if (company is null) throw new UnauthorizedAccessException("请先选择所属公司。");
-        var directory = await repository.GetOrganizationDirectoryAsync(ct);
         var companyAccess = await repository.HasUserPermissionAsync(actor, role, AuthorizationActions.CompanyReporting, ct);
-        var allowed = AllowedUnits(directory, actor, company.Value);
+        var allowed = companyAccess ? null : AllowedUnits(await repository.GetOrganizationDirectoryAsync(ct), actor, company.Value);
         var source = await workbench.GetAsync(null, actor, role, ct, scope: "company", summaryOnly: true);
         var roots = source.Projects.Where(p => p.Project.ParentProjectId is null && p.Project.OrganizationId == company
-            && (companyAccess || p.Project.ExecutionUnitId is Guid unit && allowed.Contains(unit))).ToArray();
+            && (companyAccess || p.Project.ExecutionUnitId is Guid unit && allowed!.Contains(unit))).ToArray();
         var rootIds = roots.Select(p => p.Project.Id).ToHashSet();
         var items = source.Projects.Where(p => p.Project.OrganizationId == company && (rootIds.Contains(p.Project.Id)
             || rootIds.Contains(p.Project.RootProjectId ?? p.Project.ParentProjectId ?? Guid.Empty))).ToArray();

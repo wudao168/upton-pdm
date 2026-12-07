@@ -516,6 +516,7 @@ export interface PermissionDefinition {
   description?: string | null
   sensitive: boolean
   action?: 'view' | 'create' | 'edit' | 'delete' | 'notify' | 'other'
+  isReadOnly?: boolean
   scope?: 'system' | 'project'
   projectAuthorization?: 'role' | 'position' | 'budget'
   dependencies?: string[]

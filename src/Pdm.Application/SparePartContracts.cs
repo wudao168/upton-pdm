@@ -83,7 +83,7 @@ public sealed record SparePartRow(SparePart Part, SpareProject Project, SparePro
     string PriceSource, string CostStatus, string Currency, DateTimeOffset? PurchasedAt, DateTimeOffset? SynchronizedAt,
     decimal? RawCost, string? PurchaseDocument, string CategoryName);
 public sealed record SparePartPage(IReadOnlyList<SparePartRow> Items, IReadOnlyList<SpareProject> Projects, int Total,
-    int MissingPrice, int MissingDrawing, int Page, int PageSize, bool CanSeeCost, bool CanMaintain, bool CanPrice,
+    int? MissingPrice, int MissingDrawing, int Page, int PageSize, bool CanViewPrice, bool CanSeeCost, bool CanMaintain, bool CanPrice,
     bool CanPreview, bool CanDownload, bool CanExport, IReadOnlyList<SpareCategory> Categories, bool CanManageCategories);
 
 public interface ISparePartStore

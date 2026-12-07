@@ -89,6 +89,10 @@ SolidWorks 插件版本：$Version
 服务器管理员 PowerShell（ZIP 解压后）：
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Server\Install-FullServerDeployment.ps1' -LanBaseUrl 'http://服务器内网IP:5173' -InstallRoot 'C:\UPLM\pdm'
 
+首装默认使用 D:\PDM 存放业务数据。可在同一条安装命令附加 -DataDrive 'E:'，或用 -BusinessRoot '\\FILE01\Data\PDM' 指定 UNC 共享目录。业务子目录由安装程序创建。
+如需在安装时确定备份位置，附加 -BackupRoot '\\BACKUP01\Backup\PDM'。业务共享须允许 PDM API 服务账号读写，备份目标须允许实际执行备份的账号写入。
+上传暂存、网页 CAD 存档任务、转图工作目录和客户端日志位于 Windows 公共应用数据目录下的 UPTON-PLM。已安装的服务器通过升级入口继续使用当前配置。
+
 客户端工具在 Client 目录。将整个 Client 目录复制到用户电脑，双击 UPLM-Client-Setup.exe，输入服务器地址后完成安装；也支持无人值守：
 UPLM-Client-Setup.exe --server 'http://服务器内网IP:5173'
 安装完成后，在 Windows 设置 > 应用 > 已安装的应用（或控制面板 > 程序和功能）中选择“UPLM 客户端和 SolidWorks 插件”即可卸载。兼容卸载 2026.09.24 旧版的命令：

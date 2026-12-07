@@ -1984,8 +1984,15 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         Assert.DoesNotContain("不一致", updated.ReconciliationNote);
     }
 
-    [Fact]
-    public async Task MechanicalBomReconcile_ReportsCanonicalBrandMismatch_WhenApprovedMasterDoesNotMatch()
+    [Theory]
+    [InlineData("", null, false, null, null)]
+    [InlineData("", null, false, "人工型号", "型号")]
+    [InlineData("01020014733", null, false, null, "物料编码")]
+    [InlineData("01020014733", "美亚特", false, null, null)]
+    [InlineData("01020014733", "其他品牌", false, null, "品牌")]
+    [InlineData("01020014733", "其他品牌", true, null, "物料编码、品牌")]
+    public async Task MechanicalBomReconcile_ReportsDifferencesOnlyWhenComparisonHasAReference(
+        string code, string? masterBrand, bool archived, string? maintainedModel, string? difference)
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         var materials = new InMemoryMaterialRepository(TimeProvider.System);
@@ -2000,16 +2007,37 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         await repository.CheckoutAsync(sourceDocument.Id, "admin", default);
         var snapshot = await repository.GetLatestReferenceSnapshotAsync(ProjectId, default) ?? throw new InvalidOperationException();
         await repository.CheckInVersionAsync(sourceDocument.Id, "admin", new DocumentVersionCommit(
-            new StoredFile("versions/material-brand-mismatch.sldprt", 10, new string('D', 64), DateTimeOffset.UtcNow),
-            "品牌对账测试", StandardMaterialProperties("01020014733", "SHF20", "美亚特"), snapshot, [], [], ForceVersion: true), default);
-        await AddApprovedStandardMaterialAsync(materials, "01020014733", "SHF20", "其他品牌");
+            new StoredFile("versions/material-master-comparison.sldprt", 10, new string('D', 64), DateTimeOffset.UtcNow),
+            "料品主档对账测试", StandardMaterialProperties(code, "SHF20", "美亚特"), snapshot, [], [], ForceVersion: true), default);
+        if (masterBrand is not null)
+            await AddApprovedStandardMaterialAsync(materials, code, "SHF20", masterBrand);
+        if (archived)
+        {
+            var material = await materials.FindMaterialByCodeAsync(code, default) ?? throw new InvalidOperationException();
+            await materials.ArchiveMaterialAsync(material.Id, material.RowVersion, "admin", DateTimeOffset.UtcNow, default);
+        }
 
         var generated = await workflow.GenerateMechanicalBomAsync(ProjectId, true, "admin", UserRole.Administrator, default);
         var item = generated.StandardItems.First(candidate => candidate.SourceDocumentId == sourceDocument.Id);
+        if (maintainedModel is not null)
+        {
+            var maintained = item with { Specification = maintainedModel, IsManuallyOverridden = true };
+            await repository.ReplaceBomAsync(ProjectId, BomKind.Standard,
+                generated.StandardItems.Select(candidate => candidate.Id == maintained.Id ? maintained : candidate).ToArray(), default);
+            generated = await workflow.GenerateMechanicalBomAsync(ProjectId, true, "admin", UserRole.Administrator, default);
+            item = generated.StandardItems.First(candidate => candidate.SourceDocumentId == sourceDocument.Id);
+        }
 
-        Assert.Equal("ManualOverrideMismatch", item.ReconciliationStatus);
-        Assert.Contains("品牌", item.ReconciliationNote);
-        Assert.DoesNotContain("品牌与料品主档不一致", item.ReconciliationNote);
+        if (difference is null)
+        {
+            Assert.NotEqual("ManualOverrideMismatch", item.ReconciliationStatus);
+            Assert.DoesNotContain("不一致", item.ReconciliationNote ?? string.Empty);
+        }
+        else
+        {
+            Assert.Equal("ManualOverrideMismatch", item.ReconciliationStatus);
+            Assert.EndsWith($"不一致：{difference}。", item.ReconciliationNote);
+        }
     }
 
     [Fact]

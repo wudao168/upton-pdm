@@ -12,9 +12,10 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
     public async Task InvokeAsync(HttpContext context, IPdmRepository repository)
     {
         var path = context.Request.Path.Value?.ToLowerInvariant() ?? "";
+        var read = HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method);
         var projectResource = Regex.Match(path, @"^/api/projects/[0-9a-f-]{36}/(.*)$");
         var resource = projectResource.Success ? projectResource.Groups[1].Value : "";
-        var tab = projectResource.Success ? TabFor(resource) : TabForGlobal(path);
+        var tab = projectResource.Success ? TabFor(resource) : TabForGlobal(path, read);
         var projectApi = projectResource.Success || tab is not null || path is "/api/release-packages" or "/api/documents/version-verifications"
             || path.StartsWith("/api/uploads/") || path.StartsWith("/api/project-file-uploads/");
         if (!projectApi || context.User.Identity?.IsAuthenticated != true) { await next(context); return; }
@@ -33,7 +34,6 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         bool Allows(string code) => permissions.Contains(code);
         void Require(string code, string message) { if (!Allows(code)) throw new UnauthorizedAccessException(message); }
 
-        var read = HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method);
         var useProductionFlowGrant = tab == "procurement" && projectId.HasValue
             && (!Allows(ProjectCenterPermissions.Tab(tab)) || !read && !Allows(ProjectCenterPermissions.Write))
             && Allows(PermissionCodes.ProjectContentView) && Allows(PermissionCodes.ProductionFlowControl)
@@ -57,7 +57,10 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         if (download) Require(ProjectCenterPermissions.Download, "当前账号仅允许在线查看，未开放文件下载。");
         if (path.EndsWith("/export") || resource == "export-metadata")
             Require(ProjectCenterPermissions.Export, "当前账号未开放数据导出。");
-        if (!read && !readPost && !archive && !useProductionFlowGrant)
+        // 钉钉绑定服务按所选项目和主项目核验独立权限，无需额外授予项目全部编辑权限。
+        var projectDingTalkBinding = HttpMethods.IsPut(context.Request.Method) && resource.TrimEnd('/') == "dingtalk"
+            || HttpMethods.IsPost(context.Request.Method) && resource.TrimEnd('/') is "dingtalk/binding-command" or "dingtalk/entry";
+        if (!read && !readPost && !archive && !useProductionFlowGrant && !projectDingTalkBinding)
             Require(ProjectCenterPermissions.Write, "当前账号仅允许查看项目资料，不能执行编辑或业务处理操作。");
         await next(context);
     }
@@ -100,8 +103,10 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         };
     }
 
-    private static string? TabForGlobal(string path)
+    private static string? TabForGlobal(string path, bool read)
     {
+        // 个人待办列表由业务通知权限和任务的实际项目、审批人范围控制。
+        if (read && path is "/api/validation-plan-approval-tasks/mine" or "/api/validation-plan-approval-tasks/mine/") return null;
         if (Regex.IsMatch(path, @"^/api/release-packages/[0-9a-f-]{36}/drawing-review(?:/|$)")) return "documents";
         if (path.StartsWith("/api/documents/") || path.StartsWith("/api/drawing-reviews/")) return "documents";
         if (path.StartsWith("/api/release-packages/") || path.StartsWith("/api/approval-tasks/") && !path.EndsWith("/mine")) return "release";

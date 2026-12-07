@@ -13,6 +13,21 @@ const view: ServerStorageView = {
 }
 beforeEach(() => { vi.resetAllMocks(); vi.mocked(readServerStorage).mockResolvedValue(structuredClone(view)) })
 describe('集中存储设置', () => {
+  it.each([undefined, false, true])('sets only fixed runtime directories to read-only for mode %s', async usesFixedRuntimeDirectories => {
+    const settings = { ...view.settings }
+    if (usesFixedRuntimeDirectories !== undefined) settings.usesFixedRuntimeDirectories = usesFixedRuntimeDirectories
+    vi.mocked(readServerStorage).mockResolvedValue({ ...view, settings })
+    const wrapper = mount(ServerStorageSettings, { props: { token: 'admin' } })
+    await flushPromises()
+
+    for (const label of ['上传暂存根目录', '网页CAD存档任务目录', '服务器本机转图工作目录', '客户端集中日志目录']) {
+      expect(wrapper.get<HTMLInputElement>(`[aria-label="${label}"]`).element.readOnly).toBe(usesFixedRuntimeDirectories === true)
+    }
+    for (const label of ['普通项目文件根目录', 'OPL附件根目录', '程序模板根目录', '备份目标根目录', '数据库数据迁移目标']) {
+      expect(wrapper.get<HTMLInputElement>(`[aria-label="${label}"]`).element.readOnly).toBe(false)
+    }
+    wrapper.unmount()
+  })
   it('keeps backup unconfigured and saves migration targets without executing a backup', async () => {
     vi.mocked(saveServerStorage).mockImplementation(async settings => ({ ...view, settings }))
     const wrapper = mount(ServerStorageSettings, { props: { token: 'admin' } })

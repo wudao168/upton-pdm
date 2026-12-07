@@ -17,8 +17,8 @@ public static class AiPermissions
         yield return new(Business, "使用AI只读业务查询", "AI助手", "查询项目状态、BOM明细与发布状态、物料；同时校验原业务查看权限和实际公司、项目范围。", true)
             { Scope = "project", Action = "view", Dependencies = [Chat] };
         yield return new(Cloud, "使用云端AI模型", "AI助手", "允许将对话及获准引用的业务资料发送至显式配置的云端模型。", true)
-            { Scope = "company", Action = "view", Dependencies = [Chat] };
+            { Scope = "company", Action = "view", ReadOnlyOverride = false, Dependencies = [Chat] };
         yield return new(Web, "使用AI联网搜索与网页读取", "AI助手", "将本轮问题或公开网页地址发送至DeepSeek官方搜索服务，按公司配额计数；不读取PLM业务记录。", true)
-            { Scope = "company", Action = "view", Dependencies = [Chat, Cloud] };
+            { Scope = "company", Action = "view", ReadOnlyOverride = false, Dependencies = [Chat, Cloud] };
     }
 }

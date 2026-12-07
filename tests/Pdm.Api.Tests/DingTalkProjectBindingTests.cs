@@ -20,6 +20,7 @@ public sealed partial class DingTalkConfigurationTests
         var company = (await repository.FindProjectAsync(RootId, default))!.OrganizationId!.Value;
         await repository.CreateUserAsync(new(Guid.NewGuid(), "command-admin", "项目管理员", "unused", UserRole.Administrator, true), default);
         await repository.SetUserCompanyScopeAsync("command-admin", company, false, [], "command-admin", default);
+        await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.Administrator), AuthorizationActions.ProjectDingTalkBindingManage);
         client.DefaultRequestHeaders.Authorization = new("Bearer", Token("command-admin", "Administrator"));
         client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync("/api/settings/dingtalk", new { enabled = true, corpId = "test-corp", appKey = "test-key", appSecret = "private-app-secret", robotCode = "robot-test", publicUrl = "http://192.168.2.8:5173", expectedRowVersion = 0 })).StatusCode);
@@ -70,6 +71,59 @@ public sealed partial class DingTalkConfigurationTests
         await repository.SetUserCompanyScopeAsync("command-reader", company, false, [], "command-admin", default);
         client.DefaultRequestHeaders.Authorization = new("Bearer", Token("command-reader", "Engineer"));
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync($"/api/projects/{RootId}/dingtalk/binding-command", null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task ProjectBindingDefaultsToPrimaryManagerAndRedeemsUsingCurrentPermission()
+    {
+        using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var company = (await repository.FindProjectAsync(RootId, default))!.OrganizationId!.Value;
+        foreach (var username in new[] { "root-manager", "collaborating-manager" })
+            await repository.CreateUserAsync(new(Guid.NewGuid(), username, username, "unused", UserRole.Engineer, true,
+                RoleCode: "ProjectManager", CompanyId: company), default);
+        await repository.SetMainProjectStaffingAsync(RootId, new("root-manager", ["collaborating-manager"], []), "admin", default);
+        await ApiTestAuthorization.EnsureUserAsync(repository, new(Guid.NewGuid(), "admin", "系统管理员", "unused",
+            UserRole.Administrator, true, CompanyId: company), default);
+        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        void Login(string name, string role) => client.DefaultRequestHeaders.Authorization = new("Bearer", Token(name, role));
+        var path = $"/api/projects/{RootId}/dingtalk";
+        Login("admin", "Administrator");
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync("/api/settings/dingtalk", new
+        { enabled = true, corpId = "test-corp", appKey = "test-key", appSecret = "test-secret", robotCode = "robot-test", publicUrl = "http://192.168.2.8:5173", expectedRowVersion = 0 })).StatusCode);
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var roleWithGrant = Assert.Single(settings.Templates, template => template.Grants.Any(grant => grant.Permission == AuthorizationActions.ProjectDingTalkBindingManage));
+        Assert.Equal("ProjectManager", roleWithGrant.RoleCode);
+        Assert.Equal(new[] { "root-primary-manager" }, Assert.Single(roleWithGrant.Grants, grant => grant.Permission == AuthorizationActions.ProjectDingTalkBindingManage).Scopes);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(path + "/binding-command", null)).StatusCode);
+        Login("collaborating-manager", "Engineer");
+        Assert.False((await client.GetFromJsonAsync<JsonElement>(path)).GetProperty("canManage").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(path + "/binding-command", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(path + "/entry", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(path, new { expectedRowVersion = 1 })).StatusCode);
+
+        await repository.SaveAuthorizationSettingsAsync(settings with { Templates = settings.Templates.Select(role =>
+            role.Key != roleWithGrant.Key ? role : role with { Grants = role.Grants.Where(grant => grant.Permission != ProjectCenterPermissions.Write).ToArray() }).ToArray() },
+            settings.Revision, default);
+        Login("root-manager", "Engineer");
+        Assert.True((await client.GetFromJsonAsync<JsonElement>(path)).GetProperty("canManage").GetBoolean());
+        var issued = await client.PostAsync(path + "/binding-command", null);
+        Assert.True(issued.IsSuccessStatusCode, await issued.Content.ReadAsStringAsync());
+        var command = (await issued.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("command").GetString();
+        var message = JsonSerializer.SerializeToElement(new { conversationType = "2", chatbotCorpId = "test-corp", robotCode = "robot-test",
+            conversationId = "cid-revoked", conversationTitle = "项目群", text = new { content = command } });
+        settings = await repository.GetAuthorizationSettingsAsync(default);
+        var revoked = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = settings.Templates.Select(role =>
+            role.Key != roleWithGrant.Key ? role : role with { Grants = role.Grants.Where(grant => grant.Permission != AuthorizationActions.ProjectDingTalkBindingManage).ToArray() }).ToArray() },
+            settings.Revision, default);
+        Assert.Same(revoked, AuthorizationMigration.EnableProjectDingTalkBindingDefaults(revoked));
+        using var scope = factory.Services.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<DingTalkConfigurationService>();
+        Assert.Null(await service.BindProjectGroupAsync(company, "test-corp", "test-key", "robot-test", message, default));
+        var binding = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.False(binding.GetProperty("canManage").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, binding.GetProperty("groupId").ValueKind);
     }
 
     private sealed class BindingClock : TimeProvider

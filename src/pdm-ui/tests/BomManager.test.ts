@@ -1314,11 +1314,11 @@ describe('BomManager', () => {
     expect(saved.editedFields).toContain('drawingNumber')
     expect(saved.editedFields).toContain('specification')
     expect(saved.editedFields).toContain('inventoryReplacementMaterialCode')
-    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-data-status-cell').text()).toBe('库存')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toContain('库存替换')
     await wrapper.setProps(kind === 'Standard' ? { standard: [{ ...saved, summaryFingerprint: 'after' }] } : { electrical: [{ ...saved, summaryFingerprint: 'after' }] })
     await flushPromises()
     expect(materialApi.linkBomMaterials).toHaveBeenCalledWith('project', ['inventory-old'], 'inventory-new', 'token')
-    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-data-status-cell').text()).toBe('库存')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toContain('库存替换')
     wrapper.unmount()
   })
   it('scans the full BOM despite search filters, and hides recommendations for read-only views', async () => {
@@ -2276,30 +2276,25 @@ describe('BomManager', () => {
     expect(wrapper.find('.pdm-bom-release-strip').exists()).toBe(false)
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
     const releaseStrip = wrapper.get('.pdm-bom-release-strip')
-    const actions = wrapper.get('.pdm-bom-summary-actions .pdm-bom-release-strip-actions')
+    const actions = wrapper.get('.pdm-bom-selection-actions')
+    const approval = () => actions.findAll('button').find(button => button.text() === '处理审批 1')
     expect(releaseStrip.text()).toContain('在途发布包1 个')
-    expect(actions.text()).toContain('处理审批 1')
-    expect(actions.text()).toContain('发起发布')
-    expect(releaseStrip.text()).toContain('当前工作版S-V01')
-    expect(releaseStrip.text()).not.toContain('S-B01')
-    expect(wrapper.get('.pdm-bom-save-action').text()).toBe('保存BOM')
-    expect(releaseStrip.findAll('.pdm-bom-release-strip-actions')).toHaveLength(0)
-    expect(releaseStrip.find('.pdm-bom-release-maintenance-actions').exists()).toBe(false)
-    expect(actions.findAll('button').map(button => button.text())).toEqual(['刷新', '导入', '源数据', '处理审批 1', '导出', '库存推荐', '按U9校正', '保存BOM', '发起发布'])
-    expect(releaseStrip.findAll('button').some(button => button.text() === '新增物料')).toBe(false)
+    expect(approval()).toBeDefined()
+    expect(actions.findAll('button').some(button => button.text() === '发布记录')).toBe(false)
 
-    await actions.findAll('button').find(button => button.text() === '处理审批 1')!.trigger('click')
-    expect(wrapper.find('.pdm-release-new-button').exists()).toBe(false)
+    await approval()!.trigger('click')
     expect(wrapper.find('.pdm-release-summary').exists()).toBe(true)
-    await actions.findAll('button').find(button => button.text() === '发起发布')!.trigger('click')
-    expect(wrapper.find('.pdm-release-create-form').exists()).toBe(true)
-    expect(wrapper.find('.pdm-release-summary').exists()).toBe(false)
-    await wrapper.get('.pdm-bom-release-history > button').trigger('click')
+
+    await wrapper.setProps({ releasePackages: [{ ...releasePackage, state: '已发布' }] })
+    expect(approval()).toBeUndefined()
+    expect(actions.findAll('button').some(button => button.text() === '发布记录')).toBe(false)
+    await releaseStrip.get('button[aria-label="查看发布历史"]').trigger('click')
+    expect(wrapper.get('.pdm-bom-release-history').text()).toContain('RP-S-001')
     expect(wrapper.find('.pdm-release-summary').exists()).toBe(true)
-    expect(wrapper.find('.pdm-release-create-form').exists()).toBe(false)
 
     await wrapper.setProps({ releasePackages: [] })
-    expect(wrapper.findAll('.pdm-bom-release-strip-actions button').map(button => button.text())).toEqual(['刷新', '导入', '源数据', '发布记录', '导出', '库存推荐', '按U9校正', '保存BOM', '发起发布'])
+    expect(releaseStrip.find('button[aria-label="查看发布历史"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('limits standard and non-standard BOM publishing without restricting electrical publishing', async () => {
@@ -2376,7 +2371,7 @@ describe('BomManager', () => {
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
 
     expect(wrapper.findAll('thead th').map(header => header.text())).toEqual([
-      '', '', '序号', '物料分类', '易损件', '关键', '单位', '物料编码', '物料名称', '上级物料编码', '型号', '发布版本', '备注信息', '品牌', '材质', '表面处理', '重量', '单套数量', '发布  总/源', '图纸附件', '信息', '资料状态',
+      '', '', '序号', '物料分类', '易损件', '关键', '单位', '物料编码', '物料名称', '上级物料编码', '型号', '发布版本', '备注信息', '品牌', '材质', '表面处理', '重量', '单套数量', '发布  总/源', '图纸附件', '状态',
     ])
   })
 
@@ -2540,7 +2535,7 @@ describe('BomManager', () => {
     expect(nonStandardTab).toBeDefined()
     await nonStandardTab!.trigger('click')
     expect(wrapper.text()).not.toContain('缺少物料编码')
-    expect(wrapper.get('.pdm-bom-data-status').text()).toBe('已完善')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toBe('—')
     expect(wrapper.findAll('thead th').map(header => header.text())).toContain('图纸审批')
     expect(wrapper.get('.pdm-bom-drawing-review-status').text()).toBe('待发起')
     expect(wrapper.get('.pdm-bom-drawing-review-status').attributes('title')).toBe('当前工程图尚未发起审核')
@@ -2648,7 +2643,7 @@ describe('BomManager', () => {
     expect(dialog.text()).not.toContain('图档源物料编码')
     expect(dialog.text()).not.toContain('图档源品牌')
     expect(dialog.findAll('.pdm-bom-issue-comparison').map(item => item.get('.pdm-bom-issue-basis').text()))
-      .toEqual(['料品主档', '设计树图纸名称', '料品主档', '料品主档'])
+      .toEqual(['料品主档', '设计树图纸名称'])
   })
 
   it('confirms master model and brand independently, clears resolved warnings and retains quantity issues', async () => {
@@ -2886,8 +2881,8 @@ describe('BomManager', () => {
     expect(rows[0].find('.pdm-stocked-badge').exists()).toBe(false)
     expect(rows[0].classes()).not.toContain('is-reconciliation-issue')
     expect(rows[1].get('.pdm-bom-reconciliation-cell').text()).toContain('常备件')
-    expect(rows[1].get('.pdm-bom-reconciliation-cell').text()).toContain('物料编码等3项不一致')
-    expect(rows[1].get('.pdm-bom-reconciliation').attributes('title')).toBe('BOM维护值与最新图档源数据不一致：物料编码、型号、品牌。')
+    expect(rows[1].get('.pdm-bom-reconciliation-cell').text()).toContain('物料编码不一致')
+    expect(rows[1].get('.pdm-bom-reconciliation').attributes('title')).toBe('BOM维护值与最新图档源数据不一致：物料编码。')
     expect(rows[1].classes()).toContain('is-reconciliation-issue')
     expect(rows[2].get('.pdm-bom-reconciliation-cell').text()).toBe('写回失败')
     expect(rows[2].get('.pdm-bom-source').classes()).toContain('is-critical')
@@ -3218,7 +3213,7 @@ describe('BomManager', () => {
   })
 
   it('filters source data to pending items only', async () => {
-    const classified = { id: 'bom-classified', kind: 'Standard' as const, sequence: 1, drawingNumber: 'S-001', name: '已归类零件', quantity: 1, unit: '件', revision: 'W1', complete: true, source: 'Auto' as const, sourceDocumentId: 'document-1' }
+    const classified = { id: 'bom-classified', kind: 'Standard' as const, sequence: 1, drawingNumber: 'S-001', name: '已归类零件', specification: 'S-MODEL', quantity: 1, unit: '件', revision: 'W1', complete: true, source: 'Auto' as const, sourceDocumentId: 'document-1' }
     const pending = { id: 'bom-pending', kind: 'Unclassified' as const, sequence: 2, drawingNumber: 'P-001', name: '待分类零件', quantity: 1, unit: '件', revision: 'W1', complete: false, source: 'Auto' as const, sourceDocumentId: 'document-2', pendingClassification: true }
     const wrapper = mount(BomManager, {
       props: {
@@ -3294,7 +3289,7 @@ describe('BomManager', () => {
     expect(wrapper.get('.pdm-bom-comparison-summary').text()).toContain('全部 1')
     expect(wrapper.get('.pdm-bom-comparison-summary').text()).toContain('已发布 0')
     expect(wrapper.get('.pdm-bom-table tbody tr').classes()).not.toContain('is-release-unchanged')
-    expect(wrapper.get('.pdm-bom-data-status').attributes('title')).toContain('其他项目已发布')
+    expect(wrapper.findAll('.pdm-bom-reconciliation[title]').some(status => status.attributes('title')?.includes('其他项目已发布'))).toBe(true)
     const restore = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '恢复发布')!
     expect(restore.attributes('disabled')).toBeUndefined()
     await restore.trigger('click')
@@ -3410,7 +3405,7 @@ describe('BomManager', () => {
     const wrapper = mount(BomManager, {
       props: {
         standard: [{
-          id: 'bom-status', kind: 'Standard', sequence: 1, drawingNumber: 'S-001', name: '标准件', quantity: 1, unit: '件', revision: 'W1', complete: true,
+          id: 'bom-status', kind: 'Standard', sequence: 1, drawingNumber: 'S-001', name: '标准件', specification: 'S-MODEL', quantity: 1, unit: '件', revision: 'W1', complete: true,
           source: 'Auto', sourceDocumentId: 'document-1', reconciliationStatus: 'ClassificationChanged', reconciliationNote: '图档源数据分类由非标件变更为标准件，已自动迁移。',
         }],
         nonStandard: [], electrical: [], declarations: [], pending: false, editable: true,
@@ -3510,7 +3505,7 @@ describe('BomManager', () => {
     const wrapper = mount(BomManager, {
       props: {
         standard: [{
-          id: 'bom-classified', kind: 'Standard', sequence: 1, drawingNumber: 'S-001', name: '已归类零件', quantity: 1, unit: '件', revision: 'W1', complete: true,
+          id: 'bom-classified', kind: 'Standard', sequence: 1, drawingNumber: 'S-001', name: '已归类零件', specification: 'S-MODEL', quantity: 1, unit: '件', revision: 'W1', complete: true,
           source: 'Auto', sourceDocumentId: 'document-1', manuallyOverridden: true, reconciliationStatus: 'ManualOverrideMismatch',
           reconciliationNote: '已由admin恢复图档属性；BOM分类与排序保持不变，仍与图档源数据不一致：物料分类。',
         }],
@@ -3593,9 +3588,7 @@ describe('BomManager', () => {
       ['pdm-bom-model-cell'],
       ['pdm-bom-standard-files-cell'],
       ['pdm-bom-reconciliation-cell'],
-      ['pdm-bom-data-status-cell', 'is-complete'],
     ])
-    expect(rows[0].get('.pdm-bom-data-status').classes()).toContain('is-complete')
     expect(rows[1].classes()).not.toContain('is-bom-classification-mismatch')
     expect(rows[1].get('.pdm-bom-reconciliation-cell').text()).toBe('—')
     expect(rows[1].find('.pdm-bom-source').exists()).toBe(false)
@@ -3697,10 +3690,10 @@ describe('BomManager', () => {
     const wrapper = mount(BomManager, {
       props: {
         sourceData: [
-          { id: 'classified', kind: 'Unclassified', sequence: 1, drawingNumber: 'S-001', name: '已归类零件', quantity: 1, unit: '件', revision: 'W1', complete: false, source: 'Auto', sourceDocumentId: 'document-1', pendingClassification: true },
+          { id: 'classified', kind: 'Unclassified', sequence: 1, drawingNumber: 'S-001', name: '已归类零件', specification: 'S-MODEL', quantity: 1, unit: '件', revision: 'W1', complete: false, source: 'Auto', sourceDocumentId: 'document-1', pendingClassification: true },
           { id: 'pending', kind: 'Unclassified', sequence: 2, drawingNumber: 'P-001', name: '待分类零件', quantity: 1, unit: '件', revision: 'W1', complete: false, source: 'Auto', sourceDocumentId: 'document-2', pendingClassification: true },
         ],
-        standard: [{ id: 'classified', kind: 'Standard', sequence: 1, drawingNumber: 'S-001', name: '已归类零件', quantity: 1, unit: '件', revision: 'W1', complete: true, source: 'Auto', sourceDocumentId: 'document-1' }],
+        standard: [{ id: 'classified', kind: 'Standard', sequence: 1, drawingNumber: 'S-001', name: '已归类零件', specification: 'S-MODEL', quantity: 1, unit: '件', revision: 'W1', complete: true, source: 'Auto', sourceDocumentId: 'document-1' }],
         nonStandard: [],
         unclassified: [{ id: 'pending', kind: 'Unclassified', sequence: 1, drawingNumber: 'P-001', name: '待分类零件', quantity: 1, unit: '件', revision: 'W1', complete: false, source: 'Auto', sourceDocumentId: 'document-2', pendingClassification: true }],
         electrical: [], declarations: [], pending: false, editable: true,
@@ -4889,11 +4882,11 @@ describe('BomManager', () => {
     })
 
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
-    expect(wrapper.get('.pdm-bom-data-status').text()).toBe('缺少型号')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toBe('缺少型号')
     await wrapper.findAll('button[role="tab"]')[2].trigger('click')
-    expect(wrapper.get('.pdm-bom-data-status').text()).toBe('缺少材质')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toBe('缺少材质')
     await wrapper.findAll('button[role="tab"]')[3].trigger('click')
-    expect(wrapper.get('.pdm-bom-data-status').text()).toBe('已完善')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toBe('—')
     expect(wrapper.find('input[aria-label="物料完整"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('完整状态')
   })
@@ -4994,8 +4987,8 @@ describe('BomManager', () => {
 
     expect(materialApi.resolveBomMaterialCodes).toHaveBeenCalledWith('project-1', ['standard-drawing'], 'token')
     expect(wrapper.get('button[aria-label="编辑物料编码"]').text()).toBe('01020000512')
-    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-data-status').text()).toContain('待人工维护')
-    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-data-status').attributes('title')).toContain('型号与料品主档不一致')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toContain('型号')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation').attributes('title')).toContain('型号与料品主档不一致')
     expect(wrapper.emitted('materialCodeChanged')).toBeUndefined()
   })
 
@@ -5022,8 +5015,8 @@ describe('BomManager', () => {
     await flushPromises()
 
     expect(wrapper.get('button[aria-label="编辑物料编码"]').text()).toBe('01020000089')
-    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-data-status').text()).toContain('待人工维护：图档品牌缺失')
-    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-data-status').attributes('title')).toContain('图档品牌缺失')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toContain('缺少品牌')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation').attributes('title')).toContain('主档有品牌')
     expect(wrapper.text()).toMatch(/未保存 \d+ 条物料/)
   })
 
@@ -5127,10 +5120,10 @@ describe('BomManager', () => {
     })
 
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
-    expect(wrapper.get('.pdm-bom-data-status').text()).toBe('已完善')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toBe('—')
     expect((wrapper.get('select[aria-label="选择BOM版本"]').element as HTMLSelectElement).value).toBe('current')
     await wrapper.get('select[aria-label="选择BOM版本"]').setValue('standard-released')
-    expect(wrapper.get('.pdm-bom-data-status').text()).toBe('缺少品牌')
+    expect(wrapper.get('tr:not(.is-quick-entry) .pdm-bom-reconciliation-cell').text()).toBe('缺少品牌')
     expect(wrapper.text()).not.toContain('默认显示PLM最新正式发布版')
   })
 
@@ -5836,4 +5829,23 @@ it('保存重复物料后，迟到的料品匹配不得重新留下未保存修�
   expect(wrapper.emitted('dirtyChange')!.at(-1)).toEqual([false])
   expect(wrapper.text()).not.toContain('迟到名称')
   wrapper.unmount()
+})
+
+it.each([
+  [['drawingNumber', 'dataStatus'], ['dataStatus', 'drawingNumber', 'issue'], ['状态', '物料编码']],
+  [['drawingNumber', 'issue'], ['drawingNumber', 'issue', 'dataStatus'], ['物料编码', '状态']],
+  [['drawingNumber', 'issue', 'dataStatus'], ['dataStatus', 'drawingNumber', 'issue'], ['状态', '物料编码']],
+  [['drawingNumber'], ['dataStatus', 'drawingNumber', 'issue'], ['物料编码']],
+] as const)('restores legacy BOM status column settings %j', async (visible, order, expected) => {
+  const key = 'upton-pdm:bom-columns:bom-status-migration:Standard'
+  window.localStorage.setItem(key, JSON.stringify({ visible, order, standardFiles: true }))
+  const wrapper = mount(BomManager, {
+    props: { standard: [], nonStandard: [], electrical: [], pending: false, declarations: [],
+      requestedBomKind: 'Standard', username: 'bom-status-migration' },
+  })
+  await flushPromises()
+  const headers = wrapper.findAll('.pdm-bom-table thead th').map(header => header.text()).filter(label => label !== '' && label !== '序号')
+  expect(headers).toEqual(expected)
+  wrapper.unmount()
+  window.localStorage.removeItem(key)
 })

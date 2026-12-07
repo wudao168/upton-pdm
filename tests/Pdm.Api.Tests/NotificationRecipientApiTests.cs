@@ -13,8 +13,8 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed partial class NotificationRecipientApiTests
 {
-    private static string Token(string actor) => new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("upton-pdm", "upton-pdm-clients",
-        [new(ClaimTypes.Name, actor), new(ClaimTypes.Role, "Administrator")], expires: DateTime.UtcNow.AddMinutes(10),
+    private static string Token(string actor, UserRole role = UserRole.Administrator) => new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("upton-pdm", "upton-pdm-clients",
+        [new(ClaimTypes.Name, actor), new(ClaimTypes.Role, role.ToString())], expires: DateTime.UtcNow.AddMinutes(10),
         signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")), SecurityAlgorithms.HmacSha256)));
 
     [Fact]
@@ -108,5 +108,51 @@ public sealed partial class NotificationRecipientApiTests
         client.DefaultRequestHeaders.Authorization = new("Bearer", Token("business-recipient"));
         Assert.Equal(2, (await client.GetFromJsonAsync<UserNotification[]>("/api/notifications/mine"))!.Length);
         Assert.Contains((await client.GetFromJsonAsync<JsonElement[]>("/api/material-code/applications?status=Pending"))!, item => item.GetProperty("id").GetGuid() == application.Id);
+    }
+
+    [Fact]
+    public async Task GlobalInboxReadsAssignedValidationTaskWithoutProjectTabPermission()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        const string actor = "work-hours-inbox-engineer";
+        const string taskRoute = "/api/validation-plan-approval-tasks/mine";
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var project = Assert.Single(await repository.ListProjectsAsync(default));
+        await ApiTestAuthorization.CreateUserAsync(repository,
+            new(Guid.NewGuid(), actor, "机械工程师", "unused", UserRole.Engineer, true, RoleCode: actor, CompanyId: project.OrganizationId), default);
+        var role = new AuthorizationTemplate(actor, "待办测试工程师", "", [new(PermissionCodes.ProjectView, ["company"]), new(AuthorizationActions.BusinessNotifications, ["company"])])
+            { RoleCode = actor };
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [.. settings.Templates, role] }, settings.Revision, default);
+
+        async Task<Guid> CreatePendingApproval(string assignee, bool quality)
+        {
+            using var scope = factory.Services.CreateScope();
+            var services = scope.ServiceProvider;
+            var service = quality ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
+            var plans = quality ? services.GetRequiredKeyedService<IValidationPlanRepository>("quality") : services.GetRequiredService<IValidationPlanRepository>();
+            var plan = await service.SavePlanAsync(project.Id, new(null, null, [new(null, "验证待办", null, null, null, null, null, null, 1)]), "admin", UserRole.Administrator, default);
+            var task = new ValidationPlanApprovalTask(Guid.NewGuid(), plan.Id, 1, ApprovalStage.Approval, "审核", assignee, null, null, null, DateTimeOffset.UtcNow, null);
+            await plans.SubmitAsync(plan.Id, plan.RowVersion, "qa", 1, [task], "admin", DateTimeOffset.UtcNow, default);
+            return task.Id;
+        }
+
+        var assigned = await CreatePendingApproval(actor, quality: false);
+        await CreatePendingApproval("admin", quality: true);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(taskRoute)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token(actor, UserRole.Engineer));
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/work-hours?from=2026-11-01&to=2026-11-30")).StatusCode);
+        var task = Assert.Single((await client.GetFromJsonAsync<JsonElement[]>(taskRoute))!);
+        Assert.Equal(assigned, task.GetProperty("id").GetGuid());
+        Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>("/api/approval-tasks/mine"))!);
+        Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>("/api/quality/validation-plan-approval-tasks/mine"))!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{project.Id}/validation-plan")).StatusCode);
+        var decision = await client.PostAsJsonAsync($"/api/validation-plan-approval-tasks/{assigned}/decision", new { decision = 0, comment = "通过" });
+        Assert.Equal(HttpStatusCode.Forbidden, decision.StatusCode);
+
+        var revoked = role with { Grants = role.Grants.Where(grant => grant.Permission != AuthorizationActions.BusinessNotifications).ToArray() };
+        await repository.SaveAuthorizationSettingsAsync(settings with { Templates = settings.Templates.Select(template => template.Key == role.Key ? revoked : template).ToArray() }, settings.Revision, default);
+        Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>(taskRoute))!);
     }
 }

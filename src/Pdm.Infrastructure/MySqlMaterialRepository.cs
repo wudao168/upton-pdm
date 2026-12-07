@@ -9,6 +9,7 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class MySqlMaterialRepository : IMaterialRepository
 {
+    private const int MaterialLookupBatchSize = 500;
     private const string BomHeaderMaterialLinksSql = """
         SELECT material_id AS MaterialId,project_id AS ProjectId,bom_kind AS Kind FROM project_bom_header
         UNION SELECT mother_material_id,project_id,bom_kind FROM bom_version WHERE mother_material_id IS NOT NULL AND bom_kind IN ('Standard','NonStandard','Electrical')
@@ -176,6 +177,20 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return await FindMaterialAsync(connection, null, materialId, cancellationToken);
     }
 
+    public async Task<IReadOnlyDictionary<Guid, PdmMaterial>> FindMaterialsByIdsAsync(IReadOnlyCollection<Guid> materialIds, CancellationToken cancellationToken)
+    {
+        var materials = new Dictionary<Guid, PdmMaterial>();
+        if (materialIds.Count == 0) return materials;
+        await using var connection = await OpenAsync(cancellationToken);
+        foreach (var ids in materialIds.Distinct().Chunk(MaterialLookupBatchSize))
+        {
+            var rows = await connection.QueryAsync<MaterialRow>(new CommandDefinition(
+                MaterialSelect + " WHERE id IN @Ids", new { Ids = ids }, cancellationToken: cancellationToken));
+            foreach (var row in rows) materials.Add(row.Id, MapMaterial(row));
+        }
+        return materials;
+    }
+
     public async Task<PdmMaterial?> FindMaterialByCodeAsync(string materialCode, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -274,6 +289,20 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         var row = await connection.QuerySingleOrDefaultAsync<MaterialAttachmentRow>(new CommandDefinition(
             MaterialAttachmentSelect + " WHERE id=@AttachmentId", new { AttachmentId = attachmentId }, cancellationToken: cancellationToken));
         return row is null ? null : MapMaterialAttachment(row);
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, MaterialAttachment>> FindMaterialAttachmentsByIdsAsync(IReadOnlyCollection<Guid> attachmentIds, CancellationToken cancellationToken)
+    {
+        var attachments = new Dictionary<Guid, MaterialAttachment>();
+        if (attachmentIds.Count == 0) return attachments;
+        await using var connection = await OpenAsync(cancellationToken);
+        foreach (var ids in attachmentIds.Distinct().Chunk(MaterialLookupBatchSize))
+        {
+            var rows = await connection.QueryAsync<MaterialAttachmentRow>(new CommandDefinition(
+                MaterialAttachmentSelect + " WHERE id IN @Ids", new { Ids = ids }, cancellationToken: cancellationToken));
+            foreach (var row in rows) attachments.Add(row.Id, MapMaterialAttachment(row));
+        }
+        return attachments;
     }
 
     public async Task<MaterialAttachment> CreateMaterialAttachmentAsync(MaterialAttachment attachment, CancellationToken cancellationToken)

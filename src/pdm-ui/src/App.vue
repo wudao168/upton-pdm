@@ -46,7 +46,6 @@ const ProjectInformation = defineAsyncComponent(() => import('./components/Proje
 const MaterialManagement = defineAsyncComponent(() => import('./components/MaterialManagement.vue'))
 const StandardLibrary = defineAsyncComponent(() => import('./components/StandardLibrary.vue'))
 const StockedMaterials = defineAsyncComponent(() => import('./components/StockedMaterials.vue'))
-const StandardStructureLibrary = defineAsyncComponent(() => import('./components/StandardStructureLibrary.vue'))
 const MyTasks = defineAsyncComponent(() => import('./components/MyTasks.vue'))
 const PreviewWorkspace = defineAsyncComponent(() => import('./components/PreviewWorkspace.vue'))
 const ProgramTemplateLibrary = defineAsyncComponent(() => import('./components/ProgramTemplateLibrary.vue'))
@@ -129,7 +128,6 @@ const projectNavigationTabs = [
 ] satisfies Array<{ key: NavKey; label: string }>
 const standardNavigationTabs = computed(() => [
   { key: 'standard-library' as const, label: '标准物料' },
-  { key: 'standard-structure' as const, label: '标准结构' },
   { key: 'stocked-materials' as const, label: '常备件' },
 ].filter(tab => canNavigate(tab.key)))
 const lastProjectNavigation = ref<NavKey>('project-reports')
@@ -940,14 +938,19 @@ type ProjectNavigationRequest = { projectId: string; tab: ProjectTab } | Version
 const supportedProjectTabs: ProjectTab[] = ['overview', 'information', 'project-plan', 'opl', 'summary', 'budget', 'files', 'validation-plan', 'documents', 'bom', 'release', 'procurement', 'records']
 let pendingProjectNavigation: ProjectNavigationRequest | null = null
 let projectNavigationInProgress = false
-let openedFromHomepage = (window.performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'navigate'
+const startupNavigation = window.performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
+const legacyStartupNavigation = startupNavigation ? undefined : window.performance.navigation
+let restoreRememberedView = startupNavigation
+  ? startupNavigation.type === 'reload' || startupNavigation.type === 'back_forward'
+  : !!legacyStartupNavigation && (legacyStartupNavigation.type === legacyStartupNavigation.TYPE_RELOAD
+    || legacyStartupNavigation.type === legacyStartupNavigation.TYPE_BACK_FORWARD)
 let initializedNavigationContext = ''
 let navigationRevision = 0
 let projectSwitchPromise: Promise<boolean> | null = null
 
 function initializeWindowNavigation() {
   initializedNavigationContext = navigationContextKey.value
-  openedFromHomepage = false
+  restoreRememberedView = true
 }
 
 async function openProjectCenter() {
@@ -1062,7 +1065,7 @@ watch([workspace.authenticated, workspace.ready, navigationContextKey], ([authen
   if (initializedNavigationContext !== context
     && !(validReleaseLink && !releaseLinkOpened)
     && !pendingProjectNavigation && !projectNavigationInProgress) {
-    const remembered = openedFromHomepage ? null : readWindowNavigation()
+    const remembered = restoreRememberedView ? readWindowNavigation() : null
     if (ready || remembered && independentViews.has(remembered)) {
       initializeWindowNavigation()
       if (remembered && remembered !== defaultView) {
@@ -1653,9 +1656,6 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         </div>
         <div v-if="visitedViews.has('stocked-materials')" v-show="activeView === 'stocked-materials'" class="pdm-navigation-page" data-navigation-page="stocked-materials">
           <StockedMaterials :key="workspace.activeCompanyId.value" :token="workspace.getAccessToken()" :active="activeView === 'stocked-materials'" :can-manage="workspace.hasPermission('stock.manage')" />
-        </div>
-        <div v-if="visitedViews.has('standard-structure')" v-show="activeView === 'standard-structure'" data-navigation-page="standard-structure" class="pdm-navigation-page">
-          <StandardStructureLibrary :token="workspace.getAccessToken()" :projects="workspace.projects.value" :can-reference="workspace.hasPermission('bom.mechanical.edit')" :active="activeView === 'standard-structure'" />
         </div>
         <div v-if="canManageSystem && visitedViews.has('admin')" v-show="activeView === 'admin'" class="pdm-navigation-page" data-navigation-page="admin">
         <div v-if="adminSettingsPending" role="status">正在读取系统设置…</div>

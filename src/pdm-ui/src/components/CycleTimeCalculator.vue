@@ -315,7 +315,7 @@ onBeforeUnmount(() => {
         <div class="section-bar"><h2>项目信息 <span class="en">/ Project Details</span></h2></div>
         <div class="form-grid project-fields">
           <label class="field">
-            <span>项目号 <span class="en">/ Project No.</span></span>
+            <span class="field-label">项目号 <span class="en">Project No.</span></span>
             <ElAutocomplete
               :id="idFor('pNumber')"
               :model-value="config.project.number"
@@ -328,9 +328,9 @@ onBeforeUnmount(() => {
               <template #default="{ item }">{{ item.code }} · {{ item.name }}</template>
             </ElAutocomplete>
           </label>
-          <label class="field"><span>项目名称 <span class="en">/ Project Name</span></span><input :id="idFor('pName')" v-model="config.project.name" :readonly="Boolean(config.project.projectId)" maxlength="240" @input="saveDraft()"></label>
+          <label class="field"><span class="field-label">项目名称 <span class="en">Project Name</span></span><input :id="idFor('pName')" v-model="config.project.name" :readonly="Boolean(config.project.projectId)" maxlength="240" @input="saveDraft()"></label>
           <label class="field">
-            <span>客户名称 <span class="en">/ Customer</span></span>
+            <span class="field-label">客户名称 <span class="en">Customer</span></span>
             <ElAutocomplete
               :id="idFor('pCustomer')"
               :model-value="config.project.customer"
@@ -345,9 +345,9 @@ onBeforeUnmount(() => {
               <template #default="{ item }">{{ item.name }} · {{ item.code }}</template>
             </ElAutocomplete>
           </label>
-          <label class="field"><span>方案人员 <span class="en">/ Prepared by</span></span><input :id="idFor('pAuthor')" :value="author" readonly></label>
-          <label class="field"><span>产品名称 <span class="en">/ Product Name</span></span><input :id="idFor('pProductName')" v-model="config.project.productName" maxlength="240" @input="saveDraft()"></label>
-          <label class="field project-note"><span>备注信息 <span class="en">/ Remarks</span></span><textarea :id="idFor('pNotes')" v-model="config.project.notes" rows="2" placeholder="填写动作条件、测量依据或方案假设 / Add timing conditions or assumptions" @input="saveDraft()"></textarea></label>
+          <label class="field"><span class="field-label">方案人员 <span class="en">Prepared by</span></span><input :id="idFor('pAuthor')" :value="author" readonly></label>
+          <label class="field"><span class="field-label">产品名称 <span class="en">Product Name</span></span><input :id="idFor('pProductName')" v-model="config.project.productName" maxlength="240" @input="saveDraft()"></label>
+          <label class="field project-note"><span class="field-label">备注信息 <span class="en">Remarks</span></span><textarea :id="idFor('pNotes')" v-model="config.project.notes" rows="2" placeholder="填写动作条件、测量依据或方案假设 / Add timing conditions or assumptions" @input="saveDraft()"></textarea></label>
         </div>
       </section>
 

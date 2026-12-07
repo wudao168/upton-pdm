@@ -10,7 +10,8 @@ public static class PurchaseAnalysisPermissions
 
     internal static IEnumerable<PermissionDefinition> Definitions()
     {
-        yield return Define(View, "查看采购分析", "project", "view", false, [], new FunctionRoute("POST", "/api/purchase-analysis/query"));
+        yield return Define(View, "查看采购分析", "project", "view", false, [],
+            new FunctionRoute("POST", "/api/purchase-analysis/query") { ReadOnlyPost = true });
         yield return Define(Cost, "查看采购价格与金额", "project", "view", true, [View]);
         yield return Define(Export, "导出采购分析", "project", "export", true, [View], new FunctionRoute("POST", "/api/purchase-analysis/export"));
         yield return Define(Synchronize, "同步采购分析数据", "company", "edit", true, [View], new FunctionRoute("POST", "/api/purchase-analysis/synchronize"));

@@ -47,7 +47,7 @@ let historyRequest: AbortController | undefined
 let disposed = false
 
 function blankCalculator(id = calculatorHome): CalculatorTab {
-  return { id, title: '', fallbackTitle: '节拍计算器', copied: false }
+  return { id, title: '', fallbackTitle: '方案1', copied: false }
 }
 
 function calculatorId() {
@@ -58,9 +58,21 @@ function boundedTitle(value: unknown) {
   return typeof value === 'string' ? value.trim().slice(0, titleLimit) : ''
 }
 
+function nextSchemeTitle(tabs: readonly CalculatorTab[]) {
+  const occupied = new Set(tabs.flatMap(tab => tab.copied ? [calculatorTitle(tab)] : [calculatorTitle(tab), tab.fallbackTitle]))
+  let number = 1
+  while (occupied.has(`方案${number}`)) number++
+  return `方案${number}`
+}
+
+function restoredFallbackTitle(value: unknown, tabs: readonly CalculatorTab[]) {
+  const title = boundedTitle(value)
+  if (!title || title === '节拍计算器') return nextSchemeTitle(tabs)
+  return title.replace(/^方案 ([1-9]\d*)$/, '方案$1')
+}
+
 function restoreTabs(scope: string) {
   const tabs: CalculatorTab[] = []
-  let selected = ''
   try {
     const raw = localStorage.getItem(schemeStorageKey(scope, tabStorageSuffix))
     const stored = raw ? JSON.parse(raw) : null
@@ -74,20 +86,18 @@ function restoreTabs(scope: string) {
           id: tab.id,
           title: boundedTitle(tab.title),
           customTitle: boundedTitle(tab.customTitle),
-          fallbackTitle: boundedTitle(tab.fallbackTitle) || `方案 ${tabs.length + 1}`,
+          fallbackTitle: restoredFallbackTitle(tab.fallbackTitle, tabs),
           copied: tab.copied === true,
         })
       }
     }
     if (!tabs.length) tabs.push(blankCalculator(calculatorId()))
-    if (tabs.some(tab => tab.id === stored?.selected) || (stored?.selected === historyPane && props.canViewHistory)) selected = stored.selected
   } catch { if (!tabs.length) tabs.push(blankCalculator()) }
-  return { tabs, selected: selected || tabs[0].id }
+  return tabs
 }
 
-const initialWorkspace = restoreTabs(props.scope)
-const calculators = shallowRef(initialWorkspace.tabs)
-const activePane = ref(initialWorkspace.selected)
+const calculators = shallowRef(restoreTabs(props.scope))
+const activePane = ref(calculators.value[0].id)
 const visiblePanes = computed(() => props.canViewHistory
   ? [queryTab, ...calculators.value]
   : calculators.value)
@@ -98,7 +108,7 @@ function persistTabs() {
       .map(({ id, title, customTitle, fallbackTitle, copied }) => ({ id, title, customTitle, fallbackTitle, copied }))
     const primary = calculators.value.find(tab => tab.id === calculatorHome)
     localStorage.setItem(schemeStorageKey(props.scope, tabStorageSuffix), JSON.stringify({
-      tabs, primaryTitle: primary?.customTitle, primaryClosed: !primary, selected: activePane.value,
+      tabs, primaryTitle: primary?.customTitle, primaryClosed: !primary,
     }))
   } catch { /* Local tab preferences are optional. */ }
 }
@@ -170,10 +180,9 @@ function setCalculatorHandle(id: string, value: Element | ComponentPublicInstanc
 
 function addCalculator({ initialScheme, initialRecord, title = '', copied = false }: Partial<CalculatorTab> = {}) {
   const id = calculatorId()
-  const occupied = new Set(calculators.value.map(tab => tab.fallbackTitle))
-  let number = 2
-  while (occupied.has(`方案 ${number}`)) number++
-  calculators.value = [...calculators.value, { id, fallbackTitle: `方案 ${number}`, title: boundedTitle(title), copied, initialScheme, initialRecord }]
+  const name = boundedTitle(title)
+  const fallbackTitle = ((copied || initialRecord) && name) || nextSchemeTitle(calculators.value)
+  calculators.value = [...calculators.value, { id, fallbackTitle, title: name, copied, initialScheme, initialRecord }]
   activePane.value = id
 }
 
@@ -256,19 +265,18 @@ watch(() => props.scope, scope => {
   cancelHistoryOpen()
   handles.clear()
   historyRevision.value = 0
-  const restored = restoreTabs(scope)
-  calculators.value = restored.tabs
-  activePane.value = restored.selected
+  calculators.value = restoreTabs(scope)
+  activePane.value = calculators.value[0].id
 })
 watch([() => props.token, () => props.scope], () => {
   cancelHistoryOpen()
   void authorize()
 }, { immediate: true })
-watch([() => props.active, () => props.canViewHistory, activePane], ([active, canViewHistory, pane]) => {
-  if (!canViewHistory && pane === historyPane) activePane.value = calculators.value[0].id
+watch([() => props.active, () => props.canViewHistory, activePane], ([active, canViewHistory, pane], [wasActive]) => {
+  if ((active && !wasActive) || (!canViewHistory && pane === historyPane)) activePane.value = calculators.value[0].id
   if (!active || !canViewHistory || pane !== historyPane) cancelHistoryOpen()
 })
-watch([calculators, activePane], persistTabs)
+watch(calculators, persistTabs)
 onBeforeUnmount(() => {
   disposed = true
   request?.abort()

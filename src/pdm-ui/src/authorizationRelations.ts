@@ -59,6 +59,8 @@ const groups: RelationGroup[] = [
 const labels = new Map(groups.flatMap(group => [...group.options, ...(group.advanced ?? [])])
   .map(option => [option.key, option.summary ?? option.label] as const))
 const folderPermissions = new Set(['folder.view', 'folder.download', 'folder.upload', 'folder.edit', 'folder.manage'])
+export const isApplicationBudgetPermission = (code: string) => ['project.application.budget.view', 'project.application.budget.edit'].includes(code)
+const companyDivisionManager = 'company-division-manager'
 
 export const isNamedCompanyScope = (key: string) => key.startsWith('company:')
 
@@ -70,9 +72,12 @@ export function authorizationRelationLabel(key: string, permissionScope: string 
 export function authorizationRelationGroups(permission: { code: string; scope?: string }, available: Record<string, string>,
   positions: ProjectPositionDefinition[], saved: string[], editableCompanyScope?: string | null): RelationGroup[] {
   if (permission.scope !== 'project') {
-    return [{ title: '授权范围', options: available.company ? [
-      { key: 'company', label: '授权公司内', description: '在已授予该角色的公司范围内适用。' },
-    ] : [] }]
+    const options: RelationOption[] = []
+    if (available.company) options.push({ key: 'company', label: '授权公司内', description: '在已授予该角色的公司范围内适用。' })
+    if (isApplicationBudgetPermission(permission.code) && available[companyDivisionManager]) {
+      options.push({ key: companyDivisionManager, label: available[companyDivisionManager], description: '本人是当前公司有效事业部的负责人或协同负责人时适用。' })
+    }
+    return [{ title: '授权范围', options }]
   }
 
   const namedCompanies = Object.entries(available)
@@ -109,7 +114,7 @@ export function authorizationRelationGroups(permission: { code: string; scope?: 
     })
   }
   const known = new Set([...labels.keys(), ...custom.map(position => position.key)])
-  const additional = Object.entries(available).filter(([key]) => !known.has(key) && !isNamedCompanyScope(key))
+  const additional = Object.entries(available).filter(([key]) => key !== companyDivisionManager && !known.has(key) && !isNamedCompanyScope(key))
   if (additional.length) {
     extra.push({ title: '其他关系', secondary: true,
       options: additional.map(([key, label]) => ({ key, label, description: '' })) })

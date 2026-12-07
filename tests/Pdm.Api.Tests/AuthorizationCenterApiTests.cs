@@ -299,11 +299,7 @@ public sealed class AuthorizationCenterApiTests
         Login(client, "role-owner", "Administrator");
 
         var original = await repo.GetAuthorizationSettingsAsync(default);
-        Assert.All(original.Templates, role =>
-        {
-            Assert.NotNull(role.RoleCode);
-            Assert.Contains(role.Grants, grant => grant.Permission == PermissionCodes.DingTalkSelfBind && grant.Scopes.Contains("company"));
-        });
+        Assert.All(original.Templates.Where(role => role.AutomaticRelationship is null), role => Assert.NotNull(role.RoleCode));
         var custom = Template("drawing-reader", PermissionCodes.RoleSettingsView) with { Name = "图档查阅员" };
         var optedOut = Template("opted-out") with { Grants = [new(PermissionCodes.DingTalkSelfBind, [])], ProjectAssignable = true };
         async Task<AuthorizationSettings> Save(AuthorizationSettings settings)
@@ -345,5 +341,106 @@ public sealed class AuthorizationCenterApiTests
         Assert.True(unassigned.IsSuccessStatusCode, await unassigned.Content.ReadAsStringAsync());
         await Save(removed);
         Assert.DoesNotContain((await repo.GetRolePermissionDirectoryAsync(default)).Roles, role => role.Role == code);
+    }
+
+    [Fact]
+    public async Task AdministratorCanRemoveLegacyBudgetRoleAndAssignBudgetPermissionsInOneSave()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var original = await repository.GetAuthorizationSettingsAsync(default);
+        var legacy = new AuthorizationTemplate("project-application-budget-division-manager", "立项预算 · 事业部负责人", "",
+            [new(PermissionCodes.ProjectApplicationBudgetView, [AuthorizationActions.CompanyDivisionManager]),
+                new(PermissionCodes.ProjectApplicationBudgetEdit, [AuthorizationActions.CompanyDivisionManager])])
+        {
+            AutomaticRelationship = AuthorizationActions.CompanyDivisionManager
+        };
+        var protectedRole = legacy with { Key = "other-automatic", Name = "其他自动关系" };
+        var saved = await repository.SaveAuthorizationSettingsAsync(original with
+        {
+            Templates = [.. original.Templates, legacy, protectedRole]
+        }, original.Revision, default);
+        var planning = Assert.Single(saved.Templates, role => role.RoleCode == nameof(UserRole.PlanningManager));
+        var grant = legacy.Grants.Select(current => current with { Scopes = ["company"] });
+        var next = saved with
+        {
+            Templates = saved.Templates.Where(role => role.Key != legacy.Key).Select(role => role.Key == planning.Key
+                ? role with { Grants = [.. role.Grants, .. grant] }
+                : role).ToArray()
+        };
+
+        Login(client, "engineer");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/authorization-center", next)).StatusCode);
+        Login(client, "admin", nameof(UserRole.Administrator));
+        var response = await client.GetFromJsonAsync<JsonElement>("/api/authorization-center");
+        var removable = response.GetProperty("removableLegacyRoleKeys").EnumerateArray().Select(key => key.GetString()).ToArray();
+        Assert.Contains(legacy.Key, removable);
+        Assert.DoesNotContain(protectedRole.Key, removable);
+        var invalid = await client.PutAsJsonAsync("/api/authorization-center", next with
+        {
+            Templates = next.Templates.Where(role => role.Key != protectedRole.Key).ToArray()
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        var committed = await client.PutAsJsonAsync("/api/authorization-center", next);
+        Assert.True(committed.IsSuccessStatusCode, await committed.Content.ReadAsStringAsync());
+        var actual = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.Equal(saved.Revision + 1, actual.Revision);
+        Assert.DoesNotContain(actual.Templates, role => role.Key == legacy.Key);
+        Assert.Contains(actual.Templates, role => role.Key == protectedRole.Key && role.AutomaticRelationship == protectedRole.AutomaticRelationship);
+        Assert.Same(actual, AuthorizationMigration.EnableProjectApplicationBudgetDefaults(actual));
+        var admin = (await repository.FindUserAsync("admin", default))!;
+        var company = admin.CompanyId!.Value;
+        var directory = await repository.GetOrganizationDirectoryAsync(default);
+        var planner = new UserAccount(Guid.NewGuid(), "planner-budget", "计划预算测试", "unused", UserRole.PlanningManager, true, CompanyId: company);
+        Assert.True(AuthorizationPolicy.ProjectApplicationBudget(actual, planner, company, directory).Edit);
+        Assert.True(AuthorizationPolicy.ProjectApplicationBudget(actual, admin, company, directory).Edit);
+    }
+
+    [Fact]
+    public async Task RoleCategoriesUseEditableDefaultsAndSurviveLegacyPermissionSaves()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        const string path = "/api/authorization-center";
+        Login(client, "admin", nameof(UserRole.Administrator));
+        var original = await repository.GetAuthorizationSettingsAsync(default);
+        var response = await client.GetFromJsonAsync<JsonElement>(path);
+        var loaded = response.GetProperty("settings").Deserialize<AuthorizationSettings>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(new[] { "管理", "营销", "财务", "事业部", "生产", "采购", "质量" }, loaded.RoleCategories!.Select(item => item.Name));
+        Assert.Null((await repository.GetAuthorizationSettingsAsync(default)).RoleCategories);
+        var planner = loaded.Templates.Single(role => role.RoleCode == nameof(UserRole.PlanningManager));
+        var custom = new AuthorizationRoleCategory("custom-planning", " 计划管理 ");
+        var changed = loaded with
+        {
+            RoleCategories = [custom],
+            Templates = loaded.Templates.Select(role => role.Key == planner.Key ? role with { CategoryId = custom.Id } : role).ToArray()
+        };
+
+        var duplicate = await client.PutAsJsonAsync(path, changed with { RoleCategories = [custom, new("duplicate", "计划管理")] });
+        Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+        var dangling = await client.PutAsJsonAsync(path, changed with { RoleCategories = [] });
+        Assert.Equal(HttpStatusCode.BadRequest, dangling.StatusCode);
+        Assert.Equal(original.Revision, (await repository.GetAuthorizationSettingsAsync(default)).Revision);
+        var committed = await client.PutAsJsonAsync(path, changed);
+        Assert.True(committed.IsSuccessStatusCode, await committed.Content.ReadAsStringAsync());
+        var saved = (await committed.Content.ReadFromJsonAsync<AuthorizationSettings>())!;
+        Assert.Equal(custom with { Name = "计划管理" }, Assert.Single(saved.RoleCategories!));
+
+        var legacy = saved with { RoleCategories = null, Templates = saved.Templates.Select(role => role with { CategoryId = null }).ToArray() };
+        var legacyResponse = await client.PutAsJsonAsync(path, legacy);
+        Assert.True(legacyResponse.IsSuccessStatusCode, await legacyResponse.Content.ReadAsStringAsync());
+        var preserved = (await legacyResponse.Content.ReadFromJsonAsync<AuthorizationSettings>())!;
+        Assert.Equal(saved.RoleCategories, preserved.RoleCategories);
+        Assert.Equal(custom.Id, preserved.Templates.Single(role => role.Key == planner.Key).CategoryId);
+
+        var cleared = await client.PutAsJsonAsync(path, preserved with { RoleCategories = [], Templates = legacy.Templates });
+        Assert.True(cleared.IsSuccessStatusCode, await cleared.Content.ReadAsStringAsync());
+        var refreshed = await client.GetFromJsonAsync<JsonElement>(path);
+        Assert.Equal(0, refreshed.GetProperty("settings").GetProperty("roleCategories").GetArrayLength());
+        var actual = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.Equal(original.Assignments, actual.Assignments);
+        Assert.Equal(original.Templates.Select(role => role.Key), actual.Templates.Select(role => role.Key));
     }
 }

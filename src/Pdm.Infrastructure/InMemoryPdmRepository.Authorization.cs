@@ -21,6 +21,12 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableCycleTimeSchemeDefaults(unified);
             unified = AuthorizationMigration.EnableCycleTimeSchemeDeleteDefaults(unified);
             unified = AuthorizationMigration.EnableProductionFlowControlDefaults(unified);
+            unified = AuthorizationMigration.EnableProductionStatusViewDefaults(unified);
+            unified = AuthorizationMigration.EnableProductionCenterViewDefaults(unified);
+            unified = AuthorizationMigration.EnableSparePartPriceViewDefaults(unified);
+            unified = AuthorizationMigration.EnableProjectDingTalkBindingDefaults(unified);
+            unified = AuthorizationMigration.EnableProjectApplicationBudgetDefaults(unified);
+            unified = AuthorizationMigration.EnableProjectReportingDefaults(unified);
             SyncAuthorizationRoles(migrated, unified);
             return authorizationSettings = unified;
         }
@@ -47,7 +53,13 @@ public sealed partial class InMemoryPdmRepository
                 CycleTimeSchemeDefaultsApplied = authorizationSettings.CycleTimeSchemeDefaultsApplied,
                 CycleTimeSchemeDeleteDefaultsApplied = authorizationSettings.CycleTimeSchemeDeleteDefaultsApplied,
                 BomEntryOptionsDefaultsApplied = authorizationSettings.BomEntryOptionsDefaultsApplied,
-                ProductionFlowControlDefaultsApplied = authorizationSettings.ProductionFlowControlDefaultsApplied
+                ProductionFlowControlDefaultsApplied = authorizationSettings.ProductionFlowControlDefaultsApplied,
+                ProductionStatusViewDefaultsApplied = authorizationSettings.ProductionStatusViewDefaultsApplied,
+                ProductionCenterViewDefaultsApplied = authorizationSettings.ProductionCenterViewDefaultsApplied,
+                SparePartPriceViewDefaultsApplied = authorizationSettings.SparePartPriceViewDefaultsApplied,
+                ProjectDingTalkBindingDefaultsApplied = authorizationSettings.ProjectDingTalkBindingDefaultsApplied,
+                ProjectApplicationBudgetDefaultsApplied = authorizationSettings.ProjectApplicationBudgetDefaultsApplied,
+                ProjectReportingDefaultsApplied = authorizationSettings.ProjectReportingDefaultsApplied
             };
             if (updateRoles) SyncAuthorizationRoles(authorizationSettings, next);
             authorizationSettings = next;
@@ -57,7 +69,7 @@ public sealed partial class InMemoryPdmRepository
 
     private void SyncAuthorizationRoles(AuthorizationSettings previous, AuthorizationSettings next)
     {
-        var codes = next.Templates.Select(t => t.RoleCode!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var codes = next.Templates.Select(t => t.RoleCode).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var removed = previous.Templates.Select(t => t.RoleCode).OfType<string>()
             .Where(code => !codes.Contains(code) && roleDefinitions.ContainsKey(code)).ToArray();
         foreach (var code in removed)

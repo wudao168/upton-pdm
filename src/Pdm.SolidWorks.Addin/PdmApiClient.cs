@@ -17,6 +17,8 @@ internal sealed partial class PdmApiClient : IDisposable
 {
     private readonly HttpClient httpClient;
     private readonly HttpClient controlledOpenHttpClient;
+    private readonly WorkspaceStorageFingerprintReader workspaceStorageReader = new WorkspaceStorageFingerprintReader();
+    private int alternateReadViewRecorded;
     private readonly JavaScriptSerializer serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
     private int authenticationExpiredRaised;
     private System.Threading.Timer loginHeartbeat;
@@ -992,6 +994,10 @@ internal sealed partial class PdmApiClient : IDisposable
     {
         var path = ManagedCadPaths.Resolve(stagingDirectory, file.RelativePath ?? file.FileName);
         var partialPath = ManagedCadPaths.TemporarySibling(path);
+        var expectedLength = file.NativeIsolation?.Length ?? file.FileLength;
+        var expectedHash = file.NativeIsolation?.Sha256 ?? file.Sha256;
+        var address = string.Concat("api/documents/", file.DocumentId, "/versions/", file.VersionId, "/file?download=false",
+            file.NativeIsolation == null ? "" : "&nativeIsolationSnapshotId=" + file.NativeIsolation.ReferenceSnapshotId);
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         try
         {
@@ -1002,9 +1008,11 @@ internal sealed partial class PdmApiClient : IDisposable
                 headersDeadline.CancelAfter(TimeSpan.FromSeconds(60));
                 try
                 {
-                    using var response = await controlledOpenHttpClient.GetAsync(
-                        string.Concat("api/documents/", file.DocumentId, "/versions/", file.VersionId, "/file?download=false",
-                            file.NativeIsolation == null ? "" : "&nativeIsolationSnapshotId=" + file.NativeIsolation.ReferenceSnapshotId),
+                    using var request = new HttpRequestMessage(HttpMethod.Get, address);
+                    var requestId = Guid.NewGuid().ToString("N");
+                    request.Headers.Add("X-PDM-Request-ID", requestId);
+                    if (attempt > 1) request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
+                    using var response = await controlledOpenHttpClient.SendAsync(request,
                         HttpCompletionOption.ResponseHeadersRead, headersDeadline.Token).ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode)
                     {
@@ -1016,31 +1024,46 @@ internal sealed partial class PdmApiClient : IDisposable
 
                     using var transferDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     transferDeadline.CancelAfter(TimeSpan.FromMinutes(10));
-                    using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
-                    using var output = new FileStream(partialPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 256 * 1024, true);
-                    await input.CopyToAsync(output, 256 * 1024, transferDeadline.Token).ConfigureAwait(false);
+                    // Trace both representations on retry without adding a second hash to healthy downloads.
+                    var receivedHash = await CopyControlledDownloadAsync(response.Content, partialPath, attempt > 1, transferDeadline.Token).ConfigureAwait(false);
                     transferDeadline.Token.ThrowIfCancellationRequested();
+                    var actualLength = new FileInfo(partialPath).Length;
+                    var actualHash = actualLength == expectedLength ? ComputeFileSha256(partialPath) : null;
+                    if (actualLength != expectedLength || !string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (actualLength == expectedLength && await TryPublishVerifiedWorkspaceReadViewAsync(
+                            file, partialPath, path, expectedLength, expectedHash, transferDeadline.Token).ConfigureAwait(false))
+                            return path;
+
+                        PluginDiagnosticLog.Record("工作区下载校验",
+                            $"图档={file.FileName}；版本={file.VersionId}；快照={file.NativeIsolation?.ReferenceSnapshotId}；请求={requestId}；" +
+                            $"期望字节={expectedLength}；实际字节={actualLength}；响应声明字节={response.Content.Headers.ContentLength}；" +
+                            $"响应编码={string.Join(",", response.Content.Headers.ContentEncoding)}；期望SHA-256={expectedHash}；" +
+                            $"响应流SHA-256={receivedHash ?? "未计算"}；" +
+                            $"实际SHA-256={actualHash ?? "长度不符，未计算"}");
+                        var mismatch = new InvalidDataException(string.Concat(file.FileName, "的长度或SHA-256校验失败。"));
+                        if (receivedHash != null && string.Equals(receivedHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidOperationException("图档“" + file.FileName
+                                + "”已从PLM完整下载，但本机写入后读回的内容发生变化。原工作区文件已保留，请联系管理员核对工作区的文件安全策略。", mismatch);
+                        }
+                        throw mismatch;
+                    }
                     break;
                 }
                 catch (Exception error) when (!cancellationToken.IsCancellationRequested && (error is OperationCanceledException
-                    || error is TimeoutException || error is HttpRequestException || error is ServiceUnavailableException))
+                    || error is TimeoutException || error is HttpRequestException || error is ServiceUnavailableException || error is InvalidDataException))
                 {
                     var reason = error is OperationCanceledException || error is TimeoutException ? "服务器响应超时"
-                        : error is ServiceUnavailableException ? "PLM服务暂不可用" : "PLM连接中断";
+                        : error is ServiceUnavailableException ? "PLM服务暂不可用"
+                        : error is InvalidDataException ? "文件完整性校验失败" : "PLM连接中断";
                     if (attempt == 3)
-                        throw new InvalidOperationException("准备工作区时，图档“" + file.FileName + "”下载失败。"
-                            + reason + "，已重试两次。请检查PLM服务及网络后重新打开。", error);
+                        throw new InvalidOperationException("准备工作区时，图档“" + file.FileName + "”下载失败。" + reason
+                            + "，已按原版本重试两次，未更新工作区。请检查PLM服务及网络后重新打开。", error);
                     if (File.Exists(partialPath)) File.Delete(partialPath);
                     PluginDiagnosticLog.Record("工作区下载重试", file.FileName + "；" + reason + "；第" + attempt + "次重试");
                     await Task.Delay(TimeSpan.FromSeconds(attempt), cancellationToken).ConfigureAwait(false);
                 }
-            }
-
-            var info = new FileInfo(partialPath);
-            if (info.Length != (file.NativeIsolation?.Length ?? file.FileLength)
-                || !string.Equals(ComputeFileSha256(partialPath), file.NativeIsolation?.Sha256 ?? file.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException(string.Concat(file.FileName, "的长度或SHA-256校验失败。"));
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -1058,6 +1081,64 @@ internal sealed partial class PdmApiClient : IDisposable
             if (File.Exists(partialPath)) File.Delete(partialPath);
             throw;
         }
+    }
+
+    private async Task<bool> TryPublishVerifiedWorkspaceReadViewAsync(ControlledOpenFileDto file,
+        string partialPath, string path, long expectedLength, string expectedHash, CancellationToken token)
+    {
+        using var staged = new FileStream(partialPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var identity = ArchiveFileFingerprint.HeldFileIdentity(staged);
+        if (!await workspaceStorageReader.MatchesAsync(partialPath, identity, expectedLength, expectedHash, token).ConfigureAwait(false)) return false;
+
+        // This handle disallows writes throughout verification and promotion. The
+        // name after promotion must still denote that same verified file object.
+        token.ThrowIfCancellationRequested();
+        File.Move(partialPath, path);
+        try
+        {
+            using var destination = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!string.Equals(identity, ArchiveFileFingerprint.HeldFileIdentity(destination), StringComparison.Ordinal))
+                throw new IOException("已校验图档在工作区就位时发生变化，未打开图档：" + file.FileName);
+            var readView = ArchiveFileFingerprint.ReadHeldFile(destination, token, out _);
+            var snapshot = file.NativeIsolation?.ReferenceSnapshotId ?? (file.IsNativeIsolated ? file.VersionId : Guid.Empty);
+            if (!PdmDocumentIdentityStore.TryWriteVersionBinding(path, file.DocumentId, null, file.VersionId, file.Revision,
+                file.Sha256, file.FileLength, workspaceCopy: true, resolvedHash: readView, isolationSnapshot: snapshot))
+                throw new IOException("未能保存已校验工作区副本的版本记录：" + file.FileName);
+            if (Interlocked.Exchange(ref alternateReadViewRecorded, 1) == 0)
+                PluginDiagnosticLog.Record("工作区存储校验", "已核对同一文件的存储字节与 SolidWorks 读取视图，并绑定正式版本。");
+            return true;
+        }
+        catch
+        {
+            using var current = File.Exists(path) ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete) : null;
+            if (current != null && string.Equals(identity, ArchiveFileFingerprint.HeldFileIdentity(current), StringComparison.Ordinal))
+                File.Delete(path);
+            throw;
+        }
+    }
+
+    private static async Task<string> CopyControlledDownloadAsync(HttpContent content, string partialPath, bool traceReceivedHash, CancellationToken token)
+    {
+        const int bufferSize = 256 * 1024;
+        Stream responseStream;
+        try { responseStream = await content.ReadAsStreamAsync().ConfigureAwait(false); }
+        catch (IOException error) { throw new HttpRequestException("PLM文件响应体无法读取。", error); }
+        using var input = responseStream;
+        using var output = new FileStream(partialPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize, true);
+        using var receivedHash = traceReceivedHash ? SHA256.Create() : null;
+        var buffer = new byte[bufferSize];
+        while (true)
+        {
+            int read;
+            try { read = await input.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false); }
+            catch (IOException error) { throw new HttpRequestException("PLM文件响应体读取中断。", error); }
+            if (read == 0) break;
+            receivedHash?.TransformBlock(buffer, 0, read, buffer, 0);
+            await output.WriteAsync(buffer, 0, read, token).ConfigureAwait(false);
+        }
+        if (receivedHash == null) return null;
+        receivedHash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        return BitConverter.ToString(receivedHash.Hash).Replace("-", string.Empty);
     }
 
     private static string BuildVersionCopyFileName(string fileName, string revision, Guid versionId)
@@ -1098,6 +1179,7 @@ internal sealed partial class PdmApiClient : IDisposable
         httpClient.DefaultRequestHeaders.Authorization = null;
         controlledOpenHttpClient.DefaultRequestHeaders.Authorization = null;
         controlledOpenHttpClient.Dispose();
+        workspaceStorageReader.Dispose();
         httpClient.Dispose();
     }
 

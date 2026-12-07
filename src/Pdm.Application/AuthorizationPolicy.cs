@@ -58,14 +58,21 @@ public static class AuthorizationPolicy
                 var suffix = $"（{number}）";
                 name = template.Name[..Math.Min(template.Name.Length, 80 - suffix.Length)] + suffix;
             }
-            templates.Add(template with { Name = name, RoleCode = template.RoleCode ?? $"custom-{Guid.NewGuid():N}" });
+            templates.Add(template with
+            {
+                Name = name,
+                RoleCode = template.AutomaticRelationship is null ? template.RoleCode ?? $"custom-{Guid.NewGuid():N}" : null
+            });
         }
         return settings with { Templates = templates, RolesUnified = true };
     }
 
+    public static bool IsRetirableBuiltInRole(string? roleCode) =>
+        string.Equals(roleCode, "DrawingReviewer", StringComparison.OrdinalIgnoreCase);
+
     public static void CheckRoleDeletion(AuthorizationSettings previous, AuthorizationSettings next, string roleCode, bool isSystem, bool hasMembers)
     {
-        if (isSystem) throw new PdmRuleException("系统预置角色不能删除。");
+        if (isSystem && !IsRetirableBuiltInRole(roleCode)) throw new PdmRuleException("系统预置角色不能删除。");
         if (hasMembers) throw new PdmConflictException("该角色仍分配给用户，请先在用户设置中调整角色。");
         var keys = previous.Templates.Where(t => Same(t.RoleCode, roleCode)).Select(t => t.Key).ToHashSet();
         if (next.Assignments.Any(a => keys.Contains(a.TemplateKey)))
@@ -105,14 +112,13 @@ public static class AuthorizationPolicy
     public static IReadOnlySet<string> PotentialPermissions(AuthorizationSettings settings, UserAccount user, Guid? companyId)
     {
         if (!user.IsActive) return new HashSet<string>();
-        var explicitKeys = settings.Assignments.Where(a => Same(a.Username, user.Username) && a.CompanyId == companyId).Select(a => a.TemplateKey).ToHashSet();
-        var codes = settings.Templates.Where(t => t.IsActive && (t.RoleCode is not null && user.EffectiveRoleCodes.Contains(t.RoleCode, StringComparer.OrdinalIgnoreCase) || explicitKeys.Contains(t.Key)))
-            .SelectMany(t => t.Grants).Where(g => g.Scopes.Any(scope =>
-                !AuthorizationActions.TryGetCompanyScope(scope, out var target) || target == companyId))
-            .Select(g => g.Permission).ToHashSet(StringComparer.Ordinal);
+        var codes = PotentialPermissionCodes(settings, user.EffectiveRoleCodes, user.Username, companyId);
+        var companyCodes = CompanyPermissionCodes(settings, user, companyId, divisionManager: false);
+        var canViewSomeProjects = codes.Contains(PermissionCodes.ProjectView);
         // 旧聚合权限只作接口兼容查询；不反向展开成已撤销的细粒度操作。
         foreach (var definition in RolePermissionCatalog.Permissions.Where(p => p.LegacyPermission is not null && codes.Contains(p.Code))) codes.Add(definition.LegacyPermission!);
-        codes.RemoveWhere(code => RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == code) is { Scope: not "project" } && !GlobalAllows(settings, user, companyId, code));
+        codes.RemoveWhere(code => RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == code) is { Scope: not "project" }
+            && !IncludesPermission(companyCodes, code, code == AuthorizationActions.ProjectReporting && canViewSomeProjects));
         codes.Add(ProjectCenterPermissions.SchemaMarker);
         return codes;
     }
@@ -120,14 +126,66 @@ public static class AuthorizationPolicy
     public static bool GlobalAllows(AuthorizationSettings settings, UserAccount user, Guid? companyId, string permission)
     {
         if (!user.IsActive) return false;
-        var codes = settings.Templates.Where(t => t.IsActive && (t.RoleCode is not null && user.EffectiveRoleCodes.Contains(t.RoleCode, StringComparer.OrdinalIgnoreCase)
-            || settings.Assignments.Any(a => a.TemplateKey == t.Key && Same(a.Username, user.Username) && a.CompanyId == companyId && a.Scope == "company")))
-            .SelectMany(t => t.Grants).Where(g => g.Scopes.Any(scope => scope == "company"
-                || AuthorizationActions.TryGetCompanyScope(scope, out var target) && target == companyId)).Select(g => g.Permission).ToHashSet();
+        var companyCodes = CompanyPermissionCodes(settings, user, companyId, divisionManager: false);
+        var canViewSomeProjects = permission == AuthorizationActions.ProjectReporting
+            && PotentialPermissionCodes(settings, user.EffectiveRoleCodes, user.Username, companyId).Contains(PermissionCodes.ProjectView);
+        return IncludesPermission(companyCodes, permission, canViewSomeProjects);
+    }
+
+    private static HashSet<string> PotentialPermissionCodes(AuthorizationSettings settings, IReadOnlyList<string> roleCodes,
+        string? username, Guid? companyId)
+    {
+        var explicitKeys = settings.Assignments.Where(a => username is not null && Same(a.Username, username) && a.CompanyId == companyId)
+            .Select(a => a.TemplateKey).ToHashSet();
+        return settings.Templates.Where(t => t.IsActive && (t.RoleCode is not null && roleCodes.Contains(t.RoleCode, StringComparer.OrdinalIgnoreCase)
+                || explicitKeys.Contains(t.Key)))
+            .SelectMany(t => t.Grants).Where(g => g.Scopes.Any(scope =>
+                !AuthorizationActions.TryGetCompanyScope(scope, out var target) || target == companyId))
+            .Select(g => g.Permission).ToHashSet(StringComparer.Ordinal);
+    }
+
+    public static (bool View, bool Edit, bool DivisionManager) ProjectApplicationBudget(AuthorizationSettings settings, UserAccount user,
+        Guid companyId, OrganizationDirectory directory)
+    {
+        if (!user.IsActive) return default;
+        var divisionManager = IsCompanyDivisionManager(user, companyId, directory);
+        var codes = CompanyPermissionCodes(settings, user, companyId, divisionManager);
+        var view = IncludesPermission(codes, PermissionCodes.ProjectApplicationBudgetView);
+        return (view, view && IncludesPermission(codes, PermissionCodes.ProjectApplicationBudgetEdit), divisionManager);
+    }
+
+    private static bool IsCompanyDivisionManager(UserAccount user, Guid companyId, OrganizationDirectory directory)
+    {
+        if (user.CompanyId != companyId) return false;
+        var divisions = directory.Units.Where(unit => unit.IsActive && unit.OrganizationId == companyId
+            && unit.Kind == OrganizationUnitKind.BusinessDivision).Select(unit => unit.Id).ToHashSet();
+        return directory.Managers.Any(manager => divisions.Contains(manager.UnitId)
+            && (Same(manager.PrimaryManager, user.Username) || manager.CollaborativeManagers.Any(actor => Same(actor, user.Username))));
+    }
+
+    private static HashSet<string> CompanyPermissionCodes(AuthorizationSettings settings, UserAccount user, Guid? companyId,
+        bool divisionManager)
+    {
+        var codes = settings.Templates.Where(template => template.IsActive && (template.AutomaticRelationship is null
+                ? template.RoleCode is not null && user.EffectiveRoleCodes.Contains(template.RoleCode, StringComparer.OrdinalIgnoreCase)
+                    || settings.Assignments.Any(assignment => assignment.TemplateKey == template.Key && Same(assignment.Username, user.Username)
+                        && assignment.CompanyId == companyId && assignment.Scope == "company")
+                : divisionManager && template.AutomaticRelationship == AuthorizationActions.CompanyDivisionManager))
+            .SelectMany(template => template.Grants.Where(grant => template.AutomaticRelationship is null || PermissionCodes.IsProjectApplicationBudget(grant.Permission)))
+            .Where(grant => grant.Scopes.Any(scope => scope == "company"
+                || AuthorizationActions.TryGetCompanyScope(scope, out var target) && target == companyId
+                || scope == AuthorizationActions.CompanyDivisionManager && divisionManager && PermissionCodes.IsProjectApplicationBudget(grant.Permission)))
+            .Select(grant => grant.Permission).ToHashSet();
         foreach (var p in RolePermissionCatalog.Permissions.Where(p => p.LegacyPermission is not null && codes.Contains(p.Code))) codes.Add(p.LegacyPermission!);
+        return codes;
+    }
+
+    private static bool IncludesPermission(HashSet<string> codes, string permission, bool allowScopedProjectViewDependency = false)
+    {
         bool Allows(string code, HashSet<string> visiting)
         {
-            if (!codes.Contains(code) || !visiting.Add(code)) return false;
+            var configured = codes.Contains(code) || (allowScopedProjectViewDependency && code == PermissionCodes.ProjectView);
+            if (!configured || !visiting.Add(code)) return false;
             var definition = RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == code);
             var allowed = definition is not null && definition.Dependencies.All(d => Allows(d, visiting));
             visiting.Remove(code); return allowed;

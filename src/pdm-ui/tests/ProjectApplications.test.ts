@@ -5,6 +5,7 @@ import ProjectApplications from '../src/components/ProjectApplications.vue'
 import * as api from '../src/api'
 import type { ProjectApplication, ProjectApplicationDetail, ProjectApplicationView } from '../src/projectApplications'
 import { budgetCategories } from '../src/projectBudget'
+import ProjectApplicationBudget from '../src/components/ProjectApplicationBudget.vue'
 import ProjectApplicationSettlement from '../src/components/ProjectApplicationSettlement.vue'
 import QuantityInputNumber from '../src/components/QuantityInputNumber.vue'
 
@@ -14,11 +15,11 @@ vi.mock('../src/api', () => ({
 }))
 
 const app: ProjectApplication = { id: 'app-1', number: 'LX20261019-001', companyId: 'company', applicant: 'assistant', applicantName: '销售助理甲', status: '待审批', revision: 1,
-  data: { canViewBudget: true, input: { customerId: null, customerName: '新客户', projectName: '提前启动设备', orderDate: null, deliveryDate: '2026-12-30', salesUsername: 'sales', presalesUsernames: ['pre1', 'pre2'], remarks: '合同待签', isSpecial: true,
+  data: { canViewBudget: true, canEditBudget: true, requiresBudget: true, input: { customerId: null, customerName: '新客户', projectName: '提前启动设备', orderDate: null, deliveryDate: '2026-12-30', salesUsername: 'sales', presalesUsernames: ['pre1', 'pre2'], remarks: '合同待签', isSpecial: true,
     budgetAmounts: Object.fromEntries(budgetCategories.map(category => [category.key, 0])) },
     salesName: '销售甲', presalesPeople: [{ username: 'pre1', displayName: '售前甲' }, { username: 'pre2', displayName: '售前乙' }] },
   rowVersion: 1, createdAt: '2026-10-19T02:00:00Z', updatedAt: '2026-10-19T02:00:00Z', projectId: null, projectCode: null }
-const view: ProjectApplicationView = { canViewBudget: true, applications: [app], canApply: true, canApprove: true, people: [{ username: 'sales', displayName: '销售甲' }, { username: 'sales2', displayName: '销售乙' }, { username: 'pre3', displayName: '售前丙' }, ...app.data.presalesPeople],
+const view: ProjectApplicationView = { canViewBudget: true, canEditBudget: true, requiresBudget: true, applications: [app], canApply: true, canApprove: true, people: [{ username: 'sales', displayName: '销售甲' }, { username: 'sales2', displayName: '销售乙' }, { username: 'pre3', displayName: '售前丙' }, ...app.data.presalesPeople],
   customers: [{ id: 'customer-1', code: 'C001', name: '正式客户', isActive: true, sourceSystem: 'u9c' }],
   numberingOptions: { organizations: [], projectTypes: [{ code: 'P', name: '标准项目', isActive: true }], equipmentTypes: [{ code: 2, name: '设备', isActive: true }] } }
 const detail: ProjectApplicationDetail = { application: app, canEdit: true, canWithdraw: true, canApprove: true,
@@ -38,17 +39,84 @@ describe('立项申请', () => {
   it('无预算权限时隐藏录入及历史金额，仍可提交完整业务资料', async () => {
     const redacted = structuredClone(app)
     redacted.data.canViewBudget = false
+    redacted.data.canEditBudget = false
+    redacted.data.requiresBudget = false
     redacted.data.input.budgetAmounts = null
-    vi.mocked(api.readProjectApplications).mockResolvedValue({ ...view, canApprove: false, canViewBudget: false, applications: [redacted] })
+    vi.mocked(api.readProjectApplications).mockResolvedValue({ ...view, canApprove: false, canViewBudget: false, canEditBudget: false, requiresBudget: false, applications: [redacted] })
     vi.mocked(api.readProjectApplication).mockResolvedValue({ ...detail, application: redacted, history: [{ ...detail.history[0]!, data: redacted.data }] })
     const wrapper = render(); await flushPromises()
     await wrapper.findAll('button').find(x => x.text() === '查看详情')!.trigger('click'); await flushPromises()
     expect(wrapper.find('[aria-label="立项预算"]').exists()).toBe(false)
     await wrapper.findAll('button').find(x => x.text() === '修改申请')!.trigger('click'); await flushPromises()
-    expect(wrapper.text()).toContain('当前账号不展示预算金额')
+    expect(wrapper.text()).toContain('当前账号无立项预算查看权限')
     expect(wrapper.findAllComponents({ name: 'ProjectApplicationBudget' })).toHaveLength(0)
     await wrapper.findAll('button').find(x => x.text() === '保存修改并重新提交')!.trigger('click'); await flushPromises()
-    expect(api.saveProjectApplication).toHaveBeenCalledWith('app-1', expect.objectContaining({ submit: true, data: expect.objectContaining({ budgetAmounts: null }) }), 'token')
+    expect(api.saveProjectApplication).toHaveBeenCalledWith('app-1', expect.objectContaining({ submit: true }), 'token')
+    expect(vi.mocked(api.saveProjectApplication).mock.calls[0]![1].data).not.toHaveProperty('budgetAmounts')
+  })
+  it('预算查看授权在新建和修改界面只读，保存草稿或提交都省略预算金额', async () => {
+    const visible = structuredClone(app)
+    visible.status = '草稿'
+    Object.assign(visible.data, { canEditBudget: false, requiresBudget: false })
+    visible.data.input.budgetAmounts = { Standard: 232.5 }
+    vi.mocked(api.readProjectApplications).mockResolvedValue({ ...view, canEditBudget: false, requiresBudget: false, applications: [visible] })
+    vi.mocked(api.readProjectApplication).mockResolvedValue({ ...detail, application: visible, canApprove: false })
+    const wrapper = render(); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '新建申请')!.trigger('click')
+    expect(wrapper.findComponent(ProjectApplicationBudget).props('readonly')).toBe(true)
+    await wrapper.findAll('button').find(x => x.text() === '保存草稿')!.trigger('click'); await flushPromises()
+    expect(vi.mocked(api.saveProjectApplication).mock.calls[0]![1].data).not.toHaveProperty('budgetAmounts')
+    await wrapper.findAll('button').find(x => x.text() === '修改申请')!.trigger('click'); await flushPromises()
+    const budget = wrapper.findComponent(ProjectApplicationBudget)
+    expect(budget.props('readonly')).toBe(true)
+    expect(budget.get('.application-budget__total').text()).toContain('232.50')
+    await wrapper.findAll('button').find(x => x.text() === '提交申请')!.trigger('click'); await flushPromises()
+    expect(vi.mocked(api.saveProjectApplication).mock.calls[1]?.[1].data).not.toHaveProperty('budgetAmounts')
+    expect(visible.data.input.budgetAmounts).toEqual({ Standard: 232.5 })
+  })
+  it('可审批且只能查看预算时展示已存预算，批准不发送预算字段', async () => {
+    const visible = structuredClone(app)
+    Object.assign(visible.data, { canEditBudget: false, requiresBudget: false })
+    visible.data.input.budgetAmounts = { Standard: 198.25 }
+    vi.mocked(api.readProjectApplication).mockResolvedValue({ ...detail, application: visible })
+    vi.mocked(api.approveProjectApplication).mockResolvedValue({ ...visible, status: '已批准' })
+    const wrapper = render(); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '引用并审批')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '引用申请并编辑建项资料')!.trigger('click'); await flushPromises()
+    const budget = wrapper.findAllComponents(ProjectApplicationBudget).find(x => x.element.closest('.application-form'))!
+    expect(budget.props('readonly')).toBe(true)
+    expect(budget.get('.application-budget__total').text()).toContain('198.25')
+    wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'customer-1')
+    await wrapper.findAll('button').find(x => x.text() === '批准并创建主项目')!.trigger('click'); await flushPromises()
+    expect(api.approveProjectApplication).toHaveBeenCalledWith('app-1', expect.objectContaining({ customerId: 'customer-1' }), 'token')
+    expect(vi.mocked(api.approveProjectApplication).mock.calls[0]![1].projectData).not.toHaveProperty('budgetAmounts')
+  })
+  it('预算可编辑且未要求填齐时允许提交部分预算', async () => {
+    const editable = structuredClone(app)
+    editable.data.requiresBudget = false
+    editable.data.input.budgetAmounts = { Standard: 158.75 }
+    vi.mocked(api.readProjectApplication).mockResolvedValue({ ...detail, application: editable })
+    const wrapper = render(); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '引用并审批')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '修改申请')!.trigger('click'); await flushPromises()
+    expect(wrapper.findComponent(ProjectApplicationBudget).props('readonly')).toBe(false)
+    await wrapper.findAll('button').find(x => x.text() === '保存修改并重新提交')!.trigger('click'); await flushPromises()
+    expect(api.saveProjectApplication).toHaveBeenCalledWith('app-1', expect.objectContaining({ submit: true,
+      data: expect.objectContaining({ budgetAmounts: expect.objectContaining({ Standard: 158.75, MechanicalDesign: null }) }) }), 'token')
+  })
+  it('切换会话时关闭原预算表单并忽略上一会话正在读取的详情', async () => {
+    const wrapper = render(); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '新建申请')!.trigger('click')
+    expect(wrapper.findComponent(ProjectApplicationBudget).exists()).toBe(true)
+    let resolvePrevious!: (value: ProjectApplicationDetail) => void
+    vi.mocked(api.readProjectApplication).mockImplementationOnce(() => new Promise(resolve => { resolvePrevious = resolve }))
+    await wrapper.findAll('button').find(x => x.text() === '引用并审批')!.trigger('click')
+    vi.mocked(api.readProjectApplications).mockResolvedValue({ ...view, canViewBudget: false, canEditBudget: false, requiresBudget: false, applications: [] })
+    await wrapper.setProps({ token: 'new-token' })
+    resolvePrevious(detail)
+    await flushPromises()
+    expect(wrapper.findComponent(ProjectApplicationBudget).exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('原申请资料')
   })
   it('半填结算可存草稿并重新编辑，补齐后才允许提交且保留原快照', async () => {
     const draft = structuredClone(app)

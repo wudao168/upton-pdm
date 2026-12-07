@@ -33,6 +33,22 @@ const tree = computed(() => {
 })
 function message(reason: unknown, fallback: string) { return userErrorMessage(reason instanceof Error ? reason.message : fallback) }
 function releaseCovers() { for (const url of Object.values(coverUrls)) if (url.startsWith('blob:')) URL.revokeObjectURL(url); for (const key of Object.keys(coverUrls)) delete coverUrls[key] }
+async function loadCovers(items: StockedMaterialRow[], token: string, version: number) {
+  const covers = items.flatMap(row => row.coverImage ? [{ materialId: row.material.id, imageId: row.coverImage.id }] : [])
+  const maxConcurrent = 4
+  let next = 0
+  async function worker() {
+    while (version === loadVersion && next < covers.length) {
+      const { materialId, imageId } = covers[next++]!
+      try {
+        const url = await materialAttachmentObjectUrl(materialId, imageId, token, 120)
+        if (version === loadVersion) coverUrls[materialId] = url
+        else if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+      } catch { /* 封面失败不阻塞库存数据。 */ }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(maxConcurrent, covers.length) }, worker))
+}
 async function load() {
   const version = ++loadVersion; loading.value = true; error.value = ''
   try {
@@ -40,11 +56,7 @@ async function load() {
       listStockedMaterials({ categoryId: categoryId.value, query: query.value, brand: brand.value, page: page.value, pageSize: pageSize.value }, props.token)])
     if (version !== loadVersion) return
     categories.value = categoryRows; result.value = data; selected.value = []; table.value?.clearSelection(); releaseCovers()
-    await Promise.all(data.items.filter(row => row.coverImage).map(async row => {
-      try { const url = await materialAttachmentObjectUrl(row.material.id, row.coverImage!.id, props.token, 120)
-        if (version === loadVersion) coverUrls[row.material.id] = url; else if (url.startsWith('blob:')) URL.revokeObjectURL(url)
-      } catch { /* 封面失败不阻塞库存数据。 */ }
-    }))
+    void loadCovers(data.items, props.token, version)
   } catch (reason) { if (version === loadVersion) error.value = message(reason, '常备件列表加载失败，请重试。') }
   finally { if (version === loadVersion) loading.value = false }
 }

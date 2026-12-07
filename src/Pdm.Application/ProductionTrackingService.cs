@@ -349,17 +349,17 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
         await EnsureProjectAsync(project, ct);
     }
 
-    public async Task<IReadOnlyList<ProductionTrackingProject>> ListAsync(string actor, UserRole role, CancellationToken ct, bool selfOnly = false, bool externalOnly = false)
+    public async Task<IReadOnlyList<ProductionTrackingProject>> ListAsync(string actor, UserRole role, CancellationToken ct, bool selfOnly = false, bool externalOnly = false, bool executionOnly = false)
     {
-        if (selfOnly && externalOnly) throw new PdmRuleException("请分别查看自制追溯或外协追溯。");
-        var projects = await repository.ListProjectsForUserAsync(actor, role, ct);
+        var view = StatusPermission(selfOnly, externalOnly, executionOnly);
+        if (!await repository.HasUserPermissionAsync(actor, role, view, ct)
+            && (!AllowsLegacyStatus(view) || !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProductionStatusView, ct))) return [];
+        var projects = await repository.ListProjectNavigationForUserAsync(actor, role, ct);
         var result = new List<ProductionTrackingProject>();
-        foreach (var group in projects.Where(item => item.CanReadContent).Chunk(8))
+        foreach (var group in projects.Where(project => HasStatusPermission(project, view)).Chunk(8))
         {
             var batch = await Task.WhenAll(group.Select(async project =>
             {
-                if (!await repository.HasProjectContentReadAccessAsync(project.Id, actor, role, ct))
-                    return (ProductionTrackingProject?)null;
                 var releases = await repository.ListReleasePackagesAsync(project.Id, ct);
                 var releasesById = releases.ToDictionary(item => item.Id);
                 var packages = await EnsureProjectAsync(project, ct, releases);
@@ -369,7 +369,8 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
                     var state = record.State;
                     var projection = selfOnly ? ProductionTrackingRules.SelfProduction(state)
                         : externalOnly ? ProductionTrackingRules.ExternalProduction(state) : state;
-                    if (projection is null && selfOnly && ProductionTrackingRules.HasUnassignedDemand(state))
+                    if (projection is null && selfOnly && project.EffectiveProjectPermissions.Contains(PermissionCodes.ProductionStatusView)
+                        && ProductionTrackingRules.HasUnassignedDemand(state))
                         projection = state;
                     if (projection is null) continue;
                     summaries.Add(ProductionTrackingRules.Summary(projection) with
@@ -389,14 +390,65 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
         return result.OrderBy(item => item.Code, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    public async Task<ProductionTrackingRecord> FindAsync(Guid releasePackageId, string actor, UserRole role, CancellationToken ct)
+    private static string StatusPermission(bool selfOnly, bool externalOnly, bool executionOnly = false)
+    {
+        if (selfOnly && externalOnly || executionOnly && (selfOnly || externalOnly))
+            throw new PdmRuleException("请分别查看自制追溯、外协追溯或生产执行。");
+        if (executionOnly) return ProductionCenterPermissions.ExecutionView;
+        if (selfOnly) return ProductionCenterPermissions.SelfView;
+        if (externalOnly) return ProductionCenterPermissions.ExternalView;
+        return ProductionCenterPermissions.TrackingView;
+    }
+
+    private static bool AllowsLegacyStatus(string view) =>
+        view is ProductionCenterPermissions.TrackingView or ProductionCenterPermissions.SelfView or ProductionCenterPermissions.ExternalView;
+
+    private static bool HasStatusPermission(Project project, string view) =>
+        (TenantContext.CompanyId is not Guid company || project.OrganizationId == company)
+        && CanReadStatus(project.EffectiveProjectPermissions, view);
+
+    private static bool CanReadStatus(IReadOnlyCollection<string> permissions, string view) =>
+        permissions.Contains(view) || AllowsLegacyStatus(view) && permissions.Contains(PermissionCodes.ProductionStatusView);
+
+    private enum ReleaseReadAccess { ProjectContent, Status, StatusOrOperation }
+
+    private static readonly string[] OperationReadPermissions = [
+        PermissionCodes.ProductionAssign, PermissionCodes.ProductionSchedule, PermissionCodes.ProductionExecute,
+        PermissionCodes.ProductionInspect, PermissionCodes.ProductionIssue, PermissionCodes.ProductionFlowControl,
+        PermissionCodes.ProductionDrawingManage, ProductionMobilePermissions.Use
+    ];
+
+    public Task<ProductionTrackingRecord> FindAsync(Guid releasePackageId, string actor, UserRole role, CancellationToken ct) =>
+        ReadReleaseAsync(releasePackageId, actor, role, ReleaseReadAccess.ProjectContent, ct);
+
+    public Task<ProductionTrackingRecord> FindStatusAsync(Guid releasePackageId, string actor, UserRole role,
+        CancellationToken ct, bool selfOnly = false, bool externalOnly = false) =>
+        ReadReleaseAsync(releasePackageId, actor, role, ReleaseReadAccess.Status, ct, StatusPermission(selfOnly, externalOnly));
+
+    public Task<ProductionTrackingRecord> FindSharedReleaseAsync(Guid releasePackageId, string actor, UserRole role, CancellationToken ct) =>
+        ReadReleaseAsync(releasePackageId, actor, role, ReleaseReadAccess.StatusOrOperation, ct);
+
+    private async Task<ProductionTrackingRecord> ReadReleaseAsync(Guid releasePackageId, string actor, UserRole role, ReleaseReadAccess access, CancellationToken ct, string view = PermissionCodes.ProductionStatusView)
     {
         var package = await repository.FindReleasePackageAsync(releasePackageId, ct)
             ?? throw new PdmNotFoundException("发布包不存在。");
-        var project = await RequireProjectAsync(package.ProjectId, actor, role, ct);
+        var project = access == ReleaseReadAccess.ProjectContent
+            ? await RequireProjectAsync(package.ProjectId, actor, role, ct)
+            : await RequireReleaseReadAsync(package.ProjectId, actor, access, ct, view);
         await EnsureProjectAsync(project, ct);
         var record = await store.FindAsync(releasePackageId, ct);
         var result = await scanService.ApplyFlowAsync(record ?? throw new PdmNotFoundException("该发布包尚未纳入生产跟踪。"), ct);
+        if (access == ReleaseReadAccess.Status && !project.EffectiveProjectPermissions.Contains(PermissionCodes.ProductionStatusView))
+        {
+            var projected = view switch
+            {
+                ProductionCenterPermissions.ExternalView => ProductionTrackingRules.ExternalProduction(result.State),
+                ProductionCenterPermissions.SelfView => ProductionTrackingRules.SelfProduction(result.State),
+                _ => result.State
+            };
+            if (projected is null) throw new PdmNotFoundException("该发布包没有当前页签可查看的生产批次。");
+            result = result with { State = projected };
+        }
         var frozen = ProductionDrawingQuantities.FrozenItems(package);
         return result with { State = result.State with { Lines = result.State.Lines.Select(line =>
         {
@@ -404,6 +456,20 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
             return line with { DisplayRevision = source is null || !DrawingRevision.IsWork(line.Revision)
                 ? DrawingRevision.Display(line.Revision) : BomDrawingRevision.ForPackage(source, package) };
         }).ToArray() } };
+    }
+
+    private async Task<Project> RequireReleaseReadAsync(Guid projectId, string actor, ReleaseReadAccess access, CancellationToken ct, string view)
+    {
+        var context = await AuthorizationPolicy.CreateContextAsync(repository, projectId, actor, ct);
+        if (context is not null)
+        {
+            var settings = await repository.GetAuthorizationSettingsAsync(ct);
+            var permissions = AuthorizationPolicy.Decisions(settings, context).Where(decision => decision.Allowed).Select(decision => decision.Permission).ToHashSet();
+            if (CanReadStatus(permissions, view) || access == ReleaseReadAccess.StatusOrOperation
+                && permissions.Contains(PermissionCodes.ProjectContentView) && OperationReadPermissions.Any(permissions.Contains))
+                return context.Project with { EffectiveProjectPermissions = permissions.ToArray() };
+        }
+        throw new UnauthorizedAccessException("当前账号无权查看该项目的生产状态，请核对权限中心的授权范围。");
     }
 
     internal async Task<IReadOnlyList<ProductionTrackingRecord>> ProcurementAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
@@ -417,9 +483,10 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
     }
 
     public async Task<ProductionSupplierChoices> ExternalSupplierChoicesAsync(Guid releasePackageId,
-        string actor, UserRole role, CancellationToken ct)
+        string actor, UserRole role, CancellationToken ct, bool requireStatusView = false, bool externalOnly = false)
     {
-        var record = await FindAsync(releasePackageId, actor, role, ct);
+        var record = await ReadReleaseAsync(releasePackageId, actor, role,
+            requireStatusView ? ReleaseReadAccess.Status : ReleaseReadAccess.StatusOrOperation, ct, StatusPermission(false, externalOnly));
         return suppliers is null ? new(record.State.CompanyId, [], [])
             : await suppliers.TrackingChoicesAsync(record.State, ct);
     }
@@ -1253,7 +1320,8 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
     public async Task<(ProductionCapacityState Calendar, IReadOnlyList<ProductionCapacityUsage> Usage)> CapacityAsync(
         string actor, UserRole role, CancellationToken ct)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ProjectContentView, ct);
+        if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProductionCapacityManage, ct))
+            await RequirePermissionAsync(actor, role, ProductionCenterPermissions.CapacityView, ct);
         var companyId = TenantContext.CompanyId ?? throw new UnauthorizedAccessException("当前公司信息无效。");
         var calendar = await store.CapacityAsync(companyId, ct);
         var reservations = (await store.ListCompanyAsync(companyId, ct))
@@ -1315,9 +1383,9 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
         return results.DistinctBy(item => (item.ReleasePackageId, item.LineId, item.LotId)).ToArray();
     }
 
-    public async Task<ProductionScanContext> ActionsAsync(Guid id, string actor, UserRole role, CancellationToken ct)
+    public async Task<ProductionScanContext> ActionsAsync(Guid id, string actor, UserRole role, CancellationToken ct, bool sharedRelease = false)
     {
-        var record = await FindAsync(id, actor, role, ct);
+        var record = await ReadReleaseAsync(id, actor, role, sharedRelease ? ReleaseReadAccess.StatusOrOperation : ReleaseReadAccess.ProjectContent, ct);
         var context = await scanService.ActionsAsync(record.State, actor, role, ct);
         var others = (await ScanRecordsAsync(record.State.ProjectId, ct)).Where(state => state.ReleasePackageId != id).ToArray();
         return context with { RelatedDemands = record.State.Lines.SelectMany(line => others.SelectMany(state =>

@@ -17,10 +17,10 @@ const fields = [
   { key: 'projectFileRoot', label: '普通项目文件根目录' },
   { key: 'oplAttachmentRoot', label: 'OPL附件根目录' },
   { key: 'programTemplateRoot', label: '程序模板根目录' },
-  { key: 'uploadTempRoot', label: '上传暂存根目录' },
-  { key: 'browserCadArchiveRoot', label: '网页CAD存档任务目录' },
-  { key: 'conversionWorkRoot', label: '服务器本机转图工作目录' },
-  { key: 'clientLogRoot', label: '客户端集中日志目录' },
+  { key: 'uploadTempRoot', label: '上传暂存根目录', fixedRuntime: true },
+  { key: 'browserCadArchiveRoot', label: '网页CAD存档任务目录', fixedRuntime: true },
+  { key: 'conversionWorkRoot', label: '服务器本机转图工作目录', fixedRuntime: true },
+  { key: 'clientLogRoot', label: '客户端集中日志目录', fixedRuntime: true },
 ] as const
 const directoryFields = [...fields, { key: 'backupRoot', label: '备份目标根目录' }] as const
 const migrationFields = [
@@ -68,7 +68,7 @@ onMounted(load)
       <StorageDirectoryList label="集中存储目录">
         <tr v-for="field in directoryFields" :key="field.key">
           <th scope="row"><label :for="`${storageId}-${field.key}`">{{ field.label }}</label></th>
-          <td><input :id="`${storageId}-${field.key}`" v-model="draft[field.key]" :aria-label="field.label" :disabled="busy" class="pdm-table-input"></td>
+          <td><input :id="`${storageId}-${field.key}`" v-model="draft[field.key]" :aria-label="field.label" :readonly="view.settings.usesFixedRuntimeDirectories === true && 'fixedRuntime' in field" :disabled="busy" class="pdm-table-input"></td>
         </tr>
         <tr><th scope="row">当前数据库备份位置</th><td>{{ view.databaseBackupRoot || '待确认' }}</td></tr>
         <tr><th scope="row">文件备份位置</th><td>{{ view.filesBackupRoot || '待确认' }}</td></tr>

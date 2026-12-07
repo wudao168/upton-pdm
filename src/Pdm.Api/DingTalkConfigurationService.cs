@@ -12,7 +12,8 @@ public sealed record SaveDingTalkApplication(bool Enabled, string CorpId, string
 public sealed record SaveDingTalkBinding(Guid? GroupId, long ExpectedRowVersion);
 
 public sealed partial class DingTalkConfigurationService(IDingTalkConfigurationRepository configs, IPdmRepository projects,
-    IDataProtectionProvider protection, IOptions<DingTalkOplOptions> legacy, TimeProvider clock, DingTalkStreamStatusCache streamStatus, DingTalkProjectBindingCodes bindingCodes)
+    IDataProtectionProvider protection, IOptions<DingTalkOplOptions> legacy, TimeProvider clock, DingTalkStreamStatusCache streamStatus,
+    DingTalkProjectBindingCodes bindingCodes, CompanySessionService companySessions)
 {
     private readonly IDataProtector protector = protection.CreateProtector("Upton.Pdm.DingTalk.Configuration.v1");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -99,15 +100,25 @@ public sealed partial class DingTalkConfigurationService(IDingTalkConfigurationR
         if (value.Enabled && (value.CorpId.Length == 0 || value.AppKey.Length == 0 || value.AppSecret.Length == 0)) throw new PdmRuleException("启用前请填写CorpId、AppKey和AppSecret。");
         return await ApplicationViewAsync(await PersistAsync(value, input.ExpectedRowVersion, actor, "settings.dingtalk.save", ct), actor, role, ct);
     }
-    private async Task<(Guid RootId, bool CanManage)> ProjectAccessAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
+    private async Task<(Project Root, bool CanManage)> ProjectAccessAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
+        var company = TenantContext.CompanyId ?? throw new PdmRuleException("请先选择所属公司。");
         var project = await projects.FindProjectAsync(projectId, ct) ?? throw new PdmNotFoundException("项目不存在。");
-        if (!await projects.HasProjectContentReadAccessAsync(projectId, actor, role, ct)) throw new UnauthorizedAccessException("无权查看该项目的钉钉绑定。");
+        if (project.OrganizationId != company || !await projects.HasProjectContentReadAccessAsync(projectId, actor, role, ct))
+            throw new UnauthorizedAccessException("无权查看该项目的钉钉绑定。");
         var root = project.ParentProjectId is null ? project : await projects.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, ct) ?? throw new PdmNotFoundException("主项目不存在。");
-        if (!await projects.HasProjectContentReadAccessAsync(root.Id, actor, role, ct)) throw new UnauthorizedAccessException("无权查看该主项目。");
-        var manage = await AuthorizationPolicy.CanAsync(projects, root.Id, actor, "project.opl.manage", ct);
-        if (TenantContext.CompanyId is null) throw new PdmRuleException("请先选择所属公司。");
-        return (root.Id, manage);
+        if (root.OrganizationId != company || root.ParentProjectId is not null
+            || root.Id != project.Id && !await projects.HasProjectContentReadAccessAsync(root.Id, actor, role, ct))
+            throw new UnauthorizedAccessException("无权查看该主项目。");
+        var manage = await AuthorizationPolicy.CanAsync(projects, root.Id, actor, AuthorizationActions.ProjectDingTalkBindingManage, ct);
+        return (root, manage);
+    }
+
+    private async Task<Project> RequireProjectBindingManageAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
+    {
+        var access = await ProjectAccessAsync(projectId, actor, role, ct);
+        if (!access.CanManage) throw new UnauthorizedAccessException("当前账号无权管理该项目的钉钉群绑定，请核对权限中心配置。");
+        return access.Root;
     }
     private async Task<object> BindingViewAsync(DingTalkOplOptions value, Guid rootId, bool canManage, string actor, UserRole role, CancellationToken ct)
     {
@@ -115,25 +126,23 @@ public sealed partial class DingTalkConfigurationService(IDingTalkConfigurationR
         return new { rootProjectId = rootId, canManage, value.RowVersion, groupId = bound, groups = bound is null ? [] : await GroupsAsync(value, actor, role, ct, bound), entryUrl = bound is Guid groupId ? Entry(value, groupId) : "", enabled = value.Enabled, bindingMessage = bindingCodes.Message(value.CompanyId, rootId) };
     }
     public async Task<object> GetBindingAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
-    { var access = await ProjectAccessAsync(projectId, actor, role, ct); return await BindingViewAsync(await LoadAsync(TenantContext.CompanyId, ct), access.RootId, access.CanManage, actor, role, ct); }
+    { var access = await ProjectAccessAsync(projectId, actor, role, ct); return await BindingViewAsync(await LoadAsync(TenantContext.CompanyId, ct), access.Root.Id, access.CanManage, actor, role, ct); }
     public async Task<Guid> EntryGroupAsync(Guid projectId,string actor,UserRole role,CancellationToken ct)
     {
-        var access=await ProjectAccessAsync(projectId,actor,role,ct);
-        if(!access.CanManage) throw new UnauthorizedAccessException("仅项目经理或管理员可发送群入口。");
+        var root=await RequireProjectBindingManageAsync(projectId,actor,role,ct);
         var value=await LoadAsync(TenantContext.CompanyId,ct);
-        return value.Bindings.TryGetValue(access.RootId,out var id) ? id : throw new PdmRuleException("请先绑定项目群。");
+        return value.Bindings.TryGetValue(root.Id,out var id) ? id : throw new PdmRuleException("请先绑定项目群。");
     }
     public async Task<object> SaveBindingAsync(Guid projectId, SaveDingTalkBinding input, string actor, UserRole role, CancellationToken ct)
     {
-        var access = await ProjectAccessAsync(projectId, actor, role, ct);
-        if (!access.CanManage) throw new UnauthorizedAccessException("仅项目经理或管理员可绑定钉钉群。");
+        var root = await RequireProjectBindingManageAsync(projectId, actor, role, ct);
         var value = await LoadAsync(TenantContext.CompanyId, ct);
         if (input.GroupId is Guid id && (!value.Groups.TryGetValue(id, out var group) || string.IsNullOrWhiteSpace(group.OpenConversationId)))
             throw new PdmRuleException("请选择已发现的群；请先在钉钉群内@企业机器人发送“登记项目群”，再刷新列表。");
-        if (input.GroupId is Guid selected && value.Bindings.GetValueOrDefault(access.RootId) != selected)
+        if (input.GroupId is Guid selected && value.Bindings.GetValueOrDefault(root.Id) != selected)
         {
             var active = await ActiveRootIdsAsync(value, ct);
-            var occupied = BoundProjectIds(value, selected).Where(id => id != access.RootId && active.Contains(id)).ToArray();
+            var occupied = BoundProjectIds(value, selected).Where(id => id != root.Id && active.Contains(id)).ToArray();
             if (occupied.Length > 0)
             {
                 var known = (await projects.ListProjectsForUserAsync(actor, role, ct)).ToDictionary(project => project.Id);
@@ -141,11 +150,11 @@ public sealed partial class DingTalkConfigurationService(IDingTalkConfigurationR
                 throw new PdmRuleException($"该钉钉群已关联项目：{string.Join("、", labels)}，不能再次关联其他主项目。请先解除原项目的绑定。");
             }
         }
-        if (input.GroupId is Guid bound) value.Bindings[access.RootId] = bound; else value.Bindings.Remove(access.RootId);
-        value.Projects.Remove(access.RootId);
+        if (input.GroupId is Guid bound) value.Bindings[root.Id] = bound; else value.Bindings.Remove(root.Id);
+        value.Projects.Remove(root.Id);
         var saved = await PersistAsync(value, input.ExpectedRowVersion, actor, "project.dingtalk.bind", ct);
-        bindingCodes.Cancel(saved.CompanyId, access.RootId);
-        return await BindingViewAsync(saved, access.RootId, true, actor, role, ct);
+        bindingCodes.Cancel(saved.CompanyId, root.Id);
+        return await BindingViewAsync(saved, root.Id, true, actor, role, ct);
     }
     public async Task<IReadOnlyList<DingTalkOplOptions>> ListStreamConfigurationsAsync(CancellationToken ct)
     {

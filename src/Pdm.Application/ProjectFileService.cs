@@ -130,10 +130,42 @@ public sealed class ProjectFileService(
         if (file.DeletedAt is not null) throw new PdmConflictException("回收站文件需恢复后才能下载。");
         var version = versionId is Guid id ? await files.FindVersionAsync(fileId, id, cancellationToken) : file.CurrentVersion;
         if (version is null) throw new PdmNotFoundException("文件版本不存在。");
+        return await OpenContentAsync(file, version, actor, preview: false, cancellationToken);
+    }
+
+    public async Task<(ProjectFileDownload File, string ContentType)> OpenPreviewAsync(Guid projectId, Guid fileId, string actor, UserRole role, CancellationToken cancellationToken)
+    {
+        var file = await RequireFileAsync(projectId, fileId, actor, role, FolderAccess.View, cancellationToken);
+        if (file.DeletedAt is not null) throw new PdmConflictException("回收站文件需恢复后才能预览。");
+        var version = file.CurrentVersion ?? throw new PdmNotFoundException("文件版本不存在。");
+        var contentType = Path.GetExtension(version.FileName).ToLowerInvariant() switch
+        {
+            ".pdf" => "application/pdf",
+            ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".gif" => "image/gif",
+            ".webp" => "image/webp", ".bmp" => "image/bmp",
+            ".mp4" => "video/mp4", ".webm" => "video/webm", ".ogv" => "video/ogg", ".mov" => "video/quicktime",
+            ".txt" or ".csv" or ".md" => "text/plain; charset=utf-8",
+            _ => throw new PdmRuleException("此文件格式暂不支持在线预览。")
+        };
+        return (await OpenContentAsync(file, version, actor, preview: true, cancellationToken), contentType);
+    }
+
+    private async Task<ProjectFileDownload> OpenContentAsync(ProjectFile file, ProjectFileVersion version, string actor,
+        bool preview, CancellationToken cancellationToken)
+    {
         await storage.VerifyAsync(version, cancellationToken);
         var content = await storage.OpenReadAsync(version, cancellationToken);
-        await AuditAsync(actor, "project.file.download", nameof(ProjectFile), file.Id, $"下载项目文件：{version.FileName} · V{version.VersionNumber}", cancellationToken);
-        return new(file, version, content);
+        try
+        {
+            await AuditAsync(actor, preview ? "project.file.preview" : "project.file.download", nameof(ProjectFile), file.Id,
+                $"{(preview ? "预览" : "下载")}项目文件：{version.FileName} · V{version.VersionNumber}", cancellationToken);
+            return new(file, version, content);
+        }
+        catch
+        {
+            await content.DisposeAsync();
+            throw;
+        }
     }
 
     public async Task<ProjectFile> RenameAsync(Guid projectId, Guid fileId, string fileName, string actor, UserRole role, CancellationToken cancellationToken)

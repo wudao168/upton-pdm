@@ -3,13 +3,32 @@ namespace Upton.Pdm.Domain;
 // 授权数据是唯一来源；角色名称只用于匹配成员，不包含任何隐含业务特权。
 public sealed record AuthorizationGrant(string Permission, IReadOnlyList<string> Scopes);
 public sealed record AuthorizationTemplate(string Key, string Name, string Description,
-    IReadOnlyList<AuthorizationGrant> Grants, string? RoleCode = null, bool IsActive = true, bool ProjectAssignable = false);
+    IReadOnlyList<AuthorizationGrant> Grants, string? RoleCode = null, bool IsActive = true, bool ProjectAssignable = false)
+{
+    public string? AutomaticRelationship { get; init; }
+    public string? CategoryId { get; init; }
+}
+
+public sealed record AuthorizationRoleCategory(string Id, string Name)
+{
+    public static IReadOnlyList<AuthorizationRoleCategory> Defaults { get; } =
+    [
+        new("management", "管理"),
+        new("sales", "营销"),
+        new("finance", "财务"),
+        new("division", "事业部"),
+        new("production", "生产"),
+        new("purchasing", "采购"),
+        new("quality", "质量")
+    ];
+}
 public sealed record AuthorizationAssignment(Guid Id, string Username, string TemplateKey,
     Guid CompanyId, string Scope, Guid? TargetId = null);
 public sealed record AuthorizationSettings(long Revision, IReadOnlyList<AuthorizationTemplate> Templates,
     IReadOnlyList<AuthorizationAssignment> Assignments, IReadOnlyList<ProjectPositionDefinition> Positions,
     DateTimeOffset MigratedAt, bool RolesUnified = false)
 {
+    public IReadOnlyList<AuthorizationRoleCategory>? RoleCategories { get; init; }
     public bool DingTalkSelfBindingDefaultsApplied { get; init; }
     public bool AiWebDefaultsApplied { get; init; }
     public bool UserManagementDefaultsApplied { get; init; }
@@ -20,10 +39,19 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool CycleTimeSchemeDeleteDefaultsApplied { get; init; }
     public bool BomEntryOptionsDefaultsApplied { get; init; }
     public bool ProductionFlowControlDefaultsApplied { get; init; }
+    public bool ProductionStatusViewDefaultsApplied { get; init; }
+    public bool ProductionCenterViewDefaultsApplied { get; init; }
+    public bool ProjectDingTalkBindingDefaultsApplied { get; init; }
+    public bool SparePartPriceViewDefaultsApplied { get; init; }
+    public bool ProjectApplicationBudgetDefaultsApplied { get; init; }
+    public bool ProjectReportingDefaultsApplied { get; init; }
 }
 
 public static class AuthorizationActions
 {
+    public const string CompanyDivisionManager = "company-division-manager";
+    public const string ProjectDingTalkBindingManage = "project.dingtalk.binding.manage";
+
     private const string CompanyScopePrefix = "company:";
     public static string CompanyScope(Guid companyId) => CompanyScopePrefix + companyId.ToString("D");
 
@@ -43,6 +71,7 @@ public static class AuthorizationActions
     public const string LaborRatesManage = "financial.labor-rates.manage";
     public const string StockSynchronize = "stock.synchronize";
     public const string CompanyReporting = "reporting.company.view";
+    public const string ProjectReporting = "reporting.project.view";
     public const string SelfReview = "drawing-review.self-review";
     public const string ReviewManage = "drawing-review.manage";
     public const string BusinessNotifications = "notifications.business.receive";
@@ -88,7 +117,14 @@ public static class AuthorizationActions
         new PermissionDefinition(FinancialDepartmentRead, "查看所属部门财务明细", "财务数据范围"),
         new PermissionDefinition(LaborRatesManage, "维护工时单价", "财务数据范围", Sensitive: true),
         new PermissionDefinition(StockSynchronize, "立即同步常备物料", "常备物料", Sensitive: true) { Dependencies = [PermissionCodes.StockView] },
-        new PermissionDefinition(CompanyReporting, "查看公司项目报表", "项目报表"),
+        new PermissionDefinition(ProjectReporting, "查看项目报表", "项目报表",
+            "打开项目报表并查看已授权的项目。全公司项目、预算和其他业务数据仍按相应权限计算。", Sensitive: true)
+        {
+            Dependencies = [PermissionCodes.ProjectView],
+            Routes = [new("GET", "/api/project-report")]
+        },
+        new PermissionDefinition(CompanyReporting, "查看公司项目报表", "项目报表",
+            "在项目报表中按全公司数据范围查询。打开报表仍需查看项目报表权限。"),
         new PermissionDefinition(SelfReview, "审核本人图纸", "图纸审核", "独立授权；未授权时禁止审核本人图纸。", true),
         new PermissionDefinition(ReviewManage, "管理他人图纸审核任务", "图纸审核", Sensitive: true),
         new PermissionDefinition(BusinessNotifications, "接收业务消息和待办", "消息中心"),
@@ -115,6 +151,7 @@ public static class AuthorizationActions
         ["project-manager"] = "当前项目经理或协同经理", ["project-designer"] = "当前项目主设计或设计人员",
         ["current-designer"] = "当前项目设计人员", ["root-design-lead"] = "仅主项目主设计", ["current-hardware"] = "当前项目电气硬件负责人", ["project-lead"] = "当前项目主设计",
         ["division-manager"] = "本人管理的执行事业部", ["division-member"] = "本人所属执行事业部",
+        [CompanyDivisionManager] = "当前公司事业部主要或协同负责人",
         ["sales-contact"] = "本人负责销售的项目", ["presales-contact"] = "本人负责售前的项目",
         ["commercial-folder"] = "售前／客户资料目录", ["release-folder"] = "发布资料目录"
     };

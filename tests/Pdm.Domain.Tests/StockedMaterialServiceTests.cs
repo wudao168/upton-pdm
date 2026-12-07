@@ -140,6 +140,45 @@ public sealed class StockedMaterialServiceTests
     }
 
     [Fact]
+    public async Task PagedListPreservesCategoryScopeCountsAndCoverMetadata()
+    {
+        var f = await Fixture.CreateAsync();
+        var first = await f.AddAsync("01010000001", initialize: false);
+        var second = await f.AddAsync("01010000002", initialize: false);
+        var child = await f.Categories.CreateCategoryAsync(new(Guid.NewGuid(), "常备子类", f.Category.Id, 2, true,
+            "admin", f.Clock.Now, "admin", f.Clock.Now, 1), default);
+        var catalog = await f.Store.ReadAsync(f.Scope, default);
+        Assert.True(await f.Store.SaveAsync(catalog with
+        {
+            Memberships = [.. catalog.Memberships, new(child.Id, first.Id, "admin", f.Clock.Now)]
+        }, catalog.RowVersion, default));
+
+        async Task<MaterialAttachment> SetCover(PdmMaterial material)
+        {
+            var attachment = await f.Materials.CreateMaterialAttachmentAsync(new(Guid.NewGuid(), material.Id, MaterialAttachmentKind.CoverImage,
+                "cover.png", "test", "cover.png", 42, new string('a', 64), "admin", f.Clock.Now), default);
+            await f.Materials.ReplaceMaterialImagesAsync(material with { CoverImageAttachmentId = attachment.Id }, [attachment.Id], material.RowVersion, default);
+            return attachment;
+        }
+        var firstCover = await SetCover(first);
+        var secondCover = await SetCover(second);
+
+        var firstPage = await f.Service.ListAsync(f.Scope, f.Category.Id, " M18 ", " sick ", 1, 1, default);
+        Assert.Equal(2, firstPage.Total);
+        Assert.Equal(2, firstPage.DraftCount);
+        var firstItem = Assert.Single(firstPage.Items);
+        Assert.Equal(first.Id, firstItem.Material.Id);
+        Assert.Equal(firstCover, firstItem.CoverImage);
+        Assert.Equal(new[] { f.Category.Id, child.Id }, firstItem.Categories.Select(category => category.Id));
+        var secondPage = await f.Service.ListAsync(f.Scope, f.Category.Id, null, null, 2, 1, default);
+        Assert.Equal(secondCover, Assert.Single(secondPage.Items).CoverImage);
+        Assert.Single((await f.Service.ListAsync(f.Scope, child.Id, null, null, 1, 1, default)).Items);
+        var empty = await f.Service.ListAsync(f.Scope, f.Category.Id, null, null, int.MaxValue, 100, default);
+        Assert.Empty(empty.Items);
+        Assert.Equal(2, empty.Total);
+    }
+
+    [Fact]
     public async Task LowStockNotifiesAuthorizedPeopleOnceAndNotifiesAgainAfterRecovery()
     {
         var f = await Fixture.CreateAsync();

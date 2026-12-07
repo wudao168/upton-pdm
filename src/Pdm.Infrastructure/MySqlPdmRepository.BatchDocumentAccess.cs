@@ -8,7 +8,7 @@ namespace Upton.Pdm.Infrastructure;
 public sealed partial class MySqlPdmRepository
 {
     public async Task<IReadOnlyDictionary<Guid, Guid>> GetReadableDocumentProjectsAsync(IReadOnlyCollection<Guid> documentIds,
-        string actor, UserRole role, CancellationToken cancellationToken)
+        string actor, UserRole role, CancellationToken cancellationToken, FolderAccess requiredAccess = FolderAccess.View)
     {
         var ids = documentIds.Distinct().ToArray();
         if (ids.Length > 100) throw new PdmRuleException("每批最多核对100份图档权限。");
@@ -58,7 +58,7 @@ public sealed partial class MySqlPdmRepository
                 var folder = document.FolderId is null
                     ? folders.FirstOrDefault(item => item.TargetProjectId == document.ProjectId && item.TemplateKey == "mechanical.project")
                     : folders.FirstOrDefault(item => item.Id == document.FolderId.Value);
-                if (folder is not null && (folder.EffectiveAccess & FolderAccess.View) == FolderAccess.View)
+                if (folder is not null && (folder.EffectiveAccess & requiredAccess) == requiredAccess)
                     result[document.Id] = document.ProjectId;
             }
         }

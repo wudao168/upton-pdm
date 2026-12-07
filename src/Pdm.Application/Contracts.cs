@@ -638,12 +638,12 @@ public interface IPdmRepository
     Task<bool> HasDocumentReadAccessAsync(Guid documentId, string actor, UserRole role, CancellationToken cancellationToken);
     Task<bool> HasDocumentAccessAsync(Guid documentId, string actor, UserRole role, FolderAccess requiredAccess, CancellationToken cancellationToken);
     async Task<IReadOnlyDictionary<Guid, Guid>> GetReadableDocumentProjectsAsync(IReadOnlyCollection<Guid> documentIds,
-        string actor, UserRole role, CancellationToken cancellationToken)
+        string actor, UserRole role, CancellationToken cancellationToken, FolderAccess requiredAccess = FolderAccess.View)
     {
         var result = new Dictionary<Guid, Guid>();
         foreach (var id in documentIds.Distinct())
         {
-            if (!await HasDocumentAccessAsync(id, actor, role, FolderAccess.View, cancellationToken)) continue;
+            if (!await HasDocumentAccessAsync(id, actor, role, requiredAccess, cancellationToken)) continue;
             var document = await FindDocumentAsync(id, cancellationToken);
             if (document is not null) result[id] = document.ProjectId;
         }

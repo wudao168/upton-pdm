@@ -11,18 +11,18 @@ interface Drawing { name: string; revision: string; canPreview: boolean }
 interface Part {
   id: string; projectId: string; materialCode: string; name: string; specification?: string; brand?: string
   unit: string; quantity: number; category: string; machined: boolean; material?: string; surfaceTreatment?: string; note?: string
-  sourceKind?: string; bomVersion?: string; configuration?: string; drawings: Drawing[]; manualPrice?: number; rowVersion: number
+  sourceKind?: string; bomVersion?: string; configuration?: string; drawings: Drawing[]; manualPrice?: number | null; rowVersion: number
   quantityPerSet?: number | null
 }
 interface Row {
-  part: Part; project: Project; root: Project; cost?: number; price?: number; priceSource: string; costStatus: string
+  part: Part; project: Project; root: Project; cost?: number; price?: number | null; priceSource: string; costStatus: string
   currency: string; purchasedAt?: string; synchronizedAt?: string; rawCost?: number; purchaseDocument?: string; categoryName: string
 }
 interface Category { id: string; name: string; isActive: boolean }
 interface CategorySettings { rowVersion: number; categories: Category[] }
 interface Page {
-  items: Row[]; projects: Project[]; total: number; missingPrice: number; missingDrawing: number; page: number; pageSize: number
-  canSeeCost: boolean; canMaintain: boolean; canPrice: boolean; canPreview: boolean; canDownload: boolean; canExport: boolean
+  items: Row[]; projects: Project[]; total: number; missingPrice: number | null; missingDrawing: number; page: number; pageSize: number
+  canSeeCost: boolean; canViewPrice: boolean; canMaintain: boolean; canPrice: boolean; canPreview: boolean; canDownload: boolean; canExport: boolean
   categories: Category[]; canManageCategories: boolean
 }
 interface Band { from: number; to: number | null; multiplier: number }
@@ -66,7 +66,11 @@ const activeCategories = computed(() => categories.value.filter(item => item.isA
 const pageRowIds = computed(() => (pageData.value?.items ?? []).map(row => row.part.id))
 const allSelected = computed(() => pageRowIds.value.length > 0 && selectedIds.value.length === pageRowIds.value.length)
 const exportDisabled = computed(() => busy.value || loading.value || selectedIds.value.length === 0)
-const columnCount = computed(() => 10 + Number(!!pageData.value?.canSeeCost) + Number(!!pageData.value?.canExport))
+const canViewPrice = computed(() => pageData.value?.canViewPrice === true)
+const canExportQuote = computed(() => Boolean(pageData.value?.canExport && canViewPrice.value))
+const canExportInternal = computed(() => Boolean(pageData.value?.canExport && pageData.value.canSeeCost))
+const canSelectForExport = computed(() => canExportQuote.value || canExportInternal.value)
+const columnCount = computed(() => 9 + Number(Boolean(pageData.value?.canSeeCost)) + Number(canViewPrice.value) + Number(canSelectForExport.value))
 const panelTitle = computed(() => panel.value === 'pricing' ? '定价设置' : panel.value === 'categories' ? '分类设置'
   : panel.value === 'manual' ? '新增备件' : '备件详情')
 const sourceLabels: Record<string, string> = { Standard: '标准件 BOM', NonStandard: '非标件 BOM', Electrical: '电气件 BOM' }
@@ -272,7 +276,7 @@ function saveBlob(blob: Blob, name: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500)
 }
 function exportList(quotation: boolean) {
-  if (exportDisabled.value) return
+  if (exportDisabled.value || !(quotation ? canExportQuote.value : canExportInternal.value)) return
   void run(async () => {
     const params = filters()
     params.set('quotation', String(quotation))
@@ -307,7 +311,7 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
       <div v-if="pageData" class="spare-parts__metrics">
         <article class="pdm-stat-card"><span>可查项目</span><strong>{{ projects.length }}</strong></article>
         <article class="pdm-stat-card"><span>备件记录</span><strong>{{ pageData.total }}</strong></article>
-        <article class="pdm-stat-card" :class="{ 'is-warning': pageData.missingPrice > 0 }">
+        <article v-if="canViewPrice" class="pdm-stat-card" :class="{ 'is-warning': (pageData.missingPrice ?? 0) > 0 }">
           <span>待定价</span><strong>{{ pageData.missingPrice }}</strong>
         </article>
         <article v-if="pageData.canPreview" class="pdm-stat-card" :class="{ 'is-warning': pageData.missingDrawing > 0 }">
@@ -325,8 +329,8 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
             <SearchField><input v-model="query" type="search" aria-label="料号、名称或项目" placeholder="料号 / 名称 / 项目" @keydown.enter.prevent="search">
               <template #action><button type="button" class="pdm-primary-action" @click="search">搜索</button></template>
             </SearchField>
-            <button v-if="pageData?.canExport && pageData.canSeeCost" type="button" class="pdm-secondary-action" :disabled="exportDisabled" @click="exportList(false)">内部清单</button>
-            <button v-if="pageData?.canExport" type="button" class="pdm-secondary-action" :disabled="exportDisabled" @click="exportList(true)">报价清单</button>
+            <button v-if="canExportInternal" type="button" class="pdm-secondary-action" :disabled="exportDisabled" @click="exportList(false)">内部清单</button>
+            <button v-if="canExportQuote" type="button" class="pdm-secondary-action" :disabled="exportDisabled" @click="exportList(true)">报价清单</button>
             <span v-if="selectedIds.length" role="status">已选 {{ selectedIds.length }} 项</span>
           </div>
           <div class="pdm-toolbar__group spare-parts__actions spare-parts__list-actions">
@@ -342,16 +346,16 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
         <div class="spare-parts__table-wrap" :aria-busy="loading">
           <table class="spare-parts__table">
             <thead><tr>
-              <th v-if="pageData?.canExport" class="spare-parts__selection">
+              <th v-if="canSelectForExport" class="spare-parts__selection">
                 <input type="checkbox" aria-label="勾选当前页全部备件" :checked="allSelected"
                   :indeterminate.prop="selectedIds.length > 0 && !allSelected" :disabled="loading || !pageRowIds.length" @change="selectPage">
               </th>
               <th>项目 / 子项目</th><th>设备型号</th><th>设备序列号</th><th>物料 / 规格</th><th>分类</th><th>图纸</th>
-              <th>单套数量</th><th>最小起订量</th><th v-if="pageData?.canSeeCost">未税成本</th><th>未税售价</th><th>操作</th>
+              <th>单套数量</th><th>最小起订量</th><th v-if="pageData?.canSeeCost">未税成本</th><th v-if="canViewPrice">未税售价</th><th>操作</th>
             </tr></thead>
             <tbody>
               <tr v-for="row in pageData?.items ?? []" :key="row.part.id">
-                <td v-if="pageData?.canExport" class="spare-parts__selection"><input v-model="selectedIds" type="checkbox" :value="row.part.id"
+                <td v-if="canSelectForExport" class="spare-parts__selection"><input v-model="selectedIds" type="checkbox" :value="row.part.id"
                   :aria-label="'勾选备件 ' + row.project.code + ' ' + row.part.name" :disabled="loading"></td>
                 <td><strong>{{ row.root.code }}</strong><small>{{ row.root.id === row.project.id ? row.project.name : row.project.code + ' · ' + row.project.name }}</small></td>
                 <td><span class="spare-parts__equipment" :title="row.project.deviceModel">{{ row.project.deviceModel || '—' }}</span></td>
@@ -365,10 +369,10 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
                   </button>
                   <span v-else :class="{ 'spare-parts__warning': row.part.machined }">{{ row.part.machined ? '待补图纸' : '—' }}</span>
                 </td>
-                <td>{{ row.part.quantityPerSet == null ? '—' : row.part.quantityPerSet + ' ' + row.part.unit }}</td>
-                <td>{{ row.part.quantity }} {{ row.part.unit }}</td>
+                <td>{{ row.part.quantityPerSet ?? '—' }}</td>
+                <td>{{ row.part.quantity }}</td>
                 <td v-if="pageData?.canSeeCost"><strong>{{ formatAmount(row.cost) }}</strong><small>{{ row.cost != null ? date(row.purchasedAt) : row.costStatus }}</small></td>
-                <td><strong>{{ formatAmount(row.price) }}<small v-if="row.price != null"> {{ row.currency }}</small></strong><small>{{ row.priceSource }}</small></td>
+                <td v-if="canViewPrice"><strong>{{ formatAmount(row.price) }}<small v-if="row.price != null"> {{ row.currency }}</small></strong><small>{{ row.priceSource }}</small></td>
                 <td><button type="button" class="spare-parts__link" @click="openDetail(row)">详情</button></td>
               </tr>
               <tr v-if="!pageData?.items.length"><td :colspan="columnCount" class="spare-parts__empty">{{ loading ? '正在读取备件…' : '暂无符合条件的备件' }}</td></tr>
@@ -442,12 +446,12 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
         <dl class="spare-parts__info">
           <dt>来源</dt><dd>{{ [sourceLabels[focused.part.sourceKind || ''] || '人工新增', focused.part.bomVersion, focused.part.configuration].filter(Boolean).join(' · ') }}</dd>
           <dt>分类</dt><dd>{{ focused.categoryName }}</dd>
-          <dt>单套数量</dt><dd>{{ focused.part.quantityPerSet == null ? '—' : focused.part.quantityPerSet + ' ' + focused.part.unit }}</dd>
-          <dt>最小起订量</dt><dd>{{ focused.part.quantity }} {{ focused.part.unit }}</dd>
+          <dt>单套数量</dt><dd>{{ focused.part.quantityPerSet ?? '—' }}</dd>
+          <dt>最小起订量</dt><dd>{{ focused.part.quantity }}</dd>
           <dt>规格 / 品牌</dt><dd>{{ [focused.part.specification, focused.part.brand].filter(Boolean).join(' · ') || '—' }}</dd>
           <dt>材质 / 表面处理</dt><dd>{{ [focused.part.material, focused.part.surfaceTreatment].filter(Boolean).join(' · ') || '—' }}</dd>
           <dt v-if="pageData?.canSeeCost">未税成本</dt><dd v-if="pageData?.canSeeCost">{{ formatAmount(focused.cost) }} {{ focused.currency }} · {{ focused.costStatus }}</dd>
-          <dt>未税售价</dt><dd>{{ formatAmount(focused.price) }} {{ focused.currency }} · {{ focused.priceSource }}</dd>
+          <template v-if="canViewPrice"><dt>未税售价</dt><dd>{{ formatAmount(focused.price) }} {{ focused.currency }} · {{ focused.priceSource }}</dd></template>
           <dt v-if="pageData?.canSeeCost">采购 / 同步日期</dt><dd v-if="pageData?.canSeeCost">{{ date(focused.purchasedAt) }} / {{ date(focused.synchronizedAt) }}</dd>
           <dt v-if="pageData?.canPrice">原始采购价 / 单号</dt><dd v-if="pageData?.canPrice">{{ formatAmount(focused.rawCost) }} / {{ focused.purchaseDocument || '—' }}</dd>
           <dt>备注</dt><dd>{{ focused.part.note || '—' }}</dd>

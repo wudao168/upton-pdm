@@ -110,7 +110,7 @@ describe('逐项目跟进工作台', () => {
     expect(wrapper.findAll('.wr-project')).toHaveLength(46)
     expect(wrapper.findAll('.wr-project')[1]!.text()).not.toContain('OPL')
     expect(wrapper.find('.wr-project-first time').exists()).toBe(false)
-    expect(wrapper.find('.wr-project-second time').exists()).toBe(true)
+    expect(wrapper.find('.wr-project-second time').exists()).toBe(false)
     expect(api.readProjectOpl).toHaveBeenCalledTimes(1)
     expect(api.readProjectOpl).toHaveBeenCalledWith('0','token',false)
     expect(wrapper.text()).toContain('详情加载中')

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { matchesProductionStatus, productionStatusFilters, productionStatusGroup } from '../src/productionStatusFilter'
+import { matchesProductionStatus, productionStatusFilters, productionStatusGroup, productionTrackingStatusFilters } from '../src/productionStatusFilter'
 
 describe('生产状态快捷筛选', () => {
   it('保留8个业务阶段及全部状态入口所需的选项', () => {
     expect(productionStatusFilters).toEqual(['待接收', '待分配', '待排产', '进行中', '待质检', '待领用', '变更待处理', '已暂停'])
+    expect(productionTrackingStatusFilters).toEqual([...productionStatusFilters, '已领用'])
   })
   it.each([
     ['部分分配', '待分配'], ['数量不足，待补齐', '待分配'], ['待生产经理接图', '待排产'], ['待生产签收', '待排产'],
@@ -20,6 +21,17 @@ describe('生产状态快捷筛选', () => {
     expect(matchesProductionStatus(status, '', false)).toBe(false)
     expect(matchesProductionStatus(status, '', true)).toBe(true)
     expect(matchesProductionStatus(status, '进行中', true)).toBe(false)
+  })
+  it('发布跟踪只把已领用状态和实际有领用记录的结案发布包归入已领用', () => {
+    for (const status of ['已领用', '领料完成', '已领用／含报废']) {
+      expect(matchesProductionStatus(status, '已领用', false)).toBe(true)
+    }
+    for (const status of ['已完结', '变更已结案']) {
+      expect(matchesProductionStatus(status, '已领用', false, 1)).toBe(true)
+      expect(matchesProductionStatus(status, '已领用', false, 0)).toBe(false)
+    }
+    expect(matchesProductionStatus('执行中', '已领用', false, 1)).toBe(false)
+    expect(matchesProductionStatus('已齐套待领用', '已领用', false)).toBe(false)
   })
   it('全部状态仍能看到新状态及无新增需求，已完结勾选不清除阶段筛选', () => {
     expect(matchesProductionStatus('未知的新状态', '', false)).toBe(true)

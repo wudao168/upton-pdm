@@ -1,5 +1,6 @@
 export interface ServerStorageSettings {
   version: number
+  usesFixedRuntimeDirectories?: boolean
   projectFileRoot: string
   oplAttachmentRoot: string
   legacyOplAttachmentRoot: string

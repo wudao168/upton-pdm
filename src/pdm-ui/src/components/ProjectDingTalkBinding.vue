@@ -13,7 +13,14 @@ const savedEntry = computed(() => group.value ? view.value?.entryUrl || '' : '')
 const message = (cause: unknown) => cause instanceof Error && /[\u3400-\u9fff]/.test(cause.message) ? cause.message : '项目群绑定操作失败，请检查网络后重试。'
 async function load() {
   pending.value = true; error.value = ''
-  try { view.value = await readDingTalkBinding(props.projectId, props.token); notice.value = view.value.bindingMessage || '' }
+  try {
+    view.value = await readDingTalkBinding(props.projectId, props.token)
+    notice.value = view.value.bindingMessage || ''
+    if (!view.value.canManage) {
+      registrationCommand.value = ''
+      commandExpiresAt.value = ''
+    }
+  }
   catch (cause) { error.value = message(cause) } finally { pending.value = false }
 }
 function refreshOnFocus() { if (!pending.value && !copying.value) void load() }
@@ -100,7 +107,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', refreshOnFocus))
           <p>快捷入口用于在钉钉内识别提交人姓名，填写问题并保存到 PLM；机器人用于发送入口、问题动态和处理提醒。只使用链接提交时，问题仍会保存；不保留机器人将无法发送群通知。</p>
           <p>群管理员可将快捷入口地址添加到钉钉群快捷栏，或将机器人发送的入口消息置顶。成员需有企业应用访问权限，并能访问 PLM；内网地址需连接公司网络或 VPN。</p>
         </section>
-        <p v-if="!view.canManage">仅项目经理或管理员可修改绑定。</p>
+        <p v-if="!view.canManage">当前账号未获得本项目的钉钉群绑定权限。</p>
       </section>
     </template>
   </section>

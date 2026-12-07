@@ -13,7 +13,7 @@ import type { DrawingPriority, ProductionDrawingItem } from '../types'
 import { useUserDisplayName } from '../userDisplay'
 
 const defaultColumns: ColumnKey[] = ['drawingNumber', 'name', 'specification', 'revision', 'remark', 'material', 'surfaceTreatment', 'heatTreatment', 'quantityReference', 'quantity', 'priorReleasedQuantity', 'netIssueQuantity', 'drawing', 'priority', 'requiredOn']
-const props = defineProps<{ token: string; canManage: boolean; username?: string }>()
+const props = defineProps<{ token: string; canManage: boolean; canDownload?: boolean; username?: string }>()
 const displayUserName = useUserDisplayName()
 const rows = ref<ProductionDrawingItem[]>([])
 const history = ref(false)
@@ -200,6 +200,7 @@ async function locateScan() {
   error.value = ''
 }
 async function downloadBatch(items: ProductionDrawingItem[], format: 'Pdf' | 'Step') {
+  if (!props.canDownload) return
   if (!project.value || !selectedPackage.value || !items.length || downloading.value) return
   if (format === 'Pdf' && items.some(item => !item.pdfReady)) {
     error.value = '所选图纸中有 PDF 待转换，不能用旧版替代；请稍后重试。'
@@ -213,6 +214,7 @@ async function downloadBatch(items: ProductionDrawingItem[], format: 'Pdf' | 'St
   await runDownload(() => downloadProductionDrawingArchive(project.value!.id, items.map(item => item.versionId), format, props.token, selectedPackage.value!.number, updateDownloadProgress, items))
 }
 async function downloadBom(items: ProductionDrawingItem[], selectedOnly: boolean) {
+  if (!props.canDownload) return
   if (!selectedPackage.value || !items.length || downloading.value) return
   if (items.some(item => !item.bomItems?.length || !item.bomQuantities?.length)) {
     error.value = '所选图纸缺少发布包冻结的BOM数据，无法导出；请刷新后重试。'
@@ -225,6 +227,7 @@ async function bomDownload(items: ProductionDrawingItem[], selectedOnly: boolean
   return createProductionDrawingBomDownload(items, props.token, project.value!.id, selectedPackage.value!, selectedOnly)
 }
 async function downloadPackage() {
+  if (!props.canDownload) return
   if (!project.value || !selectedPackage.value || !drawings.value.length || detailLoading.value || downloading.value) return
   const items = [...drawings.value]
   if (items.some(item => !item.pdfReady) || !canDownloadStep(items)) {
@@ -251,11 +254,13 @@ async function downloadPackage() {
   })
 }
 async function downloadPdf(item: ProductionDrawingItem) {
+  if (!props.canDownload) return
   if (!item.pdfReady || downloading.value) return
   if (!item.isCurrent && !window.confirm(`${item.drawingNumber} ${item.revision} 已被替代，确定下载历史 PDF？`)) return
   await runDownload(() => downloadProductionDrawingFile(item, 'Pdf', props.token, updateDownloadProgress))
 }
 async function downloadStep(item: ProductionDrawingItem, model: NonNullable<ProductionDrawingItem['modelFiles']>[number]) {
+  if (!props.canDownload) return
   if (!model.stepReady || !model.versionId || downloading.value) return
   if (!item.isCurrent && !window.confirm(`${item.drawingNumber} ${item.revision} 已被替代，确定下载历史 STEP？`)) return
   await runDownload(() => downloadProductionDrawingFile(item, 'Step', props.token, updateDownloadProgress, model))
@@ -323,29 +328,33 @@ onMounted(() => { restoreColumns(); void refresh() })
         <p v-if="detailLoading" role="status">正在读取项目图纸…</p>
         <template v-if="selectedPackage && !detailLoading">
           <div class="production-drawings__selection">
+            <template v-if="canDownload">
             <label><input type="checkbox" aria-label="全选本包图纸" :checked="checked.length === drawings.length && drawings.length > 0" @change="checkedIds = ($event.target as HTMLInputElement).checked ? drawings.map(item => item.versionId) : []"> 全选本包</label>
             <span>已选 {{ checked.length }} 张</span>
             <button type="button" :disabled="!checked.length || downloading" @click="downloadBatch(checked, 'Step')">下载STEP</button>
             <button type="button" :disabled="!checked.length || downloading" @click="downloadBatch(checked, 'Pdf')">下载PDF</button>
             <button type="button" :disabled="!checked.length || downloading || detailLoading" @click="downloadBom(checked, true)">下载BOM</button>
 
+            </template>
             <div class="production-drawings__toolbar-actions">
               <span v-if="downloadStatus" class="production-drawings__download-status" role="status" aria-live="polite">{{ downloadStatus }}</span>
               <button type="button" class="pdm-secondary-action" @click="columnSettings.openDraft(); columnSettingsOpen = true">列设置</button>
-              <button type="button" class="pdm-secondary-action" :disabled="downloading || detailLoading || !drawings.length" title="同时下载本包STEP、PDF和BOM" @click="downloadPackage">下载本包</button>
+              <button v-if="canDownload" type="button" class="pdm-secondary-action" :disabled="downloading || detailLoading || !drawings.length" title="同时下载本包STEP、PDF和BOM" @click="downloadPackage">下载本包</button>
             </div>
           </div>
           <div class="pdm-table-scroll"><table class="pdm-edit-table">
-            <thead><tr><th>选择</th><th v-for="column in visibleColumns" :key="column.key" :class="`production-drawings__column--${column.key}`">{{ column.label }}</th></tr></thead>
+            <thead><tr><th v-if="canDownload">选择</th><th v-for="column in visibleColumns" :key="column.key" :class="`production-drawings__column--${column.key}`">{{ column.label }}</th></tr></thead>
             <tbody>
               <tr v-for="item in pageDrawings" :key="item.versionId" :class="{ 'is-selected': versionId === item.versionId }" @click="choose(item)">
-                <td><input v-model="checkedIds" type="checkbox" :value="item.versionId" :aria-label="`选择 ${item.drawingNumber} ${item.revision}`" @click.stop></td>
+                <td v-if="canDownload"><input v-model="checkedIds" type="checkbox" :value="item.versionId" :aria-label="`选择 ${item.drawingNumber} ${item.revision}`" @click.stop></td>
                 <td v-for="column in visibleColumns" :key="column.key" :class="`production-drawings__column--${column.key}`" :title="columnValue(item, column.key)">
                   <template v-if="column.key === 'drawing'">
-                    <button type="button" class="production-drawings__file-link" :disabled="!item.pdfReady || downloading" :aria-label="`下载 ${item.drawingNumber} PDF`" @click.stop="downloadPdf(item)">PDF</button>
+                    <button type="button" v-if="canDownload" class="production-drawings__file-link" :disabled="!item.pdfReady || downloading" :aria-label="`下载 ${item.drawingNumber} PDF`" @click.stop="downloadPdf(item)">PDF</button>
+                    <span v-else>{{ item.pdfReady ? "PDF" : "PDF 待转换" }}</span>
                     <template v-if="modelFiles(item).length">
                       <template v-for="model in modelFiles(item)" :key="`${model.documentId}-${model.versionId ?? 'pending'}`">
-                        <button v-if="model.stepReady && model.versionId" type="button" class="production-drawings__file-link" :disabled="downloading" :aria-label="`下载 ${model.drawingNumber} STEP`" @click.stop="downloadStep(item, model)">STEP</button>
+                        <button v-if="canDownload && model.stepReady && model.versionId" type="button" class="production-drawings__file-link" :disabled="downloading" :aria-label="`下载 ${model.drawingNumber} STEP`" @click.stop="downloadStep(item, model)">STEP</button>
+                        <small v-else-if="model.stepReady">STEP</small>
                         <small v-else :title="model.versionId ? '正式模型版本的 STEP 尚未转换完成' : '该模型没有随此发布包形成正式版本'">{{ model.versionId ? 'STEP待转换' : '未随包发布' }}</small>
                       </template>
                     </template>
@@ -369,7 +378,7 @@ onMounted(() => { restoreColumns(); void refresh() })
               <p :class="{ 'is-warning': !selected.isCurrent }">{{ selected.isCurrent ? '当前正式版' : '历史正式版，已被替代' }}</p>
               <p v-if="selected.legacyUnverified" class="is-warning">历史图面未校验：源图中的版次和二维码可能与 PLM 记录不同。</p>
               <p>需求日期：{{ selected.requiredOn || '未设置' }}</p></div>
-            <div class="production-drawings__actions">
+            <div v-if="canDownload" class="production-drawings__actions">
               <button type="button" class="pdm-primary-action" :disabled="!selected.pdfReady || downloading" @click="downloadPdf(selected)">{{ selected.pdfReady ? (selected.isCurrent ? '下载正式 PDF' : '下载历史 PDF') : 'PDF 待转换' }}</button>
               <template v-for="model in modelFiles(selected)" :key="`${model.documentId}-${model.versionId ?? 'pending'}`">
                 <button v-if="model.stepReady && model.versionId" type="button" class="pdm-secondary-action" :disabled="downloading" @click="downloadStep(selected, model)">下载 {{ model.drawingNumber }} STEP</button>

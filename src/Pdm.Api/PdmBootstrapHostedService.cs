@@ -7,6 +7,7 @@ namespace Upton.Pdm.Api;
 public sealed class PdmBootstrapHostedService(
     IServiceProvider serviceProvider,
     IHostEnvironment environment,
+    IConfiguration configuration,
     ILogger<PdmBootstrapHostedService> logger) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -14,7 +15,10 @@ public sealed class PdmBootstrapHostedService(
         await using var scope = serviceProvider.CreateAsyncScope();
         var migrationRunner = scope.ServiceProvider.GetRequiredService<MySqlMigrationRunner>();
         await migrationRunner.RunAsync(cancellationToken);
-        await scope.ServiceProvider.GetRequiredService<ServerStorageAdministration>().InitializeAsync(cancellationToken);
+        var storage = scope.ServiceProvider.GetRequiredService<ServerStorageAdministration>();
+        if (configuration.GetValue<bool>("Pdm:FreshStorage:VerifyAccess"))
+            await storage.VerifyFreshInstallAccessAsync(cancellationToken);
+        await storage.InitializeAsync(cancellationToken);
 
         var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
         foreach (var project in (await repository.ListProjectsAsync(cancellationToken)).Where(item => item.ParentProjectId is null))

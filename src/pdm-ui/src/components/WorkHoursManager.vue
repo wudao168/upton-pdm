@@ -4,7 +4,7 @@ import PersonName from './PersonName.vue'
 import { useUserDisplayName as usePersonDisplayName } from '../userDisplay'
 const displayUserName = usePersonDisplayName()
 import UserSelect from './UserSelect'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, Plus, RefreshCw } from '@lucide/vue'
 import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '../statusMessage'
@@ -45,6 +45,8 @@ const missed = computed(() => ownChecks.value.filter(x => x.date >= month.value 
 const incomplete = computed(() => ownChecks.value.filter(x => x.date >= month.value && x.date <= monthEnd.value && x.status === '填写不完整').map(x => x.date))
 const daily = computed(() => entries.value.filter(x => x.date === selected.value))
 const editing = ref(''), form = reactive({ projectId: '', location: '', hours: '' as number | '' }), formBaseline = ref('')
+const locations = ['厂内', '厂外'] as const
+const locationGroup = `work-hours-location-${useId()}`
 const mobileExtraRows = ref<{ key: number; projectId: string; hours: number }[]>([])
 const mobileRows = computed(() => [form, ...mobileExtraRows.value])
 const mobileQuickHours = [2, 4, 6, 8, 10]
@@ -462,7 +464,9 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
             <span aria-hidden="true">{{ mobileDateLabel }}</span>
             <input type="date" :value="selected" :max="today" required aria-label="填报日期" @change="selectMobileDay">
           </span></label>
-          <label>所在地<select v-model="form.location" aria-label="所在地"><option>厂内</option><option>厂外</option></select></label>
+          <div class="wh-location-control"><span>所在地</span><div class="wh-location-options" role="radiogroup" aria-label="所在地">
+            <label v-for="location in locations" :key="location"><input v-model="form.location" type="radio" :name="locationGroup" :value="location">{{ location }}</label>
+          </div></div>
           <template v-for="(row, index) in mobileRows" :key="index === 0 ? 0 : mobileExtraRows[index - 1]!.key">
             <div v-if="index > 0" class="wh-mobile-row-heading wh-mobile-wide">
               <strong>项目 {{ index + 1 }}</strong>
@@ -504,7 +508,9 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
           <form @submit.prevent="saveDay">
             <label>日期<input type="date" :value="selected" :max="today" :disabled="saving || loading" aria-label="填报日期" @change="selectEditorDate"></label>
             <fieldset :disabled="saving || loading || !own || selected > today">
-              <label>所在地<select v-model="form.location" aria-label="所在地" required><option value="">请选择所在地</option><option>厂内</option><option>厂外</option></select></label>
+              <div class="wh-location-control"><span>所在地</span><div class="wh-location-options" role="radiogroup" aria-label="所在地" aria-required="true">
+                <label v-for="location in locations" :key="location"><input v-model="form.location" type="radio" :name="locationGroup" :value="location" required>{{ location }}</label>
+              </div></div>
               <label>项目号<el-select v-model="form.projectId" filterable placeholder="搜索主项目号、子项目号或名称" aria-label="填报项目" :disabled="saving || loading || selected > today"><el-option v-for="project in allProjects" :key="project.id" :value="project.id" :label="`${project.code} · ${project.name}`" /></el-select></label>
               <label>项目名称<input :value="projectName" readonly aria-label="自动带出项目名称"></label>
               <label>工时数<input v-model.number="form.hours" type="number" min="0.5" max="24" step="0.5" required aria-label="工时数"></label>
@@ -531,7 +537,11 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 
       </div>
       <section v-else class="pdm-panel wh-week-panel"><div class="wh-controls wh-week-actions"><span>{{ weekDirty ? '有未保存修改' : '同一项目的厂内、厂外分行填写' }}</span><button :disabled="saving || loading || !own" @click="rows.push(makeRow())"><Plus :size="14" />添加项目</button><button :disabled="saving || loading || weekDirty" @click="copyWeekProjects">复制上周项目</button><button :disabled="saving || loading || !weekDirty" @click="cancelChanges">取消修改</button><button class="pdm-primary-action" :disabled="saving || loading || !own || !weekDirty" @click="saveWeek">保存本周</button></div>
-        <div class="wh-table-wrap"><table class="wh-week-table"><thead><tr><th>项目号／项目名称</th><th>所在地</th><th v-for="(date,index) in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }">{{ ['周一','周二','周三','周四','周五','周六','周日'][index] }}<small>{{ date.slice(5) }}</small></th><th>合计</th><th>操作</th></tr></thead><tbody><tr v-for="row in rows" :key="row.key"><td><el-select v-model="row.projectId" filterable placeholder="选择项目或子项目" aria-label="周表项目" :disabled="saving || loading"><el-option v-for="p in allProjects" :key="p.id" :label="`${p.code} · ${p.name}`" :value="p.id" /></el-select></td><td><select v-model="row.location" aria-label="周表所在地" :disabled="saving"><option>厂内</option><option>厂外</option></select></td><td v-for="date in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }"><input v-model="row.values[date]" type="number" min="0" max="24" step="0.5" :aria-label="`${date}工时`" :disabled="saving || loading || date > today"></td><td>{{ number(Object.values(row.values).reduce<number>((n,x) => n + (Number(x) || 0),0)) }}</td><td><button :disabled="saving" aria-label="移除项目行" @click="rows = rows.filter(x => x.key !== row.key)">移除</button></td></tr></tbody><tfoot><tr><th colspan="2">每日合计</th><td v-for="date in week" :key="date">{{ number(hoursOn(weekInputs,date)) }}</td><td>{{ number(total(weekInputs)) }}</td><td></td></tr></tfoot></table></div><p class="wh-note">按Tab键切换日期，0或留空表示该日没有这项工时。保存本周会更新本周所有项目记录，并保留修改历史。</p></section>
+        <div class="wh-table-wrap"><table class="wh-week-table"><thead><tr><th>项目号／项目名称</th><th>所在地</th><th v-for="(date,index) in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }">{{ ['周一','周二','周三','周四','周五','周六','周日'][index] }}<small>{{ date.slice(5) }}</small></th><th>合计</th><th>操作</th></tr></thead><tbody><tr v-for="(row, index) in rows" :key="row.key"><td><el-select v-model="row.projectId" filterable placeholder="选择项目或子项目" aria-label="周表项目" :disabled="saving || loading"><el-option v-for="p in allProjects" :key="p.id" :label="`${p.code} · ${p.name}`" :value="p.id" /></el-select></td>
+          <td><div class="wh-location-options" role="radiogroup" :aria-label="`周表第 ${index + 1} 行所在地`">
+            <label v-for="location in locations" :key="location"><input v-model="row.location" type="radio" :name="`${locationGroup}-${row.key}`" :value="location" :disabled="saving">{{ location }}</label>
+          </div></td>
+          <td v-for="date in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }"><input v-model="row.values[date]" type="number" min="0" max="24" step="0.5" :aria-label="`${date}工时`" :disabled="saving || loading || date > today"></td><td>{{ number(Object.values(row.values).reduce<number>((n,x) => n + (Number(x) || 0),0)) }}</td><td><button :disabled="saving" aria-label="移除项目行" @click="rows = rows.filter(x => x.key !== row.key)">移除</button></td></tr></tbody><tfoot><tr><th colspan="2">每日合计</th><td v-for="date in week" :key="date">{{ number(hoursOn(weekInputs,date)) }}</td><td>{{ number(total(weekInputs)) }}</td><td></td></tr></tfoot></table></div><p class="wh-note">按Tab键切换日期，0或留空表示该日没有这项工时。保存本周会更新本周所有项目记录，并保留修改历史。</p></section>
     </template>
     <WorkHoursSettings v-else-if="tab === 'settings' && (own?.canManageSettings ?? own?.canManage)" :token="token" :company-id="companyId" @dirty-change="settingsDirty = $event" @changed="managementChanged" />
     <template v-else-if="tab === 'report'">
@@ -577,10 +587,87 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 </template>
 
 <style scoped>
+.wh-day-editor .wh-location-control{display:grid;grid-template-columns:65px minmax(0,1fr);align-items:center;gap:7px}
+.wh-location-options {
+  --wh-location-inset: 2px;
+  position: relative;
+  isolation: isolate;
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  inline-size: 112px;
+  max-inline-size: 100%;
+  min-block-size: 28px;
+  box-sizing: border-box;
+  border: 1px solid var(--pdm-container-border, var(--pdm-border));
+  border-radius: 999px;
+  background: var(--pdm-theme-accent-soft);
+  color: var(--pdm-text);
+}
+.wh-location-options::before {
+  content: '';
+  position: absolute;
+  inset: var(--wh-location-inset) auto var(--wh-location-inset) var(--wh-location-inset);
+  z-index: -1;
+  inline-size: calc(50% - var(--wh-location-inset));
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--pdm-theme-accent) 68%, black);
+  opacity: 0;
+  transition: transform 320ms cubic-bezier(.47, 1.34, .41, .9), opacity 150ms ease;
+}
+.wh-location-options:has(input:checked)::before { opacity: 1; }
+.wh-location-options:has(> label:nth-child(2) > input:checked)::before { transform: translateX(100%); }
+.wh-location-options:has(input:focus-visible) {
+  outline: 2px solid var(--pdm-theme-accent);
+  outline-offset: 2px;
+}
+.work-hours .wh-location-options > label {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  gap: 0;
+  border-radius: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.work-hours .wh-location-options > label:has(input:checked) {
+  color: var(--pdm-on-accent);
+  font-weight: 600;
+}
+.work-hours .wh-location-options > label:has(input:enabled:not(:checked)):hover {
+  background: var(--pdm-theme-accent-soft-strong);
+}
+.work-hours .wh-location-options > label:has(input:disabled) { cursor: default; }
+.wh-location-options:has(input:disabled):not(:has(input:enabled)) { opacity: .55; }
+.work-hours .wh-location-options input[type="radio"] {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wh-location-options::before { transition: none; }
+}
+@media (forced-colors: active) {
+  .wh-location-options { border-color: ButtonText; }
+  .wh-location-options::before { forced-color-adjust: none; background: Highlight; }
+  .work-hours .wh-location-options > label:has(input:checked) { color: HighlightText; }
+  .wh-location-options:has(input:focus-visible) { outline-color: Highlight; }
+}
+.work-hours .wh-week-table th:nth-child(2){width:112px}
 .wh-mobile-entry{display:grid;gap:16px;width:100%;max-width:480px;margin:0 auto}
 .wh-mobile-entry form{margin:0}
 .wh-mobile-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;border:0;padding:0;margin:0;min-width:0}
-.wh-mobile-fields>label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;font-size:14px;line-height:20px}
+.wh-mobile-fields>:is(label,.wh-location-control){display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;font-size:14px;line-height:20px}
+.wh-mobile-fields .wh-location-options { inline-size: 100%; min-block-size: 42px; }
 .work-hours .wh-mobile-fields > label > :is(input, select){display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;height:42px;min-height:42px;padding:0 12px}
 .wh-mobile-date-control{position:relative;display:flex;align-items:center;width:100%;min-width:0;height:var(--pdm-field-height,32px);padding:0 12px;border:1px solid var(--pdm-border,#cbd5e1);border-radius:999px;background:var(--pdm-surface);white-space:nowrap}
 .wh-mobile-date-control:focus-within{outline:2px solid var(--pdm-primary);outline-offset:2px}

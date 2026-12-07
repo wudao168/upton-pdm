@@ -5,6 +5,7 @@ namespace Upton.Pdm.Application;
 /// <summary>仅首次迁移使用旧角色规则，运行时不调用此处决定权限。</summary>
 public static class AuthorizationMigration
 {
+    private const string LegacyProjectApplicationBudgetRoleKey = "project-application-budget-division-manager";
     private static readonly string[] UserManagementPermissions = [PermissionCodes.UserDeactivate, PermissionCodes.UserDelete];
 
     public static AuthorizationSettings EnableHistoricalProjectImportDefaults(AuthorizationSettings settings)
@@ -44,6 +45,75 @@ public static class AuthorizationMigration
             ProductionFlowControlDefaultsApplied = true,
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProductionFlowControl)
         };
+
+    public static AuthorizationSettings EnableProductionStatusViewDefaults(AuthorizationSettings settings) =>
+        settings.ProductionStatusViewDefaultsApplied ? settings : settings with
+        {
+            ProductionStatusViewDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProductionStatusView)
+        };
+
+    public static AuthorizationSettings EnableSparePartPriceViewDefaults(AuthorizationSettings settings) =>
+        settings.SparePartPriceViewDefaultsApplied ? settings : settings with
+        {
+            SparePartPriceViewDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, SparePartPermissions.PriceView)
+        };
+
+    public static AuthorizationSettings EnableProductionCenterViewDefaults(AuthorizationSettings settings) =>
+        settings.ProductionCenterViewDefaultsApplied ? settings : settings with
+        {
+            ProductionCenterViewDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, ProductionCenterPermissions.NewCodes)
+        };
+    public static AuthorizationSettings EnableProjectDingTalkBindingDefaults(AuthorizationSettings settings) =>
+        settings.ProjectDingTalkBindingDefaultsApplied ? settings : settings with
+        {
+            ProjectDingTalkBindingDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode == "ProjectManager"
+                && role.Grants.All(grant => grant.Permission != AuthorizationActions.ProjectDingTalkBindingManage)
+                ? role with { Grants = [.. role.Grants, new(AuthorizationActions.ProjectDingTalkBindingManage, ["root-primary-manager"])] }
+                : role).ToArray()
+        };
+
+    public static AuthorizationSettings EnableProjectApplicationBudgetDefaults(AuthorizationSettings settings) =>
+        settings.ProjectApplicationBudgetDefaultsApplied ? settings : settings with
+        {
+            ProjectApplicationBudgetDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectApplicationBudgetView, PermissionCodes.ProjectApplicationBudgetEdit)
+        };
+
+    public static bool IsLegacyProjectApplicationBudgetRole(AuthorizationTemplate role) =>
+        role.AutomaticRelationship == AuthorizationActions.CompanyDivisionManager && role.RoleCode is null &&
+        (role.Key == LegacyProjectApplicationBudgetRoleKey ||
+            role.Key.StartsWith(LegacyProjectApplicationBudgetRoleKey + "-", StringComparison.Ordinal) &&
+            Guid.TryParseExact(role.Key.AsSpan(LegacyProjectApplicationBudgetRoleKey.Length + 1), "N", out _));
+
+    public static AuthorizationSettings EnableProjectReportingDefaults(AuthorizationSettings settings)
+    {
+        if (settings.ProjectReportingDefaultsApplied) return settings;
+        const string generalManager = "GeneralManager", assistant = "GeneralManagerAssistant";
+        var defaults = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            nameof(UserRole.Administrator), nameof(UserRole.BusinessUnitManager), nameof(UserRole.PlanningManager), generalManager, assistant
+        };
+        var reportingGrant = new AuthorizationGrant(AuthorizationActions.ProjectReporting, ["company"]);
+        var templates = settings.Templates.Select(role => role.RoleCode is { } code && defaults.Contains(code)
+            && !role.Grants.Any(grant => grant.Permission == reportingGrant.Permission)
+            ? role with { Grants = [.. role.Grants, reportingGrant] }
+            : role).ToList();
+
+        foreach (var (code, displayName) in new[] { (generalManager, "总经理"), (assistant, "总经理助理") })
+        {
+            if (templates.Any(role => string.Equals(role.RoleCode, code, StringComparison.OrdinalIgnoreCase))) continue;
+            var key = templates.Any(role => role.Key == code) ? $"{code}-{Guid.NewGuid():N}" : code;
+            var name = displayName;
+            for (var suffix = 2; templates.Any(role => role.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); suffix++)
+                name = $"{displayName}（{suffix}）";
+            templates.Add(new(key, name, "查看授权范围内的项目清单和项目报表。", [new(PermissionCodes.ProjectView, ["company"]), reportingGrant], code));
+        }
+        return settings with { ProjectReportingDefaultsApplied = true, Templates = templates };
+    }
 
     public static AuthorizationSettings EnableCycleTimeSchemeDeleteDefaults(AuthorizationSettings settings) =>
         settings.CycleTimeSchemeDeleteDefaultsApplied ? settings : settings with
@@ -128,7 +198,8 @@ public static class AuthorizationMigration
     public static AuthorizationSettings Create(RolePermissionDirectory directory, ProjectPermissionSettings positions)
     {
         positions = positions.Normalize();
-        var added = AuthorizationActions.Definitions.Select(p => p.Code).Concat(UserManagementPermissions).ToHashSet();
+        var added = AuthorizationActions.Definitions.Select(p => p.Code).Concat(UserManagementPermissions)
+            .Concat([PermissionCodes.ProjectApplicationBudgetView, PermissionCodes.ProjectApplicationBudgetEdit]).ToHashSet();
         var templates = new List<AuthorizationTemplate>();
         foreach (var role in directory.Roles)
         {

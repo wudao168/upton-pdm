@@ -1027,10 +1027,11 @@ public static class PdmEndpointExtensions
             PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            await workflow.AuditVersionReadAsync(documentId, versionId, actor, role, "document.production.download", cancellationToken);
-            var version = await drawings.EnsureProductionUseAllowedAsync(documentId, versionId, cancellationToken);
             var document = await repository.FindDocumentAsync(documentId, cancellationToken);
             if (document?.Kind != DocumentKind.Drawing) return Results.BadRequest(new { detail = "请选择正式生产图纸。" });
+            await drawings.RequireDownloadAsync(document.ProjectId, actor, cancellationToken);
+            await workflow.AuditVersionReadAsync(documentId, versionId, actor, role, "document.production.download", cancellationToken);
+            var version = await drawings.EnsureProductionUseAllowedAsync(documentId, versionId, cancellationToken);
             var project = await repository.FindProjectAsync(document.ProjectId, cancellationToken);
             if (project is null) return Results.NotFound();
             var item = (await drawings.ListAsync(actor, role, true, project.Id, cancellationToken))
@@ -1074,6 +1075,7 @@ public static class PdmEndpointExtensions
             var project = await repository.FindProjectAsync(projectId, cancellationToken);
             if (project is null) return Results.NotFound();
             if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
+            await drawings.RequireDownloadAsync(projectId, actor, cancellationToken);
             var ids = (request.VersionIds ?? []).Where(id => id != Guid.Empty).Distinct().ToArray();
             var selections = (request.Items ?? []).Distinct().ToArray();
             var count = selections.Length > 0 ? selections.Length : ids.Length;
@@ -1086,6 +1088,15 @@ public static class PdmEndpointExtensions
                 : ids.Select(id => available.FirstOrDefault(item => item.VersionId == id)).ToArray();
             if (chosen.Any(item => item is null)) return Results.BadRequest(new { detail = "所选发布包图纸已作废、已删除或无法访问，不能用于生产。" });
             var items = chosen.Select(item => item!).ToArray();
+            var documentIds = items.Select(item => item.DocumentId);
+            if (request.Format == "Step")
+                documentIds = documentIds.Concat(items.SelectMany(item => item.ModelFiles.Select(model => model.DocumentId)));
+            foreach (var batch in documentIds.Distinct().Chunk(100))
+            {
+                var accessible = await repository.GetReadableDocumentProjectsAsync(batch, actor, role, cancellationToken,
+                    FolderAccess.View | FolderAccess.Download);
+                if (accessible.Count != batch.Length) return Results.Forbid();
+            }
             foreach (var item in items)
                 await drawings.EnsureProductionUseAllowedAsync(item.DocumentId, item.VersionId, cancellationToken);
             var archiveEntries = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
@@ -1181,6 +1192,7 @@ public static class PdmEndpointExtensions
                         }
                     }
                 }
+                await drawings.RequireDownloadAsync(projectId, actor, cancellationToken);
                 // 打包期间可能有人作废图纸；交付前重新核对，避免发送已失效的整包。
                 foreach (var item in items)
                 {

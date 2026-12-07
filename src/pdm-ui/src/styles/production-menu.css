@@ -22,6 +22,7 @@
     border-radius:999px; background:var(--pdm-theme-accent); pointer-events:none;
   }
   :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package) :is(strong,em,small,span) { font-weight:400 !important; }
+  :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package) :is(.production-workbench__project-identity,.production-workbench__package-number) > strong { font-weight:700 !important; }
   :root body .production-workbench .production-workbench__tree .production-workbench__project-identity {
     display:flex; min-width:0; flex:1; align-items:center; gap:5px; color:var(--pdm-text) !important;
   }
@@ -32,9 +33,6 @@
   :root body .production-workbench .production-workbench__tree .production-workbench__package-status { display:flex; min-width:0; align-items:center; gap:4px; line-height:14px !important; }
   :root body .production-workbench .production-workbench__tree .production-workbench__package-status > em { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-style:normal; font-size:11px !important; line-height:14px !important; color:var(--pdm-muted) !important; }
   :root body .production-workbench .production-workbench__tree .production-workbench__package-alerts { display:flex !important; flex:none; margin:0 !important; gap:3px; font-size:11px !important; line-height:14px !important; color:var(--pdm-danger); }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-meta { display:flex; justify-content:space-between; gap:4px; min-width:0; margin:0 !important; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-meta :is(small,span) { font-size:11px !important; line-height:12px !important; white-space:nowrap; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-counts { display:flex; gap:5px; }
   :root body .production-workbench .production-workbench__tree button.production-workbench__package small { margin:0 !important; }
   :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package) > .pdm-menu-icon { flex:none; width:16px !important; height:16px !important; color:var(--pdm-muted) !important; }
   :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package).selected > .pdm-menu-icon { color:var(--pdm-theme-accent) !important; }

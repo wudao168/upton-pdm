@@ -1,5 +1,8 @@
-export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'design-tools' | 'tasks' | 'admin'
+export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'program-templates' | 'design-tools' | 'tasks' | 'admin'
 type PermissionCheck = (permission: string) => boolean
+
+const productionStatusTabs = new Set(['tracking', 'external', 'schedule'])
+export const isProductionStatusTab = (tab: string) => productionStatusTabs.has(tab)
 
 const productionOperations = ['production.assign', 'production.schedule', 'production.execute', 'production.inspect', 'production.issue', 'production.capacity.manage', 'production.drawing.manage', 'production.scan.manage']
 
@@ -24,14 +27,14 @@ export function systemManagementTabs(can: PermissionCheck): SystemTab[] {
 }
 
 export function canViewProductionTab(tab: string, can: PermissionCheck) {
-  const content = can('project.content.view')
+  const status = can('production.status.view')
   switch (tab) {
-    case 'tracking': case 'external': case 'schedule':
-      return content || productionOperations.some(can)
-    case 'capacity': case 'drawings':
-      return content
-    case 'execution':
-      return content || productionOperations.some(can)
+    case 'tracking': return status || can('production.tracking.view')
+    case 'external': return status || can('production.external.view')
+    case 'schedule': return status || can('production.self.view')
+    case 'capacity': return can('production.capacity.view') || can('production.capacity.manage')
+    case 'drawings': return can('production.drawing.view') || can('production.drawing.manage')
+    case 'execution': return can('production.execution.view') || can('production.mobile.use') || productionOperations.some(can)
     case 'suppliers':
       return can('production.supplier.view') || can('production.supplier.manage')
     default: return false
@@ -40,21 +43,23 @@ export function canViewProductionTab(tab: string, can: PermissionCheck) {
 
 export function canViewNavigation(key: NavigationKey | 'workspace', can: PermissionCheck) {
   switch (key) {
-    case 'project-workbench': case 'project-reports': case 'project-calendar': case 'projects':
+    case 'project-reports':
+      return can('project.view') && can('reporting.project.view')
+    case 'project-workbench': case 'project-calendar': case 'projects':
       return can('project.view')
     case 'project-center': case 'workspace':
       return can('project.view') && (!can('system.project-center-permissions.v1') ||
         can('project.summary.view') || ['overview', 'information', 'files', 'project-plan', 'opl', 'budget', 'validation-plan', 'documents', 'bom', 'release', 'procurement', 'records'].some(tab => can(`project.tab.${tab}.view`)))
     case 'project-applications':
       return can('project.application.submit') || can('project.application.approve')
-    case 'standard-library': case 'standard-structure':
+    case 'standard-library':
       return can('standard-library.view')
     case 'stocked-materials': return can('stock.view')
     case 'program-templates': return can('program-template.view')
     case 'design-tools': return can('design-tools.cycle-time.use')
     case 'materials': return can('material.view')
     case 'production-drawings':
-      return ['tracking', 'capacity', 'drawings', 'execution', 'suppliers'].some(tab => canViewProductionTab(tab, can))
+      return ['tracking', 'external', 'schedule', 'capacity', 'drawings', 'execution', 'suppliers'].some(tab => canViewProductionTab(tab, can))
     case 'spare-parts': return can('spare-parts.view')
     case 'purchase-analysis': return can('purchase-analysis.view')
     case 'quality-review': return can('quality.review.view')

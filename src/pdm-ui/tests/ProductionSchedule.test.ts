@@ -43,8 +43,8 @@ beforeEach(() => {
     totalQuantity: state.lines.reduce((sum, line) => sum + line.requiredQuantity, 0), qualifiedLines: 0, issuedLines: 0, urgentLines: 0,
     priorityLines: 0, atRiskLines: 0, unplannedLines: 1 })) }] : []
   })
-  vi.spyOn(api, 'readProductionTrackingRelease').mockImplementation(async id => records[id])
-  vi.spyOn(api, 'readProductionTrackingSupplierChoices').mockResolvedValue({ companyId: 'company', categories: [], suppliers: [] })
+  vi.spyOn(api, 'readProductionStatusRelease').mockImplementation(async id => records[id])
+  vi.spyOn(api, 'readProductionStatusSupplierChoices').mockResolvedValue({ companyId: 'company', categories: [], suppliers: [] })
   vi.spyOn(api, 'readProductionActions').mockResolvedValue({ actions: [], hint: '当前账号未配置可办理的扫码岗位。' })
   vi.spyOn(api, 'readProductionCapacity').mockResolvedValue({ calendar: { companyId: 'company', rowVersion: 1, days: [] }, usage: [] })
   vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([])
@@ -55,7 +55,7 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 async function openSchedule(permissions = ['production.schedule']) {
-  const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions } })
+  const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', ...permissions] } })
   await flushPromises()
   await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '自制追溯')!.trigger('click')
   await flushPromises()
@@ -68,7 +68,7 @@ async function setDateRange(wrapper: VueWrapper, value: [string, string] | null)
 
 describe('发布跟踪快捷筛选与发布包切换', () => {
   it('三个追溯列表使用相同列宽与表头，生产资料列固定90px', async () => {
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.schedule'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.schedule'] } })
     await flushPromises()
     const columns = () => wrapper.findAll('.production-workbench__lines table col').map(col => [col.attributes('data-pdm-fixed-width'), col.attributes('style')])
     const headers = () => wrapper.findAll('.production-workbench__lines table th').map(th => th.text())
@@ -91,7 +91,7 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
       { ...base, code: 'P2', packages: [{ ...base.packages[0]!, projectCode: 'P2', publishedAt: '2026-10-18T00:00:00Z', status: '待接收', hasUnscheduledProduction: true }] },
       { id: 'other', code: 'P10', name: '其他项目', packages: [{ ...base.packages[1]!, projectId: 'other', projectCode: 'P10', publishedAt: '2026-10-20T00:00:00Z', status: '已排产待执行' }] },
     ])
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } })
     await flushPromises()
     const packages = wrapper.findAll('.production-workbench__package')
     expect(packages.map(item => item.get('.production-workbench__package-number').text())).toEqual(['P10 · RP-two', 'P2 · RP-one'])
@@ -99,11 +99,11 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     expect(packages[1]!.classes()).toContain('is-unscheduled')
     expect(packages[1]!.text()).toContain('未排产')
     expect(packages[0]!.classes()).toContain('selected')
-    const reads = vi.mocked(api.readProductionTrackingRelease).mock.calls.length
+    const reads = vi.mocked(api.readProductionStatusRelease).mock.calls.length
     await wrapper.get('[aria-label="发布包排序"]').setValue('project')
     expect(wrapper.findAll('.production-workbench__project strong').map(item => item.text())).toEqual(['P2', 'P10'])
     expect(wrapper.get('.production-workbench__package.selected').text()).toContain('RP-two')
-    expect(api.readProductionTrackingRelease).toHaveBeenCalledTimes(reads)
+    expect(api.readProductionStatusRelease).toHaveBeenCalledTimes(reads)
     wrapper.unmount()
   })
   it('阶段筛选合并具体状态，保留状态文字与父子选中联动', async () => {
@@ -111,11 +111,12 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     vi.mocked(api.listProductionTrackingProjects).mockResolvedValue([{ ...base, packages: [
       { ...base.packages[0]!, status: '外协待交货' }, { ...base.packages[1]!, status: '质检中' },
     ] }])
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.schedule'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.schedule'] } })
     await flushPromises()
     await wrapper.get('[aria-label="发布包排序"]').setValue('project')
     const filter = wrapper.get('[aria-label="筛选生产状态"]')
-    expect(filter.findAll('option')).toHaveLength(9)
+    expect(filter.findAll('option')).toHaveLength(10)
+    expect(filter.findAll('option').map(option => option.text())).toContain('已领用')
     expect(wrapper.find('.production-workbench__project-chevron').exists()).toBe(false)
     await filter.setValue('进行中'); await flushPromises()
     expect(wrapper.findAll('.production-workbench__package')).toHaveLength(1)
@@ -130,7 +131,7 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     wrapper.unmount()
   })
   it('展开折叠总控只调整项目列表，保留当前发布包', async () => {
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } })
     await flushPromises()
     await wrapper.get('[aria-label="发布包排序"]').setValue('project')
     expect(wrapper.find('.production-workbench__all-categories').exists()).toBe(false)
@@ -152,7 +153,7 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
       records[id] = { ...records[id]!, state: { ...records[id]!.state, receivedAt: new Date().toISOString() } }
       return records[id]!
     })
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.assign'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.assign'] } })
     await flushPromises()
     await wrapper.get('[aria-label="发布包排序"]').setValue('project')
     const packages = () => wrapper.findAll('.production-workbench__package')
@@ -171,7 +172,7 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
   it('红框优先于绿框，筛选隐藏异常包时仍保留项目提醒', async () => {
     records.one.state.receivedAt = null; records.two.state.receivedAt = null
     previewAttention.add('one')
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } })
     await flushPromises()
     await wrapper.get('[aria-label="发布包排序"]').setValue('project')
     expect(wrapper.get('.production-workbench__project').attributes('data-release-attention')).toBe('error')
@@ -187,16 +188,16 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
   it('其他客户端接收后静默清除边框，保留选择且不重新加载明细', async () => {
     vi.useFakeTimers();vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     records.one.state.receivedAt = null
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } })
     try {
       await flushPromises()
       expect(wrapper.get('.production-workbench__package.selected').attributes('data-release-attention')).toBe('new')
-      const reads = vi.mocked(api.readProductionTrackingRelease).mock.calls.length
+      const reads = vi.mocked(api.readProductionStatusRelease).mock.calls.length
       records.one.state.receivedAt = new Date().toISOString()
       await vi.advanceTimersByTimeAsync(60000);await flushPromises()
       expect(wrapper.get('.production-workbench__package.selected').text()).toContain('RP-one')
       expect(wrapper.get('.production-workbench__package.selected').attributes('data-release-attention')).toBeUndefined()
-      expect(api.readProductionTrackingRelease).toHaveBeenCalledTimes(reads)
+      expect(api.readProductionStatusRelease).toHaveBeenCalledTimes(reads)
     } finally { wrapper.unmount();vi.useRealTimers() }
   })
 
@@ -207,7 +208,7 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
       { ...base, packages: [base.packages[0]!] },
       { id: 'other', code: 'P002', name: '第二项目', packages: [{ ...base.packages[1]!, projectId: 'other', projectCode: 'P002', status: '待接收' }] },
     ])
-    const wrapper = mount(ProductionWorkbench, { attachTo: document.body, props: { token: 'token', username: 'admin', permissions: ['production.schedule'] } })
+    const wrapper = mount(ProductionWorkbench, { attachTo: document.body, props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.schedule'] } })
     await flushPromises()
     await wrapper.get('[aria-label="发布包排序"]').setValue('project')
     await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === tabName)!.trigger('click')
@@ -218,12 +219,12 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     expect(headers()[1]!.attributes('aria-expanded')).toBe('false')
     expect(headers()[1]!.text()).toContain('1 包')
     expect(group('P002').isVisible()).toBe(false)
-    const reads = vi.mocked(api.readProductionTrackingRelease).mock.calls.length
+    const reads = vi.mocked(api.readProductionStatusRelease).mock.calls.length
     await headers()[0]!.trigger('click')
     await headers()[1]!.trigger('click')
     expect(group('P001').isVisible()).toBe(false)
     expect(group('P002').isVisible()).toBe(true)
-    expect(api.readProductionTrackingRelease).toHaveBeenCalledTimes(reads)
+    expect(api.readProductionStatusRelease).toHaveBeenCalledTimes(reads)
     expect(wrapper.get('.production-workbench__package.selected').text()).toContain('RP-one')
     await group('P002').get('button').trigger('click'); await flushPromises()
     expect(wrapper.get('.production-workbench__package.selected').text()).toContain('RP-two')
@@ -248,7 +249,7 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     source.lines = [{ ...source.lines[0], requiredQuantity: 0.9 }]
     source.lots = [{ ...source.lots[0], quantity: 0.9 }]
     source.movements = ['Issue', 'Cancelled'].map((kind, index) => ({ id: kind, requestId: kind, kind, quantity: index ? 0.6 : 0.3, lotId: 'external', actor: 'admin', occurredAt: '' }))
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } }); await flushPromises()
     expect(wrapper.findAll('[aria-label="发布包物料明细"] tbody tr')).toHaveLength(0)
     await wrapper.findAll('.production-workbench__quick-filter input')[1].setValue(false)
     expect(wrapper.findAll('[aria-label="发布包物料明细"] tbody tr')).toHaveLength(1)
@@ -268,7 +269,7 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
       { lotId: 'self-a', kind: 'Issue', quantity: 2 },
       { lotId: 'self-b', kind: 'Pass', quantity: 3 },
     ].map((item, index) => ({ ...item, id: `completion-${index}`, requestId: `completion-${index}`, actor: 'admin', occurredAt: '' })))
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.assign'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.assign'] } })
     await flushPromises()
     const middle = wrapper.get('[aria-label="发布包物料明细"]')
     const open = wrapper.get<HTMLInputElement>('.production-workbench__quick-filter:last-of-type input')
@@ -295,7 +296,7 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
       { ...projects[0], packages: [projects[0].packages[0]] },
       { ...projects[0], id: 'other-project', code: 'P002', name: '第二项目', packages: [{ ...projects[0].packages[1], projectId: 'other-project', projectCode: 'P002', projectName: '第二项目' }] },
     ])
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view', 'production.assign'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view', 'production.assign'] } })
     await flushPromises()
     const middle = wrapper.get('[aria-label="发布包物料明细"]')
     expect(middle.get('header').text()).toContain('RP-one')
@@ -315,9 +316,9 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
   })
   it('读取发布包期间切换回原包，迟到的结果不能覆盖当前选择', async () => {
     let complete!: (record: ProductionReleaseRecord) => void
-    vi.mocked(api.readProductionTrackingRelease).mockImplementation(async id => id === 'two'
+    vi.mocked(api.readProductionStatusRelease).mockImplementation(async id => id === 'two'
       ? new Promise(resolve => { complete = resolve }) : records[id])
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } })
     await flushPromises()
     await wrapper.findAll('.production-workbench__package').find(button => button.text().includes('RP-two'))!.trigger('click'); await flushPromises()
     await wrapper.findAll('.production-workbench__package').find(button => button.text().includes('RP-one'))!.trigger('click'); await flushPromises()
@@ -330,6 +331,31 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
 })
 
 describe('三栏自制排程', () => {
+  it('独立生产状态权限只读三个页签，撤销后立即清除数据', async () => {
+    const legacyRead = vi.spyOn(api, 'readProductionTrackingRelease')
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'viewer', permissions: ['production.status.view'] } })
+    try {
+      await flushPromises()
+      const tabs = () => wrapper.findAll('.production-workbench__tabs button')
+      expect(tabs().map(button => button.text())).toEqual(['发布跟踪', '外协追溯', '自制追溯'])
+      expect(api.readProductionStatusRelease).toHaveBeenCalledWith('one', 'token')
+      expect(api.readProductionStatusSupplierChoices).toHaveBeenCalledWith('one', 'token')
+      for (const button of tabs().slice(1)) {
+        await button.trigger('click')
+        await flushPromises()
+        expect(wrapper.find('.production-workbench__grid').exists()).toBe(true)
+      }
+      expect(legacyRead).not.toHaveBeenCalled()
+      expect(api.readProductionActions).not.toHaveBeenCalled()
+      expect(api.readProductionCapacity).not.toHaveBeenCalled()
+      const listCalls = vi.mocked(api.listProductionTrackingProjects).mock.calls.length
+      await wrapper.setProps({ permissions: ['production.execute'] })
+      await flushPromises()
+      expect(tabs().map(button => button.text())).toEqual(['生产执行'])
+      expect(wrapper.find('.production-workbench__grid').exists()).toBe(false)
+      expect(vi.mocked(api.listProductionTrackingProjects).mock.calls).toHaveLength(listCalls)
+    } finally { wrapper.unmount() }
+  })
   it('没有制造查看权限时隐藏全部页签并且不读取生产数据', async () => {
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'viewer', permissions: [] } })
     await flushPromises()
@@ -337,6 +363,7 @@ describe('三栏自制排程', () => {
     expect(wrapper.text()).toContain('当前账号没有可查看的制造功能')
     expect(api.listProductionTrackingProjects).not.toHaveBeenCalled()
     expect(api.readProductionCapacity).not.toHaveBeenCalled()
+    expect(api.listProductionDrawings).not.toHaveBeenCalled()
     wrapper.unmount()
   })
   it('自制追溯保留明细，不再显示右侧发布包汇总卡片', async () => {
@@ -397,11 +424,11 @@ describe('三栏自制排程', () => {
   })
   it('发布跟踪与外协追溯提供同一处置入口，无权限者收到明确联系指引', async () => {
     records.one.state.lots[0].frozen = true; records.one.state.lots[0].frozenByReleasePackageId = 'new-release'
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.schedule'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'production.schedule'] } }); await flushPromises()
     await wrapper.get('[aria-label="处理图纸变更 D-001"]').trigger('click'); await flushPromises()
     expect(wrapper.get('[aria-label="图纸变更处置"]').text()).toContain('请联系拥有“分配非标件自制与外协”权限的人员')
     expect(wrapper.find('[aria-label="图纸变更处置"] form').exists()).toBe(false)
-    await wrapper.setProps({ permissions: ['production.assign'] })
+    await wrapper.setProps({ permissions: ['production.status.view', 'production.assign'] })
     expect(wrapper.find('[aria-label="图纸变更处置"] form').exists()).toBe(true)
     await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
     await wrapper.get('[aria-label="处理图纸变更 D-001"]').trigger('click'); await flushPromises()
@@ -415,9 +442,9 @@ describe('三栏自制排程', () => {
     source.lots[1].promisedOn = '2026-11-02'; source.lots[3].paused = true
     source.lots.push({ ...source.lots[0], id: 'mixed-external', lineId: 'line-1', quantity: 6, supplierId: 'a', supplier: '外协甲', promisedOn: '2026-11-08' })
     source.movements.push({ id: 'machining', requestId: 'machining', lotId: 'self-a', kind: 'MachiningReceived', quantity: 2, actor: '主管', occurredAt: '2026-11-01T00:00:00Z' })
-    vi.mocked(api.readProductionTrackingSupplierChoices).mockResolvedValue({ companyId: 'company', categories: [{ id: 'machine', name: '机加', isActive: true }, { id: 'weld', name: '焊接', isActive: true }],
+    vi.mocked(api.readProductionStatusSupplierChoices).mockResolvedValue({ companyId: 'company', categories: [{ id: 'machine', name: '机加', isActive: true }, { id: 'weld', name: '焊接', isActive: true }],
       suppliers: [{ id: 'a', code: 'A', name: '外协甲', categoryIds: ['machine'], isActive: true }, { id: 'b', code: 'B', name: '外协乙', categoryIds: ['weld'], isActive: true }] })
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['project.content.view', 'production.assign'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view', 'production.assign'] } }); await flushPromises()
     const bar = wrapper.get('[aria-label="发布跟踪筛选"]'), filter = (label: string) => bar.get(`[aria-label="筛选${label}"]`)
     const middle = wrapper.get('[aria-label="发布包物料明细"]'), rows = () => middle.findAll('tbody tr'), reset = () => wrapper.findAll('button').find(button => button.text() === '重置筛选')!.trigger('click')
     expect(bar.findAll('label')).toHaveLength(6); expect(bar.findAll('label')[0].find('[aria-label="搜索本包物料"]').exists()).toBe(true)
@@ -441,7 +468,7 @@ describe('三栏自制排程', () => {
   it('发布跟踪保留未分配物料，需求和发布日期覆盖无批次物料，预计完成日期只匹配有承诺的批次', async () => {
     const source = records.one.state; source.lots = source.lots.slice(0, 2)
     source.lots[0].promisedOn = '2026-11-06'; source.lots[1].promisedOn = '2026-11-04'
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['project.content.view'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view'] } }); await flushPromises()
     const bar = wrapper.get('[aria-label="发布跟踪筛选"]'), filter = (label: string) => bar.get(`[aria-label="筛选${label}"]`), middle = wrapper.get('[aria-label="发布包物料明细"]')
     expect(middle.findAll('tbody tr')).toHaveLength(3); expect(filter('当前环节').text()).toContain('待分配')
     await filter('当前环节').setValue('待分配'); expect(middle.get('tbody tr').text()).toContain('轴')
@@ -454,7 +481,7 @@ describe('三栏自制排程', () => {
     wrapper.unmount()
   })
   it('发布跟踪的自制筛选不带入外协追溯，外协不增加自制选项且切回后保留发布跟踪筛选', async () => {
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['project.content.view'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view'] } }); await flushPromises()
     const tracking = () => wrapper.get('[aria-label="发布跟踪筛选"]')
     await tracking().get('[aria-label="筛选供应商类型"]').setValue('self'); expect(wrapper.get('[aria-label="发布包物料明细"]').findAll('tbody tr')).toHaveLength(2)
     await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
@@ -514,7 +541,7 @@ describe('三栏自制排程', () => {
     records.one.state.formalReleasePackageId = 'formal'
     const items = [0, 1, 2, 3].map(index => drawingForLine(index, { releasePackageId: 'formal', releasePackageNumber: 'RP-FORMAL' }))
     vi.mocked(api.listProductionDrawings).mockResolvedValue([...items, drawingForLine(4), drawingForLine(5, { projectId: 'other', releasePackageId: 'formal' })])
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['project.content.view'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view'] } }); await flushPromises()
     const tools = wrapper.get('[aria-label="发布包批量操作"]'), button = (name: string) => tools.findAll('button').find(item => item.text() === name)!
     expect(button('批量下载 PDF').attributes()).toHaveProperty('disabled'); expect(button('批量下载 BOM').attributes()).toHaveProperty('disabled'); expect(button('下载本包').attributes('disabled')).toBeUndefined()
     await wrapper.get('[aria-label="搜索本包物料"]').setValue('D-001')
@@ -545,7 +572,7 @@ describe('三栏自制排程', () => {
   it('发布跟踪BOM可独立于转换状态下载；本包未就绪或在导出前失效时不下载任何文件', async () => {
     const items = [0, 1, 2].map(index => drawingForLine(index, { pdfReady: false }))
     vi.mocked(api.listProductionDrawings).mockResolvedValue(items)
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['project.content.view'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view'] } }); await flushPromises()
     const tools = wrapper.get('[aria-label="发布包批量操作"]'), button = (name: string) => tools.findAll('button').find(item => item.text() === name)!
     await wrapper.get('[aria-label="全选当前筛选物料（跨页）"]').setValue(true)
     await button('批量下载 BOM').trigger('click'); await flushPromises(); expect(api.downloadGeneratedFile).toHaveBeenCalledOnce()
@@ -554,7 +581,7 @@ describe('三栏自制排程', () => {
     vi.mocked(api.listProductionDrawings).mockResolvedValueOnce(items.map(item => ({ ...item, pdfReady: true }))).mockResolvedValueOnce([])
     await button('下载本包').trigger('click'); await flushPromises(); expect(ElMessage.error).toHaveBeenLastCalledWith(expect.stringContaining('已作废'))
     expect(api.downloadGeneratedFile).not.toHaveBeenCalled(); expect(api.downloadProductionDrawingArchive).not.toHaveBeenCalled()
-    await wrapper.setProps({ permissions: ['production.assign'] })
+    await wrapper.setProps({ permissions: ['production.status.view', 'production.assign'] })
     expect(tools.findAll('button').some(item => ['批量下载 PDF', '批量下载 STEP', '批量下载 BOM', '下载本包'].includes(item.text()))).toBe(false)
     wrapper.unmount()
   })
@@ -624,10 +651,10 @@ describe('三栏自制排程', () => {
     const state = records.one.state
     state.lots[0] = { ...state.lots[0], supplierId: 'a', supplier: '外协甲', promisedOn: '2026-11-01', quantity: 4 }
     state.lots.push({ ...state.lots[0], id: 'external-b', supplierId: 'b', supplier: '外协乙', promisedOn: '2026-11-06', quantity: 6, paused: true })
-    vi.mocked(api.readProductionTrackingSupplierChoices).mockResolvedValue({ companyId: 'company',
+    vi.mocked(api.readProductionStatusSupplierChoices).mockResolvedValue({ companyId: 'company',
       categories: [{ id: 'cut', name: '切割', isActive: true }, { id: 'machine', name: '机加', isActive: false }],
       suppliers: [{ id: 'a', code: 'A', name: '外协甲', categoryIds: ['cut', 'machine'], isActive: false }, { id: 'b', code: 'B', name: '外协乙', categoryIds: ['machine'], isActive: true }] })
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['project.content.view'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view'] } }); await flushPromises()
     await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
     const middle = wrapper.get('[aria-label="外协物料明细"]'), filter = (label: string) => wrapper.get(`[aria-label="筛选${label}"]`)
     await middle.get('tbody tr').trigger('click')
@@ -641,7 +668,7 @@ describe('三栏自制排程', () => {
     wrapper.unmount()
   })
   it('外协单个日期区间筛选需求和发布日，包含边界，清除后取消限制，缺少交期不匹配', async () => {
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['project.content.view'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view'] } }); await flushPromises()
     await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
     const middle = wrapper.get('[aria-label="外协物料明细"]'), filter = (label: string) => wrapper.get(`[aria-label="筛选${label}"]`)
     expect(wrapper.get('[aria-label="外协追溯筛选"]').findAll('label')).toHaveLength(6)
@@ -655,13 +682,14 @@ describe('三栏自制排程', () => {
     await setDateRange(wrapper, ['2026-10-20', '2026-10-19']); expect(wrapper.get('[role="alert"]').text()).toBe('开始日期不能晚于结束日期。'); expect(middle.findAll('tbody tr')).toHaveLength(0)
     wrapper.unmount()
   })
-  it('部门流程领料或取消结束后按已完结筛选，不继续显示为待执行', async () => {
+  it('发布跟踪默认隐藏已结束包，已领用只匹配实际领料的发布包', async () => {
     const implementation = vi.mocked(api.listProductionTrackingProjects).getMockImplementation()!
     vi.mocked(api.listProductionTrackingProjects).mockImplementation(async (token, selfOnly) => (await implementation(token, selfOnly)).map(project => ({ ...project, packages: project.packages.map((item, index) => ({ ...item, status: index === 0 ? '领料完成' : '已取消' })) })))
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } }); await flushPromises()
     expect(wrapper.findAll('.production-workbench__package')).toHaveLength(0)
-    await wrapper.findAll('.production-workbench__toolbar label').find(label => label.text() === '已完结')!.get('input').setValue(true); await flushPromises()
-    expect(wrapper.findAll('.production-workbench__package')).toHaveLength(2)
+    await wrapper.get('[aria-label="筛选生产状态"]').setValue('已领用')
+    expect(wrapper.findAll('.production-workbench__package')).toHaveLength(1)
+    expect(wrapper.get('.production-workbench__package').text()).toContain('领料完成')
     wrapper.unmount()
   })
   it('当前包纯外协时进入排程自动切到其他自制包，并显示其批次安排', async () => {
@@ -676,9 +704,11 @@ describe('三栏自制排程', () => {
     wrapper.unmount()
   })
   it('生产执行嵌入生产执行 App 并随账号切换重置', async () => {
-    const wrapper = await openSchedule()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '生产执行')!.trigger('click')
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'operator', permissions: ['production.execute'] } })
     await flushPromises()
+    expect(wrapper.findAll('.production-workbench__tabs button').map(button => button.text())).toEqual(['生产执行'])
+    expect(api.listProductionTrackingProjects).not.toHaveBeenCalled()
+    expect(api.readProductionStatusRelease).not.toHaveBeenCalled()
     const frame = wrapper.get('iframe[title="PDA移动扫码页面"]')
     expect(frame.attributes('src')).toBe('./production-app/index.html')
     expect(frame.attributes('allow')).toBe('camera')
@@ -695,7 +725,7 @@ describe('三栏自制排程', () => {
   it('外协追溯位于自制追溯左侧，混合物料仅统计外协数量、交期和质量记录', async () => {
     records.one.state.lots.push({ id: 'outside-mixed', lineId: 'line-1', route: 'External', quantity: 7, supplier: '外协甲', promisedOn: '2026-12-01', paused: false, frozen: false, schedule: [] })
     records.one.state.movements.push(...['self-a', 'outside-mixed'].map((lotId,index) => ({id:'pass-'+lotId,requestId:'pass-'+lotId,lotId,kind:'Pass',quantity:index===0?2:1,actor:'admin',occurredAt:''})))
-    const wrapper = mount(ProductionWorkbench,{props:{token:'token',username:'admin',permissions:['production.assign','project.content.view']}});await flushPromises()
+    const wrapper = mount(ProductionWorkbench,{props:{token:'token',username:'admin',permissions:['production.status.view', 'production.assign','project.content.view']}});await flushPromises()
     const tabs=wrapper.findAll('.production-workbench__tabs button').map(button=>button.text());expect(tabs.indexOf('外协追溯')).toBeLessThan(tabs.indexOf('自制追溯'));expect(tabs).not.toContain('供应商库')
     await wrapper.findAll('.production-workbench__tabs button').find(button=>button.text()==='外协追溯')!.trigger('click');await flushPromises()
     expect(api.listProductionTrackingProjects).toHaveBeenLastCalledWith('token',false,true)
@@ -718,7 +748,7 @@ describe('三栏自制排程', () => {
     let deliver: ((value: Awaited<ReturnType<typeof api.listProductionTrackingProjects>>) => void) | undefined
     list.mockImplementation((token, selfOnly) => selfOnly
       ? new Promise(resolve => { deliver = resolve }) : implementation(token, selfOnly))
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } })
     await flushPromises()
     await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '自制追溯')!.trigger('click')
     await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '发布跟踪')!.trigger('click')
@@ -746,7 +776,7 @@ describe('三栏自制排程', () => {
     self.promisedOn = '2026-11-04'
     records.one.state.lots.push({ ...self, id: 'external-same-line', route: 'External', quantity: 8, supplier: '不应显示的外协供应商', promisedOn: '2030-01-01' })
     records.one.state.movements.push({ id: 'external-pass', requestId: 'external-pass', lotId: 'external-same-line', kind: 'Pass', quantity: 8, actor: 'admin', occurredAt: '' })
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.schedule'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.schedule'] } })
     await flushPromises()
     await wrapper.findAll('tbody tr')[0].trigger('click')
     await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '自制追溯')!.trigger('click')
@@ -782,7 +812,7 @@ describe('三栏自制排程', () => {
     line.drawingNumber = '7002541.00-02'
     line.materialCode = '02041000013'
     line.name = '垫片'
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.schedule'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.schedule'] } })
     await flushPromises()
     const search = wrapper.get('[aria-label="搜索本包物料"]')
     for (const query of ['7002541.00-02', '02041000013', '垫片']) {
@@ -801,7 +831,7 @@ describe('三栏自制排程', () => {
     wrapper.unmount()
   })
   it('发布包跟踪默认选择首项，刷新和切包恢复选择，失效选择回到首个可见物料', async () => {
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } })
     await flushPromises()
     const detail = () => wrapper.get('.production-workbench__detail')
     const refresh = async () => {
@@ -834,7 +864,7 @@ describe('三栏自制排程', () => {
   })
   it('没有当前物料也可从列表批量分配，主动选择后右侧入口同样可用，数量不可编辑', async () => {
     records.one.state.receivedAt = '2026-10-19T00:00:00Z'
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view', 'production.assign'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view', 'production.assign'] } })
     await flushPromises()
     await wrapper.get('input[aria-label="全选当前筛选物料（跨页）"]').setValue(true)
     await wrapper.findAll('button').find(button => button.text() === '批量分配')!.trigger('click')
@@ -847,17 +877,17 @@ describe('三栏自制排程', () => {
     expect(wrapper.get('[role=dialog]').findAll('input[type=number]')).toHaveLength(0)
     wrapper.unmount()
   })
-  it('搜索旁不显示统计文字，搜索、状态和完结筛选仍正常过滤发布包', async () => {
+  it('搜索旁不显示统计文字，搜索和状态可组合筛选发布包', async () => {
     const base = (await api.listProductionTrackingProjects('token'))[0]!
     vi.mocked(api.listProductionTrackingProjects).mockResolvedValue([
       { ...base, packages: [{ ...base.packages[0]!, totalQuantity: 30 },
         { ...base.packages[1]!, status: '待接收', totalLines: 2, totalQuantity: 5.25 }] },
       { id: 'other', code: 'P002', name: '第二组', packages: [
         { ...base.packages[0]!, releasePackageId: 'three', packageNumber: 'RP-three', totalLines: 1, totalQuantity: 0.75 },
-        { ...base.packages[0]!, releasePackageId: 'closed', packageNumber: 'RP-closed', status: '已完结', totalLines: 4, totalQuantity: 12 },
+        { ...base.packages[0]!, releasePackageId: 'closed', packageNumber: 'RP-closed', status: '已完结', issuedLines: 4, totalLines: 4, totalQuantity: 12 },
       ] },
     ])
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view'] } })
     await flushPromises()
     const packages = () => wrapper.findAll('.production-workbench__package')
     expect(wrapper.find('[aria-label="筛选发布包统计"]').exists()).toBe(false)
@@ -867,18 +897,20 @@ describe('三栏自制排程', () => {
     expect(packages()).toHaveLength(1)
     await search.setValue('第二组')
     expect(packages()).toHaveLength(1)
-    await wrapper.get('.production-workbench__toolbar input[type=checkbox]').setValue(true)
-    expect(packages()).toHaveLength(2)
-    await wrapper.get('.production-workbench__toolbar select').setValue('待排产')
+    const status = wrapper.get('[aria-label="筛选生产状态"]')
+    await status.setValue('已领用')
+    expect(packages()).toHaveLength(1)
+    expect(packages()[0]!.text()).toContain('RP-closed')
+    await status.setValue('待排产')
     expect(packages()).toHaveLength(1)
     await search.setValue('无匹配结果')
     expect(packages()).toHaveLength(0)
-    expect(api.readProductionTrackingRelease).toHaveBeenCalledTimes(1)
+    expect(api.readProductionStatusRelease).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
   it('分配数量已满时提供修改已有批次入口，发生交付后禁用该入口', async () => {
     records.one.state.receivedAt = '2026-10-19T00:00:00Z'
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view', 'production.assign'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view', 'production.assign'] } })
     await flushPromises()
     const edit = () => wrapper.findAll('button').find(button => button.text() === '修改选中批次分配')!
     await wrapper.findAll('tbody tr')[0].trigger('click')
@@ -892,7 +924,7 @@ describe('三栏自制排程', () => {
   })
   it('使用真实的项目内容查看权限开放两个页签的预览下载，没有该权限时显示明确的禁用原因', async () => {
     vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([])
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.view', 'project.content.view', 'production.schedule'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.view', 'project.content.view', 'production.schedule'] } })
     await flushPromises()
     expect(wrapper.get('button[aria-label="预览图纸 D-001"]').attributes('disabled')).toBeUndefined()
     expect(wrapper.get('button[aria-label="下载图纸 D-001"]').attributes('disabled')).toBeUndefined()
@@ -908,7 +940,7 @@ describe('三栏自制排程', () => {
     await flushPromises()
     expect(wrapper.findComponent(ProductionLineDrawingDialog).props('action')).toBe('download')
     wrapper.findComponent(ProductionLineDrawingDialog).vm.$emit('close')
-    await wrapper.setProps({ permissions: ['production.schedule'] })
+    await wrapper.setProps({ permissions: ['production.status.view', 'production.schedule'] })
     expect(wrapper.get('button[aria-label="预览图纸 D-002"]').attributes()).toMatchObject({ disabled: '', title: '需要查看项目内容权限' })
     expect(wrapper.findComponent(ProductionLineDrawingDialog).exists()).toBe(false)
     wrapper.unmount()
@@ -981,7 +1013,7 @@ describe('三栏自制排程', () => {
     expect(save).not.toHaveBeenCalled()
     records.one.state.lots[1].frozen = true
     records.one.state.lots[1].freezeReason = '图纸升版'
-    await wrapper.setProps({ permissions: ['production.schedule'] })
+    await wrapper.setProps({ permissions: ['production.status.view', 'production.schedule'] })
     await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
     await flushPromises()
     expect(wrapper.get('[aria-label="排程安排"]').text()).toContain('图纸升版')
@@ -1014,7 +1046,7 @@ describe('外协与自制的未完工筛选及项目切换', () => {
       { ...projects[0], packages: [projects[0].packages[0]] },
       { ...projects[0], id: 'other-project', code: 'P002', name: '第二项目', packages: [{ ...projects[0].packages[1], projectId: 'other-project', projectCode: 'P002', projectName: '第二项目' }] },
     ])
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view', 'production.schedule'] } })
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view', 'production.schedule'] } })
     await flushPromises()
     await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === tabName)!.trigger('click'); await flushPromises()
     const middle = wrapper.get(tabName === '外协追溯' ? '[aria-label="外协物料明细"]' : '[aria-label="自制批次明细"]')
@@ -1049,7 +1081,7 @@ describe('外协与自制的未完工筛选及项目切换', () => {
     wrapper.unmount()
   })
   it('三页的未完工勾选状态独立，外协和自制不显示仅未分配', async () => {
-    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['project.content.view'] } }); await flushPromises()
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view'] } }); await flushPromises()
     await wrapper.findAll('.production-workbench__quick-filter input')[1].setValue(false)
     for (const name of ['外协追溯', '自制追溯']) {
       await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === name)!.trigger('click'); await flushPromises()

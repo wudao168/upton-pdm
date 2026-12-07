@@ -18,6 +18,7 @@ internal static class Program
     private const string AddinId = "{BCFD8A8A-472B-42E2-AC62-58BC17773650}";
     [STAThread] private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--workspace-fingerprints") return PdmAddin.RunWorkspaceFingerprintWorker();
         if (args.Length == 2 && args[0] == "--watch") return Watch(Path.GetFullPath(args[1]));
         if (args.Length == 2 && args[0] == "--watch-config") return Watch(Path.GetFullPath(args[1]), true);
         if (args.Length == 2 && args[0] == "--watch-roots") { Console.WriteLine(Json.Serialize(WatchRoots(args[1], true))); return 0; }

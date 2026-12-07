@@ -1,13 +1,15 @@
 import { requestJson } from './api'
 import type { PermissionDefinition, ProjectPositionDefinition } from './types'
 export interface AuthorizationGrant { permission: string; scopes: string[] }
-export interface AuthorizationTemplate { key: string; name: string; description: string; grants: AuthorizationGrant[]; roleCode: string | null; isActive: boolean; projectAssignable?: boolean }
+export interface AuthorizationRoleCategory { id: string; name: string }
+export interface AuthorizationTemplate { key: string; name: string; description: string; grants: AuthorizationGrant[]; roleCode: string | null; isActive: boolean; projectAssignable?: boolean; automaticRelationship?: string | null; categoryId?: string | null }
 export interface AuthorizationAssignment { id: string; username: string; templateKey: string; companyId: string; scope: 'company' | 'department' | 'project' | 'subtree'; targetId: string | null }
-export interface AuthorizationSettings { revision: number; templates: AuthorizationTemplate[]; assignments: AuthorizationAssignment[]; positions: ProjectPositionDefinition[]; migratedAt: string }
+export interface AuthorizationSettings { revision: number; templates: AuthorizationTemplate[]; assignments: AuthorizationAssignment[]; positions: ProjectPositionDefinition[]; migratedAt: string; roleCategories?: AuthorizationRoleCategory[] }
 export interface AuthorizationDirectory {
   settings: AuthorizationSettings; permissions: PermissionDefinition[]; scopes: Record<string, string>; canEdit: boolean
   editableCompanyScope?: string | null
   defaultRoleGrants?: AuthorizationGrant[]
+  removableLegacyRoleKeys?: string[]
   users: { username: string; displayName: string; companyId: string; roles?: string[]; role: string; isActive: boolean }[]
   projects: { id: string; code: string; name: string; parentProjectId?: string; organizationId: string }[]
   departments: { id: string; name: string; organizationId: string }[]

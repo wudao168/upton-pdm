@@ -100,6 +100,14 @@ public static class ProjectFileEndpointExtensions
             var result = await service.OpenDownloadAsync(projectId, fileId, versionId, actor, role, cancellationToken);
             return Results.File(result.Content, ContentType(result.Version.FileName), download == false ? null : result.File.FileName, enableRangeProcessing: true);
         });
+        api.MapGet("/projects/{projectId:guid}/files/{fileId:guid}/preview", async (Guid projectId, Guid fileId, HttpContext context, ProjectFileService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            var (file, contentType) = await service.OpenPreviewAsync(projectId, fileId, actor, role, cancellationToken);
+            context.Response.Headers.CacheControl = "private, no-store";
+            context.Response.Headers.XContentTypeOptions = "nosniff";
+            return Results.File(file.Content, contentType, enableRangeProcessing: true);
+        });
         api.MapPatch("/projects/{projectId:guid}/files/{fileId:guid}", async (Guid projectId, Guid fileId, RenameProjectEntryRequest request, HttpContext context, ProjectFileService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);

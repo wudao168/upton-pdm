@@ -77,6 +77,8 @@ internal static partial class Program
   {try{IdleMaintenanceScenario(args[2]).GetAwaiter().GetResult();}catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}return;}
   if(args.Length>1&&args[1]=="--controlled-download-retry-regression")
   {try{ControlledDownloadRetryScenario(args[2]).GetAwaiter().GetResult();ControlledDownloadConcurrencyScenario().GetAwaiter().GetResult();}catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}return;}
+  if(args.Length>1&&args[1]=="--controlled-workspace-storage-regression")
+  {try{ControlledWorkspaceStorageScenario(args[2]).GetAwaiter().GetResult();}catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}return;}
   if (args.Length > 1 && args[1] == "--property-window-regression")
   {
    using (var host = new Form { Opacity = 0, ShowInTaskbar = false })

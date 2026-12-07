@@ -32,7 +32,7 @@ function installApiMock(projectsBeforeDefault: Array<Record<string, unknown>> = 
   const validationRules = { standard: ['drawingNumber', 'name', 'unit', 'specification', 'quantity', 'revision'], nonStandard: ['drawingNumber', 'name', 'unit', 'material', 'quantity', 'revision'], electrical: ['drawingNumber', 'name', 'unit', 'quantity', 'revision'] }
   const editLocks = [{ documentId: 'doc-lock', projectId, projectCode: 'PRJ-REAL-001', projectName: '真实装配项目', drawingNumber: 'LOCK-001', documentName: '长期编辑图档', fileName: 'LOCK-001.SLDPRT', checkedOutBy: 'designer', checkedOutAt: '2026-08-14T00:00:00Z', checkoutMachine: 'DESIGN-WS', lastHeartbeatAt: '2026-08-14T00:03:00Z', leaseExpiresAt: '2026-08-14T00:18:00Z', connectionState: 'Active', attentionLevel: 'Reminder', releaseRequestedBy: null, releaseRequestedAt: null, releaseRequestReason: null, ownedByCurrentUser: false, canRequestRelease: true, canForceRelease: false }]
   const engineerPermissions = ['project.view', 'project.create', 'project.child.create', 'project.plan.edit', 'project.staffing.manage', 'project.designer.assign', 'project.content.view', 'document.edit', 'bom.edit', 'bom.mechanical.edit', 'bom.electrical.edit', 'material.view', 'material.apply', 'release.manage', 'standard-library.view', 'program-template.view']
-  const adminPermissions = [...engineerPermissions, 'material.manage', 'project.delete', 'project.execution.assign', 'approval.decide', 'settings.customer.manage', 'settings.organization.manage', 'settings.folder.manage', 'settings.storage.manage', 'system.role.view', 'system.role.edit', 'audit.view']
+  const adminPermissions = [...engineerPermissions, 'production.status.view', 'reporting.project.view', 'material.manage', 'project.delete', 'project.execution.assign', 'approval.decide', 'settings.customer.manage', 'settings.organization.manage', 'settings.folder.manage', 'settings.storage.manage', 'system.role.view', 'system.role.edit', 'audit.view']
   const roleDirectory = {
     permissions: [
       { code: 'project.view', name: '查看负责项目', module: '项目管理', sensitive: false },
@@ -54,6 +54,7 @@ function installApiMock(projectsBeforeDefault: Array<Record<string, unknown>> = 
     if (url.endsWith('/api/approval-tasks/mine')) return json([])
     if (url.endsWith('/api/project-activities/mine')) return json([])
     if (url.endsWith('/api/workbench')) return json({ projects: [], summary: {}, upcoming: [], overdue: [] })
+    if (url.endsWith('/api/production-tracking/projects')) return json([])
     if (url.endsWith('/api/project-report')) return json({ workbench: { projects: [], notes: [], risks: [], scope: 'company', companyName: '测试公司' }, details: [], canViewCompany: true, scopeLabel: '当前公司' })
     if (url.endsWith('/api/authorization-center')) return json({ settings: { revision: 1, migratedAt: '', templates: [], assignments: [], positions: [] }, permissions: roleDirectory.permissions, scopes: { company: '授权公司' }, users: [], projects: [], departments: [], canEdit: true })
     if (url.endsWith('/bom-headers')) return json([])
@@ -287,7 +288,7 @@ function buttonByText(wrapper: ReturnType<typeof mount>, label: string) {
 
 async function navigateTo(wrapper: ReturnType<typeof mount>, label: string) {
   const projectPages = ['项目总览', '项目明细', '项目日历', '项目列表']
-  const standardPages = ['标准物料', '标准结构', '常备件']
+  const standardPages = ['标准物料', '常备件']
   const group = projectPages.includes(label) ? '项目总览' : standardPages.includes(label) ? '标准物料' : label
   const button = wrapper.get('.pdm-sidebar').findAll('button').find(button => button.text().trim() === group)!
   await button.trigger('click')
@@ -751,7 +752,7 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
-  it('opens the independent standard structure workspace with drawing and BOM tabs', async () => {
+  it('keeps standard materials accessible without exposing the retired structure page', async () => {
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper, false)
 
@@ -760,15 +761,12 @@ describe('PLM client workspace', () => {
     expect(navigationLabels).not.toContain('标准结构')
     expect(navigationLabels).toContain('料品管理')
 
-    await navigateTo(wrapper, '标准结构')
+    await navigateTo(wrapper, '标准物料')
     await flushPromises()
 
     expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('标准物料')
-    const standardStructurePage = wrapper.get('[aria-label="标准结构"]')
-    expect(standardStructurePage.text()).toContain('分类筛选')
-    expect(standardStructurePage.get('[aria-label="标准结构功能"]').findAll('button').map(button => button.text()).filter(Boolean)).toEqual(['图档', 'BOM'])
-    expect(standardStructurePage.text()).not.toContain('审核')
-    expect(window.sessionStorage.getItem('upton-pdm-active-navigation:' + JSON.stringify(['engineer', '']))).toBe('standard-structure')
+    expect(wrapper.get('.pdm-navigation-tabs').findAll('[role="tab"]').map(tab => tab.text())).not.toContain('标准结构')
+    expect(wrapper.find('[data-navigation-page="standard-structure"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -919,15 +917,15 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
-  it('starts my tasks when a new homepage inherits another window’s tab storage or a new account signs in', async () => {
+  it.each(['navigate', undefined])('starts my tasks with stale tab storage on a fresh homepage (%s)', async navigationType => {
     let wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper, false)
     wrapper.unmount()
     const memoryKey = 'upton-pdm-active-navigation:' + JSON.stringify(['engineer', ''])
-    window.sessionStorage.setItem(memoryKey, 'projects')
-    window.localStorage.setItem(memoryKey, 'projects')
+    window.sessionStorage.setItem(memoryKey, 'project-center')
+    window.localStorage.setItem(memoryKey, 'project-center')
     const descriptor = Object.getOwnPropertyDescriptor(window.performance, 'getEntriesByType')
-    Object.defineProperty(window.performance, 'getEntriesByType', { configurable: true, value: () => [{ type: 'navigate' }] })
+    Object.defineProperty(window.performance, 'getEntriesByType', { configurable: true, value: () => navigationType ? [{ type: navigationType }] : [] })
     try {
       wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
       await flushPromises()
@@ -984,14 +982,21 @@ describe('PLM client workspace', () => {
 
     wrapper.unmount()
     window.localStorage.setItem(memoryKey, JSON.stringify({ projectId, tab: 'information', username: 'engineer', companyId: '' }))
-    const reloaded = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
-    await flushPromises()
-    expect(reloaded.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
-    expect(reloaded.get('.pdm-project-workspace').text()).toContain('PRJ-REAL-001')
-    window.dispatchEvent(new Event('pdm-authorization-changed'))
-    await flushPromises()
-    expect(reloaded.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
-    reloaded.unmount()
+    const descriptor = Object.getOwnPropertyDescriptor(window.performance, 'getEntriesByType')
+    Object.defineProperty(window.performance, 'getEntriesByType', { configurable: true, value: () => [{ type: 'reload' }] })
+    try {
+      const reloaded = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+      await flushPromises()
+      expect(reloaded.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
+      expect(reloaded.get('.pdm-project-workspace').text()).toContain('PRJ-REAL-001')
+      window.dispatchEvent(new Event('pdm-authorization-changed'))
+      await flushPromises()
+      expect(reloaded.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
+      reloaded.unmount()
+    } finally {
+      if (descriptor) Object.defineProperty(window.performance, 'getEntriesByType', descriptor)
+      else Reflect.deleteProperty(window.performance, 'getEntriesByType')
+    }
 
     window.sessionStorage.clear()
     const restoredProjectPage = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
@@ -1879,13 +1884,23 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
+  it('shows the project report only when its independent permission is granted', async () => {
+    installApiMock([], ['PlanningManager'], ['project.view', 'reporting.project.view'])
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    await login(wrapper)
+    await wrapper.get('.pdm-sidebar').findAll('button').find(button => button.text().trim() === '项目总览')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#tab-project-reports').text()).toBe('项目报表')
+    expect(wrapper.get('[data-navigation-page="project-reports"]').isVisible()).toBe(true)
+  })
+
   it('orders grouped tabs and restores the last page when returning to each group', async () => {
     installApiMock([], ['Engineer'], ['project.view', 'project.content.view', 'standard-library.view', 'program-template.view', 'stock.view'])
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper)
     await navigateTo(wrapper, '项目日历')
     const tabs = () => wrapper.get('.pdm-navigation-tabs').findAll('[role="tab"]').map(tab => tab.text())
-    expect(tabs()).toEqual(['项目报表', '项目明细', '项目日历', '立项信息'])
+    expect(tabs()).toEqual(['项目明细', '项目日历', '立项信息'])
     const calendar = wrapper.get('[data-navigation-page="project-calendar"]')
     await calendar.findAll('button').find(button => button.text() === '周')!.trigger('click')
     await navigateTo(wrapper, '标准程序')
@@ -1897,7 +1912,7 @@ describe('PLM client workspace', () => {
     expect(calendar.get('.pc-week-view').isVisible()).toBe(true)
     expect(wrapper.get('.pdm-navigation-tabs [aria-selected="true"]').text()).toBe('项目日历')
     await buttonByText(wrapper, '标准物料').trigger('click'); await flushPromises()
-    expect(tabs()).toEqual(['标准物料', '标准结构', '常备件'])
+    expect(tabs()).toEqual(['标准物料', '常备件'])
     await navigateTo(wrapper, '常备件')
     expect(wrapper.get('[data-navigation-page="stocked-materials"]').isVisible()).toBe(true)
     await navigateTo(wrapper, '标准程序')
@@ -1926,13 +1941,28 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    { permissions: ['production.status.view'], tabs: ['发布跟踪', '外协追溯', '自制追溯'] },
+    { permissions: ['production.execute'], tabs: ['生产执行'] },
+  ])('opens only the authorized manufacturing tabs for $permissions', async ({ permissions, tabs }) => {
+    installApiMock([], ['Engineer'], permissions)
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    try {
+      await signIn(wrapper)
+      await navigateTo(wrapper, '制造中心')
+      await vi.waitFor(() => expect(wrapper.findAll('.production-workbench__tabs button').map(button => button.text())).toEqual(tabs))
+      const trackingRequests = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/api/production-tracking/projects'))
+      expect(trackingRequests).toHaveLength(permissions.includes('production.status.view') ? 1 : 0)
+    } finally { wrapper.unmount() }
+  })
+
   it('keeps every visited navigation page mounted with its filters and active tab', async () => {
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper, true, 'admin')
     const navigate = (label: string) => navigateTo(wrapper, label)
     const pages = [
       ['项目日历', 'project-calendar'], ['项目明细', 'project-workbench'], ['项目列表', 'projects'],
-      ['标准物料', 'standard-library'], ['标准结构', 'standard-structure'], ['料品管理', 'materials'],
+      ['标准物料', 'standard-library'], ['料品管理', 'materials'],
       ['标准程序', 'program-templates'], ['我的待办', 'tasks'], ['制造中心', 'production-drawings'], ['系统设置', 'admin'],
     ] as const
     for (const [label, key] of pages) {
@@ -1945,7 +1975,7 @@ describe('PLM client workspace', () => {
       if (key === 'materials') await page.get('#tab-code-approvals').trigger('click')
       if (key === 'admin') await page.findAll('.pdm-admin-tabs button').find(button => button.text() === '审批流程')!.trigger('click')
       await flushPromises()
-      await navigate(key === 'standard-structure' ? '项目列表' : '标准结构')
+      await navigate(key === 'standard-library' ? '项目列表' : '标准物料')
       expect(page.isVisible()).toBe(false)
       await navigate(label)
       expect(wrapper.get(`[data-navigation-page="${key}"]`).element).toBe(original)

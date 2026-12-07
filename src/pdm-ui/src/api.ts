@@ -58,7 +58,10 @@ import type { ProjectExportMetadata } from './exportFormat'
 import type { ReleaseExecutionView } from './releaseDelivery'
 import type { ProductionProject, ProductionReleaseRecord, ProductionReleaseState, ProductionCapacityView, ProductionScanResult, ProductionScheduleSlot, ProductionMovementKind, ProductionRoute, ProductionOpeningLot } from './productionTracking'
 import { productionRequestId } from './productionTracking'
-export const listProductionTrackingProjects = (token: string, selfOnly = false, externalOnly = false) => requestJson<ProductionProject[]>(`/api/production-tracking/projects${externalOnly ? '?externalOnly=true' : selfOnly ? '?selfOnly=true' : ''}`, {}, token)
+const productionStatusQuery = (selfOnly: boolean, externalOnly: boolean) => externalOnly ? '?externalOnly=true' : selfOnly ? '?selfOnly=true' : ''
+export const listProductionTrackingProjects = (token: string, selfOnly = false, externalOnly = false, executionOnly = false) => requestJson<ProductionProject[]>('/api/production-tracking/projects' + (executionOnly ? '?executionOnly=true' : productionStatusQuery(selfOnly, externalOnly)), {}, token)
+export const readProductionStatusRelease = (id: string, token: string, selfOnly = false, externalOnly = false) => requestJson<ProductionReleaseRecord>('/api/production-tracking/status/releases/' + id + productionStatusQuery(selfOnly, externalOnly), {}, token)
+export const readProductionStatusSupplierChoices = (id: string, token: string, externalOnly = false) => requestJson<ProductionSupplierChoices>('/api/production-tracking/status/releases/' + id + '/external-suppliers' + productionStatusQuery(false, externalOnly), {}, token)
 export const readProductionTrackingRelease = (id: string, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}`, {}, token)
 export const readProductionScanSettings = (token: string) => requestJson<import('./productionTracking').ProductionScanCatalog>('/api/production-tracking/scan-settings', {}, token)
 export const readProductionScanOptions = (token: string) => requestJson<{ users: Array<{ username: string; displayName: string }>; roles: Array<{ role: string; name: string }> }>('/api/production-tracking/scan-settings/options', {}, token)
@@ -2841,7 +2844,7 @@ export function listProjectFileVersions(projectId: string, fileId: string, token
   return requestJson(`/api/projects/${projectId}/files/${fileId}/versions`, {}, token)
 }
 export async function readProjectFileContent(projectId: string, fileId: string, token: string): Promise<Blob> {
-  const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${fileId}/content?download=false`, { headers: authenticatedHeaders(token) })
+  const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${fileId}/preview`, { headers: authenticatedHeaders(token) })
   if (!response.ok) throw new PdmApiError(`项目文件读取失败（${response.status}）`, response.status)
   return response.blob()
 }

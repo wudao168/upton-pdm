@@ -451,7 +451,7 @@ test('flat BOM quantity saves four legacy halves as one total without allocation
     expect(bounds.right - publish!.x - publish!.width).toBeLessThan(12)
     await expect(toolbar.locator('.pdm-bom-selection-actions > button').filter({ hasText: /^删除$/ })).toBeVisible()
     await toolbar.getByText('更多操作', { exact: true }).click()
-    await expect(toolbar.getByRole('button', { name: '发布记录', exact: true })).toBeVisible()
+    await expect(toolbar.getByRole('button', { name: '发布记录', exact: true })).toHaveCount(0)
     await toolbar.getByText('更多操作', { exact: true }).press('Escape')
   }
   await page.screenshot({ path: testInfo.outputPath('bom-two-toolbar-rows.png'), animations: 'disabled' })
@@ -549,6 +549,13 @@ test('BOM top entry and repeated kits keep new sources unpublished', async ({pag
   for(const group of await kitGroups.all())await group.getByRole('button',{name:'展开套件 UKIT-QA',exact:true}).click()
   const kitChildren=page.locator('tr.is-group-child').filter({hasText:'KIT-PART'})
   await expect(kitChildren).toHaveCount(2)
+  const childCode = kitChildren.first().locator('.pdm-bom-code-text')
+  await expect(childCode).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  expect(await childCode.evaluate(code => {
+    const cell = code.closest('td')!
+    return code.getBoundingClientRect().width < cell.getBoundingClientRect().width
+      && getComputedStyle(code).backgroundColor !== getComputedStyle(cell).backgroundColor
+  })).toBe(true)
   await expect(kitChildren.first()).toContainText('S-QA-V07')
   await expect(kitChildren.last()).toContainText('未发布')
   for(const group of await kitGroups.all())await group.getByRole('button',{name:'折叠套件 UKIT-QA',exact:true}).click()
@@ -875,6 +882,22 @@ test('release quantity simulation keeps BOM multiplier and formal net demand con
   await page.getByRole('tab',{name:/^标准件(?:\s|（)/}).click()
   const multiplier=page.getByLabel('BOM整套倍率',{exact:true})
   await expect(multiplier).toHaveValue('3')
+  for (const width of [1534, 850]) {
+    await page.setViewportSize({ width, height: 960 })
+    const labelFits = await multiplier.evaluate(input => {
+      const control = input.closest('label')!
+      const label = control.querySelector('span')!
+      const range = document.createRange()
+      range.selectNodeContents(label)
+      const text = range.getBoundingClientRect()
+      const bounds = control.getBoundingClientRect()
+      const toolbar = control.closest('.pdm-bom-selection-actions')!.getBoundingClientRect()
+      return text.left >= Math.max(bounds.left, toolbar.left) - 1
+        && text.right <= Math.min(bounds.right, input.getBoundingClientRect().left) + 1
+    })
+    expect(labelFits).toBe(true)
+  }
+  await page.setViewportSize({width:1959,height:1080})
   await multiplier.click();await page.getByRole('button',{name:'确认修改',exact:true}).click();await multiplier.fill('5');await multiplier.press('Tab')
   await expect(multiplier).toHaveValue('5')
   await expect(page.getByRole('tab',{name:/标准件BOM|非标件BOM|电气件BOM|易损件BOM/})).toHaveCount(0)
@@ -1322,6 +1345,18 @@ test('release approval copies display project numbers and approval results in th
 
 test('opening home starts at tasks and reloading restores the selected project tab', async ({ page }) => {
   await mockPlanCompanionPanels(page)
+  await page.addInitScript(() => {
+    if (!new URLSearchParams(location.search).has('open-home')) return
+    Object.defineProperty(performance, 'getEntriesByType', { value: () => [] })
+    Object.defineProperty(performance, 'navigation', { value: undefined })
+    const visibleViews = new Set<string>()
+    new MutationObserver(() => {
+      for (const view of document.querySelectorAll('.pdm-main [data-navigation-page], .pdm-main [aria-label="正在打开项目中心"]')) {
+        if (view.getClientRects().length) visibleViews.add(view.getAttribute('data-navigation-page') ?? 'project-center')
+      }
+      sessionStorage.setItem('qa-visible-startup-views', JSON.stringify([...visibleViews]))
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
+  })
   await page.goto('/')
   const login = page.getByLabel('登录PLM')
   await login.getByRole('textbox', { name: '账号' }).fill('engineer')
@@ -1345,8 +1380,15 @@ test('opening home starts at tasks and reloading restores the selected project t
   await expect(budgetTab).toHaveClass(/is-active/)
   await expect(page.locator('.pdm-budget')).toBeVisible()
   await expect(inbox).toBeHidden()
+  const startupProjectRequests: string[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname === `/api/projects/${projectId}`) startupProjectRequests.push(url.pathname)
+  })
   await page.goto('/?open-home')
   await expect(inbox).toBeVisible()
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('qa-visible-startup-views'))).toBe('["tasks"]')
+  expect(startupProjectRequests).toEqual([])
 })
 
 test('administrator task board fits the columns and groups reset requests with system messages', async ({ page }, testInfo) => {
@@ -1747,13 +1789,7 @@ test('standard drawing versions and BOM files preserve published references over
   await expect(bom.getByRole('columnheader',{ name: '图纸附件', exact: true })).toHaveCount(1)
   for (const label of ['2D图纸','3D模型','附件']) await expect(bom.getByRole('columnheader',{ name: label, exact: true })).toHaveCount(0)
   const info = bom.getByRole('button',{ name: '查看问题详情：未填写料号', exact: true })
-  await expect(info).toHaveCSS('border-top-width', '0px')
-  await expect(info).toHaveCSS('box-shadow', 'none')
-  await info.hover()
-  await expect(info).toHaveCSS('outline-style', 'none')
-  await info.click()
-  await expect(page.getByRole('button',{ name: '关闭问题详情', exact: true })).toBeVisible()
-  await page.getByRole('button',{ name: '关闭问题详情', exact: true }).click()
+  await expect(info).toHaveCount(0)
   const filesLink = page.getByRole('button',{ name: 'STD-001 · 图纸附件', exact: true })
   await expect(filesLink).toHaveText('查看（2）')
   await expect(filesLink).toHaveCSS('border-top-width', '0px')
@@ -2668,172 +2704,16 @@ test('standard library shows nonempty asset icons and previews attachments befor
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expectNoRuntimeErrors(errors)
 })
 
-test('standard structure lifecycle preserves whole snapshots and prevents deleting referenced structures', async ({ page }) => {
-  await mockPlanCompanionPanels(page)
-  const errors: string[] = []
-  page.on('pageerror', error => errors.push(error.message)); page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
-  await page.route('**/api/standard-library/**', route => route.fulfill({ json: route.request().url().includes('/materials') ? { items: [], total: 0, page: 1, pageSize: 50 } : [] }))
-  await page.route('**/api/browser-archives/capabilities*', route => route.fulfill({ json: { enabled: false, canArchive: false } }))
-  const root = { id: 'root', drawingNumber: 'D-01', name: '历史总装', fileName: 'main.SLDASM', kind: 'Assembly', fileKey: 'native', previewFileKey: null, embedded: false, quantity: 1, children: [{ id: 'inner', drawingNumber: 'D-02', name: '嵌入零件', fileName: 'inner.SLDPRT', kind: 'Part', fileKey: null, previewFileKey: null, embedded: true, quantity: 1, children: [] }] }
-  const revision = { id: 'rev-one', version: 1, archivedAt: '2026-10-20T01:00:00Z', archivedBy: 'std', root, files: [], bom: [{ id: 'line', kind: 'Standard', drawingNumber: 'P-01', name: '气缸', quantity: 1, unit: '个', revision: 'A' }] }
-  const catalog = { companyId: 'org-ks', rowVersion: 1, storageRoot: 'D:/Standard', categories: [{ id: 'category', name: '批量分类', parentId: null, sortOrder: 1, isActive: true }], structures: [
-    { id: 'unused', code: 'UPST-1-0001', name: '未引用总装', categoryId: 'category', isActive: true, deletedAt: null as string | null, revisions: [revision, { ...revision, id: 'rev-two', version: 2 }] },
-    { id: 'used', code: 'UPST-1-0002', name: '已引用总装', categoryId: 'category', isActive: true, deletedAt: null as string | null, revisions: [{ ...revision, id: 'rev-used' }] },
-  ] }
-  const snapshots = JSON.stringify(catalog.structures.map(s => s.revisions)), actions: string[] = []
-  await page.route('**/api/standard-structures**', async route => {
-    const path = new URL(route.request().url()).pathname
-    if (path.endsWith('/references')) return route.fulfill({ json: path.includes('/used/') ? [{ projectId, projectCode: 'P700016', revisionId: 'rev-used', version: 1, kind: 'Standard', quantity: 2, actor: '工程师', referencedAt: '2026-10-21T01:00:00Z', pending: false }] : [] })
-    if (path.endsWith('/state')) {
-      const input = route.request().postDataJSON(); expect(input.expectedRowVersion).toBe(catalog.rowVersion)
-      const item = catalog.structures.find(s => path.includes(`/${s.id}/`))!; actions.push(input.action)
-      if (input.action === 'Disable') item.isActive = false
-      if (input.action === 'Enable') item.isActive = true
-      if (input.action === 'Delete') item.deletedAt = '2026-10-23T09:00:00Z'
-      if (input.action === 'Restore') item.deletedAt = null
-      catalog.rowVersion++; return route.fulfill({ json: catalog })
-    }
-    if (route.request().method() === 'PUT') { catalog.categories[0]!.isActive = route.request().postDataJSON().isActive; catalog.rowVersion++; return route.fulfill({ json: catalog }) }
-    return route.fulfill({ json: { catalog, canManage: true, canArchive: true, canConfigureStorage: true } })
-  })
-  await page.goto('/', { waitUntil: 'domcontentloaded' }); await expect(page).toHaveTitle(/PLM|UPLM|PDM/)
-  const login = page.getByLabel('登录PLM'); await login.getByRole('textbox', { name: '账号' }).fill('admin'); await login.getByRole('textbox', { name: '密码' }).fill('correct-password'); await login.getByRole('button', { name: '登录', exact: true }).click()
-  await page.locator('.pdm-sidebar').getByRole('button', { name: '标准物料', exact: true }).click(); await page.locator('.pdm-navigation-tabs').getByRole('tab', { name: '标准结构', exact: true }).click()
-  const workspace = page.getByRole('region', { name: '标准结构', exact: true }), filter = workspace.getByLabel('标准结构状态', { exact: true })
-  await expect(workspace.locator('.standard-structure__properties')).toContainText('UPST-1-0001-V02')
-  for (const [button, confirmation, state] of [['停用', '确认停用', 'inactive'], ['删除', '确认移入回收站', 'deleted'], ['恢复', '确认恢复', 'inactive'], ['启用', '确认启用', 'active']]) {
-    await workspace.getByRole('button', { name: button, exact: true }).click(); await page.getByRole('button', { name: confirmation, exact: true }).click()
-    await expect(filter).toHaveValue(state!)
-    await expect(workspace.locator('.standard-structure__properties')).toContainText('UPST-1-0001-V02')
-    await expect(workspace.getByLabel('标准结构版本', { exact: true })).toHaveValue('rev-two')
-    expect(JSON.stringify(catalog.structures.map(s => s.revisions))).toBe(snapshots)
-  }
-  expect(actions).toEqual(['Disable', 'Delete', 'Restore', 'Enable'])
-  await workspace.locator('.standard-structure__drawing-tree').getByText('UPST-1-0002-V01', { exact: true }).click()
-  await workspace.getByRole('button', { name: '删除', exact: true }).click()
-  const usage = page.getByRole('dialog', { name: 'UPST-1-0002 · 项目引用', exact: true }); await expect(usage).toContainText('P700016'); expect(actions).toHaveLength(4)
-  await usage.getByRole('button', { name: '关闭此对话框', exact: true }).click()
-  await workspace.locator('.standard-structure__categories').getByText('批量分类', { exact: true }).click()
-  await workspace.getByRole('button', { name: '停用分类', exact: true }).click(); await page.getByRole('button', { name: '确认停用', exact: true }).click(); await expect(filter).toHaveValue('inactive')
-  await workspace.getByRole('navigation', { name: '标准结构功能' }).getByRole('button', { name: 'BOM', exact: true }).click(); await expect(workspace.getByRole('button', { name: '引用到项目', exact: true })).toBeDisabled()
-  const screenshotRoot = process.env.PDM_LIFECYCLE_SCREENSHOTS || tmpdir()
-  await page.screenshot({ path: join(screenshotRoot, 'standard-structure-lifecycle.png'), fullPage: false })
-  await page.setViewportSize({ width: 1000, height: 900 }); await expect(workspace).toBeVisible(); expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2)).toBe(false)
-  await workspace.getByRole('button', { name: '启用分类', exact: true }).click(); await page.getByRole('button', { name: '确认启用', exact: true }).click(); await expect(filter).toHaveValue('active')
-  await expect(page.locator('vite-error-overlay')).toHaveCount(0); expectNoRuntimeErrors(errors)
-})
-
-test('standard structure uses independent categories, readonly previews and pinned project BOM references', async ({ page }) => {
-  test.setTimeout(90_000)
-  await mockPlanCompanionPanels(page)
-  const errors: string[] = []
-  page.on('pageerror', error => errors.push(error.message))
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
-  await page.setViewportSize({ width: 1920, height: 1080 })
-  await page.route('**/client-bootstrap.json*', route => route.fulfill({ json: { ConfigurationVersion: '2026.10.20.standard-structure-qa', Desktop: { Version: 'QA' }, SolidWorksAddin: { Version: 'QA' } } }))
-  await page.route('**/api/standard-library/**', route => route.fulfill({ json: route.request().url().includes('/materials') ? { items: [], total: 0, page: 1, pageSize: 50 } : [] }))
-  await page.route('**/api/browser-archives/capabilities*', route => route.fulfill({ json: { enabled: false, canArchive: false } }))
-  await page.route('**/api/workbench**', route => route.fulfill({ json: { projects: [], notes: [], risks: [], scope: 'company', companyName: '测试公司' } }))
-  const unclassified = { id: '55505354-0000-0000-0000-000000000002', name: '未分类', parentId: null, sortOrder: 0, isActive: true }
-  const category = { id: 'cat-lift', name: 'UPST-1-0001-V01', parentId: unclassified.id, sortOrder: 1, isActive: true }
-  const part = { id: 'part', drawingNumber: 'BZ-SJ-001-01', name: '升降底板', fileName: 'BZ-SJ-001-01.SLDPRT', kind: 'Part', fileKey: 'part', previewFileKey: null, embedded: false, quantity: 2, children: [] }
-  const drawing = { ...part, id: 'drawing', drawingNumber: 'BZ-SJ-001工程图', fileName: 'BZ-SJ-001.SLDDRW', kind: 'Drawing', previewFileKey: 'drawing-pdf' }
-  const root = { ...part, id: 'root', drawingNumber: 'BZ-SJ-001', name: '气缸升降组件', fileName: 'BZ-SJ-001.SLDASM', kind: 'Assembly', children: [part, { ...part, id: 'embedded', drawingNumber: '嵌入导向组件', name: '嵌入导向组件', fileKey: null, embedded: true }, drawing] }
-  const catalog = { companyId: 'org-ks', rowVersion: 1, storageRoot: 'D:/PLM/StandardStructures',
-    categories: [unclassified, { id: 'cat-handling', name: '搬运机构', parentId: null, sortOrder: 1, isActive: true }, category, { id: 'cat-position', name: '定位夹紧', parentId: null, sortOrder: 2, isActive: true }],
-    structures: [{ id: 'structure', categoryId: category.id, code: 'UPST-1-0001', drawingType: 1, name: '气缸升降组件', revisions: [{ id: 'revision', version: 1, archivedAt: '2026-10-20T01:00:00Z', archivedBy: 'std', root,
-      files: [{ key: 'drawing-pdf', fileName: 'BZ-SJ-001.pdf', length: 100, sha256: 'a' }],
-      bom: [{ id: 'std', kind: 'Standard', drawingNumber: '010200001', name: '气缸', quantity: 1, unit: '个', revision: 'W1', brand: '示例品牌' }, { id: 'nonstd', kind: 'NonStandard', drawingNumber: 'BZ-SJ-001-01', name: '升降底板', quantity: 2, unit: '件', revision: 'W1', material: 'Q235B' }] }] }] }
-  let referenced: Record<string, unknown> | undefined
-  let classified: Record<string, unknown> | undefined
-  const pdfStream = 'BT /F1 20 Tf 50 300 Td (BZ-SJ-001 / QA Preview) Tj ET\n50 80 400 180 re S\n70 100 m 430 240 l S\n'
-  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 350] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    `<< /Length ${Buffer.byteLength(pdfStream)} >>\nstream\n${pdfStream}endstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
-  let pdf = '%PDF-1.4\n'
-  const offsets = [0]
-  objects.forEach((object, index) => { offsets.push(Buffer.byteLength(pdf)); pdf += `${index + 1} 0 obj\n${object}\nendobj\n` })
-  const xref = Buffer.byteLength(pdf)
-  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`
-  await page.route('**/api/standard-structures**', async route => {
-    const path = new URL(route.request().url()).pathname
-    if (path.includes('/preview/')) return route.fulfill({ contentType: 'application/pdf', body: Buffer.from(pdf) })
-    if (path.endsWith('/references')) { referenced = route.request().postDataJSON(); return route.fulfill({ json: { addedCount: 1, revisionId: 'revision', version: 1 } }) }
-    if (path.endsWith('/classifications')) {
-      classified = route.request().postDataJSON()
-      catalog.structures[0]!.categoryId = classified!.categoryId as string
-      catalog.rowVersion++
-      return route.fulfill({ json: catalog })
-    }
-    return route.fulfill({ json: { catalog, canManage: true, canArchive: true, canConfigureStorage: true } })
-  })
-  await page.goto(process.env.PDM_STANDARD_STRUCTURE_LIVE_URL || '/', { waitUntil: 'domcontentloaded' })
-  await expect(page).toHaveTitle(/PLM|UPLM|PDM/)
-  expect(new URL(page.url()).protocol).toBe('http:')
+test('standard materials no longer expose a standard structure tab', async ({ page }) => {
+  await page.goto('/')
   const login = page.getByLabel('登录PLM')
-  await expect(login).toBeVisible({ timeout: 60_000 })
   await login.getByRole('textbox', { name: '账号' }).fill('admin')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await page.locator('.pdm-sidebar').getByRole('button', { name: '标准物料', exact: true }).click()
-  await page.locator('.pdm-navigation-tabs').getByRole('tab', { name: '标准结构', exact: true }).click()
-  const workspace = page.getByRole('region', { name: '标准结构', exact: true })
-  await expect(workspace).toBeVisible()
-  const tabs = await workspace.locator('.standard-structure__tabs').boundingBox()
-  const readonly = await workspace.locator('.standard-structure__readonly').boundingBox()
-  expect(readonly!.x).toBeGreaterThan(tabs!.x + tabs!.width * .7)
-  await expect(workspace.getByRole('navigation', { name: '标准结构功能' }).getByRole('button', { name: '图档', exact: true })).toBeVisible()
-  await expect(workspace).not.toContainText('审核')
-  await expect(workspace).not.toContainText('批注')
-  const categories = workspace.locator('.standard-structure__categories')
-  await categories.getByText('未分类', { exact: true }).click()
-  await expect(workspace.locator('.standard-structure__drawing-tree')).toContainText('UPST-1-0001-V01')
-  const unclassifiedNode = categories.locator(`[data-key="${unclassified.id}"]`)
-  if (await unclassifiedNode.getAttribute('aria-expanded') === 'false') await unclassifiedNode.locator(':scope > .el-tree-node__content .el-tree-node__expand-icon').click()
-  await categories.getByText('UPST-1-0001-V01', { exact: true }).click()
-  await expect(workspace.locator('.standard-structure__breadcrumb')).toContainText('未分类 › UPST-1-0001-V01')
-  const screenshots = process.env.PDM_STANDARD_STRUCTURE_SCREENSHOTS || tmpdir()
-  await page.screenshot({ path: join(screenshots, 'standard-structure-drawings-desktop.png'), fullPage: false })
-  await workspace.locator('.standard-structure__drawing-tree').getByText('BZ-SJ-001工程图', { exact: true }).click()
-  await workspace.getByRole('button', { name: '加载预览', exact: true }).last().click()
-  await expect(workspace.locator('.pdf-drawing-viewer canvas')).toBeVisible()
-  await expect(workspace.getByRole('status')).toHaveCount(0)
-  await page.screenshot({ path: join(screenshots, 'standard-structure-preview-desktop.png'), fullPage: false })
-  await workspace.getByRole('navigation', { name: '标准结构功能' }).getByRole('button', { name: 'BOM', exact: true }).click()
-  await workspace.getByRole('button', { name: '非标件BOM', exact: true }).click()
-  await expect(workspace.locator('.standard-structure__bom')).toContainText('升降底板')
-  await workspace.getByRole('button', { name: '引用到项目', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '引用标准结构BOM到项目' })
-  await dialog.getByRole('combobox').click()
-  await page.locator('.el-select-dropdown:visible').getByRole('option').first().click()
-  await dialog.getByRole('spinbutton').fill('3')
-  await dialog.getByRole('button', { name: '确认引用', exact: true }).click()
-  await expect(dialog).toBeHidden()
-  expect(referenced).toMatchObject({ revisionId: 'revision', kind: 'NonStandard', quantity: 3 })
-  expect(referenced?.requestId).toMatch(/^[0-9a-f-]{36}$/)
-  await page.screenshot({ path: join(screenshots, 'standard-structure-bom-desktop.png'), fullPage: false })
-  await workspace.getByRole('navigation', { name: '标准结构功能' }).getByRole('button', { name: '图档', exact: true }).click()
-  await expect(workspace.locator('.pdf-drawing-viewer canvas')).toBeVisible()
-  await expect(workspace.getByRole('status')).toHaveCount(0)
-  await page.setViewportSize({ width: 1000, height: 1080 })
-  await expect(workspace.locator('.standard-structure__preview')).toBeVisible()
-  expect(await workspace.locator('.standard-structure__preview-toolbar > span').evaluate(element => element.getBoundingClientRect().height)).toBeLessThan(35)
-  await page.screenshot({ path: join(screenshots, 'standard-structure-drawings-1000.png'), fullPage: false })
-  await page.setViewportSize({ width: 1920, height: 1080 })
-  await workspace.getByRole('button', { name: '调整分类', exact: true }).click()
-  const moveDialog = page.getByRole('dialog', { name: '调整标准库分类' })
-  await moveDialog.locator('.el-select').last().click()
-  await page.locator('.el-select-dropdown:visible').getByText('定位夹紧', { exact: true }).click()
-  await moveDialog.getByRole('button', { name: '确认调整', exact: true }).click()
-  await expect(moveDialog).toBeHidden()
-  expect(classified).toMatchObject({ structureIds: ['structure'], categoryId: 'cat-position', expectedRowVersion: 1 })
-  await expect(workspace.locator('.standard-structure__breadcrumb')).toContainText('定位夹紧')
-  await expect(workspace.locator('.standard-structure__properties')).toContainText('UPST-1-0001-V01')
-  await page.setViewportSize({ width: 390, height: 844 })
-  await expect(workspace.locator('.standard-structure__categories')).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2)).toBe(false)
-  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
-  expectNoRuntimeErrors(errors)
+  const tabs = page.locator('.pdm-navigation-tabs')
+  await expect(tabs.getByRole('tab', { name: '标准物料', exact: true })).toBeVisible()
+  await expect(tabs.getByRole('tab', { name: '标准结构', exact: true })).toHaveCount(0)
 })
 
 test('special project application keeps null order date and complete submission approval history over HTTP', async ({ page }, testInfo) => {
@@ -3494,6 +3374,7 @@ test('running project list text inset and typography match project center family
   await login.getByRole('textbox', { name: '账号' }).fill('admin')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
   const family = page.locator('.pdm-project-family__list > button').first()
   await expect(family).toBeVisible()
   const measure = (element: Element, codeSelector: string) => {
@@ -3501,6 +3382,7 @@ test('running project list text inset and typography match project center family
     return { padding: row.padding, minHeight: row.minHeight, border: row.borderLeftWidth, listPadding: list.padding, textInset: element.querySelector(codeSelector)!.getBoundingClientRect().left - element.parentElement!.getBoundingClientRect().left, fontSize: code.fontSize, weight: code.fontWeight, lineHeight: code.lineHeight }
   }
   const reference = await family.evaluate(measure, '.pdm-project-family__identity strong')
+  expect(reference.weight).toBe('700')
   await page.locator('.pdm-sidebar').getByRole('button', { name: '项目总览', exact: true }).click()
   await page.getByRole('tab',{name:'项目明细',exact:true}).click()
   const list = page.getByLabel('运行中项目列表', { exact: true })
@@ -3534,7 +3416,13 @@ test('project review workbench follows OPL and records across dozens of projects
   const records: any[]=[]
   await page.route('**/api/projects/*/audit*',route=>route.fulfill({json:records.filter(record=>route.request().url().includes('/'+record.entityId+'/'))}))
   await page.route('**/api/projects/*/overview-records',route=>route.fulfill({json:records}))
-  await page.route('**/api/projects/*/manager-notes',async route=>{const body=route.request().postDataJSON();const entry={id:'note',occurredAt:new Date().toISOString(),actor:'admin',action:'project.manager-note',entityType:'Project',entityId:projectId,detail:body.content};records.push(entry);await route.fulfill({json:entry})})
+  await page.route('**/api/projects/*/manager-notes',async route=>{
+    const { content } = route.request().postDataJSON()
+    const entityId = new URL(route.request().url()).pathname.split('/')[3]
+    const entry={id:'note',occurredAt:new Date().toISOString(),actor:'admin',action:'project.manager-note',entityType:'Project',entityId,detail:content}
+    records.push(entry)
+    await route.fulfill({json:entry})
+  })
   await page.setViewportSize({width:1518,height:855})
   await page.goto('/')
   const login=page.getByLabel('登录PLM')
@@ -3557,6 +3445,29 @@ test('project review workbench follows OPL and records across dozens of projects
   await page.getByRole('option',{name:'系统管理员',exact:true}).click()
   await panel.getByLabel('筛选事业部',{exact:true}).selectOption('T2事业部')
   await expect(panel.locator('.wr-project')).toHaveCount(46)
+  const filters = panel.locator('.wr-filter')
+  for (const width of [1518, 850]) {
+    await page.setViewportSize({ width, height: 855 })
+    const department = (await filters.getByLabel('筛选事业部', { exact: true }).boundingBox())!
+    const phase = (await filters.getByLabel('筛选阶段', { exact: true }).boundingBox())!
+    expect(Math.abs(department.width - phase.width)).toBeLessThanOrEqual(1)
+    expect(Math.abs(department.height - phase.height)).toBeLessThanOrEqual(1)
+    const phaseColor = await filters.getByLabel('筛选阶段', { exact: true }).evaluate(el => getComputedStyle(el).color)
+    await expect(filters.getByLabel('筛选事业部', { exact: true })).toHaveCSS('color', phaseColor)
+    await expect(panel.locator('.wr-project-first b').first()).toHaveCSS('font-weight', '700')
+    const rows = panel.locator('.wr-project-second')
+    const alignment = await rows.evaluateAll(elements => elements.map(element => {
+      const [manager, stage] = [...element.children].map(child => child.getBoundingClientRect())
+      return { stageRight: stage!.right, textAlign: getComputedStyle(element.lastElementChild!).textAlign, centerOffset: Math.abs((manager!.top + manager!.bottom - stage!.top - stage!.bottom) / 2) }
+    }))
+    expect(alignment.every(row => row.centerOffset <= 1 && row.textAlign === 'right' && row.stageRight === alignment[0]!.stageRight)).toBe(true)
+    const identityAligned = await panel.locator('.wr-identity-field').evaluateAll(fields => fields.every(field => {
+      const middle = (rect: DOMRect) => (rect.top + rect.bottom) / 2
+      return Math.abs(middle(field.getBoundingClientRect()) - middle(field.querySelector('.pdm-person-names')!.getBoundingClientRect())) <= 1
+    }))
+    expect(identityAligned).toBe(true)
+  }
+  await page.setViewportSize({ width: 1518, height: 855 })
 
   await expect(panel.locator('.wr-phases i')).toHaveCount(6)
   await expect(panel.locator('.wr-phases [aria-current=step]')).toHaveText('装配')
@@ -3609,14 +3520,15 @@ test('project review workbench follows OPL and records across dozens of projects
     }
     if(size.width===1959)await page.screenshot({path:join(tmpdir(),'pdm-workbench-opl-above.png'),animations:'disabled'})
   }
+  const nextCode = await panel.locator('.wr-project.selected + .wr-project .wr-project-first b').textContent()
   await panel.getByRole('button',{name:'下一项目',exact:true}).click()
-  await expect(panel.locator('.wr-identity')).toContainText('P700013')
+  await expect(panel.locator('.wr-identity')).toContainText(nextCode!)
   await expect(panel.locator('.wr-project.selected')).toHaveCSS('background-color','rgb(241, 241, 241)')
   for(const size of [{width:1518,height:855},{width:1000,height:760}]){await page.setViewportSize(size);expect(await panel.evaluate(el=>el.scrollHeight<=el.clientHeight+2 && el.scrollWidth<=el.clientWidth+2)).toBe(true)}
   await page.setViewportSize({width:1518,height:855})
   expect((await panel.locator('.wr-projects').boundingBox())!.width).toBe(200)
   await expect(panel.locator('.wr-project-first time')).toHaveCount(0)
-  await expect(panel.locator('.wr-project-second time').first()).toBeVisible()
+  await expect(panel.locator('.wr-project-second time')).toHaveCount(0)
   const statusWidths=await panel.locator('.wr-status').evaluate(el=>Array.from(el.children).map(child=>child.getBoundingClientRect().width))
   for(const [index,ratio] of [5,1,1,1,2].entries()) expect(Math.abs(statusWidths[index]!/statusWidths[1]!-ratio)).toBeLessThan(.03)
   await page.screenshot({path:join(tmpdir(),'pdm-workbench-review.png')})
@@ -4763,6 +4675,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     ...(/drawing review/.test(testInfo.title) ? ['drawing-review.decide'] : []),
     ...(/drawing review select all/.test(testInfo.title) ? ['drawing-review.submit'] : []),
   ]
+  const productionDrawingTestPermissions = /production drawing/.test(testInfo.title) ? ['production.drawing.view', 'production.drawing.download'] : []
   const scenarioProjectPermissions = [
     ...(/release/.test(testInfo.title) ? ['release.manage', 'release.mechanical'] : []),
     ...(/drawing review/.test(testInfo.title) ? ['drawing-review.decide'] : []),
@@ -4796,7 +4709,7 @@ test.beforeEach(async ({ page }, testInfo) => {
       const credentials = route.request().postDataJSON() as { username?: string }
       const administrator = (path.endsWith('/resume') ? currentUsername : credentials.username) === 'admin'
       currentUsername = administrator ? 'admin' : 'engineer'
-      return fulfill({ accessToken: 'e2e-token', expiresAt: '2099-01-01T00:00:00Z', resumeToken: 'e2e-resume-token', username: currentUsername, displayName: administrator ? '系统管理员' : '真实工程师', role: administrator ? 'Administrator' : 'Engineer', permissions: administrator ? [...scenarioPermissions, 'project.view', 'project.create', 'project.child.create', 'project.content.view', 'project.content.reset', 'document.edit', 'document.recycle', 'bom.edit', 'release.manage', 'material.view', 'material.manage', 'settings.customer.manage', 'settings.organization.manage', 'settings.folder.manage', 'settings.storage.manage', 'system.role.view', 'system.role.edit', 'system.project-permission.view', 'system.project-permission.edit', 'audit.view'] : ['project.view', 'project.create', 'project.child.create', 'project.content.view', 'document.edit', 'bom.edit', 'bom.mechanical.edit', 'bom.electrical.edit', 'material.view', 'release.manage'], primaryCompanyId: 'org-ks', activeCompanyId: administrator && route.request().headers()['x-company-id'] === 'org-gz' ? 'org-gz' : 'org-ks', activeCompanyName: administrator && route.request().headers()['x-company-id'] === 'org-gz' ? '广州阿普顿自动化系统有限公司' : '昆山阿普顿自动化系统有限公司', crossCompanyView: administrator, accessibleCompanies: administrator ? [{ id: 'org-ks', name: '昆山阿普顿自动化系统有限公司', code: '7' }, { id: 'org-gz', name: '广州阿普顿自动化系统有限公司', code: '3' }] : [{ id: 'org-ks', name: '昆山阿普顿自动化系统有限公司', code: '7' }] })
+      return fulfill({ accessToken: 'e2e-token', expiresAt: '2099-01-01T00:00:00Z', resumeToken: 'e2e-resume-token', username: currentUsername, displayName: administrator ? '系统管理员' : '真实工程师', role: administrator ? 'Administrator' : 'Engineer', permissions: administrator ? [...scenarioPermissions, ...productionDrawingTestPermissions, 'production.status.view', 'project.view', 'project.create', 'project.child.create', 'project.content.view', 'project.content.reset', 'document.edit', 'document.recycle', 'bom.edit', 'release.manage', 'material.view', 'material.manage', 'settings.customer.manage', 'settings.organization.manage', 'settings.folder.manage', 'settings.storage.manage', 'system.role.view', 'system.role.edit', 'system.project-permission.view', 'system.project-permission.edit', 'audit.view'] : [...productionDrawingTestPermissions, 'project.view', 'project.create', 'project.child.create', 'project.content.view', 'document.edit', 'bom.edit', 'bom.mechanical.edit', 'bom.electrical.edit', 'material.view', 'release.manage'], primaryCompanyId: 'org-ks', activeCompanyId: administrator && route.request().headers()['x-company-id'] === 'org-gz' ? 'org-gz' : 'org-ks', activeCompanyName: administrator && route.request().headers()['x-company-id'] === 'org-gz' ? '广州阿普顿自动化系统有限公司' : '昆山阿普顿自动化系统有限公司', crossCompanyView: administrator, accessibleCompanies: administrator ? [{ id: 'org-ks', name: '昆山阿普顿自动化系统有限公司', code: '7' }, { id: 'org-gz', name: '广州阿普顿自动化系统有限公司', code: '3' }] : [{ id: 'org-ks', name: '昆山阿普顿自动化系统有限公司', code: '7' }] })
     }
     if (path === '/api/auth/me') return fulfill({ username: currentUsername, displayName: currentUsername === 'admin' ? '系统管理员' : '真实工程师', nickname: null, gender: 'unspecified', landline: null, mobilePhone: null, email: null })
     if (path === '/api/system-connections') return fulfill({ pdf: { state: 'unconfigured', message: 'PDF：测试环境未配置。' }, u9c: { state: 'unconfigured', message: 'U9C：测试环境未配置。' } })
@@ -5155,8 +5068,8 @@ test('nameplate split entry and hardware confirmation feed content-only manufact
   const content = { name: project.name, model: project.deviceModel, serialNumber: '70000001', powerSupply: '380V 50Hz / 5A', ratedPower: 1.9, dimensions: '1500mm x 1800mm x 2200mm', airPressure: '0.5~0.7 MPa', weight: '12000 kg', factoryDate: '2026-10-01', confirmedBy: 'hardware', confirmedAt: '2026-10-29T01:00:00Z' }
   const state = { releasePackageId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', projectId, companyId: 'org-ks', projectCode: project.code, projectName: project.name, packageNumber: 'MP-QA-001-MP-001', scope: 'Nameplate', publishedAt: content.confirmedAt, flowMode: 'DepartmentHandover', lines: [{ id: 'nameplate-line', materialKey: 'MP|001', sourceBomItemIds: ['nameplate-item'], drawingNumber: '70000001', materialCode: 'MP-70000001', name: '设备铭牌', revision: 'A', unit: '001', requiredQuantity: 1, priority: 'Normal', nameplateContent: content }], lots: [], movements: [] }
   await page.route('**/api/production-tracking/projects*', route => route.fulfill({ json: [{ id: projectId, code: project.code, name: project.name, packages: [{ releasePackageId: state.releasePackageId, projectId, projectCode: project.code, projectName: project.name, packageNumber: state.packageNumber, scope: 'Nameplate', publishedAt: state.publishedAt, status: '待接收', totalLines: 1, qualifiedLines: 0, issuedLines: 0, urgentLines: 0, priorityLines: 0, atRiskLines: 0, unplannedLines: 1, totalQuantity: 1 }] }] }))
-  await page.route(`**/api/production-tracking/releases/${state.releasePackageId}`, route => route.fulfill({ json: { state, rowVersion: 1 } }))
-  await page.route(`**/api/production-tracking/releases/${state.releasePackageId}/external-suppliers`, route => route.fulfill({ json: { companyId: 'org-ks', categories: [], suppliers: [] } }))
+  await page.route(`**/api/production-tracking/status/releases/${state.releasePackageId}`, route => route.fulfill({ json: { state, rowVersion: 1 } }))
+  await page.route(`**/api/production-tracking/status/releases/${state.releasePackageId}/external-suppliers`, route => route.fulfill({ json: { companyId: 'org-ks', categories: [], suppliers: [] } }))
   await page.route(`**/api/production-tracking/releases/${state.releasePackageId}/actions`, route => route.fulfill({ json: { actions: [], hint: '等待接收铭牌生产内容' } }))
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto(process.env.NAMEPLATE_QA_BASE_URL || '/')
@@ -6399,6 +6312,90 @@ test('hierarchy category links open the owning project BOM', async ({ page }, te
   expectNoRuntimeErrors(errors)
 })
 
+test('three BOM categories highlight state and differences behind text', async ({ page }, testInfo) => {
+  test.setTimeout(90_000)
+  await page.route('**/assets/melon-jelly*.html*', route => new URL(route.request().url()).searchParams.has('import') ? route.fallback() : route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>登录背景占位</title>' }))
+  await mockPlanCompanionPanels(page)
+  await page.route('**/api/material-code/resolve', route => route.fulfill({ json: [] }))
+  await page.route('**/api/bom-entry-options/**', route => route.fulfill({ json: [] }))
+  await page.route('**/api/auth/heartbeat', route => route.fulfill({ json: {} }))
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  const categories = [
+    { kind: 'Standard', prefix: 'S', label: '标准件BOM' },
+    { kind: 'NonStandard', prefix: 'N', label: '非标件BOM' },
+    { kind: 'Electrical', prefix: 'E', label: '电气件BOM' },
+  ]
+  const snapshots = categories.flatMap(({ kind, prefix }) => [1, 2].map(number => ({
+    id: `${kind}-version-${number}`, projectId, kind, versionNumber: number, label: `${prefix}-V0${number}`, state: 'Released',
+    items: [
+      { id: `${kind}-part`, kind, sequence: 1, drawingNumber: 'PART', name: `${prefix}历史版本物料${number}`, quantity: number, unit: '001', revision: 'A', complete: true },
+      { id: `${kind}-unchanged`, kind, sequence: 2, drawingNumber: 'SAME', name: '原样物料', quantity: 1, unit: '001', revision: 'A', complete: true },
+      { id: `${kind}-different`, kind, sequence: 3, drawingNumber: `ONLY-${number}`, name: '版本专属物料', quantity: 1, unit: '001', revision: 'A', complete: true },
+    ],
+    createdBy: 'engineer', updatedBy: 'engineer', createdAt: `2026-10-0${number}T00:00:00Z`, updatedAt: `2026-10-0${number}T00:00:00Z`,
+  })))
+  await page.route(/\/boms\/(Standard|NonStandard|Electrical)(?:\?.*)?$/, route => {
+    const kind = new URL(route.request().url()).pathname.split('/').at(-1)
+    const latest = snapshots.find(snapshot => snapshot.kind === kind && snapshot.versionNumber === 2)!
+    const [changed, unchanged] = latest.items
+    return route.fulfill({ json: [{ ...changed, quantity: 3 }, unchanged,
+      { ...unchanged, id: `${kind}-excluded`, sequence: 3, name: '不参与发布物料', drawingNumber: 'EXCLUDED', isReleaseExcluded: true }] })
+  })
+  await page.route('**/api/projects/*/bom-versions**', route => route.fulfill({ json: snapshots }))
+  await page.route('**/api/projects/*/release-packages', route => route.fulfill({ json: [] }))
+  await page.setViewportSize({ width: 1959, height: 1080 })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('button', { name: 'BOM', exact: true }).click()
+  async function expectTextHighlight(marker: ReturnType<typeof page.locator>) {
+    await expect(marker).toBeVisible()
+    expect(await marker.evaluate(element => {
+      const cell = element.closest('td')!
+      const row = cell.closest('tr')!
+      const background = getComputedStyle(element).backgroundColor
+      return {
+        highlighted: background !== 'rgba(0, 0, 0, 0)',
+        textOnly: element.getBoundingClientRect().width < cell.getBoundingClientRect().width,
+        coloredRowOrCell: [row, ...Array.from(row.cells)].some(item => getComputedStyle(item).backgroundColor === background),
+      }
+    })).toEqual({ highlighted: true, textOnly: true, coloredRowOrCell: false })
+  }
+  for (const { kind, prefix, label } of categories) {
+    await page.getByRole('tab', { name: new RegExp('^' + label.replace('BOM', '')) }).click()
+    const currentRows = page.locator('.pdm-bom-table.is-current-bom:visible')
+    const changedRow = currentRows.locator('tr.is-release-modified')
+    const marker = changedRow.locator('.pdm-bom-sequence-number')
+    await expect(marker).toHaveText('1')
+    await expect(currentRows.locator('tr.is-release-unchanged .pdm-bom-sequence-number')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expectTextHighlight(marker)
+    await marker.hover()
+    await expectTextHighlight(marker)
+    await expectTextHighlight(currentRows.locator('tr.is-release-unchanged .pdm-bom-quantity-reference-line > .is-published'))
+    await expectTextHighlight(currentRows.locator('tr.is-release-excluded .pdm-bom-data-status'))
+    if (kind === 'Standard') await currentRows.screenshot({ path: testInfo.outputPath('bom-state-text.png') })
+    await page.getByRole('button', { name: '选择发布包', exact: true }).click()
+    const picker = page.getByRole('dialog', { name: '选择发布包', exact: true })
+    for (const number of [1, 2]) await picker.getByRole('checkbox', { name: `对比 ${prefix}-V0${number}`, exact: true }).check()
+    await picker.getByRole('button', { name: '对比', exact: true }).click()
+    const comparison = page.getByLabel('BOM发布包多选对比', { exact: true })
+    const compared = comparison.locator('.bom-release-comparison__panel').last()
+    for (const state of ['added', 'changed', 'removed']) {
+      await expectTextHighlight(compared.locator(`tr.is-${state} td.is-difference > span`))
+    }
+    if (kind === 'Standard') await comparison.screenshot({ path: testInfo.outputPath('bom-comparison-text.png') })
+    await page.getByRole('button', { name: '关闭对比', exact: true }).click()
+  }
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  expect(await page.title()).toBe('UPTON-PLM')
+  expectNoRuntimeErrors(errors)
+})
+
 test('three BOM categories compare inside the release picker and return to the previous BOM', async ({ page }, testInfo) => {
   test.setTimeout(90_000)
   await page.route('**/assets/melon-jelly*.html*', route => new URL(route.request().url()).searchParams.has('import') ? route.fallback() : route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>登录背景占位</title>' }))
@@ -7001,8 +6998,12 @@ test('engineer logs in and reads the API-backed PLM workspace', async ({ page },
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   expectNoRuntimeErrors(projectTabErrors)
   await page.setViewportSize({ width: 1920, height: 1080 })
-  await expect(page.getByText('机械图纸', { exact: true })).toBeVisible()
-  await page.getByText('PRJ-REAL-001-0', { exact: true }).first().click()
+  const folderTree = page.getByRole('region', { name: '项目文件夹', exact: true }).getByRole('tree')
+  const mechanical = folderTree.getByText('机械图纸', { exact: true })
+  await expect(mechanical).toBeVisible()
+  await expect(folderTree.getByText('PRJ-REAL-001-0', { exact: true })).toHaveCount(0)
+  await mechanical.click()
+  await folderTree.getByText('PRJ-REAL-001-0', { exact: true }).click()
   const fileDetails = page.getByRole('table', { name: '受控图档' })
   await expect(fileDetails).toBeVisible()
   await expect(fileDetails.getByRole('columnheader')).toHaveCount(8)
@@ -7108,6 +7109,81 @@ test('engineer logs in and reads the API-backed PLM workspace', async ({ page },
   await expect(batchDialog).toHaveCount(0)
 })
 
+test('BOM field warnings shade only the displayed content across all three categories', async ({ page }, testInfo) => {
+  await mockPlanCompanionPanels(page)
+  await page.route('**/api/bom-entry-options/**', route => route.fulfill({ json: [] }))
+  await page.route('**/api/auth/heartbeat', route => route.fulfill({ json: {} }))
+  const categories = [
+    { kind: 'Standard', tab: '标准件' }, { kind: 'NonStandard', tab: '非标件' }, { kind: 'Electrical', tab: '电气件' },
+  ]
+  const base = { sequence: 1, quantity: 2, unit: '001', revision: 'W1', source: 'Manual', isComplete: true }
+  await page.route(/\/boms\/(Standard|NonStandard|Electrical)(?:\?.*)?$/, route => {
+    const kind = new URL(route.request().url()).pathname.split('/').at(-1)
+    if (kind === 'NonStandard') return route.fulfill({ json: [{ ...base, id: 'missing-material', kind, drawingNumber: '', name: '非标件样例', material: '' }] })
+    return route.fulfill({ json: [
+      { ...base, id: `${kind}-missing`, kind, drawingNumber: '', name: '待申请料号样例', specification: 'S1', brand: '品牌A',
+        reconciliationStatus: 'ManualOverrideMismatch', reconciliationNote: 'BOM维护值与料品主档不一致：物料编码。' },
+      { ...base, id: `${kind}-mismatch`, kind, sequence: 2, drawingNumber: `${kind}-1`, name: '主档不一致样例', specification: 'BOM-MODEL', brand: 'BOM品牌' },
+    ] })
+  })
+  await page.route('**/api/material-code/resolve', route => route.fulfill({ json: ['Standard', 'Electrical'].flatMap(kind => [
+    { bomItemId: `${kind}-missing`, status: 'NoMatch', candidates: [], issues: [] },
+    { bomItemId: `${kind}-mismatch`, status: 'ValidationFailed', candidates: [], issues: ['型号、品牌与料品主档不一致'],
+      material: { id: `${kind}-master`, materialCode: `${kind}-1`, specification: 'MASTER-MODEL', brand: '主档品牌' } },
+  ]) }))
+  await page.setViewportSize({ width: 1707, height: 974 })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('button', { name: 'BOM', exact: true }).click()
+
+  async function expectCompactBackground(cell: ReturnType<typeof page.locator>, tone: string, text: string) {
+    await expect(cell).toHaveAttribute('data-field-issue', tone)
+    const label = cell.getByRole('button', { name: text, exact: true })
+    await expect(label).toBeVisible()
+    const background = await label.evaluate(element => {
+      const parent = element.closest('td')!
+      const color = getComputedStyle(element).backgroundColor
+      return {
+        color,
+        textOnly: element.getBoundingClientRect().width < parent.getBoundingClientRect().width,
+        cellColor: getComputedStyle(parent).backgroundColor,
+      }
+    })
+    expect(background.textOnly).toBe(true)
+    expect(background.color).not.toBe('rgba(0, 0, 0, 0)')
+    expect(background.color).not.toBe(background.cellColor)
+    return background.color
+  }
+  for (const { kind, tab } of categories) {
+    await page.getByRole('tab', { name: new RegExp(`^${tab}`) }).click()
+    const table = page.locator('.pdm-bom-table.is-category-bom-table:visible')
+    await expect(table.locator('.is-quick-entry td[data-field-issue]')).toHaveCount(0)
+    if (kind === 'NonStandard') {
+      const blank = table.getByRole('row').filter({ hasText: '非标件样例' })
+      await expect(blank.locator('td[data-bom-field="drawingNumber"]')).not.toHaveAttribute('data-field-issue', /.+/)
+      await expectCompactBackground(table.locator('td[data-bom-field="material"]').filter({ has: page.getByRole('button', { name: '编辑材质', exact: true }) }), 'missing', '编辑材质')
+    } else {
+      const missing = table.locator('tr').filter({ hasText: '待申请料号样例' })
+      const mismatch = table.locator('tr').filter({ hasText: '主档不一致样例' })
+      const blankCode = missing.locator('td[data-bom-field="drawingNumber"]')
+      await expect(blankCode.getByRole('button', { name: '申请料号', exact: true })).toBeVisible()
+      await expect(blankCode).not.toHaveAttribute('data-field-issue', /.+/)
+      await expect(missing.getByRole('button', { name: '查看问题详情：待补料号' })).toBeVisible()
+      const model = mismatch.locator('td[data-bom-field="specification"]')
+      await expectCompactBackground(model, 'mismatch', '编辑型号')
+      await expectCompactBackground(mismatch.locator('td[data-bom-field="brand"]'), 'mismatch', '编辑品牌')
+      await model.getByRole('button', { name: '编辑型号', exact: true }).hover()
+      await expect(page.getByRole('tooltip').filter({ hasText: '型号与料品主档不一致' })).toContainText('MASTER-MODEL')
+    }
+    await table.screenshot({ path: testInfo.outputPath(`${kind}-field-text.png`) })
+  }
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+})
+
 test('BOM issue details confirm master model and brand and clear resolved warnings', async ({ page }, testInfo) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
@@ -7208,9 +7284,10 @@ test('BOM distinguishes absent material codes from property mismatches', async (
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.route(/\/boms\/Standard(?:\?.*)?$/, route => route.fulfill({ json: [
-    { id: 'code-absent', kind: 'Standard', sequence: 1, drawingNumber: '01021000072', name: '接头', specification: 'MODEL', brand: '', sourceDocumentId: 'doc-part', source: 'Auto', quantity: 2, unit: '001', revision: 'W1', isComplete: true,
+    { id: 'code-absent', kind: 'Standard', sequence: 1, drawingNumber: '01021000072', name: '接头', specification: 'MODEL', brand: 'KEYENCE', sourceDocumentId: 'doc-part', source: 'Auto', quantity: 2, unit: '001', revision: 'W1', isComplete: true,
       reconciliationStatus: 'ManualOverrideMismatch', reconciliationNote: 'BOM维护值与料品主档不一致：物料编码、型号、品牌。' },
-    { id: 'code-empty', kind: 'Standard', sequence: 2, drawingNumber: '', name: '未填写料号物料', specification: 'OTHER', brand: '', quantity: 1, unit: '001', revision: 'W1', isComplete: false }
+    { id: 'code-empty', kind: 'Standard', sequence: 2, drawingNumber: '', name: '未填写料号物料', specification: 'OTHER', brand: '', quantity: 1, unit: '001', revision: 'W1', isComplete: false,
+      reconciliationStatus: 'ManualOverrideMismatch', reconciliationNote: 'BOM维护值与最新图档源数据或料品主档不一致：物料编码、型号、品牌。' }
   ] }))
   await page.route('**/api/material-code/resolve', route => route.fulfill({ json: [{ bomItemId: 'code-absent', status: 'CodeNotFound', material: null, candidates: [], application: null, issues: ['料号不存在于料品主档'] }] }))
   await page.goto('/')
@@ -7221,11 +7298,34 @@ test('BOM distinguishes absent material codes from property mismatches', async (
   await enterProject(page)
   await page.getByRole('button', { name: 'BOM', exact: true }).click()
   await page.getByRole('tab', { name: '标准件' }).click()
-  await expect(page.getByRole('button', { name: '查看问题详情：未填写料号', exact: true })).toBeVisible()
+  const table = page.locator('.pdm-bom-table.is-category-bom-table:visible')
+  await expect(table.getByRole('columnheader', { name: '状态', exact: true })).toHaveCount(1)
+  await expect(table.getByRole('columnheader', { name: /^(信息|资料状态)$/ })).toHaveCount(0)
+  await expect(page.locator('.pdm-bom-selection-toolbar').getByRole('button', { name: '发布记录', exact: true })).toHaveCount(0)
+  const emptyRow = page.locator('.pdm-bom-table tbody tr').filter({ hasText: '未填写料号物料' })
+  await expect(emptyRow).toBeVisible()
+  const missingCode = emptyRow.getByRole('button', { name: '查看问题详情：待补料号' })
+  await expect(missingCode).toBeVisible()
+  await expect(emptyRow.locator('[data-bom-field="brand"]')).not.toHaveAttribute('data-field-issue', /.+/)
+  await expect(table.getByRole('button', { name: /查看字段问题/ })).toHaveCount(0)
+  const hoverSummary = await missingCode.locator('..').getAttribute('title')
+  expect(hoverSummary).toBe('缺少物料编码')
+  await missingCode.hover()
+  await missingCode.click()
+  const missingDialog = page.getByRole('dialog', { name: '问题详情' })
+  await expect(missingDialog.locator('.pdm-bom-issue-summary').first()).toContainText(hoverSummary!)
+  await expect(missingDialog).not.toContainText('缺少品牌')
+  await missingDialog.getByRole('button', { name: '关闭问题详情' }).click()
+  await expect(emptyRow.locator('[data-field-issue="mismatch"]')).toHaveCount(0)
+  const unknownRow = page.locator('.pdm-bom-table tbody tr').filter({ hasText: '01021000072' })
+  const unknownCode = page.locator('.pdm-bom-table tr').filter({ hasText: '01021000072' }).locator('td[data-bom-field="drawingNumber"]')
+  await expect(unknownCode).toHaveAttribute('data-field-issue', 'mismatch')
+  await expect(unknownRow.locator('[data-bom-field="specification"][data-field-issue="mismatch"], [data-bom-field="brand"][data-field-issue="mismatch"]')).toHaveCount(0)
   await page.getByRole('button', { name: '查看问题详情：料号不存在', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '问题详情' })
   await expect(dialog).toContainText('料号“01021000072”不存在于料品主档')
   await expect(dialog).toContainText('无法核对型号和品牌')
+  await expect(dialog.locator('.pdm-bom-issue-comparison').filter({ hasText: '料品主档' })).toHaveCount(1)
   await expect(dialog.getByRole('button', { name: '确认填入品牌' })).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('bom-code-not-found.png') })
   expectNoRuntimeErrors(errors)
@@ -8293,6 +8393,14 @@ test('role permissions follow the system module directory and include future mod
 
 test('production flow control can be configured from release tracking permissions', async ({ page }, testInfo) => {
   await exerciseAuthorizationCenter(page, testInfo, 'production-control')
+})
+
+test('copies scoped grants into the selected role draft and labels read-only permissions', async ({ page }, testInfo) => {
+  await exerciseAuthorizationCenter(page, testInfo, 'copy-permissions')
+})
+
+test('bulk authorizes, clears and selects only read-only role permissions in draft', async ({ page }, testInfo) => {
+  await exerciseAuthorizationCenter(page, testInfo, 'bulk-permissions')
 })
 
 test('custom project positions consume future directory operations without UI changes', async ({ page }, testInfo) => {
@@ -9422,8 +9530,8 @@ test('manufacturing single download offers separate PDF and STEP files over LAN 
     releasePackageId: summary.releasePackageId, releasePackageNumber: summary.packageNumber, drawingNumber: line.drawingNumber, model: 'D-001', name: line.name,
     revision: 'A', publishedAt: '2026-11-06', priority: 'Normal', isCurrent: true, pdfReady: true, legacyUnverified: false,
     bomQuantities: [{ materialKey: line.materialKey }], modelFiles: [{ documentId: 'model', versionId: 'frozen-source', drawingNumber: line.drawingNumber, name: line.name, revision: 'W1', stepReady: true }] }
-  await page.route('**/api/production-tracking/releases/*', route => route.fulfill({ json: { rowVersion: 1, state: { ...summary, companyId: 'org-ks', lines: [line], lots: [], movements: [] } } }))
-  await page.route('**/api/production-tracking/releases/*/external-suppliers', route => route.fulfill({ json: { companyId: 'org-ks', suppliers: [], categories: [] } }))
+  await page.route('**/api/production-tracking/status/releases/*', route => route.fulfill({ json: { rowVersion: 1, state: { ...summary, companyId: 'org-ks', lines: [line], lots: [], movements: [] } } }))
+  await page.route('**/api/production-tracking/status/releases/*/external-suppliers*', route => route.fulfill({ json: { companyId: 'org-ks', suppliers: [], categories: [] } }))
   await page.route('**/api/production-tracking/capacity', route => route.fulfill({ json: { calendar: { rowVersion: 1, days: [] }, usage: [] } }))
   await page.route('**/api/production-tracking/projects*', route => route.fulfill({ json: [{ id: projectId, code: 'STEP-QA', name: summary.projectName, packages: [summary] }] }))
   await page.route('**/api/production-drawings?*', route => route.fulfill({ json: [drawing] }))
@@ -9478,14 +9586,15 @@ test('production package search keeps filtering without summary totals over LAN 
     qualifiedLines: 0, issuedLines: 0, urgentLines: 0, priorityLines: 0, atRiskLines: 0, unplannedLines: totalLines, firstRequiredOn: '2026-11-05',
   })
   const packages = [summary('one', 3, 30, '无新增生产需求'), summary('two', 2, 5.25, '待接收'), summary('three', 1, 0.75), summary('closed', 4, 12, '已完结')]
-  await page.route('**/api/production-tracking/releases/*/external-suppliers', route => route.fulfill({ json: { companyId: 'org-ks', suppliers: [], categories: [] } }))
+  await page.route('**/api/production-tracking/status/releases/*/external-suppliers*', route => route.fulfill({ json: { companyId: 'org-ks', suppliers: [], categories: [] } }))
   await page.route('**/api/production-tracking/capacity', route => route.fulfill({ json: { calendar: { rowVersion: 1, days: [] }, usage: [] } }))
   await page.route('**/api/production-tracking/projects*', route => route.fulfill({ json: [
     { id: projectId, code: 'P001', name: '生产统计验收', packages: packages.slice(0, 2) },
     { id: 'other-project', code: 'P002', name: '第二组', packages: packages.slice(2) },
   ] }))
-  await page.route('**/api/production-tracking/releases/*', route => {
-    const current = packages.find(item => route.request().url().endsWith(item.releasePackageId))!
+  await page.route('**/api/production-tracking/status/releases/*', route => {
+    const pathname = new URL(route.request().url()).pathname
+    const current = packages.find(item => pathname.endsWith(item.releasePackageId))!
     return route.fulfill({ json: { rowVersion: 1, state: { ...current, companyId: 'org-ks', lots: [], movements: [],
       lines: Array.from({ length: current.totalLines }, (_, index) => ({ id: `line-${index}`, materialKey: `material-${index}`, drawingNumber: `D-${index}`,
         name: `物料${index + 1}`, revision: 'A', unit: Number.isInteger(current.totalQuantity / current.totalLines) ? '个' : '米', requiredQuantity: current.totalQuantity / current.totalLines, priority: 'Normal' })) } } })
@@ -9499,6 +9608,7 @@ test('production package search keeps filtering without summary totals over LAN 
   await page.getByRole('button', { name: '制造中心', exact: true }).click()
   for (const tab of ['发布跟踪', '外协追溯', '自制追溯']) {
     await page.getByRole('button', { name: tab, exact: true }).click()
+    await page.getByLabel('发布包排序', { exact: true }).selectOption('project')
     await expect(page.locator('.production-workbench__package')).toHaveCount(3)
     const tree = page.getByRole('complementary', { name: '项目与发布包', exact: true })
     const selectedProject = tree.locator('.production-workbench__project.selected')
@@ -9528,6 +9638,11 @@ test('production package search keeps filtering without summary totals over LAN 
   }
   await page.getByRole('button', { name: '发布跟踪', exact: true }).click()
   await expect(page.getByLabel('筛选发布包统计', { exact: true })).toHaveCount(0)
+  await page.getByLabel('发布包排序', { exact: true }).selectOption('published')
+  const releaseCard = page.locator('.production-workbench__package').filter({ hasText: '20261019-74194570' })
+  await expect(releaseCard.locator('.production-workbench__package-content > *')).toHaveCount(2)
+  await expect(releaseCard.locator('.production-workbench__package-number strong')).toHaveText('P001')
+  await expect(releaseCard.locator('.production-workbench__package-number strong')).toHaveCSS('font-weight', '700')
   const packageButtons = page.locator('.production-workbench__package')
   await expect(packageButtons).toHaveCount(3)
   const checkGeometry = async () => {
@@ -9543,10 +9658,9 @@ test('production package search keeps filtering without summary totals over LAN 
   const search = page.getByLabel('搜索生产发布包', { exact: true })
   await search.fill('RP-two'); await expect(packageButtons).toHaveCount(1)
   await search.fill('P002'); await expect(packageButtons).toHaveCount(1)
-  await page.getByLabel('已完结', { exact: true }).check(); await expect(packageButtons).toHaveCount(2)
-  await page.locator('.production-workbench__toolbar select').selectOption('待排产'); await expect(packageButtons).toHaveCount(1)
+  await page.getByRole('combobox', { name: '筛选生产状态' }).selectOption('待排产'); await expect(packageButtons).toHaveCount(1)
   await search.fill('无匹配结果'); await expect(packageButtons).toHaveCount(0)
-  await search.fill(''); await page.locator('.production-workbench__toolbar select').selectOption(''); await page.getByLabel('已完结', { exact: true }).uncheck()
+  await search.fill(''); await page.getByRole('combobox', { name: '筛选生产状态' }).selectOption('')
   await expect(packageButtons).toHaveCount(3)
   await page.setViewportSize({ width: 1000, height: 900 }); await checkGeometry()
   expect(await page.locator('.production-workbench__tree').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
@@ -9555,6 +9669,60 @@ test('production package search keeps filtering without summary totals over LAN 
   await page.screenshot({ path: join(tmpdir(), 'pdm-production-totals-mobile.png'), animations: 'disabled' })
   expectNoRuntimeErrors(errors)
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+})
+
+test('manufacturing view-only tabs show records without exposing downloads or production actions', async ({ page }) => {
+  await mockPlanCompanionPanels(page)
+  await page.route('**/api/auth/login', route => route.fulfill({ json: {
+    accessToken: 'e2e-readonly', expiresAt: '2099-01-01T00:00:00Z', username: 'engineer', displayName: '制造查看人员',
+    role: 'Engineer', primaryCompanyId: 'org-ks', activeCompanyId: 'org-ks',
+    accessibleCompanies: [{ id: 'org-ks', code: '7', name: '测试公司' }],
+    permissions: ['project.view', 'production.tracking.view', 'production.external.view', 'production.self.view',
+      'production.capacity.view', 'production.execution.view', 'production.drawing.view', 'production.supplier.view'],
+  } }))
+  const drawing = {
+    projectId, projectCode: 'P-RO', projectName: '仅查看验收', documentId: 'readonly-drawing', versionId: 'readonly-version',
+    releasePackageId: 'readonly-release', releasePackageNumber: 'RP-READONLY', drawingNumber: 'READONLY-01', model: '测试型号',
+    name: '生产图纸', revision: 'A', publishedAt: '2026-11-01T00:00:00Z', pdfReady: true, isCurrent: true, modelFiles: [],
+  }
+  const release = {
+    projectId, projectCode: drawing.projectCode, projectName: drawing.projectName, releasePackageId: drawing.releasePackageId,
+    packageNumber: drawing.releasePackageNumber, status: '待接收', totalLines: 1, qualifiedLines: 0, issuedLines: 0,
+    unplannedLines: 0, publishedAt: drawing.publishedAt,
+  }
+  await page.route('**/api/production-tracking/projects*', route => route.fulfill({ json: [
+    { id: projectId, code: drawing.projectCode, name: drawing.projectName, packages: [release] },
+  ] }))
+  await page.route('**/api/production-tracking/status/releases/**', route => route.fulfill({ json:
+    new URL(route.request().url()).pathname.endsWith('/external-suppliers')
+      ? { companyId: 'org-ks', suppliers: [], categories: [] }
+      : { rowVersion: 1, state: { ...release, companyId: 'org-ks', scope: 'NonStandardWithDrawing', lines: [], lots: [], movements: [] } },
+  }))
+  await page.route('**/api/production-tracking/capacity', route => route.fulfill({ json: { calendar: { rowVersion: 1, days: [] }, usage: [] } }))
+  await page.route('**/api/production-drawings*', route => route.fulfill({ json: [drawing] }))
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await page.getByRole('button', { name: '制造中心', exact: true }).click()
+  const tabs = page.getByRole('navigation', { name: '制造中心页签' })
+  await expect(tabs.getByRole('button')).toHaveText(['发布跟踪', '外协追溯', '自制追溯', '产能分析', '生产执行', '图纸资料', '供应商库'])
+  await expect(page.getByRole('button', { name: /下载本包|批量下载/ })).toHaveCount(0)
+  await tabs.getByRole('button', { name: '产能分析', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '内部资源组产能' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '保存可用工时' })).toHaveCount(0)
+  await tabs.getByRole('button', { name: '生产执行', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '生产执行记录' })).toBeVisible()
+  await expect(page.getByText('RP-READONLY', { exact: true })).toBeVisible()
+  await expect(page.locator('iframe[title="PDA移动扫码页面"]')).toHaveCount(0)
+  await tabs.getByRole('button', { name: '图纸资料', exact: true }).click()
+  const drawings = page.getByRole('region', { name: '生产图纸中心' })
+  await drawings.getByRole('button', { name: /P-RO/ }).click()
+  await drawings.getByRole('button', { name: /RP-READONLY/ }).click()
+  await expect(drawings.getByText('READONLY-01', { exact: true })).toBeVisible()
+  await drawings.getByRole('row').filter({ hasText: 'READONLY-01' }).click()
+  await expect(drawings.getByRole('button', { name: /下载|保存调整/ })).toHaveCount(0)
 })
 
 test('production drawing pagination scrolls and selects the whole package', async ({ page }, testInfo) => {
@@ -9691,12 +9859,12 @@ test('production drawings open by project and package, then download selected ve
   await expect(page.locator('.production-drawings__project')).toHaveCount(1)
   await expect(page.locator('.production-drawings__project')).toContainText('P-001')
   await page.getByLabel('按发布日期筛选').fill('')
-  await expect(page.locator('.production-drawings__project').first()).toContainText('P-001')
-  const projectMeta = page.locator('.production-drawings__project-meta').first()
+  await expect(page.locator('.production-drawings__project').filter({ hasText: 'P-001' })).toBeVisible()
+  const projectMeta = page.locator('.production-drawings__project').filter({ hasText: 'P-001' }).locator('.production-drawings__project-meta')
   await expect(projectMeta).toHaveText('2 张图纸2026-09-23')
   await expect(projectMeta).not.toContainText('发布')
   await expect(projectMeta).toHaveCSS('justify-content', 'space-between')
-  await expect(page.locator('.production-drawings__project').first()).toHaveCSS('height', '40px')
+  await expect(page.locator('.production-drawings__project').first()).toHaveCSS('height', '49px')
   await expect(page.locator('.production-drawings__packages')).toHaveCount(0)
   for (const label of ['按发布人筛选', '按项目经理筛选']) {
     const combo = page.getByRole('combobox', { name: label, exact: true })
@@ -9714,8 +9882,8 @@ test('production drawings open by project and package, then download selected ve
   await expect(page.locator('.production-drawings__selection').getByRole('button', { name: '下载本包', exact: true })).toBeVisible()
   await expect(page.locator('tbody')).toContainText('D-200')
   await page.locator('.production-drawings__package').filter({ hasText: 'RP-001' }).click()
-  await expect(page.locator('.production-drawings__project-title').first()).toHaveCSS('font-size', '14px')
-  await expect(page.locator('.production-drawings__project-title strong').first()).toHaveCSS('font-size', '14px')
+  await expect(page.locator('.production-drawings__project-title').first()).toHaveCSS('font-size', '11px')
+  await expect(page.locator('.production-drawings__project-title strong').first()).toHaveCSS('font-size', '11px')
   await expect(page.locator('.production-drawings__package strong').first()).toHaveCSS('font-size', '11px')
   await expect(page.locator('.production-drawings__package small').first()).toHaveCSS('font-size', '10px')
   await expect(page.locator('tbody')).toContainText('MAT-100')
@@ -9736,7 +9904,7 @@ test('production drawings open by project and package, then download selected ve
   const columnDialog = page.getByRole('dialog', { name: '生产图纸列设置' })
   await expect(columnDialog.locator('input[type="checkbox"]')).toHaveCount(25)
   await page.screenshot({ path: join(tmpdir(), 'production-drawings-bom-column-settings.png'), fullPage: false })
-  await columnDialog.getByLabel('品牌').check()
+  await columnDialog.getByRole('checkbox', { name: '品牌', exact: true }).check()
   await columnDialog.getByRole('button', { name: '保存' }).click()
   await expect(page.getByRole('columnheader', { name: '品牌' })).toBeVisible()
   await expect(page.locator('tbody')).toContainText('自制')
