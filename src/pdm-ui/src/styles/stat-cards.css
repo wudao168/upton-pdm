@@ -141,10 +141,12 @@
   grid-auto-rows: 1fr;
 }
 @container overview-alerts (max-width: 430px) {
-  :root body .pdm-overview-alerts > :is(article, button) { padding-inline: 10px !important; }
-  :root body .pdm-overview-alerts > :is(article, button) > span { gap: 6px; font-size: 14px; line-height: 20px; }
-  :root body .pdm-overview-alerts > :is(article, button) > span::before { flex-basis: 20px; width: 20px; height: 20px; background-size: 14px; }
-  :root body .pdm-overview-alerts > :is(article, button) > strong { font-size: 28px; line-height: 34px; }
+  :root body :is(.pdm-overview-alerts > :is(article, button), .pdm-stat-card--overview) { padding-inline: 10px !important; }
+  :root body :is(.pdm-overview-alerts > :is(article, button), .pdm-stat-card--overview) > span { gap: 6px; font-size: 14px; line-height: 20px; }
+  :root body .pdm-overview-alerts > :is(article, button) > span::before,
+  :root body .pdm-stat-card--overview .pdm-stat-card__icon { flex-basis: 20px; width: 20px; height: 20px; background-size: 14px; }
+  :root body .pdm-stat-card--overview .pdm-stat-card__icon > svg { width: 14px; height: 14px; }
+  :root body :is(.pdm-overview-alerts > :is(article, button), .pdm-stat-card--overview) > strong { font-size: 28px; line-height: 34px; }
 }
 :root body .pdm-overview-risk { overflow: visible; }
 :root body .pdm-plan-page .pdm-plan-summary,

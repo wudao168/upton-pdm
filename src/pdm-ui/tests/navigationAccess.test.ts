@@ -31,6 +31,16 @@ describe('导航查看权限', () => {
     expect(canViewNavigation('project-center', can('project.view', 'system.project-center-permissions.v1', 'project.tab.records.view'))).toBe(true)
     expect(canViewNavigation('project-center', can('project.view'))).toBe(true)
   })
+  it('只有生产状态查看权限开放三个追溯页签', () => {
+    const statusOnly = can('production.status.view')
+    expect(canViewNavigation('production-drawings', statusOnly)).toBe(true)
+    for (const tab of ['tracking', 'external', 'schedule']) {
+      expect(canViewProductionTab(tab, statusOnly), tab).toBe(true)
+      expect(canViewProductionTab(tab, can('project.content.view', 'production.assign', 'production.schedule', 'production.execute')), tab).toBe(false)
+    }
+    for (const tab of ['capacity', 'execution', 'drawings', 'suppliers'])
+      expect(canViewProductionTab(tab, statusOnly), tab).toBe(false)
+  })
   it('供应商只读角色只显示供应商页签', () => {
     expect(canViewNavigation('production-drawings', can('production.supplier.view'))).toBe(true)
     expect(canViewProductionTab('suppliers', can('production.supplier.view'))).toBe(true)
@@ -41,6 +51,8 @@ describe('导航查看权限', () => {
     expect(canViewProductionTab('execution', can('production.execute'))).toBe(true)
     expect(canViewProductionTab('capacity', can('production.execute'))).toBe(false)
     expect(canViewProductionTab('drawings', can('production.execute'))).toBe(false)
-    expect(canViewProductionTab('capacity', can('project.content.view'))).toBe(true)
+    expect(canViewProductionTab('capacity', can('project.content.view'))).toBe(false)
+    expect(canViewProductionTab('capacity', can('production.capacity.view'))).toBe(true)
+    expect(canViewProductionTab('capacity', can('production.capacity.manage'))).toBe(true)
   })
 })

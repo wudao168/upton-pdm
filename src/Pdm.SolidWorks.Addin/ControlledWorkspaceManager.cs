@@ -106,7 +106,8 @@ internal sealed partial class ControlledWorkspaceManager
     {
         LocalCacheNotice = null;
         var target = WorkingDirectory(manifest, true);
-        if (Directory.Exists(target) && ValidateWorkspace(target, manifest.Files))
+        if (manifest.RetainedWorkingHashes.Count == 0 && Directory.Exists(target)
+            && await VerifyWorkingFilesAsync(target, manifest.Files, cancellationToken).ConfigureAwait(false))
         {
             foreach (var file in manifest.Files) BindWorkspaceFile(target, target, manifest, file);
             SetWorkspaceAttributes(target, manifest, editableDocumentIds ?? Array.Empty<Guid>());
@@ -423,17 +424,21 @@ internal sealed partial class ControlledWorkspaceManager
 
     private IReadOnlyList<WorkspaceCacheConflict> DescribeCacheConflicts(string directory,
         IEnumerable<ControlledOpenFileDto> files, IReadOnlyCollection<Guid> editableDocumentIds, Guid? projectId,
-        WorkspaceCacheBackup backup = null)
+        WorkspaceCacheBackup backup = null, IDictionary<ControlledOpenFileDto, string> changed = null)
     {
         var conflicts = new List<WorkspaceCacheConflict>();
         var editableIds = new HashSet<Guid>(editableDocumentIds ?? Array.Empty<Guid>());
         foreach (var file in files)
         {
             var path = ManifestPath(directory, file);
-            if (!File.Exists(path)) continue;
-            if (ControlledReferenceMaterializer.Matches(path, file)) continue;
+            if (!File.Exists(path))
+            {
+                changed?.Add(file, null);
+                continue;
+            }
+            if (ControlledReferenceMaterializer.TryReadVerifiedCopyHash(path, file, out var actual)) continue;
+            changed?.Add(file, actual);
             var hasMetadata = PdmDocumentIdentityStore.TryReadLocalMetadata(path, out var metadata);
-            var actual = ComputeSha256(path);
             var matchesBase = hasMetadata && metadata.DocumentId == file.DocumentId
                 && (!projectId.HasValue || metadata.ProjectId == projectId)
                 && !string.IsNullOrWhiteSpace(metadata.Sha256)

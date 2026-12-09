@@ -47,6 +47,12 @@ public static class PermissionCodes
     public const string ProjectHistoricalImport = "project.history.import";
     public const string ProjectApplicationSubmit = "project.application.submit";
     public const string ProjectApplicationApprove = "project.application.approve";
+    public const string ProjectApplicationBudgetView = "project.application.budget.view";
+    public const string ProjectApplicationBudgetEdit = "project.application.budget.edit";
+
+    public static bool IsProjectApplicationBudget(string permission) =>
+        permission is ProjectApplicationBudgetView or ProjectApplicationBudgetEdit;
+
     public const string ProjectEdit = "project.edit";
     public const string ProjectChildCreate = "project.child.create";
     public const string ProjectDelete = "project.delete";
@@ -61,6 +67,7 @@ public static class PermissionCodes
     public const string DocumentLockForceRelease = "document.lock.force-release";
     public const string DocumentLockEmergencyRelease = "document.lock.emergency-release";
     public const string BomEdit = "bom.edit";
+    public const string BomEntryOptionsManage = "bom.entry-options.manage";
     public const string BomMechanicalEdit = "bom.mechanical.edit";
     public const string BomElectricalEdit = "bom.electrical.edit";
     public const string ValidationPlanEdit = "validation-plan.edit";
@@ -76,6 +83,8 @@ public static class PermissionCodes
     public const string ReleaseManage = "release.manage";
     public const string ProductionDrawingManage = "production.drawing.manage";
     public const string ProductionAssign = "production.assign";
+    public const string ProductionStatusView = "production.status.view";
+    public const string ProductionFlowControl = "production.flow.control";
     public const string ProductionSupplierView = "production.supplier.view";
     public const string ProductionSupplierManage = "production.supplier.manage";
     public const string ProductionExecute = "production.execute";
@@ -130,7 +139,7 @@ public static class RolePermissionCatalog
         new(PermissionCodes.ProjectBudgetExecutionEdit, "维护执行预算", "项目预算", "允许在授权项目的预算汇总中维护执行预算。具体可编辑的分类由预算汇总和金额编辑权限决定。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetAssessmentEdit, "维护预算评估", "项目预算", "新增及保存项目预算评估明细，需要在当前项目范围内获得预算金额查看和维护权限。", Sensitive: true),
         new(PermissionCodes.ProjectOriginalBudgetView, "查看立项申请金额", "项目预算", "按授权项目和财务数据范围查看立项申请时填写的各项金额。", Sensitive: true),
-        new(PermissionCodes.ProjectBudgetReserve, "查看及维护风险预留", "项目预算", Sensitive: true),
+        new(PermissionCodes.ProjectBudgetReserve, "查看及维护风险预留", "项目预算", Sensitive: true) { ReadOnlyOverride = false },
         new(PermissionCodes.ProjectBudgetSettlementView, "查看项目结算", "项目预算"),
         new(PermissionCodes.ProjectBudgetSettlementEdit, "维护项目结算", "项目预算", Sensitive: true),
         new(PermissionCodes.ProjectBudgetBonusRateEdit, "维护奖金比例", "项目预算", Sensitive: true),
@@ -151,6 +160,8 @@ public static class RolePermissionCatalog
             Routes = [new("PUT", "/api/project-applications/{id}/contract")]
         },
         new(PermissionCodes.ProjectApplicationApprove, "审批立项申请", "立项申请", "查看本公司申请，批准建项或退回修改。", Sensitive: true),
+        new(PermissionCodes.ProjectApplicationBudgetView, "查看立项预算", "立项申请", "在有权访问的立项申请及历史记录中查看预算。", Sensitive: true),
+        new(PermissionCodes.ProjectApplicationBudgetEdit, "维护立项预算", "立项申请", "在申请可填写或可审批时维护预算金额。", Sensitive: true),
         new(PermissionCodes.ProjectEdit, "编辑项目基本信息", "项目管理", "可修改创建项目时填写的业务信息；涉及编号字段时由系统校验并重新生成。"),
         new(PermissionCodes.ProjectChildCreate, "创建子项目", "项目管理"),
         new(PermissionCodes.ProjectDelete, "删除空项目", "项目管理", "仅可删除无子项目、图档、BOM、结构快照及审批发布包的项目；成功删除后释放系统编号。", Sensitive: true),

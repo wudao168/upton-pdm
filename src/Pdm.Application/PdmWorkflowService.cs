@@ -2175,7 +2175,8 @@ public sealed partial class PdmWorkflowService(
         bool resolveLegacyReferences = false,
         bool treeScopeOnly = false,
         bool allowMissingComponents = false,
-        bool useLatestModelReferences = false)
+        bool useLatestModelReferences = false,
+        bool includeReferenceScopeStamp = false)
     {
         var rootDocument = await repository.FindDocumentAsync(documentId, cancellationToken)
             ?? throw new PdmNotFoundException("图档不存在。");
@@ -2235,11 +2236,13 @@ public sealed partial class PdmWorkflowService(
         }
 
         var files = new List<ControlledOpenFile>();
+        using var scopeStamp = includeReferenceScopeStamp && forEdit
+            ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
         var warnings = new List<string>();
         var referenceIssues = new List<ControlledOpenReferenceIssue>();
         void MissingReference(DocumentReferenceNode reference, string message)
         {
-            warnings.Add(message);
+            if (!allowMissingComponents) warnings.Add(message);
             referenceIssues.Add(new(reference.InstancePath, reference.FileName, "", message));
         }
         var filesByDocument = new Dictionary<Guid, ControlledOpenFile>();
@@ -2269,7 +2272,9 @@ public sealed partial class PdmWorkflowService(
             var relatedModels = (await repository.ListDocumentRelationsAsync(project.Id, cancellationToken))
                 .Where(relation => relation.DrawingDocumentId == documentId)
                 .Select(relation => relation.ModelDocumentId).Distinct().ToArray();
-            if (relatedModels.Length > 0)
+            if (relatedModels.Length > 0 && allowMissingComponents && (!allowCurrentVersionFallback || !resolveLegacyReferences))
+                MissingReference(scopedRoot, "工程图未固定关联模型版本，已保留工程图和原视图。");
+            else if (relatedModels.Length > 0)
             {
                 if (!allowCurrentVersionFallback)
                     throw new PdmRuleException("该工程图历史快照未记录模型引用版本，不能用当前模型替代。请先核对原始图模版本并补齐引用。");
@@ -2328,8 +2333,12 @@ public sealed partial class PdmWorkflowService(
                     if (!visited.Add(id)) continue;
                     if (!currentDesigns.ContainsKey(id) && !currentProjectDocumentsById.ContainsKey(id))
                     {
-                        var external = await repository.FindDocumentAsync(id, cancellationToken)
-                            ?? throw new PdmNotFoundException($"引用图档{reference.FileName}不存在。");
+                        var external = await repository.FindDocumentAsync(id, cancellationToken);
+                        if (external is null)
+                        {
+                            if (allowMissingComponents) continue; // The manifest pass records this omission once.
+                            throw new PdmNotFoundException($"引用图档{reference.FileName}不存在。");
+                        }
                         if (!await repository.HasProjectContentReadAccessAsync(external.ProjectId, actor, role, cancellationToken))
                             throw new UnauthorizedAccessException("当前用户没有引用图档所属项目的内容读取权限。");
                         await RequireDocumentAccessAsync(id, actor, role, FolderAccess.View, cancellationToken);
@@ -2357,6 +2366,12 @@ public sealed partial class PdmWorkflowService(
             scopedRoot = WorkingReferenceTree.Resolve(scopedRoot, currentDesigns, effectiveIndexes);
         }
         var nodes = FlattenOpenNodes(scopedRoot).OrderBy(node => node.IsContextReference || node.ReferenceTypeUnverified ? 1 : 0).ToList();
+        var declaredDocuments = nodes.Where(node => node.DocumentId.HasValue && node.Revision.HasValue
+                && !node.IsContextReference && !node.ReferenceTypeUnverified
+                && node.Status is not (ReferenceNodeStatus.Virtual or ReferenceNodeStatus.Missing))
+            .Select(node => node.DocumentId!.Value).ToHashSet();
+        var addedNativeSupportingPins = new HashSet<(Guid DocumentId, RevisionLabel Revision)>();
+        var addedNativeSupportingIndexes = new HashSet<int>();
         var contextExpansionIndexes = new HashSet<int>();
         var expandedContextVersions = new HashSet<Guid>();
         var expandedDrawingModelVersions = new HashSet<Guid>();
@@ -2369,10 +2384,11 @@ public sealed partial class PdmWorkflowService(
                 && !isRoot
                 && node.Kind == DocumentKind.Drawing;
             var nativeComponent = !isRoot && node.Kind is DocumentKind.Part or DocumentKind.Assembly;
-            var requiredDrawingModel = forEdit && nativeComponent && rootDocument.Kind == DocumentKind.Drawing
+            var requiredDrawingModel = !allowMissingComponents && forEdit && nativeComponent && rootDocument.Kind == DocumentKind.Drawing
                 && scopedRoot.Children.Contains(node);
-            var optionalMissingComponent = allowMissingComponents && nativeComponent && !requiredDrawingModel
-                && (!forEdit || node.Status == ReferenceNodeStatus.Missing || !node.DocumentId.HasValue);
+            var optionalMissingComponent = allowMissingComponents && !isRoot;
+            var supplementalNativeResource = addedNativeSupportingIndexes.Contains(index);
+            var allowReferenceVersionFallback = allowCurrentVersionFallback && !supplementalNativeResource;
             try
             {
             if (node.Status == ReferenceNodeStatus.Missing)
@@ -2395,7 +2411,7 @@ public sealed partial class PdmWorkflowService(
             }
             else
             {
-                if (!allowCurrentVersionFallback)
+                if (!allowCurrentVersionFallback || optionalMissingComponent)
                 {
                     if (optionalMissingComponent)
                     {
@@ -2467,7 +2483,7 @@ public sealed partial class PdmWorkflowService(
                 var versions = await ListOpenVersionsAsync(referencedDocumentId);
                 if (node.Revision is null)
                 {
-                    if (versionId.HasValue || releasedOnly)
+                    if (versionId.HasValue || releasedOnly || optionalMissingComponent && !resolveLegacyReferences)
                     {
                         if (optionalMissingComponent)
                         {
@@ -2494,7 +2510,7 @@ public sealed partial class PdmWorkflowService(
                 {
                     var referencedRevision = node.Revision.GetValueOrDefault().Display;
                     version = versions.FirstOrDefault(item => item.Revision.Display.Equals(referencedRevision, StringComparison.OrdinalIgnoreCase));
-                    if (version is null && allowCurrentVersionFallback)
+                    if (version is null && allowReferenceVersionFallback && (!optionalMissingComponent || resolveLegacyReferences))
                     {
                         if (versions.Count > 0 && !resolveLegacyReferences)
                             throw new PdmReferenceVersionConfirmationException($"引用文件{node.FileName}的存档版本{referencedRevision}不存在，采用最新受控版本需要明确确认。");
@@ -2546,7 +2562,7 @@ public sealed partial class PdmWorkflowService(
                 }
                 if (existing.VersionId != version.Id)
                 {
-                    if (!allowCurrentVersionFallback)
+                    if (!allowReferenceVersionFallback)
                     {
                         throw new PdmRuleException($"同一图档{node.FileName}在快照中引用了不同版本，不能安全打开。");
                     }
@@ -2604,7 +2620,7 @@ public sealed partial class PdmWorkflowService(
                         new StoredFile(isolated.RelativePath, isolated.Length, isolated.Sha256, version.CreatedAt), cancellationToken);
                 }
             }
-            catch (PdmNotFoundException) when (optionalMissingComponent && !forEdit)
+            catch (PdmNotFoundException) when (optionalMissingComponent)
             {
                 MissingReference(node, $"引用文件{fileName}的存档副本缺失，本次按缺失引用打开。");
                 continue;
@@ -2626,9 +2642,42 @@ public sealed partial class PdmWorkflowService(
             item = item with { IsNativeIsolated = isolated != null || version.ReferenceSnapshot.NativeIsolationVerified
                 || nativeIndexes.Any(index => index.DocumentId == referencedDocumentId && index.Revision == version.Revision
                     && index.NativeIsolation == null && index.NativeIsolationVerified) };
+            if (scopeStamp != null && version.ReferenceSnapshot.Kind != DocumentKind.Drawing)
+            {
+                // The same manifest inventory can still describe a different reference
+                // scope. Pin the saved snapshots, including driver/environment roles.
+                scopeStamp.AppendData(JsonSerializer.SerializeToUtf8Bytes(new { item, version.ReferenceSnapshot }));
+            }
             files.Add(item);
             filesByDocument.Add(referencedDocumentId, item);
             fileNames[fileName] = referencedDocumentId;
+            // A compact occurrence may omit auxiliary files recorded on its exact native version.
+            // Keep the enclosing snapshot's pins and complete only the verified file inventory.
+            if (!treeScopeOnly && !isContext && nativeComponent && version.ReferenceSnapshot.UsesNativeFileInventory)
+            {
+                foreach (var support in ArchiveSafety.PinnedNativeSupportingFiles(version.ReferenceSnapshot))
+                {
+                    var supportId = support.DocumentId!.Value;
+                    if (declaredDocuments.Contains(supportId)
+                        || !addedNativeSupportingPins.Add((supportId, support.Revision!.Value))) continue;
+                    addedNativeSupportingIndexes.Add(nodes.Count);
+                    nodes.Add(support);
+                }
+            }
+            foreach (var warning in version.ReferenceSnapshot.ReferenceWarnings ?? [])
+                if (ArchiveWarningPolicy.TryReadToolboxReferenceWarning(warning, out var toolboxPath, out var toolboxInstance))
+                    referenceIssues.Add(new(toolboxInstance, Path.GetFileName(toolboxPath.Replace('\\', '/')), toolboxPath, warning)
+                        { IsToolbox = true, OwnerDocumentId = referencedDocumentId });
+                else if (ArchiveWarningPolicy.IsReferenceDiagnosticMessage(warning))
+                    referenceIssues.Add(new(node.InstancePath, node.FileName, "", warning) { OwnerDocumentId = referencedDocumentId });
+            }
+            catch (PdmNotFoundException) when (optionalMissingComponent)
+            {
+                MissingReference(node, $"引用图档{node.FileName}缺少已登记的文件或版本。");
+            }
+            catch (UnauthorizedAccessException) when (optionalMissingComponent && supplementalNativeResource)
+            {
+                MissingReference(node, $"辅助引用{node.FileName}无读取权限，本次按缺失引用打开。");
             }
             catch (Exception error) when (optionalCurrentDrawing && (error is UnauthorizedAccessException || error is PdmRuleException || error is PdmNotFoundException || error is PdmConflictException || error is IOException))
             {
@@ -2721,7 +2770,11 @@ public sealed partial class PdmWorkflowService(
             forEdit,
             files,
             warnings.Distinct(StringComparer.Ordinal).ToArray())
-        { ReferenceIssues = referenceIssues.Distinct().ToArray(), UsesLatestModelReferences = usesLatestModelReferences };
+        {
+            ReferenceIssues = referenceIssues.Distinct().ToArray(),
+            UsesLatestModelReferences = usesLatestModelReferences,
+            ReferenceScopeStamp = scopeStamp == null ? null : Convert.ToHexString(scopeStamp.GetHashAndReset())
+        };
         await AuditAsync(
             actor,
             forEdit ? "document.open-manifest.edit" : releasedOnly ? "document.open-manifest.released" : "document.open-manifest.readonly",

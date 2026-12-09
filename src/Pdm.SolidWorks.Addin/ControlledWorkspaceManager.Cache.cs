@@ -31,11 +31,7 @@ internal sealed partial class ControlledWorkspaceManager
         var editable = editableIds ?? Array.Empty<Guid>();
         if (manifest.RetainedWorkingHashes.Count > 0)
         {
-            using (var retained = new ControlledWorkingCopyScope(ManagedCadPaths.Resolve(target, manifest.RootRelativePath), manifest))
-                if (manifest.Files.Any(file => manifest.RetainedWorkingHashes.ContainsKey(file.DocumentId)
-                    && !ControlledReferenceMaterializer.Matches(ManifestPath(target, file), file)))
-                    throw new InvalidDataException("上次编辑文件在续接期间发生变化，原文件及恢复记录已保留，未覆盖或继续打开。");
-            if (ValidateWorkingWorkspace(target, manifest))
+            if (await VerifyWorkingWorkspaceAsync(target, manifest, token).ConfigureAwait(false))
             {
                 foreach (var file in manifest.Files) BindWorkspaceFile(target, target, manifest, file);
                 SetWorkspaceAttributes(target, manifest, editable);
@@ -43,22 +39,25 @@ internal sealed partial class ControlledWorkspaceManager
                 RecordWorkspace(target, manifest, "working");
                 return ResolveRootPath(target, manifest);
             }
+            using (var retained = new ControlledWorkingCopyScope(ManagedCadPaths.Resolve(target, manifest.RootRelativePath), manifest))
+                if (manifest.Files.Any(file => manifest.RetainedWorkingHashes.ContainsKey(file.DocumentId)
+                    && !ControlledReferenceMaterializer.Matches(ManifestPath(target, file), file)))
+                    throw new InvalidDataException("上次编辑文件在续接期间发生变化，原文件及恢复记录已保留，未覆盖或继续打开。");
         }
-        var localConflicts = Directory.Exists(target)
-            ? DescribeCacheConflicts(target, manifest.Files.Where(file => !manifest.RetainedWorkingHashes.ContainsKey(file.DocumentId)), editable, manifest.ProjectId, backup)
-            : Array.Empty<WorkspaceCacheConflict>();
+        var observed = new Dictionary<ControlledOpenFileDto, string>();
+        var localConflicts = DescribeCacheConflicts(target,
+            manifest.Files.Where(file => !manifest.RetainedWorkingHashes.ContainsKey(file.DocumentId)),
+            editable, manifest.ProjectId, backup, observed);
         if (localConflicts.Count > 0)
         {
             throw new WorkspaceCacheConflictException(target, localConflicts);
         }
-        var changed = manifest.Files.Where(file => !manifest.RetainedWorkingHashes.ContainsKey(file.DocumentId)
-            && (!File.Exists(ManifestPath(target, file)) || !ControlledReferenceMaterializer.Matches(ManifestPath(target, file), file))).ToArray();
+        var changed = manifest.Files.Where(observed.ContainsKey).ToArray();
         var conflict = changed.FirstOrDefault(file => ProtectedPaths.Any(path =>
             string.Equals(Path.GetFullPath(path), ManifestPath(target, file), StringComparison.OrdinalIgnoreCase)));
         if (conflict != null) throw new InvalidDataException("需要更新的图档正在使用或编辑中，已保留窗口及文件，请关闭相关图档后重试：" + conflict.FileName);
         var staging = OperationDirectory(target, "Staging", "working-" + Guid.NewGuid().ToString("N"), ManifestPaths(changed));
-        var previousHashes = changed.ToDictionary(file => file.DocumentId, file =>
-            File.Exists(ManifestPath(target, file)) ? ComputeSha256(ManifestPath(target, file)) : null);
+        var previousHashes = changed.ToDictionary(file => file.DocumentId, file => observed[file]);
         try
         {
             var needed = changed.Sum(file => file.NativeIsolation?.Length ?? file.FileLength)
@@ -79,7 +78,8 @@ internal sealed partial class ControlledWorkspaceManager
             }
             Directory.CreateDirectory(target);
             MergeManifestFiles(staging, target, changed, previousHashes);
-            if (!ValidateWorkingWorkspace(target, manifest)) throw new InvalidDataException("工作区更新校验失败，未打开图档；原有修改及恢复副本已保留。");
+            if (!await VerifyWorkingWorkspaceAsync(target, manifest, CancellationToken.None).ConfigureAwait(false))
+                throw new InvalidDataException("工作区更新校验失败，未打开图档；原有修改及恢复副本已保留。");
             foreach (var file in manifest.Files) BindWorkspaceFile(target, target, manifest, file);
             SetWorkspaceAttributes(target, manifest, editable);
             RecordWorkspace(target, manifest, "working");
@@ -98,6 +98,42 @@ internal sealed partial class ControlledWorkspaceManager
         if (!HasAllManifestFiles(directory, manifest.Files)) return false;
         using (var retained = new ControlledWorkingCopyScope(ResolveRootPath(directory, manifest), manifest))
             return ValidateWorkspace(directory, manifest.Files);
+    }
+
+    private static async Task<bool> VerifyWorkingWorkspaceAsync(string directory, ControlledOpenManifestDto manifest,
+        CancellationToken token)
+    {
+        if (manifest.RetainedWorkingHashes.Count == 0)
+            return await VerifyWorkingFilesAsync(directory, manifest.Files, token).ConfigureAwait(false);
+        var retained = manifest.Files.Where(file => manifest.RetainedWorkingHashes.ContainsKey(file.DocumentId)).ToArray();
+        if (!HasAllManifestFiles(directory, manifest.Files)) return false;
+        // The lease-backed evidence is thread-local. Only independent server files go to workers.
+        using (new ControlledWorkingCopyScope(ResolveRootPath(directory, manifest), manifest))
+            if (!ValidateWorkspace(directory, retained)) return false;
+        return await VerifyWorkingFilesAsync(directory, manifest.Files.Except(retained), token).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> VerifyWorkingFilesAsync(string directory, IEnumerable<ControlledOpenFileDto> files,
+        CancellationToken token)
+    {
+        var items = files.ToArray();
+        // Match the existing transfer concurrency. Each worker keeps the full stable fingerprint check.
+        var workers = Math.Min(4, Math.Min(items.Length, Environment.ProcessorCount));
+        var next = -1;
+        var mismatch = 0;
+        var checks = Enumerable.Range(0, workers).Select(_ => Task.Run(() =>
+        {
+            while (Volatile.Read(ref mismatch) == 0)
+            {
+                token.ThrowIfCancellationRequested();
+                var index = Interlocked.Increment(ref next);
+                if (index >= items.Length) break;
+                if (ControlledReferenceMaterializer.Matches(ManifestPath(directory, items[index]), items[index])) continue;
+                Interlocked.Exchange(ref mismatch, 1);
+            }
+        }, token));
+        await Task.WhenAll(checks).ConfigureAwait(false);
+        return mismatch == 0;
     }
 
     private static void BindWorkspaceFile(string source, string target, ControlledOpenManifestDto manifest, ControlledOpenFileDto file)

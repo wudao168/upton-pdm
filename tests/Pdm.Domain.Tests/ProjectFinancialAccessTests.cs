@@ -88,10 +88,24 @@ public sealed class ProjectFinancialAccessTests
         Assert.Null(result.EstimatedAmount);
     }
 
+    private static async Task RestrictBudgetExecutionToMainDesigner(InMemoryPdmRepository repository)
+    {
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(role => role.RoleCode != nameof(UserRole.Administrator) ? role : role with
+            {
+                Grants = role.Grants.Select(grant => grant.Permission == PermissionCodes.ProjectBudgetExecutionEdit
+                    ? grant with { Scopes = ["MainDesigner"] } : grant).ToArray()
+            }).ToArray()
+        }, settings.Revision, default);
+    }
+
     [Fact]
     public async Task AdministratorDoesNotBypassProjectFinancialPositions()
     {
         var repository = new InMemoryPdmRepository(TimeProvider.System);
+        await RestrictBudgetExecutionToMainDesigner(repository);
         await repository.CreateUserAsync(new(Guid.NewGuid(), "admin", "管理员", "unused", UserRole.Administrator, true), default);
         var project = Assert.Single(await repository.ListProjectsAsync(default));
         var access = await ProjectFinancialAccessPolicy.ReadAsync(repository, project, "admin", UserRole.Administrator, default);
@@ -165,6 +179,7 @@ public sealed class ProjectFinancialAccessTests
     public async Task RootManagerReadsChildBudgetAssessmentAndActualWithoutGainingMaintenance()
     {
         var repository = new InMemoryPdmRepository(TimeProvider.System);
+        await RestrictBudgetExecutionToMainDesigner(repository);
         var company = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.First().Id;
         await repository.CreateUserAsync(new(Guid.NewGuid(), "manager", "项目经理", "unused", UserRole.Administrator, true, CompanyId: company), default);
         var customer = (await repository.ListCustomersAsync(true, default)).First();

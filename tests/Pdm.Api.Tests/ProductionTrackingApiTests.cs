@@ -27,6 +27,115 @@ public sealed class ProductionTrackingApiTests(PdmApiFactory factory) : IClassFi
     }
 
     [Fact]
+    public async Task ViewingStandaloneProductionStatusUsesOnlyGrantedProjectsAndRevocationPreservesProcurement()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var client = isolated.CreateClient();
+        var repository = isolated.Services.GetRequiredService<IPdmRepository>();
+        var store = isolated.Services.GetRequiredService<IProductionTrackingStore>();
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        const string actor = "production-status-reader";
+        const string list = "/api/production-tracking/projects";
+        await repository.CreateUserAsync(new(Guid.NewGuid(), actor, "生产状态查看人员", "unused", UserRole.ProductionViewer, true,
+            RoleCode: actor, CompanyId: company), default);
+        var projectRead = new AuthorizationTemplate(actor, "项目资料查看", "", [
+            new(PermissionCodes.ProjectView, ["company"]), new(PermissionCodes.ProjectContentView, ["company"])]) { RoleCode = actor };
+        var status = new AuthorizationTemplate("qa-status", "生产状态查看", "", [new(PermissionCodes.ProductionStatusView, ["company"])], ProjectAssignable: true);
+        var operation = new AuthorizationTemplate("qa-operation", "生产批次控制", "", [new(PermissionCodes.ProductionFlowControl, ["company"])], ProjectAssignable: true);
+        var trackingOnly = new AuthorizationTemplate("qa-tracking-only", "发布跟踪查看", "", [new(ProductionCenterPermissions.TrackingView, ["company"])], ProjectAssignable: true);
+        var external = new AuthorizationTemplate("qa-external", "外协只读", "", [new(ProductionCenterPermissions.ExternalView, ["company"])], ProjectAssignable: true);
+
+        async Task<ReleasePackage> SeedRelease(string name)
+        {
+            var project = await ApiTestAuthorization.CreateProjectAsync(repository, new("STATUS-" + name, name, "admin", "vault", "release"), "admin", default);
+            var item = new BomItem(Guid.NewGuid(), project.Id, BomKind.NonStandard, 1, "QA-STATUS", "验收件", 10, "件", "钢", "MODEL-STATUS", "B", true);
+            var now = DateTimeOffset.UtcNow;
+            var package = new ReleasePackage(Guid.NewGuid(), project.Id, "STATUS-" + name, ReleasePackageState.Published, null, "B", "B", [], now, now, "release")
+                { Scope = ReleaseScope.NonStandardWithDrawing, NonStandardBomSnapshot = [item], SelectedBomItemIds = [item.Id] };
+            await repository.CreateReleasePackageAsync(package, default);
+            var line = new ProductionLine(Guid.NewGuid(), "STATUS", [item.Id], item.DrawingNumber, item.Name, "B", "件", 10, "Normal", null, "钢", null, null, null);
+            await store.CreateAsync(new(package.Id, project.Id, company, project.Code, project.Name, package.Number, package.Scope, now, [line], [
+                new(Guid.NewGuid(), line.Id, "Self", 5, null, null, null, null, null, 0),
+                new(Guid.NewGuid(), line.Id, "External", 5, null, null, null, null, null, 0)], [], "admin", now), default);
+            return package;
+        }
+
+        var inside = await SeedRelease("范围内");
+        var outside = await SeedRelease("范围外");
+        string StatusUrl(ReleasePackage package) => $"/api/production-tracking/status/releases/{package.Id}";
+        string SharedUrl(ReleasePackage package) => $"/api/production-tracking/releases/{package.Id}";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(StatusUrl(inside))).StatusCode);
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var statusGrant = new AuthorizationAssignment(Guid.NewGuid(), actor, status.Key, company, "project", inside.ProjectId);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [.. settings.Templates, projectRead, status, operation, external, trackingOnly], Assignments = [.. settings.Assignments, statusGrant]
+        }, settings.Revision, default);
+        Authorize(client, actor, nameof(UserRole.ProductionViewer));
+        foreach (var suffix in new[] { "", "?selfOnly=true", "?externalOnly=true" })
+        {
+            var row = Assert.Single((await client.GetFromJsonAsync<ProductionTrackingProject[]>(list + suffix))!);
+            Assert.Equal(inside.ProjectId, row.Id);
+            Assert.Equal(inside.Id, Assert.Single(row.Packages).ReleasePackageId);
+        }
+        var detail = (await client.GetFromJsonAsync<ProductionTrackingRecord>(StatusUrl(inside)))!;
+        Assert.Equal(2, detail.State.Lots.Count);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(StatusUrl(inside) + "/external-suppliers")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"{StatusUrl(outside)}?projectId={inside.ProjectId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(StatusUrl(outside) + "/external-suppliers")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(SharedUrl(inside) + "/receive", new { requestId = Guid.NewGuid() })).StatusCode);
+
+        var externalGrant = new AuthorizationAssignment(Guid.NewGuid(), actor, external.Key, company, "project", inside.ProjectId);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Assignments = [.. settings.Assignments.Where(item => item.Id != statusGrant.Id), externalGrant]
+        }, settings.Revision, default);
+        Assert.Empty((await client.GetFromJsonAsync<ProductionTrackingProject[]>(list))!);
+        Assert.Empty((await client.GetFromJsonAsync<ProductionTrackingProject[]>(list + "?selfOnly=true"))!);
+        Assert.Equal(inside.ProjectId, Assert.Single((await client.GetFromJsonAsync<ProductionTrackingProject[]>(list + "?externalOnly=true"))!).Id);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(StatusUrl(inside))).StatusCode);
+        var externalDetail = await client.GetFromJsonAsync<ProductionTrackingRecord>(StatusUrl(inside) + "?externalOnly=true");
+        Assert.Equal("External", Assert.Single(externalDetail!.State.Lots).Route);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(StatusUrl(outside) + "?externalOnly=true")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(SharedUrl(inside) + "/receive", new { requestId = Guid.NewGuid() })).StatusCode);
+
+        var trackingOnlyGrant = new AuthorizationAssignment(Guid.NewGuid(), actor, trackingOnly.Key, company, "project", inside.ProjectId);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Assignments = [.. settings.Assignments.Where(item => item.Id != externalGrant.Id), trackingOnlyGrant]
+        }, settings.Revision, default);
+        Assert.Equal(inside.ProjectId, Assert.Single((await client.GetFromJsonAsync<ProductionTrackingProject[]>(list))!).Id);
+        Assert.Empty((await client.GetFromJsonAsync<ProductionTrackingProject[]>(list + "?selfOnly=true"))!);
+        Assert.Empty((await client.GetFromJsonAsync<ProductionTrackingProject[]>(list + "?externalOnly=true"))!);
+
+        var procurement = projectRead with { Grants = [.. projectRead.Grants, new(ProjectCenterPermissions.Tab("procurement"), ["company"])] };
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(item => item.Key == projectRead.Key ? procurement : item).ToArray(),
+            Assignments = settings.Assignments.Where(item => item.Id != trackingOnlyGrant.Id).ToArray()
+        }, settings.Revision, default);
+        Assert.Empty((await client.GetFromJsonAsync<ProductionTrackingProject[]>(list))!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(StatusUrl(inside))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(SharedUrl(inside))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(SharedUrl(inside) + "/actions")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(SharedUrl(inside) + "/external-suppliers")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/projects/{inside.ProjectId}/procurement-tracking")).StatusCode);
+
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Assignments = [.. settings.Assignments, new(Guid.NewGuid(), actor, operation.Key, company, "project", inside.ProjectId)]
+        }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(SharedUrl(inside))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(SharedUrl(inside) + "/actions")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(SharedUrl(outside))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(StatusUrl(inside))).StatusCode);
+        var otherCompany = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.First(item => item.IsActive && item.Id != company).Id;
+        using var crossCompany = new HttpRequestMessage(HttpMethod.Get, StatusUrl(inside));
+        crossCompany.Headers.Add("X-Company-Id", otherCompany.ToString());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(crossCompany)).StatusCode);
+    }
+
+    [Fact]
     public async Task BatchScanKeepsItsIdentityAndActionsExposePublishedSameRevisionIncrement()
     {
         using var client = factory.CreateClient();
@@ -131,8 +240,9 @@ public sealed class ProductionTrackingApiTests(PdmApiFactory factory) : IClassFi
         supplierCatalog = (await supplierSaved.Content.ReadFromJsonAsync<ProductionSupplierCatalog>())!;
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/production-suppliers/{Guid.NewGuid()}",
             new SaveProductionSupplier("API-UNUSED", "未使用供应商", "未使用供应商有限公司", [categoryId], true, supplierCatalog.RowVersion))).StatusCode);
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", PermissionCodes.ProductionStatusView);
         Authorize(client, "engineer", "Engineer");
-        var traceOptions = await client.GetAsync($"/api/production-tracking/releases/{release.Id}/external-suppliers");
+        var traceOptions = await client.GetAsync($"/api/production-tracking/status/releases/{release.Id}/external-suppliers");
         Assert.Equal(HttpStatusCode.OK, traceOptions.StatusCode);
         var traceChoices = (await traceOptions.Content.ReadFromJsonAsync<ProductionSupplierChoices>())!;
         Assert.Equal(supplierId, Assert.Single(traceChoices.Suppliers).Id);

@@ -39,6 +39,12 @@ internal sealed class ArchiveSession : IDisposable
     public bool IsClosed => closed.Task.IsCompleted;
     public bool IsFinished => Volatile.Read(ref finished) != 0;
     public bool WorkflowStarted { get; set; }
+    internal Guid? ArchiveProjectId { get; set; }
+    internal string[] ConfirmedSourcePaths { get; set; }
+    internal bool ArchiveContextPrepared { get; set; }
+    internal PdmAddin.ArchiveDesignReadEvidence DesignReads { get; } = new PdmAddin.ArchiveDesignReadEvidence();
+    internal bool StartInStandardLibrary { get; set; }
+    internal string ArchiveRootPath { get; set; }
     internal IntPtr OwnerHandle { get; private set; }
     internal IntPtr PresentationOwnerHandle { get; private set; }
     public event EventHandler CancelRequested;
@@ -177,8 +183,7 @@ internal sealed class ArchiveSession : IDisposable
     internal void ReportMissingReference(string path, string fileName)
     {
         lock (reportedMissingReferences) if (!reportedMissingReferences.Add(path ?? fileName)) return;
-        SetStage("发现缺失引用：" + fileName + "；路径：" + path + "；"
-            + (ArchiveMissingReferencePolicy.BlockMissingReferences ? "已启用阻止选项，确认范围后优先检查。" : "默认仅提示，将按勾选范围存档。"));
+        PluginDiagnosticLog.Record("缺失引用", fileName + "；" + path);
     }
     public void ReportFile(int completed, int total, string fileName, string message) =>
         QueueProgress(new ProgressUpdate { Message = message, FileName = fileName, Completed = completed, Total = total, RecordedAt = DateTime.Now });
@@ -395,7 +400,7 @@ internal sealed class ArchiveSessionWindow : CadResidentForm
         selection.Margin = Padding.Empty;
         body.Controls.Add(selection, 0, 0); body.Controls.Add(information, 1, 0);
         selection.Controls.Add(new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
-            Text = "正在读取图档与结构，请稍候。检查完成后在此选择项目和图档。" });
+            Text = "正在准备图档清单。请在此核对归属项目、勾选图档并确认存档。" });
         var initialActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40,
             FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 4, 8, 4) };
         stop.Dock = DockStyle.None; initialActions.Controls.Add(stop); selection.Controls.Add(initialActions);

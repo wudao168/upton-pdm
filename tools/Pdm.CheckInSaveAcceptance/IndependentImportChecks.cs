@@ -44,19 +44,23 @@ internal static partial class Program
    Check(WorkingReuseHash(source)==sourceHash&&(File.GetAttributes(source)&FileAttributes.ReadOnly)!=0,"身份恢复未改写源内容和只读属性");
    File.SetAttributes(source,FileAttributes.Normal);
 
-   foreach(var mode in new[]{"foreign-source","previously-omitted","target-match","same-project","name-conflict","controlled-foreign"}){
+   foreach(var mode in new[]{"late-texture","foreign-source","previously-omitted","target-match","same-project","name-conflict","controlled-foreign"}){
     var folder=Path.Combine(output,mode);Directory.CreateDirectory(folder);var project=Guid.NewGuid();var foreign=Guid.NewGuid();var oldId=Guid.NewGuid();var targetId=Guid.NewGuid();var versionId=Guid.NewGuid();
     var owner=LinkedNode(folder,"CW004-3.SLDASM","Assembly");var ownerPath=(string)Get(owner,"FullPath");
     Set(owner,"Revision","W1");Set(owner,"CurrentRevision","W1");
-    var step=Path.Combine(mode=="controlled-foreign"?managed:folder,"H620_外观.STEP");Directory.CreateDirectory(Path.GetDirectoryName(step));File.WriteAllText(step,"actual imported source bytes");
+    var step=Path.Combine(mode=="controlled-foreign"?managed:folder,mode=="late-texture"?"安装目录纹理.jpg":"H620_外观.STEP");Directory.CreateDirectory(Path.GetDirectoryName(step));File.WriteAllText(step,"actual imported source bytes");
     var stepHash=WorkingReuseHash(step);var ownerHash=WorkingReuseHash(ownerPath);var record=Legacy(step,mode=="same-project"?project:foreign,mode=="same-project"?targetId:oldId,versionId);var recordHash=WorkingReuseHash(record);
     File.SetAttributes(step,FileAttributes.ReadOnly);
-    var unselected=LinkedNode(folder,"UNSELECTED.SLDPRT","Part");((IList)Get(owner,"Children")).Add(unselected);
-    if(mode=="previously-omitted"){
-     var omitted=New("CadTreeNode");Set(omitted,"FullPath",step);Set(omitted,"FileName",Path.GetFileName(step));Set(omitted,"Kind",Enum.Parse(Type("CadDocumentKind"),"Other"));Set(omitted,"Role",Enum.Parse(Type("CadReferenceRole"),"ExternalFileDependency"));Set(omitted,"IsOutsideNativeFileScope",true);((IList)Get(owner,"Children")).Add(omitted);
+    var unselected=LinkedNode(folder,"UNSELECTED.SLDPRT","Part");
+    if (mode!="late-texture") ((IList)Get(owner,"Children")).Add(unselected);
+    var selectedNodes=new List<object>{owner};
+    if(mode!="late-texture"&&mode!="same-project"){
+     var sourceNode=New("CadTreeNode");Set(sourceNode,"FullPath",step);Set(sourceNode,"FileName",Path.GetFileName(step));Set(sourceNode,"Kind",Enum.Parse(Type("CadDocumentKind"),"Other"));Set(sourceNode,"Role",Enum.Parse(Type("CadReferenceRole"),"ExternalFileDependency"));Set(sourceNode,"IsOutsideNativeFileScope",mode=="previously-omitted");
+     ((IList)Get(owner,"Children")).Add(sourceNode);selectedNodes.Add(sourceNode);
     }
-    var items=LinkedItems(owner);var selected=Array.CreateInstance(Type("CadTreeNode"),1);selected.SetValue(owner,0);
-    TreeCallStatic("ArchiveMissingReferencePolicy","Prepare",owner,selected);
+    var items=LinkedItems(selectedNodes.ToArray());var selected=Array.CreateInstance(Type("CadTreeNode"),selectedNodes.Count);
+    for(var i=0;i<selectedNodes.Count;i++)selected.SetValue(selectedNodes[i],i);
+    TreeCallStatic("ArchiveMissingReferencePolicy","Prepare",owner,selected,null);
     var plugin=New("PdmAddin");SetField(plugin,"currentTree",owner);SetField(plugin,"authenticatedUsername","tester");
     using var pane=(IDisposable)New("PdmTaskPaneControl","fixture");SetField(plugin,"taskPaneControl",pane);
     var appType=Type("PdmAddin").GetField("application",Flags).FieldType;var directory=folder;
@@ -64,7 +68,9 @@ internal static partial class Program
      switch(call.MethodName){
       case "GetDocuments":return new object[0];case "GetOpenDocumentByName":return null;
       case "GetCurrentWorkingDirectory":return directory;case "SetCurrentWorkingDirectory":directory=(string)call.Args[0];return true;
-      case "GetDocumentDependencies2":return (string)call.Args[0]==ownerPath?new[]{"STEP",step,"ordinary",(string)Get(unselected,"FullPath")}:new string[0];
+      case "GetDocumentDependencies2":
+       if ((string)call.Args[0]!=ownerPath) return Array.Empty<string>();
+       return mode=="late-texture" ? new[]{"纹理",step} : new[]{"STEP",step,"ordinary",(string)Get(unselected,"FullPath")};
       default:throw new Exception("导入不得打开、解析、保存或断链原图："+call.MethodName);
      }
     }).GetTransparentProxy();SetField(plugin,"application",app);
@@ -80,13 +86,23 @@ internal static partial class Program
     })){BaseAddress=new Uri("http://independent-import.invalid/")}){
      SetField(client,"httpClient",http);SetField(plugin,"apiClient",client);object result=null;Exception failure=null;
      try{var task=(Task)TreeCall(plugin,"CompletePdmCheckInDependenciesAsync",items,project,CancellationToken.None);await task;result=Get(task,"Result");}catch(Exception error){failure=error;}
-     if(mode=="name-conflict"||mode=="controlled-foreign"){
+     if(mode=="late-texture"){
+      if(failure!=null)throw new Exception("范围外的纹理不能阻断存档",failure);
+      Check(((IEnumerable)result).Cast<object>().Count()==1 && requests.Count==0
+        && !((ISet<string>)Get(owner,"ConfirmedArchivePaths")).Contains(step),
+        "提交阶段新发现的可读纹理不登记、不扩张已确认的提交范围");
+      Check(((IEnumerable)Get(owner,"ReferenceWarnings")).Cast<string>().Any(warning=>warning.Contains(step)&&warning.Contains("未上传")),
+        "未纳入的辅助图档保留路径诊断");
+      Check(!(bool)Get(owner,"StructureIndexPending") && ((IEnumerable)Get(owner,"ReferenceWarnings")).Cast<string>()
+        .Where(warning=>warning.Contains(step)).All(warning=>!warning.Contains("结构待补全")),
+        "范围外纹理只提醒，不使已读取的装配结构和BOM待补全");
+     }else if(mode=="name-conflict"||mode=="controlled-foreign"){
       Check(failure!=null&&failure.ToString().Contains(mode=="name-conflict"?"内容不同":"其他PLM项目"),mode+"：不覆盖同名不同内容，也不转移库内受控图档归属");
      }else{
       if(failure!=null)throw new Exception(mode+"依赖收集失败",failure);
       var rows=((IEnumerable)result).Cast<object>().ToArray();var resource=((IList)Get(owner,"Children")).Cast<object>().Single(n=>(string)Get(n,"FullPath")==step);
-      Check(!(bool)Get(resource,"IsOutsideNativeFileScope")&&((ISet<string>)Get(owner,"ConfirmedArchivePaths")).Contains(step),mode+"：实际可读取的STEP形成受控依赖，不再被遗漏后拦截");
-      Check(rows.Length==(mode=="foreign-source"||mode=="previously-omitted"?2:1)&&!rows.Any(item=>(string)Get(Get(item,"Node"),"FullPath")==Get(unselected,"FullPath").ToString()),mode+"：只收集必要辅助来源，不选中其他3D图档");
+      Check(!(bool)Get(resource,"IsOutsideNativeFileScope")&&((ISet<string>)Get(owner,"ConfirmedArchivePaths")).Contains(step)==(selectedNodes.Count==2),mode+"：已选或已有可信版本的STEP形成受控依赖");
+      Check(rows.Length==selectedNodes.Count&&!rows.Any(item=>(string)Get(Get(item,"Node"),"FullPath")==Get(unselected,"FullPath").ToString()),mode+"：依赖检查不重新扩大提交范围");
       if(mode=="foreign-source"||mode=="previously-omitted"){
        var dependency=Get(rows.Single(item=>(string)Get(Get(item,"Node"),"FullPath")==step),"Node");
        Check(Get(dependency,"DocumentId")==null&&(bool)Get(dependency,"IndependentImportDependency"),"旧项目源文件按独立新依赖登记，不继承旧图档编号");
@@ -171,7 +187,7 @@ internal static partial class Program
     default:throw new Exception("辅助来源补齐不得打开、保存或改写原图："+call.MethodName);
    }
   }).GetTransparentProxy());
-  var array=Array.CreateInstance(Type("CadTreeNode"),1);array.SetValue(owner,0);TreeCallStatic("ArchiveMissingReferencePolicy","Prepare",owner,array);
+  var array=Array.CreateInstance(Type("CadTreeNode"),1);array.SetValue(owner,0);TreeCallStatic("ArchiveMissingReferencePolicy","Prepare",owner,array,null);
   using(var client=(IDisposable)New("PdmApiClient","http://recovered-import.invalid/"))
   using(var http=new HttpClient(new ReferenceRecoveryHandler(request=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent("[]")})){BaseAddress=new Uri("http://recovered-import.invalid/")}){
    SetField(client,"httpClient",http);SetField(plugin,"apiClient",client);SetField(plugin,"controlledWorkspace",New("ControlledWorkspaceManager",client,Path.Combine(output,"managed")));

@@ -122,12 +122,25 @@ public sealed partial class PdmAddin
         }
         // A same-name drawing from another directory/project is not authorization
         // to close it. Leave every original window open when an identity conflicts.
-        if (selected.Any(model => !authorized.Contains(model)))
+        var importAliases = new HashSet<IModelDoc2>();
+        foreach (var model in selected.Where(model => !authorized.Contains(model)).ToArray())
+        {
+            if (!IsControlledImportAlias(model, preparedRootPath, manifest, authorized, references)) continue;
+            importAliases.Add(model);
+            selected.Remove(model);
+            selectedPaths.Remove(model.GetPathName());
+        }
+        var conflicts = selected.Where(model => !authorized.Contains(model)).ToArray();
+        if (conflicts.Length > 0)
+        {
+            foreach (var model in conflicts)
+                LogOperation("受控取回同名冲突：标题=" + model.GetTitle() + "；实际来源=" + model.GetPathName());
             throw new InvalidOperationException("其他来源的同名图档仍在使用，已保留全部窗口和修改。请核对并关闭冲突图档后再获取受控版本："
-                + string.Join("、", selected.Where(model => !authorized.Contains(model)).Select(model => model.GetTitle())));
+                + string.Join("、", conflicts.Select(model => model.GetTitle())));
+        }
         while (true)
         {
-            var owners = references.Where(pair => !selected.Contains(pair.Key)
+            var owners = references.Where(pair => !selected.Contains(pair.Key) && !importAliases.Contains(pair.Key)
                 && pair.Value.Any(path => selectedPaths.Contains(path))).Select(pair => pair.Key).ToArray();
             if (owners.Length == 0) break;
             foreach (var owner in owners)
@@ -219,16 +232,80 @@ public sealed partial class PdmAddin
         return backups.Count > 0 ? "已按PLM版本打开，本地未保存内容已另存备份；详情见日志。" : null;
     }
 
-    private PlmOpenWindow[] CapturePlmOpenWindows()
+    private bool IsControlledImportAlias(IModelDoc2 candidate, string preparedRootPath, ControlledOpenManifestDto manifest,
+        ISet<IModelDoc2> authorized, IReadOnlyDictionary<IModelDoc2, string[]> references)
+    {
+        if (preparedRootPath == null) return false;
+        try
+        {
+            var cachePath = candidate.GetPathName();
+            if (!NativeArchiveManifest.IsInterconnectCachePath(cachePath) || candidate.Visible || candidate.GetSaveFlag()
+                || PathsEqual((application.ActiveDoc as IModelDoc2)?.GetPathName(), cachePath)) return false;
+
+            var title = candidate.GetTitle();
+            var source = manifest.Files.FirstOrDefault(file => !file.IsRoot && ControlledReferenceMaterializer.IsLinkedResource(file.FileName)
+                && string.Equals(file.FileName, title, StringComparison.OrdinalIgnoreCase));
+            if (source == null) return false;
+            var directory = Path.GetDirectoryName(preparedRootPath);
+            var sourcePath = ControlledReferenceMaterializer.ManifestPath(directory, source);
+            if (!IsBoundCopy(sourcePath, source)) return false;
+
+            var storage = new ImportedComponentStorage(application) { AllowInventory = false };
+            foreach (var pair in references)
+            {
+                if (!authorized.Contains(pair.Key) || pair.Key is not IAssemblyDoc assembly
+                    || !pair.Value.Any(path => PathsEqual(path, cachePath))) continue;
+                var ownerPath = pair.Key.GetPathName();
+                var owner = manifest.Files.FirstOrDefault(file => PathsEqual(ownerPath, ControlledReferenceMaterializer.ManifestPath(directory, file)));
+                if (owner == null || !IsBoundCopy(ownerPath, owner)) continue;
+                var components = (assembly.GetComponents(true) as Array)?.OfType<IComponent2>() ?? Enumerable.Empty<IComponent2>();
+                foreach (var component in components)
+                {
+                    // The live occurrence must be the generated model with the native imported feature.
+                    // Its historical STEP source string can still point at the original design folder.
+                    if (component.GetModelDoc2() is not IModelDoc2 model || !PathsEqual(model.GetPathName(), cachePath)
+                        || !string.Equals(Path.GetFileName(component.GetImportedPath()), source.FileName, StringComparison.OrdinalIgnoreCase)
+                        || !PathsEqual(storage.FindOwner(component, pair.Key), ownerPath)) continue;
+                    LogOperation("受控取回保留装配内导入缓存：" + cachePath + "；所属图档=" + ownerPath);
+                    return true;
+                }
+            }
+            return false;
+        }
+        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is ArgumentException
+            || error is NotSupportedException || error is System.Runtime.InteropServices.COMException)
+        {
+            LogDiagnostic("核对受控导入缓存归属", error);
+            return false;
+        }
+
+        bool IsBoundCopy(string path, ControlledOpenFileDto file) =>
+            PdmDocumentIdentityStore.TryReadControlledMetadata(path, out var binding) && binding.ProjectId == manifest.ProjectId
+            && binding.DocumentId == file.DocumentId && binding.VersionId == file.VersionId && ControlledReferenceMaterializer.Matches(path, file);
+    }
+
+    private PlmOpenWindow[] CapturePlmOpenWindows(bool includeLoadedDependencies = false)
     {
         var active = (application.ActiveDoc as IModelDoc2)?.GetPathName();
         return ((application.GetDocuments() as Array)?.OfType<IModelDoc2>() ?? Enumerable.Empty<IModelDoc2>())
-            .Where(model => model.Visible || PathsEqual(active, model.GetPathName()))
-            .Select(model => new PlmOpenWindow {
-                Path = model.GetPathName(), DocumentType = model.GetType(), ReadOnly = model.IsOpenedReadOnly(),
-                Configuration = model.ConfigurationManager?.ActiveConfiguration?.Name ?? string.Empty,
-                WasDirty = model.GetSaveFlag(), WasActive = PathsEqual(active, model.GetPathName())
-            }).Where(window => !string.IsNullOrWhiteSpace(window.Path)).ToArray();
+            .Select(model =>
+            {
+                var path = model.GetPathName();
+                if (string.IsNullOrWhiteSpace(path)) return null;
+                var wasActive = PathsEqual(active, path);
+                if (!wasActive && !model.Visible)
+                {
+                    // A dependency already held by SOLIDWORKS is outside this attempt's
+                    // cleanup scope. It has no standalone window to restore.
+                    return includeLoadedDependencies ? new PlmOpenWindow { Path = path, IsLoadedDependency = true } : null;
+                }
+                return new PlmOpenWindow
+                {
+                    Path = path, DocumentType = model.GetType(), ReadOnly = model.IsOpenedReadOnly(),
+                    Configuration = model.ConfigurationManager?.ActiveConfiguration?.Name ?? string.Empty,
+                    WasDirty = model.GetSaveFlag(), WasActive = wasActive
+                };
+            }).Where(window => window != null).ToArray();
     }
 
     private void RestorePlmOpenWindows(PlmOpenWindow[] previous, string preparedPath)
@@ -264,7 +341,7 @@ public sealed partial class PdmAddin
             }
             catch (Exception error) { LogDiagnostic("保留获取失败副本窗口", error); failures.Add(error.Message); }
         }
-        foreach (var window in previous.OrderByDescending(window => window.DocumentType == 2))
+        foreach (var window in previous.Where(window => !window.IsLoadedDependency).OrderByDescending(window => window.DocumentType == 2))
         {
             try
             {
@@ -287,7 +364,7 @@ public sealed partial class PdmAddin
     {
         public string Path, Configuration;
         public int DocumentType;
-        public bool ReadOnly, WasDirty, WasActive;
+        public bool ReadOnly, WasDirty, WasActive, IsLoadedDependency;
     }
 
     private void RetireLocalRecoveryForPlmOpen(ControlledOpenManifestDto manifest)

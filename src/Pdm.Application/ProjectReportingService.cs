@@ -54,7 +54,8 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
 
     public async Task<ReportScope> ReadScopeAsync(string actor, UserRole role, CancellationToken ct)
     {
-        if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, ct))
+        if (!await repository.HasUserPermissionAsync(actor, role, AuthorizationActions.ProjectReporting, ct)
+            || !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, ct))
             throw new UnauthorizedAccessException("当前账号无权查看项目报表。");
         var company = TenantContext.CompanyId ?? (await repository.FindUserAsync(actor, ct))?.CompanyId
             ?? throw new UnauthorizedAccessException("请先选择所属公司。");

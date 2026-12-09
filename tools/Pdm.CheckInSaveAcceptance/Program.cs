@@ -544,9 +544,11 @@ internal static partial class Program
    catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}
    return;
   }
-  if(args.Length>1&&args[1]=="--archive-reference-recovery-regression")
+  if(args.Length>1&&(args[1]=="--archive-reference-recovery-regression"||args[1]=="--archive-shared-source-regression"
+   ||args[1]=="--archive-reference-rescan-regression"))
   {
-   try{ArchiveReferenceRecoveryScenario(args[2]).GetAwaiter().GetResult();}
+   try{ArchiveReferenceRecoveryScenario(args[2],args[1]=="--archive-shared-source-regression",
+    args[1]=="--archive-reference-rescan-regression").GetAwaiter().GetResult();}
    catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}
    return;
   }
@@ -908,11 +910,17 @@ internal static partial class Program
    }
    return;
   }
-  if(args.Length>1&&args[1]=="--permission-operation-speed-regression")
+  if(args.Length>1&&(args[1]=="--permission-operation-speed-regression"||args[1]=="--discard-permission-summary-regression"))
   {
    using(var permissionHost=new Form{Opacity=0,ShowInTaskbar=false})
    {
-    permissionHost.Shown+=async(_,__)=>{try{await LatestReadOnlyWorkingScenario(true);await DiscardFocusScenario(true);}
+    permissionHost.Shown+=async(_,__)=>
+    {
+     try
+     {
+      if (args[1]=="--permission-operation-speed-regression") await LatestReadOnlyWorkingScenario(true);
+      await DiscardFocusScenario(true, args[1]=="--discard-permission-summary-regression");
+     }
      catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}finally{permissionHost.Close();}};
     Application.Run(permissionHost);
    }
@@ -944,9 +952,21 @@ internal static partial class Program
    }
    return;
   }
+  if(args.Length>1&&args[1]=="--activated-working-edit-regression")
+  {
+   try{ActivatedWorkingEditScenario(args[2]).GetAwaiter().GetResult();}
+   catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}
+   return;
+  }
   if(args.Length>1&&args[1]=="--open-activation-identity-regression")
   {
    try{OpenActivationIdentityScenario();}
+   catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}
+   return;
+  }
+  if(args.Length>1&&args[1]=="--deep-working-path-replacement-regression")
+  {
+   try{DeepWorkingPathReplacementScenario(args[2]);}
    catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}
    return;
   }
@@ -1047,6 +1067,12 @@ internal static partial class Program
   if(args.Length>1&&args[1]=="--rule-switch-regression")
   {
    try{RuleSwitchScenario();}
+   catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}
+   return;
+  }
+  if(args.Length>1&&args[1]=="--archive-temporary-drawing-close-regression")
+  {
+   try{CommittedArchiveDrawingWindowScenario(args[2]);}
    catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}
    return;
   }
@@ -2355,7 +2381,7 @@ internal static partial class Program
   public Func<bool,string,bool,int> OnReloadOrReplace;
   public bool ReadOnly=>readOnly;
   readonly System.Type nativeType;readonly List<Delegate> modifyHandlers=new List<Delegate>();readonly List<Delegate> destroyHandlers=new List<Delegate>();readonly List<Delegate> reloadHandlers=new List<Delegate>();
-  public int UpdateStamp=1,CopyError,SelectionCount=2;int heldSelection;public string MemoryPayload="current memory"; public string ActiveConfiguration="Default";
+  public int UpdateStamp=1,CopyError,SelectionCount=2,BlockingState;int heldSelection;public string MemoryPayload="current memory"; public string ActiveConfiguration="Default";
   public readonly Dictionary<string,string> MemoryProperties=new Dictionary<string,string>{{"物料名称","当前内存属性"}};
   public string TypeName{get=>nativeType.FullName;set{}}
   public bool CanCastTo(System.Type type,object obj)=>type.IsAssignableFrom(nativeType)||type.Name=="IModelDoc2"||type.Name=="ModelDoc2"
@@ -2400,6 +2426,7 @@ internal static partial class Program
     case "GetSaveFlag":value=Dirty;break;
     case "IsOpenedViewOnly":value=false;break;
     case "GetUpdateStamp":value=UpdateStamp;break;
+    case "GetBlockingState":value=BlockingState;break;
     case "GetComponents":value=Array.Empty<object>();break;
     case "get_Visible":value=true;break;
     case "ForceReleaseLocks":value=OnForceReleaseLocks?.Invoke()??0;break;

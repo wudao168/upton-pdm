@@ -107,6 +107,7 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
             await Success(await client.PostAsJsonAsync(prefix + "/from-bom", request));
         }
         var page = await List();
+        Assert.True(page.CanViewPrice);
         Assert.Equal(4, page.Total);
         Assert.All(page.Items.Where(item => item.Part.SourceKind is not null), item => Assert.Equal(2, item.Part.QuantityPerSet));
 
@@ -140,12 +141,53 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
             Templates = [template with { Grants = Grants(common.Concat([SparePartPermissions.View, SparePartPermissions.Export])
                 .Concat(permissions.Where(permission => permission.Code == "spare-parts.price.view").Select(permission => permission.Code))) }]
         }, settings.Revision, default);
-        row = (await List()).Items.Single(value => value.Part.MaterialCode == "QA-100");
+        page = await List();
+        Assert.True(page.CanViewPrice);
+        Assert.False(page.CanSeeCost);
+        row = page.Items.Single(value => value.Part.MaterialCode == "QA-100");
         Assert.Null(row.Cost);
         Assert.Null(row.RawCost);
         Assert.Null(row.PurchaseDocument);
         Assert.Equal(216m, row.Price);
+        await Success(await client.GetAsync(prefix + "/export?quotation=true&" + selection));
+
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [template with { Grants = Grants(allowed.Where(code => code != SparePartPermissions.PriceView)) }]
+        }, settings.Revision, default);
+        page = await List();
+        Assert.False(page.CanViewPrice);
+        Assert.True(page.CanSeeCost);
+        Assert.False(page.CanPrice);
+        Assert.Null(page.MissingPrice);
+        row = page.Items.Single(value => value.Part.MaterialCode == "QA-100");
+        Assert.Equal(120m, row.Cost);
+        Assert.Null(row.Price);
+        Assert.Empty(row.PriceSource);
+        Assert.Null(row.Part.ManualPrice);
+        Assert.Null(row.RawCost);
+        Assert.Null(row.PurchaseDocument);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix + "/export?quotation=true&" + selection)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix + "/pricing")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(prefix + "/" + row.Part.Id + "/price", new SparePriceInput(row.Part.RowVersion, 1))).StatusCode);
+        using (var zip = new ZipArchive(new MemoryStream(await client.GetByteArrayAsync(prefix + "/export?" + selection))))
+        {
+            using var reader = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml")!.Open());
+            var sheet = await reader.ReadToEndAsync();
+            Assert.Contains("未税成本", sheet);
+            Assert.DoesNotContain("未税售价", sheet);
+            Assert.DoesNotContain(">216<", sheet);
+        }
+
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [template with { Grants = Grants(common.Concat([SparePartPermissions.View, SparePartPermissions.Export])) }]
+        }, settings.Revision, default);
+        page = await List();
+        Assert.False(page.CanViewPrice);
+        Assert.False(page.CanSeeCost);
+        Assert.Null(page.MissingPrice);
+        Assert.All(page.Items, item => { Assert.Null(item.Price); Assert.Null(item.Cost); });
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix + "/export?" + selection)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(categoryPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(categoryPath, categories)).StatusCode);

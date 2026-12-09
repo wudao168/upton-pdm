@@ -1,11 +1,71 @@
-﻿[CmdletBinding()]
+﻿[CmdletBinding(DefaultParameterSetName = 'Drive')]
 param(
     [Parameter(Mandatory = $true)][string]$LanBaseUrl,
     [string]$InstallRoot = 'C:\UPLM\plm',
-    [switch]$UsePreparedEnvironment
+    [switch]$UsePreparedEnvironment,
+    [Parameter(ParameterSetName = 'Drive')][string]$DataDrive = 'D:',
+    [Parameter(Mandatory = $true, ParameterSetName = 'Share')][string]$BusinessRoot,
+    [string]$BackupRoot
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Resolve-SetupDirectory([string]$Path, [string]$Label, [switch]$ShareOnly, [switch]$LocalOnly) {
+    $value = $Path.Trim().Replace('/', '\')
+    $share = [regex]::Match($value, '^\\\\[^\\.?][^\\]*\\(?<name>[^\\]+)(?:\\|$)')
+    $isShare = $share.Success
+    $isLocal = $value -match '^[A-Za-z]:\\'
+    if ((!$isShare -and !$isLocal) -or ($ShareOnly -and !$isShare) -or ($LocalOnly -and !$isLocal)) {
+        throw "$Label 必须是可访问的绝对目录。共享位置请使用 \\服务器\共享名\子目录。"
+    }
+    if ($isShare -and $share.Groups['name'].Value -match '^(?:[A-Z]|ADMIN|IPC)\$$') {
+        throw "$Label 不能使用 Windows 管理共享，请使用明确配置的业务或备份共享。"
+    }
+    try {
+        $full = [IO.Path]::GetFullPath($value).TrimEnd('\')
+        $root = [IO.Path]::GetPathRoot($full + '\')
+    } catch {
+        throw "$Label 路径无效：$value"
+    }
+    if ($full.Equals($root.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+        throw "$Label 请使用子目录。"
+    }
+    if (!(Test-Path -LiteralPath $root -PathType Container)) {
+        throw "$Label 所在磁盘或共享不可访问：$root"
+    }
+    if ($isLocal) {
+        $driveType = [IO.DriveInfo]::new($root).DriveType
+        if ($driveType -eq [IO.DriveType]::Network) {
+            throw "$Label 使用了映射盘符，请改用 UNC 共享目录。"
+        }
+        if ($LocalOnly -and $driveType -ne [IO.DriveType]::Fixed) {
+            throw "$Label 必须位于服务器本机固定磁盘：$root"
+        }
+    }
+    for ($current = $full; $current -and $current.Length -ge $root.Length; $current = [IO.Path]::GetDirectoryName($current)) {
+        try {
+            $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            continue
+        } catch {
+            throw "$Label 无法核对目录：$current"
+        }
+        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "$Label 必须使用普通目录，路径包含文件或链接：$current"
+        }
+    }
+    return $full
+}
+
+function Assert-SetupDirectoriesSeparate([string]$First, [string]$Second) {
+    $firstPrefix = $First + '\'
+    $secondPrefix = $Second + '\'
+    if ($firstPrefix.StartsWith($secondPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+        $secondPrefix.StartsWith($firstPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "首装目录不能相同或互相包含：$First、$Second"
+    }
+}
+
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '请使用管理员 PowerShell 执行服务器首装。' }
@@ -29,8 +89,38 @@ foreach ($required in $requiredFiles) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "部署包不完整：$required" }
 }
 if (Get-Service -Name 'UptonPlmApi', 'UptonPdmApi' -ErrorAction SilentlyContinue) { throw '已检测到 UPLM API 服务。请按现有环境的迁移或升级流程处理。' }
-$installRootFull = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+$installRootFull = Resolve-SetupDirectory $InstallRoot '程序安装目录' -LocalOnly
 if (Test-Path -LiteralPath (Join-Path $installRootFull 'app\Pdm.Api.exe')) { throw "目标目录已经包含 UPLM 应用：$installRootFull" }
+
+if ($PSCmdlet.ParameterSetName -eq 'Share') {
+    $businessRootFull = Resolve-SetupDirectory $BusinessRoot '业务存储目录' -ShareOnly
+} else {
+    if ($DataDrive.Trim() -notmatch '^([a-zA-Z])(?::[/\\]?)?$') {
+        throw '业务存储盘符无效，请输入 D: 这类本机盘符。'
+    }
+    $businessRootFull = Resolve-SetupDirectory ($Matches[1].ToUpperInvariant() + ':\PDM') '业务存储目录' -LocalOnly
+}
+$appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+if ([string]::IsNullOrWhiteSpace($appData)) { throw '无法确定服务器的 ProgramData 目录，首装已停止。' }
+$machineStorage = Resolve-SetupDirectory (Join-Path $appData 'UPTON-PLM') '本机工作和日志目录' -LocalOnly
+Assert-SetupDirectoriesSeparate $businessRootFull $installRootFull
+Assert-SetupDirectoriesSeparate $businessRootFull $machineStorage
+Assert-SetupDirectoriesSeparate $installRootFull $machineStorage
+$backupRootFull = ''
+if (![string]::IsNullOrWhiteSpace($BackupRoot)) {
+    $backupRootFull = Resolve-SetupDirectory $BackupRoot '备份目标根目录'
+    foreach ($root in @($installRootFull, $businessRootFull, $machineStorage)) {
+        Assert-SetupDirectoriesSeparate $backupRootFull $root
+    }
+}
+$businessPaths = [ordered]@{}
+foreach ($name in @('Vault', 'Release', 'MaterialAttachments', 'ProgramTemplates', 'StandardStructures')) {
+    $businessPaths[$name] = Resolve-SetupDirectory (Join-Path $businessRootFull $name) '业务分类目录'
+}
+$workPaths = [ordered]@{}
+foreach ($relative in @('Work\Uploads', 'Work\BrowserCadArchives', 'Work\Conversion', 'Logs\Clients')) {
+    $workPaths[$relative] = Resolve-SetupDirectory (Join-Path $machineStorage $relative) '本机工作和日志目录' -LocalOnly
+}
 
 $occupiedPorts = @(5080, 5173)
 if (-not $UsePreparedEnvironment) {
@@ -120,9 +210,9 @@ else {
     $rebootRequired = $vcProcess.ExitCode -eq 3010
 }
 
-foreach ($directory in @($installRootFull, $runtimeRoot, $localRoot, $secretsRoot, $dataProtectionRoot, $appTarget,
+foreach ($directory in (@($installRootFull, $runtimeRoot, $localRoot, $secretsRoot, $dataProtectionRoot, $appTarget,
     $mysqlData, (Join-Path $localRoot 'mysql\logs'), (Join-Path $localRoot 'mysql\tmp'),
-    (Join-Path $localRoot 'vault'), (Join-Path $localRoot 'release'), (Join-Path $localRoot 'uploads'), (Join-Path $localRoot 'program-templates'))) {
+    (Join-Path $localRoot 'vault'), (Join-Path $localRoot 'release'), (Join-Path $localRoot 'uploads'), (Join-Path $localRoot 'program-templates')) + @($businessPaths.Values) + @($workPaths.Values))) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
 }
 if (-not $UsePreparedEnvironment) {
@@ -172,6 +262,48 @@ else {
 if ($LASTEXITCODE -ne 0) { throw 'MySQL 应用账号初始化失败。' }
 
 Copy-Item -Path (Join-Path $appSource '*') -Destination $appTarget -Recurse -Force
+$apiSettings = [ordered]@{
+    ASPNETCORE_ENVIRONMENT = 'Production'
+    DOTNET_ENVIRONMENT = 'Production'
+    PLM_DATABASE_NAME = 'plm'
+    Plm__Database__Provider = 'MySql'
+    PLM_DB_PASSWORD = $secrets.databasePassword
+    PLM_JWT_SIGNING_KEY = $secrets.jwtSigningKey
+    Plm__Storage__UploadTempRoot = $workPaths['Work\Uploads']
+    Plm__Storage__BrowserCadArchiveRoot = $workPaths['Work\BrowserCadArchives']
+    Plm__Storage__ConversionWorkRoot = $workPaths['Work\Conversion']
+    Plm__Storage__ProgramTemplateRoot = $businessPaths.ProgramTemplates
+    Plm__Storage__StandardStructureRoot = $businessPaths.StandardStructures
+    Plm__ClientLogs__Root = $workPaths['Logs\Clients']
+}
+$apiExe = Join-Path $appTarget 'Pdm.Api.exe'
+$initializer = [Diagnostics.ProcessStartInfo]::new($apiExe, '--initialize-fresh-storage')
+$initializer.WorkingDirectory = $appTarget
+$initializer.UseShellExecute = $false
+$initializer.CreateNoWindow = $true
+foreach ($entry in $apiSettings.GetEnumerator()) {
+    $initializer.EnvironmentVariables[$entry.Key] = $entry.Value
+}
+# Complete the one-time initialization without passing the storage profile to the service.
+$initializer.EnvironmentVariables.Remove('PDM_BOOTSTRAP_ADMIN_PASSWORD')
+$initializer.EnvironmentVariables.Remove('PLM_BOOTSTRAP_ADMIN_PASSWORD')
+$initializer.EnvironmentVariables.Remove('Pdm__FreshStorage__VerifyAccess')
+$initializer.EnvironmentVariables['Pdm__Database__RunMigrations'] = 'true'
+$initializer.EnvironmentVariables['Pdm__FreshStorage__BusinessRoot'] = $businessRootFull
+$initializer.EnvironmentVariables['Pdm__FreshStorage__BackupRoot'] = $backupRootFull
+$initProcess = [Diagnostics.Process]::Start($initializer)
+try {
+    if (!$initProcess.WaitForExit(300000)) {
+        $initProcess.Kill()
+        throw '首装存储初始化超时，UPLM API 服务尚未启动。请核对 MySQL 状态与所选目录。'
+    }
+    if ($initProcess.ExitCode -ne 0) {
+        throw '首装存储初始化失败，UPLM API 服务尚未启动。请核对 MySQL 和目录配置后联系维护人员。'
+    }
+} finally {
+    $initProcess.Dispose()
+}
+
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $desktopPayload = Join-Path $clientRoot 'payload\desktop'
 $addinPayload = Join-Path $clientRoot 'payload\solidworks-addin'
@@ -187,22 +319,41 @@ $bootstrap.UiBaseUrl = "$LanBaseUrl/"
 # relative download URLs against the gateway chosen at installation.
 [IO.File]::WriteAllText($bootstrapPath, ($bootstrap | ConvertTo-Json -Depth 8), $utf8)
 
-$apiBin = '"{0}"' -f (Join-Path $appTarget 'Pdm.Api.exe')
-New-Service -Name UptonPlmApi -BinaryPathName $apiBin -DisplayName 'UPLM API' -Description 'UPLM API on ports 5080 and 5173' -StartupType Automatic | Out-Null
+$apiBin = '"{0}"' -f $apiExe
+New-Service -Name UptonPlmApi -BinaryPathName $apiBin -DisplayName 'UPLM API' -Description 'UPLM API on ports 5080 and 5173' -StartupType Manual | Out-Null
 & sc.exe config UptonPlmApi depend= UptonPlmMySQL | Out-Null
 & sc.exe failure UptonPlmApi reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
 $apiRegistry = 'HKLM:\SYSTEM\CurrentControlSet\Services\UptonPlmApi'
-$apiEnvironment = @('ASPNETCORE_ENVIRONMENT=Production', "PLM_DB_PASSWORD=$($secrets.databasePassword)", "PLM_JWT_SIGNING_KEY=$($secrets.jwtSigningKey)", "PLM_BOOTSTRAP_ADMIN_PASSWORD=$($secrets.bootstrapAdminPassword)", "Plm__Storage__UploadTempRoot=$(Join-Path $localRoot 'uploads')", "Plm__Storage__ProgramTemplateRoot=$(Join-Path $localRoot 'program-templates')")
-New-ItemProperty -LiteralPath $apiRegistry -Name Environment -PropertyType MultiString -Value $apiEnvironment -Force | Out-Null
-Start-Service UptonPlmApi
-for ($index = 0; $index -lt 90; $index++) { try { $health = Invoke-RestMethod 'http://127.0.0.1:5080/health' -TimeoutSec 3; if ($health.status -eq 'ok' -and $health.database -eq 'MySql') { break } } catch { }; Start-Sleep -Seconds 1 }
-if ($null -eq $health -or $health.status -ne 'ok') { throw 'UPLM API 健康检查失败。' }
-Set-ItemProperty -LiteralPath $apiRegistry -Name Environment -Value ($apiEnvironment | Where-Object { $_ -notlike 'PLM_BOOTSTRAP_ADMIN_PASSWORD=*' })
+$apiEnvironment = @($apiSettings.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })
+$firstStartEnvironment = $apiEnvironment + @("PLM_BOOTSTRAP_ADMIN_PASSWORD=$($secrets.bootstrapAdminPassword)", 'Pdm__FreshStorage__VerifyAccess=true')
+New-ItemProperty -LiteralPath $apiRegistry -Name Environment -PropertyType MultiString -Value $firstStartEnvironment -Force | Out-Null
+try {
+    Start-Service UptonPlmApi
+    $health = $null
+    for ($index = 0; $index -lt 90; $index++) {
+        try {
+            $health = Invoke-RestMethod 'http://127.0.0.1:5080/health' -TimeoutSec 3
+            if ($health.status -eq 'ok' -and $health.database -eq 'MySql') { break }
+        } catch { }
+        if ((Get-Service UptonPlmApi).Status -eq 'Stopped') { break }
+        Start-Sleep -Seconds 1
+    }
+    if ($null -eq $health -or $health.status -ne 'ok' -or $health.database -ne 'MySql') {
+        throw 'UPLM API 或本机 MySQL 健康检查失败。'
+    }
+} catch {
+    Stop-Service UptonPlmApi -ErrorAction SilentlyContinue
+    throw 'UPLM API 首次启动未通过，服务保持手动启动。请查看 Windows 应用程序日志，并核对本机 MySQL 和 UPLM API 服务账号对所选目录的访问权限。'
+}
+Set-ItemProperty -LiteralPath $apiRegistry -Name Environment -Value $apiEnvironment
+Set-Service -Name UptonPlmApi -StartupType Automatic
+& sc.exe failure UptonPlmApi reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
 Get-NetFirewallRule -DisplayName 'UPLM LAN UI (5173)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName 'UPLM LAN UI (5173)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5173 -RemoteAddress LocalSubnet -Profile Domain,Private | Out-Null
 $onlineBootstrap = Invoke-RestMethod 'http://127.0.0.1:5173/client-bootstrap.json' -TimeoutSec 5
 if ($onlineBootstrap.ConfigurationVersion -ne $manifest.version -or $onlineBootstrap.Desktop.Version -ne $manifest.desktopVersion -or $onlineBootstrap.SolidWorksAddin.Version -ne $manifest.solidWorksAddinVersion) { throw '在线客户端升级配置与部署包版本不一致。' }
-$status = [ordered]@{ installedAt = [DateTimeOffset]::Now.ToString('O'); version = $manifest.version; lanBaseUrl = $LanBaseUrl; mysqlService = 'UptonPlmMySQL'; apiService = 'UptonPlmApi'; health = $health.status; bootstrapAdminSecret = $secretPath; clientTools = $clientRoot; rebootRequired = $rebootRequired }
+$status = [ordered]@{ installedAt = [DateTimeOffset]::Now.ToString('O'); version = $manifest.version; lanBaseUrl = $LanBaseUrl; mysqlService = 'UptonPlmMySQL'; apiService = 'UptonPlmApi'; health = $health.status; bootstrapAdminSecret = $secretPath; clientTools = $clientRoot; rebootRequired = $rebootRequired
+    storage = [ordered]@{ businessRoot = $businessRootFull; backupRoot = $backupRootFull; workAndLogsRoot = $machineStorage } }
 $status | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $localRoot 'installation-status.json') -Encoding UTF8
 Write-Host "UPLM Windows Server 2019 首装完成：$($manifest.version)" -ForegroundColor Green
 Write-Host "客户端工具目录：$clientRoot"

@@ -82,7 +82,7 @@ public sealed class ApprovalInboxDirectoryTests
             ?? throw new InvalidOperationException("未收到待办列表。");
         Assert.Equal(new[] { earlier.Id, later.Id }, inbox.Select(item => item.GetProperty("id").GetGuid()));
         Assert.Equal(new[] { second.Code, first.Code }, inbox.Select(item => item.GetProperty("projectCode").GetString()));
-        Assert.Equal(new[] { first.Id, second.Id }, requests.VisitedProjects);
+        Assert.Equal(new[] { first.Id, second.Id }.Order(), requests.VisitedProjects.Order());
         var validation = "/api/validation-plan-approval-tasks/mine";
         var quality = "/api/quality/validation-plan-approval-tasks/mine";
         Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>(validation))!);

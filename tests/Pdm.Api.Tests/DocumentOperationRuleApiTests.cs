@@ -32,7 +32,8 @@ public sealed class DocumentOperationRuleApiTests
         var response = await client.PutAsJsonAsync("/api/archive-warning-policy", new ArchiveWarningPolicy { Revision = initial.Revision, BlockingCodes = ["MissingConfiguration"] });
         response.EnsureSuccessStatusCode();
         var saved = (await response.Content.ReadFromJsonAsync<ArchiveWarningPolicy>())!;
-        Assert.True(saved.Blocks("MissingConfiguration"));
+        Assert.False(saved.Blocks("MissingConfiguration"));
+        Assert.True(catalog.Single(item => item.Code == "MissingConfiguration").DiagnosticOnly);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/api/archive-warning-policy", initial)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/api/archive-warning-policy", new ArchiveWarningPolicy { Revision = saved.Revision, BlockingCodes = ["NotRebuilt"] })).StatusCode);
         client.DefaultRequestHeaders.Authorization = new("Bearer", Token("engineer", "Engineer"));

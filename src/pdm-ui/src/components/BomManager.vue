@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { bomMaterialKey, readBomEntryOptions, saveBomEntryOptions } from '../bomEntryOptions'
+import type { BomEntryOptions, BomTreatmentField } from '../bomEntryOptions'
+import BomEntryOptionsEditor from './BomEntryOptionsEditor.vue'
 import { previousReleaseBaseline } from '../frozenBomChanges'
 import ColumnSettingsList from './ColumnSettingsList.vue'
-import BomFieldIssueTooltip from './BomFieldIssueTooltip.vue'
 import { orderColumns, useColumnSettings } from '../columnSettings'
 import { buildBomConfigurationGroups, type ConfigurationRow } from '../bomConfigurationGroups'
 import { recoverRelationAllocations } from '../materialRelationDrafts'
@@ -9,7 +11,7 @@ import { previewBomConfigurationQuantity, requestJson } from '../api'
 import type { BomConfigurationQuantityChange, BomPlannedOutsideRelease, BomQuantityDifference } from '../types'
 import SearchField from './SearchField.vue'
 import ObjectInspector from './ObjectInspector.vue'
-import MoreActions from './MoreActions.vue'
+import BomFieldIssueTooltip from './BomFieldIssueTooltip.vue'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, download: projectDownload, export: projectExport } = useProjectCenterAccess()
 import { vQuantity } from '../quantityInput'
@@ -18,6 +20,7 @@ import { readTablePreference, tablePreferenceVersion, writeTablePreference } fro
 import { materialStockPlan, materialStockTooltip } from '../materialStockPlans'
 import RawDrawerPanel from './RawDrawerPanel.vue'
 import PanelActions from './PanelActions.vue'
+import MoreActions from './MoreActions.vue'
 
 import { createClientUuid } from '../clientId'
 import { matchApprovedMaterials, listProductionDrawings, readProductionDrawingPreview, queryU9Material } from '../api'
@@ -318,6 +321,62 @@ const batchValidation = ref('')
 const editingCell = ref<{ itemId: string; field: EditableBomField; initialValue: string | number | BomClassification } | null>(null)
 // The input owns keystrokes; only opening/committing an edit should render the BOM table.
 let inlineValue: string | number | BomClassification = ''
+const entryOptions = ref<BomEntryOptions>()
+const canManageEntryOptions = ref(false)
+const entryOptionsOpen = ref(false)
+const entryOptionsSaving = ref(false)
+const entryOptionsError = ref('')
+const materialRules = computed(() => new Map(entryOptions.value?.materialRules?.map(rule => [bomMaterialKey(rule.material), rule])))
+const materialNotes = computed(() => new Map([...materialRules.value].map(([name, rule]) => [name, rule.note])))
+function treatmentOptions(field: BomTreatmentField, material?: string): readonly string[] {
+  const preferred = materialRules.value.get(bomMaterialKey(material))?.[field]
+  return preferred?.length ? preferred : (entryOptions.value?.[field] ?? [])
+}
+
+watch([() => props.projectId, () => props.token, kind], async ([projectId, token, view], _, onCleanup) => {
+  entryOptions.value = undefined
+  canManageEntryOptions.value = false
+  entryOptionsOpen.value = false
+  if (!projectId || !token || view !== 'NonStandard') return
+
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const result = await readBomEntryOptions(projectId, token)
+    if (!active) return
+    entryOptions.value = result.options
+    canManageEntryOptions.value = result.canManage
+  } catch (error) {
+    if (active) console.warn('BOM属性候选项读取失败', error)
+  }
+}, { immediate: true })
+
+function openEntryOptions() {
+  if (!entryOptions.value || !canManageEntryOptions.value) return
+  entryOptionsError.value = ''
+  entryOptionsOpen.value = true
+}
+
+async function saveEntryOptions(options: BomEntryOptions) {
+  const { projectId, token } = props
+  if (!projectId || !token || !canManageEntryOptions.value || entryOptionsSaving.value) return
+  entryOptionsSaving.value = true
+  entryOptionsError.value = ''
+  try {
+    const saved = await saveBomEntryOptions(projectId, token, options)
+    if (projectId !== props.projectId || token !== props.token || kind.value !== 'NonStandard') return
+    entryOptions.value = saved
+    entryOptionsOpen.value = false
+    ElMessage.success('BOM属性候选项已保存')
+  } catch (error) {
+    if (projectId === props.projectId && token === props.token && entryOptionsOpen.value)
+      entryOptionsError.value = error instanceof Error && /[\u3400-\u9fff]/.test(error.message)
+        ? error.message : 'BOM属性候选项保存失败，请重试。'
+  } finally {
+    entryOptionsSaving.value = false
+  }
+}
+
 type InlineMaterialMatch = {
   status: 'pending' | 'duplicate' | 'failed'
   field: MaterialLookupField
@@ -4790,7 +4849,7 @@ function cancelInlineEdit() {
   editingCell.value = null
 }
 
-function commitInlineBrand(row: BomItem, value: string) {
+function commitInlineText(row: BomItem, value: string) {
   inlineValue = value
   void commitInlineEdit(row)
 }
@@ -5334,6 +5393,7 @@ async function submitBatchUpdate() {
           <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="restoreSelectedFromSource" aria-label="恢复至源">恢复至源</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" @click="addSelectedSpareParts">加入备件</button><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button type="button" class="pdm-secondary-action" v-if="projectExport" @click="openExportDialog(kind as BomKind)" title="导出XLSX">导出</button>
 <button v-if="canEditCurrentView && supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-inventory-action" :disabled="pending || !token || !projectId || !rows.length" title="扫描当前子项目完整BOM的库存相似型号，不受筛选和分页影响" @click="openInventoryRecommendations()">库存推荐</button>
 <button v-if="canEditCurrentView" type="button" class="pdm-secondary-action" :disabled="pending || u9BomReading || !selectedRows.length" @click="previewU9BomDifferences">{{ u9BomReading ? '读取U9…' : '按U9校正' }}</button></MoreActions></div>
+        <button v-if="kind === 'NonStandard' && canManageEntryOptions" type="button" class="pdm-secondary-action" :disabled="pending" @click="openEntryOptions">属性候选项</button>
         <span v-if="hasStagedEdits" class="pdm-bom-unsaved-count" role="status" aria-live="polite">未保存 {{ stagedEditCount }} 条物料</span>
         <button v-if="canEditCurrentView && hasStagedEdits" type="button" class="pdm-secondary-action pdm-bom-discard-action" :disabled="pending" @click="discardStagedEdits">撤销修改</button></template>
         <label v-if="isSourceView" class="pdm-bom-pending-filter"><input v-model="showPendingOnly" type="checkbox" aria-label="仅显示待处理"><span>仅显示待处理</span></label>
@@ -5404,7 +5464,7 @@ async function submitBatchUpdate() {
           <tr v-if="!pagedRows.length"><td :colspan="removedScope === 'History' ? 10 : 8" class="pdm-empty-info">{{ removedScope === 'History' ? (removalHistory.length ? '没有符合当前筛选条件的历史已移除物料。' : '暂无已发布的移除记录；未发布的删除记录请到回收站查看。') : comparison.removed.length ? '没有符合当前筛选条件的已移除物料。' : `与${comparisonBaseline?.label ?? '发布基线'}相比，当前没有本轮已移除物料；已发布的移除记录请切换到历史已移除，其他删除记录请到回收站查看。` }}</td></tr>
         </tbody>
       </table>
-      <table v-else ref="bomTable" class="pdm-edit-table pdm-bom-table pdm-fit-columns" data-pdm-compact-columns="28,80,36">
+      <table v-else ref="bomTable" class="pdm-edit-table pdm-bom-table pdm-fit-columns" :class="{ 'is-current-bom': selectedVersionId === 'current', 'is-category-bom-table': kind === 'Standard' || kind === 'NonStandard' || kind === 'Electrical' }" data-pdm-compact-columns="28,80,36">
         <colgroup>
           <col class="is-select" :style="bomColumnWidth('select')"><col class="is-row-actions" data-pdm-fixed-width="80" :style="bomColumnWidth('actions')"><col class="is-sequence" :style="bomColumnWidth('sequence')"><col v-for="column in displayedBomColumns" :key="column.key" :class="bomColumnClasses[column.key]" :style="bomColumnWidth(column.key)">
         </colgroup>
@@ -5449,7 +5509,7 @@ async function submitBatchUpdate() {
                 <button v-if="!row.id" type="button" class="pdm-bom-row-action pdm-bom-delete-draft-button" :aria-label="`删除未保存的第 ${index + 1} 行`" :title="`删除未保存的第 ${index + 1} 行`" :disabled="pending" @click="removeDraftRow(index)">×</button>
               </div>
             </td>
-            <td><button v-if="!row._quickEntry" type="button" class="pdm-inspect-link pdm-text-action pdm-bom-sequence-value" :aria-label="row._configurationChild ? `查看${row.drawingNumber}物料详情` : `查看第${index + 1}行物料详情`" @click="inspectBomRow(row)">{{ row._configurationChild ? '—' : index + 1 }}</button></td>
+            <td><button v-if="!row._quickEntry" type="button" class="pdm-inspect-link pdm-text-action pdm-bom-sequence-value" :aria-label="row._configurationChild ? `查看${row.drawingNumber}物料详情` : `查看第${index + 1}行物料详情`" @click="inspectBomRow(row)"><template v-if="row._configurationChild">—</template><span v-else class="pdm-bom-sequence-number">{{ index + 1 }}</span></button></td>
             <template v-for="column in displayedBomColumns" :key="column.key">
             <td v-if="validationColumns.has(column.key)" :data-bom-field="column.key"
               v-bind="fieldCellAttributes(row, column.key)"
@@ -5470,7 +5530,7 @@ async function submitBatchUpdate() {
               <button v-else-if="supportsMaterialCodes && row.id && !row.drawingNumber.trim() && materialResolution(row)?.status === 'Ambiguous'" type="button" class="pdm-material-code-action is-review" @click="openMaterialCandidates(row)">匹配到 {{ materialResolution(row)?.candidates.length }} 个，请选择</button>
               <button v-else-if="supportsMaterialCodes && row.id && !row.drawingNumber.trim() && ['NoMatch', 'CodeNotFound'].includes(materialResolution(row)?.status ?? '')" type="button" class="pdm-material-code-action" @click="applyForMaterialCodes(operationItemIds(row))">申请料号</button>
               <span v-else-if="supportsMaterialCodes && row.id && !row.drawingNumber.trim() && materialCodeResolving" class="pdm-material-code-state">核对中…</span>
-              <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.drawingNumber || '点击编辑物料编码'" aria-label="编辑物料编码" @click="beginInlineEdit(row, 'drawingNumber')">{{ displayValue(row.drawingNumber) }}</button>
+              <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.drawingNumber || '点击编辑物料编码'" aria-label="编辑物料编码" @click="beginInlineEdit(row, 'drawingNumber')"><span class="pdm-bom-code-text">{{ displayValue(row.drawingNumber) }}</span></button>
               <input v-stocked-material="row.drawingNumber" v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.drawingNumber" required aria-label="物料编码" @blur="autofillDraftFromMaterialMaster(row, 'drawingNumber')" @keydown.enter.prevent="autofillDraftFromMaterialMaster(row, 'drawingNumber')">
               <span v-stocked-material="row.drawingNumber" v-else class="pdm-bom-cell-value" :title="row.drawingNumber">{{ displayValue(row.drawingNumber) }}</span>
             </div></template>
@@ -5509,7 +5569,7 @@ async function submitBatchUpdate() {
               <span v-else class="pdm-bom-cell-value" :title="row.remark">{{ displayValue(row.remark) }}</span>
             </template>
               <template v-else-if="column.key === 'brand'">
-              <BomBrandEditor v-if="isInlineEditing(row, 'brand')" :value="String(inlineValue)" :token="token" @commit="value => commitInlineBrand(row, value)" @cancel="cancelInlineEdit" />
+              <BomBrandEditor v-if="isInlineEditing(row, 'brand')" :value="String(inlineValue)" :token="token" @commit="value => commitInlineText(row, value)" @cancel="cancelInlineEdit" />
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.brand || '点击编辑品牌'" aria-label="编辑品牌" @click="beginInlineEdit(row, 'brand')">{{ displayValue(row.brand) }}</button>
               <BomBrandEditor v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" :value="row.brand ?? ''" :token="token" persistent label="品牌" @update="value => row.brand = value" @commit="value => commitDraftBrand(row, value)" />
               <span v-else class="pdm-bom-cell-value" :title="row.brand">{{ displayValue(row.brand) }}</span>
@@ -5517,18 +5577,21 @@ async function submitBatchUpdate() {
               <template v-else-if="column.key === 'material'">
               <input v-if="isInlineEditing(row, 'material')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑材质" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.material || '点击编辑材质'" aria-label="编辑材质" @click="beginInlineEdit(row, 'material')">{{ displayValue(row.material) }}</button>
+              <BomBrandEditor v-else-if="kind === 'NonStandard' && canEditCurrentView && !row._configurationChild" :value="row.material ?? ''" :options="entryOptions?.material ?? []" :option-notes="materialNotes" persistent label="材质" @update="value => row.material = value" @commit="value => row.material = value.trim()" />
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.material" aria-label="材质">
               <span v-else class="pdm-bom-cell-value" :title="row.material">{{ displayValue(row.material) }}</span>
             </template>
               <template v-else-if="column.key === 'surfaceTreatment'">
               <input v-if="isInlineEditing(row, 'surfaceTreatment')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑表面处理" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.surfaceTreatment || '点击编辑表面处理'" aria-label="编辑表面处理" @click="beginInlineEdit(row, 'surfaceTreatment')">{{ displayValue(row.surfaceTreatment) }}</button>
+              <BomBrandEditor v-else-if="kind === 'NonStandard' && canEditCurrentView && !row._configurationChild" :value="row.surfaceTreatment ?? ''" :options="treatmentOptions('surfaceTreatment', row.material)" persistent label="表面处理" @update="value => row.surfaceTreatment = value" @commit="value => row.surfaceTreatment = value.trim()" />
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.surfaceTreatment" aria-label="表面处理">
               <span v-else class="pdm-bom-cell-value" :title="row.surfaceTreatment">{{ displayValue(row.surfaceTreatment) }}</span>
             </template>
               <template v-else-if="column.key === 'heatTreatment'">
               <input v-if="isInlineEditing(row, 'heatTreatment')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑热处理" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.heatTreatment || '点击编辑热处理'" aria-label="编辑热处理" @click="beginInlineEdit(row, 'heatTreatment')">{{ displayValue(row.heatTreatment) }}</button>
+              <BomBrandEditor v-else-if="kind === 'NonStandard' && canEditCurrentView && !row._configurationChild" :value="row.heatTreatment ?? ''" :options="treatmentOptions('heatTreatment', row.material)" persistent label="热处理" @update="value => row.heatTreatment = value" @commit="value => row.heatTreatment = value.trim()" />
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.heatTreatment" aria-label="热处理">
               <span v-else class="pdm-bom-cell-value" :title="row.heatTreatment">{{ displayValue(row.heatTreatment) }}</span>
             </template>
@@ -5666,6 +5729,13 @@ async function submitBatchUpdate() {
     <el-dialog v-model="drawingPreviewOpen" :title="drawingPreviewTitle" width="90vw" top="5vh" append-to-body destroy-on-close @closed="clearDrawingPreview">
       <div style="margin-bottom:12px"><a v-if="drawingPreviewUrl && projectDownload" :href="drawingPreviewUrl" :download="drawingPreviewFileName" class="el-button el-button--primary">下载 PDF</a></div>
       <PdfDrawingViewer v-if="drawingPreviewOpen && drawingPreviewUrl" :url="drawingPreviewUrl" />
+    </el-dialog>
+    <el-dialog v-model="entryOptionsOpen" title="非标件BOM属性候选项" width="min(850px, calc(100vw - 32px))" append-to-body destroy-on-close :close-on-click-modal="false">
+      <BomEntryOptionsEditor v-if="entryOptionsOpen && entryOptions" :options="entryOptions" :saving="entryOptionsSaving" :error="entryOptionsError" @save="saveEntryOptions" />
+      <template #footer>
+        <button type="button" class="pdm-secondary-action" :disabled="entryOptionsSaving" @click="entryOptionsOpen = false">取消</button>
+        <button type="submit" form="bom-entry-options-form" data-pdm-primary :disabled="entryOptionsSaving">{{ entryOptionsSaving ? '保存中…' : '保存' }}</button>
+      </template>
     </el-dialog>
     <el-dialog v-model="bomColumnSettingsOpen" title="BOM列设置" width="520px" append-to-body>
       <p class="pdm-bom-column-settings-note">可按账号和BOM类型选择显示列并调整顺序，保存后在不同客户端自动恢复。非标件、易损件默认显示热处理，标准件、电气件默认隐藏。</p>
@@ -5994,7 +6064,7 @@ async function submitBatchUpdate() {
 @media(max-width:1200px){.pdm-bom-release-strip{flex-wrap:wrap}}
 .pdm-bom-release-picker-actions{display:flex;align-items:center;gap:8px;white-space:nowrap}
 .pdm-bom-release-picker-actions .pdm-bom-start-release-comparison{box-sizing:border-box;width:60px;min-width:60px;height:var(--pdm-button-default);padding:0 2px;font-size:12px}
-@media(max-width:1200px){.pdm-bom-selection-toolbar:not(.is-release-comparison){grid-template-columns:minmax(0,1fr)}.pdm-bom-selection-actions,.pdm-bom-version-picker{flex-wrap:wrap}}
+@media(max-width:1200px){.pdm-bom-selection-toolbar:not(.is-release-comparison){grid-template-columns:minmax(0,1fr)}.pdm-bom-version-picker{flex-wrap:wrap}}
 .pdm-bom-release-picker-content>header{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}.pdm-bom-release-picker-content small{display:block;color:var(--pdm-muted);font-size:11px;margin-top:4px}.pdm-bom-release-picker-options{max-height:320px;overflow:auto;margin-bottom:10px}.pdm-bom-release-picker-options>label{display:flex;gap:8px;align-items:center;padding:9px 5px;border-bottom:1px solid var(--pdm-border)}.pdm-bom-release-picker-options>label>span{min-width:0}.pdm-bom-release-picker-options strong{font-size:12px}.pdm-bom-release-picker-options input{accent-color:var(--pdm-theme-accent)}.pdm-bom-single-version-in-picker{margin-top:12px;border-top:1px solid var(--pdm-border);padding-top:8px}.pdm-bom-single-version-in-picker select{width:100%;margin-top:8px}.pdm-bom-selection-toolbar.is-release-comparison{display:flex;justify-content:flex-end}.pdm-bom-selection-toolbar .pdm-bom-version-picker .pdm-bom-release-picker-trigger{width:180px!important;min-width:180px!important;max-width:180px!important;flex:0 0 180px!important;white-space:nowrap!important;overflow:hidden;text-overflow:ellipsis;line-height:18px!important}.pdm-bom-release-picker-content{max-width:calc(100vw - 48px)}
 
 
@@ -6043,8 +6113,8 @@ async function submitBatchUpdate() {
 .pdm-bom-manager-panel :deep(.pdm-bom-quantity-audit),.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference){text-align:center;vertical-align:middle;white-space:nowrap}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference){overflow:hidden;text-overflow:ellipsis}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference-line){display:inline-flex;max-width:100%;align-items:center;justify-content:center;gap:8px}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference span){display:inline}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference .is-published){color:var(--pdm-green);font-weight:600}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference .is-total-source-mismatch){color:var(--pdm-orange);font-weight:600}.pdm-bom-discard-action{border-color:var(--pdm-orange);background:var(--pdm-orange-soft);color:var(--pdm-orange)}
 .pdm-bom-display-control{display:flex;align-items:center;gap:3px;margin-left:auto;padding:2px 3px;border:1px solid var(--pdm-border);border-radius:6px;background:var(--pdm-surface);white-space:nowrap}.pdm-bom-display-control>span{padding:0 4px;color:var(--pdm-muted);font-size:11px}.pdm-bom-display-control button{min-width:42px;height:var(--pdm-tab-secondary);padding:0 8px;border:0;border-radius:4px;background:transparent;color:var(--pdm-muted);cursor:pointer}.pdm-bom-display-control button.is-active{background:var(--pdm-theme-accent-soft); color:var(--pdm-text);font-weight:600}.pdm-bom-display-control small{padding:0 5px;color:var(--pdm-muted);font-size:11px}.pdm-bom-structure-code-cell{white-space:nowrap}.pdm-bom-structure-indent{display:inline-flex;align-items:center;margin-left:calc(var(--pdm-bom-depth) * 15px);margin-right:3px;vertical-align:middle}.pdm-bom-structure-toggle,.pdm-bom-structure-spacer{display:inline-grid;width:var(--pdm-symbol-small);height:var(--pdm-symbol-small);place-items:center}.pdm-bom-structure-toggle{padding:0;border:0!important;background:transparent!important; color:var(--pdm-theme-accent) !important;width:var(--pdm-button-default);height:var(--pdm-button-default);font-size:1.05em;font-weight:700;line-height:1;box-shadow:none!important;border-radius:0;cursor:pointer}.pdm-bom-structure-arrow{display:inline-block;width:1em;height:1em;color:#000!important;font:inherit;line-height:1;text-align:center;transform:rotate(0deg);transform-origin:center}.pdm-bom-structure-toggle[aria-expanded="true"] .pdm-bom-structure-arrow{color:var(--pdm-theme-accent)!important;transform:rotate(90deg)}.pdm-bom-structure-toggle:hover{background:var(--pdm-theme-accent-soft)!important}.pdm-configuration-quantity-dialog{max-height:85vh;overflow:auto}.pdm-configuration-quantity-dialog header{display:block!important;padding:12px}.pdm-configuration-quantity-dialog header p{margin:6px 0;line-height:1.6}.pdm-configuration-quantity-dialog h3{margin:0 0 8px}.pdm-configuration-quantity-dialog footer{display:flex;justify-content:flex-end;gap:8px;padding:12px}.pdm-bom-structure-spacer::before{content:'·';color:var(--pdm-muted)}.pdm-bom-structure-instance{ color:var(--pdm-text);font-weight:600}.pdm-bom-structure-summary{padding:8px 10px;border-top:1px solid var(--pdm-border);color:var(--pdm-muted);font-size:11px;text-align:right}
 .pdm-bom-model-value{display:flex;min-width:0;align-items:center;gap:3px}.pdm-bom-model-value>:not(.pdm-bom-drawing-name-warning){min-width:0;flex:1}.pdm-bom-drawing-name-warning{display:inline-flex;flex:0 0 auto;align-items:center;justify-content:center;color:var(--pdm-orange);font-size:12px;line-height:1;cursor:default}.pdm-bom-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:8px 10px;color:var(--pdm-muted);font-size:11px}.pdm-bom-pagination select{height:28px;padding:0 24px 0 8px;border:1px solid var(--pdm-border);border-radius:5px;background:var(--pdm-surface);color:var(--pdm-text)}.pdm-bom-pagination .pdm-secondary-action{width:var(--pdm-symbol-compact);min-width:var(--pdm-symbol-compact);height:var(--pdm-symbol-compact);min-height:var(--pdm-symbol-compact);padding:0}
-.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-excluded>td){background:var(--pdm-surface-muted);color:var(--pdm-muted)}.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-excluded:hover>td){background:var(--pdm-border-soft)}.pdm-bom-manager-panel :deep(.pdm-bom-data-status.is-release-excluded){background:var(--pdm-border-soft);color:var(--pdm-text-soft)}.pdm-bom-no-publish-action{border-color:var(--pdm-text-soft);color:var(--pdm-text-soft)}
-.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-unchanged>.pdm-bom-quantity-reference){background:var(--pdm-green-soft)}.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-added>td){background:var(--pdm-change-highlight)}.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-added:hover>td){background:var(--pdm-change-highlight-hover)}.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-modified>td){background:var(--pdm-change-highlight)}.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-modified:hover>td){background:var(--pdm-change-highlight-hover)}
+.pdm-bom-manager-panel :deep(.pdm-bom-table:not(.is-category-bom-table) tbody tr.is-release-excluded>td){background:var(--pdm-surface-muted);color:var(--pdm-muted)}.pdm-bom-manager-panel :deep(.pdm-bom-table:not(.is-category-bom-table) tbody tr.is-release-excluded:hover>td){background:var(--pdm-border-soft)}.pdm-bom-manager-panel :deep(.pdm-bom-data-status.is-release-excluded){background:var(--pdm-border-soft);color:var(--pdm-text-soft)}.pdm-bom-no-publish-action{border-color:var(--pdm-text-soft);color:var(--pdm-text-soft)}
+.pdm-bom-manager-panel :deep(.pdm-bom-table:not(.is-category-bom-table) tbody tr.is-release-unchanged>.pdm-bom-quantity-reference){background:var(--pdm-green-soft)}
 .pdm-bom-comparison-filters{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.pdm-bom-comparison-filters button{min-height:24px;padding:2px 8px;border:1px solid var(--pdm-border);border-radius:999px;background:var(--pdm-surface);color:var(--pdm-muted);font-size:11px;cursor:pointer}.pdm-bom-comparison-filters button.is-active{border-color:var(--pdm-blue);box-shadow:0 0 0 1px var(--pdm-blue);color:var(--pdm-text);font-weight:600}.pdm-bom-comparison-filters button.is-released{background:var(--pdm-green-soft);color:var(--pdm-green)}.pdm-bom-comparison-filters button.is-added{background:var(--pdm-theme-accent-soft); color:var(--pdm-text)}.pdm-bom-comparison-filters button.is-version-updated{background:var(--pdm-theme-accent-soft); color:var(--pdm-text)}.pdm-bom-comparison-filters button.is-modified{background:var(--pdm-orange-soft);color:var(--pdm-orange)}.pdm-bom-comparison-filters button.is-removed{background:var(--pdm-danger-soft);color:var(--pdm-danger)}
 .pdm-bom-release-strip{display:flex;align-items:center;gap:12px;padding:8px 11px;border:1px solid var(--pdm-theme-accent-border);border-radius:7px;background:var(--pdm-theme-accent-soft);font-size:12px;white-space:nowrap}.pdm-bom-release-strip>div{display:flex;align-items:center;gap:5px;white-space:nowrap}.pdm-bom-release-strip small,.pdm-bom-release-strip strong{font-size:12px;line-height:1.2;white-space:nowrap}.pdm-bom-release-strip small{color:var(--pdm-muted)}.pdm-bom-release-strip strong.is-active{ color:var(--pdm-text)}.pdm-bom-release-strip-actions{display:flex!important;align-items:center;gap:6px;margin-left:auto}.pdm-bom-release-strip-actions button{box-sizing:border-box;width:auto;min-width:80px;height:var(--pdm-button-default);min-height:var(--pdm-button-default);padding:4px 10px;font-size:12px;line-height:18px;white-space:nowrap}.pdm-bom-release-workspace{display:grid;grid-template-columns:260px minmax(0,1fr);gap:12px;min-height:100%}.pdm-bom-release-history{border:1px solid var(--pdm-border);border-radius:7px;overflow:auto;background:var(--pdm-surface)}.pdm-bom-release-history header{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px;border-bottom:1px solid var(--pdm-border);background:var(--pdm-surface)}.pdm-bom-release-history>button{box-sizing:border-box;display:flex;align-items:center;width:100%;height:60px;min-height:60px;justify-content:space-between;gap:8px;padding:6px 10px;border:0;border-radius:0;outline:none;box-shadow:none;background:var(--pdm-surface);text-align:left;font-size:12px;line-height:14px;color:var(--pdm-text)}.pdm-bom-release-history>button:focus-visible{outline:2px solid var(--pdm-theme-accent);outline-offset:-2px}.pdm-bom-release-history>button:hover,.pdm-bom-release-history>button.is-active{background:var(--pdm-blue-soft)}.pdm-bom-release-history>button span{display:grid;flex:1;gap:3px;min-width:0;white-space:normal}.pdm-bom-release-history>button strong{font-size:12px;line-height:14px;overflow-wrap:anywhere}.pdm-bom-release-history>button small{font-size:12px;line-height:14px;white-space:normal;overflow-wrap:anywhere;color:var(--pdm-muted)}.pdm-bom-release-history>button em{flex:0 0 auto;font-size:12px;font-style:normal; color:var(--pdm-text);white-space:nowrap}.pdm-bom-release-history>p{padding:12px;color:var(--pdm-muted)}.pdm-bom-release-workspace .release-center{min-width:0;margin:0}@media(max-width:900px){.pdm-bom-release-strip{align-items:flex-start;flex-wrap:wrap}.pdm-bom-release-strip-actions{margin-left:0}.pdm-bom-release-workspace{grid-template-columns:1fr}.pdm-bom-release-history{max-height:180px}}
 .pdm-bom-release-strip{box-sizing:border-box;height:38px;min-height:38px;padding-block:4px;background:var(--pdm-surface)}
@@ -6066,12 +6136,41 @@ async function submitBatchUpdate() {
 .pdm-bom-selection-toolbar .pdm-bom-relation-action.is-warning,.pdm-bom-selection-toolbar .pdm-bom-relation-action.is-warning:hover:not(:disabled){background:var(--pdm-warning-highlight);border-color:var(--pdm-warning-highlight);color:var(--pdm-text)}
 .pdm-bom-selection-toolbar .pdm-bom-code-check-action{background:var(--pdm-theme-accent);border-color:var(--pdm-theme-accent);color:var(--pdm-surface)}
 .pdm-bom-selection-toolbar .pdm-bom-code-check-action:hover:not(:disabled){background:var(--pdm-theme-accent);border-color:var(--pdm-theme-accent)}
-/* 所有相对最近正式版尚未发布的行统一用浅黄色突出显示。 */
+/* 三类 BOM 的状态底色贴合文字。 */
+.pdm-bom-manager-panel :deep(.pdm-bom-table.is-category-bom-table :is(
+  tr.is-release-unchanged .pdm-bom-quantity-reference-line > .is-published,
+  tr.is-release-excluded .pdm-bom-data-status,
+  tr.is-group-child .pdm-bom-code-text
+)) {
+  padding-inline: 4px;
+  border-radius: 3px;
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table.is-category-bom-table tr.is-release-unchanged .pdm-bom-quantity-reference-line > .is-published) {
+  background: var(--pdm-green-soft);
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table.is-category-bom-table tr.is-release-excluded .pdm-bom-data-status) {
+  background: var(--pdm-border-soft);
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table.is-category-bom-table tr.is-group-child .pdm-bom-code-text) {
+  background: var(--pdm-theme-accent-soft);
+}
+
+/* 相对最近正式发布版的变更标记放在序号数字后。 */
+.pdm-bom-manager-panel :deep(.pdm-bom-table:is(.is-current-bom, .is-category-bom-table) tbody tr:is(.is-release-added, .is-release-version-updated, .is-release-property-updated, .is-release-modified) .pdm-bom-sequence-number) {
+  padding-inline: 4px;
+  border-radius: 3px;
+  background: var(--pdm-change-highlight);
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table:is(.is-current-bom, .is-category-bom-table) tbody tr:is(.is-release-added, .is-release-version-updated, .is-release-property-updated, .is-release-modified):hover .pdm-bom-sequence-number) {
+  background: var(--pdm-change-highlight-hover);
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table:not(.is-current-bom, .is-category-bom-table) tbody tr:is(.is-release-added, .is-release-version-updated, .is-release-property-updated, .is-release-modified) > td) {
+  background: var(--pdm-change-highlight);
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table:not(.is-current-bom, .is-category-bom-table) tbody tr:is(.is-release-added, .is-release-version-updated, .is-release-property-updated, .is-release-modified):hover > td) {
+  background: var(--pdm-change-highlight-hover);
+}
 .pdm-bom-comparison-filters button.is-property-updated{background:var(--pdm-theme-accent-soft); color:var(--pdm-text)}
-.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-version-updated>td){background:var(--pdm-change-highlight)}
-.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-version-updated:hover>td){background:var(--pdm-change-highlight-hover)}
-.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-property-updated>td){background:var(--pdm-change-highlight)}
-.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr.is-release-property-updated:hover>td){background:var(--pdm-change-highlight-hover)}
 .pdm-u9-bom-dialog>p{padding:0 16px}.pdm-u9-bom-dialog .pdm-reconciliation-table{table-layout:fixed;width:100%}.pdm-u9-bom-dialog .pdm-reconciliation-table th{width:auto}.pdm-u9-bom-dialog .pdm-reconciliation-table th:first-child{width:60px}.pdm-u9-bom-dialog footer{justify-content:flex-end;padding:12px 16px}.pdm-u9-bom-dialog footer button{width:auto;min-width:80px;max-width:none;height:var(--pdm-button-large);padding:0 12px;white-space:nowrap}
 .pdm-bom-manager-panel :deep(.pdm-bom-table th),
 .pdm-bom-manager-panel :deep(.pdm-bom-table td) { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-left: 2px; padding-right: 2px; }
@@ -6083,7 +6182,7 @@ async function submitBatchUpdate() {
 .pdm-bom-manager-panel :deep(.pdm-bom-reconciliation-actions button) { flex:1 1 0; min-width:0; height:24px; min-height:0; max-height:24px; padding:0 2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:22px; }
 @media(max-width:900px){.pdm-bom-release-workspace>.release-center.pdm-manager-panel{overflow-y:auto}}
 
-.pdm-bom-code-content.is-grouped{position:relative;display:flex;align-items:center;justify-content:center;min-width:0;min-height:var(--pdm-button-default);padding-inline:20px}.pdm-bom-code-content.is-grouped>.pdm-bom-structure-indent{position:absolute;left:0;top:50%;transform:translateY(-50%)}.pdm-bom-code-content.is-grouped>:not(.pdm-bom-structure-indent){display:block;width:100%;min-width:0;text-align:center}.pdm-bom-table tr.is-group-parent{cursor:pointer}.pdm-bom-table tr.is-group-child>td{background:var(--pdm-theme-accent-soft)!important}
+.pdm-bom-code-content.is-grouped{position:relative;display:flex;align-items:center;justify-content:center;min-width:0;min-height:var(--pdm-button-default);padding-inline:20px}.pdm-bom-code-content.is-grouped>.pdm-bom-structure-indent{position:absolute;left:0;top:50%;transform:translateY(-50%)}.pdm-bom-code-content.is-grouped>:not(.pdm-bom-structure-indent){display:block;width:100%;min-width:0;text-align:center}.pdm-bom-table tr.is-group-parent{cursor:pointer}.pdm-bom-table:not(.is-category-bom-table) tr.is-group-child>td{background:var(--pdm-theme-accent-soft)!important}
 .pdm-bom-kit-group .pdm-bom-code-content{position:relative;min-height:var(--pdm-button-default)}.pdm-bom-kit-group .pdm-bom-structure-indent{position:absolute;left:0;top:50%;transform:translateY(-50%);margin:0}.pdm-bom-kit-group .pdm-bom-code-content>.pdm-bom-cell-value{width:100%;text-align:center}.pdm-bom-kit-group td{background:var(--pdm-table-header)}.pdm-bom-group-heading{display:flex;align-items:center;gap:var(--pdm-control-gap);width:100%;border:0;background:transparent;color:var(--pdm-text);text-align:left;cursor:pointer}.pdm-bom-group-heading:focus-visible{outline:2px solid var(--pdm-theme-accent)}.pdm-bom-group-heading>span:last-child{color:var(--pdm-text-soft)}
 .pdm-kit-component-options{display:flex;flex-direction:column}.pdm-kit-preview-table{margin-top:12px;overflow:auto;flex:1;min-height:0}.pdm-kit-reference-dialog .pdm-kit-component-options .pdm-kit-preview-table table{min-width:640px!important;max-width:none!important}.pdm-kit-preview-table th,.pdm-kit-preview-table td{white-space:nowrap;padding:8px 6px}.pdm-bom-table tr.is-inserted-row>td{box-shadow:inset 0 1px 0 var(--pdm-theme-accent),inset 0 -1px 0 var(--pdm-theme-accent)}@media(max-width:1100px){.pdm-kit-reference-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(110px,.35fr) minmax(0,1fr)}}
 
@@ -6188,13 +6287,34 @@ async function submitBatchUpdate() {
 .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) > .pdm-bom-version-picker { grid-area: 1 / 2; }
 .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) > .pdm-bom-selection-actions {
   grid-area: 2 / 1 / 3 / -1;
-  flex-wrap: wrap;
+  min-width: 0;
+  overflow-x: auto;
+  padding-block: 3px;
 }
-.pdm-bom-operation-menu {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--pdm-control-gap);
+.pdm-bom-selection-actions:focus-visible {
+  outline: 2px solid var(--pdm-theme-accent);
+  outline-offset: -2px;
+}
+@layer pdm-button-sizing {
+  :root body .pdm-bom-selection-toolbar.is-category-bom > .pdm-bom-selection-actions {
+    flex-wrap: nowrap !important;
+  }
+  :root body .pdm-bom-selection-toolbar.is-category-bom > .pdm-bom-selection-actions > * {
+    flex-shrink: 0 !important;
+  }
+  :root body .pdm-bom-selection-actions > label.pdm-bom-multiplier-control {
+    flex: 0 0 auto;
+    width: auto;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+  }
+  :root body .pdm-bom-selection-actions > label.pdm-bom-multiplier-control > input.pdm-bom-multiplier {
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
 }
 .pdm-bom-publish-actions {
   display: inline-flex;
@@ -6212,7 +6332,8 @@ async function submitBatchUpdate() {
   background: var(--pdm-theme-accent-soft) !important;
 }
 @media (max-width: 1100px) {
-  .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) { display: flex !important; padding-inline-end: 6px !important; }
+  .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) { grid-template-columns: minmax(0, 1fr); }
+  .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) > .pdm-bom-version-picker { grid-area: 3 / 1; }
 }
 
 .pdm-bom-release-strip > .pdm-bom-inline-baseline {

@@ -38,10 +38,21 @@ public sealed class ProjectApplicationApiTests
             enabled = true, corpId = "test-corp", appKey = "test-key", appSecret = "unused-secret",
             robotCode = "robot-test", publicUrl = "http://192.168.2.8:5173", expectedRowVersion = 0
         })).StatusCode);
+        var defaultAccess = (await client.GetFromJsonAsync<ProjectApplicationView>(path))!;
+        Assert.True(defaultAccess.CanViewBudget);
+        Assert.True(defaultAccess.CanEditBudget);
+        Assert.False(defaultAccess.RequiresBudget);
+        var firstPerson = defaultAccess.People.First().Username;
+        var withoutBudget = new ProjectApplicationInput(null, "新客户", "预算另行补充", null, new(2026, 12, 30), firstPerson, [firstPerson], "", true);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(withoutBudget, 0, true))).StatusCode);
         var division = await repository.SaveOrganizationUnitAsync(new(null, company, null, "QA-BUDGET", "测试事业部", OrganizationUnitKind.BusinessDivision, true, 0), default);
         await repository.SetOrganizationUnitManagersAsync(division.Id, "admin", [], default);
         var view = (await client.GetFromJsonAsync<ProjectApplicationView>(path))!;
         Assert.True(view.CanApply); Assert.True(view.CanApprove);
+        Assert.True(view.RequiresBudget);
+        var missingBudget = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(withoutBudget, 0, true));
+        Assert.Equal(HttpStatusCode.BadRequest, missingBudget.StatusCode);
+        Assert.Contains("请补齐物料成本和人工成本预算", (await missingBudget.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
         var person = view.People.First();
         var input = new ProjectApplicationInput(null, "提前启动新客户", "HTTP特殊立项", null, new(2026, 12, 30), person.Username, [person.Username], "合同未签", true)
         {
@@ -79,6 +90,13 @@ public sealed class ProjectApplicationApiTests
         Assert.Equal(HttpStatusCode.OK, approveResponse.StatusCode);
         var approved = (await approveResponse.Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.NotNull(approved.ProjectId);
+        var priorAuthorization = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(priorAuthorization with
+        {
+            Templates = priorAuthorization.Templates.Select(role => role.RoleCode == nameof(UserRole.Administrator)
+                ? role with { Grants = role.Grants.Where(grant => grant.Permission != AuthorizationActions.ProjectDingTalkBindingManage).ToArray() }
+                : role).ToArray()
+        }, priorAuthorization.Revision, default);
         var bindingPath = $"/api/projects/{approved.ProjectId}/dingtalk";
         var bindingView = await client.GetFromJsonAsync<JsonElement>(bindingPath);
         Assert.False(bindingView.GetProperty("canManage").GetBoolean());
@@ -122,6 +140,11 @@ public sealed class ProjectApplicationApiTests
         Assert.Equal(360.75m, detail.History.Last().ApprovedData!.Input.SettlementAmount);
         Assert.Equal("批准提前立项", detail.History.Last().Comment);
         Assert.False(detail.CanEdit);
+        Assert.True(detail.Application.Data.CanViewBudget);
+        Assert.False(detail.Application.Data.CanEditBudget);
+        Assert.False(detail.Application.Data.RequiresBudget);
+        Assert.Equal(123.45m, detail.History.Last().ApprovedData!.Input.BudgetAmounts!["Standard"]);
+        Assert.False(detail.History.Last().ApprovedData!.CanEditBudget);
     }
 
     [Fact]
@@ -132,6 +155,13 @@ public sealed class ProjectApplicationApiTests
         Authenticate(client);
         var repository = factory.Services.GetRequiredService<IPdmRepository>();
         await ApiTestAuthorization.EnsureUserAsync(repository, new(Guid.NewGuid(), "admin", "系统管理员", "unused", UserRole.Administrator, true), default);
+        var authorization = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(authorization with
+        {
+            Templates = authorization.Templates.Select(template => template.RoleCode == nameof(UserRole.Administrator)
+                ? template with { Grants = template.Grants.Where(grant => !PermissionCodes.IsProjectApplicationBudget(grant.Permission)).ToArray() }
+                : template).ToArray()
+        }, authorization.Revision, default);
         const string path = "/api/project-applications";
         var view = (await client.GetFromJsonAsync<ProjectApplicationView>(path))!;
         var person = view.People.First().Username;
@@ -158,6 +188,102 @@ public sealed class ProjectApplicationApiTests
         Assert.Equal(HttpStatusCode.BadRequest, fraction.StatusCode);
         using var fractionJson = JsonDocument.Parse(await fraction.Content.ReadAsStringAsync());
         Assert.Contains("整数", fractionJson.RootElement.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task BudgetReadAndEditFollowCompanyAndApplicationAccessIncludingApprovalHistory()
+    {
+        using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        const string path = "/api/project-applications";
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var companies = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.Where(item => item.IsActive).ToArray();
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var reviewer = new UserAccount(Guid.NewGuid(), "budget-reviewer", "预算审阅测试", "unused", UserRole.ProductionViewer, true,
+            RoleCode: "budget-reviewer", CompanyId: company);
+        await repository.CreateUserAsync(reviewer, default);
+        var companyScope = $"company:{company:D}";
+        AuthorizationGrant submit = new(PermissionCodes.ProjectApplicationSubmit, ["company"]);
+        AuthorizationGrant approve = new(PermissionCodes.ProjectApplicationApprove, ["company"]);
+        AuthorizationGrant view = new(PermissionCodes.ProjectApplicationBudgetView, [companyScope]);
+        AuthorizationGrant edit = new(PermissionCodes.ProjectApplicationBudgetEdit, [companyScope]);
+        var template = new AuthorizationTemplate(reviewer.Username, reviewer.DisplayName, "", [submit, view, edit]) { RoleCode = reviewer.EffectiveRoleCode };
+        async Task ConfigureReviewer(params AuthorizationGrant[] grants)
+        {
+            var current = await repository.GetAuthorizationSettingsAsync(default);
+            await repository.SaveAuthorizationSettingsAsync(current with
+            {
+                Templates = current.Templates.Where(item => item.Key != template.Key).Append(template with { Grants = grants }).ToArray()
+            }, current.Revision, default);
+        }
+
+        await ConfigureReviewer(submit, view, edit);
+        Authenticate(client, reviewer.Username, nameof(UserRole.ProductionViewer));
+        var options = (await client.GetFromJsonAsync<ProjectApplicationView>(path))!;
+        var customer = options.Customers.First();
+        var input = new ProjectApplicationInput(customer.Id, customer.Name, "立项预算授权测试", null, new(2026, 12, 30), reviewer.Username,
+            [reviewer.Username], "", true) { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 42m } };
+        Assert.True(options.CanViewBudget);
+        Assert.True(options.CanEditBudget);
+        Assert.False(options.RequiresBudget);
+        var create = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0, true));
+        Assert.Equal(HttpStatusCode.OK, create.StatusCode);
+        var application = (await create.Content.ReadFromJsonAsync<ProjectApplication>())!;
+        Assert.Equal(42m, application.Data.Input.BudgetAmounts!["Standard"]);
+        var detailPath = $"{path}/{application.Id}";
+
+        await ConfigureReviewer(submit, view);
+        var own = (await client.GetFromJsonAsync<ProjectApplicationDetail>(detailPath))!;
+        Assert.True(own.Application.Data.CanViewBudget);
+        Assert.False(own.Application.Data.CanEditBudget);
+        Assert.Equal(42m, own.History.Single().Data.Input.BudgetAmounts!["Standard"]);
+        var changedBudget = input with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 1m } };
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(detailPath, new SaveProjectApplicationInput(changedBudget, application.RowVersion))).StatusCode);
+
+        await ConfigureReviewer(submit);
+        var unreadable = (await client.GetFromJsonAsync<ProjectApplicationDetail>(detailPath))!;
+        Assert.False(unreadable.Application.Data.CanViewBudget);
+        Assert.Null(unreadable.Application.Data.Input.BudgetAmounts);
+        Assert.All(unreadable.History, entry => Assert.Null(entry.Data.Input.BudgetAmounts));
+        var revise = await client.PutAsJsonAsync(detailPath, new SaveProjectApplicationInput(input with { BudgetAmounts = null, Remarks = "只修改备注" }, application.RowVersion));
+        Assert.Equal(HttpStatusCode.OK, revise.StatusCode);
+        var revised = (await revise.Content.ReadFromJsonAsync<ProjectApplication>())!;
+
+        Authenticate(client);
+        var adminCreate = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0, true));
+        Assert.Equal(HttpStatusCode.OK, adminCreate.StatusCode);
+        var adminApplication = (await adminCreate.Content.ReadFromJsonAsync<ProjectApplication>())!;
+        var adminPath = $"{path}/{adminApplication.Id}";
+        using (var crossCompany = new HttpRequestMessage(HttpMethod.Get, detailPath))
+        {
+            crossCompany.Headers.Add("X-Company-Id", companies.First(item => item.Id != company).Id.ToString());
+            Assert.Equal(HttpStatusCode.NotFound, (await client.SendAsync(crossCompany)).StatusCode);
+        }
+
+        await ConfigureReviewer(submit, view);
+        Authenticate(client, reviewer.Username, nameof(UserRole.ProductionViewer));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(adminPath)).StatusCode);
+        var list = (await client.GetFromJsonAsync<ProjectApplicationView>(path))!;
+        Assert.Equal(revised.Id, Assert.Single(list.Applications).Id);
+        Assert.Equal(42m, list.Applications[0].Data.Input.BudgetAmounts!["Standard"]);
+
+        await ConfigureReviewer(submit, approve, view);
+        var command = new ProjectApplicationApprovalInput(adminApplication.RowVersion, customer.Id, "P", 2, 1, "0301", null, "审批确认", changedBudget);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"{adminPath}/approve", command)).StatusCode);
+        var review = await client.PostAsJsonAsync($"{adminPath}/approve", command with { ProjectData = input with { BudgetAmounts = null } });
+        Assert.Equal(HttpStatusCode.OK, review.StatusCode);
+        var approved = (await review.Content.ReadFromJsonAsync<ProjectApplication>())!;
+        Assert.False(approved.Data.CanEditBudget);
+        var history = (await client.GetFromJsonAsync<ProjectApplicationDetail>(adminPath))!.History.Last();
+        Assert.Equal(42m, history.ApprovedData!.Input.BudgetAmounts!["Standard"]);
+        Assert.False(history.ApprovedData.CanEditBudget);
+        Assert.Equal(42m, history.Approval!.ProjectData!.BudgetAmounts!["Standard"]);
+
+        await ConfigureReviewer(submit, approve);
+        var hiddenHistory = (await client.GetFromJsonAsync<ProjectApplicationDetail>(adminPath))!.History.Last();
+        Assert.Null(hiddenHistory.Data.Input.BudgetAmounts);
+        Assert.Null(hiddenHistory.ApprovedData!.Input.BudgetAmounts);
+        Assert.Null(hiddenHistory.Approval!.ProjectData!.BudgetAmounts);
     }
 
     [Fact]

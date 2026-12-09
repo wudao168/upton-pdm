@@ -117,9 +117,10 @@ public sealed class EditDraftJournalTests : IDisposable
         Assert.Contains(entry.SourcePath, error.Message);
         Assert.Equal("new unrelated edits", File.ReadAllText(entry.SourcePath));
         Assert.Equal("server bytes", File.ReadAllText(temporary));
+        var existing = Directory.GetFiles(root).ToHashSet(StringComparer.OrdinalIgnoreCase);
         EditDraftJournal.ReplaceByRenaming(temporary, entry.SourcePath, EditDraftJournal.Hash(entry.SourcePath), replacement);
         Assert.Equal("server bytes", File.ReadAllText(entry.SourcePath));
-        Assert.Equal("new unrelated edits", File.ReadAllText(Assert.Single(Directory.GetFiles(root, "*.discard-backup-*"))));
+        Assert.Equal("new unrelated edits", File.ReadAllText(Assert.Single(Directory.GetFiles(root), path => !existing.Contains(path))));
     }
 
     [Fact]

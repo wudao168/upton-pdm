@@ -5,6 +5,8 @@ namespace Upton.Pdm.Domain;
 public sealed record FunctionRoute(string Method, string Path)
 {
     public bool ProjectAuthorizedByHandler { get; init; }
+    internal bool ReadOnlyPost { get; init; }
+    internal bool IsReadOnly => Method is "GET" or "HEAD" || Method == "POST" && ReadOnlyPost;
 }
 
 /// <summary>功能、权限依赖和接口操作在此声明一次，两种授权页面共用此目录。</summary>
@@ -12,6 +14,8 @@ public static class FunctionPermissionCatalog
 {
     public const string SchemaMarker = "system.permission-profile.v2";
     public static bool RequiresExplicitGrant(string code) => code is PermissionCodes.MaterialRelationActivity
+        or PermissionCodes.ProductionFlowControl or PermissionCodes.ProductionStatusView or PermissionCodes.BomEntryOptionsManage
+        or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or AuthorizationActions.ProjectReporting
         or PermissionCodes.ProjectBudgetExecutionEdit
         or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
         or PermissionCodes.ProjectOriginalBudgetView
@@ -25,6 +29,7 @@ public static class FunctionPermissionCatalog
         or PermissionCodes.UserDeactivate or PermissionCodes.UserDelete or PermissionCodes.ProjectHistoricalImport
         or AuthorizationActions.ProjectDingTalkBindingManage
         || ProjectFileFormPermissions.RequiresExplicitGrant(code)
+        || ProductionCenterPermissions.NewCodes.Contains(code)
         || ProductionMobilePermissions.RequiresExplicitGrant(code)
         || QualityReviewPermissions.RequiresExplicitGrant(code)
         || code.StartsWith("spare-parts.", StringComparison.Ordinal)
@@ -59,6 +64,15 @@ public static class FunctionPermissionCatalog
             new(PermissionCodes.ProjectGalleryPin, "置顶图库媒体", "项目图库", "在获准查看的项目图库目录中置顶或取消置顶媒体。", Sensitive: true)
                 { Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [ProjectCenterPermissions.GalleryView],
                     Routes = [new("POST", "/api/projects/{projectId}/gallery/pin"), new("POST", "/api/projects/{projectId}/gallery/unpin")] },
+            new(PermissionCodes.ProductionFlowControl, "暂停、恢复与取消生产", "生产跟踪", "在授权项目中暂停、恢复或取消生产批次及需求，支持单项与批量操作。取消还需分配非标件自制与外协权限。", Sensitive: true)
+                { Scope = "project", Action = "edit", ProjectAuthorization = "role",
+                    Dependencies = [PermissionCodes.ProjectContentView],
+                    Routes = [
+                        new("POST", "/api/production-tracking/releases/{id:guid}/batch-controls") { ProjectAuthorizedByHandler = true },
+                        new("POST", "/api/production-tracking/releases/{id:guid}/cancel-unassigned-demand") { ProjectAuthorizedByHandler = true }
+                    ] },
+            new(PermissionCodes.BomEntryOptionsManage, "维护BOM属性候选项", "标准件／非标件BOM", "维护当前公司的材质、表面处理和热处理候选项。", Sensitive: true)
+                { Scope = "company", Action = "edit", Dependencies = [PermissionCodes.ProjectView], Routes = [new("PUT", "/api/bom-entry-options/{projectId:guid}")] },
             new(PermissionCodes.ProjectHistoricalImport, "导入历史项目", "项目管理", "在当前公司按原项目号、设备型号和序列号整批导入项目。", Sensitive: true)
                 { Scope = "company", Action = "create", Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectCreate], Routes = [new("POST", "/api/projects/history/import")] },
             new(PermissionCodes.ProjectExpenseView, "查看费用申请", "费用申请", "按申请人、审批或抄送关系及财务数据范围显示。", Sensitive: true)
@@ -144,7 +158,9 @@ public static class FunctionPermissionCatalog
                 item.Item1 == "update" ? [route, Route("PUT", "/projects/{projectId}/plan/holidays")] : [route]);
         }
         Add("project.plan.view", "查看项目计划", "项目计划", PermissionCodes.ProjectContentView, true, Route("GET", "/projects/{projectId}/plan"), Route("GET", "/projects/{projectId}/plan/portfolio"), Route("GET", "/projects/{projectId}/plan/versions"));
-        foreach (var item in new[] { ("create", "新建项目文件夹", "POST", "/folders/{folderId}/children"), ("edit", "编辑项目文件夹", "PATCH", "/folders/{folderId}"), ("move", "移动项目文件夹", "POST", "/folders/{folderId}/move"), ("delete", "删除项目文件夹", "DELETE", "/folders/{folderId}"), ("view", "查看项目文件", "GET", "/files"), ("upload", "上传项目文件", "POST", "/folders/{folderId}/file-uploads"), ("download", "下载项目文件", "GET", "/files/{fileId}/content"), ("rename", "重命名项目文件", "PATCH", "/files/{fileId}"), ("description", "编辑项目文件说明", "PUT", "/files/{fileId}/description"), ("relocate", "移动项目文件", "POST", "/files/{fileId}/move"), ("recycle", "回收项目文件", "DELETE", "/files/{fileId}"), ("restore", "恢复项目文件", "POST", "/files/{fileId}/restore") })
+        Add("project.file.view", "查看项目文件", "项目文件", PermissionCodes.ProjectContentView, true,
+            Route("GET", "/projects/{projectId}/files"), Route("GET", "/projects/{projectId}/files/{fileId}/preview"));
+        foreach (var item in new[] { ("create", "新建项目文件夹", "POST", "/folders/{folderId}/children"), ("edit", "编辑项目文件夹", "PATCH", "/folders/{folderId}"), ("move", "移动项目文件夹", "POST", "/folders/{folderId}/move"), ("delete", "删除项目文件夹", "DELETE", "/folders/{folderId}"), ("upload", "上传项目文件", "POST", "/folders/{folderId}/file-uploads"), ("download", "下载项目文件", "GET", "/files/{fileId}/content"), ("rename", "重命名项目文件", "PATCH", "/files/{fileId}"), ("description", "编辑项目文件说明", "PUT", "/files/{fileId}/description"), ("relocate", "移动项目文件", "POST", "/files/{fileId}/move"), ("recycle", "回收项目文件", "DELETE", "/files/{fileId}"), ("restore", "恢复项目文件", "POST", "/files/{fileId}/restore") })
             Add("project.file." + item.Item1, item.Item2, "项目文件", PermissionCodes.ProjectContentView, true, Route(item.Item3, "/projects/{projectId}" + item.Item4));
         foreach (var item in new[] { ("view", "查看OPL", "GET", ""), ("create", "创建OPL问题", "POST", ""), ("edit", "编辑OPL问题", "PUT", "/{issueId}"), ("complete", "完成OPL问题", "POST", "/{issueId}/complete"), ("download", "下载OPL附件", "GET", "/{issueId}/attachments/{attachmentId}") })
         {
@@ -155,13 +171,15 @@ public static class FunctionPermissionCatalog
         }
         foreach (var item in new[] { ("register", "登记图档", "POST", "/projects/{projectId}/documents/register"), ("checkout", "签出图档", "POST", "/documents/{documentId}/checkout"), ("archive", "存档图档", "POST", "/documents/{documentId}/checkin"), ("restore", "恢复图档历史版本", "POST", "/documents/{documentId}/versions/{versionId}/restore") })
             Add("document." + item.Item1, item.Item2, "项目图档", PermissionCodes.DocumentEdit, true, Route(item.Item3, item.Item4));
-        Add("document.view", "查看图档及版本", "项目图档", PermissionCodes.ProjectContentView, true, Route("GET", "/projects/{projectId}/documents"), Route("GET", "/documents/{documentId}/versions"), Route("POST", "/documents/version-verifications"));
+        Add("document.view", "查看图档及版本", "项目图档", PermissionCodes.ProjectContentView, true,
+            Route("GET", "/projects/{projectId}/documents"), Route("GET", "/documents/{documentId}/versions"),
+            Route("POST", "/documents/version-verifications") with { ReadOnlyPost = true });
         foreach (var item in new[] { ("create", "创建发布包", "POST", "/release-packages"), ("edit", "编辑发布包草稿", "PUT", "/release-packages/{releasePackageId}/draft"), ("delete", "删除发布包草稿", "DELETE", "/release-packages/{releasePackageId}/draft"), ("submit", "提交发布包", "POST", "/release-packages/{releasePackageId}/submit"), ("withdraw", "撤回发布包", "POST", "/release-packages/{releasePackageId}/withdraw") })
             Add("release." + item.Item1, item.Item2, "审批发布", PermissionCodes.ReleaseManage, false, Route(item.Item3, item.Item4));
         Add("release.view", "查看发布记录", "审批发布", PermissionCodes.ProjectContentView, true, Route("GET", "/projects/{projectId}/release-packages"),
             Route("GET", "/projects/{projectId}/release-packages/change-overview"),
             Route("GET", "/release-packages/{releasePackageId}/drawing-review/{documentId}/preview"),
-            Route("POST", "/release-packages/{releasePackageId}/drawing-review/{documentId}/preview"));
+            Route("POST", "/release-packages/{releasePackageId}/drawing-review/{documentId}/preview") with { ReadOnlyPost = true });
         foreach (var category in new[] { ("mechanical", "标准件／非标件BOM", PermissionCodes.BomMechanicalEdit), ("electrical", "电气件BOM", PermissionCodes.BomElectricalEdit) })
         {
             foreach (var action in new[] { ("create", "新增明细"), ("update", "编辑明细"), ("delete", "删除明细"), ("restore", "恢复明细"), ("import", "导入明细") })
@@ -177,6 +195,12 @@ public static class FunctionPermissionCatalog
             var view = result.FirstOrDefault(item => item.Module == operation.Module && item.Code.EndsWith(".view"));
             if (view is not null) result[result.IndexOf(operation)] = operation with { Dependencies = operation.Dependencies.Append(view.Code).Distinct().ToArray() };
         }
+        // 生产状态独立授权，不能添加到现有生产操作的通用前置权限。
+        result.Add(new(PermissionCodes.ProductionStatusView, "查看生产状态", "生产跟踪", "在授权项目中查看发布包、批次和生产进度。", Sensitive: true)
+        {
+            Scope = "project", Action = "view", ProjectAuthorization = "role",
+            Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView]
+        });
         // 给通用审批权限声明联合审核入口，不改变其他业务审批原有的权限依赖。
         foreach (var entry in new[] { (PermissionCodes.ApprovalDecide, "drawing-review"), (PermissionCodes.ApprovalEmergencySubstitute, "drawing-review/emergency") })
         {
@@ -194,6 +218,7 @@ public static class FunctionPermissionCatalog
         result.AddRange(SparePartPermissions.Definitions());
         result.AddRange(PurchaseAnalysisPermissions.Definitions());
         result.AddRange(AiPermissions.Definitions());
+        result.AddRange(ProductionCenterPermissions.Definitions());
         result.AddRange(ProductionMobilePermissions.Definitions());
         result.Add(DesignToolsPermissions.Definition);
         result.AddRange(QualityReviewPermissions.Definitions());
@@ -206,8 +231,10 @@ public static class FunctionPermissionCatalog
 
     private static PermissionDefinition Describe(PermissionDefinition item)
     {
-        var project = item.Code.StartsWith("validation-plan.") || item.Code.StartsWith("project.") || item.Code.StartsWith("quality.") || item.Code.StartsWith("document.") || item.Code.StartsWith("bom.") || item.Code.StartsWith("drawing-review.") || item.Code.StartsWith("release.") || item.Code.StartsWith("approval.") || item.Code.StartsWith("production.drawing.");
+        var project = !PermissionCodes.IsProjectApplicationBudget(item.Code) &&
+            (item.Code.StartsWith("validation-plan.") || item.Code.StartsWith("project.") || item.Code.StartsWith("quality.") || item.Code.StartsWith("document.") || item.Code.StartsWith("bom.") || item.Code.StartsWith("drawing-review.") || item.Code.StartsWith("release.") || item.Code.StartsWith("approval.") || item.Code.StartsWith("production.drawing."));
         var dependencies = new List<string>();
+        if (item.Code == PermissionCodes.ProjectApplicationBudgetEdit) dependencies.Add(PermissionCodes.ProjectApplicationBudgetView);
         if (project && item.Code != PermissionCodes.ProjectView) dependencies.Add(PermissionCodes.ProjectView);
         if (project && item.Code != PermissionCodes.ProjectContentView && (item.Module is "项目内容" or "质量资料" or "图纸审核" or "审批发布" || item.Code == PermissionCodes.ProjectBudgetView)) dependencies.Add(PermissionCodes.ProjectContentView);
         if (item.Code.StartsWith("project.budget.") && item.Code != PermissionCodes.ProjectBudgetView) dependencies.Add(PermissionCodes.ProjectBudgetView);

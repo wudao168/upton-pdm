@@ -8,16 +8,18 @@ import SearchField from './SearchField.vue'
 import { invalidateProjectAttention, useProjectAttention } from '../composables/useProjectAttention'
 import { projectAttentionReasons, releaseFailureReasons } from '../projectAttention'
 import type { ProductionReleaseSummary } from '../productionTracking'
-import { canViewProductionTab } from '../navigationAccess'
+import { canViewProductionTab, isProductionStatusTab } from '../navigationAccess'
 import { vQuantity } from '../quantityInput'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ElDatePicker } from 'element-plus'
-import { matchesProductionStatus, productionStatusFilters } from '../productionStatusFilter'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { ElDatePicker, ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
+import { ChevronDown } from '@lucide/vue'
+import { matchesProductionStatus, productionStatusFilters, productionTrackingStatusFilters } from '../productionStatusFilter'
 import ProductionDrawingCenter from './ProductionDrawingCenter.vue'
 import ReleaseAttentionBorder from './ReleaseAttentionBorder.vue'
 import ProductionDrawingQr from './ProductionDrawingQr.vue'
 import ProductionOperationPanel from './ProductionOperationPanel.vue'
 import ProductionBatchDialog from './ProductionBatchDialog.vue'
+import ProductionBatchControlPanel from './ProductionBatchControlPanel.vue'
 import ProductionAllocationDialog from './ProductionAllocationDialog.vue'
 import ProductionScheduleBatchDialog from './ProductionScheduleBatchDialog.vue'
 import ProductionLineDrawingDialog from './ProductionLineDrawingDialog.vue'
@@ -25,12 +27,13 @@ import ProductionSupplierManager from './ProductionSupplierManager.vue'
 import ProductionSupplierPicker from './ProductionSupplierPicker.vue'
 import ProductionRevisionDisposition from './ProductionRevisionDisposition.vue'
 import { assignProductionLot, listProductionTrackingProjects, readProductionCapacity,
-  readProductionTrackingRelease, readProductionTrackingSupplierChoices, receiveProductionTrackingRelease,
+  readProductionStatusRelease, readProductionStatusSupplierChoices, receiveProductionTrackingRelease,
   saveProductionCapacity, scheduleProductionLot,
   updateProductionLineDelivery, updateProductionLotPromise, resolveProductionRevision,
-  readProductionLotQr, listProductionDrawings, downloadProductionDrawingArchive, downloadGeneratedFile } from '../api'
-import { lineState, lineTotal, movementTotal, productionPriority, productionRequestId, allocationChangeBlockReason, unassignedQuantity, isProductionLineOpen, isProductionLotOpen, selfProductionState, externalProductionState, lotStage, productionMovementLabels,
-  type ProductionCapacityView, type ProductionLine, type ProductionLot,
+  readProductionLotQr, listProductionDrawings, downloadProductionDrawingArchive, downloadGeneratedFile,
+  readProductionBatchControlActions, PdmApiError } from '../api'
+import { effectiveDemand, lineState, lineTotal, movementTotal, productionPriority, productionRequestId, allocationChangeBlockReason, unassignedQuantity, isProductionLineOpen, isProductionLotOpen, selfProductionState, externalProductionState, lotStage, productionMovementLabels,
+  type ProductionBatchControlKind, type ProductionCapacityView, type ProductionLine, type ProductionLot, type ProductionScanContext,
   type ProductionProject, type ProductionReleaseRecord, type ProductionReleaseState,
   type ProductionRoute,
   type ProductionScheduleSlot } from '../productionTracking'
@@ -221,7 +224,16 @@ const unassigned = computed(() => state.value && selectedLine.value ? unassigned
 const currentOpenCount = computed(() => lineRows.value.filter(({ source, line }) => isProductionLineOpen(source, line)).length)
 const can = (permission: string) => props.permissions.includes(permission)
 const canReadDrawings = computed(() => can('project.content.view'))
+const canDownloadDrawings = computed(() => canReadDrawings.value && can('production.drawing.download'))
+const drawingAccessHint = computed(() => canReadDrawings.value ? '需要下载生产图纸权限' : '需要查看项目内容权限')
+function canPreviewDrawing(line?: ProductionLine) {
+  return canReadDrawings.value && (canDownloadDrawings.value || Boolean(line?.nameplateContent))
+}
+const canPrintLotCards = computed(() => can('project.content.print'))
+const executionStatusOnly = computed(() => can('production.execution.view') && !can('production.mobile.use'))
 const canAssign = computed(() => can('production.assign'))
+const canUseTrackingOperations = computed(() =>
+  ['production.assign', 'production.execute', 'production.inspect', 'production.issue', 'production.flow.control'].some(can))
 const canManageSuppliers = computed(() => can('production.supplier.manage'))
 const canReadSuppliers = computed(() => can('production.supplier.view') || canManageSuppliers.value)
 const availableTabs = computed(() => ['tracking', 'external', 'schedule', 'capacity', 'execution', 'drawings', 'suppliers'].filter(value => canViewProductionTab(value, can)))
@@ -243,7 +255,7 @@ const visibleProjects = computed(() => {
   const query = projectSearch.value.trim().toLowerCase()
   return projects.value.map(project => ({
     ...project,
-    packages: project.packages.filter(item => matchesProductionStatus(item.status, statusFilter.value, includeComplete.value)
+    packages: project.packages.filter(item => matchesProductionStatus(item.status, statusFilter.value, tab.value !== 'tracking' && includeComplete.value, item.issuedLines)
       && (!query || `${project.code} ${project.name} ${item.packageNumber}`.toLowerCase().includes(query))).sort(comparePublished),
   })).filter(project => project.packages.length > 0)
 })
@@ -295,6 +307,82 @@ const checkedLines = computed(() => {
   const ids = new Set(checkedLineIds.value)
   return state.value?.lines.filter(line => ids.has(line.id)) ?? []
 })
+const batchControlButtons = [
+  { kind: 'Pause', label: '暂停' },
+  { kind: 'Resume', label: '恢复' },
+] as const
+const batchCancellationActions = [
+  { kind: 'TaskCancelled', label: '取消加工' },
+  { kind: 'Cancelled', label: '取消需求' },
+] as const
+const batchControlRelease = computed(() =>
+  props.active && canReadDrawings.value && tab.value === 'tracking' && !allCategories.value && record.value?.state.releasePackageId === selectedReleaseId.value
+    ? record.value : null)
+const batchControlContext = shallowRef<ProductionScanContext>()
+const batchControlLoading = ref(false)
+const batchControlError = ref('')
+const batchControlRetry = ref(0)
+const batchControlEdit = shallowRef<{
+  initialKind: ProductionBatchControlKind
+  lineIds: string[]
+  record: ProductionReleaseRecord
+  context: ProductionScanContext
+  token: string
+}>()
+const batchControlKinds = computed(() => {
+  const lineIds = new Set(checkedLines.value.map(line => line.id))
+  const lotIds = new Set(batchControlRelease.value?.state.lots.filter(lot => lineIds.has(lot.lineId)).map(lot => lot.id))
+  return new Set(batchControlContext.value?.actions
+    .filter(action => action.post === 'Control' && action.remainingQuantity > 0 && lotIds.has(action.lotId))
+    .map(action => action.kind))
+})
+const batchCancellationDisabled = computed(() => pending.value || !batchCancellationActions.some(action => batchControlKinds.value.has(action.kind)))
+watch([() => batchControlRelease.value?.state.releasePackageId, () => batchControlRelease.value?.rowVersion,
+  () => checkedLines.value.length > 0, () => props.token, batchControlRetry],
+async ([releaseId, , hasSelection, token], _, onCleanup) => {
+  batchControlContext.value = undefined
+  batchControlLoading.value = false
+  batchControlError.value = ''
+  if (!releaseId || !hasSelection || !token) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  batchControlLoading.value = true
+  try {
+    const result = await readProductionBatchControlActions(releaseId, token, request.signal)
+    if (!request.signal.aborted) batchControlContext.value = result
+  } catch (cause) {
+    if (!request.signal.aborted)
+      batchControlError.value = userErrorMessage(cause instanceof Error ? cause.message : '读取可办理的批次失败，请重试。')
+  } finally {
+    if (!request.signal.aborted) batchControlLoading.value = false
+  }
+})
+watch([selectedReleaseId, tab, () => props.token, () => props.active], () => { batchControlEdit.value = undefined })
+
+function openBatchCancellation(command: unknown) {
+  if (command === 'TaskCancelled' || command === 'Cancelled') openBatchControl(command)
+}
+
+function openBatchControl(kind: ProductionBatchControlKind) {
+  const current = batchControlRelease.value, context = batchControlContext.value
+  if (!current || !context || pending.value || !batchControlKinds.value.has(kind)) return
+  batchControlEdit.value = { initialKind: kind, lineIds: checkedLines.value.map(line => line.id), record: current, context, token: props.token }
+}
+
+async function batchControlUpdated(updated: ProductionReleaseRecord) {
+  const edit = batchControlEdit.value
+  batchControlEdit.value = undefined
+  if (!edit || edit.token !== props.token || updated.state.releasePackageId !== selectedReleaseId.value) return
+  record.value = updated
+  checkedLineIds.value = []
+  ElMessage.success('批量流程操作已完成')
+  await refresh(updated.state.releasePackageId)
+}
+
+async function refreshBatchControl() {
+  batchControlEdit.value = undefined
+  await loadRelease(selectedReleaseId.value)
+}
 const allVisibleChecked = computed(() => visibleLines.value.length > 0
   && visibleLines.value.every(line => checkedLineIds.value.includes(line.id)))
 const someVisibleChecked = computed(() => !allVisibleChecked.value
@@ -377,10 +465,11 @@ async function scheduleBatchCompleted(count: number) {
   await refresh()
 }
 function showLineDrawing(line: ProductionLine | undefined, action: 'preview' | 'download', source = state.value) {
-  if (canReadDrawings.value && line && source) drawingContext.value = { state: source, line, action }
+  if (line && source && (action === 'preview' ? canPreviewDrawing(line) : canDownloadDrawings.value))
+    drawingContext.value = { state: source, line, action }
 }
 async function downloadCheckedDrawings(format: 'Pdf' | 'Step' | 'Bom' | 'Package') {
-  if (!canReadDrawings.value || !state.value || (format !== 'Package' && !checkedDrawingLines.value.length) || downloading.value) return
+  if (!canDownloadDrawings.value || !state.value || (format !== 'Package' && !checkedDrawingLines.value.length) || downloading.value) return
   const snapshot = state.value, lines = [...checkedDrawingLines.value], token = props.token
   downloading.value = true; downloadStatus.value = format === 'Package' ? '正在读取本包正式图纸…' : '正在核对所选物料的正式图纸…'; error.value = ''
   try {
@@ -447,16 +536,25 @@ async function allocationUpdated(updated: ProductionReleaseRecord) {
   await refresh()
 }
 
+async function trackingSupplierChoices(id: string) {
+  try { return await readProductionStatusSupplierChoices(id, props.token, tab.value === 'external') }
+  catch (cause) {
+    if (cause instanceof PdmApiError && cause.status === 403) return null
+    throw cause
+  }
+}
+
 async function loadRelease(id: string) {
   const current = ++generation
   selectedReleaseId.value = id
   record.value = null
-  if (!id) return
+  if (!id || !canViewProductionTab(tab.value, can) || !isProductionStatusTab(tab.value)) return
+  const trackingView = tab.value === 'external' || tab.value === 'tracking'
   try {
-    const [value, choices] = await Promise.all([readProductionTrackingRelease(id, props.token),
-      tab.value === 'external' || tab.value === 'tracking' ? readProductionTrackingSupplierChoices(id, props.token) : Promise.resolve(null)])
+    const [value, choices] = await Promise.all([readProductionStatusRelease(id, props.token, tab.value === 'schedule', tab.value === 'external'),
+      trackingView ? trackingSupplierChoices(id) : Promise.resolve(null)])
     if (current !== generation) return
-    if (choices) externalSuppliers.value = choices
+    if (trackingView) externalSuppliers.value = choices ?? { companyId: value.state.companyId, suppliers: [], categories: [] }
     record.value = value
     if (!value.state.lines.some(item => item.id === selectedLineId.value)) selectedLineId.value = ''
     if (!value.state.lots.some(item => item.id === selectedLotId.value && item.lineId === selectedLineId.value))
@@ -464,15 +562,20 @@ async function loadRelease(id: string) {
     error.value = ''
   } catch (cause) { if (current === generation) reportError(cause instanceof Error ? cause.message : '') }
 }
-async function refresh() {
-  if (!props.token || !availableTabs.value.includes(tab.value)) return
+async function refresh(keepReleaseId?: string) {
+  if (!props.token || !availableTabs.value.includes(tab.value) ||
+      (!isProductionStatusTab(tab.value) && tab.value !== 'capacity' && !(tab.value === 'execution' && executionStatusOnly.value))) return
   invalidateProjectAttention(props.token)
   const current = ++refreshGeneration, activeTab = tab.value
   pending.value = true
   error.value = ''
   try {
     if (activeTab === 'capacity') { await loadCapacity(); return }
-    if (activeTab === 'suppliers' || activeTab === 'drawings') return
+    if (activeTab === 'execution') {
+      const values = await listProductionTrackingProjects(props.token, false, false, true)
+      if (current === refreshGeneration && tab.value === activeTab) projects.value = values
+      return
+    }
     const values = activeTab === 'external' ? await listProductionTrackingProjects(props.token, false, true) : await listProductionTrackingProjects(props.token, activeTab === 'schedule')
     if (current !== refreshGeneration || tab.value !== activeTab) return
     projects.value = values
@@ -482,7 +585,7 @@ async function refresh() {
       const ids = [...new Set(values.flatMap(project => project.packages.map(item => item.releasePackageId)))]
       for (let index = 0; index < ids.length; index += 4) {
         const group = await Promise.all(ids.slice(index, index + 4).map(async id => {
-          const [record, suppliers] = await Promise.all([readProductionTrackingRelease(id, props.token), activeTab === 'schedule' ? Promise.resolve(null) : readProductionTrackingSupplierChoices(id, props.token)])
+          const [record, suppliers] = await Promise.all([readProductionStatusRelease(id, props.token, activeTab === 'schedule', activeTab === 'external'), activeTab === 'schedule' ? Promise.resolve(null) : trackingSupplierChoices(id)])
           return { record, suppliers }
         }))
         if (current !== refreshGeneration || !allCategories.value) return
@@ -501,14 +604,15 @@ async function refresh() {
     const first = firstVisible ?? [...packages].sort(comparePublished)[0]
     const selection = packages.find(item => item.releasePackageId === selectedReleaseId.value) ?? first
     selectedProjectId.value = selection?.projectId ?? ''
-    await loadRelease(selection?.releasePackageId ?? '')
+    const id = selection?.releasePackageId ?? ''
+    if (id !== keepReleaseId || record.value?.state.releasePackageId !== id) await loadRelease(id)
     if (activeTab === 'schedule') await loadCapacity()
   } catch (cause) { if (current === refreshGeneration && tab.value === activeTab) reportError(cause instanceof Error ? cause.message : '') }
   finally { if (current === refreshGeneration) pending.value = false }
 }
 let attentionLoading = false
 async function refreshAttention() {
-  if (!props.token || pending.value || attentionLoading || document.visibilityState === 'hidden' || !['tracking','external','schedule','execution'].includes(tab.value)) return
+  if (!props.token || pending.value || attentionLoading || document.visibilityState === 'hidden' || !isProductionStatusTab(tab.value) || !availableTabs.value.includes(tab.value)) return
   if (workbenchRoot.value?.closest<HTMLElement>('[data-navigation-page]')?.style.display === 'none') return
   const current = refreshGeneration, activeTab = tab.value, token = props.token
   attentionLoading = true
@@ -552,7 +656,7 @@ watch(tab, value => {
   if (!availableTabs.value.includes(value)) { tab.value = availableTabs.value[0] ?? ''; return }
   if (value === 'execution' || value === 'external') { selectedLineId.value = ''; selectedLotId.value = '' }
   if (value === 'capacity') void loadCapacity()
-  else if (value === 'schedule' || value === 'external' || value === 'tracking' || value === 'execution') { projects.value = []; statusFilter.value = ''; void refresh() }
+  else if (isProductionStatusTab(value) || value === 'execution' && executionStatusOnly.value) { projects.value = []; statusFilter.value = ''; void refresh() }
 })
 watch(selectedLineId, id => {
   if (id && record.value?.state.releasePackageId === selectedReleaseId.value) rememberedLines.set(selectedReleaseId.value, id)
@@ -703,7 +807,7 @@ function saveSchedule() {
     .then(() => { if (!error.value) { scheduleRequestId.value = productionRequestId(); scheduleReason.value = '' } })
 }
 async function openLotCard(lot: ProductionLot) {
-  if (!state.value) return
+  if (!canPrintLotCards.value || !state.value) return
   error.value = ''
   try {
     const blob = await readProductionLotQr(state.value.releasePackageId, lot.id, props.token)
@@ -752,13 +856,16 @@ function printLotCard() {
       <button v-if="availableTabs.includes('drawings')" type="button" :aria-current="tab === 'drawings' ? 'page' : undefined" @click="tab = 'drawings'">图纸资料</button>
       <button v-if="availableTabs.includes('suppliers')" type="button" :aria-current="tab === 'suppliers' ? 'page' : undefined" @click="tab = 'suppliers'">供应商库</button>
     </nav>
-    <template v-if="tab === 'tracking' || tab === 'external' || tab === 'schedule'">
+    <template v-if="isProductionStatusTab(tab)">
       <div class="production-workbench__grid" :class="{ 'production-workbench__grid--schedule': tab === 'schedule' }">
         <aside class="production-workbench__tree pdm-panel" aria-label="项目与发布包">
-          <div class="production-workbench__toolbar">
-            <select v-model="statusFilter" aria-label="筛选生产状态"><option value="">全部状态</option><option v-for="name in productionStatusFilters" :key="name" :value="name">{{ name }}</option></select>
-            <label><input v-model="includeComplete" type="checkbox">已完结</label>
-            <button type="button" class="pdm-secondary-action" :disabled="pending" @click="refresh">刷新</button>
+          <div class="production-workbench__toolbar" :class="{ 'production-workbench__toolbar--tracking': tab === 'tracking' }">
+            <select v-model="statusFilter" aria-label="筛选生产状态">
+              <option value="">全部状态</option>
+              <option v-for="name in tab === 'tracking' ? productionTrackingStatusFilters : productionStatusFilters" :key="name" :value="name">{{ name }}</option>
+            </select>
+            <label v-if="tab !== 'tracking'"><input v-model="includeComplete" type="checkbox">已完结</label>
+            <button type="button" class="pdm-secondary-action" :disabled="pending" @click="refresh()">刷新</button>
           </div>
           <div class="production-workbench__tree-search">
             <SearchField><input v-model="projectSearch" type="search" placeholder="项目号、名称或发布包" aria-label="搜索生产发布包"></SearchField>
@@ -780,13 +887,13 @@ function printLotCard() {
             <button v-for="item in packages" :key="item.releasePackageId" type="button" class="production-workbench__package" :class="{ selected: selectedReleaseId === item.releasePackageId, 'is-release-attention': Boolean(packageAttention(item)) }" :data-release-attention="packageAttention(item) || undefined" :title="packageWarnings(item).join('；') || attentionTitle(packageAttention(item))" @click="chooseRelease(item.projectId, item.releasePackageId, $event)">
               <ReleaseAttentionBorder v-if="packageAttention(item)" :tone="packageAttention(item) as 'error' | 'new'" />
               <span class="production-workbench__package-content">
-                <span class="production-workbench__package-number production-workbench__package-heading" :title="item.packageNumber">
-                  <strong v-if="packageOrder === 'published'">{{ item.projectCode }}</strong>
-                  <span class="production-workbench__package-drawing-count">{{ item.drawingDocumentCount == null ? '—' : item.drawingDocumentCount + ' 张图纸' }}</span>
+                <span class="production-workbench__package-heading" :title="item.packageNumber">
+                  <span class="production-workbench__package-number"><strong v-if="packageOrder === 'published'">{{ item.projectCode }}</strong>{{ packageOrder === 'published' ? ' · ' : '' }}{{ item.packageNumber }}</span>
+                  <small v-if="item.drawingDocumentCount != null" class="production-workbench__package-drawing-count">{{ item.drawingDocumentCount }} 张图纸</small>
                 </span>
-                <span class="production-workbench__package-status"><em :data-production-status="item.status" :title="item.status">{{ item.status }}</em><small v-if="item.urgentLines" class="production-workbench__package-alerts"><b>紧急 {{ item.urgentLines }} 项</b></small>
+                <span class="production-workbench__package-status"><em :class="{ 'is-awaiting-receipt': item.status === '待生产接图' }" :data-production-status="item.status" :title="item.status">{{ item.status }}</em><small v-if="item.urgentLines" class="production-workbench__package-alerts"><b>紧急 {{ item.urgentLines }} 项</b></small>
                   <span v-if="item.atRiskLines || (item.hasUnscheduledProduction && item.status !== '待排产')" class="production-workbench__package-schedule" :class="{ 'is-at-risk': item.atRiskLines > 0 }" :title="item.atRiskLines ? '交期风险 ' + item.atRiskLines + ' 项' : undefined">
-                    <span v-if="item.hasUnscheduledProduction && item.status !== '待排产'">未排产</span>
+                    <span v-if="item.hasUnscheduledProduction && item.status !== '待排产'" class="production-workbench__package-unscheduled">未排产</span>
                     <span v-else>风险</span>
                   </span>
                 </span>
@@ -831,8 +938,8 @@ function printLotCard() {
               <button v-if="tab === 'external'" type="button" class="pdm-secondary-action" @click="resetExternalFilters">重置筛选</button>
               <template v-if="!allCategories">
               <button type="button" class="pdm-secondary-action" :disabled="!checkedLines.length || pending" @click="checkedLineIds = []">清空选择</button>
-              <template v-if="canReadDrawings && state.scope !== 'Nameplate'"><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Pdf')">批量下载 PDF</button><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Step')">批量下载 STEP</button></template>
-              <template v-if="tab === 'tracking' && canReadDrawings && state.scope !== 'Nameplate'"><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Bom')">批量下载 BOM</button><button type="button" class="pdm-secondary-action" :disabled="pending || downloading" :aria-busy="downloading" title="同时下载本包 STEP、PDF 和 BOM，不受勾选及列表筛选影响" @click="downloadCheckedDrawings('Package')">下载本包</button></template>
+              <template v-if="canDownloadDrawings && state.scope !== 'Nameplate'"><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Pdf')">批量下载 PDF</button><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Step')">批量下载 STEP</button></template>
+              <template v-if="tab === 'tracking' && canDownloadDrawings && state.scope !== 'Nameplate'"><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Bom')">批量下载 BOM</button><button type="button" class="pdm-secondary-action" :disabled="pending || downloading" :aria-busy="downloading" title="同时下载本包 STEP、PDF 和 BOM，不受勾选及列表筛选影响" @click="downloadCheckedDrawings('Package')">下载本包</button></template>
               <button v-if="tab === 'tracking' && canAdjustDelivery" type="button" class="pdm-secondary-action" :disabled="!checkedLines.length || pending" @click="batchMode = 'delivery'">批量调整</button>
               <button v-if="tab === 'tracking' && canAssign" type="button" class="pdm-secondary-action" :disabled="!checkedLines.length || pending || !state.receivedAt" @click="batchMode = 'assign'">批量分配</button>
               </template>
@@ -848,7 +955,7 @@ function printLotCard() {
                 <td :title="line.material || ''">{{ line.material || '—' }}</td><td :title="line.surfaceTreatment || ''">{{ line.surfaceTreatment || '—' }}</td><td :title="line.heatTreatment || ''">{{ line.heatTreatment || '—' }}</td>
                 <td>{{ lineMetric(line, 'Pass', source) }} / {{ line.requiredQuantity }}</td><td>{{ lineMetric(line, 'Issue', source) }}</td><td><button v-if="lineState(source, line) === '变更待处理'" type="button" class="production-workbench__revision-link" :aria-label="`处理图纸变更 ${line.drawingNumber}`" title="点击查看冻结原因并处理变更" @click.stop="allCategories ? openOverviewLine(source, line).then(() => openLineRevision(line)) : openLineRevision(line)">变更待处理</button><template v-else>{{ lineState(source, line) }}</template></td>
                 <td :title="dateLabel(line.requiredOn)">{{ dateLabel(line.requiredOn) }}</td><td :class="{ 'production-workbench__late-date': isLateDate(lineForecastOn(line, source), line.requiredOn) }">{{ dateLabel(lineForecastOn(line, source)) }}</td>
-                <td class="production-workbench__drawing-links" @click.stop><div class="pdm-drawing-actions"><button type="button" :aria-label="line.nameplateContent ? `查看铭牌内容 ${line.drawingNumber}` : `预览图纸 ${line.drawingNumber}`" :disabled="!canReadDrawings" :title="canReadDrawings ? undefined : '需要查看项目内容权限'" @click="showLineDrawing(line, 'preview', source)">{{ line.nameplateContent ? '铭牌内容' : '预览' }}</button><button v-if="!line.nameplateContent" type="button" :aria-label="`下载图纸 ${line.drawingNumber}`" :disabled="!canReadDrawings" :title="canReadDrawings ? undefined : '需要查看项目内容权限'" @click="showLineDrawing(line, 'download', source)">下载</button></div></td>
+                <td class="production-workbench__drawing-links" @click.stop><div class="pdm-drawing-actions"><button type="button" :aria-label="line.nameplateContent ? `查看铭牌内容 ${line.drawingNumber}` : `预览图纸 ${line.drawingNumber}`" :disabled="!canPreviewDrawing(line)" :title="canPreviewDrawing(line) ? undefined : drawingAccessHint" @click="showLineDrawing(line, 'preview', source)">{{ line.nameplateContent ? '铭牌内容' : '预览' }}</button><button v-if="!line.nameplateContent" type="button" :aria-label="`下载图纸 ${line.drawingNumber}`" :disabled="!canDownloadDrawings" :title="canDownloadDrawings ? undefined : drawingAccessHint" @click="showLineDrawing(line, 'download', source)">下载</button></div></td>
               </tr></tbody>
             </table><p v-if="!visibleLines.length" class="production-workbench__empty">当前筛选下没有物料</p></div>
             <footer><span>{{ allCategories ? `全部发布包 ${lineRows.length} 项；点击物料进入所属发布包办理。` : `本次发布 ${state.lines.length} 项；点击物料查看批次、质量记录和领料进度。` }}</span><nav aria-label="物料分页"><button type="button" :disabled="linePage <= 1" @click="linePage--">上一页</button><span>{{ linePage }}／{{ linePageCount }}</span><button type="button" :disabled="linePage >= linePageCount" @click="linePage++">下一页</button></nav></footer>
@@ -856,14 +963,48 @@ function printLotCard() {
         </main>
         <aside class="production-workbench__right" aria-label="生产详细状态与发布包汇总">
           <section class="pdm-panel production-workbench__detail">
-            <template v-if="selectedLine && state"><div class="production-workbench__detail-heading"><div><header><h2>{{ tab === 'external' ? '外协物料 · 详细状态' : '选中物料 · 详细状态' }}</h2><span class="production-workbench__priority" :class="priorityClass(selectedLine.priority)">{{ productionPriority(selectedLine.priority) }}</span></header><h3 v-stocked-material="selectedLine.materialCode">{{ selectedLine.name }}</h3><p>{{ selectedLine.drawingNumber }} · {{ selectedLine.displayRevision || selectedLine.revision || '无版次' }} · {{ lineState(state, selectedLine) }}</p></div><ProductionDrawingQr v-if="canReadDrawings" :token="token" :state="state" :line="selectedLine" /></div><dl><dt>需求数量</dt><dd>{{ selectedLine.requiredQuantity }} {{ u9UnitName(selectedLine.unit) }}</dd><dt>质检合格</dt><dd>{{ lineMetric(selectedLine, 'Pass') }} {{ u9UnitName(selectedLine.unit) }}</dd><dt>已领用</dt><dd>{{ lineMetric(selectedLine, 'Issue') }} {{ u9UnitName(selectedLine.unit) }}</dd><dt>需求日期</dt><dd>{{ dateLabel(selectedLine.requiredOn) }}</dd><dt>材质</dt><dd>{{ selectedLine.material || '—' }}</dd><dt>表面处理</dt><dd>{{ selectedLine.surfaceTreatment || '—' }}</dd><dt>热处理</dt><dd>{{ selectedLine.heatTreatment || '—' }}</dd></dl>
+            <section v-if="batchControlRelease" class="production-workbench__batch-control" aria-label="批量流程操作">
+              <div class="production-workbench__batch-control-actions">
+                <button v-for="action in batchControlButtons" :key="action.kind" type="button"
+                  class="pdm-secondary-action production-workbench__batch-control-button"
+                  :class="{ 'pdm-danger-action': action.kind === 'Pause' }"
+                  :data-pdm-primary="action.kind === 'Resume' ? true : undefined"
+                  :disabled="pending || !batchControlKinds.has(action.kind)"
+                  @click="openBatchControl(action.kind)">{{ action.label }}</button>
+                <ElDropdown trigger="click" placement="bottom-end" :disabled="batchCancellationDisabled" @command="openBatchCancellation">
+                  <button type="button" class="pdm-secondary-action pdm-danger-action production-workbench__batch-control-button"
+                    :disabled="batchCancellationDisabled">取消<ChevronDown :size="12" aria-hidden="true" /></button>
+                  <template #dropdown>
+                    <ElDropdownMenu>
+                      <ElDropdownItem v-for="action in batchCancellationActions" :key="action.kind" :command="action.kind"
+                        :disabled="pending || !batchControlKinds.has(action.kind)">{{ action.label }}</ElDropdownItem>
+                    </ElDropdownMenu>
+                  </template>
+                </ElDropdown>
+              </div>
+              <p v-if="batchControlLoading" role="status">正在核对批次和权限…</p>
+              <div v-else-if="batchControlError" role="status">
+                <p>{{ batchControlError }}</p>
+                <button type="button" class="pdm-secondary-action" :disabled="pending" @click="batchControlRetry++">重试</button>
+              </div>
+              <template v-else-if="checkedLines.length">
+                <p v-if="batchControlContext && !batchControlContext.canControl" role="status">
+                  当前项目的流程控制尚未授权。请在「权限中心 → 制造中心 → 发布跟踪」核对「暂停、恢复与取消生产」及其适用范围。
+                </p>
+                <template v-else>
+                  <p v-if="!batchControlKinds.size" role="status">所选物料暂无可办理的生产批次或数量。</p>
+                  <p v-if="batchControlContext?.controlCancellationHint" role="status">{{ batchControlContext.controlCancellationHint }}</p>
+                </template>
+              </template>
+            </section>
+            <template v-if="selectedLine && state"><div class="production-workbench__detail-heading"><div><header><h2>{{ tab === 'external' ? '外协物料 · 详细状态' : '选中物料 · 详细状态' }}</h2><span class="production-workbench__priority" :class="priorityClass(selectedLine.priority)">{{ productionPriority(selectedLine.priority) }}</span></header><h3 v-stocked-material="selectedLine.materialCode">{{ selectedLine.name }}</h3><p>{{ selectedLine.drawingNumber }} · {{ selectedLine.displayRevision || selectedLine.revision || '无版次' }} · {{ lineState(state, selectedLine) }}</p></div><ProductionDrawingQr v-if="canReadDrawings" :token="token" :state="state" :line="selectedLine" /></div><dl><dt>当前需求</dt><dd :title="`发布时需求 ${selectedLine.requiredQuantity} ${u9UnitName(selectedLine.unit)}`">{{ effectiveDemand(state, selectedLine) }} {{ u9UnitName(selectedLine.unit) }}</dd><dt>质检合格</dt><dd>{{ lineMetric(selectedLine, 'Pass') }} {{ u9UnitName(selectedLine.unit) }}</dd><dt>已领用</dt><dd>{{ lineMetric(selectedLine, 'Issue') }} {{ u9UnitName(selectedLine.unit) }}</dd><dt>需求日期</dt><dd>{{ dateLabel(selectedLine.requiredOn) }}</dd><dt>材质</dt><dd>{{ selectedLine.material || '—' }}</dd><dt>表面处理</dt><dd>{{ selectedLine.surfaceTreatment || '—' }}</dd><dt>热处理</dt><dd>{{ selectedLine.heatTreatment || '—' }}</dd></dl>
               <details v-if="tab === 'tracking' && canAdjustDelivery" class="production-workbench__operation"><summary>调整紧急程度／需求日期</summary><label>紧急程度<select v-model="deliveryPriority"><option value="Normal">普通</option><option value="Priority">加急</option><option value="Urgent">紧急</option></select></label><label>需求日期<input v-model="deliveryRequiredOn" type="date"></label><label>调整原因<input v-model="deliveryReason" placeholder="填写协调原因"></label><button type="button" class="pdm-secondary-action" :disabled="pending" @click="saveDelivery">保存调整</button></details>
               <h4>生产批次</h4><div class="production-workbench__lots"><button v-for="lot in lineLots" :key="lot.id" type="button" :class="{ selected: selectedLotId === lot.id }" @click="selectedLotId = lot.id"><strong>{{ routeLabel(lot.route) }} · {{ lot.quantity }} {{ u9UnitName(selectedLine.unit) }}</strong><small>{{ lot.route === 'External' ? lot.supplier : displayUserName(lot.assignee, '待排产') }} · 预计 {{ dateLabel(lot.promisedOn) }}</small></button><p v-if="!lineLots.length">供应链尚未分配生产批次</p></div>
               <dl v-if="tab === 'external' && selectedLot?.route === 'External'" aria-label="外协批次信息"><dt>供应商</dt><dd>{{ selectedLot.supplier || '—' }}</dd><dt>外协批次数量</dt><dd>{{ selectedLot.quantity }}</dd><dt>负责人</dt><dd><PersonName :name="displayUserName(selectedLot.assignee)" /></dd><dt>承诺交期</dt><dd :class="{ 'production-workbench__late-date': isLateDate(selectedLot.promisedOn, selectedLine.requiredOn) }">{{ dateLabel(selectedLot.promisedOn) }}</dd><dt>外协已交货</dt><dd>{{ movementTotal(state, selectedLot.id, 'ExternalDelivered') }}</dd></dl>
               <template v-if="tab === 'tracking' && canAssign && state.receivedAt && (selectedLot || checkedLines.length)"><button type="button" class="pdm-secondary-action production-workbench__allocation-edit" :disabled="pending || !checkedLines.length && Boolean(allocationBlocked)" :title="!checkedLines.length && allocationBlocked || undefined" @click="checkedLines.length ? batchMode = 'assign' : showAllocationEdit = true">{{ checkedLines.length ? '批量修改所选分配' : '修改选中批次分配' }}</button><small v-if="!checkedLines.length && allocationBlocked" class="production-workbench__allocation-blocked">{{ allocationBlocked }}</small></template>
               <template v-if="tab === 'tracking' && canAssign && state.receivedAt"><details class="production-workbench__operation"><summary>新增分配自制／外协</summary><p>未分配数量 {{ unassigned }}；已有批次请使用“修改选中批次分配”。</p><label>方式<select v-model="assignRoute"><option value="Self">自制</option><option value="External">外协</option></select></label><label>本次数量<input v-quantity v-model.number="assignQuantity" type="number" min="0.001" step="any"></label><ProductionSupplierPicker v-if="assignRoute === 'External'" v-model="assignSupplierId" :token="token" :disabled="pending" @selected="assignSupplier = $event?.name ?? ''" /><label>负责人<input v-model="assignAssignee" placeholder="填写负责人"></label><label>承诺日期<input v-model="assignPromisedOn" type="date"></label><button type="button" class="pdm-primary-action" :disabled="pending || unassigned <= 0" @click="assign">确认新增分配</button></details></template>
-              <template v-if="selectedLot"><ProductionRevisionDisposition v-if="selectedLot.frozen" ref="revisionPanel" :key="selectedLot.id" :state="state" :lot="selectedLot" :unit="selectedLine.unit" :can-resolve="canAssign || canSchedule && selectedLot.route === 'Self'" :pending="pending" @resolve="resolveRevision" /><details v-if="canAssign && selectedLot.route === 'External'" class="production-workbench__operation"><summary>更新外协承诺交期</summary><label>承诺日期<input v-model="promiseOn" type="date"></label><label>调整原因<input v-model="promiseReason" placeholder="填写供应商反馈或调整原因"></label><button type="button" class="pdm-secondary-action" :disabled="pending" @click="savePromise">保存承诺日期</button></details><details v-if="tab === 'tracking'" class="production-workbench__operation"><summary>登记本次流转／操作记录</summary><ProductionOperationPanel v-if="record" :token="token" :username="username" :record="record" :line-id="selectedLine.id" @updated="record = $event" /></details><details v-else class="production-workbench__operation"><summary>完整外协流转记录</summary><ol class="production-workbench__events"><li v-for="item in state.movements.filter(item => item.lotId === selectedLot?.id).slice().reverse()" :key="item.id"><time>{{ new Date(item.occurredAt).toLocaleString('zh-CN', { hour12: false }) }}</time><span>{{ item.operationName || movementLabels[item.kind] || '流程办理' }} {{ item.quantity }} · <PersonName :name="item.actorName || displayUserName(item.actor)" /></span><small v-if="item.workstationName">{{ item.workstationName }}</small><small v-if="item.fromStage || item.toStage">{{ item.fromStage }} → {{ item.toStage }}</small><small v-if="item.note">{{ item.note }}</small></li></ol><p v-if="!state.movements.some(item => item.lotId === selectedLot?.id)">暂无流转记录</p></details><button v-if="canSchedule && selectedLot.route === 'Self' && !selectedLot.frozen" type="button" class="pdm-secondary-action" @click="chooseScheduleLot(selectedLot)">安排自制生产</button></template>
-              <button v-if="selectedLot" type="button" class="pdm-secondary-action" @click="openLotCard(selectedLot)">查看／打印批次流转卡</button>
+              <template v-if="selectedLot"><ProductionRevisionDisposition v-if="selectedLot.frozen" ref="revisionPanel" :key="selectedLot.id" :state="state" :lot="selectedLot" :unit="selectedLine.unit" :can-resolve="canAssign || canSchedule && selectedLot.route === 'Self'" :pending="pending" @resolve="resolveRevision" /><details v-if="canAssign && selectedLot.route === 'External'" class="production-workbench__operation"><summary>更新外协承诺交期</summary><label>承诺日期<input v-model="promiseOn" type="date"></label><label>调整原因<input v-model="promiseReason" placeholder="填写供应商反馈或调整原因"></label><button type="button" class="pdm-secondary-action" :disabled="pending" @click="savePromise">保存承诺日期</button></details><details v-if="tab === 'tracking' && canUseTrackingOperations" class="production-workbench__operation"><summary>登记本次流转／操作记录</summary><ProductionOperationPanel v-if="record" :token="token" :username="username" :record="record" :line-id="selectedLine.id" @updated="record = $event" /></details><details v-else class="production-workbench__operation"><summary>{{ tab === 'external' ? '完整外协流转记录' : '完整流转记录' }}</summary><ol class="production-workbench__events"><li v-for="item in state.movements.filter(item => item.lotId === selectedLot?.id).slice().reverse()" :key="item.id"><time>{{ new Date(item.occurredAt).toLocaleString('zh-CN', { hour12: false }) }}</time><span>{{ item.operationName || movementLabels[item.kind] || '流程办理' }} {{ item.quantity }} · <PersonName :name="item.actorName || displayUserName(item.actor)" /></span><small v-if="item.workstationName">{{ item.workstationName }}</small><small v-if="item.fromStage || item.toStage">{{ item.fromStage }} → {{ item.toStage }}</small><small v-if="item.note">{{ item.note }}</small></li></ol><p v-if="!state.movements.some(item => item.lotId === selectedLot?.id)">暂无流转记录</p></details><button v-if="canSchedule && selectedLot.route === 'Self' && !selectedLot.frozen" type="button" class="pdm-secondary-action" @click="chooseScheduleLot(selectedLot)">安排自制生产</button></template>
+              <button v-if="canPrintLotCards && selectedLot" type="button" class="pdm-secondary-action" @click="openLotCard(selectedLot)">查看／打印批次流转卡</button>
               <h4>最近记录</h4><ol class="production-workbench__events"><li v-for="item in recentMovements" :key="item.id"><time>{{ item.occurredAt.slice(5, 16).replace('T', ' ') }}</time><span>{{ item.operationName || movementLabels[item.kind] || '流程办理' }} {{ item.quantity }} · <PersonName :name="displayUserName(item.actor)" /></span><small v-if="item.kind === 'AllocationChanged'">{{ item.note }}</small></li><li v-if="!recentMovements.length">暂无流转记录</li></ol>
             </template><p v-else class="production-workbench__empty">点击物料查看详细状态</p>
           </section>
@@ -890,7 +1031,7 @@ function printLotCard() {
                 <label class="production-workbench__quick-filter"><input v-model="currentOnlyOpen" type="checkbox">仅未完工</label>
                 <span v-if="allCategories">筛选 {{ visibleScheduleLots.length }} 个批次</span><span v-else>已选 {{ checkedSelfLots.length }} 个批次</span>
                 <button type="button" class="pdm-secondary-action" @click="resetSelfFilters">重置筛选</button>
-                <template v-if="!allCategories"><button type="button" class="pdm-secondary-action" :disabled="!checkedSelfLots.length" @click="checkedScheduleIds = []">清空选择</button><template v-if="canReadDrawings && state.scope !== 'Nameplate'"><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Pdf')">批量下载 PDF</button><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Step')">批量下载 STEP</button></template><button v-if="canSchedule" type="button" class="pdm-secondary-action" :disabled="!checkedScheduleLots.length || checkedScheduleLots.length !== checkedSelfLots.length || pending" :title="checkedScheduleLots.length !== checkedSelfLots.length ? '所选批次包含尚未签收或已冻结的批次，请调整勾选后排程' : undefined" @click="showScheduleBatch = true">批量排程</button></template>
+                <template v-if="!allCategories"><button type="button" class="pdm-secondary-action" :disabled="!checkedSelfLots.length" @click="checkedScheduleIds = []">清空选择</button><template v-if="canDownloadDrawings && state.scope !== 'Nameplate'"><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Pdf')">批量下载 PDF</button><button type="button" class="pdm-secondary-action" :disabled="!checkedDrawingLines.length || pending || downloading" :aria-busy="downloading" @click="downloadCheckedDrawings('Step')">批量下载 STEP</button></template><button v-if="canSchedule" type="button" class="pdm-secondary-action" :disabled="!checkedScheduleLots.length || checkedScheduleLots.length !== checkedSelfLots.length || pending" :title="checkedScheduleLots.length !== checkedSelfLots.length ? '所选批次包含尚未签收或已冻结的批次，请调整勾选后排程' : undefined" @click="showScheduleBatch = true">批量排程</button></template>
               </div>
               <p v-if="downloadStatus" class="production-workbench__download-status" role="status">{{ downloadStatus }}</p>
               <div class="production-workbench__table-wrap production-workbench__trace-table"><table class="pdm-fit-columns" data-pdm-min-width="680">
@@ -901,7 +1042,7 @@ function printLotCard() {
                   <td><span class="production-workbench__priority" :class="priorityClass(lot.line?.priority ?? 'Normal')">{{ productionPriority(lot.line?.priority ?? 'Normal') }}</span></td>
                   <td :title="`${lot.line?.drawingNumber || '未填写型号'} · ${lot.line?.name} · 物料编码：${lot.line?.materialCode || '—'}${allCategories ? ` · ${lot.source.projectCode} · ${lot.source.projectName} · ${lot.source.packageNumber}` : ''}`"><button type="button" v-stocked-material="lot.line?.materialCode" class="production-workbench__schedule-select" :aria-label="`选择排程批次 ${lot.line?.drawingNumber} ${lot.id}`" :aria-pressed="!allCategories && selectedLotId === lot.id" @click.stop="allCategories ? openOverviewLot(lot.source, lot) : chooseScheduleLot(lot)">{{ lot.line?.drawingNumber || '—' }}</button><small v-stocked-material="lot.line?.materialCode">{{ lot.line?.name }}</small><small v-if="allCategories">{{ lot.source.projectCode }} · {{ lot.source.packageNumber }}</small></td>
                   <td>{{ lot.line?.displayRevision || lot.line?.revision || '—' }}</td><td :title="lot.line?.material || ''">{{ lot.line?.material || '—' }}</td><td :title="lot.line?.surfaceTreatment || ''">{{ lot.line?.surfaceTreatment || '—' }}</td><td :title="lot.line?.heatTreatment || ''">{{ lot.line?.heatTreatment || '—' }}</td><td>{{ lot.line ? lineMetric(lot.line, 'Pass', lot.source) : 0 }} / {{ lot.line?.requiredQuantity ?? 0 }}</td><td>{{ lot.line ? lineMetric(lot.line, 'Issue', lot.source) : 0 }}</td><td><button v-if="lot.frozen" type="button" class="production-workbench__revision-link" :aria-label="`处理图纸变更 ${lot.line?.drawingNumber} ${lot.id}`" title="点击在右侧处理变更" @click.stop="allCategories ? openOverviewLot(lot.source, lot).then(() => openRevision(lot)) : openRevision(lot)">变更待处理</button><template v-else>{{ lotStage(lot.source, lot) }}</template></td><td :title="dateLabel(lot.line?.requiredOn)">{{ dateLabel(lot.line?.requiredOn) }}</td><td :class="{ 'production-workbench__late-date': isLateDate(lot.promisedOn, lot.line?.requiredOn) }">{{ dateLabel(lot.promisedOn) }}</td>
-                  <td class="production-workbench__drawing-links" @click.stop><div class="pdm-drawing-actions"><button type="button" :aria-label="lot.line?.nameplateContent ? `查看铭牌内容 ${lot.line.drawingNumber}` : `预览图纸 ${lot.line?.drawingNumber}`" :disabled="!canReadDrawings" :title="canReadDrawings ? undefined : '需要查看项目内容权限'" @click="showLineDrawing(lot.line, 'preview', lot.source)">{{ lot.line?.nameplateContent ? '铭牌内容' : '预览' }}</button><button v-if="!lot.line?.nameplateContent" type="button" :aria-label="`下载图纸 ${lot.line?.drawingNumber}`" :disabled="!canReadDrawings" :title="canReadDrawings ? undefined : '需要查看项目内容权限'" @click="showLineDrawing(lot.line, 'download', lot.source)">下载</button></div></td>
+                  <td class="production-workbench__drawing-links" @click.stop><div class="pdm-drawing-actions"><button type="button" :aria-label="lot.line?.nameplateContent ? `查看铭牌内容 ${lot.line.drawingNumber}` : `预览图纸 ${lot.line?.drawingNumber}`" :disabled="!canPreviewDrawing(lot.line)" :title="canPreviewDrawing(lot.line) ? undefined : drawingAccessHint" @click="showLineDrawing(lot.line, 'preview', lot.source)">{{ lot.line?.nameplateContent ? '铭牌内容' : '预览' }}</button><button v-if="!lot.line?.nameplateContent" type="button" :aria-label="`下载图纸 ${lot.line?.drawingNumber}`" :disabled="!canDownloadDrawings" :title="canDownloadDrawings ? undefined : drawingAccessHint" @click="showLineDrawing(lot.line, 'download', lot.source)">下载</button></div></td>
                 </tr></tbody>
               </table><p v-if="!visibleScheduleLots.length" class="production-workbench__empty">{{ selfLots.length ? '当前筛选下没有自制批次' : '当前发布包暂无自制批次，请先由供应链分配。' }}</p></div>
               <footer><span>共 {{ visibleScheduleLots.length }} 个自制批次；{{ allCategories ? '点击批次进入所属发布包办理。' : '选择批次后在右侧安排生产。' }}</span><nav aria-label="自制批次分页"><button type="button" :disabled="schedulePage <= 1" @click="schedulePage--">上一页</button><span>{{ schedulePage }}／{{ schedulePageCount }}</span><button type="button" :disabled="schedulePage >= schedulePageCount" @click="schedulePage++">下一页</button></nav></footer>
@@ -943,9 +1084,19 @@ function printLotCard() {
         </template>
       </div>
     </template>
-    <section v-else-if="tab === 'capacity'" class="production-workbench__secondary pdm-panel"><header><h2>内部资源组产能</h2><span>计划负荷由每日可用工时及已确认排程计算。</span><button type="button" class="pdm-secondary-action production-workbench__refresh" :disabled="pending" @click="refresh">刷新</button></header><form v-if="canManageCapacity && capacity" class="production-workbench__capacity-form" @submit.prevent="saveCapacity"><label>资源组<input v-model="resourceGroup" list="production-resource-groups"><datalist id="production-resource-groups"><option v-for="name in resourceNames" :key="name" :value="name" /></datalist></label><label>日期<input v-model="availableDate" type="date" required></label><label>当天可用工时<input v-model.number="availableHours" type="number" min="0" max="1000" step="0.5"></label><button type="submit" class="pdm-primary-action" :disabled="pending">保存可用工时</button></form><div class="production-workbench__table-wrap"><table><thead><tr><th>资源组</th><th>日期</th><th>可用工时</th><th>已排工时</th><th>计划负荷</th></tr></thead><tbody><tr v-for="item in capacity?.usage ?? []" :key="`${item.resourceGroupId}-${item.date}`"><td>{{ item.resourceGroupId }}</td><td>{{ item.date }}</td><td>{{ item.availableHours }} 小时</td><td>{{ item.committedHours }} 小时</td><td :class="{ 'production-workbench__danger': item.committedHours > item.availableHours }">{{ item.availableHours > 0 ? `${progress(item.committedHours, item.availableHours)}%` : '未开放产能' }}</td></tr></tbody></table><p v-if="!capacity?.usage.length" class="production-workbench__empty">尚未维护资源组可用工时；请先由生产负责人设置。</p></div></section>
+    <section v-else-if="tab === 'capacity'" class="production-workbench__secondary pdm-panel"><header><h2>内部资源组产能</h2><span>计划负荷由每日可用工时及已确认排程计算。</span><button type="button" class="pdm-secondary-action production-workbench__refresh" :disabled="pending" @click="refresh()">刷新</button></header><form v-if="canManageCapacity && capacity" class="production-workbench__capacity-form" @submit.prevent="saveCapacity"><label>资源组<input v-model="resourceGroup" list="production-resource-groups"><datalist id="production-resource-groups"><option v-for="name in resourceNames" :key="name" :value="name" /></datalist></label><label>日期<input v-model="availableDate" type="date" required></label><label>当天可用工时<input v-model.number="availableHours" type="number" min="0" max="1000" step="0.5"></label><button type="submit" class="pdm-primary-action" :disabled="pending">保存可用工时</button></form><div class="production-workbench__table-wrap"><table><thead><tr><th>资源组</th><th>日期</th><th>可用工时</th><th>已排工时</th><th>计划负荷</th></tr></thead><tbody><tr v-for="item in capacity?.usage ?? []" :key="`${item.resourceGroupId}-${item.date}`"><td>{{ item.resourceGroupId }}</td><td>{{ item.date }}</td><td>{{ item.availableHours }} 小时</td><td>{{ item.committedHours }} 小时</td><td :class="{ 'production-workbench__danger': item.committedHours > item.availableHours }">{{ item.availableHours > 0 ? `${progress(item.committedHours, item.availableHours)}%` : '未开放产能' }}</td></tr></tbody></table><p v-if="!capacity?.usage.length" class="production-workbench__empty">尚未维护资源组可用工时；请先由生产负责人设置。</p></div></section>
     <section v-else-if="tab === 'execution'" class="production-workbench__secondary production-workbench__pda pdm-panel">
-      <div class="production-pda__stage">
+      <template v-if="executionStatusOnly">
+        <header><h2>生产执行记录</h2><button type="button" class="pdm-secondary-action" :disabled="pending" @click="refresh()">刷新</button></header>
+        <div class="production-workbench__table-wrap"><table>
+          <thead><tr><th>项目</th><th>发布包</th><th>生产状态</th><th>质检</th><th>领用</th></tr></thead>
+          <tbody><tr v-for="item in projects.flatMap(project => project.packages)" :key="item.releasePackageId">
+            <td>{{ item.projectCode }} · {{ item.projectName }}</td><td>{{ item.packageNumber }}</td><td>{{ item.status }}</td>
+            <td>{{ item.qualifiedLines }} / {{ item.totalLines }}</td><td>{{ item.issuedLines }} / {{ item.totalLines }}</td>
+          </tr></tbody>
+        </table><p v-if="!projects.length" class="production-workbench__empty">{{ pending ? "正在读取生产执行记录…" : "暂无可查看的生产执行记录" }}</p></div>
+      </template>
+      <div v-else class="production-pda__stage">
         <div class="production-pda__body" role="group" aria-label="PDA移动扫码终端">
           <div class="production-pda__scanner" aria-hidden="true"></div>
           <div class="production-pda__bezel">
@@ -963,9 +1114,11 @@ function printLotCard() {
       </div>
     </section>
     <ProductionSupplierManager v-else-if="tab === 'suppliers' && canReadSuppliers" :token="token" :can-manage="canManageSuppliers" />
-    <div v-else class="production-workbench__drawing"><ProductionDrawingCenter :token="token" :username="username" :can-manage="can('production.drawing.manage')" /></div>
-    <div v-if="cardUrl && cardLot && state" class="production-workbench__card-backdrop" role="dialog" aria-modal="true" aria-label="生产批次流转卡" @click.self="closeLotCard"><div class="production-workbench__card pdm-panel"><header><h2>生产批次流转卡</h2><button type="button" aria-label="关闭流转卡" @click="closeLotCard">×</button></header><strong>{{ state.packageNumber }} · {{ state.lines.find(line => line.id === cardLot?.lineId)?.name }}</strong><p>{{ state.projectCode }} · {{ routeLabel(cardLot.route) }} · {{ cardLot.quantity }} 件</p><img :src="cardUrl" alt="生产批次二维码"><small>扫描后定位该批次，并确认本次操作与数量。</small><div><button type="button" class="pdm-primary-action" @click="printLotCard">打印流转卡</button><button type="button" class="pdm-secondary-action" @click="closeLotCard">关闭</button></div></div></div>
+    <div v-else-if="tab === 'drawings'" class="production-workbench__drawing"><ProductionDrawingCenter :token="token" :username="username" :can-manage="can('production.drawing.manage')" :can-download="canDownloadDrawings" /></div>
+    <div v-if="canPrintLotCards && cardUrl && cardLot && state" class="production-workbench__card-backdrop" role="dialog" aria-modal="true" aria-label="生产批次流转卡" @click.self="closeLotCard"><div class="production-workbench__card pdm-panel"><header><h2>生产批次流转卡</h2><button type="button" aria-label="关闭流转卡" @click="closeLotCard">×</button></header><strong>{{ state.packageNumber }} · {{ state.lines.find(line => line.id === cardLot?.lineId)?.name }}</strong><p>{{ state.projectCode }} · {{ routeLabel(cardLot.route) }} · {{ cardLot.quantity }} 件</p><img :src="cardUrl" alt="生产批次二维码"><small>扫描后定位该批次，并确认本次操作与数量。</small><div><button type="button" class="pdm-primary-action" @click="printLotCard">打印流转卡</button><button type="button" class="pdm-secondary-action" @click="closeLotCard">关闭</button></div></div></div>
     <ProductionBatchDialog v-if="batchMode && record" :token="token" :mode="batchMode" :record="record" :lines="checkedLines" @close="batchMode = null" @updated="batchUpdated" @completed="batchCompleted" />
+    <ProductionBatchControlPanel v-if="batchControlEdit" v-bind="batchControlEdit" open
+      @close="batchControlEdit = undefined" @updated="batchControlUpdated" @refresh="refreshBatchControl" />
     <ProductionAllocationDialog v-if="showAllocationEdit && record && selectedLot && canAssign" :token="token" :record="record" :lot="selectedLot" @close="showAllocationEdit = false" @updated="allocationUpdated" />
     <ProductionScheduleBatchDialog v-if="showScheduleBatch && record" :token="token" :record="record" :lots="checkedScheduleLots" :resources="resourceNames" :date="availableDate" @close="showScheduleBatch = false" @updated="scheduleBatchUpdated" @completed="scheduleBatchCompleted" />
     <ProductionLineDrawingDialog v-if="drawingContext" :token="token" :state="drawingContext.state" :line="drawingContext.line" :action="drawingContext.action" @close="drawingContext = undefined" />
@@ -973,6 +1126,25 @@ function printLotCard() {
 </template>
 
 <style scoped>
+.production-workbench__batch-control { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--pdm-container-border, var(--pdm-border)); }
+.production-workbench__batch-control p { margin: 5px 0 0; color: var(--pdm-text-secondary); }
+.production-workbench__batch-control-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 80px));
+  gap: var(--pdm-control-gap);
+}
+@layer pdm-button-sizing {
+  :root body .production-workbench__batch-control-actions button.production-workbench__batch-control-button {
+    width: 100% !important;
+    min-width: 0 !important;
+    padding-inline: 4px !important;
+  }
+}
+@layer pdm-control-spacing {
+  :root body .production-workbench__tree > .production-workbench__toolbar.production-workbench__toolbar--tracking {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+}
 .production-workbench__project.is-release-attention,.production-workbench__package.is-release-attention{position:relative}
 .production-workbench{height:100%;min-height:0;display:flex;flex-direction:column;padding:0;box-sizing:border-box;gap:var(--pdm-container-gap);color:var(--pdm-text);background:var(--pdm-bg)}
 .production-workbench h2{font-size:14px;margin:0}.production-workbench h3{font-size:14px;margin:8px 0}.production-workbench h4{font-size:12px;margin:14px 0 7px}.production-workbench p{margin:4px 0;color:var(--pdm-muted)}

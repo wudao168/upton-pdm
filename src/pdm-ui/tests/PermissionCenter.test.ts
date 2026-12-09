@@ -2,11 +2,12 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import PermissionCenter from '../src/components/PermissionCenter.vue'
+import { ElMessage } from '../src/statusMessage'
 import * as api from '../src/authorization'
 vi.mock('../src/authorization', () => ({ getAuthorization: vi.fn(), saveAuthorization: vi.fn(), previewAuthorization: vi.fn() }))
 const fixture = (): api.AuthorizationDirectory => ({
   settings: { revision: 5, migratedAt: '', positions: [], assignments: [], templates: [{ key: 'reader', name: '项目查阅', description: '', roleCode: null, isActive: true, projectAssignable: true, grants: [{ permission: 'project.view', scopes: ['company'] }] }] },
-  permissions: [{ code: 'project.view', name: '查看项目', module: '项目', sensitive: false, scope: 'project', dependencies: [] }, { code: 'project.edit', name: '编辑项目', module: '项目', sensitive: true, scope: 'project', dependencies: ['project.view'] }],
+  permissions: [{ code: 'project.view', name: '查看项目', module: '项目', sensitive: false, scope: 'project', isReadOnly: true, dependencies: [] }, { code: 'project.edit', name: '编辑项目', module: '项目', sensitive: true, scope: 'project', dependencies: ['project.view'] }],
   scopes: { company: '授权范围内全部' }, users: [{ username: 'worker', displayName: '测试工程师', companyId: 'company', role: 'custom', isActive: true }], projects: [], departments: [], canEdit: true,
 })
 describe('统一权限中心', () => {
@@ -179,6 +180,9 @@ describe('统一权限中心', () => {
     const wrapper = mount(PermissionCenter, { props: { token: 'readonly', companyId: 'company' }, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises(); expect(wrapper.get('[aria-label="授权查看项目"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.findAll('button').find(button => button.text() === '全选')!.attributes('disabled')).toBeDefined()
+      expect(wrapper.findAll('button').find(button => button.text() === '只读全选')!.attributes('disabled')).toBeDefined()
+      expect(wrapper.findAll('button').find(button => button.text() === '清空')!.attributes('disabled')).toBeDefined()
       expect(wrapper.findAll('button').some(b => b.text() === '保存生效')).toBe(false)
       await wrapper.findAll('button').find(b => b.text() === '权限检查')!.trigger('click')
       await wrapper.get('[aria-label="人员列表"] button').trigger('click'); await flushPromises()

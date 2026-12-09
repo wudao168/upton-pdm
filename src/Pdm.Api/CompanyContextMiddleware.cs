@@ -49,6 +49,7 @@ public sealed class CompanyContextMiddleware(RequestDelegate next)
                 account.EffectiveRoleCode, company.CrossCompanyView, permissions, account.EffectiveRoleCodes) { UserDisplayName = account.DisplayName, Authorization = authorization };
             context.Features.Set(company);
             TenantContext.Set(tenant);
+        await ArchiveBatchPayloadLimit.ApplyAsync(context, repository);
             if (await AuthorizationResource.ProjectAsync(context, repository) is Guid projectId)
             {
                 var grant = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, account, authorization, context.RequestAborted);

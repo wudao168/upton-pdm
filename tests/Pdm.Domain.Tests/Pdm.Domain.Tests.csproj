@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\EditDraftJournal.cs" Link="EditDraftJournal.cs" />
+    <Compile Include="..\..\src\Pdm.SolidWorks.Addin\ManagedCadPaths.cs" Link="ManagedCadPaths.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\CheckInUploadHashes.cs" Link="CheckInUploadHashes.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\BatchPropertyNameModelAutoFillRule.cs" Link="BatchPropertyNameModelAutoFillRule.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\BatchPropertyFilterRule.cs" Link="BatchPropertyFilterRule.cs" />

@@ -57,7 +57,8 @@ describe('工时名单及完整性管理',()=>{
     const wrapper=mount(WorkHoursCompliance,{props:{view:view(),token:'t',companyId:'c',username:'',department:''},global});await flushPromises()
     const button=(text:string)=>wrapper.findAll('button').find(x=>x.text()===text)!
     await button('逐日检查').trigger('click');await flushPromises();await button('调整应填／暂停提醒').trigger('click');await flushPromises()
-    wrapper.findComponent(ElDatePicker).vm.$emit('update:modelValue',['2026-10-19','2026-10-20']);await flushPromises()
+    const dateRange=wrapper.findAllComponents(ElDatePicker).find(picker=>picker.props('type')==='daterange')!
+    dateRange.vm.$emit('update:modelValue',['2026-10-19','2026-10-20']);await flushPromises()
     await wrapper.get('[aria-label="特殊处理方式"]').setValue('mute');await wrapper.get('[aria-label="特殊处理原因"]').setValue('临时暂停')
     await wrapper.get('.wh-check-form').trigger('submit');await flushPromises()
     expect(api.setWorkHoursException).toHaveBeenCalledWith({username:'worker',from:'2026-10-19',to:'2026-10-21',kind:'mute',hours:null,reason:'临时暂停',rowVersion:3},'t')
@@ -68,7 +69,7 @@ describe('工时名单及完整性管理',()=>{
     vi.spyOn(api,'correctWorkHours').mockResolvedValue(undefined)
     const wrapper=mount(WorkHoursCompliance,{props:{view:view(),token:'t',companyId:'c',username:'',department:''},global});await flushPromises()
     const button=(text:string)=>wrapper.findAll('button').find(x=>x.text()===text)!
-    await button('逐日检查').trigger('click');await flushPromises();await button('代更正实际工时').trigger('click');await flushPromises()
+    await button('逐日检查').trigger('click');await flushPromises();await button('代填工时').trigger('click');await flushPromises()
     await wrapper.get('[aria-label="代更正小时"]').setValue('8');await wrapper.get('.wh-check-form').trigger('submit');await flushPromises()
     expect(api.correctWorkHours).not.toHaveBeenCalled()
     await wrapper.get('[aria-label="代更正原因"]').setValue('核对更正');await wrapper.get('.wh-check-form').trigger('submit');await flushPromises()
@@ -79,6 +80,6 @@ describe('工时名单及完整性管理',()=>{
     const wrapper=mount(WorkHoursCompliance,{props:{view:{...view(),canManage:false,manageableUsernames:[]},token:'t',companyId:'c',username:'',department:''},global});await flushPromises()
     expect(wrapper.text()).not.toContain('提醒当前缺填人员')
     await wrapper.findAll('button').find(x=>x.text()==='逐日检查')!.trigger('click');await flushPromises()
-    expect(wrapper.text()).not.toContain('代更正实际工时');wrapper.unmount()
+    expect(wrapper.text()).not.toContain('代填工时');wrapper.unmount()
   })
 })

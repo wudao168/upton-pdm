@@ -15,6 +15,56 @@ using System.Web.Script.Serialization;
 
 internal static partial class Program
 {
+    static void DeepWorkingPathReplacementScenario(string output)
+    {
+        var root = Path.GetFullPath(output);
+        var leaf = "零件-SOURCE.SLDPRT";
+        var parent = Path.Combine(root, "working");
+        var directory = Path.Combine(parent, new string('深', 254 - parent.Length - leaf.Length - 2));
+        var path = Path.Combine(directory, leaf);
+        var sourceVersion = Path.Combine(root, "archive.SLDPRT");
+        var draft = Path.Combine(root, "draft.SLDPRT");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(path, "受控原版");
+        File.WriteAllText(sourceVersion, "受控原版");
+        File.WriteAllText(draft, "本地草稿");
+        if (path.Length != 254 || directory.Length >= 248)
+            throw new Exception("样本图档路径必须有效并接近原生路径上限。");
+        var journal = New("EditDraftJournal", Path.Combine(root, "journal"), "deep-working-path");
+        var entry = New("LocalEditDraft");
+        var version = Guid.NewGuid();
+        var baseHash = WorkingReuseHash(sourceVersion);
+        Set(entry, "DocumentId", Guid.NewGuid());
+        Set(entry, "SessionId", Guid.NewGuid());
+        Set(entry, "SourcePath", path);
+        Set(entry, "BaseVersionId", version);
+        Set(entry, "BaseSha256", baseHash);
+        Set(entry, "DiskSha256", baseHash);
+        Set(entry, "RestoreOnOpen", true);
+        Set(entry, "DraftPath", draft);
+        Set(entry, "DraftSha256", WorkingReuseHash(draft));
+        if (!(bool)DiscardCall(journal, "Restore", entry, path, (Guid?)version, baseHash)
+            || WorkingReuseHash(path) != WorkingReuseHash(draft)
+            || Directory.GetFiles(directory).Length != 1)
+            throw new Exception("深路径草稿未正确恢复或遗留临时文件。");
+
+        DiscardCall(journal, "MarkDiscarded", entry);
+        DiscardCall(journal, "RestoreDiscardedFile", entry, sourceVersion, baseHash);
+        var backup = (string)Get(entry, "DiscardBackupPath");
+        if (WorkingReuseHash(path) != baseHash || WorkingReuseHash(backup) != WorkingReuseHash(draft)
+            || (File.GetAttributes(path) & FileAttributes.ReadOnly) == 0 || Directory.GetFiles(directory).Length != 1)
+            throw new Exception("深路径放弃编辑未恢复原版、保留草稿备份和只读状态。");
+
+        File.SetAttributes(path, FileAttributes.Normal);
+        var temporary = Path.Combine(directory, "prep");
+        File.Copy(draft, temporary);
+        TreeCallStatic("EditDraftJournal", "ReplaceByRenaming", temporary, path, baseHash, WorkingReuseHash(draft));
+        if (WorkingReuseHash(path) != WorkingReuseHash(draft)
+            || Directory.GetFiles(directory).Count(candidate => candidate != path && WorkingReuseHash(candidate) == baseHash) != 1)
+            throw new Exception("同目录重命名未保留原版副本。");
+        Console.WriteLine("PASS: 254字符路径可恢复草稿、放弃编辑及同目录替换，保留原件校验值");
+    }
+
     static async Task DiscardWorkingPathScenario()
     {
         foreach(var mode in new[]{"missing-reference","unknown-existing-reference","deleted-working-file"})
@@ -290,7 +340,7 @@ internal static partial class Program
 
     sealed class DiscardDownloadHandler : HttpMessageHandler
     {
-        public bool Fail;public int Downloads,LimitedVersionReads;public object OperationManifest;public Action OnOperation;
+        public bool Fail;public int Downloads,LimitedVersionReads,FullVersionReads;public object OperationManifest;public Action OnOperation;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             if (OperationManifest == null && request.Method == HttpMethod.Get && request.RequestUri.AbsolutePath.EndsWith("/versions")
@@ -299,7 +349,7 @@ internal static partial class Program
             if(OperationManifest!=null&&!request.RequestUri.AbsolutePath.EndsWith("/file"))
             {
                 var path=request.RequestUri.AbsolutePath;object value;OnOperation?.Invoke();
-                if(path.EndsWith("/versions")){if(request.RequestUri.Query=="?take=1")LimitedVersionReads++;value=new[]{new{id=Get(OperationManifest,"RootVersionId")}};}
+                if(path.EndsWith("/versions")){if(request.RequestUri.Query=="?take=1")LimitedVersionReads++;else FullVersionReads++;value=new[]{new{id=Get(OperationManifest,"RootVersionId")}};}
                 else if(path.EndsWith("/discard-checkout"))value=new{id=Guid.Parse(path.Split('/')[3]),projectId=Get(OperationManifest,"ProjectId")};
                 else if(path.EndsWith("/open-manifest"))value=OperationManifest;
                 else throw new Exception("Unexpected discard operation request "+path);
@@ -354,27 +404,85 @@ internal static partial class Program
 
     static async Task DiscardDirtyReadOnlySiblingScenario()
     {
+        foreach(var mode in new[]{"read-only-recovered","backup-failed","writable-dirty"})
         using(var fixture=new DiscardPathFixture())
         {
             File.WriteAllText(fixture.CurrentPath,"selected edit to discard");DiscardCall(fixture.Plugin,"MarkDiscardedLocalEdit",fixture.Node);
-            var sibling=fixture.AddWorkingPart("DIRTY-SIBLING.SLDPRT");var siblingPath=(string)Get(sibling,"FullPath");File.SetAttributes(siblingPath,FileAttributes.ReadOnly);
+            var sibling=fixture.AddWorkingPart("DIRTY-SIBLING.SLDPRT");var siblingPath=(string)Get(sibling,"FullPath");
+            var readOnly=mode!="writable-dirty";
+            if(readOnly)File.SetAttributes(siblingPath,FileAttributes.ReadOnly);
             var ownerPath=Path.Combine(Path.GetDirectoryName(fixture.CurrentPath),"OWNER.SLDASM");File.WriteAllText(ownerPath,"unchanged parent assembly");
             var appType=fixture.Plugin.GetType().GetField("application",Flags).FieldType;var interop=appType.Assembly;var modelType=interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true);
-            object Part(string path,bool dirty)=>new Proxy(modelType,call=>{
-                switch(call.MethodName){case "GetPathName":return path;case "GetTitle":return Path.GetFileName(path);case "GetType":return 1;case "GetSaveFlag":return dirty;case "IsOpenedReadOnly":return dirty;default:throw new Exception("Part memory must remain intact: "+call.MethodName);}
+            var backups=0;
+            var extension=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDocExtension",true),call=>
+            {
+                if(call.MethodName!="SaveAs3"||((int)call.Args[2]&2)==0)throw new Exception("Expected a native copy only");
+                backups++;
+                var saved=mode!="backup-failed";
+                if(saved)File.WriteAllText((string)call.Args[0],"旁支未保存的内容");
+                call.Args[5]=saved?0:1;call.Args[6]=0;
+                return new ReturnMessage(saved,call.Args,call.ArgCount,call.LogicalCallContext,call);
+            }).GetTransparentProxy();
+            object Part(string path,bool dirty)=>new Proxy(modelType,call=>
+            {
+                switch(call.MethodName)
+                {
+                    case "GetPathName":return path;
+                    case "GetTitle":return Path.GetFileName(path);
+                    case "GetType":return 1;
+                    case "GetSaveFlag":return dirty;
+                    case "IsOpenedReadOnly":return dirty&&readOnly;
+                    case "get_Visible":return false;
+                    case "get_SelectionManager":return null;
+                    case "get_Extension":return extension;
+                    default:throw new Exception("Part memory must remain intact: "+call.MethodName);
+                }
             }).GetTransparentProxy();
             var a=Part(fixture.CurrentPath,false);var b=Part(siblingPath,true);
             object Component(object model,string path)=>new Proxy(interop.GetType("SolidWorks.Interop.sldworks.Component2",true),call=>call.MethodName=="GetModelDoc2"?model:call.MethodName=="GetPathName"?path:throw new Exception(call.MethodName)).GetTransparentProxy();
-            var owner=new DiscardAssemblyProxy(modelType,call=>{
-                switch(call.MethodName){case "GetPathName":return ownerPath;case "GetTitle":return "OWNER.SLDASM";case "GetType":return 2;case "GetSaveFlag":return false;case "IsOpenedReadOnly":return true;case "GetComponents":return new[]{Component(a,fixture.CurrentPath),Component(b,siblingPath)};default:throw new Exception("Owner must not change: "+call.MethodName);}
+            var owner=new DiscardAssemblyProxy(modelType,call=>
+            {
+                switch(call.MethodName)
+                {
+                    case "GetPathName":return ownerPath;
+                    case "GetTitle":return "OWNER.SLDASM";
+                    case "GetType":return 2;
+                    case "GetSaveFlag":return false;
+                    case "IsOpenedReadOnly":return true;
+                    case "get_Visible":return false;
+                    case "GetComponents":return new[]{Component(a,fixture.CurrentPath),Component(b,siblingPath)};
+                    default:throw new Exception("Owner must not change: "+call.MethodName);
+                }
             }).GetTransparentProxy();
-            var closes=0;SetField(fixture.Plugin,"application",new Proxy(appType,call=>{
-                if(call.MethodName=="GetDocuments")return new[]{owner,a,b};if(call.MethodName=="CloseDoc"){closes++;return null;}throw new Exception("No native mutation expected: "+call.MethodName);
+            var loaded=new List<object>{owner,a,b};var closed=new List<string>();
+            SetField(fixture.Plugin,"application",new Proxy(appType,call=>
+            {
+                switch(call.MethodName)
+                {
+                    case "GetDocuments":return loaded.ToArray();
+                    case "get_ActiveDoc":return null;
+                    case "GetDocumentDependencies2":return Array.Empty<string>();
+                    case "CloseDoc":
+                        var title=(string)call.Args[0];closed.Add(title);
+                        if(title=="OWNER.SLDASM")loaded.RemoveAll(model=>ReferenceEquals(model,owner)||ReferenceEquals(model,b));
+                        else if(title=="PART.SLDPRT")loaded.RemoveAll(model=>ReferenceEquals(model,a));
+                        else throw new Exception("Unselected sibling was closed directly");
+                        return null;
+                    default:throw new Exception("Unexpected operation: "+call.MethodName);
+                }
             }).GetTransparentProxy());
-            var blocked=false;try{await fixture.Restore();}catch(InvalidOperationException error){blocked=error.Message.Contains("DIRTY-SIBLING");}
-            if(!blocked||closes!=0||fixture.Handler.Downloads!=0||File.ReadAllText(fixture.CurrentPath)!="selected edit to discard"
-                ||!fixture.Records().Where(entry=>(string)Get(entry,"SourcePath")==fixture.CurrentPath).All(entry=>(bool)Get(entry,"DiscardPending")))throw new Exception("Readonly dirty sibling could be unloaded without preserving its memory");
-            fixture.AssertOldUntouched();Console.WriteLine("PASS: unselected readonly dirty sibling blocks parent closure before download or native mutation");
+            var blocked=false;
+            try{await fixture.Restore();}
+            catch(InvalidOperationException error){blocked=error.Message.Contains("DIRTY-SIBLING");}
+            var shouldBlock=mode!="read-only-recovered";
+            var recovery=Path.Combine(fixture.DirectoryPath,"Recovery");
+            var savedCopies=Directory.Exists(recovery)?Directory.GetFiles(recovery,"DIRTY-SIBLING.SLDPRT",SearchOption.AllDirectories):Array.Empty<string>();
+            TreeCheck(blocked==shouldBlock && backups==(readOnly?1:0) && (shouldBlock?closed.Count==0:closed.SequenceEqual(new[]{"OWNER.SLDASM","PART.SLDPRT"}))
+                && File.ReadAllText(fixture.CurrentPath)==(shouldBlock?"selected edit to discard":DiscardPathFixture.Canonical)
+                && File.ReadAllText(siblingPath)==DiscardPathFixture.Canonical
+                && (shouldBlock?savedCopies.Length==0:savedCopies.Length==1&&File.ReadAllText(savedCopies[0])=="旁支未保存的内容"),
+                "放弃时须先保护可能卸载的旁支，且只恢复明确选中的文件："+mode);
+            fixture.AssertOldUntouched();Console.WriteLine("PASS: discard protects dirty sibling "+mode);
         }
     }
 

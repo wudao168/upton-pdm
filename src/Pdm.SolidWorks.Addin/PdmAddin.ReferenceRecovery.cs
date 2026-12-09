@@ -12,8 +12,9 @@ public sealed partial class PdmAddin
 {
     private sealed class RecoveredArchiveReference
     {
-        internal string OwnerHash, Path, Hash, Scope;
+        internal string OwnerHash, SavedOwnerHash, Path, Hash, Scope;
         internal string Owner, Source;
+        internal Guid ProjectId;
         internal CadTreeNode Node;
         internal bool IsContext;
         internal string OwnerConfiguration;
@@ -21,15 +22,46 @@ public sealed partial class PdmAddin
     private readonly Dictionary<string, RecoveredArchiveReference> recoveredArchiveReferences =
         new Dictionary<string, RecoveredArchiveReference>(StringComparer.OrdinalIgnoreCase);
 
+    private static bool OmitAuxiliaryOutsideConfirmation(CadTreeNode owner, string source)
+    {
+        if (DocumentKindFromPath(source) != CadDocumentKind.Other
+            || ArchiveMissingReferencePolicy.CanIncludeAuxiliarySource(owner, source)) return false;
+        ArchiveMissingReferencePolicy.RecordUnselected(owner, NewRecoveredReferenceNode(source, source, owner));
+        return true;
+    }
+
     private bool TryGetRecoveredArchiveReference(string owner, string source, out string path)
     {
         path = null;
         if (!recoveredArchiveReferences.TryGetValue(owner + "|" + source, out var found)) return false;
-        if (found.Scope != apiClient?.EditJournalScope || !File.Exists(found.Path)
-            || found.OwnerHash != ArchiveFileFingerprint.Read(owner) || found.Hash != ArchiveFileFingerprint.Read(found.Path))
-            throw new InvalidOperationException("自动补齐后图档或引用文件发生变化，请重新检查存档范围：" + Path.GetFileName(owner));
+        InvalidOperationException Changed() => new InvalidOperationException("自动补齐后图档或引用文件发生变化，请重新检查存档范围：" + Path.GetFileName(owner));
+        if (found.Scope != apiClient?.EditJournalScope || !File.Exists(found.Path)) throw Changed();
+        var ownerHash = ArchiveFileFingerprint.Read(owner);
+        var savedInThisArchive = found.SavedOwnerHash == ownerHash
+            && savedArchiveSourceHashes.TryGetValue(owner, out var savedHash) && savedHash == ownerHash;
+        if ((found.OwnerHash != ownerHash && !savedInThisArchive) || found.Hash != ArchiveFileFingerprint.Read(found.Path)) throw Changed();
+        if (found.OwnerHash != ownerHash)
+        {
+            // The current reference reader returned this exact source again from
+            // the confirmed save. Older native context evidence cannot follow it.
+            found.OwnerHash = ownerHash;
+            found.SavedOwnerHash = null;
+            found.IsContext = false;
+        }
         path = found.Path;
         return true;
+    }
+
+    private void RecordRecoveredArchiveOwnerSave(string owner, Guid projectId, string beforeHash, string afterHash)
+    {
+        if (beforeHash == afterHash) return;
+        savedArchiveSourceHashes.TryGetValue(owner, out var priorSave);
+        foreach (var record in recoveredArchiveReferences.Values)
+        {
+            if (record.ProjectId == projectId && record.Scope == apiClient?.EditJournalScope && PathsEqual(record.Owner, owner)
+                && (record.OwnerHash == beforeHash || record.SavedOwnerHash == beforeHash && priorSave == beforeHash))
+                record.SavedOwnerHash = afterHash;
+        }
     }
 
     private async Task<IReadOnlyList<BatchOperationItem>> RecoverPdmReferencesAsync(
@@ -49,6 +81,7 @@ public sealed partial class PdmAddin
         var indexedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         List<ArchiveRemoteReference> remote = null;
         var imported = new Dictionary<string, CadTreeNode>(StringComparer.OrdinalIgnoreCase);
+        var materializedLocal = new Dictionary<string, CadTreeNode>(StringComparer.OrdinalIgnoreCase);
         var materialized = new Dictionary<string, Dictionary<string, CadTreeNode>>(StringComparer.OrdinalIgnoreCase);
         var packageOwners = new Dictionary<string, Dictionary<string, CadTreeNode>>(StringComparer.OrdinalIgnoreCase);
         var importBatchId = Guid.NewGuid().ToString("N");
@@ -59,7 +92,8 @@ public sealed partial class PdmAddin
                 && (string.Equals(ArchiveFileFingerprint.Read(target.FullPath), baseline.Sha256, StringComparison.OrdinalIgnoreCase)
                     || string.Equals(ArchiveFileFingerprint.Read(target.FullPath), baseline.ResolvedReferenceSha256, StringComparison.OrdinalIgnoreCase));
             if (owner.ConfirmedArchivePaths != null && !owner.ConfirmedArchivePaths.Contains(target.FullPath)
-                && !unchangedControlled && !target.IsImportedSourceFile)
+                && !unchangedControlled && (!target.IsImportedSourceFile
+                    || !ArchiveMissingReferencePolicy.CanIncludeAuxiliarySource(owner, target.SourceReferencePath ?? target.FullPath)))
             {
                 ArchiveMissingReferencePolicy.OmitUnselected(owner, target);
                 return;
@@ -80,7 +114,7 @@ public sealed partial class PdmAddin
                 if (contextOwnersRead.Contains(owner.FullPath)) link.IsContextReference = owner.DesignContextPaths.Contains(source) || owner.DesignContextPaths.Contains(target.FullPath);
             if (recovered)
                 recoveredArchiveReferences[owner.FullPath + "|" + source] = new RecoveredArchiveReference {
-                    Owner = owner.FullPath, Source = source, Node = target,
+                    Owner = owner.FullPath, Source = source, Node = target, ProjectId = projectId,
                     OwnerHash = ArchiveFileFingerprint.Read(owner.FullPath), Path = target.FullPath,
                     IsContext = owner.DesignContextPaths.Contains(source) || owner.DesignContextPaths.Contains(target.FullPath),
                     OwnerConfiguration = owner.Configuration,
@@ -107,7 +141,7 @@ public sealed partial class PdmAddin
             var saved = ArchiveReadContext.Read(owner, "读取已保存引用", () => application.GetDocumentDependencies2(ArchiveFileReadPath(owner), false, false, false)) as Array;
             var aliases = ReadPdmResolvedDependencyAliases(owner, saved, nodes.Keys);
             var sources = PdmDependencyEntries(saved, owner.FullPath).SelectMany(entry => entry.Value).ToList();
-            var design = loaded == null ? null : ArchiveReadContext.Read(owner, "读取设计来源与特征", () => NativeDesignDependencies.ReadCheckIn(loaded));
+            var design = ReadArchiveDesignSources(owner, loaded, projectId, "读取设计来源与特征", token);
             var designSources = design?.Sources ?? Array.Empty<string>();
             if (design != null)
             {
@@ -138,6 +172,7 @@ public sealed partial class PdmAddin
                     && fixedFiles.TryGetValue(Path.GetFileName(path), out var fixedReference)
                     && !PathsEqual(owner.FullPath, fixedReference.FullPath))
                 { Bind(owner, source, fixedReference, true); continue; }
+                if (OmitAuxiliaryOutsideConfirmation(owner, path)) continue;
                 if (aliases.TryGetValue(path, out var native)) path = native;
                 if (PathsEqual(path, owner.FullPath)) continue;
                 if (verifiedEmbedded.Contains(path)
@@ -162,6 +197,7 @@ public sealed partial class PdmAddin
                 var recoveryKey = owner.FullPath + "|" + source;
                 if (recoveredArchiveReferences.TryGetValue(recoveryKey, out var cached))
                 {
+                    if (OmitAuxiliaryOutsideConfirmation(owner, cached.Node.SourceReferencePath ?? source)) continue;
                     if (cached.Scope == apiClient?.EditJournalScope && cached.OwnerHash == ArchiveFileFingerprint.Read(owner.FullPath)
                         && File.Exists(cached.Path) && cached.Hash == ArchiveFileFingerprint.Read(cached.Path))
                     {
@@ -219,26 +255,41 @@ public sealed partial class PdmAddin
                 if (chosen.Item3 == null)
                 {
                     var leaf = Path.GetFileName(path);
-                    var folder = ChooseArchiveReferenceImportDirectory(projectId, importBatchId, new[] { leaf });
-                    var destination = ManagedCadPaths.Resolve(folder, leaf);
-                    Directory.CreateDirectory(folder);
-                    CopyArchiveReferenceBytes(chosen.Item1, destination, chosen.Item2);
-                    target = NewRecoveredReferenceNode(destination, chosen.Item1, owner);
-                    if (PdmDocumentIdentityStore.TryReadArchiveMetadata(chosen.Item1, projectId, out var localBinding) && localBinding.ProjectId == projectId)
+                    var hasLocalVersion = PdmDocumentIdentityStore.TryReadArchiveMetadata(chosen.Item1, projectId, out var localBinding)
+                        && localBinding.ProjectId == projectId;
+                    if (hasLocalVersion && (!localBinding.VersionId.HasValue
+                        || !string.Equals(chosen.Item2, localBinding.Sha256, StringComparison.OrdinalIgnoreCase)
+                            && !string.Equals(chosen.Item2, localBinding.ResolvedReferenceSha256, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidOperationException("找到的项目引用原件含有未提交修改，未将其误登记为新增文件：" + leaf);
+                    // Different saved paths can resolve to the same file bytes and version.
+                    // Each owner keeps its own source link to the one staged file.
+                    var copyKey = leaf + "|" + chosen.Item2
+                        + (hasLocalVersion ? "|" + localBinding.DocumentId + "|" + localBinding.VersionId : string.Empty);
+                    if (!materializedLocal.TryGetValue(copyKey, out target))
                     {
-                        if (!localBinding.VersionId.HasValue || !string.Equals(chosen.Item2, localBinding.Sha256, StringComparison.OrdinalIgnoreCase)
-                            && !string.Equals(chosen.Item2, localBinding.ResolvedReferenceSha256, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidOperationException("找到的项目引用原件含有未提交修改，未将其误登记为新增文件：" + target.FileName);
-                        target.DocumentId = localBinding.DocumentId; target.OpenedVersionId = localBinding.VersionId;
-                        target.OpenedRevision = target.CurrentRevision = target.Revision = localBinding.Revision;
-                        target.HasStoredVersion = target.StoredVersionStateKnown = true;
-                        if (!PdmDocumentIdentityStore.TryWriteControlledVersion(destination, localBinding.DocumentId, projectId,
-                            localBinding.VersionId.Value, localBinding.Revision, localBinding.Sha256, localBinding.FileLength ?? new FileInfo(destination).Length))
-                            throw new IOException("补齐引用的原项目版本记录未能保存：" + target.FileName);
-                        if (PdmDocumentIdentityStore.IsControlledWorkspacePath(chosen.Item1))
-                            ControlledReferenceMaterializer.CopyResolvedBinding(chosen.Item1, destination);
-                        File.SetAttributes(destination, File.GetAttributes(destination) | FileAttributes.ReadOnly);
+                        var folder = ChooseArchiveReferenceImportDirectory(projectId, importBatchId, new[] { leaf });
+                        var destination = ManagedCadPaths.Resolve(folder, leaf);
+                        Directory.CreateDirectory(folder);
+                        CopyArchiveReferenceBytes(chosen.Item1, destination, chosen.Item2);
+                        target = NewRecoveredReferenceNode(destination, chosen.Item1, owner);
+                        if (hasLocalVersion)
+                        {
+                            target.DocumentId = localBinding.DocumentId;
+                            target.OpenedVersionId = localBinding.VersionId;
+                            target.OpenedRevision = target.CurrentRevision = target.Revision = localBinding.Revision;
+                            target.HasStoredVersion = target.StoredVersionStateKnown = true;
+                            if (!PdmDocumentIdentityStore.TryWriteControlledVersion(destination, localBinding.DocumentId, projectId,
+                                localBinding.VersionId.Value, localBinding.Revision, localBinding.Sha256, localBinding.FileLength ?? new FileInfo(destination).Length))
+                                throw new IOException("补齐引用的原项目版本记录未能保存：" + target.FileName);
+                            if (PdmDocumentIdentityStore.IsControlledWorkspacePath(chosen.Item1))
+                                ControlledReferenceMaterializer.CopyResolvedBinding(chosen.Item1, destination);
+                            File.SetAttributes(destination, File.GetAttributes(destination) | FileAttributes.ReadOnly);
+                        }
+                        materializedLocal.Add(copyKey, target);
                     }
+                    else if (!File.Exists(target.FullPath)
+                        || !string.Equals(chosen.Item2, ArchiveFileFingerprint.Read(target.FullPath, token), StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("补齐的引用副本已变化，尚未上传：" + leaf);
                 }
                 else
                 {
@@ -271,9 +322,10 @@ public sealed partial class PdmAddin
         return DistinctBatchItems(items);
     }
 
-    private IReadOnlyList<BatchOperationItem> RestoreRecoveredArchiveReferences(CadTreeNode root, IReadOnlyList<BatchOperationItem> selected)
+    private IReadOnlyList<BatchOperationItem> RestoreRecoveredArchiveReferences(CadTreeNode root,
+        IReadOnlyList<BatchOperationItem> selected, IReadOnlyList<CadTreeNode> inspectionRoots)
     {
-        var pending = new Queue<CadTreeNode>(EnumerateArchiveNodes(root));
+        var pending = new Queue<CadTreeNode>(EnumerateArchiveScopeNodes(root, inspectionRoots));
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (pending.Count > 0)
         {
@@ -290,6 +342,13 @@ public sealed partial class PdmAddin
             var sources = new HashSet<string>(PdmDependencyEntries(saved, owner.FullPath).SelectMany(entry => entry.Value), StringComparer.OrdinalIgnoreCase);
             foreach (var record in records.Where(record => sources.Contains(record.Source)))
             {
+                if (OmitAuxiliaryOutsideConfirmation(owner, record.Source)
+                    || OmitAuxiliaryOutsideConfirmation(owner, record.Node.SourceReferencePath ?? record.Source))
+                {
+                    foreach (var link in owner.Children.Concat(owner.ReferencedModels).Where(node => PathsEqual(node.FullPath, record.Path)))
+                        ArchiveMissingReferencePolicy.RecordUnselected(owner, link);
+                    continue;
+                }
                 if (!File.Exists(record.Path) || record.Hash != ArchiveFileFingerprint.Read(record.Path))
                     throw new InvalidOperationException("已补齐的引用副本发生变化，原图档已保留，请重新检查：" + Path.GetFileName(record.Path));
                 var sameOwner = record.OwnerHash == ownerHash
@@ -299,6 +358,7 @@ public sealed partial class PdmAddin
                     // This exact saved document still refers to the verified file.
                     // A different owner revision cannot carry forward context proof.
                     record.OwnerHash = ownerHash;
+                    record.SavedOwnerHash = null;
                     record.OwnerConfiguration = owner.Configuration;
                     record.IsContext = sameOwner && record.IsContext;
                 }
@@ -316,7 +376,8 @@ public sealed partial class PdmAddin
             }
         }
         var recoveredPaths = new HashSet<string>(recoveredArchiveReferences.Values.Select(record => record.Path), StringComparer.OrdinalIgnoreCase);
-        var reachable = new HashSet<string>(EnumerateArchiveNodes(root).Select(node => node.FullPath), StringComparer.OrdinalIgnoreCase);
+        var reachable = new HashSet<string>(EnumerateArchiveScopeNodes(root, inspectionRoots).Select(node => node.FullPath),
+            StringComparer.OrdinalIgnoreCase);
         // A normal save can remove a reference. Remove only automatically collected
         // dependencies which no longer belong to the submitted graph.
         return selected.Where(item => PathsEqual(item.Node.FullPath, root.FullPath) || !recoveredPaths.Contains(item.Node.FullPath)

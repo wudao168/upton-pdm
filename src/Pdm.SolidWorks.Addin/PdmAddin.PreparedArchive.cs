@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -16,13 +17,13 @@ public sealed partial class PdmAddin
         return error;
     }
 
-    private async Task<bool> TryResumePreparedArchiveAsync(string path, CancellationToken token)
+    private async Task<bool> TryResumePreparedArchiveAsync(string path, Guid projectId, IReadOnlyList<BatchOperationItem> selection, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
         var client = apiClient;
         var actor = authenticatedUsername;
         var batch = ArchiveBatchJournal.Recoverable(client.EditJournalScope, actor)
-            .Where(item => item.Prepared != null && PathsEqual(item.Prepared.RootPath, path))
+            .Where(item => item.Prepared != null && item.Prepared.ProjectId == projectId && PathsEqual(item.Prepared.RootPath, path))
             .OrderByDescending(item => item.Prepared.PreparedAtUtc).FirstOrDefault();
         if (batch == null) return false;
         using var batchLock = ArchiveBatchJournal.TryLock(batch.BatchId);
@@ -64,6 +65,13 @@ public sealed partial class PdmAddin
                 session?.SetPhase(1, "原批次已结束，正在核对当前图档…");
                 return false;
             }
+            // Only replay the immutable upload if the user confirmed that same set of source files.
+            var original = prepared.ConfirmedSourcePaths ?? prepared.Files?.Select(file => file.SourcePath).ToArray();
+            var confirmed = new HashSet<string>(selection.Select(item => item.Node.FullPath)
+                .Where(value => !string.IsNullOrWhiteSpace(value)).Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
+            if (original == null || !confirmed.SetEquals(original.Select(Path.GetFullPath)))
+                throw new InvalidOperationException("原暂存批次和本次勾选的图档范围不同，暂存文件已保留。续提时请选用原范围：" +
+                    string.Join("、", (original ?? Array.Empty<string>()).Select(Path.GetFileName).Take(12)));
             if (!TryBeginWorkspaceOperation("正在继续原存档批次"))
             {
                 ShowWorkspaceOperationBusy();

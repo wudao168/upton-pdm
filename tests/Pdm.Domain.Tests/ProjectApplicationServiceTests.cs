@@ -27,6 +27,16 @@ public sealed class ProjectApplicationServiceTests
         {
             var division = await repository.SaveOrganizationUnitAsync(new(null, companyId, null, "QA-BUDGET", "预算测试事业部", OrganizationUnitKind.BusinessDivision, true, 0), default);
             await repository.SetOrganizationUnitManagersAsync(division.Id, "planner", ["assistant"], default);
+            var settings = await repository.GetAuthorizationSettingsAsync(default);
+            var permissions = settings.Templates.Select(role => role.RoleCode is "SalesAssistant" or "PlanningManager"
+                ? role with
+                {
+                    Grants = [.. role.Grants,
+                        new(PermissionCodes.ProjectApplicationBudgetView, [AuthorizationActions.CompanyDivisionManager]),
+                        new(PermissionCodes.ProjectApplicationBudgetEdit, [AuthorizationActions.CompanyDivisionManager])]
+                }
+                : role).ToArray();
+            await repository.SaveAuthorizationSettingsAsync(settings with { Templates = permissions }, settings.Revision, default);
         }
         var workflow = new PdmWorkflowService(repository, null!, null!, clock);
         return (repository, new(repository, repository, workflow, clock), contacts);

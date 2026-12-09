@@ -97,7 +97,8 @@ internal sealed partial class BatchOperationDialog : Form
     private readonly Panel fileDetails = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
     internal Control FileListContainer => fileDetails;
     internal Control FileListContent => files;
-    internal Rectangle[] InformationRows(Control target) => new Control[] { projectSelector, changeNote, workflowSelectors }
+    private readonly Button selectAll;
+    internal Rectangle[] InformationRows(Control target) => new Control[] { projectSelector, changeNote, selectAll }
         .Select(control => target.RectangleToClient(control.Parent.RectangleToScreen(control.Bounds))).ToArray();
     private readonly ImageList selectionImages = BuildSelectionImages();
     private readonly ImageList structureImages = PdmTaskPaneControl.BuildStructureImages();
@@ -130,7 +131,7 @@ internal sealed partial class BatchOperationDialog : Form
     private bool showUncheckedOnlyActive;
     private bool SelectionFilterActive => showCheckedOnlyActive || showUncheckedOnlyActive;
     private HashSet<Guid> expandedAllFileNodes;
-    private readonly Label selectionSummary = new Label
+    private readonly Label selectionSummary = new SelectionSummaryLabel
     {
         AutoSize = true,
         ForeColor = Color.FromArgb(90, 107, 128),
@@ -180,7 +181,6 @@ internal sealed partial class BatchOperationDialog : Form
         initialArchivePaths = selectedPaths;
         acquire.Checked = !startWithCheckIn;
         checkIn.Checked = startWithCheckIn;
-        projectSelector.ConfirmExistingArchiveTarget = startWithCheckIn;
         changeNote.Enabled = startWithCheckIn;
 
         Text = startWithCheckIn ? "登记新增引用并提交最新整套存档" : "整套装配操作";
@@ -368,7 +368,7 @@ internal sealed partial class BatchOperationDialog : Form
             WrapContents = true,
             Margin = Padding.Empty
         };
-        var selectAll = new Button { Text = "全选", AutoSize = false, Size = standardButtonSize };
+        selectAll = new Button { Text = "全选", AutoSize = false, Size = standardButtonSize };
         var clear = new Button { Text = "清除", AutoSize = false, Size = standardButtonSize };
         var cancel = operationCancel;
         cancel.AutoSize = recheck.AutoSize = false;
@@ -377,7 +377,7 @@ internal sealed partial class BatchOperationDialog : Form
         selectChanged.Size = standardButtonSize;
         selectChanged.Enabled = startWithCheckIn;
         execute.AutoSize = false;
-        execute.Size = standardButtonSize;
+        execute.Size = new Size(standardButtonSize.Width + ArchiveConfirmExtraWidth(Font), standardButtonSize.Height);
         showCheckedOnly.AutoSize = false;
         showCheckedOnly.Size = standardButtonSize;
         showCheckedOnly.Anchor = AnchorStyles.Right;
@@ -489,7 +489,10 @@ internal sealed partial class BatchOperationDialog : Form
         InitializeArchiveWorkflowControls(operationPanel, selectionButtons);
         standardLibrary.Checked = initialStandardLibrary && canArchiveStandardLibrary && checkIn.Checked;
         FormClosed += (_, _) => standardLibraryTip.Dispose();
-        Shown += async (_, _) => { if (checkIn.Checked && !ArchiveToStandardLibrary) await AnalyzeArchiveSelectionAsync(false); };
+        Shown += async (_, _) =>
+        {
+            if (checkIn.Checked && !ArchiveToStandardLibrary) await AnalyzeArchiveSelectionAsync(false);
+        };
         projectSelector.SelectedProjectChanged += async (_, _) =>
         {
             CancelArchiveAnalysis();
@@ -647,9 +650,39 @@ internal sealed partial class BatchOperationDialog : Form
             .Select(item => SelectionKey(item.Node)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var permissions = checkIn.Checked && !ArchiveToStandardLibrary ? selected.Count(item => SelectionStateFor(item.Node) == ArchiveSelectionState.Unchanged) : 0;
         var drawingUpdates = checkIn.Checked ? selected.Count(item => SelectionStateFor(item.Node) == ArchiveSelectionState.DrawingUpdate) : 0;
-        return string.Concat("已勾选 ", selected.Length, " 个图档，未勾选 ", total - selected.Length, " 个图档",
+        return string.Concat("已勾选【 ", selected.Length, " 】个图档，未勾选【 ", total - selected.Length, " 】个图档",
             checkIn.Checked ? "（存档" + (selected.Length - permissions) + "个，仅处理权限" + permissions + "个"
                 + (drawingUpdates == 0 ? string.Empty : "，其中工程图待更新" + drawingUpdates + "个") + "）" : string.Empty);
+    }
+
+    private sealed class SelectionSummaryLabel : Label
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var segments = Text.Split('【', '】');
+            if (segments.Length != 5)
+            {
+                base.OnPaint(e);
+                return;
+            }
+
+            using var bold = new Font(Font, Font.Style | FontStyle.Bold);
+            const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping;
+            var bounds = Rectangle.FromLTRB(Padding.Left, Padding.Top, ClientSize.Width - Padding.Right,
+                ClientSize.Height - Padding.Bottom);
+            var left = bounds.Left;
+            for (var index = 0; index < segments.Length && left < bounds.Right; index++)
+            {
+                var isCount = index % 2 == 1;
+                var text = isCount ? "【" + segments[index] + "】" : segments[index];
+                var font = isCount ? bold : Font;
+                var width = TextRenderer.MeasureText(e.Graphics, text, font, Size.Empty, flags).Width;
+                TextRenderer.DrawText(e.Graphics, text, font,
+                    new Rectangle(left, bounds.Top, Math.Min(width, bounds.Right - left), bounds.Height), ForeColor, flags);
+                left += width;
+            }
+        }
     }
 
     private void SetSelectionHint(string message)
@@ -673,7 +706,6 @@ internal sealed partial class BatchOperationDialog : Form
 
     private void RefreshOperationState(string username)
     {
-        projectSelector.ConfirmExistingArchiveTarget = checkIn.Checked && !ArchiveToStandardLibrary;
         if (ArchiveToStandardLibrary) return;
         if (!checkIn.Checked)
         {
@@ -699,13 +731,14 @@ internal sealed partial class BatchOperationDialog : Form
             _ = AnalyzeArchiveSelectionAsync(false);
     }
 
+
     private void ValidateBeforeClose(object sender, FormClosingEventArgs eventArgs)
     {
         if (DialogResult != DialogResult.OK)
         {
             return;
         }
-        if (checkIn.Checked && archiveAnalysisInProgress)
+        if (checkIn.Checked && !ArchiveToStandardLibrary && (!archiveAnalysisReady || archiveAnalysisInProgress))
         {
             eventArgs.Cancel = true;
             SetSelectionHint("正在核对存档范围，请等待分析完成。");
@@ -756,7 +789,7 @@ internal sealed partial class BatchOperationDialog : Form
         }
 
         var confirmationPaths = GetNewDocumentConfirmationPaths();
-        if (confirmationPaths.Count > 0
+        if (!checkIn.Checked && confirmationPaths.Count > 0
             && !ConfirmSelectedProject(confirmationPaths.Count))
         {
             eventArgs.Cancel = true;

@@ -75,5 +75,110 @@ internal static partial class Program
                 : call.MethodName == "GetEquationMgr" || call.MethodName == "GetDesignTable" ? null : throw new Exception(call.MethodName)).GetTransparentProxy();
         var sources = (IEnumerable)Type("NativeDesignDependencies").GetMethod("ReadManaged", Flags).Invoke(null, new[] { model });
         Check(featureReads == 1 && !sources.Cast<object>().Any(), "每个模型的1200个特征仅建立一次目录，同时保留导入、库特征等来源检查");
+        ArchiveDesignReadEvidenceScenario(output);
+    }
+
+    private static void ArchiveDesignReadEvidenceScenario(string output)
+    {
+        var addin = New("PdmAddin");
+        var appType = Type("PdmAddin").GetField("application", Flags).FieldType;
+        var interop = appType.Assembly;
+        var owner = LinkedNode(output, "CacheOwner.SLDASM", "Assembly");
+        var part = LinkedNode(output, "CachePart.SLDPRT", "Part");
+        var ownerPath = (string)Get(owner, "FullPath");
+        var path = (string)Get(part, "FullPath");
+        var project = Guid.NewGuid();
+        var stamp = 1;
+        var activeConfiguration = "Default";
+        var dirty = false;
+        var hasExternal = false;
+        var reads = 0;
+        object Native(string name, Func<System.Runtime.Remoting.Messaging.IMethodCallMessage, object> invoke) =>
+            new AssemblyProxy(interop.GetType("SolidWorks.Interop.sldworks." + name, true), invoke).GetTransparentProxy();
+        var config = Native("Configuration", call => call.MethodName == "get_Name" ? activeConfiguration : throw new Exception(call.MethodName));
+        var configs = Native("ConfigurationManager", call => call.MethodName == "get_ActiveConfiguration" ? config : throw new Exception(call.MethodName));
+        var features = Native("FeatureManager", call => call.MethodName == "GetFeatures" ? new object[0]
+            : call.MethodName == "GetFeatureCount" ? (object)0 : throw new Exception(call.MethodName));
+        var sketches = Native("SketchManager", call => call.MethodName == "GetSketchBlockDefinitions" ? new object[0] : throw new Exception(call.MethodName));
+        var extension = Native("ModelDocExtension", call =>
+        {
+            if (call.MethodName != "ListExternalFileReferences2") throw new Exception(call.MethodName);
+            reads++;
+            if (!hasExternal) return null;
+            var values = (object[])call.Args.Clone();
+            values[0] = new[] { Path.Combine(output, "source.txt") };
+            return new ReturnMessage(null, values, values.Length, call.LogicalCallContext, call);
+        });
+        var model = Native("ModelDoc2", call => call.MethodName switch
+        {
+            "GetType" => 1,
+            "GetPathName" => path,
+            "GetUpdateStamp" => stamp,
+            "GetSaveFlag" => dirty,
+            "get_ConfigurationManager" => configs,
+            "get_FeatureManager" => features,
+            "get_Extension" => extension,
+            "get_SketchManager" => sketches,
+            "GetEquationMgr" or "GetDesignTable" => null,
+            _ => throw new Exception(call.MethodName)
+        });
+        var root = Native("ModelDoc2", call => call.MethodName switch
+        {
+            "GetPathName" => ownerPath,
+            "GetUpdateStamp" => 1,
+            "get_ConfigurationManager" => configs,
+            _ => throw new Exception(call.MethodName)
+        });
+        var application = new Proxy(appType, call => call.MethodName == "get_ActiveDoc" ? root : throw new Exception(call.MethodName)).GetTransparentProxy();
+        using var client = (IDisposable)New("PdmApiClient", "http://127.0.0.1:9/");
+        SetField(addin, "application", application);
+        SetField(addin, "apiClient", client);
+        SetField(addin, "authenticatedUsername", "qa");
+        using var session = (IDisposable)New("ArchiveSession", System.Threading.CancellationToken.None);
+        Set(session, "ArchiveRootPath", ownerPath);
+        Set(session, "ArchiveProjectId", project);
+        Set(session, "WorkflowStarted", true);
+        Set(session, "ConfirmedSourcePaths", new[] { ownerPath, path });
+        var current = session.GetType().GetField("current", Flags);
+        current.SetValue(null, session);
+        try
+        {
+            object Read() => TreeCall(addin, "ReadArchiveDesignSources", part, model, project, "验收原生特征读取", System.Threading.CancellationToken.None);
+            void VerifyReads(int expected, string name)
+            {
+                TreeCheck(reads == expected, name + "，实际原生读取次数=" + reads);
+                Console.WriteLine("PASS: " + name);
+            }
+            Read(); Read();
+            VerifyReads(1, "同一确认批次内稳定的无来源零件只读取一次");
+            var lastWrite = File.GetLastWriteTimeUtc(path);
+            var bytes = File.ReadAllBytes(path);
+            bytes[0] ^= 1;
+            File.WriteAllBytes(path, bytes);
+            File.SetLastWriteTimeUtc(path, lastWrite);
+            Read(); Read();
+            VerifyReads(2, "内容变化即使长度和修改时间一致也重新读取");
+            stamp++;
+            Read();
+            activeConfiguration = "Other";
+            Read();
+            SetField(addin, "nativeLoadEpoch", 1);
+            Read();
+            SetField(addin, "nativeCommandSequence", 1);
+            Read();
+            Set(part, "OpenedVersionId", Guid.NewGuid());
+            Read();
+            VerifyReads(7, "模型状态、配置、加载、命令和打开版本变化均使证据失效");
+            dirty = true;
+            Read(); Read();
+            VerifyReads(9, "存在未保存修改时始终读取原生来源");
+            dirty = false;
+            hasExternal = true;
+            var observed = (IEnumerable)Get(Read(), "Sources");
+            Read();
+            VerifyReads(11, "有外部设计来源的零件保留两次读取");
+            TreeCheck(observed.Cast<string>().Single().EndsWith("source.txt", StringComparison.OrdinalIgnoreCase), "读取保留实际来源路径");
+        }
+        finally { current.SetValue(null, null); }
     }
 }

@@ -133,7 +133,7 @@ public sealed class ProductionScanApiTests(PdmApiFactory factory) : IClassFixtur
         var department = new SaveProductionScanCatalog(stations,
             bindings.Select(binding => binding.Post == "Machining" ? binding with { Post = "MachiningReception" } : binding)
                 .Append(new(Guid.NewGuid(), "User", "scan-machine", "Trace", [stations[1].Id], true)).ToArray(), 1)
-        { FlowMode = "DepartmentHandover", FlowNodes = ProductionDepartmentFlow.DefaultNodes, ControlRoleCodes = [roleCodes["scan-receive"]], LabelWidthMm = 70, LabelHeightMm = 45 };
+        { FlowMode = "DepartmentHandover", FlowNodes = ProductionDepartmentFlow.DefaultNodes, LabelWidthMm = 70, LabelHeightMm = 45 };
         Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync("/api/production-tracking/scan-settings", department)).StatusCode);
         var readBack = (await admin.GetFromJsonAsync<ProductionScanCatalog>("/api/production-tracking/scan-settings"))!;
         Assert.Equal(ProductionDepartmentFlow.DefaultNodes, readBack.FlowNodes);
@@ -144,7 +144,10 @@ public sealed class ProductionScanApiTests(PdmApiFactory factory) : IClassFixtur
             return (await response.Content.ReadFromJsonAsync<ProductionTrackingRecord>())!;
         }
         var forged = await machine.PostAsJsonAsync($"/api/production-tracking/releases/{nextRelease.Id}/movements", new { lotId = nextLot, kind = "Pause", quantity = 2, requestId = Guid.NewGuid(), note = "越权暂停" });
-        Assert.Equal(HttpStatusCode.BadRequest, forged.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, forged.StatusCode);
+        await repository.SetRolePermissionsAsync(roleCodes["scan-receive"],
+            [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProductionExecute,
+                PermissionCodes.ProductionFlowControl, ProjectCenterPermissions.Tab("procurement"), ProjectCenterPermissions.Write], default);
         next = await DepartmentMove(receive, "ProductionReceived", stations[0].Id);
         next = await DepartmentMove(receive, "Pause"); Assert.True(next.State.Lots[0].Paused);
         Assert.Empty((await machine.GetFromJsonAsync<ProductionScanContext>($"/api/production-tracking/releases/{nextRelease.Id}/actions"))!.Actions);
@@ -164,7 +167,7 @@ public sealed class ProductionScanApiTests(PdmApiFactory factory) : IClassFixtur
         Assert.Equal(HttpStatusCode.Forbidden, unauthorizedCancellation.StatusCode);
         await repository.SetRolePermissionsAsync(roleCodes["scan-receive"],
             [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProductionExecute, PermissionCodes.ProductionAssign,
-                ProjectCenterPermissions.Tab("procurement"), ProjectCenterPermissions.Write], default);
+                PermissionCodes.ProductionFlowControl, ProjectCenterPermissions.Tab("procurement"), ProjectCenterPermissions.Write], default);
         next = await DepartmentMove(receive, "Cancelled", quantity: 1);
         Assert.Equal("已取消剩余流程", ProductionFlowRules.Stage(next.State, next.State.Lots[0]));
         Assert.Equal("scan-receive", next.State.Movements.Last().Actor);

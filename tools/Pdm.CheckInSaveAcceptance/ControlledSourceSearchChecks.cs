@@ -10,6 +10,7 @@ internal static partial class Program
  static void ControlledSourceSearchScenario(string directory)
  {
   directory=Path.GetFullPath(directory);
+  VerifyArchiveInspectionScope(directory);
   foreach(var mode in new[]{"controlled", "old-source", "wrong-path", "changed-target", "unreadable", "outside-scope", "partial-rollback",
    "working-copy-controlled", "working-copy-old-source", "working-copy-changed-target",
    "working-copy-native-replacement-stale-controlled", "working-copy-native-replacement-stale-old-source"})
@@ -96,6 +97,78 @@ internal static partial class Program
   }
  }
 
+ static void VerifyArchiveInspectionScope(string directory)
+ {
+  var folder=Path.Combine(directory,"inspection");
+  var working=Path.Combine(folder,"managed");
+  var old=Path.Combine(folder,"old");
+  var temporary=Path.Combine(folder,"private");
+  var root=Path.Combine(working,"ROOT.SLDASM");
+  var child=Path.Combine(working,"CHILD.SLDPRT");
+  var inserted=Path.Combine(working,"NEW.SLDPRT");
+  var historical=Path.Combine(old,"CHILD.SLDPRT");
+  var shadow=Path.Combine(old,"NEW.SLDPRT");
+  var copy=Path.Combine(temporary,"INSPECT.SLDASM");
+  var otherCopy=Path.Combine(temporary,"OTHER.SLDASM");
+  var manifest=New("ControlledOpenManifestDto");
+  Set(manifest,"RootRelativePath","ROOT.SLDASM");
+  var files=(IList)Activator.CreateInstance(Property(manifest,"Files").PropertyType);
+  foreach(var path in new[]{root,child})
+  {
+   var entry=New("ControlledOpenFileDto");
+   Set(entry,"FileName",Path.GetFileName(path));
+   Set(entry,"RelativePath",Path.GetFileName(path));
+   files.Add(entry);
+  }
+  Set(manifest,"Files",files);
+  var appType=Type("PdmAddin").GetField("application",Flags).FieldType;
+  var modelType=Type("SolidWorksReferenceTreeScanner").GetMethod("ScanDocument",Flags).GetParameters()[0].ParameterType;
+  string loaded=child, current=old, folders=old;
+  var model=new Proxy(modelType,call=>call.MethodName=="GetPathName"?loaded:
+      throw new InvalidOperationException(call.MethodName)).GetTransparentProxy();
+  var settings=new Dictionary<int,bool>();int? rule=null, toolbox=null;
+  var app=new Proxy(appType,call=>{
+   switch(call.MethodName)
+   {
+    case "GetType":return appType;
+    case "GetDocuments":return new[]{model};
+    case "GetCurrentWorkingDirectory":return current;
+    case "SetCurrentWorkingDirectory":current=(string)call.Args[0];return true;
+    case "GetSearchFolders":return folders;
+    case "SetSearchFolders":folders=(string)call.Args[1];return true;
+    case "GetUserPreferenceToggle":
+     var option=(int)call.Args[0];
+     if(!settings.TryGetValue(option,out var value))
+     { if(rule.HasValue)toolbox=option;else rule=option;settings[option]=value=toolbox==option; }
+     return value;
+    case "SetUserPreferenceToggle":settings[(int)call.Args[0]]=(bool)call.Args[1];return true;
+    case "GetUserPreferenceStringValue":return string.Empty;
+    default:throw new InvalidOperationException(call.MethodName);
+   }
+  }).GetTransparentProxy();
+  bool Reject(string path)=>(bool)TreeCallStatic("ControlledOpenBoundary","Reject",path);
+  var watch=System.Diagnostics.Stopwatch.StartNew();
+  using(var boundary=(IDisposable)New("ControlledReferenceSearchScope",app,root,manifest))
+  {
+   var inspection=Type("ControlledReferenceSearchScope").GetMethod("SetInspectionFile",Flags);
+   if(inspection==null)throw new InvalidOperationException("受控装配副本仍未共享搜索边界。");
+   if(!Reject(copy)||current!=working||folders!=working||!settings[rule.Value]||settings[toolbox.Value])
+    throw new Exception("受控装配读取没有使用工作目录和搜索设置。");
+   inspection.Invoke(boundary,new object[]{copy});
+   if(Reject(root)||Reject(child)||Reject(inserted)||Reject(copy)||!Reject(historical)||!Reject(shadow)||!Reject(otherCopy))
+    throw new Exception("受控装配扫描未正确区分临时副本、新增件和外部同名件。");
+   var verify=Type("ControlledReferenceSearchScope").GetMethod("VerifyArchiveSources",Flags);
+   verify.Invoke(boundary,Array.Empty<object>());
+   loaded=historical;
+   try { verify.Invoke(boundary,Array.Empty<object>());throw new Exception("未发现原生已加载的包外同名零件。"); }
+   catch(TargetInvocationException error)when(error.InnerException is InvalidOperationException){}
+   inspection.Invoke(boundary,new object[]{null});
+   if(!Reject(copy)||!Reject(inserted))throw new Exception("临时读取授权越过了副本生命周期。");
+  }
+  if(Reject(historical)||current!=old||folders!=old||settings[rule.Value]||!settings[toolbox.Value])
+   throw new Exception("临时读取后没有恢复 SolidWorks 原搜索设置。");
+  Console.WriteLine("PASS: controlled archive inspection restricts duplicate names and restores preferences ("+watch.ElapsedMilliseconds+" ms)");
+ }
  static void VerifyNativeFallbackPreload(string directory,string root,string part,string old,object manifest,System.Type appType)
  {
   var preload=Type("ControlledReferenceMaterializer").GetMethod("PreloadVerifiedNativeSources",Flags);

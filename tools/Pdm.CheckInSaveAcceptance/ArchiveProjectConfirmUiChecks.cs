@@ -59,7 +59,7 @@ internal static partial class Program
   }
   foreach(var title in new[]{"确认存档","取消存档"})using(var button=new Button{Text=title}){
    var active=title=="确认存档"?Color.FromArgb(21,126,77):Color.FromArgb(230,126,34);var gray=Color.FromArgb(224,224,224);
-   Type("ArchiveCommandAppearance").GetMethod("Apply",Flags).Invoke(null,new object[]{button,(Color?)active,(Color?)gray});
+   Type("ArchiveCommandAppearance").GetMethod("Apply",Flags).Invoke(null,new object[]{button,(Color?)active,(Color?)gray,null});
    button.Enabled=false;Check(button.BackColor==gray,title+"不可点击时显示灰底");button.Enabled=true;Check(button.BackColor==active,title+"重新可用后恢复操作颜色");
    using(var parent=new Panel()){parent.Controls.Add(button);parent.Enabled=false;Check(button.BackColor==gray,title+"因父页面禁用时也显示灰底");parent.Enabled=true;Check(button.BackColor==active,title+"父页面恢复后颜色同步恢复");parent.Controls.Remove(button);}
   }

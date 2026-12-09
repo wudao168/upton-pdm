@@ -384,7 +384,7 @@ internal static class PdmDocumentIdentityStore
                 };
                 Directory.CreateDirectory(bindingDirectory);
                 var path = ProjectBindingPath(filePath, receiptProjectId);
-                temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                temporaryPath = ManagedCadPaths.TemporarySibling(path);
                 File.WriteAllText(temporaryPath, new JavaScriptSerializer().Serialize(binding), Encoding.UTF8);
                 if (File.Exists(path)) File.Replace(temporaryPath, path, null);
                 else File.Move(temporaryPath, path);

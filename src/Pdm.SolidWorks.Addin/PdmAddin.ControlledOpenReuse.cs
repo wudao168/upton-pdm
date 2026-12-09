@@ -11,13 +11,21 @@ public sealed partial class PdmAddin
 {
     private string blockedControlledOpenMessage;
 
-    private KeyValuePair<string, ControlledOpenManifestDto> FindControlledDrawingContext(string fullPath)
+    private KeyValuePair<string, ControlledOpenManifestDto> FindControlledDocumentContext(string fullPath)
         => controlledOpenManifests.FirstOrDefault(pair => pair.Value.Files.Any(file =>
             PathsEqual(fullPath, ControlledReferenceMaterializer.ManifestPath(pair.Key, file))));
 
+    private ControlledReferenceSearchScope BeginControlledArchiveRead(string path)
+    {
+        var context = FindControlledDocumentContext(path);
+        if (context.Value == null) return null;
+        var root = ManagedCadPaths.Resolve(context.Key, context.Value.RootRelativePath);
+        return new ControlledReferenceSearchScope(application, root, context.Value);
+    }
+
     private IModelDoc2 OpenControlledArchiveDrawing(string fullPath, bool readOnly)
     {
-        var context = FindControlledDrawingContext(fullPath);
+        var context = FindControlledDocumentContext(fullPath);
         if (context.Value != null)
             return OpenControlledReadOnlyDocumentCore(fullPath, ToSolidWorksDocumentType(CadDocumentKind.Drawing),
                 string.Empty, context.Value, true, true);
@@ -171,7 +179,7 @@ public sealed partial class PdmAddin
             && !IsReadOnlyPreviewPath(pair.Key) && !IsHistoricalDerivedPath(pair.Key)
             && pair.Value.Files.Any(file => file.DocumentId == root.DocumentId
                 && string.Equals(file.FileName, root.FileName, StringComparison.OrdinalIgnoreCase)
-                && (!opensCurrentReference || PathsEqual(referencePath, ControlledReferenceMaterializer.LocalPath(pair.Key, file))))
+                && (!opensCurrentReference || PathsEqual(referencePath, ControlledReferenceMaterializer.ManifestPath(pair.Key, file))))
             && (!opensCurrentReference || loadedDocuments.Any(model => PathsEqual(model.GetPathName(),
                 ManagedCadPaths.Resolve(pair.Key, pair.Value.RootRelativePath))))
             && (loaded.Length > 0
@@ -201,11 +209,8 @@ public sealed partial class PdmAddin
             // loaded owner still requires an in-bound existing file and binding.
             if (!WorkingReuseBindingMatches(ControlledReferenceMaterializer.LocalPath(context.Key, owner), requested.ProjectId, owner))
                 throw WorkingModelContextMismatch(owner.FileName);
-            RequireFullAssemblyForControlledOpen(loadedDocuments.FirstOrDefault(model => PathsEqual(model.GetPathName(),
-                ControlledReferenceMaterializer.LocalPath(context.Key, owner))));
         }
-        RequireFullAssemblyForControlledOpen(loadedRoot);
-        if (loadedRoot != null && !string.IsNullOrWhiteSpace(root.Configuration)
+        if (loadedRoot != null && !IsAssemblyInLargeDesignReview(loadedRoot) && !string.IsNullOrWhiteSpace(root.Configuration)
             && !string.Equals(loadedRoot.ConfigurationManager?.ActiveConfiguration?.Name, root.Configuration, StringComparison.OrdinalIgnoreCase))
             throw WorkingModelContextMismatch(root.FileName);
         var contextIds = await VerifiedOpenContextIdsAsync(requested, opensCurrentReference);
@@ -222,6 +227,11 @@ public sealed partial class PdmAddin
         {
             var isContext = contextIds.Contains(file.DocumentId);
             var source = context.Value.Files.FirstOrDefault(candidate => candidate.DocumentId == file.DocumentId);
+            if (isContext && (source == null || !File.Exists(ControlledReferenceMaterializer.ManifestPath(context.Key, source))))
+            {
+                LogOperation("打开所选图档时略过未缓存的环境文件：" + file.FileName);
+                continue;
+            }
             // A manifest stores one file per document. Separate assembly occurrences
             // can use different configurations from those same versioned bytes.
             // Apply the same file identity rule to every open/checkout entry point;
@@ -301,7 +311,8 @@ public sealed partial class PdmAddin
             RootVersionId = releasedPromotionIds.Contains(localRoot.DocumentId) ? localRoot.VersionId : requested.RootVersionId,
             RootRelativePath = localRoot.RelativePath ?? localRoot.FileName,
             RootRevision = releasedPromotionIds.Contains(localRoot.DocumentId) ? localRoot.Revision : requested.RootRevision, Files = files,
-            ReferenceIssues = OpenReferenceFindings.Merge(requested.ReferenceIssues), Warnings = requested.Warnings };
+            ReferenceIssues = OpenReferenceFindings.Merge(requested.ReferenceIssues), Warnings = requested.Warnings,
+            ToolboxWorkspaceFiles = context.Value.Files };
         if (savedAssemblyHashes.ContainsKey(root.DocumentId))
         {
             // Only the active, verified checkout contributes saved additions. Keep this

@@ -125,6 +125,7 @@ const labels = new Map([...groups.flatMap(group => group.options), ...existingOn
 const roleSpecificLegacyScopes = new Set(['MainDesigner', 'current-designer', 'current-hardware', 'project-designer',
   'sales-contact', 'presales-contact', managedProjects.key])
 const folderPermissions = new Set(['folder.view', 'folder.download', 'folder.upload', 'folder.edit', 'folder.manage'])
+export const isApplicationBudgetPermission = (code: string) => applicationBudgetPermissions.has(code)
 const companyDivisionManagerScope = 'company-division-manager'
 const applicationBudgetPermissions = new Set(['project.application.budget.view', 'project.application.budget.edit'])
 export const isNamedCompanyScope = (key: string) => key.startsWith('company:')
@@ -161,6 +162,11 @@ export function authorizationRelationGroups(permission: { code: string; scope?: 
     }
     return [{ title: '已保存的指定公司范围', options }]
   }
+
+  const namedCompanies = Object.entries(available)
+    .filter(([key]) => isNamedCompanyScope(key) && (saved.includes(key) || key === editableCompanyScope))
+    .map(([key, label]) => ({ key, label, description: '按项目实际归属的公司匹配。', disabled: key !== editableCompanyScope }))
+  if (saved.some(isNamedCompanyScope)) return [{ title: '授权范围', options: namedCompanies }]
 
   const hasFolder = folderPermissions.has(permission.code)
   const availableOptions = (options: RelationOption[]) => options.filter(option => Object.hasOwn(available, option.key))

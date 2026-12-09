@@ -48,6 +48,12 @@ public sealed record ProductionDrawingItem(
 /// <summary>按不可变正式版本列出生产图纸；工作版永远不影响当前正式版的选择。</summary>
 public sealed class ProductionDrawingService(IPdmRepository repository)
 {
+    public async Task RequireDownloadAsync(Guid projectId, string actor, CancellationToken ct)
+    {
+        if (!await AuthorizationPolicy.CanAsync(repository, projectId, actor, ProductionCenterPermissions.DrawingDownload, ct))
+            throw new UnauthorizedAccessException("当前账号无权下载该项目的生产图纸资料。");
+    }
+
     public Task<IReadOnlyList<ProductionDrawingItem>> ListIndexAsync(string actor, UserRole role, bool includeHistory, CancellationToken cancellationToken)
         => repository.ListProductionDrawingIndexAsync(actor, role, includeHistory, cancellationToken);
 
@@ -237,7 +243,7 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
         if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, actor, role, cancellationToken)
-            || !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProductionDrawingManage, cancellationToken))
+            || !await AuthorizationPolicy.CanAsync(repository, package.ProjectId, actor, PermissionCodes.ProductionDrawingManage, cancellationToken))
             throw new UnauthorizedAccessException("没有调整生产图纸发图信息的权限。");
         if (delivery.Priority is not ("Normal" or "Priority" or "Urgent"))
             throw new PdmRuleException("图纸紧急程度只能是普通、优先或紧急。");

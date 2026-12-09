@@ -48,5 +48,5 @@ export function initialDepartmentFlow(catalog: ProductionScanCatalog, roles: Arr
   for (const name of ['质量经理', '质检员']) { bind(name, 'QualityReceiving', [8]); bind(name, 'Inspection', [9]) }
   bind('生产物料员', 'Issue', [10])
   return { ...catalog, flowMode: 'DepartmentHandover', flowNodes: defaultProductionFlow(), workstations: stations, bindings,
-    controlRoleCodes: roles.filter(role => ['生产经理', '生产助理', '技术助理'].includes(role.name)).map(role => role.role), labelWidthMm: 60, labelHeightMm: 40 }
+    labelWidthMm: 60, labelHeightMm: 40 }
 }

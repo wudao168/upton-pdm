@@ -45,13 +45,17 @@ public sealed partial class PdmAddin
                 localEdits[id] = entry;
             }
         }
+        var receiptTimer = System.Diagnostics.Stopwatch.StartNew();
         var document = await apiClient.CheckoutAsync(id, checkoutSessionId, checkoutMachineName, lifetime.Token);
+        LogOperation("获取权限耗时，回执已返回主线程，图档=" + id + "，耗时毫秒=" + receiptTimer.ElapsedMilliseconds);
+        receiptTimer.Restart();
         if (entry != null)
         {
             entry.CheckedOutAt = document.CheckedOutAt ?? DateTime.MinValue;
             editJournal.Save(entry);
         }
         TrackCheckoutDocument(document);
+        LogOperation("获取权限耗时，回执及本机编辑记录已登记，图档=" + id + "，耗时毫秒=" + receiptTimer.ElapsedMilliseconds);
         return document;
     }
 
@@ -63,6 +67,75 @@ public sealed partial class PdmAddin
                 entry.AcquisitionRollbackPending = false;
                 editJournal.Save(entry);
             }
+    }
+
+    private IModelDoc2 observedEditActivation;
+
+    private void ObserveActivatedWorkingEdit(IModelDoc2 model, string path)
+    {
+        if (ReferenceEquals(observedEditActivation, model)) return;
+        observedEditActivation = model;
+        if (!TryReadActivatedWorkingEdit(model, path, out var draft, out _)) return;
+
+        GetTaskPaneSynchronizationContext().Post(async _ =>
+        {
+            try { await RestoreActivatedWorkingEditAsync(model, path, draft); }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { LogDiagnostic("核对活动图档的编辑权限：" + Path.GetFileName(path), error); }
+        }, null);
+    }
+
+    private bool TryReadActivatedWorkingEdit(IModelDoc2 model, string path,
+        out LocalEditDraft draft, out PdmControlledFileMetadata binding)
+    {
+        draft = null; binding = null;
+        return apiClient?.IsAuthenticated == true && localEdits.Count > 0
+            && !string.IsNullOrWhiteSpace(path) && !IsReadOnlyPreviewPath(path) && !IsHistoricalDerivedPath(path)
+            && PdmDocumentIdentityStore.IsControlledWorkspacePath(path)
+            && model.IsOpenedReadOnly() && !model.IsOpenedViewOnly()
+            && PdmDocumentIdentityStore.TryReadControlledMetadata(path, out binding)
+            && binding.ProjectId.HasValue && binding.VersionId.HasValue
+            && localEdits.TryGetValue(binding.DocumentId, out draft)
+            && draft.SessionId == checkoutSessionId && draft.ProjectId == binding.ProjectId
+            && draft.BaseVersionId == binding.VersionId && PathsEqual(draft.SourcePath, path)
+            && !draft.Closed && !draft.PendingClose && !draft.DiscardPending && !draft.AcquisitionRollbackPending
+            && !draft.CheckoutSessionLost && !draft.RecoveryRequired && File.Exists(path)
+            && (File.GetAttributes(path) & FileAttributes.ReadOnly) == 0;
+    }
+
+    private async Task RestoreActivatedWorkingEditAsync(IModelDoc2 model, string path, LocalEditDraft draft)
+    {
+        if (!ReferenceEquals(application?.ActiveDoc, model) || !TryReadActivatedWorkingEdit(model, path, out var before, out var original)
+            || !ReferenceEquals(before, draft)) return;
+        var client = apiClient;
+        var scope = CurrentEditJournalScope();
+        var document = await client.GetDocumentAsync(draft.DocumentId, lifetime.Token);
+        if (disconnecting || !ReferenceEquals(client, apiClient) || scope != CurrentEditJournalScope()
+            || !ReferenceEquals(application?.ActiveDoc, model) || !PathsEqual(model.GetPathName(), path)) return;
+        if (DeferBackgroundTreeRefresh() || IsSolidWorksCommandActive())
+        {
+            if (ReferenceEquals(observedEditActivation, model)) observedEditActivation = null;
+            return;
+        }
+        if (!TryReadActivatedWorkingEdit(model, path, out var current, out var binding) || !ReferenceEquals(current, draft)
+            || original.DocumentId != binding.DocumentId || original.VersionId != binding.VersionId
+            || document?.ProjectId != binding.ProjectId || document.OperationAccess?.CanCheckout == false
+            || document.DrawingReviewLocked || document.State == 1 || document.State == 3
+            || !string.IsNullOrWhiteSpace(document.CheckoutMachine)
+                && !string.Equals(document.CheckoutMachine, checkoutMachineName, StringComparison.OrdinalIgnoreCase)) return;
+        var file = new ControlledOpenFileDto { DocumentId = binding.DocumentId, VersionId = binding.VersionId.Value };
+        if (!HasLiveWorkingAssemblyEdit(document, draft,
+            WorkingReuseDraftMatches(path, file, document, draft, checkoutSessionId, authenticatedUsername))) return;
+
+        // SolidWorks may activate a new read-only window for a previously loaded
+        // component even though the same PLM working file retains its lease.
+        if (!TryUnlockAndObserveCheckout(model, path, binding.DocumentId, binding.ProjectId.Value))
+        {
+            PluginDiagnosticLog.Record("编辑切换", "当前窗口暂未能恢复可写，文件和编辑权限均保留：" + Path.GetFileName(path));
+            return;
+        }
+        PluginDiagnosticLog.Record("编辑切换", "已核对原编辑会话并恢复当前窗口可写：" + Path.GetFileName(path));
+        ScheduleTreeRefresh(forceScan: false);
     }
 
     private async Task EnsureCheckedOutDocumentEditableAsync(string path, Guid id, Guid projectId, DateTime? checkedOutAt)

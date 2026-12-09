@@ -141,7 +141,7 @@ internal static partial class Program
                 File.WriteAllText(path, "batch committed " + i); File.Copy(path, upload);
                 var receipt = New("DocumentVersionDto"); Set(receipt, "Id", Guid.NewGuid()); Set(receipt, "Sha256", WorkingReuseHash(path));
                 Set(receipt, "FileLength", new FileInfo(path).Length); Set(receipt, "Revision", LinkedRevision("V2"));
-                jobs.SetValue(TreeCall(plugin, "CreateArchiveLocalSyncJob", path, Guid.NewGuid(), projectId, receipt, upload, WorkingReuseHash(path), true, null), i);
+                jobs.SetValue(TreeCall(plugin, "CreateArchiveLocalSyncJob", path, Guid.NewGuid(), projectId, receipt, upload, null, WorkingReuseHash(path), true, null), i);
             }
             var batch = (Task)Type("PdmAddin").GetMethod("RunArchiveLocalSyncJobsAsync", Flags).Invoke(null, new object[] { jobs });
             Check(batch.Wait(10000), "主线程不处理回调时，16个文件的全部磁盘步骤仍能完成");
@@ -157,7 +157,7 @@ internal static partial class Program
             File.SetAttributes(memorySource, FileAttributes.ReadOnly);
             var memoryVersion = New("DocumentVersionDto"); var memoryId = Guid.NewGuid();
             Set(memoryVersion, "Id", Guid.NewGuid()); Set(memoryVersion, "Sha256", WorkingReuseHash(memoryUpload)); Set(memoryVersion, "FileLength", new FileInfo(memoryUpload).Length); Set(memoryVersion, "Revision", LinkedRevision("V2"));
-            var memoryJob = TreeCall(plugin, "CreateArchiveLocalSyncJob", memorySource, memoryId, projectId, memoryVersion, memoryUpload, WorkingReuseHash(memorySource), true, null);
+            var memoryJob = TreeCall(plugin, "CreateArchiveLocalSyncJob", memorySource, memoryId, projectId, memoryVersion, memoryUpload, null, WorkingReuseHash(memorySource), true, null);
             SetField(memoryJob, "MemorySnapshot", true); var memoryJobs = Array.CreateInstance(jobType, 1); memoryJobs.SetValue(memoryJob, 0);
             var memoryWork = (Task)Type("PdmAddin").GetMethod("RunArchiveLocalSyncJobsAsync", Flags).Invoke(null, new object[] { memoryJobs }); await memoryWork;
             var memoryOutcome = ((Array)Get(memoryWork, "Result")).GetValue(0);

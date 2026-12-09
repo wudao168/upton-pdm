@@ -18,12 +18,13 @@ internal static partial class Program
   var directory=Path.Combine(Path.GetTempPath(),"pdm-latest-working-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
   var identity=Type("PdmDocumentIdentityStore");var bindings=identity.GetField("bindingDirectory",Flags);var resolver=identity.GetField("workspaceRootResolver",Flags);
   var previousBindings=bindings.GetValue(null);var previousRoot=resolver.GetValue(null);
-  bindings.SetValue(null,Path.Combine(directory,"bindings"));resolver.SetValue(null,new Func<string>(()=>directory));
+  bindings.SetValue(null,Path.Combine(directory,"bindings"));
   try
   {
    foreach(var mode in permissionOnly?new[]{"LatestReadOnly-handler","LatestReadOnly-handler-structural","LatestReadOnly-handler-cache-missing"}:new[]{"LatestReadOnly","LatestReadOnly-owned","SpecificReadOnly","LatestReleased"})
    {
     var folder=Path.Combine(directory,mode);Directory.CreateDirectory(folder);
+    resolver.SetValue(null,new Func<string>(()=>folder));
     var plugin=New("PdmAddin");var project=Guid.NewGuid();var rootId=Guid.NewGuid();var versionId=Guid.NewGuid();
     var bytes=Encoding.UTF8.GetBytes("immutable server baseline "+mode);var seed=Path.Combine(folder,"server-seed");File.WriteAllBytes(seed,bytes);var hash=WorkingReuseHash(seed);
     var manifest=New("ControlledOpenManifestDto");Set(manifest,"Id",Guid.NewGuid());Set(manifest,"ProjectId",project);Set(manifest,"ProjectCode","QA-LATEST");Set(manifest,"RootDocumentId",rootId);Set(manifest,"RootVersionId",versionId);Set(manifest,"RootRelativePath","ROOT.SLDPRT");Set(manifest,"RootRevision","W1");Set(manifest,"ForEdit",false);
@@ -84,7 +85,10 @@ internal static partial class Program
         Type("PdmAddin").GetMethod("OnCheckoutRequested",Flags).Invoke(plugin,new[]{(object)null,New("CadTreeNodeEventArgs",node)});
         for(var i=0;i<300&&(int)Field(plugin,"workspaceOperationInProgress")!=0;i++)await Task.Delay(10);
         refresh.AssertAfterHandler();
-        if(handler.LimitedVersionReads!=2)throw new Exception("Stored-version existence checks fetched full histories");
+        // The existence check needs just the latest row. The separate reference
+        // check can read the exact stored snapshot once for this root.
+        if(handler.LimitedVersionReads!=1||handler.FullVersionReads>1)
+            throw new Exception("Permission acquisition repeated or replaced the limited version existence check");
        }
       }
       else{var acquire=(Task)Type("PdmAddin").GetMethod("AcquireExplicitlyFromPlmAsync",Flags).Invoke(plugin,new object[]{selected,project,null});await acquire;}
@@ -110,7 +114,7 @@ internal static partial class Program
  sealed class LatestWorkingHandler:HttpMessageHandler
  {
   readonly object manifest,document,version;readonly Guid session;readonly byte[] bytes;
-  public int Checkouts,Downloads,DocumentReads,LimitedVersionReads;public Action OnCheckout;public readonly List<bool> ForEditRequests=new List<bool>();
+  public int Checkouts,Downloads,DocumentReads,LimitedVersionReads,FullVersionReads;public Action OnCheckout;public readonly List<bool> ForEditRequests=new List<bool>();
   public LatestWorkingHandler(object manifest,object document,object version,Guid session,byte[] bytes){this.manifest=manifest;this.document=document;this.version=version;this.session=session;this.bytes=bytes;}
   protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
   {
@@ -123,7 +127,7 @@ internal static partial class Program
     value=json.Deserialize(json.Serialize(manifest),manifest.GetType());Set(value,"ForEdit",forEdit);
    }
    else if(path.EndsWith("/documents")){DocumentReads++;value=new[]{document};}
-   else if(path.EndsWith("/versions")){if(request.RequestUri.Query=="?take=1")LimitedVersionReads++;value=new[]{version};}
+   else if(path.EndsWith("/versions")){if(request.RequestUri.Query=="?take=1")LimitedVersionReads++;else FullVersionReads++;value=new[]{version};}
    else if(path.EndsWith("/document-relations"))value=new object[0];
    else if(path.EndsWith("/checkout")){OnCheckout?.Invoke();Checkouts++;Set(document,"CheckedOutBy","tester");Set(document,"CheckoutSessionId",session);value=document;}
    else throw new Exception("Unexpected business request "+path);

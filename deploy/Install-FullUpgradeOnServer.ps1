@@ -63,6 +63,13 @@ if ($preflightHealth.status -ne 'ok' -or $preflightHealth.database -ne 'MySql') 
     throw '升级前 API 或 MySQL 状态不健康，已停止升级。'
 }
 $previousBootstrap = $null
+$runtimeDataDirectories = @('data', '.data')
+foreach ($name in $runtimeDataDirectories) {
+    if ((Test-Path -LiteralPath (Join-Path $appTarget $name) -PathType Container) -and
+        (Test-Path -LiteralPath (Join-Path $appSource $name))) {
+        throw "升级包包含正在使用的运行数据目录 $name，已停止升级。"
+    }
+}
 if ($serverOnly) {
     $previousBootstrapPath = Join-Path $appTarget 'wwwroot\client-bootstrap.json'
     if (-not (Test-Path -LiteralPath $previousBootstrapPath -PathType Leaf)) {
@@ -91,6 +98,9 @@ if ($LASTEXITCODE -ne 0) { throw '无法保护临时数据库备份凭据。' }
 
 New-Item -ItemType Directory -Path $appNext -Force | Out-Null
 Get-ChildItem -LiteralPath $appSource -Force | Copy-Item -Destination $appNext -Recurse -Force
+Get-ChildItem -LiteralPath $appTarget -File -Filter 'appsettings*.json' | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $appNext $_.Name) -Force
+}
 if ($serverOnly) {
     $nextWebRoot = Join-Path $appNext 'wwwroot'
     Copy-Item -LiteralPath $previousBootstrapPath -Destination $nextWebRoot -Force
@@ -110,6 +120,20 @@ $deploymentStarted = $false
 $originalAppMoved = $false
 $newAppActivated = $false
 $databaseMayHaveChanged = $false
+$carriedDataDirectories = @()
+function Move-RuntimeDataDirectory {
+    param([string]$SourceApp, [string]$DestinationApp, [string]$Name)
+
+    $source = [IO.Path]::GetFullPath((Join-Path (Resolve-Path -LiteralPath $SourceApp).ProviderPath $Name))
+    $destination = [IO.Path]::GetFullPath((Join-Path (Resolve-Path -LiteralPath $DestinationApp).ProviderPath $Name))
+    foreach ($path in @($source, $destination)) {
+        if (-not $path.StartsWith($installRootFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw "运行数据目录越界：$path"
+        }
+    }
+    [IO.Directory]::Move($source, $destination)
+}
+
 function Restore-DatabaseBackup {
     param([string]$MySqlPath, [string]$ClientDefaultsPath, [string]$BackupPath, [string]$DatabaseName)
 
@@ -178,6 +202,11 @@ try {
     $originalAppMoved = $true
     Move-Item -LiteralPath $appNextFull -Destination $appTargetFull
     $newAppActivated = $true
+    foreach ($name in $runtimeDataDirectories) {
+        if (-not (Test-Path -LiteralPath (Join-Path $backupApp $name) -PathType Container)) { continue }
+        Move-RuntimeDataDirectory -SourceApp $backupApp -DestinationApp $appTargetFull -Name $name
+        $carriedDataDirectories += $name
+    }
     Set-ItemProperty -LiteralPath $apiRegistryPath -Name Environment -Value $updatedEnvironment
 
     $databaseMayHaveChanged = $true
@@ -267,6 +296,9 @@ catch {
             $currentService.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
         }
         if ($newAppActivated -and (Test-Path -LiteralPath $appTarget)) {
+            foreach ($name in $carriedDataDirectories) {
+                Move-RuntimeDataDirectory -SourceApp $appTarget -DestinationApp $backupApp -Name $name
+            }
             Move-Item -LiteralPath $appTarget -Destination (Join-Path $backupRoot 'failed-app')
         }
         if ($originalAppMoved -and (Test-Path -LiteralPath $backupApp)) {

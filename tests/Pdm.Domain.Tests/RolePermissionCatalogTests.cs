@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Domain.Tests;
@@ -94,6 +95,36 @@ public sealed class RolePermissionCatalogTests
         var developer = RolePermissionCatalog.InitialPermissions("developer", UserRole.Administrator);
         Assert.NotEmpty(developer);
         Assert.All(developer, code => Assert.Contains(RolePermissionCatalog.Permissions, permission => permission.Code == code));
+    }
+
+    [Theory]
+    [InlineData(PermissionCodes.ProductionStatusView, true)]
+    [InlineData(PermissionCodes.ProductionFlowControl, false)]
+    [InlineData(PermissionCodes.ProductionExecute, false)]
+    [InlineData(PermissionCodes.ProjectBudgetReserve, false)]
+    [InlineData("document.view", true)]
+    [InlineData("release.view", true)]
+    [InlineData(PurchaseAnalysisPermissions.View, true)]
+    [InlineData(PurchaseAnalysisPermissions.Export, false)]
+    [InlineData(AiPermissions.Chat, false)]
+    [InlineData(AiPermissions.Business, true)]
+    [InlineData(AiPermissions.Cloud, false)]
+    [InlineData(AiPermissions.Web, false)]
+    public void ReadOnlyMetadataReflectsBusinessOperations(string code, bool expected)
+    {
+        var permission = Assert.Single(RolePermissionCatalog.Permissions, entry => entry.Code == code);
+        Assert.Equal(expected, permission.IsReadOnly);
+        var json = JsonSerializer.SerializeToElement(permission, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Equal(expected, json.GetProperty("isReadOnly").GetBoolean());
+    }
+
+    [Fact]
+    public void StandaloneProductionStatusDoesNotBecomeDependencyOfExistingProductionOperations()
+    {
+        var directory = RolePermissionCatalog.Permissions.ToDictionary(permission => permission.Code);
+        Assert.Equal([PermissionCodes.ProjectContentView], directory[PermissionCodes.ProductionFlowControl].Dependencies);
+        Assert.Empty(directory[PermissionCodes.ProductionExecute].Dependencies);
+        Assert.Empty(directory[PermissionCodes.ProductionAssign].Dependencies);
     }
 
     [Fact]

@@ -12,7 +12,8 @@ public sealed record ProjectApplicationInput(Guid? CustomerId, string CustomerNa
     public decimal? SettlementAmount => ProjectApplicationSettlements.Total(SettlementLines);
 }
 public sealed record ProjectApplicationPerson(string Username, string DisplayName);
-public sealed record ProjectApplicationData(ProjectApplicationInput Input, string SalesName, IReadOnlyList<ProjectApplicationPerson> PresalesPeople, bool CanViewBudget = false);
+public sealed record ProjectApplicationData(ProjectApplicationInput Input, string SalesName, IReadOnlyList<ProjectApplicationPerson> PresalesPeople,
+    bool CanViewBudget = false, bool CanEditBudget = false, bool RequiresBudget = false);
 public sealed record ProjectApplication(Guid Id, string Number, Guid CompanyId, string Applicant, string ApplicantName,
     string Status, int Revision, ProjectApplicationData Data, long RowVersion, DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt, Guid? ProjectId = null, string? ProjectCode = null)
@@ -42,7 +43,8 @@ public sealed record ProjectOrderDateInput(DateOnly? OrderDate, DateOnly? Expect
 public sealed record ProjectApplicationDetail(ProjectApplication Application, IReadOnlyList<ProjectApplicationEvent> History,
     bool CanEdit, bool CanWithdraw, bool CanApprove, bool CanSupplementContract = false);
 public sealed record ProjectApplicationView(IReadOnlyList<ProjectApplication> Applications, bool CanApply, bool CanApprove,
-    IReadOnlyList<ProjectApplicationPerson> People, IReadOnlyList<PdmCustomer> Customers, ProjectNumberingOptions NumberingOptions, bool CanViewBudget = false);
+    IReadOnlyList<ProjectApplicationPerson> People, IReadOnlyList<PdmCustomer> Customers, ProjectNumberingOptions NumberingOptions,
+    bool CanViewBudget = false, bool CanEditBudget = false, bool RequiresBudget = false);
 
 public interface IProjectApplicationRepository
 {
@@ -64,28 +66,47 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
         ?? (await repository.GetProjectNumberingOptionsAsync(ct)).Organizations.First().Id;
     private async Task<string> Name(string actor, CancellationToken ct) => (await repository.FindUserAsync(actor, ct))?.DisplayName ?? actor;
 
-    private async Task<bool> BudgetAccess(ProjectApplication? value, string actor, UserRole role, CancellationToken ct)
+    private readonly record struct BudgetAccess(bool View, bool Edit = false, bool Required = false);
+    private sealed record ApplicationContext(ProjectFinancialAccessPolicy.Context Financial, BudgetAccess Budget);
+
+    private async Task<ApplicationContext> CreateContextAsync(Guid company, string actor, CancellationToken ct)
     {
-        if (value?.ProjectId is Guid projectId)
-        {
-            var project = await repository.FindProjectAsync(projectId, ct);
-            return project is not null && (await ProjectFinancialAccessPolicy.ReadAsync(repository, project, actor, role, ct)).Budget;
-        }
-        var company = value?.CompanyId ?? await Company(ct);
-        var user = await repository.FindUserAsync(actor, ct);
-        if (user is null || !user.IsActive || user.CompanyId != company) return false;
-        var directory = await repository.GetOrganizationDirectoryAsync(ct);
-        var divisions = directory.Units.Where(unit => unit.IsActive && unit.OrganizationId == company && unit.Kind == OrganizationUnitKind.BusinessDivision).Select(unit => unit.Id).ToHashSet();
-        return directory.Managers.Any(manager => divisions.Contains(manager.UnitId) &&
-            (string.Equals(manager.PrimaryManager, actor, StringComparison.OrdinalIgnoreCase) || manager.CollaborativeManagers.Contains(actor, StringComparer.OrdinalIgnoreCase)));
+        var financial = await ProjectFinancialAccessPolicy.CreateContextAsync(repository, actor, ct);
+        if (financial.User is not { IsActive: true } user) return new(financial, default);
+        var tenant = TenantContext.Current;
+        var settings = tenant is not null && tenant.CompanyId == company && string.Equals(tenant.Username, actor, StringComparison.OrdinalIgnoreCase)
+            ? tenant.Authorization : null;
+        settings ??= await repository.GetAuthorizationSettingsAsync(ct);
+        var (view, edit, divisionManager) = AuthorizationPolicy.ProjectApplicationBudget(settings, user, company, financial.Directory);
+        var required = edit && divisionManager;
+        return new(financial, new(view, edit, required));
     }
 
-    private static ProjectApplicationData Visible(ProjectApplicationData data, bool budget) => data with
-    { Input = data.Input with { BudgetAmounts = budget ? data.Input.BudgetAmounts : null }, CanViewBudget = budget };
-    private async Task<ProjectApplication> Visible(ProjectApplication value, string actor, UserRole role, CancellationToken ct)
+    private async Task<BudgetAccess> GetBudgetAccessAsync(ProjectApplication value, string actor, UserRole role, CancellationToken ct,
+        ApplicationContext? context = null)
+    {
+        context ??= await CreateContextAsync(value.CompanyId, actor, ct);
+        if (value.ProjectId is Guid projectId)
+        {
+            if (context.Budget.View) return new(true);
+            var project = await repository.FindProjectAsync(projectId, ct);
+            var view = project is not null && project.OrganizationId == value.CompanyId
+                && (await ProjectFinancialAccessPolicy.ReadAsync(repository, project, actor, role, ct, context.Financial)).Budget;
+            return new(view);
+        }
+        return context.Budget;
+    }
+
+    private static ProjectApplicationData Visible(ProjectApplicationData data, BudgetAccess budget) => data with
+    {
+        Input = data.Input with { BudgetAmounts = budget.View ? data.Input.BudgetAmounts : null },
+        CanViewBudget = budget.View, CanEditBudget = budget.Edit, RequiresBudget = budget.Required
+    };
+    private async Task<ProjectApplication> Visible(ProjectApplication value, string actor, UserRole role, CancellationToken ct,
+        ApplicationContext? context = null)
     {
         value = await WithContractStatus(value, ct);
-        return value with { Data = Visible(value.Data, await BudgetAccess(value, actor, role, ct)) };
+        return value with { Data = Visible(value.Data, await GetBudgetAccessAsync(value, actor, role, ct, context)) };
     }
 
     private async Task<ProjectApplication> WithContractStatus(ProjectApplication value, CancellationToken ct, IReadOnlyList<ProjectApplicationEvent>? history = null)
@@ -97,11 +118,11 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
         var status = input.IsSpecial && input.Contract?.IsComplete() != true ? PendingContract : Approved;
         return value with { Status = status, Contract = input.Contract };
     }
-    private static ProjectApplicationInput PreserveBudget(ProjectApplicationInput input, ProjectApplication? current, bool budget)
+    private static ProjectApplicationInput PreserveBudget(ProjectApplicationInput input, ProjectApplication? current, bool canEditBudget)
     {
-        if (budget) return input;
+        if (canEditBudget && input.BudgetAmounts is not null) return input;
         if (input.BudgetAmounts?.Values.Any(amount => amount.HasValue) == true)
-            throw new UnauthorizedAccessException("当前账号无权填写预算；请由事业部负责人或建项后的主设计维护。");
+            throw new UnauthorizedAccessException("当前账号没有编辑立项预算的权限。");
         return input with { BudgetAmounts = current?.Data.Input.BudgetAmounts };
     }
 
@@ -111,16 +132,18 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
         var approve = await CanApprove(actor, role, ct);
         if (!apply && !approve) throw new UnauthorizedAccessException("当前账号没有立项申请权限。");
         var companyId = await Company(ct);
-        var directory = await repository.GetOrganizationDirectoryAsync(ct);
+        var context = await CreateContextAsync(companyId, actor, ct);
+        var directory = context.Financial.Directory;
         var options = await repository.GetProjectNumberingOptionsAsync(ct);
         var visible = new List<ProjectApplication>();
         foreach (var application in await applications.ListApplicationsAsync(companyId, approve ? null : actor, ct))
-            visible.Add(await Visible(application, actor, role, ct));
+            visible.Add(await Visible(application, actor, role, ct, context));
         return new(visible, apply, approve,
             directory.Users.Where(x => x.IsActive && (x.CompanyId == companyId || x.CompanyId is null || x.CrossCompanyView || x.AccessibleCompanyIds?.Contains(companyId) == true))
                 .Select(x => new ProjectApplicationPerson(x.Username, x.DisplayName)).ToArray(),
             (await repository.ListCustomersAsync(true, ct)).Where(x => x.IsActive && x.SourceSystem.Equals("u9c", StringComparison.OrdinalIgnoreCase)).ToArray(),
-            options with { Organizations = options.Organizations.Where(x => x.Id == companyId).ToArray() }, await BudgetAccess(null, actor, role, ct));
+            options with { Organizations = options.Organizations.Where(x => x.Id == companyId).ToArray() },
+            context.Budget.View, context.Budget.Edit, context.Budget.Required);
     }
 
     private async Task<bool> RequireReadAccess(string actor, UserRole role, CancellationToken ct)
@@ -161,13 +184,14 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
     {
         var value = await Read(id, actor, role, ct);
         var own = value.Applicant.Equals(actor, StringComparison.OrdinalIgnoreCase) && await CanApply(actor, role, ct);
-        var budget = await BudgetAccess(value, actor, role, ct);
+        var budget = await GetBudgetAccessAsync(value, actor, role, ct);
+        var snapshotBudget = new BudgetAccess(budget.View);
         var entries = await applications.ListApplicationHistoryAsync(id, ct);
         value = await WithContractStatus(value, ct, entries);
         var history = entries.Select(entry => entry with {
-            Data = Visible(entry.Data, budget),
-            ApprovedData = entry.ApprovedData is null ? null : Visible(entry.ApprovedData, budget),
-            Approval = entry.Approval is null ? null : entry.Approval with { ProjectData = entry.Approval.ProjectData is null ? null : entry.Approval.ProjectData with { BudgetAmounts = budget ? entry.Approval.ProjectData.BudgetAmounts : null } }
+            Data = Visible(entry.Data, snapshotBudget),
+            ApprovedData = entry.ApprovedData is null ? null : Visible(entry.ApprovedData, snapshotBudget),
+            Approval = entry.Approval is null ? null : entry.Approval with { ProjectData = entry.Approval.ProjectData is null ? null : entry.Approval.ProjectData with { BudgetAmounts = budget.View ? entry.Approval.ProjectData.BudgetAmounts : null } }
         }).ToArray();
         return new(value with { Data = Visible(value.Data, budget) }, history, own && value.Status is Draft or Pending or Returned or Withdrawn,
             own && value.Status == Pending, value.Status == Pending && await CanApprove(actor, role, ct), own && value.Status == PendingContract);
@@ -180,27 +204,29 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
         if (current is not null && (!current.Applicant.Equals(actor, StringComparison.OrdinalIgnoreCase) || current.Status is not (Draft or Pending or Returned or Withdrawn)))
             throw new PdmConflictException("只能修改本人尚未批准的申请；已批准申请请在主项目中维护业务信息。");
         var submit = command.Submit || current?.Status == Pending;
-        var budget = await BudgetAccess(current, actor, role, ct);
-        var input = PreserveBudget(command.Data ?? throw new PdmRuleException("申请资料不完整，请重新填写。"), current, budget);
-        var data = await Normalize(input with { Contract = ProjectApplicationContract.PreserveStructure(input.Contract, current?.Data.Input.Contract) }, submit, await Company(ct), ct, budget);
+        var companyId = current?.CompanyId ?? await Company(ct);
+        var context = await CreateContextAsync(companyId, actor, ct);
+        var input = PreserveBudget(command.Data ?? throw new PdmRuleException("申请资料不完整，请重新填写。"), current, context.Budget.Edit);
+        var data = await Normalize(input with { Contract = ProjectApplicationContract.PreserveStructure(input.Contract, current?.Data.Input.Contract) },
+            submit, companyId, context, ct);
         var now = timeProvider.GetUtcNow();
-        var actorName = await Name(actor, ct);
+        var actorName = context.Financial.User?.DisplayName ?? actor;
         var applicationId = id ?? Guid.NewGuid();
         var revision = (current?.Revision ?? 0) + (submit ? 1 : 0);
         var number = current?.Number ?? await repository.ReserveBusinessNumberAsync($"LX{now.ToOffset(TimeSpan.FromHours(8)):yyyyMMdd}-", ct);
         var value = new ProjectApplication(applicationId, number,
-            await Company(ct), actor, current?.ApplicantName ?? actorName, submit ? Pending : Draft, revision, data,
+            companyId, actor, current?.ApplicantName ?? actorName, submit ? Pending : Draft, revision, data,
             command.ExpectedRowVersion + 1, current?.CreatedAt ?? now, now);
         var action = current?.Status == Pending ? "修改并重新提交" : submit ? "提交申请" : "保存草稿";
         var saved = await applications.SaveApplicationAsync(value, new(Guid.NewGuid(), revision, action, actor, actorName, now, data), command.ExpectedRowVersion, ct);
-        if (submit) await NotifyApprovers(saved, ct);
-        return await Visible(saved, actor, role, ct);
+        if (submit) await NotifyApprovers(saved, context.Financial.Directory, ct);
+        return await Visible(saved, actor, role, ct, context);
     }
 
-    private async Task<ProjectApplicationData> Normalize(ProjectApplicationInput input, bool submit, Guid companyId, CancellationToken ct, bool requireBudget)
+    private async Task<ProjectApplicationData> Normalize(ProjectApplicationInput input, bool submit, Guid companyId, ApplicationContext context, CancellationToken ct)
     {
         if (input is null || input.PresalesUsernames is null) throw new PdmRuleException("申请资料不完整，请重新填写。");
-        var budgetAmounts = ProjectApplicationBudgets.Normalize(input.BudgetAmounts, submit && requireBudget);
+        var budgetAmounts = ProjectApplicationBudgets.Normalize(input.BudgetAmounts, submit && context.Budget.Required);
         var settlementLines = ProjectApplicationSettlements.Normalize(input.SettlementLines, submit);
         var contract = ProjectApplicationContract.Normalize(input.Contract, submit && !input.IsSpecial);
         var data = input with { CustomerName = input.CustomerName?.Trim() ?? "", ProjectName = input.ProjectName?.Trim() ?? "",
@@ -216,7 +242,7 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
         }
         if (data.OrderDate == DateOnly.MinValue || data.DeliveryDate == DateOnly.MinValue) throw new PdmRuleException("日期无效，请重新选择或清空订单日期。");
         if (data.OrderDate.HasValue && data.DeliveryDate < data.OrderDate) throw new PdmRuleException("交货日期不能早于订单日期。");
-        var users = (await repository.GetOrganizationDirectoryAsync(ct)).Users.Where(x => x.IsActive &&
+        var users = context.Financial.Directory.Users.Where(x => x.IsActive &&
             (x.CompanyId == companyId || x.CompanyId is null || x.CrossCompanyView || x.AccessibleCompanyIds?.Contains(companyId) == true)).ToArray();
         if (submit && (data.CustomerName.Length == 0 || data.ProjectName.Length == 0 || !data.DeliveryDate.HasValue || data.SalesUsername.Length == 0 || data.PresalesUsernames.Count == 0))
             throw new PdmRuleException("请填写客户、项目名称、交货日期、销售经理和售前工程师；订单日期可不填。");
@@ -274,23 +300,23 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
         if (value.Status != Pending || value.RowVersion != command.ExpectedRowVersion) throw new PdmConflictException("申请已变化，请刷新后重新审批。");
         if (command.Comment?.Length > 2000) throw new PdmRuleException("审批意见最多2000字。");
         var customer = await repository.FindCustomerAsync(command.CustomerId, ct) ?? throw new PdmRuleException("所选客户不存在，请关联正式客户档案。");
-        var budget = await BudgetAccess(value, actor, role, ct);
-        var approvalInput = command.ProjectData is null ? value.Data.Input : PreserveBudget(command.ProjectData, value, budget);
+        var context = await CreateContextAsync(value.CompanyId, actor, ct);
+        var approvalInput = command.ProjectData is null ? value.Data.Input : PreserveBudget(command.ProjectData, value, context.Budget.Edit);
         var approvedData = await Normalize(approvalInput with { CustomerId = command.CustomerId,
-            Contract = ProjectApplicationContract.PreserveStructure(approvalInput.Contract, value.Data.Input.Contract) }, true, value.CompanyId, ct, budget);
+            Contract = ProjectApplicationContract.PreserveStructure(approvalInput.Contract, value.Data.Input.Contract) }, true, value.CompanyId, context, ct);
         var input = approvedData.Input;
-        var approval = new ProjectApplicationApproval(id, command.ExpectedRowVersion, new(Guid.NewGuid(), value.Revision, "批准并创建主项目", actor, await Name(actor, ct), timeProvider.GetUtcNow(), value.Data, command.Comment?.Trim(), command with { ProjectData = input }, ApprovedCustomerName: customer.Name, ApprovedData: approvedData));
+        var approval = new ProjectApplicationApproval(id, command.ExpectedRowVersion, new(Guid.NewGuid(), value.Revision, "批准并创建主项目", actor, context.Financial.User?.DisplayName ?? actor, timeProvider.GetUtcNow(), value.Data, command.Comment?.Trim(), command with { ProjectData = input }, ApprovedCustomerName: customer.Name, ApprovedData: approvedData));
         await workflow.CreateApprovedApplicationProjectAsync(new(value.CompanyId, command.ProjectTypeCode, command.EquipmentTypeCode, command.CustomerId,
             input.ProjectName, command.ProjectAlias, input.OrderDate, command.Quantity, actor, "", "", command.BomItemCategoryCode) { ApplicationApproval = approval }, actor, role, ct);
         var saved = (await applications.FindApplicationAsync(id, value.CompanyId, ct))!;
         await Notify(saved, saved.Applicant, "立项申请已批准", saved.Status == PendingContract
             ? $"已创建主项目 {saved.ProjectCode}，请补齐合同编号和合同明细。" : $"已创建主项目 {saved.ProjectCode}", ct);
-        return await Visible(saved, actor, role, ct);
+        return await Visible(saved, actor, role, ct, context);
     }
 
-    private async Task NotifyApprovers(ProjectApplication value, CancellationToken ct)
+    private async Task NotifyApprovers(ProjectApplication value, OrganizationDirectory directory, CancellationToken ct)
     {
-        foreach (var user in (await repository.GetOrganizationDirectoryAsync(ct)).Users.Where(x => x.IsActive && (x.CompanyId == value.CompanyId || x.CompanyId is null)))
+        foreach (var user in directory.Users.Where(x => x.IsActive && (x.CompanyId == value.CompanyId || x.CompanyId is null)))
             if (await NotificationRecipientPolicy.HasBusinessPermissionAsync(repository, user, PermissionCodes.ProjectApplicationApprove, ct))
             {
                 var account = await repository.FindUserAsync(user.Username, ct);

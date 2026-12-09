@@ -37,6 +37,7 @@ public sealed partial class DingTalkConfigurationTests(ITestOutputHelper output)
         await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.Administrator), AuthorizationActions.ProjectDingTalkBindingManage);
         await ApiTestAuthorization.EnsureUserAsync(repository, new(Guid.NewGuid(), "admin", "管理员", "unused", UserRole.Administrator, true), default);
         await repository.SetUserCompanyScopeAsync("admin", company, false, [], "admin", default);
+        await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.Administrator), AuthorizationActions.ProjectDingTalkBindingManage);
         client.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", "Administrator")); client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
         var initial = await client.GetFromJsonAsync<JsonElement>("/api/settings/dingtalk");
         Assert.Equal(0, initial.GetProperty("rowVersion").GetInt64());

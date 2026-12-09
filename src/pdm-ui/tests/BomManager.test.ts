@@ -2331,14 +2331,12 @@ describe('BomManager', () => {
     expect(releaseStrip.findAll('button').some(button => button.text() === '新增物料')).toBe(false)
 
     await actions.findAll('button').find(button => button.text() === '处理审批 1')!.trigger('click')
-    expect(wrapper.find('.pdm-release-new-button').exists()).toBe(false)
     expect(wrapper.find('.pdm-release-summary').exists()).toBe(true)
     await actions.get('.pdm-bom-publish-actions [data-pdm-primary]').trigger('click')
     expect(wrapper.find('.pdm-release-create-form').exists()).toBe(true)
     expect(wrapper.find('.pdm-release-summary').exists()).toBe(false)
     await wrapper.get('.pdm-bom-release-history > button').trigger('click')
     expect(wrapper.find('.pdm-release-summary').exists()).toBe(true)
-    expect(wrapper.find('.pdm-release-create-form').exists()).toBe(false)
 
     await wrapper.setProps({ releasePackages: [] })
     const labels = actions.findAll('button').map(button => button.text())

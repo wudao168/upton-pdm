@@ -85,21 +85,27 @@ internal static partial class Program
         await (Task)Get(session,"Ready");
         try
         {
+            string ReadProgress() => ArchiveUi(session, () =>
+            {
+                TreeCall(session, "FlushProgress");
+                return ((Control)Field(ArchiveWindow(session), "progress")).Text.Replace(" ", "");
+            });
             TreeCall(session,"SetStep",6,"准备副本",609);
             TreeCall(session,"ReportFile",15,609,"A.SLDPRT","副本准备");TreeCall(session,"SetStage","读取详细信息");
-            var text=ArchiveUi(session,()=>((Control)Field(ArchiveWindow(session),"progress")).Text);
+            var text=ReadProgress();
             Check(text.Contains("15/609")&&!text.Contains("处理中"),"消息更新不会把已知进度退回处理中");
             var stage=ArchiveUi(session,()=>((Control)Field(ArchiveWindow(session),"stage")).Text);
-            Check(stage.Contains("6/10"),"显示十个步骤，业务事务阶段不变");
+            Check(stage.Contains("阶段2/3：准备文件 · 准备上传副本"),"准备阶段保留具体操作，业务事务阶段不变");
             Check((int)Get(session,"Phase")==1,"展示步骤不改变底层事务阶段");
             TreeCall(session,"ReportFile",20,609,"B.SLDPRT","完成");TreeCall(session,"ReportFile",19,609,"C.SLDPRT","完成");
-            Check(ArchiveUi(session,()=>((Control)Field(ArchiveWindow(session),"progress")).Text).Contains("20/609"),"乱序后台进度不会倒退");
+            Check(ReadProgress().Contains("20/609"),"乱序后台进度不会倒退");
             TreeCall(session,"SetStep",9,"等待整批确认",1);
-            Check(ArchiveUi(session,()=>((Control)Field(ArchiveWindow(session),"progress")).Text).Contains("0/1"),"整批提交按批计数，不伪造逐文件提交进度");
+            Check(ReadProgress().Contains("0/1"),"整批提交按批计数，不伪造逐文件提交进度");
             TreeCall(session,"SetStep",10,"同步结果",609);TreeCall(session,"ReportFile",609,609,null,"完成");
-            Check(ArchiveUi(session,()=>((Control)Field(ArchiveWindow(session),"stage")).Text).Contains("10/10"),"最终结果刷新独立显示");
+            ReadProgress();
+            Check(ArchiveUi(session,()=>((Control)Field(ArchiveWindow(session),"stage")).Text).Contains("阶段3/3：提交并核对结果 · 核对结果与刷新状态"),"最终结果刷新独立显示");
             ArchiveUi(session,()=>{using(var image=new System.Drawing.Bitmap(ArchiveWindow(session).Width,ArchiveWindow(session).Height)){
-                ArchiveWindow(session).DrawToBitmap(image,new System.Drawing.Rectangle(0,0,image.Width,image.Height));image.Save(Path.Combine(output,"ten-step-progress.png"));}return true;});
+                ArchiveWindow(session).DrawToBitmap(image,new System.Drawing.Rectangle(0,0,image.Width,image.Height));image.Save(Path.Combine(output,"archive-progress.png"));}return true;});
         }
         finally { ArchiveClose(session); await (Task)Get(session,"Closed");((IDisposable)session).Dispose(); }
     }

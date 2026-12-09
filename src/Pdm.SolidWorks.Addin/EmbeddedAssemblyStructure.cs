@@ -12,7 +12,7 @@ namespace Upton.Pdm.SolidWorks;
 
 internal static class EmbeddedAssemblyStructure
 {
-    internal static void Complete(ISldWorks app, IModelDoc2 owner, CadTreeNode root)
+    internal static void Complete(ISldWorks app, IModelDoc2 owner, CadTreeNode root, ControlledReferenceSearchScope search)
     {
         var missing = Walk(root).Where(node => node.Kind == CadDocumentKind.Assembly
             && node.Status == CadReferenceStatus.Virtual
@@ -27,6 +27,7 @@ internal static class EmbeddedAssemblyStructure
         var active = (app.ActiveDoc as IModelDoc2)?.GetPathName();
         try
         {
+            search?.SetInspectionFile(path);
             if (owner.GetSaveFlag())
             {
                 var sourcePath = owner.GetPathName();
@@ -94,6 +95,7 @@ internal static class EmbeddedAssemblyStructure
         }
         finally
         {
+            search?.SetInspectionFile(null);
             if (copy != null && string.Equals(copy.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
                 app.CloseDoc(copy.GetTitle());
             if (!string.IsNullOrWhiteSpace(active) && app.GetOpenDocumentByName(active) != null)

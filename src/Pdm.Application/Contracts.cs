@@ -193,10 +193,15 @@ public sealed record ControlledOpenManifest(
     IReadOnlyList<string> Warnings)
 {
     public bool UsesLatestModelReferences { get; init; }
+    public string? ReferenceScopeStamp { get; init; }
     public IReadOnlyList<ControlledOpenReferenceIssue> ReferenceIssues { get; init; } = [];
 }
 
-public sealed record ControlledOpenReferenceIssue(string InstancePath, string FileName, string OriginalPath, string Reason);
+public sealed record ControlledOpenReferenceIssue(string InstancePath, string FileName, string OriginalPath, string Reason)
+{
+    public bool IsToolbox { get; init; }
+    public Guid? OwnerDocumentId { get; init; }
+}
 
 public sealed record RegisterDocumentCommand(
     Guid ProjectId,
@@ -558,6 +563,8 @@ public interface IPdmRepository : IGageRecords
         Task.FromResult(DocumentOperationRuleSettings.Default);
     Task<DocumentOperationRuleSettings> SetDocumentOperationRuleAsync(string ruleId, bool enabled, long expectedRevision, CancellationToken cancellationToken) =>
         throw new NotSupportedException("当前存储未实现图档规则设置。");
+    Task<BomEntryOptions> ReadBomEntryOptionsAsync(Guid companyId, CancellationToken ct);
+    Task<BomEntryOptions> SaveBomEntryOptionsAsync(Guid companyId, BomEntryOptions options, CancellationToken ct);
     Task<PdmSystemSettings> UpdateSystemSettingsAsync(PdmSystemSettings settings, CancellationToken cancellationToken, bool preservePreviewConversion = false);
     Task<PreviewConversionSettings> UpdatePreviewConversionAsync(Func<PreviewConversionSettings, PreviewConversionSettings> update, CancellationToken cancellationToken);
     async Task SetBrowserCadArchiveEnabledAsync(bool enabled, CancellationToken ct) =>
@@ -662,12 +669,12 @@ public interface IPdmRepository : IGageRecords
     Task<bool> HasDocumentReadAccessAsync(Guid documentId, string actor, UserRole role, CancellationToken cancellationToken);
     Task<bool> HasDocumentAccessAsync(Guid documentId, string actor, UserRole role, FolderAccess requiredAccess, CancellationToken cancellationToken);
     async Task<IReadOnlyDictionary<Guid, Guid>> GetReadableDocumentProjectsAsync(IReadOnlyCollection<Guid> documentIds,
-        string actor, UserRole role, CancellationToken cancellationToken)
+        string actor, UserRole role, CancellationToken cancellationToken, FolderAccess requiredAccess = FolderAccess.View)
     {
         var result = new Dictionary<Guid, Guid>();
         foreach (var id in documentIds.Distinct())
         {
-            if (!await HasDocumentAccessAsync(id, actor, role, FolderAccess.View, cancellationToken)) continue;
+            if (!await HasDocumentAccessAsync(id, actor, role, requiredAccess, cancellationToken)) continue;
             var document = await FindDocumentAsync(id, cancellationToken);
             if (document is not null) result[id] = document.ProjectId;
         }
@@ -1056,6 +1063,8 @@ public sealed class U9MaterialCodeConflictException(string materialCode)
 {
     public string MaterialCode { get; } = materialCode;
 }
+
+public sealed class UploadStagingException(string message, Exception innerException) : IOException(message, innerException);
 
 public sealed class PdmNotFoundException(string message) : KeyNotFoundException(message);
 

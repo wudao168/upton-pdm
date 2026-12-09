@@ -13,7 +13,6 @@ $clientSource = [IO.Path]::GetFullPath((Join-Path $localRoot 'staged-client'))
 $clientTarget = [IO.Path]::GetFullPath((Join-Path $localRoot 'client'))
 $previewSource = [IO.Path]::GetFullPath((Join-Path $localRoot 'staged-preview-worker'))
 $previewTarget = [IO.Path]::GetFullPath((Join-Path $localRoot 'preview-worker'))
-$programTemplateRoot = [IO.Path]::GetFullPath((Join-Path $localRoot 'program-templates'))
 $resultPath = Join-Path $localRoot 'deploy-webapi-only-result.json'
 $errorPath = Join-Path $localRoot 'deploy-webapi-only-error.txt'
 $service = Find-UplmService Api
@@ -34,12 +33,11 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 Remove-Item -LiteralPath $resultPath -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $errorPath -Force -ErrorAction SilentlyContinue
 
-foreach ($path in @($apiSource, $apiTarget, $clientSource, $clientTarget, $previewSource, $previewTarget, $programTemplateRoot)) {
+foreach ($path in @($apiSource, $apiTarget, $clientSource, $clientTarget, $previewSource, $previewTarget)) {
     if (-not $path.StartsWith($localRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Deployment path escaped .local: $path"
     }
 }
-New-Item -ItemType Directory -Path $programTemplateRoot -Force | Out-Null
 foreach ($source in @($apiSource, $clientSource, $previewSource)) {
     if (-not (Test-Path -LiteralPath $source)) { throw "Deployment staging directory does not exist: $source" }
 }
@@ -75,11 +73,8 @@ try {
 
     Copy-Item -Path (Join-Path $apiSource '*') -Destination $apiTarget -Recurse -Force
     # Keep installed bindings, certificates and database options; published defaults are not runtime configuration.
-    foreach ($configurationName in @('appsettings.json', 'appsettings.Production.json')) {
-        $installedConfiguration = Join-Path (Join-Path $backupRoot 'api') $configurationName
-        if (Test-Path -LiteralPath $installedConfiguration) {
-            Copy-Item -LiteralPath $installedConfiguration -Destination (Join-Path $apiTarget $configurationName) -Force
-        }
+    Get-ChildItem -LiteralPath (Join-Path $backupRoot 'api') -File -Filter 'appsettings*.json' | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $apiTarget $_.Name) -Force
     }
     if (-not $DeferDesktopClient) {
         Copy-Item -Path (Join-Path $clientSource '*') -Destination $clientTarget -Recurse -Force

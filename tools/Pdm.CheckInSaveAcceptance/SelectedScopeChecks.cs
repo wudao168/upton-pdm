@@ -8,6 +8,43 @@ using System.Threading.Tasks;
 
 internal static partial class Program
 {
+ private static void ConfirmedArchiveBelowOmittedParent(string output, Action<bool,string> check)
+ {
+  var root = LinkedNode(output, "INCLUDED-ROOT.SLDASM", "Assembly");
+  var external = LinkedNode(output, "OMITTED-PARENT.SLDASM", "Assembly");
+  Set(external, "DocumentId", null);
+  var sub = LinkedNode(output, "INCLUDED-SUB.SLDASM", "Assembly");
+  var part = LinkedNode(output, "INCLUDED-PART.SLDPRT", "Part");
+  var drawing = LinkedNode(output, "INCLUDED-PART.SLDDRW", "Drawing");
+  var omitted = LinkedNode(output, "OMITTED-SIBLING.SLDPRT", "Part");
+  ((IList)Get(root, "Children")).Add(external);
+  ((IList)Get(external, "Children")).Add(sub);
+  ((IList)Get(external, "Children")).Add(omitted);
+  ((IList)Get(sub, "Children")).Add(part);
+  ((IList)Get(part, "Children")).Add(drawing);
+  var scope = Array.CreateInstance(Type("CadTreeNode"), 4);
+  var selected = new[] {root, sub, part, drawing};
+  for (var i = 0; i < selected.Length; i++) scope.SetValue(selected[i], i);
+  var pdm = Type("PdmAddin");
+  Type("ArchiveMissingReferencePolicy").GetMethod("Prepare", Flags).Invoke(null, new object[] {root, scope, null});
+  var selection = pdm.GetMethod("BuildPreparedArchiveItems", Flags) ?? pdm.GetMethod("BuildBatchOperationItems", Flags);
+  var prepared = (IEnumerable)selection.Invoke(null, new[] {root});
+  var preparedNodes = prepared.Cast<object>().Select(item => Get(item, "Node")).ToArray();
+  check(preparedNodes.Length == 4 && preparedNodes.All(node => selected.Contains(node)),
+   "父装配只记录诊断时，保留已勾选子装配、零件和配图，未勾选同层文件仍不提交");
+  var inspect = (IEnumerable)pdm.GetMethod("ArchiveInspectionRoots", Flags).Invoke(null, new object[] {root, prepared});
+  check(inspect.Cast<object>().SequenceEqual(new[] {root, sub}),
+   "对被省略父件下的已选支路独立预检，支路内子件只检查一次");
+  var inventory = Type("ConfirmedArchiveInventory").GetMethod("Read", Flags);
+  var rootFiles = (string[])inventory.Invoke(null, new[] {root});
+  var subFiles = (string[])inventory.Invoke(null, new[] {sub});
+  check(rootFiles.Length == 1 && rootFiles[0] == (string)Get(root, "FullPath")
+    && subFiles.Length == 3 && subFiles.Contains((string)Get(drawing, "FullPath")),
+   "总装原生清单不把省略父件下的文件改成直连，独立图档保留实际工程图");
+  var unconfirmed = (IEnumerable)pdm.GetMethod("BuildBatchOperationItems", Flags).Invoke(null, new[] {root});
+  check(unconfirmed.Cast<object>().Count() == 1, "其他操作仍不穿过仅诊断父装配去自动选取文件");
+ }
+
  static void SelectedScopeScenario(string output)
  {
   output=Path.GetFullPath(output);Directory.CreateDirectory(output);
@@ -26,6 +63,7 @@ internal static partial class Program
   var subItems=LinkedItems(sub,part);var ancestors=Array.CreateInstance(Type("CadTreeNode"),2);ancestors.SetValue(root,0);ancestors.SetValue(sub,1);TreeCall(subItems.GetValue(1),"AddAncestors",ancestors);
   actual=((IEnumerable)inspect.Invoke(null,new[]{root,(object)subItems})).Cast<object>().ToArray();
   Check(actual.Length==1&&actual[0]==sub&&((IList)Get(sub,"Children")).Contains(embedded),"选中子装配完整保留嵌入层级，已包含的子项不重复检查");
+  ConfirmedArchiveBelowOmittedParent(output, Check);
   var plan=New("PdmAddin+BatchCheckInPlan",LinkedItems(part,drawing,drawing),0,null);
   Check(((IEnumerable)Get(plan,"Items")).Cast<object>().Count()==2,"提交计划按文件去重，显示数量与实际提交数量一致");
   Set(root,"IsModifiedInSolidWorks",true);
@@ -87,7 +125,7 @@ internal static partial class Program
    object App()=>new Proxy(appType,call=>call.MethodName=="GetDocuments"?new object[0]:call.MethodName=="GetDocumentDependencies2"?Count():throw new Exception("不得打开、保存或重建图档："+call.MethodName)).GetTransparentProxy();
    object Count(){calls++;return new string[0];}
    materializer.GetMethod("Prepare",Flags).Invoke(null,new[]{App(),root,manifest});check(calls==387,"首次引用预处理仍逐项核对受控范围");
-   materializer.GetMethod("RememberVerifiedOpen",Flags).Invoke(null,new[]{(object)root,manifest});calls=0;
+   materializer.GetMethod("RememberVerifiedOpen",Flags).Invoke(null,new[]{(object)root,manifest,false});calls=0;
    materializer.GetMethod("Prepare",Flags).Invoke(null,new[]{App(),root,manifest});check(calls==0,"387项已成功核对的副本再次打开时不重复调用原生引用预处理");
    var key=(string)materializer.GetMethod("ReferencePreparationKey",Flags).Invoke(null,new[]{(object)output,manifest});
    bool Prepared(object file)=> (bool)materializer.GetMethod("HasPreparedReferences",Flags).Invoke(null,new[]{(object)Path.Combine(output,(string)Get(file,"FileName")),file,Get(manifest,"ProjectId"),key});
@@ -103,10 +141,18 @@ internal static partial class Program
    var externalMode=false;var source=Path.Combine(output,"missing.STEP");
    object UncertainApp()=>new Proxy(appType,call=>call.MethodName=="GetDocuments"?new object[0]:call.MethodName=="GetDocumentDependencies2"
     ?((string)call.Args[0]==unknownPath?(externalMode?new[]{"source",source}:null):new string[0]):throw new Exception("禁止的模型操作")).GetTransparentProxy();
-   materializer.GetMethod("Prepare",Flags).Invoke(null,new[]{UncertainApp(),root,manifest});materializer.GetMethod("RememberVerifiedOpen",Flags).Invoke(null,new[]{(object)root,manifest});
+   materializer.GetMethod("Prepare",Flags).Invoke(null,new[]{UncertainApp(),root,manifest});materializer.GetMethod("RememberVerifiedOpen",Flags).Invoke(null,new[]{(object)root,manifest,false});
    check(!Prepared(unknown),"依赖清单未完整读取时不生成可跳过检查的复用记录");externalMode=true;
-   materializer.GetMethod("Prepare",Flags).Invoke(null,new[]{UncertainApp(),root,manifest});materializer.GetMethod("RememberVerifiedOpen",Flags).Invoke(null,new[]{(object)root,manifest});
+   materializer.GetMethod("Prepare",Flags).Invoke(null,new[]{UncertainApp(),root,manifest});materializer.GetMethod("RememberVerifiedOpen",Flags).Invoke(null,new[]{(object)root,manifest,false});
    check(!Prepared(unknown),"旧外部来源缺失记录保留，每次仍核对，不冒充引用已完整受控");
+   var clean=files[4];Set(clean,"VersionId",Guid.NewGuid());var cleanPath=Path.Combine(output,(string)Get(clean,"FileName"));
+   store.GetMethod("TryWriteControlledVersion",Flags).Invoke(null,new[]{(object)cleanPath,Get(clean,"DocumentId"),Get(manifest,"ProjectId"),Get(clean,"VersionId"),"W1",Get(clean,"Sha256"),Get(clean,"FileLength")});
+   var missingNative=Path.Combine(output,"missing-native.SLDPRT");
+   object WithMissingNative()=>new Proxy(appType,call=>call.MethodName=="GetDocuments"?new object[0]:call.MethodName=="GetDocumentDependencies2"
+    ?((string)call.Args[0]==unknownPath?new[]{"part",missingNative}:new string[0]):throw new Exception("禁止的模型操作")).GetTransparentProxy();
+   materializer.GetMethod("Prepare",Flags).Invoke(null,new[]{WithMissingNative(),root,manifest});
+   materializer.GetMethod("RememberVerifiedOpen",Flags).Invoke(null,new[]{(object)root,manifest,true});
+   check(Prepared(clean)&&!Prepared(unknown),"全局有缺件提醒时仍复用已确认的单个文件，含未受控引用的文件保留复核");
    File.WriteAllText(source,"external source appeared later");var blocked=false;
    try{materializer.GetMethod("Prepare",Flags).Invoke(null,new[]{UncertainApp(),root,manifest});}
    catch(System.Reflection.TargetInvocationException error){blocked=error.InnerException is IOException;}

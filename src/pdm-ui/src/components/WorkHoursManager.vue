@@ -52,6 +52,7 @@ const editing = ref(''), form = reactive({ projectId: '', location: defaultLocat
 const mobileExtraRows = ref<{ key: number; projectId: string; hours: number }[]>([])
 const mobileRows = computed(() => [form, ...mobileExtraRows.value])
 const mobileQuickHours = [2, 4, 6, 8, 10]
+const dayQuickHours = [1, 2, 3, 4, 6, 8, 10, 12]
 const mobileDateLabel = computed(() => selected.value.replace(/^(\d{4})-0?(\d+)-0?(\d+)$/, '$1年$2月$3日'))
 const formDirty = computed(() => JSON.stringify(form) !== formBaseline.value)
 let rowSequence = 0, ownGeneration = 0, reportGeneration = 0, loadedSettingsRevision = props.settingsRevision
@@ -148,7 +149,7 @@ async function selectDay(day: string) {
   if (!mayLeave()) return
   selected.value = day
   if (month.value.slice(0, 7) !== day.slice(0, 7)) { month.value = day.slice(0, 7) + '-01'; await loadOwn() }
-  else { if (!props.mobile) { resetForm(); resetWeek() }; syncMobileEntries() }
+  else { if (!props.mobile) { resetForm(daily.value[0]); resetWeek() }; syncMobileEntries() }
 }
 function selectMobileDay(event: Event) {
   const input = event.target as HTMLInputElement
@@ -599,6 +600,82 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 </template>
 
 <style scoped>
+.wh-day-editor .wh-location-control{display:grid;grid-template-columns:65px minmax(0,1fr);align-items:center;gap:7px}
+.wh-location-options {
+  --wh-location-inset: 2px;
+  position: relative;
+  isolation: isolate;
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  inline-size: 112px;
+  max-inline-size: 100%;
+  min-block-size: 28px;
+  box-sizing: border-box;
+  border: 1px solid var(--pdm-container-border, var(--pdm-border));
+  border-radius: 999px;
+  background: var(--pdm-theme-accent-soft);
+  color: var(--pdm-text);
+}
+.wh-location-options::before {
+  content: '';
+  position: absolute;
+  inset: var(--wh-location-inset) auto var(--wh-location-inset) var(--wh-location-inset);
+  z-index: -1;
+  inline-size: calc(50% - var(--wh-location-inset));
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--pdm-theme-accent) 68%, black);
+  opacity: 0;
+  transition: transform 320ms cubic-bezier(.47, 1.34, .41, .9), opacity 150ms ease;
+}
+.wh-location-options:has(input:checked)::before { opacity: 1; }
+.wh-location-options:has(> label:nth-child(2) > input:checked)::before { transform: translateX(100%); }
+.wh-location-options:has(input:focus-visible) {
+  outline: 2px solid var(--pdm-theme-accent);
+  outline-offset: 2px;
+}
+.work-hours .wh-location-options > label {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  gap: 0;
+  border-radius: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.work-hours .wh-location-options > label:has(input:checked) {
+  color: var(--pdm-on-accent);
+  font-weight: 600;
+}
+.work-hours .wh-location-options > label:has(input:enabled:not(:checked)):hover {
+  background: var(--pdm-theme-accent-soft-strong);
+}
+.work-hours .wh-location-options > label:has(input:disabled) { cursor: default; }
+.wh-location-options:has(input:disabled):not(:has(input:enabled)) { opacity: .55; }
+.work-hours .wh-location-options input[type="radio"] {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wh-location-options::before { transition: none; }
+}
+@media (forced-colors: active) {
+  .wh-location-options { border-color: ButtonText; }
+  .wh-location-options::before { forced-color-adjust: none; background: Highlight; }
+  .work-hours .wh-location-options > label:has(input:checked) { color: HighlightText; }
+  .wh-location-options:has(input:focus-visible) { outline-color: Highlight; }
+}
+.work-hours .wh-week-table th:nth-child(2){width:112px}
 .wh-mobile-entry{display:grid;gap:16px;width:100%;max-width:480px;margin:0 auto}
 .wh-mobile-entry form{margin:0}
 .wh-mobile-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;border:0;padding:0;margin:0;min-width:0}

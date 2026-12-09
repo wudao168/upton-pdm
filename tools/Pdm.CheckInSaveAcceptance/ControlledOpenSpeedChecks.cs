@@ -33,7 +33,7 @@ internal static partial class Program
   {
    var modes=missingOnly?new[]{"missing-suppressed","missing-nested","missing-actually-loaded","missing-edit",
      "missing-toolbox","missing-toolbox-language-dir","missing-toolbox-edit","missing-toolbox-known","missing-toolbox-and-outside"}
-     :new[]{"verified","known-source-mismatch","fallback","fallback-fails","preloaded-mismatch","same-title","historical","disabled-rule","legacy-warning"};
+     :new[]{"verified","known-source-mismatch","discard-restore","fallback","fallback-fails","preloaded-mismatch","same-title","historical","disabled-rule","legacy-warning"};
    var constants=Assembly.LoadFrom(Path.Combine(Path.GetDirectoryName(assembly.Location),"SolidWorks.Interop.swconst.dll"));
    var toolboxSearchOption=Convert.ToInt32(Enum.Parse(constants.GetType("SolidWorks.Interop.swconst.swUserPreferenceToggle_e",true),"swUseFolderAsDefaultSearchLocation"));
    foreach(var mode in modes)
@@ -56,8 +56,10 @@ internal static partial class Program
     }
     var rootPath=Path.Combine(folder,"ROOT.SLDASM");var partPath=Path.Combine(folder,"PART-1.SLDPRT");var otherPath=Path.Combine(directory,"user-draft.SLDPRT");File.WriteAllText(otherPath,"unselected dirty user draft");
     var externalPath=Path.Combine(directory,"external","PART-1.SLDPRT");Directory.CreateDirectory(Path.GetDirectoryName(externalPath));File.WriteAllBytes(externalPath,bytes);
-    var preloaded=mode=="preloaded-mismatch";var wrong=mode=="known-source-mismatch"||mode=="fallback"||mode=="fallback-fails"||preloaded||mode=="same-title"||mode=="legacy-warning";
+    var preloaded=mode=="preloaded-mismatch";var wrong=mode=="known-source-mismatch"||mode=="discard-restore"||mode=="fallback"||mode=="fallback-fails"||preloaded||mode=="same-title"||mode=="legacy-warning";
     var loaded=preloaded;var opens=0;var closes=0;var scans=0;var prechecks=0;var replacements=0;var search="";var rules=false;
+    var storedAddressUpdated=false;
+    var replacementReadbacks=0;
     var plugin=New("PdmAddin");var appType=plugin.GetType().GetField("application",Flags).FieldType;var interop=appType.Assembly;var modelType=interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true);
     var extension=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDocExtension",true),call=>call.MethodName=="ListExternalFileReferences2"?null:throw new Exception(call.MethodName)).GetTransparentProxy();
     object Part(string path)=>new Proxy(modelType,call=>{
@@ -100,11 +102,13 @@ internal static partial class Program
        // exercises the bounded retry when that initial list is incomplete.
        if ((bool)call.Args[1] && !loaded)
        { prechecks++; return mode=="known-source-mismatch" ? new[]{"PART-1.SLDPRT",externalPath} : new string[0]; }
-       scans++;
+       if ((string)call.Args[0]==rootPath && storedAddressUpdated) replacementReadbacks++;
+       else scans++;
        if(mode=="missing-nested"&&(string)call.Args[0]==Path.Combine(folder,"DEFERRED.SLDASM"))
         return new[]{"MISSING.SLDPRT",missingPath,"PART-3.SLDPRT",Path.Combine(directory,"original","PART-3.SLDPRT")};
-       return (string)call.Args[0]==rootPath&&wrong?new[]{"PART-1.SLDPRT",externalPath}:new string[0];
-      case "ReplaceReferencedDocument":if((string)call.Args[0]!=rootPath||(string)call.Args[1]!=externalPath||(string)call.Args[2]!=partPath)throw new Exception("Reference rewrite escaped root");replacements++;File.AppendAllText(rootPath,"|rebased");if(mode!="fallback-fails"&&mode!="legacy-warning")wrong=false;return true;
+       return (string)call.Args[0]==rootPath&&(wrong||storedAddressUpdated)
+        ?new[]{"PART-1.SLDPRT",storedAddressUpdated?partPath:externalPath}:new string[0];
+      case "ReplaceReferencedDocument":if((string)call.Args[0]!=rootPath||(string)call.Args[1]!=externalPath||(string)call.Args[2]!=partPath)throw new Exception("Reference rewrite escaped root");replacements++;File.AppendAllText(rootPath,"|rebased");storedAddressUpdated=true;if(mode!="fallback-fails"&&mode!="legacy-warning")wrong=false;return true;
       case "GetCurrentWorkingDirectory":return "";
       case "GetSearchFolders":return search;
       case "SetCurrentWorkingDirectory":return true;
@@ -117,7 +121,32 @@ internal static partial class Program
     }).GetTransparentProxy());
     using var pane=missing?(System.Windows.Forms.Control)New("PdmTaskPaneControl","缺件打开验收"):null;
     if(pane!=null)SetField(plugin,"taskPaneControl",pane);
-    var failed=false;string failureMessage=null;try{var opened=DiscardCall(plugin,"OpenControlledReadOnlyDocument",rootPath,2,"Default",manifest);if(opened!=root)throw new Exception("Wrong returned document");}catch(InvalidOperationException error){failed=true;failureMessage=error.Message;}catch(IOException error){failed=true;failureMessage=error.Message;}
+    var failed=false;string failureMessage=null;
+    try
+    {
+     if (mode == "discard-restore")
+     {
+      ((IDictionary)Field(plugin, "controlledOpenManifests")).Add(folder, manifest);
+      var windowType = plugin.GetType().GetNestedType("PlmOpenWindow", BindingFlags.NonPublic);
+      var window = Activator.CreateInstance(windowType, nonPublic: true);
+      windowType.GetField("Path").SetValue(window, rootPath);
+      windowType.GetField("DocumentType").SetValue(window, 2);
+      windowType.GetField("Configuration").SetValue(window, "Default");
+      windowType.GetField("ReadOnly").SetValue(window, true);
+      windowType.GetField("WasActive").SetValue(window, true);
+      var windows = Array.CreateInstance(windowType, 1);
+      windows.SetValue(window, 0);
+      DiscardCall(plugin, "RestoreDiscardWorkingWindows", windows, new HashSet<string> { rootPath }, new HashSet<string>());
+      if (active != root) throw new Exception("Discard did not restore the original active window");
+     }
+     else
+     {
+      var opened=DiscardCall(plugin,"OpenControlledReadOnlyDocument",rootPath,2,"Default",manifest);
+      if(opened!=root)throw new Exception("Wrong returned document");
+     }
+    }
+    catch(InvalidOperationException error){failed=true;failureMessage=error.Message;}
+    catch(IOException error){failed=true;failureMessage=error.Message;}
     // Turning off optional precheck rules never permits an actual foreign file.
     var shouldFail=preloaded||mode=="same-title"||mode=="fallback-fails"||mode=="legacy-warning"||mode=="missing-actually-loaded"
       ||toolbox&&mode!="missing-toolbox"&&mode!="missing-toolbox-language-dir"&&mode!="missing-toolbox-edit";
@@ -129,6 +158,8 @@ internal static partial class Program
     if(prechecks>1)throw new Exception("Recursive root precheck repeated unnecessarily");
     if(mode=="verified"&&(prechecks!=1||scans!=0||opens!=1||closes!=0||replacements!=0))throw new Exception("Verified native open performed an unnecessary 214-file prepass");
     if(mode=="known-source-mismatch"&&(prechecks!=1||scans!=214||opens!=1||closes!=0||replacements!=1))throw new Exception("Known stale source was not repaired before the first native open");
+    if(mode=="discard-restore"&&(wrong||scans!=214||opens!=1||closes!=0||replacements!=1||replacementReadbacks!=1||!File.ReadAllBytes(externalPath).SequenceEqual(bytes)))
+      throw new Exception("Discard did not prepare the controlled source before reopening, or changed the source file");
     if(mode=="fallback"&&(scans!=214||opens!=2||closes!=1||replacements!=1))throw new Exception("Reference mismatch did not run one bounded materialization retry");
     if(mode=="fallback-fails"&&(scans!=214||opens!=2||closes!=2))throw new Exception("Invalid fallback was accepted or retried indefinitely");
     if((preloaded||mode=="same-title")&&(closes!=0||scans!=0))throw new Exception("Pre-existing or same-title user window was closed");

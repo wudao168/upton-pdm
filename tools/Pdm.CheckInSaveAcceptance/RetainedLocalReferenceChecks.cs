@@ -71,6 +71,7 @@ internal static partial class Program
     var model=new AssemblyProxy(modelType,call=>{switch(call.MethodName){case "GetPathName":return rootPath;case "GetType":return 2;case "GetComponents":return new[]{component};case "get_Extension":return null;default:forbidden++;throw new Exception("恢复不得保存、关闭或改写模型："+call.MethodName);}}).GetTransparentProxy();
     var app=new Proxy(appType,call=>{
      if(call.MethodName=="GetDocuments")return includeExistingPart?new[]{loadedPart}:new object[0];
+     if(call.MethodName=="GetUserPreferenceStringValue")return string.Empty;
      if(call.MethodName=="GetDocumentDependencies2")
      {
       reads++;if((bool)call.Args[1]||(bool)call.Args[2]||(bool)call.Args[3])throw new Exception("仅可读取保存的直接引用，不进行全盘搜索或打开模型");
@@ -108,7 +109,8 @@ internal static partial class Program
        ValidateLoaded(missing);
        Check(missing.Contains(source),mode+"：已恢复的草稿可继续原生加载来源校验，旧缺件仍明确呈现");
       }
-      Check(network.Downloads==1&&network.Writes==0&&forbidden==0&&files.Count==1,mode+"：只核对一份原存档，不上传、不登记、不保存或关闭模型");
+      Check(network.Downloads==1&&network.Writes==0&&forbidden==0&&files.Count==1,mode+"：只核对一份原存档，不上传、不登记、不保存或关闭模型"
+       +$"（下载 {network.Downloads}，写请求 {network.Writes}，禁止调用 {forbidden}，清单 {files.Count}）");
       Check(!File.Exists(source)&&(mode=="archived-missing-owner-race"||WorkingReuseHash(rootPath)==savedHash),mode+"：原工作修改与缺失引用保持原样");
       continue;
      }

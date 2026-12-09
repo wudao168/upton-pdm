@@ -87,8 +87,10 @@ public sealed partial class MySqlPdmRepository
 
     public async Task<IReadOnlyList<ProductionDrawingProject>> ListProductionDrawingProjectsAsync(string actor, UserRole role, CancellationToken cancellationToken)
     {
-        if (!await HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, cancellationToken)
-            || !await HasUserPermissionAsync(actor, role, PermissionCodes.ProjectContentView, cancellationToken)) return [];
+        var projectIds = (await ListProjectNavigationForUserAsync(actor, role, cancellationToken))
+            .Where(project => ProductionCenterPermissions.CanViewDrawings(project.EffectiveProjectPermissions))
+            .Select(project => project.Id).ToArray();
+        if (projectIds.Length == 0) return [];
         await using var connection = await OpenAsync(cancellationToken);
         var projects = await connection.QueryAsync<ProductionDrawingProjectRow>(new CommandDefinition(
             """
@@ -104,6 +106,7 @@ public sealed partial class MySqlPdmRepository
             LEFT JOIN project root ON root.id=COALESCE(project.root_project_id,project.id)
             LEFT JOIN organization_unit unit ON unit.id=COALESCE(project.execution_unit_id,root.execution_unit_id)
             WHERE (@CompanyId IS NULL OR project.organization_id=@CompanyId)
+              AND project.id IN @ProjectIds
               AND EXISTS (
                 SELECT 1 FROM document d
                 JOIN document_version v ON v.document_id=d.id
@@ -113,7 +116,7 @@ public sealed partial class MySqlPdmRepository
                   AND v.version_status='Released' AND p.state='Published'
                   AND p.release_scope IN ('NonStandardWithDrawing','NonStandardSupplement','LegacyCombined'))
             """,
-            new { CompanyId = TenantContext.CompanyId }, cancellationToken: cancellationToken));
+            new { CompanyId = TenantContext.CompanyId, ProjectIds = projectIds }, cancellationToken: cancellationToken));
         return projects.Select(project => new ProductionDrawingProject(project.Id, project.Code, project.Name)
         { Division = project.Division, ProjectManager = project.ProjectManager }).ToArray();
     }

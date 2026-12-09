@@ -61,12 +61,17 @@ import type { ProjectExportMetadata } from './exportFormat'
 import type { ReleaseExecutionView } from './releaseDelivery'
 import type { ProductionProject, ProductionReleaseRecord, ProductionReleaseState, ProductionCapacityView, ProductionScanResult, ProductionScheduleSlot, ProductionMovementKind, ProductionRoute, ProductionOpeningLot } from './productionTracking'
 import { productionRequestId } from './productionTracking'
-export const listProductionTrackingProjects = (token: string, selfOnly = false, externalOnly = false) => requestJson<ProductionProject[]>(`/api/production-tracking/projects${externalOnly ? '?externalOnly=true' : selfOnly ? '?selfOnly=true' : ''}`, {}, token)
+const productionStatusQuery = (selfOnly: boolean, externalOnly: boolean) => externalOnly ? '?externalOnly=true' : selfOnly ? '?selfOnly=true' : ''
+export const listProductionTrackingProjects = (token: string, selfOnly = false, externalOnly = false, executionOnly = false) => requestJson<ProductionProject[]>('/api/production-tracking/projects' + (executionOnly ? '?executionOnly=true' : productionStatusQuery(selfOnly, externalOnly)), {}, token)
+export const readProductionStatusRelease = (id: string, token: string, selfOnly = false, externalOnly = false) => requestJson<ProductionReleaseRecord>('/api/production-tracking/status/releases/' + id + productionStatusQuery(selfOnly, externalOnly), {}, token)
+export const readProductionStatusSupplierChoices = (id: string, token: string, externalOnly = false) => requestJson<ProductionSupplierChoices>('/api/production-tracking/status/releases/' + id + '/external-suppliers' + productionStatusQuery(false, externalOnly), {}, token)
 export const readProductionTrackingRelease = (id: string, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}`, {}, token)
 export const readProductionScanSettings = (token: string) => requestJson<import('./productionTracking').ProductionScanCatalog>('/api/production-tracking/scan-settings', {}, token)
 export const readProductionScanOptions = (token: string) => requestJson<{ users: Array<{ username: string; displayName: string }>; roles: Array<{ role: string; name: string }> }>('/api/production-tracking/scan-settings/options', {}, token)
 export const saveProductionScanSettings = (input: { workstations: import('./productionTracking').ProductionWorkstation[]; bindings: import('./productionTracking').ProductionPostBinding[]; expectedRowVersion: number; flowMode?: string; flowNodes?: import('./productionTracking').ProductionFlowNode[] | null; controlRoleCodes?: string[]; labelWidthMm?: number; labelHeightMm?: number }, token: string) => requestJson<import('./productionTracking').ProductionScanCatalog>('/api/production-tracking/scan-settings', { method: 'PUT', body: JSON.stringify(input) }, token)
 export const readProductionActions = (id: string, token: string) => requestJson<import('./productionTracking').ProductionScanContext>(`/api/production-tracking/releases/${id}/actions`, {}, token)
+export const readProductionBatchControlActions = (id: string, token: string, signal?: AbortSignal) =>
+  requestJson<import('./productionTracking').ProductionScanContext>(`/api/production-tracking/releases/${id}/batch-control-actions`, { signal }, token)
 export const previewExistingProductionRelease = (id: string, token: string) => requestJson<ProductionReleaseState>(`/api/production-tracking/releases/${id}/opening-preview`, {}, token)
 export const includeExistingProductionRelease = (id: string, input: { verifiedAt: string; received: boolean; verifiedMaterialKeys: string[]; lots: ProductionOpeningLot[]; verificationNote: string }, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/include-existing`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const receiveProductionTrackingRelease = (id: string, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/receive`, { method: 'POST', body: JSON.stringify({ requestId: productionRequestId() }) }, token)
@@ -76,6 +81,8 @@ export const batchAllocateProduction = (id: string, input: import('./productionT
 export const updateProductionLineDelivery = (id: string, input: { lineId: string; priority: string; requiredOn: string | null; reason: string; requestId: string }, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/delivery`, { method: 'PUT', body: JSON.stringify(input) }, token)
 export const updateProductionLotPromise = (id: string, input: { lotId: string; promisedOn: string; reason: string; requestId: string }, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/lot-promise`, { method: 'PUT', body: JSON.stringify(input) }, token)
 export const recordProductionMovement = (id: string, input: { lotId: string; kind: ProductionMovementKind; quantity: number; requestId: string; workstationId?: string; note?: string; recipient?: string; sourceKind?: string }, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/movements`, { method: 'POST', body: JSON.stringify(input) }, token)
+export const recordProductionBatchControls = (id: string, input: import('./productionTracking').ProductionBatchControlInput, token: string) =>
+  requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/batch-controls`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const cancelUnassignedProductionDemand = (id: string, input: { lineId: string; quantity: number; reason: string; requestId: string }, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/cancel-unassigned-demand`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const resolveProductionRevision = (id: string, input: { lotId: string; changedReleasePackageId: string; action: 'ContinueOld' | 'CancelRemaining' | 'TransferNew'; reason: string; requestId: string; quantity?: number }, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/revision-decisions`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const scheduleProductionLot = (id: string, input: { lotId: string; slots: ProductionScheduleSlot[]; promisedOn: string; requestId: string; changeReason?: string }, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/schedule`, { method: 'POST', body: JSON.stringify(input) }, token)
@@ -2982,7 +2989,7 @@ export function listProjectFileVersions(projectId: string, fileId: string, token
   return requestJson(`/api/projects/${projectId}/files/${fileId}/versions`, {}, token)
 }
 export async function readProjectFileContent(projectId: string, fileId: string, token: string): Promise<Blob> {
-  const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${fileId}/content?download=false`, { headers: authenticatedHeaders(token) })
+  const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${fileId}/preview`, { headers: authenticatedHeaders(token) })
   if (!response.ok) throw new PdmApiError(`项目文件读取失败（${response.status}）`, response.status)
   return response.blob()
 }
@@ -3761,7 +3768,7 @@ export const saveStockedMaterialSettings = (settings: import('./stockedMaterials
   requestJson<import('./stockedMaterials').StockedMaterialSettingsView>('/api/stocked-materials/settings', { method: 'PUT', body: JSON.stringify({ settings, expectedRowVersion }) }, token)
 
 export interface ArchiveWarningPolicy { revision: number; blockAll: boolean; blockingCodes: string[]; maxBatchRequestMiB?: number | null }
-export interface ArchiveWarningDefinition { code: string; name: string; source: string; supported: boolean; alwaysBlocks: boolean }
+export interface ArchiveWarningDefinition { code: string; name: string; source: string; supported: boolean; alwaysBlocks: boolean; diagnosticOnly?: boolean }
 export const getArchiveWarningPolicy = (token: string) => requestJson<ArchiveWarningPolicy>('/api/archive-warning-policy', {}, token)
 export const getArchiveWarningCatalog = (token: string) => requestJson<ArchiveWarningDefinition[]>('/api/archive-warning-policy/catalog', {}, token)
 export const saveArchiveWarningPolicy = (policy: ArchiveWarningPolicy, token: string) => requestJson<ArchiveWarningPolicy>('/api/archive-warning-policy', { method: 'PUT', body: JSON.stringify(policy) }, token)

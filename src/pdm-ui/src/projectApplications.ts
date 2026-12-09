@@ -49,7 +49,12 @@ export interface ProjectApplicationInput {
   contract?: ProjectApplicationContract | null
 }
 export interface ProjectApplicationPerson { username: string; displayName: string }
-export interface ProjectApplicationData { input: ProjectApplicationInput; salesName: string; presalesPeople: ProjectApplicationPerson[]; canViewBudget?: boolean }
+interface ProjectApplicationBudgetAccess {
+  canViewBudget?: boolean
+  canEditBudget?: boolean
+  requiresBudget?: boolean
+}
+export interface ProjectApplicationData extends ProjectApplicationBudgetAccess { input: ProjectApplicationInput; salesName: string; presalesPeople: ProjectApplicationPerson[] }
 export interface ProjectApplication {
   id: string; number: string; companyId: string; applicant: string; applicantName: string; status: string; revision: number
   data: ProjectApplicationData; rowVersion: number; createdAt: string; updatedAt: string; projectId: string | null; projectCode: string | null
@@ -68,8 +73,7 @@ export interface ProjectApplicationEvent {
   supplementedContract?: ProjectApplicationContract | null
 }
 export interface ProjectApplicationDetail { application: ProjectApplication; history: ProjectApplicationEvent[]; canEdit: boolean; canWithdraw: boolean; canApprove: boolean; canSupplementContract?: boolean }
-export interface ProjectApplicationView {
-  canViewBudget?: boolean
+export interface ProjectApplicationView extends ProjectApplicationBudgetAccess {
   applications: ProjectApplication[]; canApply: boolean; canApprove: boolean; people: ProjectApplicationPerson[]
   customers: PdmCustomer[]; numberingOptions: ProjectNumberingOptions
 }

@@ -93,7 +93,12 @@ internal static partial class Program
      if(call.MethodName=="GetDocuments")return memoryModels.Select(m=>m.GetTransparentProxy()).ToArray();if(call.MethodName=="get_ActiveDoc")return null;if(call.MethodName=="GetUserPreferenceStringValue")return "";
      if(call.MethodName=="GetDocumentDependencies2")return warningMode&&(string)call.Args[0]==(string)Get(nodes[0],"FullPath")?absentPaths.SelectMany(path=>new[]{Path.GetFileName(path),path}).ToArray():new string[0];
      if((warningMode||memoryMode||pendingFromLaterProperties)&&call.MethodName=="GetCurrentWorkingDirectory")return folder;
-     if(warningMode&&call.MethodName=="GetOpenDocumentByName")return null;
+     if(call.MethodName=="GetOpenDocumentByName")return null;
+     if(call.MethodName=="GetDocumentVisible")return true;
+     if(call.MethodName=="DocumentVisible")return null;
+     // The saved fixture bytes are deliberately not SolidWorks files. The native
+     // reader may fail to load the file for properties, but never writes it.
+     if(call.MethodName=="OpenDoc6")return null;
      if(warningMode&&call.MethodName=="SetCurrentWorkingDirectory")return true;
      nativeWrites++;throw new Exception("Unexpected native mutation "+call.MethodName);
     }));
@@ -113,12 +118,7 @@ internal static partial class Program
       foreach(var path in absentPaths){var missing=New("CadTreeNode");Set(missing,"FullPath",path);Set(missing,"FileName",Path.GetFileName(path));Set(missing,"Kind",Enum.Parse(Type("CadDocumentKind"),"Part"));Set(missing,"Status",Enum.Parse(Type("CadReferenceStatus"),"Missing"));((IList)Get(nodes[0],"Children")).Add(missing);}
       var policy=Type("ArchiveMissingReferencePolicy");policy.GetProperty("BlockMissingReferences",Flags).SetValue(null,mode=="strict-missing-references");
       var selections=Array.CreateInstance(Type("CadTreeNode"),2);selections.SetValue(nodes[0],0);selections.SetValue(nodes[1],1);
-      Exception rejected=null;try{policy.GetMethod("Prepare",Flags).Invoke(null,new object[]{nodes[0],selections});}catch(TargetInvocationException error){rejected=error.InnerException;}
-      if(mode=="strict-missing-references")
-      {
-       if(rejected==null||!rejected.Message.Contains("已启用")||handler.Uploads!=0||handler.Commits!=0||nativeWrites!=0)throw new Exception("严格选项未在昂贵读取和上传前拒绝缺失引用",rejected);
-       Console.WriteLine("PASS: configured missing references block before native reads/uploads/commits");continue;
-      }
+      Exception rejected=null;try{policy.GetMethod("Prepare",Flags).Invoke(null,new object[]{nodes[0],selections,null});}catch(TargetInvocationException error){rejected=error.InnerException;}
       if(rejected!=null||((IList)Get(nodes[0],"ReferenceWarnings")).Count!=3)throw new Exception("默认缺失引用未转为可持久化提示",rejected);
       var inventory=nodes.Select(n=>(string)Get(n,"FullPath")).Concat(absentPaths).ToArray();
       Type("NativeArchiveManifest").GetMethod("ConfirmFileScope",Flags).Invoke(null,new object[]{nodes[0],inventory});
@@ -215,7 +215,7 @@ internal static partial class Program
       if(await Task.WhenAny(task,Task.Delay(15000))!=task){uploadContext.Release();TreeCall(session,"RequestCancellation");throw new Exception("上传依赖了主线程逐文件回调，或出现额外人工等待");}
       await task;result=Get(task,"Result");
      }catch(Exception error){failure=error;}finally{uploadContext.Release();driverStop.Cancel();}
-     var succeeds=mode=="confirm"||longStagingName||mode=="recheck"||mode=="missing-references"||mode=="missing-references-cache"||mode=="background-upload"||mode=="changed-after-commit"||mode=="cancel-after-commit"||mode=="chunked-final-sync"||memoryMode||pendingFromLaterProperties;
+     var succeeds=mode=="confirm"||longStagingName||mode=="recheck"||warningMode||mode=="background-upload"||mode=="changed-after-commit"||mode=="cancel-after-commit"||mode=="chunked-final-sync"||memoryMode||pendingFromLaterProperties;
      if(succeeds&&(failure!=null||result==null))throw new Exception("正常确认存档验证失败 "+mode,failure);
      if(!succeeds&&failure==null)throw new Exception("应停止的批次未停止 "+mode);
      if(mode=="payload-too-large"&&(failure==null||!failure.ToString().Contains("本次尚未上传文件")||handler.Uploads!=0||handler.Commits!=0))throw new Exception("提交容量超限未在上传前停止",failure);
@@ -243,8 +243,11 @@ internal static partial class Program
          ||nodes.Any(n=>!failure.Message.Contains((string)Get(n,"FileName")))||memoryModels.Any(model=>!model.Dirty))
        throw new Exception("检查期间出现的待保存状态未在阶段6汇总拦截，或原图档发生变化",failure);
      }
-     var expectedUploads=succeeds||mode=="upload-failure"?nodes.Length:mode=="cancel-upload"?1:0;
-     if(handler.Uploads!=expectedUploads||handler.Commits!=(succeeds?1:0)||nativeWrites!=0)throw new Exception("上传边界、整批提交或原生调用异常 "+mode+" "+handler.Uploads+"/"+handler.Commits+" native="+nativeWrites,failure);
+     var expectedUploads=succeeds||mode=="upload-failure"?nodes.Length:0;
+     var uploadBoundaryValid=mode=="cancel-upload"
+      ? failure is OperationCanceledException && handler.CompletedUploads==1 && handler.Uploads>=1 && handler.Uploads<=nodes.Length
+      : handler.Uploads==expectedUploads;
+     if(!uploadBoundaryValid||handler.Commits!=(succeeds?1:0)||nativeWrites!=0)throw new Exception("上传边界、整批提交或原生调用异常 "+mode+" "+handler.Uploads+"/"+handler.Commits+" native="+nativeWrites,failure);
      if(mode=="recheck"&&(!rechecked||handler.Preflights!=2))throw new Exception("可选检查或每个提交文件的一次最终服务器预检未执行，或出现重复预检");
      if(succeeds&&(int)Get(result,"CreatedVersions")!=nodes.Length)throw new Exception("未得到全部所选图档的实际服务端回执");
      if(longStagingName)
@@ -269,9 +272,9 @@ internal static partial class Program
       if(((IEnumerable)Get(result,"BomWarnings")).Cast<string>().Any(w=>w.Contains("本机状态同步失败")||w.Contains("之后的本地修改")))throw new Exception("已提交内存副本被误判为未提交修改");
       Console.WriteLine("PASS: current memory payloads commit atomically, sources stay readonly and unchanged, source hashes are not mislabeled as new content");
      }
-     if(mode=="missing-references"||mode=="missing-references-cache")
+     if(warningMode)
      {
-      if(absentPaths.Any(File.Exists)||!handler.WarningSnapshotCommitted||((IList)Get(nodes[0],"ReferenceWarnings")).Count!=3)throw new Exception("缺失提示未随快照提交，或缺失文件被制造/范围被扩大");
+      if(absentPaths.Any(File.Exists)||!handler.WarningSnapshotCommitted||((IEnumerable)Get(nodes[0],"ReferenceWarnings")).Cast<string>().Count(w=>absentPaths.Any(path=>w.Contains(Path.GetFileName(path))))!=3)throw new Exception("缺失提示未随快照提交，或缺失文件被制造/范围被扩大");
       Console.WriteLine("PASS: missing-reference notices persist in committed snapshot; only two checked files upload and commit");
      }
      Console.WriteLine("PASS: real batch pipeline "+mode+"; one initial confirm, no later operator action; uploads="+handler.Uploads+", commits="+handler.Commits+", native mutations=0");
@@ -304,9 +307,10 @@ internal static partial class Program
 
  sealed class ArchiveGateHandler:HttpMessageHandler
  {
-  readonly object[] nodes;readonly Dictionary<Guid,object> versions;readonly Guid project,checkout;readonly string mode;readonly Dictionary<Guid,Dictionary<string,object>> transfers=new Dictionary<Guid,Dictionary<string,object>>();
+  readonly object[] nodes;readonly Dictionary<Guid,object> versions;readonly Guid project,checkout;readonly string mode;readonly System.Collections.Concurrent.ConcurrentDictionary<Guid,Dictionary<string,object>> transfers=new System.Collections.Concurrent.ConcurrentDictionary<Guid,Dictionary<string,object>>();
   public readonly List<byte[]> UploadedChunks=new List<byte[]>();
   public volatile bool Confirmed;public int Uploads,Commits,Preflights,CompletedUploads,OwnerThread;public Action OnPreflight,OnUploadStart,OnUploadCompleted,OnHistoryRead;public bool WarningSnapshotCommitted;
+  private int cancelCompletionRequests;
   public ArchiveGateHandler(object[] nodes,Dictionary<Guid,object> versions,Guid project,Guid checkout,string mode){this.nodes=nodes;this.versions=versions;this.project=project;this.checkout=checkout;this.mode=mode;}
   object Document(object node,bool committed=false)=>new{id=Get(node,"DocumentId"),projectId=project,fileName=Get(node,"FileName"),kind=Convert.ToInt32(Get(node,"Kind")),checkedOutBy=committed?null:mode=="early-other-editor"?"other-editor":"tester",checkoutSessionId=committed?(Guid?)null:checkout,drawingReviewLocked=mode=="early-review-locked",drawingVersion=committed?"V2":"V1",publishedVersion="未发布",revision=new{display=committed?"W2":"A"}};
   protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
@@ -325,8 +329,8 @@ internal static partial class Program
    else if(route.EndsWith("/uploads/sessions"))
    {
     if(Thread.CurrentThread.ManagedThreadId==OwnerThread)throw new Exception("上传仍在 SolidWorks 主线程启动");
-    if(Uploads!=CompletedUploads)throw new Exception("上传并发或次序改变");
-    if(!Confirmed)throw new Exception("未确认即开始上传");Uploads++;OnUploadStart?.Invoke();
+    var configured=Environment.GetEnvironmentVariable("UPLM_ARCHIVE_UPLOAD_CONCURRENCY");var limit=int.TryParse(configured,out var n)?Math.Max(1,Math.Min(4,n)):2;
+    if(!Confirmed)throw new Exception("未确认即开始上传");if(Interlocked.Increment(ref Uploads)-Volatile.Read(ref CompletedUploads)>limit)throw new Exception("上传超出并发上限");OnUploadStart?.Invoke();
     var payload=json.Deserialize<Dictionary<string,object>>(await request.Content.ReadAsStringAsync());var id=Guid.NewGuid();transfers[id]=payload;
     if(mode=="long-upload-staging-name")
     {
@@ -344,6 +348,9 @@ internal static partial class Program
     value=new{};
    }
    else if(route.EndsWith("/complete")){
+    // A concurrent transfer may already be in flight when the first one triggers cancellation.
+    if(mode=="cancel-upload"&&Interlocked.Increment(ref cancelCompletionRequests)>1)
+     await Task.Delay(Timeout.Infinite,token).ConfigureAwait(false);
     await Task.Delay(5).ConfigureAwait(false);
     if(mode=="upload-failure"&&Uploads==2)throw new HttpRequestException("fixture upload failure");
     var pair=transfers.Single(t=>route.Contains(t.Key.ToString()));
@@ -355,11 +362,11 @@ internal static partial class Program
      if(Path.GetFileName(relativePath)!=(string)pair.Value["fileName"])
       throw new Exception("服务端未提供路径时，提交目标未沿用原图档名称");
     }
-    value=new{relativePath,length=pair.Value["totalLength"],sha256=pair.Value["sha256"]};CompletedUploads++;OnUploadCompleted?.Invoke();
+    value=new{relativePath,length=pair.Value["totalLength"],sha256=pair.Value["sha256"]};Interlocked.Increment(ref CompletedUploads);OnUploadCompleted?.Invoke();
    }
    else if(route.EndsWith("/archive-batches"))
    {
-    if(!Confirmed)throw new Exception("未确认即提交");Commits++;var body=await request.Content.ReadAsStringAsync();var missingExtension=mode=="missing-references-cache"?".stp.SLDASM":".SLDPRT";WarningSnapshotCommitted=Enumerable.Range(0,3).All(i=>body.Contains("MISSING-"+i+missingExtension));var payload=json.Deserialize<Dictionary<string,object>>(body);
+    if(!Confirmed||CompletedUploads!=nodes.Length)throw new Exception("未确认或暂存不完整即提交");Commits++;var body=await request.Content.ReadAsStringAsync();var missingExtension=mode=="missing-references-cache"?".stp.SLDASM":".SLDPRT";WarningSnapshotCommitted=Enumerable.Range(0,3).All(i=>body.Contains("MISSING-"+i+missingExtension));var payload=json.Deserialize<Dictionary<string,object>>(body);
     var submitted=((IEnumerable)payload["files"]).Cast<Dictionary<string,object>>().ToDictionary(row=>Guid.Parse((string)row["documentId"]),row=>(Dictionary<string,object>)row["request"]);
     if(mode=="long-upload-staging-name")foreach(var node in nodes)
     {

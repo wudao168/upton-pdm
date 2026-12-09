@@ -100,7 +100,7 @@ export function installColumnResize(app: App, owner: Document = document) {
     return table.store.states.columns.value.map(column => JSON.stringify([column.property, column.type, label(column.label ?? '')]))
   }
   function htmlSchema(structure: ReturnType<typeof htmlHeaders>) {
-    const columns = [...structure.positions].map(([cell, position]) => JSON.stringify([label(cell.textContent ?? ''), position.start, position.span, cell.rowSpan]))
+    const columns = [...structure.positions].map(([cell, position]) => JSON.stringify([label(cell.dataset.pdmColumnKey ?? cell.textContent ?? ''), position.start, position.span, cell.rowSpan]))
     const compact = structure.positions.keys().next().value?.closest('table')?.dataset.pdmCompactColumns
     return compact ? [...columns, `compact:${compact}`] : columns
   }

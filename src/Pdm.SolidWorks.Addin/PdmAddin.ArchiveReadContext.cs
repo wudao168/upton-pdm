@@ -14,6 +14,91 @@ public sealed partial class PdmAddin
     private ArchiveReadContext archiveBatchReads;
     private Dictionary<string, CadTreeNode[]> archiveCurrentInstances, archiveCachedInstances;
 
+    // Only clean parts with no design sources can share the native read between
+    // the confirmed-scope scan and the final check. Context and positive evidence
+    // may depend on other models. Keep all binding and upload checks in both passes.
+    internal sealed class ArchiveDesignReadEvidence
+    {
+        internal readonly Dictionary<string, Entry> Files = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+
+        internal sealed class Entry
+        {
+            internal IModelDoc2 Model, Root;
+            internal (Guid Project, Guid? Document, Guid? Version, string Revision, string Configuration,
+                string RootPath, string Scope, string Actor, Guid CheckoutSession,
+                int Load, int Command, int Stamp, int RootStamp, string ActiveConfiguration, string RootConfiguration, string Hash) State;
+            internal NativeDesignDependencies.CheckInReferences Result;
+
+            internal bool Matches(Entry other) => other != null && ReferenceEquals(Model, other.Model)
+                && ReferenceEquals(Root, other.Root) && State.Equals(other.State);
+        }
+    }
+
+    private NativeDesignDependencies.CheckInReferences ReadArchiveDesignSources(
+        CadTreeNode node, IModelDoc2 model, Guid projectId, string step, CancellationToken token)
+    {
+        if (model == null) return null;
+
+        var session = ArchiveSession.Current;
+        var entries = session?.DesignReads.Files;
+        ArchiveDesignReadEvidence.Entry Capture()
+        {
+            if (session?.ConfirmedSourcePaths == null || !session.WorkflowStarted || session.IsFinished
+                || session.ArchiveProjectId != projectId || node.Kind != CadDocumentKind.Part
+                || MemoryCopy(node) != null || nativeFileOpenInProgress != 0 || nativeUiCommandId != 0
+                || nativeOpenCallDepth != 0 || managedSaveInProgress || apiClient == null)
+                return null;
+            var load = nativeLoadEpoch;
+            var command = nativeCommandSequence;
+            try
+            {
+                var active = application.ActiveDoc as IModelDoc2;
+                if (active == null || !PathsEqual(active.GetPathName(), session.ArchiveRootPath)
+                    || !PathsEqual(model.GetPathName(), node.FullPath) || model.GetSaveFlag())
+                    return null;
+                var configuration = model.ConfigurationManager?.ActiveConfiguration?.Name;
+                var rootConfiguration = active.ConfigurationManager?.ActiveConfiguration?.Name;
+                if (string.IsNullOrWhiteSpace(configuration) || string.IsNullOrWhiteSpace(rootConfiguration))
+                    return null;
+                var stamp = model.GetUpdateStamp();
+                var rootStamp = active.GetUpdateStamp();
+                var hash = ArchiveFileFingerprint.Read(node.FullPath, token);
+                if (load != nativeLoadEpoch || command != nativeCommandSequence
+                    || model.GetSaveFlag() || stamp != model.GetUpdateStamp() || rootStamp != active.GetUpdateStamp())
+                    return null;
+                return new ArchiveDesignReadEvidence.Entry
+                {
+                    Model = model, Root = active,
+                    State = (projectId, node.DocumentId, node.OpenedVersionId, node.CurrentRevision, node.Configuration,
+                        session.ArchiveRootPath, apiClient.EditJournalScope, authenticatedUsername, checkoutSessionId,
+                        load, command, stamp, rootStamp, configuration, rootConfiguration, hash)
+                };
+            }
+            catch (Exception error) when (error is IOException || error is COMException || error is InvalidComObjectException)
+            {
+                return null;
+            }
+        }
+
+        token.ThrowIfCancellationRequested();
+        var before = Capture();
+        if (before != null && entries.TryGetValue(node.FullPath, out var found) && found.Matches(before))
+        {
+            token.ThrowIfCancellationRequested();
+            PluginDiagnosticLog.Record("引用核对步骤", "复用已核对的无设计来源零件；图档=" + node.FullPath);
+            return found.Result;
+        }
+        entries?.Remove(node.FullPath);
+        var result = ArchiveReadContext.Read(node, step, () => NativeDesignDependencies.ReadCheckIn(model));
+        if (before != null && result.Sources.Count == 0 && result.Contexts.Count == 0
+            && result.Owners.Count == 0 && result.UnverifiedSources.Count == 0 && before.Matches(Capture()))
+        {
+            before.Result = result;
+            entries[node.FullPath] = before;
+        }
+        return result;
+    }
+
     private Func<string, bool> BrokenReferencePredicate(CadTreeNode node, CancellationToken token)
     {
         HashSet<string> verified = null;

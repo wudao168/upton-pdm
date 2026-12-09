@@ -39,6 +39,8 @@ public sealed record ProductionScanAction(Guid LotId, string Kind, string Label,
 }
 public sealed record ProductionScanContext(IReadOnlyList<ProductionScanAction> Actions, string Hint)
 {
+    public bool CanControl { get; init; }
+    public string? ControlCancellationHint { get; init; }
     public IReadOnlyList<ProductionScanResult> RelatedDemands { get; init; } = [];
     public bool CanCancelUnassignedDemand { get; init; }
     public bool CanPrintLabels { get; init; }
@@ -51,6 +53,8 @@ public sealed record ProductionScanOptions(IReadOnlyList<ProductionScanUserOptio
 
 public static class ProductionFlowRules
 {
+    public static IReadOnlyList<string> BatchControlKinds { get; } = ["Pause", "Resume", "TaskCancelled", "Cancelled"];
+
     public static readonly IReadOnlyDictionary<string, string> Posts = new Dictionary<string, string>
     {
         ["Reception"] = "生产签收", ["Machining"] = "机加", ["Packing"] = "包装",
@@ -75,24 +79,26 @@ public static class ProductionFlowRules
         "ReworkCompleted" when route == "Self" => "Machining", "MachiningReceived" => "MachiningReception",
         "Trace" => "Trace", "Pause" or "Resume" or "Cancelled" or "TaskCancelled" or "StageScrap" => "Control", _ => "SupplyChain"
     };
-    public static string Permission(string kind, string route) => Post(kind, route) switch
-    {
-        "Reception" or "Machining" or "MachiningReception" or "Packing" => PermissionCodes.ProductionExecute,
-        "QualityReceiving" or "Inspection" => PermissionCodes.ProductionInspect,
-        "Issue" => PermissionCodes.ProductionIssue, "Trace" or "Control" => PermissionCodes.ProjectContentView, _ => PermissionCodes.ProductionAssign
-    };
+    public static string Permission(string kind, string route) => PermissionForPost(kind, Post(kind, route));
     public static string Post(ProductionTrackingState state, ProductionLot lot, string kind) =>
         ProductionDepartmentFlow.Node(state, lot, kind)?.Post ?? Post(kind, lot.Route, state.FlowMode);
-    public static string Permission(ProductionTrackingState state, ProductionLot lot, string kind) => kind switch
+    public static string Permission(ProductionTrackingState state, ProductionLot lot, string kind) =>
+        PermissionForPost(kind, Post(state, lot, kind));
+
+    private static string PermissionForPost(string kind, string post) => kind switch
     {
         "StageScrap" => PermissionCodes.ProductionInspect,
         "Cancelled" or "TaskCancelled" => PermissionCodes.ProductionAssign,
-        _ => Post(state, lot, kind) switch
-    {
-        "Reception" or "Machining" or "MachiningReception" or "Packing" => PermissionCodes.ProductionExecute,
-        "QualityReceiving" or "Inspection" => PermissionCodes.ProductionInspect,
-        "Issue" => PermissionCodes.ProductionIssue, "Trace" or "Control" => PermissionCodes.ProjectContentView, _ => PermissionCodes.ProductionAssign
-    }};
+        _ => post switch
+        {
+            "Reception" or "Machining" or "MachiningReception" or "Packing" => PermissionCodes.ProductionExecute,
+            "QualityReceiving" or "Inspection" => PermissionCodes.ProductionInspect,
+            "Issue" => PermissionCodes.ProductionIssue,
+            "Trace" => PermissionCodes.ProjectContentView,
+            "Control" => PermissionCodes.ProductionFlowControl,
+            _ => PermissionCodes.ProductionAssign
+        }
+    };
     public static string[] ResourceGroups(ProductionLot lot) => lot.Schedule.Select(slot => slot.ResourceGroupId).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     public static IEnumerable<ProductionMovement> ActiveMovements(ProductionTrackingState state, Guid lotId)
     {
@@ -137,6 +143,8 @@ public static class ProductionFlowRules
 
 public sealed class ProductionScanService(IPdmRepository repository, IProductionTrackingStore store, TimeProvider clock)
 {
+    internal const string FlowControlDenied = "当前账号在该项目缺少「暂停、恢复与取消生产」或项目内容查看权限，请在权限中心核对授权范围。";
+    internal const string ControlCancellationDenied = "取消加工任务或业务需求还需要该项目的「分配非标件自制与外协」权限，请在权限中心核对授权。";
     public async Task<ProductionTrackingRecord> ApplyFlowAsync(ProductionTrackingRecord record, CancellationToken ct)
     {
         var catalog = await store.ScanCatalogAsync(record.State.CompanyId, ct);
@@ -173,8 +181,6 @@ public sealed class ProductionScanService(IPdmRepository repository, IProduction
         var users = (await repository.ListUsersAsync(ct)).ToDictionary(item => item.Username, StringComparer.OrdinalIgnoreCase);
         var roles = (await repository.GetRolePermissionDirectoryAsync(ct)).Roles.Select(item => item.Role).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (input.FlowMode is not ("ResourceOperations" or "DepartmentHandover")) throw new PdmRuleException("请选择有效的生产流程。");
-        var controls = (input.ControlRoleCodes ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (controls.Any(code => !roles.Contains(code))) throw new PdmRuleException("请选择有效的暂停、恢复和取消授权角色。");
         if (input.LabelWidthMm is < 40 or > 150 || input.LabelHeightMm is < 25 or > 150)
             throw new PdmRuleException("标签宽度应为40至150毫米，高度应为25至150毫米。");
         var nodes = (input.FlowNodes ?? current.FlowNodes)?.Select(node => node with { Name = node.Name?.Trim() ?? "", Stage = node.Stage?.Trim() ?? "" }).ToArray();
@@ -199,13 +205,17 @@ public sealed class ProductionScanService(IPdmRepository repository, IProduction
                 throw new PdmRuleException("机加工位必须填写对应排程资源组。");
         }
         var updated = new ProductionScanCatalog(current.CompanyId, stations, bindings, current.RowVersion + 1)
-        { FlowMode = input.FlowMode, ControlRoleCodes = controls, LabelWidthMm = input.LabelWidthMm, LabelHeightMm = input.LabelHeightMm, FlowNodes = nodes, Printers = current.Printers };
+        { FlowMode = input.FlowMode, ControlRoleCodes = current.ControlRoleCodes, LabelWidthMm = input.LabelWidthMm, LabelHeightMm = input.LabelHeightMm, FlowNodes = nodes, Printers = current.Printers };
         if (!await store.SaveScanCatalogAsync(updated, current.RowVersion, ct)) throw new PdmConflictException("扫码岗位配置已被其他人修改，请刷新后重试。");
         await repository.AppendAuditAsync(new(Guid.NewGuid(), clock.GetUtcNow(), actor, "production.scan-settings.save", "ProductionScanCatalog",
             current.CompanyId.ToString(), JsonSerializer.Serialize(new { Before = current, After = updated })), ct);
         return updated;
     }
-    public async Task<ProductionScanContext> ActionsAsync(ProductionTrackingState state, string actor, UserRole role, CancellationToken ct)
+    public Task<ProductionScanContext> ActionsAsync(ProductionTrackingState state, string actor, UserRole role, CancellationToken ct) =>
+        ActionsAsync(state, actor, role, ct, includeControls: true);
+
+    internal async Task<ProductionScanContext> ActionsAsync(ProductionTrackingState state, string actor, UserRole role,
+        CancellationToken ct, bool includeControls)
     {
         var catalog = await store.ScanCatalogAsync(state.CompanyId, ct);
         state = ProductionDepartmentFlow.ApplyCatalog(state, catalog);
@@ -217,13 +227,19 @@ public sealed class ProductionScanService(IPdmRepository repository, IProduction
             && roleCodes.Contains(item.Subject, StringComparer.OrdinalIgnoreCase))).Where(item => item.IsActive).ToArray();
         var actions = new List<ProductionScanAction>();
         var allowed = new Dictionary<string, bool>();
+        async Task<bool> AllowedAsync(string permission)
+        {
+            if (!allowed.TryGetValue(permission, out var permitted))
+                allowed[permission] = permitted = await repository.HasUserPermissionAsync(actor, role, permission, ct);
+            return permitted;
+        }
         foreach (var lot in state.Lots)
         foreach (var kind in ProductionFlowRules.Labels.Keys.Concat(ProductionDepartmentFlow.Nodes(state, lot)?.Select(node => node.Kind) ?? []).Distinct())
         {
+            if (ProductionDepartmentFlow.IsControl(kind)) continue;
             var node = ProductionDepartmentFlow.Node(state, lot, kind);
             var permission = ProductionFlowRules.Permission(state, lot, kind);
-            if (!allowed.TryGetValue(permission, out var permitted)) allowed[permission] = permitted = await repository.HasUserPermissionAsync(actor, role, permission, ct);
-            if (!permitted) continue;
+            if (!await AllowedAsync(permission)) continue;
             var post = ProductionFlowRules.Post(state, lot, kind);
             foreach (var binding in bindings.Where(item => item.Post == post && (catalog.FlowMode != "DepartmentHandover" || !item.FlowNodeId.HasValue || item.FlowNodeId == node?.Id)))
             foreach (var station in catalog.Workstations.Where(item => item.IsActive && binding.WorkstationIds.Contains(item.Id)))
@@ -234,30 +250,65 @@ public sealed class ProductionScanService(IPdmRepository repository, IProduction
                     actions.Add(new(lot.Id, kind, node is not null && kind == node.Kind ? node.Name : ProductionFlowRules.Labels.GetValueOrDefault(kind, "流程办理"), remaining, binding.Id, post, station.Id, station.Name, station.ResourceGroup));
             }
         }
-        var canControl = roleCodes.Any(code => catalog.ControlRoleCodes.Contains(code, StringComparer.OrdinalIgnoreCase))
-            && await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectContentView, ct);
+        var controlPermissions = includeControls ? await ControlPermissionsAsync(state.ProjectId, actor, ct) : null;
+        var canControl = controlPermissions is not null && CanControlProject(controlPermissions);
+        var canCancel = canControl && controlPermissions!.Contains(PermissionCodes.ProductionAssign);
         if (canControl)
-            foreach (var lot in state.Lots)
-            {
-                if (ProductionQuantityFlow.ControlRemaining(state, lot, "Resume", null) is var legacyRemaining && legacyRemaining > 0)
-                    actions.Add(new(lot.Id, "Resume", ProductionFlowRules.Labels["Resume"], legacyRemaining, Guid.Empty, "Control", Guid.Empty, "流程管理", ""));
-                foreach (var kind in new[] { "Pause", "Resume", "TaskCancelled", "Cancelled", "StageScrap" })
-                {
-                    if (!await repository.HasUserPermissionAsync(actor, role, ProductionFlowRules.Permission(state, lot, kind), ct)) continue;
-                    if (kind == "Resume" && legacyRemaining > 0) continue;
-                    foreach (var pool in ProductionQuantityFlow.Pools(state, lot))
-                    {
-                        var remaining = ProductionQuantityFlow.ControlRemaining(state, lot, kind, pool.Kind);
-                        if (remaining > 0) actions.Add(new(lot.Id, kind, ProductionFlowRules.Labels[kind], remaining, Guid.Empty, "Control", Guid.Empty, "流程管理", "")
-                            { SourceKind = pool.Kind, SourceName = pool.Name });
-                    }
-                }
-            }
+        {
+            var kinds = ProductionFlowRules.BatchControlKinds.Where(kind => canCancel || !RequiresAssignmentPermission(kind)).ToList();
+            if (CanStageScrapProject(controlPermissions!)) kinds.Add("StageScrap");
+            actions.AddRange(ControlActions(state, state.Lots, kinds));
+        }
         return new(actions, bindings.Length == 0 && actions.Count == 0 ? "当前账号未配置可用的扫码岗位和工位，请联系管理员在系统设置中配置。"
             : actions.Count == 0 ? "当前批次暂无本岗位可办理的步骤，请核对操作权限、前序交接、排程和冻结状态。" : "请选择本次步骤和工位，核对数量后确认。")
-        { CanCancelUnassignedDemand = canControl && await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProductionAssign, ct),
+        { CanControl = canControl,
+            ControlCancellationHint = canControl && !canCancel ? ControlCancellationDenied : null,
+            CanCancelUnassignedDemand = canCancel,
             CanPrintLabels = bindings.Any(binding => binding.Post == "Packing" && catalog.Workstations.Any(station => station.IsActive && binding.WorkstationIds.Contains(station.Id)))
-                && await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProductionExecute, ct),
+                && await AllowedAsync(PermissionCodes.ProductionExecute),
             LabelWidthMm = catalog.LabelWidthMm, LabelHeightMm = catalog.LabelHeightMm };
+    }
+
+    internal async Task<IReadOnlySet<string>> ControlPermissionsAsync(Guid projectId, string actor, CancellationToken ct)
+    {
+        var context = await AuthorizationPolicy.CreateContextAsync(repository, projectId, actor, ct);
+        if (context is null) return new HashSet<string>();
+        return AuthorizationPolicy.Decisions(await repository.GetAuthorizationSettingsAsync(ct), context)
+            .Where(decision => decision.Allowed).Select(decision => decision.Permission).ToHashSet();
+    }
+
+    internal static bool CanControlProject(IReadOnlySet<string> permissions) =>
+        permissions.Contains(PermissionCodes.ProductionFlowControl)
+        && permissions.Contains(PermissionCodes.ProjectContentView);
+
+    internal static bool CanStageScrapProject(IReadOnlySet<string> permissions) =>
+        CanControlProject(permissions)
+        && permissions.Contains(ProjectCenterPermissions.Tab("procurement"))
+        && permissions.Contains(ProjectCenterPermissions.Write)
+        && permissions.Contains(PermissionCodes.ProductionInspect);
+
+    internal static bool RequiresAssignmentPermission(string kind) => kind is "TaskCancelled" or "Cancelled";
+
+    internal static IEnumerable<ProductionScanAction> ControlActions(ProductionTrackingState state,
+        IEnumerable<ProductionLot> lots, IReadOnlyList<string> kinds)
+    {
+        foreach (var lot in lots)
+        {
+            var legacyRemaining = kinds.Contains("Resume") ? ProductionQuantityFlow.ControlRemaining(state, lot, "Resume", null) : 0;
+            if (legacyRemaining > 0)
+                yield return new(lot.Id, "Resume", ProductionFlowRules.Labels["Resume"], legacyRemaining, Guid.Empty, "Control", Guid.Empty, "流程管理", "");
+            var pools = ProductionQuantityFlow.Pools(state, lot);
+            foreach (var kind in kinds)
+            {
+                if (kind == "Resume" && legacyRemaining > 0) continue;
+                foreach (var pool in pools)
+                {
+                    var remaining = ProductionQuantityFlow.ControlRemaining(state, lot, kind, pool.Kind);
+                    if (remaining > 0)
+                        yield return new(lot.Id, kind, ProductionFlowRules.Labels[kind], remaining, Guid.Empty, "Control", Guid.Empty, "流程管理", "")
+                        { SourceKind = pool.Kind, SourceName = pool.Name };
+                }
+            }
+        }
     }
 }

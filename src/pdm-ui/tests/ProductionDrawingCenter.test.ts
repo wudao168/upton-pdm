@@ -26,7 +26,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
       args[5]?.(50, 100)
       await new Promise<void>(resolve => { finish = resolve })
     })
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises()
     await wrapper.get('.production-drawings__project').trigger('click')
     await wrapper.get('[aria-label="全选本包图纸"]').setValue(true)
@@ -47,7 +47,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     const items = Array.from({ length: 121 }, (_, index) => ({ ...current, pdfReady: true, versionId: `v-${index}`, drawingNumber: `D-${index}` }))
     const list = vi.spyOn(api, 'listProductionDrawings').mockResolvedValue(items)
     const download = vi.spyOn(api, 'downloadProductionDrawingArchive').mockResolvedValue(undefined)
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises()
     expect(list).toHaveBeenCalledTimes(1)
     expect(list).toHaveBeenLastCalledWith('token', false, undefined, true)
@@ -76,7 +76,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     const items = Array.from({ length: 51 }, (_, i) => withQuantities({ ...current, versionId: `v-${i}`, bomItems: [{ id: `bom-${i}`, sequence: i + 1, drawingNumber: `MAT-${i}`, name: `零件${i}`, quantity: i + 1, unit: '个', revision: 'B', complete: true }] }))
     vi.spyOn(api, 'listProductionDrawings').mockResolvedValue(items)
     const saved = vi.spyOn(api, 'downloadGeneratedFile').mockResolvedValue(undefined)
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises()
     await wrapper.get('.production-drawings__project').trigger('click')
     await flushPromises()
@@ -106,7 +106,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
       ...current,
       bomItems: [{ id: 'bom', sequence: 1, drawingNumber: 'MAT-100', name: '机架', specification: 'MODEL-X', revision: 'B', remark: '先加工', material: '铝', surfaceTreatment: '阳极', heatTreatment: '无', quantity: 2, unit: '001', complete: true, brand: '自制' }],
     })])
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, username: 'tester' } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true, username: 'tester' } })
     await flushPromises()
     expect(wrapper.find('.production-drawings__header').exists()).toBe(false)
     expect(wrapper.get('.production-drawings__project-meta').text()).toBe('1 张图纸2026-09-23')
@@ -124,7 +124,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     await wrapper.get('.production-drawings__column-dialog footer .pdm-primary-action').trigger('click')
     expect(wrapper.findAll('thead th').map(cell => cell.text())).toContain('品牌')
     wrapper.unmount()
-    const restored = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, username: 'tester' } })
+    const restored = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true, username: 'tester' } })
     await flushPromises()
     await restored.get('.production-drawings__project').trigger('click')
     expect(restored.findAll('thead th').map(cell => cell.text())).toContain('品牌')
@@ -142,7 +142,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
       { ...old, publishedBy: 'li', division: '机械事业部', projectManager: 'manager-a' }, other,
     ])
     const wrapper = mount(ProductionDrawingCenter, {
-      props: { token: 'token', canManage: false },
+      props: { token: 'token', canManage: false, canDownload: true },
       global: { provide: { [userDisplayNameKey as symbol]: (username?: string | null) => ({ wang: '王工', li: '李工', 'manager-a': '张经理', 'manager-b': '赵经理' }[username ?? ''] ?? username ?? '—') } },
     })
     await flushPromises()
@@ -175,7 +175,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
 
   it('shows only the current formal version by default and never offers an older PDF while conversion is pending', async () => {
     const list = vi.spyOn(api, 'listProductionDrawings').mockImplementation(async (_token, includeHistory) => includeHistory ? [current, old] : [current])
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises()
     expect(list).toHaveBeenCalledWith('token', false, undefined, true)
     expect(wrapper.findAll('.production-drawings__project')).toHaveLength(1)
@@ -197,7 +197,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
 
   it('resolves a scanned model and revision to the immutable historical version', async () => {
     vi.spyOn(api, 'listProductionDrawings').mockImplementation(async (_token, includeHistory) => includeHistory ? [current, old] : [current])
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises()
     await wrapper.get('input[aria-label="扫描图纸二维码"]').setValue('UPLM-DRAWING|M-100|A|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
     await wrapper.get('.production-drawings__filters form').trigger('submit')
@@ -214,7 +214,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
       documentId: 'model-document', versionId: 'model-version', drawingNumber: 'M-100', name: '三维件', revision: 'A', stepReady: true,
     }] }])
     const download = vi.spyOn(api, 'downloadProductionDrawingArchive').mockResolvedValue()
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises()
     await wrapper.get('.production-drawings__project').trigger('click')
     await wrapper.get('input[aria-label="全选本包图纸"]').setValue(true)
@@ -232,7 +232,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
       documentId: 'model-document', versionId: 'model-version', drawingNumber: 'M-100', name: '三维件', revision: 'A', stepReady: false,
     }] }])
     const download = vi.spyOn(api, 'downloadProductionDrawingArchive').mockResolvedValue()
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises()
     await wrapper.get('.production-drawings__project').trigger('click')
     expect(wrapper.get('tbody tr').text()).toContain('STEP待转换')
@@ -248,7 +248,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
       documentId: 'model-document', versionId: 'model-version', drawingNumber: 'M-100', name: '三维件', revision: 'A', stepReady: true,
     }] }])
     const download = vi.spyOn(api, 'downloadProductionDrawingFile').mockResolvedValue()
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises()
     await wrapper.get('.production-drawings__project').trigger('click')
     await wrapper.get('tbody tr').trigger('click')
@@ -261,7 +261,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([ready])
     const archive = vi.spyOn(api, 'downloadProductionDrawingArchive').mockResolvedValue(undefined)
     const generated = vi.spyOn(api, 'downloadGeneratedFile').mockResolvedValue(undefined)
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises(); await wrapper.get('.production-drawings__project').trigger('click'); await flushPromises()
     expect(wrapper.find('.production-drawings__projects .production-drawings__packages').exists()).toBe(true)
     expect(wrapper.find('.production-drawings__content .production-drawings__packages').exists()).toBe(false)
@@ -275,7 +275,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([{ ...current, pdfReady: true }])
     const archive = vi.spyOn(api, 'downloadProductionDrawingArchive').mockResolvedValue(undefined)
     const generated = vi.spyOn(api, 'downloadGeneratedFile').mockResolvedValue(undefined)
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises(); await wrapper.get('.production-drawings__project').trigger('click'); await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === '下载本包')!.trigger('click'); await flushPromises()
     expect(wrapper.text()).toContain('本包部分PDF或STEP尚未就绪')
@@ -293,7 +293,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     ] }
     vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([item, { ...item, versionId: 'second', drawingNumber: 'D-101' }])
     const saved = vi.spyOn(api, 'downloadGeneratedFile').mockResolvedValue()
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises(); await wrapper.get('.production-drawings__project').trigger('click'); await flushPromises()
     expect(wrapper.get('tbody .production-drawings__column--quantity').text()).toBe('MAT-100：6 个；MAT-100：3 盒')
     expect(wrapper.get('tbody .production-drawings__column--quantityReference').text()).toBe('MAT-100：2 × 3 个；MAT-100：1 × 3 盒')
@@ -317,7 +317,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
   it('refuses to export raw single-set quantities when frozen quantity information is missing', async () => {
     vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([{ ...current, bomItems: [{ id: 'bom', sequence: 1, drawingNumber: 'MAT-100', name: '零件', quantity: 2, unit: '个', revision: 'B', complete: true }] }])
     const saved = vi.spyOn(api, 'downloadGeneratedFile').mockResolvedValue()
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises(); await wrapper.get('.production-drawings__project').trigger('click'); await flushPromises()
     await wrapper.get('[aria-label="全选本包图纸"]').setValue(true)
     await wrapper.findAll('button').find(button => button.text() === '下载BOM')!.trigger('click'); await flushPromises()
@@ -330,7 +330,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
   it('shows the server obsolescence reason when cached drawings are no longer allowed for production', async () => {
     vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([{ ...current, pdfReady: true }])
     vi.spyOn(api, 'downloadProductionDrawingFile').mockRejectedValue(new api.PdmApiError('所选图纸已作废，禁止用于生产，请联系项目负责人。', 409))
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises(); await wrapper.get('.production-drawings__project').trigger('click'); await flushPromises()
     await wrapper.get('[aria-label="下载 D-100 PDF"]').trigger('click'); await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toBe('所选图纸已作废，禁止用于生产，请联系项目负责人。')
@@ -345,7 +345,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     const list = vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([ready])
     const generated = vi.spyOn(api, 'downloadGeneratedFile').mockResolvedValue()
     const archive = vi.spyOn(api, 'downloadProductionDrawingArchive').mockResolvedValue()
-    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false } })
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
     await flushPromises(); await wrapper.get('.production-drawings__project').trigger('click'); await flushPromises()
     await wrapper.get('[aria-label="全选本包图纸"]').setValue(true)
     list.mockResolvedValue([])

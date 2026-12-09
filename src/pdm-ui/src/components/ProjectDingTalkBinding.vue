@@ -22,7 +22,10 @@ function bindingCodePlaceholder(binding: DingTalkBinding) {
 }
 async function load() {
   pending.value = true; error.value = ''
-  try { view.value = await readDingTalkBinding(props.projectId, props.token); notice.value = view.value.bindingMessage || '' }
+  try {
+    view.value = await readDingTalkBinding(props.projectId, props.token)
+    notice.value = view.value.bindingMessage || ''
+  }
   catch (cause) { error.value = message(cause) } finally { pending.value = false }
 }
 function refreshOnFocus() { if (!pending.value && !copying.value) void load() }

@@ -8,11 +8,11 @@ public static class SparePartWorkbook
 {
     private static readonly XNamespace Sheet = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
-    public static byte[] Write(IReadOnlyList<SparePartRow> rows, ProjectWorkbookMetadata metadata, bool quotation)
+    public static byte[] Write(IReadOnlyList<SparePartRow> rows, ProjectWorkbookMetadata metadata, bool quotation, bool includePrice)
     {
-        string[] headings = quotation
-            ? ["项目号", "子项目号", "设备型号", "设备序列号", "物料号", "物料名称", "规格", "品牌", "单位", "单套数量", "建议数量", "币种", "未税售价"]
-            : ["项目号", "子项目号", "设备型号", "设备序列号", "物料号", "物料名称", "规格", "品牌", "单位", "单套数量", "建议数量", "币种", "未税售价", "未税成本", "图纸版本", "分类", "采购日期"];
+        var headings = new List<string> { "项目号", "子项目号", "设备型号", "设备序列号", "物料号", "物料名称", "规格", "品牌", "单位", "单套数量", "建议数量", "币种" };
+        if (includePrice) headings.Add("未税售价");
+        if (!quotation) headings.AddRange(["未税成本", "图纸版本", "分类", "采购日期"]);
         var data = new XElement(Sheet + "sheetData", Row(1, headings));
         for (var index = 0; index < rows.Count; index++)
         {
@@ -20,7 +20,8 @@ public static class SparePartWorkbook
             var part = row.Part;
             var values = new List<object?> { row.Root.Code, row.Project.Id == row.Root.Id ? null : row.Project.Code,
                 row.Project.DeviceModel, string.Join("、", row.Project.SerialNumbers),
-                part.MaterialCode, part.Name, part.Specification, part.Brand, part.Unit, part.QuantityPerSet, part.Quantity, row.Currency, row.Price };
+                part.MaterialCode, part.Name, part.Specification, part.Brand, part.Unit, part.QuantityPerSet, part.Quantity, row.Currency };
+            if (includePrice) values.Add(row.Price);
             if (!quotation)
                 values.AddRange([row.Cost, string.Join(" / ", part.Drawings.Select(drawing => drawing.Revision).Distinct()),
                     row.CategoryName, row.PurchasedAt?.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd")]);

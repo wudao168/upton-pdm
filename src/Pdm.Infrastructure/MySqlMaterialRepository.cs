@@ -9,6 +9,7 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class MySqlMaterialRepository : IMaterialRepository
 {
+    private const int MaterialLookupBatchSize = 500;
     private const string BomHeaderMaterialLinksSql = """
         SELECT material_id AS MaterialId,project_id AS ProjectId,bom_kind AS Kind FROM project_bom_header
         UNION SELECT mother_material_id,project_id,bom_kind FROM bom_version WHERE mother_material_id IS NOT NULL AND bom_kind IN ('Standard','NonStandard','Electrical')

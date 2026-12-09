@@ -13,7 +13,7 @@ describe('部门交接初版流程', () => {
     const roles = ['生产经理', '生产助理', '技术助理', '机加主管', '机加人员', '质量经理', '质检员', '生产物料员'].map((name, index) => ({ role: `custom-${index}`, name }))
     const catalog = initialDepartmentFlow({ companyId: 'company', rowVersion: 0, workstations: [], bindings: [] }, roles)
     expect(catalog.flowMode).toBe('DepartmentHandover')
-    expect(catalog.controlRoleCodes).toEqual(['custom-0', 'custom-1', 'custom-2'])
+    expect(catalog.controlRoleCodes).toBeUndefined()
     expect(catalog.bindings.find(binding => binding.post === 'Trace')?.workstationIds).toHaveLength(5)
     expect(catalog.bindings.some(binding => binding.post === 'Packing')).toBe(false)
     expect(catalog.bindings.find(binding => binding.post === 'MachiningReception')?.subject).toBe('custom-3')

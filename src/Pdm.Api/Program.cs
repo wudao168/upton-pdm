@@ -10,7 +10,9 @@ using Upton.Pdm.Application;
 using Upton.Pdm.Infrastructure;
 using Upton.Pdm.Protocol;
 
-var builder = WebApplication.CreateBuilder(args.Where(argument => argument is not "--storage-backup-plan" and not "--storage-backup-table-counts").ToArray());
+const string freshStorageArgument = "--initialize-fresh-storage";
+var initializeFreshStorage = args.Contains(freshStorageArgument, StringComparer.Ordinal);
+var builder = WebApplication.CreateBuilder(args.Where(argument => argument is not "--storage-backup-plan" and not "--storage-backup-table-counts" and not freshStorageArgument).ToArray());
 var httpUrlOverride = PlmConfiguration.EnvironmentValue(builder.Configuration, "HTTP_URL");
 if (!string.IsNullOrWhiteSpace(httpUrlOverride))
 {
@@ -46,6 +48,34 @@ if (!Path.IsPathFullyQualified(storageOptions.UploadTempRoot))
 if (!Path.IsPathFullyQualified(storageOptions.ProgramTemplateRoot))
 {
     storageOptions.ProgramTemplateRoot = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, storageOptions.ProgramTemplateRoot));
+}
+
+if (initializeFreshStorage)
+{
+    using var logging = LoggerFactory.Create(log => log.AddConsole());
+    try
+    {
+        var defaults = FreshServerStorageDefaults.Create(builder.Configuration["Pdm:FreshStorage:BusinessRoot"],
+            builder.Configuration["Pdm:FreshStorage:BackupRoot"], Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+        if (!StorageLocationPolicy.Normalize(storageOptions.StandardStructureRoot).Equals(defaults.StandardStructureRoot, StringComparison.OrdinalIgnoreCase))
+            throw new PdmRuleException("首装标准结构目录须与所选业务存储位置一致。");
+        var options = Options.Create(databaseOptions);
+        var migrations = new MySqlMigrationRunner(options, logging.CreateLogger<MySqlMigrationRunner>(), timeProvider);
+        await new ServerStorageSettingsStore(options, timeProvider).InitializeFreshInstallAsync(defaults, migrations, CancellationToken.None);
+        Console.WriteLine("首装存储目录已初始化。");
+    }
+    catch (Exception error) when (error is PdmRuleException or PdmConflictException)
+    {
+        Console.Error.WriteLine(error.Message);
+        Environment.ExitCode = 1;
+    }
+    catch (Exception error)
+    {
+        logging.CreateLogger("首装存储").LogError(error, "首装存储初始化失败。");
+        Console.Error.WriteLine("首装存储初始化失败，请查看安装日志后重试。");
+        Environment.ExitCode = 1;
+    }
+    return;
 }
 
 var previewWorkerOptions = new PdmPreviewWorkerOptions();
@@ -448,6 +478,11 @@ var requestErrorLogger = app.Services.GetRequiredService<ILoggerFactory>().Creat
 app.UseExceptionHandler(exceptionHandler => exceptionHandler.Run(async context =>
 {
     var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+    if (ArchiveBatchPayloadLimit.RejectionMessage(context, exception) is { } archiveRejection)
+    {
+        await Results.Json(new { message = archiveRejection }, statusCode: StatusCodes.Status413PayloadTooLarge).ExecuteAsync(context);
+        return;
+    }
     if (exception is not null)
         requestErrorLogger.LogError(exception, "Unhandled request {Method} {Path} (trace {TraceIdentifier})", context.Request.Method, context.Request.Path, context.TraceIdentifier);
     var status = exception switch
@@ -466,7 +501,7 @@ app.UseExceptionHandler(exceptionHandler => exceptionHandler.Run(async context =
     {
         Status = status,
         Type = exception is PdmReferenceVersionConfirmationException ? "urn:uplm:reference-version-confirmation" : null,
-        Title = status == 500 ? "PLM服务发生内部错误" : exception?.Message,
+        Title = status == 500 && exception is not UploadStagingException ? "PLM服务发生内部错误" : exception?.Message,
         Detail = status == 500 && !app.Environment.IsDevelopment() ? null : exception?.Message
     });
 }));

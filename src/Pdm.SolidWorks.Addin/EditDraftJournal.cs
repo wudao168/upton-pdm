@@ -226,7 +226,7 @@ internal sealed class EditDraftJournal
             && (string.IsNullOrWhiteSpace(verifiedCurrentSha256) || !string.Equals(current, verifiedCurrentSha256, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("本地图档已有其他修改，已保留图档和草稿，请核对后恢复。草稿位置：" + Path.GetDirectoryName(entry.DraftPath));
         // Retain both files. Never replace an unrecognized local revision.
-        var temporary = target + "." + Guid.NewGuid().ToString("N") + ".draft";
+        var temporary = ManagedCadPaths.TemporarySibling(target);
         try
         {
             File.Copy(entry.DraftPath, temporary);
@@ -286,7 +286,7 @@ internal sealed class EditDraftJournal
             Save(entry);
         }
         Directory.CreateDirectory(Path.GetDirectoryName(target));
-        var temporary = target + "." + Guid.NewGuid().ToString("N") + ".restore";
+        var temporary = ManagedCadPaths.TemporarySibling(target);
         try
         {
             File.Copy(controlledPath, temporary);
@@ -323,7 +323,7 @@ internal sealed class EditDraftJournal
 
     internal static void ReplaceByRenaming(string temporary, string target, string previousHash, string replacementHash)
     {
-        var retained = target + ".discard-backup-" + Guid.NewGuid().ToString("N");
+        var retained = ManagedCadPaths.TemporarySibling(target);
         try
         {
             if (!string.Equals(Hash(target), previousHash, StringComparison.OrdinalIgnoreCase)
@@ -342,6 +342,7 @@ internal sealed class EditDraftJournal
         catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
         {
             throw new IOException("本地恢复文件替换失败：" + Path.GetFileName(target) + "；路径：" + target
+                + (File.Exists(retained) ? "。恢复副本位置：" + retained : string.Empty)
                 + "。原文件及恢复副本已保留，请检查文件占用和目录写入权限后重试。", error);
         }
     }

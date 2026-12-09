@@ -94,7 +94,7 @@ public static class SparePartEndpoints
             var metadata = new ProjectWorkbookMetadata(title, company, scope, "版本", "V1", clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8)),
                 [new("导出范围", scope), new("计价口径", "未税单价"), new("记录数", page.Total.ToString())],
                 string.IsNullOrWhiteSpace(user?.DisplayName) ? "姓名待补充" : user.DisplayName);
-            return Results.File(SparePartWorkbook.Write(page.Items, metadata, quotation == true),
+            return Results.File(SparePartWorkbook.Write(page.Items, metadata, quotation == true, page.CanViewPrice),
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", $"{title}.xlsx");
         });
     }

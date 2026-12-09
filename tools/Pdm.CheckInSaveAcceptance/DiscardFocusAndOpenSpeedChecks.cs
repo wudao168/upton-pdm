@@ -13,9 +13,12 @@ using System.Windows.Forms;
 
 internal static partial class Program
 {
- static async Task DiscardFocusScenario(bool permissionOnly=false)
+ static async Task DiscardFocusScenario(bool permissionOnly=false, bool failedOnly=false)
  {
-  foreach(var mode in permissionOnly?new[]{"assembly-handler","assembly-handler-structural","assembly-handler-cache-missing"}:new[]{"assembly-clean","assembly-modified","assembly-batch","standalone-modified","restore-failure"})
+  var modes = failedOnly ? new[]{"assembly-handler-restore-failure"}
+   : permissionOnly ? new[]{"assembly-handler","assembly-handler-structural","assembly-handler-cache-missing"}
+   : new[]{"assembly-clean","assembly-modified","assembly-batch","standalone-modified","restore-failure"};
+  foreach(var mode in modes)
   using(var fixture=new DiscardPathFixture())
   using(var pane=(Control)New("PdmTaskPaneControl","放弃编辑窗口回归"))
   {
@@ -25,8 +28,9 @@ internal static partial class Program
    var selected=mode=="assembly-batch"?nodes.Take(2).ToArray():new[]{fixture.Node};
    foreach(var node in selected){Set(node,"CheckedOutBy","tester");Set(node,"CheckoutSessionId",Field(fixture.Plugin,"checkoutSessionId"));}
    foreach(var node in nodes.Skip(1))File.SetAttributes((string)Get(node,"FullPath"),FileAttributes.ReadOnly);
-   var modified=mode.Contains("modified")||mode=="restore-failure";if(modified)File.WriteAllText(fixture.CurrentPath,"selected edit");
-   fixture.Handler.OperationManifest=fixture.Manifest;fixture.Handler.Fail=mode=="restore-failure";
+   var failRestore=mode.EndsWith("restore-failure",StringComparison.Ordinal);
+   var modified=mode.Contains("modified")||failRestore;if(modified)File.WriteAllText(fixture.CurrentPath,"selected edit");
+   fixture.Handler.OperationManifest=fixture.Manifest;fixture.Handler.Fail=failRestore;
    var standalone=mode.StartsWith("standalone");var rootPath=standalone?fixture.CurrentPath:Path.Combine(Path.GetDirectoryName(fixture.CurrentPath),"ORIGINAL.SLDASM");
    if(!standalone){File.WriteAllText(rootPath,"unselected original assembly");File.SetAttributes(rootPath,FileAttributes.ReadOnly);}
    var root=standalone?fixture.Node:New("CadTreeNode");if(!standalone){Set(root,"FullPath",rootPath);Set(root,"FileName","ORIGINAL.SLDASM");Set(root,"Kind",Enum.Parse(Type("CadDocumentKind"),"Assembly"));((IList)Get(root,"Children")).Add(fixture.Node);}
@@ -63,12 +67,21 @@ internal static partial class Program
      if(mode.EndsWith("structural"))fixture.Handler.OnOperation=refresh.StructuralChange;
      DiscardCall(fixture.Plugin,"OnDiscardCheckoutRequested",null,New("CadTreeNodeEventArgs",fixture.Node));
      for(var i=0;i<300&&(int)Field(fixture.Plugin,"workspaceOperationInProgress")!=0;i++)await Task.Delay(10);
-     refresh.AssertAfterHandler();
-     if(fixture.Handler.LimitedVersionReads!=1)throw new Exception("Discard existence check fetched full version history");
+     if (failRestore)
+     {
+      var reminder = ((Control)Field(pane,"checkoutReminder")).Text;
+      if ((int)Field(fixture.Plugin,"workspaceOperationInProgress") != 0 || !reminder.Contains("服务器已释放编辑权限"))
+       throw new Exception("Discard failure must end the operation and show a single non-modal recovery summary");
+      failed=true;
+     }
+     else refresh.AssertAfterHandler();
+     // Recovery may verify the latest version again after the checkout is released.
+     if(fixture.Handler.LimitedVersionReads<1||fixture.Handler.LimitedVersionReads>2||fixture.Handler.FullVersionReads!=0)
+      throw new Exception("Discard did not use bounded latest-version checks");
     }
    }
    else{try{await (Task)DiscardCall(fixture.Plugin,"DiscardSelectedWorkingFilesAsync",items);}catch(InvalidOperationException error){failed=true;failure=error;}}
-   if(failed!=(mode=="restore-failure"))throw new Exception("Wrong discard result "+mode,failure);
+   if(failed!=failRestore)throw new Exception("Wrong discard result "+mode,failure);
    if(active!=(standalone?part:assembly)||activations!=0)throw new Exception("Discard changed the active original window: "+mode);
    if(!modified||failed){if(opens.Count!=0||closes.Count!=0)throw new Exception("Discard unnecessarily reopened a document: "+mode);}
    else if(opens.Count!=1||opens[0]!=rootPath)throw new Exception("Discard did not restore only its original window: "+mode);

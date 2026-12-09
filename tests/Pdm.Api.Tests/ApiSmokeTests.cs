@@ -104,7 +104,7 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
                 Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
                 var manifest = (await response.Content.ReadFromJsonAsync<ControlledOpenManifest>())!;
                 Assert.Equal(root.Id, Assert.Single(manifest.Files).DocumentId);
-                Assert.Contains(manifest.Warnings, warning => warning.Contains("MISSING.SLDPRT"));
+                Assert.Equal("MISSING.SLDPRT", Assert.Single(manifest.ReferenceIssues).FileName);
             }
             Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(url, new { versionId = version.Id })).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(url, new { forEdit = true })).StatusCode);
@@ -112,7 +112,7 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
             Assert.True(edit.IsSuccessStatusCode, await edit.Content.ReadAsStringAsync());
             var editManifest = (await edit.Content.ReadFromJsonAsync<ControlledOpenManifest>())!;
             Assert.Equal(root.Id, Assert.Single(editManifest.Files).DocumentId);
-            Assert.Contains(editManifest.Warnings, warning => warning.Contains("MISSING.SLDPRT"));
+            Assert.Equal("MISSING.SLDPRT", Assert.Single(editManifest.ReferenceIssues).FileName);
             Assert.Null((await repository.FindDocumentAsync(root.Id, default))!.CheckedOutBy);
         }
         finally
@@ -2159,6 +2159,52 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
             var download = await client.GetAsync($"/api/projects/{project.Id}/files/{fileId}/content?download=false");
             Assert.Equal(HttpStatusCode.OK, download.StatusCode);
             Assert.Equal(firstContent, await download.Content.ReadAsByteArrayAsync());
+
+            var media = Assert.Single(folders, item => item.FolderKey == "media");
+            var imageId = await UploadPreviewFixture("现场照片.jpg");
+            var videoId = await UploadPreviewFixture("现场视频.mp4");
+            var unsupportedId = await UploadPreviewFixture("不支持预览的资料.docx");
+            var readerCode = $"preview-reader-{Guid.NewGuid():N}";
+            await ApiTestAuthorization.CreateUserAsync(repository, new(Guid.NewGuid(), readerCode, "项目文件只读测试", "unused",
+                UserRole.ProductionViewer, true, RoleCode: readerCode, CompanyId: project.OrganizationId), default);
+            var settings = await repository.GetAuthorizationSettingsAsync(default);
+            var reader = new AuthorizationTemplate(readerCode, "只读预览测试", "",
+                new[] { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("files"),
+                    "project.file.view", AuthorizationActions.FolderView }.Select(code => new AuthorizationGrant(code, ["company"])).ToArray(), readerCode);
+            var grant = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [.. settings.Templates, reader] }, settings.Revision, default);
+            client.DefaultRequestHeaders.Authorization = new("Bearer", CreateToken(readerCode, nameof(UserRole.ProductionViewer)));
+            foreach (var (fixtureId, mime) in new[] { (imageId, "image/jpeg"), (videoId, "video/mp4") })
+            {
+                var filePath = $"/api/projects/{project.Id}/files/{fixtureId}";
+                using var inline = await client.GetAsync(filePath + "/preview");
+                Assert.Equal(HttpStatusCode.OK, inline.StatusCode);
+                Assert.Equal(mime, inline.Content.Headers.ContentType!.MediaType);
+                Assert.Null(inline.Content.Headers.ContentDisposition);
+                Assert.Equal("nosniff", Assert.Single(inline.Headers.GetValues("X-Content-Type-Options")));
+                Assert.Equal(firstContent, await inline.Content.ReadAsByteArrayAsync());
+                Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(filePath + "/content")).StatusCode);
+                Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(filePath + "/content?download=false")).StatusCode);
+            }
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/projects/{project.Id}/files/{unsupportedId}/preview")).StatusCode);
+            var differentProject = await ApiTestAuthorization.CreateProjectAsync(repository,
+                new CreateProjectCommand($"FILE-{Guid.NewGuid():N}", "其他项目预览授权测试", "admin", testRoot, Path.Combine(testRoot, "release")), "admin", default);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/projects/{differentProject.Id}/files/{imageId}/preview")).StatusCode);
+            await repository.SaveAuthorizationSettingsAsync(grant with { Templates = settings.Templates }, grant.Revision, default);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{project.Id}/files/{imageId}/preview")).StatusCode);
+            client.DefaultRequestHeaders.Authorization = new("Bearer", CreateToken("admin", "Administrator"));
+
+            async Task<Guid> UploadPreviewFixture(string fileName)
+            {
+                using var begin = await client.PostAsJsonAsync($"/api/projects/{project.Id}/folders/{media.Id}/file-uploads",
+                    new { fileName, totalLength = firstContent.Length, sha256 = firstHash });
+                Assert.Equal(HttpStatusCode.OK, begin.StatusCode);
+                var uploadId = (await begin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+                using var payload = new ByteArrayContent(firstContent);
+                Assert.Equal(HttpStatusCode.OK, (await client.PutAsync($"/api/project-file-uploads/{uploadId}/chunks/0", payload)).StatusCode);
+                using var finish = await client.PostAsJsonAsync($"/api/project-file-uploads/{uploadId}/complete", new { comment = "预览接口验证" });
+                Assert.Equal(HttpStatusCode.OK, finish.StatusCode);
+                return (await finish.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            }
 
             var rename = await client.PatchAsJsonAsync($"/api/projects/{project.Id}/files/{fileId}", new { name = "验收项目资料-已归档.txt" });
             Assert.Equal(HttpStatusCode.OK, rename.StatusCode);

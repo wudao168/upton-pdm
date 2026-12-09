@@ -46,7 +46,7 @@ public sealed class MySqlMigrationRunner(IOptions<PdmDatabaseOptions> options, I
         }
 
         // A canceled migration must release its server lock when the connection is disposed.
-        var connectionString = new MySqlConnectionStringBuilder(settings.ConnectionString) { Pooling = false };
+        var connectionString = new MySqlConnectionStringBuilder(settings.ConnectionString) { Pooling = false, AllowUserVariables = true };
         await using var connection = new MySqlConnection(connectionString.ConnectionString);
         await connection.OpenAsync(cancellationToken);
         // Even CREATE IF NOT EXISTS requests an exclusive metadata lock. Existing installations

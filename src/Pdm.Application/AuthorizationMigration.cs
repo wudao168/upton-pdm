@@ -29,6 +29,7 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, AuthorizationActions.ProjectDingTalkBindingManage)
         };
 
+    private const string LegacyProjectApplicationBudgetRoleKey = "project-application-budget-division-manager";
     private static readonly string[] UserManagementPermissions = [PermissionCodes.UserDeactivate, PermissionCodes.UserDelete];
     private static readonly string[] BudgetSummaryAmountEditPermissions =
     [
@@ -152,12 +153,82 @@ public static class AuthorizationMigration
         return settings with
         {
             HistoricalProjectImportDefaultsApplied = true,
-            Templates = settings.Templates.Select(role =>
-                role.RoleCode == nameof(UserRole.Administrator)
-                && !role.Grants.Any(grant => grant.Permission == PermissionCodes.ProjectHistoricalImport)
-                ? role with { Grants = [..role.Grants, new AuthorizationGrant(PermissionCodes.ProjectHistoricalImport, ["company"])] }
-                : role).ToArray()
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectHistoricalImport)
         };
+    }
+
+    public static AuthorizationSettings EnableBomEntryOptionsDefaults(AuthorizationSettings settings) =>
+        settings.BomEntryOptionsDefaultsApplied ? settings : settings with
+        {
+            BomEntryOptionsDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.BomEntryOptionsManage)
+        };
+
+    public static AuthorizationSettings EnableProductionFlowControlDefaults(AuthorizationSettings settings) =>
+        settings.ProductionFlowControlDefaultsApplied ? settings : settings with
+        {
+            ProductionFlowControlDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProductionFlowControl)
+        };
+
+    public static AuthorizationSettings EnableProductionStatusViewDefaults(AuthorizationSettings settings) =>
+        settings.ProductionStatusViewDefaultsApplied ? settings : settings with
+        {
+            ProductionStatusViewDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProductionStatusView)
+        };
+
+    public static AuthorizationSettings EnableSparePartPriceViewDefaults(AuthorizationSettings settings) =>
+        settings.SparePartPriceViewDefaultsApplied ? settings : settings with
+        {
+            SparePartPriceViewDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, SparePartPermissions.PriceView)
+        };
+
+    public static AuthorizationSettings EnableProductionCenterViewDefaults(AuthorizationSettings settings) =>
+        settings.ProductionCenterViewDefaultsApplied ? settings : settings with
+        {
+            ProductionCenterViewDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, ProductionCenterPermissions.NewCodes)
+        };
+
+    public static AuthorizationSettings EnableProjectApplicationBudgetDefaults(AuthorizationSettings settings) =>
+        settings.ProjectApplicationBudgetDefaultsApplied ? settings : settings with
+        {
+            ProjectApplicationBudgetDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectApplicationBudgetView, PermissionCodes.ProjectApplicationBudgetEdit)
+        };
+
+    public static bool IsLegacyProjectApplicationBudgetRole(AuthorizationTemplate role) =>
+        role.AutomaticRelationship == AuthorizationActions.CompanyDivisionManager && role.RoleCode is null &&
+        (role.Key == LegacyProjectApplicationBudgetRoleKey ||
+            role.Key.StartsWith(LegacyProjectApplicationBudgetRoleKey + "-", StringComparison.Ordinal) &&
+            Guid.TryParseExact(role.Key.AsSpan(LegacyProjectApplicationBudgetRoleKey.Length + 1), "N", out _));
+
+    public static AuthorizationSettings EnableProjectReportingDefaults(AuthorizationSettings settings)
+    {
+        if (settings.ProjectReportingDefaultsApplied) return settings;
+        const string generalManager = "GeneralManager", assistant = "GeneralManagerAssistant";
+        var defaults = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            nameof(UserRole.Administrator), nameof(UserRole.BusinessUnitManager), nameof(UserRole.PlanningManager), generalManager, assistant
+        };
+        var reportingGrant = new AuthorizationGrant(AuthorizationActions.ProjectReporting, ["company"]);
+        var templates = settings.Templates.Select(role => role.RoleCode is { } code && defaults.Contains(code)
+            && !role.Grants.Any(grant => grant.Permission == reportingGrant.Permission)
+            ? role with { Grants = [.. role.Grants, reportingGrant] }
+            : role).ToList();
+
+        foreach (var (code, displayName) in new[] { (generalManager, "总经理"), (assistant, "总经理助理") })
+        {
+            if (templates.Any(role => string.Equals(role.RoleCode, code, StringComparison.OrdinalIgnoreCase))) continue;
+            var key = templates.Any(role => role.Key == code) ? $"{code}-{Guid.NewGuid():N}" : code;
+            var name = displayName;
+            for (var suffix = 2; templates.Any(role => role.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); suffix++)
+                name = $"{displayName}（{suffix}）";
+            templates.Add(new(key, name, "查看授权范围内的项目清单和项目报表。", [new(PermissionCodes.ProjectView, ["company"]), reportingGrant], code));
+        }
+        return settings with { ProjectReportingDefaultsApplied = true, Templates = templates };
     }
 
     public static AuthorizationSettings EnableUserManagementDefaults(AuthorizationSettings settings)
@@ -231,7 +302,7 @@ public static class AuthorizationMigration
         positions = positions.Normalize();
         var added = AuthorizationActions.Definitions.Select(p => p.Code).Concat(UserManagementPermissions)
             .Concat([PermissionCodes.ProjectOriginalBudgetView, ProjectCenterPermissions.GalleryView, PermissionCodes.ProjectGalleryPin, PermissionCodes.OrganizationDelete])
-            .Concat(BudgetSummaryAmountEditPermissions).Concat([PermissionCodes.ValidationPlanExport, PermissionCodes.ProjectBudgetExecutionEdit]).ToHashSet();
+            .Concat(BudgetSummaryAmountEditPermissions).Concat([PermissionCodes.ValidationPlanExport, PermissionCodes.ProjectBudgetExecutionEdit]).Concat([PermissionCodes.ProjectApplicationBudgetView, PermissionCodes.ProjectApplicationBudgetEdit]).ToHashSet();
         var templates = new List<AuthorizationTemplate>();
         foreach (var role in directory.Roles)
         {

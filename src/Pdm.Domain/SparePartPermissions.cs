@@ -3,6 +3,7 @@ namespace Upton.Pdm.Domain;
 public static class SparePartPermissions
 {
     public const string View = "spare-parts.view";
+    public const string PriceView = "spare-parts.price.view";
     public const string Maintain = "spare-parts.maintain";
     public const string ManageCategories = "spare-parts.categories.manage";
     public const string Cost = "spare-parts.cost.view";
@@ -13,13 +14,14 @@ public static class SparePartPermissions
 
     internal static IEnumerable<PermissionDefinition> Definitions()
     {
-        yield return Define(View, "查看备品备件及售价", "view", false, [PermissionCodes.ProjectView], new FunctionRoute("GET", "/api/spare-parts"));
+        yield return Define(View, "查看备品备件", "view", false, [PermissionCodes.ProjectView], new FunctionRoute("GET", "/api/spare-parts"));
+        yield return Define(PriceView, "查看备品备件售价", "view", true, [View]);
         yield return Define(Maintain, "维护备件项目关联", "edit", false, [View],
             new("POST", "/api/spare-parts/manual"), new("POST", "/api/spare-parts/from-bom"), new("PUT", "/api/spare-parts/{id}/details"));
         yield return Define(ManageCategories, "维护备件分类", "edit", true, [View, PermissionCodes.RoleSettingsEdit],
             new("GET", "/api/spare-parts/categories"), new("PUT", "/api/spare-parts/categories"));
         yield return Define(Cost, "查看备件折算成本", "view", true, [View]);
-        yield return Define(Pricing, "管理备件定价与采购价同步", "edit", true, [Cost, PermissionCodes.RoleSettingsEdit],
+        yield return Define(Pricing, "管理备件定价与采购价同步", "edit", true, [PriceView, Cost, PermissionCodes.RoleSettingsEdit],
             new("GET", "/api/spare-parts/pricing"), new("PUT", "/api/spare-parts/pricing"),
             new("PUT", "/api/spare-parts/{id}/price"), new("POST", "/api/spare-parts/synchronize"));
         yield return Define(Drawing, "预览备件图纸", "view", true, [View, "document.view"],

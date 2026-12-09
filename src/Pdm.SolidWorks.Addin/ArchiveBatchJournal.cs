@@ -30,6 +30,7 @@ internal sealed class PreparedArchiveBatch
     public DateTime PreparedAtUtc { get; set; }
     public string PayloadHash { get; set; }
     public PreparedArchiveSource[] Files { get; set; }
+    public string[] ConfirmedSourcePaths { get; set; }
 }
 
 internal sealed class PreparedArchiveSource

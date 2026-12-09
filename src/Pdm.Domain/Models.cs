@@ -502,6 +502,8 @@ public sealed record PermissionDefinition(
     public bool Hidden { get; init; }
     public bool LegacyAllPositions { get; init; }
     public IReadOnlyList<FunctionRoute> Routes { get; init; } = [];
+    internal bool? ReadOnlyOverride { get; init; }
+    public bool IsReadOnly => ReadOnlyOverride ?? (Action == "view" && Routes.All(route => route.IsReadOnly));
 }
 
 public sealed record RoleDefinition(

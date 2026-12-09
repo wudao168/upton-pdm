@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -32,6 +33,7 @@ internal static partial class Program
    var configuration=Mock("Configuration",call=>call.MethodName=="get_Name"?"Default":throw new Exception(call.MethodName));
    var model=Mock("ModelDoc2",call=>{
     switch(call.MethodName){case "GetPathName":return actual;case "GetTitle":return name;case "GetSaveFlag":return mode=="dirty"||dirtyBetween;case "IsOpenedReadOnly":return true;
+     case "GetConfigurationNames":return mode=="missing-config"?new[]{"Other"}:new[]{"Default"};
      case "GetConfigurationByName":return mode=="missing-config"?null:configuration;case "get_Extension":return extension;
      default:throw new Exception("不得修改或切换已加载文档："+call.MethodName);}
    });
@@ -46,28 +48,33 @@ internal static partial class Program
    Exception failure=null;object properties=null;
    var policyType=assembly.GetType("Upton.Pdm.Domain.ArchiveWarningPolicy",true);var policy=Activator.CreateInstance(policyType);Set(policy,"BlockAll",mode=="missing-config");Type("ArchiveWarningGate").GetMethod("Configure",Flags).Invoke(null,new[]{policy});
    try{if(mode=="missing-config"){var nodes=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(Type("CadTreeNode")));nodes.Add(node);TreeCall(addin,"ValidateSavedModelConfigurations",nodes,CancellationToken.None);}properties=TreeCall(addin,"ReadArchivePreflightProperties",node,cards,null,null);}catch(System.Reflection.TargetInvocationException error){failure=error.InnerException;}
-   if(mode=="drawing"){
-    Check(failure==null&&reads==0&&opens==0&&closes==0,"drawing：按预期路径读取已保存源文件，不读取、打开或关闭另一条路径的同名工程图");
-    Check(!((IDictionary)properties).Contains("全局/Description")&&File.ReadAllText(expected)=="saved native fixture","drawing：另一工程图的属性不会污染预期图档，原文件内容保持完整");
-    continue;
-   }
-   var rawSaved=mode!="different"&&mode!="dirty"&&mode!="missing"&&mode!="missing-config";
-   var allowed=rawSaved;
-   Check((failure==null)==allowed,mode+"：仅相同内容且无未保存修改的零件别名可读取");
-   Check(closes==0&&visibility,mode+"：不关闭同名用户窗口，恢复原可见设置");
+   var unreadableInCurrentSession = mode == "hidden-repeat-null" || mode == "unresolved-null"
+    || mode == "other-name" || mode == "assembly" || mode == "drawing";
+   var allowed = !unreadableInCurrentSession && mode != "different" && mode != "dirty"
+    && mode != "missing" && mode != "mutates";
+   if ((failure == null) != allowed)
+    throw new InvalidOperationException(mode + "：属性读取的结果与预期的图档身份不一致。", failure);
+   Console.WriteLine("PASS: "+mode+"：按图档身份与已保存内容判断可用的属性来源");
+   var temporaryExactRead = mode == "ordinary-open";
+   Check(closes==(temporaryExactRead?1:0)&&visibility,mode+"：只关闭本次打开的临时文件并恢复原可见设置");
    Check(File.ReadAllText(expected)=="saved native fixture"&&(string)Get(node,"FullPath")==expected&&Equals(Get(node,"DocumentId"),id),mode+"：原文件、文件名及PLM身份不被替换");
    if(!allowed){
     Check(reads==0||mode=="mutates",mode+"：冲突不能读取其他图档的属性");
-    if(mode!="missing-config"&&mode!="unresolved-null")Check(failure.Message.Contains(expected)&&failure.Message.Contains(actual),mode+"：冲突提示明确列出预期和实际文件位置");
+    if(mode!="unresolved-null"&&mode!="other-name")Check(failure.Message.Contains(expected)&&failure.Message.Contains(actual),mode+"：冲突提示明确列出预期和实际文件位置");
     if(mode=="unresolved-null"){
      var text=(string)Type("PdmAddin").GetMethod("ArchivePreflightError",Flags).Invoke(null,new object[]{failure});
      Check(text.Contains("同名")&&text.Contains(expected)&&!text.Contains("文件无法读取或被占用"),"65536：找不到可安全复用文档时准确说明同名冲突，不误报磁盘读写故障");
     }
     continue;
    }
-   if(rawSaved)Check(!((IDictionary)properties).Contains("全局/Description")&&reads==0&&opens==0,mode+"：3D源文件按原字节处理，不读取同名窗口的原生属性、不触发同名加载");
-   else Check((string)((IDictionary)properties)["全局/Description"]=="fixture description",mode+"：完整读取已验证的属性和值");
-   if(!rawSaved&&mode!="same"&&!mode.EndsWith("null")&&!mode.EndsWith("between"))continue;
+   var verifiedAlias = mode == "repeat-null" || mode == "cold-null" || mode == "same" || mode.EndsWith("between", StringComparison.Ordinal);
+   var description = (string)((IDictionary)properties)["全局/Description"];
+   Check(description == "fixture description" && reads > 0 && opens == (temporaryExactRead ? 1 : 0),
+    mode + "：从已核实的图档读取现有属性");
+   if (mode == "missing-config")
+    Check(((IEnumerable<string>)Get(node, "ReferenceWarnings")).Any(warning => warning.Contains("MissingConfiguration"))
+     && !((IDictionary)properties).Contains("配置:Default/Description"), "缺少配置仅记录提醒，保留全局属性且不从其他配置补值");
+   if (!verifiedAlias) continue;
    using(var handler=new ReferenceRecoveryHandler(request=>new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent("[]")}))
    using(var client=(IDisposable)New("PdmApiClient","http://fixture.invalid/"))
    {

@@ -411,4 +411,73 @@ public sealed class AuthorizationCenterTests
         settings = settings with { Templates = [Template("settings", PermissionCodes.RoleSettingsEdit, PermissionCodes.RoleSettingsView)] };
         Assert.True(AuthorizationPolicy.GlobalAllows(settings, user, Company, PermissionCodes.RoleSettingsEdit));
     }
+
+    [Fact]
+    public async Task ApplicationBudgetDefaultsGrantOnlySystemAdministratorAndPreserveRevocation()
+    {
+        var repository = new InMemoryPdmRepository(TimeProvider.System);
+        var original = await repository.GetAuthorizationSettingsAsync(default);
+        var admin = User(nameof(UserRole.Administrator));
+        var developer = User("developer");
+        Assert.True(original.ProjectApplicationBudgetDefaultsApplied);
+        Assert.True(AuthorizationPolicy.ProjectApplicationBudget(original, admin, Company, Directory).Edit);
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(original, developer, Company, Directory).View);
+        Assert.DoesNotContain(original.Templates, template => template.AutomaticRelationship == AuthorizationActions.CompanyDivisionManager);
+
+        var removed = original with
+        {
+            ProjectApplicationBudgetDefaultsApplied = false,
+            Templates = original.Templates.Select(template => template.RoleCode == nameof(UserRole.Administrator)
+                ? template with { Grants = template.Grants.Where(grant => grant.Permission != PermissionCodes.ProjectApplicationBudgetView).ToArray() }
+                : template).ToArray()
+        };
+        var saved = await repository.SaveAuthorizationSettingsAsync(removed, original.Revision, default, updateRoles: true);
+        Assert.True(saved.ProjectApplicationBudgetDefaultsApplied);
+        Assert.Same(saved, AuthorizationMigration.EnableProjectApplicationBudgetDefaults(saved));
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(saved, admin, Company, Directory).View);
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(saved, admin, Company, Directory).Edit);
+        Assert.DoesNotContain(saved.Templates, template => template.AutomaticRelationship is not null);
+    }
+
+    [Fact]
+    public void ApplicationBudgetAutomaticRelationshipMatchesActualActiveCompanyManagersAndRespectsRevocation()
+    {
+        var primary = User() with { Username = "primary" };
+        var collaborative = User() with { Username = "collaborative" };
+        var user = User();
+        var division = new OrganizationUnit(Guid.NewGuid(), Company, null, "DIVISION", "测试事业部", OrganizationUnitKind.BusinessDivision, true, 0);
+        var divisionDirectory = Directory with
+        {
+            Units = [division],
+            Managers = [new(division.Id, primary.Username, [collaborative.Username])]
+        };
+        var automatic = new AuthorizationTemplate("project-application-budget-division-manager", "立项预算 · 事业部负责人", "",
+            [new(PermissionCodes.ProjectApplicationBudgetView, [AuthorizationActions.CompanyDivisionManager]),
+                new(PermissionCodes.ProjectApplicationBudgetEdit, [AuthorizationActions.CompanyDivisionManager])])
+        {
+            AutomaticRelationship = AuthorizationActions.CompanyDivisionManager
+        };
+        var original = Settings(Template("unrelated", PermissionCodes.ProjectView), automatic);
+        var migrated = AuthorizationMigration.EnableProjectApplicationBudgetDefaults(original);
+        Assert.Same(automatic, Assert.Single(migrated.Templates, template => template.AutomaticRelationship is not null));
+        Assert.True(AuthorizationPolicy.ProjectApplicationBudget(migrated, primary, Company, divisionDirectory).View);
+        Assert.True(AuthorizationPolicy.ProjectApplicationBudget(migrated, collaborative, Company, divisionDirectory).Edit);
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(migrated, user, Company, divisionDirectory).View);
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(migrated, primary, Guid.NewGuid(), divisionDirectory).View);
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(migrated, primary with { IsActive = false }, Company, divisionDirectory).View);
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(migrated, primary, Company, divisionDirectory with { Units = [division with { IsActive = false }] }).View);
+
+        var disabled = migrated with { Templates = [automatic with { IsActive = false }] };
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(disabled, primary, Company, divisionDirectory).View);
+
+        var ordinary = Template("ordinary", PermissionCodes.ProjectApplicationBudgetView) with
+        {
+            RoleCode = user.EffectiveRoleCode,
+            Grants = [new(PermissionCodes.ProjectApplicationBudgetView, [AuthorizationActions.CompanyDivisionManager])]
+        };
+        var scoped = Settings(ordinary);
+        Assert.True(AuthorizationPolicy.ProjectApplicationBudget(scoped, primary, Company, divisionDirectory).View);
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(scoped, user, Company, divisionDirectory).View);
+        Assert.False(AuthorizationPolicy.ProjectApplicationBudget(scoped, primary with { RoleCode = "unassigned" }, Company, divisionDirectory).View);
+    }
 }

@@ -17,6 +17,7 @@ let wrapper: ReturnType<typeof mount> | undefined
 describe('常备件', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    api.materialAttachmentObjectUrl.mockReset().mockResolvedValue('/cover.png')
     api.refreshStockedMaterials.mockReset()
     api.removeStockedMaterial.mockReset().mockResolvedValue(undefined)
     api.listMaterialStockPlans.mockResolvedValue({ enterpriseCode: '001', organizationCode: '7', items: [] })
@@ -25,6 +26,23 @@ describe('常备件', () => {
     api.readStockedMaterialSettings.mockReset().mockResolvedValue(settingsView())
   })
   afterEach(() => { wrapper?.unmount(); wrapper = undefined; document.body.innerHTML = ''; vi.restoreAllMocks() })
+  it('shows inventory while thumbnails load and limits simultaneous image requests', async () => {
+    const thumbnails: ((url: string) => void)[] = []
+    api.materialAttachmentObjectUrl.mockImplementation(() => new Promise<string>(resolve => thumbnails.push(resolve)))
+    const rows = Array.from({ length: 6 }, (_, index) => ({
+      material: { ...material, id: `item-${index}` }, snapshot, categories: [category], coverImage: { id: `cover-${index}` },
+    }))
+    api.listStockedMaterials.mockResolvedValue({ items: rows, total: rows.length, page: 1, pageSize: 50, scope: { organizationCode: '7' } })
+    wrapper = mount(StockedMaterials, { props: { token: 'token', active: true, canManage: false }, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    expect(wrapper.findAll('.stocked-table .el-table__body tr')).toHaveLength(6)
+    expect(wrapper.get('.stocked-toolbar button').classes()).not.toContain('is-loading')
+    expect(thumbnails).toHaveLength(4)
+    thumbnails[0]!('/cover-0.png')
+    await flushPromises()
+    expect(thumbnails).toHaveLength(5)
+    expect(wrapper.get('.stocked-table img').attributes('src')).toBe('/cover-0.png')
+  })
   it('cancels stock globally even from a selected category and refreshes the shared stock flags', async () => {
     const confirmation = vi.spyOn(ElMessageBox, 'confirm').mockImplementation(vi.fn().mockResolvedValue('confirm'))
     api.removeStockedMaterial.mockImplementation(async () => api.listStockedMaterials.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, scope: { organizationCode: '7' } }))

@@ -27,6 +27,7 @@ public sealed partial class DingTalkConfigurationTests
         var company = (await repository.FindProjectAsync(RootId, default))!.OrganizationId!.Value;
         await repository.CreateUserAsync(new(Guid.NewGuid(), "command-admin", "项目管理员", "unused", UserRole.Administrator, true), default);
         await repository.SetUserCompanyScopeAsync("command-admin", company, false, [], "command-admin", default);
+        await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.Administrator), AuthorizationActions.ProjectDingTalkBindingManage);
         client.DefaultRequestHeaders.Authorization = new("Bearer", Token("command-admin", "Administrator"));
         client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync("/api/settings/dingtalk", new { enabled = true, corpId = "test-corp", appKey = "test-key", appSecret = "private-app-secret", robotCode = "robot-test", publicUrl = "http://192.168.2.8:5173", expectedRowVersion = 0 })).StatusCode);

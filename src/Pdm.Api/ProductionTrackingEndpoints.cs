@@ -35,17 +35,27 @@ public static class ProductionTrackingEndpoints
         api.MapGet("/releases/{id:guid}/actions", async (Guid id, HttpContext context, ProductionTrackingService tracking, CancellationToken ct) =>
         {
             var (actor, role) = User(context);
-            return Results.Ok(await tracking.ActionsAsync(id, actor, role, ct));
+            return Results.Ok(await tracking.ActionsAsync(id, actor, role, ct, sharedRelease: true));
         });
-        api.MapGet("/projects", async (HttpContext context, ProductionTrackingService service, CancellationToken ct, bool selfOnly = false, bool externalOnly = false) =>
+        api.MapGet("/projects", async (HttpContext context, ProductionTrackingService service, CancellationToken ct, bool selfOnly = false, bool externalOnly = false, bool executionOnly = false) =>
         {
             var (actor, role) = User(context);
-            return Results.Ok(await service.ListAsync(actor, role, ct, selfOnly, externalOnly));
+            return Results.Ok(await service.ListAsync(actor, role, ct, selfOnly, externalOnly, executionOnly));
+        });
+        api.MapGet("/status/releases/{id:guid}", async (Guid id, HttpContext context, ProductionTrackingService service, CancellationToken ct, bool selfOnly = false, bool externalOnly = false) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.FindStatusAsync(id, actor, role, ct, selfOnly, externalOnly));
+        });
+        api.MapGet("/status/releases/{id:guid}/external-suppliers", async (Guid id, HttpContext context, ProductionTrackingService service, CancellationToken ct, bool externalOnly = false) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.ExternalSupplierChoicesAsync(id, actor, role, ct, requireStatusView: true, externalOnly: externalOnly));
         });
         api.MapGet("/releases/{id:guid}", async (Guid id, HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
         {
             var (actor, role) = User(context);
-            return Results.Ok(await service.FindAsync(id, actor, role, ct));
+            return Results.Ok(await service.FindSharedReleaseAsync(id, actor, role, ct));
         });
         api.MapGet("/releases/{id:guid}/external-suppliers", async (Guid id, HttpContext context,
             ProductionTrackingService service, CancellationToken ct) =>
@@ -108,6 +118,18 @@ public static class ProductionTrackingEndpoints
             var (actor, role) = User(context);
             return Results.Ok(await service.CancelUnassignedDemandAsync(id, input, actor, role, ct));
         });
+        api.MapGet("/releases/{id:guid}/batch-control-actions", async (Guid id, HttpContext context,
+            ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.BatchControlActionsAsync(id, actor, role, ct));
+        });
+        api.MapPost("/releases/{id:guid}/batch-controls", async (Guid id, BatchProductionControl input,
+            HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.BatchControlsAsync(id, input, actor, role, ct));
+        });
         api.MapPost("/releases/{id:guid}/movements", async (Guid id, RecordProductionMovement input,
             HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
         {
@@ -145,10 +167,14 @@ public static class ProductionTrackingEndpoints
             return Results.Ok(await service.ResolveScanAsync(code, actor, role, ct));
         });
         api.MapGet("/releases/{id:guid}/lots/{lotId:guid}/card-qr", async (Guid id, Guid lotId,
-            HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
+            HttpContext context, IPdmRepository repository, ProductionTrackingService service, CancellationToken ct) =>
         {
             var (actor, role) = User(context);
-            var record = await service.FindAsync(id, actor, role, ct);
+            var package = await repository.FindReleasePackageAsync(id, ct)
+                ?? throw new PdmNotFoundException("发布包不存在。");
+            if (!await AuthorizationPolicy.CanAsync(repository, package.ProjectId, actor, ProjectCenterPermissions.Print, ct))
+                throw new UnauthorizedAccessException("当前账号无权打印该项目的生产批次流转卡。");
+            var record = await service.FindSharedReleaseAsync(id, actor, role, ct);
             if (!record.State.Lots.Any(item => item.Id == lotId))
                 throw new PdmNotFoundException("生产批次不存在，无法打印流转卡。");
             using var generator = new QRCodeGenerator();

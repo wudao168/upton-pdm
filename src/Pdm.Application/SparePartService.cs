@@ -22,6 +22,9 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
         string? projectQuery = null, string? materialQuery = null)
     {
         var export = exportIds is not null;
+        var canViewPrice = Has(SparePartPermissions.PriceView);
+        if (quotation && !canViewPrice)
+            throw new UnauthorizedAccessException("当前账号无权导出包含售价的备件报价清单。");
         if (exportIds?.Count is 0 or > 100)
             throw new PdmRuleException("请勾选要导出的备件，每次最多100项。");
         var company = Company();
@@ -52,13 +55,14 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
             throw new UnauthorizedAccessException("部分选中记录已不可导出，请刷新列表后重新勾选。");
 
         var canCost = !quotation && Has(SparePartPermissions.Cost);
-        var canPrice = !export && Has(SparePartPermissions.Pricing) && Has(PermissionCodes.RoleSettingsEdit);
+        var canPrice = !export && canViewPrice && Has(SparePartPermissions.Pricing) && Has(PermissionCodes.RoleSettingsEdit);
         var canDraw = !quotation && Has(SparePartPermissions.Drawing);
         var categorySettings = await store.CategoriesAsync(company, ct);
         var categoryNames = categorySettings.Categories.ToDictionary(item => item.Id, item => item.Name);
-        var pricing = await store.PricingAsync(company, ct);
-        var purchase = (await store.PricesAsync(company, pricing.U9OrganizationCode, pricing.Currency, MaterialCodes(filtered), ct))
-            .ToDictionary(item => item.MaterialCode, Codes);
+        var pricing = canViewPrice || canCost ? await store.PricingAsync(company, ct) : null;
+        var purchase = pricing is null ? new Dictionary<string, SparePurchasePrice>(Codes)
+            : (await store.PricesAsync(company, pricing.U9OrganizationCode, pricing.Currency, MaterialCodes(filtered), ct))
+                .ToDictionary(item => item.MaterialCode, Codes);
         var unitMappings = purchase.Count > 0 ? (await materials.GetIntegrationConfigurationAsync(ct)).UnitCodeMappings : null;
         var drawingProjects = new HashSet<Guid>();
         if (canDraw)
@@ -71,7 +75,7 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
         {
             var price = purchase.GetValueOrDefault(part.MaterialCode);
             var normalized = NormalizePurchaseUnit(price, part.Unit, unitMappings);
-            var (cost, sale) = pricing.Calculate(normalized, part.ManualPrice);
+            var (cost, sale) = pricing?.Calculate(normalized, part.ManualPrice) ?? (null, null);
             var status = part.MaterialCode.Length == 0 ? "待补料号" : price is null ? "待同步"
                 : price.UnitPrice is null ? "无采购记录" : normalized is not null ? "已同步" : "采购单位待核对";
             return new SparePartRow(part with
@@ -79,17 +83,17 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
                 Identity = "",
                 Drawings = drawingProjects.Contains(part.ProjectId) ? part.Drawings.Select(drawing => drawing with { DocumentId = null, VersionId = null, BomFile = null }).ToArray() : [],
                 ManualPrice = canPrice ? part.ManualPrice : null
-            }, byId[part.ProjectId], Root(part.ProjectId), canCost ? cost : null, sale,
-                part.ManualPrice.HasValue ? "手动定价" : sale.HasValue ? "倍率定价" : "待定价",
-                canCost ? status : "", pricing.Currency, canCost ? price?.PurchasedAt : null,
+            }, byId[part.ProjectId], Root(part.ProjectId), canCost ? cost : null, canViewPrice ? sale : null,
+                !canViewPrice ? "" : part.ManualPrice.HasValue ? "手动定价" : sale.HasValue ? "倍率定价" : "待定价",
+                canCost ? status : "", pricing?.Currency ?? "", canCost ? price?.PurchasedAt : null,
                 canCost ? price?.SynchronizedAt : null, canPrice ? price?.UnitPrice : null,
                 canPrice ? price?.DocumentNumber : null, categoryNames.GetValueOrDefault(part.Category, "未分类"));
         }).ToArray();
         pageSize = Math.Clamp(pageSize, 1, 200);
         page = Math.Clamp(page, 1, Math.Max(1, (all.Length + pageSize - 1) / pageSize));
         return new(export ? all : all.Skip((page - 1) * pageSize).Take(pageSize).ToArray(), projects, all.Length,
-            all.Count(row => row.Price is null), canDraw ? filtered.Count(part => part.Machined && part.Drawings.Count == 0) : 0,
-            page, pageSize, canCost, Has(SparePartPermissions.Maintain), canPrice, canDraw, Has(SparePartPermissions.Download),
+            canViewPrice ? all.Count(row => row.Price is null) : null, canDraw ? filtered.Count(part => part.Machined && part.Drawings.Count == 0) : 0,
+            page, pageSize, canViewPrice, canCost, Has(SparePartPermissions.Maintain), canPrice, canDraw, Has(SparePartPermissions.Download),
             Has(SparePartPermissions.Export), categorySettings.Categories, Has(SparePartPermissions.ManageCategories) && Has(PermissionCodes.RoleSettingsEdit));
     }
 

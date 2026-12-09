@@ -24,27 +24,55 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
         var catalog = await store.ReadAsync(scope, ct);
         var allCategories = await categories.ListCategoriesAsync(true, ct);
         var categoryScope = categoryId is null ? null : Descendants(allCategories, categoryId.Value);
-        var rows = new List<StockedMaterialRow>();
-        foreach (var group in catalog.Memberships.GroupBy(item => item.MaterialId))
+        var memberships = catalog.Memberships.GroupBy(item => item.MaterialId)
+            .Where(group => categoryScope is null || group.Any(item => categoryScope.Contains(item.CategoryId))).ToArray();
+        var managed = (catalog.ManagementMaterials ?? []).DistinctBy(item => item.Id).ToDictionary(item => item.Id);
+        var snapshots = catalog.Snapshots.DistinctBy(item => item.MaterialId).ToDictionary(item => item.MaterialId);
+        var masters = (await materials.FindMaterialsByIdsAsync(memberships.Select(group => group.Key).Where(id => !managed.ContainsKey(id)).ToArray(), ct))
+            .ToDictionary(material => material.Id);
+        var observedAt = catalog.LastSuccessAt ?? clock.GetUtcNow();
+        var search = query?.Trim();
+        var brandFilter = brand?.Trim();
+        var rows = new List<(PdmMaterial Material, IGrouping<Guid, StandardLibraryMembership> Categories, StockedMaterialSnapshot Snapshot, bool ManagementOnly)>();
+        var lowStock = 0;
+        var formal = 0;
+        var managementOnly = 0;
+        foreach (var group in memberships)
         {
-            if (categoryScope is not null && !group.Any(item => categoryScope.Contains(item.CategoryId))) continue;
-            var management = catalog.ManagementMaterials?.FirstOrDefault(item => item.Id == group.Key);
-            var material = management?.Display(catalog.LastSuccessAt ?? clock.GetUtcNow()) ?? await materials.FindMaterialAsync(group.Key, ct);
+            ct.ThrowIfCancellationRequested();
+            var management = managed.GetValueOrDefault(group.Key);
+            var material = management?.Display(observedAt) ?? masters.GetValueOrDefault(group.Key);
             if (material is null || material.IsArchived) continue;
-            if (!string.IsNullOrWhiteSpace(brand) && !string.Equals(material.Brand, brand.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
-            if (!string.IsNullOrWhiteSpace(query) && !new[] { material.Name, material.MaterialCode, material.Specification, material.Brand }
-                    .Any(value => value?.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) == true)) continue;
-            var snapshot = catalog.Snapshots.FirstOrDefault(item => item.MaterialId == group.Key) ?? new(group.Key);
-            var cover = material.CoverImageAttachmentId is Guid id ? await materials.FindMaterialAttachmentAsync(id, ct) : null;
-            rows.Add(new(material, allCategories.Where(category => group.Any(item => item.CategoryId == category.Id)).ToArray(), snapshot, cover,
-                management is not null || StockedMaterialPolicy.ManagementOnlyCategory(material.CategoryCode)));
+            if (!string.IsNullOrEmpty(brandFilter) && !string.Equals(material.Brand, brandFilter, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrEmpty(search) && !material.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
+                && !material.MaterialCode.Contains(search, StringComparison.OrdinalIgnoreCase)
+                && material.Specification?.Contains(search, StringComparison.OrdinalIgnoreCase) != true
+                && material.Brand?.Contains(search, StringComparison.OrdinalIgnoreCase) != true) continue;
+            var snapshot = snapshots.GetValueOrDefault(group.Key) ?? new(group.Key);
+            var managedOnly = management is not null || StockedMaterialPolicy.ManagementOnlyCategory(material.CategoryCode);
+            rows.Add((material, group, snapshot, managedOnly));
+            if (snapshot.IsLowStock) lowStock++;
+            if (snapshot.IsFormal) formal++;
+            if (managedOnly) managementOnly++;
         }
-        var ordered = rows.OrderByDescending(item => item.Snapshot.IsLowStock)
-            .ThenBy(item => item.Material.MaterialCode, StringComparer.OrdinalIgnoreCase).ToArray();
         page = Math.Max(1, page); pageSize = Math.Clamp(pageSize, 1, 100);
-        return new(ordered.Skip((page - 1) * pageSize).Take(pageSize).ToArray(), ordered.Length,
-            rows.Count(item => item.Snapshot.IsLowStock), page, pageSize, scope, catalog.LastSuccessAt, catalog.LastError,
-            rows.Count(item => item.Snapshot.IsFormal), rows.Count(item => !item.Snapshot.IsFormal), rows.Count(item => item.ManagementOnly));
+        var offset = (long)(page - 1) * pageSize;
+        var selected = offset >= rows.Count ? [] : rows.OrderByDescending(item => item.Snapshot.IsLowStock)
+            .ThenBy(item => item.Material.MaterialCode, StringComparer.OrdinalIgnoreCase).Skip((int)offset).Take(pageSize).ToArray();
+        var coverIds = selected.Select(item => item.Material.CoverImageAttachmentId).OfType<Guid>().ToArray();
+        var covers = (await materials.FindMaterialAttachmentsByIdsAsync(coverIds, ct)).ToDictionary(attachment => attachment.Id);
+        var categoriesById = allCategories.Select((category, index) => (category, index)).ToDictionary(item => item.category.Id);
+        var items = selected.Select(item =>
+        {
+            var matchingCategories = item.Categories.Select(member => member.CategoryId).Distinct().Where(categoriesById.ContainsKey)
+                .Select(id => categoriesById[id]).OrderBy(entry => entry.index).Select(entry => entry.category).ToArray();
+            var cover = item.Material.CoverImageAttachmentId is Guid id
+                && covers.GetValueOrDefault(id) is { IsRemoved: false, Kind: MaterialAttachmentKind.CoverImage } attachment
+                && attachment.MaterialId == item.Material.Id ? attachment : null;
+            return new StockedMaterialRow(item.Material, matchingCategories, item.Snapshot, cover, item.ManagementOnly);
+        }).ToArray();
+        return new(items, rows.Count, lowStock, page, pageSize, scope, catalog.LastSuccessAt, catalog.LastError,
+            formal, rows.Count - formal, managementOnly);
     }
 
     public async Task AddAsync(StockedMaterialScope scope, AddStandardLibraryMaterialsCommand input, string actor, CancellationToken ct)
@@ -465,8 +493,12 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
     private static HashSet<Guid> Descendants(IReadOnlyList<StandardLibraryCategory> all, Guid root)
     {
         var ids = new HashSet<Guid> { root };
-        for (var previous = -1; previous != ids.Count;)
-        { previous = ids.Count; foreach (var category in all.Where(item => item.ParentId.HasValue && ids.Contains(item.ParentId.Value))) ids.Add(category.Id); }
+        var children = all.ToLookup(category => category.ParentId);
+        var pending = new Queue<Guid>();
+        pending.Enqueue(root);
+        while (pending.TryDequeue(out var parent))
+            foreach (var child in children[parent])
+                if (ids.Add(child.Id)) pending.Enqueue(child.Id);
         return ids;
     }
     private async Task<IReadOnlyList<StockedMaterialRecipient>> RecipientOptionsAsync(Guid company, CancellationToken ct)

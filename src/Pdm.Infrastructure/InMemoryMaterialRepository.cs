@@ -160,6 +160,22 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
     public Task<PdmMaterial?> FindMaterialAsync(Guid materialId, CancellationToken cancellationToken) =>
         Task.FromResult(materials.TryGetValue(materialId, out var material) ? WithCounts(material) : null);
 
+    public Task<IReadOnlyDictionary<Guid, PdmMaterial>> FindMaterialsByIdsAsync(IReadOnlyCollection<Guid> materialIds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var requested = materialIds.ToHashSet();
+        var result = new Dictionary<Guid, PdmMaterial>();
+        if (requested.Count == 0) return Task.FromResult<IReadOnlyDictionary<Guid, PdmMaterial>>(result);
+        var files = attachments.Values.Where(attachment => requested.Contains(attachment.MaterialId)).ToLookup(attachment => attachment.MaterialId);
+        var links = bomLinks.Values.Where(requested.Contains).GroupBy(id => id).ToDictionary(group => group.Key, group => group.Count());
+        foreach (var id in requested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (materials.TryGetValue(id, out var material)) result.Add(id, WithCounts(material, files[id], links.GetValueOrDefault(id)));
+        }
+        return Task.FromResult<IReadOnlyDictionary<Guid, PdmMaterial>>(result);
+    }
+
     public Task<PdmMaterial?> FindMaterialByCodeAsync(string materialCode, CancellationToken cancellationToken) =>
         Task.FromResult(materials.Values.FirstOrDefault(item => item.MaterialCode.Equals(materialCode, StringComparison.OrdinalIgnoreCase)));
 
@@ -222,6 +238,17 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
 
     public Task<MaterialAttachment?> FindMaterialAttachmentAsync(Guid attachmentId, CancellationToken cancellationToken) =>
         Task.FromResult(attachments.GetValueOrDefault(attachmentId));
+
+    public Task<IReadOnlyDictionary<Guid, MaterialAttachment>> FindMaterialAttachmentsByIdsAsync(IReadOnlyCollection<Guid> attachmentIds, CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<Guid, MaterialAttachment>();
+        foreach (var id in attachmentIds.Distinct())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (attachments.TryGetValue(id, out var attachment)) result.Add(id, attachment);
+        }
+        return Task.FromResult<IReadOnlyDictionary<Guid, MaterialAttachment>>(result);
+    }
 
     public Task<MaterialAttachment> CreateMaterialAttachmentAsync(MaterialAttachment attachment, CancellationToken cancellationToken)
     {
@@ -1201,14 +1228,17 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         return Task.FromResult(configuration);
     }
 
-    private PdmMaterial WithCounts(PdmMaterial material) => material with
+    private PdmMaterial WithCounts(PdmMaterial material) => WithCounts(material,
+        attachments.Values.Where(value => value.MaterialId == material.Id).ToArray(), bomLinks.Values.Count(value => value == material.Id));
+
+    private static PdmMaterial WithCounts(PdmMaterial material, IEnumerable<MaterialAttachment> files, int linkedBomItems) => material with
     {
-        ReferenceCount = (material.SourceBomItemId is null ? 0 : 1) + bomLinks.Values.Count(value => value == material.Id),
-        Model3DAttachmentCount = attachments.Values.Count(value => value.MaterialId == material.Id && value.Kind == MaterialAttachmentKind.Model3D),
-        DocumentAttachmentCount = attachments.Values.Count(value => value.MaterialId == material.Id && value.Kind == MaterialAttachmentKind.Document && !value.IsRemoved),
-        Drawing2DAttachmentCount = attachments.Values.Count(value => value.MaterialId == material.Id && value.Kind == MaterialAttachmentKind.Drawing2D),
-        EnabledDrawing2DVersion = attachments.Values.FirstOrDefault(value => value.MaterialId == material.Id && value.Kind == MaterialAttachmentKind.Drawing2D && value.IsEnabled)?.VersionNumber,
-        EnabledModel3DVersion = attachments.Values.FirstOrDefault(value => value.MaterialId == material.Id && value.Kind == MaterialAttachmentKind.Model3D && value.IsEnabled)?.VersionNumber
+        ReferenceCount = (material.SourceBomItemId is null ? 0 : 1) + linkedBomItems,
+        Model3DAttachmentCount = files.Count(value => value.Kind == MaterialAttachmentKind.Model3D),
+        DocumentAttachmentCount = files.Count(value => value.Kind == MaterialAttachmentKind.Document && !value.IsRemoved),
+        Drawing2DAttachmentCount = files.Count(value => value.Kind == MaterialAttachmentKind.Drawing2D),
+        EnabledDrawing2DVersion = files.FirstOrDefault(value => value.Kind == MaterialAttachmentKind.Drawing2D && value.IsEnabled)?.VersionNumber,
+        EnabledModel3DVersion = files.FirstOrDefault(value => value.Kind == MaterialAttachmentKind.Model3D && value.IsEnabled)?.VersionNumber
     };
 
     private static MaterialCategory Category(string code, string name, string? parentCode, MaterialKind? kind, bool allowCreate, DateTimeOffset now, int sortOrder) =>

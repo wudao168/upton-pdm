@@ -25,7 +25,7 @@ function mountLibrary(folders: ProjectFolder[] = [businessFolder], documents: an
 }
 
 describe('ProjectFileLibrary', () => {
-  it('切换目录和刷新目录数据不重开已折叠分支，子级展开状态互不影响', async () => {
+  it('默认只展开根目录，切换或刷新保留手动调整的分支状态', async () => {
     const root = { ...businessFolder, id: 'root', name: '根目录', purpose: 'Root' as const }
     const mechanical = { ...businessFolder, id: 'mechanical', name: '机械图纸', purpose: 'MechanicalRoot' as const, parentFolderId: root.id }
     const branch = { ...controlledFolder, id: 'branch', name: '机械子目录', parentFolderId: mechanical.id }
@@ -241,6 +241,26 @@ describe('ProjectFileLibrary', () => {
 
     expect(api.readProjectFileContent).toHaveBeenCalledWith('project-1', 'file-video', 'token')
     expect(wrapper.find('video').exists()).toBe(true)
+  })
+
+  it('只有目录查看权限时仍可预览 JPG 和 MP4，下载操作继续隐藏', async () => {
+    const photo = { ...file, id: 'photo', fileName: '照片.JPG' }
+    const video = { ...file, id: 'video', fileName: '现场.mp4' }
+    api.listProjectFiles.mockResolvedValue([photo, video])
+    const wrapper = mountLibrary([{ ...businessFolder, effectiveAccess: 1 }])
+    try {
+      await flushPromises()
+      expect(wrapper.find('[title="下载"]').exists()).toBe(false)
+      await wrapper.get('button[title="预览播放 照片.JPG"]').trigger('click')
+      await flushPromises()
+      expect(api.readProjectFileContent).toHaveBeenLastCalledWith('project-1', 'photo', 'token')
+      expect(wrapper.find('img[alt="照片.JPG"]').exists()).toBe(true)
+      await wrapper.get('button[title="预览播放 现场.mp4"]').trigger('click')
+      await flushPromises()
+      expect(api.readProjectFileContent).toHaveBeenLastCalledWith('project-1', 'video', 'token')
+      expect(wrapper.find('video').exists()).toBe(true)
+      expect(api.downloadProjectFile).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
   })
 
   it('取消文件说明编辑后失焦不保存，也不清空原说明', async () => {

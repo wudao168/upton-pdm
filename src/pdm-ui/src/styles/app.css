@@ -351,7 +351,21 @@ button.pdm-header-clock:hover { color: var(--pdm-text); }
 .pdm-workbench { min-height:0; height:100%; overflow:hidden; }
 .pdm-overview-layout { --pdm-overview-table-header-height:32px; --pdm-detail-row-height:43px; min-height:0; height:100%; display:grid; grid-template-rows:180px 250px minmax(280px,1fr); gap:var(--pdm-container-gap); overflow:hidden; color:var(--pdm-text); }
 .pdm-overview-status,.pdm-overview-card,.pdm-overview-tasks,.pdm-overview-team,.pdm-overview-locations { min-width:0; overflow:hidden; background:var(--pdm-surface); }
-.pdm-overview-status>header,.pdm-overview-card>header,.pdm-overview-tasks>header,.pdm-overview-team>header,.pdm-overview-locations>header { min-height:42px; display:flex; align-items:center; gap:8px; padding:8px 13px; border-bottom:1px solid var(--pdm-border-soft); }
+.pdm-overview-card>header,.pdm-overview-tasks>header,.pdm-overview-team>header,.pdm-overview-locations>header { min-height:42px; display:flex; align-items:center; gap:8px; padding:8px 13px; border-bottom:1px solid var(--pdm-border-soft); }
+.pdm-overview-panel-heading {
+  box-sizing: border-box;
+  min-height: 47px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 13px;
+  border-bottom: 1px solid var(--pdm-border-soft);
+}
+@media (min-width: 1001px) {
+  .pdm-overview-panel-heading { height: 47px; }
+  .pdm-overview-panel-heading h2 { white-space: nowrap; }
+}
 .pdm-overview-status>header>span,.pdm-overview-card>header>span,.pdm-overview-tasks>header>span,.pdm-overview-team>header>span,.pdm-overview-locations>header>span { width:30px; height:30px; display:grid; flex:0 0 30px; place-items:center; border-radius:7px; background:var(--pdm-theme-accent-soft); color:var(--pdm-text); }
 .pdm-overview-status h2,.pdm-overview-card h2,.pdm-overview-tasks h2,.pdm-overview-team h2,.pdm-overview-locations h2 { margin:0; color:var(--pdm-text); font-size:12px; font-weight:600; }
 .pdm-overview-status__body { height:calc(100% - 47px); display:grid; grid-template-columns:minmax(360px,1.15fr) minmax(430px,.85fr); }
@@ -889,7 +903,6 @@ button.pdm-header-clock:hover { color: var(--pdm-text); }
 .pdm-overview-summary>.pdm-overview-team .pdm-overview-team__table :is(th,td) { height:var(--pdm-detail-row-height); box-sizing:border-box; text-align:center; vertical-align:middle; }
 
 .pdm-overview-risk { flex-direction:column; }
-.pdm-overview-risk>header { min-height:42px; flex-shrink:0; display:flex; align-items:center; gap:8px; padding:8px 13px; border-bottom:1px solid var(--pdm-border-soft); box-sizing:border-box; }
 .pdm-overview-risk>header>span { width:30px; height:30px; display:grid; flex:0 0 30px; place-items:center; border-radius:7px; background:var(--pdm-theme-accent-soft); color:var(--pdm-text); }
 .pdm-overview-risk>header h2 { margin:0; color:var(--pdm-text); font-size:12px; font-weight:600; }
 .pdm-overview-risk .pdm-overview-alerts { flex:1; min-height:0; }

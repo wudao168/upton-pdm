@@ -19,7 +19,7 @@ const sections: Record<string, readonly [label: string, modules: string[], codes
   ],
   'project-center': [
     ['概览', [], ['project.tab.overview.view', 'project.risk.']],
-    ['信息', ['项目分工', '项目铭牌', '项目信息'], ['project.tab.information.view', 'project.contact.edit', 'project.nameplate.', 'nameplate.template.manage', 'project.child.create']],
+    ['信息', ['项目分工', '项目铭牌', '项目信息'], ['project.tab.information.view', 'project.contact.edit', 'project.nameplate.', 'nameplate.template.manage', 'project.child.create', 'project.dingtalk.binding.manage']],
     ['文件', ['项目文件', '目录默认权限'], ['project.tab.files.view']],
     ['计划', ['项目计划'], ['project.tab.project-plan.view']],
     ['预算', ['项目预算', '财务数据范围', '费用申请', '项目奖金'], ['project.tab.budget.view']],

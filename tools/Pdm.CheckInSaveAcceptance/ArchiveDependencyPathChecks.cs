@@ -83,8 +83,15 @@ internal static partial class Program
     }
    }).GetTransparentProxy();
    var addin=Activator.CreateInstance(model);model.GetField("application",Flags).SetValue(addin,app);
-   if(mode=="outside")Reject(()=>early.Invoke(addin,new object[]{selection,CancellationToken.None}),"清单外目标在耗时图档准备前拒绝");
-   else{early.Invoke(addin,new object[]{selection,CancellationToken.None});Pass(mode=="dirty"?"未保存文档留到保存后核对，避免按旧磁盘结构误报":"提前检查接受本次已确认的原生解析目标");}
+   ((IList)Get(node,"ReferenceWarnings")).Clear();
+   early.Invoke(addin,new object[]{selection,CancellationToken.None});
+   if(mode=="outside")
+   {
+    var warnings=((IEnumerable)Get(node,"ReferenceWarnings")).Cast<string>().ToArray();
+    Require(warnings.Any(warning=>warning.Contains(old)) && ((IList)Get(node,"Children")).Count==1
+     && (string)Get(child,"FullPath")==current,"清单外解析只诊断原引用，不绑定清单外的同名文件");
+   }
+   else Pass(mode=="dirty"?"未保存文档留到保存后核对，避免按旧磁盘结构误报":"提前检查接受本次已确认的原生解析目标");
    Require(directory==original&&reads==(mode=="dirty"?0:2),"提前检查保持工作目录且不打开、保存或关闭文档："+mode);
   }
   Require(File.ReadAllText(current).StartsWith("dependency regression fixture")&&!Directory.Exists(Path.GetDirectoryName(old)),"检查不生成旧目录、不改名、不改写原文件");

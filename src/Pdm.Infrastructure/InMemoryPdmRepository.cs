@@ -1493,13 +1493,14 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         => (await new ProductionDrawingService(this).ListAsync(actor, role, includeHistory, null, cancellationToken))
             .Select(item => item with { BomItems = [], ModelFiles = [] }).ToArray();
 
-    public Task<IReadOnlyList<ProductionDrawingProject>> ListProductionDrawingProjectsAsync(string actor, UserRole role, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ProductionDrawingProject>> ListProductionDrawingProjectsAsync(string actor, UserRole role, CancellationToken cancellationToken)
     {
+        var allowedProjects = (await ListProjectsForUserAsync(actor, role, cancellationToken))
+            .Where(project => ProductionCenterPermissions.CanViewDrawings(project.EffectiveProjectPermissions))
+            .Select(project => project.Id).ToHashSet();
+        if (allowedProjects.Count == 0) return [];
         lock (gate)
         {
-            if (!HasUserPermission(actor, role, PermissionCodes.ProjectView)
-                || !HasUserPermission(actor, role, PermissionCodes.ProjectContentView))
-                return Task.FromResult<IReadOnlyList<ProductionDrawingProject>>([]);
             var publishedPackages = packages.Values
                 .Where(package => package.State == ReleasePackageState.Published
                     && package.Scope is (ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement or ReleaseScope.LegacyCombined))
@@ -1512,10 +1513,10 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                     && drawingIds.ContainsKey(version.DocumentId))
                 .Select(version => drawingIds[version.DocumentId].ProjectId).ToHashSet();
             IReadOnlyList<ProductionDrawingProject> result = projects.Values
-                .Where(project => projectIds.Contains(project.Id) && IsInActiveCompany(project))
+                .Where(project => allowedProjects.Contains(project.Id) && projectIds.Contains(project.Id) && IsInActiveCompany(project))
                 .Select(project => new ProductionDrawingProject(project.Id, project.Code, project.Name)
                 { Division = project.ExecutionUnitName, ProjectManager = project.PrimaryProjectManager }).ToArray();
-            return Task.FromResult(result);
+            return result;
         }
     }
 

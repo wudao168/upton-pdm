@@ -22,14 +22,27 @@ public sealed class LocalFileStorage(IOptions<PdmStorageOptions> options, IPdmRe
         if (pending is not null && pending.BatchId != context.BatchId) throw new PdmConflictException("新图档不属于本次存档批次。");
         if (await repository.FindArchiveBatchAsync(context.BatchId, cancellationToken) is not null)
             throw new PdmConflictException("该批次已经完成，请刷新存档结果。");
-        var session = await StartUploadAsync(projectId, fileName, totalLength, expectedSha256, cancellationToken, owner);
-        session = session with { ArchiveContext = context, TargetRelativePath = Path.Combine(".versions", document.Id.ToString("N"), session.Id.ToString("N"), session.FileName) };
+        var session = await CreateUploadSessionAsync(projectId, fileName, totalLength, expectedSha256, owner, cancellationToken);
+        session = session with
+        {
+            ArchiveContext = context,
+            TargetRelativePath = Path.Combine(".versions", document.Id.ToString("N"), session.Id.ToString("N"), session.FileName)
+        };
+        // Register before publishing metadata so an interrupted write is still tracked for cleanup.
         await repository.RegisterArchiveUploadAsync(session, cancellationToken);
-        await WriteMetadataAsync(session, cancellationToken);
+        await PublishNewUploadSessionAsync(session, cancellationToken);
         return session;
     }
 
     public async Task<UploadSession> StartUploadAsync(Guid projectId, string fileName, long totalLength, string expectedSha256, CancellationToken cancellationToken, string? owner = null)
+    {
+        var session = await CreateUploadSessionAsync(projectId, fileName, totalLength, expectedSha256, owner, cancellationToken);
+        await PublishNewUploadSessionAsync(session, cancellationToken);
+        return session;
+    }
+
+    private async Task<UploadSession> CreateUploadSessionAsync(Guid projectId, string fileName, long totalLength,
+        string expectedSha256, string? owner, CancellationToken cancellationToken)
     {
         if (totalLength <= 0)
         {
@@ -55,7 +68,7 @@ public sealed class LocalFileStorage(IOptions<PdmStorageOptions> options, IPdmRe
         _ = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。 ");
 
-        var session = new UploadSession(
+        return new UploadSession(
             Guid.NewGuid(),
             projectId,
             safeName,
@@ -64,10 +77,18 @@ public sealed class LocalFileStorage(IOptions<PdmStorageOptions> options, IPdmRe
             expectedSha256.ToUpperInvariant(),
             0,
             timeProvider.GetUtcNow().AddHours(settings.UploadLifetimeHours), owner);
-        var sessionDirectory = GetSessionDirectory(session.Id);
-        Directory.CreateDirectory(sessionDirectory);
-        await WriteMetadataAsync(session, cancellationToken);
-        return session;
+    }
+
+    private async Task PublishNewUploadSessionAsync(UploadSession session, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await WriteMetadataAsync(session, cancellationToken, overwrite: false);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new UploadStagingException("PLM 服务端无法写入上传暂存目录，已停止建立上传会话。请联系管理员核对服务存储后重试。", error);
+        }
     }
 
     public Task<UploadSession> GetUploadSessionAsync(Guid sessionId, CancellationToken cancellationToken) =>
@@ -490,7 +511,7 @@ public sealed class LocalFileStorage(IOptions<PdmStorageOptions> options, IPdmRe
             ?? throw new InvalidDataException("上传会话元数据损坏。 ");
     }
 
-    private async Task WriteMetadataAsync(UploadSession session, CancellationToken cancellationToken)
+    private async Task WriteMetadataAsync(UploadSession session, CancellationToken cancellationToken, bool overwrite = true)
     {
         var directory = GetSessionDirectory(session.Id);
         Directory.CreateDirectory(directory);
@@ -502,7 +523,7 @@ public sealed class LocalFileStorage(IOptions<PdmStorageOptions> options, IPdmRe
             await output.FlushAsync(cancellationToken);
         }
 
-        File.Move(temporaryPath, finalPath, true);
+        File.Move(temporaryPath, finalPath, overwrite);
     }
 
     private sealed record UploadCompletion(UploadSession Session, StoredFile File);
