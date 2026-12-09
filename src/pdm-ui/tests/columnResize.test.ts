@@ -3,7 +3,7 @@ import { createApp, defineComponent, nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElTable, ElTableColumn } from 'element-plus'
 import { installColumnResize, fitColumnWidths, readableColumnWidths, resizeColumn } from '../src/columnResize'
-import * as tablePreferences from '../src/tablePreferences'
+import * as tablePreferences from '../src/plmTablePreferences'
 
 let dispose: () => void
 
@@ -39,6 +39,22 @@ function pointer(element: Element | Document, type: string, x: number) {
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; window.localStorage.clear(); vi.restoreAllMocks() })
 
 describe('global column resizing', () => {
+  it('根据直接表头标记表格，挂载、移动和移除表头时同步更新', async () => {
+    setup('<table id="outer"><tbody><tr><td><table id="inner"><thead></thead></table></td></tr></tbody></table>', 800)
+    const outer = document.querySelector<HTMLTableElement>('#outer')!
+    const inner = document.querySelector<HTMLTableElement>('#inner')!
+    expect(inner.hasAttribute('data-pdm-headed')).toBe(true)
+    expect(outer.hasAttribute('data-pdm-headed')).toBe(false)
+
+    outer.tHead = inner.tHead
+    await flushPromises()
+    expect(outer.hasAttribute('data-pdm-headed')).toBe(true)
+    expect(inner.hasAttribute('data-pdm-headed')).toBe(false)
+
+    outer.deleteTHead()
+    await flushPromises()
+    expect(outer.hasAttribute('data-pdm-headed')).toBe(false)
+  })
   it('窄屏恢复项目列表列宽时保留可读总宽并允许横向滚动', () => {
     vi.spyOn(tablePreferences, 'readTablePreference').mockReturnValue('[180,320]')
     setup('<div data-pdm-preference-scope=\'["qa","company"]\'><table data-pdm-min-width="1500"><thead><tr><th>项目号</th><th>名称</th></tr></thead></table></div>', 500)

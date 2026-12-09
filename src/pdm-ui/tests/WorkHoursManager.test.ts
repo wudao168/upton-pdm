@@ -1,16 +1,21 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus, { ElDatePicker, ElMessageBox, ElSelect } from 'element-plus'
+import ElementPlus, { ElDatePicker, ElMessageBox } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent } from 'vue'
+import { defineComponent, type PropType } from 'vue'
 import WorkHoursManager from '../src/components/WorkHoursManager.vue'
 import * as api from '../src/api'
 import * as calendar from '../src/projectCalendar'
 import * as workbook from '../src/procurementWorkbook'
-import type { WorkHoursView } from '../src/workHours'
+import type { WorkHoursDepartmentNode, WorkHoursProjectNode, WorkHoursView } from '../src/workHours'
 import { ElMessage } from '../src/statusMessage'
 
 vi.mock('../src/statusMessage', () => ({ ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }))
 vi.mock('../src/globalStatusContent', () => ({ loadGlobalStatusContent: async () => ({ holidayCalendars: [] }) }))
+vi.mock('@lucide/vue', async importOriginal => {
+  const icons = await importOriginal<typeof import('@lucide/vue')>()
+  const icon = { render: () => null }
+  return { ...icons, ChevronLeft: icon, ChevronRight: icon, Download: icon, Plus: icon, RefreshCw: icon }
+})
 const view = (): WorkHoursView => ({ today: '2026-10-20', startDate: '2026-10-12', username: 'a', displayName: '员工甲', scope: '仅本人',
   people: [{ username: 'a', displayName: '员工甲', department: '设计部', isActive: true }],
   projects: [{ id: 'root', code: 'P700012', name: '设备', rootProjectId: 'root', rootProjectCode: 'P700012', rootProjectName: '设备' }, { id: 'child', code: 'P700012-1', name: '上料单元', rootProjectId: 'root', rootProjectCode: 'P700012', rootProjectName: '设备' }],
@@ -18,19 +23,46 @@ const view = (): WorkHoursView => ({ today: '2026-10-20', startDate: '2026-10-12
 // 真实下拉搜索及布局由内网 Playwright 覆盖；jsdom 使用原生控件，避免 Element Plus 的布局观察循环。
 const selectStub = defineComponent({ name: 'ElSelect', methods: { blur() {} }, props: ['modelValue', 'disabled'], emits: ['update:modelValue'], template: '<select :value="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\',$event.target.value)"><slot /></select>' })
 const optionStub = defineComponent({ name: 'ElOption', props: ['value','label'], template: '<option :value="value">{{ label }}</option>' })
-const treeSelectStub = defineComponent({name:'ElTreeSelect',props:['modelValue','data'],emits:['update:modelValue'],template:'<div data-testid="department-tree" />'})
-const mountManager = (props: { mobile?: boolean; initialProjectId?: string } = {}) => mount(WorkHoursManager, { props: { token: 'token', companyId: 'c', active: true, ...props }, global: { plugins: [ElementPlus], stubs: { teleport: true, ElSelect: selectStub, ElOption: optionStub, ElTreeSelect: treeSelectStub } } })
+const treeSelectStub = defineComponent({
+  name: 'ElTreeSelect',
+  props: {
+    modelValue: String,
+    disabled: Boolean,
+    data: { type: Array as PropType<Array<WorkHoursProjectNode | WorkHoursDepartmentNode>>, default: () => [] },
+  },
+  emits: ['update:modelValue', 'change'],
+  computed: {
+    options() {
+      return this.data.flatMap(node => 'value' in node ? node.children ?? [node] : [{ value: node.id, label: node.name }])
+    },
+  },
+  methods: {
+    change(event: Event) {
+      const value = (event.target as HTMLSelectElement).value
+      this.$emit('update:modelValue', value)
+      this.$emit('change', value)
+    },
+  },
+  template: '<select :value="modelValue" :disabled="disabled" @change="change"><option value=""></option><option v-for="node in options" :key="node.value" :value="node.value">{{ node.label }}</option></select>',
+})
+const mountManager = (props: { mobile?: boolean; initialProjectId?: string; canViewReport?: boolean } = {}) => mount(WorkHoursManager, { props: { token: 'token', companyId: 'c', active: true, ...props }, global: { plugins: [ElementPlus], stubs: { teleport: true, ElSelect: selectStub, ElOption: optionStub, ElTreeSelect: treeSelectStub } } })
 type Wrapper = ReturnType<typeof mountManager>
 const button = (wrapper: Wrapper, text: string) => wrapper.findAll('button').find(x => x.text() === text)!
+const locationRadio = (wrapper: Wrapper, location: '厂内' | '厂外') =>
+  wrapper.get<HTMLInputElement>(`[role="radiogroup"][aria-label="所在地"] input[value="${location}"]`)
 beforeEach(() => { vi.spyOn(calendar,'chinaToday').mockReturnValue('2026-10-20'); vi.spyOn(api,'readWorkHours').mockImplementation(async () => view()); vi.spyOn(api,'saveWorkHours').mockImplementation(async () => view()) })
 afterEach(() => vi.restoreAllMocks())
 
 describe('移动端精简工时填报', () => {
-  it('仅显示五个字段和保存，管理员也不显示汇总、设置、日历及辅助操作', async () => {
-    vi.mocked(api.readWorkHours).mockResolvedValue({ ...view(), canManage: true, canManageSettings: true })
+  it('管理员移动填报保留五项字段、快捷工时和按日添加项目，汇总及设置保留在桌面', async () => {
+    vi.mocked(api.readWorkHours).mockResolvedValue({ ...view(), canManage: true })
     const wrapper = mountManager({ mobile: true }); await flushPromises()
-    expect(wrapper.findAll('.wh-mobile-fields > label').map(label => label.element.firstChild?.textContent)).toEqual(['日期', '所在地', '项目号', '项目名称', '工时数'])
-    expect(wrapper.findAll('button').map(item => item.text())).toEqual(['保存'])
+    expect(wrapper.findAll('.wh-mobile-fields > :is(label,.wh-location-control)').map(label => label.element.firstChild?.textContent?.trim())).toEqual(['日期', '所在地', '项目号', '项目名称', '工时数'])
+    expect(locationRadio(wrapper, '厂内').element.checked).toBe(true)
+    expect(wrapper.findAll('button').map(item => item.text())).toEqual(['2小时', '4小时', '6小时', '8小时', '10小时', '添加项目', '保存'])
+    expect(button(wrapper, '添加项目').attributes('disabled')).toBeDefined()
+    await button(wrapper, '6小时').trigger('click')
+    expect((wrapper.get('[aria-label="工时数"]').element as HTMLInputElement).value).toBe('6')
     expect(wrapper.find('.wh-tabs, .wh-summary, .wh-calendar, .wh-recent, .wh-entry, .wh-charts').exists()).toBe(false)
     expect(wrapper.text()).not.toMatch(/本月累计|未填工作日|复制|最近项目|修改记录|汇总工时|工时设置|当日记录/)
     expect((wrapper.get('[aria-label="自动带出项目名称"]').element as HTMLInputElement).value).toBe('')
@@ -67,7 +99,7 @@ describe('移动端精简工时填报', () => {
     vi.mocked(api.readWorkHours).mockResolvedValue(data)
     const wrapper = mountManager({ mobile: true, initialProjectId: 'child' }); await flushPromises()
     await wrapper.get('[aria-label="填报日期"]').setValue('2026-10-19'); await flushPromises()
-    await wrapper.get('[aria-label="所在地"]').setValue('厂内')
+    expect(locationRadio(wrapper, '厂内').element.checked).toBe(true)
     await wrapper.get('[aria-label="工时数"]').setValue('6.5')
     await wrapper.get('form').trigger('submit'); await flushPromises()
     expect(api.saveWorkHours).toHaveBeenLastCalledWith({ from: '2026-10-19', to: '2026-10-19', versions: [{ month: '2026-10', rowVersion: 2 }], entries: [
@@ -93,6 +125,33 @@ describe('移动端精简工时填报', () => {
 })
 
 describe('工时填报与汇总', () => {
+  it('工时方块按对应小时填写并同步手动输入，点击不提交', async () => {
+    const wrapper = mountManager()
+    await flushPromises()
+    const picker = wrapper.get('[role="group"][aria-label="快捷填写工时"]')
+    const slots = picker.findAll<HTMLButtonElement>('button')
+    const hours = wrapper.get<HTMLInputElement>('input[aria-label="工时数"]')
+    expect(slots).toHaveLength(12)
+    expect(picker.find('input[type="range"]').exists()).toBe(false)
+    await slots[7]!.trigger('click')
+    expect(hours.element.value).toBe('8')
+    expect(slots[7]!.attributes('aria-pressed')).toBe('true')
+    expect(picker.findAll('.is-filled')).toHaveLength(8)
+    await hours.setValue('14.5')
+    expect(hours.element.value).toBe('14.5')
+    expect(picker.findAll('.is-filled')).toHaveLength(12)
+    expect(picker.find('[aria-pressed="true"]').exists()).toBe(false)
+    await slots[11]!.trigger('click')
+    expect(hours.element.value).toBe('12')
+    await slots[11]!.trigger('click')
+    expect(hours.element.value).toBe('12')
+    await hours.setValue('')
+    expect(hours.element.value).toBe('')
+    expect(picker.findAll('.is-filled')).toHaveLength(0)
+    expect(api.saveWorkHours).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   async function calendarMenu(w: Wrapper, date: string, action: string) {
     await w.get(`[data-work-hours-date="${date}"]`).trigger('contextmenu',{clientX:300,clientY:300});await flushPromises()
     await w.get('.wh-calendar-menu').findAll('button').find(x=>x.text()===action)!.trigger('click');await flushPromises()
@@ -181,11 +240,10 @@ describe('工时填报与汇总', () => {
       { ...sheet.entries[0]!, id: 'target-root', date: '2026-10-20', projectId: 'root', projectCode: 'P700012', projectName: '设备', hours: 3 })
     vi.mocked(api.readWorkHours).mockImplementation(async () => structuredClone(data))
     const w = mountManager();await flushPromises()
-    await w.get('[aria-label="2026-10-19 8小时"]').trigger('click')
-    await button(w, '复制当日工时').trigger('click')
-    expect(button(w, '粘贴工时到此日').attributes('disabled')).toBeDefined()
-    await w.get('[aria-label="2026-10-20 5小时"]').trigger('click')
-    await button(w, '粘贴工时到此日').trigger('click');await flushPromises()
+    await calendarMenu(w, '2026-10-19', '复制')
+    await w.get('[data-work-hours-date="2026-10-19"]').trigger('contextmenu'); await flushPromises()
+    expect(w.get('.wh-calendar-menu').findAll('button').find(x => x.text() === '粘贴')!.attributes('disabled')).toBeDefined()
+    await calendarMenu(w, '2026-10-20', '粘贴')
     expect(w.get('.wh-copy-row').text()).toContain('P700012-1')
     expect(w.text()).toContain('保存后当日合计 13 小时')
     expect(api.saveWorkHours).not.toHaveBeenCalled()
@@ -200,19 +258,19 @@ describe('工时填报与汇总', () => {
 
   it('剪贴内容支持跨月，未来日期不能粘贴，切换公司后清空', async () => {
     const w = mountManager();await flushPromises()
-    await w.get('[aria-label="2026-10-19 8小时"]').trigger('click')
-    await button(w, '复制当日工时').trigger('click')
-    await w.get('[aria-label="填报日期"]').setValue('2026-10-21');await flushPromises()
-    expect(button(w, '粘贴工时到此日').attributes('disabled')).toBeDefined()
+    await calendarMenu(w, '2026-10-19', '复制')
+    await w.get('[data-work-hours-date="2026-10-21"]').trigger('contextmenu'); await flushPromises()
+    expect(w.get('.wh-calendar-menu').findAll('button').find(x => x.text() === '粘贴')!.attributes('disabled')).toBeDefined()
     await w.get('[aria-label="填报日期"]').setValue('2026-09-30');await flushPromises()
-    await button(w, '粘贴工时到此日').trigger('click');await flushPromises()
+    await calendarMenu(w, '2026-09-30', '粘贴')
     await button(w, '保存复制工时').trigger('click');await flushPromises()
     expect(api.saveWorkHours).toHaveBeenCalledWith({
       from: '2026-09-30', to: '2026-09-30', entries: [{ date: '2026-09-30', projectId: 'child', location: '厂内', hours: 8 }],
       versions: [{ month: '2026-09', rowVersion: 0 }],
     }, 'token')
     await w.setProps({ companyId: 'other' });await flushPromises()
-    expect(button(w, '粘贴工时到此日').attributes('disabled')).toBeDefined()
+    await w.get('[data-work-hours-date="2026-10-20"]').trigger('contextmenu'); await flushPromises()
+    expect(w.get('.wh-calendar-menu').findAll('button').find(x => x.text() === '粘贴')!.attributes('disabled')).toBeDefined()
     w.unmount()
   })
 
@@ -221,8 +279,8 @@ describe('工时填报与汇总', () => {
     sheet.entries.push({...sheet.entries[0]!,id:'target',date:'2026-10-20',projectId:'root',hours:20})
     vi.mocked(api.readWorkHours).mockImplementation(async()=>structuredClone(data))
     const w=mountManager();await flushPromises()
-    await w.get('[aria-label="2026-10-19 8小时"]').trigger('click');await button(w,'复制当日工时').trigger('click')
-    await w.get('[aria-label="2026-10-20 20小时"]').trigger('click');await button(w,'粘贴工时到此日').trigger('click');await flushPromises()
+    await calendarMenu(w, '2026-10-19', '复制')
+    await calendarMenu(w, '2026-10-20', '粘贴')
     expect(w.text()).toContain('当日工时合计不能超过24小时')
     await button(w,'保存复制工时').trigger('click');await flushPromises();expect(api.saveWorkHours).not.toHaveBeenCalled()
     await w.get('[aria-label="复制记录工时"]').setValue('0');await button(w,'保存复制工时').trigger('click');await flushPromises()
@@ -230,7 +288,7 @@ describe('工时填报与汇总', () => {
   })
 
   it('单框选择跨月区间后清除旧汇总，查询使用完整起止日期', async () => {
-    const w = mountManager(); await flushPromises(); await button(w, '汇总工时').trigger('click'); await flushPromises()
+    const w = mountManager({ canViewReport: true }); await flushPromises(); await button(w, '汇总工时').trigger('click'); await flushPromises()
     const range = w.findComponent(ElDatePicker)
     range.vm.$emit('update:modelValue', ['2026-09-30', '2026-10-19']); await flushPromises()
     expect(w.find('.wh-report-summary').exists()).toBe(false)
@@ -249,9 +307,9 @@ describe('工时填报与汇总', () => {
     data.people[0]!.departmentId='child'
     const download=vi.spyOn(workbook,'downloadProcurementWorkbook').mockImplementation(()=>{})
     vi.mocked(api.readWorkHours).mockImplementation(async()=>structuredClone(data))
-    const w=mountManager();await flushPromises();await button(w,'汇总工时').trigger('click');await flushPromises()
+    const w=mountManager({ canViewReport: true });await flushPromises();await button(w,'汇总工时').trigger('click');await flushPromises()
     const tree=w.findComponent(treeSelectStub)
-    expect(tree.props('data').map((x:{id:string})=>x.id)).toEqual(['t2']);expect(tree.props('modelValue')).toBe('')
+    expect(tree.props('data')).toEqual([expect.objectContaining({ id: 't2' })]);expect(tree.props('modelValue')).toBe('')
     tree.vm.$emit('update:modelValue','t2');await flushPromises()
     data.participatingDepartmentIds=[]
     await w.get('form.wh-report-filters').trigger('submit');await flushPromises()
@@ -270,9 +328,9 @@ describe('工时填报与汇总', () => {
     value.sheets=[first,{...first,username:'b',entries:[{...entry,id:'b',hours:4}]},{...first,username:'c',entries:[{...entry,id:'c',hours:6}]}]
     value.compliance=value.people.map(p=>({username:p.username,days:[{date:'2026-10-19',expected:8,actual:0,status:'未填写',muted:false,reason:''}]}))
     vi.mocked(api.readWorkHours).mockResolvedValue(value)
-    const w=mountManager();await flushPromises();await button(w,'汇总工时').trigger('click');await flushPromises()
+    const w=mountManager({ canViewReport: true });await flushPromises();await button(w,'汇总工时').trigger('click');await flushPromises()
     const tree=w.findComponent(treeSelectStub)
-    expect(tree.props('data')[0].children).toHaveLength(2)
+    expect(tree.props('data')?.[0]?.children).toHaveLength(2)
     expect(w.get('[aria-label="汇总人员"]').findAll('option').map(x=>x.text())).toEqual(['全部','员工甲'])
     tree.vm.$emit('update:modelValue','t2');await flushPromises()
     expect(w.get('[aria-label="汇总人员"]').findAll('option').map(x=>x.text())).toEqual(['全部','员工甲','员工乙'])
@@ -308,18 +366,66 @@ describe('工时填报与汇总', () => {
     expect(day.findAll('.wh-day-record')[1]!.attributes('title')).toContain('厂外')
     await day.trigger('click'); await flushPromises()
     expect(wrapper.findAll('.wh-entry')).toHaveLength(2)
+    const [inside, outside] = wrapper.findAll('.wh-entry-project')
+    await inside!.trigger('click')
+    expect(inside!.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.findAll('.wh-entry button').filter(item => item.text() === '修改')).toHaveLength(0)
+    await outside!.trigger('click')
+    expect(outside!.attributes('aria-pressed')).toBe('true')
+    expect(locationRadio(wrapper, '厂外').element.checked).toBe(true)
+    expect((wrapper.get('[aria-label="工时数"]').element as HTMLInputElement).value).toBe('4.5')
+    await wrapper.get('[aria-label="工时数"]').setValue('5.5')
+    expect(inside!.attributes('disabled')).toBeDefined()
+    await wrapper.get('.wh-day-editor form').trigger('submit')
+    await flushPromises()
+    expect(api.saveWorkHours).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      entries: [
+        { date: '2026-10-19', projectId: 'child', location: '厂内', hours: 3.5 },
+        { date: '2026-10-19', projectId: 'child', location: '厂外', hours: 5.5 },
+      ],
+    }), 'token')
     wrapper.unmount()
   })
   it('默认月历，项目名称自动带出，保存半小时工时并重新读取', async () => {
     const wrapper = mountManager(); await flushPromises()
     expect(wrapper.find('.wh-calendar').exists()).toBe(true)
     expect(wrapper.find('.wh-toolbar').exists()).toBe(false)
-    wrapper.findComponent(ElSelect).vm.$emit('update:modelValue','child'); await flushPromises()
+    await wrapper.get('[aria-label="填报项目"]').setValue('child'); await flushPromises()
     expect((wrapper.get('input[aria-label="自动带出项目名称"]').element as HTMLInputElement).value).toBe('上料单元')
+    expect(locationRadio(wrapper, '厂内').element.checked).toBe(true)
     await wrapper.get('input[aria-label="工时数"]').setValue('4.5')
     await wrapper.get('form').trigger('submit'); await flushPromises()
     expect(api.saveWorkHours).toHaveBeenCalledWith({ from:'2026-10-20',to:'2026-10-20',entries:[{ date:'2026-10-20',projectId:'child',location:'厂内',hours:4.5 }],versions:[{month:'2026-10',rowVersion:2}] }, 'token')
     expect(api.readWorkHours).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+  it('新建默认厂内，手动保存厂外记录后继续新建仍默认厂内，可重新打开厂外记录', async () => {
+    const data = view()
+    const sheet = data.sheets.find(item => item.month === '2026-10')!
+    vi.mocked(api.readWorkHours).mockImplementation(async () => structuredClone(data))
+    vi.mocked(api.saveWorkHours).mockImplementation(async input => {
+      sheet.entries.push({ ...sheet.entries[0]!, ...input.entries[0]!, id: 'outside' })
+      return structuredClone(data)
+    })
+    const wrapper = mountManager()
+    await flushPromises()
+    const labels = wrapper.get('.wh-day-editor').findAll('button').map(item => item.text())
+    expect(labels).toContain('复制前一天')
+    expect(labels).not.toContain('复制当日工时')
+    expect(labels).not.toContain('粘贴工时到此日')
+    expect(locationRadio(wrapper, '厂内').element.checked).toBe(true)
+    await wrapper.get('[aria-label="填报项目"]').setValue('child')
+    await locationRadio(wrapper, '厂外').setValue()
+    await wrapper.get('[aria-label="工时数"]').setValue('4.5')
+    await wrapper.get('.wh-day-editor form').trigger('submit')
+    await flushPromises()
+    expect(api.saveWorkHours).toHaveBeenCalledWith(expect.objectContaining({
+      entries: [{ date: '2026-10-20', projectId: 'child', location: '厂外', hours: 4.5 }],
+    }), 'token')
+    expect(locationRadio(wrapper, '厂内').element.checked).toBe(true)
+    expect(wrapper.get('.wh-day-editor form').text()).toContain('保存并继续')
+    await wrapper.get('.wh-entry-project').trigger('click')
+    expect(locationRadio(wrapper, '厂外').element.checked).toBe(true)
     wrapper.unmount()
   })
   it('周表按日期和所在地提交，删除行只在保存后生效', async () => {
@@ -336,8 +442,8 @@ describe('工时填报与汇总', () => {
   })
   it('未保存或保存失败时保留填写内容，避免切日期丢失', async () => {
     vi.mocked(api.saveWorkHours).mockRejectedValue(new Error('服务器暂时不可用，请重试。'))
-    const wrapper = mountManager(); await flushPromises()
-    wrapper.findComponent(ElSelect).vm.$emit('update:modelValue','child'); await flushPromises()
+    const wrapper = mountManager({ canViewReport: true }); await flushPromises()
+    await wrapper.get('[aria-label="填报项目"]').setValue('child'); await flushPromises()
     await wrapper.get('input[aria-label="工时数"]').setValue('6.5')
     await wrapper.get('button[aria-label="2026-10-19 8小时"]').trigger('click')
     expect((wrapper.get('input[aria-label="填报日期"]').element as HTMLInputElement).value).toBe('2026-10-20')
@@ -348,7 +454,7 @@ describe('工时填报与汇总', () => {
   })
   it('汇总可切换人员、项目和明细，按当前筛选导出，不重复累计子项目', async () => {
     const download = vi.spyOn(workbook,'downloadProcurementWorkbook').mockImplementation(() => {})
-    const wrapper = mountManager(); await flushPromises(); await button(wrapper,'汇总工时').trigger('click'); await flushPromises()
+    const wrapper = mountManager({ canViewReport: true }); await flushPromises(); await button(wrapper,'汇总工时').trigger('click'); await flushPromises()
     expect(wrapper.get('.wh-report-summary').text()).toContain('8 小时')
     expect(wrapper.find('.wh-toolbar').exists()).toBe(false)
     const projectBar = wrapper.get('.wh-project-chart button')
@@ -383,6 +489,7 @@ describe('工时日历填写图标', () => {
     expect(wrapper.get(`${date} .wh-day-indicator`).classes()).not.toContain('is-filled')
     expect(api.saveWorkHours).not.toHaveBeenCalled()
     await wrapper.get('[aria-label="填报项目"]').setValue('child')
+    expect(locationRadio(wrapper, '厂内').element.checked).toBe(true)
     await wrapper.get('[aria-label="工时数"]').setValue('0.5')
     vi.mocked(api.saveWorkHours).mockRejectedValueOnce(new Error('保存失败，请重试'))
     await wrapper.get('.wh-day-editor form').trigger('submit'); await flushPromises()

@@ -1,43 +1,44 @@
-/* Project/package menus share the reviewed 40px/60px hierarchy in all trace views. */
+/* 三个追溯页签共用项目和发布包侧栏。 */
 @layer pdm-button-sizing {
   :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package) {
     box-sizing:border-box !important; position:relative !important; display:flex !important; align-items:center !important; justify-content:flex-start !important;
     width:100% !important; min-width:0 !important; max-width:100% !important;
-    height:40px !important; min-height:40px !important; max-height:40px !important;
-    margin:0 !important; padding:6px 10px !important; gap:8px !important;
-    border:0 !important; border-radius:12px !important; background:var(--pdm-surface) !important;
-    box-shadow:none !important; color:var(--pdm-text) !important; text-align:left !important;
-    font-size:13px !important; font-weight:400 !important; line-height:18px !important;
+    margin:0 !important; padding-block:7px !important; gap:8px !important;
+    color:var(--pdm-text) !important; text-align:left !important;
+    font-size:11px !important; font-weight:400 !important; line-height:1.4 !important;
   }
-  :root body .production-workbench .production-workbench__tree button.production-workbench__package {
-    width:calc(100% - 10px) !important; margin-inline:5px !important;
-    height:60px !important; min-height:60px !important; max-height:60px !important;
-  }
-  :root body .production-workbench .production-workbench__tree button.production-workbench__project.selected { background:#e5e7eb !important; }
-  :root body .production-workbench .production-workbench__tree button.production-workbench__package.selected { background:#f9fafb !important; }
-  :root[data-pdm-color-scheme] body .production-workbench .production-workbench__tree button.production-workbench__package.is-unscheduled { background:var(--pdm-orange-soft) !important; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-unscheduled { flex:none; color:var(--pdm-danger); font-size:11px !important; }
-  :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package).selected::before {
-    content:''; position:absolute; left:0; top:8px; bottom:8px; width:4px;
-    border-radius:999px; background:var(--pdm-theme-accent); pointer-events:none;
-  }
+  :root body .production-workbench .production-workbench__tree .production-workbench__package-unscheduled { flex:none; color:var(--pdm-muted); font-size:11px !important; }
   :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package) :is(strong,em,small,span) { font-weight:400 !important; }
+  :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package) :is(.production-workbench__project-identity,.production-workbench__package-number) > strong { font-weight:700 !important; }
   :root body .production-workbench .production-workbench__tree .production-workbench__project-identity {
-    display:flex; min-width:0; flex:1; align-items:center; gap:5px; color:var(--pdm-text) !important;
+    display:grid; min-width:0; flex:1; gap:3px; color:var(--pdm-text) !important;
   }
-  :root body .production-workbench .production-workbench__tree .production-workbench__project-identity > :is(strong,span) { color:inherit !important; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__project > small { margin-left:auto !important; font-size:11px !important; flex:none; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-content { display:grid !important; grid-template-columns:minmax(0,1fr); flex:1; min-width:0; gap:2px !important; align-items:stretch !important; justify-content:normal !important; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-number { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px !important; line-height:16px !important; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-status { display:flex; min-width:0; align-items:center; gap:4px; line-height:14px !important; }
+  :root body .production-workbench .production-workbench__tree .production-workbench__project-identity > :is(strong,span) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  :root body .production-workbench .production-workbench__tree .production-workbench__project-identity > span { color:var(--pdm-muted) !important; }
+  :root body .production-workbench .production-workbench__tree .production-workbench__project > small { margin-left:auto !important; font-size:11px !important; flex:none; padding:0; background:transparent; }
+  :root body .production-workbench .production-workbench__tree .production-workbench__package-content { display:grid !important; grid-template-columns:minmax(0,1fr); flex:1; min-width:0; gap:3px !important; align-items:stretch !important; justify-content:normal !important; }
+  :root body .production-workbench .production-workbench__tree .production-workbench__package-number { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px !important; line-height:1.4 !important; }
+  :root body .production-workbench .production-workbench__tree .production-workbench__package-status { display:flex; min-width:0; align-items:center; justify-content:flex-start; gap:3px; line-height:14px !important; }
   :root body .production-workbench .production-workbench__tree .production-workbench__package-status > em { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-style:normal; font-size:11px !important; line-height:14px !important; color:var(--pdm-muted) !important; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-alerts { display:flex !important; flex:none; margin:0 !important; gap:3px; font-size:11px !important; line-height:14px !important; color:var(--pdm-danger); }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-meta { display:flex; justify-content:space-between; gap:4px; min-width:0; margin:0 !important; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-meta :is(small,span) { font-size:11px !important; line-height:12px !important; white-space:nowrap; }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-counts { display:flex; gap:5px; }
+  :root body .production-workbench .production-workbench__tree .production-workbench__package-status > [data-production-status] {
+    background:var(--production-stage-background, color-mix(in srgb, var(--production-stage-accent, var(--pdm-text)) 17%, var(--pdm-surface)));
+    color:var(--pdm-text) !important;
+    border-radius:3px;
+    padding-inline:3px;
+  }
+  .production-workbench__package-status > :is([data-production-status="待接收"],[data-production-status="待生产接图"],[data-production-status="待生产经理接图"],[data-production-status="待机加接图"],[data-production-status="待生产签收"]) { --production-stage-background:var(--pdm-orange-soft); }
+  [data-production-status="待分配"] { --production-stage-accent:#f97316; }
+  [data-production-status="部分分配"] { --production-stage-accent:#eab308; }
+  .production-workbench__package-status > :is([data-production-status="排产"],[data-production-status="待排产"],[data-production-status="生产已签收／待排产"],[data-production-status="已排产待执行"],[data-production-status="已排产／待开工"]) { --production-stage-accent:#3b82f6; }
+  .production-workbench__package-status > :is([data-production-status="机加"],[data-production-status="机加中"],[data-production-status="执行中"]) { --production-stage-accent:#06b6d4; }
+  .production-workbench__package-status > :is([data-production-status="包装"],[data-production-status="待包装"],[data-production-status="包装中"],[data-production-status="待包装接收"]) { --production-stage-accent:#a855f7; }
+  .production-workbench__package-status > :is([data-production-status="质检"],[data-production-status="质检中"],[data-production-status="待质量收货"],[data-production-status="待质检收料"]) { --production-stage-accent:#ec4899; }
+  .production-workbench__package-status > :is([data-production-status="质检完成"],[data-production-status="质检完成／合格待领"],[data-production-status="已齐套待领用"],[data-production-status="领料完成"],[data-production-status="已领用"],[data-production-status="已完结"],[data-production-status="变更已结案"]) { --production-stage-background:var(--pdm-green-soft); }
+  .production-workbench__package-status > :is([data-production-status="外协待交货"],[data-production-status="分批流转"]) { --production-stage-accent:#14b8a6; }
+  .production-workbench__package-status > :is([data-production-status="变更待处理"],[data-production-status="数量不足，待补齐"],[data-production-status="返工中"],[data-production-status="已暂停"],[data-production-status="部分暂停"],[data-production-status="已取消"],[data-production-status="加工任务已取消"],[data-production-status="已报废"]) { --production-stage-background:var(--pdm-danger-soft); }
+  :root body .production-workbench .production-workbench__tree .production-workbench__package-alerts { display:flex !important; min-width:0; margin:0 !important; gap:3px; font-size:11px !important; line-height:14px !important; color:var(--pdm-danger); }
+  :root body .production-workbench .production-workbench__tree .production-workbench__package-alerts > b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   :root body .production-workbench .production-workbench__tree button.production-workbench__package small { margin:0 !important; }
-  :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package) > .pdm-menu-icon { flex:none; width:16px !important; height:16px !important; color:var(--pdm-muted) !important; }
-  :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package).selected > .pdm-menu-icon { color:var(--pdm-theme-accent) !important; }
 }
 @layer pdm-control-spacing {
   :root body .production-workbench .production-workbench__tree > .production-workbench__toolbar {

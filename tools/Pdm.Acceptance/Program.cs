@@ -7,10 +7,10 @@ using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
 using Upton.Pdm.Application;
 
-var baseConnection = Environment.GetEnvironmentVariable("PDM_ACCEPTANCE_CONNECTION")
-    ?? throw new InvalidOperationException("PDM_ACCEPTANCE_CONNECTION未设置。");
-var password = Environment.GetEnvironmentVariable("PDM_DB_PASSWORD")
-    ?? throw new InvalidOperationException("PDM_DB_PASSWORD未设置。");
+var baseConnection = Environment.GetEnvironmentVariable("PLM_ACCEPTANCE_CONNECTION") ?? Environment.GetEnvironmentVariable("PDM_ACCEPTANCE_CONNECTION")
+    ?? throw new InvalidOperationException("未设置 PLM_ACCEPTANCE_CONNECTION。");
+var password = Environment.GetEnvironmentVariable("PLM_DB_PASSWORD") ?? Environment.GetEnvironmentVariable("PDM_DB_PASSWORD")
+    ?? throw new InvalidOperationException("未设置 PLM_DB_PASSWORD。");
 var builder = new MySqlConnectionStringBuilder(baseConnection) { Password = password };
 var restoredSnapshot = args.Contains("--restored-snapshot", StringComparer.Ordinal);
 var options = Options.Create(new PdmDatabaseOptions
@@ -30,7 +30,9 @@ if (!restoredSnapshot && string.Equals(Environment.GetEnvironmentVariable("PDM_A
     await SeedAsync(connection);
     financialBatchMilliseconds = await VerifyFinancialStorageAsync(connection, options);
 }
-var migrations = (await connection.QueryAsync<string>("SELECT version FROM pdm_schema_migration ORDER BY version")).ToArray();
+var historyTable = options.Value.MigrationHistoryTable ?? await MySqlMigrationRunner.FindHistoryTableAsync(connection)
+    ?? throw new InvalidOperationException("数据库缺少迁移台账。");
+var migrations = (await connection.QueryAsync<string>($"SELECT version FROM {historyTable} ORDER BY version")).ToArray();
 var releaseColumns = await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='release_package' AND column_name IN ('mechanical_bom_snapshot_json','electrical_bom_snapshot_json','publish_error')");
 var projectFileTables = await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('project_file','project_file_version')");
 var projectFileTriggers = await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND trigger_name IN ('trg_project_file_version_no_update','trg_project_file_version_no_delete')");

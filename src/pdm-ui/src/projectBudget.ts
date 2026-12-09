@@ -13,6 +13,7 @@ export interface BudgetLine {
 }
 export interface BudgetRow {
   input: BudgetLine
+  originalBudgetAmount?: number | null
   budgetAmount: number | null
   actualAmount: number | null
   orderAmount: number | null
@@ -28,13 +29,16 @@ export interface SettlementLine { content: string; unit: string | null; quantity
 export interface BudgetNote { id: string; category: string; content: string; createdBy: string | null; createdAt: string | null }
 export interface ProjectBudget {
   canViewBudget?: boolean; canViewActual?: boolean; isDepartmentScoped?: boolean
+  canViewOriginalBudget?: boolean; originalBudgetAmount?: number | null; originalBudgetSourceProjectCode?: string | null
   departments?: Array<{ id: string; name: string }>
   projectId: string; rows: BudgetRow[]; orders: BudgetOrder[]
   budgetAmount: number | null; actualAmount: number | null
   estimatedAmount: number | null; overrunAmount: number | null
   canEdit: boolean; canEditBudget?: boolean; canEditActual?: boolean; canViewReserve: boolean; rowVersion: number
+  canEditMaterialBudgetAmount?: boolean; canEditMaterialActualAmount?: boolean
+  canEditLaborBudgetAmount?: boolean; canEditLaborActualAmount?: boolean
   updatedBy: string | null; updatedAt: string | null
-  notes?: BudgetNote[]
+  notes?: BudgetNote[]; canAddNote?: boolean
   settlementLines?: SettlementLine[]; settlementAmount?: number | null; bonusRate?: number | null; bonusAmount?: number | null; canEditSettlement?: boolean; canViewSettlement?: boolean; canEditBonus?: boolean
 }
 export const budgetCategories = [
@@ -67,7 +71,7 @@ export function calculateBudgetRow(input: BudgetLine, orderAmount: number | null
 
 export interface AssessmentItem { id: string; name: string; model: string | null; brand: string | null; note: string | null; quantity: number | null; unitPrice: number | null; laborCategory?: string | null }
 export interface AssessmentGroup { id: string; name: string; category: string; laborCategory: string | null; items: AssessmentItem[]; departmentId?: string | null }
-export interface AssessmentSheet { projectId: string; projectCode: string; projectName: string; designLead: string | null; canEdit: boolean; rowVersion: number; groups: AssessmentGroup[]; total: number | null; updatedBy: string | null; updatedAt: string | null; notes?: BudgetNote[] }
+export interface AssessmentSheet { projectId: string; projectCode: string; projectName: string; designLead: string | null; canEdit: boolean; rowVersion: number; groups: AssessmentGroup[]; total: number | null; updatedBy: string | null; updatedAt: string | null; notes?: BudgetNote[]; canAddNote?: boolean }
 export interface AssessmentDirectory { sheets: AssessmentSheet[]; amounts: Record<string, number | null>; ratesProjectId?: string; ratesRowVersion?: number; canEditLaborRates?: boolean; laborRates?: Record<string, number | null>; departments?: Array<{ id: string; name: string }> }
 export const assessmentItemTotal = (item: AssessmentItem) => item.quantity == null || item.unitPrice == null ? null : Math.round((item.quantity * item.unitPrice + Number.EPSILON) * 100) / 100
 export const assessmentSum = (values: Array<number | null>) => values.some(value => value != null) ? values.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null

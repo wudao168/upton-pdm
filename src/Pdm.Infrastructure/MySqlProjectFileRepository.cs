@@ -1,4 +1,5 @@
 using Dapper;
+using System.Text.Json;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
 using Upton.Pdm.Application;
@@ -6,7 +7,7 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed class MySqlProjectFileRepository : IProjectFileRepository
+public sealed partial class MySqlProjectFileRepository : IProjectFileRepository
 {
     private readonly string connectionString;
     private readonly TimeProvider timeProvider;
@@ -33,6 +34,14 @@ public sealed class MySqlProjectFileRepository : IProjectFileRepository
         return Map(await connection.QuerySingleOrDefaultAsync<ProjectFileRow>(new CommandDefinition(Select + " WHERE f.id=@FileId", new { FileId = fileId }, cancellationToken: cancellationToken)));
     }
 
+    public async Task<ProjectFile?> FindGalleryMediaAsync(Guid rootProjectId, Guid fileId, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        return Map(await connection.QuerySingleOrDefaultAsync<ProjectFileRow>(new CommandDefinition(
+            Select + " WHERE f.root_project_id=@Root AND f.id=@FileId AND f.deleted_at IS NULL AND f.reset_snapshot_id IS NULL",
+            new { Root = rootProjectId, FileId = fileId }, cancellationToken: cancellationToken)));
+    }
+
     public async Task<IReadOnlyList<ProjectFileVersion>> ListVersionsAsync(Guid fileId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -55,9 +64,41 @@ public sealed class MySqlProjectFileRepository : IProjectFileRepository
         return await FindAsync(added.Id, cancellationToken) ?? throw new PdmNotFoundException("项目文件保存失败。");
     }
 
+    public async Task<ProjectFileUploadReceipt?> FindUploadReceiptAsync(Guid sessionId, string actor, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        return await FindUploadReceiptAsync(connection, null, sessionId, actor, cancellationToken);
+    }
+
+    private static async Task<ProjectFileUploadReceipt?> FindUploadReceiptAsync(MySqlConnection connection, MySqlTransaction? transaction,
+        Guid sessionId, string actor, CancellationToken cancellationToken)
+    {
+        var row = await connection.QuerySingleOrDefaultAsync<ProjectFileRow>(new CommandDefinition(
+            FileVersionProjection + " INNER JOIN project_file_version v ON v.id=@SessionId AND v.project_file_id=f.id WHERE v.upload_project_id IS NOT NULL AND v.uploaded_by=@Actor",
+            new { SessionId = sessionId, Actor = actor }, transaction, cancellationToken: cancellationToken));
+        return row?.UploadProjectId is Guid projectId ? new(projectId, Map(row)!) : null;
+    }
+
+    public async Task<ProjectFile> CommitUploadAsync(StoredProjectFileUpload upload, string actor, string? comment, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var added = await AddVersionInTransactionAsync(connection, transaction, upload, actor, comment, cancellationToken, recordUploadReceipt: true);
+        var audit = ProjectFileUploadReceipt.CreateAudit(upload, added.Id, actor, timeProvider.GetUtcNow());
+        await MySqlPdmRepository.InsertAuditAsync(connection, transaction, new
+        {
+            audit.Id, OccurredAt = audit.OccurredAt.UtcDateTime, audit.Actor, audit.Action, audit.EntityType, audit.EntityId,
+            DetailJson = JsonSerializer.Serialize(new { detail = audit.Detail })
+        }, cancellationToken);
+        var receipt = await FindUploadReceiptAsync(connection, transaction, upload.VersionId, actor, cancellationToken)
+            ?? throw new PdmNotFoundException("项目文件保存失败。");
+        await transaction.CommitAsync(cancellationToken);
+        return receipt.File;
+    }
+
     internal async Task<(Guid Id, int Version)> AddVersionInTransactionAsync(MySqlConnection connection, MySqlTransaction transaction,
         StoredProjectFileUpload upload, string actor, string? comment, CancellationToken cancellationToken,
-        bool generated = false, Guid? expectedFileId = null, int? expectedVersion = null)
+        bool generated = false, Guid? expectedFileId = null, int? expectedVersion = null, bool recordUploadReceipt = false)
     {
         var rootId = await connection.ExecuteScalarAsync<Guid?>(new CommandDefinition(
             "SELECT root_project_id FROM project_folder WHERE id=@FolderId AND root_project_id=COALESCE((SELECT root_project_id FROM project WHERE id=@ProjectId),(SELECT id FROM project WHERE id=@ProjectId))",
@@ -82,8 +123,9 @@ public sealed class MySqlProjectFileRepository : IProjectFileRepository
         if (expectedVersion is int version && versionNumber != version)
             throw new PdmConflictException("项目文件版本已更新，请重新生成存档。");
         await connection.ExecuteAsync(new CommandDefinition(
-            "INSERT INTO project_file_version(id,project_file_id,version_number,file_name,storage_root,storage_relative_path,file_length,sha256,uploaded_by,uploaded_at,comment) VALUES(@Id,@FileId,@VersionNumber,@FileName,@StorageRoot,@RelativePath,@Length,@Sha256,@Actor,@StoredAt,@Comment)",
-            new { Id = upload.VersionId, FileId = fileId, VersionNumber = versionNumber, upload.FileName, upload.StorageRoot, upload.RelativePath, upload.Length, upload.Sha256, Actor = actor, StoredAt = upload.StoredAt.UtcDateTime, Comment = comment }, transaction, cancellationToken: cancellationToken));
+            "INSERT INTO project_file_version(id,project_file_id,version_number,file_name,storage_root,storage_relative_path,file_length,sha256,uploaded_by,uploaded_at,comment,upload_project_id) VALUES(@Id,@FileId,@VersionNumber,@FileName,@StorageRoot,@RelativePath,@Length,@Sha256,@Actor,@StoredAt,@Comment,@UploadProjectId)",
+            new { Id = upload.VersionId, FileId = fileId, VersionNumber = versionNumber, upload.FileName, upload.StorageRoot, upload.RelativePath, upload.Length, upload.Sha256, Actor = actor, StoredAt = upload.StoredAt.UtcDateTime, Comment = comment,
+                UploadProjectId = recordUploadReceipt ? upload.ProjectId : (Guid?)null }, transaction, cancellationToken: cancellationToken));
         await connection.ExecuteAsync(new CommandDefinition(
             "UPDATE project_file SET updated_by=@Actor,updated_at=@Now WHERE id=@FileId",
             new { Actor = actor, Now = now, FileId = fileId }, transaction, cancellationToken: cancellationToken));
@@ -107,7 +149,7 @@ public sealed class MySqlProjectFileRepository : IProjectFileRepository
         {
             affected = await connection.ExecuteAsync(new CommandDefinition(
                 deleted
-                    ? "UPDATE project_file SET deleted_at=@Now,deleted_by=@Actor,updated_by=@Actor,updated_at=@Now WHERE id=@FileId AND deleted_at IS NULL"
+                    ? RecycleFileUpdate + " WHERE id=@FileId AND deleted_at IS NULL"
                     : "UPDATE project_file SET deleted_at=NULL,deleted_by=NULL,updated_by=@Actor,updated_at=@Now WHERE id=@FileId AND deleted_at IS NOT NULL AND reset_snapshot_id IS NULL",
                 new { FileId = fileId, Actor = actor, Now = timeProvider.GetUtcNow().UtcDateTime }, cancellationToken: cancellationToken));
         }
@@ -225,13 +267,15 @@ public sealed class MySqlProjectFileRepository : IProjectFileRepository
 
     private static ProjectFileVersion? MapVersion(ProjectFileVersionRow? row) => row is null ? null : new(row.Id, row.ProjectFileId, row.VersionNumber, row.FileName, row.StorageRoot, row.StorageRelativePath, row.FileLength, row.Sha256, row.UploadedBy, new DateTimeOffset(row.UploadedAt, TimeSpan.Zero), row.Comment);
 
-    private const string Select = """
-        SELECT f.id,f.root_project_id,f.folder_id,f.file_name,f.description,f.created_by,f.created_at,f.updated_by,f.updated_at,f.deleted_at,f.deleted_by,
-               v.id version_id,v.version_number,v.file_name version_file_name,v.storage_root,v.storage_relative_path,v.file_length,v.sha256,v.uploaded_by,v.uploaded_at,v.comment
-          FROM project_file f
-          LEFT JOIN project_file_version v ON v.id=(SELECT v2.id FROM project_file_version v2 WHERE v2.project_file_id=f.id ORDER BY v2.uploaded_at DESC,v2.version_number DESC LIMIT 1)
+    private const string RecycleFileUpdate = "UPDATE project_file SET deleted_at=@Now,deleted_by=@Actor,updated_by=@Actor,updated_at=@Now";
+    private const string FileVersionColumns = """
+        f.id,f.root_project_id,f.folder_id,f.file_name,f.description,f.created_by,f.created_at,f.updated_by,f.updated_at,f.deleted_at,f.deleted_by,
+               v.id version_id,v.version_number,v.file_name version_file_name,v.storage_root,v.storage_relative_path,v.file_length,v.sha256,v.uploaded_by,v.uploaded_at,v.comment,v.upload_project_id
         """;
+    private const string FileVersionProjection = "SELECT " + FileVersionColumns + " FROM project_file f";
+    private const string CurrentVersionJoin = " LEFT JOIN project_file_version v ON v.id=(SELECT v2.id FROM project_file_version v2 WHERE v2.project_file_id=f.id ORDER BY v2.uploaded_at DESC,v2.version_number DESC LIMIT 1)";
+    private const string Select = FileVersionProjection + CurrentVersionJoin;
     private const string VersionSelect = "SELECT id,project_file_id,version_number,file_name,storage_root,storage_relative_path,file_length,sha256,uploaded_by,uploaded_at,comment FROM project_file_version";
-    private sealed class ProjectFileRow { public Guid Id { get; init; } public Guid RootProjectId { get; init; } public Guid FolderId { get; init; } public string FileName { get; init; } = string.Empty; public string? Description { get; init; } public string CreatedBy { get; init; } = string.Empty; public DateTime CreatedAt { get; init; } public string UpdatedBy { get; init; } = string.Empty; public DateTime UpdatedAt { get; init; } public DateTime? DeletedAt { get; init; } public string? DeletedBy { get; init; } public Guid? VersionId { get; init; } public int? VersionNumber { get; init; } public string? VersionFileName { get; init; } public string? StorageRoot { get; init; } public string? StorageRelativePath { get; init; } public long? FileLength { get; init; } public string? Sha256 { get; init; } public string? UploadedBy { get; init; } public DateTime? UploadedAt { get; init; } public string? Comment { get; init; } }
+    private class ProjectFileRow { public Guid Id { get; init; } public Guid RootProjectId { get; init; } public Guid FolderId { get; init; } public string FileName { get; init; } = string.Empty; public string? Description { get; init; } public string CreatedBy { get; init; } = string.Empty; public DateTime CreatedAt { get; init; } public string UpdatedBy { get; init; } = string.Empty; public DateTime UpdatedAt { get; init; } public DateTime? DeletedAt { get; init; } public string? DeletedBy { get; init; } public Guid? VersionId { get; init; } public int? VersionNumber { get; init; } public string? VersionFileName { get; init; } public string? StorageRoot { get; init; } public string? StorageRelativePath { get; init; } public long? FileLength { get; init; } public string? Sha256 { get; init; } public string? UploadedBy { get; init; } public DateTime? UploadedAt { get; init; } public string? Comment { get; init; } public Guid? UploadProjectId { get; init; } }
     private sealed class ProjectFileVersionRow { public Guid Id { get; init; } public Guid ProjectFileId { get; init; } public int VersionNumber { get; init; } public string FileName { get; init; } = string.Empty; public string StorageRoot { get; init; } = string.Empty; public string StorageRelativePath { get; init; } = string.Empty; public long FileLength { get; init; } public string Sha256 { get; init; } = string.Empty; public string UploadedBy { get; init; } = string.Empty; public DateTime UploadedAt { get; init; } public string? Comment { get; init; } }
 }

@@ -6,29 +6,56 @@ import { resolveUserDisplayName, userDisplayNameKey } from '../src/userDisplay'
 import type { OrganizationDirectory, PdmUser, ProjectSummary } from '../src/types'
 import type { ProjectNameplateView } from '../src/projectNameplate'
 import * as api from '../src/api'
-vi.mock('../src/api', async importOriginal => ({ ...await importOriginal<typeof import('../src/api')>(), readProjectNameplate: vi.fn(async () => ({ nameplate: { enabled: false }, canEdit: false })), getProjectPositionMembers: vi.fn(async () => ({ positions: [], members: {} })) }))
+vi.mock('../src/api', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/api')>(),
+  getOrganizationDirectory: vi.fn(),
+  readProjectNameplate: vi.fn(async () => ({ nameplate: { enabled: false }, canEdit: false })),
+  getProjectPositionMembers: vi.fn(async () => ({ positions: [], members: {} })),
+}))
 const users = [
+  { username: 'pm', displayName: '项目经理甲', role: 'ProjectManager', roles: [] },
   { username: 'mechanical', displayName: '机械员', role: 'Engineer', roles: [] },
   { username: 'electrical', displayName: '电气员', role: 'Engineer', roles: ['ElectricalEngineer'] },
   { username: 'hardware', displayName: '硬件员', role: 'HardwareEngineer', roles: [] },
   { username: 'fitter', displayName: '装配员', role: 'AssemblyFitter', roles: [] },
   { username: 'electrician', displayName: '接线员', role: 'AssemblyElectrician', roles: [] },
-].map(user => ({ ...user, isActive: true, canBeDesigner: user.role === 'Engineer' })) as PdmUser[]
+].map(user => ({ ...user, companyId: 'org', isActive: true, canBeDesigner: user.role === 'Engineer' })) as PdmUser[]
 const Select = defineComponent({ methods: { blur() { (this.$el as HTMLSelectElement).blur() } }, props: { modelValue: {}, multiple: Boolean }, emits: ['update:modelValue'], template: '<select :value="modelValue" :multiple="multiple" @change="$emit(\'update:modelValue\', multiple ? Array.from($event.target.selectedOptions).map(option => option.value) : $event.target.value)"><slot /></select>' })
 const Dialog = defineComponent({ props: ['modelValue'], template: '<div v-if="modelValue" role="dialog"><slot /><slot name="footer" /></div>' })
 let wrapper: ReturnType<typeof mount>
 function setup(allow = true) {
-  const root = { id: 'root', code: 'P1', name: '主项目', organizationId: 'org', executionUnitId: 'unit', primaryProjectManager: 'pm', quantity: 1, serialNumbers: [], designers: ['mechanical'], collaborativeProjectManagers: [], canReadContent: true, canAssignDesigners: allow, effectiveProjectPermissions: allow ? ['project.phase-owners.manage'] : [], phaseOwners: { ElectricalEngineer: 'electrical', ElectricalHardware: 'hardware', MechanicalAssembly: 'fitter', ElectricalAssembly: 'electrician', Acceptance: 'mechanical' } } as unknown as ProjectSummary
+  const root = { id: 'root', code: 'P1', name: '主项目', organizationId: 'org', executionUnitId: 'unit', primaryProjectManager: 'pm', quantity: 1, serialNumbers: [], designers: ['mechanical'], collaborativeProjectManagers: [], canReadContent: true, canAssignDesigners: allow, effectiveProjectPermissions: allow ? ['project.content.write', 'project.phase-owners.manage'] : [], phaseOwners: { ElectricalEngineer: 'electrical', ElectricalHardware: 'hardware', MechanicalAssembly: 'fitter', ElectricalAssembly: 'electrician', Acceptance: 'mechanical' } } as unknown as ProjectSummary
   const child = { ...root, id: 'child', code: 'P1-1', parentProjectId: root.id, designers: [], phaseOwners: {} } as ProjectSummary
   const projects = [root, child]
   const save = vi.fn(async (id, owners) => ({ ...projects.find(item => item.id === id)!, phaseOwners: Object.fromEntries(Object.entries(owners).filter(([, value]) => value)) }))
   const saveDesigners = vi.fn(async (id, designers) => ({ ...projects.find(item => item.id === id)!, designers }))
-  wrapper = mount(ProjectInformation, { props: { project: root, projects, users, directory: { users, units: [{ id: 'unit', organizationId: 'org', isActive: true }], memberships: users.map(user => ({ unitId: 'unit', username: user.username })), managers: [] } as unknown as OrganizationDirectory, token: 'test', currentUsername: 'pm', onUpdateMainStaffing: vi.fn(), onUpdateDesigners: saveDesigners, onUpdatePhaseOwners: save }, global: { provide: { [userDisplayNameKey as symbol]: (username: string) => resolveUserDisplayName(users, username) }, stubs: { ProjectNameplateDialog: true, ProjectContactInformation: { template: '<div><slot :staff="{salesPeople: \'\',presalesPeople: \'\'}" :can-edit="false" :save="async () => true" /></div>' }, 'el-dialog': Dialog, 'el-select': Select, 'el-option': { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' }, 'el-button': { template: '<button><slot /></button>' } } } })
+  const directory = { users, units: [{ id: 'unit', organizationId: 'org', isActive: true }], memberships: users.map(user => ({ unitId: 'unit', username: user.username })), managers: [] } as unknown as OrganizationDirectory
+  vi.mocked(api.getOrganizationDirectory).mockResolvedValue(directory)
+  wrapper = mount(ProjectInformation, { props: { project: root, projects, users, directory, token: 'test', currentUsername: 'pm', onUpdateMainStaffing: vi.fn(), onUpdateDesigners: saveDesigners, onUpdatePhaseOwners: save }, global: { provide: { [userDisplayNameKey as symbol]: (username: string) => resolveUserDisplayName(users, username) }, stubs: { ProjectNameplateDialog: true, ProjectContactInformation: { template: '<div><slot :staff="{salesPeople: \'\',presalesPeople: \'\'}" :can-edit="false" :save="async () => true" /></div>' }, 'el-dialog': Dialog, 'el-select': Select, 'el-option': { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' }, 'el-button': { template: '<button><slot /></button>' } } } })
   const table = wrapper.find('[aria-label="项目基本信息列表"] table')
   const rows = () => table.findAll('tbody tr').map(row => row.findAll('td').slice(1).map(cell => cell.text()))
   return { table, rows, save, saveDesigners, root, child, projects }
 }
 afterEach(() => wrapper?.unmount())
+it('基本信息不提供项目编辑，缺少执行事业部时仍可分配', async () => {
+  const { root, child, table } = setup(false)
+  const main = { ...root, executionUnitId: undefined, canAssignExecutionUnit: true, effectiveProjectPermissions: ['project.edit', 'project.content.write'] }
+  const editableChild = { ...child, effectiveProjectPermissions: ['project.edit', 'project.content.write'] }
+  const onUpdateExecutionUnit = vi.fn(async () => main)
+  await wrapper.setProps({
+    project: editableChild, projects: [main, editableChild], onUpdateExecutionUnit,
+    directory: { organizations: [], users, units: [{ id: 'unit', code: 'TEST', name: '测试事业部', organizationId: 'org', kind: 'BusinessDivision', isActive: true, canManufacture: true, sortOrder: 0 }], memberships: [], managers: [] },
+  })
+  expect(wrapper.get('.project-information__staff-hint').text()).toContain('主项目待分配执行事业部')
+  expect(table.find('button[aria-label^="编辑项目"]').exists()).toBe(false)
+  expect(table.findAll('thead th').map(column => column.text())).not.toContain('操作')
+  expect(table.text()).toContain(child.name)
+  await wrapper.findAll('button').find(button => button.text() === '分配事业部')!.trigger('click')
+  await wrapper.findAll('button').find(button => button.text() === '确认分配')!.trigger('click')
+  expect(onUpdateExecutionUnit).toHaveBeenCalledWith(root.id, 'unit')
+  await flushPromises()
+})
+
 it('只向有主项目人员分配权限的用户开放协同项目经理快捷入口', async () => {
   const { root, child } = setup()
   const entry = 'button[aria-label="分配协同项目经理"]'
@@ -49,6 +76,8 @@ it('只向有主项目人员分配权限的用户开放协同项目经理快捷�
 })
 it('团队分配包含设计人员，回填并保存到当前主项目且同步人员列表', async () => {
   const { saveDesigners, root } = setup()
+  await wrapper.setProps({ project: { ...root, effectiveProjectPermissions: [...(root.effectiveProjectPermissions ?? []), 'project.templates.assign'] } })
+  expect(wrapper.find('.project-authorization').exists()).toBe(false)
   await wrapper.get('button[aria-label="分配团队人员"]').trigger('click'); await flushPromises()
   const designers = wrapper.get('select[aria-label="设计人员"]')
   expect((designers.element as HTMLSelectElement).selectedOptions[0]?.value).toBe('mechanical')
@@ -194,7 +223,7 @@ it('reports partial completion and retries only the unsaved projects', async () 
 
 it('clears selection when changing project family and limits batch positions to existing permissions', async () => {
   const { root, child, save, saveDesigners } = setup()
-  const designOnlyRoot = { ...root, effectiveProjectPermissions: [] }
+  const designOnlyRoot = { ...root, effectiveProjectPermissions: ['project.content.write'] }
   await wrapper.setProps({ project: designOnlyRoot, projects: [designOnlyRoot, child], currentUsername: 'mechanical' })
   await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')

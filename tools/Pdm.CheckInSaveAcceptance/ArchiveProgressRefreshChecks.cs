@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -24,6 +25,11 @@ internal static partial class Program
         void Check(bool condition, string message) { TreeCheck(condition, message); Console.WriteLine("PASS: " + message); }
         try
         {
+            ArchiveUi(session, () =>
+            {
+                CheckPlmTitleBarIcon(ArchiveWindow(session), "存档窗口", Check);
+                return true;
+            });
             var driver = Task.Run(async () =>
             {
                 try
@@ -45,6 +51,7 @@ internal static partial class Program
                 return TreeCall(session, "ShowInline", form, true);
             });
             await driver;
+            CheckSegmentedArchiveProgress(output, Check);
             Console.WriteLine("INFO: 存档列表已就绪，开始阶段3/4和4/4的密集进度检查");
             foreach (var phase in new[] { 3, 4 })
             {
@@ -82,10 +89,10 @@ internal static partial class Program
                 ArchiveUi(session, () =>
                 {
                     var window = ArchiveWindow(session); var history = ((TextBox)Field(window, "history")).Text;
-                    Check(Enumerable.Range(0, updates).All(index => history.Contains("步骤" + (phase == 3 ? 7 : 8) + "/10："
-                        + (phase == 3 ? "固定快照与最终校验" : "上传文件") + "｜进度回归记录 " + index + "　")),
+                    var step = phase == 3 ? "阶段2/3：准备文件 · 固定快照与最终校验" : "阶段3/3：提交并核对结果 · 上传文件";
+                    Check(Enumerable.Range(0, updates).All(index => history.Contains(step + "｜进度回归记录 " + index + "　")),
                         "阶段" + phase + "/4：批量刷新保留每一条过程记录");
-                    Check(((Control)Field(window, "progress")).Text.Contains(updates + "/" + updates)
+                    Check(((Control)Field(window, "progress")).Text.Replace(" ", string.Empty).Contains(updates + "/" + updates)
                         && ((Label)Field(window, "stage")).Text.Contains("本阶段已完成"), "阶段" + phase + "/4：显示最新实际进度");
                     using (var bitmap = new Bitmap(window.Width, window.Height))
                     {
@@ -96,10 +103,137 @@ internal static partial class Program
                 });
             }
             TreeCall(session, "SetStep", 9, "正在提交整批版本，等待服务器确认…", 1);
-            ArchiveUi(session, () => { Check(((Control)Field(ArchiveWindow(session), "progress")).Text.Contains("0/1"), "等待服务器提交时显示0/1批，不提前宣布存档完成"); return true; });
+            ArchiveUi(session, () =>
+            {
+                Check(((Control)Field(ArchiveWindow(session), "progress")).Text.Replace(" ", string.Empty).Contains("0/1"),
+                    "等待服务器提交时显示0/1批，不提前宣布存档完成");
+                return true;
+            });
             TreeCall(session, "Complete", "服务器已确认整批存档。", false, false);
             ArchiveUi(session, () => { Check(((Label)Field(ArchiveWindow(session), "resultState")).Text.Contains("成功") && ((Control)Field(ArchiveWindow(session), "progress")).Text.Contains("100%"), "最终结果保持全部进度记录的顺序并在服务器确认后成功结束"); return true; });
         }
         finally { ArchiveClose(session); await (Task)Get(session, "Closed"); ((IDisposable)session).Dispose(); }
+    }
+
+    private static void CheckPlmTitleBarIcon(Form window, string windowName, Action<bool, string> check)
+    {
+        const string assetName = "Upton.Pdm.SolidWorks.Assets.PlmMonochrome.png";
+        const string assetHash = "3F19D33915BF35262123100C9D0F33D1A31DD044D504466479EF8BEEDA5B08B7";
+        const uint getWindowIcon = 0x007F;
+        using var asset = window.GetType().Assembly.GetManifestResourceStream(assetName);
+        void Check(bool condition, string message) => check(condition, windowName + " " + message);
+        Check(asset != null, "可读取共享 PLM 图标资源");
+        using var hash = SHA256.Create();
+        Check(BitConverter.ToString(hash.ComputeHash(asset)).Replace("-", string.Empty) == assetHash,
+            "嵌入的图标与黑色 PLM 来源资产一致");
+        asset.Position = 0;
+        using var artwork = new Bitmap(asset);
+        var handle = SendMessage(window.Handle, getWindowIcon, IntPtr.Zero, IntPtr.Zero);
+        Check(window.ShowIcon && handle != IntPtr.Zero, "已加载原生标题栏小图标");
+        using var titleIcon = Icon.FromHandle(handle);
+        using var rendered = titleIcon.ToBitmap();
+        var size = SystemInformation.SmallIconSize;
+        Check(rendered.Size == size, "标题栏使用系统小图标尺寸 " + size.Width + "×" + size.Height);
+
+        var scale = Math.Min((double)size.Width / artwork.Width, (double)size.Height / artwork.Height);
+        var fitted = new Size((int)Math.Round(artwork.Width * scale), (int)Math.Round(artwork.Height * scale));
+        using var expected = new Bitmap(size.Width, size.Height);
+        using (var graphics = Graphics.FromImage(expected))
+        {
+            graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            graphics.DrawImage(artwork, new Rectangle((size.Width - fitted.Width) / 2, (size.Height - fitted.Height) / 2, fitted.Width, fitted.Height));
+        }
+        var shapePixels = 0;
+        var matchedPixels = 0;
+        var transparentPixels = 0;
+        var darkInk = true;
+        for (var x = 0; x < size.Width; x++)
+            for (var y = 0; y < size.Height; y++)
+            {
+                var pixel = rendered.GetPixel(x, y);
+                var actualInk = pixel.A >= 128;
+                var expectedInk = expected.GetPixel(x, y).A >= 128;
+                if (actualInk || expectedInk) shapePixels++;
+                if (actualInk && expectedInk) matchedPixels++;
+                if (pixel.A == 0) transparentPixels++;
+                if (actualInk && (pixel.R > 16 || pixel.G > 16 || pixel.B > 16)) darkInk = false;
+            }
+        Check(shapePixels > 0 && matchedPixels >= shapePixels * .9 && transparentPixels > 0 && darkInk,
+            "原生标题栏图标保持黑色 PLM 轮廓及透明背景");
+    }
+
+    private static void CheckSegmentedArchiveProgress(string output, Action<bool, string> check)
+    {
+        using var progress = (Control)New("ArchiveProgressBar");
+        using var font = new Font("Microsoft YaHei UI", 9F);
+        progress.Font = font;
+        progress.Size = new Size(640, 28);
+        Rectangle Bounds(int step) => (Rectangle)TreeCall(progress, "StepBounds", step);
+        string Status(int step) => (string)TreeCall(progress, "StepStatus", step);
+        void Report(int step, int completed, int total) => TreeCall(progress, "Report", step, completed, total);
+        bool HasFill(Bitmap image, int step, Color color)
+        {
+            var bounds = Bounds(step);
+            return Enumerable.Range(bounds.Left, bounds.Width)
+                .Any(x => image.GetPixel(x, bounds.Bottom - 1).ToArgb() == color.ToArgb());
+        }
+
+        Report(1, 1, 2);
+        Report(3, 2, 8);
+        check(Status(1) == "100%" && Status(2) == "待开始" && Status(3) == "25%",
+            "完成、跳过和当前步骤分别显示自己的进度");
+        foreach (var width in new[] { 640, 641, 280 })
+        {
+            progress.Width = width;
+            var rows = Enumerable.Range(1, 10).Select(Bounds).ToArray();
+            var gaps = rows.Zip(rows.Skip(1), (left, right) => right.Left - left.Right).ToArray();
+            check(gaps.Length == 9 && gaps.All(gap => gap == 2),
+                width + " 像素宽时九个间隙均为 2 像素，实测 " + string.Join("/", gaps));
+            check(rows.All(bounds => bounds.Width > 0 && bounds.Top == rows[0].Top && bounds.Height == rows[0].Height)
+                && rows[0].Height == progress.ClientSize.Height - 2 * rows[0].Top
+                && rows[rows.Length - 1].Right == progress.ClientSize.Width - rows[0].Left,
+                width + " 像素宽时十个步骤块保持单行且左右内距一致");
+        }
+        progress.Width = 640;
+        using (var image = new Bitmap(progress.Width, progress.Height))
+        {
+            progress.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+            var y = Bounds(1).Bottom - 1;
+            var background = SystemColors.Window.ToArgb();
+            check(Enumerable.Range(1, 9).All(step =>
+            {
+                var firstGapPixel = Bounds(step).Right;
+                return image.GetPixel(firstGapPixel - 1, y).ToArgb() != background
+                    && image.GetPixel(firstGapPixel, y).ToArgb() == background
+                    && image.GetPixel(firstGapPixel + 1, y).ToArgb() == background
+                    && image.GetPixel(firstGapPixel + 2, y).ToArgb() != background;
+            }), "进度条实际绘制的九个留白与边界一致");
+            check(HasFill(image, 1, Color.FromArgb(16, 185, 129)) && HasFill(image, 3, Color.FromArgb(255, 149, 0)),
+                "已完成步骤与正在准备文件分别使用绿色和橙色");
+            image.Save(Path.Combine(output, "progress-segments-counted.png"));
+        }
+
+        Report(8, 0, 0);
+        check(Status(3) == "100%" && Status(8) == "进行中" && Status(9) == "待开始"
+            && (bool)Get(progress, "IsIndeterminate"), "总数未知时只将当前步骤显示为进行中");
+        TreeCall(progress, "Animate");
+        using (var image = new Bitmap(progress.Width, progress.Height))
+        {
+            progress.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
+            check(HasFill(image, 8, Color.FromArgb(90, 200, 250)), "提交阶段使用标识蓝色显示独立活动块");
+            image.Save(Path.Combine(output, "progress-segments-indeterminate.png"));
+        }
+
+        Report(9, 0, 1);
+        progress.Width = 280;
+        progress.Text += "｜当前文件 00:00:01";
+        var batch = Bounds(9);
+        TreeCall(progress, "OnMouseMove", new MouseEventArgs(MouseButtons.None, 0, batch.Left + 1, batch.Top + 1, 0));
+        var tooltip = ((ToolTip)Field(progress, "stepTip")).GetToolTip(progress);
+        check(tooltip.Contains("整批提交") && tooltip.Contains("0 / 1") && tooltip.Contains("当前文件 00:00:01"),
+            "窄宽度悬停保留完整步骤名、真实数量和耗时");
+        TreeCall(progress, "Finish", true);
+        check(Status(9) == "0%" && Status(10) == "待开始" && progress.Text.Contains("已停止"),
+            "失败时保留未确认的提交进度，无后续同步进度");
     }
 }

@@ -51,6 +51,7 @@ public sealed record QualityImprovement(Guid Id, Guid ThemeId, string Title, str
     DateTimeOffset? ObservationStartedAt, string CreatedBy, DateTimeOffset CreatedAt,
     IReadOnlyList<QualityImprovementEvent> History, string? VerifiedBy = null, DateTimeOffset? ClosedAt = null)
 {
+    public IReadOnlyList<string> Owners { get; init; } = [Owner];
     public IReadOnlyList<QualityImprovementCycle> PreviousCycles { get; init; } = [];
 }
 public sealed record QualityImprovementCycle(DateTimeOffset EndedAt, string Reason, string State,
@@ -64,7 +65,10 @@ public sealed record QualityExperience(Guid Id, Guid ImprovementId, string Title
     public IReadOnlyList<Guid> RecommendedProjectIds { get; init; } = [];
 }
 public sealed record QualityAdoption(Guid Id, Guid ExperienceId, Guid ProjectId, string Owner,
-    DateOnly DueOn, string State, string Evidence, string? ConfirmedBy = null, DateTimeOffset? ConfirmedAt = null);
+    DateOnly DueOn, string State, string Evidence, string? ConfirmedBy = null, DateTimeOffset? ConfirmedAt = null)
+{
+    public int? ValidationPlanRevision { get; init; }
+}
 public sealed record QualityReviewCatalog(Guid CompanyId, long RowVersion,
     IReadOnlyList<QualityIssueProfile> Profiles, IReadOnlyList<QualityTheme> Themes,
     IReadOnlyList<ProjectRetrospective> Summaries, IReadOnlyList<QualityImprovement> Improvements,
@@ -95,6 +99,7 @@ public sealed record ProjectRetrospectiveWorkspace(Guid ProjectId, long RowVersi
     public IReadOnlyList<QualityTheme> Themes { get; init; } = [];
     public IReadOnlyList<QualityPerson> People { get; init; } = [];
     public bool CanPublish { get; init; }
+    public bool CanAddAdoptions { get; init; }
     public bool CanViewIssues { get; init; }
     public bool CanManageIssues { get; init; }
     public bool CanVerifyIssues { get; init; }
@@ -119,7 +124,10 @@ public sealed record SaveProjectRetrospective(long ExpectedRowVersion, string Ki
 public sealed record QualityTransition(long ExpectedRowVersion, string Action, string Note = "");
 public sealed record SaveQualityImprovement(long ExpectedRowVersion, Guid ThemeId, string Title, string Owner,
     string RootCause, string Goal, DateOnly DueOn, int MinimumSamples, int ObservationDays, int MaximumFailures,
-    IReadOnlyList<QualityAction> Actions);
+    IReadOnlyList<QualityAction> Actions)
+{
+    public IReadOnlyList<string>? Owners { get; init; }
+}
 public sealed record SaveQualityObservation(long ExpectedRowVersion, Guid ProjectId, DateOnly AppliedOn,
     DateOnly ObservedOn, bool Passed, string Evidence);
 public sealed record PublishQualityExperience(long ExpectedRowVersion, Guid ImprovementId,
@@ -129,9 +137,18 @@ public sealed record PublishQualityExperience(long ExpectedRowVersion, Guid Impr
 }
 public sealed record AssignQualityAdoption(long ExpectedRowVersion, Guid ExperienceId,
     IReadOnlyList<Guid> ProjectIds, string Owner, DateOnly DueOn);
+public sealed record ProjectExperienceCandidate(Guid Id, string Title, string Content, string Applicability,
+    string Category, IReadOnlyList<string> SourceProjects, int Revision, DateTimeOffset PublishedAt);
+public sealed record ProjectExperienceCandidates(long RowVersion, IReadOnlyList<ProjectExperienceCandidate> Experiences,
+    ProjectValidationPlanState? PlanState);
+public sealed record AddProjectExperienceAdoptions(long ExpectedRowVersion, IReadOnlyList<Guid> ExperienceIds,
+    string Owner, DateOnly DueOn);
+public sealed record ProjectExperienceAdoptionResult(int Count, int PlanRevision);
 public sealed record ConfirmQualityAdoption(long ExpectedRowVersion, string State, string Evidence);
 public interface IQualityReviewStore
 {
     Task<QualityReviewCatalog> ReadAsync(Guid companyId, CancellationToken ct);
     Task<bool> SaveAsync(QualityReviewCatalog catalog, long expectedVersion, CancellationToken ct);
+    Task<bool> SaveWithPlanAsync(QualityReviewCatalog catalog, ProjectValidationPlan? previous,
+        ProjectValidationPlan plan, CancellationToken ct);
 }

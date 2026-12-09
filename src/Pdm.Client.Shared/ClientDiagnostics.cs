@@ -11,6 +11,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using Upton.Pdm.Protocol;
 
 namespace Upton.Pdm.ClientShared;
 
@@ -253,7 +254,7 @@ public static class ClientDiagnostics
                     using (var gzip = new GZipStream(compressed, CompressionMode.Compress, true)) gzip.Write(payload, 0, payload.Length);
                     using (var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(target), agent ? "api/client-logs/preview-agent/batches" : "api/client-logs/batches")))
                     {
-                        if (agent) request.Headers.Add("X-Pdm-Agent-Token", credential);
+                        if (agent) PlmHttpContract.AddAgentToken(request.Headers, credential);
                         else
                         {
                             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
@@ -364,8 +365,11 @@ public sealed class ClientDiagnosticHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         ClientDeviceIdentity.Apply(request);
-        var id = request.Headers.TryGetValues("X-PDM-Request-ID", out var ids) ? ids.First() : Guid.NewGuid().ToString("N");
-        if (!request.Headers.Contains("X-PDM-Request-ID")) request.Headers.Add("X-PDM-Request-ID", id);
+        var id = request.Headers.TryGetValues(PlmHttpContract.RequestIdHeader, out var ids)
+            || request.Headers.TryGetValues(PlmHttpContract.LegacyRequestIdHeader, out ids)
+            ? ids.First() : Guid.NewGuid().ToString("N");
+        if (!request.Headers.Contains(PlmHttpContract.RequestIdHeader)) request.Headers.Add(PlmHttpContract.RequestIdHeader, id);
+        if (!request.Headers.Contains(PlmHttpContract.LegacyRequestIdHeader)) request.Headers.Add(PlmHttpContract.LegacyRequestIdHeader, id);
         var action = request.Method + " " + request.RequestUri.AbsolutePath;
         var watch = System.Diagnostics.Stopwatch.StartNew();
         ClientDiagnostics.Record("runtime", "接口开始", action, id);

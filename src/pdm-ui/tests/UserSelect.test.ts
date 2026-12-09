@@ -10,21 +10,21 @@ const people = [
   { username: 'engineer.01', displayName: '张明' },
   { username: 'engineer.02', displayName: '王一' },
 ]
-function mountSelect(native = false, multiple = false) {
+function mountSelect(native = false, multiple = false, collapseTags = false) {
   wrapper = mount(defineComponent({
     components: { UserSelect },
-    setup() { return { people, chosen: ref(multiple ? ['engineer.02'] : '') } },
+    setup() { return { people, collapseTags, chosen: ref(multiple ? ['engineer.02'] : '') } },
     template: native
       ? '<UserSelect v-model="chosen" aria-label="人员"><option value="">全部人员</option><option v-for="person in people" :key="person.username" :value="person.username">{{ person.displayName }}</option></UserSelect>'
-      : `<UserSelect v-model="chosen" aria-label="人员" ${multiple ? 'multiple' : ''}><el-option v-for="person in people" :key="person.username" :value="person.username" :label="person.displayName" /></UserSelect>`,
+      : `<UserSelect v-model="chosen" aria-label="人员" ${multiple ? 'multiple' : ''} :collapse-tags="collapseTags"><el-option v-for="person in people" :key="person.username" :value="person.username" :label="person.displayName" /></UserSelect>`,
   }), { attachTo: document.body, global: { plugins: [ElementPlus] } })
   return wrapper.get('input[role="combobox"]')
 }
 const options = () => [...document.querySelectorAll('[role="option"]')].filter(node => (node as HTMLElement).style.display !== 'none')
 
 describe('共用人员选择', () => {
-  it('多选后清空搜索并关闭候选，保留姓名标签和账号值', async () => {
-    const input = mountSelect(false, true)
+  it.each([false, true])('多选后清空搜索，显示完整姓名并保留账号值（旧折叠参数：%s）', async collapseTags => {
+    const input = mountSelect(false, true, collapseTags)
     await wrapper.get('.el-select__wrapper').trigger('click')
     await input.setValue('zm')
     await flushPromises()
@@ -52,6 +52,15 @@ describe('共用人员选择', () => {
     await input.setValue('ENGINEER.02')
     await flushPromises()
     expect(options().map(node => node.textContent?.trim())).toEqual(['王一'])
+  })
+
+  it('已选账号不在当前候选项中时使用中文姓名缺失提示', async () => {
+    mountSelect(false, true)
+    const state = wrapper.vm as unknown as { chosen: string[] }
+    state.chosen = ['engineer.02', 'account-without-name']
+    await flushPromises()
+    expect(wrapper.findAll('.el-tag').map(tag => tag.text())).toEqual(['王一', '姓名待补充'])
+    expect(state.chosen).toEqual(['engineer.02', 'account-without-name'])
   })
 
   it('retains selected people during filtering and resets the query after closing', async () => {

@@ -9,8 +9,11 @@ internal static partial class Program
 {
     static void BatchPropertyColdReadScenario()
     {
-        foreach (var wrongPath in new[] { false, true })
+        foreach (var scenario in new[] { "exact", "owned-mismatch", "existing-mismatch", "unverified-mismatch", "dirty-mismatch" })
         {
+            var wrongPath = scenario != "exact";
+            var existingWindow = scenario == "existing-mismatch";
+            var expectedCloses = scenario == "exact" || scenario == "owned-mismatch" ? 1 : 0;
             var folder = Path.Combine(Path.GetTempPath(), "pdm-property-cold-read-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(folder);
             var path = Path.Combine(folder, "fixture.SLDPRT");
@@ -39,13 +42,15 @@ internal static partial class Program
             {
                 if (call.MethodName == "GetPathName") return wrongPath ? Path.Combine(folder, "wrong.SLDPRT") : path;
                 if (call.MethodName == "GetTitle") return "fixture.SLDPRT";
+                if (call.MethodName == "GetSaveFlag") return scenario == "dirty-mismatch";
                 if (call.MethodName == "get_Extension") return extension;
                 throw new Exception("Cold read unexpectedly mutates the model: " + call.MethodName);
             }).GetTransparentProxy();
-            var loaded = false; var visible = true; var opens = 0; var closes = 0;
+            var loaded = existingWindow; var visible = true; var opens = 0; var closes = 0;
             var application = new Proxy(appType, call =>
             {
-                if (call.MethodName == "GetDocuments") return loaded ? new[] { model } : new object[0];
+                if (call.MethodName == "GetDocuments")
+                    return loaded ? scenario == "unverified-mismatch" ? null : new[] { model } : new object[0];
                 if (call.MethodName == "get_ActiveDoc") return null;
                 if (call.MethodName == "GetDocumentVisible") return visible;
                 if (call.MethodName == "DocumentVisible") { visible = (bool)call.Args[0]; return null; }
@@ -62,15 +67,16 @@ internal static partial class Program
             cards.Add(kind, new[] { defaultCard, actualCard });
             var addin = New("PdmAddin"); SetField(addin, "application", application); SetField(addin, "currentTree", node);
             var result = ((IEnumerable)Type("PdmAddin").GetMethod("BuildBatchPropertyEditItems", Flags).Invoke(addin, new object[] { operationItems, "", "", cards, null })).Cast<object>().ToArray();
-            if (opens != 1 || closes != 1 || loaded || !visible || File.ReadAllText(path) != "owned cold-read fixture")
-                throw new Exception("初始属性读取没有准确释放自建读取文档或恢复可见性。");
+            if (opens != 1 || closes != expectedCloses || loaded != (expectedCloses == 0) || !visible
+                || File.ReadAllText(path) != "owned cold-read fixture")
+                throw new Exception("初始属性读取没有准确识别临时窗口归属或恢复可见性：" + scenario);
             if (wrongPath)
             {
                 if (result.Length != 0) throw new Exception("错误路径的属性被加载到批量编辑行。");
             }
             else if (result.Length != 1 || (string)Get(result[0], "PropertyCardPath") != actualCard || (string)Get(result[0], "Model") != "原型号")
                 throw new Exception("冷加载图档丢失实际属性卡，误用了默认卡。");
-            Console.WriteLine("PASS: cold-read " + (wrongPath ? "rejects mismatched path" : "retains assigned native card before closing document") + " and restores visibility without saving");
+            Console.WriteLine("PASS: cold-read " + scenario + " and restores visibility without saving");
         }
     }
 }

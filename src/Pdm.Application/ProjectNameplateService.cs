@@ -47,34 +47,38 @@ public sealed record ProjectNameplateAccessSummary(Guid ProjectId, ProjectNamepl
 public sealed class ProjectNameplateService(IPdmRepository repository, IProjectNameplateRepository nameplates, TimeProvider timeProvider,
     IProductionTrackingObserver? tracking = null, IReleaseDeliveryObserver? delivery = null)
 {
+    private static readonly string InformationView = ProjectCenterPermissions.Tab("information");
+    private const string ExecutionEdit = "project.nameplate.execution.edit";
+    private const string HardwareEdit = "project.nameplate.hardware.edit";
+
     public async Task<IReadOnlyList<ProjectNameplateAccessSummary>> ListAccessAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
         var projects = await repository.ListProjectNavigationForUserAsync(actor, role, ct);
-        var selected = projects.FirstOrDefault(item => item.Id == projectId && item.CanReadContent)
+        var selected = projects.FirstOrDefault(item => item.Id == projectId && CanReadNameplate(item.EffectiveProjectPermissions))
             ?? throw new UnauthorizedAccessException("无权查看该项目铭牌。");
         var rootId = selected.RootProjectId ?? selected.ParentProjectId ?? selected.Id;
-        var family = projects.Where(item => item.CanReadContent && (item.RootProjectId ?? item.ParentProjectId ?? item.Id) == rootId).ToArray();
+        var family = projects.Where(item => (item.RootProjectId ?? item.ParentProjectId ?? item.Id) == rootId
+            && CanReadNameplate(item.EffectiveProjectPermissions)).ToArray();
         var values = (await nameplates.ListAsync(family.Select(item => item.Id).ToArray(), ct)).ToDictionary(item => item.ProjectId);
-        var permission = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectNameplateEdit, ct);
-        return (await Task.WhenAll(family.Select(async project =>
+        return family.Select(project =>
         {
             var plate = values.GetValueOrDefault(project.Id) ?? new(project.Id);
-            var assigned = await AuthorizationPolicy.CanAsync(repository, project.Id, actor, "project.nameplate.execution.edit", ct)
-                || await AuthorizationPolicy.CanAsync(repository, project.Id, actor, "project.nameplate.hardware.edit", ct);
-            return new ProjectNameplateAccessSummary(project.Id, plate, permission && assigned && plate.ReleasePackageId is null);
-        }))).ToArray();
+            var (execution, hardware) = EditAccess(project.EffectiveProjectPermissions);
+            return new ProjectNameplateAccessSummary(project.Id, plate, (execution || hardware) && plate.ReleasePackageId is null);
+        }).ToArray();
     }
 
     public async Task<ProjectNameplateView> GetAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
-        var project = await repository.FindProjectAsync(projectId, ct) ?? throw new PdmNotFoundException("项目不存在。");
-        if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, ct)) throw new UnauthorizedAccessException("无权查看该项目铭牌。");
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, ct);
+        if (access is null && await repository.FindProjectAsync(projectId, ct) is null)
+            throw new PdmNotFoundException("项目不存在。");
+        if (access is null || !CanReadNameplate(access.Permissions)) throw new UnauthorizedAccessException("无权查看该项目铭牌。");
+        var project = access.Resource.Project;
         var plate = await nameplates.FindAsync(projectId, ct) ?? new(projectId);
         var released = plate.ReleasePackageId.HasValue ? await repository.FindReleasePackageAsync(plate.ReleasePackageId.Value, ct) : null;
         var content = released?.NonStandardBomSnapshot.FirstOrDefault()?.NameplateContent;
-        var permission = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectNameplateEdit, ct);
-        var execution = permission && await AuthorizationPolicy.CanAsync(repository, projectId, actor, "project.nameplate.execution.edit", ct);
-        var hardware = permission && await AuthorizationPolicy.CanAsync(repository, projectId, actor, "project.nameplate.hardware.edit", ct);
+        var (execution, hardware) = EditAccess(access.Permissions);
         return new(plate, content?.Name ?? project.Name, content?.Model ?? project.DeviceModel ?? "",
             released is null ? project.SerialNumbers : released.NonStandardBomSnapshot.Select(item => item.NameplateContent!.SerialNumber).ToArray(),
             await nameplates.ReadTemplateAsync(ct) ?? NameplateTemplate.Default,
@@ -86,6 +90,15 @@ public sealed class ProjectNameplateService(IPdmRepository repository, IProjectN
             CanConfirm = hardware && plate.ReleasePackageId is null
         };
     }
+
+    private static bool CanReadNameplate(IReadOnlyCollection<string> permissions) =>
+        permissions.Contains(PermissionCodes.ProjectContentView) && permissions.Contains(InformationView);
+
+    private static (bool Execution, bool Hardware) EditAccess(IReadOnlyCollection<string> permissions) =>
+        permissions.Contains(ProjectCenterPermissions.Write) && permissions.Contains(PermissionCodes.ProjectNameplateEdit)
+            ? (permissions.Contains(ExecutionEdit), permissions.Contains(HardwareEdit))
+            : (false, false);
+
     public async Task<ProjectNameplateView> SaveAsync(Guid projectId, SaveProjectNameplateCommand command, string actor, UserRole role, CancellationToken ct)
     {
         var view = await GetAsync(projectId, actor, role, ct);

@@ -242,7 +242,7 @@ button[role="tab"] {
 }
 
 .el-table .el-table__cell,
-table:has(> thead) :is(th, td) {
+table:where([data-pdm-headed]) :is(th, td) {
   border-left: 0 !important;
   border-right: 0 !important;
 }

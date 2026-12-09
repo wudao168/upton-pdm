@@ -1,0 +1,16 @@
+{
+  "mysql": {
+    "file": "mysql-8.4.11-winx64.zip",
+    "version": "8.4.11",
+    "bytes": 281191914,
+    "sha256": "A492371D687D2BAB088B0062581144A0044B8964BAEFDF4FAA579292B423D25C",
+    "source": "https://downloads.mysql.com/archives/community/"
+  },
+  "visualCpp": {
+    "file": "vc_redist.x64.exe",
+    "version": "14.52.37029.0",
+    "bytes": 18863624,
+    "sha256": "9C02C9ED120F671B900E6B9471D890E3B2414117A7E53F4AE2E855466FA2B7C9",
+    "source": "https://aka.ms/vc14/vc_redist.x64.exe"
+  }
+}

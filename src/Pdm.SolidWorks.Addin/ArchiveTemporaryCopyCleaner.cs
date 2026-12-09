@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal sealed class ArchiveTemporaryCopyCleanupResult
@@ -19,7 +21,7 @@ internal sealed class ArchiveTemporaryCopyCleanupResult
 
 internal static class ArchiveTemporaryCopyCleaner
 {
-    private static string directory = Path.Combine(Path.GetTempPath(), "UPTON-PDM", "checkin");
+    private static string directory = Path.Combine(PlmClientDataPaths.TemporaryRoot, "checkin");
     internal static string DirectoryPath => Path.GetFullPath(directory);
 
     internal static ArchiveTemporaryCopyCleanupResult Clean(Func<bool> isBusy, Func<bool> hasUnconfirmedInstances = null)

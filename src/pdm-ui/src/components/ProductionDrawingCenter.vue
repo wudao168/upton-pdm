@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { compareProjectsDescending } from '../projectOrder'
 import DepartmentSelectField from './DepartmentSelectField.vue'
 import SearchField from './SearchField.vue'
 import ColumnSettingsList from './ColumnSettingsList.vue'
 import { orderColumns, useColumnSettings } from '../columnSettings'
 import UserSelect from './UserSelect'
-import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../tablePreferences'
+import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../plmTablePreferences'
 import { ElMessage } from '../statusMessage'
 import { computed, onMounted, ref, watch } from 'vue'
 import { downloadProductionDrawingFile, downloadGeneratedFile, downloadProductionDrawingArchive, listProductionDrawings, updateProductionDrawingDelivery, PdmApiError } from '../api'
@@ -60,7 +61,7 @@ const columnSettings = useColumnSettings(visibleColumnKeys, columnOrder)
 const { draftVisible, draftOrder } = columnSettings
 const columnSettingsOpen = ref(false)
 const visibleColumns = computed(() => orderColumns(columnDefinitions, columnOrder.value).filter(column => visibleColumnKeys.value.includes(column.key)))
-const columnStorageKey = () => `upton-pdm:production-drawing-columns:${props.username || 'anonymous'}`
+const columnStorageKey = () => `upton-plm:production-drawing-columns:${props.username || 'anonymous'}`
 function restoreColumns() {
   columnOrder.value = []
   visibleColumnKeys.value = [...defaultColumns]
@@ -109,7 +110,7 @@ const projects = computed(() => {
   const term = query.value.trim().toLocaleLowerCase()
   return [...grouped.values()].filter(entry => !term || `${entry.code} ${entry.name}`.toLocaleLowerCase().includes(term)
     || entry.drawings.some(item => `${item.model} ${item.drawingNumber} ${item.name} ${item.releasePackageNumber}`.toLocaleLowerCase().includes(term)))
-    .sort((a, b) => b.latestPublishedAt.localeCompare(a.latestPublishedAt) || a.code.localeCompare(b.code, 'zh-CN'))
+    .sort(compareProjectsDescending)
 })
 const project = computed(() => projects.value.find(item => item.id === projectId.value))
 const packages = computed(() => {

@@ -5,6 +5,8 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal sealed class DiagnosticLogControl : UserControl
@@ -47,7 +49,7 @@ internal sealed class DiagnosticLogControl : UserControl
                 var destination = picker.FileName;
                 try
                 {
-                    var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPTON PDM");
+                    var directory = PlmClientDataPaths.Root;
                     await Task.Run(() => File.WriteAllText(destination, PluginDiagnosticLog.BuildReport(version, directory), new UTF8Encoding(true)));
                     if (!IsDisposed) status.Text = "已导出，可提交此文件分析：" + destination;
                 }

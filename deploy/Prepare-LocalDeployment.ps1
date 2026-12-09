@@ -10,11 +10,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'SystemReleaseHistory.ps1')
 . (Join-Path $PSScriptRoot 'ClientUpdateSigning.ps1')
+. (Join-Path $PSScriptRoot 'LocalDotnetSdk.ps1')
+$dotnetPath = Resolve-PdmDotnetSdk -ProjectRoot $projectRoot
 $runtimeRoot = Join-Path $projectRoot '.runtime'
 $localRoot = Join-Path $projectRoot '.local'
 $downloadRoot = Join-Path $runtimeRoot 'downloads'
@@ -23,12 +26,11 @@ $mysqlArchive = Join-Path $downloadRoot $mysqlArchiveName
 $mysqlHome = Join-Path $runtimeRoot "mysql-$MySqlVersion-winx64"
 $mysqlUrl = "https://cdn.mysql.com/Downloads/MySQL-8.4/$mysqlArchiveName"
 $expectedArchiveLength = 281191914
-$dotnetPath = Join-Path $projectRoot '.dotnet\dotnet.exe'
 $secretRoot = Join-Path $localRoot 'secrets'
-$secretPath = Join-Path $secretRoot 'pdm-secrets.json'
+$secretPath = Resolve-UplmSecretsFile $localRoot
 $rootClientPath = Join-Path $secretRoot 'mysql-root-client.ini'
 $myIniPath = Join-Path $localRoot 'mysql\my.ini'
-$isUpgrade = $null -ne (Get-Service -Name 'UptonPdmApi' -ErrorAction SilentlyContinue)
+$isUpgrade = $null -ne (Find-UplmService Api)
 $existingBootstrapPath = Join-Path $localRoot 'api\wwwroot\client-bootstrap.json'
 $existingBootstrap = $null
 if (Test-Path -LiteralPath $existingBootstrapPath -PathType Leaf) {
@@ -261,7 +263,7 @@ Write-Utf8File $myIniPath @(
     'max-connections=100',
     'innodb_buffer_pool_size=1G',
     "log-error=$mysqlLogOption",
-    'pid-file=upton-pdm-mysql.pid',
+    'pid-file=upton-plm-mysql.pid',
     '',
     '[client]',
     'port=3308',
@@ -279,9 +281,6 @@ if (-not (Test-Path -LiteralPath (Join-Path $mysqlDataRoot 'auto.cnf'))) {
     }
 }
 
-if (-not (Test-Path -LiteralPath $dotnetPath)) {
-    throw "Project-local .NET SDK was not found: $dotnetPath"
-}
 
 Push-Location $projectRoot
 try {

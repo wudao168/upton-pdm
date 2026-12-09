@@ -3,6 +3,8 @@ import { genieBandTransform } from './drawerGenieMath'
 const panelSelector = '.el-overlay-dialog > .el-dialog:not(.is-fullscreen), .el-drawer.rtl, .pdm-dialog-backdrop > .pdm-custom-drawer'
 const enterSelector = '.dialog-fade-enter-active, .el-drawer-fade-enter-active, .pdm-drawer-enter-active'
 const leaveSelector = '.dialog-fade-leave-active, .el-drawer-fade-leave-active, .pdm-drawer-leave-active'
+const snapshotNodeBudget = 6000
+const snapshotCanvasPixelBudget = 8_000_000
 type Motion = { phase: 'enter' | 'leave'; from: number; to: number; started: number; duration: number; cleanup: () => void }
 
 export function installDrawerGenie() {
@@ -22,6 +24,10 @@ export function installDrawerGenie() {
     const to = phase === 'enter' ? 0 : 1, duration = phase === 'enter' ? 560 : 480
     const originalNodes = [panel, ...panel.querySelectorAll<HTMLElement>('*')]
     const count = originalNodes.length > 2000 ? 16 : Math.min(32, Math.max(20, Math.ceil(rect.height / 32)))
+    // 每条带都复制完整内容。大列表仍显示真实抽屉和背景过渡，避免复制阻塞交互。
+    if (originalNodes.length * count > snapshotNodeBudget) return
+    const canvases = originalNodes.flatMap((node, index) => node instanceof HTMLCanvasElement ? [{ node, index }] : [])
+    if (canvases.reduce((pixels, { node }) => pixels + node.width * node.height, 0) * count > snapshotCanvasPixelBudget) return
     const layer = document.createElement('div')
     layer.className = 'pdm-genie-layer'
     layer.dataset.pdmGenieLayer = phase
@@ -39,7 +45,6 @@ export function installDrawerGenie() {
     for (let i = 0; i < style.length; i++) { const key = style[i]!; if (key.startsWith('--')) layer.style.setProperty(key, style.getPropertyValue(key)) }
     Object.assign(layer.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, zIndex: String(zIndex + 1) })
     const scrolls = originalNodes.map((node, index) => ({ index, top: node.scrollTop, left: node.scrollLeft })).filter(value => value.top || value.left)
-    const canvases = originalNodes.map((node, index) => ({ node, index })).filter(value => value.node instanceof HTMLCanvasElement)
     const animations: Animation[] = []
     let timer = 0, finished = false
     const blockAnimatingClick = (event: Event) => {
@@ -84,7 +89,7 @@ export function installDrawerGenie() {
         band.dataset.pdmGenieBand = String(index)
         for (const scroll of scrolls) { const clone = clones[scroll.index]; if (clone) { clone.dataset.pdmSnapshotScrollTop = String(scroll.top); clone.dataset.pdmSnapshotScrollLeft = String(scroll.left) } }
         for (const item of canvases) {
-          const clone = clones[item.index] as HTMLCanvasElement, original = item.node as HTMLCanvasElement
+          const clone = clones[item.index] as HTMLCanvasElement, original = item.node
           if (clone) { clone.width = original.width; clone.height = original.height; try { clone.getContext('2d')?.drawImage(original, 0, 0) } catch { /* WebGL 已清空的帧保留静态背景，不中断关闭。 */ } }
         }
       }
@@ -104,7 +109,7 @@ export function installDrawerGenie() {
     scheduled = 0
     if (stopped) return
     document.querySelectorAll<HTMLElement>(panelSelector).forEach(panel => {
-      if (panel.closest('[data-pdm-genie-layer]')) return
+      if (panel.matches('[data-pdm-drawer-motion="quick"]') || panel.closest('[data-pdm-genie-layer]')) return
       const phase = panel.closest(leaveSelector) ? 'leave' : panel.closest(enterSelector) ? 'enter' : ''
       if (!phase) { phases.delete(panel); return }
       if (phases.get(panel) === phase) return

@@ -113,15 +113,22 @@
   gap: 2px;
   padding-inline: 2px !important;
 }
-:root body .pdm-tree-panel .pdm-document-filters > button small { padding-inline: 2px; }
-:root body .pdm-document-filters > button > small {
-  min-width: 0 !important;
-  padding: 0 !important;
+:root body :is(
+  .pdm-document-filters > button > small,
+  .pdm-project-sidebar__overview strong,
+  .pdm-project-family > header > span,
+  .pdm-project-family__document-counts > span
+) {
+  display: inline-block;
+  min-width: 15px !important;
+  padding: 0 3px !important;
   border: 0 !important;
-  border-radius: 0 !important;
-  background: transparent !important;
+  border-radius: 999px !important;
+  background: var(--pdm-green-soft) !important;
   box-shadow: none !important;
-  color: inherit !important;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 :root body .pdm-tree-panel .pdm-document-filters > button,
 :root body .pdm-tree-panel .pdm-document-filters > button * {

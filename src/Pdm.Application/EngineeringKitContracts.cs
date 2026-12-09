@@ -38,6 +38,13 @@ public interface IEngineeringKitRepository
     // 套件附件沿用通用附件结构，其中 MaterialId 表示所属套件 ID，不写入料品主档。
     Task<IReadOnlyList<MaterialAttachment>> ListLibraryAttachmentsAsync(Guid kitId, MaterialAttachmentKind? kind, CancellationToken cancellationToken);
     Task<MaterialAttachment?> FindLibraryAttachmentAsync(Guid attachmentId, CancellationToken cancellationToken);
+    async Task<IReadOnlyList<MaterialAttachment>> FindLibraryAttachmentsByIdsAsync(IReadOnlyList<Guid> attachmentIds, CancellationToken cancellationToken)
+    {
+        var result = new List<MaterialAttachment>();
+        foreach (var id in attachmentIds.Distinct())
+            if (await FindLibraryAttachmentAsync(id, cancellationToken) is { } attachment) result.Add(attachment);
+        return result;
+    }
     Task<MaterialAttachment> CreateLibraryAttachmentAsync(MaterialAttachment attachment, CancellationToken cancellationToken);
     Task<bool> DeleteLibraryAttachmentAsync(Guid kitId, Guid attachmentId, CancellationToken cancellationToken);
     Task<EngineeringKit> SaveDraftAsync(EngineeringKit kit, EngineeringKitRevision revision, long? expectedRowVersion, CancellationToken cancellationToken);

@@ -7,7 +7,7 @@ $packageRootFull = [IO.Path]::GetFullPath($PackageRoot).TrimEnd('\')
 $manifestPath = Join-Path $packageRootFull 'manifest.json'
 if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "升级包缺少清单：$manifestPath" }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.format -ne 'upton-pdm-web-ui-upgrade-v1') { throw "不支持的升级包格式：$($manifest.format)" }
+if ($manifest.format -notin @('upton-plm-web-ui-upgrade-v1', 'upton-pdm-web-ui-upgrade-v1')) { throw "不支持的升级包格式：$($manifest.format)" }
 
 foreach ($entry in @($manifest.files)) {
     $relativePath = ([string]$entry.path).Replace('/', '\')

@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { clearTablePreferencesSession, initializeTablePreferences, readTablePreference, refreshTablePreferences, tablePreferenceVersion, writeTablePreference } from '../src/tablePreferences'
+import { clearTablePreferencesSession, initializeTablePreferences, readTablePreference, refreshTablePreferences, tablePreferenceVersion, writeTablePreference } from '../src/plmTablePreferences'
 import { PdmApiError } from '../src/api'
 
 const api = vi.hoisted(() => ({ readUserTablePreferences: vi.fn(), saveUserTablePreference: vi.fn() }))
 vi.mock('../src/api', () => ({ ...api, PdmApiError: class extends Error { constructor(message: string, public status: number) { super(message) } } }))
 const remote = new Map<string, Record<string, string>>()
-const key = (user: string) => `upton-pdm:procurement-columns:${user}`
+const key = (user: string) => `upton-plm:procurement-columns:${user}`
 beforeEach(() => {
   clearTablePreferencesSession(); window.localStorage.clear(); remote.clear(); vi.resetAllMocks()
   api.readUserTablePreferences.mockImplementation(async (token: string, company: string) => ({ preferences: { ...remote.get(`${token}:${company}`) } }))
@@ -66,14 +66,15 @@ describe('账号列设置', () => {
   })
 
   it('首次迁移已有本地设置，服务端已保存的值优先，不迁移其他账号或登录信息', async () => {
-    window.localStorage.setItem(key('alice'), '{"visible":["sequence"]}')
+    const legacyKey = 'upton-pdm:procurement-columns:alice'
+    window.localStorage.setItem(legacyKey, '{"visible":["sequence"]}')
     window.localStorage.setItem(key('bob'), '{"visible":["materialName"]}')
     window.localStorage.setItem('pdm_session', 'private')
     await initializeTablePreferences('alice', 'company', 'alice-token'); await flushPromises()
     expect(api.saveUserTablePreference).toHaveBeenCalledTimes(1)
     expect(remote.get('alice-token:company')?.[key('alice')]).toBe('{"visible":["sequence"]}')
     clearTablePreferencesSession()
-    remote.set('alice-token:company', { [key('alice')]: '{"visible":["brand"]}' })
+    remote.set('alice-token:company', { [legacyKey]: '{"visible":["brand"]}' })
     await initializeTablePreferences('alice', 'company', 'alice-token')
     expect(readTablePreference(key('alice'))).toBe('{"visible":["brand"]}')
   })

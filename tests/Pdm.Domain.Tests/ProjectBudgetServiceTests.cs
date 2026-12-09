@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
@@ -6,6 +7,189 @@ namespace Upton.Pdm.Tests;
 
 public sealed class ProjectBudgetServiceTests
 {
+    [Fact]
+    public async Task FreshExecutionBudgetDefaultsApplyOnlyToPlanningAndAdministratorsAndCanBeRevoked()
+    {
+        var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        var project = await CreateCompanyProjectAsync(repository);
+        await PermissionTestUsers.Ensure(repository, ("planner", UserRole.PlanningManager), ("admin", UserRole.Administrator), ("engineer", UserRole.Engineer));
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.True(settings.ProjectBudgetExecutionEditDefaultsApplied);
+        var defaults = settings.Templates.Where(template => template.Grants.Any(grant => grant.Permission == PermissionCodes.ProjectBudgetExecutionEdit)).OrderBy(template => template.RoleCode).ToArray();
+        Assert.Equal(new[] { nameof(UserRole.Administrator), nameof(UserRole.PlanningManager) }, defaults.Select(template => template.RoleCode));
+        Assert.All(defaults, template => Assert.Equal(new[] { "company" }, template.Grants.Single(grant => grant.Permission == PermissionCodes.ProjectBudgetExecutionEdit).Scopes));
+
+        var store = new InMemoryProjectBudgetRepository();
+        await store.SaveAsync(new(project.Id, ProjectBudgetCategories.All.Select(category => new ProjectBudgetLine(category, 100m)).ToArray()), 0, default);
+        var service = new ProjectBudgetService(repository, store, new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));
+        foreach (var (username, role) in new[] { ("planner", UserRole.PlanningManager), ("admin", UserRole.Administrator) })
+        {
+            var view = await service.GetAsync(project.Id, username, role, default);
+            Assert.True(view.CanEditMaterialBudgetAmount);
+            Assert.True(view.CanEditLaborBudgetAmount);
+            Assert.Equal(100m, view.Rows.Single(row => row.Input.Category == "Standard").Input.BudgetAmount);
+            Assert.True(await AuthorizationPolicy.CanAsync(repository, project.Id, username, PermissionCodes.ProjectBudgetExecutionEdit, default));
+        }
+        Assert.False(await AuthorizationPolicy.CanAsync(repository, project.Id, "engineer", PermissionCodes.ProjectBudgetExecutionEdit, default));
+
+        var saved = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(template => template.RoleCode == nameof(UserRole.PlanningManager)
+                ? template with { Grants = template.Grants.Where(grant => grant.Permission != PermissionCodes.ProjectBudgetExecutionEdit).ToArray() }
+                : template).ToArray()
+        }, settings.Revision, default);
+        Assert.Same(saved, AuthorizationMigration.EnableProjectBudgetExecutionEditDefaults(saved));
+        Assert.False(await AuthorizationPolicy.CanAsync(repository, project.Id, "planner", PermissionCodes.ProjectBudgetExecutionEdit, default));
+    }
+
+    [Fact]
+    public async Task LegacyExecutionGrantsCannotBypassGateAndActualSavePreservesHistoricalBudgetFields()
+    {
+        var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        var project = await CreateCompanyProjectAsync(repository);
+        await PermissionTestUsers.Ensure(repository, ("editor", UserRole.Engineer));
+        await repository.SetRolePermissionsAsync(nameof(UserRole.Engineer), [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView,
+            PermissionCodes.ProjectBudgetView, ProjectCenterPermissions.Tab("budget"), ProjectCenterPermissions.Write], default);
+        await FinancialTestActors.GrantAsync(repository, nameof(UserRole.Engineer), new AuthorizationGrant(PermissionCodes.ProjectBudgetView, ["company"]));
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var legacy = new[] { PermissionCodes.ProjectBudgetEdit, PermissionCodes.ProjectLaborBudgetAmountEdit, PermissionCodes.ProjectLaborActualAmountEdit,
+            PermissionCodes.ProjectBudgetAssessmentEdit, AuthorizationActions.FinancialBudgetRead, AuthorizationActions.FinancialBudgetMaintain };
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(template => template.RoleCode == nameof(UserRole.Engineer)
+                ? template with { Grants = [.. template.Grants.Where(grant => !legacy.Contains(grant.Permission)), .. legacy.Select(code => new AuthorizationGrant(code, ["company"]))] }
+                : template).ToArray()
+        }, settings.Revision, default);
+
+        var store = new InMemoryProjectBudgetRepository();
+        var original = new ProjectBudgetLine("MechanicalDesign", 100m, 50m, PlannedHours: 3m, HourlyRate: 20m);
+        var reserve = new ProjectBudgetLine(ProjectBudgetCategories.Reserve, 300m);
+        await store.SaveAsync(new(project.Id, [original, reserve], ManualActualAmounts: true), 0, default);
+        var service = new ProjectBudgetService(repository, store, new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));
+        var view = await service.GetAsync(project.Id, "editor", UserRole.Engineer, default);
+        Assert.False(view.CanEditLaborBudgetAmount);
+        Assert.True(view.CanEditLaborActualAmount);
+        Assert.Equal(100m, view.Rows.Single(row => row.Input.Category == original.Category).BudgetAmount);
+        Assert.DoesNotContain(view.Rows, row => row.Input.Category == reserve.Category);
+        Assert.True(await AuthorizationPolicy.CanAsync(repository, project.Id, "editor", PermissionCodes.ProjectBudgetAssessmentEdit, default));
+
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        foreach (var field in new[] { "budgetAmount", "plannedHours", "hourlyRate" })
+        {
+            var tampered = JsonSerializer.Deserialize<SaveProjectBudgetCommand>(
+                $$"""{"expectedRowVersion":1,"lines":[{"category":"MechanicalDesign","actualAmount":75,"{{field}}":250}]}""", options)!;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(project.Id, tampered, "editor", UserRole.Engineer, default));
+        }
+        var partial = JsonSerializer.Deserialize<SaveProjectBudgetCommand>(
+            """{"expectedRowVersion":1,"lines":[{"category":"MechanicalDesign","actualAmount":75}]}""", options)!;
+        await service.SaveAsync(project.Id, partial, "editor", UserRole.Engineer, default);
+        var stored = (await store.FindAsync(project.Id, default))!;
+        Assert.Equal(original with { ActualAmount = 75m }, stored.Lines.Single(line => line.Category == original.Category));
+        Assert.Equal(reserve, stored.Lines.Single(line => line.Category == reserve.Category));
+    }
+
+    [Theory]
+    [InlineData(PermissionCodes.ProjectMaterialBudgetAmountEdit, "Standard", true)]
+    [InlineData(PermissionCodes.ProjectMaterialActualAmountEdit, "Standard", false)]
+    [InlineData(PermissionCodes.ProjectLaborBudgetAmountEdit, "MechanicalDesign", true)]
+    [InlineData(PermissionCodes.ProjectLaborActualAmountEdit, "MechanicalDesign", false)]
+    public async Task SummaryGrantUpdatesOnlyItsScopedAmount(string permission, string category, bool isBudget)
+    {
+        var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        var project = await CreateCompanyProjectAsync(repository);
+        await PermissionTestUsers.Ensure(repository, ("editor", UserRole.Engineer), ("admin", UserRole.Administrator));
+        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView,
+            PermissionCodes.ProjectBudgetView, ProjectCenterPermissions.Tab("budget"), ProjectCenterPermissions.Write], default);
+        await FinancialTestActors.GrantAsync(repository, "Engineer", new AuthorizationGrant(PermissionCodes.ProjectBudgetView, ["company"]));
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var defaultRole = Assert.Single(settings.Templates, template => template.Grants.Any(grant => grant.Permission == permission));
+        Assert.Equal("Administrator", defaultRole.RoleCode);
+        Assert.True(settings.BudgetSummaryAmountEditDefaultsApplied);
+        var grants = new List<AuthorizationGrant> { new(permission, ["company"]) };
+        if (isBudget) grants.Add(new(PermissionCodes.ProjectBudgetExecutionEdit, ["company"]));
+        var scope = new AuthorizationTemplate("qa-summary-editor", "汇总测试授权", "", grants);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [..settings.Templates, scope],
+            Assignments = [..settings.Assignments, new(Guid.NewGuid(), "editor", scope.Key, project.OrganizationId!.Value, "project", project.Id)]
+        }, settings.Revision, default);
+
+        var departmentId = Guid.NewGuid();
+        var lines = ProjectBudgetCategories.All.Select(key => new ProjectBudgetLine(key, 100, 50, 30, Note: "原备注", DepartmentId: departmentId)).ToArray();
+        var store = new InMemoryProjectBudgetRepository();
+        await store.SaveAsync(new(project.Id, lines, OrderCategories: new Dictionary<string, string> { ["order"] = "Standard" }, ManualActualAmounts: true), 0, default);
+        var service = new ProjectBudgetService(repository, store, new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));
+        var view = await service.GetAsync(project.Id, "editor", UserRole.Engineer, default);
+        Assert.True(view.CanEdit);
+        Assert.False(view.CanEditBudget);
+        Assert.False(view.CanEditActual);
+        Assert.Single(new[] { view.CanEditMaterialBudgetAmount, view.CanEditMaterialActualAmount,
+            view.CanEditLaborBudgetAmount, view.CanEditLaborActualAmount }, enabled => enabled);
+        var row = view.Rows.Single(item => item.Input.Category == category);
+        Assert.Equal(isBudget ? 100m : (decimal?)null, row.Input.BudgetAmount);
+        Assert.Equal(isBudget ? (decimal?)null : 50m, row.Input.ActualAmount);
+        Assert.Null(row.Input.Note);
+        Assert.Null(row.Input.DepartmentId);
+        Assert.Empty(view.Orders);
+        var outside = await repository.CreateSubprojectAsync(new(project.Id, "未授权子项目", null, 1), default);
+        Assert.False((await service.GetAsync(outside.Id, "editor", UserRole.Engineer, default)).CanEdit);
+
+        var update = isBudget ? new ProjectBudgetLine(category, BudgetAmount: 125m) : new ProjectBudgetLine(category, ActualAmount: 75m);
+        var saved = await service.SaveAsync(project.Id, new([update], 1), "editor", UserRole.Engineer, default);
+        var stored = (await store.FindAsync(project.Id, default))!;
+        var originalLine = lines.Single(item => item.Category == category);
+        Assert.Equal(originalLine with { BudgetAmount = isBudget ? 125m : 100m, ActualAmount = isBudget ? 50m : 75m },
+            stored.Lines.Single(item => item.Category == category));
+        Assert.Equal("Standard", stored.OrderCategories!["order"]);
+        Assert.Equal(lines.Where(item => item.Category != category), stored.Lines.Where(item => item.Category != category));
+        var prohibited = isBudget ? update with { ActualAmount = 1 } : update with { BudgetAmount = 1 };
+        foreach (var tampered in new[] { prohibited, update with { Note = "越权备注" }, update with { DepartmentId = Guid.NewGuid() }, update with { Category = ProjectBudgetCategories.Reserve } })
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(project.Id, new([tampered], saved.RowVersion), "editor", UserRole.Engineer, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(project.Id, new([update], saved.RowVersion,
+            new Dictionary<string, string> { ["order"] = "Equipment" }), "editor", UserRole.Engineer, default));
+        var cleared = await service.SaveAsync(project.Id, new([new(category)], saved.RowVersion), "editor", UserRole.Engineer, default);
+        var clearedRow = cleared.Rows.Single(item => item.Input.Category == category);
+        Assert.Null(isBudget ? clearedRow.Input.BudgetAmount : clearedRow.Input.ActualAmount);
+
+        await repository.SaveAuthorizationSettingsAsync(settings with { Assignments = settings.Assignments.Where(item => item.TemplateKey != scope.Key).ToArray() },
+            settings.Revision, default);
+        Assert.False((await service.GetAsync(project.Id, "editor", UserRole.Engineer, default)).CanEdit);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(project.Id, new([update], cleared.RowVersion), "editor", UserRole.Engineer, default));
+    }
+
+    [Fact]
+    public async Task AdministratorCanEditAnImportedSummaryWithoutFinancialAccessAndPreservesOmittedAmounts()
+    {
+        var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        var project = await CreateCompanyProjectAsync(repository);
+        await PermissionTestUsers.Ensure(repository, ("admin", UserRole.Administrator));
+        var store = new InMemoryProjectBudgetRepository();
+        await store.SaveAsync(new(project.Id, [new("Standard", 100m, 50m)], ManualActualAmounts: true), 0, default);
+        var service = new ProjectBudgetService(repository, store, new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));
+        var view = await service.GetAsync(project.Id, "admin", UserRole.Administrator, default);
+        Assert.True(view.CanEditMaterialBudgetAmount);
+        Assert.True(view.CanEditMaterialActualAmount);
+        Assert.True(view.CanEditLaborBudgetAmount);
+        Assert.True(view.CanEditLaborActualAmount);
+        Assert.False(view.CanViewBudget);
+        Assert.False(view.CanViewActual);
+        Assert.Null(view.Rows.Single(row => row.Input.Category == "Equipment").Input.BudgetAmount);
+        Assert.Null(view.Rows.Single(row => row.Input.Category == "MechanicalDesign").Input.ActualAmount);
+
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var increase = JsonSerializer.Deserialize<SaveProjectBudgetCommand>(
+            """{"expectedRowVersion":1,"lines":[{"category":"Standard","budgetAmount":200}]}""", options)!;
+        var updated = await service.SaveAsync(project.Id, increase, "admin", UserRole.Administrator, default);
+        Assert.Equal(200m, updated.Rows.Single(row => row.Input.Category == "Standard").Input.BudgetAmount);
+        Assert.Equal(50m, updated.Rows.Single(row => row.Input.Category == "Standard").Input.ActualAmount);
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(project.Id, increase, "admin", UserRole.Administrator, default));
+        var clear = JsonSerializer.Deserialize<SaveProjectBudgetCommand>(
+            """{"expectedRowVersion":2,"lines":[{"category":"Standard","actualAmount":null}]}""", options)!;
+        updated = await service.SaveAsync(project.Id, clear, "admin", UserRole.Administrator, default);
+        Assert.Equal(200m, updated.Rows.Single(row => row.Input.Category == "Standard").Input.BudgetAmount);
+        Assert.Null(updated.Rows.Single(row => row.Input.Category == "Standard").Input.ActualAmount);
+    }
+
     [Fact]
     public async Task SalesAssistantCanEnterSettlementButCannotChangeBonusOrBudget()
     {
@@ -161,7 +345,8 @@ public sealed class ProjectBudgetServiceTests
         await FinancialTestActors.ConfigureAsync(repository, project.Id, ("planner", UserRole.PlanningManager), ("manager", UserRole.BusinessUnitManager), ("admin", UserRole.Administrator), ("viewer", UserRole.Engineer), ("unknown-engineer", UserRole.Engineer));
         var store = new InMemoryProjectBudgetRepository();
         var service = new ProjectBudgetService(repository, store, new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));
-        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectBudgetView, PermissionCodes.ProjectBudgetActualEdit, AuthorizationActions.FinancialActualRead, AuthorizationActions.FinancialActualMaintain], default);
+        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectBudgetView, PermissionCodes.ProjectBudgetActualEdit,
+            AuthorizationActions.FinancialActualRead, AuthorizationActions.FinancialActualMaintain, ProjectCenterPermissions.Write], default);
         var view = await service.GetAsync(project.Id, "unknown-engineer", UserRole.Engineer, default);
         Assert.True(view.CanEditActual);
         Assert.False(view.CanEditBudget);
@@ -181,7 +366,8 @@ public sealed class ProjectBudgetServiceTests
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         var project = Assert.Single(await repository.ListProjectsAsync(default));
         await FinancialTestActors.ConfigureAsync(repository, project.Id, ("planner", UserRole.PlanningManager), ("manager", UserRole.BusinessUnitManager), ("admin", UserRole.Administrator), ("viewer", UserRole.Engineer), ("unknown-engineer", UserRole.Engineer));
-        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectBudgetView], default);
+        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectBudgetView,
+            ProjectCenterPermissions.Tab("budget"), ProjectCenterPermissions.Write], default);
         await PermissionTestUsers.Grant(repository, "Engineer", AuthorizationActions.FinancialBudgetRead, AuthorizationActions.FinancialActualRead);
         var store = new InMemoryProjectBudgetRepository();
         var service = new ProjectBudgetService(repository, store, new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));

@@ -9,6 +9,7 @@ using MySqlConnector;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
+using Upton.Pdm.Protocol;
 
 namespace Upton.Pdm.Api;
 
@@ -277,6 +278,29 @@ public static class PdmEndpointExtensions
             return Results.Ok(await service.SyncCustomersAsync(actor, role, cancellationToken));
         });
 
+        api.MapGet("/users/management-access", async (Guid companyId, bool? rolesOnly, HttpContext context, IPdmRepository repository, CancellationToken ct) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            if (TenantContext.CompanyId != companyId && (rolesOnly != true || TenantContext.Current?.IsPlatformAdministrator != true)) return Results.Forbid();
+            var accountsTask = repository.ListUsersAsync(ct);
+            var settingsTask = repository.GetAuthorizationSettingsAsync(ct);
+            await Task.WhenAll(accountsTask, settingsTask);
+            var accounts = await accountsTask;
+            var settings = await settingsTask;
+            var access = new ManagedAccountAccess(settings, accounts, actor, companyId);
+            if (TenantContext.CompanyId != companyId)
+            {
+                var origin = new ManagedAccountAccess(settings, accounts, actor, TenantContext.CompanyId);
+                if (!origin.CanManagePlatform || !origin.CanManageCompany(companyId) || !access.CanCreateAccount || !access.CanManagePlatform)
+                    return Results.Forbid();
+            }
+            var companiesTask = access.CanManagePlatform && access.CanCreateAccount ? repository.ListActiveProjectOrganizationsAsync(ct) : null;
+            var roles = access.CanCreateAccount ? (await repository.GetRolePermissionDirectoryAsync(ct)).Roles : [];
+            var companies = companiesTask is null ? [companyId] : (await companiesTask).Select(company => company.Id).ToArray();
+            if (!companies.Contains(companyId)) throw new PdmRuleException("所属公司不存在或已停用。");
+            return Results.Ok(access.Directory(accounts, roles, rolesOnly == true, companies));
+        });
+
         api.MapGet("/users", async (bool? includeAccountOperations, bool? checkDeleteReferences, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -290,7 +314,8 @@ public static class PdmEndpointExtensions
                 && !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.RoleSettingsView, cancellationToken)
                 && !UserAccountAdministration.Allows(settings, actorAccount, operationCompanyId, PermissionCodes.UserDeactivate)
                 && !UserAccountAdministration.Allows(settings, actorAccount, operationCompanyId, PermissionCodes.UserDelete)) return Results.Forbid();
-            var users = accounts.Where(user => companyId is null || user.CompanyId == companyId);
+            var management = new ManagedAccountAccess(settings, accounts, actor, companyId);
+            var users = accounts.Where(user => management.For(user).CanViewAccount);
             var operations = includeAccountOperations == true
                 ? await UserAccountAdministration.ListOperationsAsync(repository, settings, accounts, actorAccount,
                     operationCompanyId, checkDeleteReferences != false, cancellationToken)
@@ -459,6 +484,19 @@ public static class PdmEndpointExtensions
             return Results.Ok(await workflow.SetOrganizationMembershipsAsync(username, request.UnitIds, request.PrimaryUnitId, actor, role, cancellationToken));
         });
 
+        api.MapGet("/organization-units/{unitId:guid}/deletion-readiness", async (Guid unitId, HttpContext context, PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await workflow.GetOrganizationUnitDeletionReadinessAsync(unitId, actor, role, ct));
+        });
+
+        api.MapDelete("/organization-units/{unitId:guid}", async (Guid unitId, HttpContext context, PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            await workflow.DeleteOrganizationUnitAsync(unitId, actor, role, ct);
+            return Results.NoContent();
+        });
+
         api.MapPut("/organization-units/{unitId:guid}/managers", async (Guid unitId, UpdateOrganizationUnitManagersRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -510,7 +548,8 @@ public static class PdmEndpointExtensions
                 FormalSupplementPolicies = request.FormalSupplementPolicies ?? currentSettings.FormalSupplementPolicies,
                 PdfTitleBlockFill = request.PdfTitleBlockFill ?? currentSettings.PdfTitleBlockFill
             };
-            var saved = await workflow.UpdateSystemSettingsAsync(settings, actor, role, cancellationToken, preservePreviewConversion: true);
+            var saved = await workflow.UpdateSystemSettingsAsync(settings, actor, role, cancellationToken, preservePreviewConversion: true,
+                releaseAssessmentReasonTypes: request.ReleaseAssessmentReasonTypes);
             return Results.Ok(PreviewServerEndpoints.RedactSettings(saved, worker.Value.AllowLocalExecution));
         });
 
@@ -619,7 +658,8 @@ public static class PdmEndpointExtensions
         }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(HistoricalProjectImport.MaximumFileBytes + 65536))
           .DisableAntiforgery();
 
-        api.MapPost("/projects", async (CreateProjectRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        api.MapPost("/projects", async (CreateProjectRequest request, HttpContext context, PdmWorkflowService workflow,
+            DingTalkConfigurationService dingTalk, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var project = await workflow.CreateNumberedProjectAsync(
@@ -642,6 +682,7 @@ public static class PdmEndpointExtensions
                 actor,
                 role,
                 cancellationToken);
+            await dingTalk.EnsureProjectBindingCommandAsync(project.Id, cancellationToken, project);
             return Results.Created($"/api/projects/{project.Id}", project);
         });
 
@@ -667,7 +708,8 @@ public static class PdmEndpointExtensions
         {
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await service.ExecuteAsync(request.SourceProjectId, projectId,
-                new(request.CopyModels, request.CopyDrawings, request.CopyBom, request.CopyValidationItems, request.FolderIds),
+                new(request.CopyModels, request.CopyDrawings, request.CopyBom, request.CopyValidationItems, request.FolderIds,
+                    request.PlannedOutsideReviewToken, request.PlannedOutsideConfirmations),
                 actor, role, cancellationToken));
         });
 
@@ -791,7 +833,8 @@ public static class PdmEndpointExtensions
             if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
             var folders = await repository.ListProjectFoldersAsync(projectId, actor, role, cancellationToken);
             var visibleFolderIds = folders.Where(folder => (folder.EffectiveAccess & FolderAccess.View) != 0).Select(folder => folder.Id).ToHashSet();
-            var view = context.Request.Headers["X-PDM-Document-View"].FirstOrDefault();
+            var view = context.Request.Headers[PlmHttpContract.DocumentViewHeader].FirstOrDefault()
+                ?? context.Request.Headers[PlmHttpContract.LegacyDocumentViewHeader].FirstOrDefault();
             var readableProjects = folders.Where(folder => folder.TargetProjectId.HasValue && visibleFolderIds.Contains(folder.Id))
                 .Select(folder => folder.TargetProjectId!.Value).ToHashSet();
             if (view == "workspace")
@@ -809,7 +852,8 @@ public static class PdmEndpointExtensions
                 }
                 return Results.Ok(new { documentCounts = counts });
             }
-            var folderHeader = context.Request.Headers["X-PDM-Folder-ID"].FirstOrDefault();
+            var folderHeader = context.Request.Headers[PlmHttpContract.FolderIdHeader].FirstOrDefault()
+                ?? context.Request.Headers[PlmHttpContract.LegacyFolderIdHeader].FirstOrDefault();
             Guid? selectedFolder = null;
             if (!string.IsNullOrWhiteSpace(folderHeader))
             {
@@ -907,8 +951,10 @@ public static class PdmEndpointExtensions
                 ?? throw new PdmNotFoundException("装配项目不存在。");
             var preview = await converter.GenerateAssemblyAsync(manifest, project, cancellationToken, actor);
             context.Response.Headers.CacheControl = "no-store";
-            context.Response.Headers["X-Pdm-Preview-Version"] = preview.VersionId.ToString("D");
-            context.Response.Headers["X-Pdm-Preview-Sha256"] = preview.Sha256;
+            context.Response.Headers[PlmHttpContract.PreviewVersionHeader] = preview.VersionId.ToString("D");
+            context.Response.Headers[PlmHttpContract.PreviewSha256Header] = preview.Sha256;
+            context.Response.Headers[PlmHttpContract.LegacyPreviewVersionHeader] = context.Response.Headers[PlmHttpContract.PreviewVersionHeader];
+            context.Response.Headers[PlmHttpContract.LegacyPreviewSha256Header] = context.Response.Headers[PlmHttpContract.PreviewSha256Header];
             return Results.File(preview.Path, "application/octet-stream", "preview.easm");
         });
 
@@ -1313,6 +1359,21 @@ public static class PdmEndpointExtensions
             return tree is null ? Results.NoContent() : Results.Ok(tree);
         });
 
+        api.MapGet("/projects/{projectId:guid}/boms/planned-outside", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
+            var supplements = await repository.ListPublishedSupplementChangesAsync([projectId], cancellationToken);
+            if (!supplements.Any(PlannedOutsideReleaseProjection.IsPlannedOutside)) return Results.Ok(Array.Empty<PlannedOutsideBomItem>());
+
+            var kinds = new[] { BomKind.Standard, BomKind.NonStandard, BomKind.Electrical };
+            var readHistory = repository.ListReleasePackagesAsync(projectId, cancellationToken);
+            var boms = await Task.WhenAll(kinds.Select(kind => repository.GetBomAsync(projectId, kind, cancellationToken)));
+            var items = boms.SelectMany(rows => rows).Where(item => item.DeletedAt is null).ToArray();
+            return Results.Ok(PlannedOutsideReleaseProjection.Build(await readHistory, items)
+                .Select(item => new { item.BomItemId, item.Releases }).ToArray());
+        });
+
         api.MapGet("/projects/{projectId:guid}/boms/{kind}", async (Guid projectId, string kind, bool? summary, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -1683,12 +1744,12 @@ public static class PdmEndpointExtensions
             return Results.Ok(await workflow.SetBomEmptyDeclarationAsync(projectId, bomKind, request.DeclaredEmpty, actor, role, cancellationToken));
         });
 
-        api.MapGet("/projects/{projectId:guid}/release-packages", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
+        api.MapGet("/projects/{projectId:guid}/release-packages", async (Guid projectId, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             return !await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)
                 ? Results.Forbid()
-                : Results.Ok(await repository.ListReleasePackagesAsync(projectId, cancellationToken));
+                : Results.Ok(await workflow.IncludeReleaseAssessmentAsync(await repository.ListReleasePackagesAsync(projectId, cancellationToken), cancellationToken));
         });
 
         api.MapPut("/projects/{projectId:guid}/boms/{kind}/multiplier", async (Guid projectId, string kind, UpdateBomMultiplierRequest request,
@@ -1839,9 +1900,14 @@ public static class PdmEndpointExtensions
                 new ArchiveRegistrationContext(batchId, request.SessionId, request.MachineName)));
         });
         api.MapPost("/archive-batches/{batchId:guid}/cancel-registration", async (Guid batchId, CancelArchiveRegistrationRequest request,
-            HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
+            HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
-            var (actor, _) = CurrentUser(context.User);
+            var (actor, role) = CurrentUser(context.User);
+            if (request.ProjectId is Guid projectId)
+            {
+                await workflow.AbandonPreparedArchiveAsync(batchId, projectId, actor, role, request.SessionId, cancellationToken);
+                return Results.Ok(new { cancelled = true, abandoned = true });
+            }
             await repository.CancelArchiveRegistrationAsync(batchId, actor, request.SessionId, cancellationToken);
             return Results.Ok(new { cancelled = true });
         });
@@ -2224,7 +2290,7 @@ public static class PdmEndpointExtensions
         {
             var (actor, role) = CurrentUser(context.User);
             if (TenantContext.Current?.HasPermission(AuthorizationActions.BusinessNotifications) != true) return Results.Ok(Array.Empty<MyApprovalTaskResponse>());
-            var projects = await repository.ListProjectsForUserAsync(actor, role, cancellationToken);
+            var projects = await repository.ListProjectNavigationForUserAsync(actor, role, cancellationToken);
             var results = new List<MyApprovalTaskResponse>();
             foreach (var project in projects)
             {
@@ -2290,15 +2356,16 @@ public static class PdmEndpointExtensions
             var folders = await repository.ListProjectFoldersAsync(projectId, actor, role, cancellationToken);
             var visibleFolderIds = folders.Where(folder => (folder.EffectiveAccess & FolderAccess.View) != 0).Select(folder => folder.Id).ToHashSet();
             var documents = (await repository.ListDocumentsAsync(projectId, cancellationToken))
-                .Where(document => document.FolderId is Guid folderId && visibleFolderIds.Contains(folderId));
-            var versions = new List<ProjectVersionResponse>();
-            foreach (var document in documents)
+                .Where(document => document.FolderId is Guid folderId && visibleFolderIds.Contains(folderId))
+                .ToDictionary(document => document.Id);
+            var headers = await repository.ListDocumentVersionHeadersAsync(documents.Keys, cancellationToken);
+            var versions = headers.Select(version =>
             {
-                var documentVersions = await repository.ListDocumentVersionsAsync(document.Id, cancellationToken);
-                versions.AddRange(documentVersions.Select(version => new ProjectVersionResponse(
+                var document = documents[version.DocumentId];
+                return new ProjectVersionResponse(
                     version.Id, document.Id, document.DrawingNumber, document.Name, document.FileName,
-                    version.Revision, version.Status, version.CreatedBy, version.CreatedAt, version.ChangeNote)));
-            }
+                    version.Revision, version.Status, version.CreatedBy, version.CreatedAt, version.ChangeNote);
+            });
             return Results.Ok(versions.OrderByDescending(item => item.CreatedAt));
         });
 
@@ -2319,8 +2386,10 @@ public static class PdmEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             return !await repository.HasProjectReadAccessAsync(projectId, actor, role, cancellationToken)
                 ? Results.Forbid()
-                : Results.Ok(await repository.ListProjectAuditAsync(projectId, take ?? 100, cancellationToken));
+                : Results.Ok(await repository.ListProjectRecordAuditAsync(projectId, take ?? 100, cancellationToken));
         });
+
+        api.MapGet("/projects/{projectId:guid}/record-audits", ProjectRecordAuditRead.HandleAsync);
 
         api.MapPost("/projects/{projectId:guid}/manager-notes", async (Guid projectId, AddProjectManagerNoteRequest request, HttpContext context, IPdmRepository repository, TimeProvider timeProvider, CancellationToken cancellationToken) =>
         {
@@ -2358,18 +2427,36 @@ public static class PdmEndpointExtensions
             var users = (await repository.ListUsersAsync(cancellationToken)).ToDictionary(user => user.Username, StringComparer.OrdinalIgnoreCase);
             var unavailable = recipients.FirstOrDefault(username => !users.TryGetValue(username, out var user) || !user.IsActive);
             if (unavailable is not null) return Results.BadRequest(new { message = $"待办接收人不存在或已停用：{unavailable}" });
+            if (request.SourceNoteId is Guid sourceNoteId && !await repository.MatchesProjectManagerNoteAsync(sourceNoteId, projectId, actor, content, cancellationToken))
+                return Results.BadRequest(new { message = "无法关联当前项目的原日志，请刷新后重试。" });
 
             var now = timeProvider.GetUtcNow();
-            var sourceKey = $"project-todo:{projectId:N}:{Guid.NewGuid():N}";
+            var linked = request.SourceNoteId.HasValue;
+            if (linked) now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
+            var operationId = linked ? StableProjectTodoId(new
+            {
+                kind = "project-note-todo", request.SourceNoteId, request.DueDate,
+                recipients = recipients.Select(username => users[username].Username.ToUpperInvariant()).Order(StringComparer.Ordinal).ToArray()
+            }) : Guid.NewGuid();
+            var sourceKey = $"project-todo:{projectId:N}:{operationId:N}";
             var title = $"{project.Code} 待办事项";
             var notifications = recipients.Select(recipient => new UserNotification(
-                Guid.NewGuid(), recipient, "ProjectTodo", title, content, projectId, null, sourceKey, now, null, request.DueDate)).ToArray();
-            await repository.CreateUserNotificationsAsync(notifications, cancellationToken);
+                linked ? StableProjectTodoId(new { kind = "project-note-notification", operationId, recipient = users[recipient].Username.ToUpperInvariant() }) : Guid.NewGuid(),
+                recipient, "ProjectTodo", title, content, projectId, null, sourceKey, now, null, request.DueDate)).ToArray();
             var recipientNames = recipients.Select(username => users[username].DisplayName).ToArray();
             var dueDateText = request.DueDate is DateOnly dueDate ? $"；截止 {dueDate:yyyy-MM-dd}" : string.Empty;
-            await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), now, actor, "project.todo.create", nameof(Project), projectId.ToString(),
-                $"创建待办并推送给 {string.Join("、", recipientNames)}{dueDateText}：{content}"), cancellationToken);
+            var audit = new AuditEntry(linked ? operationId : Guid.NewGuid(), now, actor, "project.todo.create", nameof(Project), projectId.ToString(),
+                $"创建待办并推送给 {string.Join("、", recipientNames)}{dueDateText}：{content}") { RelatedProjectNoteId = request.SourceNoteId };
+            if (linked)
+            {
+                var committedAt = await repository.SaveLinkedProjectTodoAsync(audit, notifications, cancellationToken);
+                return Results.Ok(notifications.Select(item => item with { CreatedAt = committedAt }).ToArray());
+            }
+            await repository.CreateUserNotificationsAsync(notifications, cancellationToken);
+            await repository.AppendAuditAsync(audit, cancellationToken);
             return Results.Ok(notifications);
+
+            static Guid StableProjectTodoId(object identity) => new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(identity)).AsSpan(0, 16));
         });
 
         api.MapPost("/uploads/sessions", async (StartUploadRequest request, HttpContext context, PdmWorkflowService workflow, IFileStorage storage, CancellationToken cancellationToken) =>
@@ -2440,26 +2527,31 @@ public static class PdmEndpointExtensions
         });
     }
 
-    private static async Task<IResult> HealthAsync(IOptions<PdmDatabaseOptions> options, CancellationToken cancellationToken)
+    private static async Task<IResult> HealthAsync(HttpContext context, IOptions<PdmDatabaseOptions> options, ILoggerFactory loggerFactory, CancellationToken cancellationToken)
     {
         var provider = options.Value.Provider;
+        var apiPort = context.Connection.LocalPort;
         if (!string.Equals(provider, "MySql", StringComparison.OrdinalIgnoreCase))
         {
-            return Results.Ok(new { status = "ok", service = "upton-pdm-api", database = provider, apiPort = 5080, mysqlPort = 3308 });
+            return Results.Ok(new { status = "ok", service = PlmHttpContract.ApiService, database = provider, apiPort, mysqlPort = 0 });
         }
 
+        uint mysqlPort = 0;
         try
         {
-            await using var connection = new MySqlConnection(options.Value.ConnectionString);
+            var connectionSettings = new MySqlConnectionStringBuilder(options.Value.ConnectionString);
+            mysqlPort = connectionSettings.Port;
+            await using var connection = new MySqlConnection(connectionSettings.ConnectionString);
             await connection.OpenAsync(cancellationToken);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT DATABASE()";
             var databaseName = Convert.ToString(await command.ExecuteScalarAsync(cancellationToken));
-            return Results.Ok(new { status = "ok", service = "upton-pdm-api", database = "MySql", databaseName, apiPort = 5080, mysqlPort = 3308 });
+            return Results.Ok(new { status = "ok", service = PlmHttpContract.ApiService, database = "MySql", databaseName, apiPort, mysqlPort });
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            return Results.Json(new { status = "degraded", service = "upton-pdm-api", database = "MySql", error = exception.Message, apiPort = 5080, mysqlPort = 3308 }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            loggerFactory.CreateLogger("PdmHealth").LogWarning(exception, "数据库健康检查失败。");
+            return Results.Json(new { status = "degraded", service = PlmHttpContract.ApiService, database = "MySql", error = "数据库连接不可用，请查看服务端日志。", apiPort, mysqlPort }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
     }
 

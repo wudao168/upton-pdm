@@ -11,20 +11,25 @@ import type { ControlledDocumentRecycleReadiness, FolderPermissionRule, ManagedD
 import { createProjectFolder, deleteProjectFile, deleteProjectFolder, downloadProjectFile, getControlledDocumentRecycleReadiness, listControlledDocumentRecycleBin, listProjectFiles, listProjectFileVersions, moveProjectFile, moveProjectFolder, readProjectFileContent, recycleControlledDocument, recycleControlledDocumentsBatch, renameProjectFile, renameProjectFolder, restoreControlledDocument, restoreProjectFile, updateProjectFileDescription, uploadProjectFile } from '../api'
 import ArchiveRecycleDialog from './ArchiveRecycleDialog.vue'
 import ProjectFileForms from './ProjectFileForms.vue'
-import { resolveUserDisplayName } from '../userDisplay'
+import { useDirectoryDisplayName } from '../userDisplay'
 import { readFolderDocumentIndex, readFolderDocuments } from '../api'
 import { useProjectCenterAccess } from '../projectCenterAccess'
+import { fileWithDateSuffix, normalizedFileName } from '../projectFileNames'
 
 const props = defineProps<{
-  projectId: string; token: string; folders: ProjectFolder[]; documents: ManagedDocument[]; users: PdmUser[]; roles: RolePermissionSettings[]
-  administrator: boolean; canRecycleDocuments?: boolean; pending: boolean; formPermissions?: readonly string[]
+  projectId: string; token: string; companyId?: string; folders: ProjectFolder[]; documents: ManagedDocument[]; users: PdmUser[]; roles: RolePermissionSettings[]
+  administrator: boolean; canRecycleDocuments?: boolean; pending: boolean; formPermissions?: readonly string[]; projectPermissions?: readonly string[]
   requestedArchive?: { projectId: string; folderId: string; fileId: string }
+  requestedFolder?: { projectId: string; folderId: string }
   onUpdatePermissions: (folderId: string, permissions: FolderPermissionRule[]) => Promise<ProjectFolder[]>
   onReload: () => Promise<unknown>
 }>()
-const emit = defineEmits<{ archiveLocated: [] }>()
-const displayUserName = (username?: string | null, emptyText = '—') => resolveUserDisplayName(props.users, username, emptyText)
+const emit = defineEmits<{ archiveLocated: []; folderLocated: [] }>()
+const displayUserName = useDirectoryDisplayName(() => props.users)
 const projectAccess = useProjectCenterAccess()
+const canReadProjectFiles = computed(() => props.projectPermissions?.includes('project.file.view') ?? true)
+const fileOperationAccess = { upload: 4, create: 8, edit: 8, move: 8, delete: 16, download: 2,
+  description: 8, rename: 8, relocate: 8, recycle: 16, restore: 16 } as const
 interface FolderTreeNode extends ProjectFolder { children: FolderTreeNode[] }
 interface MoveFolderTreeNode extends FolderTreeNode { disabled: boolean; children: MoveFolderTreeNode[] }
 
@@ -42,6 +47,7 @@ let legacyCatalog: ManagedDocument[] | undefined
 let countsRead: Promise<void> | undefined
 let countsRequest = 0
 let filesRequest = 0
+let fileIndexReady = false
 const loadingFiles = ref(false)
 const uploadProgress = ref(0)
 const uploadingName = ref('')
@@ -87,7 +93,7 @@ const visibleFolders = computed(() => props.folders.filter(folder => hasAccess(f
 watch(() => [props.token, visibleFolders.value[0]?.rootProjectId, visibleFolders.value] as const, ([token, rootId, folders], previous) => {
   const ids = new Set(folders.map(folder => folder.id))
   const keys = !previous || previous[0] !== token || previous[1] !== rootId
-    ? folders.filter(folder => ['Root', 'MechanicalRoot', 'ElectricalRoot'].includes(folder.purpose)).map(folder => folder.id)
+    ? folders.filter(folder => folder.purpose === 'Root').map(folder => folder.id)
     : expandedFolderKeys.value.filter(id => ids.has(id))
   if (keys.length !== expandedFolderKeys.value.length || keys.some((id, index) => id !== expandedFolderKeys.value[index])) expandedFolderKeys.value = keys
 }, { immediate: true })
@@ -158,12 +164,37 @@ const moveTargetTreeData = computed<MoveFolderTreeNode[]>(() => {
 watch(() => props.folders, () => {
   if (!visibleFolders.value.some(folder => folder.id === selectedFolderId.value)) selectedFolderId.value = treeData.value[0]?.id ?? ''
 }, { immediate: true, deep: true })
-watch([selectedFolderId, includeDeleted], loadFiles, { immediate: true })
+watch([() => props.requestedFolder, visibleFolders], ([request, folders]) => {
+  if (request?.projectId !== props.projectId) return
+  const folder = folders.find(candidate => candidate.id === request.folderId)
+  if (!folder) return
+  const parents = new Set<string>()
+  let parent = folder.parentFolderId
+  while (parent && !parents.has(parent)) {
+    const ancestor = folders.find(candidate => candidate.id === parent)
+    if (!ancestor) break
+    parents.add(ancestor.id)
+    parent = ancestor.parentFolderId
+  }
+  expandedFolderKeys.value = [...new Set([...expandedFolderKeys.value, ...parents])]
+  selectFolder(folder)
+  emit('folderLocated')
+}, { immediate: true })
+const readScope = computed(() => [props.projectId, props.token, props.companyId, visibleFolders.value, props.documents,
+  props.projectPermissions, canReadProjectFiles.value, projectAccess.canViewTab('documents'), props.canRecycleDocuments, includeDeleted.value])
+function clearReadScope() {
+  filesRequest++; countsRequest++; documentCounts.value = null; legacyCatalog = undefined; countsRead = undefined
+  fileIndexReady = false; projectFiles.value = []; catalogDocuments.value = []; recycledDocuments.value = []; loadingFiles.value = false
+}
+window.addEventListener('pdm-authorization-changed', clearReadScope)
+watch([readScope, selectedFolderId], ([scope], [previous]) => {
+  const sameScope = scope === previous
+  if (!sameScope) clearReadScope()
+  // 受控目录仅显示图档。树上的普通文件计数沿用本次项目读取，进入文件目录或显式刷新时重新核对。
+  void loadFiles(sameScope && documentFolder.value && fileIndexReady)
+}, { immediate: true })
 watch([selectedFolderId, includeDeleted, kindFilter, query], () => { selectedDocumentIds.value = []; selectedFileIds.value = [] })
-watch(() => [props.projectId, props.token, props.documents], () => {
-  countsRequest++; documentCounts.value = null; legacyCatalog = undefined; countsRead = undefined; void loadFiles()
-})
-onBeforeUnmount(() => { filesRequest++; countsRequest++; uploadController?.abort(); rejectMoveTarget?.('cancel'); clearMediaPreview() })
+onBeforeUnmount(() => { window.removeEventListener('pdm-authorization-changed', clearReadScope); filesRequest++; countsRequest++; uploadController?.abort(); rejectMoveTarget?.('cancel'); clearMediaPreview() })
 watch([() => props.requestedArchive, visibleFolders], ([archive, folders]) => {
   if (!archive || archive.projectId !== props.projectId || !folders.some(folder => folder.id === archive.folderId)) return
   emit('archiveLocated')
@@ -171,6 +202,13 @@ watch([() => props.requestedArchive, visibleFolders], ([archive, folders]) => {
 }, { immediate: true, flush: 'post' })
 
 function hasAccess(folder: ProjectFolder | undefined, mask: number) { return Boolean(folder && (folder.effectiveAccess & mask) === mask) }
+function canOperateFiles(action: keyof typeof fileOperationAccess) {
+  const permissions = props.projectPermissions
+  const generalAction = action === 'download' ? 'download' : 'write'
+  return hasAccess(selectedFolder.value, fileOperationAccess[action]) && (permissions
+    ? permissions.includes(`project.content.${generalAction}`) && permissions.includes(`project.file.${action}`)
+    : projectAccess[generalAction].value)
+}
 function selectFolder(folder: ProjectFolder) { selectedFolderId.value = folder.id; query.value = ''; archivedFormFileId.value = '' }
 
 async function locateArchivedForm(folderId: string, fileId: string) {
@@ -205,7 +243,7 @@ function clearMediaPreview() {
   mediaPreviewLoading.value = false
 }
 async function openMediaPreview(file: ProjectFile) {
-  if (!canPreview(file)) return
+  if (!canPreview(file) || !canOperateFiles('download')) return
   clearMediaPreview()
   const current = previewGeneration
   mediaPreviewFile.value = file
@@ -220,18 +258,19 @@ async function openMediaPreview(file: ProjectFile) {
   finally { if (current === previewGeneration) mediaPreviewLoading.value = false }
 }
 
-async function loadFiles() {
+async function loadFiles(reuseFileIndex = false) {
   const run = ++filesRequest, projectId = props.projectId, token = props.token, folderId = selectedFolderId.value
-  if (!projectId || !folderId) { projectFiles.value = []; catalogDocuments.value = []; recycledDocuments.value = []; return }
+  if (!projectId || !folderId) { loadingFiles.value = false; fileIndexReady = false; projectFiles.value = []; catalogDocuments.value = []; recycledDocuments.value = []; return }
+  if (!reuseFileIndex) fileIndexReady = false
   loadingFiles.value = true
   try {
     const [files, documents, recycled] = await Promise.all([
-      listProjectFiles(projectId, undefined, includeDeleted.value, token),
+      reuseFileIndex ? projectFiles.value : canReadProjectFiles.value ? listProjectFiles(projectId, undefined, includeDeleted.value, token) : [],
       loadFolderDocuments(projectId, folderId, token),
-      props.canRecycleDocuments && includeDeleted.value ? listControlledDocumentRecycleBin(projectId, token) : Promise.resolve([]),
+      documentFolder.value && props.canRecycleDocuments && includeDeleted.value ? listControlledDocumentRecycleBin(projectId, token) : [],
     ])
     if (run !== filesRequest || projectId !== props.projectId || token !== props.token) return
-    projectFiles.value = files; catalogDocuments.value = documents; recycledDocuments.value = recycled
+    projectFiles.value = files; fileIndexReady = true; catalogDocuments.value = documents; recycledDocuments.value = recycled
   }
   catch (error) { if (run === filesRequest) ElMessage.error(error instanceof Error ? error.message : '项目文件加载失败') }
   finally { if (run === filesRequest) loadingFiles.value = false }
@@ -240,7 +279,8 @@ async function loadFiles() {
 async function loadFolderDocuments(projectId: string, folderId: string, token: string) {
   if (!projectAccess.canViewTab('documents')) return []
   const generation = countsRequest
-  if (documentCounts.value === null) {
+  const freshIndex = documentCounts.value === null
+  if (freshIndex) {
     const pending = countsRead ?? readFolderDocumentIndex(projectId, token).then(index => {
       if (generation !== countsRequest || projectId !== props.projectId || token !== props.token) return
       documentCounts.value = index.documentCounts; legacyCatalog = index.legacyDocuments
@@ -249,32 +289,16 @@ async function loadFolderDocuments(projectId: string, folderId: string, token: s
     try { await pending } finally { if (countsRead === pending) countsRead = undefined }
   }
   if (generation !== countsRequest || projectId !== props.projectId || token !== props.token || folderId !== selectedFolderId.value) return []
+  if (!documentFolder.value || (freshIndex && !documentCounts.value?.[folderId])) return []
   return legacyCatalog ?? readFolderDocuments(projectId, folderId, token)
 }
 
-function chooseFiles() { uploadInput.value?.click() }
-function normalizedFileName(fileName: string) { return fileName.trim().toLocaleLowerCase('zh-CN') }
-function dateTimeSuffix(now = new Date()) {
-  const part = (value: number) => String(value).padStart(2, '0')
-  return `${now.getFullYear()}${part(now.getMonth() + 1)}${part(now.getDate())}-${part(now.getHours())}${part(now.getMinutes())}${part(now.getSeconds())}`
-}
-function fileWithDateSuffix(file: File, usedNames: Set<string>) {
-  const extensionIndex = file.name.lastIndexOf('.')
-  const baseName = extensionIndex > 0 ? file.name.slice(0, extensionIndex) : file.name
-  const extension = extensionIndex > 0 ? file.name.slice(extensionIndex) : ''
-  const suffix = dateTimeSuffix()
-  let sequence = 1
-  let fileName = `${baseName}_${suffix}${extension}`
-  while (usedNames.has(normalizedFileName(fileName))) {
-    sequence += 1
-    fileName = `${baseName}_${suffix}-${sequence}${extension}`
-  }
-  return new globalThis.File([file], fileName, { type: file.type, lastModified: file.lastModified })
-}
+function chooseFiles() { if (canOperateFiles('upload')) uploadInput.value?.click() }
 async function handleFiles(event: Event) {
   const input = event.target as HTMLInputElement
   const selected = [...(input.files ?? [])]
   input.value = ''
+  if (!canOperateFiles('upload')) return
   const usedNames = new Set(projectFiles.value
     .filter(item => !item.deletedAt && item.folderId === selectedFolderId.value)
     .map(item => normalizedFileName(item.fileName)))
@@ -374,6 +398,7 @@ function cancelFileDescriptionEdit() {
 }
 async function saveFileDescription(file: ProjectFile) {
   if (editingFileDescriptionId.value !== file.id || savingFileDescriptionId.value) return
+  if (!canOperateFiles('description')) { cancelFileDescriptionEdit(); return }
   const description = fileDescriptionDraft.value.trim()
   if (description === (file.description ?? '').trim()) { cancelFileDescriptionEdit(); return }
   if (description.length > 500) { ElMessage.error('说明不能超过500个字符'); return }
@@ -499,7 +524,7 @@ async function confirmBatchRecycle() {
   } catch (error) { ElMessage.error(error instanceof Error ? error.message : '批量删除失败') }
   finally { recycleLoading.value = false }
 }
-async function download(file: ProjectFile, versionId?: string, preview = false) { try { await downloadProjectFile(props.projectId, file, props.token, versionId, preview) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '文件读取失败') } }
+async function download(file: ProjectFile, versionId?: string, preview = false) { if (!canOperateFiles('download')) return; try { await downloadProjectFile(props.projectId, file, props.token, versionId, preview) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '文件读取失败') } }
 async function openVersions(file: ProjectFile) { try { versionFile.value = file; versions.value = await listProjectFileVersions(props.projectId, file.id, props.token); versionOpen.value = true } catch (error) { ElMessage.error(error instanceof Error ? error.message : '版本历史加载失败') } }
 
 function openPermissions() { if (!selectedFolder.value) return; permissionRows.value = selectedFolder.value.permissions.map(item => ({ ...item })); permissionOpen.value = true }
@@ -510,8 +535,8 @@ async function savePermissions() { if (!selectedFolder.value) return; try { awai
 </script>
 
 <template>
-  <section class="pdm-file-library" aria-label="项目文件夹">
-    <aside class="pdm-panel pdm-folder-pane">
+  <section class="pdm-file-library" aria-label="项目文件夹" :aria-busy="loadingFiles">
+    <aside class="pdm-panel pdm-folder-pane" data-pdm-native-scroll>
       <el-tree :data="treeData" node-key="id" :current-node-key="selectedFolderId" :default-expanded-keys="expandedFolderKeys" :auto-expand-parent="false" highlight-current @node-click="selectFolder" @node-expand="expandFolder" @node-collapse="collapseFolder">
         <template #default="{ data }"><span class="pdm-folder-node"><span class="pdm-folder-node__icon" :class="{ 'is-populated': folderCount(data.id) > 0 }"><Folder :size="15" /></span><span>{{ data.name }}</span><small v-if="folderCount(data.id)">{{ folderCount(data.id) }}</small></span></template>
       </el-tree>
@@ -523,9 +548,9 @@ async function savePermissions() { if (!selectedFolder.value) return; try { awai
           <ProjectFileForms v-if="formPermissions?.length" :project-id="projectId" :token="token" :permissions="formPermissions" @archived="locateArchivedForm" />
           <button v-if="documentFolder && canRecycleDocuments" type="button" class="pdm-secondary-action" :disabled="pending || recycleLoading" @click="archiveRecycleOpen = true">按存档批次回收 / 恢复</button>
           <button v-if="documentFolder && canRecycleDocuments" type="button" class="pdm-danger-action" :disabled="recycleLoading || selectedDocumentIds.length === 0" @click="openBatchRecycle"><Trash2 :size="15" />批量移入回收站（{{ selectedDocumentIds.length }}）</button>
-          <button v-if="businessFolder && hasAccess(selectedFolder, 4)" type="button" class="pdm-primary-action" :disabled="Boolean(uploadingName)" @click="chooseFiles"><Upload :size="15" />上传文件</button>
-          <button v-if="businessFolder && hasAccess(selectedFolder, 8)" type="button" class="pdm-secondary-action" @click="newFolder"><FolderPlus :size="15" />新建文件夹</button>
-          <el-dropdown v-if="businessFolder && !selectedFolder.isSystem && hasAccess(selectedFolder, 8)"><button type="button" class="pdm-secondary-action">文件夹操作</button><template #dropdown><el-dropdown-menu><el-dropdown-item @click="renameFolderEntry">重命名</el-dropdown-item><el-dropdown-item @click="moveFolderEntry">移动</el-dropdown-item><el-dropdown-item v-if="hasAccess(selectedFolder, 16)" divided @click="removeFolder">删除空文件夹</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+          <button v-if="businessFolder && canOperateFiles('upload')" type="button" class="pdm-primary-action" :disabled="Boolean(uploadingName)" @click="chooseFiles"><Upload :size="15" />上传文件</button>
+          <button v-if="businessFolder && canOperateFiles('create')" type="button" class="pdm-secondary-action" @click="newFolder"><FolderPlus :size="15" />新建文件夹</button>
+          <el-dropdown v-if="businessFolder && !selectedFolder.isSystem && (canOperateFiles('edit') || canOperateFiles('move') || canOperateFiles('delete'))"><button type="button" class="pdm-secondary-action">文件夹操作</button><template #dropdown><el-dropdown-menu><el-dropdown-item v-if="canOperateFiles('edit')" @click="renameFolderEntry">重命名</el-dropdown-item><el-dropdown-item v-if="canOperateFiles('move')" @click="moveFolderEntry">移动</el-dropdown-item><el-dropdown-item v-if="canOperateFiles('delete')" divided @click="removeFolder">删除空文件夹</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
           <button v-if="administrator" type="button" class="pdm-secondary-action" @click="openPermissions"><ShieldCheck :size="15" />目录权限</button>
           <input ref="uploadInput" type="file" multiple hidden @change="handleFiles">
         </div>
@@ -533,7 +558,7 @@ async function savePermissions() { if (!selectedFolder.value) return; try { awai
       <div v-if="uploadingName" class="pdm-upload-strip"><span>正在上传 {{ uploadingName }}</span><el-progress :percentage="uploadProgress" /><button type="button" class="pdm-icon-action" aria-label="取消上传" @click="cancelUpload"><X :size="15" /></button></div>
       <div class="pdm-file-filters">
         <div v-if="documentFolder" class="pdm-document-filters" role="tablist" aria-label="项目图档类型筛选"><button type="button" role="tab" :aria-selected="kindFilter === 'all'" @click="kindFilter = 'all'">全部<small>{{ folderDocuments.length }}</small></button><button type="button" role="tab" :aria-selected="kindFilter === 'model'" @click="kindFilter = 'model'">3D结构<small>{{ modelDocumentCount }}</small></button><button type="button" role="tab" :aria-selected="kindFilter === 'drawing'" @click="kindFilter = 'drawing'">2D图纸<small>{{ drawingDocumentCount }}</small></button></div>
-        <div v-if="fileFolder && selectedFiles.length" class="pdm-file-batch-actions"><span>已选 {{ selectedFiles.length }} 项</span><button v-if="hasAccess(selectedFolder, 2)" type="button" class="pdm-secondary-action" :disabled="fileBatchLoading" @click="downloadSelectedFiles"><Download :size="15" />批量下载</button><button v-if="businessFolder && hasAccess(selectedFolder, 8)" type="button" class="pdm-secondary-action" :disabled="fileBatchLoading" @click="moveSelectedFiles"><Folder :size="15" />批量移动</button><button v-if="businessFolder && hasAccess(selectedFolder, 16)" type="button" class="pdm-danger-action" :disabled="fileBatchLoading" @click="removeSelectedFiles"><Trash2 :size="15" />批量删除</button></div>
+        <div v-if="fileFolder && selectedFiles.length" class="pdm-file-batch-actions"><span>已选 {{ selectedFiles.length }} 项</span><button v-if="canOperateFiles('download')" type="button" class="pdm-secondary-action" :disabled="fileBatchLoading" @click="downloadSelectedFiles"><Download :size="15" />批量下载</button><button v-if="businessFolder && canOperateFiles('relocate')" type="button" class="pdm-secondary-action" :disabled="fileBatchLoading" @click="moveSelectedFiles"><Folder :size="15" />批量移动</button><button v-if="businessFolder && canOperateFiles('recycle')" type="button" class="pdm-danger-action" :disabled="fileBatchLoading" @click="removeSelectedFiles"><Trash2 :size="15" />批量删除</button></div>
         <el-checkbox v-if="(businessFolder && hasAccess(selectedFolder, 16)) || (documentFolder && canRecycleDocuments)" v-model="includeDeleted">显示回收站</el-checkbox>
         <label class="pdm-inline-search"><SearchField><input v-model="query" type="search" aria-label="搜索项目文件" :placeholder="businessFolder ? '搜索文件名或上传人' : releaseFolder ? '搜索发布成品文件名' : '搜索图号、名称或文件名'"></SearchField></label>
       </div>
@@ -541,14 +566,14 @@ async function savePermissions() { if (!selectedFolder.value) return; try { awai
         <header><span>名称</span><span>类型</span><span>包含</span></header>
         <button v-for="folder in displayedChildFolders" :key="folder.id" type="button" class="pdm-folder-child" :aria-label="`进入文件夹 ${folder.name}`" @click="selectFolder(folder)"><span><Folder :size="17" />{{ folder.name }}</span><small>文件夹</small><small>{{ folderCount(folder.id) ? `${folderCount(folder.id)} 个项目` : '空文件夹' }}</small></button>
       </section>
-      <div v-if="fileFolder && displayedFiles.length" v-loading="loadingFiles" class="pdm-file-table-wrap">
+      <div v-if="fileFolder && canReadProjectFiles && displayedFiles.length" v-loading="loadingFiles" class="pdm-file-table-wrap">
         <table class="pdm-file-detail-table pdm-folder-file-list" aria-label="项目资料文件"><colgroup><col class="pdm-file-column-select"><col class="pdm-project-file-column-name"><col class="pdm-project-file-column-description"><col class="pdm-project-file-column-version"><col class="pdm-project-file-column-size"><col class="pdm-project-file-column-uploader"><col class="pdm-project-file-column-updated"><col class="pdm-project-file-column-actions"></colgroup><thead><tr><th><input type="checkbox" aria-label="选择当前列表全部项目文件" :checked="allDisplayedFilesSelected" :disabled="selectableFiles.length === 0" @change="toggleDisplayedFiles(($event.target as HTMLInputElement).checked)"></th><th>文件名</th><th>说明</th><th>版本</th><th>大小</th><th>上传人</th><th>更新时间</th><th>操作</th></tr></thead><tbody><tr v-for="item in displayedFiles" :key="item.id" :data-project-file-id="item.id" :class="{ 'is-deleted': item.deletedAt, 'is-form-archived': item.id === archivedFormFileId }">
-          <td><input v-if="!item.deletedAt" type="checkbox" :aria-label="`选择 ${item.fileName}`" :checked="selectedFileIds.includes(item.id)" @change="toggleFile(item.id, ($event.target as HTMLInputElement).checked)"></td><td><button v-if="!item.deletedAt && canPreview(item) && hasAccess(selectedFolder, 2)" type="button" class="pdm-file-name pdm-file-name--preview" :title="`${mediaKind(item) ? '预览播放' : '预览'} ${item.fileName}`" @click="openMediaPreview(item)"><File :size="15" />{{ item.fileName }}</button><span v-else class="pdm-file-name" :title="item.fileName"><File :size="15" />{{ item.fileName }}</span><small v-if="item.deletedAt" class="pdm-deleted-badge">回收站</small></td><td><input v-if="editingFileDescriptionId === item.id" v-model="fileDescriptionDraft" class="pdm-file-description-input" :aria-label="`编辑 ${item.fileName} 的说明`" maxlength="500" placeholder="请输入说明" :disabled="savingFileDescriptionId === item.id" @keydown.enter.prevent="saveFileDescription(item)" @keydown.esc.prevent="cancelFileDescriptionEdit" @blur="saveFileDescription(item)"><button v-else-if="businessFolder && !item.deletedAt && hasAccess(selectedFolder, 8)" type="button" class="pdm-file-description" :aria-label="`编辑 ${item.fileName} 的说明`" :title="item.description || '点击填写说明'" @click="editFileDescription(item)">{{ item.description || '点击填写说明' }}</button><span v-else class="pdm-file-description" :title="item.description || ''">{{ item.description || '—' }}</span></td><td>V{{ item.currentVersion?.versionNumber ?? 0 }}</td><td>{{ formatSize(item.currentVersion?.fileLength) }}</td><td><PersonName :name="displayUserName(item.currentVersion?.uploadedBy)" /></td><td>{{ new Date(item.updatedAt).toLocaleString() }}</td>
-          <td><div class="pdm-row-actions"><button v-if="!item.deletedAt && canPreview(item) && hasAccess(selectedFolder, 2)" type="button" :title="mediaKind(item) ? '预览播放' : '预览'" @click="openMediaPreview(item)"><Eye :size="14" /></button><button v-if="!item.deletedAt && hasAccess(selectedFolder, 2)" type="button" title="下载" @click="download(item)"><Download :size="14" /></button><button v-if="!item.deletedAt && hasAccess(selectedFolder, 1)" type="button" title="版本历史" @click="openVersions(item)"><History :size="14" /></button><button v-if="!item.deletedAt && hasAccess(selectedFolder, 8)" type="button" title="重命名" @click="renameFileEntry(item)"><Pencil :size="14" /></button><button v-if="!item.deletedAt && hasAccess(selectedFolder, 8)" type="button" title="移动" @click="moveFileEntry(item)"><Folder :size="14" /></button><button v-if="!item.deletedAt && hasAccess(selectedFolder, 16)" type="button" title="删除" @click="removeFile(item)"><Trash2 :size="14" /></button><button v-if="item.deletedAt && hasAccess(selectedFolder, 16)" type="button" title="恢复" @click="restoreFile(item)"><RotateCcw :size="14" /></button></div></td>
+          <td><input v-if="!item.deletedAt" type="checkbox" :aria-label="`选择 ${item.fileName}`" :checked="selectedFileIds.includes(item.id)" @change="toggleFile(item.id, ($event.target as HTMLInputElement).checked)"></td><td><button v-if="!item.deletedAt && canPreview(item) && canOperateFiles('download')" type="button" class="pdm-file-name pdm-file-name--preview" :title="`${mediaKind(item) ? '预览播放' : '预览'} ${item.fileName}`" @click="openMediaPreview(item)"><File :size="15" />{{ item.fileName }}</button><span v-else class="pdm-file-name" :title="item.fileName"><File :size="15" />{{ item.fileName }}</span><small v-if="item.deletedAt" class="pdm-deleted-badge">回收站</small></td><td><input v-if="editingFileDescriptionId === item.id" v-model="fileDescriptionDraft" class="pdm-file-description-input" :aria-label="`编辑 ${item.fileName} 的说明`" maxlength="500" placeholder="请输入说明" :disabled="savingFileDescriptionId === item.id" @keydown.enter.prevent="saveFileDescription(item)" @keydown.esc.prevent="cancelFileDescriptionEdit" @blur="saveFileDescription(item)"><button v-else-if="businessFolder && !item.deletedAt && canOperateFiles('description')" type="button" class="pdm-file-description" :aria-label="`编辑 ${item.fileName} 的说明`" :title="item.description || '点击填写说明'" @click="editFileDescription(item)">{{ item.description || '点击填写说明' }}</button><span v-else class="pdm-file-description" :title="item.description || ''">{{ item.description || '—' }}</span></td><td>V{{ item.currentVersion?.versionNumber ?? 0 }}</td><td>{{ formatSize(item.currentVersion?.fileLength) }}</td><td><PersonName :name="displayUserName(item.currentVersion?.uploadedBy)" /></td><td>{{ new Date(item.updatedAt).toLocaleString() }}</td>
+          <td><div class="pdm-row-actions"><button v-if="!item.deletedAt && canPreview(item) && canOperateFiles('download')" type="button" :title="mediaKind(item) ? '预览播放' : '预览'" @click="openMediaPreview(item)"><Eye :size="14" /></button><button v-if="!item.deletedAt && canOperateFiles('download')" type="button" title="下载" @click="download(item)"><Download :size="14" /></button><button v-if="!item.deletedAt && hasAccess(selectedFolder, 1)" type="button" title="版本历史" @click="openVersions(item)"><History :size="14" /></button><button v-if="!item.deletedAt && canOperateFiles('rename')" type="button" title="重命名" @click="renameFileEntry(item)"><Pencil :size="14" /></button><button v-if="!item.deletedAt && canOperateFiles('relocate')" type="button" title="移动" @click="moveFileEntry(item)"><Folder :size="14" /></button><button v-if="!item.deletedAt && canOperateFiles('recycle')" type="button" title="删除" @click="removeFile(item)"><Trash2 :size="14" /></button><button v-if="item.deletedAt && canOperateFiles('restore')" type="button" title="恢复" @click="restoreFile(item)"><RotateCcw :size="14" /></button></div></td>
         </tr></tbody></table>
       </div>
       <div v-else-if="documentFolder && displayedDocuments.length" class="pdm-file-table-wrap"><table class="pdm-file-detail-table pdm-folder-file-list" aria-label="受控图档"><colgroup><col class="pdm-file-column-select"><col class="pdm-file-column-number"><col class="pdm-file-column-name"><col class="pdm-file-column-kind"><col class="pdm-file-column-revision"><col class="pdm-file-column-state"><col class="pdm-file-column-editor"><col class="pdm-file-column-updated"><col v-if="canRecycleDocuments" class="pdm-file-column-actions"></colgroup><thead><tr><th><input type="checkbox" aria-label="选择当前列表全部受控图档" :checked="allDisplayedDocumentsSelected" :disabled="selectableDocuments.length === 0" @change="toggleDisplayedDocuments(($event.target as HTMLInputElement).checked)"></th><th>图号</th><th>名称</th><th>类型</th><th>版本</th><th>状态</th><th>编辑人</th><th>更新时间</th><th v-if="canRecycleDocuments">操作</th></tr></thead><tbody><tr v-for="document in displayedDocuments" :key="document.id" :class="{ 'is-deleted': document.deletedAt }"><td><input v-if="!document.deletedAt" type="checkbox" :aria-label="`选择 ${document.drawingNumber}`" :checked="selectedDocumentIds.includes(document.id)" @change="toggleDocument(document.id, ($event.target as HTMLInputElement).checked)"></td><td><span class="pdm-file-name"><File :size="15" />{{ document.drawingNumber }}</span><small v-if="document.deletedAt" class="pdm-deleted-badge">回收站</small></td><td>{{ document.name }}</td><td>{{ kindLabel(document.kind) }}</td><td>{{ document.revision }}</td><td>{{ document.deletedAt ? '待清理' : stateLabel(document.state) }}</td><td>{{ document.deletedAt ? displayUserName(document.deletedBy) : displayUserName(document.checkedOutBy) }}</td><td>{{ document.updatedAt ? new Date(document.updatedAt).toLocaleString() : '—' }}</td><td v-if="canRecycleDocuments"><div class="pdm-row-actions"><button v-if="!document.deletedAt" type="button" :title="stateLabel(document.state) === '已发布' ? '已发布图档仅允许作废' : '删除前检查'" :disabled="recycleLoading" @click="prepareDocumentRecycle(document)"><Trash2 :size="14" /></button><button v-else type="button" title="恢复" :disabled="recycleLoading" @click="restoreDocument(document)"><RotateCcw :size="14" /></button></div></td></tr></tbody></table></div>
-      <div v-else-if="!displayedChildFolders.length" class="pdm-folder-empty" v-loading="loadingFiles"><FolderCog :size="34" /><strong>{{ query ? '没有匹配的文件或文件夹' : includeDeleted ? '此目录及回收站暂无文件' : '此目录暂无文件' }}</strong><span v-if="businessFolder && hasAccess(selectedFolder, 4)">可上传项目资料，或在此目录下新建子文件夹。</span><span v-else-if="businessFolder">当前账号可查看该目录，但没有上传权限。</span><span v-else-if="releaseFolder">本发布范围还没有发布成品，发布流程完成后会自动汇总到这里。</span><span v-else>受控图档由SolidWorks存档，发布文件由审批发布流程生成。</span></div>
+      <div v-else-if="!displayedChildFolders.length" class="pdm-folder-empty" v-loading="loadingFiles"><FolderCog :size="34" /><strong>{{ query ? '没有匹配的文件或文件夹' : includeDeleted ? '此目录及回收站暂无文件' : '此目录暂无文件' }}</strong><span v-if="businessFolder && canOperateFiles('upload')">可上传项目资料，或在此目录下新建子文件夹。</span><span v-else-if="businessFolder">当前账号可查看该目录，但没有上传权限。</span><span v-else-if="releaseFolder">本发布范围还没有发布成品，发布流程完成后会自动汇总到这里。</span><span v-else>受控图档由SolidWorks存档，发布文件由审批发布流程生成。</span></div>
     </section>
   </section>
   <el-dialog v-model="mediaPreviewOpen" :title="mediaPreviewFile?.fileName || '文件预览'" width="min(1440px, calc(100vw - 24px))" class="pdm-media-preview-dialog" append-to-body destroy-on-close @close="clearMediaPreview">
@@ -566,7 +591,7 @@ async function savePermissions() { if (!selectedFolder.value) return; try { awai
     </el-tree>
     <template #footer><button type="button" class="pdm-secondary-action" @click="moveTargetOpen=false">取消</button><button type="button" class="pdm-primary-action" :disabled="!moveTargetId" @click="confirmMoveTarget">确定</button></template>
   </el-dialog>
-  <el-dialog v-model="versionOpen" :title="`版本历史 · ${versionFile?.fileName ?? ''}`" width="720px"><el-table :data="versions"><el-table-column prop="versionNumber" label="版本" width="80"><template #default="scope">V{{ scope.row.versionNumber }}</template></el-table-column><el-table-column prop="fileName" label="原始文件名" /><el-table-column label="大小" width="100"><template #default="scope">{{ formatSize(scope.row.fileLength) }}</template></el-table-column><el-table-column label="上传人" width="100"><template #default="scope"><PersonName :name="displayUserName(scope.row.uploadedBy)" /></template></el-table-column><el-table-column label="上传时间" width="170"><template #default="scope">{{ new Date(scope.row.uploadedAt).toLocaleString() }}</template></el-table-column><el-table-column label="操作" width="70"><template #default="scope"><button class="pdm-icon-action" type="button" title="下载该版本" @click="versionFile && download(versionFile, scope.row.id)"><Download :size="14" /></button></template></el-table-column></el-table></el-dialog>
+  <el-dialog v-model="versionOpen" :title="`版本历史 · ${versionFile?.fileName ?? ''}`" width="720px"><el-table :data="versions"><el-table-column prop="versionNumber" label="版本" width="80"><template #default="scope">V{{ scope.row.versionNumber }}</template></el-table-column><el-table-column prop="fileName" label="原始文件名" /><el-table-column label="大小" width="100"><template #default="scope">{{ formatSize(scope.row.fileLength) }}</template></el-table-column><el-table-column label="上传人" width="100"><template #default="scope"><PersonName :name="displayUserName(scope.row.uploadedBy)" /></template></el-table-column><el-table-column label="上传时间" width="170"><template #default="scope">{{ new Date(scope.row.uploadedAt).toLocaleString() }}</template></el-table-column><el-table-column label="操作" width="70"><template #default="scope"><button v-if="canOperateFiles('download')" class="pdm-icon-action" type="button" title="下载该版本" @click="versionFile && download(versionFile, scope.row.id)"><Download :size="14" /></button></template></el-table-column></el-table></el-dialog>
   <ArchiveRecycleDialog v-if="canRecycleDocuments" v-model:open="archiveRecycleOpen" :project-id="projectId" :token="token" :on-reload="async () => { await onReload(); await loadFiles() }" />
   <el-dialog v-model="recycleOpen" title="删除受控图档" width="620px" class="pdm-document-recycle-dialog">
     <template v-if="recycleReadiness">

@@ -1,10 +1,11 @@
+import { readPlmStorage } from './plmStorage'
 import { inject, ref, watch, type InjectionKey, type Ref } from 'vue'
 
 export const pagePreferenceScopeKey: InjectionKey<Readonly<Ref<string>>> = Symbol('page-preference-scope')
 
 export function readPagePreference(key: string): string | null {
   for (const storage of [() => window.sessionStorage, () => window.localStorage]) {
-    try { const value = storage().getItem(key); if (value !== null) return value } catch { /* 尝试下一种可用存储。 */ }
+    try { const value = readPlmStorage(storage(), key); if (value !== null) return value } catch { /* 尝试下一种可用存储。 */ }
   }
   return null
 }
@@ -19,7 +20,7 @@ export function rememberedTab<T extends string>(name: string, initial: T, allowe
   const value = ref(initial) as Ref<T>
   const scope = inject(pagePreferenceScopeKey, undefined)
   if (!scope) return value
-  const key = () => `upton-pdm-page-tab:v1:${scope.value}:${name}`
+  const key = () => `upton-plm-page-tab:v1:${scope.value}:${name}`
   watch(scope, () => {
     let saved: string | null = null
     saved = readPagePreference(key())

@@ -118,13 +118,14 @@ internal sealed partial class BatchOperationDialog : Form
         AutoSize = false,
         Dock = DockStyle.Fill
     };
+    private static readonly Size ArchiveActionSize = new Size(80, 28);
+    private const int ArchiveInputWidth = 120;
     private readonly Button execute = new Button { Text = "确认存档", DialogResult = DialogResult.OK };
     private readonly Button recheck = new Button { Text = "重新检查", DialogResult = DialogResult.None };
     private readonly Button operationCancel = new Button { Text = "取消存档", DialogResult = DialogResult.Cancel };
     private readonly Button selectChanged = new Button { Text = "勾选变更项" };
-    private readonly Button showCheckedOnly = new Button { Text = "仅显示勾选" };
-    private readonly Button showUncheckedOnly = new Button { Text = "仅显示未勾选" };
-    public string AdditionalDrawingFolder { get; private set; }
+    private readonly Button showCheckedOnly = new Button { Text = "显示勾选" };
+    private readonly Button showUncheckedOnly = new Button { Text = "显示未选" };
     private bool showCheckedOnlyActive;
     private bool showUncheckedOnlyActive;
     private bool SelectionFilterActive => showCheckedOnlyActive || showUncheckedOnlyActive;
@@ -296,7 +297,7 @@ internal sealed partial class BatchOperationDialog : Form
         operationPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8));
         operationPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         operationPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 8));
-        operationPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
+        operationPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ArchiveInputWidth));
         acquire.Anchor = AnchorStyles.Left;
         acquire.Margin = Padding.Empty;
         checkIn.Anchor = AnchorStyles.Left;
@@ -360,7 +361,7 @@ internal sealed partial class BatchOperationDialog : Form
         standardLibrary.CheckedChanged += (_, _) => UpdateDisposition();
         UpdateDisposition();
 
-        var standardButtonSize = new Size(80, 28);
+        var standardButtonSize = ArchiveActionSize;
         var selectionButtons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -369,17 +370,6 @@ internal sealed partial class BatchOperationDialog : Form
         };
         var selectAll = new Button { Text = "全选", AutoSize = false, Size = standardButtonSize };
         var clear = new Button { Text = "清除", AutoSize = false, Size = standardButtonSize };
-        var supplement = new Button { Text = "补充工程图", AutoSize = false, Size = standardButtonSize };
-        supplement.Click += (_, _) =>
-        {
-            using (var picker = new FolderBrowserDialog { Description = "选择工程图目录，系统将按实际模型引用补充关联工程图。" })
-            {
-                if (picker.ShowDialog(this) != DialogResult.OK) return;
-                AdditionalDrawingFolder = picker.SelectedPath;
-                DialogResult = DialogResult.Retry;
-                Close();
-            }
-        };
         var cancel = operationCancel;
         cancel.AutoSize = recheck.AutoSize = false;
         cancel.Size = recheck.Size = standardButtonSize;
@@ -392,11 +382,10 @@ internal sealed partial class BatchOperationDialog : Form
         showCheckedOnly.Size = standardButtonSize;
         showCheckedOnly.Anchor = AnchorStyles.Right;
         showUncheckedOnly.AutoSize = false;
-        showUncheckedOnly.Size = new Size(92, standardButtonSize.Height);
+        showUncheckedOnly.Size = standardButtonSize;
         selectAll.Margin = new Padding(0, 0, 6, 0);
         clear.Margin = new Padding(0, 0, 6, 0);
         selectChanged.Margin = new Padding(0, 0, 6, 0);
-        supplement.Margin = Padding.Empty;
         showUncheckedOnly.Margin = Padding.Empty;
         cancel.Margin = new Padding(0, 0, 6, 0);
         execute.Margin = Padding.Empty;
@@ -407,14 +396,14 @@ internal sealed partial class BatchOperationDialog : Form
         showCheckedOnly.Click += (_, _) => ToggleShowCheckedOnly();
         showUncheckedOnly.Click += (_, _) => ToggleShowUncheckedOnly();
         standardLibraryTip.SetToolTip(showUncheckedOnly, "显示未勾选图档并展开定位路径；筛选不改变勾选数量或存档范围。");
-        foreach (var button in new[] { selectAll, clear, selectChanged, supplement, showCheckedOnly, showUncheckedOnly, cancel, recheck, execute })
-            ArchiveCommandAppearance.Apply(button, button == execute ? Color.FromArgb(21, 126, 77)
-                : button == cancel ? Color.FromArgb(230, 126, 34) : (Color?)null);
-        foreach (var button in new[] { selectAll, clear, selectChanged, supplement, showCheckedOnly, cancel, recheck }) button.Margin = new Padding(0, 0, 6, 0);
+        foreach (var button in new[] { selectAll, clear, selectChanged, showCheckedOnly, showUncheckedOnly, cancel, recheck, execute })
+            ArchiveCommandAppearance.Apply(button, button == execute ? PdmTaskPaneControl.AuthenticatedUserAccentColor
+                : button == cancel ? Color.FromArgb(230, 126, 34) : (Color?)null,
+                activeForeground: button == cancel ? Color.Black : (Color?)null);
+        foreach (var button in new[] { selectAll, clear, selectChanged, showCheckedOnly, cancel, recheck }) button.Margin = new Padding(0, 0, 6, 0);
         selectionButtons.Controls.Add(selectAll);
         selectionButtons.Controls.Add(clear);
         selectionButtons.Controls.Add(selectChanged);
-        selectionButtons.Controls.Add(supplement);
         selectionButtons.Controls.Add(showCheckedOnly);
         selectionButtons.Controls.Add(showUncheckedOnly);
         standardLibrary.CheckedChanged += (_, _) =>
@@ -448,8 +437,8 @@ internal sealed partial class BatchOperationDialog : Form
             WrapContents = false,
             Margin = Padding.Empty
         };
-        actionButtons.Controls.Add(cancel);
         actionButtons.Controls.Add(recheck);
+        actionButtons.Controls.Add(cancel);
         actionButtons.Controls.Add(execute);
         var selectionBar = new ArchiveToolbar(selectionButtons, actionButtons);
         var footer = new TableLayoutPanel
@@ -876,8 +865,8 @@ internal sealed partial class BatchOperationDialog : Form
         if (!SelectionFilterActive) expandedAllFileNodes = ExpandedFileNodes();
         showCheckedOnlyActive = checkedOnly;
         showUncheckedOnlyActive = uncheckedOnly;
-        showCheckedOnly.Text = showCheckedOnlyActive ? "显示全部" : "仅显示勾选";
-        showUncheckedOnly.Text = showUncheckedOnlyActive ? "显示全部" : "仅显示未勾选";
+        showCheckedOnly.Text = showCheckedOnlyActive ? "显示全部" : "显示勾选";
+        showUncheckedOnly.Text = showUncheckedOnlyActive ? "显示全部" : "显示未选";
         showCheckedOnly.BackColor = showCheckedOnlyActive ? Color.FromArgb(220, 245, 240) : SystemColors.Control;
         showUncheckedOnly.BackColor = showUncheckedOnlyActive ? Color.FromArgb(220, 245, 240) : SystemColors.Control;
         RebuildFileTree();

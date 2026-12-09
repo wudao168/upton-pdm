@@ -40,13 +40,11 @@ public sealed partial class PdmAddin
     private BatchOperationDialog CreateBatchOperationDialog(CadTreeNode root, IReadOnlyList<BatchOperationItem> items,
         IReadOnlyList<ProjectDto> projects, Guid? projectId, string username, BatchOperationKind operation,
         IReadOnlyCollection<string> selectedPaths, IReadOnlyDictionary<string, Guid> inheritedProjects,
-        IReadOnlyDictionary<string, string> displayNames, bool canUseStandardLibrary, bool standardLibrary, int drawingType,
-        bool includePairedChanges)
+        IReadOnlyDictionary<string, string> displayNames, bool canUseStandardLibrary, bool standardLibrary, int drawingType)
     {
         var dialog = new BatchOperationDialog(root, items, projects, projectId, username, operation,
             selectedPaths, inheritedProjects, displayNames, canUseStandardLibrary, standardLibrary, drawingType);
         dialog.LoadArchiveVersionsAsync = async (node, token) => await GetNavigationLatestVersionsAsync(node.DocumentId.Value, token);
-        dialog.IncludePairedArchiveChanges = includePairedChanges;
         return dialog;
     }
 

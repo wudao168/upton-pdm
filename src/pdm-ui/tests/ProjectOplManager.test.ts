@@ -22,6 +22,27 @@ const ResizeObserverMock = globalThis.ResizeObserver
 beforeEach(() => { vi.stubGlobal('ResizeObserver', ResizeObserverMock); vi.clearAllMocks(); api.markProjectOplViewed.mockResolvedValue(undefined); api.readProjectOpl.mockResolvedValue({ rows: [{ issue, canEdit: true, canComplete: true }], people: [] }); api.saveProjectOpl.mockResolvedValue(issue); api.getProjectExportMetadata.mockResolvedValue({title:'项目资料',company:'公司',scope:'当前项目',versionLabel:'版本',version:'—',exportedAt:'2026-10-14T12:00:00+08:00',exportedBy:'管理员',fields:[]}) })
 afterEach(() => { wrapper?.unmount(); document.body.innerHTML = ''; vi.unstubAllGlobals() })
 describe('OPL drawer', () => {
+  it('新增OPL检查入口项目和实际关联子项目授权，撤销后禁止保存', async () => {
+    const permissions = ['project.tab.opl.view', 'project.opl.view', 'project.content.write']
+    const project = { id: 'p1', code: 'P700012', name: '主项目', permissionSchemaVersion: 2, effectiveProjectPermissions: permissions } as ProjectSummary
+    const child = { ...project, id: 'p2', code: 'P700012-1', name: '子项目', parentProjectId: 'p1' }
+    api.readProjectOpl.mockResolvedValue({ rows: [], people: [], subprojects: [child] })
+    await setup(project)
+    expect(wrapper.findAll('button').some(button => button.text() === '新增问题')).toBe(false)
+    const createPermissions = [...permissions, 'project.opl.create']
+    await wrapper.setProps({ project: { ...project, effectiveProjectPermissions: createPermissions }, projects: [child] })
+    await click('新增问题', wrapper.element)
+    const related = wrapper.findAllComponents({ name: 'ElSelect' }).find(select => select.props('ariaLabel') === '关联子项目')!
+    related.vm.$emit('update:modelValue', child.id)
+    await flushPromises()
+    const save = () => Array.from(document.body.querySelectorAll('button')).find(button => button.textContent?.trim() === '保存问题')!
+    expect(save().disabled).toBe(true)
+    await wrapper.setProps({ projects: [{ ...child, effectiveProjectPermissions: createPermissions }] })
+    expect(save().disabled).toBe(false)
+    await wrapper.setProps({ project })
+    expect(save().disabled).toBe(true)
+    expect(api.saveProjectOpl).not.toHaveBeenCalled()
+  })
   it.each(['board', 'row', 'view'] as const)('opens %s directly in edit mode with the same saved values and version', async entry => {
     await setup(undefined, entry === 'board' ? 'board' : 'list')
     if (entry === 'board') await wrapper.get('[data-issue-id="i1"] .opl-board-card__open').trigger('click')
@@ -95,6 +116,8 @@ describe('OPL drawer', () => {
     expect(wrapper.find('tbody').text()).toContain('2026-10-19')
     await click('查看')
     const history = document.body.querySelector('[aria-label="关联发布记录"]')!
+    const attachments = document.body.querySelector('.opl-drawer .opl-upload')!
+    expect(attachments.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(history.textContent).toContain('2 次')
     expect([...history.querySelectorAll('tbody tr')].map(row => row.textContent)).toEqual([
       'RP-NEW非标件82026-10-19', 'RP-OLD标准件02026-10-18',
@@ -103,15 +126,16 @@ describe('OPL drawer', () => {
     expect(wrapper.emitted('openRelease')).toEqual([['p1', 'old']])
     expect(api.completeProjectOpl).not.toHaveBeenCalled()
   })
-  it('lets the user send an update or completion to the group and displays delivery failures without losing the save', async () => {
-    api.saveProjectOpl.mockResolvedValue({ ...issue, notification: { sent: false, message: '群通知未发送。问题已保存，无需重复提交。' } })
+  it.each(['群通知未发送。问题已保存，无需重复提交。', '群通知尚未配置，问题已保存。'])(
+    'requests group notification automatically and retains a successful save with the result %s', async notificationMessage => {
+    api.saveProjectOpl.mockResolvedValue({ ...issue, notification: { sent: false, message: notificationMessage } })
     api.completeProjectOpl.mockResolvedValue({ ...issue, status: '已完成', notification: { sent: true, message: '群通知已发送。' } })
     await setup(); await click('编辑')
-    const checkbox = Array.from(document.body.querySelectorAll('label.el-checkbox')).find(label => label.textContent?.includes('保存后通知钉钉群'))!.querySelector('input')!
-    checkbox.click(); await flushPromises()
+    expect(wrapper.find('.opl-notify-toggle').exists()).toBe(false)
+    expect(document.body.textContent).not.toContain('保存后通知钉钉群')
     await click('保存问题')
     expect(api.saveProjectOpl).toHaveBeenCalledWith('p1','i1',expect.objectContaining({ notifyGroup: true }),[],'token')
-    expect(document.body.textContent).toContain('问题已保存，无需重复提交')
+    expect(document.body.textContent).toContain(notificationMessage)
     await click('完成',wrapper.element)
     expect(api.completeProjectOpl).toHaveBeenCalledWith('p1','i1',3,'token',true)
   })
@@ -169,7 +193,7 @@ describe('OPL drawer', () => {
   it('completes a row without opening its drawer and displays the server completion date', async () => {
     api.completeProjectOpl.mockResolvedValue({ ...issue, status: '已完成', completedAt: '2026-10-13T00:01:00Z', rowVersion: 4 })
     await setup(); await click('完成', wrapper.element)
-    expect(api.completeProjectOpl).toHaveBeenCalledWith('p1', 'i1', 3, 'token', false)
+    expect(api.completeProjectOpl).toHaveBeenCalledWith('p1', 'i1', 3, 'token', true)
     expect(wrapper.findComponent({ name: 'ElDrawer' }).props('modelValue')).toBe(false)
     expect(wrapper.text()).not.toContain('相机支架松动')
     expect(wrapper.text()).toContain('已完成 1')
@@ -228,6 +252,25 @@ describe('OPL drawer', () => {
     wrapper.unmount()
     expect(revoke).toHaveBeenCalledWith('blob:opl-pdf')
   })
+  it('loads saved recordings only on play and discards a response that arrives after closing', async () => {
+    const NativeURL = URL
+    const createVoiceUrl = vi.fn(() => 'blob:opl-voice')
+    vi.stubGlobal('URL', class extends NativeURL { static createObjectURL = createVoiceUrl; static revokeObjectURL = vi.fn() })
+    let resolveAudio!: (blob: Blob) => void
+    api.readOplAttachment.mockReturnValueOnce(new Promise<Blob>(resolve => { resolveAudio = resolve }))
+    api.readProjectOpl.mockResolvedValue({ rows: [{ issue: { ...issue, attachments: [{ id: 'voice', name: 'OPL录音-001.webm', length: 8 }] }, canEdit: false, canComplete: false }], people: [] })
+    await setup()
+    await click('查看', wrapper.element)
+    const voicePanel = document.body.querySelector('[aria-label="语音内容"]')!
+    expect(voicePanel.textContent).toContain('OPL录音-001.webm')
+    expect(api.readOplAttachment).not.toHaveBeenCalled()
+    await click('播放', voicePanel)
+    expect(api.readOplAttachment).toHaveBeenCalledWith('p1', 'i1', 'voice', 'token', true)
+    await click('关闭')
+    resolveAudio(new Blob(['recording'], { type: 'audio/webm' }))
+    await flushPromises()
+    expect(createVoiceUrl).not.toHaveBeenCalled()
+  })
   it('filters the shared list to the selected child and defaults new issues to that optional child', async () => {
     api.readProjectOpl.mockResolvedValue({ rows: [
       { issue: { ...issue, id: 'whole', description: '项目整体问题' }, canEdit: true, canComplete: true },
@@ -269,6 +312,41 @@ describe('OPL drawer', () => {
     input.value = '现场问题'; input.dispatchEvent(new Event('input', { bubbles: true })); await flushPromises()
     await click('保存问题')
     expect(api.saveProjectOpl).toHaveBeenCalledWith('p1', null, expect.objectContaining({ description: '现场问题', expectedRowVersion: 0, relatedProjectId: null }), [], 'token')
+  })
+  it('把闭环资料放到独立页签，切换后保留开口问题和闭环草稿', async () => {
+    const project = { id: 'p1', code: 'P700012', name: '主项目', effectiveProjectPermissions: ['project.quality.view'] } as ProjectSummary
+    wrapper = mount(ProjectOplManager, {
+      attachTo: document.body,
+      props: { project, token: 'token' },
+      global: { plugins: [ElementPlus], stubs: { QualityIssuePanel: {
+        props: { projectId: String, issueId: String, compact: Boolean },
+        template: '<section :data-issue-id="issueId" :data-project-id="projectId" :data-compact="compact"><textarea aria-label="原因分析"></textarea></section>',
+      } } },
+    })
+    await flushPromises()
+    await wrapper.get('[data-issue-id="i1"] .opl-board-card__open').trigger('click')
+    await flushPromises()
+    const drawer = document.body.querySelector('.el-drawer')!
+    const tabs = Array.from(drawer.querySelectorAll<HTMLElement>('[role="tab"]'))
+    expect(tabs.map(tab => tab.textContent?.trim())).toEqual(['开口问题', '质量闭环'])
+    const [issueTab, qualityTab] = tabs
+    const description = drawer.querySelector<HTMLTextAreaElement>('textarea[aria-label="问题描述"]')!
+    const qualityInput = () => drawer.querySelector<HTMLTextAreaElement>('textarea[aria-label="原因分析"]')
+    const saveButton = () => Array.from(drawer.querySelectorAll('button')).find(button => button.textContent?.trim() === '保存问题')
+    expect(issueTab!.getAttribute('aria-selected')).toBe('true')
+    expect(qualityInput()).toBeNull()
+    description.value = '开口问题草稿'; description.dispatchEvent(new Event('input', { bubbles: true }))
+    qualityTab!.click(); await flushPromises()
+    expect(qualityTab!.getAttribute('aria-selected')).toBe('true')
+    expect((description.closest('[role="tabpanel"]') as HTMLElement).style.display).toBe('none')
+    expect(qualityInput()?.parentElement?.dataset).toMatchObject({ issueId: 'i1', projectId: 'p1', compact: 'true' })
+    expect(saveButton()).toBeUndefined()
+    qualityInput()!.value = '闭环草稿'
+    issueTab!.click(); await flushPromises()
+    expect(description.value).toBe('开口问题草稿')
+    expect(saveButton()).toBeDefined()
+    qualityTab!.click(); await flushPromises()
+    expect(qualityInput()?.value).toBe('闭环草稿')
   })
   it('edits through the right drawer and retains input when saving fails', async () => {
     await setup(); await click('编辑')
@@ -320,7 +398,7 @@ describe('OPL 状态看板', () => {
   it('拖入目标列自动保存状态并保留版本与其他字段', async () => {
     api.saveProjectOpl.mockResolvedValue({ ...issue, status: '处理中', rowVersion: 4 })
     await setup(); await click('看板', wrapper.element); await drag('i1', '处理中')
-    expect(api.saveProjectOpl).toHaveBeenCalledWith('p1', 'i1', expect.objectContaining({ description: issue.description, status: '处理中', expectedRowVersion: 3, attachmentIds: [], relatedProjectId: null }), [], 'token')
+    expect(api.saveProjectOpl).toHaveBeenCalledWith('p1', 'i1', expect.objectContaining({ description: issue.description, status: '处理中', expectedRowVersion: 3, attachmentIds: [], relatedProjectId: null, notifyGroup: true }), [], 'token')
     expect(wrapper.get('[data-status="处理中"]').text()).toContain(issue.description)
     expect(wrapper.get('[data-status="待处理"]').findAll('.opl-board-card')).toHaveLength(0)
     await click('列表', wrapper.element)
@@ -329,7 +407,7 @@ describe('OPL 状态看板', () => {
   it('拖入完成走确认接口', async () => {
     api.completeProjectOpl.mockResolvedValue({ ...issue, status: '已完成', completedAt: '2026-11-07T02:00:00Z', rowVersion: 4 })
     await setup(); await click('看板', wrapper.element); await drag('i1', '已完成')
-    expect(api.completeProjectOpl).toHaveBeenCalledWith('p1', 'i1', 3, 'token', false)
+    expect(api.completeProjectOpl).toHaveBeenCalledWith('p1', 'i1', 3, 'token', true)
     expect(api.saveProjectOpl).not.toHaveBeenCalled()
     expect(wrapper.get('[data-status="已完成"]').text()).toContain(issue.description)
   })

@@ -5,13 +5,13 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
-using MySqlConnector;
 using Upton.Pdm.Api;
 using Upton.Pdm.Application;
 using Upton.Pdm.Infrastructure;
+using Upton.Pdm.Protocol;
 
 var builder = WebApplication.CreateBuilder(args.Where(argument => argument is not "--storage-backup-plan" and not "--storage-backup-table-counts").ToArray());
-var httpUrlOverride = Environment.GetEnvironmentVariable("PDM_HTTP_URL");
+var httpUrlOverride = PlmConfiguration.EnvironmentValue(builder.Configuration, "HTTP_URL");
 if (!string.IsNullOrWhiteSpace(httpUrlOverride))
 {
     builder.Configuration["Kestrel:Endpoints:Http:Url"] = httpUrlOverride;
@@ -24,39 +24,19 @@ var timeProvider = TimeProvider.System;
 builder.Services.AddSingleton(timeProvider);
 
 var databaseOptions = new PdmDatabaseOptions();
-builder.Configuration.GetSection(PdmDatabaseOptions.SectionName).Bind(databaseOptions);
+PlmConfiguration.GetSection(builder.Configuration, "Database").Bind(databaseOptions);
 if (string.Equals(databaseOptions.Provider, "MySql", StringComparison.OrdinalIgnoreCase))
 {
-    var baseConnectionString = builder.Configuration.GetConnectionString("Pdm")
-        ?? throw new InvalidOperationException("ConnectionStrings:Pdm未配置。 ");
-    var connectionBuilder = new MySqlConnectionStringBuilder(baseConnectionString);
-    // Leave connections available for maintenance and other processes on the local MySQL server.
-    if (!connectionBuilder.ContainsKey("Maximum Pool Size")) connectionBuilder.MaximumPoolSize = 64;
-    var databaseNameOverride = Environment.GetEnvironmentVariable("PDM_DATABASE_NAME");
-    if (!string.IsNullOrWhiteSpace(databaseNameOverride))
-    {
-        if (databaseNameOverride.Any(character => !char.IsLetterOrDigit(character) && character != '_'))
-        {
-            throw new InvalidOperationException("PDM_DATABASE_NAME只能包含字母、数字和下划线。");
-        }
-        connectionBuilder.Database = databaseNameOverride;
-    }
-    var databasePassword = Environment.GetEnvironmentVariable("PDM_DB_PASSWORD");
-    if (!string.IsNullOrWhiteSpace(databasePassword))
-    {
-        connectionBuilder.Password = databasePassword;
-    }
-
+    var connectionBuilder = PlmConfiguration.DatabaseConnection(builder.Configuration);
     if (!builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(connectionBuilder.Password))
     {
-        throw new InvalidOperationException("生产环境必须设置PDM_DB_PASSWORD。 ");
+        throw new InvalidOperationException("生产环境必须设置 PLM_DB_PASSWORD。");
     }
 
     databaseOptions.ConnectionString = connectionBuilder.ConnectionString;
 }
 
-var storageOptions = new PdmStorageOptions();
-builder.Configuration.GetSection(PdmStorageOptions.SectionName).Bind(storageOptions);
+var storageOptions = PlmConfiguration.StorageOptions(builder.Configuration);
 if (!Path.IsPathFullyQualified(storageOptions.StandardStructureRoot))
     storageOptions.StandardStructureRoot = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, storageOptions.StandardStructureRoot));
 if (!Path.IsPathFullyQualified(storageOptions.UploadTempRoot))
@@ -69,18 +49,18 @@ if (!Path.IsPathFullyQualified(storageOptions.ProgramTemplateRoot))
 }
 
 var previewWorkerOptions = new PdmPreviewWorkerOptions();
-builder.Configuration.GetSection(PdmPreviewWorkerOptions.SectionName).Bind(previewWorkerOptions);
-var previewWorkerPathOverride = Environment.GetEnvironmentVariable("PDM_PREVIEW_WORKER_PATH");
+PlmConfiguration.GetSection(builder.Configuration, "PreviewWorker").Bind(previewWorkerOptions);
+var previewWorkerPathOverride = PlmConfiguration.EnvironmentValue(builder.Configuration, "PREVIEW_WORKER_PATH");
 if (!string.IsNullOrWhiteSpace(previewWorkerPathOverride)) previewWorkerOptions.WorkerPath = previewWorkerPathOverride;
 
 var authenticationOptions = new AuthenticationOptions();
-builder.Configuration.GetSection(AuthenticationOptions.SectionName).Bind(authenticationOptions);
-authenticationOptions.SigningKey = Environment.GetEnvironmentVariable("PDM_JWT_SIGNING_KEY") ?? string.Empty;
+PlmConfiguration.GetSection(builder.Configuration, "Authentication").Bind(authenticationOptions);
+authenticationOptions.SigningKey = PlmConfiguration.EnvironmentValue(builder.Configuration, "JWT_SIGNING_KEY") ?? string.Empty;
 if (authenticationOptions.SigningKey.Length < 32)
 {
     if (!builder.Environment.IsDevelopment())
     {
-        throw new InvalidOperationException("生产环境必须设置至少32字符的PDM_JWT_SIGNING_KEY。 ");
+        throw new InvalidOperationException("生产环境必须设置至少 32 字符的 PLM_JWT_SIGNING_KEY。");
     }
 
     authenticationOptions.SigningKey = "development-only-pdm-signing-key-2026";
@@ -162,7 +142,7 @@ else
     builder.Services.AddSingleton<IMaterialRelationRepository, InMemoryMaterialRelationRepository>();
     builder.Services.AddSingleton<IProgramTemplateRepository, InMemoryProgramTemplateRepository>();
     builder.Services.AddSingleton<IValidationPlanRepository, InMemoryValidationPlanRepository>();
-    builder.Services.AddKeyedSingleton<IValidationPlanRepository>("quality", new InMemoryValidationPlanRepository());
+    builder.Services.AddKeyedSingleton<IValidationPlanRepository>("quality", new InMemoryValidationPlanRepository(qualityAcceptance: true));
     builder.Services.AddSingleton<IProjectBudgetRepository, InMemoryProjectBudgetRepository>();
     builder.Services.AddSingleton<IExpenseRequestRepository, InMemoryExpenseRequestRepository>();
     builder.Services.AddSingleton<IProjectBonusRepository, InMemoryProjectBonusRepository>();
@@ -215,6 +195,7 @@ builder.Services.AddHttpClient<IU9BomQueryClient, U9OpenApiClient>(client => cli
     .RemoveAllLoggers();
 builder.Services.AddScoped<PdmWorkflowService>();
 builder.Services.AddScoped<ISparePartStore>(provider => (ISparePartStore)provider.GetRequiredService<IPdmRepository>());
+builder.Services.AddScoped<IProjectShortTermGoalStore>(provider => (IProjectShortTermGoalStore)provider.GetRequiredService<IPdmRepository>());
 builder.Services.AddScoped<SparePartService>();
 builder.Services.AddScoped<IPurchaseAnalysisStore>(provider => (IPurchaseAnalysisStore)provider.GetRequiredService<IPdmRepository>());
 builder.Services.AddScoped<PurchaseAnalysisService>();
@@ -246,6 +227,7 @@ builder.Services.AddScoped<MaterialRelationService>();
 builder.Services.AddScoped<IMaterialRelationReleaseGuard>(provider => provider.GetRequiredService<MaterialRelationService>());
 builder.Services.AddScoped<ProgramTemplateService>();
 builder.Services.AddScoped<ProjectFileService>();
+builder.Services.AddScoped<ProjectGalleryService>();
 builder.Services.AddScoped<ProjectFileFormService>();
 builder.Services.AddSingleton<IProjectFileFormWorkbook, ProjectFileFormWorkbook>();
 builder.Services.AddScoped<IValidationPlanFileArchive, ValidationPlanFileArchive>();
@@ -254,6 +236,7 @@ builder.Services.AddScoped<IArchiveRecycleStore>(provider => (IArchiveRecycleSto
 builder.Services.AddScoped<ArchiveRecycleService>();
 builder.Services.AddScoped<ProjectContentResetService>();
 builder.Services.AddScoped<BomHeaderService>();
+builder.Services.AddScoped<MaterialValidationLinkService>();
 builder.Services.AddScoped<ValidationPlanService>();
 builder.Services.AddKeyedScoped<ValidationPlanService>("quality", (provider, _) => new ValidationPlanService(
     provider.GetRequiredKeyedService<IValidationPlanRepository>("quality"), provider.GetRequiredService<IPdmRepository>(),
@@ -267,6 +250,9 @@ builder.Services.AddScoped<ProjectWorkbenchService>(provider => new ProjectWorkb
     provider.GetRequiredService<U9ProcurementService>(), provider.GetRequiredKeyedService<IValidationPlanRepository>("quality"),
     provider.GetRequiredService<IQualityInspectionRepository>(), provider.GetRequiredService<IProjectWorkbenchRiskRepository>(), provider.GetRequiredService<TimeProvider>(), provider.GetRequiredService<IProjectOplRepository>()));
 builder.Services.AddScoped<ProjectBudgetService>();
+builder.Services.AddScoped<ProjectReportingService>();
+builder.Services.AddSingleton<ProjectReportingSnapshots>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<ProjectReportingSnapshots>());
 builder.Services.AddScoped<ExpenseRequestService>();
 builder.Services.AddScoped<ProjectBonusService>();
 builder.Services.AddScoped<ProjectNameplateService>();
@@ -282,7 +268,7 @@ builder.Services.AddScoped<IQualityIssueGate>(provider => provider.GetRequiredSe
 builder.Services.AddHostedService<QualityReviewReminderHostedService>();
 builder.Services.AddSingleton<ProjectOplViewState>();
 builder.Services.Configure<DingTalkOplOptions>(builder.Configuration.GetSection("DingTalkOpl"));
-builder.Services.Configure<OplSpeechOptions>(builder.Configuration.GetSection("Pdm:OplSpeech"));
+builder.Services.Configure<OplSpeechOptions>(options => PlmConfiguration.GetSection(builder.Configuration, "OplSpeech").Bind(options));
 builder.Services.AddSingleton<IOplSpeechRecognizer, LocalOplSpeechRecognizer>();
 builder.Services.AddScoped<DingTalkConfigurationService>();
 builder.Services.AddScoped<MobileOfficeLayoutService>();
@@ -337,6 +323,7 @@ builder.Services.AddScoped<ApprovalU9AutomationService>();
 builder.Services.AddScoped<MaterialCodeSynchronizationService>();
 builder.Services.AddScoped<MaterialSyncBatchService>();
 builder.Services.AddHostedService<PdmBootstrapHostedService>();
+builder.Services.AddHostedService<MaterialValidationWorker>();
 builder.Services.AddHostedService<CrmCustomerSyncHostedService>();
 builder.Services.AddHostedService<MaterialU9SyncHostedService>();
 builder.Services.AddHostedService<U9InventorySyncHostedService>();
@@ -356,21 +343,26 @@ builder.Services.AddHostedService<ProjectPlanningReminderHostedService>();
 builder.Services.AddHostedService<DrawingReviewWritebackTimeoutHostedService>();
 builder.Services.AddHostedService<EditCollaborationHostedService>();
 
-builder.Services.AddCors(options => options.AddPolicy("PdmClients", policy => policy
-    .WithOrigins("http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5175", "http://localhost:5175", "https://appassets.pdm.local")
+builder.Services.AddCors(options => options.AddPolicy("PlmClients", policy => policy
+    .WithOrigins("http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5175", "http://localhost:5175",
+        $"https://{PlmHttpContract.UiHost}", $"https://{PlmHttpContract.LegacyUiHost}")
     .AllowAnyHeader()
-    .WithExposedHeaders("X-UPLM-Session-Final")
+    .WithExposedHeaders("X-UPLM-Session-Final", PlmHttpContract.RequestIdHeader, PlmHttpContract.LegacyRequestIdHeader)
     .AllowAnyMethod()));
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
         options.MapInboundClaims = false;
+        var acceptLegacyDefaults = authenticationOptions.Issuer == AuthenticationOptions.DefaultIssuer &&
+                                   authenticationOptions.Audience == AuthenticationOptions.DefaultAudience;
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuer = true,
             ValidIssuer = authenticationOptions.Issuer,
+            ValidIssuers = acceptLegacyDefaults ? [AuthenticationOptions.LegacyIssuer] : null,
             ValidateAudience = true,
             ValidAudience = authenticationOptions.Audience,
+            ValidAudiences = acceptLegacyDefaults ? [AuthenticationOptions.LegacyAudience] : null,
             ValidateLifetime = true,
             ValidateIssuerSigningKey = true,
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(authenticationOptions.SigningKey)),
@@ -380,14 +372,27 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         };
         options.Events = new JwtBearerEvents
         {
+            OnMessageReceived = ProjectGalleryEndpoints.ReadPlaybackTicketAsync,
             OnTokenValidated = async context =>
             {
+                // Only accept the legacy deployment defaults as a pair during the rename.
+                if (acceptLegacyDefaults)
+                {
+                    var expectedAudience = context.SecurityToken.Issuer == AuthenticationOptions.LegacyIssuer
+                        ? AuthenticationOptions.LegacyAudience : AuthenticationOptions.DefaultAudience;
+                    if (context.Principal?.FindAll("aud").Any(claim => claim.Value == expectedAudience) != true)
+                    {
+                        context.Fail("登录凭据无效，请重新登录。");
+                        return;
+                    }
+                }
                 var versionText = context.Principal?.FindFirst("token_version")?.Value;
                 var username = context.Principal?.Identity?.Name;
                 var repository = context.HttpContext.RequestServices.GetRequiredService<IPdmRepository>();
+                var loginStorage = context.HttpContext.RequestServices.GetRequiredService<LoginSecurityStore>();
                 var account = string.IsNullOrWhiteSpace(username)
                     ? null
-                    : await repository.FindUserAsync(username, context.HttpContext.RequestAborted);
+                    : await loginStorage.ReadWithRetryAsync(ct => repository.FindUserAsync(username, ct), context.HttpContext.RequestAborted);
                 if (versionText is not null && (account is null || !account.IsActive || !long.TryParse(versionText, out var version) || version != account.TokenVersion))
                 {
                     context.Fail("登录状态已失效，请重新登录。");
@@ -396,7 +401,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 var security = context.HttpContext.RequestServices.GetRequiredService<LoginSecurityService>();
                 var error = await security.ValidateAsync(username ?? "", context.Principal?.FindFirst("sid")?.Value,
                     context.HttpContext.Request, context.HttpContext.RequestAborted);
-                if (error is not null) { context.HttpContext.Items["LoginSecurityError"] = error; context.Fail(error); }
+                if (error is not null) { context.HttpContext.Items["LoginSecurityError"] = error; context.Fail(error); return; }
+                if (account is not null) context.HttpContext.Features.Set(new VerifiedRequestAccount(account));
             },
             OnChallenge = async context =>
             {
@@ -413,6 +419,7 @@ builder.Services.AddScoped<CompanySessionService>();
 builder.Services.AddProblemDetails();
 builder.Services.AddClientLogs(builder.Configuration);
 builder.Services.AddSingleton<UserTablePreferenceStore>();
+builder.Services.AddSingleton<CalculatorPdfRenderer>();
 builder.Services.AddScoped<UserTodoService>();
 builder.Services.AddResponseCompression(options =>
 {
@@ -448,6 +455,8 @@ app.UseExceptionHandler(exceptionHandler => exceptionHandler.Run(async context =
         PdmNotFoundException => StatusCodes.Status404NotFound,
         PdmConflictException => StatusCodes.Status409Conflict,
         ArchiveBatchTemporarilyUnavailableException => StatusCodes.Status503ServiceUnavailable,
+        LoginSecurityStateUnavailableException => StatusCodes.Status503ServiceUnavailable,
+        CompanyScopeUnavailableException => StatusCodes.Status503ServiceUnavailable,
         PdmRuleException => StatusCodes.Status400BadRequest,
         UnauthorizedAccessException => StatusCodes.Status403Forbidden,
         _ => StatusCodes.Status500InternalServerError
@@ -487,18 +496,22 @@ if (Directory.Exists(deployedWebRoot))
         }
     });
 }
-app.UseCors("PdmClients");
+app.UseCors("PlmClients");
 app.UseAuthentication();
 app.Use(async (context, next) =>
 {
-    if (Guid.TryParse(context.Request.Headers["X-PDM-Request-ID"].FirstOrDefault(), out var requestId))
+    var headers = context.Request.Headers;
+    if (Guid.TryParse(headers[PlmHttpContract.RequestIdHeader].FirstOrDefault(), out var requestId) ||
+        Guid.TryParse(headers[PlmHttpContract.LegacyRequestIdHeader].FirstOrDefault(), out requestId))
         context.TraceIdentifier = requestId.ToString("N");
-    context.Response.Headers["X-PDM-Request-ID"] = context.TraceIdentifier;
+    context.Response.Headers[PlmHttpContract.RequestIdHeader] = context.TraceIdentifier;
+    context.Response.Headers[PlmHttpContract.LegacyRequestIdHeader] = context.TraceIdentifier;
     var watch = System.Diagnostics.Stopwatch.StartNew();
     try { await next(context); }
     finally
     {
-        if (context.Request.Headers.ContainsKey("X-PDM-Request-ID") && !context.Request.Path.StartsWithSegments("/api/client-logs"))
+        if ((headers.ContainsKey(PlmHttpContract.RequestIdHeader) || headers.ContainsKey(PlmHttpContract.LegacyRequestIdHeader)) &&
+            !context.Request.Path.StartsWithSegments("/api/client-logs"))
             requestErrorLogger.LogInformation("客户端请求 {Method} {Path} 状态 {Status} 耗时 {Milliseconds}ms (trace {TraceIdentifier})", context.Request.Method, context.Request.Path, context.Response.StatusCode, watch.ElapsedMilliseconds, context.TraceIdentifier);
     }
 });
@@ -514,6 +527,8 @@ app.MapDocumentOperationRules();
 app.MapArchiveWarningPolicy();
 app.MapPdmEndpoints();
 app.MapAuthorizationCenter();
+app.MapGage();
+app.MapDesignToolsEndpoints();
 app.MapPreviewWorkbench();
 app.MapPdmMaterialEndpoints();
 app.MapBomFileEndpoints();
@@ -533,6 +548,7 @@ app.MapMaterialBrandEndpoints();
 app.MapPdmBomHeaderEndpoints();
 app.MapProgramTemplateEndpoints();
 app.MapProjectFileEndpoints();
+app.MapProjectGalleryEndpoints();
 app.MapControlledDocumentRecycleEndpoints();
 app.MapProjectContentResetEndpoints();
 app.MapU9BomEndpoints();
@@ -603,7 +619,7 @@ try
 }
 catch (IOException exception)
 {
-    app.Logger.LogCritical(exception, "PLM API启动失败，请确认5080端口是否已由UptonPdmApi服务占用。");
+    app.Logger.LogCritical(exception, "PLM API 启动失败，请检查 5080 端口是否已由 UptonPlmApi 或旧版 UptonPdmApi 服务占用。");
     Environment.ExitCode = 1;
 }
 

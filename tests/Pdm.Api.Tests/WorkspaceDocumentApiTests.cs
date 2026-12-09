@@ -14,6 +14,30 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class WorkspaceDocumentApiTests
 {
+    [Fact]
+    public async Task CandidateReadKeepsCompleteCurrentRowsAndTheExistingFamilyOrderWhenFoldersAreRestricted()
+    {
+        await using var factory = new PdmApiFactory();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var project = await ApiTestAuthorization.CreateProjectAsync(repository,
+            new("SCOPE-" + Guid.NewGuid().ToString("N"), "项目图档可见范围", "admin", "D:/test", "D:/release"), "admin", default);
+        var model = await repository.RegisterDocumentAsync(new(project.Id, "PAIR", "模型", "PAIR.SLDPRT", DocumentKind.Part), "admin", default);
+        var drawing = await repository.RegisterDocumentAsync(new(project.Id, "PAIR", "配图", "PAIR.SLDDRW", DocumentKind.Drawing), "admin", default);
+        var current = await repository.ListDocumentsAsync(project.Id, default);
+        var folders = current.Select(item => item.FolderId!.Value).ToHashSet();
+        var originalIndex = await repository.ListWorkspaceDocumentsAsync(project.Id, current.Select(item => item.Id).ToArray(), [], default);
+        var result = await repository.ReadWorkspaceDocumentCandidatesAsync(project.Id, folders, [], [], default);
+        Assert.Equal(current.ToArray(), result.Current.ToArray());
+        Assert.Equal(originalIndex.ToArray(), result.Indexed.ToArray());
+
+        var restricted = await repository.ReadWorkspaceDocumentCandidatesAsync(project.Id, new HashSet<Guid>(), [model.Id], [drawing.FileName], default);
+        Assert.Empty(restricted.Current);
+        Assert.Equal(originalIndex.ToArray(), restricted.Indexed.ToArray());
+        var empty = await repository.ReadWorkspaceDocumentCandidatesAsync(project.Id, new HashSet<Guid>(), [], [], default);
+        Assert.Empty(empty.Current);
+        Assert.Empty(empty.Indexed);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -35,7 +59,13 @@ public sealed class WorkspaceDocumentApiTests
             models.Add(model);
             drawings.Add(await repository.RegisterDocumentAsync(new(child.Id, "DRAWING", "子项目工程图", child.Code + ".SLDDRW", DocumentKind.Drawing, RelatedModelDocumentId: model.Id), "admin", default));
         }
-        var node = new DocumentReferenceNode(Guid.NewGuid(), explicitId ? models[0].Id : null, "ROOT/PART", "PART.SLDPRT", "零件", DocumentKind.Part, "Default", 1, ReferenceNodeStatus.Normal, models[0].Revision, "admin", []);
+        var node = new DocumentReferenceNode(Guid.NewGuid(), explicitId ? models[0].Id : null, "ROOT/PART", "PART.SLDPRT", "零件", DocumentKind.Part, "Default", 1, ReferenceNodeStatus.Normal, models[0].Revision, "admin", [])
+        {
+            Role = ReferenceRole.ExternalFileDependency,
+            StructureIndexPending = true,
+            ReferenceTypeUnverified = true,
+            NativeIsolationVerified = true,
+        };
         var tree = new DocumentReferenceNode(Guid.NewGuid(), assembly.Id, "ROOT", assembly.FileName, assembly.Name, assembly.Kind, "Default", 1, ReferenceNodeStatus.Normal, assembly.Revision, "admin", [node]);
         await repository.CheckoutAsync(assembly.Id, "admin", default);
         await repository.CheckInAsync(assembly.Id, "admin", assembly.Revision, new(Guid.NewGuid(), root.Id, assembly.Id, DateTimeOffset.UtcNow, "admin", tree, new string('A', 64)), default);
@@ -47,6 +77,18 @@ public sealed class WorkspaceDocumentApiTests
         Assert.DoesNotContain(drawings[1].Id, indexed);
         Assert.Equal(explicitId, indexed.Contains(drawings[0].Id));
         Assert.Equal(explicitId ? 1 : 0, result.RootElement.GetProperty("documentRelations").GetArrayLength());
+        var workspaceRoot = result.RootElement.GetProperty("referenceRoot");
+        var workspaceChild = workspaceRoot.GetProperty("children")[0];
+        using var completeTree = JsonDocument.Parse(await client.GetStringAsync($"/api/projects/{root.Id}/reference-tree"));
+        var completeChild = completeTree.RootElement.GetProperty("children")[0];
+        Assert.Equal(node.NodeId, workspaceChild.GetProperty("nodeId").GetGuid());
+        foreach (var property in new[] { "documentId", "instancePath", "fileName", "displayName", "kind", "configuration", "quantity", "status", "revision", "role", "structureIndexPending", "children" })
+            Assert.Equal(completeChild.GetProperty(property).GetRawText(), workspaceChild.GetProperty(property).GetRawText());
+        foreach (var property in new[] { "hasPendingStructureIndex", "hasBlockingIssue", "referenceTypeUnverified", "nativeIsolationVerified", "checkedOutBy" })
+        {
+            Assert.False(workspaceChild.TryGetProperty(property, out _));
+            Assert.True(completeChild.TryGetProperty(property, out _));
+        }
     }
 
     [Fact]
@@ -66,19 +108,19 @@ public sealed class WorkspaceDocumentApiTests
         Assert.Contains(index.RootElement.GetProperty("currentDocuments").EnumerateArray(), item => item.GetProperty("id").GetGuid() == document.Id);
         Assert.Contains(index.RootElement.GetProperty("libraryDocuments").EnumerateArray(), item => item.GetProperty("id").GetGuid() == document.Id);
         client.DefaultRequestHeaders.Remove("X-PDM-Document-View");
-        client.DefaultRequestHeaders.Add("X-PDM-Document-View", "counts");
+        client.DefaultRequestHeaders.Add("X-PLM-Document-View", "counts");
         using var counts = JsonDocument.Parse(await client.GetStringAsync(url));
         var folder = original!.Single(item => item.Id == document.Id).FolderId!.Value;
         Assert.Equal(original!.Count(item => item.FolderId == folder), counts.RootElement.GetProperty("documentCounts").GetProperty(folder.ToString()).GetInt32());
-        client.DefaultRequestHeaders.Remove("X-PDM-Document-View");
+        client.DefaultRequestHeaders.Remove("X-PLM-Document-View");
         client.DefaultRequestHeaders.Add("X-PDM-Folder-ID", folder.ToString());
         var selected = await client.GetFromJsonAsync<PdmDocument[]>(url);
         Assert.All(selected!, item => Assert.Equal(folder, item.FolderId));
         Assert.Contains(selected!, item => item.Id == document.Id);
         client.DefaultRequestHeaders.Remove("X-PDM-Folder-ID");
-        client.DefaultRequestHeaders.Add("X-PDM-Folder-ID", Guid.NewGuid().ToString());
+        client.DefaultRequestHeaders.Add("X-PLM-Folder-ID", Guid.NewGuid().ToString());
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(url)).StatusCode);
-        client.DefaultRequestHeaders.Remove("X-PDM-Folder-ID");
+        client.DefaultRequestHeaders.Remove("X-PLM-Folder-ID");
         client.DefaultRequestHeaders.Add("X-PDM-Folder-ID", "invalid");
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(url)).StatusCode);
         client.DefaultRequestHeaders.Remove("X-PDM-Folder-ID");

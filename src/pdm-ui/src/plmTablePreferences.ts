@@ -1,6 +1,7 @@
 import { PdmApiError, readUserTablePreferences, saveUserTablePreference } from './api'
 import { recordClientDiagnostic } from './clientDiagnostics'
 import { ref } from 'vue'
+import { currentPlmKey, readPlmStorage } from './plmStorage'
 
 interface PreferenceSession {
   username: string
@@ -17,32 +18,42 @@ let session: PreferenceSession | undefined
 export const tablePreferenceVersion = ref(0)
 
 function localRead(key: string): string | null {
-  try { return window.localStorage.getItem(key) } catch { return null }
+  try { return readPlmStorage(window.localStorage, key) } catch { return null }
 }
 function persistCache(context: PreferenceSession) {
   try { window.localStorage.setItem(context.cacheKey, JSON.stringify(context.values)) } catch { /* 服务端保存仍可继续。 */ }
 }
 function ownedKey(key: string, username: string, company: string): boolean {
-  if (key === `upton-pdm:procurement-columns:${username}` || key === `upton-pdm:production-drawing-columns:${username}`
-    || key.startsWith(`upton-pdm:bom-columns:${username}:`)) return true
-  if (!key.startsWith('upton-pdm-column-widths:v1:')) return false
+  if (key === `upton-plm:procurement-columns:${username}` || key === `upton-plm:production-drawing-columns:${username}`
+    || key.startsWith(`upton-plm:bom-columns:${username}:`)) return true
+  if (!key.startsWith('upton-plm-column-widths:v1:')) return false
   try {
-    const scope = JSON.parse(key.slice('upton-pdm-column-widths:v1:'.length))[0] as string[]
+    const scope = JSON.parse(key.slice('upton-plm-column-widths:v1:'.length))[0] as string[]
     return scope[0]?.toLowerCase() === username.toLowerCase() && scope[1] === company
   } catch { return false }
 }
 
+function normalizePreferences(values: Record<string, string>, username: string, company: string): Record<string, string> {
+  const normalized: Record<string, string> = {}
+  for (const [key, value] of Object.entries(values)) {
+    const current = currentPlmKey(key)
+    if (typeof value === 'string' && ownedKey(current, username, company) && (current === key || !(current in normalized)))
+      normalized[current] = value
+  }
+  return normalized
+}
+
 export async function initializeTablePreferences(username: string, company: string, token: string) {
   if (session?.username === username && session.company === company) { session.token = token; return }
-  const cacheKey = `upton-pdm:table-preferences:v1:${JSON.stringify([username, company])}`
+  const cacheKey = `upton-plm:table-preferences:v1:${JSON.stringify([username, company])}`
   let cached: Record<string, string> = {}
   try { cached = JSON.parse(localRead(cacheKey) ?? '{}') ?? {} } catch { /* 使用服务端设置。 */ }
-  const context: PreferenceSession = { username, company, token, cacheKey, values: {}, writes: new Map(), changes: 0 }
-  for (const [key, value] of Object.entries(cached)) if (typeof value === 'string' && ownedKey(key, username, company)) context.values[key] = value
+  const context: PreferenceSession = { username, company, token, cacheKey, values: normalizePreferences(cached, username, company), writes: new Map(), changes: 0 }
   // 迁移旧版同一账号的列设置，不读取登录信息或其他账号的设置。
   try {
     for (let index = 0; index < window.localStorage.length; index++) {
-      const key = window.localStorage.key(index)
+      const stored = window.localStorage.key(index)
+      const key = stored && currentPlmKey(stored)
       if (key && ownedKey(key, username, company) && !(key in context.values)) {
         const value = localRead(key)
         if (value !== null) context.values[key] = value
@@ -54,7 +65,7 @@ export async function initializeTablePreferences(username: string, company: stri
     const result = await readUserTablePreferences(token, company)
     if (session !== context || context.changes > 0) return
     context.lastReadAt = Date.now()
-    const remote = result.preferences ?? {}
+    const remote = normalizePreferences(result.preferences ?? {}, username, company)
     const migrating = Object.entries(context.values).filter(([key]) => !(key in remote))
     context.values = { ...context.values, ...remote }
     persistCache(context)
@@ -79,8 +90,9 @@ export async function refreshTablePreferences(maxAgeMs = 0): Promise<void> {
       const result = await readUserTablePreferences(context.token, context.company)
       if (session !== context || context.changes !== changes) return
       context.lastReadAt = Date.now()
-      if (!Object.entries(result.preferences ?? {}).some(([key, value]) => context.values[key] !== value)) return
-      context.values = { ...context.values, ...result.preferences }
+      const remote = normalizePreferences(result.preferences ?? {}, context.username, context.company)
+      if (!Object.entries(remote).some(([key, value]) => context.values[key] !== value)) return
+      context.values = { ...context.values, ...remote }
       persistCache(context)
       tablePreferenceVersion.value++
     } catch { /* 保留本机设置；保存时明确报告同步结果。 */ }
@@ -93,10 +105,12 @@ export async function refreshTablePreferences(maxAgeMs = 0): Promise<void> {
 export function clearTablePreferencesSession() { session = undefined }
 
 export function readTablePreference(key: string): string | null {
+  key = currentPlmKey(key)
   return session ? session.values[key] ?? null : localRead(key)
 }
 
 export async function writeTablePreference(key: string, value: string): Promise<boolean> {
+  key = currentPlmKey(key)
   const context = session
   if (!context) { window.localStorage.setItem(key, value); return false }
   if (!ownedKey(key, context.username, context.company)) throw new Error('账号已切换，请重新打开当前账号的列设置。')

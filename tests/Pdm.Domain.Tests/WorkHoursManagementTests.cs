@@ -34,7 +34,7 @@ public sealed partial class WorkHoursManagementTests
         var view = await f.Service.ReadManagementAsync("admin", default);
         if (!view.DepartmentGroups.Single(x => x.Id == f.Unit).Participating)
             view = await f.Service.SaveGroupSettingsAsync(new(f.Company, view.RowVersion, [new(f.Unit, true)], []), "admin", default);
-        return await f.Service.SetRequirementAsync(new(names, f.Clock.Day, null, 8, true, "开始填报", view.RowVersion), "assistant", default);
+        return await f.Service.SetRequirementAsync(new(names, f.Clock.Day, null, 8, true, "开始填报", view.RowVersion), "admin", default);
     }
     private static async Task Fill(Fixture f, DateOnly day, decimal hours)
     {
@@ -70,17 +70,17 @@ public sealed partial class WorkHoursManagementTests
     {
         var f = await Setup(); var settings = await Enroll(f, "worker"); f.Clock.Day = new(2026, 10, 22);
         await Fill(f, new(2026, 10, 20), 4);
-        settings = await f.Service.SetExceptionAsync(new("worker", new(2026, 10, 20), new(2026, 10, 22), "mute", null, "特殊任务暂停通知", settings.RowVersion), "assistant", default);
+        var adjustment = await f.Service.SetExceptionAsync(new("worker", new(2026, 10, 20), new(2026, 10, 22), "mute", null, "特殊任务暂停通知", settings.RowVersion), "assistant", default);
         var own = await f.Service.ReadAsync(new(2026, 10, 20), f.Clock.Day, false, "worker", UserRole.Engineer, default);
         var day = Assert.Single(own.Compliance).Days.Single(x => x.Date.Day == 20);
         Assert.True(day.Muted); Assert.Equal(8, day.Expected); Assert.Equal("填写不完整", day.Status);
-        settings = await f.Service.SetExceptionAsync(new("worker", new(2026, 10, 21), new(2026, 10, 21), "target", 0, "请假免填", settings.RowVersion), "assistant", default);
+        adjustment = await f.Service.SetExceptionAsync(new("worker", new(2026, 10, 21), new(2026, 10, 21), "target", 0, "请假免填", adjustment.RowVersion), "assistant", default);
         own = await f.Service.ReadAsync(new(2026, 10, 20), f.Clock.Day, false, "worker", UserRole.Engineer, default);
         Assert.Equal("已豁免", Assert.Single(own.Compliance).Days.Single(x => x.Date.Day == 21).Status);
         var reminders = await f.Service.RemindAsync(new(["worker"]), "assistant", default); Assert.Equal(0, reminders.Sent);
-        settings = await f.Service.RemoveExceptionAsync(new(settings.Exceptions.Single(x => x.Kind == "mute").Id, "恢复提醒", settings.RowVersion), "assistant", default);
+        adjustment = await f.Service.RemoveExceptionAsync(new(adjustment.Exceptions.Single(x => x.Kind == "mute").Id, "恢复提醒", adjustment.RowVersion), "assistant", default);
         Assert.Equal(1, (await f.Service.RemindAsync(new(["worker"]), "assistant", default)).Sent);
-        Assert.Equal(5, settings.History.Count);
+        Assert.Single(adjustment.Exceptions); Assert.Equal(5, (await f.Store.ReadCatalogAsync(f.Company, default)).History.Count);
         Assert.Equal(4, Assert.Single((await f.Store.ReadAsync(f.Company, "2026-10", "2026-10", default)).SelectMany(x => x.Entries)).Hours);
         await Assert.ThrowsAsync<PdmConflictException>(() => f.Service.SetExceptionAsync(new("worker", new(2026, 10, 20), new(2026, 10, 20), "target", 4, "旧设置不能覆盖", 0), "assistant", default));
     }
@@ -88,17 +88,17 @@ public sealed partial class WorkHoursManagementTests
     public async Task ManagersAndAssistantsAreConfinedToAuthorizedUnitsAndCannotGrantThemselves()
     {
         var f = await Setup();
-        var view = await f.Service.ReadManagementAsync("assistant", default);
-        Assert.Contains(view.People, x => x.Username == "worker"); Assert.DoesNotContain(view.People, x => x.Username == "outside"); Assert.False(view.CanAuthorize);
+        var settings = await f.Service.ReadManagementAsync("admin", default);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ReadManagementAsync("assistant", default));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ReadManagementAsync("worker", default));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SetRequirementAsync(new(["outside"], f.Clock.Day, null, 8, true, "跨部门", view.RowVersion), "assistant", default));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SetGrantAsync(new("assistant", [f.OtherUnit], "自行扩权", view.RowVersion), "assistant", default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SetRequirementAsync(new(["outside"], f.Clock.Day, null, 8, true, "跨部门", settings.RowVersion), "assistant", default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SetGrantAsync(new("assistant", [f.OtherUnit], "自行扩权", settings.RowVersion), "assistant", default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ReadAdjustmentsAsync("outside", "assistant", default));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ReadCorrectionAsync("outside", "2026-10", "assistant", default));
-        var admin = await f.Service.ReadManagementAsync("admin", default);
-        await f.Service.SetGrantAsync(new("assistant", [f.OtherUnit], "兼管装配部", admin.RowVersion), "admin", default);
-        Assert.Contains((await f.Service.ReadManagementAsync("assistant", default)).People, x => x.Username == "outside");
+        await f.Service.SetGrantAsync(new("assistant", [f.OtherUnit], "兼管装配部", settings.RowVersion), "admin", default);
+        await f.Service.ReadAdjustmentsAsync("outside", "assistant", default);
+        await f.Service.ReadAdjustmentsAsync("worker", "manager", default);
         Assert.Contains((await f.Service.ReadAsync(f.Clock.Day, f.Clock.Day, true, "assistant", UserRole.Engineer, default)).People, x => x.Username == "outside");
-        Assert.Contains((await f.Service.ReadManagementAsync("manager", default)).People, x => x.Username == "worker");
     }
     [Fact]
     public async Task CorrectionRequiresReasonPreservesHistoryAndRejectsStaleVersions()
@@ -182,8 +182,8 @@ public sealed partial class WorkHoursManagementTests
     public async Task EndingRosterRetainsPriorPeriodsAndCompanyCatalogsAreIsolated()
     {
         var f = await Setup(); await Enroll(f, "worker"); f.Clock.Day = new(2026, 10, 22);
-        var settings = await f.Service.ReadManagementAsync("assistant", default);
-        settings = await f.Service.SetRequirementAsync(new(["worker"], f.Clock.Day, null, 8, false, "转岗结束填报", settings.RowVersion), "assistant", default);
+        var settings = await f.Service.ReadManagementAsync("admin", default);
+        settings = await f.Service.SetRequirementAsync(new(["worker"], f.Clock.Day, null, 8, false, "转岗结束填报", settings.RowVersion), "admin", default);
         Assert.Equal(new DateOnly(2026, 10, 21), Assert.Single(settings.Requirements).To);
         f.Clock.Day = new(2026, 10, 24);
         Assert.Equal(2, Assert.Single((await f.Service.ReadAsync(new(2026, 10, 1), f.Clock.Day, true, "admin", UserRole.Administrator, default)).Compliance).Days.Count);

@@ -50,6 +50,7 @@ public sealed class MySqlProjectBudgetRepository(IOptions<PdmDatabaseOptions> op
         await using var connection = new MySqlConnection(options.Value.ConnectionString);
         await connection.OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await MySqlPdmRepository.LockOrganizationReferencesAsync(connection, transaction, OrganizationUnitDeletion.BudgetUnits(budget), cancellationToken);
         // Lock the project as well, including when no budget exists yet.
         await connection.ExecuteScalarAsync<long>(new CommandDefinition("SELECT row_version FROM project WHERE id=@ProjectId FOR UPDATE",
             new { budget.ProjectId }, transaction, cancellationToken: cancellationToken));

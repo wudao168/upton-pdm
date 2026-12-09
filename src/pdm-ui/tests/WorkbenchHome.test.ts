@@ -10,7 +10,7 @@ const apiMocks = vi.hoisted(() => ({
   listProjectPlanVersions: vi.fn().mockResolvedValue([]),
   readProjectPlanPortfolio: vi.fn(),
   readReleaseChangeOverview: vi.fn(),
-  readProjectValidationPlan: vi.fn(),
+  readProjectValidationPlanSummaries: vi.fn(),
   getMaterialRelationCompleteness: vi.fn(),
   getProjectProcurementTracking: vi.fn(),
   readProjectOverviewRecords: vi.fn(),
@@ -87,7 +87,7 @@ function mountOverview(overrides: Partial<InstanceType<typeof WorkbenchHome>['$p
       modelCount: 0, drawingCount: 0, bomPendingCount: 0, pendingBomItems: [], standardCount: 0,
       nonStandardCount: 0, electricalCount: 0, standardItemIds: [], nonStandardItemIds: [], electricalItemIds: [],
       drawingReviews: [], materialApplications: [], releasePackages: [], releasePackage: null,
-      pending: false, token: 'token', canAddManagerNote: false, ...overrides,
+      pending: false, token: 'token', canAddManagerNote: () => false, ...overrides,
     },
     global: { plugins: [ElementPlus], provide: permissions ? { [projectCenterAccessKey as symbol]: computed(() => permissions.value) } : {} },
   })
@@ -114,7 +114,7 @@ describe('WorkbenchHome', () => {
           { id: 'task-2', name: '标准件BOM核对', stage: 'Design', assignee: 'lead', plannedStart: '2026-09-17', plannedFinish: '2026-09-19', baselineStart: '2026-09-17', baselineFinish: '2026-09-19', status: 'NotStarted', sortOrder: 2 },
         ] } }],
     })
-    apiMocks.readProjectValidationPlan.mockResolvedValue({ state: 'PendingApproval' })
+    apiMocks.readProjectValidationPlanSummaries.mockResolvedValue({ plans: [{ projectId: 'project-root', state: 'PendingApproval' }], deniedProjectIds: [] })
     apiMocks.getMaterialRelationCompleteness.mockResolvedValue({ projectId: 'project-root', isComplete: false, mainMaterialCount: 2, incompleteGroupCount: 2, mainMaterials: [] })
     apiMocks.getProjectProcurementTracking.mockResolvedValue({ projectId: 'project-root', projectCode: 'P700001', hasPublishedBom: true, items: [
       { impactStage: 'Assembly', purchaseOrderNumbers: [], purchaseOrderStatus: '未采购' },
@@ -188,7 +188,7 @@ describe('WorkbenchHome', () => {
   })
 
   it('审批中按类别合并单据，包含工艺审核、待批准和主管审核，当前发布单不重复计算', async () => {
-    apiMocks.readProjectValidationPlan.mockResolvedValue({ state: 'Draft' })
+    apiMocks.readProjectValidationPlanSummaries.mockResolvedValue({ plans: [{ projectId: 'project-root', state: 'Draft' }], deniedProjectIds: [] })
     const releases = [
       { id: 'standard-a', scope: 'StandardFormal', state: '工艺审核' },
       { id: 'standard-b', scope: 'StandardFormal', state: '待批准' },
@@ -218,7 +218,7 @@ describe('WorkbenchHome', () => {
 
   it('没有未处理和审批事项时，两张卡片及抽屉均显示零和中文空态', async () => {
     apiMocks.getMaterialRelationCompleteness.mockResolvedValue({ incompleteGroupCount: 0 })
-    apiMocks.readProjectValidationPlan.mockResolvedValue({ state: 'Approved' })
+    apiMocks.readProjectValidationPlanSummaries.mockResolvedValue({ plans: [{ projectId: 'project-root', state: 'Effective' }], deniedProjectIds: [] })
     const wrapper = mountOverview()
     await flushPromises()
     for (const label of ['待处理', '审批中'] as const) {
@@ -239,7 +239,7 @@ describe('WorkbenchHome', () => {
     expect(wrapper.get('[aria-label="查看待处理"] strong').text()).toBe('0')
     expect(apiMocks.readProjectOpl).not.toHaveBeenCalled()
     expect(apiMocks.getMaterialRelationCompleteness).not.toHaveBeenCalled()
-    expect(apiMocks.readProjectValidationPlan).not.toHaveBeenCalled()
+    expect(apiMocks.readProjectValidationPlanSummaries).not.toHaveBeenCalled()
     permissions.value.push('project.tab.bom.view', 'project.content.write', 'project.tab.opl.view', 'project.tab.validation-plan.view')
     await flushPromises()
     expect(wrapper.get('[aria-label="查看待处理"] strong').text()).toBe('3')
@@ -252,10 +252,10 @@ describe('WorkbenchHome', () => {
     expect(wrapper.get('[aria-label="查看待处理"] strong').text()).toBe('0')
     expect(wrapper.get('[aria-label="查看审批中"] strong').text()).toBe('0')
     vi.clearAllMocks()
-    await wrapper.get('[aria-label="刷新项目概览"]').trigger('click'); await flushPromises()
+    await vi.advanceTimersByTimeAsync(300_000); await flushPromises()
     expect(apiMocks.readProjectOpl).not.toHaveBeenCalled()
     expect(apiMocks.getMaterialRelationCompleteness).not.toHaveBeenCalled()
-    expect(apiMocks.readProjectValidationPlan).not.toHaveBeenCalled()
+    expect(apiMocks.readProjectValidationPlanSummaries).not.toHaveBeenCalled()
     await wrapper.get('[aria-label="查看待处理"]').trigger('click'); await flushPromises()
     expect(detailRows('待处理')).toEqual([['暂无待处理事项']])
     wrapper.unmount()
@@ -276,7 +276,7 @@ describe('WorkbenchHome', () => {
     const oldButton = document.body.querySelector('[aria-label="查看OPL待处理明细"]') as HTMLButtonElement
     let finishOld!: (value: { rows: ReturnType<typeof oplRows> }) => void
     apiMocks.readProjectOpl.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
-    await wrapper.get('[aria-label="刷新项目概览"]').trigger('click'); await flushPromises()
+    await vi.advanceTimersByTimeAsync(300_000); await flushPromises()
     await wrapper.setProps({ project: restricted, projects: [restricted, childProject] }); await flushPromises()
     expect(permissions.value).toContain('project.tab.opl.view')
     expect(wrapper.get('[aria-label="查看待处理"] strong').text()).toBe('0')
@@ -285,7 +285,7 @@ describe('WorkbenchHome', () => {
     finishOld({ rows: oplRows(99) }); await flushPromises()
     expect(wrapper.get('[aria-label="查看待处理"] strong').text()).toBe('0')
     apiMocks.readProjectOpl.mockClear()
-    await wrapper.get('[aria-label="刷新项目概览"]').trigger('click'); await flushPromises()
+    await vi.advanceTimersByTimeAsync(300_000); await flushPromises()
     expect(apiMocks.readProjectOpl).not.toHaveBeenCalled()
     await wrapper.get('[aria-label="查看待处理"]').trigger('click'); await flushPromises()
     expect(detailRows('待处理')).toEqual([['暂无待处理事项']])
@@ -303,7 +303,7 @@ describe('WorkbenchHome', () => {
     const wrapper = mountOverview()
     await flushPromises()
     expect(wrapper.get('[aria-label="查看待处理"] strong').text()).toBe('1')
-    await wrapper.get('[aria-label="刷新项目概览"]').trigger('click'); await flushPromises()
+    await vi.advanceTimersByTimeAsync(300_000); await flushPromises()
     await wrapper.setProps({ project: childProject }); await flushPromises()
     expect(wrapper.get('[aria-label="查看待处理"] strong').text()).toBe('0')
     finishOld({ rows: oplRows(99) }); await flushPromises()
@@ -323,7 +323,7 @@ describe('WorkbenchHome', () => {
     apiMocks.readProjectPlanPortfolio.mockRejectedValue(new Error('计划无查看权限'))
     const note={id:'readable',actor:'another-user',action:'project.manager-note',entityType:'Project',entityId:project.id,detail:'其他人员记录的项目情况',occurredAt:'2026-09-25T08:30:00Z'}
     apiMocks.readProjectOverviewRecords.mockResolvedValue([note,{...note,id:'child-record',entityId:childProject.id,detail:'可见子项目的历史记录'},{...note,id:'unrelated-record',entityId:'another-root',detail:'其他项目不应显示'}])
-    const wrapper=mount(WorkbenchHome,{props:{project:{...project,canReadContent:false},projects:[project,childProject,{...project,id:'another-root',code:'OTHER'}],users:[],selected,hasDocuments:false,modelCount:0,drawingCount:0,bomPendingCount:0,standardCount:0,nonStandardCount:0,electricalCount:0,standardItemIds:[],nonStandardItemIds:[],electricalItemIds:[],drawingReviews:[],materialApplications:[],releasePackages:[],releasePackage:null,pending:false,token:'token',canAddManagerNote:false},global:{plugins:[ElementPlus]}})
+    const wrapper=mount(WorkbenchHome,{props:{project:{...project,canReadContent:false},projects:[project,childProject,{...project,id:'another-root',code:'OTHER'}],users:[],selected,hasDocuments:false,modelCount:0,drawingCount:0,bomPendingCount:0,standardCount:0,nonStandardCount:0,electricalCount:0,standardItemIds:[],nonStandardItemIds:[],electricalItemIds:[],drawingReviews:[],materialApplications:[],releasePackages:[],releasePackage:null,pending:false,token:'token',canAddManagerNote:() => false},global:{plugins:[ElementPlus]}})
     await flushPromises();await wrapper.findAll('button').find(b=>b.text()==='查看记录')!.trigger('click');await flushPromises()
     const history=document.body.querySelector('[aria-label="当前项目及子项目历史记录"]')!
     expect(history.textContent).toContain('其他人员记录的项目情况');expect(history.textContent).toContain('可见子项目的历史记录');expect(history.textContent).not.toContain('其他项目不应显示');expect(history.querySelectorAll('article')).toHaveLength(2)
@@ -335,7 +335,7 @@ describe('WorkbenchHome', () => {
     apiMocks.readProjectPlanPortfolio.mockRejectedValue(new Error('计划不可见'))
     let finishOld!: (value:any[])=>void;const old=new Promise<any[]>(resolve=>{finishOld=resolve})
     apiMocks.readProjectOverviewRecords.mockImplementation((id:string)=>id===project.id?old:Promise.resolve(id==='new-project'?[{id:'new-record',actor:'manager',action:'project.manager-note',entityType:'Project',entityId:id,detail:'新项目可见记录',occurredAt:'2026-09-25T08:31:00Z'}]:[]))
-    const wrapper=mount(WorkbenchHome,{props:{project,projects:[project,childProject],users:[],selected,hasDocuments:false,modelCount:0,drawingCount:0,bomPendingCount:0,standardCount:0,nonStandardCount:0,electricalCount:0,standardItemIds:[],nonStandardItemIds:[],electricalItemIds:[],drawingReviews:[],materialApplications:[],releasePackages:[],releasePackage:null,pending:false,token:'token',canAddManagerNote:false},global:{plugins:[ElementPlus]}})
+    const wrapper=mount(WorkbenchHome,{props:{project,projects:[project,childProject],users:[],selected,hasDocuments:false,modelCount:0,drawingCount:0,bomPendingCount:0,standardCount:0,nonStandardCount:0,electricalCount:0,standardItemIds:[],nonStandardItemIds:[],electricalItemIds:[],drawingReviews:[],materialApplications:[],releasePackages:[],releasePackage:null,pending:false,token:'token',canAddManagerNote:() => false},global:{plugins:[ElementPlus]}})
     await flushPromises();const next={...project,id:'new-project',code:'NEW'};await wrapper.setProps({project:next,projects:[next]});await flushPromises();await wrapper.findAll('button').find(b=>b.text()==='查看记录')!.trigger('click');await flushPromises()
     finishOld([{id:'old-record',actor:'manager',action:'project.manager-note',entityType:'Project',entityId:project.id,detail:'旧项目迟到内容',occurredAt:'2026-09-25T08:31:00Z'}]);await flushPromises()
     const history=document.body.querySelector('[aria-label="当前项目及子项目历史记录"]')!;expect(history.textContent).toContain('新项目可见记录');expect(history.textContent).not.toContain('旧项目迟到内容')
@@ -346,7 +346,7 @@ describe('WorkbenchHome', () => {
     vi.clearAllMocks()
     let rejectRecords!: (reason: Error) => void
     apiMocks.readProjectOverviewRecords.mockImplementation(() => new Promise((_, reject) => { rejectRecords = reject }))
-    const wrapper = mount(WorkbenchHome, { props: { project, projects: [project, childProject], users: [], selected, hasDocuments: false, modelCount: 0, drawingCount: 0, bomPendingCount: 0, standardCount: 0, nonStandardCount: 0, electricalCount: 0, standardItemIds: [], nonStandardItemIds: [], electricalItemIds: [], drawingReviews: [], materialApplications: [], releasePackages: [], releasePackage: null, pending: false, token: 'token', canAddManagerNote: false }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(WorkbenchHome, { props: { project, projects: [project, childProject], users: [], selected, hasDocuments: false, modelCount: 0, drawingCount: 0, bomPendingCount: 0, standardCount: 0, nonStandardCount: 0, electricalCount: 0, standardItemIds: [], nonStandardItemIds: [], electricalItemIds: [], drawingReviews: [], materialApplications: [], releasePackages: [], releasePackage: null, pending: false, token: 'token', canAddManagerNote: () => false }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(wrapper.get('[aria-label="项目状态与下一步"]').text()).toContain('项目进度 62%')
     expect(apiMocks.readProjectOverviewRecords).toHaveBeenCalledTimes(1)
@@ -412,7 +412,7 @@ describe('WorkbenchHome', () => {
         },
         pending: false,
         token: 'token',
-        canAddManagerNote: true,
+        canAddManagerNote: projectId => projectId === 'project-root',
         onUpdateMainStaffing: vi.fn(async () => project),
         onUpdateDesigners: vi.fn(async () => project),
         onUpdatePhaseOwners: vi.fn(async () => project),
@@ -423,7 +423,7 @@ describe('WorkbenchHome', () => {
 
     const initialRefreshCount = apiMocks.readProjectPlanPortfolio.mock.calls.length
     expect(document.hidden).toBe(false)
-    expect(wrapper.get('[aria-label="刷新项目概览"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[aria-label="刷新项目概览"]').exists()).toBe(false)
     await vi.advanceTimersByTimeAsync(299_999)
     expect(apiMocks.readProjectPlanPortfolio).toHaveBeenCalledTimes(initialRefreshCount)
     await vi.advanceTimersByTimeAsync(1)
@@ -431,7 +431,7 @@ describe('WorkbenchHome', () => {
     expect(apiMocks.readProjectPlanPortfolio).toHaveBeenCalledTimes(initialRefreshCount + 1)
     let finishBaselineRefresh!: (value: never[]) => void
     apiMocks.listProjectPlanVersions.mockImplementationOnce(() => new Promise(resolve => { finishBaselineRefresh = resolve }))
-    await wrapper.get('[aria-label="刷新项目概览"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(300_000)
     await flushPromises()
     expect(wrapper.get('[aria-label="初始基线"]').find('.pdm-overview-timeline__segment').exists()).toBe(true)
     finishBaselineRefresh([])
@@ -475,7 +475,7 @@ describe('WorkbenchHome', () => {
     expect(wrapper.get('[aria-label="项目总览"]').text()).toContain('最新采购风险已同步')
     expect(wrapper.get('[aria-label="项目总览"]').text()).not.toContain('旧备注')
     expect(wrapper.get('[aria-label="项目总览"]').text()).toContain('完成图纸审核')
-    await wrapper.get('[aria-label="维护 P700001 的记录"]').trigger('click')
+    await wrapper.get('[aria-label="维护 P700001 的日志"]').trigger('click')
     await flushPromises()
     const history = document.body.querySelector('[aria-label="当前项目及子项目历史记录"]')
     expect(history?.textContent).toContain('P700001 · 气密设备')
@@ -488,26 +488,37 @@ describe('WorkbenchHome', () => {
     ;[...document.body.querySelectorAll('button')].find(button => button.textContent === '保存记录')!.click()
     await flushPromises()
     expect(apiMocks.addProjectManagerNote).toHaveBeenCalledWith('project-root', '风险已同步', 'token')
-    await wrapper.get('[aria-label="维护 P700001 的记录"]').trigger('click')
+    await wrapper.get('[aria-label="维护 P700001 的日志"]').trigger('click')
     await flushPromises()
     const todoContent = document.body.querySelector('[aria-label="项目备注内容"]') as HTMLTextAreaElement
     todoContent.value = '请确认客户现场准备情况'
     todoContent.dispatchEvent(new Event('input'))
+    apiMocks.addProjectManagerNote.mockResolvedValueOnce({ id: 'note-4', actor: 'manager', action: 'project.manager-note',
+      entityType: 'Project', entityId: 'project-root', detail: todoContent.value, occurredAt: '2026-09-25T08:33:00Z' })
     ;(document.body.querySelector('[aria-label="待办接收人"]') as HTMLElement).click()
     await flushPromises()
     ;[...document.body.querySelectorAll<HTMLElement>('.el-select-dropdown__item')].find(item => item.textContent?.includes('工程师丁'))!.click()
     await flushPromises()
+    apiMocks.createProjectTodo.mockRejectedValueOnce(new Error('模拟待办回执丢失'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    ;[...document.body.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '保存记录')!.click()
+    await flushPromises()
+    expect(document.body.querySelector('[aria-label="项目备注内容"]')).toBe(todoContent)
     ;[...document.body.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '保存记录')!.click()
     await flushPromises()
     expect(apiMocks.addProjectManagerNote).toHaveBeenCalledWith('project-root', '请确认客户现场准备情况', 'token')
+    expect(apiMocks.addProjectManagerNote.mock.calls.filter(([, value]) => value === '请确认客户现场准备情况')).toHaveLength(1)
     expect(apiMocks.createProjectTodo).toHaveBeenCalledWith('project-root', {
-      content: '请确认客户现场准备情况', dueDate: undefined, recipientUsernames: ['engineer'],
+      content: '请确认客户现场准备情况', dueDate: undefined, recipientUsernames: ['engineer'], sourceNoteId: 'note-4',
     }, 'token')
+    expect(apiMocks.createProjectTodo.mock.calls.filter(([, value]) => value.sourceNoteId === 'note-4')).toHaveLength(2)
     expect([...document.body.querySelectorAll<HTMLButtonElement>('button')].some(button => button.textContent === '生成待办')).toBe(false)
-    await wrapper.get('[aria-label="维护 P700001 的记录"]').trigger('click')
+    await wrapper.get('[aria-label="维护 P700001 的日志"]').trigger('click')
     await flushPromises()
     expect(document.body.querySelector('[aria-label="当前项目及子项目历史记录"]')?.textContent).toContain('待办推送')
     expect(document.body.querySelector('[aria-label="当前项目及子项目历史记录"]')?.textContent).toContain('工程师丁')
+    expect([...document.body.querySelectorAll('[aria-label="当前项目及子项目历史记录"] article')].filter(row =>
+      row.textContent?.includes('请确认客户现场准备情况'))).toHaveLength(1)
     ;[...document.body.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '取消')!.click()
     await flushPromises()
     expect(wrapper.emitted('records')).toBeUndefined()
@@ -521,7 +532,7 @@ describe('WorkbenchHome', () => {
       { category: 'NonStandard', count: 1, reasons: [{ reason: '图纸错误', count: 1 }] },
       { category: 'Electrical', count: 0, reasons: [] },
     ])
-    await wrapper.get('[aria-label="刷新项目概览"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(300_000)
     await flushPromises()
     expect(releasePanel.findAll('.release-count')).toHaveLength(1)
     expect(releasePanel.get('[aria-label="增补／变更总次数"] strong').text()).toBe('3次')
@@ -541,7 +552,7 @@ describe('WorkbenchHome', () => {
     expect(releasePanel.findAll('.release-reason-label').map(row => row.text())).toEqual(['图纸错误'])
 
     apiMocks.readReleaseChangeOverview.mockRejectedValueOnce(new Error('读取失败'))
-    await wrapper.get('[aria-label="刷新项目概览"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(300_000)
     await flushPromises()
     expect(releasePanel.text()).toContain('发布统计读取失败')
     expect(releasePanel.text()).not.toContain('暂无具体变更原因')

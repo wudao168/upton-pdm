@@ -195,8 +195,9 @@ public sealed partial class MySqlPdmRepository
                 ReadStringList(values, "bom_electrical_required_fields", BomValidationFieldCatalog.ElectricalDefaults)),
             ApprovalWorkflows = ReadApprovalWorkflows(values),
             MaterialCodeApproval = ReadMaterialCodeApproval(values),
-            ReleaseChangeReasonTypes = ReadStringList(values, "release_change_reason_types", PdmSystemSettings.DefaultReleaseChangeReasonTypes),
+            ReleaseChangeReasonTypes = ReadReleaseChangeReasonTypes(values),
             ReleaseChangeReasonLabels = ReadReleaseChangeReasonLabels(values),
+            ReleaseAssessmentReasonTypes = ReadStringList(values, "release_assessment_reason_types", []),
             FormalSupplementPolicies = ReadFormalSupplementPolicies(values),
             DrawingQrPolicy = ReadDrawingQrPolicy(values),
             PreviewConversion = ReadPreviewConversion(values),
@@ -243,6 +244,8 @@ public sealed partial class MySqlPdmRepository
         var now = timeProvider.GetUtcNow().UtcDateTime;
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockOrganizationReferencesAsync(connection, transaction,
+            OrganizationUnitDeletion.Workflows(settings.ApprovalWorkflows).SelectMany(OrganizationUnitDeletion.WorkflowUnits), cancellationToken);
         foreach (var item in new[]
         {
             new { Key = "vault_root", Value = settings.VaultRoot },
@@ -276,7 +279,9 @@ public sealed partial class MySqlPdmRepository
             new { Key = "release_approval_workflows", Value = JsonSerializer.Serialize(settings.ApprovalWorkflows, jsonOptions) },
             new { Key = "material_code_approval", Value = JsonSerializer.Serialize(settings.MaterialCodeApproval, jsonOptions) },
             new { Key = "release_change_reason_types", Value = JsonSerializer.Serialize(settings.ReleaseChangeReasonTypes, jsonOptions) },
+            new { Key = OtherReleaseReasonsConfigured, Value = "true" },
             new { Key = "release_change_reason_labels", Value = JsonSerializer.Serialize(settings.ReleaseChangeReasonLabels, jsonOptions) },
+            new { Key = "release_assessment_reason_types", Value = JsonSerializer.Serialize(settings.ReleaseAssessmentReasonTypes, jsonOptions) },
             new { Key = "formal_supplement_policies", Value = JsonSerializer.Serialize(settings.FormalSupplementPolicies, jsonOptions) },
             new { Key = "drawing_qr_policy", Value = JsonSerializer.Serialize(settings.DrawingQrPolicy with { Enabled = false }, jsonOptions) },
             new { Key = "preview_conversion", Value = JsonSerializer.Serialize(settings.PreviewConversion, jsonOptions) },
@@ -434,11 +439,27 @@ public sealed partial class MySqlPdmRepository
         catch (JsonException) { return MaterialCodeApprovalSettings.Default; }
     }
 
+    private const string OtherReleaseReasonsConfigured = "release_change_other_reasons_configured";
+
+    private IReadOnlyList<string> ReadReleaseChangeReasonTypes(IReadOnlyDictionary<string, string> values)
+    {
+        var types = ReadStringList(values, "release_change_reason_types", PdmSystemSettings.DefaultReleaseChangeReasonTypes);
+        if (values.ContainsKey(OtherReleaseReasonsConfigured)) return types;
+        // Upgrade the legacy Other group until the effective list is explicitly saved.
+        return types.Where(key => key != "其他").Concat(PdmSystemSettings.OtherReleaseReasonDefaults.Keys).Distinct().ToArray();
+    }
+
     private IReadOnlyDictionary<string, string> ReadReleaseChangeReasonLabels(IReadOnlyDictionary<string, string> values)
     {
-        if (!values.TryGetValue("release_change_reason_labels", out var value) || string.IsNullOrWhiteSpace(value)) return new Dictionary<string, string>();
-        try { return JsonSerializer.Deserialize<Dictionary<string, string>>(value, jsonOptions) ?? new Dictionary<string, string>(); }
-        catch (JsonException) { return new Dictionary<string, string>(); }
+        var labels = new Dictionary<string, string>();
+        if (values.TryGetValue("release_change_reason_labels", out var value) && !string.IsNullOrWhiteSpace(value))
+        {
+            try { labels = JsonSerializer.Deserialize<Dictionary<string, string>>(value, jsonOptions) ?? labels; }
+            catch (JsonException) { }
+        }
+        if (!values.ContainsKey(OtherReleaseReasonsConfigured))
+            foreach (var (key, label) in PdmSystemSettings.OtherReleaseReasonDefaults) labels[key] = label;
+        return labels;
     }
 
     private FormalSupplementPolicies ReadFormalSupplementPolicies(IReadOnlyDictionary<string, string> values)
@@ -479,17 +500,29 @@ public sealed partial class MySqlPdmRepository
             "SELECT id,company_id CompanyId,cross_company_view CrossCompanyView FROM pdm_user WHERE username=@Username LIMIT 1",
             new { Username = username }, cancellationToken: cancellationToken));
         if (user is null) return null;
-        var companyIds = (await connection.QueryAsync<Guid>(new CommandDefinition(
-            "SELECT accessible_company_id FROM user_company_access WHERE user_id=@UserId ORDER BY accessible_company_id",
-            new { UserId = user.Id }, cancellationToken: cancellationToken))).ToArray();
+        var companyIds = await ReadUserCompanyAccessIdsAsync(connection, null, user.Id, cancellationToken);
         return new UserCompanyScope(user.Id, user.CompanyId, user.CrossCompanyView, companyIds);
     }
 
+    private static async Task<Guid[]> ReadUserCompanyAccessIdsAsync(MySqlConnection connection, MySqlTransaction? transaction, Guid userId,
+        CancellationToken cancellationToken) => (await connection.QueryAsync<Guid>(new CommandDefinition(
+            "SELECT accessible_company_id FROM user_company_access WHERE user_id=@UserId ORDER BY accessible_company_id",
+            new { UserId = userId }, transaction, cancellationToken: cancellationToken))).ToArray();
+
     public async Task<UserCompanyScope> SetUserCompanyScopeAsync(string username, Guid companyId, bool crossCompanyView, IReadOnlyList<Guid> accessibleCompanyIds, string actor, CancellationToken cancellationToken)
     {
-        var normalizedCompanyIds = accessibleCompanyIds.Where(id => id != companyId).Distinct().ToArray();
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await WriteUserCompanyScopeAsync(connection, transaction, username, new(companyId, crossCompanyView, accessibleCompanyIds), actor, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return await GetUserCompanyScopeAsync(username, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
+    }
+
+    private async Task WriteUserCompanyScopeAsync(MySqlConnection connection, MySqlTransaction transaction, string username,
+        ManagedAccountCompanyScope scope, string actor, CancellationToken cancellationToken)
+    {
+        var (companyId, crossCompanyView, accessibleCompanyIds) = scope;
+        var normalizedCompanyIds = accessibleCompanyIds.Where(id => id != companyId).Distinct().ToArray();
         var userId = await connection.ExecuteScalarAsync<Guid?>(new CommandDefinition(
             "SELECT id FROM pdm_user WHERE username=@Username FOR UPDATE", new { Username = username }, transaction, cancellationToken: cancellationToken))
             ?? throw new PdmNotFoundException("用户不存在。");
@@ -515,8 +548,6 @@ public sealed partial class MySqlPdmRepository
         await connection.ExecuteAsync(new CommandDefinition(
             "DELETE manager FROM organization_unit_manager manager INNER JOIN organization_unit unit ON unit.id=manager.unit_id WHERE manager.username=@Username AND unit.organization_id<>@CompanyId",
             new { Username = username, CompanyId = companyId }, transaction, cancellationToken: cancellationToken));
-        await transaction.CommitAsync(cancellationToken);
-        return await GetUserCompanyScopeAsync(username, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
     }
 
     private static PdmCustomer MapCustomer(CustomerRow row) => new(row.Id, row.Code, row.Name, row.IsActive, row.SourceSystem, AsUtc(row.LastSyncedAt));

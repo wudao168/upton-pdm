@@ -11,6 +11,12 @@ internal static class DialogWindowSizing
 
     internal static IDisposable BlockOwnerInput(IntPtr ownerHandle) => new OwnerInputBlock(ownerHandle);
 
+    internal static IntPtr ResolveNativeOwner(IntPtr ownerHandle)
+    {
+        var root = ownerHandle == IntPtr.Zero ? IntPtr.Zero : GetAncestor(ownerHandle, GetAncestorRoot);
+        return root == IntPtr.Zero ? ownerHandle : root;
+    }
+
     private sealed class OwnerInputBlock : IDisposable
     {
         private readonly IntPtr window;
@@ -69,13 +75,7 @@ internal static class DialogWindowSizing
             throw new ArgumentNullException(nameof(dialog));
         }
 
-        var rootWindowHandle = ownerWindowHandle == IntPtr.Zero
-            ? IntPtr.Zero
-            : GetAncestor(ownerWindowHandle, GetAncestorRoot);
-        if (rootWindowHandle == IntPtr.Zero)
-        {
-            rootWindowHandle = ownerWindowHandle;
-        }
+        var rootWindowHandle = ResolveNativeOwner(ownerWindowHandle);
 
         var workingArea = rootWindowHandle == IntPtr.Zero
             ? Screen.FromControl(dialog).WorkingArea

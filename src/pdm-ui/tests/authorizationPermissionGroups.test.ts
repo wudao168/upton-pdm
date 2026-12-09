@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest'
+import { permissionNavigationLocation } from '../src/authorizationNavigation'
+import { displayPermissionGroups, sortPermissionRows } from '../src/authorizationPermissionGroups'
+
+const permission = (code: string, module: string, action = 'edit') => ({ code, module, action })
+
+describe('permission groups in role management', () => {
+  it('places the tab permission first and keeps the four budget functions separate', () => {
+    const rows = [
+      permission('project.expense.approve', '费用申请'),
+      permission('project.budget.assessment.edit', '项目预算'),
+      permission('project.budget.bonus-rate.edit', '项目预算'),
+      permission('financial.budget.maintain', '财务数据范围'),
+      permission('project.bonus.view', '项目奖金', 'view'),
+      permission('project.tab.budget.view', '项目中心页签', 'view'),
+      permission('project.expense.view', '费用申请', 'view'),
+      permission('project.budget.view', '项目预算', 'view'),
+    ]
+    const groups = displayPermissionGroups(sortPermissionRows(rows, permissionNavigationLocation), 'project-center/预算')
+    expect(groups.map(group => group.label)).toEqual(['', '项目预算', '预算评估', '费用申请', '项目奖金'])
+    expect(groups[0]?.rows.map(row => row.code)).toEqual(['project.tab.budget.view'])
+    expect(groups[1]?.rows.map(row => row.code)).toEqual(['project.budget.view', 'financial.budget.maintain'])
+    expect(groups[3]?.rows.map(row => row.code)).toEqual(['project.expense.view', 'project.expense.approve'])
+    expect(groups[4]?.rows.map(row => row.code)).toEqual(['project.bonus.view', 'project.budget.bonus-rate.edit'])
+    expect(groups.flatMap(group => group.rows.map(row => row.code)).sort()).toEqual(rows.map(row => row.code).sort())
+  })
+
+  it('orders operations within their group and keeps file and form functions distinct', () => {
+    const rows = [
+      permission('project.file.recycle', '项目文件', 'delete'),
+      permission('project.file.rename', '项目文件'),
+      permission('project.file.sample-demand.view', '项目文件', 'view'),
+      permission('project.file.upload', '项目文件', 'create'),
+      permission('project.file.download', '项目文件', 'view'),
+      permission('project.file.view', '项目文件', 'view'),
+      permission('project.file.create', '项目文件', 'create'),
+      permission('folder.view', '目录默认权限', 'view'),
+      permission('project.tab.files.view', '项目中心页签', 'view'),
+    ]
+    const groups = displayPermissionGroups(sortPermissionRows(rows, permissionNavigationLocation), 'project-center/文件')
+    expect(groups.map(group => group.label)).toEqual(['', '目录默认权限', '项目文件夹', '项目文件', '样件需求计划'])
+    expect(groups[3]?.rows.map(row => row.code)).toEqual([
+      'project.file.view', 'project.file.download', 'project.file.upload', 'project.file.rename', 'project.file.recycle',
+    ])
+  })
+
+  it('preserves each page boundary when a search spans several pages', () => {
+    const rows = [
+      permission('production.assign', '生产跟踪', 'other'),
+      permission('production.self.view', '自制追溯', 'view'),
+      permission('production.tracking.view', '发布跟踪', 'view'),
+      permission('production.schedule', '生产跟踪', 'other'),
+      permission('production.status.view', '生产跟踪', 'view'),
+    ]
+    const sorted = sortPermissionRows(rows, permissionNavigationLocation)
+    const groups = displayPermissionGroups(sorted, 'production-drawings')
+    expect(groups.map(group => group.rows[0]?.code)).toEqual([
+      'production.tracking.view', 'production.status.view', 'production.assign', 'production.self.view', 'production.schedule',
+    ])
+    expect(groups.map(group => group.label)).toEqual([
+      '', '制造中心 → 发布跟踪 · 生产状态与流程', '制造中心 → 发布跟踪 · 自制与外协分配', '', '制造中心 → 自制追溯 · 自制排产',
+    ])
+  })
+})

@@ -147,7 +147,7 @@ internal static class PreviewServerEndpoints
             using var client = clients.CreateClient("preview-workbench");
             client.Timeout = TimeSpan.FromSeconds(automatic ? 4 : 20);
             using var request = new HttpRequestMessage(HttpMethod.Get, url + PreviewAgentProtocol.HealthPath);
-            if (!string.IsNullOrEmpty(agentToken)) request.Headers.Add(PreviewAgentProtocol.TokenHeader, agentToken);
+            if (!string.IsNullOrEmpty(agentToken)) PreviewAgentProtocol.AddToken(request, agentToken);
             using var response = await client.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {

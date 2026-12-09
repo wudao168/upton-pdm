@@ -12,7 +12,6 @@ import { canViewProductionTab } from '../navigationAccess'
 import { vQuantity } from '../quantityInput'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ElDatePicker } from 'element-plus'
-import { Package, Tag } from '../solidMenuIcons'
 import { matchesProductionStatus, productionStatusFilters } from '../productionStatusFilter'
 import ProductionDrawingCenter from './ProductionDrawingCenter.vue'
 import ReleaseAttentionBorder from './ReleaseAttentionBorder.vue'
@@ -247,15 +246,10 @@ const visibleProjects = computed(() => {
     packages: project.packages.filter(item => matchesProductionStatus(item.status, statusFilter.value, includeComplete.value)
       && (!query || `${project.code} ${project.name} ${item.packageNumber}`.toLowerCase().includes(query))).sort(comparePublished),
   })).filter(project => project.packages.length > 0)
-    .sort((left, right) => projectNumberOrder.compare(left.code, right.code) || left.id.localeCompare(right.id))
 })
 const packageGroups = computed(() => packageOrder.value === 'project'
   ? visibleProjects.value.map(project => ({ id: project.id, project, packages: project.packages }))
   : [{ id: 'published', project: undefined, packages: visibleProjects.value.flatMap(project => project.packages).sort(comparePublished) }])
-function packageNumberLabel(item: ProductionReleaseSummary) {
-  const number = item.packageNumber.replace(/^RP-.+-(\d{8}-[^-]+)$/, '$1')
-  return packageOrder.value === 'published' ? `${item.projectCode} · ${number}` : number
-}
 function projectAttention(project: ProductionProject): 'error' | 'new' | '' {
   if (listAttention.reasons(project.id, undefined, true).length) return 'error'
   const tones = (projects.value.find(item => item.id === project.id)?.packages ?? project.packages).map(packageAttention)
@@ -779,18 +773,23 @@ function printLotCard() {
           <div v-for="{ id, project, packages } in packageGroups" :key="id" class="production-workbench__tree-project">
             <button v-if="project" type="button" class="production-workbench__project" :class="{ selected: selectedProjectId === project.id, 'is-release-attention': Boolean(projectAttention(project)) }" :data-release-attention="projectAttention(project) || undefined" :title="listAttention.reasons(project.id, undefined, true).join('；') || attentionTitle(projectAttention(project))" :aria-expanded="expandedProjectIds.includes(project.id)" :aria-controls="`production-project-packages-${project.id}`" :aria-label="`${expandedProjectIds.includes(project.id) ? '折叠' : '展开'}项目 ${project.code} 的发布包`" @click="toggleProject(project.id, $event)">
               <ReleaseAttentionBorder v-if="projectAttention(project)" :tone="projectAttention(project) as 'error' | 'new'" />
-              <Tag :filled="selectedProjectId === project.id" class="production-workbench__category-icon" :size="14" aria-hidden="true" />
               <span class="production-workbench__project-identity" :title="`${project.code} · ${project.name}`"><strong>{{ project.code }}</strong><span>{{ project.name }}</span></span>
               <small>{{ project.packages.length }} 包</small>
             </button>
             <Transition name="production-packages"><div v-show="!project || expandedProjectIds.includes(project.id)" :id="project && `production-project-packages-${project.id}`" class="production-workbench__project-packages" role="group" :aria-label="project ? `${project.code}的发布包` : '按发布顺序排列的发布包'">
-            <button v-for="item in packages" :key="item.releasePackageId" type="button" class="production-workbench__package" :class="{ selected: selectedReleaseId === item.releasePackageId, 'is-unscheduled': item.hasUnscheduledProduction, 'is-release-attention': Boolean(packageAttention(item)) }" :data-release-attention="packageAttention(item) || undefined" :title="packageWarnings(item).join('；') || attentionTitle(packageAttention(item))" @click="chooseRelease(item.projectId, item.releasePackageId, $event)">
+            <button v-for="item in packages" :key="item.releasePackageId" type="button" class="production-workbench__package" :class="{ selected: selectedReleaseId === item.releasePackageId, 'is-release-attention': Boolean(packageAttention(item)) }" :data-release-attention="packageAttention(item) || undefined" :title="packageWarnings(item).join('；') || attentionTitle(packageAttention(item))" @click="chooseRelease(item.projectId, item.releasePackageId, $event)">
               <ReleaseAttentionBorder v-if="packageAttention(item)" :tone="packageAttention(item) as 'error' | 'new'" />
-              <Package :filled="selectedReleaseId === item.releasePackageId" class="production-workbench__package-icon" :size="16" aria-hidden="true" />
               <span class="production-workbench__package-content">
-                <strong class="production-workbench__package-number" :title="`${item.projectCode} · ${item.projectName} · ${item.packageNumber}`">{{ packageNumberLabel(item) }}</strong>
-                <span class="production-workbench__package-status"><em :title="item.status">{{ item.status }}</em><small v-if="item.hasUnscheduledProduction && item.status !== '待排产'" class="production-workbench__package-unscheduled">未排产</small><small v-if="item.urgentLines || item.atRiskLines" class="production-workbench__package-alerts"><b v-if="item.urgentLines">紧急 {{ item.urgentLines }} 项</b><b v-if="item.atRiskLines">交期风险 {{ item.atRiskLines }} 项</b></small></span>
-                <span class="production-workbench__package-meta"><small class="production-workbench__package-counts"><span>质检 {{ item.qualifiedLines }}/{{ item.totalLines }}</span><span>领用 {{ item.issuedLines }}/{{ item.totalLines }}</span></small><small class="production-workbench__package-required">需 {{ dateLabel(item.firstRequiredOn) }}</small></span>
+                <span class="production-workbench__package-number production-workbench__package-heading" :title="item.packageNumber">
+                  <strong v-if="packageOrder === 'published'">{{ item.projectCode }}</strong>
+                  <span class="production-workbench__package-drawing-count">{{ item.drawingDocumentCount == null ? '—' : item.drawingDocumentCount + ' 张图纸' }}</span>
+                </span>
+                <span class="production-workbench__package-status"><em :data-production-status="item.status" :title="item.status">{{ item.status }}</em><small v-if="item.urgentLines" class="production-workbench__package-alerts"><b>紧急 {{ item.urgentLines }} 项</b></small>
+                  <span v-if="item.atRiskLines || (item.hasUnscheduledProduction && item.status !== '待排产')" class="production-workbench__package-schedule" :class="{ 'is-at-risk': item.atRiskLines > 0 }" :title="item.atRiskLines ? '交期风险 ' + item.atRiskLines + ' 项' : undefined">
+                    <span v-if="item.hasUnscheduledProduction && item.status !== '待排产'">未排产</span>
+                    <span v-else>风险</span>
+                  </span>
+                </span>
               </span>
             </button>
             </div></Transition>
@@ -1004,7 +1003,7 @@ function printLotCard() {
 .production-workbench__allocation-edit{margin-top:8px}.production-workbench__allocation-edit:disabled{cursor:not-allowed}.production-workbench__allocation-blocked{display:block;margin:5px 0;color:var(--pdm-muted)}.production-workbench__events li>small{display:block;overflow-wrap:anywhere;color:var(--pdm-muted)}.production-workbench__drawing-links button:disabled{cursor:not-allowed}.production-workbench__drawing-links button{border:0;padding:2px 4px;background:none; color:var(--pdm-text);font-size:12px}.production-workbench__lines footer{display:flex;align-items:center;justify-content:space-between;gap:12px}.production-workbench__lines footer nav{display:flex;align-items:center;gap:5px;flex:none}.production-workbench__lines footer button{border:1px solid var(--pdm-border);background:var(--pdm-surface);border-radius:4px;padding:3px 6px}
 @media(max-width:1100px){.production-workbench__schedule-right{display:flex}.production-workbench__schedule-right .production-workbench__detail{max-height:none}}@media(max-width:700px){.production-workbench__schedule-right{min-height:420px}.production-workbench__grid--schedule .production-workbench__line-tools{flex-wrap:wrap}.production-workbench__grid--schedule .production-workbench__lines footer{flex-wrap:wrap}}
 @media(max-width:1600px){.production-workbench__drawing-links button{display:block;max-width:100%;margin:0 auto;padding:2px 0}}
-/* 发布包卡片：编号单行省略，需求日期与领用行、上方状态共用右边缘。 */
+/* 发布包编号按可用宽度单行显示。 */
 .production-workbench__package-header { min-width:0; }
 .production-workbench__package-header strong { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .production-workbench__package-header em { flex:none; font-weight:700; }
@@ -1013,7 +1012,11 @@ function printLotCard() {
 .production-workbench__package-counts>span { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .production-workbench__package-counts>span+span::before { content:none; }
 .production-workbench__package-required { flex:none; white-space:nowrap; text-align:right; }
-.production-workbench__package-alerts b+b { margin-left:6px; }
+.production-workbench__package-heading { display:flex; align-items:center; gap:4px; }
+.production-workbench__package-heading > strong { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.production-workbench__package-drawing-count { flex:none; margin-inline-start:auto; white-space:nowrap; color:var(--pdm-muted); }
+.production-workbench__package-schedule { flex:none; margin-inline-start:auto; min-inline-size:3em; min-block-size:14px; padding-inline:3px; border-radius:3px; color:var(--pdm-muted); text-align:center; white-space:nowrap; }
+.production-workbench__package-schedule.is-at-risk { background:var(--pdm-danger); color:var(--pdm-surface); }
 @media(max-width:700px){.production-workbench__detail:has(> .production-workbench__empty){min-height:120px}}
 
 /* 制造中心容器间距统一为 5px。 */

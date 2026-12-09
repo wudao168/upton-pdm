@@ -71,7 +71,7 @@ public static class QualityReviewRules
 
     public static void RequireIndependentVerifier(QualityImprovement item, string actor)
     {
-        if (string.Equals(item.Owner, actor, StringComparison.OrdinalIgnoreCase)
+        if (item.Owners.Contains(actor, StringComparer.OrdinalIgnoreCase)
             || string.Equals(item.CreatedBy, actor, StringComparison.OrdinalIgnoreCase)
             || item.Actions.Any(a => string.Equals(a.Owner, actor, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(a.CompletedBy, actor, StringComparison.OrdinalIgnoreCase)))

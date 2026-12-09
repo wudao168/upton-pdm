@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Dapper;
 using MySqlConnector;
+using Upton.Pdm.Infrastructure;
 
 if (args.Length != 3) throw new ArgumentException("请提供仓库、测试样本目录和MySQL客户端路径。");
 var root = Path.GetFullPath(args[0]);
@@ -19,13 +20,10 @@ var compatibleSha = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesA
 var input = await File.ReadAllTextAsync(compatible);
 if (Regex.IsMatch(input, @"(?im)^\s*(USE\s|CREATE\s+DATABASE|DROP\s+DATABASE|GRANT\s|SOURCE\s|SYSTEM\s|\\!)"))
     throw new InvalidOperationException("隔离验收样本不得包含切换或修改其他数据库的命令。");
-using var config = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(root, ".local/api/appsettings.json")));
 using var secret = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(root, ".local/secrets/pdm-secrets.json")));
-var settings = new MySqlConnectionStringBuilder(config.RootElement.GetProperty("ConnectionStrings").GetProperty("Pdm").GetString()
-    ?? throw new InvalidOperationException("数据库连接配置缺失。"))
-{
-    UserID = "root", Password = secret.RootElement.GetProperty("mysqlRootPassword").GetString()
-};
+var settings = PlmConfiguration.DatabaseConnectionFromFile(Path.Combine(root, ".local/api/appsettings.json"));
+settings.UserID = "root";
+settings.Password = secret.RootElement.GetProperty("mysqlRootPassword").GetString();
 var production = settings.Database;
 var database = "pdm_dump_" + Guid.NewGuid().ToString("N") + "_qa";
 if (database == production || !Regex.IsMatch(database, "^pdm_dump_[a-f0-9]{32}_qa$"))

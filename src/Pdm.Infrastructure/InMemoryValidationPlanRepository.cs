@@ -3,7 +3,7 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed class InMemoryValidationPlanRepository : IValidationPlanRepository
+public sealed partial class InMemoryValidationPlanRepository : IValidationPlanRepository
 {
     private readonly object gate = new();
     private readonly Dictionary<Guid, ValidationCheckCategory> categories = [];
@@ -18,13 +18,26 @@ public sealed class InMemoryValidationPlanRepository : IValidationPlanRepository
             var visibleCategories = categories.Values.Where(item => includeInactive || item.IsActive).OrderBy(item => item.SortOrder).ThenBy(item => item.Name).ToArray();
             var categoryIds = visibleCategories.Select(item => item.Id).ToHashSet();
             var visibleItems = items.Values.Where(item => categoryIds.Contains(item.CategoryId) && (includeInactive || item.IsActive)).OrderBy(item => item.SortOrder).ThenBy(item => item.Content).ToArray();
-            return Task.FromResult(new ValidationCheckCatalog(visibleCategories, visibleItems));
+            var references = materialLinks.Values.SelectMany(ids => ids).CountBy(id => id).ToDictionary();
+            var categoryCounts = categories.Values.Where(category => category.GroupId.HasValue)
+                .CountBy(category => category.GroupId!.Value).ToDictionary();
+            return Task.FromResult(new ValidationCheckCatalog(visibleCategories, visibleItems.Select(i =>
+                i with { ReferenceCount = i.ReferenceCount + references.GetValueOrDefault(i.Id) }).ToArray())
+            {
+                Groups = groups.Values.OrderBy(group => group.Name).Select(group =>
+                    group with { CategoryCount = categoryCounts.GetValueOrDefault(group.Id) }).ToArray()
+            });
         }
     }
 
     public Task<ValidationCheckCategory> CreateCategoryAsync(ValidationCheckCategory category, CancellationToken cancellationToken)
     {
-        lock (gate) { categories.Add(category.Id, category); return Task.FromResult(category); }
+        lock (gate)
+        {
+            RequireExistingCategoryGroup(category.GroupId);
+            categories.Add(category.Id, category);
+            return Task.FromResult(category);
+        }
     }
 
     public Task<ValidationCheckCategory> UpdateCategoryAsync(ValidationCheckCategory category, long expectedRowVersion, CancellationToken cancellationToken)
@@ -33,6 +46,7 @@ public sealed class InMemoryValidationPlanRepository : IValidationPlanRepository
         {
             var current = categories.GetValueOrDefault(category.Id) ?? throw new PdmNotFoundException("验证分类不存在。");
             if (current.RowVersion != expectedRowVersion) throw new PdmConflictException("验证分类已被其他用户修改，请刷新后重试。");
+            RequireExistingCategoryGroup(category.GroupId);
             var saved = category with { RowVersion = expectedRowVersion + 1 };
             categories[category.Id] = saved;
             return Task.FromResult(saved);
@@ -73,9 +87,28 @@ public sealed class InMemoryValidationPlanRepository : IValidationPlanRepository
         {
             var current = items.GetValueOrDefault(itemId) ?? throw new PdmNotFoundException("检查项不存在。");
             if (current.RowVersion != expectedRowVersion) throw new PdmConflictException("检查项已被其他用户修改，请刷新后重试。");
+            if (materialLinks.Values.Any(ids => ids.Contains(itemId)) || plans.Values.Any(p => p.Items.Any(i => i.CatalogItemId == itemId)))
+                throw new PdmConflictException("该验证内容已被引用，请停用或先解除关联。");
             items.Remove(itemId);
             RefreshCounts();
             return Task.CompletedTask;
+        }
+    }
+
+    public Task<IReadOnlyList<ProjectValidationPlanSummary>> ListPlanSummariesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            var summaries = projectIds.Select(projectId => plans.Values.Where(plan => plan.ProjectId == projectId)
+                    .MaxBy(plan => plan.RevisionNumber))
+                .OfType<ProjectValidationPlan>()
+                .Select(plan => new ProjectValidationPlanSummary(plan.Id, plan.ProjectId, plan.RevisionNumber, plan.State, plan.PreparedBy,
+                    plan.ValidationDate, plan.Items.Count, plan.State == ProjectValidationPlanState.PendingApproval
+                        ? plan.ApprovalTasks.Where(task => task.Decision is null).OrderBy(task => task.StepOrder).Take(1).ToArray()
+                        : [], plan.Attachments, plan.UpdatedAt, plan.RowVersion))
+                .ToArray();
+            return Task.FromResult<IReadOnlyList<ProjectValidationPlanSummary>>(summaries);
         }
     }
 
@@ -95,7 +128,12 @@ public sealed class InMemoryValidationPlanRepository : IValidationPlanRepository
         {
             var current = plans.GetValueOrDefault(plan.Id);
             if (current is not null && current.RowVersion != expectedRowVersion) throw new PdmConflictException("验证计划已被其他用户修改，请刷新后重试。");
+            if (current is null && plans.Values.Any(p => p.ProjectId == plan.ProjectId && p.RevisionNumber == plan.RevisionNumber))
+                throw new PdmConflictException("项目验证计划已建立，请刷新后重试。");
             if (current is null && expectedRowVersion is not null) throw new PdmConflictException("验证计划状态已变化，请刷新后重试。");
+            var keptIds = plan.Items.Select(i => i.Id).ToHashSet();
+            if (executionRecords.Values.Where(r => r.PlanId == plan.Id).SelectMany(r => r.Items).Any(i => !keptIds.Contains(i.PlanItemId)))
+                throw new PdmConflictException("检查项已有执行记录，请保留该项后再保存。");
             var saved = plan with { RowVersion = current is null ? 1 : current.RowVersion + 1 };
             plans[plan.Id] = saved;
             foreach (var item in items.Values.ToArray())
@@ -113,7 +151,7 @@ public sealed class InMemoryValidationPlanRepository : IValidationPlanRepository
         lock (gate)
         {
             var current = plans.GetValueOrDefault(planId) ?? throw new PdmNotFoundException("验证计划不存在。");
-            if (current.State != ProjectValidationPlanState.Effective || current.RowVersion != expectedRowVersion)
+            if (current.State is not (ProjectValidationPlanState.PendingApproval or ProjectValidationPlanState.Effective) || current.RowVersion != expectedRowVersion)
                 throw new PdmConflictException("验证计划状态已变化，请刷新后重试。");
             var saved = current with { Items = [.. current.Items, .. newItems], UpdatedBy = actor, UpdatedAt = updatedAt, RowVersion = current.RowVersion + 1 };
             plans[planId] = saved;
@@ -135,6 +173,20 @@ public sealed class InMemoryValidationPlanRepository : IValidationPlanRepository
                 throw new PdmConflictException("验证计划版本已存在，请刷新后重试。");
             plans.Add(plan.Id, plan);
             return Task.FromResult(plan);
+        }
+    }
+
+    internal void WriteExperienceDraft(ProjectValidationPlan? previous, ProjectValidationPlan plan, Action saveCatalog)
+    {
+        lock (gate)
+        {
+            var latest = plans.Values.Where(item => item.ProjectId == plan.ProjectId)
+                .OrderByDescending(item => item.RevisionNumber).FirstOrDefault();
+            if (latest?.Id != previous?.Id || latest?.RowVersion != previous?.RowVersion || latest?.State != previous?.State)
+                throw new PdmConflictException("验证计划已变化，请刷新后重试。");
+            plans[plan.Id] = plan;
+            RefreshCounts();
+            saveCatalog();
         }
     }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { compareProjectChildren, compareProjectsDescending } from '../projectOrder'
 import DepartmentSelectField from './DepartmentSelectField.vue'
 import DepartmentName from './DepartmentName.vue'
 import CompanyName from './CompanyName.vue'
@@ -6,10 +7,14 @@ import CustomerSelect from './CustomerSelect.vue'
 import CompanyNameField from './CompanyNameField.vue'
 import PersonName from './PersonName.vue'
 import ProjectStaffingDialog from './ProjectStaffingDialog.vue'
+import ProjectDetailsDialog from './ProjectDetailsDialog.vue'
+import ProjectExecutionUnitDialog from './ProjectExecutionUnitDialog.vue'
 import SearchField from './SearchField.vue'
 import UserSelect from './UserSelect'
 import { PdmApiError, previewChildProjectCodes } from '../api'
 import { ElMessage } from '../statusMessage'
+import { useDirectoryDisplayName } from '../userDisplay'
+import { bomRootNodeTypes, canEditProjectDetails, maxProjectQuantity, projectDetailLabels, validProjectQuantity } from '../projectDetails'
 import { ElMessageBox } from 'element-plus'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, FolderKanban, FolderPlus, Search, X } from '@lucide/vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
@@ -48,21 +53,19 @@ const emit = defineEmits<{ open: [projectId: string]; imported: [] }>()
 const historyImportOpen = ref(false)
 type ProjectAction = 'edit' | 'delete' | 'create-child'
 const staffingDialog = ref<InstanceType<typeof ProjectStaffingDialog>>()
+const detailsDialog = ref<InstanceType<typeof ProjectDetailsDialog>>()
+const executionDialog = ref<InstanceType<typeof ProjectExecutionUnitDialog>>()
 const dialogOpen = ref(false)
 const nameplateProject = ref<ProjectSummary | null>(null)
 const nameplateOpen = ref(false)
 const childParent = ref<ProjectSummary | null>(null)
-const editingProject = ref<ProjectSummary | null>(null)
-const displayedProject = computed(() => childParent.value ?? editingProject.value)
+const displayedProject = childParent
 const existingChildProjects = computed(() => {
   const project = displayedProject.value
   if (!project) return []
   return (project.parentProjectId ? [project] : props.projects.filter(item => item.parentProjectId === project.id))
     .sort((left, right) => left.code.localeCompare(right.code, 'zh-CN', { numeric: true }))
 })
-const executionDialogOpen = ref(false)
-const executionProject = ref<ProjectSummary | null>(null)
-const executionUnitId = ref('')
 const expanded = ref(new Set<string>())
 const projectQuery = ref('')
 const projectSearchDraft = ref('')
@@ -90,10 +93,6 @@ function toggleOrganization(organizationId: string) {
 }
 const projectManagerFilter = ref('')
 const designOwnerFilter = ref('')
-const bomRootNodeTypes = [
-  { code: '0301', label: '0301 · 产线' },
-  { code: '0302', label: '0302 · 设备（可独立作为根节点）' },
-] as const
 const form = reactive<CreateProjectInput>({
   organizationId: '', projectTypeCode: '', equipmentTypeCode: 0, customerId: '', name: '', projectAlias: '', signedDate: '', quantity: 1, bomItemCategoryCode: bomRootNodeTypes[0].code,
 })
@@ -105,25 +104,11 @@ const formOrganization = computed(() => {
 const projectFieldText = computed(() => {
   const project = displayedProject.value
   if (!project) return null
-  const organization = formOrganization.value
-  const projectType = props.numberingOptions.projectTypes.find(item => item.code === project.projectTypeCode)
-  const equipmentType = props.numberingOptions.equipmentTypes.find(item => item.code === project.equipmentTypeCode)
-  const customer = props.customers.find(item => item.code === project.customerCode)
-  const customerName = project.customerName || customer?.name
-  return {
-    organization: organization ? `${organization.name}（${organization.projectCompanyCode} / ${organization.modelCompanyCode}）` : project.organizationName || '—',
-    projectType: projectType ? `${projectType.code} · ${projectType.name}` : project.projectTypeCode || '—',
-    bomRootNode: bomRootNodeTypes.find(item => item.code === project.bomItemCategoryCode)?.label || '—',
-    equipmentType: equipmentType ? `${equipmentType.code} · ${equipmentType.name}` : project.equipmentTypeCode ?? '—',
-    customer: customerName && project.customerCode ? `${customerName}（${project.customerCode}）` : customerName || project.customerCode || '—',
-  }
+  return projectDetailLabels(project, props.numberingOptions, formOrganization.value, props.customers)
 })
-const projectDialogTitle = computed(() => editingProject.value ? `编辑项目 · ${editingProject.value.code}`
-  : childParent.value ? `创建0302设备子项目 · ${childParent.value.code}` : '创建主项目')
-const projectDialogAction = computed(() => editingProject.value ? (props.pending ? '正在保存…' : '保存')
-  : props.pending ? '正在创建…' : childParent.value ? '创建子项目' : '创建并取号')
+const projectDialogTitle = computed(() => childParent.value ? `创建0302设备子项目 · ${childParent.value.code}` : '创建主项目')
+const projectDialogAction = computed(() => props.pending ? '正在创建…' : childParent.value ? '创建子项目' : '创建并取号')
 const projectFormElement = ref<HTMLFormElement>()
-const maxProjectQuantity = 10_000
 let nextChildRowId = 0
 type ChildProjectDraft = { id: number; name: string; projectAlias: string; quantity: number | '' }
 const childRows = ref<ChildProjectDraft[]>([])
@@ -163,21 +148,14 @@ watch(
   },
 )
 
-function compareProjectCodeDescending(left: ProjectSummary, right: ProjectSummary) {
-  return right.code.localeCompare(left.code, 'zh-CN', { numeric: true, sensitivity: 'base' })
-}
 
-function userDisplayName(username?: string | null, emptyText = '—') {
-  const normalized = username?.trim()
-  if (!normalized) return emptyText
-  return props.organizationDirectory.users.find(user => user.username.localeCompare(normalized, undefined, { sensitivity: 'accent' }) === 0)?.displayName || normalized
-}
+const userDisplayName = useDirectoryDisplayName(() => props.organizationDirectory.users)
 
 function projectDesignLeads(project: ProjectSummary) {
   return project.designLeads?.length ? project.designLeads : project.designLead ? [project.designLead] : []
 }
 
-const rootProjects = computed(() => props.projects.filter(item => !item.parentProjectId).sort(compareProjectCodeDescending))
+const rootProjects = computed(() => props.projects.filter(item => !item.parentProjectId).sort(compareProjectsDescending))
 const standardProjectTypeCode = 'P'
 const selectedProjectType = ref<string>()
 const unclassifiedProjectType = '__unclassified__'
@@ -205,13 +183,6 @@ const responsibleOptions = computed(() => [...new Set(props.projects.flatMap(ite
 const executionUnitOptions = computed(() => [...new Set(props.projects.map(item => item.executionUnitName).filter((item): item is string => Boolean(item)))].sort((left, right) => left.localeCompare(right, 'zh-CN')))
 const projectManagerOptions = computed(() => [...new Set(props.projects.flatMap(item => [item.primaryProjectManager, ...item.collaborativeProjectManagers]).filter((item): item is string => Boolean(item)))].sort((left, right) => userDisplayName(left).localeCompare(userDisplayName(right), 'zh-CN')))
 const designOwnerOptions = computed(() => [...new Set(props.projects.flatMap(item => [...projectDesignLeads(item), ...item.designers]).filter((item): item is string => Boolean(item)))].sort((left, right) => userDisplayName(left).localeCompare(userDisplayName(right), 'zh-CN')))
-const executionUnitCandidates = computed(() => props.organizationDirectory.units
-  .filter(unit => unit.kind === 'BusinessDivision' && unit.isActive)
-  .sort((left, right) => Number(!left.name.includes('事业部')) - Number(!right.name.includes('事业部'))
-    || left.name.localeCompare(right.name, 'zh-CN', { numeric: true, sensitivity: 'base' })))
-const executionCompanyUnits = computed(() => executionUnitCandidates.value
-  .filter(unit => unit.organizationId === executionProject.value?.organizationId))
-const assignableExecutionUnits = computed(() => executionCompanyUnits.value.filter(unit => unit.canManufacture === true))
 const childrenByParent = computed(() => {
   const result = new Map<string, ProjectSummary[]>()
   for (const project of props.projects.filter(item => item.parentProjectId)) {
@@ -219,7 +190,7 @@ const childrenByParent = computed(() => {
     children.push(project)
     result.set(project.parentProjectId!, children)
   }
-  for (const children of result.values()) children.sort((left, right) => (left.childSequence ?? 0) - (right.childSequence ?? 0))
+  for (const children of result.values()) children.sort(compareProjectChildren)
   return result
 })
 const normalizedProjectQuery = computed(() => projectQuery.value.trim().toLocaleLowerCase())
@@ -308,7 +279,6 @@ watch(() => props.projects.map(item => item.id).join(','), () => {
 }, { immediate: true })
 
 function openCreateDialog() {
-  editingProject.value = null
   childParent.value = null
   childRows.value = []
   form.organizationId = props.numberingOptions.organizations[0]?.id ?? ''
@@ -324,22 +294,6 @@ function openCreateDialog() {
   dialogOpen.value = true
 }
 
-function openExecutionDialog(project: ProjectSummary) {
-  executionProject.value = project
-  executionUnitId.value = project.executionUnitId ?? assignableExecutionUnits.value[0]?.id ?? ''
-  executionDialogOpen.value = true
-}
-
-async function saveExecutionUnit() {
-  if (!executionProject.value || !executionUnitId.value) return ElMessage.warning('请选择执行事业部')
-  if (!assignableExecutionUnits.value.some(unit => unit.id === executionUnitId.value)) return ElMessage.warning('请选择项目所属公司的可分配事业部')
-  try {
-    await props.onUpdateExecutionUnit(executionProject.value.id, executionUnitId.value)
-    executionDialogOpen.value = false
-    ElMessage.success('执行事业部已分配；原项目分工已清空')
-  } catch (error) { ElMessage.error(error instanceof Error ? error.message : '执行事业部分配失败') }
-}
-
 function fillProjectDetails(project: ProjectSummary) {
   form.name = project.name
   form.projectAlias = project.projectAlias ?? ''
@@ -349,7 +303,6 @@ function fillProjectDetails(project: ProjectSummary) {
 
 function openChildDialog(parent: ProjectSummary) {
   if (!canAppendChildProject(parent) || props.pending) return
-  editingProject.value = null
   childParent.value = parent
   fillProjectDetails(parent)
   childRows.value = [blankChildRow()]
@@ -361,7 +314,7 @@ function canWriteProject(project: ProjectSummary) {
 }
 
 function canEditProject(project: ProjectSummary) {
-  return props.canEdit && canWriteProject(project) && project.effectiveProjectPermissions?.includes('project.edit') === true
+  return props.canEdit && canEditProjectDetails(project)
 }
 
 function canAppendChildProject(project: ProjectSummary) {
@@ -370,40 +323,7 @@ function canAppendChildProject(project: ProjectSummary) {
 }
 
 function openEditDialog(project: ProjectSummary) {
-  if (!canEditProject(project) || props.pending) return
-  editingProject.value = project
-  childParent.value = null
-  childRows.value = []
-  fillProjectDetails(project)
-  dialogOpen.value = true
-}
-
-async function saveProjectDetails(project: ProjectSummary) {
-  if (!canEditProject(project)) return ElMessage.warning('当前账号无权编辑该项目')
-  const name = form.name.trim()
-  if (!name) return ElMessage.warning('请填写项目名称')
-  if (!validProjectQuantity(form.quantity)) return ElMessage.warning(`项目数量须为 1 至 ${maxProjectQuantity} 的整数`)
-  const isMainProject = !project.parentProjectId
-  if (isMainProject && (!project.organizationId || !project.projectTypeCode || project.equipmentTypeCode == null)) {
-    return ElMessage.warning('项目缺少所属公司、项目类型或设备类型，请联系管理员核对项目编号资料')
-  }
-  try {
-    await props.onUpdateProject(project.id, {
-      ...(isMainProject ? {
-        organizationId: project.organizationId,
-        projectTypeCode: project.projectTypeCode,
-        equipmentTypeCode: project.equipmentTypeCode,
-      } : {}),
-      name,
-      projectAlias: form.projectAlias?.trim(),
-      signedDate: isMainProject ? form.signedDate || null : null,
-      quantity: form.quantity,
-    })
-    dialogOpen.value = false
-    ElMessage.success('项目已保存', { scope: 'page' })
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '项目保存失败')
-  }
+  if (canEditProject(project)) detailsDialog.value?.configure(project)
 }
 
 async function addChildRow() {
@@ -442,7 +362,6 @@ function toggleAllProjectDetails() {
 
 async function submitProject() {
   if (props.pending) return
-  if (editingProject.value) return saveProjectDetails(editingProject.value)
   const parent = childParent.value
   if (!parent && (!form.organizationId || !form.projectTypeCode || !form.customerId || !form.name.trim())) {
     ElMessage.warning('请完整填写项目资料并选择客户')
@@ -478,10 +397,6 @@ async function submitProject() {
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '项目创建失败')
   }
-}
-
-function validProjectQuantity(quantity: number) {
-  return Number.isInteger(quantity) && quantity >= 1 && quantity <= maxProjectQuantity
 }
 
 async function deleteProject(project: ProjectSummary) {
@@ -567,7 +482,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
               <td>{{ row.project.deviceModel || '旧项目未编号' }}</td>
               <td class="pdm-project-serials"><span v-for="serial in row.project.serialNumbers" :key="serial" class="pdm-serial-line">{{ serial }}</span><span v-if="row.project.serialNumbers.length === 0">—</span></td>
               <td><CompanyName :name="row.project.customerName || '—'" /></td>
-              <td><button v-if="row.depth === 0 && canAssignExecutionUnit(row.project)" type="button" class="pdm-project-assignment-button" :aria-label="`分配事业部 ${row.project.code}`" title="点击分配执行事业部" @click="openExecutionDialog(row.project)"><DepartmentName :name="row.project.executionUnitName" fallback="待分配" /></button><div v-else class="pdm-project-cell-text" :title="row.project.executionUnitName || '待分配'"><DepartmentName :name="row.project.executionUnitName" fallback="待分配" /></div></td>
+              <td><button v-if="row.depth === 0 && canAssignExecutionUnit(row.project)" type="button" class="pdm-project-assignment-button" :aria-label="`分配事业部 ${row.project.code}`" title="点击分配执行事业部" @click="executionDialog?.configure(row.project)"><DepartmentName :name="row.project.executionUnitName" fallback="待分配" /></button><div v-else class="pdm-project-cell-text" :title="row.project.executionUnitName || '待分配'"><DepartmentName :name="row.project.executionUnitName" fallback="待分配" /></div></td>
               <td><button v-if="row.project.canManageMainStaffing" class="pdm-text-action" :aria-label="`分配项目经理 ${row.project.code}`" @click="staffingDialog?.configure(row.project)"><PersonName :name="projectManagerText(row.project)" /></button><div v-else class="pdm-project-cell-text" :title="projectManagerText(row.project)"><PersonName :name="projectManagerText(row.project)" /></div></td>
               <td><button v-if="row.project.canManageMainStaffing" class="pdm-text-action" :aria-label="`分配主设计 ${row.project.code}`" @click="staffingDialog?.configure(row.project)"><PersonName :name="designOwnerText(row.project)" /></button><div v-else class="pdm-project-cell-text" :title="designOwnerText(row.project)"><PersonName :name="designOwnerText(row.project)" /></div></td>
               <td><span class="pdm-status" :class="row.project.stage === '进行中' ? 'is-ok' : 'is-warn'">{{ row.project.stage }}</span></td>
@@ -600,7 +515,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
       v-model="historyImportOpen" :company-id="activeCompanyId" :company-name="activeCompanyName || '当前公司'"
       :token="token" @imported="emit('imported')" />
     <el-dialog v-model="dialogOpen" :title="projectDialogTitle" width="800px" :close-on-click-modal="!pending">
-      <form id="pdm-project-creation-form" ref="projectFormElement" class="pdm-project-form" :aria-label="editingProject ? '编辑PLM项目' : childParent ? '创建PLM子项目' : '创建PLM项目'" novalidate @submit.prevent="submitProject">
+      <form id="pdm-project-creation-form" ref="projectFormElement" class="pdm-project-form" :aria-label="childParent ? '创建PLM子项目' : '创建PLM项目'" novalidate @submit.prevent="submitProject">
         <label>所属公司
           <CompanyNameField :name="formOrganization?.name || displayedProject?.organizationName">
             <input v-if="projectFieldText" name="organizationId" :value="projectFieldText.organization" :title="projectFieldText.organization" readonly>
@@ -626,7 +541,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
         </label>
         <label>项目名称<input v-model="form.name" name="projectName" maxlength="200" :placeholder="childParent ? '—' : '人工录入'" :readonly="!!childParent"></label>
         <label>项目别名<input v-model="form.projectAlias" name="projectAlias" maxlength="200" :placeholder="childParent ? '—' : '人工录入，可选'" :readonly="!!childParent"></label>
-        <label>订单日期（选填）<input v-model="form.signedDate" name="signedDate" type="date" :readonly="!!childParent || !!editingProject?.parentProjectId"></label>
+        <label>订单日期（选填）<input v-model="form.signedDate" name="signedDate" type="date" :readonly="!!childParent"></label>
         <label>数量<input v-model.number="form.quantity" name="quantity" type="number" min="1" :max="maxProjectQuantity" step="1" :readonly="!!childParent"></label>
         <template v-if="displayedProject?.historicalUpdatedDate || displayedProject?.historicalRemarks">
           <label>原系统更新时间<input :value="displayedProject.historicalUpdatedDate || '—'" readonly></label>
@@ -635,7 +550,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
         </template>
         <section v-if="displayedProject || canCreateSubproject" class="pdm-child-project-section is-wide is-embedded" aria-label="子项目">
           <h3>{{ displayedProject ? '子项目' : '子项目（选填）' }}</h3>
-          <table v-if="existingChildProjects.length || (!editingProject && childRows.length)" class="pdm-child-project-list pdm-fit-columns" :aria-label="existingChildProjects.length ? '子项目列表' : '待创建子项目'">
+          <table v-if="existingChildProjects.length || childRows.length" class="pdm-child-project-list pdm-fit-columns" :aria-label="existingChildProjects.length ? '子项目列表' : '待创建子项目'">
             <colgroup><col class="pdm-child-project-code-column"><col><col><col class="pdm-child-project-quantity-column"><col class="pdm-child-project-actions-column"></colgroup>
             <thead>
               <tr><th scope="col" title="预览编号，最终以创建结果为准">子项目号</th><th scope="col">子项目名称</th><th scope="col">子项目别名</th><th scope="col">数量</th><th scope="col">操作</th></tr>
@@ -648,7 +563,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
                 <td>{{ row.quantity }}</td>
                 <td>已创建</td>
               </tr>
-              <tr v-for="(row, index) in editingProject ? [] : childRows" :key="row.id">
+              <tr v-for="(row, index) in childRows" :key="row.id">
                 <td class="pdm-child-project-code" :class="{ 'is-pending': !childCodes[index] }">{{ childCodes[index] || (childCodePending ? '…' : '—') }}</td>
                 <td><input v-model="row.name" name="childProjectName" :aria-label="`第 ${index + 1} 行子项目名称`" maxlength="200" placeholder="必填" :disabled="pending"></td>
                 <td><input v-model="row.projectAlias" name="childProjectAlias" :aria-label="`第 ${index + 1} 行子项目别名`" maxlength="200" placeholder="选填" :disabled="pending"></td>
@@ -663,8 +578,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
               </tr>
             </tbody>
           </table>
-          <p v-if="editingProject && !existingChildProjects.length" class="pdm-muted">暂无子项目</p>
-          <div v-if="!editingProject" class="pdm-child-project-list-actions">
+          <div class="pdm-child-project-list-actions">
             <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="pending" @click="addChildRow">新增行</button>
             <span v-if="childRows.length" aria-live="polite">{{ existingChildProjects.length ? '待创建' : '共' }} {{ childRows.length }} 个子项目</span>
           </div>
@@ -674,33 +588,18 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
       <template #footer><button type="button" class="pdm-secondary-action" :disabled="pending" @click="dialogOpen=false">取消</button><button type="submit" form="pdm-project-creation-form" class="pdm-primary-action" :disabled="pending" @click.prevent="submitProject">{{ projectDialogAction }}</button></template>
     </el-dialog>
 
-    <el-dialog v-model="executionDialogOpen" :title="`分配执行事业部 · ${executionProject?.code ?? ''}`" width="560px" :close-on-click-modal="!pending">
-      <label class="pdm-dialog-field">执行事业部
-        <el-select v-model="executionUnitId" aria-label="执行事业部" filterable :disabled="pending" style="width:100%">
-          <template #label="{ label }"><DepartmentName :name="label" /></template>
-          <el-option v-for="unit in executionCompanyUnits" :key="unit.id" :label="unit.name" :value="unit.id" :disabled="unit.canManufacture !== true"><DepartmentName :name="unit.name" /></el-option>
-        </el-select>
-      </label>
-      <div v-if="assignableExecutionUnits.length" class="pdm-execution-unit-options" role="group" aria-label="可分配的事业部">
-        <button v-for="unit in assignableExecutionUnits" :key="unit.id" type="button" class="pdm-secondary-action pdm-execution-unit-option"
-          :aria-pressed="executionUnitId === unit.id" :disabled="pending" :title="unit.name" @click="executionUnitId = unit.id">
-          <DepartmentName :name="unit.name" />
-        </button>
-      </div>
-      <p v-else class="pdm-counter-note">当前公司暂无可分配的事业部。</p>
-      <p class="pdm-counter-note">由系统管理员或拥有“分配执行事业部”权限的计划人员操作。更换事业部会清空项目经理、主设计和子项目设计人员。</p>
-      <template #footer><button type="button" class="pdm-secondary-action" :disabled="pending" @click="executionDialogOpen=false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending" @click="saveExecutionUnit">确认分配</button></template>
-    </el-dialog>
+    <ProjectDetailsDialog ref="detailsDialog" :projects="projects" :directory="organizationDirectory"
+      :customers="customers" :numbering-options="numberingOptions" :pending="pending" :on-save="onUpdateProject" />
+    <ProjectExecutionUnitDialog ref="executionDialog" :projects="projects" :directory="organizationDirectory"
+      :pending="pending" :on-save="onUpdateExecutionUnit" />
 
     <ProjectNameplateDialog v-if="nameplateProject && token" v-model="nameplateOpen" :project="nameplateProject" :token="token" />
   </section>
-  <ProjectStaffingDialog ref="staffingDialog" :directory="organizationDirectory" :current-username="currentUsername" :administrator="administrator" :on-save="onUpdateMainStaffing" />
+  <ProjectStaffingDialog ref="staffingDialog" :token="token" :directory="organizationDirectory" :current-username="currentUsername" :administrator="administrator" :on-save="onUpdateMainStaffing" />
 </template>
 
 <style scoped>
 .pdm-project-pagination{flex:0 0 auto;justify-content:flex-end;padding-top:8px}
-.pdm-execution-unit-options { display: flex; flex-wrap: wrap; gap: var(--pdm-control-gap, 8px); margin: 8px 0; }
-.pdm-execution-unit-option[aria-pressed="true"] { outline: 1px solid var(--pdm-theme-accent); outline-offset: -2px; }
 .pdm-child-project-section { display: grid; min-width: 0; gap: 10px; }
 .pdm-child-project-section.is-embedded { padding-top: 12px; border-top: 1px solid var(--pdm-container-border, var(--pdm-border)); }
 .pdm-child-project-section h3 { margin: 0; color: var(--pdm-text); font-size: 13px; }

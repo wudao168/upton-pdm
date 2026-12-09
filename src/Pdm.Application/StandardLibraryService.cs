@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
@@ -11,6 +12,8 @@ public sealed class StandardLibraryService(
     IStockedMaterialStore? stockedMaterials = null,
     StockedMaterialGate? stockedGate = null, IMaterialRelationRepository? relations = null)
 {
+    private static readonly Regex CategoryIconKeyPattern = new(@"\A[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
     public async Task<IReadOnlyList<StandardLibraryCategory>> ListCategoriesAsync(
         bool includeInactive, string actor, UserRole role, CancellationToken cancellationToken)
     {
@@ -28,9 +31,12 @@ public sealed class StandardLibraryService(
         await RequireAsync(actor, role, PermissionCodes.StandardLibraryManage, cancellationToken);
         var name = command.Name?.Trim() ?? string.Empty;
         if (name.Length is < 1 or > 150) throw new PdmRuleException("标准分类名称必须为1至150个字符。");
+        var iconKey = string.IsNullOrWhiteSpace(command.IconKey) ? null : command.IconKey.Trim();
+        if (iconKey is not null && (iconKey.Length > 40 || !CategoryIconKeyPattern.IsMatch(iconKey)))
+            throw new PdmRuleException("标准分类图标样式无效，请重新选择。");
         var all = await standardLibrary.ListCategoriesAsync(true, cancellationToken);
-        var code = all.FirstOrDefault(item => item.Id == categoryId)?.Code;
-        if (all.Any(item => item.Id == categoryId && StandardLibraryDefaults.IsUncategorized(item))
+        var current = all.FirstOrDefault(item => item.Id == categoryId);
+        if ((current is not null && StandardLibraryDefaults.IsUncategorized(current))
             || all.Any(item => item.Id == command.ParentId && StandardLibraryDefaults.IsUncategorized(item)))
             throw new PdmRuleException("未分类是系统保留分类，不能修改、停用或添加子分类。");
         if (command.ParentId is not null && all.All(item => item.Id != command.ParentId)) throw new PdmNotFoundException("上级标准分类不存在。");
@@ -45,16 +51,19 @@ public sealed class StandardLibraryService(
         {
             saved = await standardLibrary.CreateCategoryAsync(new(
                 Guid.NewGuid(), name, command.ParentId, command.SortOrder, command.IsActive,
-                actor, now, actor, now, 1, code), cancellationToken);
+                actor, now, actor, now, 1)
+            {
+                IconKey = iconKey
+            }, cancellationToken);
         }
         else
         {
             if (command.ExpectedRowVersion is null) throw new PdmRuleException("修改标准分类必须提供数据版本。");
-            var existing = all.FirstOrDefault(item => item.Id == categoryId) ?? throw new PdmNotFoundException("标准分类不存在。");
+            var existing = current ?? throw new PdmNotFoundException("标准分类不存在。");
             saved = await standardLibrary.UpdateCategoryAsync(existing with
             {
                 Name = name,
-                Code = code,
+                IconKey = command.IconKey is null ? existing.IconKey : iconKey,
                 ParentId = command.ParentId,
                 SortOrder = command.SortOrder,
                 IsActive = command.IsActive,
@@ -95,13 +104,14 @@ public sealed class StandardLibraryService(
         var categories = await standardLibrary.ListCategoriesAsync(true, cancellationToken);
         var memberships = await standardLibrary.ListMembershipsAsync(cancellationToken);
         var scope = query.CategoryId is null ? null : DescendantIds(categories, query.CategoryId.Value);
-        var scoped = memberships.Where(item => scope is null || scope.Contains(item.CategoryId)).ToArray();
+        var scopedGroups = memberships.Where(item => scope is null || scope.Contains(item.CategoryId)).GroupBy(item => item.MaterialId).ToArray();
+        var membershipByMaterial = memberships.ToLookup(item => item.MaterialId);
         var categoryById = categories.ToDictionary(item => item.Id);
         var normalized = query.Query?.Trim();
         var rows = new List<StandardLibraryMaterial>();
         MaterialRelationTemplate PublishedRelation(MaterialRelationTemplate template)
         {
-            var mains = template.PublishedMainMaterials.Select(main => main with { StandardLibraryCategories = memberships.Where(link => link.MaterialId == main.MaterialId)
+            var mains = template.PublishedMainMaterials.Select(main => main with { StandardLibraryCategories = membershipByMaterial[main.MaterialId]
                 .Select(link => categoryById.GetValueOrDefault(link.CategoryId)).OfType<StandardLibraryCategory>()
                 .Where(category => category.IsActive && !StandardLibraryDefaults.IsUncategorized(category)).ToArray() }).ToArray();
             return template with { DraftRevision = null, PublishedRevision = template.PublishedRevision! with { MainMaterials = mains },
@@ -110,9 +120,11 @@ public sealed class StandardLibraryService(
         var publishedRelations = relations is null ? new Dictionary<Guid, MaterialRelationTemplate>()
             : (await relations.ListTemplatesAsync(false, cancellationToken)).Where(item => !item.IsArchived && item.PublishedRevision is not null)
                 .Select(PublishedRelation).SelectMany(item => item.PublishedMainMaterials.Select(main => (main.MaterialId, Template: item))).ToDictionary(item => item.MaterialId, item => item.Template);
-        foreach (var group in scoped.GroupBy(item => item.MaterialId))
+        var scopedMaterials = (await materials.FindMaterialsByIdsAsync(scopedGroups.Select(group => group.Key).ToArray(), cancellationToken))
+            .ToDictionary(material => material.Id);
+        foreach (var group in scopedGroups)
         {
-            var material = await materials.FindMaterialAsync(group.Key, cancellationToken);
+            var material = scopedMaterials.GetValueOrDefault(group.Key);
             if (material is null || (!query.IncludeInactive && material.IsArchived) || material.ApprovalStatus != MaterialApprovalStatus.Approved || !material.U9SyncConfirmed) continue;
             if (query.RecommendedOnly && !material.IsRecommended) continue;
             if (!string.IsNullOrWhiteSpace(query.Brand) && !string.Equals(material.Brand?.Trim(), query.Brand.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
@@ -120,10 +132,7 @@ public sealed class StandardLibraryService(
                     .Any(value => value?.Contains(normalized, StringComparison.OrdinalIgnoreCase) == true)) continue;
             var rowCategories = group.Select(item => categoryById.GetValueOrDefault(item.CategoryId)).Where(item => item is not null).Cast<StandardLibraryCategory>()
                 .OrderBy(item => item.SortOrder).ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-            var cover = material.CoverImageAttachmentId is null
-                ? null
-                : await materials.FindMaterialAttachmentAsync(material.CoverImageAttachmentId.Value, cancellationToken);
-            rows.Add(new(material, rowCategories, cover, Relation: publishedRelations.GetValueOrDefault(material.Id)));
+            rows.Add(new(material, rowCategories, null, Relation: publishedRelations.GetValueOrDefault(material.Id)));
         }
 
         if (kits is not null)
@@ -145,8 +154,7 @@ public sealed class StandardLibraryService(
                 { Model3DAttachmentCount = kit.Model3DAttachmentCount, DocumentAttachmentCount = kit.DocumentAttachmentCount };
                 var kitCategories = kit.StandardLibraryCategoryId is Guid id && categoryById.TryGetValue(id, out var category)
                     ? new[] { category } : Array.Empty<StandardLibraryCategory>();
-                var cover = kit.CoverImageAttachmentId is Guid coverId ? await kits.FindLibraryAttachmentAsync(coverId, cancellationToken) : null;
-                rows.Add(new(material, kitCategories, cover, kit with { Revisions = kit.Revisions.Where(item => item.State == EngineeringKitRevisionState.Released).ToArray() }, Relation: publishedRelations.GetValueOrDefault(kit.Id)));
+                rows.Add(new(material, kitCategories, null, kit with { Revisions = kit.Revisions.Where(item => item.State == EngineeringKitRevisionState.Released).ToArray() }, Relation: publishedRelations.GetValueOrDefault(kit.Id)));
             }
         }
 
@@ -156,7 +164,14 @@ public sealed class StandardLibraryService(
             .ToArray();
         var page = Math.Max(1, query.Page);
         var pageSize = Math.Clamp(query.PageSize, 1, 100);
-        return new(ordered.Skip((page - 1) * pageSize).Take(pageSize).ToArray(), ordered.Length, page, pageSize);
+        var pageRows = ordered.Skip((page - 1) * pageSize).Take(pageSize).ToArray();
+        var materialCoverIds = pageRows.Where(row => row.Kit is null).Select(row => row.Material.CoverImageAttachmentId).OfType<Guid>().ToArray();
+        var kitCoverIds = pageRows.Where(row => row.Kit is not null).Select(row => row.Material.CoverImageAttachmentId).OfType<Guid>().ToArray();
+        var materialCovers = (await materials.FindMaterialAttachmentsByIdsAsync(materialCoverIds, cancellationToken)).ToDictionary(item => item.Id);
+        var kitCovers = kits is null ? null : (await kits.FindLibraryAttachmentsByIdsAsync(kitCoverIds, cancellationToken)).ToDictionary(item => item.Id);
+        return new(pageRows.Select(row => row.Material.CoverImageAttachmentId is Guid id
+            ? row with { CoverImage = row.Kit is null ? materialCovers.GetValueOrDefault(id) : kitCovers?.GetValueOrDefault(id) }
+            : row).ToArray(), ordered.Length, page, pageSize);
     }
 
     public async Task AddMaterialsAsync(AddStandardLibraryMaterialsCommand command, string actor, UserRole role, CancellationToken cancellationToken)

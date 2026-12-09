@@ -15,7 +15,8 @@ public sealed class ProjectNameplateServiceTests
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         var project = Assert.Single(await repository.ListProjectsAsync(default));
         await repository.CreateUserAsync(new(Guid.NewGuid(), "nameplate-editor", "铭牌维护", "unused", role, true, RoleCode: roleCode), default);
-        await repository.SetRolePermissionsAsync(roleCode, [PermissionCodes.ProjectContentView, PermissionCodes.ProjectNameplateEdit, "project.nameplate.hardware.edit"], default);
+        await repository.SetRolePermissionsAsync(roleCode, [PermissionCodes.ProjectContentView, PermissionCodes.ProjectNameplateEdit, "project.nameplate.hardware.edit",
+            ProjectCenterPermissions.Tab("information"), ProjectCenterPermissions.Write], default);
         await PermissionTestUsers.Scope(repository, roleCode, "project.nameplate.hardware.edit", "current-hardware");
         await repository.SetProjectPhaseOwnersAsync(project.Id, new Dictionary<string, string> { ["ElectricalHardware"] = "nameplate-editor" }, "admin", default);
         var service = new ProjectNameplateService(repository, new InMemoryProjectNameplateRepository(repository), TimeProvider.System);
@@ -38,9 +39,10 @@ public sealed class ProjectNameplateServiceTests
         await repository.SetMainProjectStaffingAsync(root.Id, new("manager", [], ["lead"]), "admin", default);
         await repository.SetChildProjectDesignersAsync(first.Id, ["engineer", "electrical"], "admin", default);
         await repository.CreateUserAsync(new(Guid.NewGuid(), "electrical", "电气工程师", "unused", UserRole.Engineer, true, RoleCode: "ElectricalEngineer"), default);
-        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectContentView, PermissionCodes.ProjectNameplateEdit, "project.nameplate.execution.edit"], default);
+        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectContentView, PermissionCodes.ProjectNameplateEdit, "project.nameplate.execution.edit",
+            ProjectCenterPermissions.Tab("information"), ProjectCenterPermissions.Write], default);
         await PermissionTestUsers.Scope(repository, "Engineer", "project.nameplate.execution.edit", "current-designer");
-        await repository.SetRolePermissionsAsync("ElectricalEngineer", [PermissionCodes.ProjectContentView], default);
+        await repository.SetRolePermissionsAsync("ElectricalEngineer", [PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("information")], default);
         var service = new ProjectNameplateService(repository, new InMemoryProjectNameplateRepository(repository), TimeProvider.System);
         Assert.True((await service.GetAsync(first.Id, "engineer", UserRole.Engineer, default)).CanEdit);
         await service.SaveAsync(first.Id, new(true, "", "", "", "", null, 0), "engineer", UserRole.Engineer, default);
@@ -52,6 +54,24 @@ public sealed class ProjectNameplateServiceTests
             Assert.False((await service.GetAsync(id, "lead", UserRole.Engineer, default)).CanEdit);
         }
         Assert.False((await service.GetAsync(other.Id, "lead", UserRole.Engineer, default)).CanEdit);
+
+        await PermissionTestUsers.Scope(repository, "Engineer", PermissionCodes.ProjectNameplateEdit, "current-designer");
+        await repository.SetMainProjectStaffingAsync(root.Id, new("engineer", [], ["lead"]), "admin", default);
+        await repository.SetChildProjectManagerAsync(first.Id, "engineer", "admin", default);
+        await repository.SetChildProjectManagerAsync(second.Id, "lead", "admin", default);
+        await PermissionTestUsers.Scope(repository, "Engineer", ProjectCenterPermissions.Tab("information"), "project-manager");
+        var family = await service.ListAccessAsync(root.Id, "engineer", UserRole.Engineer, default);
+        Assert.Equal(2, family.Count);
+        Assert.False(Assert.Single(family, item => item.ProjectId == root.Id).CanEdit);
+        Assert.True(Assert.Single(family, item => item.ProjectId == first.Id).CanEdit);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetAsync(second.Id, "engineer", UserRole.Engineer, default));
+
+        await PermissionTestUsers.Revoke(repository, "Engineer", ProjectCenterPermissions.Write);
+        var readOnly = await service.GetAsync(first.Id, "engineer", UserRole.Engineer, default);
+        Assert.False(readOnly.CanEdit);
+        Assert.False(readOnly.CanEditExecution);
+        Assert.False(readOnly.CanConfirm);
+        Assert.All(await service.ListAccessAsync(root.Id, "engineer", UserRole.Engineer, default), item => Assert.False(item.CanEdit));
     }
 
     [Fact]

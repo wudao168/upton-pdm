@@ -115,7 +115,10 @@ public static class StandardLibraryEndpointExtensions
 
 public sealed record SaveStandardLibraryCategoryRequest(string Name, Guid? ParentId, int SortOrder, bool IsActive, long? ExpectedRowVersion, string? Code = null)
 {
-    public SaveStandardLibraryCategoryCommand ToCommand() => new(Name, ParentId, SortOrder, IsActive, ExpectedRowVersion, Code);
+    public string? IconKey { get; init; }
+
+    public SaveStandardLibraryCategoryCommand ToCommand() =>
+        new(Name, ParentId, SortOrder, IsActive, ExpectedRowVersion, Code) { IconKey = IconKey };
 }
 
 public sealed record AddStandardLibraryMaterialsRequest(IReadOnlyList<Guid> CategoryIds, IReadOnlyList<Guid> MaterialIds);

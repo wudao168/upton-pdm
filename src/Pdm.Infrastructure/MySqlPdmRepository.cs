@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Text.Json;
 using Dapper;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
 using Upton.Pdm.Application;
@@ -12,16 +13,20 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 {
     private readonly string connectionString;
     private readonly bool retryTransientAuditWrites;
+    private readonly int archiveAuditCommandTimeoutSeconds;
     private readonly TimeProvider timeProvider;
+    private readonly ILogger<MySqlPdmRepository>? logger;
     private readonly IProjectContactInformationRepository? projectContacts;
     public Task<ProjectContactInformation?> FindProjectContactInformationAsync(Guid projectId, CancellationToken ct) =>
         projectContacts?.FindAsync(projectId, ct) ?? Task.FromResult<ProjectContactInformation?>(null);
     private readonly JsonSerializerOptions jsonOptions = new(JsonSerializerDefaults.Web);
 
-    public MySqlPdmRepository(IOptions<PdmDatabaseOptions> options, TimeProvider timeProvider, IProjectContactInformationRepository? projectContacts = null)
+    public MySqlPdmRepository(IOptions<PdmDatabaseOptions> options, TimeProvider timeProvider, IProjectContactInformationRepository? projectContacts = null,
+        ILogger<MySqlPdmRepository>? logger = null)
     {
         connectionString = options.Value.ConnectionString;
         retryTransientAuditWrites = options.Value.RetryTransientAuditWrites;
+        archiveAuditCommandTimeoutSeconds = Math.Clamp(options.Value.ArchiveAuditCommandTimeoutSeconds, 1, 600);
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             throw new InvalidOperationException("PLM MySQL连接字符串未配置。 ");
@@ -29,6 +34,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
         this.timeProvider = timeProvider;
         this.projectContacts = projectContacts;
+        this.logger = logger;
         DefaultTypeMap.MatchNamesWithUnderscores = true;
     }
 
@@ -36,16 +42,21 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         => await ReadProjectsAsync(null, cancellationToken);
 
     public Task<IReadOnlyList<Project>> ListProjectHeadersAsync(CancellationToken ct) => ReadProjectsAsync(null, ct, includeStatistics: false);
+    public Task<IReadOnlyList<Project>> ListProjectFamilyHeadersAsync(Guid rootId, CancellationToken ct) =>
+        ReadProjectsAsync(null, ct, includeStatistics: false, familyRootId: rootId);
 
     // 项目选单与项目导航使用相同的资源授权。销售、售前范围从已配置的适用关系读取。
     public Task<IReadOnlyList<Project>> ListProjectHeadersForUserAsync(string actor, UserRole role, CancellationToken ct)
         => ListProjectNavigationForUserAsync(actor, role, ct);
 
-    private async Task<IReadOnlyList<Project>> ReadProjectsAsync(Guid? projectId, CancellationToken cancellationToken, bool includeStatistics = true)
+    private async Task<IReadOnlyList<Project>> ReadProjectsAsync(Guid? projectId, CancellationToken cancellationToken, bool includeStatistics = true,
+        IReadOnlyCollection<Guid>? projectIds = null, Guid? familyRootId = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        var idsCondition = projectIds is null ? "" : " AND p.id IN @ProjectIds";
+        var familyCondition = familyRootId is null ? "" : " AND (p.id=@FamilyRootId OR p.root_project_id=@FamilyRootId OR p.parent_project_id=@FamilyRootId)";
         var rows = await connection.QueryAsync<ProjectRow>(new CommandDefinition(
-            """
+            $"""
             SELECT p.id,p.code,p.name,p.project_alias,p.organization_id,o.name organization_name,p.project_type_code,
                    p.equipment_type_code,p.customer_code,p.customer_name,p.customer_project_sequence,p.device_model,
                    p.signed_date,p.is_special_initiation,p.source_application_id,p.source_application_number,p.delivery_date,p.historical_updated_date,p.historical_remarks,p.quantity,p.parent_project_id,p.root_project_id,p.child_sequence,p.bom_item_category_code,
@@ -55,10 +66,10 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
              LEFT JOIN project_organization o ON o.id=p.organization_id
              LEFT JOIN project root ON root.id=COALESCE(p.root_project_id,p.id)
              LEFT JOIN organization_unit execution_unit ON execution_unit.id=COALESCE(p.execution_unit_id,root.execution_unit_id)
-            WHERE (@ActiveCompanyId IS NULL OR p.organization_id=@ActiveCompanyId) AND (@ProjectId IS NULL OR p.id=@ProjectId)
+            WHERE (@ActiveCompanyId IS NULL OR p.organization_id=@ActiveCompanyId) AND (@ProjectId IS NULL OR p.id=@ProjectId){idsCondition}{familyCondition}
             ORDER BY root.code,p.code
             """,
-            new { ActiveCompanyId = TenantContext.CompanyId, ProjectId = projectId },
+            new { ActiveCompanyId = TenantContext.CompanyId, ProjectId = projectId, ProjectIds = projectIds, FamilyRootId = familyRootId },
             cancellationToken: cancellationToken));
         return await MapProjectsAsync(connection, null, rows, cancellationToken, includeStatistics);
     }
@@ -73,15 +84,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     {
         if (!await HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, cancellationToken)) return [];
         var projects = await ReadProjectsAsync(null, cancellationToken, includeStatistics);
-        var user = await FindUserAsync(actor, cancellationToken);
-        var visibleProjects = new List<Project>();
-        foreach (var project in projects)
-            visibleProjects.Add(project);
-        projects = visibleProjects;
-        var permissions = await GetUserPermissionsAsync(actor, role, cancellationToken);
-        var projectPermissions = await GetProjectPermissionSettingsAsync(cancellationToken);
-        var capabilities = await ApplyCapabilitiesAsync(projects, actor, permissions, projectPermissions, cancellationToken);
-        return capabilities;
+        return ProjectListOrder.Sort(await ApplyCapabilitiesAsync(projects, actor, cancellationToken));
     }
 
     public async Task<Project?> FindProjectAsync(Guid projectId, CancellationToken cancellationToken)
@@ -91,22 +94,19 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return project is not null && TenantContext.CompanyId is Guid companyId && project.OrganizationId != companyId ? null : project;
     }
 
+    public Task<IReadOnlyList<Project>> FindProjectsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken) =>
+        projectIds.Count == 0 ? Task.FromResult<IReadOnlyList<Project>>([])
+            : ReadProjectsAsync(null, cancellationToken, includeStatistics: false, projectIds: projectIds);
+
     public async Task<Project?> FindProjectForUserAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
         if (!await HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, ct)) return null;
+        if (AuthorizationPolicy.TryGetRequestProjectGrant(projectId, actor, out var grant) && grant?.Allows(PermissionCodes.ProjectView) != true) return null;
         var project = (await ReadProjectsAsync(projectId, ct)).SingleOrDefault();
-        var user = await FindUserAsync(actor, ct);
         if (project is null) return null;
-        var scope = new List<Project> { project };
-        if ((project.RootProjectId ?? project.ParentProjectId) is Guid rootId && rootId != project.Id)
-        {
-            var root = (await ReadProjectsAsync(rootId, ct)).SingleOrDefault();
-            if (root is not null) scope.Add(root);
-        }
-        var permissions = await GetUserPermissionsAsync(actor, role, ct);
-        var settings = await GetProjectPermissionSettingsAsync(ct);
-        var capability = (await ApplyCapabilitiesAsync(scope, actor, permissions, settings, ct)).FirstOrDefault(item => item.Id == projectId);
-        return capability;
+        if (grant is not null)
+            return AuthorizationPolicy.ApplyCapabilities(grant with { Resource = grant.Resource with { Project = project } });
+        return (await ApplyCapabilitiesAsync([project], actor, ct)).SingleOrDefault();
     }
 
     public async Task<bool> HasProjectReadAccessAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
@@ -255,6 +255,17 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             await transaction.RollbackAsync(cancellationToken);
             throw new PdmConflictException("项目编码已经存在。");
         }
+    }
+
+    public async Task<IReadOnlyList<ProjectOrganization>> ListActiveProjectOrganizationsAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        var rows = await connection.QueryAsync<ProjectOrganizationRow>(new CommandDefinition("""
+            SELECT id,name,project_company_code ProjectCompanyCode,model_company_code ModelCompanyCode,
+                   crm_company_name CrmCompanyName,is_active IsActive
+            FROM project_organization WHERE is_active=1 ORDER BY project_company_code
+            """, cancellationToken: cancellationToken));
+        return rows.Select(row => new ProjectOrganization(row.Id, row.Name, row.ProjectCompanyCode, row.ModelCompanyCode, row.CrmCompanyName, row.IsActive)).ToArray();
     }
 
     public async Task<ProjectNumberingOptions> GetProjectNumberingOptionsAsync(CancellationToken cancellationToken)
@@ -526,6 +537,15 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     public Task<IReadOnlyList<PdmDocument>> ListProjectTreeDocumentsAsync(Guid projectId, CancellationToken cancellationToken) =>
         ReadProjectTreeDocumentsAsync(projectId, null, null, null, cancellationToken);
 
+    public async Task<(IReadOnlyList<PdmDocument> Current, IReadOnlyList<PdmDocument> Indexed)> ReadWorkspaceDocumentCandidatesAsync(
+        Guid projectId, IReadOnlySet<Guid> visibleFolders, IReadOnlyCollection<Guid> referenceIds, IReadOnlyCollection<string> fileNames, CancellationToken ct)
+    {
+        if (visibleFolders.Count == 0 && referenceIds.Count == 0 && fileNames.Count == 0) return ([], []);
+        var indexed = await ReadProjectTreeDocumentsAsync(projectId, null, referenceIds, fileNames, ct, visibleFolders);
+        // 项目族查询在每个项目内按图号、类型排序，与当前项目原有顺序一致。
+        return (indexed.Where(item => item.ProjectId == projectId && item.FolderId is Guid folder && visibleFolders.Contains(folder)).ToArray(), indexed);
+    }
+
     public Task<IReadOnlyList<PdmDocument>> ListWorkspaceDocumentsAsync(Guid projectId, IReadOnlyCollection<Guid> documentIds,
         IReadOnlyCollection<string> fileNames, CancellationToken ct) => documentIds.Count == 0 && fileNames.Count == 0
             ? Task.FromResult<IReadOnlyList<PdmDocument>>([])
@@ -535,11 +555,13 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         ReadProjectTreeDocumentsAsync(projectId, folderId, null, null, ct);
 
     private async Task<IReadOnlyList<PdmDocument>> ReadProjectTreeDocumentsAsync(Guid projectId, Guid? folderId,
-        IReadOnlyCollection<Guid>? documentIds, IReadOnlyCollection<string>? fileNames, CancellationToken cancellationToken)
+        IReadOnlyCollection<Guid>? documentIds, IReadOnlyCollection<string>? fileNames, CancellationToken cancellationToken,
+        IReadOnlySet<Guid>? visibleCurrentFolders = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        var currentProject = visibleCurrentFolders is { Count: > 0 } ? "OR (d.project_id=@ProjectId AND d.folder_id IN @CurrentFolders)" : "";
         var rows = await connection.QueryAsync<DocumentRow>(new CommandDefinition(
-            """
+            $"""
             SELECT d.id,d.project_id,d.folder_id,d.drawing_number,d.name,d.file_name,d.kind,d.lifecycle_state,d.revision_label,
                    d.checked_out_by,d.checked_out_at,d.checkout_session_id,d.checkout_machine,d.checkout_last_heartbeat_at,
                    d.checkout_lease_expires_at,d.checkout_release_requested_by,d.checkout_release_requested_at,
@@ -557,10 +579,10 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                OR owner_project.parent_project_id=COALESCE(requested.parent_project_id,requested.id))
               AND d.deleted_at IS NULL AND d.purged_at IS NULL
               AND (@FolderId IS NULL OR d.folder_id=@FolderId)
-              AND (@AllDocuments=1 OR d.id IN @DocumentIds OR TRIM(SUBSTRING_INDEX(REPLACE(d.file_name,CHAR(92),'/'),'/',-1)) IN @FileNames)
+              AND (@AllDocuments=1 OR d.id IN @DocumentIds OR TRIM(SUBSTRING_INDEX(REPLACE(d.file_name,CHAR(92),'/'),'/',-1)) IN @FileNames {currentProject})
             ORDER BY owner_project.parent_project_id,owner_project.child_sequence,d.drawing_number,d.kind
             """,
-            new { ProjectId = projectId, FolderId = folderId, AllDocuments = documentIds is null && fileNames is null,
+            new { ProjectId = projectId, FolderId = folderId, AllDocuments = documentIds is null && fileNames is null, CurrentFolders = visibleCurrentFolders,
                 DocumentIds = documentIds?.Count > 0 ? documentIds : new[] { Guid.Empty }, FileNames = fileNames?.Count > 0 ? fileNames : new[] { "" } }, cancellationToken: cancellationToken));
         var nameProperty = await GetBomNamePropertyAsync(connection, cancellationToken);
         return rows.Select(row => MapDocument(row, ResolveDocumentDisplayName(row, nameProperty))).ToArray();
@@ -971,7 +993,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     {
         var rows = await connection.QueryAsync<BomRow>(new CommandDefinition(
             """
-            SELECT id, project_id, bom_kind, sequence_no, drawing_number, name, quantity, unit, material, specification, remark, brand, surface_treatment, heat_treatment, weight, is_wear_part, impact_stage, inventory_replacement_material_code, revision_label, is_complete,
+            SELECT id, project_id, bom_kind, sequence_no, drawing_number, name, quantity, unit, material, specification, remark, brand, surface_treatment, heat_treatment, weight, is_wear_part, impact_stage, inventory_replacement_material_code, inventory_replacement_original_material_codes, revision_label, is_complete,
                    source_document_id, source_configuration, source_instance_path, parent_drawing_number,
                    engineering_kit_reference_id,engineering_kit_id,engineering_kit_revision_id,engineering_kit_code,engineering_kit_version_no,engineering_kit_component_id,engineering_kit_component_optional,relation_allocations_json,engineering_kit_relation_allocations_json,is_summary_quantity,
                    (SELECT s.main_bom_item_id FROM material_relation_selection s WHERE s.project_id=bom_item.project_id AND s.accessory_bom_item_id=bom_item.id) AS relation_main_bom_item_id,
@@ -991,6 +1013,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
     public async Task<IReadOnlyList<BomItem>> ReplaceBomAsync(Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken)
     {
+        items = items.Select(BomInventoryReplacement.Normalize).ToArray();
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1044,6 +1067,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                 parameters.Add($"IsWearPart{index}", item.IsWearPart);
                 parameters.Add($"ImpactStage{index}", item.ImpactStage);
                 parameters.Add($"InventoryReplacementMaterialCode{index}", item.InventoryReplacementMaterialCode);
+                parameters.Add($"InventoryReplacementOriginalMaterialCodes{index}", SerializeInventoryReplacementOriginals(item));
                 parameters.Add($"Revision{index}", item.Revision);
                 parameters.Add($"IsComplete{index}", item.IsComplete);
                 parameters.Add($"SourceDocumentId{index}", item.SourceDocumentId);
@@ -1078,16 +1102,18 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                 parameters.Add($"DeleteReason{index}", item.DeleteReason);
                 parameters.Add($"PropertyWritebackStatus{index}", item.PropertyWritebackStatus?.ToString());
                 parameters.Add($"Now{index}", now);
-                valueRows.Add($"(@Id{index},@ProjectId{index},@Kind{index},@Sequence{index},@DrawingNumber{index},@Name{index},@Quantity{index},@Unit{index},@Material{index},@Specification{index},@Remark{index},@Brand{index},@SurfaceTreatment{index},@HeatTreatment{index},@Weight{index},@IsWearPart{index},@ImpactStage{index},@InventoryReplacementMaterialCode{index},@Revision{index},@IsComplete{index},@SourceDocumentId{index},@SourceConfiguration{index},@SourceInstancePath{index},@ParentDrawingNumber{index},@EngineeringKitReferenceId{index},@EngineeringKitId{index},@EngineeringKitRevisionId{index},@EngineeringKitCode{index},@EngineeringKitVersionNumber{index},@EngineeringKitComponentId{index},@EngineeringKitComponentOptional{index},@RelationAllocationsJson{index},@EngineeringKitRelationAllocationsJson{index},@IsSummaryQuantity{index},@Source{index},@IsManuallyOverridden{index},@IsPendingRemoval{index},@IsPendingClassification{index},@IsManualUnmatched{index},@IsManuallyRetained{index},@IsManuallyExcluded{index},@IsReleaseExcluded{index},@ReleaseExclusionReason{index},@ReconciliationStatus{index},@ReconciliationNote{index},@ReconciliationUpdatedBy{index},@ReconciliationUpdatedAt{index},@DeletedAt{index},@DeletedBy{index},@DeleteReason{index},@PropertyWritebackStatus{index},1,@Now{index})");
+                valueRows.Add($"(@Id{index},@ProjectId{index},@Kind{index},@Sequence{index},@DrawingNumber{index},@Name{index},@Quantity{index},@Unit{index},@Material{index},@Specification{index},@Remark{index},@Brand{index},@SurfaceTreatment{index},@HeatTreatment{index},@Weight{index},@IsWearPart{index},@ImpactStage{index},@InventoryReplacementMaterialCode{index},@InventoryReplacementOriginalMaterialCodes{index},@Revision{index},@IsComplete{index},@SourceDocumentId{index},@SourceConfiguration{index},@SourceInstancePath{index},@ParentDrawingNumber{index},@EngineeringKitReferenceId{index},@EngineeringKitId{index},@EngineeringKitRevisionId{index},@EngineeringKitCode{index},@EngineeringKitVersionNumber{index},@EngineeringKitComponentId{index},@EngineeringKitComponentOptional{index},@RelationAllocationsJson{index},@EngineeringKitRelationAllocationsJson{index},@IsSummaryQuantity{index},@Source{index},@IsManuallyOverridden{index},@IsPendingRemoval{index},@IsPendingClassification{index},@IsManualUnmatched{index},@IsManuallyRetained{index},@IsManuallyExcluded{index},@IsReleaseExcluded{index},@ReleaseExclusionReason{index},@ReconciliationStatus{index},@ReconciliationNote{index},@ReconciliationUpdatedBy{index},@ReconciliationUpdatedAt{index},@DeletedAt{index},@DeletedBy{index},@DeleteReason{index},@PropertyWritebackStatus{index},1,@Now{index})");
             }
             await connection.ExecuteAsync(new CommandDefinition(
-                "INSERT INTO bom_item(id,project_id,bom_kind,sequence_no,drawing_number,name,quantity,unit,material,specification,remark,brand,surface_treatment,heat_treatment,weight,is_wear_part,impact_stage,inventory_replacement_material_code,revision_label,is_complete,source_document_id,source_configuration,source_instance_path,parent_drawing_number,engineering_kit_reference_id,engineering_kit_id,engineering_kit_revision_id,engineering_kit_code,engineering_kit_version_no,engineering_kit_component_id,engineering_kit_component_optional,relation_allocations_json,engineering_kit_relation_allocations_json,is_summary_quantity,item_source,is_manually_overridden,is_pending_removal,is_pending_classification,is_manual_unmatched,is_manually_retained,is_manually_excluded,is_release_excluded,release_exclusion_reason,reconciliation_status,reconciliation_note,reconciliation_updated_by,reconciliation_updated_at,deleted_at,deleted_by,delete_reason,property_writeback_status,row_version,updated_at) VALUES" + string.Join(",", valueRows)
-                    + " ON DUPLICATE KEY UPDATE project_id=VALUES(project_id),bom_kind=VALUES(bom_kind),sequence_no=VALUES(sequence_no),drawing_number=VALUES(drawing_number),name=VALUES(name),quantity=VALUES(quantity),unit=VALUES(unit),material=VALUES(material),specification=VALUES(specification),remark=VALUES(remark),brand=VALUES(brand),surface_treatment=VALUES(surface_treatment),heat_treatment=VALUES(heat_treatment),weight=VALUES(weight),is_wear_part=VALUES(is_wear_part),impact_stage=VALUES(impact_stage),inventory_replacement_material_code=VALUES(inventory_replacement_material_code),revision_label=VALUES(revision_label),is_complete=VALUES(is_complete),source_document_id=VALUES(source_document_id),source_configuration=VALUES(source_configuration),source_instance_path=VALUES(source_instance_path),parent_drawing_number=VALUES(parent_drawing_number),engineering_kit_reference_id=VALUES(engineering_kit_reference_id),engineering_kit_id=VALUES(engineering_kit_id),engineering_kit_revision_id=VALUES(engineering_kit_revision_id),engineering_kit_code=VALUES(engineering_kit_code),engineering_kit_version_no=VALUES(engineering_kit_version_no),engineering_kit_component_id=VALUES(engineering_kit_component_id),engineering_kit_component_optional=VALUES(engineering_kit_component_optional),relation_allocations_json=VALUES(relation_allocations_json),engineering_kit_relation_allocations_json=VALUES(engineering_kit_relation_allocations_json),is_summary_quantity=VALUES(is_summary_quantity),item_source=VALUES(item_source),is_manually_overridden=VALUES(is_manually_overridden),is_pending_removal=VALUES(is_pending_removal),is_pending_classification=VALUES(is_pending_classification),is_manual_unmatched=VALUES(is_manual_unmatched),is_manually_retained=VALUES(is_manually_retained),is_manually_excluded=VALUES(is_manually_excluded),is_release_excluded=VALUES(is_release_excluded),release_exclusion_reason=VALUES(release_exclusion_reason),reconciliation_status=VALUES(reconciliation_status),reconciliation_note=VALUES(reconciliation_note),reconciliation_updated_by=VALUES(reconciliation_updated_by),reconciliation_updated_at=VALUES(reconciliation_updated_at),deleted_at=VALUES(deleted_at),deleted_by=VALUES(deleted_by),delete_reason=VALUES(delete_reason),property_writeback_status=VALUES(property_writeback_status),row_version=row_version+1,updated_at=VALUES(updated_at)",
+                "INSERT INTO bom_item(id,project_id,bom_kind,sequence_no,drawing_number,name,quantity,unit,material,specification,remark,brand,surface_treatment,heat_treatment,weight,is_wear_part,impact_stage,inventory_replacement_material_code,inventory_replacement_original_material_codes,revision_label,is_complete,source_document_id,source_configuration,source_instance_path,parent_drawing_number,engineering_kit_reference_id,engineering_kit_id,engineering_kit_revision_id,engineering_kit_code,engineering_kit_version_no,engineering_kit_component_id,engineering_kit_component_optional,relation_allocations_json,engineering_kit_relation_allocations_json,is_summary_quantity,item_source,is_manually_overridden,is_pending_removal,is_pending_classification,is_manual_unmatched,is_manually_retained,is_manually_excluded,is_release_excluded,release_exclusion_reason,reconciliation_status,reconciliation_note,reconciliation_updated_by,reconciliation_updated_at,deleted_at,deleted_by,delete_reason,property_writeback_status,row_version,updated_at) VALUES" + string.Join(",", valueRows)
+                    + " ON DUPLICATE KEY UPDATE project_id=VALUES(project_id),bom_kind=VALUES(bom_kind),sequence_no=VALUES(sequence_no),drawing_number=VALUES(drawing_number),name=VALUES(name),quantity=VALUES(quantity),unit=VALUES(unit),material=VALUES(material),specification=VALUES(specification),remark=VALUES(remark),brand=VALUES(brand),surface_treatment=VALUES(surface_treatment),heat_treatment=VALUES(heat_treatment),weight=VALUES(weight),is_wear_part=VALUES(is_wear_part),impact_stage=VALUES(impact_stage),inventory_replacement_material_code=VALUES(inventory_replacement_material_code),inventory_replacement_original_material_codes=VALUES(inventory_replacement_original_material_codes),revision_label=VALUES(revision_label),is_complete=VALUES(is_complete),source_document_id=VALUES(source_document_id),source_configuration=VALUES(source_configuration),source_instance_path=VALUES(source_instance_path),parent_drawing_number=VALUES(parent_drawing_number),engineering_kit_reference_id=VALUES(engineering_kit_reference_id),engineering_kit_id=VALUES(engineering_kit_id),engineering_kit_revision_id=VALUES(engineering_kit_revision_id),engineering_kit_code=VALUES(engineering_kit_code),engineering_kit_version_no=VALUES(engineering_kit_version_no),engineering_kit_component_id=VALUES(engineering_kit_component_id),engineering_kit_component_optional=VALUES(engineering_kit_component_optional),relation_allocations_json=VALUES(relation_allocations_json),engineering_kit_relation_allocations_json=VALUES(engineering_kit_relation_allocations_json),is_summary_quantity=VALUES(is_summary_quantity),item_source=VALUES(item_source),is_manually_overridden=VALUES(is_manually_overridden),is_pending_removal=VALUES(is_pending_removal),is_pending_classification=VALUES(is_pending_classification),is_manual_unmatched=VALUES(is_manual_unmatched),is_manually_retained=VALUES(is_manually_retained),is_manually_excluded=VALUES(is_manually_excluded),is_release_excluded=VALUES(is_release_excluded),release_exclusion_reason=VALUES(release_exclusion_reason),reconciliation_status=VALUES(reconciliation_status),reconciliation_note=VALUES(reconciliation_note),reconciliation_updated_by=VALUES(reconciliation_updated_by),reconciliation_updated_at=VALUES(reconciliation_updated_at),deleted_at=VALUES(deleted_at),deleted_by=VALUES(deleted_by),delete_reason=VALUES(delete_reason),property_writeback_status=VALUES(property_writeback_status),row_version=row_version+1,updated_at=VALUES(updated_at)",
                 parameters, transaction, cancellationToken: cancellationToken));
         }
         var recycled = changed.Where(item => BomMaterialCodeApplicationRules.IsRemoved(item)
             && existing.TryGetValue(item.Id, out var previous) && !BomMaterialCodeApplicationRules.IsRemoved(previous));
         await WithdrawRemovedBomApplicationsAsync(connection, transaction, projectId, recycled.Select(item => item.Id), now, cancellationToken);
+        if (changed.Length != 0 || removedIds.Length != 0)
+            await MySqlValidationPlanRepository.QueueProjectAsync(connection, transaction, projectId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return items.OrderBy(item => item.Sequence).ToArray();
     }
@@ -1103,7 +1129,8 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         if (exists != 1) throw new PdmNotFoundException("项目不存在或已停用。");
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        var allItems = standardItems.Concat(nonStandardItems).Concat(unclassifiedItems).Concat(electricalItems).Concat(virtualItems).Concat(componentDrawingItems).ToArray();
+        var allItems = standardItems.Concat(nonStandardItems).Concat(unclassifiedItems).Concat(electricalItems).Concat(virtualItems)
+            .Concat(componentDrawingItems).Select(BomInventoryReplacement.Normalize).ToArray();
         if (allItems.Select(item => item.Id).Distinct().Count() != allItems.Length)
             throw new PdmConflictException("同一BOM对账批次中存在重复物料标识，已取消更新。");
         await connection.ExecuteAsync(new CommandDefinition(
@@ -1112,8 +1139,8 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         foreach (var item in allItems)
         {
             await connection.ExecuteAsync(new CommandDefinition(
-                "INSERT INTO bom_item(id,project_id,bom_kind,sequence_no,drawing_number,name,quantity,unit,material,specification,remark,brand,surface_treatment,heat_treatment,weight,is_wear_part,impact_stage,inventory_replacement_material_code,revision_label,is_complete,source_document_id,source_configuration,source_instance_path,parent_drawing_number,engineering_kit_reference_id,engineering_kit_id,engineering_kit_revision_id,engineering_kit_code,engineering_kit_version_no,engineering_kit_component_id,engineering_kit_component_optional,relation_allocations_json,engineering_kit_relation_allocations_json,is_summary_quantity,item_source,is_manually_overridden,is_pending_removal,is_pending_classification,is_manual_unmatched,is_manually_retained,is_manually_excluded,is_release_excluded,release_exclusion_reason,reconciliation_status,reconciliation_note,reconciliation_updated_by,reconciliation_updated_at,deleted_at,deleted_by,delete_reason,property_writeback_status,row_version,updated_at) VALUES(@Id,@ProjectId,@Kind,@Sequence,@DrawingNumber,@Name,@Quantity,@Unit,@Material,@Specification,@Remark,@Brand,@SurfaceTreatment,@HeatTreatment,@Weight,@IsWearPart,@ImpactStage,@InventoryReplacementMaterialCode,@Revision,@IsComplete,@SourceDocumentId,@SourceConfiguration,@SourceInstancePath,@ParentDrawingNumber,@EngineeringKitReferenceId,@EngineeringKitId,@EngineeringKitRevisionId,@EngineeringKitCode,@EngineeringKitVersionNumber,@EngineeringKitComponentId,@EngineeringKitComponentOptional,@RelationAllocationsJson,@EngineeringKitRelationAllocationsJson,@IsSummaryQuantity,@Source,@IsManuallyOverridden,@IsPendingRemoval,@IsPendingClassification,@IsManualUnmatched,@IsManuallyRetained,@IsManuallyExcluded,@IsReleaseExcluded,@ReleaseExclusionReason,@ReconciliationStatus,@ReconciliationNote,@ReconciliationUpdatedBy,@ReconciliationUpdatedAt,@DeletedAt,@DeletedBy,@DeleteReason,@PropertyWritebackStatus,1,@Now) ON DUPLICATE KEY UPDATE project_id=@ProjectId,bom_kind=@Kind,sequence_no=@Sequence,drawing_number=@DrawingNumber,name=@Name,quantity=@Quantity,unit=@Unit,material=@Material,specification=@Specification,remark=@Remark,brand=@Brand,surface_treatment=@SurfaceTreatment,heat_treatment=@HeatTreatment,weight=@Weight,is_wear_part=@IsWearPart,impact_stage=@ImpactStage,inventory_replacement_material_code=@InventoryReplacementMaterialCode,revision_label=@Revision,is_complete=@IsComplete,source_document_id=@SourceDocumentId,source_configuration=@SourceConfiguration,source_instance_path=@SourceInstancePath,parent_drawing_number=@ParentDrawingNumber,engineering_kit_reference_id=@EngineeringKitReferenceId,engineering_kit_id=@EngineeringKitId,engineering_kit_revision_id=@EngineeringKitRevisionId,engineering_kit_code=@EngineeringKitCode,engineering_kit_version_no=@EngineeringKitVersionNumber,engineering_kit_component_id=@EngineeringKitComponentId,engineering_kit_component_optional=@EngineeringKitComponentOptional,relation_allocations_json=@RelationAllocationsJson,engineering_kit_relation_allocations_json=@EngineeringKitRelationAllocationsJson,is_summary_quantity=@IsSummaryQuantity,item_source=@Source,is_manually_overridden=@IsManuallyOverridden,is_pending_removal=@IsPendingRemoval,is_pending_classification=@IsPendingClassification,is_manual_unmatched=@IsManualUnmatched,is_manually_retained=@IsManuallyRetained,is_manually_excluded=@IsManuallyExcluded,is_release_excluded=@IsReleaseExcluded,release_exclusion_reason=@ReleaseExclusionReason,reconciliation_status=@ReconciliationStatus,reconciliation_note=@ReconciliationNote,reconciliation_updated_by=@ReconciliationUpdatedBy,reconciliation_updated_at=@ReconciliationUpdatedAt,deleted_at=@DeletedAt,deleted_by=@DeletedBy,delete_reason=@DeleteReason,property_writeback_status=@PropertyWritebackStatus,row_version=row_version+1,updated_at=@Now",
-                new { item.Id, ProjectId = projectId, Kind = item.Kind.ToString(), item.Sequence, item.DrawingNumber, item.Name, item.Quantity, item.Unit, item.Material, item.Specification, item.Remark, item.Brand, item.SurfaceTreatment, item.HeatTreatment, item.Weight, item.IsWearPart, item.ImpactStage, item.InventoryReplacementMaterialCode, Revision = item.Revision, item.IsComplete, item.SourceDocumentId, item.SourceConfiguration, item.SourceInstancePath, item.ParentDrawingNumber, item.EngineeringKitReferenceId, item.EngineeringKitId, item.EngineeringKitRevisionId, item.EngineeringKitCode, item.EngineeringKitVersionNumber, item.EngineeringKitComponentId, item.EngineeringKitComponentOptional, RelationAllocationsJson = JsonSerializer.Serialize(item.RelationAllocations, jsonOptions), EngineeringKitRelationAllocationsJson = JsonSerializer.Serialize(item.EngineeringKitRelationAllocations, jsonOptions), item.IsSummaryQuantity, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval, item.IsPendingClassification, item.IsManualUnmatched, item.IsManuallyRetained, item.IsManuallyExcluded, item.IsReleaseExcluded, item.ReleaseExclusionReason, item.ReconciliationStatus, item.ReconciliationNote, item.ReconciliationUpdatedBy, ReconciliationUpdatedAt = item.ReconciliationUpdatedAt?.UtcDateTime, DeletedAt = item.DeletedAt?.UtcDateTime, item.DeletedBy, item.DeleteReason, PropertyWritebackStatus = item.PropertyWritebackStatus?.ToString(), Now = now },
+                "INSERT INTO bom_item(id,project_id,bom_kind,sequence_no,drawing_number,name,quantity,unit,material,specification,remark,brand,surface_treatment,heat_treatment,weight,is_wear_part,impact_stage,inventory_replacement_material_code,inventory_replacement_original_material_codes,revision_label,is_complete,source_document_id,source_configuration,source_instance_path,parent_drawing_number,engineering_kit_reference_id,engineering_kit_id,engineering_kit_revision_id,engineering_kit_code,engineering_kit_version_no,engineering_kit_component_id,engineering_kit_component_optional,relation_allocations_json,engineering_kit_relation_allocations_json,is_summary_quantity,item_source,is_manually_overridden,is_pending_removal,is_pending_classification,is_manual_unmatched,is_manually_retained,is_manually_excluded,is_release_excluded,release_exclusion_reason,reconciliation_status,reconciliation_note,reconciliation_updated_by,reconciliation_updated_at,deleted_at,deleted_by,delete_reason,property_writeback_status,row_version,updated_at) VALUES(@Id,@ProjectId,@Kind,@Sequence,@DrawingNumber,@Name,@Quantity,@Unit,@Material,@Specification,@Remark,@Brand,@SurfaceTreatment,@HeatTreatment,@Weight,@IsWearPart,@ImpactStage,@InventoryReplacementMaterialCode,@InventoryReplacementOriginalMaterialCodes,@Revision,@IsComplete,@SourceDocumentId,@SourceConfiguration,@SourceInstancePath,@ParentDrawingNumber,@EngineeringKitReferenceId,@EngineeringKitId,@EngineeringKitRevisionId,@EngineeringKitCode,@EngineeringKitVersionNumber,@EngineeringKitComponentId,@EngineeringKitComponentOptional,@RelationAllocationsJson,@EngineeringKitRelationAllocationsJson,@IsSummaryQuantity,@Source,@IsManuallyOverridden,@IsPendingRemoval,@IsPendingClassification,@IsManualUnmatched,@IsManuallyRetained,@IsManuallyExcluded,@IsReleaseExcluded,@ReleaseExclusionReason,@ReconciliationStatus,@ReconciliationNote,@ReconciliationUpdatedBy,@ReconciliationUpdatedAt,@DeletedAt,@DeletedBy,@DeleteReason,@PropertyWritebackStatus,1,@Now) ON DUPLICATE KEY UPDATE project_id=@ProjectId,bom_kind=@Kind,sequence_no=@Sequence,drawing_number=@DrawingNumber,name=@Name,quantity=@Quantity,unit=@Unit,material=@Material,specification=@Specification,remark=@Remark,brand=@Brand,surface_treatment=@SurfaceTreatment,heat_treatment=@HeatTreatment,weight=@Weight,is_wear_part=@IsWearPart,impact_stage=@ImpactStage,inventory_replacement_material_code=@InventoryReplacementMaterialCode,inventory_replacement_original_material_codes=@InventoryReplacementOriginalMaterialCodes,revision_label=@Revision,is_complete=@IsComplete,source_document_id=@SourceDocumentId,source_configuration=@SourceConfiguration,source_instance_path=@SourceInstancePath,parent_drawing_number=@ParentDrawingNumber,engineering_kit_reference_id=@EngineeringKitReferenceId,engineering_kit_id=@EngineeringKitId,engineering_kit_revision_id=@EngineeringKitRevisionId,engineering_kit_code=@EngineeringKitCode,engineering_kit_version_no=@EngineeringKitVersionNumber,engineering_kit_component_id=@EngineeringKitComponentId,engineering_kit_component_optional=@EngineeringKitComponentOptional,relation_allocations_json=@RelationAllocationsJson,engineering_kit_relation_allocations_json=@EngineeringKitRelationAllocationsJson,is_summary_quantity=@IsSummaryQuantity,item_source=@Source,is_manually_overridden=@IsManuallyOverridden,is_pending_removal=@IsPendingRemoval,is_pending_classification=@IsPendingClassification,is_manual_unmatched=@IsManualUnmatched,is_manually_retained=@IsManuallyRetained,is_manually_excluded=@IsManuallyExcluded,is_release_excluded=@IsReleaseExcluded,release_exclusion_reason=@ReleaseExclusionReason,reconciliation_status=@ReconciliationStatus,reconciliation_note=@ReconciliationNote,reconciliation_updated_by=@ReconciliationUpdatedBy,reconciliation_updated_at=@ReconciliationUpdatedAt,deleted_at=@DeletedAt,deleted_by=@DeletedBy,delete_reason=@DeleteReason,property_writeback_status=@PropertyWritebackStatus,row_version=row_version+1,updated_at=@Now",
+                new { item.Id, ProjectId = projectId, Kind = item.Kind.ToString(), item.Sequence, item.DrawingNumber, item.Name, item.Quantity, item.Unit, item.Material, item.Specification, item.Remark, item.Brand, item.SurfaceTreatment, item.HeatTreatment, item.Weight, item.IsWearPart, item.ImpactStage, item.InventoryReplacementMaterialCode, InventoryReplacementOriginalMaterialCodes = SerializeInventoryReplacementOriginals(item), Revision = item.Revision, item.IsComplete, item.SourceDocumentId, item.SourceConfiguration, item.SourceInstancePath, item.ParentDrawingNumber, item.EngineeringKitReferenceId, item.EngineeringKitId, item.EngineeringKitRevisionId, item.EngineeringKitCode, item.EngineeringKitVersionNumber, item.EngineeringKitComponentId, item.EngineeringKitComponentOptional, RelationAllocationsJson = JsonSerializer.Serialize(item.RelationAllocations, jsonOptions), EngineeringKitRelationAllocationsJson = JsonSerializer.Serialize(item.EngineeringKitRelationAllocations, jsonOptions), item.IsSummaryQuantity, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval, item.IsPendingClassification, item.IsManualUnmatched, item.IsManuallyRetained, item.IsManuallyExcluded, item.IsReleaseExcluded, item.ReleaseExclusionReason, item.ReconciliationStatus, item.ReconciliationNote, item.ReconciliationUpdatedBy, ReconciliationUpdatedAt = item.ReconciliationUpdatedAt?.UtcDateTime, DeletedAt = item.DeletedAt?.UtcDateTime, item.DeletedBy, item.DeleteReason, PropertyWritebackStatus = item.PropertyWritebackStatus?.ToString(), Now = now },
                 transaction, cancellationToken: cancellationToken));
         }
 
@@ -1148,6 +1175,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             var recycled = allItems.Where(item => explicitlyRemovedItems.Contains(item.Id) && BomMaterialCodeApplicationRules.IsRemoved(item));
             await WithdrawRemovedBomApplicationsAsync(connection, transaction, projectId, recycled.Select(item => item.Id), now, cancellationToken);
         }
+        await MySqlValidationPlanRepository.QueueProjectAsync(connection, transaction, projectId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -1173,7 +1201,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         var row = await connection.QuerySingleOrDefaultAsync<BomRow>(new CommandDefinition(
-            "SELECT id,project_id,bom_kind,sequence_no,drawing_number,name,quantity,unit,material,specification,remark,brand,surface_treatment,heat_treatment,weight,is_wear_part,impact_stage,inventory_replacement_material_code,revision_label,is_complete,source_document_id,source_configuration,source_instance_path,parent_drawing_number,engineering_kit_reference_id,engineering_kit_id,engineering_kit_revision_id,engineering_kit_code,engineering_kit_version_no,engineering_kit_component_id,engineering_kit_component_optional,relation_allocations_json,engineering_kit_relation_allocations_json,is_summary_quantity,item_source,is_manually_overridden,is_pending_removal,is_pending_classification,is_manual_unmatched,is_manually_retained,is_manually_excluded,is_release_excluded,release_exclusion_reason,reconciliation_status,reconciliation_note,reconciliation_updated_by,reconciliation_updated_at,deleted_at,deleted_by,delete_reason,property_writeback_status FROM bom_item WHERE project_id=@ProjectId AND id=@ItemId",
+            "SELECT id,project_id,bom_kind,sequence_no,drawing_number,name,quantity,unit,material,specification,remark,brand,surface_treatment,heat_treatment,weight,is_wear_part,impact_stage,inventory_replacement_material_code,inventory_replacement_original_material_codes,revision_label,is_complete,source_document_id,source_configuration,source_instance_path,parent_drawing_number,engineering_kit_reference_id,engineering_kit_id,engineering_kit_revision_id,engineering_kit_code,engineering_kit_version_no,engineering_kit_component_id,engineering_kit_component_optional,relation_allocations_json,engineering_kit_relation_allocations_json,is_summary_quantity,item_source,is_manually_overridden,is_pending_removal,is_pending_classification,is_manual_unmatched,is_manually_retained,is_manually_excluded,is_release_excluded,release_exclusion_reason,reconciliation_status,reconciliation_note,reconciliation_updated_by,reconciliation_updated_at,deleted_at,deleted_by,delete_reason,property_writeback_status FROM bom_item WHERE project_id=@ProjectId AND id=@ItemId",
             new { ProjectId = projectId, ItemId = itemId }, cancellationToken: cancellationToken));
         return row is null ? null : MapBomItem(row);
     }
@@ -1181,9 +1209,25 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     public async Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var affected = await connection.ExecuteAsync(new CommandDefinition(
-            "UPDATE bom_item SET drawing_number=@MaterialCode,property_writeback_status=CASE WHEN source_document_id IS NULL OR bom_kind='Electrical' THEN property_writeback_status ELSE 'Pending' END,row_version=row_version+1,updated_at=UTC_TIMESTAMP(6) WHERE project_id=@ProjectId AND id=@ItemId",
-            new { ProjectId = projectId, ItemId = itemId, MaterialCode = materialCode.Trim() }, cancellationToken: cancellationToken));
+            """
+            UPDATE bom_item SET
+                inventory_replacement_original_material_codes=CASE WHEN bom_kind IN ('Standard', 'Electrical')
+                    AND BINARY UPPER(TRIM(inventory_replacement_material_code))=BINARY UPPER(TRIM(drawing_number))
+                    AND BINARY UPPER(TRIM(inventory_replacement_material_code))=BINARY UPPER(@MaterialCode)
+                    THEN inventory_replacement_original_material_codes ELSE NULL END,
+                inventory_replacement_material_code=CASE WHEN bom_kind IN ('Standard', 'Electrical')
+                    AND BINARY UPPER(TRIM(inventory_replacement_material_code))=BINARY UPPER(TRIM(drawing_number))
+                    AND BINARY UPPER(TRIM(inventory_replacement_material_code))=BINARY UPPER(@MaterialCode)
+                    THEN inventory_replacement_material_code ELSE NULL END,
+                drawing_number=@MaterialCode,property_writeback_status=CASE WHEN source_document_id IS NULL OR bom_kind='Electrical' THEN property_writeback_status ELSE 'Pending' END,
+                row_version=row_version+1,updated_at=UTC_TIMESTAMP(6)
+            WHERE project_id=@ProjectId AND id=@ItemId
+            """,
+            new { ProjectId = projectId, ItemId = itemId, MaterialCode = materialCode.Trim() }, transaction, cancellationToken: cancellationToken));
+        await MySqlValidationPlanRepository.QueueProjectAsync(connection, transaction, projectId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         if (affected != 1) throw new PdmNotFoundException("BOM物料不存在。");
         return await FindBomItemAsync(projectId, itemId, cancellationToken) ?? throw new PdmNotFoundException("BOM物料不存在。");
     }
@@ -1330,6 +1374,34 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             new DateTimeOffset(DateTime.SpecifyKind(row.Created, DateTimeKind.Utc)))).ToArray();
     }
 
+    public async Task<IReadOnlyList<PublishedSupplementChange>> ListPublishedSupplementChangesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        if (projectIds.Count == 0) return [];
+        var scopes = ProjectReleaseChangeOverview.Categories.Keys.Select(scope => scope.ToString()).ToArray();
+        var result = new List<PublishedSupplementChange>();
+        await using var connection = await OpenAsync(ct);
+        foreach (var ids in projectIds.Distinct().Chunk(500))
+        {
+            var rows = await connection.QueryAsync<(Guid Id, Guid ProjectId, string Scope, string? Reason, string? Selections)>(new CommandDefinition(
+                """
+                SELECT r.id, r.project_id, r.release_scope, r.change_reason, r.change_reason_selections_json
+                FROM release_package r JOIN project p ON p.id=r.project_id
+                WHERE r.project_id IN @Ids AND (@CompanyId IS NULL OR p.organization_id=@CompanyId)
+                  AND r.state=@Published AND r.release_scope IN @Scopes
+                ORDER BY r.created_at DESC
+                """, new { Ids = ids, CompanyId = TenantContext.CompanyId, Published = nameof(ReleasePackageState.Published), Scopes = scopes },
+                cancellationToken: ct));
+            var byProject = rows.ToLookup(row => row.ProjectId);
+            foreach (var id in ids)
+                result.AddRange(byProject[id].Select(row => new PublishedSupplementChange(row.Id, Enum.Parse<ReleaseScope>(row.Scope),
+                    row.Reason, ReadChangeReasonSelections(row.Selections))));
+        }
+        return result;
+    }
+
+    private static IReadOnlyList<ReleaseChangeReasonSelection> ReadChangeReasonSelections(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? [] : JsonSerializer.Deserialize<List<ReleaseChangeReasonSelection>>(value, JsonSerializerOptions.Web) ?? [];
+
     public async Task<IReadOnlyList<ReleasePackage>> ListReleasePackagesAsync(Guid projectId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -1425,13 +1497,27 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return await FindUserProfileAsync(username, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
     }
 
-    public async Task<UserAccount> UpdateUserPasswordAsync(string username, string passwordHash, CancellationToken cancellationToken)
+    public Task<UserAccount> UpdateUserPasswordAsync(string username, string passwordHash, CancellationToken cancellationToken) =>
+        WriteUserPasswordAsync(username, passwordHash, null, cancellationToken);
+
+    public Task<UserAccount> ResetManagedPasswordAsync(string username, string passwordHash, ManagedUserEditActor actor, CancellationToken cancellationToken) =>
+        WriteUserPasswordAsync(username, passwordHash, actor, cancellationToken);
+
+    private async Task<UserAccount> WriteUserPasswordAsync(string username, string passwordHash, ManagedUserEditActor? actor, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = actor is null ? null : await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        if (actor is not null)
+        {
+            var (settings, accounts) = await ReadUserAdministrationStateAsync(connection, transaction!, cancellationToken);
+            new ManagedAccountAccess(settings, accounts, actor.Username, actor.CompanyId)
+                .RequirePasswordReset(ManagedAccountAccess.FindTarget(accounts, username));
+        }
         var affected = await connection.ExecuteAsync(new CommandDefinition(
             "UPDATE pdm_user SET password_hash=@PasswordHash,token_version=token_version+1,row_version=row_version+1 WHERE username=@Username",
-            new { Username = username, PasswordHash = passwordHash }, cancellationToken: cancellationToken));
+            new { Username = username, PasswordHash = passwordHash }, transaction, cancellationToken: cancellationToken));
         if (affected != 1) throw new PdmNotFoundException("用户不存在。");
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return await FindUserAsync(username, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
     }
 
@@ -1523,13 +1609,32 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return rows.Select(row => new AuditEntry(row.Id, DateTime.SpecifyKind(row.OccurredAt, DateTimeKind.Utc), row.Actor, row.ActionName, row.EntityType, row.EntityId, ReadAuditDetail(row.DetailJson))).ToArray();
     }
 
-    public async Task<IReadOnlyList<AuditEntry>> ListProjectAuditAsync(Guid projectId, int take, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<AuditEntry>> ListProjectAuditAsync(Guid projectId, int take, CancellationToken cancellationToken) =>
+        ReadProjectAuditAsync(projectId, take, includePlanRecords: false, cancellationToken);
+
+    public Task<IReadOnlyList<AuditEntry>> ListProjectRecordAuditAsync(Guid projectId, int take, CancellationToken ct) =>
+        ReadProjectAuditAsync(projectId, take, includePlanRecords: true, ct);
+
+    public async Task<bool> MatchesProjectManagerNoteAsync(Guid noteId, Guid projectId, string actor, string content, CancellationToken ct)
     {
-        await using var connection = await OpenAsync(cancellationToken);
+        await using var connection = await OpenAsync(ct);
+        return await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+            """
+            SELECT EXISTS(SELECT 1 FROM audit_entry WHERE id=@NoteId AND action_name='project.manager-note'
+                AND entity_type='Project' AND entity_id=@ProjectId
+                AND CAST(LOWER(actor) AS BINARY)=CAST(LOWER(@Actor) AS BINARY)
+                AND CAST(JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.detail')) AS BINARY)=CAST(@Content AS BINARY))
+            """, new { NoteId = noteId, ProjectId = projectId.ToString(), Actor = actor, Content = content }, cancellationToken: ct));
+    }
+
+    private async Task<IReadOnlyList<AuditEntry>> ReadProjectAuditAsync(Guid projectId, int take, bool includePlanRecords, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
         var limit = Math.Clamp(take, 1, 500);
         var projectIdText = projectId.ToString();
-        var rows = await connection.QueryAsync<AuditRow>(new CommandDefinition(ProjectAuditReadSql(),
-            new { ProjectId = projectId, ProjectIdText = projectIdText, Limit = limit }, cancellationToken: cancellationToken));
+        var sql = includePlanRecords ? ProjectRecordAuditReadSql() : ProjectAuditReadSql();
+        var rows = await connection.QueryAsync<AuditRow>(new CommandDefinition(sql,
+            new { ProjectId = projectId, ProjectIdText = projectIdText, Limit = limit }, cancellationToken: ct));
         return rows.Select(MapAudit).ToArray();
     }
 
@@ -1554,7 +1659,16 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return records.DistinctBy(entry => entry.Id).OrderByDescending(entry => entry.OccurredAt).ToArray();
     }
 
-    private static AuditEntry MapAudit(AuditRow row) => new(row.Id, DateTime.SpecifyKind(row.OccurredAt, DateTimeKind.Utc), row.Actor, row.ActionName, row.EntityType, row.EntityId, ReadAuditDetail(row.DetailJson));
+    private static AuditEntry MapAudit(AuditRow row)
+    {
+        using var document = JsonDocument.Parse(row.DetailJson);
+        var payload = document.RootElement;
+        return new(row.Id, DateTime.SpecifyKind(row.OccurredAt, DateTimeKind.Utc), row.Actor, row.ActionName, row.EntityType, row.EntityId, ReadAuditDetail(payload, row.DetailJson))
+        {
+            RelatedProjectNoteId = payload.TryGetProperty("relatedProjectNoteId", out var relatedNoteId)
+                && relatedNoteId.ValueKind == JsonValueKind.String && relatedNoteId.TryGetGuid(out var noteId) ? noteId : null
+        };
+    }
 
     // Keep the same per-project recent window before selecting overview records.
     private static string ProjectAuditReadSql(string prefix = "") => $$"""
@@ -1583,11 +1697,55 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             ORDER BY audit.occurred_at DESC,audit.id DESC
             """;
 
+    // Read the bounded regular and planning windows independently to preserve the regular index path.
+    // Legacy progress records require the saved task and the server-written project code to match.
+    private static string ProjectRecordAuditReadSql() => $$"""
+            WITH scoped_plan AS (
+                SELECT plan.id,plan.payload_json,p.code FROM project_plan plan
+                JOIN project p ON p.id=plan.project_id WHERE plan.project_id=@ProjectId
+            ), plan_targets AS (
+                SELECT 'ProjectPlan' entity_type,BIN_TO_UUID(id) entity_id,code FROM scoped_plan
+                UNION SELECT 'ProjectPlanTask',task.id,plan.code FROM scoped_plan plan
+                    JOIN JSON_TABLE(IF(JSON_VALID(plan.payload_json),plan.payload_json,'{}'), '$.tasks[*]'
+                        COLUMNS(id VARCHAR(36) PATH '$.id')) task ON TRUE WHERE task.id IS NOT NULL
+                UNION SELECT 'ProjectPlanTask',task.id,plan.code FROM scoped_plan plan
+                    JOIN JSON_TABLE(IF(JSON_VALID(plan.payload_json),plan.payload_json,'{}'), '$.changeDraftSource.tasks[*]'
+                        COLUMNS(id VARCHAR(36) PATH '$.id')) task ON TRUE WHERE task.id IS NOT NULL
+                UNION SELECT 'ProjectPlanTask',task.id,plan.code FROM scoped_plan plan
+                    JOIN project_plan_version version ON version.plan_id=plan.id
+                    JOIN JSON_TABLE(IF(JSON_VALID(version.snapshot_json),version.snapshot_json,'{}'), '$.tasks[*]'
+                        COLUMNS(id VARCHAR(36) PATH '$.id')) task ON TRUE WHERE task.id IS NOT NULL
+            ), planning_records AS (
+                SELECT recent.* FROM plan_targets target JOIN LATERAL (
+                    SELECT entry.id,entry.occurred_at,entry.actor,entry.action_name,entry.entity_type,entry.entity_id,entry.detail_json
+                    FROM audit_entry entry FORCE INDEX (ix_audit_entity_recent)
+                    WHERE entry.entity_type=target.entity_type AND entry.entity_id=target.entity_id
+                    AND CASE WHEN JSON_CONTAINS_PATH(entry.detail_json,'one','$.projectId')
+                        THEN JSON_UNQUOTE(JSON_EXTRACT(entry.detail_json,'$.projectId'))=@ProjectIdText
+                        ELSE target.entity_type='ProjectPlan' OR LOCATE(CAST(CONCAT(target.code,'；') AS BINARY),
+                            CAST(JSON_UNQUOTE(JSON_EXTRACT(entry.detail_json,'$.detail')) AS BINARY))=1 END
+                    AND CASE WHEN target.entity_type='ProjectPlan' THEN entry.action_name='project-plan.bom-release'
+                        ELSE entry.action_name='project-plan.progress'
+                            AND RIGHT(JSON_UNQUOTE(JSON_EXTRACT(entry.detail_json,'$.detail')),5)='；100%' END
+                    ORDER BY entry.occurred_at DESC,entry.id DESC LIMIT @Limit
+                ) recent ON TRUE
+                ORDER BY recent.occurred_at DESC,recent.id DESC LIMIT @Limit
+            ), regular_records AS (
+                {{ProjectAuditReadSql()}}
+            )
+            SELECT * FROM regular_records
+            UNION ALL SELECT * FROM planning_records
+            ORDER BY occurred_at DESC,id DESC LIMIT @Limit
+            """;
+
     private static string ReadAuditDetail(string json)
     {
         using var document = JsonDocument.Parse(json);
-        return document.RootElement.TryGetProperty("detail", out var detail) ? detail.GetString() ?? string.Empty : json;
+        return ReadAuditDetail(document.RootElement, json);
     }
+
+    private static string ReadAuditDetail(JsonElement payload, string json) =>
+        payload.TryGetProperty("detail", out var detail) ? detail.GetString() ?? string.Empty : json;
 
     private async Task<MySqlConnection> OpenAsync(CancellationToken cancellationToken)
     {
@@ -1669,8 +1827,11 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     }
 
     private static Project MapProject(ProjectRow row, IReadOnlyList<string>? serialNumbers = null, IReadOnlyList<string>? responsibleUsers = null,
-        IReadOnlyList<ProjectAssignmentRow>? assignments = null, ProjectActivityRow? activity = null) =>
-        new(row.Id, row.Code, row.Name, row.Owner, row.VaultLocation, row.ReleaseLocation, row.IsActive)
+        IReadOnlyList<ProjectAssignmentRow>? assignments = null, ProjectActivityRow? activity = null)
+    {
+        var directManager = FindSingleAssignment(assignments, row.Id, ProjectAssignmentType.PrimaryProjectManager);
+        var directStaffing = row.ParentProjectId is null ? null : ReadDirectChildStaffing(assignments, row.Id, directManager);
+        return new(row.Id, row.Code, row.Name, row.Owner, row.VaultLocation, row.ReleaseLocation, row.IsActive)
         {
             ProjectAlias = row.ProjectAlias,
             OrganizationId = row.OrganizationId,
@@ -1697,12 +1858,12 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             ExecutionUnitId = row.ExecutionUnitId,
             ExecutionUnitName = row.ExecutionUnitName,
             PrimaryProjectManager = row.ParentProjectId is null
-                ? FindSingleAssignment(assignments, row.Id, ProjectAssignmentType.PrimaryProjectManager)
-                : FindSingleAssignment(assignments, row.Id, ProjectAssignmentType.PrimaryProjectManager)
-                    ?? FindSingleAssignment(assignments, row.RootProjectId ?? row.Id, ProjectAssignmentType.PrimaryProjectManager),
+                ? directManager
+                : directManager ?? FindSingleAssignment(assignments, row.RootProjectId ?? row.Id, ProjectAssignmentType.PrimaryProjectManager),
             CollaborativeProjectManagers = FindAssignments(assignments, row.RootProjectId ?? row.Id, ProjectAssignmentType.CollaborativeProjectManager),
             DesignLead = FindSingleAssignment(assignments, row.RootProjectId ?? row.Id, ProjectAssignmentType.DesignLead),
             DesignLeads = FindAssignments(assignments, row.RootProjectId ?? row.Id, ProjectAssignmentType.DesignLead),
+            DirectStaffing = directStaffing,
             Designers = FindAssignments(assignments, row.Id, ProjectAssignmentType.Designer),
             PhaseOwners = FindPhaseOwners(assignments, row.Id),
             CustomPositionMembers = assignments?.Where(item => item.ProjectId == row.Id && item.AssignmentType.StartsWith("Post:", StringComparison.Ordinal))
@@ -1717,6 +1878,23 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             HasUnreceivedNonStandardRelease = activity?.HasUnreceivedNonStandardRelease ?? false,
             RootDocumentCheckedOutBy = activity?.RootDocumentCheckedOutBy
         };
+    }
+
+    private static DirectProjectStaffing ReadDirectChildStaffing(IReadOnlyList<ProjectAssignmentRow>? assignments,
+        Guid projectId, string? manager)
+    {
+        List<string>? collaborators = null;
+        List<string>? leads = null;
+        foreach (var assignment in assignments ?? [])
+        {
+            if (assignment.ProjectId != projectId) continue;
+            if (assignment.AssignmentType == nameof(ProjectAssignmentType.CollaborativeProjectManager))
+                (collaborators ??= []).Add(assignment.Username);
+            else if (assignment.AssignmentType == nameof(ProjectAssignmentType.DesignLead))
+                (leads ??= []).Add(assignment.Username);
+        }
+        return new(manager, collaborators ?? [], leads ?? []);
+    }
 
     private async Task<IReadOnlyList<Project>> MapProjectsAsync(DbConnection connection, DbTransaction? transaction, IEnumerable<ProjectRow> rows, CancellationToken cancellationToken, bool includeStatistics = true)
     {
@@ -1812,23 +1990,11 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         CanSubmitArchive = true
     };
 
-    private async Task<IReadOnlyList<Project>> ApplyCapabilitiesAsync(IReadOnlyList<Project> projects, string actor, IReadOnlySet<string> permissions, ProjectPermissionSettings projectPermissions, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<Project>> ApplyCapabilitiesAsync(IReadOnlyList<Project> projects, string actor, CancellationToken cancellationToken)
     {
-        var user = await FindUserAsync(actor, cancellationToken);
-        if (user is null || !user.IsActive) return [];
-        var settings = await GetAuthorizationSettingsAsync(cancellationToken);
-        var directory = await GetOrganizationDirectoryAsync(cancellationToken);
-        var result = new List<Project>();
-        foreach (var project in projects)
-        {
-            var root = project.ParentProjectId is null ? project : projects.FirstOrDefault(p => p.Id == (project.RootProjectId ?? project.ParentProjectId))
-                ?? await FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, cancellationToken);
-            if (root is null) continue;
-            var context = project.ParentProjectId is not null && project.ParentProjectId != root.Id ? await AuthorizationPolicy.CreateContextAsync(this, project.Id, actor, cancellationToken) : new AuthorizationPolicy.Context(user, project, root, directory, await FindProjectContactInformationAsync(root.Id, cancellationToken));
-            if (context is null) continue;
-            if (AuthorizationPolicy.Decide(settings, context, PermissionCodes.ProjectView).Allowed) result.Add(AuthorizationPolicy.ApplyCapabilities(settings, context));
-        }
-        return result;
+        var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(this, projects.Select(project => project.Id).ToArray(), projects, actor, cancellationToken);
+        return projects.Where(project => grants.TryGetValue(project.Id, out var grant) && grant.Allows(PermissionCodes.ProjectView))
+            .Select(project => AuthorizationPolicy.ApplyCapabilities(grants[project.Id])).ToArray();
     }
 
     private static Project BuildNumberedProject(
@@ -2061,8 +2227,11 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
     private static DateTimeOffset? AsNullableUtc(DateTime? value) => value is null ? null : AsUtc(value.Value);
 
-    private static BomItem MapBomItem(BomRow row) =>
-        new(row.Id, row.ProjectId, Enum.Parse<BomKind>(row.BomKind), row.SequenceNo, row.DrawingNumber, row.Name, row.Quantity, row.Unit, row.Material, row.Specification, row.RevisionLabel, row.IsComplete)
+    private static string? SerializeInventoryReplacementOriginals(BomItem item) =>
+        BomInventoryReplacement.ReadOriginals(item) is { Count: > 0 } originals ? JsonSerializer.Serialize(originals) : null;
+
+    private static BomItem MapBomItem(BomRow row) => BomInventoryReplacement.WithOriginals(
+        new BomItem(row.Id, row.ProjectId, Enum.Parse<BomKind>(row.BomKind), row.SequenceNo, row.DrawingNumber, row.Name, row.Quantity, row.Unit, row.Material, row.Specification, row.RevisionLabel, row.IsComplete)
         {
             Remark = row.Remark,
             Brand = row.Brand,
@@ -2104,7 +2273,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             DeletedBy = row.DeletedBy,
             DeleteReason = row.DeleteReason,
             PropertyWritebackStatus = string.IsNullOrWhiteSpace(row.PropertyWritebackStatus) ? null : Enum.Parse<CadPropertyWritebackStatus>(row.PropertyWritebackStatus)
-        };
+        }, row.InventoryReplacementOriginalMaterialCodes is { Length: > 0 } json ? JsonSerializer.Deserialize<string[]>(json) ?? [] : []);
 
     private CadPropertyWriteback MapCadPropertyWriteback(CadPropertyWritebackRow row) =>
         new(row.Id, row.ProjectId, row.BomItemId, row.SourceDocumentId, row.SourceConfiguration, row.ExpectedVersionId, row.ExpectedRevision,
@@ -2173,9 +2342,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                 row.DrawingDeliveryOverridesJson ?? "{}", new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new Dictionary<Guid, DrawingDeliveryOverride>(),
             BomItemDeliveryOverrides = JsonSerializer.Deserialize<Dictionary<Guid, DrawingDeliveryOverride>>(
                 row.BomItemDeliveryOverridesJson ?? "{}", new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new Dictionary<Guid, DrawingDeliveryOverride>(),
-            ChangeReasonSelections = string.IsNullOrWhiteSpace(row.ChangeReasonSelectionsJson)
-                ? []
-                : JsonSerializer.Deserialize<List<ReleaseChangeReasonSelection>>(row.ChangeReasonSelectionsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
+            ChangeReasonSelections = ReadChangeReasonSelections(row.ChangeReasonSelectionsJson),
             FormalSupplementPolicySnapshotted = row.FormalSupplementPolicySnapshotted,
             FormalSupplementMaximumCount = row.FormalSupplementMaximumCount,
             FormalSupplementValidDays = row.FormalSupplementValidDays,
@@ -2388,6 +2555,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         public bool IsWearPart { get; init; }
         public string? ImpactStage { get; init; }
         public string? InventoryReplacementMaterialCode { get; init; }
+        public string? InventoryReplacementOriginalMaterialCodes { get; init; }
         public string RevisionLabel { get; init; } = string.Empty;
         public bool IsComplete { get; init; }
         public Guid? SourceDocumentId { get; init; }

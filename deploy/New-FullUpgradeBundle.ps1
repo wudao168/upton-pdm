@@ -79,9 +79,9 @@ $clientRecoveryTarget = Join-Path $clientRecoveryRoot 'Repair-UPLMClientAtStartu
 $webRecoveryTarget = Join-Path $wwwroot 'updates\Repair-UPLMClientAtStartup.ps1'
 
 $utf8Bom = New-Object Text.UTF8Encoding($true)
-foreach ($scriptName in @('Install-FullUpgradeOnServer.ps1','Verify-FullUpgradePackage.ps1')) {
+foreach ($scriptName in @('Install-FullUpgradeOnServer.ps1','ServerDeployment.Common.ps1','Verify-FullUpgradePackage.ps1')) {
     $sourcePath = Join-Path $PSScriptRoot $scriptName
-    $targetPath = if ($scriptName -eq 'Install-FullUpgradeOnServer.ps1') { Join-Path $serverRoot $scriptName } else { Join-Path $stage $scriptName }
+    $targetPath = if ($scriptName -in @('Install-FullUpgradeOnServer.ps1','ServerDeployment.Common.ps1')) { Join-Path $serverRoot $scriptName } else { Join-Path $stage $scriptName }
     [IO.File]::WriteAllText($targetPath, (Get-Content -LiteralPath $sourcePath -Raw -Encoding UTF8), $utf8Bom)
 }
 [IO.File]::WriteAllText($clientRecoveryTarget, (Get-Content -LiteralPath $clientRecoveryScript -Raw -Encoding UTF8), $utf8Bom)
@@ -95,7 +95,7 @@ SolidWorks 插件版本：$SolidWorksAddinVersion
 版本说明：$ReleaseNote
 
 包含：Web、API、数据库增量迁移、Windows 客户端、SolidWorks 插件、服务器预览组件。
-数据库升级前会自动备份现有 API 和 pdm 数据库；不清空业务数据、账号、配置、Vault 或 Release 文件。
+脚本会先备份实际运行的 API 和业务库。自定义安装位置请传入 -InstallRoot。
 
 服务器管理员 PowerShell：
 `$version = '$Version'
@@ -105,7 +105,7 @@ SolidWorks 插件版本：$SolidWorksAddinVersion
 Expand-Archive -LiteralPath `$zip -DestinationPath `$dest -Force
 Set-Location `$dest
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Verify-FullUpgradePackage.ps1'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Server\Install-FullUpgradeOnServer.ps1' -InstallRoot 'C:\UPLM\pdm'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Server\Install-FullUpgradeOnServer.ps1'
 
 部署完成后：
 (Invoke-RestMethod 'http://127.0.0.1:5080/health') | ConvertTo-Json
@@ -119,7 +119,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Server\Install-FullUp
 $databaseMigrations = @($migrationFiles | ForEach-Object { $_.BaseName })
 $files = Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object { $_.Name -ne 'manifest.json' }
 $manifest = [ordered]@{
-    format = 'upton-pdm-full-upgrade-v1'
+    format = 'upton-plm-full-upgrade-v1'
     version = $Version
     desktopVersion = $DesktopVersion
     solidWorksAddinVersion = $SolidWorksAddinVersion

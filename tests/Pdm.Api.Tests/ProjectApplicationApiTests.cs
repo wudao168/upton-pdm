@@ -23,7 +23,9 @@ public sealed class ProjectApplicationApiTests
     [Fact]
     public async Task HttpWorkflowAcceptsNullOrderDateAndPreservesSubmissionAndApproval()
     {
-        using var factory = new PdmApiFactory();
+        var clock = new DingTalkConfigurationTests.BindingClock();
+        using var baseFactory = new PdmApiFactory();
+        using var factory = baseFactory.WithWebHostBuilder(builder => builder.ConfigureServices(services => services.AddSingleton<TimeProvider>(clock)));
         using var client = factory.CreateClient();
         const string path = "/api/project-applications";
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(path)).StatusCode);
@@ -31,6 +33,11 @@ public sealed class ProjectApplicationApiTests
         var repository = factory.Services.GetRequiredService<IPdmRepository>();
         var company = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.First().Id;
         await ApiTestAuthorization.EnsureUserAsync(repository, new(Guid.NewGuid(), "admin", "兼任事业部负责人的管理员", "unused", UserRole.Administrator, true, CompanyId: company), default);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync("/api/settings/dingtalk", new
+        {
+            enabled = true, corpId = "test-corp", appKey = "test-key", appSecret = "unused-secret",
+            robotCode = "robot-test", publicUrl = "http://192.168.2.8:5173", expectedRowVersion = 0
+        })).StatusCode);
         var division = await repository.SaveOrganizationUnitAsync(new(null, company, null, "QA-BUDGET", "测试事业部", OrganizationUnitKind.BusinessDivision, true, 0), default);
         await repository.SetOrganizationUnitManagersAsync(division.Id, "admin", [], default);
         var view = (await client.GetFromJsonAsync<ProjectApplicationView>(path))!;
@@ -67,10 +74,24 @@ public sealed class ProjectApplicationApiTests
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"{path}/{created.Id}/approve", approval with { ExpectedRowVersion = created.RowVersion })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync($"{path}/{created.Id}/return", new ProjectApplicationActionInput(revised.RowVersion, ""))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync($"{path}/{created.Id}/approve", approval with { ProjectData = finalInput with { Contract = null } })).StatusCode);
+        var approvedAt = clock.Now;
         var approveResponse = await client.PostAsJsonAsync($"{path}/{created.Id}/approve", approval);
         Assert.Equal(HttpStatusCode.OK, approveResponse.StatusCode);
         var approved = (await approveResponse.Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.NotNull(approved.ProjectId);
+        var bindingPath = $"/api/projects/{approved.ProjectId}/dingtalk";
+        var bindingView = await client.GetFromJsonAsync<JsonElement>(bindingPath);
+        Assert.False(bindingView.GetProperty("canManage").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, bindingView.GetProperty("bindingCommand").ValueKind);
+        clock.Now = approvedAt.AddMinutes(3);
+        var prepared = factory.Services.GetRequiredService<DingTalkProjectBindingCodes>()
+            .Prepare(approved.ProjectId.Value, approved.ProjectCode!, company, "test-key", "robot-test")!;
+        Assert.Null(prepared.Issuer);
+        Assert.Equal(approvedAt.AddMinutes(15), prepared.ExpiresAt);
+        await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.Administrator), AuthorizationActions.ProjectDingTalkBindingManage);
+        bindingView = await client.GetFromJsonAsync<JsonElement>(bindingPath);
+        Assert.Equal($"绑定项目 {approved.ProjectCode} {prepared.Code}", bindingView.GetProperty("bindingCommand").GetString());
+        Assert.Equal(clock.Now.AddMinutes(15), bindingView.GetProperty("bindingCommandExpiresAt").GetDateTimeOffset());
         Assert.Equal(ProjectApplicationService.Approved, approved.Status);
         Assert.Equal(finalInput.Contract, approved.Contract);
         var legacyContract = await client.GetFromJsonAsync<ProjectApplicationContractLookup>($"{path}/projects/{approved.ProjectId}/contract");

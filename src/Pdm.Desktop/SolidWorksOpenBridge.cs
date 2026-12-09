@@ -8,6 +8,8 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.Desktop;
 
 internal sealed class SolidWorksOpenBridge
@@ -128,5 +130,5 @@ internal sealed class SolidWorksOpenBridge
     }
 
     private static string PendingRequestPath() =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPTON PDM", "solidworks-open-request.json");
+        PlmClientDataPaths.GetPath("solidworks-open-request.json");
 }

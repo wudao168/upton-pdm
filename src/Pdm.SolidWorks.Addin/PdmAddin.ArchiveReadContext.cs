@@ -40,12 +40,19 @@ public sealed partial class PdmAddin
     {
         private readonly PdmAddin owner;
         private readonly Dictionary<string, IModelDoc2> loaded = new Dictionary<string, IModelDoc2>(StringComparer.OrdinalIgnoreCase);
+        private Array documentsSnapshot;
         private int loadEpoch = -1;
         internal ArchiveReadContext(PdmAddin owner) => this.owner = owner;
         internal void Invalidate() => loadEpoch = -1;
 
         internal IModelDoc2 FindLoaded(string path)
             => FindLoadedCore(path, true);
+
+        internal Array CaptureOpenDocuments()
+        {
+            FindLoaded(null);
+            return documentsSnapshot;
+        }
 
         private IModelDoc2 FindLoadedCore(string path, bool retryInvalidDocument)
         {
@@ -54,6 +61,7 @@ public sealed partial class PdmAddin
                 loaded.Clear();
                 var epoch = owner.nativeLoadEpoch;
                 var documents = Read<object>(null, "建立已加载文档索引", () => owner.application.GetDocuments()) as Array;
+                documentsSnapshot = documents;
                 foreach (var item in documents ?? Array.Empty<object>())
                     if (item is IModelDoc2 model)
                     {

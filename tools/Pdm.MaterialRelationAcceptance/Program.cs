@@ -8,10 +8,10 @@ using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
 
 var root = Path.GetFullPath(args[0]);
-using var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, ".local/api/appsettings.json")));
 using var secrets = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, ".local/secrets/pdm-secrets.json")));
-var settings = new MySqlConnectionStringBuilder(config.RootElement.GetProperty("ConnectionStrings").GetProperty("Pdm").GetString() ?? throw new Exception("数据库配置缺失。"))
-{ UserID = "root", Password = secrets.RootElement.GetProperty("mysqlRootPassword").GetString() };
+var settings = PlmConfiguration.DatabaseConnectionFromFile(Path.Combine(root, ".local/api/appsettings.json"));
+settings.UserID = "root";
+settings.Password = secrets.RootElement.GetProperty("mysqlRootPassword").GetString();
 var production = settings.Database;
 var database = "pdm_allocation_qa_" + Guid.NewGuid().ToString("N");
 void Progress(string stage) { File.WriteAllText(args[1] + ".progress", database + "\n" + stage); Console.WriteLine(stage); }
@@ -30,9 +30,13 @@ await admin.ExecuteAsync($"CREATE DATABASE `{database}` CHARACTER SET utf8mb4 CO
 try
 {
     Progress("正在准备最小结构副本");
-    foreach (var table in new[] { "project", "bom_item", "material_relation_selection", "bom_release_confirmation", "document_model_drawing_relation", "document", "document_version", "pdm_schema_migration" })
+    settings.Database = production;
+    await using var source = new MySqlConnection(settings.ConnectionString);
+    var historyTable = await MySqlMigrationRunner.FindHistoryTableAsync(source)
+        ?? throw new InvalidOperationException("源库缺少迁移台账。");
+    foreach (var table in new[] { "project", "bom_item", "material_relation_selection", "bom_release_confirmation", "document_model_drawing_relation", "document", "document_version", historyTable })
         await admin.ExecuteAsync($"CREATE TABLE `{database}`.`{table}` LIKE `{production}`.`{table}`");
-    await admin.ExecuteAsync($"INSERT INTO `{database}`.pdm_schema_migration SELECT * FROM `{production}`.pdm_schema_migration");
+    await admin.ExecuteAsync($"INSERT INTO `{database}`.`{historyTable}` SELECT * FROM `{production}`.`{historyTable}`");
     settings.Database = database;
     var options = Options.Create(new PdmDatabaseOptions { Provider = "MySql", ConnectionString = settings.ConnectionString });
     var migrations = new MySqlMigrationRunner(options, NullLogger<MySqlMigrationRunner>.Instance, TimeProvider.System);

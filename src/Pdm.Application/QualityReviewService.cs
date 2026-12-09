@@ -3,7 +3,7 @@ using Upton.Pdm.Domain;
 namespace Upton.Pdm.Application;
 
 public sealed partial class QualityReviewService(IPdmRepository repository, IProjectOplRepository issues,
-    IQualityReviewStore store, TimeProvider clock) : IQualityIssueGate
+    IQualityReviewStore store, TimeProvider clock, IValidationPlanRepository? validationPlans = null) : IQualityIssueGate
 {
     private DateOnly Today => DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8)).Date);
     private static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -157,6 +157,7 @@ public sealed partial class QualityReviewService(IPdmRepository repository, IPro
             await ProjectCanAsync(projectId, actor, QualityReviewPermissions.AdoptionConfirm, ct))
         {
             SummarySources = summarySources,
+            CanAddAdoptions = summary && await CanAddAdoptionsAsync(project, actor, role, ct),
             CanViewIssues = issueView,
             CanPublish = await ProjectCanAsync(projectId, actor, QualityReviewPermissions.SummaryPublish, ct),
             CanManageIssues = await ProjectCanAsync(projectId, actor, QualityReviewPermissions.IssueManage, ct),

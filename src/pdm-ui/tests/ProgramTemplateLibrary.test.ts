@@ -194,13 +194,14 @@ describe('ProgramTemplateLibrary', () => {
       expect.stringContaining('电气组织审核'),
       expect.stringContaining('集团标准化批准'),
     ])
-    expect(steps[0]!.text()).toContain('baihongju')
-    expect(steps[1]!.text()).toContain('wangyonghuang')
+    expect(steps[0]!.text()).toContain('姓名待补充')
+    expect(steps[1]!.text()).toContain('姓名待补充')
+    expect(wrapper.text()).not.toMatch(/baihongju|wangyonghuang/)
     expect(steps[1]!.text()).toContain('进行中')
     expect(steps[2]!.text()).toContain('具“批准程序模板”权限的负责人')
     expect(steps[1]!.classes()).toContain('is-active')
     expect(steps[2]!.classes()).toContain('is-todo')
-    expect(wrapper.get('.program-template-detail-title p').text()).toContain('当前 电气组织审核：wangyonghuang')
+    expect(wrapper.get('.program-template-detail-title p').text()).toContain('当前 电气组织审核：姓名待补充')
   })
 
   it('列表合并显示提交人，分类厂商平台只提供维护好的选项', async () => {

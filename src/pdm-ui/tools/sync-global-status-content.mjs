@@ -12,7 +12,7 @@ const targets = { tang: 5000, songci: 5000, quote: 800, holiday: 220, slogan: 20
 const upstream = 'https://github.com/chinese-poetry/chinese-poetry'
 const apiRoot = 'https://api.github.com/repos/chinese-poetry/chinese-poetry'
 const holidayUpstream = 'https://github.com/NateScarlet/holiday-cn'
-const userAgent = 'UPTON-PDM-global-status-content-sync'
+const userAgent = 'UPTON-PLM-global-status-content-sync'
 const forbidden = /(?:杀|弑|死|尸|亡|丧|墓|坟|血|病|疾|泣|妓|淫|盗|贼|战争|兵刃|仇敌|酷刑|自尽|醉|酗酒|帝王|皇帝|圣主|天子|蛮夷|鬼神|祭祀|宗庙)/
 const classicBookNames = { daxue: '大学', mengzi: '孟子', zhongyong: '中庸' }
 

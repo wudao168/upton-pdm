@@ -143,6 +143,7 @@ public sealed record ProductionTrackingSummary(Guid ReleasePackageId, Guid Proje
     public DateTimeOffset? ReceivedAt { get; init; }
     public bool HasReleaseAttention { get; init; }
     public bool HasUnscheduledProduction { get; init; }
+    public int? DrawingDocumentCount { get; init; }
 }
 
 public sealed record AssignProductionLot(Guid LineId, string Route, decimal Quantity, string? Supplier,
@@ -364,10 +365,13 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
                     if (projection is null && selfOnly && ProductionTrackingRules.HasUnassignedDemand(state))
                         projection = state;
                     if (projection is null) continue;
+                    releasesById.TryGetValue(state.ReleasePackageId, out var release);
                     summaries.Add(ProductionTrackingRules.Summary(projection) with
                     {
                         HasUnscheduledProduction = ProductionTrackingRules.HasUnscheduledProduction(state),
-                        HasReleaseAttention = releasesById.TryGetValue(state.ReleasePackageId, out var release)
+                        DrawingDocumentCount = release is { DrawingDocumentCount: 0, DrawingReview.Items.Count: > 0 }
+                            ? release.DrawingReview.Items.Count : release?.DrawingDocumentCount,
+                        HasReleaseAttention = release is not null
                             && ReleasePreviewPolicy.RequiresConversion(release)
                             && (release.PreviewState is ReleasePreviewState.Pending or ReleasePreviewState.WaitingForServer or ReleasePreviewState.Running or ReleasePreviewState.Failed)
                     });
@@ -378,7 +382,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
             }));
             result.AddRange(batch.OfType<ProductionTrackingProject>());
         }
-        return result.OrderBy(item => item.Code, StringComparer.OrdinalIgnoreCase).ToArray();
+        return result;
     }
 
     public async Task<ProductionTrackingRecord> FindAsync(Guid releasePackageId, string actor, UserRole role, CancellationToken ct)

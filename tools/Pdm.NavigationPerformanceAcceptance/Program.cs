@@ -13,21 +13,25 @@ using Upton.Pdm.Infrastructure;
 // 全部写入仅发生在随机命名的隔离库；50个逻辑用户共用8个连接，以暴露连接占满后互相等待的问题。
 var root = Path.GetFullPath(args[0]);
 var output = Path.GetFullPath(args[1]);
-using var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, ".local/api/appsettings.json")));
 using var secrets = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, ".local/secrets/pdm-secrets.json")));
-var settings = new MySqlConnectionStringBuilder(config.RootElement.GetProperty("ConnectionStrings").GetProperty("Pdm").GetString() ?? throw new Exception("缺少数据库配置。"))
-{ UserID = "root", Password = secrets.RootElement.GetProperty("mysqlRootPassword").GetString(), MaximumPoolSize = 8, MinimumPoolSize = 0 };
+var settings = PlmConfiguration.DatabaseConnectionFromFile(Path.Combine(root, ".local/api/appsettings.json"));
+var productionUser = settings.UserID;
+var productionPort = settings.Port;
+settings.UserID = "root";
+settings.Password = secrets.RootElement.GetProperty("mysqlRootPassword").GetString();
+settings.MaximumPoolSize = 8;
+settings.MinimumPoolSize = 0;
 var production = settings.Database;
 var serverArgument = Array.IndexOf(args, "--isolated-server");
 if (serverArgument >= 0)
 {
     settings.Server = "127.0.0.1"; settings.Port = uint.Parse(args[serverArgument + 1]); settings.Password = "";
-    if (settings.Port == new MySqlConnectionStringBuilder(config.RootElement.GetProperty("ConnectionStrings").GetProperty("Pdm").GetString()!).Port) throw new Exception("独立实例端口不能与业务数据库相同。");
+    if (settings.Port == productionPort) throw new Exception("独立实例端口不能与业务数据库相同。");
     settings.DefaultCommandTimeout = 180;
 }
 if (args.Contains("--read-existing", StringComparer.Ordinal) || args.Contains("--migrate-existing", StringComparer.Ordinal))
 {
-    settings.UserID = new MySqlConnectionStringBuilder(config.RootElement.GetProperty("ConnectionStrings").GetProperty("Pdm").GetString()!).UserID;
+    settings.UserID = productionUser;
     settings.Password = secrets.RootElement.GetProperty("databasePassword").GetString();
     if (args.Contains("--migrate-existing", StringComparer.Ordinal))
         await new MySqlMigrationRunner(Options.Create(new PdmDatabaseOptions { Provider = "MySql", ConnectionString = settings.ConnectionString }), NullLogger<MySqlMigrationRunner>.Instance, TimeProvider.System).RunAsync(default);

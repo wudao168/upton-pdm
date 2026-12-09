@@ -76,13 +76,24 @@ public static class BomReleaseAggregation
         IEnumerable<BomItem> priorItems,
         IEnumerable<BomItem> currentItems)
     {
-        var currentByTrackingId = currentItems
+        var priorRows = priorItems as IReadOnlyList<BomItem> ?? priorItems.ToArray();
+        var currentRows = currentItems as IReadOnlyList<BomItem> ?? currentItems.ToArray();
+        var uniquePriorTrackingIds = priorRows.Where(item => item.ReleaseTrackingId != Guid.Empty)
             .GroupBy(item => item.ReleaseTrackingId)
-            .ToDictionary(group => group.Key, group => group.First());
-        return priorItems
-            .GroupBy(item => currentByTrackingId.TryGetValue(item.ReleaseTrackingId, out var current)
-                && U9UnitCatalog.NormalizeBomUnit(current.Unit) == U9UnitCatalog.NormalizeBomUnit(item.Unit)
-                    ? MaterialKey(current) : MaterialKey(item), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Select(item => item.Id).Distinct().Take(2).Count() == 1)
+            .Select(group => group.Key).ToHashSet();
+        var currentById = currentRows.DistinctBy(item => item.Id).ToDictionary(item => item.Id);
+        var currentByTrackingId = currentRows.Where(item => uniquePriorTrackingIds.Contains(item.ReleaseTrackingId))
+            .GroupBy(item => item.ReleaseTrackingId)
+            .Where(group => group.Count() == 1)
+            .ToDictionary(group => group.Key, group => group.Single());
+        return priorRows
+            .GroupBy(item =>
+            {
+                var current = currentById.GetValueOrDefault(item.Id) ?? currentByTrackingId.GetValueOrDefault(item.ReleaseTrackingId);
+                return current is not null && U9UnitCatalog.NormalizeBomUnit(current.Unit) == U9UnitCatalog.NormalizeBomUnit(item.Unit)
+                    ? MaterialKey(current) : MaterialKey(item);
+            }, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity), StringComparer.OrdinalIgnoreCase);
     }
 

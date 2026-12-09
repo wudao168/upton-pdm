@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
-param([string]$InstallRoot = 'C:\UPLM\pdm')
+param([string]$InstallRoot)
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw '请以管理员身份运行服务器升级脚本。'
@@ -12,7 +13,7 @@ $source = Join-Path $packageRoot 'server-publish'
 $webUiSource = Join-Path $packageRoot 'web-ui'
 $bootstrapSource = Join-Path $source 'client-bootstrap.json'
 $updatesSource = Join-Path $source 'updates'
-$webRoot = Join-Path $InstallRoot 'app\wwwroot'
+$webRoot = Join-Path (Resolve-UplmServerRoot $InstallRoot) 'app\wwwroot'
 $bootstrapTarget = Join-Path $webRoot 'client-bootstrap.json'
 $updatesTarget = Join-Path $webRoot 'updates'
 foreach ($required in @($bootstrapSource, $updatesSource, (Join-Path $webUiSource 'index.html'), (Join-Path $webUiSource 'assets'), (Join-Path $webRoot 'index.html'))) {
@@ -103,4 +104,4 @@ catch {
 
 Write-Host "客户端及插件升级已发布：$($bootstrap.ConfigurationVersion)" -ForegroundColor Green
 Write-Host "回滚备份：$backupRoot"
-Write-Host '服务器网页已同步；本次没有修改 MySQL、API 程序或业务数据，也不需要重启 UptonPdmApi。'
+Write-Host '服务器网页已同步；本次没有修改 MySQL、API 程序或业务数据，也不需要重启 UPLM API。'

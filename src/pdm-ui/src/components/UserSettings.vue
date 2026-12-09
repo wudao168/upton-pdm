@@ -4,22 +4,25 @@ import CompanyName from './CompanyName.vue'
 import CompanyNameField from './CompanyNameField.vue'
 import PersonName from './PersonName.vue'
 import SearchField from './SearchField.vue'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from '../statusMessage'
 import { matchesUserSearch } from '../userSearch'
 import { ElMessageBox } from 'element-plus'
-import { listUserAccountOperations } from '../api'
+import { listUserAccountOperations, PdmApiError, readUserManagementAccess } from '../api'
+import type { UserManagementAccess } from '../types'
 import { userAccountPermissions } from '../navigationAccess'
+import { compareRoleNames } from '../roleOrder'
 import { userErrorMessage } from '../userErrorMessage'
 import OrganizationSettings from './OrganizationSettings.vue'
 
 import type { CreateRoleInput, ManagedPdmUser, OrganizationDirectory, OrganizationUnit, PdmUser, RolePermissionDirectory, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, ProjectOrganization } from '../types'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   directory: OrganizationDirectory
   roleDirectory: RolePermissionDirectory
   activeOrganizationId: string
   token?: string
+  active?: boolean
   permissions: string[]
   currentUsername: string
   platformAdministrator?: boolean
@@ -33,9 +36,10 @@ const props = defineProps<{
   onDeleteRole: (role: string) => Promise<RolePermissionDirectory>
   onSaveOrganization: (input: SaveProjectOrganizationInput) => Promise<ProjectOrganization>
   onSaveUnit: (input: SaveOrganizationUnitInput) => Promise<OrganizationUnit>
+  onDeleteUnit?: (unitId: string) => Promise<void>
   onUpdateMemberships: (username: string, unitIds: string[], primaryUnitId: string) => Promise<OrganizationDirectory>
   onUpdateManagers: (unitId: string, primaryManager: string, collaborativeManagers: string[]) => Promise<OrganizationDirectory>
-}>()
+}>(), { active: true })
 const emit = defineEmits<{ updateActiveOrganizationId: [organizationId: string] }>()
 
 type Section = 'users' | 'roles' | 'organization' | 'companies'
@@ -57,6 +61,7 @@ const deleteLoadError = ref('')
 const statusLoadError = computed(() => [deactivateLoadError.value, deleteLoadError.value].filter(Boolean).join(' '))
 
 const canManageOrganization = computed(() => props.permissions.includes('settings.organization.manage'))
+const canDeleteOrganizationUnit = computed(() => props.active && canManageOrganization.value && props.permissions.includes('settings.organization.delete'))
 const canViewRoles = computed(() => props.permissions.includes('system.role.view'))
 const canEditRoles = computed(() => props.permissions.includes('system.role.edit'))
 const canManageUsers = computed(() => canManageOrganization.value && canEditRoles.value)
@@ -66,15 +71,68 @@ const showStatusActions = computed(() => hasDeactivatePermission.value || hasDel
 const activeCompany = computed(() => props.directory.organizations.find(item => item.id === props.activeOrganizationId))
 const activeCompanyUnits = computed(() => props.directory.units.filter(unit => unit.organizationId === props.activeOrganizationId))
 const activeCompanyUnitIds = computed(() => new Set(activeCompanyUnits.value.map(unit => unit.id)))
-const platformManagedRoles = new Set(['platform_admin', 'developer'])
-const scopedUsers = computed(() => props.directory.users.filter(user => {
-  if (userCompanyId(user) !== props.activeOrganizationId) return false
-  const capability = userCapabilities.value.get(user.username)
-  return canUseLegacyUserActions(user) || (hasDeactivatePermission.value && capability?.canDeactivate) || (hasDeletePermission.value && capability?.canDelete)
-}))
+const membershipsByUsername = computed(() => {
+  const grouped = new Map<string, OrganizationDirectory['memberships']>()
+  for (const membership of props.directory.memberships) {
+    if (!activeCompanyUnitIds.value.has(membership.unitId)) continue
+    const key = membership.username.toLocaleLowerCase('zh-CN')
+    const entries = grouped.get(key)
+    if (entries) entries.push(membership)
+    else grouped.set(key, [membership])
+  }
+  return grouped
+})
+const managementAccess = ref<UserManagementAccess | null>(null)
+const managementLoading = ref(false)
+const managementError = ref('')
+const managementAttempt = ref(0)
+const accountAccess = computed(() => new Map(managementAccess.value?.accounts.filter(account => account.canViewAccount)
+  .map(account => [account.username.toLowerCase(), account])))
+const scopedUsers = computed(() => props.directory.users.filter(user =>
+  userCompanyId(user) === props.activeOrganizationId && accountAccess.value.has(user.username.toLowerCase())))
 const activeCompanies = computed(() => props.directory.organizations.filter(item => item.isActive !== false))
-const assignableRoles = computed(() => props.platformAdministrator ? props.roleDirectory.roles : props.roleDirectory.roles.filter(item => !platformManagedRoles.has(item.role)))
-const accessibleCompanyOptions = computed(() => activeCompanies.value.filter(item => item.id !== userForm.companyId))
+const destinationAccess = ref<UserManagementAccess | null>(null)
+const destinationError = ref('')
+const destinationAttempt = ref(0)
+const formAccess = computed(() => {
+  if (!userDialog.value || userForm.companyId === props.activeOrganizationId) return managementAccess.value
+  return destinationAccess.value?.companyId === userForm.companyId ? destinationAccess.value : null
+})
+const assignableCodes = computed(() => new Set(formAccess.value?.assignableRoleCodes.map(code => code.toLowerCase())))
+const assignableRoles = computed(() => props.roleDirectory.roles
+  .filter(role => assignableCodes.value.has(role.role.toLowerCase()))
+  .sort(compareRoleNames))
+const unavailableFormRoles = computed(() => formAccess.value
+  ? userForm.roles.filter(role => !assignableCodes.value.has(role.toLowerCase())).map(roleName) : [])
+const canCreateAccount = computed(() => canManageUsers.value && managementAccess.value?.canCreateAccount === true)
+const canSaveEditedAccount = computed(() => editingUsername.value
+  ? canManageUsers.value && accountAccess.value.get(editingUsername.value.toLowerCase())?.canEditAccount === true
+  : canCreateAccount.value)
+const manageableCompanies = computed(() => new Set(managementAccess.value?.manageableCompanyIds ?? []))
+const adjustableCompanies = computed(() => new Set(formAccess.value?.adjustableScopeCompanyIds ?? []))
+const originalUser = computed(() => props.directory.users.find(user => user.username === editingUsername.value))
+const savedScope = computed(() => originalUser.value?.accessibleCompanyIds ?? [])
+const lockedScope = computed(() => savedScope.value.filter(id => id !== userForm.companyId && !adjustableCompanies.value.has(id)))
+const homeCompanyOptions = computed(() => activeCompanies.value.filter(company =>
+  company.id === userForm.companyId || manageableCompanies.value.has(company.id)))
+const canSubmitUser = computed(() => canSaveEditedAccount.value && formAccess.value !== null
+  && (userForm.companyId === props.activeOrganizationId || manageableCompanies.value.has(userForm.companyId))
+  && (Boolean(editingUsername.value) || formAccess.value.canCreateAccount) && !unavailableFormRoles.value.length)
+function canEditUserMemberships(username: string) {
+  return canManageOrganization.value && accountAccess.value.get(username.toLowerCase())?.canEditMemberships === true
+}
+const accessibleCompanyOptions = computed(() => {
+  const options = props.directory.organizations.filter(company => company.id !== userForm.companyId
+    && (company.isActive !== false && adjustableCompanies.value.has(company.id) || lockedScope.value.includes(company.id)))
+    .map(({ id, name }) => ({ id, name }))
+  for (const id of lockedScope.value) {
+    if (!options.some(option => option.id === id)) options.push({ id, name: '原有授权公司（名称未提供）' })
+  }
+  return options
+})
+function setAccessibleCompanies(ids: string[]) {
+  userForm.accessibleCompanyIds = [...new Set([...lockedScope.value, ...ids.filter(id => adjustableCompanies.value.has(id) && id !== userForm.companyId)])]
+}
 const availableSections = computed<Section[]>(() => [
   'users',
   canViewRoles.value && 'roles',
@@ -88,7 +146,7 @@ const filteredUsers = computed(() => {
     || `${user.username} ${user.displayName} ${roleNames(user)} ${primaryUnitName(user.username)}`.toLocaleLowerCase('zh-CN').includes(normalized))
 })
 const filteredUserRows = computed(() => filteredUsers.value.map(user => ({
-  user, capability: userCapabilities.value.get(user.username), legacyActions: canUseLegacyUserActions(user),
+  user, capability: userCapabilities.value.get(user.username), access: accountAccess.value.get(user.username.toLowerCase()),
 })))
 const activeUnits = computed(() => activeCompanyUnits.value.filter(unit => unit.isActive))
 const canToggleUserActive = computed(() => {
@@ -97,11 +155,72 @@ const canToggleUserActive = computed(() => {
 })
 
 watch(availableSections, sections => { if (!sections.includes(activeSection.value)) activeSection.value = sections[0] ?? 'users' }, { immediate: true })
+const needsManagementAccess = computed(() => props.active !== false && ['users', 'organization'].includes(activeSection.value))
+function refreshManagementAccess() {
+  userCapabilities.value = new Map()
+  managementAttempt.value++
+}
+onMounted(() => window.addEventListener('pdm-authorization-changed', refreshManagementAccess))
+onBeforeUnmount(() => window.removeEventListener('pdm-authorization-changed', refreshManagementAccess))
+watch([needsManagementAccess, () => props.token, () => props.activeOrganizationId, () => props.currentUsername,
+  () => props.permissions, () => props.directory.users, () => props.roleDirectory.roles, managementAttempt],
+async ([needed, token, companyId, username], previous, onCleanup) => {
+  managementAccess.value = null
+  managementError.value = ''
+  managementLoading.value = false
+  if (!needed || token !== previous[1] || companyId !== previous[2] || username !== previous[3]) {
+    userDialog.value = false
+    membershipDialog.value = false
+  }
+  if (!needed || !token || !companyId) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  managementLoading.value = true
+  try {
+    const access = await readUserManagementAccess(token, companyId, controller.signal)
+    if (controller.signal.aborted) return
+    if (access.companyId !== companyId) throw new Error('返回的维护范围与当前公司不一致，请重试。')
+    managementAccess.value = access
+    if (userDialog.value && !canSaveEditedAccount.value) userDialog.value = false
+    if (membershipDialog.value && !canEditUserMemberships(selectedUser.value?.username ?? '')) membershipDialog.value = false
+  } catch (error) {
+    if (controller.signal.aborted) return
+    if (error instanceof PdmApiError && (error.status === 401 || error.status === 403)) {
+      userDialog.value = false
+      membershipDialog.value = false
+      managementError.value = error.status === 401 ? '登录已过期，请重新登录。' : '当前账号没有查看此公司账号维护范围的权限。'
+    } else {
+      managementError.value = error instanceof PdmApiError && error.status === 404
+        ? '当前服务版本未提供账号维护权限，请更新服务后重试。'
+        : userErrorMessage(error instanceof Error ? error.message : '无法读取账号维护权限，请重试。')
+    }
+  } finally {
+    if (!controller.signal.aborted) managementLoading.value = false
+  }
+}, { immediate: true })
+const destinationCompany = computed(() => userDialog.value && props.platformAdministrator && managementAccess.value &&
+  userForm.companyId !== props.activeOrganizationId ? userForm.companyId : '')
+watch([destinationCompany, () => props.token, managementAttempt, destinationAttempt], async ([companyId, token], _, onCleanup) => {
+  destinationAccess.value = null
+  destinationError.value = ''
+  if (!companyId || !token) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const access = await readUserManagementAccess(token, companyId, controller.signal, true)
+    if (controller.signal.aborted) return
+    if (access.companyId !== companyId) throw new Error('返回的角色范围与目标公司不一致，请重试。')
+    destinationAccess.value = access
+  } catch (error) {
+    if (!controller.signal.aborted) destinationError.value = userErrorMessage(error instanceof Error ? error.message : '无法读取目标公司的角色范围，请重试。')
+  }
+})
 watch(() => userForm.companyId, companyId => {
   userForm.accessibleCompanyIds = userForm.accessibleCompanyIds.filter(id => id !== companyId)
 })
-watch([activeSection, () => props.token, () => props.activeOrganizationId, hasDeactivatePermission, hasDeletePermission,
-  () => props.directory.users, statusRefresh], ([section, token, companyId, canDeactivate, canDelete], previous, onCleanup) => {
+const visibleSection = computed(() => props.active === false ? undefined : activeSection.value)
+watch([visibleSection, () => props.token, () => props.activeOrganizationId, hasDeactivatePermission, hasDeletePermission,
+  () => props.directory.users, statusRefresh, managementAttempt], ([section, token, companyId, canDeactivate, canDelete], previous, onCleanup) => {
   if (section !== previous[0] || token !== previous[1] || companyId !== previous[2] || canDeactivate !== previous[3] || canDelete !== previous[4]) {
     userCapabilities.value = new Map()
   }
@@ -162,15 +281,15 @@ function unitPathNames(id: string) {
   return names
 }
 function unitPath(id: string) { return unitPathNames(id).join(' / ') }
-function memberships(username: string) { return props.directory.memberships.filter(item => item.username.toLocaleLowerCase('zh-CN') === username.toLocaleLowerCase('zh-CN') && activeCompanyUnitIds.value.has(item.unitId)) }
+function memberships(username: string) { return membershipsByUsername.value.get(username.toLocaleLowerCase('zh-CN')) ?? [] }
 function primaryMembership(username: string) { return memberships(username).find(item => item.isPrimary) }
 function userCompanyId(user: PdmUser) { return user.companyId ?? unitById(primaryMembership(user.username)?.unitId)?.organizationId }
 function primaryUnitName(username: string) { const item = primaryMembership(username); return item ? unitPath(item.unitId) : '未分配' }
 function otherMemberships(username: string) { return memberships(username).filter(item => !item.isPrimary) }
 function isCurrentUser(user: PdmUser) { return user.username.toLocaleLowerCase('zh-CN') === props.currentUsername.toLocaleLowerCase('zh-CN') }
-function canUseLegacyUserActions(user: PdmUser) { return props.platformAdministrator || !(user.roles ?? [user.role]).some(role => platformManagedRoles.has(role)) }
 
 function openUser(user?: PdmUser) {
+  if (user ? !canManageUsers.value || !accountAccess.value.get(user.username.toLowerCase())?.canEditAccount : !canCreateAccount.value) return
   editingUsername.value = user?.username ?? ''
   Object.assign(userForm, user
     ? { username: user.username, displayName: user.displayName, role: user.role, roles: [...(user.roles ?? [user.role])], isActive: user.isActive, companyId: user.companyId ?? props.activeOrganizationId, crossCompanyView: Boolean(user.crossCompanyView), accessibleCompanyIds: [...(user.accessibleCompanyIds ?? [])], password: '' }
@@ -179,21 +298,26 @@ function openUser(user?: PdmUser) {
 }
 
 async function saveUser() {
+  if (unavailableFormRoles.value.length) return ElMessage.warning('请先移除当前公司不可分配的角色。')
+  if (!canSubmitUser.value) return ElMessage.warning('账号维护权限已变化，请重新读取后再保存。')
   if (!userForm.username.trim() || !userForm.displayName.trim()) return ElMessage.warning('请填写账号和姓名')
   if (!userForm.roles.length) return ElMessage.warning('请至少选择一个系统角色')
   if (!userForm.companyId) return ElMessage.warning('请选择主公司')
   if (!editingUsername.value && (!userForm.password || userForm.password.length < 8)) return ElMessage.warning('初始密码至少需要8位')
   try {
-    const accessibleCompanyIds = props.platformAdministrator && userForm.crossCompanyView
-      ? [...new Set(userForm.accessibleCompanyIds.filter(id => id !== userForm.companyId))]
-      : []
-    await props.onSaveUser({ ...userForm, role: userForm.roles[0], crossCompanyView: accessibleCompanyIds.length > 0, accessibleCompanyIds }, !editingUsername.value)
+    const updatedScope = userForm.crossCompanyView ? [...new Set(userForm.accessibleCompanyIds.filter(id => id !== userForm.companyId))] : []
+    const accessibleCompanyIds = props.platformAdministrator ? updatedScope : [...savedScope.value]
+    const changedScope = [...accessibleCompanyIds.filter(id => !savedScope.value.includes(id)), ...savedScope.value.filter(id => id !== userForm.companyId && !accessibleCompanyIds.includes(id))]
+    if (changedScope.some(id => !adjustableCompanies.value.has(id))) return ElMessage.warning('可调整的公司范围已变化，请重新打开表单核对。')
+    const crossCompanyView = props.platformAdministrator ? accessibleCompanyIds.length > 0 : Boolean(originalUser.value?.crossCompanyView)
+    await props.onSaveUser({ ...userForm, role: userForm.roles[0], crossCompanyView, accessibleCompanyIds }, !editingUsername.value)
     userDialog.value = false
     ElMessage.success(editingUsername.value ? '用户资料已保存' : '用户已创建')
-  } catch (error) { ElMessage.error(error instanceof Error ? error.message : '用户保存失败') }
+  } catch (error) { ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '用户保存失败')) }
 }
 
 function openMembership(user: PdmUser) {
+  if (!user.isActive || !canEditUserMemberships(user.username)) return
   selectedUser.value = user
   const current = memberships(user.username)
   membershipUnits.value = current.map(item => item.unitId)
@@ -202,6 +326,7 @@ function openMembership(user: PdmUser) {
 }
 
 async function saveMemberships() {
+  if (!canEditUserMemberships(selectedUser.value?.username ?? '')) return ElMessage.warning('当前没有维护此用户组织关系的权限。')
   if (!selectedUser.value || !membershipUnits.value.length || !primaryUnitId.value || !membershipUnits.value.includes(primaryUnitId.value)) return ElMessage.warning('请选择所属部门和主部门')
   const companies = new Set(membershipUnits.value.map(id => unitById(id)?.organizationId).filter(Boolean))
   if (companies.size > 1) return ElMessage.warning('一个用户的组织关系必须在同一公司内')
@@ -209,25 +334,30 @@ async function saveMemberships() {
     await props.onUpdateMemberships(selectedUser.value.username, membershipUnits.value, primaryUnitId.value)
     membershipDialog.value = false
     ElMessage.success('组织关系已保存')
-  } catch (error) { ElMessage.error(error instanceof Error ? error.message : '组织关系保存失败') }
+  } catch (error) { ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '组织关系保存失败')) }
 }
 
 async function resetPassword(user: PdmUser) {
+  if (!canManageUsers.value || isCurrentUser(user) || !accountAccess.value.get(user.username.toLowerCase())?.canResetPassword) return
   try {
     await ElMessageBox.confirm(`确认将“${user.displayName}”的密码重置为 11111111？该账号当前登录状态将立即失效。`, '重置密码', { type: 'warning', confirmButtonText: '确认重置', cancelButtonText: '取消' })
+    if (!accountAccess.value.get(user.username.toLowerCase())?.canResetPassword) return
     await props.onResetPassword(user.username)
     ElMessage.success('密码已重置为 11111111')
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    ElMessage.error(error instanceof Error ? error.message : '密码重置失败')
+    ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '密码重置失败'))
   }
 }
 
 async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') {
   const isDelete = action === 'delete'
-  const capability = userCapabilities.value.get(user.username)
-  if (props.pending || statusActionPending.value || isCurrentUser(user) ||
-    !(isDelete ? hasDeletePermission.value && capability?.canDelete : hasDeactivatePermission.value && capability?.canDeactivate)) return
+  const allowed = () => {
+    const capability = userCapabilities.value.get(user.username)
+    return accountAccess.value.has(user.username.toLowerCase()) && !isCurrentUser(user)
+      && (isDelete ? hasDeletePermission.value && capability?.canDelete : hasDeactivatePermission.value && capability?.canDeactivate)
+  }
+  if (props.pending || statusActionPending.value || !allowed()) return
   const actionName = isDelete ? '删除' : '停用'
   const name = user.displayName || '姓名待补充'
   const explanation = isDelete
@@ -238,6 +368,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
     await ElMessageBox.confirm(`确认${actionName}“${name}”的账号？${explanation}`, `${actionName}用户`, {
       type: 'warning', confirmButtonText: `确认${actionName}`, cancelButtonText: '取消', confirmButtonClass: 'pdm-danger-confirm',
     })
+    if (!allowed()) return
     const apply = isDelete ? props.onDeleteUser : props.onDeactivateUser
     await apply(user.username)
     ElMessage.success(`用户已${actionName}`)
@@ -268,17 +399,21 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
       <CompanyName :name="activeCompany?.name || '请选择公司'" />
     </section>
 
-    <section v-if="activeSection === 'users'" class="pdm-panel user-directory" aria-label="用户列表">
+    <div v-if="needsManagementAccess && managementError" class="user-permission-note" role="alert">
+      {{ managementError }} <button type="button" class="pdm-secondary-action" @click="refreshManagementAccess">重试</button>
+    </div>
+    <p v-else-if="managementLoading" class="user-permission-note" role="status">正在读取账号维护范围…</p>
+    <section v-if="activeSection === 'users'" class="pdm-panel user-directory" data-pdm-native-scroll aria-label="用户列表">
       <header class="user-directory-heading">
         <div><h2>用户</h2><p>仅显示主公司为当前公司的账号；平台级账号可授权用户访问其他公司。</p></div>
-        <div class="user-directory-actions"><SearchField><input v-model="query" type="search" placeholder="搜索账号、姓名、角色或部门" aria-label="搜索用户"></SearchField><button v-if="canManageUsers" type="button" class="pdm-primary-action" @click="openUser()">新建用户</button></div>
+        <div class="user-directory-actions"><SearchField><input v-model="query" type="search" placeholder="搜索账号、姓名、角色或部门" aria-label="搜索用户"></SearchField><button v-if="canCreateAccount" type="button" class="pdm-primary-action" @click="openUser()">新建用户</button></div>
       </header>
       <div class="user-table-scroll">
         <table class="pdm-project-table" :class="{ 'user-table--status-actions': showStatusActions }" :data-pdm-min-width="showStatusActions ? 920 : 820">
           <colgroup><col v-for="column in (canManageUsers ? 6 : 5)" :key="column"><col class="user-status-column"><col class="user-actions-column"></colgroup>
           <thead><tr><th v-if="canManageUsers">账号</th><th>姓名</th><th>角色</th><th>公司</th><th>主部门</th><th>兼任部门</th><th aria-label="状态">状态<small v-if="deleteReferencesPending" class="user-delete-check" role="status">检查删除引用…</small></th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="{ user, capability, legacyActions } in filteredUserRows" :key="user.username">
+            <tr v-for="{ user, capability, access } in filteredUserRows" :key="user.username">
               <td v-if="canManageUsers" :title="user.username">{{ user.username }}</td>
               <td><PersonName :name="user.displayName || '姓名待补充'" /></td>
               <td :title="roleNames(user)">{{ roleNames(user) }}</td>
@@ -304,45 +439,52 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
                 </div>
               </td>
               <td><div class="user-row-actions">
-                <button v-if="legacyActions && canManageUsers" type="button" class="pdm-text-action" @click="openUser(user)">编辑</button>
-                <button v-if="legacyActions && canManageOrganization" type="button" class="pdm-text-action" :disabled="!user.isActive || !activeUnits.length" @click="openMembership(user)">组织关系</button>
-                <button v-if="legacyActions && canManageUsers && !isCurrentUser(user)" type="button" class="pdm-text-action" @click="resetPassword(user)">重置密码</button>
+                <button v-if="canManageUsers && access?.canEditAccount" type="button" class="pdm-text-action" @click="openUser(user)">编辑</button>
+                <button v-if="canManageOrganization && access?.canEditMemberships" type="button" class="pdm-text-action" :disabled="!user.isActive || !activeUnits.length" @click="openMembership(user)">组织关系</button>
+                <button v-if="canManageUsers && access?.canResetPassword && !isCurrentUser(user)" type="button" class="pdm-text-action" @click="resetPassword(user)">重置密码</button>
               </div></td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-if="!filteredUsers.length" class="pdm-empty-info">没有符合条件的用户。</p>
+      <p v-if="managementAccess && !filteredUsers.length" class="pdm-empty-info">没有符合条件的用户。</p>
       <p v-if="statusLoadError" class="user-permission-note" role="status">{{ statusLoadError }}</p>
       <p v-if="!canManageUsers" class="user-permission-note">当前账号可查看用户；新建、编辑及角色分配需要同时拥有组织维护和角色修改权限。</p>
     </section>
 
     <slot v-else-if="activeSection === 'roles'" name="permissions" />
 
-    <OrganizationSettings v-else-if="activeSection === 'organization'" embedded mode="organization" :active-company-id="activeOrganizationId" :directory="directory" :pending="pending" :on-save-organization="onSaveOrganization" :on-save-unit="onSaveUnit" :on-update-memberships="onUpdateMemberships" :on-update-managers="onUpdateManagers" @update:active-company-id="emit('updateActiveOrganizationId', $event)" />
-    <OrganizationSettings v-else embedded mode="companies" :active-company-id="activeOrganizationId" :directory="directory" :token="token" :pending="pending" :on-save-organization="onSaveOrganization" :on-save-unit="onSaveUnit" :on-update-memberships="onUpdateMemberships" :on-update-managers="onUpdateManagers" @update:active-company-id="emit('updateActiveOrganizationId', $event)" />
+    <OrganizationSettings v-else-if="activeSection === 'organization'" :can-edit-user-memberships="canEditUserMemberships" embedded mode="organization"
+      :active-company-id="activeOrganizationId" :directory="directory" :token="token" :pending="pending" :can-delete-unit="canDeleteOrganizationUnit"
+      :on-save-organization="onSaveOrganization" :on-save-unit="onSaveUnit" :on-delete-unit="onDeleteUnit"
+      :on-update-memberships="onUpdateMemberships" :on-update-managers="onUpdateManagers" @update:active-company-id="emit('updateActiveOrganizationId', $event)" />
+    <OrganizationSettings v-else :can-edit-user-memberships="canEditUserMemberships" embedded mode="companies" :active-company-id="activeOrganizationId" :directory="directory" :token="token" :pending="pending" :on-save-organization="onSaveOrganization" :on-save-unit="onSaveUnit" :on-update-memberships="onUpdateMemberships" :on-update-managers="onUpdateManagers" @update:active-company-id="emit('updateActiveOrganizationId', $event)" />
 
     <el-dialog v-model="userDialog" :title="editingUsername ? '编辑用户' : '新建用户'" width="560px">
       <div class="user-form">
         <label>账号<input v-model="userForm.username" :disabled="Boolean(editingUsername)" maxlength="100" autocomplete="off"></label>
         <label>姓名<input v-model="userForm.displayName" maxlength="100"></label>
-        <label>系统角色<el-select v-model="userForm.roles" multiple filterable collapse-tags :max-collapse-tags="3" style="width:100%"><el-option v-for="role in assignableRoles" :key="role.role" :label="role.name" :value="role.role" /></el-select><small>可多选；第一个角色作为兼容主角色，实际权限按所有角色合并。</small></label>
-        <label>主公司<CompanyNameField :name="activeCompanies.find(company => company.id === userForm.companyId)?.name"><select v-model="userForm.companyId" :disabled="!platformAdministrator"><option v-for="company in activeCompanies" :key="company.id" :value="company.id">{{ company.name }}</option></select></CompanyNameField></label>
+        <p v-if="destinationError" role="alert">{{ destinationError }} <button type="button" class="pdm-secondary-action" @click="destinationAttempt++">重试</button></p>
+        <p v-else-if="destinationCompany && !formAccess" role="status">正在读取目标公司的角色范围…</p>
+        <p v-if="unavailableFormRoles.length" class="user-permission-note" role="status">请移除当前公司不可分配的角色（{{ unavailableFormRoles.join('、') }}）后再保存。</p>
+        <label>系统角色<el-select v-model="userForm.roles" :disabled="!formAccess" multiple filterable collapse-tags :max-collapse-tags="3" style="width:100%"><el-option v-for="role in assignableRoles" :key="role.role" :label="role.name" :value="role.role" /></el-select><small>可多选；第一个角色作为兼容主角色，实际权限按所有角色合并。</small></label>
+        <label>主公司<CompanyNameField :name="activeCompanies.find(company => company.id === userForm.companyId)?.name"><select v-model="userForm.companyId" :disabled="!platformAdministrator || homeCompanyOptions.length < 2"><option v-for="company in homeCompanyOptions" :key="company.id" :value="company.id">{{ company.name }}</option></select></CompanyNameField></label>
         <template v-if="platformAdministrator">
-          <label class="user-checkbox"><input v-model="userForm.crossCompanyView" type="checkbox"> 允许跨公司访问</label>
-          <label v-if="userForm.crossCompanyView">可访问公司<el-select v-model="userForm.accessibleCompanyIds" multiple filterable style="width:100%"><template #label="{ label }"><CompanyName :name="label" /></template><el-option v-for="company in accessibleCompanyOptions" :key="company.id" :label="company.name" :value="company.id"><CompanyName :name="company.name" /></el-option></el-select></label>
-          <small v-if="userForm.crossCompanyView">主公司始终可访问；此处只授权额外公司。平台管理员和开发者可直接访问全部启用公司。</small>
+          <label class="user-checkbox"><input v-model="userForm.crossCompanyView" type="checkbox" :disabled="!formAccess || lockedScope.length > 0 || !accessibleCompanyOptions.length"> 允许跨公司访问</label>
+          <label v-if="userForm.crossCompanyView">可访问公司<el-select :model-value="userForm.accessibleCompanyIds" :disabled="!formAccess" multiple filterable @update:model-value="setAccessibleCompanies" style="width:100%"><template #label="{ label }"><CompanyName :name="label" /></template><el-option v-for="company in accessibleCompanyOptions" :key="company.id" :label="company.name" :value="company.id" :disabled="!adjustableCompanies.has(company.id)"><CompanyName :name="company.name" /></el-option></el-select></label>
+          <small v-if="userForm.crossCompanyView && lockedScope.length">已授权但当前无权调整的公司将保留。</small>
+          <small v-if="userForm.crossCompanyView">主公司始终可访问。其他公司的访问范围由权限中心和此处配置共同决定。</small>
         </template>
         <label v-if="!editingUsername">初始密码<input v-model="userForm.password" type="password" minlength="8" autocomplete="new-password"></label>
         <label class="user-checkbox"><input v-model="userForm.isActive" type="checkbox" :disabled="!canToggleUserActive"> 启用账号</label>
         <small v-if="!editingUsername">建议保留默认初始密码 11111111，并通知用户首次登录后立即修改。</small>
       </div>
-      <template #footer><button type="button" class="pdm-secondary-action" @click="userDialog=false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending" @click="saveUser">{{ pending ? '保存中…' : '保存' }}</button></template>
+      <template #footer><button type="button" class="pdm-secondary-action" @click="userDialog=false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending || !canSubmitUser" @click="saveUser">{{ pending ? '保存中…' : '保存' }}</button></template>
     </el-dialog>
 
     <el-dialog v-model="membershipDialog" :title="`组织关系 · ${selectedUser?.displayName ?? ''}`" width="620px">
       <div class="user-form"><label>所属部门<el-select v-model="membershipUnits" multiple filterable style="width:100%"><template #label="{ value }"><DepartmentName :names="unitPathNames(String(value))" separator=" / " /></template><el-option v-for="unit in activeUnits" :key="unit.id" :label="`${companyName(unit.organizationId)} / ${unitPath(unit.id)}`" :value="unit.id"><CompanyName :name="companyName(unit.organizationId)" /> / <DepartmentName :names="unitPathNames(unit.id)" separator=" / " /></el-option></el-select></label><label>主部门<el-select v-model="primaryUnitId" style="width:100%"><template #label="{ value }"><DepartmentName :names="unitPathNames(String(value))" separator=" / " /></template><el-option v-for="unitId in membershipUnits" :key="unitId" :label="unitPath(unitId)" :aria-label="unitPath(unitId)" :value="unitId"><DepartmentName :names="unitPathNames(unitId)" separator=" / " /></el-option></el-select></label><small>可加入同一公司的多个部门，但必须指定一个主部门。</small></div>
-      <template #footer><button type="button" class="pdm-secondary-action" @click="membershipDialog=false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending" @click="saveMemberships">保存</button></template>
+      <template #footer><button type="button" class="pdm-secondary-action" @click="membershipDialog=false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending || !canEditUserMemberships(selectedUser?.username ?? '')" @click="saveMemberships">保存</button></template>
     </el-dialog>
   </section>
 </template>

@@ -126,7 +126,7 @@ internal static class NativeChecks
     try
     {
      OleFilter.Register();var existing=Process.GetProcessesByName("SLDWORKS").Select(p=>p.Id).ToArray();
-     if(args[1].StartsWith("registeredstartupsmoke",StringComparison.Ordinal))
+     if(args[1]=="httpfirstarchive"||args[1]=="httpflow"||args[1].StartsWith("registeredstartupsmoke",StringComparison.Ordinal))
      {
       var executable=@"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe";
       using(var normal=Process.Start(new ProcessStartInfo(executable){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(executable),WindowStyle=ProcessWindowStyle.Hidden}))
@@ -158,7 +158,7 @@ internal static class NativeChecks
      }
      var interactiveSource=args[1]=="workspacevisible"||args[1].StartsWith("host",StringComparison.Ordinal)||args[1]=="httpfirstarchive"||args[1]=="httpflow";
      App.UserControl=interactiveSource;if(!interactiveSource)App.Visible=false;
-     if(args[1]=="httpfirstarchive"||args[1]=="httpflow")App.Visible=true;
+     if(args[1]=="httpfirstarchive"||args[1]=="httpflow"){App.Visible=true;await OwnedTestWindow.RequireReady(App,OwnedPid);}
      if(args[1]=="managedreopen")App.UserControlBackground=true;
      if(args[1]=="addinprobe"||args[1]=="addinunloadprobe")
      {
@@ -365,7 +365,11 @@ internal static class NativeChecks
   var plan=await CallAsync(Addin,"BuildBatchCheckInPlanAsync",selected,report,CancellationToken.None);plan=await CallAsync(Addin,"UpdateLinkedDrawingsAsync",plan,project,CancellationToken.None);
   var result=await CallAsync(Addin,"CheckInBatchAsync",Get(plan,"Items"),project,"真实完整图档首次存档验收",new Action<int,int,string,string>((index,total,name,state)=>{var text=(index+1)+"/"+total+" "+state+" "+name;Console.WriteLine(text);File.WriteAllText(Path.Combine(Stage,"current-stage.txt"),text);}),CancellationToken.None,null,null,decisions,Get(plan,"Preflights"),false,null);
   var failures=((IEnumerable)Get(result,"Failures")).Cast<object>().ToArray();if(failures.Length>0)throw new Exception(string.Join("；",failures));
-  var documents=((IEnumerable)await CallAsync(client,"GetDocumentsAsync",project,CancellationToken.None)).Cast<object>().ToArray();var expected=Directory.GetFiles(source).Where(file=>Native(file)||new[]{".STEP",".STP"}.Contains(Path.GetExtension(file),StringComparer.OrdinalIgnoreCase)).Select(Path.GetFileName).ToArray();
+  var documents=((IEnumerable)await CallAsync(client,"GetDocumentsAsync",project,CancellationToken.None)).Cast<object>().ToArray();
+  var expected=new DirectoryInfo(source).GetFiles()
+   .Where(file=>!(file.Name.StartsWith("~$",StringComparison.Ordinal)&&(file.Attributes&FileAttributes.Hidden)!=0))
+   .Where(file=>Native(file.FullName)||new[]{".STEP",".STP"}.Contains(file.Extension,StringComparer.OrdinalIgnoreCase))
+   .Select(file=>file.Name).ToArray();
   if(documents.Length!=expected.Length||!new HashSet<string>(documents.Select(doc=>(string)Get(doc,"FileName")),StringComparer.OrdinalIgnoreCase).SetEquals(expected))throw new Exception("首次存档的实际服务器图档不完整或文件名改变");
   foreach(var doc in documents){var versions=((IEnumerable)await CallAsync(client,"GetVersionsAsync",(Guid)Get(doc,"Id"),CancellationToken.None,(int?)null)).Cast<object>().ToArray();if(versions.Length!=1)throw new Exception("首次存档产生多余或缺失版本："+Get(doc,"FileName"));}
   var rootDocument=documents.Single(doc=>((string)Get(doc,"FileName")).Equals("CW0030002.10.SLDASM",StringComparison.OrdinalIgnoreCase));if(App.GetOpenDocumentByName(path)==null)throw new Exception("存档关闭了原总装窗口");

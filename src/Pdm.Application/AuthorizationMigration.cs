@@ -5,7 +5,146 @@ namespace Upton.Pdm.Application;
 /// <summary>仅首次迁移使用旧角色规则，运行时不调用此处决定权限。</summary>
 public static class AuthorizationMigration
 {
+    public static AuthorizationSettings EnableWorkHoursSettingsDefaults(AuthorizationSettings settings) =>
+        settings.WorkHoursSettingsDefaultsApplied ? settings : settings with
+        {
+            WorkHoursSettingsDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.WorkHoursSettingsManage)
+        };
+
+    public static AuthorizationSettings EnableProjectDingTalkBindingDefaults(AuthorizationSettings settings) =>
+        settings.ProjectDingTalkBindingDefaultsApplied ? settings : settings with
+        {
+            ProjectDingTalkBindingDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode == "ProjectManager"
+                && role.Grants.All(grant => grant.Permission != AuthorizationActions.ProjectDingTalkBindingManage)
+                ? role with { Grants = [.. role.Grants, new(AuthorizationActions.ProjectDingTalkBindingManage, ["root-primary-manager"])] }
+                : role).ToArray()
+        };
+
+    public static AuthorizationSettings EnableProjectDingTalkBindingAdministratorDefaults(AuthorizationSettings settings) =>
+        settings.ProjectDingTalkBindingAdministratorDefaultsApplied ? settings : settings with
+        {
+            ProjectDingTalkBindingAdministratorDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, AuthorizationActions.ProjectDingTalkBindingManage)
+        };
+
     private static readonly string[] UserManagementPermissions = [PermissionCodes.UserDeactivate, PermissionCodes.UserDelete];
+    private static readonly string[] BudgetSummaryAmountEditPermissions =
+    [
+        PermissionCodes.ProjectMaterialBudgetAmountEdit, PermissionCodes.ProjectMaterialActualAmountEdit,
+        PermissionCodes.ProjectLaborBudgetAmountEdit, PermissionCodes.ProjectLaborActualAmountEdit
+    ];
+
+    public static AuthorizationSettings EnableBudgetSummaryAmountEditDefaults(AuthorizationSettings settings) =>
+        settings.BudgetSummaryAmountEditDefaultsApplied ? settings : settings with
+        {
+            BudgetSummaryAmountEditDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, BudgetSummaryAmountEditPermissions)
+        };
+
+    public static AuthorizationSettings EnableProjectBudgetExecutionEditDefaults(AuthorizationSettings settings) =>
+        settings.ProjectBudgetExecutionEditDefaultsApplied ? settings : settings with
+        {
+            ProjectBudgetExecutionEditDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode is nameof(UserRole.PlanningManager) or nameof(UserRole.Administrator)
+                ? AddCompanyDefaults(role, PermissionCodes.ProjectBudgetExecutionEdit)
+                : role).ToArray()
+        };
+
+    public static AuthorizationSettings EnableGalleryViewDefaults(AuthorizationSettings settings) =>
+        settings.GalleryViewDefaultsApplied ? settings : settings with
+        {
+            GalleryViewDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, ProjectCenterPermissions.GalleryView)
+        };
+
+    public static AuthorizationSettings EnableGalleryPinDefaults(AuthorizationSettings settings) =>
+        settings.GalleryPinDefaultsApplied ? settings : settings with
+        {
+            GalleryPinDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectGalleryPin)
+        };
+
+    public static AuthorizationSettings EnableGalleryAssistantDefaults(AuthorizationSettings settings) =>
+        settings.GalleryAssistantDefaultsApplied ? settings : settings with
+        {
+            GalleryAssistantDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode is "SalesAssistant" or "TechnicalAssistant"
+                ? AddCompanyDefaults(role, ProjectCenterPermissions.GalleryView, PermissionCodes.ProjectGalleryPin)
+                : role).ToArray()
+        };
+
+    private static AuthorizationTemplate[] GrantAdministratorDefaults(AuthorizationSettings settings, params string[] permissions) =>
+        settings.Templates.Select(role => role.RoleCode == nameof(UserRole.Administrator)
+            ? AddCompanyDefaults(role, permissions)
+            : role).ToArray();
+
+    private static AuthorizationTemplate AddCompanyDefaults(AuthorizationTemplate role, params string[] permissions) =>
+        role with { Grants = [..role.Grants, ..permissions
+            .Where(permission => !role.Grants.Any(grant => grant.Permission == permission))
+            .Select(permission => new AuthorizationGrant(permission, ["company"]))] };
+
+    public static AuthorizationSettings EnableOrganizationDeleteDefaults(AuthorizationSettings settings) =>
+        settings.OrganizationDeleteDefaultsApplied ? settings : settings with
+        {
+            OrganizationDeleteDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.OrganizationDelete)
+        };
+
+    private const string LegacyCycleTimeEntry = "design-tools.cycle-time.use";
+    private const string LegacyGageEntry = "design-tools.gage.use";
+
+    public static AuthorizationSettings UnifyDesignTools(AuthorizationSettings settings) =>
+        settings.DesignToolsUnifiedApplied ? settings : settings with
+        {
+            DesignToolsUnifiedApplied = true,
+            Templates = settings.Templates.Select(UnifyDesignToolsGrants).ToArray()
+        };
+
+    private static AuthorizationTemplate UnifyDesignToolsGrants(AuthorizationTemplate role)
+    {
+        var grants = role.Grants.Where(grant => !grant.Permission.StartsWith("design-tools.cycle-time.", StringComparison.Ordinal)
+            && !grant.Permission.StartsWith("design-tools.gage.", StringComparison.Ordinal)).ToArray();
+        if (grants.Any(grant => grant.Permission == DesignToolsPermissions.Use)) return role with { Grants = grants };
+
+        var scopes = role.Grants.Where(grant => grant.Permission is LegacyCycleTimeEntry or LegacyGageEntry)
+            .SelectMany(grant => grant.Scopes)
+            .Where(scope => scope == "company" || AuthorizationActions.TryGetCompanyScope(scope, out _))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (scopes.Length > 0)
+            return role with { Grants = [.. grants, new(DesignToolsPermissions.Use, scopes.Contains("company") ? ["company"] : scopes)] };
+        if (role.RoleCode == nameof(UserRole.Administrator))
+            return AddCompanyDefaults(role with { Grants = grants }, DesignToolsPermissions.Use);
+        return grants.Length == role.Grants.Count ? role : role with { Grants = grants };
+    }
+
+    public static AuthorizationSettings EnableValidationPlanExportDefaults(AuthorizationSettings settings) =>
+        settings.ValidationPlanExportDefaultsApplied ? settings : settings with
+        {
+            ValidationPlanExportDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ValidationPlanExport)
+        };
+
+    public static AuthorizationSettings EnableOriginalBudgetViewDefaults(AuthorizationSettings settings) =>
+        settings.OriginalBudgetViewDefaultsApplied ? settings : settings with
+        {
+            OriginalBudgetViewDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode == nameof(UserRole.PlanningManager)
+                && !role.Grants.Any(grant => grant.Permission == PermissionCodes.ProjectOriginalBudgetView)
+                ? role with { Grants = [..role.Grants, new(PermissionCodes.ProjectOriginalBudgetView, ["company"])] }
+                : role).ToArray()
+        };
+
+    public static AuthorizationSettings EnableMaterialValidationDefaults(AuthorizationSettings settings) =>
+        settings.MaterialValidationDefaultsApplied ? settings : settings with
+        {
+            MaterialValidationDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode == nameof(UserRole.Administrator)
+                && !role.Grants.Any(grant => grant.Permission == PermissionCodes.MaterialValidationManage)
+                ? role with { Grants = [..role.Grants, new(PermissionCodes.MaterialValidationManage, ["company"])] }
+                : role).ToArray()
+        };
 
     public static AuthorizationSettings EnableHistoricalProjectImportDefaults(AuthorizationSettings settings)
     {
@@ -90,7 +229,9 @@ public static class AuthorizationMigration
     public static AuthorizationSettings Create(RolePermissionDirectory directory, ProjectPermissionSettings positions)
     {
         positions = positions.Normalize();
-        var added = AuthorizationActions.Definitions.Select(p => p.Code).Concat(UserManagementPermissions).ToHashSet();
+        var added = AuthorizationActions.Definitions.Select(p => p.Code).Concat(UserManagementPermissions)
+            .Concat([PermissionCodes.ProjectOriginalBudgetView, ProjectCenterPermissions.GalleryView, PermissionCodes.ProjectGalleryPin, PermissionCodes.OrganizationDelete])
+            .Concat(BudgetSummaryAmountEditPermissions).Concat([PermissionCodes.ValidationPlanExport, PermissionCodes.ProjectBudgetExecutionEdit]).ToHashSet();
         var templates = new List<AuthorizationTemplate>();
         foreach (var role in directory.Roles)
         {

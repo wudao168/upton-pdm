@@ -72,26 +72,24 @@ public sealed partial class WorkHoursService
     }
     public async Task<WorkHoursManagementView> SaveGroupSettingsAsync(SaveWorkHoursGroupSettings input, string actor, CancellationToken ct)
     {
-        var (company, directory, catalog, access) = await Management(actor, ct, true);
+        var (company, directory, catalog, access) = await SettingsManagement(actor, ct);
         if (input.CompanyId != company) throw new PdmConflictException("当前公司已切换，请刷新工时设置后重新保存。");
         if (input.Departments is null || input.People is null || input.Departments.Count > 500 || input.People.Count > 2000
             || input.Departments.Select(x => x.UnitId).Distinct().Count() != input.Departments.Count
             || input.People.Select(x => x.Username).Distinct(StringComparer.OrdinalIgnoreCase).Count() != input.People.Count)
             throw new PdmRuleException("填报范围资料不完整或存在重复，请刷新后重新勾选。");
         if (input.RowVersion != catalog.RowVersion) throw new PdmConflictException("工时设置已被其他人更新，请刷新后重新勾选；本次没有覆盖原设置。");
-        if (input.Departments.Count > 0 && !access.Admin) throw new UnauthorizedAccessException("只有管理员可以修改参与工时填报的部门。");
-        var personnel = ManagementScope(company, directory, directory.Users.First(x => Same(x.Username, actor)), catalog, true);
         var roots = DepartmentRoots(directory, company);
         if (input.Departments.Any(x => !roots.Any(u => u.Id == x.UnitId))) throw new PdmRuleException("所选部门已停用或不属于当前公司，请刷新后重试。");
         foreach (var change in input.People)
         {
-            CheckTarget(change.Username, personnel);
+            CheckTarget(change.Username, access);
             if (!directory.Users.Any(x => Same(x.Username, change.Username) && x.IsActive && InCompany(x, company)))
                 throw new PdmRuleException("所选人员已停用或不属于当前公司，请刷新人员名单。");
             if (PersonRoot(change.Username, directory, company) is not Guid root || !roots.Any(x => x.Id == root))
                 throw new PdmRuleException("所选人员尚未分配有效部门，请先在组织架构中分配部门。");
         }
-        if (input.Departments.Count + input.People.Count == 0) return await ReadManagementAsync(actor, ct);
+        if (input.Departments.Count + input.People.Count == 0) return SettingsView(directory, catalog, access);
         var after = InitializeDepartmentScope(catalog, directory);
         var periods = after.Departments.ToList();
         foreach (var change in input.Departments)
@@ -113,9 +111,9 @@ public sealed partial class WorkHoursService
             if (RequiredNow(after, change.Username, Today) != change.Required)
                 after = after with { Requirements = ChangeRequired(after.Requirements, change.Username, change.Required) };
         }
-        await SaveCatalog(catalog, after, input.RowVersion, actor, "调整部门及应填人员", "按部门分组勾选填报范围，保存当日起生效。", ct);
+        var saved = await SaveCatalog(catalog, after, input.RowVersion, actor, "调整部门及应填人员", "按部门分组勾选填报范围，保存当日起生效。", ct);
         foreach (var user in directory.Users.Where(x => InCompany(x, company) && (!RequiredNow(after, x.Username, Today) || !DepartmentEnabled(after, PersonRoot(x.Username, directory, company), directory))))
             await repository.ResolveWorkHoursNotificationsAsync(user.Username, company, clock.GetUtcNow(), ct);
-        return await ReadManagementAsync(actor, ct);
+        return SettingsView(directory, saved, access);
     }
 }

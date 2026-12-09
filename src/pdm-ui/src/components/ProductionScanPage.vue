@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { activeCompanyKey } from '../plmStorage'
+import { sessionExpiredEvent } from '../plmProtocol'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import ProductionOperationPanel from './ProductionOperationPanel.vue'
 import ProductionCameraScanner from './ProductionCameraScanner.vue'
@@ -33,8 +35,8 @@ async function changeRememberCredentials() {
   catch { credentialNotice.value = '清除已保存的账号和密码失败，请重试。' }
   finally { credentialsLoading.value = false }
 }
-onMounted(() => { window.addEventListener('pdm-session-expired', expired); void restoreCredentials() })
-onBeforeUnmount(() => window.removeEventListener('pdm-session-expired', expired))
+onMounted(() => { window.addEventListener(sessionExpiredEvent, expired); void restoreCredentials() })
+onBeforeUnmount(() => window.removeEventListener(sessionExpiredEvent, expired))
 async function signIn() {
   if (pending.value || credentialsLoading.value) return
   pending.value = true; error.value = ''
@@ -45,7 +47,7 @@ async function signIn() {
       else await clearProductionScanCredentials()
     } catch { credentialNotice.value = '已登录，但账号和密码未能保存，请下次手动输入。' }
     token.value = session.accessToken; username.value = session.username; password.value = ''
-    if (session.activeCompanyId) window.localStorage.setItem('pdm_active_organization', session.activeCompanyId)
+    if (session.activeCompanyId) window.localStorage.setItem(activeCompanyKey, session.activeCompanyId)
     setMaterialStockContext(JSON.stringify([session.username, session.activeCompanyId]))
     void refreshMaterialStockPlans(() => listMaterialStockPlans(token.value))
     await nextTick(); scanInput.value?.focus()

@@ -44,6 +44,8 @@
     <Compile Include="..\Pdm.Client.Shared\ClientUpdateState.cs" Link="ClientUpdateState.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientPackageUpdater.cs" Link="ClientPackageUpdater.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientDiagnostics.cs" Link="ClientDiagnostics.cs" />
+    <Compile Include="..\Pdm.Domain\PlmHttpContract.cs" Link="PlmHttpContract.cs" />
+    <Compile Include="..\Pdm.Domain\ProjectCodeOrder.cs" Link="ProjectCodeOrder.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientDeviceIdentity.cs" Link="ClientDeviceIdentity.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientLogRedaction.cs" Link="ClientLogRedaction.cs" />
     <Compile Include="..\Pdm.Client.Shared\DesktopAuthHandoffStore.cs" Link="DesktopAuthHandoffStore.cs" />
@@ -57,6 +59,7 @@
     <Compile Include="..\Pdm.Domain\DocumentRuleRuntime.cs" Link="DocumentRuleRuntime.cs" />
     <EmbeddedResource Include="..\Pdm.Domain\DocumentOperationRules.json" LogicalName="Upton.Pdm.DocumentOperationRules.json" />
     <EmbeddedResource Include="..\pdm-ui\src\assets\pdm-client-icon.png" LogicalName="Upton.Pdm.SolidWorks.Assets.PdmClient.png" />
+    <EmbeddedResource Include="..\pdm-ui\src\assets\upton-nav-icon.png" LogicalName="Upton.Pdm.SolidWorks.Assets.PlmMonochrome.png" />
     <EmbeddedResource Include="..\pdm-ui\src\styles\themes.css" LogicalName="Upton.Pdm.SolidWorks.Assets.Themes.css" />
   </ItemGroup>
   <Target Name="ValidateSolidWorksInterop" BeforeTargets="ResolveReferences">

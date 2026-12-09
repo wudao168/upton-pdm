@@ -19,14 +19,28 @@ public sealed partial class QualityReviewService
         if (active is not null) throw new PdmRuleException($"该主题已有进行中的改善“{active.Title}”，请继续维护该记录。");
         if (input.MinimumSamples is < 1 or > 10000 || input.ObservationDays is < 1 or > 3650 || input.MaximumFailures < 0 || input.MaximumFailures >= input.MinimumSamples)
             throw new PdmRuleException("最少样本须为1至10000个项目，观察期为1至3650天，允许失败数须小于最少样本数。");
-        var owner = await PersonAsync(input.Owner, company, ct);
+        // Older clients send only the primary owner. Keep the other saved owners when such a client edits the item.
+        var requestedOwners = input.Owners ?? [input.Owner, .. previous?.Owners.Skip(1) ?? []];
+        if (requestedOwners.Count == 0) throw new PdmRuleException("请至少选择一名改善负责人。");
+        var validatedPeople = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        async Task<string> ValidatePersonAsync(string username)
+        {
+            var key = username?.Trim() ?? "";
+            if (validatedPeople.TryGetValue(key, out var canonical)) return canonical;
+            canonical = await PersonAsync(key, company, ct);
+            validatedPeople.Add(key, canonical);
+            return canonical;
+        }
+        var owners = new List<string>();
+        foreach (var username in requestedOwners.Select(name => name?.Trim() ?? "").Distinct(StringComparer.OrdinalIgnoreCase))
+            owners.Add(await ValidatePersonAsync(username));
         var actions = input.Actions?.ToArray() ?? [];
         if (actions.Length > 100 || actions.Select(a => a.Id).Distinct().Count() != actions.Length) throw new PdmRuleException("措施最多100条且标识不能重复。");
         var cleaned = new List<QualityAction>();
         foreach (var action in actions)
         {
             Id(action.Id);
-            var actionOwner = await PersonAsync(action.Owner, company, ct);
+            var actionOwner = await ValidatePersonAsync(action.Owner);
             var old = previous?.Actions.FirstOrDefault(a => a.Id == action.Id);
             var completionChanged = old?.Completed != action.Completed || (old?.Evidence ?? "") != (action.Evidence?.Trim() ?? "");
             if (!drafting && (old is null || old.Title != action.Title.Trim() || !Same(old.Owner, actionOwner) || old.DueOn != action.DueOn))
@@ -37,12 +51,12 @@ public sealed partial class QualityReviewService
                 Text(action.Evidence, 4000, "措施证据", action.Completed), action.Completed ? completionChanged ? actor : old?.CompletedBy : null,
                 action.Completed ? completionChanged ? clock.GetUtcNow() : old?.CompletedAt : null));
         }
-        var item = new QualityImprovement(id, input.ThemeId, Text(input.Title, 200, "改善标题", true), previous?.State ?? "草稿", owner,
+        var item = new QualityImprovement(id, input.ThemeId, Text(input.Title, 200, "改善标题", true), previous?.State ?? "草稿", owners[0],
             Text(input.RootCause, 4000, "根因分析"), Text(input.Goal, 4000, "改善目标", true), input.DueOn, input.MinimumSamples,
             input.ObservationDays, input.MaximumFailures, cleaned, previous?.Observations ?? [], previous?.ObservationStartedAt,
             previous?.CreatedBy ?? actor, previous?.CreatedAt ?? clock.GetUtcNow(), previous?.History ?? [])
-        { PreviousCycles = previous?.PreviousCycles ?? [] };
-        if (!drafting && (previous!.ThemeId != item.ThemeId || previous.Title != item.Title || previous.Owner != item.Owner
+        { Owners = owners, PreviousCycles = previous?.PreviousCycles ?? [] };
+        if (!drafting && (previous!.ThemeId != item.ThemeId || previous.Title != item.Title || !previous.Owners.SequenceEqual(item.Owners, StringComparer.OrdinalIgnoreCase)
             || previous.RootCause != item.RootCause || previous.Goal != item.Goal || previous.DueOn != item.DueOn
             || previous.MinimumSamples != item.MinimumSamples || previous.ObservationDays != item.ObservationDays
             || previous.MaximumFailures != item.MaximumFailures || previous.Actions.Count != cleaned.Count))

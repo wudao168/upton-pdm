@@ -1,6 +1,6 @@
 import { watch, type App, type ComponentPublicInstance, type Ref } from 'vue'
 import type { TableInstance } from 'element-plus'
-import { readTablePreference, tablePreferenceVersion, writeTablePreference } from './tablePreferences'
+import { readTablePreference, tablePreferenceVersion, writeTablePreference } from './plmTablePreferences'
 import { ElMessage } from './statusMessage'
 import { isInactiveDom } from './activeDom'
 
@@ -59,6 +59,11 @@ export function readableColumnWidths(widths: number[], minimums: number[], space
   return result.map((width, index) => fixed[index] || !flexible ? width : width + extra * width / flexible)
 }
 
+/** Keep headed-table styles independent of changes inside body cells. */
+export function syncTableHeaderStyle(table: HTMLElement) {
+  if (table instanceof HTMLTableElement) table.toggleAttribute('data-pdm-headed', table.tHead !== null)
+}
+
 /** Delegated events also cover tables inside lazily mounted dialogs. */
 export function installColumnResize(app: App, owner: Document = document) {
   const elementTables = new WeakMap<HTMLElement, TableInstance>()
@@ -79,7 +84,7 @@ export function installColumnResize(app: App, owner: Document = document) {
         path.push([node.tagName, classes, node.getAttribute('data-navigation-page'), label(node.getAttribute('aria-label') ?? '')])
         if (node.hasAttribute('data-pdm-preference-scope')) break
       }
-      return 'upton-pdm-column-widths:v1:' + JSON.stringify([scope, path, columns])
+      return 'upton-plm-column-widths:v1:' + JSON.stringify([scope, path, columns])
     } catch { return null }
   }
   function savedWidths(key: string | null, count: number): number[] | null {
@@ -129,6 +134,7 @@ export function installColumnResize(app: App, owner: Document = document) {
   }
   function restoreTables() {
     for (const root of owner.querySelectorAll<HTMLElement>('table, .pdm-gantt-table, .pdm-project-browser-list')) {
+      syncTableHeaderStyle(root)
       if (isInactiveDom(root)) continue
       if (drag?.root === root || root.closest('.el-table')) continue
       if (root instanceof HTMLTableElement) {

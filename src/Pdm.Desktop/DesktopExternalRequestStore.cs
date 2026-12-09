@@ -3,14 +3,13 @@ using System.IO;
 using System.Linq;
 using System.Text;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.Desktop;
 
 internal static class DesktopExternalRequestStore
 {
-    private static readonly string RequestPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "UPTON PDM",
-        "desktop-request.txt");
+    private static readonly string RequestPath = PlmClientDataPaths.GetPath("desktop-request.txt");
 
     public static void Write(string[] arguments)
     {

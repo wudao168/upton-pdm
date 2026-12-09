@@ -1,33 +1,34 @@
 <script setup lang="ts">
+import { orderProjectList } from '../projectOrder'
 import DepartmentName from './DepartmentName.vue'
 import PersonName from './PersonName.vue'
 import { useUserDisplayName as usePersonDisplayName } from '../userDisplay'
 const displayUserName = usePersonDisplayName()
 import UserSelect from './UserSelect'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Download, Plus, RefreshCw } from '@lucide/vue'
 import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '../statusMessage'
 import { userErrorMessage } from '../userErrorMessage'
 import { rememberedTab } from '../pagePreference'
-import WorkHoursSettings from './WorkHoursSettings.vue'
 import WorkHoursCompliance from './WorkHoursCompliance.vue'
 import WorkHoursDailyChart from './WorkHoursDailyChart.vue'
+import WorkHoursPicker from './WorkHoursPicker.vue'
 import '../styles/work-hours-calendar-cards.css'
 import { moveWorkHoursDay, readWorkHours, readWorkHoursHistory, saveWorkHours } from '../api'
 import { chinaToday, monthDays, shiftMonth } from '../projectCalendar'
 import { addDays } from '../projectWorkbench'
 import { loadGlobalStatusContent } from '../globalStatusContent'
 import { downloadProcurementWorkbook } from '../procurementWorkbook'
-import { appendWorkHoursDay, dateRange, departmentPeople, hoursOn, maxWorkHourProjectsPerDay, reportRows, validateHours, weekDates, workingDay, workHoursDepartmentTree } from '../workHours'
-import type { HolidayMap, WorkHourEntry, WorkHourInput, WorkHourRevision, WorkHoursProject, WorkHoursReportRow, WorkHoursView } from '../workHours'
+import { appendWorkHoursDay, dateRange, departmentPeople, hoursOn, maxWorkHourProjectsPerDay, maxWorkHoursPerDay, reportRows, validateHours, weekDates, workHourStep, workingDay, workHoursDepartmentTree, workHoursProjectTree } from '../workHours'
+import type { HolidayMap, WorkHourEntry, WorkHourInput, WorkHourRevision, WorkHoursProject, WorkHoursProjectNode, WorkHoursReportRow, WorkHoursView } from '../workHours'
 
-const props = defineProps<{ token: string; companyId: string; active: boolean; mobile?: boolean; initialProjectId?: string }>()
+const props = defineProps<{ token: string; companyId: string; active: boolean; mobile?: boolean; initialProjectId?: string; settingsRevision?: number; canViewReport?: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 const workHoursRoot = ref<HTMLElement>(), calendarMenuElement = ref<HTMLElement>()
 const operationContext = () => JSON.stringify([props.companyId, props.token])
 const failure = (cause: unknown, fallback: string) => cause instanceof Error ? userErrorMessage(cause.message) : fallback
-const tab = props.mobile ? ref('entry') : rememberedTab('work-hours.tab', 'entry', ['entry','report','settings'])
+const tab = props.mobile ? ref('entry') : rememberedTab('work-hours.tab', 'entry', ['entry','report'])
 const mode = props.mobile ? ref('calendar') : rememberedTab('work-hours.mode', 'calendar', ['calendar','week'])
 const own = ref<WorkHoursView>(), report = ref<WorkHoursView>()
 const selected = ref(chinaToday()), month = ref(selected.value.slice(0, 7) + '-01')
@@ -44,29 +45,33 @@ const ownChecks = computed(() => own.value?.compliance?.find(x => x.username.toL
 const missed = computed(() => ownChecks.value.filter(x => x.date >= month.value && x.date <= monthEnd.value && x.status === '未填写').map(x => x.date))
 const incomplete = computed(() => ownChecks.value.filter(x => x.date >= month.value && x.date <= monthEnd.value && x.status === '填写不完整').map(x => x.date))
 const daily = computed(() => entries.value.filter(x => x.date === selected.value))
-const editing = ref(''), form = reactive({ projectId: '', location: '厂内', hours: 4 }), formBaseline = ref('')
+const defaultLocation = '厂内'
+const locations = [defaultLocation, '厂外'] as const
+const locationGroup = `work-hours-location-${useId()}`
+const editing = ref(''), form = reactive({ projectId: '', location: defaultLocation, hours: 4 as number | '' }), formBaseline = ref('')
 const mobileExtraRows = ref<{ key: number; projectId: string; hours: number }[]>([])
 const mobileRows = computed(() => [form, ...mobileExtraRows.value])
 const mobileQuickHours = [2, 4, 6, 8, 10]
 const mobileDateLabel = computed(() => selected.value.replace(/^(\d{4})-0?(\d+)-0?(\d+)$/, '$1年$2月$3日'))
 const formDirty = computed(() => JSON.stringify(form) !== formBaseline.value)
-let rowSequence = 0, ownGeneration = 0, reportGeneration = 0
+let rowSequence = 0, ownGeneration = 0, reportGeneration = 0, loadedSettingsRevision = props.settingsRevision
 type WeekRow = { key: number; projectId: string; location: string; values: Record<string, number | string> }
 const rows = ref<WeekRow[]>([]), weekBaseline = ref('')
 const weekDirty = computed(() => JSON.stringify(rows.value) !== weekBaseline.value)
-const settingsDirty = ref(false)
-const dirty = computed(() => formDirty.value || weekDirty.value || settingsDirty.value)
+const dirty = computed(() => formDirty.value || weekDirty.value)
 const allProjects = computed(() => {
   const result = new Map<string, WorkHoursProject>((own.value?.projects ?? []).map(x => [x.id, x]))
   for (const entry of entries.value) if (!result.has(entry.projectId)) result.set(entry.projectId, { id: entry.projectId, code: entry.projectCode, name: entry.projectName,
     rootProjectId: entry.rootProjectId, rootProjectCode: entry.rootProjectCode, rootProjectName: entry.rootProjectName })
-  return [...result.values()]
+  return orderProjectList([...result.values()])
 })
-const recent = computed(() => [...new Set([...entries.value].sort((a, b) => b.date.localeCompare(a.date)).map(x => x.projectId))].slice(0, 5).map(id => allProjects.value.find(x => x.id === id)!).filter(Boolean))
-const projectName = computed(() => allProjects.value.find(x => x.id === form.projectId)?.name ?? (props.mobile ? '' : '选择项目后自动带出'))
-const mobileProjectSearch = ref('')
-const mobileProjects = computed(() => allProjects.value.filter(project => `${project.code} ${project.name}`.toLowerCase().includes(mobileProjectSearch.value.trim().toLowerCase())))
-function syncMobileEntry(row: { projectId: string; hours: number }) {
+const recent = computed(() => [...new Set([...entries.value].sort((a, b) => b.date.localeCompare(a.date)).map(x => x.projectId))].filter(id => fillableProjects.value.has(id)).slice(0, 5).map(id => allProjects.value.find(x => x.id === id)!).filter(Boolean))
+const selectedProject = computed(() => allProjects.value.find(project => project.id === form.projectId))
+const projectName = computed(() => selectedProject.value?.name ?? (props.mobile ? '' : '选择项目后自动带出'))
+const projectTree = computed(() => workHoursProjectTree(orderProjectList(own.value?.projects ?? [])))
+const projectLabelCache = computed(() => allProjects.value.map(project => ({ value: project.id, label: `${project.code} · ${project.name}` })))
+const fillableProjects = computed(() => new Set(projectTree.value.flatMap(node => node.children?.map(child => child.value) ?? [node.value])))
+function syncMobileEntry(row: { projectId: string; hours: number | '' }) {
   if (!props.mobile || saving.value) return
   const entry = daily.value.find(item => item.projectId === row.projectId && item.location === form.location)
   if (entry) row.hours = entry.hours
@@ -80,13 +85,13 @@ function addMobileProject() {
 let prefilledProjectId = ''
 function prefillProject() {
   const id = props.initialProjectId
-  if (!props.mobile || !id || id === prefilledProjectId || !own.value || dirty.value || !allProjects.value.some(project => project.id === id)) return
+  if (!props.mobile || !id || id === prefilledProjectId || !own.value || dirty.value || !fillableProjects.value.has(id)) return
   form.projectId = id; prefilledProjectId = id
 }
 watch(() => props.initialProjectId, prefillProject)
 defineExpose({
   canLeave: () => props.mobile || (!dirty.value && !saving.value),
-  prefill: (projectId: string) => { if (!dirty.value && allProjects.value.some(project => project.id === projectId)) form.projectId = projectId },
+  prefill: (projectId: string) => { if (!dirty.value && fillableProjects.value.has(projectId)) form.projectId = projectId },
 })
 const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 1 })
 const total = (items: WorkHourInput[]) => items.reduce((n, x) => n + x.hours, 0)
@@ -99,12 +104,15 @@ function visibleDayStatus(day: string) {
 }
 function resetForm(entry?: WorkHourEntry) {
   editing.value = entry?.id ?? ''
-  const defaultLocation = props.mobile ? '厂内' : entries.value.at(-1)?.location ?? '厂内'
   Object.assign(form, { projectId: entry?.projectId ?? '', location: entry?.location ?? defaultLocation, hours: entry?.hours ?? 4 })
   if (props.mobile) mobileExtraRows.value = []
   formBaseline.value = JSON.stringify(form)
 }
-function makeRow(projectId = '', location = '厂内'): WeekRow { return { key: ++rowSequence, projectId, location, values: Object.fromEntries(week.value.map(day => [day, ''])) } }
+
+function cancelDayEdit() {
+  resetForm(daily.value.find(entry => entry.id === editing.value))
+}
+function makeRow(projectId = '', location = defaultLocation): WeekRow { return { key: ++rowSequence, projectId, location, values: Object.fromEntries(week.value.map(day => [day, ''])) } }
 function resetWeek() {
   const result: WeekRow[] = []
   for (const entry of entries.value.filter(x => week.value.includes(x.date))) {
@@ -117,7 +125,7 @@ function resetWeek() {
 }
 function mayLeave() {
   if (props.mobile) return !saving.value
-  if (dirty.value) { ElMessage.warning(settingsDirty.value ? '有未保存的工时设置，请先保存或取消更改。' : '有未保存的工时，请先保存或取消修改。'); return false }
+  if (dirty.value) { ElMessage.warning('有未保存的工时，请先保存或取消修改。'); return false }
   return !saving.value
 }
 async function loadOwn() {
@@ -128,10 +136,10 @@ async function loadOwn() {
     if (generation !== ownGeneration) return
     const preserveMobileForm = props.mobile && !!own.value
     own.value = result
+    loadedSettingsRevision = props.settingsRevision
     if (!preserveMobileForm) resetForm()
     if (!props.mobile) resetWeek()
     prefillProject(); syncMobileEntries(); emit('changed')
-    if (tab.value === 'settings' && !(result.canManageSettings ?? result.canManage)) tab.value = 'entry'
     if (tab.value === 'report' && !report.value) await loadReport()
   } catch (cause) { if (generation === ownGeneration) error.value = failure(cause, '工时读取失败，请检查网络后刷新重试。') }
   finally { if (generation === ownGeneration) loading.value = false }
@@ -153,7 +161,11 @@ async function move(offset: number) {
   else { month.value = shiftMonth(month.value, offset); selected.value = month.value; await loadOwn() }
 }
 function changeMode(value: typeof mode.value) { if (value === mode.value || !mayLeave()) return; mode.value = value; resetWeek() }
-async function changeTab(value: typeof tab.value) { if (value === tab.value || !mayLeave()) return; tab.value = value; if (value === 'report') await loadReport() }
+async function changeTab(value: typeof tab.value) {
+  if ((value === 'report' && !props.canViewReport) || value === tab.value || !mayLeave()) return
+  tab.value = value
+  if (value === 'report') await loadReport()
+}
 async function persist(from: string, to: string, values: WorkHourInput[]) {
   const message = validateHours(values)
   if (message) { ElMessage.warning(message); return false }
@@ -171,13 +183,18 @@ async function persist(from: string, to: string, values: WorkHourInput[]) {
   finally { saving.value = false }
 }
 async function saveDay() {
+  const date = selected.value
+  const context = operationContext()
+  const continueWithNewEntry = !props.mobile && !editing.value
   const drafts = props.mobile ? mobileRows.value : [form]
   const unchanged = daily.value.filter(entry => props.mobile
     ? entry.location !== form.location || !drafts.some(row => row.projectId === entry.projectId)
     : entry.id !== editing.value)
   const values: WorkHourInput[] = unchanged.map(({ date, projectId, location, hours }) => ({ date, projectId, location, hours }))
-  for (const row of drafts) values.push({ date: selected.value, projectId: row.projectId, location: form.location, hours: Number(row.hours) })
-  await persist(selected.value, selected.value, values)
+  for (const row of drafts) values.push({ date, projectId: row.projectId, location: form.location, hours: Number(row.hours) })
+  if (await persist(date, date, values) && continueWithNewEntry && selected.value === date && operationContext() === context) {
+    resetForm()
+  }
 }
 async function removeDay(entry: WorkHourEntry) {
   if (!mayLeave()) return
@@ -211,7 +228,6 @@ function copyCalendarDay(date: string, mode: DaySnapshot['mode']) {
   dayClipboard.value = daySnapshot(date, mode)
   ElMessage.success(mode === 'cut' ? '已标记剪切，请选择目标日期粘贴；确认前源记录仍保留。' : '已复制当日工时，请选择其他日期后粘贴。')
 }
-function copyDay() { copyCalendarDay(selected.value, 'copy') }
 async function prepareDayPaste(source: DaySnapshot, date: string, saveImmediately = false) {
   if (!mayLeave() || loading.value || !own.value || source.context !== operationContext()) return
   if (date > today.value) return ElMessage.warning('实际工时不能填写未来日期。')
@@ -227,7 +243,6 @@ async function prepareDayPaste(source: DaySnapshot, date: string, saveImmediatel
   for (const project of source.projects) if (!own.value.projects.some(item => item.id === project.id)) own.value.projects.push({ ...project })
   copyDate.value = source.date; copyTarget.value = date; copyMode.value = source.mode; transferSource.value = source; copyOpen.value = true
 }
-function pasteDay() { if (dayClipboard.value) void prepareDayPaste(dayClipboard.value, selected.value) }
 async function removeCalendarDay(date: string) {
   if (!mayLeave() || !canCopyDate(date)) return
   const source = daySnapshot(date, 'copy')
@@ -345,13 +360,13 @@ watch(() => [filter.from, filter.to], () => { reportGeneration++; report.value =
 const reportMode = rememberedTab('work-hours.report', 'people', ['people','projects','details'])
 const filtered = computed(() => report.value ? reportRows(report.value, filter.from, filter.to, filter.username, filter.department, filter.projectId, filter.location) : [])
 const reportProjects = computed(() => {
-  const projects = new Map<string, { id: string; code: string; name: string }>()
+  const projects = new Map<string, { id: string; code: string; name: string; rootProjectId?: string }>()
   for (const sheet of report.value?.sheets ?? []) for (const entry of sheet.entries) {
     projects.set(entry.rootProjectId, { id: entry.rootProjectId, code: entry.rootProjectCode, name: entry.rootProjectName })
-    projects.set(entry.projectId, { id: entry.projectId, code: entry.projectCode, name: entry.projectName })
+    projects.set(entry.projectId, { id: entry.projectId, code: entry.projectCode, name: entry.projectName, rootProjectId: entry.rootProjectId })
   }
   for (const p of report.value?.projects ?? []) projects.set(p.id, p)
-  return [...projects.values()].sort((a, b) => a.code.localeCompare(b.code))
+  return orderProjectList([...projects.values()])
 })
 const departmentTree = computed(() => report.value ? workHoursDepartmentTree(report.value) : [])
 const personnelOptions = computed(() => report.value ? departmentPeople(report.value, filter.department) : [])
@@ -387,6 +402,7 @@ function showProjectChartDetails(id: string) {
   if (project) showDetails(`${project.code} · ${project.name}`, filtered.value.filter(row => row.entry.rootProjectId === id))
 }
 async function loadReport() {
+  if (!props.canViewReport) return
   if (!filter.from || !filter.to) return ElMessage.warning('请选择起止日期。')
   const generation = ++reportGeneration
   reporting.value = true; error.value = ''
@@ -402,6 +418,18 @@ async function loadReport() {
   finally { if (generation === reportGeneration) reporting.value = false }
 }
 const detailOpen = ref(false), detailTitle = ref(''), detailRows = ref<WorkHoursReportRow[]>([])
+watch([() => props.canViewReport, tab], ([allowed, selectedTab]) => {
+  if (allowed) return
+  reportGeneration++
+  report.value = undefined
+  reporting.value = false
+  detailOpen.value = false
+  detailRows.value = []
+  if (selectedTab === 'report') {
+    tab.value = 'entry'
+    error.value = ''
+  }
+}, { immediate: true })
 async function managementChanged() { await loadOwn(); if (tab.value === 'report') await loadReport(); else report.value = undefined }
 function showDetails(label: string, rows: WorkHoursReportRow[]) { detailTitle.value = label; detailRows.value = rows; detailOpen.value = true }
 const historyOpen = ref(false), history = ref<WorkHourRevision[]>([]), historyLoading = ref(false)
@@ -435,7 +463,8 @@ onBeforeUnmount(() => { ownGeneration++; reportGeneration++; window.removeEventL
 onMounted(() => { document.addEventListener('pointerdown', dismissCalendarMenu); window.addEventListener('scroll', dismissCalendarMenu, true); window.addEventListener('resize', dismissCalendarMenu) })
 onBeforeUnmount(() => { document.removeEventListener('pointerdown', dismissCalendarMenu); window.removeEventListener('scroll', dismissCalendarMenu, true); window.removeEventListener('resize', dismissCalendarMenu) })
 watch(() => [props.token, props.companyId], () => { ownGeneration++; reportGeneration++; copyOpen.value = false; dayClipboard.value = undefined; transferSource.value = undefined; calendarMenu.value = undefined; clearDrag(); detailOpen.value = false; historyOpen.value = false; history.value = []; detailRows.value = []; copyEntries.value = []; own.value = undefined; report.value = undefined; reportInitialized = false; rows.value = []; weekBaseline.value = '[]'; resetForm(); selected.value = chinaToday(); month.value = selected.value.slice(0, 7) + '-01'; Object.assign(filter, { from: month.value, to: selected.value === month.value ? selected.value : addDays(selected.value,-1), username: '', department: '', projectId: '', location: '' }); if (props.active) void loadOwn() }, { immediate: true })
-watch(() => props.active, active => { if (!active) { calendarMenu.value = undefined; clearDrag(); copyOpen.value = false }; if (active && !own.value && !loading.value) void loadOwn() })
+watch(() => props.active, active => { if (!active) { calendarMenu.value = undefined; clearDrag(); copyOpen.value = false }; if (active && (!own.value || loadedSettingsRevision !== props.settingsRevision) && !loading.value) void loadOwn() })
+watch(() => props.settingsRevision, () => { reportGeneration++; report.value = undefined; if (props.active && !dirty.value && !saving.value) void loadOwn() })
 if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value = new Map(data.holidayCalendars.flatMap(c => c.days.map(day => [day.date, day] as const))); calendarReady.value = true })
   .catch(() => { calendarError.value = '节假日标记暂时读取失败，仍可填写工时及查看服务端完整性检查，请刷新后重试。' })
 </script>
@@ -451,16 +480,16 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
             <span aria-hidden="true">{{ mobileDateLabel }}</span>
             <input type="date" :value="selected" :max="today" required aria-label="填报日期" @change="selectMobileDay">
           </span></label>
-          <label>所在地<select v-model="form.location" aria-label="所在地"><option>厂内</option><option>厂外</option></select></label>
+          <div class="wh-location-control"><span>所在地</span><div class="wh-location-options" role="radiogroup" aria-label="所在地">
+            <label v-for="location in locations" :key="location"><input v-model="form.location" type="radio" :name="locationGroup" :value="location">{{ location }}</label>
+          </div></div>
           <template v-for="(row, index) in mobileRows" :key="index === 0 ? 0 : mobileExtraRows[index - 1]!.key">
             <div v-if="index > 0" class="wh-mobile-row-heading wh-mobile-wide">
               <strong>项目 {{ index + 1 }}</strong>
               <button type="button" :aria-label="`移除项目 ${index + 1}`" @click="mobileExtraRows.splice(index - 1, 1)">移除</button>
             </div>
             <label class="wh-mobile-wide">项目号
-              <el-select v-model="row.projectId" filterable :filter-method="(query: string) => mobileProjectSearch = query" placeholder="选择项目号" :aria-label="index ? `填报项目 ${index + 1}` : '填报项目'" :disabled="saving || loading || !own || selected > today" @change="syncMobileEntry(row)" @visible-change="(open: boolean) => { if (!open) mobileProjectSearch = '' }">
-                <el-option v-for="project in mobileProjects" :key="project.id" :value="project.id" :label="project.code" :disabled="mobileRows.some(other => other !== row && other.projectId === project.id)"><span>{{ project.code }} · {{ project.name }}</span></el-option>
-              </el-select>
+              <el-tree-select v-model="row.projectId" :data="projectTree" :cache-data="projectLabelCache" :render-after-expand="false" filterable :props="{ disabled: (node: WorkHoursProjectNode) => mobileRows.some(other => other !== row && other.projectId === node.value) }" placeholder="选择项目号" :aria-label="index ? `填报项目 ${index + 1}` : '填报项目'" :disabled="saving || loading || !own || selected > today" @change="syncMobileEntry(row)" />
             </label>
             <label class="wh-mobile-wide">项目名称<input :value="allProjects.find(project => project.id === row.projectId)?.name || ''" readonly :aria-label="index ? `项目 ${index + 1} 名称` : '自动带出项目名称'"></label>
             <label class="wh-mobile-wide">工时数<input v-model.number="row.hours" type="number" min="0.5" max="24" step="0.5" required :aria-label="index ? `项目 ${index + 1} 工时数` : '工时数'"></label>
@@ -477,11 +506,11 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
       </form>
     </section>
     <template v-else>
-    <div class="wh-tabs pdm-tabs" role="group" aria-label="工时页签"><button :aria-pressed="tab === 'entry'" :class="{ active: tab === 'entry' }" @click="changeTab('entry')">填报工时</button><button :aria-pressed="tab === 'report'" :class="{ active: tab === 'report' }" @click="changeTab('report')">汇总工时</button><button v-if="own?.canManageSettings ?? own?.canManage" :aria-pressed="tab === 'settings'" :class="{ active: tab === 'settings' }" @click="changeTab('settings')">工时设置</button></div>
+    <div class="wh-tabs pdm-tabs" role="group" aria-label="工时页签"><button :aria-pressed="tab === 'entry'" :class="{ active: tab === 'entry' }" @click="changeTab('entry')">填报工时</button><button v-if="canViewReport" :aria-pressed="tab === 'report'" :class="{ active: tab === 'report' }" @click="changeTab('report')">汇总工时</button></div>
     <p v-if="error" class="wh-error" role="alert">{{ error }} <button @click="tab === 'entry' ? loadOwn() : loadReport()">重试</button></p>
     <p v-if="calendarError" class="wh-warning" role="status">{{ calendarError }}</p>
     <template v-if="tab === 'entry'">
-      <div class="wh-summary"><span>本月累计 <b>{{ number(monthHours) }}</b> 小时</span><span>已填 <b>{{ new Set(monthEntries.map(x => x.date)).size }}</b> 天</span><button :disabled="!missed.length" @click="selectDay(missed[0]!)">未填工作日 <b>{{ missed.length }}</b> 天</button><button :disabled="!incomplete.length" @click="selectDay(incomplete[0]!)">填写不足 <b>{{ incomplete.length }}</b> 天</button><span>按工时设置中的应填名单检查</span><button @click="showHistory">修改记录</button>
+      <div class="wh-summary"><span>本月累计 <b>{{ number(monthHours) }}</b> 小时</span><span>已填 <b>{{ new Set(monthEntries.map(x => x.date)).size }}</b> 天</span><button :disabled="!missed.length" @click="selectDay(missed[0]!)">未填工作日 <b>{{ missed.length }}</b> 天</button><button :disabled="!incomplete.length" @click="selectDay(incomplete[0]!)">填写不足 <b>{{ incomplete.length }}</b> 天</button><span>按系统设置中的应填名单检查</span><button @click="showHistory">修改记录</button>
         <div class="wh-summary-controls">
           <div class="wh-controls"><button aria-label="上一期" @click="move(-1)"><ChevronLeft :size="15" /></button><strong>{{ mode === 'calendar' ? month.slice(0, 7) : `${week[0]} 至 ${week[6]}` }}</strong><button aria-label="下一期" @click="move(1)"><ChevronRight :size="15" /></button><button @click="selectDay(today)">回到今天</button><button :disabled="loading || saving || dirty" @click="loadOwn"><RefreshCw :size="14" />刷新</button></div>
           <div class="wh-controls wh-modes"><button :class="{ active: mode === 'calendar' }" @click="changeMode('calendar')">月历</button><button :class="{ active: mode === 'week' }" @click="changeMode('week')">周表</button></div>
@@ -489,11 +518,29 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
       </div>
       <div v-if="mode === 'calendar'" class="wh-calendar-layout">
         <aside class="pdm-panel wh-day-editor"><header><strong>{{ selected }} · 当日工时</strong><span>合计 {{ number(total(daily)) }} 小时</span></header>
-          <div class="wh-controls"><button type="button" :disabled="saving || loading || dirty || !daily.length" @click="copyDay">复制当日工时</button><button type="button" :disabled="saving || loading || dirty || !dayClipboard || selected === dayClipboard.date || selected > today" @click="pasteDay">粘贴工时到此日</button><span v-if="dayClipboard" class="wh-note">{{ dayClipboard.mode === 'cut' ? '待剪切' : '已复制' }} {{ dayClipboard.date }}</span></div>
-          <form @submit.prevent="saveDay"><label>日期<input type="date" :value="selected" :max="today" :disabled="saving || loading" aria-label="填报日期" @change="selectDay(($event.target as HTMLInputElement).value)"></label><fieldset :disabled="saving || loading || !own || selected > today"><label>所在地<select v-model="form.location" aria-label="所在地"><option>厂内</option><option>厂外</option></select></label><label>项目号<el-select v-model="form.projectId" filterable placeholder="搜索主项目号、子项目号或名称" aria-label="填报项目" :disabled="saving || loading || selected > today"><el-option v-for="project in allProjects" :key="project.id" :value="project.id" :label="`${project.code} · ${project.name}`" /></el-select></label><label>项目名称<input :value="projectName" readonly aria-label="自动带出项目名称"></label><label>工时数<input v-model.number="form.hours" type="number" min="0.5" max="24" step="0.5" required aria-label="工时数"></label><div class="wh-controls"><button v-for="value in [1,2,3,4,6,8,10,12]" :key="value" type="button" @click="form.hours = value">{{ value }}小时</button></div><div class="wh-controls"><button type="submit" class="pdm-primary-action">{{ editing ? '保存修改' : '保存并继续' }}</button><button v-if="formDirty || editing" type="button" @click="resetForm()">取消修改</button><button type="button" :disabled="dirty || !calendarReady" @click="copyPreviousDay">复制上一工作日</button></div></fieldset></form>
+          <div v-if="dayClipboard" class="wh-controls"><span class="wh-note">{{ dayClipboard.mode === 'cut' ? '待剪切' : '已复制' }} {{ dayClipboard.date }}</span></div>
+          <form @submit.prevent="saveDay"><label>日期<input type="date" :value="selected" :max="today" :disabled="saving || loading" aria-label="填报日期" @change="selectDay(($event.target as HTMLInputElement).value)"></label><fieldset :disabled="saving || loading || !own || selected > today"><div class="wh-location-control"><span>所在地</span><div class="wh-location-options" role="radiogroup" aria-label="所在地" aria-required="true">
+                <label v-for="location in locations" :key="location"><input v-model="form.location" type="radio" :name="locationGroup" :value="location" required>{{ location }}</label>
+              </div></div>
+              <label>项目号
+                <el-tree-select v-model="form.projectId" :data="projectTree" :cache-data="projectLabelCache" :render-after-expand="false" filterable placeholder="项目号／名称" aria-label="填报项目" :disabled="saving || loading || selected > today">
+                  <template #label="{ label }">
+                    <template v-if="selectedProject"><strong>{{ selectedProject.code }}</strong> · {{ selectedProject.name }}</template>
+                    <template v-else>{{ label }}</template>
+                  </template>
+                </el-tree-select>
+              </label>
+              <label>项目名称<input :value="projectName" readonly aria-label="自动带出项目名称" class="wh-project-name"></label><label>工时数<input v-model.number="form.hours" type="number" :min="workHourStep" :max="maxWorkHoursPerDay" :step="workHourStep" required aria-label="工时数"></label><WorkHoursPicker v-model="form.hours" /><div class="wh-controls"><button type="submit" class="pdm-primary-action">{{ editing ? '保存修改' : '保存并继续' }}</button><button type="button" class="pdm-primary-action wh-copy-previous-day" data-pdm-primary title="复制上一工作日的工时" :disabled="dirty || !calendarReady" @click="copyPreviousDay">复制前一天</button><button type="button" :disabled="!formDirty" @click="cancelDayEdit">取消修改</button></div></fieldset></form>
           <p v-if="selected > today" class="wh-note">未来日期仅供查看，实际工时请在当天或之后填写。</p>
           <div v-if="recent.length" class="wh-recent"><span>最近项目</span><button v-for="p in recent" :key="p.id" :disabled="saving || selected > today" @click="form.projectId = p.id">{{ p.code }} · {{ p.name }}</button></div>
-          <h3>当日记录</h3><p v-if="!daily.length" class="wh-empty">暂无记录，填写后保存即可计入汇总。</p><div v-for="entry in daily" :key="entry.id" class="wh-entry"><div><b>{{ entry.projectCode }}</b> · {{ entry.projectName }}<small>{{ entry.location }} · {{ number(entry.hours) }} 小时</small></div><button :disabled="saving || dirty" @click="resetForm(entry)">修改</button><button :disabled="saving || dirty" @click="removeDay(entry)">删除</button></div>
+          <h3>当日记录</h3><p v-if="!daily.length" class="wh-empty">暂无记录，填写后保存即可计入汇总。</p><div v-for="entry in daily" :key="entry.id" class="wh-entry">
+            <button type="button" class="pdm-project-code-link wh-entry-project" :aria-pressed="editing === entry.id"
+              :disabled="saving || loading || dirty || selected > today" @click="resetForm(entry)">
+              <b>{{ entry.projectCode }}</b> · {{ entry.projectName }}
+              <small>{{ entry.location }} · {{ number(entry.hours) }} 小时</small>
+            </button>
+            <button type="button" :disabled="saving || dirty" @click="removeDay(entry)">删除</button>
+          </div>
         </aside>
         <div class="pdm-panel wh-calendar">
           <div class="wh-weekdays"><span v-for="(day,index) in ['周一','周二','周三','周四','周五','周六','周日']" :key="day" :class="{ 'wh-rest': index === 6 }">{{ day }}</span></div>
@@ -503,10 +550,11 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 
       </div>
       <section v-else class="pdm-panel wh-week-panel"><div class="wh-controls wh-week-actions"><span>{{ weekDirty ? '有未保存修改' : '同一项目的厂内、厂外分行填写' }}</span><button :disabled="saving || loading || !own" @click="rows.push(makeRow())"><Plus :size="14" />添加项目</button><button :disabled="saving || loading || weekDirty" @click="copyWeekProjects">复制上周项目</button><button :disabled="saving || loading || !weekDirty" @click="cancelChanges">取消修改</button><button class="pdm-primary-action" :disabled="saving || loading || !own || !weekDirty" @click="saveWeek">保存本周</button></div>
-        <div class="wh-table-wrap"><table class="wh-week-table"><thead><tr><th>项目号／项目名称</th><th>所在地</th><th v-for="(date,index) in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }">{{ ['周一','周二','周三','周四','周五','周六','周日'][index] }}<small>{{ date.slice(5) }}</small></th><th>合计</th><th>操作</th></tr></thead><tbody><tr v-for="row in rows" :key="row.key"><td><el-select v-model="row.projectId" filterable placeholder="选择项目或子项目" aria-label="周表项目" :disabled="saving || loading"><el-option v-for="p in allProjects" :key="p.id" :label="`${p.code} · ${p.name}`" :value="p.id" /></el-select></td><td><select v-model="row.location" aria-label="周表所在地" :disabled="saving"><option>厂内</option><option>厂外</option></select></td><td v-for="date in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }"><input v-model="row.values[date]" type="number" min="0" max="24" step="0.5" :aria-label="`${date}工时`" :disabled="saving || loading || date > today"></td><td>{{ number(Object.values(row.values).reduce<number>((n,x) => n + (Number(x) || 0),0)) }}</td><td><button :disabled="saving" aria-label="移除项目行" @click="rows = rows.filter(x => x.key !== row.key)">移除</button></td></tr></tbody><tfoot><tr><th colspan="2">每日合计</th><td v-for="date in week" :key="date">{{ number(hoursOn(weekInputs,date)) }}</td><td>{{ number(total(weekInputs)) }}</td><td></td></tr></tfoot></table></div><p class="wh-note">按Tab键切换日期，0或留空表示该日没有这项工时。保存本周会更新本周所有项目记录，并保留修改历史。</p></section>
+        <div class="wh-table-wrap"><table class="wh-week-table"><thead><tr><th>项目号／项目名称</th><th>所在地</th><th v-for="(date,index) in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }">{{ ['周一','周二','周三','周四','周五','周六','周日'][index] }}<small>{{ date.slice(5) }}</small></th><th>合计</th><th>操作</th></tr></thead><tbody><tr v-for="(row, index) in rows" :key="row.key"><td><el-tree-select v-model="row.projectId" :data="projectTree" :cache-data="projectLabelCache" :render-after-expand="false" filterable placeholder="选择项目或子项目" aria-label="周表项目" :disabled="saving || loading" /></td><td><div class="wh-location-options" role="radiogroup" :aria-label="`周表第 ${index + 1} 行所在地`">
+            <label v-for="location in locations" :key="location"><input v-model="row.location" type="radio" :name="`${locationGroup}-${row.key}`" :value="location" :disabled="saving">{{ location }}</label>
+          </div></td><td v-for="date in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }"><input v-model="row.values[date]" type="number" min="0" max="24" step="0.5" :aria-label="`${date}工时`" :disabled="saving || loading || date > today"></td><td>{{ number(Object.values(row.values).reduce<number>((n,x) => n + (Number(x) || 0),0)) }}</td><td><button :disabled="saving" aria-label="移除项目行" @click="rows = rows.filter(x => x.key !== row.key)">移除</button></td></tr></tbody><tfoot><tr><th colspan="2">每日合计</th><td v-for="date in week" :key="date">{{ number(hoursOn(weekInputs,date)) }}</td><td>{{ number(total(weekInputs)) }}</td><td></td></tr></tfoot></table></div><p class="wh-note">按Tab键切换日期，0或留空表示该日没有这项工时。保存本周会更新本周所有项目记录，并保留修改历史。</p></section>
     </template>
-    <WorkHoursSettings v-else-if="tab === 'settings' && (own?.canManageSettings ?? own?.canManage)" :token="token" :company-id="companyId" @dirty-change="settingsDirty = $event" @changed="managementChanged" />
-    <template v-else-if="tab === 'report'">
+    <template v-else-if="canViewReport && tab === 'report'">
       <section class="pdm-panel wh-report-overview" aria-label="工时汇总统计">
       <form class="wh-report-filters" @submit.prevent="loadReport"><label class="wh-date-range"><el-date-picker v-model="reportDateRange" type="daterange" value-format="YYYY-MM-DD" format="YYYY-MM-DD" aria-label="汇总日期区间" range-separator="-" start-placeholder="开始日期" end-placeholder="结束日期" unlink-panels :clearable="false" /></label><label title="仅显示参与工时的部门；选择事业部或部门时包含其下级部门"><el-tree-select :model-value="filter.department" @update:model-value="filter.department = $event || ''" :data="departmentTree" node-key="id" :props="{label: 'name', children: 'children'}" check-strictly clearable filterable :render-after-expand="false" placeholder="全部部门／事业部" aria-label="汇总部门" /></label><label><UserSelect v-model="filter.username" aria-label="汇总人员"><option value="">全部</option><option v-for="p in personnelOptions" :key="p.username" :value="p.username">{{ p.displayName }}</option></UserSelect></label><label><el-select v-model="filter.projectId" filterable clearable placeholder="全部主／子项目" aria-label="汇总项目"><el-option v-for="p in reportProjects" :key="p.id" :value="p.id" :label="`${p.code} · ${p.name}`" /></el-select></label><label><select v-model="filter.location" aria-label="汇总所在地"><option value="">全部</option><option>厂内</option><option>厂外</option></select></label><button type="submit" class="pdm-primary-action wh-report-query" :disabled="reporting">查询</button></form>
       <div v-if="report" class="wh-report-summary" aria-label="工时汇总指标">
@@ -517,17 +565,19 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
         <article class="pdm-stat-card"><span>整日未填</span> <strong>{{ peopleSummary.reduce((n,x) => n+x.missed.length,0) }} <small>人天</small></strong></article>
       </div>
       </section>
-      <div v-if="report" class="wh-charts">
-        <WorkHoursDailyChart :days="chartDays" :active="active" />
-        <WorkHoursDailyChart class="wh-project-chart" title="项目投入" :days="projectChartDays" :active="active" selectable @select="showProjectChartDetails" />
-      </div>
-      <div v-if="report" class="wh-report-bottom">
+      <div v-if="report" class="wh-report-layout">
         <WorkHoursCompliance :view="report" :token="token" :company-id="companyId" :username="filter.username" :department="filter.department" @changed="managementChanged" />
+        <div class="wh-report-analysis">
+          <div class="wh-charts">
+            <WorkHoursDailyChart :days="chartDays" :active="active" />
+            <WorkHoursDailyChart class="wh-project-chart" title="项目投入" :days="projectChartDays" :active="active" selectable @select="showProjectChartDetails" />
+          </div>
         <section class="pdm-panel wh-report-list" aria-label="工时统计列表">
           <header><div class="wh-controls wh-report-modes pdm-tabs"><button :class="{ active: reportMode === 'people' }" :aria-pressed="reportMode === 'people'" @click="reportMode = 'people'">按人员</button><button :class="{ active: reportMode === 'projects' }" :aria-pressed="reportMode === 'projects'" @click="reportMode = 'projects'">按项目</button><button :class="{ active: reportMode === 'details' }" :aria-pressed="reportMode === 'details'" @click="reportMode = 'details'">填报明细</button></div><button :disabled="reporting" @click="exportReport"><Download :size="14" />导出Excel</button></header>
       <div class="wh-table-wrap wh-report-table"><table v-if="reportMode === 'people'"><thead><tr><th>人员</th><th>部门／事业部</th><th>已填天数</th><th>工时合计</th><th>厂内</th><th>厂外</th><th>整日未填工作日</th><th>操作</th></tr></thead><tbody><tr v-for="p in peopleSummary" :key="p.person.username"><td><PersonName :name="p.person.displayName" />{{ p.person.isActive ? '' : '（已停用）' }}</td><td><DepartmentName plain :name="p.person.department" /></td><td>{{ p.days }}天</td><td>{{ number(p.hours) }}小时</td><td>{{ number(p.inside) }}</td><td>{{ number(p.outside) }}</td><td :class="{ 'wh-danger': p.missed.length }" :title="p.missed.join('、')">{{ p.missed.length }}天</td><td><button @click="showDetails(`${p.person.displayName} · 工时明细`,filtered.filter(x => x.person.username === p.person.username))">查看明细</button></td></tr></tbody></table>
       <table v-else-if="reportMode === 'projects'"><thead><tr><th>主项目号</th><th>项目名称</th><th>工时合计</th><th>厂内</th><th>厂外</th><th>人数</th><th>操作</th></tr></thead><tbody><tr v-for="p in projectSummary" :key="p.id"><td>{{ p.code }}</td><td>{{ p.name }}</td><td>{{ number(p.hours) }}小时</td><td>{{ number(p.inside) }}</td><td>{{ number(p.outside) }}</td><td>{{ p.people.size }}</td><td><button @click="showDetails(`${p.code} · ${p.name}`,filtered.filter(x => x.entry.rootProjectId === p.id))">展开项目明细</button></td></tr></tbody></table>
       <table v-else><thead><tr><th>日期</th><th>人员</th><th>所在地</th><th>工时数</th><th>项目号</th><th>项目名称</th><th>所属主项目</th></tr></thead><tbody><tr v-for="row in filtered" :key="row.entry.id"><td>{{ row.entry.date }}</td><td><PersonName :name="row.person.displayName" /></td><td>{{ row.entry.location }}</td><td>{{ number(row.entry.hours) }}</td><td>{{ row.entry.projectCode }}</td><td>{{ row.entry.projectName }}</td><td>{{ row.entry.rootProjectCode }}</td></tr></tbody></table><p v-if="!filtered.length" class="wh-empty">当前筛选范围没有填报记录</p></div><p class="wh-note">子项目工时上卷至主项目，不重复累计。整日未填按人员的全部项目记录核对，不受项目、所在地筛选影响；仅作提醒，不作为缺勤判断。</p></section></div>
+      </div>
     </template>
     <Teleport to="body"><div v-if="calendarMenu" ref="calendarMenuElement" class="wh-calendar-menu el-dropdown-menu" role="menu" tabindex="-1" :aria-label="`${calendarMenu.date}工时操作`" :style="{ left: `${calendarMenu.left}px`, top: `${calendarMenu.top}px` }" @keydown="menuKeys">
       <strong>{{ calendarMenu.date }}</strong>
@@ -552,7 +602,63 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 .wh-mobile-entry{display:grid;gap:16px;width:100%;max-width:480px;margin:0 auto}
 .wh-mobile-entry form{margin:0}
 .wh-mobile-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;border:0;padding:0;margin:0;min-width:0}
-.wh-mobile-fields>label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;font-size:14px;line-height:20px}
+.wh-day-editor .wh-location-control{display:grid;grid-template-columns:65px minmax(0,1fr);align-items:center;gap:7px}
+.wh-location-options {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  inline-size: 112px;
+  max-inline-size: 100%;
+  min-block-size: 28px;
+}
+.work-hours .wh-location-options > label {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  gap: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--pdm-container-border, var(--pdm-border));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pdm-text);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.work-hours .wh-location-options > label:has(input:checked) {
+  border-color: var(--pdm-theme-accent);
+  font-weight: 600;
+}
+.work-hours .wh-location-options > label:has(input:enabled:not(:checked)):hover {
+  border-color: var(--pdm-text);
+}
+.work-hours .wh-location-options > label:has(input:focus-visible) {
+  outline: 2px solid var(--pdm-theme-accent);
+  outline-offset: 1px;
+}
+.work-hours .wh-location-options > label:has(input:disabled) { cursor: default; }
+.wh-location-options:has(input:disabled):not(:has(input:enabled)) { opacity: .55; }
+.work-hours .wh-location-options input[type="radio"] {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+@media (forced-colors: active) {
+  .work-hours .wh-location-options > label { border-color: ButtonText; }
+  .work-hours .wh-location-options > label:has(input:checked) { border-color: Highlight; }
+  .work-hours .wh-location-options > label:has(input:focus-visible) { outline-color: Highlight; }
+}
+.wh-mobile-fields>:is(label,.wh-location-control){display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;font-size:14px;line-height:20px}
+.wh-mobile-fields .wh-location-options { inline-size: 100%; min-block-size: 42px; }
 .work-hours .wh-mobile-fields > label > :is(input, select){display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;height:42px;min-height:42px;padding:0 12px}
 .wh-mobile-date-control{position:relative;display:flex;align-items:center;width:100%;min-width:0;height:var(--pdm-field-height,32px);padding:0 12px;border:1px solid var(--pdm-border,#cbd5e1);border-radius:999px;background:var(--pdm-surface);white-space:nowrap}
 .wh-mobile-date-control:focus-within{outline:2px solid var(--pdm-primary);outline-offset:2px}
@@ -566,10 +672,43 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 .wh-mobile-fields :deep(input.el-select__input){min-height:0;height:24px;border:0;border-radius:0;padding:0;background:transparent;outline:0;box-shadow:none}
 .wh-mobile-fields .wh-mobile-wide{grid-column:1/-1}
 .work-hours .wh-mobile-fields>button{width:100%;min-height:42px;padding:8px 12px}
-.work-hours{height:100%;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:5px;padding:0 2px 8px;color:var(--pdm-text);font-size:12px}.work-hours button,.work-hours input,.work-hours select{font:inherit}.work-hours button:not(.wh-day),.work-hours input,.work-hours select{border:1px solid var(--pdm-border);border-radius:var(--pdm-radius-control);background:var(--pdm-surface);color:var(--pdm-text);padding:5px 8px;min-height:28px}.work-hours button{display:inline-flex;align-items:center;justify-content:center;gap:4px}.work-hours button:disabled{opacity:.55;cursor:default}.work-hours .pdm-primary-action,.work-hours button.active{background:var(--pdm-theme-accent);border-color:var(--pdm-theme-accent);color:var(--pdm-theme-on-accent,#fff)}.work-hours>.wh-tabs.pdm-tabs{align-self:stretch;flex-shrink:0;width:100%;margin-block:0!important}.wh-toolbar,.wh-title,.wh-controls,.wh-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.wh-toolbar{justify-content:space-between;flex-shrink:0}.wh-title>span,.wh-note,.wh-muted{color:var(--pdm-muted)}.wh-title strong{font-size:15px}.wh-summary{background:var(--pdm-surface);padding:8px 12px;gap:20px;flex-shrink:0;border-bottom:1px solid var(--pdm-border)}.wh-summary b{ color:var(--pdm-text);font-size:17px;margin:0 3px}.wh-summary>span:last-of-type{margin-left:auto;font-size:11px;color:var(--pdm-muted)}.wh-calendar-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,34%);gap:8px;flex:1;min-height:520px}.wh-calendar{display:flex;flex-direction:column;overflow:hidden;min-width:0}.wh-weekdays,.wh-day-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}.wh-weekdays span{text-align:center;padding:9px;background:var(--pdm-table-header)}.wh-day-grid{flex:1;grid-template-rows:repeat(6,minmax(65px,1fr))}.work-hours .wh-day{border:0;border-top:1px solid var(--pdm-border);border-right:1px solid var(--pdm-border);background:var(--pdm-surface);color:var(--pdm-text);padding:6px;display:flex;align-items:flex-start;justify-content:flex-start;flex-direction:column;gap:5px;min-width:0;text-align:left}.wh-day.rest,.wh-weekdays .wh-rest{background:color-mix(in srgb,var(--pdm-text) 9%,var(--pdm-surface))}.wh-day.outside{opacity:.45}.wh-day.selected{box-shadow:inset 0 0 0 2px var(--pdm-theme-accent);background:var(--pdm-theme-accent-soft)}.wh-day.missed{background:var(--pdm-danger-soft)}.wh-date{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.wh-date small{font-size:10px; color:var(--pdm-text);overflow:hidden;max-width:70px;text-overflow:ellipsis;white-space:nowrap}.wh-day.today .wh-date{ color:var(--pdm-text);font-weight:600}.wh-day>b{ color:var(--pdm-text)}.wh-day-status{font-size:11px}.wh-day.missed .wh-day-status,.wh-danger{color:var(--pdm-danger)}.wh-day-status.warning{color:var(--pdm-orange)}.wh-note{font-size:11px;line-height:1.7;padding:4px 8px;margin:0}.wh-day-editor{overflow:auto;min-width:0;padding:0 10px 10px}.wh-day-editor>header,.wh-charts header{display:flex;justify-content:space-between;align-items:center;padding:10px 2px;border-bottom:1px solid var(--pdm-border);gap:8px}.wh-day-editor>header span{ color:var(--pdm-text)}.wh-day-editor form,.wh-day-editor fieldset{display:flex;flex-direction:column;gap:10px}.wh-day-editor form{padding:12px 0}.wh-day-editor label{display:grid;grid-template-columns:65px minmax(0,1fr);align-items:center;gap:7px}.wh-day-editor fieldset{border:0;padding:0;margin:0;min-width:0}.wh-day-editor input,.wh-day-editor select{width:100%;min-width:0}.wh-day-editor input[readonly]{background:var(--pdm-table-header);color:var(--pdm-muted)}.wh-day-editor h3{font-size:12px;border-top:1px solid var(--pdm-border);padding-top:10px}.wh-entry{display:flex;gap:5px;align-items:center;padding:8px 0;border-bottom:1px solid var(--pdm-border)}.wh-entry>div{flex:1;min-width:0;overflow-wrap:anywhere}.wh-entry small{display:block;color:var(--pdm-muted);margin-top:4px}.wh-entry button{flex-shrink:0}.wh-recent{display:flex;flex-wrap:wrap;gap:4px}.wh-recent>span{flex-basis:100%;color:var(--pdm-muted)}.wh-recent button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px!important}.wh-empty{text-align:center;color:var(--pdm-muted);padding:20px 6px}.wh-error,.wh-warning{margin:0;padding:8px;background:var(--pdm-danger-soft);color:var(--pdm-danger)}.wh-warning{background:var(--pdm-surface-muted,var(--pdm-table-header));color:var(--pdm-orange)}.wh-week-panel{padding:10px}.wh-week-actions{margin-bottom:10px}.wh-week-actions>span{flex:1;color:var(--pdm-muted)}.wh-table-wrap{overflow:auto;min-width:0}.wh-table-wrap table{width:100%;border-collapse:collapse;font-size:12px;text-align:center}.wh-table-wrap th,.wh-table-wrap td{padding:8px;border-bottom:1px solid var(--pdm-border);white-space:nowrap}.wh-table-wrap th{background:var(--pdm-table-header);position:sticky;top:0}.wh-week-table{min-width:1000px;table-layout:fixed}.wh-week-table th:first-child{width:290px}.wh-week-table th:nth-child(2){width:85px}.wh-week-table th small{display:block;font-weight:400;margin-top:5px}.wh-week-table input{width:100%;min-width:60px;text-align:center}.wh-week-table .wh-rest{background:color-mix(in srgb,var(--pdm-text) 9%,var(--pdm-surface))}.wh-week-table tfoot{font-weight:600}.wh-report-filters{display:flex;gap:7px;flex-wrap:wrap;align-items:flex-end}.wh-report-filters label{display:flex;flex:0 0 120px;flex-direction:column;gap:4px;width:120px;min-width:0}.wh-report-filters .el-select,.wh-report-filters select{width:100%;box-sizing:border-box}.wh-report-filters .wh-date-range{flex-basis:280px;width:280px;max-width:100%}.wh-date-range :deep(.el-date-editor){width:100%;min-width:0;box-sizing:border-box}.wh-date-range :deep(.el-range-input){min-width:0}.wh-report-summary{justify-content:space-around;gap:12px}.wh-report-summary>span:last-of-type{margin:0;color:var(--pdm-text);font-size:12px}.wh-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;flex-shrink:0}.wh-charts section{min-width:0;padding:0 12px 10px}.wh-legend{font-size:11px;color:var(--pdm-muted);display:flex;align-items:center;gap:5px}.wh-legend i{width:9px;height:9px;background:var(--pdm-theme-accent)}.wh-legend i.outside{background:#f97316}.wh-bars{display:flex;gap:8px;height:190px;align-items:flex-end;overflow:auto;padding:8px 2px 0}.wh-bar-column{flex:1;min-width:35px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:4px;font-variant-numeric:tabular-nums}.wh-stack{width:75%;max-width:45px;display:flex;flex-direction:column;justify-content:flex-end;min-height:2px}.wh-bar-inside{background:var(--pdm-theme-accent)}.wh-bar-outside{background:#f97316}.wh-bar-column>small{font-size:10px;white-space:nowrap}.wh-report-table{flex:1;min-height:120px}.wh-report-table button{border:0!important; color:var(--pdm-text) !important;background:transparent!important}.wh-copy-row{display:flex;align-items:center;gap:6px;padding:8px;border-bottom:1px solid var(--pdm-border)}.wh-copy-row>span{flex:1}.wh-copy-row input{width:80px}.wh-history{padding:10px 0;border-bottom:1px solid var(--pdm-border)}.wh-history summary{cursor:pointer}.wh-history p{font-size:12px;overflow-wrap:anywhere}
+.work-hours{height:100%;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:5px;padding:0 2px 8px;color:var(--pdm-text);font-size:12px}.work-hours button,.work-hours input,.work-hours select{font:inherit}.work-hours button:not(.wh-day),.work-hours input,.work-hours select{border:1px solid var(--pdm-border);border-radius:var(--pdm-radius-control);background:var(--pdm-surface);color:var(--pdm-text);padding:5px 8px;min-height:28px}.work-hours button{display:inline-flex;align-items:center;justify-content:center;gap:4px}.work-hours button:disabled{opacity:.55;cursor:default}.work-hours .pdm-primary-action,.work-hours button.active{background:var(--pdm-theme-accent);border-color:var(--pdm-theme-accent);color:var(--pdm-theme-on-accent,#fff)}.work-hours>.wh-tabs.pdm-tabs{align-self:stretch;flex-shrink:0;width:100%;margin-block:0!important}.wh-toolbar,.wh-title,.wh-controls,.wh-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.wh-toolbar{justify-content:space-between;flex-shrink:0}.wh-title>span,.wh-note,.wh-muted{color:var(--pdm-muted)}.wh-title strong{font-size:15px}.wh-summary{background:var(--pdm-surface);padding:8px 12px;gap:20px;flex-shrink:0;border-bottom:1px solid var(--pdm-border)}.wh-summary b{ color:var(--pdm-text);font-size:17px;margin:0 3px}.wh-summary>span:last-of-type{margin-left:auto;font-size:11px;color:var(--pdm-muted)}.wh-calendar-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,34%);gap:8px;flex:1;min-height:520px}.wh-calendar{display:flex;flex-direction:column;overflow:hidden;min-width:0}.wh-weekdays,.wh-day-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}.wh-weekdays span{text-align:center;padding:9px;background:var(--pdm-table-header)}.wh-day-grid{flex:1;grid-template-rows:repeat(6,minmax(65px,1fr))}.work-hours .wh-day{border:0;border-top:1px solid var(--pdm-border);border-right:1px solid var(--pdm-border);background:var(--pdm-surface);color:var(--pdm-text);padding:6px;display:flex;align-items:flex-start;justify-content:flex-start;flex-direction:column;gap:5px;min-width:0;text-align:left}.wh-day.rest,.wh-weekdays .wh-rest{background:color-mix(in srgb,var(--pdm-text) 9%,var(--pdm-surface))}.wh-day.outside{opacity:.45}.wh-day.selected{box-shadow:inset 0 0 0 2px var(--pdm-theme-accent);background:var(--pdm-theme-accent-soft)}.wh-day.missed{background:var(--pdm-danger-soft)}.wh-date{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.wh-date small{font-size:10px; color:var(--pdm-text);overflow:hidden;max-width:70px;text-overflow:ellipsis;white-space:nowrap}.wh-day.today .wh-date{ color:var(--pdm-text);font-weight:600}.wh-day>b{ color:var(--pdm-text)}.wh-day-status{font-size:11px}.wh-day.missed .wh-day-status,.wh-danger{color:var(--pdm-danger)}.wh-day-status.warning{color:var(--pdm-orange)}.wh-note{font-size:11px;line-height:1.7;padding:4px 8px;margin:0}.wh-day-editor{overflow:auto;min-width:0;padding:0 10px 10px}.wh-day-editor>header,.wh-charts header{display:flex;justify-content:space-between;align-items:center;padding:10px 2px;border-bottom:1px solid var(--pdm-border);gap:8px}.wh-day-editor>header span{ color:var(--pdm-text)}.wh-day-editor form,.wh-day-editor fieldset{display:flex;flex-direction:column;gap:10px}.wh-day-editor form{padding:12px 0}.wh-day-editor label{display:grid;grid-template-columns:65px minmax(0,1fr);align-items:center;gap:7px}.wh-day-editor fieldset{border:0;padding:0;margin:0;min-width:0}.wh-day-editor input,.wh-day-editor select{width:100%;min-width:0}.wh-day-editor input[readonly]{background:var(--pdm-table-header);color:var(--pdm-muted)}.wh-day-editor h3{font-size:12px;border-top:1px solid var(--pdm-border);padding-top:10px}.wh-entry{display:flex;gap:5px;align-items:center;padding:8px 0;border-bottom:1px solid var(--pdm-border)}
+.work-hours .wh-entry > .wh-entry-project {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.work-hours .wh-entry > .wh-entry-project:disabled { opacity: 1; }
+.work-hours .wh-entry > .wh-entry-project:not(:disabled):hover,
+.work-hours .wh-entry > .wh-entry-project[aria-pressed="true"] { background: var(--pdm-theme-accent-soft); }
+.work-hours .wh-entry > .wh-entry-project:focus-visible { outline: 2px solid var(--pdm-theme-accent); outline-offset: 1px; }
+.wh-entry small { display: block; color: var(--pdm-muted); margin-top: 4px; }
+.wh-entry > button:last-child { flex-shrink: 0; }
+.wh-recent{display:flex;flex-wrap:wrap;gap:4px}.wh-recent>span{flex-basis:100%;color:var(--pdm-muted)}.wh-recent button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px!important}.wh-empty{text-align:center;color:var(--pdm-muted);padding:20px 6px}.wh-error,.wh-warning{margin:0;padding:8px;background:var(--pdm-danger-soft);color:var(--pdm-danger)}.wh-warning{background:var(--pdm-surface-muted,var(--pdm-table-header));color:var(--pdm-orange)}.wh-week-panel{padding:10px}.wh-week-actions{margin-bottom:10px}.wh-week-actions>span{flex:1;color:var(--pdm-muted)}.wh-table-wrap{overflow:auto;min-width:0}.wh-table-wrap table{width:100%;border-collapse:collapse;font-size:12px;text-align:center}.wh-table-wrap th,.wh-table-wrap td{padding:8px;border-bottom:1px solid var(--pdm-border);white-space:nowrap}.wh-table-wrap th{background:var(--pdm-table-header);position:sticky;top:0}.wh-week-table{min-width:1000px;table-layout:fixed}.wh-week-table th:first-child{width:290px}.wh-week-table th:nth-child(2){width:85px}.wh-week-table th small{display:block;font-weight:400;margin-top:5px}.wh-week-table input{width:100%;min-width:60px;text-align:center}.wh-week-table .wh-rest{background:color-mix(in srgb,var(--pdm-text) 9%,var(--pdm-surface))}.wh-week-table tfoot{font-weight:600}.wh-report-filters{display:flex;gap:7px;flex-wrap:wrap;align-items:flex-end}.wh-report-filters label{display:flex;flex:0 0 120px;flex-direction:column;gap:4px;width:120px;min-width:0}.wh-report-filters .el-select,.wh-report-filters select{width:100%;box-sizing:border-box}.wh-report-filters .wh-date-range{flex-basis:280px;width:280px;max-width:100%}.wh-date-range :deep(.el-date-editor){width:100%;min-width:0;box-sizing:border-box}.wh-date-range :deep(.el-range-input){min-width:0}.wh-report-summary{justify-content:space-around;gap:12px}.wh-report-summary>span:last-of-type{margin:0;color:var(--pdm-text);font-size:12px}.wh-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;flex-shrink:0}.wh-charts section{min-width:0;padding:0 12px 10px}.wh-legend{font-size:11px;color:var(--pdm-muted);display:flex;align-items:center;gap:5px}.wh-legend i{width:9px;height:9px;background:var(--pdm-theme-accent)}.wh-legend i.outside{background:#f97316}.wh-bars{display:flex;gap:8px;height:190px;align-items:flex-end;overflow:auto;padding:8px 2px 0}.wh-bar-column{flex:1;min-width:35px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:4px;font-variant-numeric:tabular-nums}.wh-stack{width:75%;max-width:45px;display:flex;flex-direction:column;justify-content:flex-end;min-height:2px}.wh-bar-inside{background:var(--pdm-theme-accent)}.wh-bar-outside{background:#f97316}.wh-bar-column>small{font-size:10px;white-space:nowrap}.wh-report-table{flex:1;min-height:120px}.wh-report-table button{border:0!important; color:var(--pdm-text) !important;background:transparent!important}.wh-copy-row{display:flex;align-items:center;gap:6px;padding:8px;border-bottom:1px solid var(--pdm-border)}.wh-copy-row>span{flex:1}.wh-copy-row input{width:80px}.wh-history{padding:10px 0;border-bottom:1px solid var(--pdm-border)}.wh-history summary{cursor:pointer}.wh-history p{font-size:12px;overflow-wrap:anywhere}
 .wh-report-overview{flex-shrink:0;min-width:0;padding:10px;display:flex;flex-direction:column;gap:8px}.wh-report-overview .wh-report-summary{margin:0;padding:8px 4px}.wh-project-empty{height:190px;box-sizing:border-box;margin:0;display:grid;place-items:center}.work-hours .wh-project-bars>.wh-bar-column{display:flex;justify-content:flex-end;min-width:90px;min-height:0;border:0;border-radius:0;background:transparent;padding:0}.wh-project-bars>.wh-bar-column:focus-visible{outline:2px solid var(--pdm-theme-accent);outline-offset:-2px}
-.wh-report-bottom{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;flex:1;min-height:320px;align-items:stretch}.wh-report-list{min-width:0;min-height:0;display:flex;flex-direction:column;padding:8px 12px;overflow:hidden}.wh-report-list>header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:56px;margin-bottom:10px;flex-shrink:0;box-sizing:border-box}.wh-report-list .wh-report-table{min-height:0}.wh-report-list table{min-width:650px}.wh-report-list>.wh-note{flex-shrink:0}
-@media(max-width:1100px){.wh-report-bottom{flex:none;grid-template-columns:minmax(0,1fr);grid-auto-rows:360px}}
+.wh-report-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:start}
+.wh-report-analysis{display:grid;gap:8px;min-width:0}
+.wh-report-analysis .wh-charts{grid-template-columns:minmax(0,1fr)}
+.wh-report-analysis .wh-report-list{min-height:320px}
+.wh-report-layout :deep(.wh-compliance > .wh-check-table > table.wh-compliance-table){width:100%;min-width:0!important;table-layout:fixed}
+.wh-report-layout :deep(.wh-compliance-table :is(th,td)){box-sizing:border-box;padding-inline:4px;white-space:normal;overflow-wrap:anywhere}
+.wh-report-layout :deep(.wh-compliance-table .wh-person-actions){max-width:100%}
+.wh-report-layout :deep(.wh-compliance-table .wh-person-actions button){min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+@media(min-width:1101px){
+  .wh-report-layout > :deep(.wh-compliance){grid-area:1/1;align-self:stretch;contain:size}
+  .wh-report-analysis{display:contents}
+  .wh-report-analysis .wh-charts{grid-area:1/2}
+  .wh-report-analysis .wh-report-list{grid-area:2/2}
+}
+.wh-report-list{min-width:0;min-height:0;display:flex;flex-direction:column;padding:8px 12px;overflow:hidden}.wh-report-list>header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:56px;margin-bottom:10px;flex-shrink:0;box-sizing:border-box}.wh-report-list .wh-report-table{min-height:0}.wh-report-list table{min-width:650px}.wh-report-list>.wh-note{flex-shrink:0}
+@media(max-width:1100px){.wh-report-layout{grid-template-columns:minmax(0,1fr)}}
 .wh-report-filters :deep(.el-select__wrapper),.wh-report-filters :deep(.el-date-editor),.work-hours .wh-report-filters>label>select,.work-hours .wh-report-filters>button{height:32px;min-height:32px;box-sizing:border-box}
 .wh-summary{column-gap:5px}.wh-summary>span:last-of-type{margin-left:0}.wh-summary-controls{display:flex;align-items:center;gap:5px;margin-left:auto;min-width:0;flex-wrap:wrap}.wh-summary-controls>.wh-controls{flex-wrap:nowrap!important}
 .wh-day-records{display:flex;flex-direction:column;gap:3px;align-self:stretch;min-height:0;overflow-y:auto;flex:1 1 0;font-size:11px}.wh-day-record{display:flex;align-items:baseline;justify-content:space-between;gap:2px 6px;flex-shrink:0;line-height:1.4;min-width:0}.wh-day-project{display:flex;gap:4px;min-width:0;flex:1}.wh-day-project-code{white-space:nowrap;flex-shrink:0}.wh-day-project-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.wh-day-record-hours{white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0}.wh-day .wh-date,.wh-day>b,.wh-day .wh-day-status{flex-shrink:0}
@@ -583,5 +722,12 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 @layer pdm-button-sizing {
   :root body .work-hours .wh-report-filters > .wh-report-query { background:#10b981 !important; border-color:#10b981 !important; color:#fff !important; }
   :root body .work-hours .wh-report-filters > .wh-report-query:hover:not(:disabled) { background:#059669 !important; border-color:#059669 !important; }
+}
+
+@layer pdm-button-sizing {
+  :root body .work-hours .wh-day-editor .wh-controls > button.wh-copy-previous-day {
+    flex: 1 0 var(--pdm-button-width, 80px) !important;
+    max-width: none !important;
+  }
 }
 </style>

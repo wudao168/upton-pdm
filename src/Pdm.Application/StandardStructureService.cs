@@ -320,7 +320,8 @@ public sealed partial class StandardStructureService(IPdmRepository repository, 
         b.Brand, b.SurfaceTreatment, b.Weight, b.IsPendingClassification, b.IsManualUnmatched, b.IsManuallyRetained,
         b.Id, b.SourceInstancePath, b.ParentDrawingNumber, b.HeatTreatment, b.EngineeringKitReferenceId, b.EngineeringKitId,
         b.EngineeringKitRevisionId, b.EngineeringKitCode, b.EngineeringKitVersionNumber, b.EngineeringKitComponentId,
-        b.EngineeringKitComponentOptional, b.IsWearPart, b.ImpactStage, b.InventoryReplacementMaterialCode);
+        b.EngineeringKitComponentOptional, b.IsWearPart, b.ImpactStage, b.InventoryReplacementMaterialCode,
+        InventoryReplacementOriginalMaterialCode: b.InventoryReplacementOriginalMaterialCode);
 
     private static void ValidateTree(StandardStructureNode root, IReadOnlyList<StandardStructureUpload> uploads)
     {

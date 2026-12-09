@@ -2,15 +2,28 @@ using System.Text.RegularExpressions;
 
 namespace Upton.Pdm.Domain;
 
-public sealed record FunctionRoute(string Method, string Path);
+public sealed record FunctionRoute(string Method, string Path)
+{
+    public bool ProjectAuthorizedByHandler { get; init; }
+}
 
 /// <summary>功能、权限依赖和接口操作在此声明一次，两种授权页面共用此目录。</summary>
 public static class FunctionPermissionCatalog
 {
     public const string SchemaMarker = "system.permission-profile.v2";
     public static bool RequiresExplicitGrant(string code) => code is PermissionCodes.MaterialRelationActivity
-        or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
+        or PermissionCodes.ProjectBudgetExecutionEdit
+        or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
+        or PermissionCodes.ProjectOriginalBudgetView
+        or PermissionCodes.ProjectMaterialBudgetAmountEdit or PermissionCodes.ProjectMaterialActualAmountEdit
+        or PermissionCodes.ProjectLaborBudgetAmountEdit or PermissionCodes.ProjectLaborActualAmountEdit
+        or ProjectCenterPermissions.GalleryView
+        or PermissionCodes.ProjectGalleryPin
+        or PermissionCodes.OrganizationDelete
+        or DesignToolsPermissions.Use
+        or PermissionCodes.WorkHoursSettingsManage
         or PermissionCodes.UserDeactivate or PermissionCodes.UserDelete or PermissionCodes.ProjectHistoricalImport
+        or AuthorizationActions.ProjectDingTalkBindingManage
         || ProjectFileFormPermissions.RequiresExplicitGrant(code)
         || ProductionMobilePermissions.RequiresExplicitGrant(code)
         || QualityReviewPermissions.RequiresExplicitGrant(code)
@@ -24,7 +37,28 @@ public static class FunctionPermissionCatalog
     {
         var result = existing.Select(Describe).ToList();
         result.AddRange(AuthorizationActions.Definitions);
+        result.Add(new(AuthorizationActions.ProjectDingTalkBindingManage, "管理项目钉钉群绑定", "项目信息",
+            "生成主项目绑定指令、绑定或解除项目群，以及重发群入口。", Sensitive: true)
+        {
+            Scope = "project", Action = "edit", ProjectAuthorization = "role",
+            Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("information")],
+            Routes = [
+                new("PUT", "/api/projects/{projectId:guid}/dingtalk") { ProjectAuthorizedByHandler = true },
+                new("POST", "/api/projects/{projectId:guid}/dingtalk/binding-command") { ProjectAuthorizedByHandler = true },
+                new("POST", "/api/projects/{projectId:guid}/dingtalk/entry") { ProjectAuthorizedByHandler = true }
+            ]
+        });
         result.AddRange([
+            new(PermissionCodes.WorkHoursSettingsManage, "维护工时设置", "系统设置",
+                "在当前授权公司设置参与填报部门、应填人员及生效规则，查看对应修改记录。", Sensitive: true)
+                { Scope = "company", Action = "edit", Routes = [
+                    new("GET", "/api/work-hours/settings"),
+                    new("PUT", "/api/work-hours/settings"),
+                    new("PUT", "/api/work-hours/settings/requirements")
+                ] },
+            new(PermissionCodes.ProjectGalleryPin, "置顶图库媒体", "项目图库", "在获准查看的项目图库目录中置顶或取消置顶媒体。", Sensitive: true)
+                { Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [ProjectCenterPermissions.GalleryView],
+                    Routes = [new("POST", "/api/projects/{projectId}/gallery/pin"), new("POST", "/api/projects/{projectId}/gallery/unpin")] },
             new(PermissionCodes.ProjectHistoricalImport, "导入历史项目", "项目管理", "在当前公司按原项目号、设备型号和序列号整批导入项目。", Sensitive: true)
                 { Scope = "company", Action = "create", Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectCreate], Routes = [new("POST", "/api/projects/history/import")] },
             new(PermissionCodes.ProjectExpenseView, "查看费用申请", "费用申请", "按申请人、审批或抄送关系及财务数据范围显示。", Sensitive: true)
@@ -54,7 +88,7 @@ public static class FunctionPermissionCatalog
                 { Action = "notify", Dependencies = [PermissionCodes.StockView, AuthorizationActions.BusinessNotifications] }
         ]);
         foreach (var tab in ProjectCenterPermissions.Tabs)
-            result.Add(new(ProjectCenterPermissions.Tab(tab.Key), $"查看{tab.Name}页签", "项目中心页签", "单独控制项目中心页签入口及对应内容的查看。")
+            result.Add(new(ProjectCenterPermissions.Tab(tab.Key), $"查看{tab.Name}页签", "项目中心页签", "单独控制项目中心页签入口及对应内容的查看。", Sensitive: tab.Key == ProjectCenterPermissions.GalleryKey)
             { Scope = "project", Action = "view", ProjectAuthorization = "role", Dependencies = tab.Key is "overview" or "records" ? [PermissionCodes.ProjectView] : [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView] });
         foreach (var operation in new[] { (ProjectCenterPermissions.Write, "允许项目业务操作", "edit"), (ProjectCenterPermissions.Download, "下载项目文件", "download"), (ProjectCenterPermissions.Export, "导出项目数据", "export"), (ProjectCenterPermissions.Print, "打印项目资料", "print") })
             result.Add(new(operation.Item1, operation.Item2, "项目中心操作", "仍须同时具备对应功能、项目分工和流程权限。")
@@ -68,6 +102,11 @@ public static class FunctionPermissionCatalog
             Dependencies = [PermissionCodes.ProjectContentView], Routes = routes
         });
         FunctionRoute Route(string method, string path) => new(method, "/api" + path);
+        result.Add(new(PermissionCodes.OrganizationDelete, "删除组织部门", "系统设置", "删除当前管理公司内未被人员、下级组织或业务数据引用的组织部门。", Sensitive: true)
+        {
+            Scope = "company", Action = "delete", Dependencies = [PermissionCodes.OrganizationSettingsManage],
+            Routes = [Route("GET", "/organization-units/{unitId}/deletion-readiness"), Route("DELETE", "/organization-units/{unitId}")]
+        });
         result.Add(new(PermissionCodes.UserDeactivate, "停用人员账号", "人员管理", "停用当前管理公司内的账号并使其会话失效。", Sensitive: true)
         {
             Action = "edit", Dependencies = [PermissionCodes.OrganizationSettingsManage, PermissionCodes.RoleSettingsEdit],
@@ -82,6 +121,11 @@ public static class FunctionPermissionCatalog
         {
             Action = "edit", Dependencies = [PermissionCodes.MaterialRelationView, PermissionCodes.MaterialRelationPublish],
             Routes = [Route("PUT", "/material-relations/templates/{templateId}/active")]
+        });
+        result.Add(new(PermissionCodes.MaterialValidationManage, "维护料品验证关联", "料品管理", "维护当前公司的料品与验证检查项关联。", Sensitive: true)
+        {
+            Action = "edit", Dependencies = [PermissionCodes.MaterialView],
+            Routes = [Route("PUT", "/materials/{materialId}/validation-links")]
         });
         result.Add(new(PermissionCodes.MaterialRelationDelete, "删除关联配置草稿", "料品管理", "删除从未发布且没有引用的关联配置。", Sensitive: true)
         {
@@ -151,6 +195,7 @@ public static class FunctionPermissionCatalog
         result.AddRange(PurchaseAnalysisPermissions.Definitions());
         result.AddRange(AiPermissions.Definitions());
         result.AddRange(ProductionMobilePermissions.Definitions());
+        result.Add(DesignToolsPermissions.Definition);
         result.AddRange(QualityReviewPermissions.Definitions());
         result.Add(new(SchemaMarker, "权限配置格式", "系统内部") { Hidden = true });
         var bundles = result.Where(item => item.LegacyPermission is not null && item.LegacyPermission != PermissionCodes.ProjectContentView).Select(item => item.LegacyPermission!).ToHashSet();
@@ -166,12 +211,22 @@ public static class FunctionPermissionCatalog
         if (project && item.Code != PermissionCodes.ProjectView) dependencies.Add(PermissionCodes.ProjectView);
         if (project && item.Code != PermissionCodes.ProjectContentView && (item.Module is "项目内容" or "质量资料" or "图纸审核" or "审批发布" || item.Code == PermissionCodes.ProjectBudgetView)) dependencies.Add(PermissionCodes.ProjectContentView);
         if (item.Code.StartsWith("project.budget.") && item.Code != PermissionCodes.ProjectBudgetView) dependencies.Add(PermissionCodes.ProjectBudgetView);
-        if (item.Code is PermissionCodes.ProjectBudgetEdit or PermissionCodes.ProjectBudgetAssessmentEdit)
+        if (item.Code is PermissionCodes.ProjectBudgetExecutionEdit or PermissionCodes.ProjectMaterialBudgetAmountEdit
+            or PermissionCodes.ProjectMaterialActualAmountEdit or PermissionCodes.ProjectLaborBudgetAmountEdit
+            or PermissionCodes.ProjectLaborActualAmountEdit)
+            dependencies.AddRange([ProjectCenterPermissions.Tab("budget"), ProjectCenterPermissions.Write]);
+        if (item.Code is PermissionCodes.ProjectBudgetEdit or PermissionCodes.ProjectMaterialBudgetAmountEdit or PermissionCodes.ProjectLaborBudgetAmountEdit)
+            dependencies.Add(PermissionCodes.ProjectBudgetExecutionEdit);
+        if (item.Code == PermissionCodes.ProjectBudgetAssessmentEdit)
             dependencies.Add(AuthorizationActions.FinancialBudgetMaintain);
         if (item.Code == PermissionCodes.ProjectBudgetActualEdit)
             dependencies.Add(AuthorizationActions.FinancialActualMaintain);
         if (item.Code == PermissionCodes.ProjectBudgetAssessmentEdit)
             dependencies.AddRange([AuthorizationActions.FinancialBudgetRead, ProjectCenterPermissions.Tab("budget"), ProjectCenterPermissions.Write]);
+        if (item.Code == PermissionCodes.ProjectOriginalBudgetView)
+            dependencies.Add(ProjectCenterPermissions.Tab("budget"));
+        if (item.Code == PermissionCodes.ValidationPlanExport)
+            dependencies.AddRange([ProjectCenterPermissions.Tab("validation-plan"), ProjectCenterPermissions.Export]);
         if (item.Code == PermissionCodes.ProjectBudgetSettlementEdit) dependencies.Add(PermissionCodes.ProjectBudgetSettlementView);
         if (item.Code.StartsWith("program-template.") && item.Code != PermissionCodes.ProgramTemplateView) dependencies.Add(PermissionCodes.ProgramTemplateView);
         if (item.Code == PermissionCodes.StandardLibraryManage) dependencies.Add(PermissionCodes.StandardLibraryView);

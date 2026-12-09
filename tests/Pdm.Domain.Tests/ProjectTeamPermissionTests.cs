@@ -32,7 +32,8 @@ public sealed class ProjectTeamPermissionTests
         await repository.SetProjectExecutionUnitAsync(root.Id, division.Id, "admin", default);
         await repository.SetMainProjectStaffingAsync(root.Id, new("pm", ["collaborator"], ["lead"]), "admin", default);
         await repository.SetOrganizationUnitManagersAsync(division.Id, "division-manager", [], default);
-        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectDesignerAssign, PermissionCodes.ProjectStaffingManage, "project.phase-owners.manage", AuthorizationActions.TechnicalCandidate], default);
+        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectDesignerAssign,
+            PermissionCodes.ProjectStaffingManage, "project.phase-owners.manage", AuthorizationActions.TechnicalCandidate, ProjectCenterPermissions.Write], default);
         await PermissionTestUsers.Scope(repository, "Engineer", PermissionCodes.ProjectStaffingManage, "primary-project-manager", "division-manager");
         var workflow = new PdmWorkflowService(repository, null!, null!, TimeProvider.System);
         Assert.True((await repository.ListProjectsForUserAsync("pm", UserRole.Engineer, default)).Single(project => project.Id == root.Id).CanManageMainStaffing);

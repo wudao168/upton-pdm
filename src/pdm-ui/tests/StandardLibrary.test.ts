@@ -1,8 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus, { ElMessageBox } from 'element-plus'
+import ElementPlus, { ElFormItem, ElMessageBox, ElOption, ElOptionGroup, ElSelect } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import StandardLibrary from '../src/components/StandardLibrary.vue'
-import type { PdmMaterial } from '../src/types'
+import type { PdmMaterial, StandardLibraryCategory } from '../src/types'
 
 const api = vi.hoisted(() => ({
   listStandardLibraryCategories: vi.fn(),
@@ -14,6 +14,8 @@ const api = vi.hoisted(() => ({
   listMaterialCategories: vi.fn(),
   listMaterials: vi.fn(),
   materialAttachmentObjectUrl: vi.fn(),
+  readMaterialAttachmentBlob: vi.fn(),
+  PdmApiError: class extends Error { constructor(message: string, public status: number) { super(message) } },
   addStandardLibraryMaterials: vi.fn(),
   archiveMaterial: vi.fn(),
   reactivateMaterial: vi.fn(),
@@ -46,6 +48,8 @@ describe('StandardLibrary', () => {
   afterEach(() => { assetPreviewWrapper?.unmount(); assetPreviewWrapper = undefined })
   beforeEach(() => {
     vi.clearAllMocks()
+    api.materialAttachmentObjectUrl.mockReset().mockResolvedValue('blob:material-attachment')
+    api.readMaterialAttachmentBlob.mockReset()
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     api.removeStandardLibraryMaterial.mockReset().mockResolvedValue(undefined)
     api.archiveMaterial.mockReset()
@@ -61,12 +65,71 @@ describe('StandardLibrary', () => {
     api.listStandardLibraryMaterials.mockResolvedValue({ items: [{ material, categories: [{ id: 'child', name: '真空元器件', parentId: 'root', sortOrder: 1, isActive: true, createdBy: 'admin', createdAt: '', updatedBy: 'admin', updatedAt: '', rowVersion: 1 }], coverImage: null }], total: 1, page: 1, pageSize: 50 })
   })
 
+  it('封面读取期间允许选择和切换列表，并释放迟到的旧封面', async () => {
+    let finishOldCover!: (url: string) => void
+    const revoke = vi.spyOn(URL, 'revokeObjectURL')
+    api.materialAttachmentObjectUrl.mockImplementationOnce(() => new Promise(resolve => { finishOldCover = resolve }))
+    api.listStandardLibraryMaterials.mockResolvedValueOnce({ items: [{ material, categories: [], coverImage: { id: 'cover-1' } }], total: 51, page: 1, pageSize: 50 })
+      .mockResolvedValueOnce({ items: [{ material: secondMaterial, categories: [], coverImage: null }], total: 1, page: 1, pageSize: 50 })
+    const wrapper = mount(StandardLibrary, { props: { token: 'token', canManage: true, canEdit: true }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('.material-list-table').text()).toContain(material.materialCode)
+      expect(wrapper.findAll('button').find(button => button.text() === '刷新')!.attributes('disabled')).toBeUndefined()
+      expect(wrapper.find('.cover-preview-button').exists()).toBe(false)
+      const search = wrapper.get('input[aria-label="搜索标准物料"]')
+      await search.setValue(secondMaterial.materialCode)
+      await search.trigger('keydown', { key: 'Enter' }); await flushPromises()
+      expect(wrapper.get('.material-list-table').text()).toContain(secondMaterial.materialCode)
+      finishOldCover('blob:old-cover')
+      await flushPromises()
+      expect(revoke).toHaveBeenCalledWith('blob:old-cover')
+      expect(wrapper.find('.cover-preview-button').exists()).toBe(false)
+      expect(api.materialAttachmentObjectUrl).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount(); revoke.mockRestore() }
+  })
+
+  it('封面读取失败后列表仍可操作，普通刷新可重试并显示封面', async () => {
+    api.listStandardLibraryMaterials.mockResolvedValue({ items: [{ material, categories: [], coverImage: { id: 'cover-1' } }], total: 1, page: 1, pageSize: 50 })
+    api.materialAttachmentObjectUrl.mockRejectedValueOnce(new Error('封面暂时无法读取')).mockResolvedValueOnce('blob:retry-cover')
+    const wrapper = mount(StandardLibrary, { props: { token: 'token', canManage: true, canEdit: true }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('.material-list-table').text()).toContain(material.materialCode)
+      expect(wrapper.find('.cover-preview-button').exists()).toBe(false)
+      const refresh = wrapper.findAll('button').find(button => button.text() === '刷新')!
+      expect(refresh.attributes('disabled')).toBeUndefined()
+      await refresh.trigger('click'); await flushPromises()
+      expect(api.materialAttachmentObjectUrl).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.cover-preview-button').attributes('aria-label')).toBe(`${material.materialCode} · 查看图片`)
+    } finally { wrapper.unmount() }
+  })
+
+  it('请求筛选结果期间放行旧列表时仍保留新结果和封面状态', async () => {
+    let finishOldList!: (value: unknown) => void
+    api.listStandardLibraryMaterials.mockImplementationOnce(() => new Promise(resolve => { finishOldList = resolve }))
+      .mockResolvedValueOnce({ items: [{ material: secondMaterial, categories: [], coverImage: null }], total: 1, page: 1, pageSize: 50 })
+    const wrapper = mount(StandardLibrary, { props: { token: 'token', canManage: true, canEdit: true }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      const search = wrapper.get('input[aria-label="搜索标准物料"]')
+      await search.setValue(secondMaterial.materialCode)
+      await search.trigger('keydown', { key: 'Enter' }); await flushPromises()
+      finishOldList({ items: [{ material, categories: [], coverImage: { id: 'stale-cover' } }], total: 1, page: 1, pageSize: 50 })
+      await flushPromises()
+      expect(wrapper.get('.material-list-table').text()).toContain(secondMaterial.materialCode)
+      expect(api.materialAttachmentObjectUrl).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
   it('shows only nonempty asset icons and previews PDF while retaining downloads for other formats', async () => {
     api.listStandardLibraryMaterials.mockResolvedValue({ items: [{ material, categories: [], coverImage: null }, { material: { ...secondMaterial, model3DAttachmentCount: 0, documentAttachmentCount: 0 }, categories: [], coverImage: null }], total: 2, page: 1, pageSize: 50 })
     const pdf = { id: 'pdf', materialId: material.id, originalFileName: '产品资料.PDF', kind: 'Document', uploadedBy: 'admin' }
     const doc = { ...pdf, id: 'doc', originalFileName: '说明.docx' }
     api.listMaterialAttachments.mockResolvedValue([pdf, doc])
-    api.materialAttachmentObjectUrl.mockResolvedValue('blob:material-pdf')
+    const blob = new Blob(['pdf'], { type: 'application/pdf' })
+    api.readMaterialAttachmentBlob.mockResolvedValue(blob)
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:material-pdf')
     const revoke = vi.spyOn(URL, 'revokeObjectURL')
     const wrapper = assetPreviewWrapper = mount(StandardLibrary, { attachTo: document.body, props: { token: 'token', canManage: true, canEdit: true }, global: { plugins: [ElementPlus], stubs: { PdfDrawingViewer: { props: ['url'], template: '<div class="test-pdf-preview">{{ url }}</div>' } } } })
     await flushPromises()
@@ -83,33 +146,40 @@ describe('StandardLibrary', () => {
     const previewButtons = list.findAll('button').filter(button => button.text() === '预览')
     expect(previewButtons[1]!.attributes('disabled')).toBeDefined()
     await previewButtons[0]!.trigger('click'); await flushPromises()
-    expect(api.materialAttachmentObjectUrl).toHaveBeenCalledWith(material.id, 'pdf', 'token')
-    expect(document.body.querySelector('.test-pdf-preview')?.textContent).toBe('blob:material-pdf')
+    expect(api.readMaterialAttachmentBlob).toHaveBeenCalledExactlyOnceWith(material.id, 'pdf', 'token', expect.any(AbortSignal))
+    expect(create).toHaveBeenCalledWith(blob)
+    expect(list.get('.material-attachment-preview .test-pdf-preview').text()).toBe('blob:material-pdf')
+    expect(wrapper.findAllComponents({ name: 'ElDialog' }).filter(dialog => dialog.props('modelValue'))).toHaveLength(1)
+    await previewButtons[0]!.trigger('click'); await flushPromises()
+    expect(api.readMaterialAttachmentBlob).toHaveBeenCalledTimes(1)
     expect(api.downloadMaterialAttachment).not.toHaveBeenCalled()
     await list.findAll('button').filter(button => button.text() === '下载')[1]!.trigger('click'); await flushPromises()
     expect(api.downloadMaterialAttachment).toHaveBeenCalledWith(material.id, doc, 'token')
     wrapper.unmount()
     expect(revoke).toHaveBeenCalledWith('blob:material-pdf')
+    create.mockRestore()
   })
 
   it('reports preview failure in Chinese and releases late responses after closing', async () => {
     const file = { id: 'image', materialId: material.id, originalFileName: '产品图.png', kind: 'Document', uploadedBy: 'admin' }
     api.listMaterialAttachments.mockResolvedValue([file])
-    api.materialAttachmentObjectUrl.mockRejectedValueOnce(new Error('附件服务暂不可用，请稍后重试。'))
-    const revoke = vi.spyOn(URL, 'revokeObjectURL')
+    api.readMaterialAttachmentBlob.mockRejectedValueOnce(new Error('Failed to fetch'))
+    const create = vi.spyOn(URL, 'createObjectURL')
     const wrapper = assetPreviewWrapper = mount(StandardLibrary, { attachTo: document.body, props: { token: 'token', canManage: true, canEdit: true }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     await wrapper.get(`button[aria-label="${material.materialCode} · 1 份资料"]`).trigger('click'); await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === '预览')!.trigger('click'); await flushPromises()
-    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('附件服务暂不可用')
-    let finish!: (url: string) => void
-    api.materialAttachmentObjectUrl.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve }))
+    expect(wrapper.get('.material-attachment-preview [role="alert"]').text()).toContain('附件预览加载失败')
+    let finish!: (blob: Blob) => void
+    api.readMaterialAttachmentBlob.mockImplementationOnce(() => new Promise<Blob>(resolve => { finish = resolve }))
     Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '重新加载')!.click(); await flushPromises()
-    const preview = wrapper.findAllComponents({ name: 'ElDialog' }).find(dialog => dialog.props('title') === file.originalFileName)!
-    preview.vm.$emit('close'); await flushPromises()
-    finish('blob:late-image'); await flushPromises()
-    expect(revoke).toHaveBeenCalledWith('blob:late-image')
-    expect(wrapper.find('img[src="blob:late-image"]').exists()).toBe(false)
+    const signal = api.readMaterialAttachmentBlob.mock.calls[1]![3] as AbortSignal
+    await wrapper.get('button[aria-label="关闭预览"]').trigger('click'); await flushPromises()
+    expect(signal.aborted).toBe(true)
+    finish(new Blob(['png'], { type: 'image/png' })); await flushPromises()
+    expect(create).not.toHaveBeenCalled()
+    expect(wrapper.find('.material-attachment-preview').exists()).toBe(false)
+    create.mockRestore()
     wrapper.unmount()
   })
 
@@ -669,6 +739,89 @@ describe('StandardLibrary', () => {
     wrapper.unmount()
   })
 
+
+  it('仅顶级分类可选图标，并按名称匹配默认图标', async () => {
+    const categories = await api.listStandardLibraryCategories.getMockImplementation()!() as StandardLibraryCategory[]
+    const pneumatic = { ...categories.find(category => category.id === 'root')!, id: 'pneumatic', name: '气动标准件', code: 'UTJ-02' }
+    const savedCategories = [...categories.map(category => category.id === 'child' ? { ...category, iconKey: 'cog' } : category), pneumatic]
+    api.listStandardLibraryCategories.mockResolvedValue(savedCategories)
+    api.saveStandardLibraryCategory.mockImplementationOnce(async (input, _token, id) => {
+      const updated = savedCategories.map(category => category.id === id
+        ? { ...category, iconKey: input.iconKey, rowVersion: category.rowVersion + 1 }
+        : category)
+      api.listStandardLibraryCategories.mockResolvedValue(updated)
+      return updated.find(category => category.id === id)
+    })
+    const wrapper = mount(StandardLibrary, {
+      attachTo: document.body,
+      props: { token: 'token', canManage: false, canEdit: false },
+      global: { plugins: [ElementPlus] },
+    })
+    try {
+      await flushPromises()
+      const sidebar = wrapper.get('[aria-label="标准物料分类筛选"]')
+      const categoryLabel = (name: string) => sidebar.findAll('.standard-library__category-label')
+        .find(label => label.text().includes(name))!
+      expect(sidebar.findAll('button').some(button => button.text() === '分类维护')).toBe(false)
+      expect(categoryLabel('内部标准件').find('svg[data-category-icon="tag"]').exists()).toBe(true)
+      expect(categoryLabel('气动标准件').find('svg[data-category-icon="wind"]').exists()).toBe(true)
+      await categoryLabel('内部标准件').trigger('click')
+      await flushPromises()
+      expect(categoryLabel('真空元器件').find('svg[data-category-icon]').exists()).toBe(false)
+
+      await wrapper.setProps({ canManage: true })
+      await sidebar.findAll('button').find(button => button.text() === '分类维护')!.trigger('click')
+      const manager = wrapper.get('.category-manager')
+      const categoryRow = (name: string) => manager.findAll('.category-manager__row').find(row => row.text().includes(name))!
+      const invokeCategoryAction = (name: string, action: string) => categoryRow(name).findAll('button')
+        .find(button => button.text() === action)!.trigger('click')
+      const formItem = (label: string) => wrapper.findAllComponents(ElFormItem).find(item => item.props('label') === label)
+      const save = () => manager.get('.category-manager__editor-actions').findAll('button')
+        .find(button => button.text() === '保存')!.trigger('click')
+      expect(categoryRow('真空元器件').find('svg[data-category-icon]').exists()).toBe(false)
+      await invokeCategoryAction('内部标准件', '编辑')
+      expect(formItem('图标')).toBeDefined()
+      const parentPicker = formItem('上级分类')!.getComponent(ElSelect)
+      parentPicker.vm.$emit('update:modelValue', pneumatic.id)
+      await flushPromises()
+      expect(formItem('图标')).toBeUndefined()
+      parentPicker.vm.$emit('update:modelValue', '')
+      await flushPromises()
+      const picker = formItem('图标')!.getComponent(ElSelect)
+      await picker.get('.el-select__wrapper').trigger('click')
+      await flushPromises()
+      expect(picker.findAllComponents(ElOptionGroup)).toHaveLength(6)
+      const options = picker.findAllComponents(ElOption)
+      expect(new Set(options.map(option => option.props('value')).filter(Boolean)).size).toBeGreaterThanOrEqual(50)
+      await options.find(option => option.props('value') === 'cog' && option.props('label') === '齿轮')!.trigger('click')
+      expect(picker.props('modelValue')).toBe('cog')
+
+      await save()
+      await flushPromises()
+      expect(api.saveStandardLibraryCategory).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: '内部标准件', iconKey: 'cog', expectedRowVersion: 1 }),
+        'token', 'root',
+      )
+      expect(categoryLabel('内部标准件').find('svg[data-category-icon="cog"]').exists()).toBe(true)
+
+      await invokeCategoryAction('真空元器件', '编辑')
+      expect(formItem('图标')).toBeUndefined()
+      await save()
+      await flushPromises()
+      expect(api.saveStandardLibraryCategory).toHaveBeenNthCalledWith(2,
+        expect.objectContaining({ name: '真空元器件', parentId: 'root' }), 'token', 'child')
+      expect(JSON.parse(JSON.stringify(api.saveStandardLibraryCategory.mock.calls[1][0]))).not.toHaveProperty('iconKey')
+
+      await invokeCategoryAction('内部标准件', '添加子级')
+      expect(formItem('图标')).toBeUndefined()
+      await formItem('名称')!.get('input').setValue('新增夹具分类')
+      await save()
+      await flushPromises()
+      expect(api.saveStandardLibraryCategory).toHaveBeenNthCalledWith(3,
+        expect.objectContaining({ name: '新增夹具分类', parentId: 'root' }), 'token', undefined)
+      expect(JSON.parse(JSON.stringify(api.saveStandardLibraryCategory.mock.calls[2][0]))).not.toHaveProperty('iconKey')
+    } finally { wrapper.unmount() }
+  })
   it('filters uncategorized and imports only deduplicated codes with ERP results on the same page', async () => {
     api.importStandardLibraryMaterials.mockResolvedValue({ importedCount: 1, existingCount: 0, failedCount: 1, rows: [{ materialCode: '01020000001', status: 'Imported', name: 'ERP轴承', specification: 'ERP型号', brand: 'ERP品牌', message: '已从ERP导入，归入未分类。' }, { materialCode: 'missing', status: 'Failed', message: 'ERP中未找到该料号，未导入。' }] })
     const wrapper = mount(StandardLibrary, { attachTo: document.body, props: { token: 'token', canManage: true, canEdit: true }, global: { plugins: [ElementPlus] } }); await flushPromises()

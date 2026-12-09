@@ -15,7 +15,6 @@ internal sealed partial class BatchOperationDialog
     private HashSet<string> initialArchivePaths;
     private readonly HashSet<string> archiveModelUpdatePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     internal Func<CadTreeNode, CancellationToken, Task<IReadOnlyList<DocumentVersionDto>>> LoadArchiveVersionsAsync { get; set; }
-    internal bool IncludePairedArchiveChanges { get; set; } = true;
 
     private bool IsArchiveChange(CadTreeNode node) => SelectionStateFor(node) is ArchiveSelectionState.New
         or ArchiveSelectionState.Changed or ArchiveSelectionState.DrawingUpdate or ArchiveSelectionState.PendingSave;
@@ -159,7 +158,7 @@ internal sealed partial class BatchOperationDialog
                         ? initialArchivePaths.Contains(SelectionKey(item.Node))
                         : IsArchiveChange(item.Node)))
                         checkedPaths.Add(SelectionKey(item.Node));
-                if (!selectChangedItems && initialArchivePaths != null && IncludePairedArchiveChanges)
+                if (!selectChangedItems && initialArchivePaths != null)
                 {
                     var requested = eligible.Where(item => initialArchivePaths.Contains(SelectionKey(item.Node))
                         && CanSelectForCheckIn(item.Node, username)).Select(item => item.Node).ToArray();

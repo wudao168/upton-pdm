@@ -1,3 +1,4 @@
+import { readPlmStorage } from '../plmStorage'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElNotification } from 'element-plus'
 import { listProjectActivities } from '../api'
@@ -10,7 +11,7 @@ export function useProjectActivityFeed(token: () => string, scope: () => string,
   let seen = new Set<string>()
   let notification: ReturnType<typeof ElNotification> | undefined
   let timer: ReturnType<typeof setInterval> | undefined
-  const key = () => 'pdm.project-activity.seen:' + scope()
+  const key = () => 'plm.project-activity.seen:' + scope()
   function saveSeen() {
     try { sessionStorage.setItem(key(), JSON.stringify([...seen].slice(-500))) } catch { /* 存储受限仍可轮播 */ }
   }
@@ -47,7 +48,7 @@ export function useProjectActivityFeed(token: () => string, scope: () => string,
   watch([token, scope], () => {
     generation++; controller?.abort(); notification?.close()
     items.value = []; initial = true; busy = false; seen = new Set()
-    try { seen = new Set(JSON.parse(sessionStorage.getItem(key()) || '[]')) } catch { /* 忽略旧缓存 */ }
+    try { seen = new Set(JSON.parse(readPlmStorage(sessionStorage, key()) || '[]')) } catch { /* 忽略旧缓存 */ }
     void refresh()
   }, { immediate: true })
   function visible() { if (!document.hidden) void refresh() }

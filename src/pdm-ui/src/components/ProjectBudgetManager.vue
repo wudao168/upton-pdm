@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import DepartmentName from './DepartmentName.vue'
 import { computed, ref, watch } from 'vue'
 import { RotateCw as RefreshCw, Save } from '@lucide/vue'
 import { getProjectBudget, saveProjectBudget, getBudgetAssessments } from '../api'
@@ -37,23 +36,44 @@ function settlementUpdated(result: ProjectBudget) {
   notesAdded(result)
 }
 function notesAdded(result: ProjectBudget) {
-  if (budget.value && props.project.id === result.projectId) budget.value = { ...budget.value, notes: result.notes, rowVersion: result.rowVersion, updatedBy: result.updatedBy, updatedAt: result.updatedAt }
+  if (budget.value && props.project.id === result.projectId) budget.value = { ...budget.value, notes: result.notes, canAddNote: result.canAddNote, rowVersion: result.rowVersion, updatedBy: result.updatedBy, updatedAt: result.updatedAt }
   const sheet = assessments.value.sheets.find(sheet => sheet.projectId === result.projectId)
-  if (sheet) { sheet.rowVersion = result.rowVersion; sheet.notes = result.notes?.filter(note => note.category === 'Assessment') ?? [] }
+  if (sheet) { sheet.rowVersion = result.rowVersion; sheet.canAddNote = result.canAddNote; sheet.notes = result.notes?.filter(note => note.category === 'Assessment') ?? [] }
 }
 let loadSequence = 0
-const rows = computed(() => draft.value.map(input => {
-  const orders = budget.value?.orders.filter(order => orderCategories.value[order.key] === input.category) ?? []
-  const amount = orders.length && orders.every(order => order.amount != null) ? orders.reduce((sum, order) => sum + order.amount!, 0) : null
-  return calculateBudgetRow(input, amount, orders.some(order => order.amount == null))
-}))
-const groups = computed(() => [
-  { title: '物料成本', labor: false, rows: rows.value.filter(row => !budgetCategories.find(category => category.key === row.input.category)?.labor) },
-  { title: '人工成本', labor: true, rows: rows.value.filter(row => budgetCategories.find(category => category.key === row.input.category)?.labor) },
-])
+const rows = computed(() => {
+  const originalAmounts = new Map(budget.value?.rows.map(row => [row.input.category, row.originalBudgetAmount]))
+  return draft.value.map(input => {
+    const orders = budget.value?.orders.filter(order => orderCategories.value[order.key] === input.category) ?? []
+    const amount = orders.length && orders.every(order => order.amount != null) ? orders.reduce((sum, order) => sum + order.amount!, 0) : null
+    return { ...calculateBudgetRow(input, amount, orders.some(order => order.amount == null)), originalBudgetAmount: originalAmounts.get(input.category) ?? null }
+  })
+})
+const groups = computed(() => {
+  const view = budget.value
+  const legacyBudgetEdit = view?.canEditBudget ?? view?.canEdit ?? false
+  const legacyActualEdit = view?.canEditActual ?? view?.canEdit ?? false
+  return [
+    {
+      title: '物料成本', labor: false, budgetLabel: '预算金额', actualLabel: '实际金额',
+      canEditBudgetAmount: view?.canEditMaterialBudgetAmount ?? legacyBudgetEdit,
+      canEditActualAmount: view?.canEditMaterialActualAmount ?? legacyActualEdit,
+      rows: rows.value.filter(row => !budgetCategories.find(category => category.key === row.input.category)?.labor)
+    },
+    {
+      title: '人工成本', labor: true, budgetLabel: '预算工时费用', actualLabel: '实际工时费用',
+      canEditBudgetAmount: view?.canEditLaborBudgetAmount ?? legacyBudgetEdit,
+      canEditActualAmount: view?.canEditLaborActualAmount ?? legacyActualEdit,
+      rows: rows.value.filter(row => budgetCategories.find(category => category.key === row.input.category)?.labor)
+    }
+  ]
+})
 const total = (values: Array<number | null>) => values.some(value => value != null) ? values.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null
 const remaining = (row: { budgetAmount: number | null; actualAmount: number | null }) => row.budgetAmount == null || row.actualAmount == null ? null : Math.round((row.budgetAmount - row.actualAmount) * 100) / 100
 const groupTotals = (items: typeof rows.value) => ({ budgetAmount: total(items.map(row => row.budgetAmount)), actualAmount: total(items.map(row => row.actualAmount)), remaining: total(items.map(remaining)), assessmentAmount: total(items.map(row => assessments.value.amounts[row.input.category] ?? null)) })
+const canViewOriginalBudget = computed(() => budget.value?.canViewOriginalBudget === true)
+const costTableMinWidth = computed(() => canViewOriginalBudget.value ? 800 : undefined)
+const costColumnWidths = computed(() => canViewOriginalBudget.value ? [12, 13, 14, 12, 14, 13, 8, 14] : [13, 15, 15, 15, 15, 9, 18])
 const usageAlert = (row: { budgetAmount: number | null; actualAmount: number | null }) => row.budgetAmount == null || row.actualAmount == null ? 'Incomplete'
   : row.actualAmount > row.budgetAmount ? 'Overrun' : row.budgetAmount > 0 && row.actualAmount >= row.budgetAmount * .9 ? 'Warning' : 'Normal'
 const ratio = (amount: number | null, base: number | null) => amount == null || base == null || base <= 0 ? '—' : `${(amount / base * 100).toFixed(1)}%`
@@ -70,8 +90,7 @@ const cards = computed(() => {
 const changed = computed(() => !!budget.value && (JSON.stringify(draft.value) !== JSON.stringify(budget.value.rows.map(row => row.input))
   || budget.value.orders.some(order => orderCategories.value[order.key] !== order.category)))
 const editable = computed(() => !!budget.value?.canEdit && !loading.value && !saving.value)
-const budgetEditable = computed(() => editable.value && (budget.value?.canEditBudget ?? budget.value?.canEdit))
-const actualEditable = computed(() => editable.value && (budget.value?.canEditActual ?? budget.value?.canEdit))
+const canEditOrderCategories = computed(() => editable.value && (budget.value?.canEditBudget ?? budget.value?.canEdit))
 const name = (category: string) => budgetCategories.find(item => item.key === category)?.name ?? category
 const money = (value: number | null) => value == null ? '—' : `¥ ${value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const alertName = (value: string) => ({ Overrun: '超预算', Warning: '接近预算', Incomplete: '待完善', Normal: '正常' }[value] ?? value)
@@ -139,7 +158,7 @@ watch([canViewExpenses, canViewBonus], ([expenses, bonus]) => {
     </nav>
     <ProjectBonusManager v-if="subTab === 'bonus'" :key="project.id" :project-id="project.id" :token="token" @dirty="bonusDirty = $event" />
     <ExpenseRequests v-if="subTab === 'expenses'" :key="project.id" :project-id="project.id" :token="token" @dirty="expenseDirty = $event" />
-    <BudgetNotesDialog v-if="budget" :model-value="noteCategory !== null" :project-id="project.id" :category="noteCategory ?? ''" :title="`${noteCategory ? name(noteCategory) : ''}备注`" :notes="budget.notes ?? []" :row-version="budget.rowVersion" :token="token" :busy="saving" @update:model-value="value => { if (!value) noteCategory = null }" @added="notesAdded" @saving="noteSaving = $event" />
+    <BudgetNotesDialog v-if="budget" :model-value="noteCategory !== null" :project-id="project.id" :category="noteCategory ?? ''" :title="`${noteCategory ? name(noteCategory) : ''}备注`" :notes="budget.notes ?? []" :row-version="budget.rowVersion" :can-add-note="budget.canAddNote" :token="token" :busy="saving" @update:model-value="value => { if (!value) noteCategory = null }" @added="notesAdded" @saving="noteSaving = $event" />
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <template v-if="budget">
       <p v-if="budget.isDepartmentScoped" class="pdm-inline-info">仅显示明确归属本部门的预算和实际金额，合计仅包含本部门数据。</p>
@@ -148,7 +167,11 @@ watch([canViewExpenses, canViewBonus], ([expenses, bonus]) => {
       <div v-if="subTab === 'summary'" class="pdm-budget__summary">
       <div class="pdm-budget__cards" :class="{ 'is-settlement-hidden': !budget.canViewSettlement }">
         <BudgetSettlementCards :budget="budget" :token="token" :busy="saving || noteSaving" @updated="settlementUpdated" @saving="settlementSaving = $event" />
-        <article v-for="card in cards" :key="card.title" :class="{ 'is-overrun': card.warning }"><div class="pdm-budget__card-header"><div class="pdm-budget__card-heading"><span :title="card.title">{{ card.title }}</span></div><span class="pdm-budget__card-caption"><template v-if="card.value != null"><span v-if="card.title !== '预算金额'" class="pdm-budget__currency">人民币</span>{{ uppercaseMoney(card.value).slice(3) }}</template><template v-else>—</template></span></div><div class="pdm-budget__card-value"><strong>{{ money(card.value) }}</strong><strong v-if="card.proportion !== null" class="pdm-budget__ratio" :data-status="card.status">{{ card.proportion }}</strong></div></article>
+        <article v-for="card in cards" :key="card.title" :class="{ 'is-overrun': card.warning }">
+          <div class="pdm-budget__card-heading"><span :title="card.title">{{ card.title }}</span></div>
+          <div class="pdm-budget__card-value"><strong>{{ money(card.value) }}</strong><strong v-if="card.proportion !== null" class="pdm-budget__ratio" :data-status="card.status">{{ card.proportion }}</strong></div>
+          <span class="pdm-budget__card-caption"><template v-if="card.value != null"><span v-if="card.title !== '预算金额'" class="pdm-budget__currency">人民币</span>{{ uppercaseMoney(card.value).slice(3) }}</template><template v-else>—</template></span>
+        </article>
       </div>
       <section class="pdm-panel pdm-budget__section pdm-budget__costs">
         <div v-for="(group, index) in groups" :key="group.title" class="pdm-budget__group">
@@ -157,24 +180,31 @@ watch([canViewExpenses, canViewBonus], ([expenses, bonus]) => {
           <button v-if="budget?.canEdit" type="button" class="pdm-primary-action" :disabled="saving || noteSaving || settlementSaving || loading || !changed" @click="save"><Save :size="14" />{{ saving ? '保存中…' : '保存预算' }}</button>
         </div></header>
         <div class="pdm-budget__scroll">
-          <table>
-            <colgroup><col style="width: 13%" /><col v-if="budgetEditable" style="width: 140px" /><col style="width: 15%" /><col style="width: 15%" /><col style="width: 15%" /><col style="width: 15%" /><col style="width: 9%" /><col style="width: 18%" /></colgroup>
+          <table :data-pdm-min-width="costTableMinWidth" :style="{ minWidth: costTableMinWidth ? `${costTableMinWidth}px` : undefined }">
+            <colgroup><col v-for="(width, index) in costColumnWidths" :key="index" :style="{ width: `${width}%` }" /></colgroup>
             <thead>
-              <tr><th>费用分类</th><th v-if="budgetEditable">归属部门</th><th class="budget-plan">{{ group.labor ? '预算工时费用' : '预算金额' }}</th><th>评估金额</th><th class="budget-actual">{{ group.labor ? '实际工时费用' : '实际金额' }}</th><th>{{ group.labor ? '剩余工时费用' : '剩余预算' }}</th><th>预警</th><th>备注</th></tr>
+              <tr>
+                <th>费用分类</th>
+                <th v-if="canViewOriginalBudget" class="pdm-budget__original-amount"
+                  :title="budget.originalBudgetSourceProjectCode ? `主项目 ${budget.originalBudgetSourceProjectCode} 的立项申请金额，未分摊至子项目` : '立项申请中填入的原始金额'">
+                  {{ budget.originalBudgetSourceProjectCode ? '主项目立项金额' : '立项申请金额' }}
+                </th>
+                <th class="budget-plan">{{ group.budgetLabel }}</th><th>评估金额</th><th class="budget-actual">{{ group.actualLabel }}</th><th>{{ group.labor ? '剩余工时费用' : '剩余预算' }}</th><th>预警</th><th>备注</th>
+              </tr>
             </thead>
             <tbody>
               <tr v-for="row in group.rows" :key="row.input.category">
                 <th>{{ name(row.input.category) }}</th>
-                <td v-if="budgetEditable"><el-select v-model="row.input.departmentId" clearable placeholder="未归属，不向部门开放" :aria-label="`${name(row.input.category)}归属部门`"><template #label="{ label }"><DepartmentName :name="label" /></template><el-option v-for="department in budget.departments ?? []" :key="department.id" :value="department.id" :label="department.name"><DepartmentName :name="department.name" /></el-option></el-select></td>
-                <td class="budget-plan"><span v-if="budget.canViewBudget === false">无权查看</span><el-input-number v-else v-model="row.input.budgetAmount" :controls="false" :min="0" :max="1000000000" :precision="2" :disabled="!budgetEditable" aria-label="预算金额" /></td>
+                <td v-if="canViewOriginalBudget" class="pdm-budget__original-amount">{{ money(row.originalBudgetAmount) }}</td>
+                <td class="budget-plan"><span v-if="budget.canViewBudget === false && !group.canEditBudgetAmount">无权查看</span><el-input-number v-else v-model="row.input.budgetAmount" :controls="false" :min="0" :max="1000000000" :precision="2" :disabled="!editable || !group.canEditBudgetAmount" :aria-label="group.budgetLabel" /></td>
                 <td>{{ ['RiskReserve', 'Logistics', 'Other'].includes(row.input.category) ? '—' : money(assessments.amounts[row.input.category] ?? null) }}</td>
-                <td class="budget-actual"><span v-if="budget.canViewActual === false">无权查看</span><el-input-number v-else v-model="row.input.actualAmount" :controls="false" :min="0" :max="1000000000" :precision="2" :disabled="!actualEditable" aria-label="实际金额" /></td>
+                <td class="budget-actual"><span v-if="budget.canViewActual === false && !group.canEditActualAmount">无权查看</span><el-input-number v-else v-model="row.input.actualAmount" :controls="false" :min="0" :max="1000000000" :precision="2" :disabled="!editable || !group.canEditActualAmount" :aria-label="group.actualLabel" /></td>
                 <td :class="{ 'is-overrun': (remaining(row) ?? 0) < 0 }">{{ money(remaining(row)) }}</td>
                 <td><span class="pdm-budget__alert" :data-status="usageAlert(row)">{{ alertName(usageAlert(row)) }}</span></td>
-                <td><button type="button" class="pdm-budget__note-preview" :title="latestNote(row.input.category) || '添加备注'" :disabled="saving || noteSaving" :aria-label="`${name(row.input.category)}备注`" @click="openNotes(row.input.category)">{{ latestNote(row.input.category) || '添加备注' }}</button></td>
+                <td><button v-if="budget.canAddNote || latestNote(row.input.category)" type="button" class="pdm-budget__note-preview" :title="latestNote(row.input.category) || '添加备注'" :disabled="saving || noteSaving" :aria-label="`${name(row.input.category)}备注`" @click="openNotes(row.input.category)">{{ latestNote(row.input.category) || '添加备注' }}</button><span v-else>—</span></td>
               </tr>
             </tbody>
-            <tfoot><tr><th>合计</th><td v-if="budgetEditable">—</td><td>{{ money(groupTotals(group.rows).budgetAmount) }}</td><td>{{ money(groupTotals(group.rows).assessmentAmount) }}</td><td>{{ money(groupTotals(group.rows).actualAmount) }}</td><td :class="{ 'is-overrun': (groupTotals(group.rows).remaining ?? 0) < 0 }">{{ money(groupTotals(group.rows).remaining) }}</td><td><span class="pdm-budget__alert" :data-status="usageAlert(groupTotals(group.rows))">{{ alertName(usageAlert(groupTotals(group.rows))) }}</span></td><td>—</td></tr></tfoot>
+            <tfoot><tr><th>合计</th><td v-if="canViewOriginalBudget" class="pdm-budget__original-amount">{{ money(total(group.rows.map(row => row.originalBudgetAmount))) }}</td><td>{{ money(groupTotals(group.rows).budgetAmount) }}</td><td>{{ money(groupTotals(group.rows).assessmentAmount) }}</td><td>{{ money(groupTotals(group.rows).actualAmount) }}</td><td :class="{ 'is-overrun': (groupTotals(group.rows).remaining ?? 0) < 0 }">{{ money(groupTotals(group.rows).remaining) }}</td><td><span class="pdm-budget__alert" :data-status="usageAlert(groupTotals(group.rows))">{{ alertName(usageAlert(groupTotals(group.rows))) }}</span></td><td>—</td></tr></tfoot>
           </table>
         </div>
         </div>
@@ -182,7 +212,7 @@ watch([canViewExpenses, canViewBonus], ([expenses, bonus]) => {
       <section v-if="budget.orders.length" class="pdm-panel pdm-budget__section">
         <header><h3>采购订单引用</h3></header>
         <div class="pdm-budget__scroll"><table><thead><tr><th>采购订单</th><th>行号</th><th>料号</th><th>名称</th><th>未税金额</th><th>费用分类</th></tr></thead><tbody>
-          <tr v-for="order in budget.orders" :key="order.key"><td>{{ order.documentNumber }}</td><td>{{ order.lineNumber }}</td><td>{{ order.materialCode }}</td><td>{{ order.itemName }}</td><td>{{ money(order.amount) }}</td><td><el-select popper-class="pdm-budget-select-popper" v-model="orderCategories[order.key]" :disabled="!budgetEditable" aria-label="订单费用分类"><el-option v-for="category in budgetCategories.filter(item => ['Standard', 'Nonstandard', 'Equipment'].includes(item.key))" :key="category.key" :value="category.key" :label="category.name" /></el-select></td></tr>
+          <tr v-for="order in budget.orders" :key="order.key"><td>{{ order.documentNumber }}</td><td>{{ order.lineNumber }}</td><td>{{ order.materialCode }}</td><td>{{ order.itemName }}</td><td>{{ money(order.amount) }}</td><td><el-select popper-class="pdm-budget-select-popper" v-model="orderCategories[order.key]" :disabled="!canEditOrderCategories" aria-label="订单费用分类"><el-option v-for="category in budgetCategories.filter(item => ['Standard', 'Nonstandard', 'Equipment'].includes(item.key))" :key="category.key" :value="category.key" :label="category.name" /></el-select></td></tr>
         </tbody></table></div>
       </section>
       </div>

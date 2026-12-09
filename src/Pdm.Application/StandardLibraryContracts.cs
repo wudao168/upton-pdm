@@ -22,7 +22,10 @@ public sealed record SaveStandardLibraryCategoryCommand(
     int SortOrder,
     bool IsActive,
     long? ExpectedRowVersion = null,
-    string? Code = null);
+    string? Code = null)
+{
+    public string? IconKey { get; init; }
+}
 
 public sealed record AddStandardLibraryMaterialsCommand(
     IReadOnlyList<Guid> CategoryIds,

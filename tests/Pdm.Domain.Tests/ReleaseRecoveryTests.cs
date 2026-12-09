@@ -73,21 +73,33 @@ public sealed partial class ReleaseRecoveryTests
         var mechanical = await f.Repository.SaveOrganizationUnitAsync(new(null, company, division.Id, "PREVIEW-M", "机械组", OrganizationUnitKind.Department, true, 0), default);
         var assistants = await f.Repository.SaveOrganizationUnitAsync(new(null, company, division.Id, "PREVIEW-A", "技术助理组", OrganizationUnitKind.Department, true, 1), default);
         var other = await f.Repository.SaveOrganizationUnitAsync(new(null, company, null, "PREVIEW-T2", "其他事业部", OrganizationUnitKind.BusinessDivision, true, 1), default);
-        var names = new[] { "submitter", "assigned-reviewer", "actual-reviewer", "assistant", "mixed-admin", "other-assistant", "foreign-reviewer", "inactive-reviewer", "system-admin" };
+        var names = new[] { "submitter", "assigned-reviewer", "actual-reviewer", "assistant", "mixed-admin", "other-assistant",
+            "other-project-assistant", "foreign-reviewer", "inactive-reviewer", "system-admin" };
         foreach (var name in names)
         {
-            var roles = name == "mixed-admin" ? new[] { "developer", "TechnicalAssistant" }
+            var roles = name is "mixed-admin" or "other-assistant" ? new[] { "developer", "TechnicalAssistant" }
                 : name.Contains("assistant") ? new[] { "TechnicalAssistant" }
                 : name == "system-admin" ? new[] { "Administrator" } : new[] { "Engineer" };
             await f.Repository.CreateUserAsync(new(Guid.NewGuid(), name, name, "unused", UserRole.Engineer, name != "inactive-reviewer",
                 RoleCode: roles[0], CompanyId: name == "foreign-reviewer" ? Guid.NewGuid() : company, RoleCodes: roles), default);
         }
         await f.Repository.SetOrganizationMembershipsAsync("submitter", [mechanical.Id], mechanical.Id, default);
-        foreach (var name in new[] { "assistant", "mixed-admin" })
+        foreach (var name in new[] { "assistant", "mixed-admin", "other-project-assistant" })
             await f.Repository.SetOrganizationMembershipsAsync(name, [assistants.Id], assistants.Id, default);
         await f.Repository.SetOrganizationMembershipsAsync("other-assistant", [other.Id], other.Id, default);
         var projects = (ConcurrentDictionary<Guid, Project>)typeof(InMemoryPdmRepository).GetField("projects", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Repository)!;
         f.Project = projects[f.Project.Id] = f.Project with { OrganizationId = company, PrimaryProjectManager = "submitter" };
+        var otherProject = f.Project with { Id = Guid.NewGuid(), Code = "QA-PREVIEW-SCOPE" };
+        projects[otherProject.Id] = otherProject;
+        var settings = await f.Repository.GetAuthorizationSettingsAsync(default);
+        var grant = new AuthorizationTemplate("qa-preview-release", "测试其他项目的转图权限", "", [new(PermissionCodes.ReleaseManage, ["company"])], ProjectAssignable: true);
+        await f.Repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [.. settings.Templates, grant],
+            Assignments = [.. settings.Assignments, new(Guid.NewGuid(), "other-project-assistant", grant.Key, company, "project", otherProject.Id)]
+        }, settings.Revision, default);
+        Assert.True(await AuthorizationPolicy.CanAsync(f.Repository, otherProject.Id, "other-project-assistant", PermissionCodes.ReleaseManage, default));
+        Assert.False(await AuthorizationPolicy.CanAsync(f.Repository, f.Project.Id, "other-project-assistant", PermissionCodes.ReleaseManage, default));
         ApprovalTask Task(string assigned, string? actual, int order) => new(Guid.NewGuid(), f.Package.Id, ApprovalStage.MechanicalEngineer,
             assigned, actual, ApprovalDecision.Approved, null, DateTimeOffset.UtcNow) { StepOrder = order };
         var package = f.Package with { PreviewState = ReleasePreviewState.Failed, PreviewAttempts = 5, PreviewError = "转换程序无法启动",
@@ -106,9 +118,15 @@ public sealed partial class ReleaseRecoveryTests
         }
         await f.Service.ReconcileDeliveryAsync(package.Id, default);
         Assert.Single(await f.Repository.ListUserNotificationsAsync("mixed-admin", 100, default));
-        foreach (var name in new[] { "assistant", "assigned-reviewer", "actual-reviewer", "other-assistant", "foreign-reviewer", "inactive-reviewer", "system-admin" })
+        foreach (var name in new[] { "assistant", "assigned-reviewer", "actual-reviewer", "other-assistant", "other-project-assistant", "foreign-reviewer", "inactive-reviewer", "system-admin" })
             Assert.Empty(await f.Repository.ListUserNotificationsAsync(name, 100, default));
         Assert.Equal(0, f.Converter.Calls);
+
+        await f.Repository.UpdateUserAsync("mixed-admin", "mixed-admin", UserRole.Engineer, "TechnicalAssistant", ["TechnicalAssistant"], true, default);
+        await f.Repository.MarkReleasePreviewStateAsync(package.Id, ReleasePreviewState.Failed, "权限收回后出现的新错误", 5, DateTimeOffset.UtcNow, default);
+        await f.Service.ReconcileDeliveryAsync(package.Id, default);
+        Assert.DoesNotContain("权限收回后出现的新错误", Assert.Single(await f.Repository.ListUserNotificationsAsync("mixed-admin", 100, default)).Content);
+
         package = await f.Repository.MarkReleasePreviewStateAsync(package.Id, ReleasePreviewState.Pending, null, 0, DateTimeOffset.UtcNow, default);
         Assert.True(await f.Service.ProcessAsync(package, default));
         var recovered = await f.Repository.ListUserNotificationsAsync("mixed-admin", 100, default);

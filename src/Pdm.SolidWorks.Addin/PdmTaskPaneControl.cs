@@ -16,7 +16,13 @@ internal sealed class PdmTaskPaneControl : UserControl
 {
     private readonly TaskPaneSynchronizationContext uiContext;
     private const int StructureSelectionColumnWidth = 28;
-    private const int StructureVersionColumnWidth = 105;
+    private const int StructureHeaderHeight = 23;
+    private const int StructureDefaultVersionWidth = 110;
+    private const int StructureDefaultStatusWidth = 106;
+    private const int StructureMinimumVersionWidth = 96;
+    private const int StructureMinimumStatusWidth = 94;
+    private const int StructureMinimumNameDragWidth = 64;
+    private const int StructureMaximumColumnWidth = 4000;
     private const int TaskPaneSideInset = 1;
     private const int TabContentTopInset = 8;
     private const int StructureTreeLeftPadding = 4;
@@ -24,12 +30,16 @@ internal sealed class PdmTaskPaneControl : UserControl
     private const int StructureExpanderSize = 9;
     private static readonly string StructureColumnSettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPLM", "solidworks-design-tree-columns.json");
-    private int structureNameWidth;
-    private int structureVersionWidth;
+    private int structureVersionWidth = StructureDefaultVersionWidth;
+    private int structureStatusWidth = StructureDefaultStatusWidth;
     private int draggingStructureDivider;
+    private int structureDividerGrabOffset;
+    private bool structureColumnWidthsChanged;
     private static readonly Color InputBorderColor = Color.FromArgb(122, 122, 122);
+    private static readonly Color StructureHeaderBackground = Color.FromArgb(242, 244, 247);
     private static readonly Color CheckoutAvailableColor = Color.FromArgb(36, 170, 168);
     private static readonly Color DiscardCheckoutAvailableColor = Color.FromArgb(230, 126, 34);
+    internal static readonly Color AuthenticatedUserAccentColor = Color.FromArgb(16, 185, 129);
     private static readonly Color SubmitAvailableColor = Color.FromArgb(21, 126, 77);
     private static readonly Color SecondaryActionAvailableColor = Color.FromArgb(72, 84, 99);
     private static readonly Color DisabledActionBackgroundColor = Color.FromArgb(224, 228, 233);
@@ -50,6 +60,16 @@ internal sealed class PdmTaskPaneControl : UserControl
     private readonly LinkLabel treeHealth = new LinkLabel();
     private readonly TreeView structureTree = new StructureTreeView();
     private readonly Panel structureTreeSurface = new Panel();
+    private readonly CheckBox structureSelectAll = new CheckBox
+    {
+        AutoCheck = false,
+        ThreeState = true,
+        CheckAlign = ContentAlignment.MiddleCenter,
+        BackColor = StructureHeaderBackground,
+        Size = new Size(StructureSelectionColumnWidth, StructureHeaderHeight - 1),
+        AccessibleName = "全选设计树图档",
+        Enabled = false
+    };
     private readonly Label checkoutReminder = new Label();
     private readonly Button loginButton = new Button();
     private readonly Button openClientButton = new Button();
@@ -254,6 +274,11 @@ internal sealed class PdmTaskPaneControl : UserControl
     public event EventHandler<VersionComparisonEventArgs> CompareVersionsRequested;
     public event EventHandler<ControlledOpenEventArgs> ControlledOpenRequested;
     public event EventHandler<ProjectBrowseEventArgs> ProjectBrowseRequested;
+    internal event EventHandler WorkspaceProjectBrowserOpened;
+
+    internal bool IsWorkspaceProjectBrowserOpen => projectDocuments.IsProjectBrowserOpen;
+    internal void SetWorkspaceProjectStatusNotice(string notice) =>
+        RunOnUiThread(() => projectDocuments.SetProjectStatusNotice(notice));
     public event EventHandler<CadTreeNodeEventArgs> WhereUsedRequested;
     public event EventHandler<CadTreeNodeEventArgs> RequestReleaseRequested;
     public event EventHandler<CadTreeNodeEventArgs> WithdrawApprovalRequested;
@@ -531,7 +556,11 @@ internal sealed class PdmTaskPaneControl : UserControl
     private string DisplayUserName(string username)
         => PersonDisplayName.Resolve(userDisplayNames, username);
 
-    public void SetProjects(IReadOnlyList<ProjectDto> projects)
+    public void SetProjects(IReadOnlyList<ProjectDto> projects) => SetProjectsCore(projects, resetWorkspace: true);
+
+    internal void UpdateProjects(IReadOnlyList<ProjectDto> projects) => SetProjectsCore(projects, resetWorkspace: false);
+
+    private void SetProjectsCore(IReadOnlyList<ProjectDto> projects, bool resetWorkspace)
     {
         RunOnUiThread(() =>
         {
@@ -540,7 +569,8 @@ internal sealed class PdmTaskPaneControl : UserControl
             {
                 selectedProjectId = null;
             }
-            projectDocuments.SetProjects(availableProjects);
+            if (resetWorkspace) projectDocuments.SetProjects(availableProjects);
+            else projectDocuments.UpdateProjects(availableProjects);
             UpdateCurrentProjectDisplay();
         });
     }
@@ -874,6 +904,7 @@ internal sealed class PdmTaskPaneControl : UserControl
             ControlledOpenRequested?.Invoke(this, args);
         };
         projectDocuments.ProjectSelected += (_, args) => ProjectBrowseRequested?.Invoke(this, args);
+        projectDocuments.ProjectBrowserOpened += (_, args) => WorkspaceProjectBrowserOpened?.Invoke(this, args);
         projectTab.Controls.Add(projectDocuments);
         tabs.TabPages.Add(projectTab);
         versionsTab = BuildVersionsTab();
@@ -1079,23 +1110,22 @@ internal sealed class PdmTaskPaneControl : UserControl
                 return;
             }
 
-            SynchronizeCheckedDocument(node, eventArgs.Node.Checked);
-            UpdateSelected(SelectedNode);
+            ChangeStructureSelection(node, eventArgs.Node.Checked);
         };
         structureTreeSurface.Dock = DockStyle.Fill;
         structureTreeSurface.BorderStyle = BorderStyle.FixedSingle;
         structureTreeSurface.BackColor = Color.White;
-        structureTreeSurface.Padding = new Padding(0, 23, 0, 0);
+        structureTreeSurface.Padding = new Padding(0, StructureHeaderHeight, 0, 0);
         structureTreeSurface.Paint += DrawStructureHeader;
         structureTreeSurface.MouseDown += OnStructureHeaderMouseDown;
         structureTreeSurface.MouseMove += OnStructureHeaderMouseMove;
-        structureTreeSurface.MouseUp += (_, args) =>
+        structureTreeSurface.MouseUp += (sender, args) =>
         {
             if (args.Button != MouseButtons.Left || draggingStructureDivider == 0) return;
             UpdateStructureColumnWidths(args.X);
             draggingStructureDivider = 0;
             structureTreeSurface.Capture = false;
-            structureTreeSurface.Cursor = StructureHeaderDividerAt(args.Location) != 0 ? Cursors.VSplit : Cursors.Default;
+            structureTreeSurface.Cursor = StructureHeaderDividerAt(args.Location, out _) != 0 ? Cursors.VSplit : Cursors.Default;
             SaveStructureColumnWidths();
         };
         structureTreeSurface.MouseCaptureChanged += (_, _) =>
@@ -1116,6 +1146,9 @@ internal sealed class PdmTaskPaneControl : UserControl
             structureTree.Invalidate();
         };
         structureTreeSurface.Controls.Add(structureTree);
+        structureTreeSurface.Controls.Add(structureSelectAll);
+        structureSelectAll.Click += (_, _) => ToggleStructureSelectAll();
+        actionToolTip.SetToolTip(structureSelectAll, "勾选或清除当前设计树中的可选图档");
         BuildStructureContextMenu();
         structureTree.AfterSelect += (_, eventArgs) =>
         {
@@ -1123,10 +1156,10 @@ internal sealed class PdmTaskPaneControl : UserControl
             UpdateSelected(node);
             if (eventArgs.Action != TreeViewAction.ByMouse) NotifyStructureSelection(node);
         };
-        structureTree.MouseDown += (_, eventArgs) =>
+        structureTree.MouseDown += (sender, eventArgs) =>
         {
             var rowNode = GetStructureNodeAtRow(eventArgs.Y);
-            GetStructureColumns(structureTree.ClientSize.Width, out var nameDividerX, out var versionDividerX);
+            GetStructureColumns(structureTree.ClientSize.Width, out var nameDividerX, out _, out _);
             if (eventArgs.Button == MouseButtons.Left && eventArgs.X < StructureSelectionColumnWidth)
             {
                 if (rowNode?.Tag is CadTreeNode model && CanSelectForBatchAction(model))
@@ -1225,21 +1258,27 @@ internal sealed class PdmTaskPaneControl : UserControl
         var contentWidth = structureTree.ClientSize.Width > 0
             ? structureTree.ClientSize.Width
             : structureTreeSurface.ClientSize.Width;
-        GetStructureColumns(contentWidth, out var nameDividerX, out var versionDividerX);
-        using (var background = new SolidBrush(Color.FromArgb(242, 244, 247)))
+        GetStructureColumns(contentWidth, out var nameDividerX, out var versionDividerX, out var rightX);
+        using (var background = new SolidBrush(StructureHeaderBackground))
         using (var border = new Pen(Color.FromArgb(205, 210, 217)))
         {
-            eventArgs.Graphics.FillRectangle(background, 0, 0, structureTreeSurface.ClientSize.Width, 23);
-            eventArgs.Graphics.DrawLine(border, 0, 22, structureTreeSurface.ClientSize.Width, 22);
+            eventArgs.Graphics.FillRectangle(background, 0, 0, structureTreeSurface.ClientSize.Width, StructureHeaderHeight);
+            eventArgs.Graphics.DrawLine(border, 0, StructureHeaderHeight - 1, structureTreeSurface.ClientSize.Width, StructureHeaderHeight - 1);
             eventArgs.Graphics.DrawLine(border, StructureSelectionColumnWidth, 0, StructureSelectionColumnWidth, structureTreeSurface.ClientSize.Height);
             eventArgs.Graphics.DrawLine(border, nameDividerX, 0, nameDividerX, structureTreeSurface.ClientSize.Height);
             eventArgs.Graphics.DrawLine(border, versionDividerX, 0, versionDividerX, structureTreeSurface.ClientSize.Height);
         }
 
-        TextRenderer.DrawText(eventArgs.Graphics, "选", Font, new Rectangle(0, 0, StructureSelectionColumnWidth, 22), Color.FromArgb(70, 82, 96), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsTranslateTransform);
-        TextRenderer.DrawText(eventArgs.Graphics, "名称", Font, new Rectangle(StructureSelectionColumnWidth + 5, 0, Math.Max(0, nameDividerX - StructureSelectionColumnWidth - 9), 22), Color.FromArgb(70, 82, 96), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsTranslateTransform);
-        TextRenderer.DrawText(eventArgs.Graphics, "图纸 / 发布", Font, new Rectangle(nameDividerX + 5, 0, Math.Max(0, versionDividerX - nameDividerX - 9), 22), Color.FromArgb(70, 82, 96), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsTranslateTransform);
-        TextRenderer.DrawText(eventArgs.Graphics, "状态", Font, new Rectangle(versionDividerX + 5, 0, Math.Max(0, contentWidth - versionDividerX - 9), 22), Color.FromArgb(70, 82, 96), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsTranslateTransform);
+        var headerColor = Color.FromArgb(70, 82, 96);
+        var textFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
+            | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform;
+        var nameWidth = nameDividerX - StructureSelectionColumnWidth - 9;
+        if (nameWidth > 0)
+        {
+            TextRenderer.DrawText(eventArgs.Graphics, "名称", Font, new Rectangle(StructureSelectionColumnWidth + 5, 0, nameWidth, 22), headerColor, textFlags);
+        }
+        TextRenderer.DrawText(eventArgs.Graphics, "图纸 / 发布", Font, new Rectangle(nameDividerX + 5, 0, versionDividerX - nameDividerX - 9, 22), headerColor, textFlags);
+        TextRenderer.DrawText(eventArgs.Graphics, "状态", Font, new Rectangle(versionDividerX + 5, 0, rightX - versionDividerX - 9, 22), headerColor, textFlags);
         eventArgs.Graphics.Restore(graphicsState);
     }
 
@@ -1252,7 +1291,7 @@ internal sealed class PdmTaskPaneControl : UserControl
             || !eventArgs.Graphics.IsVisible(rowBounds)) return;
 
         var model = eventArgs.Node.Tag as CadTreeNode;
-        GetStructureColumns(structureTree.ClientSize.Width, out var nameDividerX, out var versionDividerX);
+        GetStructureColumns(structureTree.ClientSize.Width, out var nameDividerX, out var versionDividerX, out var rightX);
         var selected = (eventArgs.State & TreeNodeStates.Selected) == TreeNodeStates.Selected;
         var background = selected ? SystemColors.Highlight : eventArgs.Node.BackColor.IsEmpty ? structureTree.BackColor : eventArgs.Node.BackColor;
         var structureColor = selected ? SystemColors.HighlightText : eventArgs.Node.ForeColor.IsEmpty ? structureTree.ForeColor : eventArgs.Node.ForeColor;
@@ -1312,7 +1351,7 @@ internal sealed class PdmTaskPaneControl : UserControl
             var statusColor = selected ? SystemColors.HighlightText : WorkStateColor(model);
             var versionBounds = new Rectangle(nameDividerX + 5, eventArgs.Bounds.Top, Math.Max(0, versionDividerX - nameDividerX - 9), eventArgs.Bounds.Height);
             DrawStructureCellText(eventArgs.Graphics, versions, structureTree.Font, versionBounds, selected ? SystemColors.HighlightText : Color.FromArgb(64, 76, 89), background);
-            var statusBounds = new Rectangle(versionDividerX + 5, eventArgs.Bounds.Top, Math.Max(0, structureTree.ClientSize.Width - versionDividerX - 9), eventArgs.Bounds.Height);
+            var statusBounds = new Rectangle(versionDividerX + 5, eventArgs.Bounds.Top, rightX - versionDividerX - 9, eventArgs.Bounds.Height);
             DrawStructureCellText(eventArgs.Graphics, status, model.WorkState == CadWorkState.None ? structureTree.Font : emphasizedNodeFont, statusBounds, statusColor, background);
         }
 
@@ -1347,50 +1386,41 @@ internal sealed class PdmTaskPaneControl : UserControl
         && (node.Nodes.Cast<TreeNode>().Any(child => !(child.Tag is LazyTreePlaceholder))
             || activeTreeBuildPlan?.ChildrenByParent.ContainsKey(node) == true);
 
-    private void GetStructureColumns(int width, out int nameDividerX, out int versionDividerX)
+    private void GetStructureColumns(int width, out int nameDividerX, out int versionDividerX, out int rightX)
     {
-        var usable = Math.Max(1, width);
-        if (structureNameWidth > 0 && structureVersionWidth > 0)
-        {
-            var minimumName = StructureSelectionColumnWidth + ScaleStructureWidth(64);
-            var minimumVersion = ScaleStructureWidth(60);
-            var minimumStatus = ScaleStructureWidth(48);
-            nameDividerX = Math.Max(minimumName, Math.Min(usable - minimumVersion - minimumStatus,
-                StructureSelectionColumnWidth + ScaleStructureWidth(structureNameWidth)));
-            versionDividerX = Math.Max(nameDividerX + minimumVersion, Math.Min(usable - minimumStatus,
-                nameDividerX + ScaleStructureWidth(structureVersionWidth)));
-            return;
-        }
-        if (usable < 320)
-        {
-            nameDividerX = Math.Max(74, usable * 40 / 100);
-            versionDividerX = Math.Max(nameDividerX + 72, usable * 74 / 100);
-            versionDividerX = Math.Min(Math.Max(nameDividerX + 1, usable - 58), versionDividerX);
-            return;
-        }
-
-        var versionWidth = StructureVersionColumnWidth;
-        var statusWidth = Math.Max(82, Math.Min(122, usable * 24 / 100));
-        nameDividerX = usable - versionWidth - statusWidth;
-        versionDividerX = usable - statusWidth;
+        var versionWidth = ScaleStructureWidth(structureVersionWidth);
+        var statusWidth = ScaleStructureWidth(structureStatusWidth);
+        // The name column takes all remaining room. If the pane is narrower than
+        // the fixed columns, their right edge is clipped by the viewport.
+        nameDividerX = Math.Max(StructureSelectionColumnWidth, width - versionWidth - statusWidth);
+        versionDividerX = nameDividerX + versionWidth;
+        rightX = versionDividerX + statusWidth;
     }
 
     private int ScaleStructureWidth(int width) => (int)Math.Round(width * DeviceDpi / 96d);
 
-    private int StructureHeaderDividerAt(Point location)
+    private int StructureHeaderDividerAt(Point location, out int dividerX)
     {
+        dividerX = 0;
         if (location.Y < 0 || location.Y >= structureTree.Top) return 0;
-        GetStructureColumns(structureTree.ClientSize.Width, out var nameX, out var versionX);
+        GetStructureColumns(structureTree.ClientSize.Width, out var nameX, out var versionX, out _);
         var x = location.X - structureTree.Left;
-        if (Math.Abs(x - nameX) <= 4) return 1;
-        return Math.Abs(x - versionX) <= 4 ? 2 : 0;
+        if (Math.Abs(x - nameX) <= 4)
+        {
+            dividerX = structureTree.Left + nameX;
+            return 1;
+        }
+        if (Math.Abs(x - versionX) > 4) return 0;
+        dividerX = structureTree.Left + versionX;
+        return 2;
     }
 
     private void OnStructureHeaderMouseDown(object sender, MouseEventArgs args)
     {
         if (args.Button != MouseButtons.Left) return;
-        draggingStructureDivider = StructureHeaderDividerAt(args.Location);
+        draggingStructureDivider = StructureHeaderDividerAt(args.Location, out var dividerX);
         if (draggingStructureDivider == 0) return;
+        structureDividerGrabOffset = args.X - dividerX;
         structureTreeSurface.Cursor = Cursors.VSplit;
         structureTreeSurface.Capture = true;
     }
@@ -1398,20 +1428,29 @@ internal sealed class PdmTaskPaneControl : UserControl
     private void OnStructureHeaderMouseMove(object sender, MouseEventArgs args)
     {
         if (draggingStructureDivider != 0) UpdateStructureColumnWidths(args.X);
-        structureTreeSurface.Cursor = draggingStructureDivider != 0 || StructureHeaderDividerAt(args.Location) != 0
+        structureTreeSurface.Cursor = draggingStructureDivider != 0 || StructureHeaderDividerAt(args.Location, out _) != 0
             ? Cursors.VSplit : Cursors.Default;
     }
 
     private void UpdateStructureColumnWidths(int mouseX)
     {
-        GetStructureColumns(structureTree.ClientSize.Width, out var nameX, out var versionX);
-        var x = mouseX - structureTree.Left;
-        if (draggingStructureDivider == 1)
-            nameX = Math.Max(StructureSelectionColumnWidth + ScaleStructureWidth(64), Math.Min(versionX - ScaleStructureWidth(60), x));
-        else
-            versionX = Math.Max(nameX + ScaleStructureWidth(60), Math.Min(structureTree.ClientSize.Width - ScaleStructureWidth(48), x));
-        structureNameWidth = (int)Math.Round((nameX - StructureSelectionColumnWidth) * 96d / DeviceDpi);
-        structureVersionWidth = (int)Math.Round((versionX - nameX) * 96d / DeviceDpi);
+        var contentWidth = structureTree.ClientSize.Width;
+        GetStructureColumns(contentWidth, out var nameX, out var versionX, out var rightX);
+        var x = mouseX - structureTree.Left - structureDividerGrabOffset;
+        var resizingVersion = draggingStructureDivider == 1;
+        var currentWidth = resizingVersion ? versionX - nameX : rightX - versionX;
+        var otherWidth = resizingVersion ? rightX - versionX : versionX - nameX;
+        var requestedWidth = (resizingVersion ? versionX : rightX) - x;
+        var maximumWidth = Math.Max(currentWidth,
+            contentWidth - StructureSelectionColumnWidth - ScaleStructureWidth(StructureMinimumNameDragWidth) - otherWidth);
+        var minimumWidth = resizingVersion ? StructureMinimumVersionWidth : StructureMinimumStatusWidth;
+        var adjustedWidth = (int)Math.Round(Math.Min(maximumWidth, requestedWidth) * 96d / DeviceDpi);
+        adjustedWidth = Math.Max(minimumWidth, Math.Min(StructureMaximumColumnWidth, adjustedWidth));
+        if (adjustedWidth == (resizingVersion ? structureVersionWidth : structureStatusWidth)) return;
+
+        if (resizingVersion) structureVersionWidth = adjustedWidth;
+        else structureStatusWidth = adjustedWidth;
+        structureColumnWidthsChanged = true;
         structureTreeSurface.Invalidate();
         structureTree.Invalidate();
     }
@@ -1423,11 +1462,14 @@ internal sealed class PdmTaskPaneControl : UserControl
             if (!File.Exists(StructureColumnSettingsPath)) return;
             var widths = new System.Web.Script.Serialization.JavaScriptSerializer()
                 .Deserialize<Dictionary<string, int>>(File.ReadAllText(StructureColumnSettingsPath, Encoding.UTF8));
-            if (widths != null && widths.TryGetValue("name", out var name) && widths.TryGetValue("version", out var version)
-                && name >= 64 && name <= 4000 && version >= 60 && version <= 4000)
+            if (widths == null) return;
+            if (widths.TryGetValue("version", out var version) && version > 0 && version <= StructureMaximumColumnWidth)
             {
-                structureNameWidth = name;
-                structureVersionWidth = version;
+                structureVersionWidth = Math.Max(StructureMinimumVersionWidth, version);
+            }
+            if (widths.TryGetValue("status", out var status) && status > 0 && status <= StructureMaximumColumnWidth)
+            {
+                structureStatusWidth = Math.Max(StructureMinimumStatusWidth, status);
             }
         }
         catch { /* Invalid or unavailable preferences use the default column widths. */ }
@@ -1435,11 +1477,13 @@ internal sealed class PdmTaskPaneControl : UserControl
 
     private void SaveStructureColumnWidths()
     {
+        if (!structureColumnWidthsChanged) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(StructureColumnSettingsPath));
             File.WriteAllText(StructureColumnSettingsPath, new System.Web.Script.Serialization.JavaScriptSerializer()
-                .Serialize(new { name = structureNameWidth, version = structureVersionWidth }), new UTF8Encoding(false));
+                .Serialize(new { version = structureVersionWidth, status = structureStatusWidth }), new UTF8Encoding(false));
+            structureColumnWidthsChanged = false;
         }
         catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
         {
@@ -2286,6 +2330,7 @@ internal sealed class PdmTaskPaneControl : UserControl
         var healthFilter = activeHealthFilter;
         var presentationStamp = TreePresentationStamp(modelRoot, normalizedFilter, healthFilter);
         treeBuildPending = true;
+        RefreshStructureSelectAll();
         var generation = Interlocked.Increment(ref treeBuildGeneration);
         CancelActiveTreeBuild();
         TreeBuildPlan BuildPlan()
@@ -2300,6 +2345,9 @@ internal sealed class PdmTaskPaneControl : UserControl
             // Retain the user's latest selection in the still-visible tree.
             if (!displayImmediately && SelectedNode is CadTreeNode activeSelection)
                 selectedInstancePath = TreeViewIdentity(activeSelection);
+            if (!checkedPaths.SetEquals(checkedCheckInPaths))
+                foreach (var entry in plan.SelectionRowsByPath)
+                    SetStructureRowsChecked(entry.Value, checkedCheckInPaths.Contains(entry.Key));
             structureTree.BeginUpdate();
             plan.PresentationStamp = presentationStamp;
             plan.RestoredView = restoredView;
@@ -2315,6 +2363,7 @@ internal sealed class PdmTaskPaneControl : UserControl
             CancelActiveTreeBuild();
             treeBuildPending = false;
             renderedTreeStamp = null;
+            RefreshStructureSelectAll();
             SetTreeNotice("设计树暂未显示完整，请右键刷新重试。");
             Upton.Pdm.ClientShared.ClientDiagnostics.Record("error", "设计树显示失败", error.ToString());
         }
@@ -2574,6 +2623,7 @@ internal sealed class PdmTaskPaneControl : UserControl
         else if (!pendingSelectionApplied) RestoreTreeTopNode(plan);
         renderedTreeStamp = plan.PresentationStamp;
         treeBuildPending = false;
+        RefreshStructureSelectAll();
     }
 
     private void RestoreExpandedNodes(TreeBuildPlan plan, IReadOnlyCollection<string> expandedInstancePaths)
@@ -2644,6 +2694,8 @@ internal sealed class PdmTaskPaneControl : UserControl
 
         public HashSet<TreeNode> MaterializedParents { get; } = new HashSet<TreeNode>();
 
+        public Dictionary<string, List<TreeNode>> SelectionRowsByPath { get; } =
+            new Dictionary<string, List<TreeNode>>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, TreeNode> NodesByComponentName { get; } = new Dictionary<string, TreeNode>(StringComparer.OrdinalIgnoreCase);
 
         private Dictionary<string, TreeNode> NodesByInstancePath { get; } = new Dictionary<string, TreeNode>(StringComparer.OrdinalIgnoreCase);
@@ -2655,6 +2707,12 @@ internal sealed class PdmTaskPaneControl : UserControl
         public string IndexNode(TreeNode node, string parentComponentName)
         {
             if (!(node?.Tag is CadTreeNode model)) return null;
+            if (!string.IsNullOrWhiteSpace(model.FullPath))
+            {
+                if (!SelectionRowsByPath.TryGetValue(model.FullPath, out var rows))
+                    SelectionRowsByPath.Add(model.FullPath, rows = new List<TreeNode>());
+                rows.Add(node);
+            }
             var identity = TreeViewIdentity(model);
             if (!string.IsNullOrWhiteSpace(identity) && !NodesByInstancePath.ContainsKey(identity))
             {
@@ -3045,8 +3103,13 @@ internal sealed class PdmTaskPaneControl : UserControl
         || model.FileName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0
         || model.DisplayName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0;
 
-    private void UpdateSelected(CadTreeNode node)
+    private void UpdateSelected(CadTreeNode node) =>
+        UpdateSelectedWithSelectionEvidence(node, checkedCheckInPaths.Count == 0
+            ? null : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase));
+
+    private void UpdateSelectedWithSelectionEvidence(CadTreeNode node, IDictionary<string, bool> fileEvidence)
     {
+        RefreshStructureSelectAll(fileEvidence);
         if (node == null)
         {
             checkoutButton.Text = "获取";
@@ -3062,7 +3125,7 @@ internal sealed class PdmTaskPaneControl : UserControl
         }
 
         var embedded = node.Status == CadReferenceStatus.Virtual || PdmAddin.IsSolidWorksTemporaryVirtualComponentPath(node.FullPath);
-        var localFileExists = !string.IsNullOrWhiteSpace(node.FullPath) && File.Exists(node.FullPath);
+        var localFileExists = !string.IsNullOrWhiteSpace(node.FullPath) && StructureSelectionFileExists(node.FullPath, fileEvidence);
         var canRegister = !embedded && !node.DocumentId.HasValue
             && localFileExists
             && (node.Kind == CadDocumentKind.Assembly || node.Kind == CadDocumentKind.Part || node.Kind == CadDocumentKind.Drawing);
@@ -3083,7 +3146,7 @@ internal sealed class PdmTaskPaneControl : UserControl
             && authenticated
             && (string.IsNullOrWhiteSpace(node.CheckedOutBy) || editingByCurrentUser || canRecoverCheckout)
             && (node.DocumentId.HasValue || canRegister);
-        var checkedActionNodes = GetCheckedActionNodes();
+        var checkedActionNodes = GetCheckedActionNodesWithEvidence(fileEvidence);
         var discardCheckedNodes = checkedActionNodes.Count > 0 && checkedActionNodes.All(IsEditingByCurrentUser);
         checkoutButton.Text = checkedActionNodes.Count > 0
             ? discardCheckedNodes ? "放弃" : "获取"
@@ -3186,17 +3249,19 @@ internal sealed class PdmTaskPaneControl : UserControl
         ApplyActionButtonAppearance(propertyEditButton, SecondaryActionAvailableColor);
     }
 
-    private bool CanSelectForBatchAction(CadTreeNode node)
-    {
-        if (node == null || node.IsReadOnlyPreview || node.DrawingReviewLocked || string.IsNullOrWhiteSpace(authenticatedUsername)
-            || string.IsNullOrWhiteSpace(node.FullPath) || !File.Exists(node.FullPath))
-        {
-            return false;
-        }
+    private bool CanSelectForBatchAction(CadTreeNode node) => CanSelectForBatchActionWithEvidence(node, null);
 
-        return node.Kind == CadDocumentKind.Assembly
-            || node.Kind == CadDocumentKind.Part
-            || node.Kind == CadDocumentKind.Drawing;
+    private bool CanSelectForBatchActionWithEvidence(CadTreeNode node, IDictionary<string, bool> fileEvidence) =>
+        node != null && !node.IsReadOnlyPreview && !node.DrawingReviewLocked
+        && !string.IsNullOrWhiteSpace(authenticatedUsername) && !string.IsNullOrWhiteSpace(node.FullPath)
+        && (node.Kind == CadDocumentKind.Assembly || node.Kind == CadDocumentKind.Part || node.Kind == CadDocumentKind.Drawing)
+        && StructureSelectionFileExists(node.FullPath, fileEvidence);
+
+    private static bool StructureSelectionFileExists(string path, IDictionary<string, bool> fileEvidence)
+    {
+        if (fileEvidence == null) return File.Exists(path);
+        if (!fileEvidence.TryGetValue(path, out var exists)) fileEvidence.Add(path, exists = File.Exists(path));
+        return exists;
     }
 
     private bool IsEditingByCurrentUser(CadTreeNode node) => node != null
@@ -3234,48 +3299,113 @@ internal sealed class PdmTaskPaneControl : UserControl
             && !node.CheckoutSessionLost;
     }
 
-    private void SynchronizeCheckedDocument(CadTreeNode node, bool isChecked)
+    private bool CanUseStructureSelectAll => !workspaceOperationActive && !treeBuildPending
+        && activeTreeBuildPlan?.Root != null && !string.IsNullOrWhiteSpace(authenticatedUsername);
+
+    private void RefreshStructureSelectAll(IDictionary<string, bool> fileEvidence = null)
     {
-        if (string.IsNullOrWhiteSpace(node?.FullPath))
+        if ((workspaceOperationActive || treeBuildPending) && activeTreeBuildPlan?.Root != null)
         {
+            structureSelectAll.Enabled = false;
             return;
         }
-
-        if (isChecked)
+        var anyChecked = false;
+        var anyUnchecked = false;
+        if (CanUseStructureSelectAll)
         {
-            checkedCheckInPaths.Add(node.FullPath);
+            foreach (var entry in activeTreeBuildPlan.SelectionRowsByPath)
+            {
+                var isChecked = checkedCheckInPaths.Contains(entry.Key);
+                if (isChecked ? anyChecked : anyUnchecked) continue;
+                if (!entry.Value.Any(row => CanSelectForBatchActionWithEvidence(row.Tag as CadTreeNode, fileEvidence))) continue;
+                if (isChecked) anyChecked = true;
+                else anyUnchecked = true;
+                if (anyChecked && anyUnchecked || anyUnchecked && checkedCheckInPaths.Count == 0) break;
+            }
         }
+        structureSelectAll.Enabled = anyChecked || anyUnchecked;
+        structureSelectAll.CheckState = !anyChecked ? CheckState.Unchecked : anyUnchecked ? CheckState.Indeterminate : CheckState.Checked;
+    }
+
+    private void ToggleStructureSelectAll()
+    {
+        if (!CanUseStructureSelectAll) return;
+        var fileEvidence = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var paths = EligibleStructureSelectionPaths(activeTreeBuildPlan.SelectionRowsByPath.Values
+            .SelectMany(rows => rows.Select(row => row.Tag as CadTreeNode)), fileEvidence);
+        SetStructurePathsChecked(paths, paths.Any(path => !checkedCheckInPaths.Contains(path)));
+        UpdateSelectedWithSelectionEvidence(SelectedNode, fileEvidence);
+    }
+
+    private HashSet<string> EligibleStructureSelectionPaths(IEnumerable<CadTreeNode> nodes, IDictionary<string, bool> fileEvidence)
+    {
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in nodes)
+            if (node != null && !paths.Contains(node.FullPath) && CanSelectForBatchActionWithEvidence(node, fileEvidence))
+                paths.Add(node.FullPath);
+        return paths;
+    }
+
+    private void ChangeStructureSelection(CadTreeNode node, bool isChecked)
+    {
+        if (string.IsNullOrWhiteSpace(node?.FullPath)) return;
+        var fileEvidence = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> paths;
+        if (node.Kind != CadDocumentKind.Assembly)
+            paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { node.FullPath };
         else
         {
-            checkedCheckInPaths.Remove(node.FullPath);
+            var subtree = EnumerateCadTree(node);
+            paths = isChecked ? EligibleStructureSelectionPaths(subtree, fileEvidence)
+                : new HashSet<string>(subtree.Select(item => item.FullPath).Where(path => checkedCheckInPaths.Contains(path)), StringComparer.OrdinalIgnoreCase);
         }
+        SetStructurePathsChecked(paths, isChecked);
+        UpdateSelectedWithSelectionEvidence(SelectedNode, fileEvidence);
+    }
 
+    private void SetStructurePathsChecked(HashSet<string> paths, bool isChecked)
+    {
+        if (paths.Count == 0) return;
+        if (isChecked) checkedCheckInPaths.UnionWith(paths);
+        else checkedCheckInPaths.ExceptWith(paths);
+
+        var batch = paths.Count > 1;
+        if (batch) structureTree.BeginUpdate();
         suppressTreeCheckEvents = true;
         try
         {
-            SynchronizeVisibleChecks(structureTree.Nodes, node.FullPath, isChecked);
+            var plan = activeTreeBuildPlan;
+            if (plan == null) SynchronizeVisibleChecks(structureTree.Nodes, paths, isChecked);
+            else foreach (var path in paths)
+                if (plan.SelectionRowsByPath.TryGetValue(path, out var rows))
+                    SetStructureRowsChecked(rows, isChecked);
         }
         finally
         {
             suppressTreeCheckEvents = false;
+            if (batch) structureTree.EndUpdate();
         }
     }
 
-    private static void SynchronizeVisibleChecks(TreeNodeCollection nodes, string fullPath, bool isChecked)
+    private static void SetStructureRowsChecked(IEnumerable<TreeNode> rows, bool isChecked)
+    {
+        foreach (var row in rows)
+            if (row.Checked != isChecked) row.Checked = isChecked;
+    }
+
+    private static void SynchronizeVisibleChecks(TreeNodeCollection nodes, ISet<string> paths, bool isChecked)
     {
         foreach (TreeNode treeNode in nodes)
         {
-            if (treeNode.Tag is CadTreeNode model
-                && string.Equals(model.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-            {
+            if (treeNode.Tag is CadTreeNode model && paths.Contains(model.FullPath) && treeNode.Checked != isChecked)
                 treeNode.Checked = isChecked;
-            }
-
-            SynchronizeVisibleChecks(treeNode.Nodes, fullPath, isChecked);
+            SynchronizeVisibleChecks(treeNode.Nodes, paths, isChecked);
         }
     }
 
-    private IReadOnlyList<CadTreeNode> GetCheckedActionNodes()
+    private IReadOnlyList<CadTreeNode> GetCheckedActionNodes() => GetCheckedActionNodesWithEvidence(null);
+
+    private IReadOnlyList<CadTreeNode> GetCheckedActionNodesWithEvidence(IDictionary<string, bool> fileEvidence)
     {
         if (rootNode == null || checkedCheckInPaths.Count == 0)
         {
@@ -3284,7 +3414,7 @@ internal sealed class PdmTaskPaneControl : UserControl
 
         var paths = new HashSet<string>(checkedCheckInPaths, StringComparer.OrdinalIgnoreCase);
         return EnumerateCadTree(rootNode)
-            .Where(node => !string.IsNullOrWhiteSpace(node.FullPath) && paths.Contains(node.FullPath) && CanSelectForBatchAction(node))
+            .Where(node => paths.Contains(node.FullPath) && CanSelectForBatchActionWithEvidence(node, fileEvidence))
             .GroupBy(node => node.FullPath, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
             .ToArray();
@@ -3724,7 +3854,7 @@ internal sealed class PdmTaskPaneControl : UserControl
     {
         // 与网页常规按钮的 --pdm-button-accent 保持相同绿色。
         ApplyActionButtonAppearance(loginButton, string.IsNullOrWhiteSpace(authenticatedUsername)
-            ? DiscardCheckoutAvailableColor : Color.FromArgb(16, 185, 129));
+            ? DiscardCheckoutAvailableColor : AuthenticatedUserAccentColor);
     }
 
     private void ApplyStructureActionButtonAppearances()

@@ -8,6 +8,77 @@ namespace Pdm.Domain.Tests;
 
 public sealed class ValidationPlanServiceTests
 {
+    [Fact]
+    public async Task PlanSummaries_ReadStoredStateWithoutArchivingAndRespectProjectAccess()
+    {
+        var archive = new RecordingValidationPlanFileArchive();
+        var (service, plans, repository, _, project) = await CreateFixtureAsync(archive);
+        var draft = await service.SavePlanAsync(project.Id,
+            new("验证负责人", null, [new(null, "摘要测试项目", "内部评审", null, null, null, null, null, 1)]),
+            "developer", UserRole.Administrator, default);
+        var missing = Guid.NewGuid();
+        var effective = await MakeEffectiveAsync(plans, draft);
+        var result = await service.ListPlanSummariesAsync([project.Id, missing, project.Id], "developer", default);
+        var summary = Assert.Single(result.Plans);
+        Assert.Equal(effective.Id, summary.Id);
+        Assert.Equal(ProjectValidationPlanState.Effective, summary.State);
+        Assert.Equal(effective.RowVersion, summary.RowVersion);
+        Assert.Equal(1, summary.ItemCount);
+        Assert.Empty(summary.ApprovalTasks);
+        Assert.Empty(archive.Workbooks);
+        Assert.Equal([missing], result.DeniedProjectIds);
+        Assert.Empty((await service.ListPlanSummariesAsync([project.Id], "未知用户", default)).Plans);
+
+        await repository.CreateUserAsync(new(Guid.NewGuid(), "summary-reader", "摘要测试访问者", "unused",
+            UserRole.Engineer, true, RoleCode: "summary-role"), default);
+        var current = await repository.GetAuthorizationSettingsAsync(default);
+        var template = new AuthorizationTemplate("summary-role", "摘要查询测试", "", [
+            new(PermissionCodes.ProjectView, ["company"]),
+            new(PermissionCodes.ProjectContentView, ["company"])
+        ]) { RoleCode = "summary-role" };
+        var withGrant = await repository.SaveAuthorizationSettingsAsync(current with { Templates = [.. current.Templates, template] }, current.Revision, default);
+        Assert.Single((await service.ListPlanSummariesAsync([project.Id], "summary-reader", default)).Plans);
+        try
+        {
+            var otherCompany = Guid.NewGuid();
+            TenantContext.Set(new(Guid.NewGuid(), otherCompany, otherCompany, "summary-reader", "summary-role", false,
+                new HashSet<string> { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView }));
+            Assert.Equal([project.Id], (await service.ListPlanSummariesAsync([project.Id], "summary-reader", default)).DeniedProjectIds);
+        }
+        finally { TenantContext.Clear(); }
+        await repository.SaveAuthorizationSettingsAsync(withGrant with
+            { Templates = withGrant.Templates.Where(item => item.Key != template.Key).ToArray() }, withGrant.Revision, default);
+        Assert.Equal([project.Id], (await service.ListPlanSummariesAsync([project.Id], "summary-reader", default)).DeniedProjectIds);
+    }
+
+    [Fact]
+    public async Task ReadPlan_ReturnsSavedPlanWhenArchiveFailsAndPreservesClientCancellation()
+    {
+        var archive = new RecordingValidationPlanFileArchive { WorkbookError = new IOException("测试归档位置暂时不可用") };
+        var (service, plans, _, _, project) = await CreateFixtureAsync(archive);
+        var draft = await service.SavePlanAsync(project.Id,
+            new("验证负责人", null, [new(null, "保留已保存验证内容", "内部评审", null, null, null, null, null, 1)]),
+            "developer", UserRole.Administrator, default);
+        var effective = await MakeEffectiveAsync(plans, draft);
+        var snapshot = await service.GetStoredPlanSnapshotAsync(project.Id, "developer", UserRole.Administrator, default);
+        Assert.Equal(effective, snapshot);
+        Assert.Empty(archive.Workbooks);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetStoredPlanSnapshotAsync(project.Id,
+            "未知用户", UserRole.ProductionViewer, default));
+        var warnings = new List<Exception>();
+        var plan = (await service.GetPlanAsync(project.Id, "developer", UserRole.Administrator, default, reportWarning: warnings.Add))!;
+        Assert.True(plan.ArchivePending);
+        Assert.False(plan.BomSyncPending);
+        Assert.Same(archive.WorkbookError, Assert.Single(warnings));
+        Assert.Equal(effective.Items, plan.Items);
+        Assert.Equal(effective.RowVersion, plan.RowVersion);
+        archive.WorkbookError = null;
+        Assert.False((await service.GetPlanAsync(project.Id, "developer", UserRole.Administrator, default))!.ArchivePending);
+        Assert.Single(archive.Workbooks);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.GetPlanAsync(project.Id, "developer", UserRole.Administrator,
+            new CancellationToken(canceled: true), reportWarning: warnings.Add));
+    }
+
     [Theory]
     [InlineData("QualityManager", "质量经理")]
     [InlineData("QualityInspector", "质检员")]
@@ -371,10 +442,10 @@ public sealed class ValidationPlanServiceTests
         var tasks = Enumerable.Range(1, 3).Select(index => new ValidationPlanApprovalTask(Guid.NewGuid(), draft.Id, index, (ApprovalStage)(index * 10), $"节点{index}", "admin", null, null, null, now, null)).ToArray();
         var submitted = await plans.SubmitAsync(draft.Id, draft.RowVersion, "validation-plan", 1, tasks, "admin", now, default);
         Assert.Equal(ProjectValidationPlanState.PendingApproval, submitted.State);
-        await Assert.ThrowsAsync<PdmConflictException>(() => service.SavePlanAsync(project.Id,
-            new("管理员", new DateOnly(2026, 9, 9), [new(item.Id, null, "内部评审", null, null, null, null, null, 1)], submitted.RowVersion), "admin", UserRole.Administrator, default));
-
-        var current = submitted;
+        var current = await service.SavePlanAsync(project.Id,
+            new("管理员", new DateOnly(2026, 9, 9), [new(item.Id, null, "内部评审", null, "合格", null, null, null, 1)], submitted.RowVersion), "admin", UserRole.Administrator, default);
+        Assert.Equal(ProjectValidationPlanState.PendingApproval, current.State);
+        Assert.Equal(submitted.ApprovalTasks.Select(t => t.Id), current.ApprovalTasks.Select(t => t.Id));
         while (current.State == ProjectValidationPlanState.PendingApproval)
         {
             var task = current.ApprovalTasks.OrderBy(value => value.StepOrder).First(value => value.Decision is null);
@@ -555,11 +626,13 @@ public sealed class ValidationPlanServiceTests
 
     private sealed class RecordingValidationPlanFileArchive : IValidationPlanFileArchive
     {
+        public Exception? WorkbookError { get; set; }
         public List<ValidationPlanExportData> Workbooks { get; } = [];
         public List<ValidationPlanAttachment> Attachments { get; } = [];
 
         public Task ArchiveWorkbookAsync(ValidationPlanExportData export, string actor, CancellationToken cancellationToken)
         {
+            if (WorkbookError is not null) return Task.FromException(WorkbookError);
             Workbooks.Add(export);
             return Task.CompletedTask;
         }

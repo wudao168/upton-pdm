@@ -26,6 +26,7 @@
   <ItemGroup><Compile Include="..\Pdm.Client.Shared\ClientLogRedaction.cs" Link="ClientLogRedaction.cs" /></ItemGroup>
   <ItemGroup>
     <Compile Include="..\Pdm.Client.Shared\ClientDiagnostics.cs" Link="ClientDiagnostics.cs" />
+    <Compile Include="..\Pdm.Domain\PlmHttpContract.cs" Link="PlmHttpContract.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientDeviceIdentity.cs" Link="ClientDeviceIdentity.cs" />
   </ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Pdm.PreviewAgentAcceptance" /></ItemGroup>

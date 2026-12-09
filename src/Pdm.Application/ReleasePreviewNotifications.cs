@@ -4,23 +4,17 @@ namespace Upton.Pdm.Application;
 
 internal static class ReleasePreviewNotifications
 {
-    public static async Task<IReadOnlyList<string>> RecipientsAsync(
-        IPdmRepository repository, ReleasePackage package, Project project, CancellationToken ct)
+    internal static IReadOnlyList<string> Submitters(ReleasePackage package)
     {
-        var directory = await repository.GetOrganizationDirectoryAsync(ct);
-        return Recipients(directory, package, project);
+        var firstTask = package.ApprovalTasks.MinBy(task => task.StepOrder);
+        return new[] { firstTask?.Assignee, firstTask?.DecisionBy }.Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    internal static IReadOnlyList<string> Submitters(ReleasePackage package) => new[]
-        { package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault()?.Assignee,
-          package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault()?.DecisionBy }
-        .Where(name => !string.IsNullOrWhiteSpace(name)).Select(name => name!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-
-    internal static IReadOnlyList<string> Recipients(OrganizationDirectory directory, ReleasePackage package, Project project)
+    internal static Task<IReadOnlyList<string>> RecipientsAsync(IPdmRepository repository, OrganizationDirectory directory,
+        AuthorizationSettings authorization, ReleasePackage package, Project project, CancellationToken ct, bool completed = false)
     {
-        var recipients = Submitters(package)
-            .Where(name => !string.IsNullOrWhiteSpace(name)).Select(name => name!.Trim())
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var recipients = Submitters(package).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var units = new HashSet<Guid>();
         for (var previous = -1; previous != units.Count;)
         {
@@ -28,13 +22,13 @@ internal static class ReleasePreviewNotifications
             foreach (var unit in directory.Units.Where(unit => unit.OrganizationId == project.OrganizationId && unit.IsActive
                 && (unit.ParentUnitId is null || units.Contains(unit.ParentUnitId.Value)))) units.Add(unit.Id);
         }
-        var submitter = package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault()?.Assignee;
+        var submitter = package.ApprovalTasks.MinBy(task => task.StepOrder)?.Assignee;
         var departmentId = directory.Memberships.FirstOrDefault(member => member.IsPrimary
             && member.Username.Equals(submitter, StringComparison.OrdinalIgnoreCase) && units.Contains(member.UnitId))?.UnitId
             ?? project.ExecutionUnitId;
         var department = directory.Units.FirstOrDefault(unit => unit.Id == departmentId && units.Contains(unit.Id));
         // 与发布部门通知保持相同口径：机械组和技术助理组按所属事业部匹配。
-        if (department is not null)
+        if (!completed && department is not null)
         {
             while (department.Kind != OrganizationUnitKind.BusinessDivision && department.ParentUnitId is Guid parent && units.Contains(parent))
                 department = directory.Units.First(unit => unit.Id == parent);
@@ -50,11 +44,13 @@ internal static class ReleasePreviewNotifications
             recipients.UnionWith(directory.Users.Where(user => members.Contains(user.Username)
                 && user.EffectiveRoleCodes.Contains("TechnicalAssistant", StringComparer.OrdinalIgnoreCase)).Select(user => user.Username));
         }
-        return directory.Users.Where(user => recipients.Contains(user.Username) && user.IsActive
+        var candidates = directory.Users.Where(user => recipients.Contains(user.Username) && user.IsActive
             && (project.OrganizationId is null || user.CompanyId == project.OrganizationId || user.CompanyId is null
                 && directory.Memberships.Any(member => member.Username.Equals(user.Username, StringComparison.OrdinalIgnoreCase)
-                    && units.Contains(member.UnitId))))
-            .Select(user => user.Username).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    && units.Contains(member.UnitId)))
+            && NotificationRecipientPolicy.CanReceive(authorization, user, company: project.OrganizationId));
+        return AuthorizationPolicy.FilterProjectUsersAsync(repository, project, directory, authorization, candidates, completed
+            ? [PermissionCodes.ProjectContentView] : [PermissionCodes.ProjectContentView, PermissionCodes.ReleaseManage], ct);
     }
 
     public static async Task NotifyIncompleteAsync(IPdmRepository repository, ReleasePackage package, Project project,
@@ -76,7 +72,10 @@ internal static class ReleasePreviewNotifications
     internal static async Task NotifyAsync(IPdmRepository repository, ReleasePackage package, Project project,
         string title, string detail, string phase, DateTimeOffset now, CancellationToken ct, bool archiveVerified = false)
     {
-        var recipients = await RecipientsAsync(repository, package, project, ct);
+        var directory = await repository.GetOrganizationDirectoryAsync(ct);
+        var authorization = await repository.GetAuthorizationSettingsAsync(ct);
+        var completed = phase == "completed";
+        var recipients = await RecipientsAsync(repository, directory, authorization, package, project, ct, completed);
         if (phase is "failed" or "completed")
             await repository.ResolveUserNotificationsAsync(phase == "completed" ? [Source(package.Id, "pending"), Source(package.Id, "failed")] : [Source(package.Id, "pending")], now, ct);
         var content = $"{project.Code} · {package.Number} {detail}";
@@ -96,6 +95,7 @@ internal static class ReleasePreviewNotifications
         await repository.UpsertUserNotificationsAsync(recipients.Select(recipient => new UserNotification(Guid.NewGuid(), recipient,
             phase == "archive" ? "ReleaseDeliveryResult" : phase == "pending" ? "ReleasePreviewPending" : "ReleasePreviewResult",
             title, content, project.Id, package.Id, Source(package.Id, phase), now, null)).ToArray(), ct);
-        await ReleaseManagementNotifications.ReconcileRiskAsync(repository, package.Id, now, ct, phase == "archive", archiveVerified);
+        await ReleaseManagementNotifications.ReconcileRiskAsync(repository, package.Id, now, ct, phase == "archive", archiveVerified,
+            directory, authorization, completed ? null : recipients);
     }
 }

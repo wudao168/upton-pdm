@@ -42,6 +42,13 @@ internal static partial class Program
       Check(Outer(labels[0]).Left==Outer(history).Left&&Outer(fields[0]).Right==Outer(history).Right,name+"：四行整体左右边缘对齐过程记录框");
       Check(fields[3].Bottom<=((Label)Field(window,"historyTitle")).Top,name+"：进度行和过程记录标题互不遮挡");
       Check(tree.Font.SizeInPoints==9&&tree.ItemHeight==20&&tree.ClientSize.Height/tree.ItemHeight>=30,name+"：保留9pt字号与20px行高，一屏不少于30条明细");
+      var result=(Control)Field(window,"resultPanel");var resultState=(Label)Field(window,"resultState");
+      var elapsed=(Label)Field(window,"elapsed");var detail=(Label)Field(window,"progressDetail");
+      var row=result.RectangleToScreen(result.ClientRectangle);var statusBounds=Outer(resultState);var elapsedBounds=Outer(elapsed);var detailBounds=Outer(detail);
+      Check(resultState.Visible&&elapsed.Visible&&detail.Visible&&row.Contains(statusBounds)&&row.Contains(elapsedBounds)&&row.Contains(detailBounds)
+        &&statusBounds.Top==elapsedBounds.Top&&elapsedBounds.Top==detailBounds.Top
+        &&statusBounds.Left==row.Left&&statusBounds.Right==elapsedBounds.Left&&elapsedBounds.Right<detailBounds.Left&&detailBounds.Right==row.Right,
+        name+"：结果行左侧依次显示状态和总耗时，右侧单独显示进度信息");
      }
      LayoutCheck("默认窗口");Save(window,"status-running");
      window.Size=window.MinimumSize;LayoutCheck("最小窗口");Save(window,"status-minimum");
@@ -49,6 +56,7 @@ internal static partial class Program
      Check(panel.BackColor==Color.FromArgb(255,243,205)&&state.Text.Contains("运行中"),"运行中的单一结果区域显示黄色");
      TreeCall(window,"Report","正在读取组件结构",(string)Get(nodes[1],"FileName"),7,20);var progress=(Control)Field(window,"progress");
      Check(progress.Text.Contains("35%")&&progress.Text.Contains("7 / 20"),"明确数量的进度显示真实百分比与条数");
+     Check(((Label)Field(window,"progressDetail")).Text==progress.Text,"结果行右侧随当前进度更新");
      Check(((Label)Field(window,"file")).Text==(string)Get(nodes[1],"FileName")&&((Label)Field(window,"file")).Visible,"当前图档使用持续可见的独立显示框");
      TreeCall(window,"Report","正在核对引用范围",null,0,0);
      Check((bool)Get(progress,"IsIndeterminate")&&!progress.Text.Contains("%"),"数量未知阶段显示处理中，不虚报百分比");
@@ -59,7 +67,7 @@ internal static partial class Program
    _=driver.ContinueWith(task=>{if(task.IsFaulted)TreeCall(session,"RequestCancellation");},TaskScheduler.Default);
    ArchiveUi(session,()=>{var form=(Form)New("BatchOperationDialog",root,LinkedItems(nodes),Array.CreateInstance(Type("ProjectDto"),0),null,"tester",Enum.Parse(Type("BatchOperationKind"),"CheckIn"),null,null,null,false,false,0);return TreeCall(session,"ShowInline",form,true);});await driver;
    TreeCall(session,"Complete","服务器已确认存档完成。",false,false);
-   ArchiveUi(session,()=>{var window=ArchiveWindow(session);Check(((Panel)Field(window,"resultPanel")).BackColor==Color.FromArgb(228,244,232)&&((Label)Field(window,"resultState")).Text.Contains("成功"),"服务器成功结果显示绿色");Check(((Control)Field(window,"progress")).Text.Contains("100%"),"成功结束时进度到100%");Check(((Label)Field(window,"elapsed")).Parent==Field(window,"resultPanel")&&((Label)Field(window,"elapsed")).Text.StartsWith("总耗时"),"总耗时位于同一结果区域右侧");Save(window,"status-success");return true;});
+   ArchiveUi(session,()=>{var window=ArchiveWindow(session);Check(((Panel)Field(window,"resultPanel")).BackColor==Color.FromArgb(228,244,232)&&((Label)Field(window,"resultState")).Text.Contains("成功"),"服务器成功结果显示绿色");Check(((Control)Field(window,"progress")).Text.Contains("100%"),"成功结束时进度到100%");Check(((Label)Field(window,"elapsed")).Text.StartsWith("总耗时")&&((Label)Field(window,"progressDetail")).Text.Contains("100%"),"结果行保留总耗时和已完成的进度信息");Save(window,"status-success");return true;});
   }
   finally{await Close(session);}
   session=await Start();

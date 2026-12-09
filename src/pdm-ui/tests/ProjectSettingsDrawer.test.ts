@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { ElMessageBox } from 'element-plus'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ProjectSettingsDrawer from '../src/components/ProjectSettingsDrawer.vue'
-import type { ProjectSummary } from '../src/types'
+import type { ProjectCopyPlannedOutsideRow, ProjectSummary } from '../src/types'
 import { userDisplayNameKey } from '../src/userDisplay'
 
 const api = vi.hoisted(() => ({
@@ -18,6 +18,19 @@ const target: ProjectSummary = {
   canAssignExecutionUnit: false, canManageMainStaffing: false, canAssignDesigners: false,
 }
 const source: ProjectSummary = { ...target, id: 'source-project', code: 'P700001', name: '现有源项目', vaultName: 'P700001' }
+const copyStubs = {
+  ElDrawer: { props: ['modelValue', 'title'], emits: ['update:modelValue'], template: '<section role="dialog"><h2>{{ title }}</h2><slot /><footer><slot name="footer" /></footer></section>' },
+  ElInput: { props: ['modelValue'], template: '<input :value="modelValue" disabled>' },
+  ElSelect: { name: 'ElSelect', props: ['modelValue', 'placeholder'], emits: ['update:modelValue', 'change'], template: '<div><slot /></div>' },
+  ElOption: { props: ['label', 'value'], template: '<span>{{ label }}</span>' },
+  ElCheckbox: { props: ['modelValue', 'value'], emits: ['update:modelValue', 'change'], template: '<label><slot /></label>' },
+  ElCheckboxGroup: { props: ['modelValue'], emits: ['update:modelValue', 'change'], template: '<div><slot /></div>' },
+}
+const plannedOutsideRow: ProjectCopyPlannedOutsideRow = {
+  sourceBomItemId: 'bom-1', materialCode: '0101', materialName: '方向阀', bomKind: 'Standard', sequence: 15, specification: 'X10', sourceConfiguration: '装配A',
+  currentQuantity: 12, unitCode: '001', designQuantity: 10, requiresReview: false,
+  releases: [{ releasePackageId: 'release-1', packageNumber: 'PB-1', publishedAt: '2026-12-07T02:00:00Z', reason: '丢失补订', publishedQuantity: 2, unitCode: '001' }],
+}
 
 describe('ProjectSettingsDrawer', () => {
   afterEach(() => {
@@ -33,7 +46,7 @@ describe('ProjectSettingsDrawer', () => {
         { id: 'gas-folder', name: '气路时序', path: '机械设计 / 气路时序', templateKey: 'mechanical.air-sequence', fileCount: 1, totalBytes: 512, defaultSelected: true },
         { id: 'other-folder', name: '其他资料', path: '机械设计 / 其他资料', templateKey: 'mechanical.other', fileCount: 2, totalBytes: 1024, defaultSelected: false },
       ],
-      blockingReasons: [], warnings: [], canExecute: true,
+      blockingReasons: [], warnings: [], canExecute: true, plannedOutsideRows: [plannedOutsideRow],
     })
     const copy = vi.fn().mockResolvedValue({ sourceProjectId: source.id, targetProjectId: target.id, documentCount: 4, bomItemCount: 8, validationItemCount: 3, projectFileCount: 1, totalBytes: 2048 })
     const wrapper = mount(ProjectSettingsDrawer, {
@@ -41,14 +54,7 @@ describe('ProjectSettingsDrawer', () => {
         modelValue: true, project: target, projects: [target, source], canCopyContent: true, pending: false,
         onPreviewProjectCopy: preview, onCopyProjectContent: copy,
       },
-      global: { stubs: {
-        ElDrawer: { props: ['modelValue', 'title'], emits: ['update:modelValue'], template: '<section role="dialog"><h2>{{ title }}</h2><slot /><footer><slot name="footer" /></footer></section>' },
-        ElInput: { props: ['modelValue'], template: '<input :value="modelValue" disabled>' },
-        ElSelect: { name: 'ElSelect', props: ['modelValue', 'placeholder'], emits: ['update:modelValue', 'change'], template: '<div><slot /></div>' },
-        ElOption: { props: ['label', 'value'], template: '<span>{{ label }}</span>' },
-        ElCheckbox: { props: ['modelValue', 'value'], emits: ['update:modelValue', 'change'], template: '<label><slot /></label>' },
-        ElCheckboxGroup: { props: ['modelValue'], emits: ['update:modelValue', 'change'], template: '<div><slot /></div>' },
-      } },
+      global: { stubs: copyStubs },
     })
 
     await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '项目复制')!.trigger('click')
@@ -70,12 +76,67 @@ describe('ProjectSettingsDrawer', () => {
     }))
     expect(wrapper.text()).toContain('仅“气路时序”默认勾选')
     expect(wrapper.text()).toContain('验证检查项 3')
+    expect(wrapper.text()).toContain('源 BOM 数量 12 个')
+    expect(wrapper.text()).toContain('拟复制数量 10 个')
+    expect(wrapper.text()).toContain('标准件 · 序号 15 · X10 · 装配A')
+    expect(wrapper.get('summary').text()).toBe('丢失补订 · 2 个')
+    expect(wrapper.get('details li').text()).toContain('PB-1')
 
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     await wrapper.findAll('button').find(item => item.text() === '确认复制')!.trigger('click')
     await flushPromises()
     expect(copy).toHaveBeenCalledWith(target.id, expect.objectContaining({ folderIds: ['gas-folder'] }))
+    expect(copy.mock.calls[0][1]).not.toHaveProperty('plannedOutsideConfirmations')
     expect(wrapper.emitted('update:modelValue')).toContainEqual([false])
+    wrapper.unmount()
+  })
+
+  it('仅在操作人逐项核对有效数量后提交当前预检凭据和明确确认值', async () => {
+    const unresolved = { ...plannedOutsideRow, designQuantity: null, requiresReview: true }
+    const measured = { ...unresolved, sourceBomItemId: 'bom-2', materialCode: '0202', materialName: '气管', sequence: 16, unitCode: 'm' }
+    const result = { sourceProjectId: source.id, targetProjectId: target.id, modelCount: 0, drawingCount: 0, bomItemCount: 2, validationItemCount: 0,
+      projectFileCount: 0, totalBytes: 0, folders: [], blockingReasons: [], warnings: [], canExecute: true, plannedOutsideRows: [unresolved, measured] }
+    const preview = vi.fn().mockResolvedValueOnce({ ...result, plannedOutsideReviewToken: 'old-token' }).mockResolvedValue({ ...result, plannedOutsideReviewToken: 'current-token' })
+    const copy = vi.fn().mockResolvedValue({ ...result, documentCount: 0 })
+    const wrapper = mount(ProjectSettingsDrawer, {
+      props: { modelValue: true, project: target, projects: [target, source], canCopyContent: true, pending: false, onPreviewProjectCopy: preview, onCopyProjectContent: copy },
+      global: { stubs: copyStubs },
+    })
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '项目复制')!.trigger('click')
+    const sourceSelect = wrapper.findComponent({ name: 'ElSelect' })
+    sourceSelect.vm.$emit('update:modelValue', source.id)
+    sourceSelect.vm.$emit('change', source.id)
+    await flushPromises()
+
+    const confirm = wrapper.findAll('button').find(item => item.text() === '确认复制')!
+    const valveLabel = 'input[aria-label="0101 方向阀 标准件 · 序号 15 拟复制数量"]'
+    const tubingLabel = 'input[aria-label="0202 气管 标准件 · 序号 16 拟复制数量"]'
+    const valve = wrapper.get(valveLabel)
+    const tubing = wrapper.get(tubingLabel)
+    expect(confirm.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('2 项待核对')
+    expect(valve.attributes('step')).toBe('1')
+    expect(tubing.attributes('step')).toBe('any')
+    await valve.setValue('1.5')
+    await tubing.setValue('2.75')
+    expect(valve.attributes('aria-invalid')).toBe('true')
+    expect(confirm.attributes('disabled')).toBeDefined()
+    await valve.setValue('0')
+    expect(confirm.attributes('disabled')).toBeUndefined()
+
+    await wrapper.findAll('button').find(item => item.text() === '重新预检')!.trigger('click')
+    await flushPromises()
+    expect(confirm.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('2 项待核对')
+    await wrapper.get(valveLabel).setValue('0')
+    await wrapper.get(tubingLabel).setValue('2.75')
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    await confirm.trigger('click')
+    await flushPromises()
+
+    expect(copy).toHaveBeenCalledWith(target.id, expect.objectContaining({
+      plannedOutsideReviewToken: 'current-token', plannedOutsideConfirmations: [{ sourceBomItemId: 'bom-1', quantity: 0 }, { sourceBomItemId: 'bom-2', quantity: 2.75 }],
+    }))
     wrapper.unmount()
   })
 

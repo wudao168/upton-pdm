@@ -37,8 +37,8 @@
     :root body .project-calendar .pc-event.pc-event { padding:0 3px !important; font-size:12px !important; }
   }
 }
-.project-calendar { --pc-board:#f7f7f7 !important; --pc-day:#fff !important; --pc-outside:#ebebeb !important; --pc-event:var(--pdm-timeline-amber); --pc-done:var(--pdm-timeline-green); --pc-pending-text:#805900; --pc-done-text:#187047; }
-:root[data-pdm-color-scheme="dark"] .project-calendar { --pc-board:#202020 !important; --pc-day:#292929 !important; --pc-outside:#242424 !important; --pc-pending-text:#fce08d; --pc-done-text:#8de4b6; }
+.project-calendar { --pc-board:#f7f7f7 !important; --pc-day:#fff !important; --pc-outside:#ebebeb !important; --pc-event:var(--pdm-timeline-amber); --pc-done:var(--pdm-timeline-green); --pc-pending-text:var(--pdm-text); --pc-done-text:#187047; }
+:root[data-pdm-color-scheme="dark"] .project-calendar { --pc-board:#202020 !important; --pc-day:#292929 !important; --pc-outside:#242424 !important; --pc-done-text:#8de4b6; }
 @layer pdm-button-sizing {
  :root body .project-calendar .pc-event.pc-event { min-width:0 !important; height:16px !important; min-height:16px !important; max-height:16px !important; display:block !important; text-align:left !important; box-shadow:none !important; outline:0 !important; }
  :root body .project-calendar .pc-event::before,:root body .project-calendar .pc-event::after { display:none !important; }
@@ -73,13 +73,7 @@
  :root body .project-calendar .pc-more::before,:root body .project-calendar .pc-more::after { display:none !important; }
  :root body .project-calendar .pc-more:focus-visible { outline:2px solid var(--pdm-theme-accent) !important; }
  :root body .project-calendar .pc-event b { line-height:16px !important; }
- :root body .pc-day-agenda .pc-agenda-event.pc-agenda-event { width:100% !important; min-width:0 !important; height:auto !important; min-height:48px !important; max-height:none !important; display:grid !important; gap:4px !important; padding:10px !important; text-align:left !important; white-space:normal !important; background:var(--pdm-nav-bg) !important; border:0 !important; border-radius:12px !important; box-shadow:none !important; outline:0 !important; }
- :root body .pc-day-agenda .pc-agenda-event.pc-agenda-event > * { opacity:1 !important; text-align:left !important; justify-content:start !important; }
- :root body .pc-day-agenda .pc-agenda-event.pc-agenda-event::before,:root body .pc-day-agenda .pc-agenda-event.pc-agenda-event::after { display:none !important; }
 }
-.pc-agenda-list { display:grid; gap:6px; }
-.pc-agenda-event span { color:var(--pdm-muted); font-size:12px; }
-.pc-agenda-event strong { overflow-wrap:anywhere; font-size:13px; }
 
 @layer pdm-button-sizing { :root body .project-calendar .pc-grid .pc-day { box-sizing:border-box !important; height:116px !important; max-height:116px !important; } }
 
@@ -98,3 +92,131 @@
     :root body .project-calendar.is-maximized :is(.pc-week-view,.pc-list) { min-height:0 !important; }
   }
 }
+
+/* 日历事项采用文字显示，保留键盘焦点。 */
+@layer pdm-button-sizing {
+:root body .project-calendar button.pc-event.pc-event[type="button"] {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  color: var(--pdm-text) !important;
+}
+:root body .project-calendar button.pc-event.pc-event[type="button"]:focus-visible {
+  outline: 2px solid var(--pdm-blue, var(--pdm-theme-accent)) !important;
+  outline-offset: -2px;
+}
+:root body .project-calendar button.pc-event.pc-event[type="button"]:hover b {
+  text-decoration: underline;
+}
+}
+
+/* 紧凑事项行 */
+@layer pdm-button-sizing {
+  :root body .project-calendar .pc-grid .pc-day { gap: 1px !important; }
+  :root body .project-calendar button.pc-event.pc-event {
+    background: transparent !important;
+    border-radius: 0 !important;
+    height: 20px !important;
+    min-height: 20px !important;
+    max-height: 20px !important;
+    line-height: 20px !important;
+  }
+  :root body .project-calendar button.pc-event.pc-event b { line-height: inherit !important; }
+  :root body .project-calendar button.pc-event.pc-event b strong { font-weight: 700 !important; }
+  :root body .project-calendar button.pc-event.pc-event.normal[type="button"],
+  :root body .project-calendar .pc-legend .normal { color: var(--pdm-text) !important; }
+  :root body .project-calendar button.pc-event.pc-event.done[type="button"],
+  :root body .project-calendar .pc-legend .done { color: var(--pdm-success, #187047) !important; }
+  :root body .project-calendar button.pc-event.pc-event.overdue[type="button"],
+  :root body .project-calendar .pc-legend .overdue { color: var(--pdm-danger, #bd2424) !important; }
+}
+.project-calendar :is(td, .pc-list span).overdue { color: var(--pdm-danger, #bd2424); }
+
+/* 月历大日期 */
+@layer pdm-button-sizing {
+  :root body .project-calendar .pc-grid .pc-day {
+    position: relative;
+    isolation: isolate;
+  }
+  :root body .project-calendar .pc-grid .pc-day-heading {
+    justify-content: flex-end;
+    min-height: 18px;
+  }
+  :root body .project-calendar .pc-grid .pc-day-heading .pc-date {
+    position: absolute;
+    inset: 50% auto auto 50%;
+    transform: translate(-50%, -50%);
+    z-index: -1;
+    width: auto !important;
+    height: auto !important;
+    font-size: clamp(28px, 5cqi, 64px) !important;
+    font-weight: 700 !important;
+    line-height: 1 !important;
+    background: transparent !important;
+    color: color-mix(in srgb, var(--pdm-text) 12%, transparent) !important;
+    pointer-events: none;
+    user-select: none;
+  }
+  :root body .project-calendar .pc-grid .pc-day:has(.pc-date.today) {
+    outline: 1px solid var(--pdm-theme-accent);
+    outline-offset: -2px;
+  }
+  :root body .project-calendar .pc-grid .pc-day:focus-visible {
+    outline: 2px solid var(--pdm-theme-accent);
+    outline-offset: -2px;
+  }
+  :root body .project-calendar .pc-grid .pc-day-heading .pc-holiday {
+    flex: 0 1 auto !important;
+    margin-inline-start: auto;
+  }
+  :root body .project-calendar .pc-grid .pc-day-heading .pc-more {
+    order: -1;
+    margin: 0 auto 0 0 !important;
+  }
+}
+
+@layer pdm-button-sizing {
+  :root body .project-calendar .pc-grid .pc-day-heading .pc-agenda-anchor {
+    position: absolute !important;
+    inset: auto 6px 2px auto;
+    width: 1px !important;
+    height: 1px !important;
+    min-height: 0 !important;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+/* 并排显示完整事项详情 */
+:root body .pc-event-popover.pc-day-agenda {
+  box-sizing: border-box;
+  max-width: calc(100vw - 24px) !important;
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+.pc-day-agenda-content { display: grid; gap: 8px; min-width: 0; }
+.pc-day-agenda-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+}
+.pc-day-agenda-summary span { color: var(--pdm-muted); font-size: 12px; }
+.pc-day-agenda .pc-agenda-list {
+  display: grid;
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: min(350px, 100%);
+  align-items: start;
+  overflow-x: auto;
+  gap: 12px;
+}
+.pc-agenda-list > .pc-event-card {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--pdm-border-soft);
+  border-radius: 16px;
+  background: var(--pdm-surface);
+}
+.pc-event-card .pc-todo-error { color: var(--pdm-danger); }

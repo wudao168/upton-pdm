@@ -36,7 +36,13 @@ public static class ReleaseQuantityComparison
             .DistinctBy(item=>item.Id).ToArray();
     }
 
-    public static IReadOnlyList<ReleaseQuantityLine> Build(ReleasePackage package, BomKind kind, IEnumerable<ReleasePackage> history)
+    internal sealed record Comparison(IReadOnlyList<BomItem> Current, IReadOnlyList<BomItem> Previous,
+        ReleasePackage? PreviousPackage, IReadOnlyList<ReleaseQuantityLine> Lines);
+
+    public static IReadOnlyList<ReleaseQuantityLine> Build(ReleasePackage package, BomKind kind, IEnumerable<ReleasePackage> history) =>
+        Compare(package, kind, history).Lines;
+
+    internal static Comparison Compare(ReleasePackage package, BomKind kind, IEnumerable<ReleasePackage> history)
     {
         var current=FrozenItems(package,kind);
         var multiplier=Math.Max(1,package.WholeSetMultiplier);
@@ -52,23 +58,23 @@ public static class ReleaseQuantityComparison
             BomKind.NonStandard => ReleaseScope.NonStandardLongLead,
             _ => ReleaseScope.ElectricalLongLead
         };
-        var packages=history.Where(previous=>previous.ProjectId==package.ProjectId && previous.Id!=package.Id
-            && previous.State==ReleasePackageState.Published && previous.PublishedAt.HasValue
-            && (!package.RootDocumentId.HasValue || !previous.RootDocumentId.HasValue || previous.RootDocumentId==package.RootDocumentId)
-            && Precedes(previous,package)).ToArray();
+        var packages=PreviousPublishedPackages(package,history).ToArray();
         var baselines=packages.Where(previous=>previous.Scope==ReleaseScope.LegacyCombined || normalScopes.Contains(previous.Scope))
             .OrderByDescending(previous=>previous.PublishedAt).ThenByDescending(previous=>previous.CreatedAt)
             .ThenByDescending(previous=>previous.Number,StringComparer.Ordinal).ToArray();
         var isSupplement=package.Scope==normalScopes[1];
-        var previousItems=isSupplement && baselines.Length>0 ? Scale(FrozenItems(baselines[0],kind),baselines[0].WholeSetMultiplier) : [];
+        var previousPackage=isSupplement ? baselines.FirstOrDefault() : null;
+        var previous=previousPackage is not null ? FrozenItems(previousPackage,kind) : [];
+        var previousItems=previousPackage is not null ? Scale(previous,previousPackage.WholeSetMultiplier) : [];
         var previousTotals=BomReleaseAggregation.PriorQuantities(previousItems,current);
-        var covered=isSupplement ? BomReleaseAggregation.PriorQuantities(baselines.SelectMany(previous=>FrozenItems(previous,kind)),current).Keys.ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
         var early=package.Scope==normalScopes[0] || isSupplement && baselines.Length>0 ? packages.Where(previous=>previous.Scope==earlyScope)
             .SelectMany(previous=>Scale(FrozenItems(previous,kind),previous.WholeSetMultiplier)).ToArray() : [];
         var earlyTotals=BomReleaseAggregation.PriorQuantities(early,current);
+        var covered=isSupplement && earlyTotals.Count>0
+            ? BomReleaseAggregation.PriorQuantities(baselines.SelectMany(previous=>FrozenItems(previous,kind)),current).Keys.ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
         var groups=current.GroupBy(BomReleaseAggregation.MaterialKey).ToDictionary(group=>group.Key,group=>group.ToArray());
         var oldGroups=previousItems.GroupBy(BomReleaseAggregation.MaterialKey).ToDictionary(group=>group.Key,group=>group.ToArray());
-        return groups.Keys.Union(previousTotals.Keys,StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal)
+        var lines=groups.Keys.Union(previousTotals.Keys,StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal)
             .Select(key=>
             {
                 var members=groups.GetValueOrDefault(key)??[];
@@ -79,9 +85,17 @@ public static class ReleaseQuantityComparison
                 return new ReleaseQuantityLine(key,first.DrawingNumber,first.Name,U9UnitCatalog.NormalizeBomUnit(first.Unit),
                     (members.Length>0?members:oldGroups.GetValueOrDefault(key)??[]).Select(item=>item.Id).ToArray(),quantity,multiplier,previousTotals.GetValueOrDefault(key),credit,quantity*multiplier){Kind=kind};
             }).ToArray();
+        return new(current, previous, previousPackage, lines);
     }
 
     private static BomItem[] Scale(IEnumerable<BomItem> items,int multiplier)=>items.Select(item=>item with{Quantity=item.Quantity*Math.Max(1,multiplier)}).ToArray();
+
+    internal static IEnumerable<ReleasePackage> PreviousPublishedPackages(ReleasePackage package, IEnumerable<ReleasePackage> history) =>
+        history.Where(previous=>previous.ProjectId==package.ProjectId && previous.Id!=package.Id
+            && previous.State==ReleasePackageState.Published && previous.PublishedAt.HasValue
+            && (!package.RootDocumentId.HasValue || !previous.RootDocumentId.HasValue || previous.RootDocumentId==package.RootDocumentId)
+            && Precedes(previous,package));
+
     private static bool Precedes(ReleasePackage previous,ReleasePackage package)
     {
         if(!package.PublishedAt.HasValue)return true;

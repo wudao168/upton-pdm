@@ -17,9 +17,13 @@ var output=Path.GetFullPath(args[1]);Directory.CreateDirectory(output);
 IPdmRepository repository;var provider="InMemory";
 if(args.Length>5&&args[4]=="--mysql")
 {
- var workspace=Path.GetFullPath(args[5]);using var config=JsonDocument.Parse(File.ReadAllText(Path.Combine(workspace,".local/api/appsettings.json")));
- var settings=new MySqlConnectionStringBuilder(config.RootElement.GetProperty("ConnectionStrings").GetProperty("Pdm").GetString()??throw new Exception("缺少本机数据库连接配置"));
- var secret=Environment.GetEnvironmentVariable("PDM_DB_PASSWORD")??Environment.GetEnvironmentVariable("PDM_DB_PASSWORD",EnvironmentVariableTarget.User);
+ var workspace=Path.GetFullPath(args[5]);
+ using var config=JsonDocument.Parse(File.ReadAllText(Path.Combine(workspace,".local/api/appsettings.json")));
+ var connections=config.RootElement.GetProperty("ConnectionStrings");
+ var connection=connections.TryGetProperty("Plm",out var currentConnection)?currentConnection:connections.GetProperty("Pdm");
+ var settings=new MySqlConnectionStringBuilder(connection.GetString()??throw new Exception("缺少本机数据库连接配置"));
+ var secret=Environment.GetEnvironmentVariable("PLM_DB_PASSWORD")??Environment.GetEnvironmentVariable("PDM_DB_PASSWORD")
+  ??Environment.GetEnvironmentVariable("PLM_DB_PASSWORD",EnvironmentVariableTarget.User)??Environment.GetEnvironmentVariable("PDM_DB_PASSWORD",EnvironmentVariableTarget.User);
  if(!string.IsNullOrWhiteSpace(secret))settings.Password=secret;
  if(string.IsNullOrWhiteSpace(settings.Password)){using var secrets=JsonDocument.Parse(File.ReadAllText(Path.Combine(workspace,".local/secrets/pdm-secrets.json")));settings.Password=secrets.RootElement.GetProperty("databasePassword").GetString();}
  using(var secrets=JsonDocument.Parse(File.ReadAllText(Path.Combine(workspace,".local/secrets/pdm-secrets.json"))))

@@ -1,4 +1,6 @@
-import { initializeTablePreferences, clearTablePreferencesSession } from '../tablePreferences'
+import { sessionExpiredEvent } from '../plmProtocol'
+import { activeCompanyKey, clearPlmStorage, legacyPlmKey, readPlmStorage, sessionKey } from '../plmStorage'
+import { initializeTablePreferences, clearTablePreferencesSession } from '../plmTablePreferences'
 import { confirmBomRelease as confirmBomReleaseRequest } from '../api'
 import { saveBomMultiplier as saveBomMultiplierApi } from '../api'
 import { listProjectFolders, listReleasePackages } from '../api'
@@ -7,22 +9,23 @@ import { emergencyReleaseEditLock as emergencyReleaseEditLockRequest } from '../
 import { heartbeatSession, logoutSession } from '../api'
 import { deactivateUser as deactivateUserRequest, deleteUser as deleteUserRequest } from '../api'
 import { readMaterialNotificationPermission } from '../api'
+import { deleteOrganizationUnit as deleteOrganizationUnitRequest } from '../organizationUnitDeletionApi'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { batchDeleteBomItems as batchDeleteBomItemsRequest, batchRestoreBomItems as batchRestoreBomItemsRequest, permanentlyDeleteManualBomItems as permanentlyDeleteManualBomItemsRequest, restoreBomItemsFromSource as restoreBomItemsFromSourceRequest, setBomReleaseExclusion as setBomReleaseExclusionRequest } from '../api'
 import { loadBomSummary } from '../api'
-import { canViewProjectTab } from '../projectCenterAccess'
+import { canViewProjectTab, projectCenterPermissions } from '../projectCenterAccess'
 import { copyProjectContent as copyProjectContentRequest, previewProjectCopy as previewProjectCopyRequest } from '../api'
 import { transferApproval } from '../api'
 import { listUserNotifications, markAllUserNotificationsRead as markAllUserNotificationsReadRequest, markUserNotificationRead as markUserNotificationReadRequest } from '../api'
 import { abandonDrawingReviewWritebacks as abandonDrawingReviewWritebacksRequest, addDrawingReviewMarkup as addDrawingReviewMarkupRequest, createDrawingReview as createDrawingReviewRequest, decideDrawingReviewSupervisor as decideDrawingReviewSupervisorRequest, decideDrawingReviewTarget as decideDrawingReviewTargetRequest, listDrawingReviewCandidates, listDrawingReviewers, listDrawingReviews, resolveDrawingReviewMarkup as resolveDrawingReviewMarkupRequest, resubmitDrawingReviewItem as resubmitDrawingReviewItemRequest, withdrawDrawingReview as withdrawDrawingReviewRequest } from '../api'
-import { batchUpdateBomItems as batchUpdateBomItemsRequest, changeMyPassword as changeMyPasswordRequest, checkHealth, compareDocumentVersions, createProject as createProjectRequest, createRole as createRoleRequest, createSubproject as createSubprojectRequest, createReleasePackage, createUser as createUserRequest, decideApproval, deleteProject as deleteProjectRequest, deleteReleasePackageDraft as deleteReleasePackageDraftRequest, deleteRole as deleteRoleRequest, emergencyDecideApproval, exportBom, exportWearPartBom, forceReleaseEditLock as forceReleaseEditLockRequest, generateMechanicalBom, getBomValidationRules, getCrmIntegrationSettings, getMyProfile, getOrganizationDirectory, getProjectNumberingOptions, getRolePermissionDirectory, getStorageStatus, getSystemSettings, importBom, listAudit, listBomBaselines, listBomVersions, listCustomers, listDocumentVersions, listDocumentWhereUsed, listEditLocks, listEquipmentTypes, listFolderTemplate, listMaterialCodeApplications, listMaterialSyncTasks, listMyApprovalTasks, listPasswordResetTasks, listProgramTemplateTasks, listProjectAudit, listProjects, loadProjectDocumentWorkspace, loadProjectWorkspace, loadBomSourceData, login as apiLogin, obsoleteDocument as obsoleteDocumentRequest, PdmApiError, postDesktopMessage, readDocumentVersionFile, requestEditLockRelease as requestEditLockReleaseRequest, resetRequestedPassword as resetRequestedPasswordRequest, resetUserPassword as resetUserPasswordRequest, resolveBomItem as resolveBomItemRequest, restoreDocumentVersion, resumeSession as apiResumeSession, retryLongLeadU9 as retryLongLeadU9Request, listU9SyncBlockers as listU9SyncBlockersRequest, retryReleasePreview as retryReleasePreviewRequest, saveBom, saveEquipmentType as saveEquipmentTypeRequest, saveFolderTemplate as saveFolderTemplateRequest, saveOrganizationUnit as saveOrganizationUnitRequest, saveProjectOrganization as saveProjectOrganizationRequest, setBomEmptyDeclaration as setBomEmptyDeclarationRequest, submitReleasePackage, syncCrmCustomers as syncCrmCustomersRequest, testCrmIntegration as testCrmIntegrationRequest, updateChildProjectDesigners as updateChildProjectDesignersRequest, updateChildProjectManager as updateChildProjectManagerRequest, updateCrmIntegrationSettings as updateCrmIntegrationSettingsRequest, updateMainProjectStaffing as updateMainProjectStaffingRequest, updateMyProfile as updateMyProfileRequest, updateOrganizationCounters as updateOrganizationCountersRequest, updateOrganizationMemberships as updateOrganizationMembershipsRequest, updateOrganizationUnitManagers as updateOrganizationUnitManagersRequest, updateProject as updateProjectRequest, updateProjectExecutionUnit as updateProjectExecutionUnitRequest, updateProjectFolderPermissions as updateProjectFolderPermissionsRequest, updateProjectPhaseOwners as updateProjectPhaseOwnersRequest, updateReleasePackageDraft as updateReleasePackageDraftRequest, updateRolePermissions as updateRolePermissionsRequest, updateSystemSettings as updateSystemSettingsRequest, updateUser as updateUserRequest, uploadReleaseFile, withdrawReleasePackage } from '../api'
+import { batchUpdateBomItems as batchUpdateBomItemsRequest, changeMyPassword as changeMyPasswordRequest, checkHealth, compareDocumentVersions, createProject as createProjectRequest, createRole as createRoleRequest, createSubproject as createSubprojectRequest, createReleasePackage, createUser as createUserRequest, decideApproval, deleteProject as deleteProjectRequest, deleteReleasePackageDraft as deleteReleasePackageDraftRequest, deleteRole as deleteRoleRequest, emergencyDecideApproval, exportBom, exportWearPartBom, forceReleaseEditLock as forceReleaseEditLockRequest, generateMechanicalBom, getBomValidationRules, getCrmIntegrationSettings, getMyProfile, getOrganizationDirectory, getProjectNumberingOptions, getRolePermissionDirectory, getStorageStatus, getSystemSettings, importBom, listAudit, listBomBaselines, listBomVersions, listCustomers, listDocumentVersions, listDocumentWhereUsed, listEditLocks, listEquipmentTypes, listFolderTemplate, listMaterialCodeApplications, listMaterialSyncTasks, listMyApprovalTasks, listPasswordResetTasks, listProgramTemplateTasks, listProjects, loadProjectDocumentWorkspace, loadProjectWorkspace, loadBomSourceData, login as apiLogin, obsoleteDocument as obsoleteDocumentRequest, PdmApiError, postDesktopMessage, readDocumentVersionFile, readProjectRecordAudits, requestEditLockRelease as requestEditLockReleaseRequest, resetRequestedPassword as resetRequestedPasswordRequest, resetUserPassword as resetUserPasswordRequest, resolveBomItem as resolveBomItemRequest, restoreDocumentVersion, resumeSession as apiResumeSession, retryLongLeadU9 as retryLongLeadU9Request, listU9SyncBlockers as listU9SyncBlockersRequest, retryReleasePreview as retryReleasePreviewRequest, saveBom, saveEquipmentType as saveEquipmentTypeRequest, saveFolderTemplate as saveFolderTemplateRequest, saveOrganizationUnit as saveOrganizationUnitRequest, saveProjectOrganization as saveProjectOrganizationRequest, setBomEmptyDeclaration as setBomEmptyDeclarationRequest, submitReleasePackage, syncCrmCustomers as syncCrmCustomersRequest, testCrmIntegration as testCrmIntegrationRequest, updateChildProjectDesigners as updateChildProjectDesignersRequest, updateChildProjectManager as updateChildProjectManagerRequest, updateCrmIntegrationSettings as updateCrmIntegrationSettingsRequest, updateMainProjectStaffing as updateMainProjectStaffingRequest, updateMyProfile as updateMyProfileRequest, updateOrganizationCounters as updateOrganizationCountersRequest, updateOrganizationMemberships as updateOrganizationMembershipsRequest, updateOrganizationUnitManagers as updateOrganizationUnitManagersRequest, updateProject as updateProjectRequest, updateProjectExecutionUnit as updateProjectExecutionUnitRequest, updateProjectFolderPermissions as updateProjectFolderPermissionsRequest, updateProjectPhaseOwners as updateProjectPhaseOwnersRequest, updateReleasePackageDraft as updateReleasePackageDraftRequest, updateRolePermissions as updateRolePermissionsRequest, updateSystemSettings as updateSystemSettingsRequest, updateUser as updateUserRequest, uploadReleaseFile, withdrawReleasePackage } from '../api'
 import type { AuthSession, ProjectWorkspaceData } from '../api'
 import type { AuditEntry, BatchUpdateBomItemsInput, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomItem, BomKind, BomVersion, CreateProjectInput, CreateReleasePackageInput, CreateRoleInput, CreateSubprojectInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, DocumentFilter, DocumentModelDrawingRelation, DocumentNode, DocumentVersionComparison, DocumentVersionSummary, DocumentWhereUsed, EditLockSummary, EquipmentTypeDefinition, FolderPermissionRule, MainProjectStaffingInput, ManagedDocument, ManufacturingBomBaseline, MaterialCodeApplication, MaterialSyncTask, MyApprovalTask, OrganizationDirectory, PasswordResetTask, PdmCustomer, PdmSystemSettings, PdmUser, PdmUserProfile, ProgramTemplateTask, ProjectFolder, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectPhaseOwners, ProjectSummary, ReleasePackageSummary, RolePermissionDirectory, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, SolidWorksOpenMode, UpdateCrmIntegrationInput, UpdateProjectInput, UpdateReleasePackageDraftInput } from '../types'
 import type { AddDrawingReviewMarkupInput, ApprovalTransferCandidate, DrawingReviewCandidate, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget } from '../types'
 import type { UserNotification } from '../types'
 import type { ProjectCopyOptionsInput } from '../types'
 
-const sessionKey = 'upton-pdm-session'
+const legacySessionKey = legacyPlmKey(sessionKey)
 const fallbackBomPropertyMappings: PdmSystemSettings['bomPropertyMappings'] = [
   { pdmPropertyKey: 'projectNumber', pdmPropertyName: '项目号', solidWorksProperty: '项目号', source: 'Pdm', mappingEditable: true },
   { pdmPropertyKey: 'projectName', pdmPropertyName: '项目名称', solidWorksProperty: '项目名称', source: 'Pdm', mappingEditable: true },
@@ -297,6 +300,9 @@ export function usePdmWorkspace() {
   const ready = ref(false)
   const hasDocuments = ref(false)
   const versionDrawerOpen = ref(false)
+  const versionDocument = ref<DocumentNode | null>(null)
+  let versionReadSequence = 0
+  let versionCompareSequence = 0
   const whereUsedDrawerOpen = ref(false)
   const whereUsed = ref<DocumentWhereUsed[]>([])
   const whereUsedLoading = ref(false)
@@ -322,9 +328,9 @@ export function usePdmWorkspace() {
   const passwordResetTasks = ref<PasswordResetTask[]>([])
   const projectAuditEntries = ref<AuditEntry[]>([])
   const projectAuditProjects = ref<ProjectSummary[]>([])
+  const projectAuditError = ref('')
   const storageStatus = ref<{ vaultAvailable: boolean; releaseAvailable: boolean } | null>(null)
   let accessToken = ''
-  let pendingVersionComparison: { documentId: string; leftVersionId?: string; rightVersionId?: string } | null = null
   let projectSummaryTimer: number | undefined
   let releaseStatusTimer: number | undefined
   let approvalInboxTimer: number | undefined
@@ -339,6 +345,9 @@ export function usePdmWorkspace() {
   let projectDocumentRefreshPending = false
   let projectDocumentRefreshSequence = 0
   let reloadRequestSequence = 0
+  let drawingReviewReadSequence = 0
+  let projectAuditReadSequence = 0
+  let projectAuditFailedIds = new Set<string>()
   let confirmedBomDeleteSequence = 0
   const loadedProjectTabs = reactive(new Set<string>())
   const projectTabLoadedAt = new Map<string, number>()
@@ -368,9 +377,12 @@ export function usePdmWorkspace() {
   const selectedBomItem = computed(() => bomItemForNode(selectedNode.value))
   const readableDocumentIds = computed(() => new Set(managedDocuments.value.map(document => document.id)))
   const selectedDocumentId = computed(() => selectedNode.value.documentId)
-  const filteredTree = computed<DocumentNode | undefined>(() => documentFilter.value === 'drawing'
-    ? undefined
-    : filterNode(documentDisplayRoot.value, searchQuery.value, documentFilter.value))
+  const filteredTree = computed<DocumentNode | undefined>(() => {
+    if (documentFilter.value === 'drawing') return undefined
+    const displayRoot = documentDisplayRoot.value
+    if (documentFilter.value === 'all' && !searchQuery.value.trim()) return displayRoot
+    return filterNode(displayRoot, searchQuery.value, documentFilter.value)
+  })
   const filteredDrawings = computed(() => drawingNodes.value.filter(node => matchesQuery(node, searchQuery.value)))
   const documentFilterCounts = computed(() => {
     const unresolvedIssues = countUniqueIssues(documentDisplayRoot.value)
@@ -456,6 +468,7 @@ export function usePdmWorkspace() {
     bomVersions.value = []
     bomBaselines.value = []
     drawingReviews.value = []
+    drawingReviewCandidates.value = []
     drawingReviewReviewers.value = []
     materialCodeApplications.value = []
     releasePackages.value = []
@@ -464,6 +477,8 @@ export function usePdmWorkspace() {
     documentFilter.value = 'all'
     projectAuditEntries.value = []
     projectAuditProjects.value = []
+    projectAuditError.value = ''
+    projectAuditFailedIds.clear()
   }
 
   function selectDocument(documentId: string) {
@@ -473,12 +488,23 @@ export function usePdmWorkspace() {
     return Boolean(node)
   }
 
+  function closeVersionComparison() {
+    versionReadSequence += 1
+    versionCompareSequence += 1
+    versionDocument.value = null
+    versionDrawerOpen.value = false
+  }
+
   async function openVersionDrawer(left?: string, right?: string) {
+    const sequence = ++versionReadSequence
+    const token = accessToken
+    versionCompareSequence += 1
+    versionDocument.value = selectedNode.value
     versionDrawerOpen.value = true
     versionLoading.value = true
     versionError.value = ''
     versionComparison.value = null
-    const documentId = selectedDocumentId.value
+    const documentId = versionDocument.value.documentId
     if (!documentId) {
       versions.value = []
       versionError.value = '该引用尚未登记到PLM，暂无版本记录。'
@@ -486,51 +512,65 @@ export function usePdmWorkspace() {
       return
     }
     try {
-      versions.value = await listDocumentVersions(documentId, accessToken)
+      const loaded = await listDocumentVersions(documentId, token)
+      if (sequence !== versionReadSequence || token !== accessToken) return
+      versions.value = loaded
+      if ([left, right].some(id => id && !loaded.some(version => version.id === id))) {
+        throw new Error('所选版本不属于当前图档或已无法访问，请重新选择版本。')
+      }
       leftVersionId.value = left && versions.value.some(version => version.id === left) ? left : versions.value.slice(-1)[0]?.id ?? ''
       rightVersionId.value = right && versions.value.some(version => version.id === right) ? right : versions.value[0]?.id ?? ''
       await compareVersions()
     } catch (error) {
+      if (sequence !== versionReadSequence || token !== accessToken) return
       versionError.value = messageFrom(error)
     } finally {
-      versionLoading.value = false
+      if (sequence === versionReadSequence && token === accessToken) versionLoading.value = false
     }
   }
 
   async function compareVersions() {
-    if (!leftVersionId.value || !rightVersionId.value || leftVersionId.value === rightVersionId.value) {
+    const sequence = ++versionCompareSequence
+    const token = accessToken
+    const documentId = versionDocument.value?.documentId
+    if (!documentId || !leftVersionId.value || !rightVersionId.value || leftVersionId.value === rightVersionId.value) {
       versionComparison.value = null
+      versionLoading.value = false
       return
     }
     versionLoading.value = true
     versionError.value = ''
     try {
-      versionComparison.value = await compareDocumentVersions(selectedDocumentId.value!, leftVersionId.value, rightVersionId.value, accessToken)
+      const comparison = await compareDocumentVersions(documentId, leftVersionId.value, rightVersionId.value, token)
+      if (sequence === versionCompareSequence && token === accessToken) versionComparison.value = comparison
     } catch (error) {
+      if (sequence !== versionCompareSequence || token !== accessToken) return
       versionError.value = messageFrom(error)
     } finally {
-      versionLoading.value = false
+      if (sequence === versionCompareSequence && token === accessToken) versionLoading.value = false
     }
   }
 
   async function downloadVersionFile(versionId: string) {
     // 历史版本原始文件是SolidWorks二进制，浏览器无法渲染，因此这里只提供带原文件名的下载；
     // 真正的只读预览走 /versions/{versionId}/preview（仅已生成STP/PDF的版本可用）。
-    const documentId = selectedDocumentId.value
+    const node = versionDocument.value
+    const documentId = node?.documentId
     if (!documentId) throw new Error('该引用尚未登记到PLM。')
     const blob = await readDocumentVersionFile(documentId, versionId, accessToken, true)
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = `${selectedNode.value.drawingNumber}-${versions.value.find(version => version.id === versionId)?.revision.display ?? 'history'}-${selectedNode.value.fileName}`
+    anchor.download = `${node.drawingNumber}-${versions.value.find(version => version.id === versionId)?.revision.display ?? 'history'}-${node.fileName}`
     anchor.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
   }
 
   let pendingVersionRestore: { documentId: string; versionId: string; changeNote: string; operationId: string; expectedVersionId: string; checkoutSessionId?: string; token: string } | undefined
   async function restoreVersion(versionId: string, changeNote: string) {
-    const documentId = selectedDocumentId.value
+    const documentId = versionDocument.value?.documentId
     if (!documentId) throw new Error('该引用尚未登记到PLM。')
+    if (selectedDocumentId.value !== documentId) throw new Error('当前选中的图档已改变，请重新打开目标图档的历史版本。')
     if (!pendingVersionRestore || pendingVersionRestore.documentId !== documentId
       || pendingVersionRestore.versionId !== versionId || pendingVersionRestore.changeNote !== changeNote || pendingVersionRestore.token !== accessToken) {
       const expectedVersionId = versions.value[0]?.id
@@ -883,109 +923,82 @@ export function usePdmWorkspace() {
       : drawingReviews.value.map(item => item.id === updated.id ? updated : item)
   }
 
-  async function refreshDrawingReviews() {
-    if (!project.value.id) return
-    const [reviews, candidates, reviewers] = await Promise.all([
-      listDrawingReviews(project.value.id, accessToken),
-      listDrawingReviewCandidates(project.value.id, accessToken),
-      hasPermission('drawing-review.submit') ? listDrawingReviewers(project.value.id, accessToken) : Promise.resolve([]),
-    ])
-    drawingReviews.value = reviews
-    drawingReviewCandidates.value = candidates
-    drawingReviewReviewers.value = reviewers
+  function projectReadScope() {
+    const id = project.value.id
+    const token = accessToken
+    const company = activeCompanyId.value
+    const generation = reloadRequestSequence
+    return { id, token, current: () => id === project.value.id && token === accessToken && company === activeCompanyId.value && generation === reloadRequestSequence }
   }
 
-  async function createDrawingReview(modelDocumentIds: string[] | null, assignedReviewers: string[]) {
+  async function refreshDrawingReviews(reuseLoadedList = false) {
+    const scope = projectReadScope()
+    if (!scope.id) return
+    const sequence = ++drawingReviewReadSequence
+    try {
+      const [reviews, candidates, reviewers] = await Promise.all([
+        reuseLoadedList ? Promise.resolve(undefined) : listDrawingReviews(scope.id, scope.token),
+        listDrawingReviewCandidates(scope.id, scope.token),
+        hasPermission('drawing-review.submit') ? listDrawingReviewers(scope.id, scope.token) : Promise.resolve([]),
+      ])
+      if (!scope.current() || sequence !== drawingReviewReadSequence) return
+      if (reviews) drawingReviews.value = reviews
+      drawingReviewCandidates.value = candidates
+      drawingReviewReviewers.value = reviewers
+    } catch (error) {
+      if (scope.current() && sequence === drawingReviewReadSequence) throw error
+    }
+  }
+
+  async function updateDrawingReview(request: (id: string, token: string) => Promise<DrawingReviewPackage>, refreshCandidates = false) {
+    const scope = projectReadScope()
     operationPending.value = true
     operationError.value = ''
     try {
-      replaceDrawingReview(await createDrawingReviewRequest(project.value.id, modelDocumentIds, assignedReviewers, accessToken))
-      drawingReviewCandidates.value = await listDrawingReviewCandidates(project.value.id, accessToken)
+      const updated = await request(scope.id, scope.token)
+      if (!scope.current() || updated.projectId !== scope.id) return
+      replaceDrawingReview(updated)
+      const sequence = ++drawingReviewReadSequence
+      if (refreshCandidates) {
+        const candidates = await listDrawingReviewCandidates(scope.id, scope.token)
+        if (scope.current() && sequence === drawingReviewReadSequence) drawingReviewCandidates.value = candidates
+      }
     } catch (error) {
-      operationError.value = messageFrom(error)
+      if (scope.current()) operationError.value = messageFrom(error)
       throw error
     } finally { operationPending.value = false }
   }
 
-  async function withdrawDrawingReview(packageId: string, reason: string) {
-    operationPending.value = true
-    operationError.value = ''
-    try {
-      replaceDrawingReview(await withdrawDrawingReviewRequest(packageId, reason, accessToken))
-      drawingReviewCandidates.value = await listDrawingReviewCandidates(project.value.id, accessToken)
-    } catch (error) {
-      operationError.value = messageFrom(error)
-      throw error
-    } finally { operationPending.value = false }
+  function createDrawingReview(modelDocumentIds: string[] | null, assignedReviewers: string[]) {
+    return updateDrawingReview((id, token) => createDrawingReviewRequest(id, modelDocumentIds, assignedReviewers, token), true)
   }
 
-  async function abandonDrawingReviewWritebacks(packageId: string, reason: string) {
-    operationPending.value = true
-    operationError.value = ''
-    try {
-      replaceDrawingReview(await abandonDrawingReviewWritebacksRequest(packageId, reason, accessToken))
-      drawingReviewCandidates.value = await listDrawingReviewCandidates(project.value.id, accessToken)
-    } catch (error) {
-      operationError.value = messageFrom(error)
-      throw error
-    } finally { operationPending.value = false }
+  function withdrawDrawingReview(packageId: string, reason: string) {
+    return updateDrawingReview((_, token) => withdrawDrawingReviewRequest(packageId, reason, token), true)
   }
 
-  async function addDrawingReviewMarkup(packageId: string, input: AddDrawingReviewMarkupInput) {
-    operationPending.value = true
-    operationError.value = ''
-    try {
-      replaceDrawingReview(await addDrawingReviewMarkupRequest(packageId, input, accessToken))
-    } catch (error) {
-      operationError.value = messageFrom(error)
-      throw error
-    } finally { operationPending.value = false }
+  function abandonDrawingReviewWritebacks(packageId: string, reason: string) {
+    return updateDrawingReview((_, token) => abandonDrawingReviewWritebacksRequest(packageId, reason, token), true)
   }
 
-  async function resolveDrawingReviewMarkup(packageId: string, markupId: string) {
-    operationPending.value = true
-    operationError.value = ''
-    try {
-      replaceDrawingReview(await resolveDrawingReviewMarkupRequest(packageId, markupId, accessToken))
-    } catch (error) {
-      operationError.value = messageFrom(error)
-      throw error
-    } finally { operationPending.value = false }
+  function addDrawingReviewMarkup(packageId: string, input: AddDrawingReviewMarkupInput) {
+    return updateDrawingReview((_, token) => addDrawingReviewMarkupRequest(packageId, input, token))
   }
 
-  async function decideDrawingReviewTarget(packageId: string, itemId: string, target: DrawingReviewTarget, decision: DrawingReviewDecision, comment: string) {
-    operationPending.value = true
-    operationError.value = ''
-    try {
-      replaceDrawingReview(await decideDrawingReviewTargetRequest(packageId, itemId, target, decision, comment, accessToken))
-      drawingReviewCandidates.value = await listDrawingReviewCandidates(project.value.id, accessToken)
-    } catch (error) {
-      operationError.value = messageFrom(error)
-      throw error
-    } finally { operationPending.value = false }
+  function resolveDrawingReviewMarkup(packageId: string, markupId: string) {
+    return updateDrawingReview((_, token) => resolveDrawingReviewMarkupRequest(packageId, markupId, token))
   }
 
-  async function decideDrawingReviewSupervisor(packageId: string, decision: DrawingReviewDecision, comment: string) {
-    operationPending.value = true
-    operationError.value = ''
-    try {
-      replaceDrawingReview(await decideDrawingReviewSupervisorRequest(packageId, decision, comment, accessToken))
-    } catch (error) {
-      operationError.value = messageFrom(error)
-      throw error
-    } finally { operationPending.value = false }
+  function decideDrawingReviewTarget(packageId: string, itemId: string, target: DrawingReviewTarget, decision: DrawingReviewDecision, comment: string) {
+    return updateDrawingReview((_, token) => decideDrawingReviewTargetRequest(packageId, itemId, target, decision, comment, token), true)
   }
 
-  async function resubmitDrawingReviewItem(packageId: string, itemId: string) {
-    operationPending.value = true
-    operationError.value = ''
-    try {
-      replaceDrawingReview(await resubmitDrawingReviewItemRequest(packageId, itemId, accessToken))
-      drawingReviewCandidates.value = await listDrawingReviewCandidates(project.value.id, accessToken)
-    } catch (error) {
-      operationError.value = messageFrom(error)
-      throw error
-    } finally { operationPending.value = false }
+  function decideDrawingReviewSupervisor(packageId: string, decision: DrawingReviewDecision, comment: string) {
+    return updateDrawingReview((_, token) => decideDrawingReviewSupervisorRequest(packageId, decision, comment, token))
+  }
+
+  function resubmitDrawingReviewItem(packageId: string, itemId: string) {
+    return updateDrawingReview((_, token) => resubmitDrawingReviewItemRequest(packageId, itemId, token), true)
   }
 
   async function createPackage(input: CreateReleasePackageInput) {
@@ -1362,37 +1375,48 @@ export function usePdmWorkspace() {
     finally { operationPending.value = false }
   }
 
-  async function loadProjectAuditEntries() {
-    if (!project.value.id) return
-    try {
-      const byId = new Map(projects.value.map(item => [item.id, item]))
-      const active = byId.get(project.value.id) ?? project.value
-      const rootProjectId = active.rootProjectId ?? active.parentProjectId ?? active.id
-      const belongsToRoot = (candidate: ProjectSummary) => {
-        if (candidate.id === rootProjectId || candidate.rootProjectId === rootProjectId) return true
-        let parentProjectId = candidate.parentProjectId
-        while (parentProjectId) {
-          if (parentProjectId === rootProjectId) return true
-          parentProjectId = byId.get(parentProjectId)?.parentProjectId
-        }
-        return false
+  async function loadProjectAuditEntries(mode: 'full' | 'retry' = 'full') {
+    const scope = projectReadScope()
+    if (!scope.id) return
+    const sequence = ++projectAuditReadSequence
+    const byId = new Map(projects.value.map(item => [item.id, item]))
+    const active = byId.get(scope.id) ?? project.value
+    const rootProjectId = active.rootProjectId ?? active.parentProjectId ?? active.id
+    const belongsToRoot = (candidate: ProjectSummary) => {
+      if (candidate.id === rootProjectId || candidate.rootProjectId === rootProjectId) return true
+      const seen = new Set<string>()
+      let parentProjectId = candidate.parentProjectId
+      while (parentProjectId && !seen.has(parentProjectId)) {
+        if (parentProjectId === rootProjectId) return true
+        seen.add(parentProjectId)
+        parentProjectId = byId.get(parentProjectId)?.parentProjectId
       }
-      const scopedProjects = projects.value.filter(belongsToRoot)
-      if (!scopedProjects.some(item => item.id === active.id)) scopedProjects.unshift(active)
-      projectAuditProjects.value = scopedProjects
-      const results = await Promise.allSettled(scopedProjects.map(item => listProjectAudit(item.id, accessToken)))
-      projectAuditEntries.value = results.flatMap((result, index) => result.status === 'fulfilled'
-        ? result.value.map(entry => ({ ...entry, projectId: scopedProjects[index].id }))
-        : [])
-        .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))
-    } catch (error) {
-      if (error instanceof PdmApiError && error.status === 404) {
-        projectAuditEntries.value = []
-        projectAuditProjects.value = []
-        return
-      }
-      throw error
+      return false
     }
+    const scopedProjects = projects.value.filter(belongsToRoot)
+    if (!scopedProjects.some(item => item.id === active.id)) scopedProjects.unshift(active)
+    const retry = mode === 'retry' && projectAuditFailedIds.size > 0
+    const ids = scopedProjects.map(item => item.id).filter(id => !retry || projectAuditFailedIds.has(id))
+    const results = await readProjectRecordAudits(scope.id, ids, scope.token)
+    if (!scope.current() || sequence !== projectAuditReadSequence) return
+    const byProject = new Map<string, AuditEntry[]>()
+    if (retry) for (const entry of projectAuditEntries.value) {
+      if (!entry.projectId) continue
+      const entries = byProject.get(entry.projectId) ?? []
+      entries.push(entry)
+      byProject.set(entry.projectId, entries)
+    }
+    for (const result of results) byProject.set(result.projectId, result.status === 200
+      ? result.entries.map(entry => ({ ...entry, projectId: result.projectId })) : [])
+    projectAuditProjects.value = scopedProjects
+    projectAuditEntries.value = scopedProjects.flatMap(item => byProject.get(item.id) ?? [])
+      .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))
+    projectAuditFailedIds = new Set(results.filter(result => result.status !== 200 && result.status !== 404
+      && (result.status !== 403 || result.projectId === scope.id)).map(result => result.projectId))
+    const activeDenied = results.some(result => result.projectId === scope.id && result.status === 403)
+    projectAuditError.value = activeDenied ? '当前账号没有查看此项目记录的权限。'
+      : projectAuditFailedIds.size ? '项目记录未能全部读取，请重试。' : ''
+    if (projectAuditError.value) throw new Error(projectAuditError.value)
   }
 
   async function loadStorageStatus() {
@@ -1414,12 +1438,11 @@ export function usePdmWorkspace() {
     activeCompanyName.value = session.activeCompanyName ?? ''
     crossCompanyView.value = session.crossCompanyView ?? false
     accessibleCompanies.value = session.accessibleCompanies ?? []
-    if (activeCompanyId.value) window.localStorage.setItem('pdm_active_organization', activeCompanyId.value)
+    if (activeCompanyId.value) window.localStorage.setItem(activeCompanyKey, activeCompanyId.value)
     if (currentProfile.value?.username !== session.username) {
       currentProfile.value = { username: session.username, displayName: (session.displayName?.trim() && session.displayName.trim().toLowerCase() !== session.username.toLowerCase() ? session.displayName.trim() : '姓名待补充'), gender: 'unspecified' }
     }
-    window.localStorage.setItem(sessionKey, JSON.stringify(session))
-    window.sessionStorage.removeItem(sessionKey)
+    saveSessionLocally(session)
     scheduleSessionRenewal(session)
     // 本机偏好同步初始化，远端列设置在后台更新，不阻塞登录或项目加载。
     void initializeTablePreferences(session.username, activeCompanyId.value, session.accessToken)
@@ -1428,6 +1451,7 @@ export function usePdmWorkspace() {
   }
 
   function clearSession() {
+    closeVersionComparison()
     clearTablePreferencesSession()
     reloadRequestSequence += 1
     globalLoadErrors = []
@@ -1469,8 +1493,15 @@ export function usePdmWorkspace() {
     persistentSession = null
     if (sessionRenewTimer !== undefined) window.clearTimeout(sessionRenewTimer)
     sessionRenewTimer = undefined
-    window.localStorage.removeItem(sessionKey)
-    window.sessionStorage.removeItem(sessionKey)
+    clearPlmStorage(window.localStorage, sessionKey)
+    clearPlmStorage(window.sessionStorage, sessionKey)
+  }
+
+  function saveSessionLocally(session: AuthSession) {
+    const serialized = JSON.stringify(session)
+    window.localStorage.setItem(sessionKey, serialized)
+    window.localStorage.setItem(legacySessionKey, serialized)
+    clearPlmStorage(window.sessionStorage, sessionKey)
   }
 
   function scheduleSessionRenewal(session: AuthSession) {
@@ -1514,10 +1545,9 @@ export function usePdmWorkspace() {
     activeCompanyName.value = company.name
     if (persistentSession) {
       persistentSession = { ...persistentSession, activeCompanyId: companyId, activeCompanyName: company.name }
-      window.localStorage.setItem(sessionKey, JSON.stringify(persistentSession))
-      window.sessionStorage.removeItem(sessionKey)
+      saveSessionLocally(persistentSession)
     }
-    window.localStorage.setItem('pdm_active_organization', companyId)
+    window.localStorage.setItem(activeCompanyKey, companyId)
     postDesktopMessage('session-ready', { accessToken, activeCompanyId: companyId })
     window.location.reload()
   }
@@ -1622,8 +1652,16 @@ export function usePdmWorkspace() {
       const data = await loadProjectWorkspace(selectedProject.id, accessToken, sourceDataRequestedProjectId.value === selectedProject.id, currentPermissions.value, tabs)
       if (requestSequence !== reloadRequestSequence) return
       const previousSelectedId = keepSelection ? selectedId.value : ''
+      if (!keepSelection || !data.project.canReadContent) {
+        drawingReviewCandidates.value = []
+        drawingReviewReviewers.value = []
+        projectAuditEntries.value = []
+        projectAuditProjects.value = []
+        projectAuditError.value = ''
+        projectAuditFailedIds.clear()
+      }
       const keepCurrentBom = keepSelection && bomDeleteSequence !== confirmedBomDeleteSequence && data.project.canReadContent
-        && canViewProjectTab(data.project.effectiveProjectPermissions ?? currentPermissions.value, 'bom')
+        && canViewProjectTab(projectCenterPermissions(data.project, currentPermissions.value), 'bom')
       moduleErrors.value = keepCurrentBom ? [...moduleErrors.value.filter(error => error.tab === 'bom'), ...data.moduleErrors.filter(error => error.tab !== 'bom')] : data.moduleErrors
       for (const tab of tabs ?? ['documents', 'files', 'bom', 'release']) if (!(keepCurrentBom && tab === 'bom') && !data.moduleErrors.some(error => error.tab === tab)) { loadedProjectTabs.add(tab); projectTabLoadedAt.set(tab, Date.now()) }
       project.value = data.project
@@ -1653,12 +1691,6 @@ export function usePdmWorkspace() {
       ready.value = true
       loadError.value = auxiliaryErrors.join('；')
       serviceOnline.value = true
-      if (pendingVersionComparison) {
-        const request = pendingVersionComparison
-        pendingVersionComparison = null
-        selectDocument(request.documentId)
-        await openVersionDrawer(request.leftVersionId, request.rightVersionId)
-      }
     } catch (error) {
       if (requestSequence !== reloadRequestSequence) return
       ready.value = wasReady
@@ -1725,7 +1757,13 @@ export function usePdmWorkspace() {
   function refreshOpenProjectOnFocus() {
     if (!authenticated.value || !project.value.id || loading.value) return
     void refreshProjectSummaries()
-    if (projectPageActive && activeProjectTab === 'documents') { void refreshOpenProjectDocuments(); void refreshDrawingReviews() }
+    if (projectPageActive && activeProjectTab === 'documents') {
+      void refreshOpenProjectDocuments()
+      void refreshDrawingReviews().catch(error => {
+        if (error instanceof PdmApiError && error.status === 401) handleSessionExpired()
+        else operationError.value = '图纸审核状态读取失败，请刷新重试。'
+      })
+    }
   }
 
   async function createProject(input: CreateProjectInput) {
@@ -1853,6 +1891,22 @@ export function usePdmWorkspace() {
       organizationDirectory.value = await getOrganizationDirectory(accessToken)
       users.value = organizationDirectory.value.users
       return saved
+    } finally { operationPending.value = false }
+  }
+
+  async function deleteOrganizationUnit(unitId: string) {
+    const token = accessToken
+    const companyId = activeCompanyId.value
+    if (!token || operationPending.value) throw new Error('当前暂不能删除组织，请稍后重试。')
+    operationPending.value = true
+    try {
+      await deleteOrganizationUnitRequest(unitId, token)
+      if (token === accessToken && companyId === activeCompanyId.value) {
+        organizationDirectory.value = {
+          ...organizationDirectory.value,
+          units: organizationDirectory.value.units.filter(unit => unit.id !== unitId),
+        }
+      }
     } finally { operationPending.value = false }
   }
 
@@ -2078,14 +2132,14 @@ export function usePdmWorkspace() {
       const data = await loadProjectWorkspace(id, token, sourceDataRequestedProjectId.value === id, currentPermissions.value, modules, refresh ? undefined : project.value)
       if (token !== accessToken || generation !== reloadRequestSequence || project.value.id !== id || projectTabReadVersions.get(key) !== version) return false
       if (modules.includes('bom') && bomDeleteSequence !== confirmedBomDeleteSequence && data.project.canReadContent
-        && canViewProjectTab(data.project.effectiveProjectPermissions ?? currentPermissions.value, 'bom')) return false
+        && canViewProjectTab(projectCenterPermissions(data.project, currentPermissions.value), 'bom')) return false
       if (refresh) { project.value = data.project; projects.value = projects.value.map(item => item.id === id ? { ...item, ...data.project } : item) }
       if (!data.project.canReadContent) { loadedProjectTabs.clear(); modules.splice(0, modules.length, 'documents', 'files', 'bom', 'release') }
       const bomErrors = preserveBomOnReadFailure ? data.moduleErrors.filter(error => error.tab === 'bom' || error.tab === 'release') : []
       const retained = new Set<string>()
       for (const module of ['bom', 'release']) {
         const errors = bomErrors.filter(error => error.tab === module)
-        if (loadedProjectTabs.has(module) && data.project.canReadContent && canViewProjectTab(data.project.effectiveProjectPermissions ?? currentPermissions.value, module)
+        if (loadedProjectTabs.has(module) && data.project.canReadContent && canViewProjectTab(projectCenterPermissions(data.project, currentPermissions.value), module)
           && errors.length && errors.every(error => error.status === undefined || error.status >= 500 || error.status === 408 || error.status === 429)) retained.add(module)
       }
       moduleErrors.value = [...moduleErrors.value.filter(error => !modules.includes(error.tab)), ...data.moduleErrors.filter(error => !retained.has(error.tab))]
@@ -2099,7 +2153,7 @@ export function usePdmWorkspace() {
           projectTabLoadedAt.delete(item)
         } else { loadedProjectTabs.add(item); projectTabLoadedAt.set(item, Date.now()) }
       }
-      if (preserveBomOnReadFailure && (!data.project.canReadContent || !canViewProjectTab(data.project.effectiveProjectPermissions ?? currentPermissions.value, 'bom')))
+      if (preserveBomOnReadFailure && (!data.project.canReadContent || !canViewProjectTab(projectCenterPermissions(data.project, currentPermissions.value), 'bom')))
         throw new Error('当前账号没有该项目的BOM查看权限。')
       if (bomErrors.length) throw new Error('BOM刷新失败，请重试。' + bomErrors.map(error => error.module + '：' + error.message).join('；'))
       return true
@@ -2181,9 +2235,8 @@ export function usePdmWorkspace() {
     loginError.value = '登录已过期，请重新登录。'
   }
 
-  function restoreSession(): AuthSession | null {
+  function parseSession(value: string | null): AuthSession | null {
     try {
-      const value = window.localStorage.getItem(sessionKey) ?? window.sessionStorage.getItem(sessionKey)
       if (!value) return null
       const session = JSON.parse(value) as AuthSession
       if (!session.accessToken || (!session.resumeToken && new Date(session.expiresAt).getTime() <= Date.now())) return null
@@ -2193,10 +2246,15 @@ export function usePdmWorkspace() {
     }
   }
 
+  function restoreSession(): AuthSession | null {
+    try { return parseSession(readPlmStorage(window.localStorage, sessionKey) ?? readPlmStorage(window.sessionStorage, sessionKey)) }
+    catch { return null }
+  }
+
   async function syncBrowserSession(event: StorageEvent) {
-    if (event.key !== sessionKey) return
+    if (event.key !== sessionKey && event.key !== legacySessionKey) return
     if (!event.newValue) { if (authenticated.value) clearSession(); return }
-    const session = restoreSession()
+    const session = parseSession(event.newValue)
     if (session && session.accessToken !== accessToken) await applySession(session)
   }
 
@@ -2205,24 +2263,13 @@ export function usePdmWorkspace() {
     window.addEventListener('pdm-authorization-changed', refreshAuthorization)
     window.addEventListener('storage', syncBrowserSession)
     sessionHeartbeatTimer = window.setInterval(() => { if (authenticated.value && accessToken) void heartbeatSession(accessToken).catch(() => {}) }, 60_000)
-    window.addEventListener('pdm-session-expired', handleSessionExpired)
+    window.addEventListener(sessionExpiredEvent, handleSessionExpired)
     window.addEventListener('focus', refreshOpenProjectOnFocus)
     releaseStatusTimer = window.setInterval(() => void refreshReleaseStatus(), 5000)
     approvalInboxTimer = window.setInterval(() => void refreshApprovalInbox(), 15_000)
     window.addEventListener('focus', refreshApprovalInbox)
     projectSummaryTimer = window.setInterval(() => void refreshProjectSummaries(), 60_000)
     projectDocumentTimer = window.setInterval(() => void refreshOpenProjectDocuments(), 300_000)
-    window.addEventListener('pdm-open-version-compare', async (event) => {
-      const detail = (event as CustomEvent<{ documentId?: string; leftVersionId?: string; rightVersionId?: string }>).detail
-      if (!detail?.documentId) return
-      pendingVersionComparison = { documentId: detail.documentId, leftVersionId: detail.leftVersionId, rightVersionId: detail.rightVersionId }
-      if (accessToken && ready.value) {
-        const request = pendingVersionComparison
-        pendingVersionComparison = null
-        selectedId.value = request.documentId
-        await openVersionDrawer(request.leftVersionId, request.rightVersionId)
-      }
-    })
 
     const controller = new AbortController()
     const timer = window.setTimeout(() => controller.abort(), 1600)
@@ -2253,10 +2300,11 @@ export function usePdmWorkspace() {
   })
 
   onBeforeUnmount(() => {
+    closeVersionComparison()
     window.removeEventListener('pdm-authorization-changed', refreshAuthorization)
     window.removeEventListener('storage', syncBrowserSession)
     if (sessionHeartbeatTimer !== undefined) window.clearInterval(sessionHeartbeatTimer)
-    window.removeEventListener('pdm-session-expired', handleSessionExpired)
+    window.removeEventListener(sessionExpiredEvent, handleSessionExpired)
     window.removeEventListener('focus', refreshOpenProjectOnFocus)
     if (releaseStatusTimer !== undefined) window.clearInterval(releaseStatusTimer)
     if (approvalInboxTimer !== undefined) window.clearInterval(approvalInboxTimer)
@@ -2338,7 +2386,9 @@ export function usePdmWorkspace() {
     hasDocuments,
     normalCount,
     warningCount,
+    closeVersionComparison,
     versionDrawerOpen,
+    versionDocument,
     whereUsedDrawerOpen,
     whereUsed,
     whereUsedLoading,
@@ -2364,6 +2414,7 @@ export function usePdmWorkspace() {
     passwordResetTasks,
     projectAuditEntries,
     projectAuditProjects,
+    projectAuditError,
     storageStatus,
     refreshProjectSummaries,
     createProject,
@@ -2377,6 +2428,7 @@ export function usePdmWorkspace() {
     syncCrmCustomers,
     saveProjectOrganization,
     saveOrganizationUnit,
+    deleteOrganizationUnit,
     updateOrganizationMemberships,
     saveUser,
     resetUserPassword,

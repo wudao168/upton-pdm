@@ -745,7 +745,7 @@ onMounted(async () => {
           <SearchField><el-input v-model="search" clearable placeholder="搜索编号、名称、平台或标签" aria-label="搜索程序模板" class="program-template-search" @keyup.enter="appliedSearch = search" /><template #action><el-button class="program-template-search-action" type="primary" @click="appliedSearch = search">搜索</el-button></template></SearchField>
 
           <el-button class="program-template-refresh" :icon="RefreshCw" :loading="loading" @click="load">刷新</el-button>
-          <el-button v-if="canSubmit" class="program-template-upload" type="primary" :icon="Plus" @click="openCreate">上传模板</el-button>
+          <el-button v-if="canSubmit" class="program-template-upload" type="primary" data-pdm-primary :icon="Plus" @click="openCreate">上传模板</el-button>
           <el-button v-if="canManageOptions" @click="openOptionMaintenance">选项维护</el-button>
           <span>共 {{ rows.length }} 项</span>
         </div>

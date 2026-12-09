@@ -4,6 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $localRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot '.local'))
 $apiSource = Join-Path $localRoot 'api-next'
@@ -14,7 +15,10 @@ $addinSource = Join-Path $localRoot 'staged-solidworks-addin'
 $addinTarget = Join-Path $localRoot 'solidworks-addin'
 $previewSource = Join-Path $localRoot 'staged-preview-worker'
 $previewTarget = Join-Path $localRoot 'preview-worker'
-$serviceName = 'UptonPdmApi'
+$service = Find-UplmService Api
+if (-not $service) { throw '未找到已安装的 UPLM API 服务。' }
+$serviceName = $service.Name
+Assert-UplmApiServiceDirectory $serviceName $apiTarget
 $timestamp = [DateTimeOffset]::Now.ToString('yyyyMMdd-HHmmss')
 $backupRoot = Join-Path $localRoot (Join-Path 'backup' "lan-release-$timestamp")
 $resultPath = Join-Path $localRoot 'lan-deploy-result.json'

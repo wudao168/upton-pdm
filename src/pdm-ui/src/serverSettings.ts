@@ -1,3 +1,4 @@
+import { readPlmStorage } from './plmStorage'
 import { installGlobalScrollbars } from './globalScrollbars'
 import { installContainerBorders } from './containerBorders'
 import { installButtonTypography } from './buttonTypography'
@@ -21,7 +22,7 @@ import './styles/ui-consistency.css'
 import ServerConnectionSettings from './components/ServerConnectionSettings.vue'
 import { applyPdmTheme, isPdmTheme, watchPdmSystemTheme } from './themes'
 
-const savedTheme = window.localStorage.getItem('pdm_theme')
+const savedTheme = readPlmStorage(window.localStorage, 'plm_theme')
 applyPdmTheme(isPdmTheme(savedTheme) ? savedTheme : 'a')
 
 const app = createApp(ServerConnectionSettings).use(ElementPlus, { locale: zhCn })

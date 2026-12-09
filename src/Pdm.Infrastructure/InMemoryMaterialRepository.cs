@@ -606,18 +606,21 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
     public Task LinkBomItemsAsync(IReadOnlyList<Guid> bomItemIds, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken)
     {
         foreach (var id in bomItemIds) bomLinks[id] = materialId;
+        (projectRepository as InMemoryPdmRepository)?.QueueValidationForBomItems(bomItemIds);
         return Task.CompletedTask;
     }
 
     public Task LinkBomItemAsync(Guid bomItemId, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken)
     {
         bomLinks[bomItemId] = materialId;
+        (projectRepository as InMemoryPdmRepository)?.QueueValidationForBomItems([bomItemId]);
         return Task.CompletedTask;
     }
 
     public Task UnlinkBomItemAsync(Guid bomItemId, CancellationToken cancellationToken)
     {
         bomLinks.TryRemove(bomItemId, out _);
+        (projectRepository as InMemoryPdmRepository)?.QueueValidationForBomItems([bomItemId]);
         return Task.CompletedTask;
     }
 

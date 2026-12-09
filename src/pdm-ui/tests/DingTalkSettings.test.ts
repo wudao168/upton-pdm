@@ -38,11 +38,10 @@ it('keeps saved application secrets blank and sends a versioned update', async (
   expect(api.saveDingTalkSettings).toHaveBeenCalledWith(expect.objectContaining({ appSecret: '', expectedRowVersion: 4 }), 'token')
   expect(wrapper.text()).toContain('配置已保存')
 })
-it('generates a project command without exposing or resubmitting its credentials', async () => {
-  api.createDingTalkBindingCommand.mockResolvedValue({ command: '绑定项目 P700014 AABBCC1122334455', expiresAt: '2026-10-26T12:00:00+08:00' })
+it('reads the existing project command without resubmitting settings', async () => {
+  api.readDingTalkBinding.mockResolvedValue({ ...binding, groupId: null, groups: [], bindingCommand: '绑定项目 P700014 AABBCC1122334455', bindingCommandExpiresAt: new Date(Date.now()+60_000).toISOString() })
   wrapper = mount(ProjectDingTalkBinding, { props: { projectId: 'project-2', token: 'token' }, global: { plugins: [ElementPlus] } }); await flushPromises()
-  await click('生成并复制')
-  expect(api.createDingTalkBindingCommand).toHaveBeenCalledWith('project-2', 'token')
+  expect(api.createDingTalkBindingCommand).not.toHaveBeenCalled()
   expect(api.saveDingTalkBinding).not.toHaveBeenCalled()
   expect(wrapper.get('input[aria-label="项目绑定码"]').element).toHaveProperty('value', '绑定项目 P700014 AABBCC1122334455')
 })
@@ -50,7 +49,7 @@ it('hides mutation actions when the actor cannot manage the project', async () =
   api.readDingTalkBinding.mockResolvedValue({ ...binding, canManage: false })
   wrapper = mount(ProjectDingTalkBinding, { props: { projectId: 'root', token: 'token' }, global: { plugins: [ElementPlus] } }); await flushPromises()
   expect(wrapper.findAll('button').some(button => button.text() === '保存群绑定')).toBe(false)
-  expect(wrapper.text()).toContain('仅项目经理或管理员可修改绑定')
+  expect(wrapper.get('[aria-label="复制项目绑定码"]').attributes('disabled')).toBeDefined()
   expect(wrapper.findAll('button').some(button => button.text() === '重发提交入口')).toBe(false)
 })
 

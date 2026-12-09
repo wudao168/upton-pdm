@@ -12,6 +12,7 @@ public partial class ReviewOverlayWindow : Window
 {
     private readonly CoreWebView2Environment environment;
     private readonly string uiFolder;
+    private readonly string localUiHostName;
     private readonly long uiVersion;
     private string? serverUiBaseUrl;
     private string configurationVersion = string.Empty;
@@ -23,12 +24,14 @@ public partial class ReviewOverlayWindow : Window
     private readonly Action<CoreWebView2>? configureRequests;
 
     public ReviewOverlayWindow(Window owner, CoreWebView2Environment environment, string uiFolder, long uiVersion,
-        string? serverUiBaseUrl = null, string configurationVersion = "", Action<CoreWebView2>? configureRequests = null)
+        string? serverUiBaseUrl = null, string configurationVersion = "", Action<CoreWebView2>? configureRequests = null,
+        string localUiHostName = MainWindow.UiHostName)
     {
         InitializeComponent();
         Owner = owner;
         this.environment = environment;
         this.uiFolder = uiFolder;
+        this.localUiHostName = localUiHostName;
         this.uiVersion = uiVersion;
         this.serverUiBaseUrl = serverUiBaseUrl;
         this.configurationVersion = configurationVersion;
@@ -63,7 +66,7 @@ public partial class ReviewOverlayWindow : Window
     {
         await InitializeAsync();
         navigationReady = false;
-        ReviewView.Source = ReviewOverlaySource.Build("review-overlay.html", serverUiBaseUrl, configurationVersion, uiVersion, useLocalFallback);
+        ReviewView.Source = ReviewOverlaySource.Build("review-overlay.html", serverUiBaseUrl, configurationVersion, uiVersion, useLocalFallback, localUiHostName);
     }
 
     public async Task PublishStateAsync(string stateJson)
@@ -109,14 +112,14 @@ public partial class ReviewOverlayWindow : Window
 
         await ReviewView.EnsureCoreWebView2Async(environment);
         if (configureRequests != null) configureRequests(ReviewView.CoreWebView2);
-        else ReviewView.CoreWebView2.SetVirtualHostNameToFolderMapping(MainWindow.UiHostName, uiFolder, CoreWebView2HostResourceAccessKind.DenyCors);
+        else ReviewView.CoreWebView2.SetVirtualHostNameToFolderMapping(localUiHostName, uiFolder, CoreWebView2HostResourceAccessKind.DenyCors);
         ReviewView.CoreWebView2.WebMessageReceived += (_, eventArgs) => MessageReceived?.Invoke(eventArgs.WebMessageAsJson);
         ReviewView.NavigationCompleted += (_, eventArgs) =>
         {
             if (!eventArgs.IsSuccess && !useLocalFallback)
             {
                 useLocalFallback = true;
-                ReviewView.Source = ReviewOverlaySource.Build("review-overlay.html", serverUiBaseUrl, configurationVersion, uiVersion, useLocalFallback);
+                ReviewView.Source = ReviewOverlaySource.Build("review-overlay.html", serverUiBaseUrl, configurationVersion, uiVersion, useLocalFallback, localUiHostName);
                 return;
             }
             navigationReady = eventArgs.IsSuccess;
@@ -125,7 +128,7 @@ public partial class ReviewOverlayWindow : Window
                 ReviewView.CoreWebView2.PostWebMessageAsJson(pendingStateJson);
             }
         };
-        ReviewView.Source = ReviewOverlaySource.Build("review-overlay.html", serverUiBaseUrl, configurationVersion, uiVersion, useLocalFallback);
+        ReviewView.Source = ReviewOverlaySource.Build("review-overlay.html", serverUiBaseUrl, configurationVersion, uiVersion, useLocalFallback, localUiHostName);
     }
 
     private void OnClosing(object? sender, CancelEventArgs eventArgs)

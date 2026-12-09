@@ -9,10 +9,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
+using Xunit.Abstractions;
 
 namespace Upton.Pdm.Api.Tests;
 
-public sealed partial class DingTalkConfigurationTests
+public sealed partial class DingTalkConfigurationTests(ITestOutputHelper output)
 {
     private sealed class BotHandler : HttpMessageHandler
     {
@@ -33,6 +34,7 @@ public sealed partial class DingTalkConfigurationTests
         var repository = factory.Services.GetRequiredService<IPdmRepository>();
         var companies = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.Where(x => x.IsActive).ToArray();
         var company = (await repository.FindProjectAsync(RootId, default))!.OrganizationId!.Value;
+        await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.Administrator), AuthorizationActions.ProjectDingTalkBindingManage);
         await ApiTestAuthorization.EnsureUserAsync(repository, new(Guid.NewGuid(), "admin", "管理员", "unused", UserRole.Administrator, true), default);
         await repository.SetUserCompanyScopeAsync("admin", company, false, [], "admin", default);
         client.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", "Administrator")); client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());

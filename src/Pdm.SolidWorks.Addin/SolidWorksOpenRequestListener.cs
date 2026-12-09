@@ -8,6 +8,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal sealed class SolidWorksOpenRequest
@@ -133,5 +135,5 @@ internal sealed class SolidWorksOpenRequestListener : IDisposable
     }
 
     internal static string PendingRequestPath() =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPTON PDM", "solidworks-open-request.json");
+        PlmClientDataPaths.GetPath("solidworks-open-request.json");
 }

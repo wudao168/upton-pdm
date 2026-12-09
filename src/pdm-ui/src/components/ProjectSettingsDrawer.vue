@@ -1,12 +1,15 @@
 <script setup lang="ts">
+import { compareProjectsDescending } from '../projectOrder'
 import PersonName from './PersonName.vue'
 import PanelActions from './PanelActions.vue'
 import ProjectDingTalkBinding from './ProjectDingTalkBinding.vue'
 import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
 import { computed, reactive, ref, watch } from 'vue'
-import type { ProjectContentResetReadiness, ProjectContentResetSnapshotSummary, ProjectCopyOptionsInput, ProjectCopyPreview, ProjectCopyResult, ProjectSummary } from '../types'
+import type { ProjectContentResetReadiness, ProjectContentResetSnapshotSummary, ProjectCopyOptionsInput, ProjectCopyPlannedOutsideRow, ProjectCopyPreview, ProjectCopyResult, ProjectSummary } from '../types'
 import { getProjectContentResetReadiness, resetProjectContent, restoreProjectContent } from '../api'
+import { vQuantity } from '../quantityInput'
+import { requiresWholeQuantity, u9UnitName } from '../u9Units'
 import { useUserDisplayName } from '../userDisplay'
 
 const props = defineProps<{
@@ -26,6 +29,10 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 const displayUserName = useUserDisplayName()
 const copyPreview = ref<ProjectCopyPreview | null>(null)
 const copyPreviewPending = ref(false)
+const copyConfirmPending = ref(false)
+const copyReviewQuantities = ref<Record<string, number | ''>>({})
+let copyPreviewRequest = 0
+const copyBomKindLabels = { Standard: '标准件', NonStandard: '非标件', Electrical: '电气件', Unclassified: '待分类', Virtual: '虚拟件', ComponentDrawing: '部件图', Mechanical: '机械件' }
 const copyInput = reactive<ProjectCopyOptionsInput>({
   sourceProjectId: '', copyModels: true, copyDrawings: true, copyBom: true, copyValidationItems: true, folderIds: null,
 })
@@ -40,11 +47,18 @@ const activeSettingsTab = ref<SettingsTab>('dingtalk')
 
 const copySourceProjects = computed(() => props.projects
   .filter(item => item.id !== props.project.id && item.canReadContent)
-  .sort((left, right) => right.code.localeCompare(left.code, 'zh-CN', { numeric: true, sensitivity: 'base' })))
+  .sort(compareProjectsDescending))
+const plannedOutsideRows = computed(() => copyInput.copyBom ? copyPreview.value?.plannedOutsideRows ?? [] : [])
+const copyReviewRows = computed(() => plannedOutsideRows.value.filter(row => row.requiresReview))
+const pendingCopyReviews = computed(() => copyReviewRows.value.filter(row => !validCopyQuantity(row)).length)
+const canConfirmCopy = computed(() => !props.pending && !copyPreviewPending.value && !copyConfirmPending.value
+  && copyPreview.value?.canExecute && (!copyReviewRows.value.length || (!!copyPreview.value.plannedOutsideReviewToken && !pendingCopyReviews.value)))
 
 function resetCopy() {
+  copyPreviewRequest++
   copyPreview.value = null
   copyPreviewPending.value = false
+  copyReviewQuantities.value = {}
   copyInput.sourceProjectId = ''
   copyInput.copyModels = true
   copyInput.copyDrawings = true
@@ -85,42 +99,83 @@ function formatCopyBytes(value: number) {
   return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
+function copyQuantityText(quantity: number | null, unitCode: string) {
+  return quantity == null ? '待核对' : `${quantity}${unitCode ? ` ${u9UnitName(unitCode)}` : ''}`
+}
+
+function copyRowLocation(row: ProjectCopyPlannedOutsideRow) {
+  return row.bomKind && row.sequence != null ? `${copyBomKindLabels[row.bomKind]} · 序号 ${row.sequence}` : ''
+}
+
+function validCopyQuantity(row: ProjectCopyPlannedOutsideRow) {
+  const quantity = copyReviewQuantities.value[row.sourceBomItemId]
+  return typeof quantity === 'number' && quantity >= 0 && quantity < 100_000_000_000_000
+    && (requiresWholeQuantity(row.unitCode) ? Number.isInteger(quantity) : Number(quantity.toFixed(4)) === quantity)
+}
+
 async function refreshCopyPreview(resetFolders = false) {
+  const request = ++copyPreviewRequest
+  if (resetFolders) {
+    copyPreview.value = null
+    copyReviewQuantities.value = {}
+    copyInput.folderIds = null
+  }
   if (!copyInput.sourceProjectId || !props.onPreviewProjectCopy) {
     copyPreview.value = null
+    copyPreviewPending.value = false
     return
   }
+  const folderIds = copyInput.folderIds === null ? null : [...copyInput.folderIds]
   copyPreviewPending.value = true
   try {
     const preview = await props.onPreviewProjectCopy(props.project.id, {
       ...copyInput,
-      folderIds: resetFolders ? null : [...(copyInput.folderIds ?? [])],
+      folderIds,
     })
+    if (request !== copyPreviewRequest) return
+    if (preview.plannedOutsideReviewToken !== copyPreview.value?.plannedOutsideReviewToken) copyReviewQuantities.value = {}
     copyPreview.value = preview
-    if (resetFolders) copyInput.folderIds = preview.folders.filter(folder => folder.defaultSelected).map(folder => folder.id)
+    if (folderIds === null) copyInput.folderIds = preview.folders.filter(folder => folder.defaultSelected).map(folder => folder.id)
   } catch (error) {
+    if (request !== copyPreviewRequest) return
     copyPreview.value = null
+    copyReviewQuantities.value = {}
     ElMessage.error(error instanceof Error ? error.message : '复制范围预检失败')
   } finally {
-    copyPreviewPending.value = false
+    if (request === copyPreviewRequest) copyPreviewPending.value = false
   }
 }
 
 async function executeProjectCopy() {
-  if (!copyPreview.value?.canExecute || !copyInput.sourceProjectId || !props.onCopyProjectContent) return
-  const source = props.projects.find(item => item.id === copyInput.sourceProjectId)
+  if (!canConfirmCopy.value || !copyInput.sourceProjectId || !props.onCopyProjectContent) return
+  const targetId = props.project.id
+  const request = copyPreviewRequest
+  const input: ProjectCopyOptionsInput = { ...copyInput, folderIds: [...(copyInput.folderIds ?? [])] }
+  if (copyReviewRows.value.length) {
+    input.plannedOutsideReviewToken = copyPreview.value?.plannedOutsideReviewToken
+    input.plannedOutsideConfirmations = copyReviewRows.value.map(row => ({
+      sourceBomItemId: row.sourceBomItemId,
+      quantity: Number(copyReviewQuantities.value[row.sourceBomItemId]),
+    }))
+  }
+  const source = props.projects.find(item => item.id === input.sourceProjectId)
+  const bomNote = plannedOutsideRows.value.length ? '\n\nBOM 按设计用量和你已核对的数量复制。' : ''
+  copyConfirmPending.value = true
   try {
     await ElMessageBox.confirm(
-      `确认将“${source?.code ?? '源项目'}”的所选最新内容复制到已创建项目“${props.project.code}”吗？\n\n新图档将获得新的受控身份并从 W1 开始；不会覆盖目标已有内容。验证计划只复制检查项目，不复制附件、审批、执行记录和结果。`,
+      `确认将“${source?.code ?? '源项目'}”的所选最新内容复制到已创建项目“${props.project.code}”吗？\n\n新图档将获得新的受控身份并从 W1 开始；不会覆盖目标已有内容。验证计划只复制检查项目，不复制附件、审批、执行记录和结果。${bomNote}`,
       '确认复制项目内容',
       { type: 'warning', confirmButtonText: '确认复制', cancelButtonText: '取消' },
     )
-    const result = await props.onCopyProjectContent(props.project.id, { ...copyInput, folderIds: [...(copyInput.folderIds ?? [])] })
+    if (request !== copyPreviewRequest || !props.modelValue) return
+    const result = await props.onCopyProjectContent(targetId, input)
     closeSettings()
     ElMessage.success(`复制完成：图档 ${result.documentCount}，BOM ${result.bomItemCount}，验证检查项 ${result.validationItemCount}，项目文件 ${result.projectFileCount}`)
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
     ElMessage.error(error instanceof Error ? error.message : '项目内容复制失败')
+  } finally {
+    copyConfirmPending.value = false
   }
 }
 
@@ -137,7 +192,7 @@ async function refreshResetReadiness() {
   }
 }
 
-function formatResetDate(value: string) {
+function formatSettingsDate(value: string) {
   return new Date(value).toLocaleString('zh-CN', { hour12: false })
 }
 
@@ -215,7 +270,51 @@ async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSumma
             <p class="pdm-counter-note">预检范围：3D {{ copyPreview.modelCount }}，2D {{ copyPreview.drawingCount }}，BOM {{ copyPreview.bomItemCount }}，验证检查项 {{ copyPreview.validationItemCount }}，项目文件 {{ copyPreview.projectFileCount }}；共 {{ formatCopyBytes(copyPreview.totalBytes) }}。</p>
             <p v-for="reason in copyPreview.blockingReasons" :key="reason" class="pdm-counter-note is-warning">不能复制：{{ reason }}</p>
             <p v-for="warning in copyPreview.warnings" :key="warning" class="pdm-counter-note">提示：{{ warning }}</p>
+            <section v-if="plannedOutsideRows.length" class="pdm-copy-review" aria-labelledby="pdm-copy-review-title">
+              <div class="pdm-copy-review__heading">
+                <h4 id="pdm-copy-review-title">计划外发布与拟复制数量</h4>
+                <button type="button" class="pdm-secondary-action" :disabled="pending || copyConfirmPending" @click="refreshCopyPreview()">重新预检</button>
+              </div>
+              <p v-if="copyReviewRows.length" class="pdm-counter-note" :class="{ 'is-warning': pendingCopyReviews > 0 }" role="status">
+                {{ pendingCopyReviews ? `${pendingCopyReviews} 项待核对，请逐项填写拟复制数量。填 0 表示跳过该物料。` : '已填写全部待核对物料的拟复制数量。' }}
+              </p>
+              <article v-for="row in plannedOutsideRows" :key="row.sourceBomItemId" class="pdm-copy-review__row">
+                <div class="pdm-copy-review__heading">
+                  <strong>{{ [row.materialCode, row.materialName].filter(Boolean).join(' · ') || '物料名称待补充' }}</strong>
+                  <span v-if="row.requiresReview" class="pdm-counter-note is-warning">待核对</span>
+                </div>
+                <small v-if="row.bomKind || row.specification || row.sourceConfiguration" class="pdm-copy-review__context">
+                  {{ [copyRowLocation(row), row.specification, row.sourceConfiguration].filter(Boolean).join(' · ') }}
+                </small>
+                <div class="pdm-copy-review__quantities">
+                  <span>源 BOM 数量 <strong>{{ copyQuantityText(row.currentQuantity, row.unitCode) }}</strong></span>
+                  <span>设计用量 <strong>{{ copyQuantityText(row.designQuantity, row.unitCode) }}</strong></span>
+                  <label v-if="row.requiresReview">
+                    拟复制数量
+                    <input v-model.number="copyReviewQuantities[row.sourceBomItemId]" v-quantity="requiresWholeQuantity(row.unitCode)"
+                      type="number" min="0" step="any" placeholder="请填写" :disabled="pending || copyConfirmPending"
+                      :aria-label="[row.materialCode, row.materialName, copyRowLocation(row), '拟复制数量'].filter(Boolean).join(' ')"
+                      :aria-invalid="copyReviewQuantities[row.sourceBomItemId] !== undefined && copyReviewQuantities[row.sourceBomItemId] !== '' && !validCopyQuantity(row)">
+                    {{ u9UnitName(row.unitCode) }}
+                  </label>
+                  <span v-else>拟复制数量 <strong>{{ row.designQuantity === 0 ? '跳过' : copyQuantityText(row.designQuantity, row.unitCode) }}</strong></span>
+                </div>
+                <p v-if="copyReviewQuantities[row.sourceBomItemId] !== undefined && copyReviewQuantities[row.sourceBomItemId] !== '' && !validCopyQuantity(row)" class="pdm-counter-note is-warning">
+                  {{ requiresWholeQuantity(row.unitCode) ? '请填写非负整数，整数部分最多 14 位。' : '请填写非负数量，整数部分最多 14 位，小数部分最多 4 位。' }}
+                </p>
+                <details v-if="row.releases.length" class="pdm-copy-review__history">
+                  <summary v-if="row.releases.length === 1">{{ row.releases[0]?.reason }} · {{ copyQuantityText(row.releases[0]?.publishedQuantity ?? null, row.releases[0]?.unitCode ?? '') }}</summary>
+                  <summary v-else>查看 {{ row.releases.length }} 次计划外发布</summary>
+                  <ul>
+                    <li v-for="release in row.releases" :key="release.releasePackageId">
+                      {{ release.packageNumber }} · {{ formatSettingsDate(release.publishedAt) }} · {{ release.reason }} · 本次发布 {{ copyQuantityText(release.publishedQuantity, release.unitCode) }}
+                    </li>
+                  </ul>
+                </details>
+              </article>
+            </section>
           </template>
+          <PanelActions v-else-if="copyInput.sourceProjectId"><button type="button" class="pdm-secondary-action" :disabled="pending" @click="refreshCopyPreview()">重新预检</button></PanelActions>
           <p v-else class="pdm-counter-note">目标项目必须先创建。选择源项目后，系统会检查目标是否已有同类内容。</p>
         </div>
       </section>
@@ -230,7 +329,7 @@ async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSumma
           <p class="pdm-counter-note">重置范围：{{ resetReadiness.includedProjects.map(item => item.code).join('、') }}</p>
           <div class="pdm-reset-counts"><span v-for="(count, label) in resetReadiness.counts" :key="label"><strong>{{ count }}</strong>{{ label }}</span></div>
           <el-alert v-if="resetReadiness.blockers.length" :title="resetReadiness.canForceReset ? '普通重置受阻，可选择管理员强制重置' : '当前不能重置'" type="error" :closable="false"><ul><li v-for="blocker in resetReadiness.blockers" :key="blocker">{{ blocker }}</li></ul></el-alert>
-          <div v-if="resetReadiness.restorableSnapshots.length" class="pdm-reset-snapshots"><strong>30天内可恢复的快照</strong><div v-for="snapshot in resetReadiness.restorableSnapshots" :key="snapshot.id"><span>{{ formatResetDate(snapshot.createdAt) }} · <PersonName :name="displayUserName(snapshot.createdBy)" /> · {{ snapshot.reason }}</span><button type="button" class="pdm-secondary-action" :disabled="resetPending" @click="executeSnapshotRestore(snapshot)">恢复</button></div></div>
+          <div v-if="resetReadiness.restorableSnapshots.length" class="pdm-reset-snapshots"><strong>30天内可恢复的快照</strong><div v-for="snapshot in resetReadiness.restorableSnapshots" :key="snapshot.id"><span>{{ formatSettingsDate(snapshot.createdAt) }} · <PersonName :name="displayUserName(snapshot.createdBy)" /> · {{ snapshot.reason }}</span><button type="button" class="pdm-secondary-action" :disabled="resetPending" @click="executeSnapshotRestore(snapshot)">恢复</button></div></div>
           <el-checkbox v-if="resetReadiness.canForceReset" v-model="forceReset" :disabled="resetPending">管理员强制释放编辑权限并中断项目内任务</el-checkbox>
           <p v-if="resetReadiness.canForceReset" class="pdm-counter-note is-warning">未存档的客户端修改不会进入快照；已发布内容、正在向外部发布和待处理的外部同步仍不能强制重置。</p>
           <template v-if="(resetReadiness.canReset || resetReadiness.canForceReset) && Object.values(resetReadiness.counts).some(count => count > 0)">
@@ -245,11 +344,33 @@ async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSumma
     </section>
     <template #footer>
       <button type="button" class="pdm-secondary-action" :disabled="pending" @click="closeSettings">取消</button>
-      <button v-if="canCopyContent && activeSettingsTab === 'copy'" type="button" class="pdm-primary-action" :disabled="pending || copyPreviewPending || !copyPreview?.canExecute" @click="executeProjectCopy">{{ pending ? '正在复制…' : '确认复制' }}</button>
+      <button v-if="canCopyContent && activeSettingsTab === 'copy'" type="button" class="pdm-primary-action" :disabled="!canConfirmCopy" @click="executeProjectCopy">{{ pending ? '正在复制…' : '确认复制' }}</button>
     </template>
   </el-drawer>
 </template>
 
 <style scoped>
+.pdm-copy-review { min-width: 0; display: grid; gap: 8px; }
+.pdm-copy-review__heading, .pdm-copy-review__quantities { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.pdm-copy-review__heading { justify-content: space-between; }
+.pdm-copy-review__heading h4, .pdm-copy-review .pdm-counter-note { margin: 0; }
+.pdm-copy-review .pdm-counter-note.is-warning { color: var(--pdm-orange); background: var(--pdm-orange-soft); }
+.pdm-copy-review__heading strong { min-width: 0; overflow-wrap: anywhere; }
+.pdm-copy-review__row { display: grid; gap: 6px; padding: 8px 0; border-top: 1px solid var(--pdm-border-soft); }
+.pdm-copy-review__quantities label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.pdm-copy-review__quantities input {
+  width: 104px;
+  max-width: 100%;
+  padding-inline: 8px;
+  border: 1px solid var(--pdm-container-border, var(--pdm-border));
+  background: var(--pdm-surface);
+  color: var(--pdm-text);
+}
+.pdm-copy-review__quantities input:not(:disabled):hover { border-color: var(--pdm-theme-accent-border); }
+.pdm-copy-review__quantities input:focus-visible { outline: 1px solid var(--pdm-theme-accent); }
+.pdm-copy-review__quantities input[aria-invalid="true"] { border-color: var(--pdm-orange); }
+.pdm-copy-review__history, .pdm-copy-review__context { color: var(--pdm-muted); overflow-wrap: anywhere; }
+.pdm-copy-review__history summary { cursor: pointer; }
+.pdm-copy-review__history ul { margin: 4px 0 0; padding-inline-start: 20px; }
 .pdm-project-settings{display:flex;flex-direction:column;gap:18px}.pdm-project-settings__tabs{display:flex;gap:4px;padding:3px;border:1px solid var(--pdm-border);border-radius:7px;background:var(--pdm-surface-muted)}.pdm-project-settings__tabs button{flex:1;min-height:var(--pdm-tab-secondary);border:0;border-radius:5px;background:transparent;color:var(--pdm-muted);font-weight:600;cursor:pointer}.pdm-project-settings__tabs button[aria-selected="true"]{background:var(--pdm-surface); color:var(--pdm-text);box-shadow:0 1px 4px var(--pdm-shadow)}.pdm-project-settings__section{display:flex;flex-direction:column;gap:14px;padding-bottom:18px;border-bottom:1px solid var(--pdm-border)}.pdm-project-settings__section header h3{margin:0 0 5px}.pdm-project-settings__section header p{margin:0;color:var(--pdm-muted)}.pdm-project-settings__danger{border:1px solid var(--pdm-danger-border);border-radius:8px;padding:16px;background:var(--pdm-danger-soft)}.pdm-reset-scope{display:flex;align-items:center;justify-content:space-between;gap:12px}.pdm-reset-counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.pdm-reset-counts span{display:flex;align-items:baseline;gap:7px;padding:9px 11px;border:1px solid var(--pdm-border-soft);border-radius:6px;background:var(--pdm-surface);color:var(--pdm-muted)}.pdm-reset-counts strong{font-size:18px;color:var(--pdm-text)}.pdm-reset-snapshots{display:flex;flex-direction:column;gap:8px}.pdm-reset-snapshots>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border:1px solid var(--pdm-border-soft);border-radius:6px;background:var(--pdm-surface)}.pdm-reset-snapshots span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pdm-project-settings__danger ul{margin:8px 0 0;padding-left:20px}.pdm-dialog-field b{color:var(--pdm-danger)}.pdm-danger-action{align-self:flex-start;min-height:var(--pdm-button-default);border:1px solid var(--pdm-danger);border-radius:5px;padding:0 14px;background:var(--pdm-danger);color:var(--pdm-surface);cursor:pointer}.pdm-danger-action:disabled{cursor:not-allowed;opacity:.45}
 </style>

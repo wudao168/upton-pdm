@@ -49,6 +49,19 @@ it('全局表格、树、侧栏和分组折叠控件去掉操作外框，菜单�
   expect(buttons[3]!.dataset.pdmFoldControl).toBeUndefined()
 })
 
+it('工具栏胶囊按钮在折叠和展开状态都使用业务按钮样式', async () => {
+  install('<button class="pdm-secondary-action pdm-capsule-action" aria-expanded="true" aria-label="折叠全部三类BOM">折叠</button>')
+  const button = document.querySelector('button')!
+  expect(button.dataset.pdmFoldControl).toBeUndefined()
+  expect(button.dataset.pdmButtonKind).toBe('outline')
+  button.textContent = '展开'
+  button.setAttribute('aria-expanded', 'false')
+  button.setAttribute('aria-label', '展开全部三类BOM')
+  await settle()
+  expect(button.dataset.pdmFoldControl).toBeUndefined()
+  expect(button.dataset.pdmButtonKind).toBe('outline')
+})
+
 it('updates asynchronous dialog labels and icon-only accessibility labels', async () => {
   install('')
   const dialog = document.createElement('div')
@@ -74,9 +87,10 @@ it('keeps deletion confirmations red and standard-library inclusion green', () =
 })
 
 it('识别删除、编辑和更多操作，保留原有文字及可访问名称', async () => {
-  install('<button>批量删除</button><button class="pdm-text-action">编辑</button><button aria-expanded="false">更多操作</button><div class="pdm-row-actions"><button class="pdm-project-action-trigger" aria-label="操作项目P1">操作</button><button>更多操作</button></div><button>清空筛选</button>')
+  install('<button>批量删除</button><table><tbody><tr><td><button class="pdm-text-action">编辑</button><details class="pdm-more-actions"><summary>更多操作</summary></details></td></tr></tbody></table><button aria-expanded="false">更多操作</button><div class="pdm-row-actions"><button class="pdm-project-action-trigger" aria-label="操作项目P1">操作</button><button>更多操作</button></div><button>清空筛选</button><button>编辑子计划</button><div class="pdm-row-actions"><button>删除</button></div><details class="pdm-more-actions"><summary>更多操作</summary></details>')
   const buttons = [...document.querySelectorAll('button')]
-  expect(buttons.map(button => button.dataset.pdmActionIcon)).toEqual(['delete', 'edit', undefined, 'more', 'more', undefined])
+  expect(buttons.map(button => button.dataset.pdmActionIcon)).toEqual([undefined, 'edit', undefined, 'more', 'more', undefined, undefined, 'delete'])
+  expect([...document.querySelectorAll('summary')].map(summary => summary.dataset.pdmActionIcon)).toEqual(['more', undefined])
   expect(buttons[0]!.textContent).toBe('批量删除')
   expect(buttons[1]!.title).toBe('编辑')
   expect(buttons[2]!.textContent).toBe('更多操作')

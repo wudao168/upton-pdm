@@ -6,7 +6,7 @@ import { RefreshCw } from '@lucide/vue'
 import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '../statusMessage'
 import { userErrorMessage } from '../userErrorMessage'
-import { readWorkHoursSettings, saveWorkHoursSettings, removeWorkHoursException } from '../api'
+import { readWorkHoursSettings, saveWorkHoursSettings } from '../api'
 import type { WorkHoursDepartmentGroup, WorkHoursManagement } from '../workHours'
 const props = defineProps<{ token: string; companyId: string }>()
 const emit = defineEmits<{ changed: []; dirtyChange: [value: boolean] }>()
@@ -68,19 +68,7 @@ async function save() {
   finally { if (request === generation) saving.value = false }
 }
 async function cancel() { if (data.value && !busy.value && await mayDiscard()) apply(data.value) }
-async function removeException(id: string) {
-  if (dirty.value) return ElMessage.warning('请先保存或取消名单修改，再处理特殊记录。')
-  const request = generation
-  try {
-    const answer = await ElMessageBox.prompt('撤销后将按原应填要求重新检查，请填写原因。','撤销特殊处理',{inputValidator:value=>!!value?.trim()||'请填写原因',confirmButtonText:'确认撤销',cancelButtonText:'取消'})
-    if (request !== generation || !data.value) return
-    saving.value = true
-    const value = await removeWorkHoursException({id,reason:answer.value,rowVersion:data.value.rowVersion},props.token)
-    if (request !== generation) return
-    apply(value); emit('changed'); ElMessage.success('特殊处理已撤销，修改记录已保留。')
-  } catch (cause) { if (request === generation && cause instanceof Error) error.value = userErrorMessage(cause.message) }
-  finally { if (request === generation) saving.value = false }
-}
+defineExpose({ canLeave: () => !dirty.value && !saving.value })
 function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value) { event.preventDefault(); event.returnValue = '' } }
 window.addEventListener('beforeunload',beforeUnload)
 onBeforeUnmount(() => { generation++; emit('dirtyChange',false); window.removeEventListener('beforeunload',beforeUnload) })
@@ -101,7 +89,7 @@ watch(() => [props.token,props.companyId],() => {
           <div class="wh-settings-actions"><button :disabled="busy" @click="load"><RefreshCw :size="13" />刷新</button><button v-if="dirty" :disabled="busy" @click="cancel">取消更改</button><button class="pdm-primary-action" :disabled="busy || !dirty" @click="save">保存设置</button></div>
         </aside>
         <section v-if="data && activeGroup" id="wh-selected-department" class="pdm-panel wh-department-group" :aria-label="activeGroup.name">
-          <header><strong><DepartmentName plain :name="activeGroup.name" /></strong><label class="wh-participation" :title="data.canAuthorize ? '管理员设置部门是否参与填报' : '参与部门由管理员维护'"><input type="checkbox" :checked="departments[activeGroup.id]" :disabled="!data.canAuthorize || busy" :aria-label="`${activeGroup.name}参与工时`" @change="toggleDepartment(activeGroup,($event.target as HTMLInputElement).checked)">参与填报</label><span class="wh-group-count">{{ departments[activeGroup.id] ? `${activeGroup.people.length} 人 · 已选 ${selected(activeGroup)} 人` : '未参与' }}</span></header>
+          <header><strong><DepartmentName plain :name="activeGroup.name" /></strong><label class="wh-participation" :title="data.canAuthorize ? '设置部门是否参与填报' : '参与部门由获授权人员维护'"><input type="checkbox" :checked="departments[activeGroup.id]" :disabled="!data.canAuthorize || busy" :aria-label="`${activeGroup.name}参与工时`" @change="toggleDepartment(activeGroup,($event.target as HTMLInputElement).checked)">参与填报</label><span class="wh-group-count">{{ departments[activeGroup.id] ? `${activeGroup.people.length} 人 · 已选 ${selected(activeGroup)} 人` : '未参与' }}</span></header>
           <div class="wh-department-body">
             <div class="wh-staff-heading"><span>应填人员 · {{ editable(activeGroup) ? '可编辑授权范围内人员' : '只读' }}</span><label><input type="checkbox" :checked="activeGroup.people.length > 0 && selected(activeGroup) === activeGroup.people.length" :indeterminate="selected(activeGroup) > 0 && selected(activeGroup) < activeGroup.people.length" :disabled="busy || !editable(activeGroup)" :aria-label="`全选${activeGroup.name}人员`" @change="toggleAll(activeGroup,($event.target as HTMLInputElement).checked)">全选本部门</label></div>
             <p v-if="!departments[activeGroup.id]" class="wh-setting-note">该部门未参与工时填报，人员名单保留，仅供查看。</p>
@@ -112,14 +100,13 @@ watch(() => [props.token,props.companyId],() => {
         <section v-else class="pdm-panel wh-department-group wh-department-empty"><p class="wh-setting-note">{{ loading ? '正在读取部门与人员…' : data ? '暂无可配置部门，请先在组织架构中建立部门并分配人员。' : '请刷新设置以读取部门与人员。' }}</p></section>
     </div>
     <template v-if="data">
-      <footer class="wh-settings-footer"><span>默认每天8小时，保存当天生效。未勾选人员不提醒，历史工时保留。</span><button class="wh-text-button" @click="historyOpen=true">修改记录</button></footer>
+      <footer class="wh-settings-footer"><span>默认每天8小时，设置从保存当天生效。</span><button class="wh-text-button" @click="historyOpen=true">修改记录</button></footer>
       <p v-if="data.canAuthorize && data.unassignedPeopleCount" class="wh-setting-note">{{ data.unassignedPeopleCount }}个启用账号未分配部门；如需纳入填报，请先在组织架构中分配。</p>
     </template>
     <el-drawer v-model="historyOpen" title="工时设置修改记录" size="min(780px,95vw)" append-to-body>
       <p v-if="error" class="wh-setting-error" role="alert">{{ error }}</p>
-      <details v-if="data?.exceptions.length" class="wh-settings-history"><summary>特殊处理记录（{{ data.exceptions.length }}条）</summary><div v-for="item in data.exceptions" :key="item.id" class="wh-exception-record"><strong>{{ name(item.username) }} · {{ item.from }} 至 {{ item.to }}</strong><p>{{ item.kind === 'mute' ? '暂停提醒' : item.hours === 0 ? '豁免填报' : `应填${item.hours}小时` }} · {{ item.reason }}{{ item.kind === 'mute' && item.to < data!.today ? '（已到期）' : '' }}</p><button v-if="data?.canAdjust" :disabled="busy || dirty" @click="removeException(item.id)">撤销特殊处理</button></div></details>
       <p v-if="!data?.history.length" class="wh-setting-note">暂无设置修改记录。</p>
-      <details v-for="h in [...(data?.history ?? [])].reverse()" :key="h.id" class="wh-settings-history"><summary>{{ new Date(h.at).toLocaleString('zh-CN',{hour12:false}) }} · {{ h.actor ? name(h.actor) : '—' }} · {{ h.action }}</summary><p>原因：{{ h.reason }}</p><div v-for="(records,index) in [h.beforeDepartments ?? [],h.afterDepartments ?? []]" :key="`d${index}`"><p v-for="(d,i) in records" :key="i">{{ index ? '修改后' : '修改前' }}：<DepartmentName plain :name="departmentName(d.unitId)" /> · {{ d.from }} 至 {{ d.to || '长期' }} · 参与填报</p></div><div v-for="(records,index) in [h.beforeRequirements,h.afterRequirements]" :key="`r${index}`"><p v-for="r in records" :key="r.id">{{ index ? '修改后' : '修改前' }}：{{ name(r.username) }} · {{ r.from }} 至 {{ r.to || '长期' }} · {{ r.hours }}小时／天</p></div><div v-for="(records,index) in [h.beforeExceptions,h.afterExceptions]" :key="`e${index}`"><p v-for="e in records" :key="e.id">{{ index ? '修改后' : '修改前' }}：{{ name(e.username) }} · {{ e.from }} 至 {{ e.to }} · {{ e.kind === 'mute' ? '暂停提醒' : `应填${e.hours}小时` }} · {{ e.reason }}</p></div><div v-for="(records,index) in [h.beforeGrants,h.afterGrants]" :key="`g${index}`"><p v-for="g in records" :key="g.username">{{ index ? '修改后' : '修改前' }}：{{ name(g.username) }} · <DepartmentName plain :names="g.unitIds.map(departmentName)" /></p></div></details>
+      <details v-for="h in [...(data?.history ?? [])].reverse()" :key="h.id" class="wh-settings-history"><summary>{{ new Date(h.at).toLocaleString('zh-CN',{hour12:false}) }} · {{ h.actor ? name(h.actor) : '—' }} · {{ h.action }}</summary><p>原因：{{ h.reason }}</p><div v-for="(records,index) in [h.beforeDepartments ?? [],h.afterDepartments ?? []]" :key="`d${index}`"><p v-for="(d,i) in records" :key="i">{{ index ? '修改后' : '修改前' }}：<DepartmentName plain :name="departmentName(d.unitId)" /> · {{ d.from }} 至 {{ d.to || '长期' }} · 参与填报</p></div><div v-for="(records,index) in [h.beforeRequirements,h.afterRequirements]" :key="`r${index}`"><p v-for="r in records" :key="r.id">{{ index ? '修改后' : '修改前' }}：{{ name(r.username) }} · {{ r.from }} 至 {{ r.to || '长期' }} · {{ r.hours }}小时／天</p></div></details>
     </el-drawer>
   </section>
 </template>

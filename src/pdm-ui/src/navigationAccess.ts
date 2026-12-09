@@ -1,9 +1,11 @@
-export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'tasks' | 'admin'
+export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'design-tools' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'tasks' | 'admin'
 type PermissionCheck = (permission: string) => boolean
 
 const productionOperations = ['production.assign', 'production.schedule', 'production.execute', 'production.inspect', 'production.issue', 'production.capacity.manage', 'production.drawing.manage', 'production.scan.manage']
 
 export const userAccountPermissions = { deactivate: 'system.user.deactivate', delete: 'system.user.delete' } as const
+export const workHoursSettingsPermission = 'work-hours.settings.manage'
+export const designToolsPermission = 'design-tools.use'
 
 const systemTabs = {
   ai: ['ai.settings.manage'],
@@ -11,6 +13,7 @@ const systemTabs = {
   users: ['settings.organization.manage', 'system.role.view', ...Object.values(userAccountPermissions)],
   settings: ['settings.storage.manage', 'settings.folder.manage'],
   approval: ['settings.storage.manage'],
+  'work-hours': [workHoursSettingsPermission],
   'production-scan': ['production.scan.manage'],
   audit: ['audit.view'],
   'client-logs': ['system.client-logs.view'],
@@ -56,6 +59,7 @@ export function canViewNavigation(key: NavigationKey | 'workspace', can: Permiss
       return ['tracking', 'capacity', 'drawings', 'execution', 'suppliers'].some(tab => canViewProductionTab(tab, can))
     case 'spare-parts': return can('spare-parts.view')
     case 'purchase-analysis': return can('purchase-analysis.view')
+    case 'design-tools': return can(designToolsPermission)
     case 'quality-review': return can('quality.review.view')
     case 'ai-assistant': return can('ai.chat.use')
     case 'admin': return systemManagementTabs(can).length > 0

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { rememberedTab } from '../pagePreference'
 import { systemManagementTabs, type SystemTab } from '../navigationAccess'
 import AuditLog from './AuditLog.vue'
@@ -15,6 +15,7 @@ import FolderTemplateSettings from './FolderTemplateSettings.vue'
 import UserSettings from './UserSettings.vue'
 import PermissionCenter from './PermissionCenter.vue'
 import ProductionScanSettings from './ProductionScanSettings.vue'
+import { ElMessage } from '../statusMessage'
 import type { AuditEntry, CreateRoleInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, EquipmentTypeDefinition, OrganizationDirectory, OrganizationUnit, PdmCustomer, PdmSystemSettings, PdmUser, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, RolePermissionDirectory, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, UpdateCrmIntegrationInput } from '../types'
 
 const props = withDefaults(defineProps<{
@@ -28,6 +29,7 @@ const props = withDefaults(defineProps<{
   organizationDirectory: OrganizationDirectory
   rolePermissionDirectory: RolePermissionDirectory
   activeOrganizationId: string
+  companyId?: string
   permissions: string[]
   currentUsername: string
   projectId?: string
@@ -44,6 +46,7 @@ const props = withDefaults(defineProps<{
   onUpdateCounters: (organizationId: string, currentProjectSequence: number, currentSerialSequence: number) => Promise<ProjectNumberingOptions>
   onSaveOrganization: (input: SaveProjectOrganizationInput) => Promise<ProjectOrganization>
   onSaveUnit: (input: SaveOrganizationUnitInput) => Promise<OrganizationUnit>
+  onDeleteUnit?: (unitId: string) => Promise<void>
   onUpdateMemberships: (username: string, unitIds: string[], primaryUnitId: string) => Promise<OrganizationDirectory>
   onUpdateManagers: (unitId: string, primaryManager: string, collaborativeManagers: string[]) => Promise<OrganizationDirectory>
   onSaveUser: (input: SavePdmUserInput, creating: boolean) => Promise<PdmUser>
@@ -55,28 +58,40 @@ const props = withDefaults(defineProps<{
   onCreateRole: (input: CreateRoleInput) => Promise<RolePermissionDirectory>
   onDeleteRole: (role: string) => Promise<RolePermissionDirectory>
 }>(), { active: true })
-defineEmits<{ refreshAudit: []; updateActiveOrganizationId: [organizationId: string] }>()
+defineEmits<{ refreshAudit: []; updateActiveOrganizationId: [organizationId: string]; workHoursSettingsChanged: [] }>()
 
+const WorkHoursSettings = defineAsyncComponent(() => import('./WorkHoursSettings.vue'))
+const workHoursSettings = ref<{ canLeave(): boolean }>()
 const activeTab = rememberedTab<SystemTab>('system.tab', 'u9', systemManagementTabs(() => true))
 const hasPermission = (code: string) => props.permissions.includes(code)
 const availableTabs = computed(() => systemManagementTabs(hasPermission))
 watch(availableTabs, tabs => { if (!tabs.includes(activeTab.value)) activeTab.value = tabs[0] ?? 'users' }, { immediate: true })
+function canLeave() {
+  if (workHoursSettings.value?.canLeave() !== false) return true
+  ElMessage.warning('请先保存或取消工时设置中的修改。')
+  return false
+}
+function selectTab(tab: SystemTab) {
+  if (tab !== activeTab.value && canLeave()) activeTab.value = tab
+}
+defineExpose({ canLeave })
 </script>
 
 <template>
   <section class="pdm-admin-workspace" aria-label="系统管理">
     <header class="pdm-admin-header">
     <nav class="pdm-admin-tabs pdm-tabs" aria-label="系统管理功能">
-      <button v-if="availableTabs.includes('u9')" type="button" :class="{ 'is-active': activeTab === 'u9' }" @click="activeTab='u9'">系统接口</button>
-      <button v-if="availableTabs.includes('ai')" type="button" :class="{ 'is-active': activeTab === 'ai' }" @click="activeTab='ai'">AI服务</button>
-      <button v-if="availableTabs.includes('users')" type="button" :class="{ 'is-active': activeTab === 'users' }" @click="activeTab='users'">用户设置</button>
-      <button v-if="availableTabs.includes('settings')" type="button" :class="{ 'is-active': activeTab === 'settings' }" @click="activeTab='settings'">编号与存储</button>
-      <button v-if="availableTabs.includes('approval')" type="button" :class="{ 'is-active': activeTab === 'approval' }" @click="activeTab='approval'">审批流程</button>
-      <button v-if="availableTabs.includes('production-scan')" type="button" :class="{ 'is-active': activeTab === 'production-scan' }" @click="activeTab='production-scan'">生产扫码设置</button>
-      <button v-if="availableTabs.includes('audit')" type="button" :class="{ 'is-active': activeTab === 'audit' }" @click="activeTab='audit'">全局审计</button>
-      <button v-if="availableTabs.includes('client-logs')" type="button" :class="{ 'is-active': activeTab === 'client-logs' }" @click="activeTab='client-logs'">客户端日志</button>
-      <button v-if="availableTabs.includes('login-security')" type="button" :class="{ 'is-active': activeTab === 'login-security' }" @click="activeTab='login-security'">登录安全</button>
-      <button v-if="availableTabs.includes('system-info')" type="button" :class="{ 'is-active': activeTab === 'system-info' }" @click="activeTab='system-info'">系统信息</button>
+      <button v-if="availableTabs.includes('u9')" type="button" :class="{ 'is-active': activeTab === 'u9' }" @click="selectTab('u9')">系统接口</button>
+      <button v-if="availableTabs.includes('ai')" type="button" :class="{ 'is-active': activeTab === 'ai' }" @click="selectTab('ai')">AI服务</button>
+      <button v-if="availableTabs.includes('users')" type="button" :class="{ 'is-active': activeTab === 'users' }" @click="selectTab('users')">用户设置</button>
+      <button v-if="availableTabs.includes('settings')" type="button" :class="{ 'is-active': activeTab === 'settings' }" @click="selectTab('settings')">编号与存储</button>
+      <button v-if="availableTabs.includes('approval')" type="button" :class="{ 'is-active': activeTab === 'approval' }" @click="selectTab('approval')">审批流程</button>
+      <button v-if="availableTabs.includes('work-hours')" type="button" :class="{ 'is-active': activeTab === 'work-hours' }" @click="selectTab('work-hours')">工时设置</button>
+      <button v-if="availableTabs.includes('production-scan')" type="button" :class="{ 'is-active': activeTab === 'production-scan' }" @click="selectTab('production-scan')">生产扫码设置</button>
+      <button v-if="availableTabs.includes('audit')" type="button" :class="{ 'is-active': activeTab === 'audit' }" @click="selectTab('audit')">全局审计</button>
+      <button v-if="availableTabs.includes('client-logs')" type="button" :class="{ 'is-active': activeTab === 'client-logs' }" @click="selectTab('client-logs')">客户端日志</button>
+      <button v-if="availableTabs.includes('login-security')" type="button" :class="{ 'is-active': activeTab === 'login-security' }" @click="selectTab('login-security')">登录安全</button>
+      <button v-if="availableTabs.includes('system-info')" type="button" :class="{ 'is-active': activeTab === 'system-info' }" @click="selectTab('system-info')">系统信息</button>
     </nav>
     </header>
     <U9IntegrationManagement
@@ -98,13 +113,14 @@ watch(availableTabs, tabs => { if (!tabs.includes(activeTab.value)) activeTab.va
         <DingTalkSettings :key="activeOrganizationId" :token="token" />
       </template>
     </U9IntegrationManagement>
-    <UserSettings v-else-if="activeTab === 'users'" :directory="organizationDirectory" :role-directory="rolePermissionDirectory" :active-organization-id="activeOrganizationId" :token="token" :permissions="permissions" :current-username="currentUsername" :platform-administrator="platformAdministrator" :pending="pending" :on-save-user="onSaveUser" :on-reset-password="onResetUserPassword" :on-deactivate-user="onDeactivateUser" :on-delete-user="onDeleteUser" :on-save-role-permissions="onUpdateRolePermissions" :on-create-role="onCreateRole" :on-delete-role="onDeleteRole" :on-save-organization="onSaveOrganization" :on-save-unit="onSaveUnit" :on-update-memberships="onUpdateMemberships" :on-update-managers="onUpdateManagers" @update-active-organization-id="$emit('updateActiveOrganizationId', $event)">
+    <UserSettings v-else-if="activeTab === 'users'" :active="active" :directory="organizationDirectory" :role-directory="rolePermissionDirectory" :active-organization-id="activeOrganizationId" :token="token" :permissions="permissions" :current-username="currentUsername" :platform-administrator="platformAdministrator" :pending="pending" :on-save-user="onSaveUser" :on-reset-password="onResetUserPassword" :on-deactivate-user="onDeactivateUser" :on-delete-user="onDeleteUser" :on-save-role-permissions="onUpdateRolePermissions" :on-create-role="onCreateRole" :on-delete-role="onDeleteRole" :on-save-organization="onSaveOrganization" :on-save-unit="onSaveUnit" :on-delete-unit="onDeleteUnit" :on-update-memberships="onUpdateMemberships" :on-update-managers="onUpdateManagers" @update-active-organization-id="$emit('updateActiveOrganizationId', $event)">
       <template #permissions>
         <PermissionCenter :token="token" :company-id="activeOrganizationId" :roles="rolePermissionDirectory.roles" />
       </template>
     </UserSettings>
     <AiProviderSettings v-else-if="activeTab === 'ai'" :key="activeOrganizationId" :token="token" />
     <ProductionScanSettings v-else-if="activeTab === 'production-scan'" :key="activeOrganizationId" :token="token" />
+    <WorkHoursSettings v-else-if="activeTab === 'work-hours' && availableTabs.includes('work-hours')" ref="workHoursSettings" :token="token" :company-id="companyId || activeOrganizationId" @changed="$emit('workHoursSettingsChanged')" />
     <StorageSettings :active="active" :administrator="administrator || platformAdministrator" v-else-if="activeTab === 'settings'" :settings="settings" :token="token" :company-id="activeOrganizationId" :equipment-types="equipmentTypes" :numbering-options="numberingOptions" :pending="pending" :on-save-settings="onSaveSettings" :on-save-equipment-type="onSaveEquipmentType" :on-update-counters="onUpdateCounters" :can-manage-storage="hasPermission('settings.storage.manage')" :can-manage-folders="hasPermission('settings.folder.manage')">
       <template #folders>
         <FolderTemplateSettings :nodes="folderTemplate" :users="organizationDirectory.users" :roles="rolePermissionDirectory.roles" :pending="pending" :on-save="onSaveFolderTemplate" />

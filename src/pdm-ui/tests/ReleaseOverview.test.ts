@@ -4,7 +4,7 @@ import { ref } from 'vue'
 import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCenterAccess'
 import ReleaseOverview from '../src/components/ReleaseOverview.vue'
 import { releaseFailureMessage } from '../src/releaseFailureMessage'
-import type { ManufacturingBomBaseline, ReleasePackageSummary, ReleasePreviewItemResult } from '../src/types'
+import type { BomItem, ManufacturingBomBaseline, ReleasePackageSummary, ReleasePreviewItemResult } from '../src/types'
 
 const api = vi.hoisted(() => ({
   listReleasePreviewItems: vi.fn(),
@@ -29,6 +29,51 @@ function publishedRelease(overrides: Partial<ReleasePackageSummary> = {}): Relea
 
 describe('ReleaseOverview', () => {
   beforeEach(() => { vi.clearAllMocks() })
+
+  it('在各类 BOM 卡片统计已发布次数和按实际条数计算的增补占比', () => {
+    const item = (id: string, quantity = 1): BomItem => ({ id, sequence: 1, drawingNumber: id, name: id,
+      kind: 'Standard', quantity, unit: '001', revision: 'A', complete: true })
+    const standard = (id: string, scope: ReleasePackageSummary['scope'], date: string, rows: BomItem[], selected: string[],
+      other: Partial<ReleasePackageSummary> = {}) => publishedRelease({ id, number: id, scope, publishedAt: date,
+      standardBomSnapshot: rows, selectedBomItemIds: selected, previewState: 'None', ...other })
+    const releases = [
+      standard('early', 'StandardLongLead', '2026-12-01', [item('A')], ['A']),
+      standard('formal', 'StandardFormal', '2026-12-02', [item('A'), item('B'), item('D')], ['A', 'B', 'D']),
+      standard('change', 'StandardSupplement', '2026-12-03', [item('A', 2), item('C'), item('D')], ['A', 'C'], { confirmedRemovedBomItemIds: ['B'] }),
+      standard('draft', 'StandardSupplement', '2026-12-04', [item('E')], ['E'], { state: '草稿' }),
+      publishedRelease({ id: 'plate', scope: 'Nameplate' }),
+      publishedRelease({ id: 'legacy-supplement', scope: 'ElectricalSupplement', electricalBomSnapshot: [{ ...item('F'), kind: 'Electrical' }] }),
+    ]
+    const wrapper = mount(ReleaseOverview, { props: { releasePackages: releases, versions: [], baselines: [] } })
+    const stats = wrapper.findAll('.pdm-release-stream-metrics')
+    expect(stats.map(card => card.findAll('dd').map(value => value.text()))).toEqual([
+      ['3 次', '1 次', '42.9%', '0%'], ['0 次', '0 次', '—', '—'], ['1 次', '1 次', '—', '—'],
+    ])
+    expect(stats[2]!.findAll('div')[2]!.attributes('title')).toContain('历史发布缺少可核对的明细')
+    expect(wrapper.get('.pdm-release-preview-list').find('.pdm-release-stream-metrics').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('按考核原因合计物料变更和实际升版图档，沿用的图档只累计发布条数', () => {
+    const item = (id: string): BomItem => ({ id, sequence: 1, drawingNumber: id, name: id,
+      kind: 'NonStandard', quantity: 1, unit: '001', revision: 'A', complete: true })
+    const drawing = (documentId: string, requiresPromotion: boolean, publish = true) => ({ documentId,
+      versionId: `${documentId}-version`, revision: 'A', sha256: 'hash', fileName: `${documentId}.SLDDRW`, publish, requiresPromotion })
+    const releases = [
+      publishedRelease({ id: 'early', scope: 'NonStandardLongLead', nonStandardBomSnapshot: [item('A')], drawingDocumentCount: 1 }),
+      publishedRelease({ id: 'formal', nonStandardBomSnapshot: [item('A'), item('B')], versionBindings: [drawing('A', true), drawing('B', true)] }),
+      publishedRelease({ id: 'assessed', scope: 'NonStandardSupplement', includedInAssessment: true,
+        selectedBomItemIds: ['A'], nonStandardBomSnapshot: [item('A'), item('B')],
+        versionBindings: [drawing('A', true), drawing('A', true), drawing('B', false), drawing('ref', true, false)] }),
+      publishedRelease({ id: 'ordinary', scope: 'NonStandardSupplement', selectedBomItemIds: ['C'],
+        nonStandardBomSnapshot: [item('C')], versionBindings: [drawing('C', true)] }),
+    ]
+    const wrapper = mount(ReleaseOverview, { props: { releasePackages: releases, versions: [], baselines: [] } })
+    const assessment = wrapper.findAll('.pdm-release-stream-metrics')[1]!.findAll('div')[3]!
+    expect(assessment.text()).toBe('修改率18.2%')
+    expect(assessment.attributes('title')).toContain('考核变更 1 条物料和 1 份图档')
+    wrapper.unmount()
+  })
 
   it('转图完成但实际投放失败时发出项目异常，明细恢复后清除', async () => {
     api.listReleasePreviewItems.mockResolvedValueOnce([previewItem({ succeeded: false, error: '生产目录尚未投放' })])

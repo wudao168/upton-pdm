@@ -1,10 +1,12 @@
 import type { App } from 'vue'
+import { observeControlChanges } from './activeDom'
 import './styles/buttons.css'
 import './styles/refresh-buttons.css'
 import './styles/table-sorting.css'
 import './styles/fold-buttons.css'
 
 export function isFoldButton(button: HTMLButtonElement) {
+  if (button.classList.contains('pdm-capsule-action')) return false
   if (button.matches('.el-table__expand-icon, .el-table-v2__expand-icon, .pdm-tree-toggle, .bom-tree-node__toggle, .pdm-category-sidebar__toggle, .material-category-nav__toggle, .pdm-titlebar__sidebar-toggle, .pdm-project-collapse-action')) return true
   if (/^(?:更多(?:操作)?|[⋮⋯…]|\.\.\.)$/.test(button.textContent?.trim() ?? '')) return false
   if (button.matches('[aria-haspopup], [role="combobox"], [role="treeitem"], [role="option"], .pdm-theme-trigger, .pdm-user-profile-trigger, .pdm-company-switcher, .pdm-project-switcher__display, .el-dropdown-selfdefine')) return false
@@ -37,7 +39,7 @@ export const buttonContentSelector = [
   '.pdm-project-classification__division', '.pdm-project-classification__unassigned',
   '.production-workbench__project', '.production-workbench__package', '.production-workbench__schedule-select', '.production-drawings__project', '.production-suppliers__category-filter',
   '.pdm-bom-release-history > button',
-  '.production-workbench__all-categories', '.pdm-overview-timeline button', '.wh-department-options button',
+  '.production-workbench__all-categories', '.pdm-overview-timeline button', '.wh-department-options button', '.wh-day-hours-segment',
   '.production-scan-settings__node', '.el-tag__close',
   '.wr-project', '.wh-day', '.wh-bar-column', '.pc-day', '.all-category', '.all-categories', '.standard-library__all', '.material-category-all', '.material-category-nav__toggle',
   '.cover-button', '.cover-preview-button', '.material-image-add', '.material-image-card__preview',
@@ -60,7 +62,7 @@ const compactLabels: Record<string, string> = {
   创建主项目: '创建',
 }
 const generatedTitles = new WeakMap<HTMLButtonElement, string>()
-const rowActionContext = 'td, th, [role="cell"], [role="gridcell"], .pdm-row-actions'
+const rowActionContext = 'td, [role="cell"], [role="gridcell"], .pdm-row-actions'
 
 function updateLeadingIcons(control: HTMLElement) {
   if (control.closest('.layout-phone')) return
@@ -109,9 +111,9 @@ function updateButton(button: HTMLButtonElement) {
   const actionName = button.getAttribute('aria-label') || action
   const moreAction = /^(?:更多(?:操作)?|[⋮⋯…]|\.\.\.)$/.test(action) || /^更多/.test(actionName)
     || button.matches('.pdm-project-action-trigger') || (action === '操作' && button.matches('[aria-haspopup="menu"]'))
-  const icon = /^(?:批量|确认|永久|彻底)*删除/.test(actionName) ? 'delete'
+  const icon = !button.closest(rowActionContext) ? undefined : /^(?:批量|确认|永久|彻底)*删除/.test(actionName) ? 'delete'
     : /^(?:批量)?编辑/.test(actionName) ? 'edit'
-      : moreAction ? (button.closest(rowActionContext) ? 'more' : undefined)
+      : moreAction ? 'more'
         : button.disabled && /^(?:正在|处理中)|中[.…]*$/.test(label) ? previousIcon : undefined
   if (icon) {
     button.dataset.pdmActionIcon = icon
@@ -155,31 +157,21 @@ function updateButton(button: HTMLButtonElement) {
 
 /** 仅附加表现属性，保留 Vue 管理的子节点、事件、可访问名称及原有尺寸。 */
 export function installButtonStyles(app: App) {
-  const update = (node: Node) => {
-    if (!(node instanceof Element)) return
-    if (node instanceof HTMLButtonElement) updateButton(node)
-    else if (node instanceof HTMLElement && node.matches('[role="tab"]')) updateLeadingIcons(node)
-    node.querySelectorAll<HTMLElement>('button, [role="tab"]').forEach(control => {
-      if (control instanceof HTMLButtonElement) updateButton(control); else updateLeadingIcons(control)
-    })
+  const controls = 'button, [role="tab"], .pdm-more-actions > summary'
+  const updateControl = (control: HTMLElement) => {
+    if (control instanceof HTMLButtonElement) updateButton(control)
+    else if (control.matches('.pdm-more-actions > summary')) {
+      if (control.closest(rowActionContext)) {
+        control.dataset.pdmActionIcon = 'more'
+        control.dataset.pdmButtonKind = 'outline'
+        if (!control.title) control.title = '更多操作'
+      } else if (control.dataset.pdmActionIcon) {
+        delete control.dataset.pdmActionIcon
+        delete control.dataset.pdmButtonKind
+        control.removeAttribute('title')
+      }
+    } else updateLeadingIcons(control)
   }
-  const observer = new MutationObserver(records => {
-    for (const record of records) {
-      if (record.type === 'attributes') {
-        update(record.target)
-        const control = (record.target as Element).closest<HTMLElement>('button, [role="tab"]')
-        if (control && control !== record.target) updateLeadingIcons(control)
-      }
-      else {
-        if (record.type === 'childList') record.addedNodes.forEach(update)
-        const element = record.target instanceof Element ? record.target : record.target.parentElement
-        const control = element?.closest<HTMLElement>('button, [role="tab"]')
-        if (control instanceof HTMLButtonElement) updateButton(control)
-        else if (control) updateLeadingIcons(control)
-      }
-    }
-  })
-  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'role', 'aria-expanded', 'aria-haspopup', 'aria-label', 'title', 'disabled'] })
-  update(document.body)
-  app.onUnmount(() => observer.disconnect())
+  app.onUnmount(observeControlChanges(controls,
+    ['class', 'role', 'aria-expanded', 'aria-haspopup', 'aria-label', 'title', 'disabled'], updateControl))
 }

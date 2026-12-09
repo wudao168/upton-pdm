@@ -14,7 +14,7 @@ public sealed partial class ReleaseRecoveryTests
         foreach (var name in new[] { "pm", "collab", "publisher", "reviewer", "unrelated-pm" })
             await f.Repository.CreateUserAsync(new(Guid.NewGuid(), name, name, "unused", UserRole.Engineer, true,
                 RoleCode: name is "pm" or "collab" or "unrelated-pm" ? "ProjectManager" : "Engineer", CompanyId: company), default);
-        f.Project = f.Project with { OrganizationId = company, PrimaryProjectManager = "pm", CollaborativeProjectManagers = ["collab"] };
+        f.Project = f.Project with { OrganizationId = company, PrimaryProjectManager = "pm", CollaborativeProjectManagers = ["collab"], Designers = ["publisher"] };
         ((ConcurrentDictionary<Guid, Project>)typeof(Upton.Pdm.Infrastructure.InMemoryPdmRepository).GetField("projects", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(f.Repository)!)[f.Project.Id] = f.Project;
         ApprovalTask Task(string name, int order) => new(Guid.NewGuid(), f.Package.Id, ApprovalStage.MechanicalEngineer, name, name, ApprovalDecision.Approved, null, DateTimeOffset.UtcNow) { StepOrder = order };
         f.Package = f.Package with { ApprovalTasks = [Task(submitter, 1), Task("reviewer", 2), Task("pm", 3)] };

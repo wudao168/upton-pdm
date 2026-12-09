@@ -1,7 +1,10 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import DocumentTreeNode from '../src/components/DocumentTreeNode.vue'
 import type { DocumentNode } from '../src/types'
+import { resetDocumentThumbnails } from '../src/documentThumbnails'
+
+afterEach(() => vi.unstubAllGlobals())
 
 function node(id: string, name: string, children: DocumentNode[] = []): DocumentNode {
   return {
@@ -52,6 +55,7 @@ describe('DocumentTreeNode', () => {
   })
 
   it('收到客户端本地轻量预览缩略图后在图标前显示小图，未返回时只显示原图标', async () => {
+    vi.stubGlobal('chrome', { webview: { postMessage: vi.fn() } })
     const root = node('thumb-1', '切料机构')
     const wrapper = mount(DocumentTreeNode, { props: { node: root, selectedId: '' } })
 
@@ -90,5 +94,28 @@ describe('DocumentTreeNode', () => {
 
     expect(wrapper.find('.pdm-tree-row__label strong').text()).toBe('R70000050.02-01')
     expect(wrapper.find('.pdm-tree-row__label small').exists()).toBe(false)
+  })
+  it('未命中后随只读缓存到达重新取图，过期回包不显示，切换会话后清除旧图', async () => {
+    const postMessage = vi.fn()
+    vi.stubGlobal('chrome', { webview: { postMessage } })
+    const root = node('late-cache', '新到缓存')
+    const wrapper = mount(DocumentTreeNode, { props: { node: root, selectedId: '' } })
+    const state = { documentId: 'late-cache', fileName: 'part.SLDPRT', fullPath: 'C:/QA/part.SLDPRT', localState: 'ReadOnlyCache' as const, localStateLabel: '只读缓存', localRevision: 'W1', latestRevision: 'W1', isReadOnly: true, message: '' }
+    const reply = (dataUrl: string) => window.dispatchEvent(new CustomEvent('pdm-tree-thumbnail-status', { detail: { documentId: 'late-cache', dataUrl } }))
+    reply('')
+    await wrapper.setProps({ localStates: { 'late-cache': state } })
+    expect(postMessage).toHaveBeenCalledTimes(2)
+    await wrapper.setProps({ localStates: { 'late-cache': { ...state, localRevision: 'W2', lastWriteTimeUtc: '2026-12-03T00:00:00Z' } } })
+    reply('data:image/png;base64,b2xk')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('img.pdm-tree-row__thumb').exists()).toBe(false)
+    expect(postMessage).toHaveBeenCalledTimes(3)
+    reply('data:image/png;base64,bmV3')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('img.pdm-tree-row__thumb').attributes('src')).toContain('bmV3')
+    resetDocumentThumbnails()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('img.pdm-tree-row__thumb').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

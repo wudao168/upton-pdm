@@ -65,9 +65,9 @@ internal sealed class ArchiveSession : IDisposable
                 // Keep the native owner on this STA and scope it to CAD logically.
                 using (var presentationOwner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
                     Location = Screen.FromHandle(session.OwnerHandle).WorkingArea.Location, Size = new Size(1, 1) })
-                using (var form = new ArchiveSessionWindow(session))
                 {
                     session.PresentationOwnerHandle = presentationOwner.Handle;
+                    using var form = new ArchiveSessionWindow(session);
                     session.window = form;
                     form.Shown += (_, __) =>
                     {
@@ -165,7 +165,7 @@ internal sealed class ArchiveSession : IDisposable
 
     internal void SetStep(int step, string message, int total = 0)
     {
-        if (step < 1 || step > 10) throw new ArgumentOutOfRangeException(nameof(step));
+        if (step < 1 || step > ArchiveStepInfo.Count) throw new ArgumentOutOfRangeException(nameof(step));
         lock (progressSync)
         {
             displayStep = step; stepCompleted = 0; stepTotal = Math.Max(0, total);
@@ -221,7 +221,7 @@ internal sealed class ArchiveSession : IDisposable
             var delay = (DateTime.Now - latest.RecordedAt).TotalMilliseconds;
             if (delay >= 2000)
                 PluginDiagnosticLog.Record("存档界面刷新延迟", "最近进度等待=" + (long)delay + "毫秒；阶段=" + latest.Phase
-                    + "；步骤=" + latest.Step + "/10；待显示记录=" + updates.Count + "；图档=" + (latest.FileName ?? "阶段切换"));
+                    + "；步骤=" + latest.Step + "/" + ArchiveStepInfo.Count + "；待显示记录=" + updates.Count + "；图档=" + (latest.FileName ?? "阶段切换"));
             window.ReportProgressBatch(updates);
         }
     }
@@ -301,7 +301,7 @@ internal sealed class ArchiveSession : IDisposable
     }
 }
 
-internal sealed class ArchiveSessionWindow : Form
+internal sealed class ArchiveSessionWindow : CadResidentForm
 {
     private readonly ArchiveSession session;
     private readonly ToolTip stageTip = new ToolTip { AutoPopDelay = 20000 };
@@ -311,7 +311,12 @@ internal sealed class ArchiveSessionWindow : Form
     private readonly Label elapsed = new Label { Dock = DockStyle.Right, Width = 132, TextAlign = ContentAlignment.MiddleRight,
         Padding = new Padding(0, 0, 6, 0), Text = "总耗时 00:00:00" };
     private readonly Panel resultPanel = new Panel { BorderStyle = BorderStyle.FixedSingle };
-    private readonly Label resultState = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
+    private readonly Label resultState = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+        AutoEllipsis = true, Padding = new Padding(6, 0, 0, 0) };
+    private readonly ColumnStyle resultStatusColumn = new ColumnStyle(SizeType.Absolute);
+    private readonly Label progressDetail = new Label { Dock = DockStyle.Fill, Margin = Padding.Empty,
+        TextAlign = ContentAlignment.MiddleCenter, AutoEllipsis = true, BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 78),
+        Padding = new Padding(6, 0, 6, 0), AccessibleName = "存档进度明细" };
     private readonly ArchiveProgressBar progress = new ArchiveProgressBar();
     private readonly Panel informationHeader = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly Label[] informationLabels;
@@ -328,7 +333,6 @@ internal sealed class ArchiveSessionWindow : Form
     private readonly Button stop = new Button { Text = "取消存档", Width = 80, Height = 28, Dock = DockStyle.Top };
     private readonly Panel confirmationHost = new Panel { Dock = DockStyle.Top, Height = 290, Visible = false };
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 250 };
-    private readonly System.Windows.Forms.Timer residencyTimer = new System.Windows.Forms.Timer { Interval = 100 };
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly Stopwatch stepClock = Stopwatch.StartNew();
     private readonly Stopwatch fileClock = new Stopwatch();
@@ -336,21 +340,35 @@ internal sealed class ArchiveSessionWindow : Form
     private string progressSummary = "总数尚在统计中";
     private string lastEntry;
     private bool finished;
-    private bool hiddenWithOwner;
-    private readonly CadStatusWindow cadStatusWindow = new CadStatusWindow();
     private Form selectionForm;
     public int RefreshTicks { get; private set; }
 
+    protected override bool ProtectVisibility => !finished;
+
     public ArchiveSessionWindow(ArchiveSession session)
+        : base(session.OwnerHandle, session.PresentationOwnerHandle, session.CloseForShutdown)
     {
         this.session = session;
         Text = "UPLM 存档"; Font = new Font("Microsoft YaHei UI", 9F);
+        Icon = PlmTitleBarIcon.Small;
         ClientSize = new Size(1640, 960); MinimumSize = new Size(1200, 860);
         ShowInTaskbar = false; TopMost = false; MinimizeBox = false;
         DialogWindowSizing.CenterOnOwnerScreen(this);
         confirmationHost.Controls.Add(confirmation); confirmationHost.Controls.Add(confirmationActions); confirmationHost.Controls.Add(confirmationTitle);
-        resultPanel.Controls.Add(resultState); resultPanel.Controls.Add(elapsed);
+        var resultStatus = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        resultStatus.Controls.Add(resultState); resultStatus.Controls.Add(elapsed);
+        var resultColumns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
+        resultColumns.ColumnStyles.Add(resultStatusColumn);
+        resultColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 1));
+        resultColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        resultColumns.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        resultColumns.Controls.Add(resultStatus, 0, 0);
+        resultColumns.Controls.Add(new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Color.FromArgb(188, 197, 206) }, 1, 0);
+        resultColumns.Controls.Add(progressDetail, 2, 0);
+        resultPanel.Controls.Add(resultColumns);
         SetResultState(null);
+        progress.TextChanged += (_, __) => progressDetail.Text = progress.Text;
+        RefreshProgressTime();
         informationFields = new Control[] { stage, file, resultPanel, progress };
         informationLabels = new[] { "处理信息", "当前图档", "存档结果", "当前进度" }
             .Select(text => new Label { Text = text, TextAlign = ContentAlignment.MiddleLeft }).ToArray();
@@ -369,7 +387,9 @@ internal sealed class ArchiveSessionWindow : Form
         information.Controls.Add(informationHeader, 0, 0); information.Controls.Add(processRecords, 0, 1);
         information.Resize += (_, __) => AlignProcessRecords();
         var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(4) };
-        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 820));
+        // Keep the published pane split independent of changes to the confirm button caption.
+        var originalToolbarWidth = Math.Max(0, TextRenderer.MeasureText("确认范围并存档", Font).Width + 12 - 80);
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 820 + originalToolbarWidth));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         selection.Margin = Padding.Empty;
@@ -379,7 +399,7 @@ internal sealed class ArchiveSessionWindow : Form
         var initialActions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40,
             FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 4, 8, 4) };
         stop.Dock = DockStyle.None; initialActions.Controls.Add(stop); selection.Controls.Add(initialActions);
-        ArchiveCommandAppearance.Apply(stop, Color.FromArgb(230, 126, 34), Color.FromArgb(224, 224, 224));
+        ArchiveCommandAppearance.Apply(stop, Color.FromArgb(230, 126, 34), Color.FromArgb(224, 224, 224), Color.Black);
         stop.Click += (_, __) => CancelOrClose();
         Controls.Add(body);
         LayoutInformationRows();
@@ -393,7 +413,6 @@ internal sealed class ArchiveSessionWindow : Form
             if (!finished) RefreshProgressTime();
         };
         timer.Start();
-        residencyTimer.Tick += (_, __) => MaintainResidency(GetForegroundWindow());
         residencyTimer.Start();
         FormClosing += (_, args) =>
         {
@@ -433,6 +452,9 @@ internal sealed class ArchiveSessionWindow : Form
             informationFields[index].SetBounds(labelWidth, row.Top, Math.Max(1, informationHeader.ClientSize.Width - labelWidth), row.Height);
         }
         elapsed.Width = TextRenderer.MeasureText("总耗时 00:00:00", elapsed.Font).Width + 12;
+        var minimumStatusWidth = elapsed.Width + TextRenderer.MeasureText("● 运行中", resultState.Font).Width + resultState.Padding.Horizontal;
+        var resultWidth = resultPanel.ClientSize.Width;
+        resultStatusColumn.Width = Math.Min(Math.Max(minimumStatusWidth, resultWidth / 2), Math.Max(0, resultWidth - 1));
         informationHeader.ResumeLayout(false);
     }
 
@@ -457,13 +479,21 @@ internal sealed class ArchiveSessionWindow : Form
     public void ReportProgressBatch(IReadOnlyList<ArchiveSession.ProgressUpdate> updates)
     {
         if (finished) return;
-        var latest = updates.LastOrDefault(update => update.Node == null);
-        var currentFile = updates.LastOrDefault(update => update.Node == null && update.Step == latest?.Step && !string.IsNullOrWhiteSpace(update.FileName));
-        if (latest != null) ApplyProgress(latest.Message, currentFile?.FileName, latest.Completed, latest.Total, latest.Step, latest.Activity);
-        (selectionForm as BatchOperationDialog)?.SetWorkflowFiles(updates);
+        ArchiveSession.ProgressUpdate latest = null;
+        string currentFile = null;
         var text = new StringBuilder();
         foreach (var update in updates)
         {
+            if (update.Node == null)
+            {
+                if (latest != null && latest.Step != update.Step)
+                {
+                    progress.ObserveStep(latest.Step, latest.Completed, latest.Total);
+                    currentFile = null;
+                }
+                latest = update;
+                if (!string.IsNullOrWhiteSpace(update.FileName)) currentFile = update.FileName;
+            }
             if (displayedPhase != update.Step)
             {
                 displayedPhase = update.Step;
@@ -475,6 +505,8 @@ internal sealed class ArchiveSessionWindow : Form
             lastEntry = message;
             text.Append(update.RecordedAt.ToString("HH:mm:ss")).Append("　").AppendLine(message);
         }
+        if (latest != null) ApplyProgress(latest.Message, currentFile, latest.Completed, latest.Total, latest.Step, latest.Activity);
+        (selectionForm as BatchOperationDialog)?.SetWorkflowFiles(updates);
         if (text.Length > 0) history.AppendText(text.ToString());
         elapsed.Text = "总耗时 " + clock.Elapsed.ToString(@"hh\:mm\:ss");
     }
@@ -496,7 +528,7 @@ internal sealed class ArchiveSessionWindow : Form
         stage.Text = ArchiveStepInfo.Format(phase, action);
         stageTip.SetToolTip(stage, stage.Text + Environment.NewLine + ArchiveStepInfo.Hint(phase));
         if (!string.IsNullOrWhiteSpace(fileName) && file.Text != fileName) { file.Text = fileName; fileClock.Restart(); }
-        progress.Report(completed, total);
+        progress.Report(phase, completed, total);
         progressSummary = total > 0 ? "已处理 " + progress.Text + (phase == 9 ? " 批" : " 项")
             : completed > 0 ? "已处理 " + completed + " 项，总数统计中" : "总数尚在统计中";
         if (!string.IsNullOrWhiteSpace(activity))
@@ -570,7 +602,8 @@ internal sealed class ArchiveSessionWindow : Form
                 history.Hide();
                 confirmationTitle.Hide();
                 historyTitle.Text = inlineProject ? "选择项目" : "确认项目归属";
-                ApplyProgress(inlineProject ? "请选择图档归属项目，确认后继续存档。" : "请核对图档归属项目，确认后继续存档。", null, 0, 0, session.Phase);
+                ApplyProgress(inlineProject ? "请选择图档归属项目，确认后继续存档。" : "请核对图档归属项目，确认后继续存档。",
+                    null, progress.Value, progress.IsIndeterminate ? 0 : progress.Maximum, session.DisplayStep);
                 progress.Hint = inlineProject ? "等待选择项目" : "等待确认项目归属";
             }
             else { form.Dock = DockStyle.Top; form.Height = Math.Max(220, form.Height); }
@@ -676,119 +709,9 @@ internal sealed class ArchiveSessionWindow : Form
             foreach (var child in EnumerateControls(control)) yield return child;
         }
     }
-    private bool OwnerAllowsDisplay => session.OwnerHandle != IntPtr.Zero && IsWindow(session.OwnerHandle)
-        && !IsIconic(session.OwnerHandle);
-
-    protected override void WndProc(ref Message message)
-    {
-        // Stop native document activation from hiding the running archive window.
-        // The owner can enter its minimized state after this notification; the
-        // independent display timer then hides this window with its owner.
-        if (message.Msg == 0x46 && message.LParam != IntPtr.Zero && !finished && !Disposing && OwnerAllowsDisplay)
-        {
-            var position = Marshal.PtrToStructure<WindowPosition>(message.LParam);
-            if ((position.Flags & 0x80) != 0)
-            {
-                position.Flags &= ~0x80u; // SWP_HIDEWINDOW
-                Marshal.StructureToPtr(position, message.LParam, false);
-            }
-        }
-        base.WndProc(ref message);
-    }
-
-    private void MaintainResidency(IntPtr foreground)
-    {
-        if (Disposing || !IsHandleCreated) return;
-        if (!IsWindow(session.OwnerHandle)) { session.CloseForShutdown(); return; }
-        const uint keepBoundsAndFocus = 0x0001 | 0x0002 | 0x0010 | 0x0200 | 0x4000;
-        if (!OwnerAllowsDisplay)
-        {
-            if (IsWindowVisible(Handle))
-            {
-                hiddenWithOwner = true;
-                SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, keepBoundsAndFocus | 0x0004 | 0x0080);
-            }
-            return;
-        }
-        // Never reattach to the CAD thread while restoring visibility.
-        if (GetWindow(Handle, 4) != session.PresentationOwnerHandle)
-            SetWindowLongPtr(Handle, -8, session.PresentationOwnerHandle);
-        if ((GetWindowLongPtr(Handle, -20).ToInt64() & 8) != 0)
-            SetWindowPos(Handle, new IntPtr(-2), 0, 0, 0, 0, keepBoundsAndFocus);
-        var cadIsForeground = CadOwnsForeground(foreground);
-        var restore = hiddenWithOwner || (!finished && !IsWindowVisible(Handle));
-        hiddenWithOwner = false;
-        if (restore || (cadIsForeground && IsWindowVisible(Handle)))
-        {
-            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
-                keepBoundsAndFocus | 0x0040u | (cadIsForeground ? 0u : 0x0004u));
-            if (restore) Invalidate(true);
-        }
-        if (IsWindowVisible(Handle)) MaintainCadOrder(foreground, keepBoundsAndFocus);
-        if (cadIsForeground && IsWindowVisible(Handle) && GetForegroundWindow() == foreground) SetForegroundWindow(Handle);
-    }
-
-    private void MaintainCadOrder(IntPtr foreground, uint flags)
-    {
-        // A disabled/busy CAD frame can move above us without becoming foreground.
-        // Insert only immediately above its group, leaving other applications above it.
-        if (IsNativeQuestion(foreground)) return;
-        var previous = IntPtr.Zero;
-        for (var candidate = GetTopWindow(IntPtr.Zero); candidate != IntPtr.Zero; candidate = GetWindow(candidate, 2))
-        {
-            if (candidate == Handle) return;
-            if (!IsWindowVisible(candidate)) continue;
-            if (candidate == session.OwnerHandle || CadOwnsForeground(candidate) || cadStatusWindow.Matches(candidate, session.OwnerHandle))
-            {
-                if (previous != IntPtr.Zero && (GetWindowLongPtr(previous, -20).ToInt64() & 8) != 0) previous = IntPtr.Zero;
-                SetWindowPos(Handle, previous, 0, 0, 0, 0, flags | 0x0040u);
-                return;
-            }
-            previous = candidate;
-        }
-    }
-
-    private static bool IsNativeQuestion(IntPtr window)
-    {
-        if (window == IntPtr.Zero) return false;
-        var name = new StringBuilder(64);
-        GetClassName(window, name, name.Capacity);
-        return name.ToString() == "#32770";
-    }
-
-    private bool CadOwnsForeground(IntPtr foreground)
-    {
-        if (foreground == IntPtr.Zero || foreground == Handle) return false;
-        if (IsNativeQuestion(foreground)) return false; // Keep native questions usable.
-        for (var window = GetAncestor(foreground, 2); window != IntPtr.Zero; window = GetWindow(window, 4))
-            if (window == session.OwnerHandle) return true;
-        return false;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WindowPosition
-    {
-        public IntPtr Window, InsertAfter;
-        public int X, Y, Width, Height;
-        public uint Flags;
-    }
-
-    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
-    [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr window);
-    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
-    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
-    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
-    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
-    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
-    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
-
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { residencyTimer.Dispose(); timer.Dispose(); stageTip.Dispose(); selectionForm?.Dispose(); }
+        if (disposing) { timer.Dispose(); stageTip.Dispose(); selectionForm?.Dispose(); }
         base.Dispose(disposing);
     }
 }
@@ -805,14 +728,12 @@ internal sealed class ArchiveSelection
     public string HandoffTo;
     public bool ArchiveToStandardLibrary;
     public int StandardLibraryDrawingType;
-    public string AdditionalDrawingFolder;
 
     public static ArchiveSelection Read(BatchOperationDialog dialog, DialogResult result) => new ArchiveSelection
     {
         Result = result, Operation = dialog.Operation, SelectedItems = dialog.SelectedItems,
         SelectedProjectId = dialog.SelectedProjectId, SelectedProjectDisplay = dialog.SelectedProjectDisplay,
         ChangeNote = dialog.ChangeNote, KeepEditing = dialog.KeepEditing, HandoffTo = dialog.HandoffTo,
-        ArchiveToStandardLibrary = dialog.ArchiveToStandardLibrary, StandardLibraryDrawingType = dialog.StandardLibraryDrawingType,
-        AdditionalDrawingFolder = dialog.AdditionalDrawingFolder
+        ArchiveToStandardLibrary = dialog.ArchiveToStandardLibrary, StandardLibraryDrawingType = dialog.StandardLibraryDrawingType
     };
 }

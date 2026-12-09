@@ -18,7 +18,8 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
     };
 
     public async Task<SparePartPage> ListAsync(Guid? projectId, string? query, string? category, int page, int pageSize,
-        string actor, UserRole role, CancellationToken ct, IReadOnlySet<Guid>? exportIds = null, bool quotation = false)
+        string actor, UserRole role, CancellationToken ct, IReadOnlySet<Guid>? exportIds = null, bool quotation = false,
+        string? projectQuery = null, string? materialQuery = null)
     {
         var export = exportIds is not null;
         if (exportIds?.Count is 0 or > 100)
@@ -26,18 +27,26 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
         var company = Company();
         var projects = await ProjectsAsync(company, actor, role, ct);
         var byId = projects.ToDictionary(project => project.Id);
+        var projectOrder = projects.Select((project, index) => (project.Id, index)).ToDictionary(item => item.Id, item => item.index);
         if (projectId is Guid target && !byId.ContainsKey(target))
             throw new UnauthorizedAccessException("当前账号无权查看所选项目。");
+        var projectTerm = projectQuery?.Trim();
+        var materialTerm = materialQuery?.Trim();
+        var term = query?.Trim();
         var scope = projects.Where(project => projectId is null || project.Id == projectId || project.RootId == projectId)
+            .Where(project => string.IsNullOrEmpty(projectTerm)
+                || ProjectNameMatches(project, Root(project.Id), projectTerm)
+                || Contains(project.DeviceModel, projectTerm)
+                || project.SerialNumbers.Any(serial => Contains(serial, projectTerm)))
             .Select(project => project.Id).ToHashSet();
         var parts = await store.ListAsync(company, scope, ct);
-        var term = query?.Trim();
         var filtered = parts.Where(part => exportIds is null || exportIds.Contains(part.Id))
             .Where(part => category is null or "" || (category == "Machined" ? part.Machined : part.Category == category))
-            .Where(part => string.IsNullOrEmpty(term) || new[] { part.MaterialCode, part.Name, part.Specification, part.Brand,
-                byId[part.ProjectId].Code, byId[part.ProjectId].Name, Root(part.ProjectId).Code, Root(part.ProjectId).Name }
-                .Any(text => text?.Contains(term, StringComparison.OrdinalIgnoreCase) == true))
-            .OrderBy(part => Root(part.ProjectId).Code, Codes).ThenBy(part => byId[part.ProjectId].Code, Codes)
+            .Where(part => string.IsNullOrEmpty(materialTerm) || MaterialNameMatches(part, materialTerm))
+            .Where(part => string.IsNullOrEmpty(term) || MaterialNameMatches(part, term)
+                || Contains(part.Specification, term) || Contains(part.Brand, term)
+                || ProjectNameMatches(byId[part.ProjectId], Root(part.ProjectId), term))
+            .OrderBy(part => projectOrder[part.ProjectId])
             .ThenBy(part => part.MaterialCode, Codes).ThenBy(part => part.Id).ToArray();
         if (exportIds is not null && exportIds.Count != filtered.Length)
             throw new UnauthorizedAccessException("部分选中记录已不可导出，请刷新列表后重新勾选。");
@@ -83,6 +92,14 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
             page, pageSize, canCost, Has(SparePartPermissions.Maintain), canPrice, canDraw, Has(SparePartPermissions.Download),
             Has(SparePartPermissions.Export), categorySettings.Categories, Has(SparePartPermissions.ManageCategories) && Has(PermissionCodes.RoleSettingsEdit));
     }
+
+    private static bool Contains(string? value, string term) => value?.Contains(term, StringComparison.OrdinalIgnoreCase) == true;
+
+    private static bool ProjectNameMatches(SpareProject project, SpareProject root, string term) =>
+        Contains(project.Code, term) || Contains(project.Name, term) || Contains(root.Code, term) || Contains(root.Name, term);
+
+    private static bool MaterialNameMatches(SparePart part, string term) =>
+        Contains(part.MaterialCode, term) || Contains(part.Name, term);
 
     public async Task<int> AddManualAsync(SpareManualInput input, string actor, UserRole role, CancellationToken ct)
     {
@@ -266,7 +283,6 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
 
     private async Task<SpareProject[]> ProjectsAsync(Guid company, string actor, UserRole role, CancellationToken ct) =>
         (await repository.ListProjectNavigationForUserAsync(actor, role, ct)).Where(project => project.OrganizationId == company)
-        .OrderBy(project => project.Code, Codes)
         .Select(project => new SpareProject(project.Id, project.ParentProjectId, project.RootProjectId ?? project.ParentProjectId ?? project.Id,
             project.Code, project.Name, project.DeviceModel, project.SerialNumbers)).ToArray();
 

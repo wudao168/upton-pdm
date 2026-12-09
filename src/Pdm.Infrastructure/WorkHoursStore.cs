@@ -81,8 +81,14 @@ public sealed class MySqlWorkHoursStore(IOptions<PdmDatabaseOptions> options) : 
     public async Task<bool> SaveCatalogAsync(WorkHoursCatalog catalog, CancellationToken ct)
     {
         await using var db = new MySqlConnection(options.Value.ConnectionString);
+        await db.OpenAsync(ct);
+        await using var transaction = await db.BeginTransactionAsync(ct);
+        await MySqlPdmRepository.LockOrganizationReferencesAsync(db, transaction, OrganizationUnitDeletion.WorkHoursUnits(catalog), ct);
         var sql = catalog.RowVersion == 0 ? "INSERT IGNORE INTO work_hours_management(company_id,payload_json,row_version) VALUES(@CompanyId,@Payload,1)"
             : "UPDATE work_hours_management SET payload_json=@Payload,row_version=row_version+1 WHERE company_id=@CompanyId AND row_version=@RowVersion";
-        return await db.ExecuteAsync(new CommandDefinition(sql, new { catalog.CompanyId, catalog.RowVersion, Payload = JsonSerializer.Serialize(catalog, Json) }, cancellationToken: ct)) == 1;
+        var changed = await db.ExecuteAsync(new CommandDefinition(sql, new { catalog.CompanyId, catalog.RowVersion, Payload = JsonSerializer.Serialize(catalog, Json) },
+            transaction, cancellationToken: ct)) == 1;
+        await transaction.CommitAsync(ct);
+        return changed;
     }
 }

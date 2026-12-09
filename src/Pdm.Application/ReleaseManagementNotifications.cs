@@ -6,7 +6,8 @@ public static class ReleaseManagementNotifications
 {
     internal static string RiskSource(Guid id) => $"release-package:{id:N}:management-risk";
 
-    internal static async Task<IReadOnlyList<string>> ManagersAsync(IPdmRepository repository, Project project, OrganizationDirectory directory, CancellationToken ct)
+    internal static async Task<IReadOnlyList<string>> ManagersAsync(IPdmRepository repository, Project project, OrganizationDirectory directory,
+        CancellationToken ct, AuthorizationSettings? authorization = null)
     {
         var root = project;
         if (project.RootProjectId is Guid rootId && rootId != project.Id) root = await repository.FindProjectAsync(rootId, ct) ?? project;
@@ -19,7 +20,7 @@ public static class ReleaseManagementNotifications
         var names = root.CollaborativeProjectManagers.Concat(project.CollaborativeProjectManagers)
             .Append(root.PrimaryProjectManager).Append(project.PrimaryProjectManager)
             .Where(name => !string.IsNullOrWhiteSpace(name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var notificationAuthorization = await repository.GetAuthorizationSettingsAsync(ct);
+        var notificationAuthorization = authorization ?? await repository.GetAuthorizationSettingsAsync(ct);
         return directory.Users.Where(user => names.Contains(user.Username) && user.IsActive
             && NotificationRecipientPolicy.CanReceive(notificationAuthorization, user)
             && (project.OrganizationId is null || user.CompanyId == project.OrganizationId || user.CompanyId is null
@@ -28,15 +29,12 @@ public static class ReleaseManagementNotifications
             .Select(user => user.Username).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static async Task<IReadOnlyList<string>> ReadersAsync(IPdmRepository repository, Project project, OrganizationDirectory directory, IEnumerable<string> usernames, CancellationToken ct)
+    private static Task<IReadOnlyList<string>> ReadersAsync(IPdmRepository repository, Project project, OrganizationDirectory directory,
+        AuthorizationSettings authorization, IEnumerable<string> usernames, CancellationToken ct)
     {
-        var result = new List<string>();
-        foreach (var name in usernames)
-        {
-            var user = directory.Users.First(item => item.Username.Equals(name, StringComparison.OrdinalIgnoreCase));
-            if (await repository.HasProjectContentReadAccessAsync(project.Id, user.Username, user.Role, ct)) result.Add(user.Username);
-        }
-        return result;
+        var names = usernames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return AuthorizationPolicy.FilterProjectUsersAsync(repository, project, directory, authorization,
+            directory.Users.Where(user => names.Contains(user.Username)), [PermissionCodes.ProjectContentView], ct);
     }
 
     public static async Task NotifyPublishedAsync(IPdmRepository repository, ReleasePackage package, Project project, DateTimeOffset now, CancellationToken ct)
@@ -44,7 +42,8 @@ public static class ReleaseManagementNotifications
         package = await repository.FindReleasePackageAsync(package.Id, ct) ?? package;
         if (package.State != ReleasePackageState.Published) return;
         var directory = await repository.GetOrganizationDirectoryAsync(ct);
-        var recipients = await ReadersAsync(repository, project, directory, await ManagersAsync(repository, project, directory, ct), ct);
+        var authorization = await repository.GetAuthorizationSettingsAsync(ct);
+        var recipients = await ReadersAsync(repository, project, directory, authorization, await ManagersAsync(repository, project, directory, ct, authorization), ct);
         var changed = package.Scope is ReleaseScope.StandardSupplement or ReleaseScope.NonStandardSupplement or ReleaseScope.ElectricalSupplement;
         await ProjectActivityFeed.EmitAsync(repository, project, "Release", changed ? "BOM增补/减少已发布" : "BOM已发布",
             $"{package.Number} · 请查看本次发布明细", package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault()?.Assignee ?? "", package.Id.ToString("N"), now, ct, package.Id);
@@ -55,8 +54,12 @@ public static class ReleaseManagementNotifications
             project.Id, package.Id, WorkflowNotificationFlows.ReleaseSourceKey(package.Id, changed ? "Changed" : "Published"), now, null)).ToArray(), ct);
     }
 
-    public static async Task ReconcileRiskAsync(IPdmRepository repository, Guid packageId, DateTimeOffset now, CancellationToken ct,
-        bool archiveFailed = false, bool archiveVerified = false)
+    public static Task ReconcileRiskAsync(IPdmRepository repository, Guid packageId, DateTimeOffset now, CancellationToken ct,
+        bool archiveFailed = false, bool archiveVerified = false) => ReconcileRiskAsync(repository, packageId, now, ct,
+            archiveFailed, archiveVerified, null, null, null);
+
+    internal static async Task ReconcileRiskAsync(IPdmRepository repository, Guid packageId, DateTimeOffset now, CancellationToken ct,
+        bool archiveFailed, bool archiveVerified, OrganizationDirectory? directory, AuthorizationSettings? authorization, IReadOnlyList<string>? technical)
     {
         var package = await repository.FindReleasePackageAsync(packageId, ct);
         if (package is null) return;
@@ -72,10 +75,11 @@ public static class ReleaseManagementNotifications
         }
         if (archiveFailed || failed)
         {
-            var directory = await repository.GetOrganizationDirectoryAsync(ct);
-            var technical = ReleasePreviewNotifications.Recipients(directory, package, project);
-            var managers = (await ManagersAsync(repository, project, directory, ct)).Except(technical, StringComparer.OrdinalIgnoreCase);
-            var recipients = await ReadersAsync(repository, project, directory, managers, ct);
+            directory ??= await repository.GetOrganizationDirectoryAsync(ct);
+            authorization ??= await repository.GetAuthorizationSettingsAsync(ct);
+            technical ??= await ReleasePreviewNotifications.RecipientsAsync(repository, directory, authorization, package, project, ct);
+            var managers = (await ManagersAsync(repository, project, directory, ct, authorization)).Except(technical, StringComparer.OrdinalIgnoreCase);
+            var recipients = await ReadersAsync(repository, project, directory, authorization, managers, ct);
             await repository.UpsertUserNotificationsAsync(recipients.Select(name => new UserNotification(Guid.NewGuid(), name, "ReleaseManagementRisk",
                 "生产资料未齐，需协调", $"{project.Code} · {package.Number} 生产资料尚未齐套，请协调发布人与技术助理处理，并在发布页核对后续投放。",
                 project.Id, package.Id, RiskSource(package.Id), now, null)).ToArray(), ct);
@@ -99,6 +103,7 @@ public static class ReleaseManagementNotifications
     {
         if (notices.Count == 0) return [];
         var directory = await repository.GetOrganizationDirectoryAsync(ct);
+        var authorization = await repository.GetAuthorizationSettingsAsync(ct);
         var decisions = new List<NotificationCleanupDecision>();
         foreach (var group in notices.GroupBy(item => item.ReleasePackageId!.Value))
         {
@@ -106,9 +111,14 @@ public static class ReleaseManagementNotifications
             if (package is null) continue;
             var project = await repository.FindProjectAsync(package.ProjectId, ct);
             if (project is null) continue;
-            var managers = (await ManagersAsync(repository, project, directory, ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var technical = ReleasePreviewNotifications.Recipients(directory, package, project).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var managers = (await ManagersAsync(repository, project, directory, ct, authorization)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var technical = (await ReleasePreviewNotifications.RecipientsAsync(repository, directory, authorization, package, project, ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var submitters = ReleasePreviewNotifications.Submitters(package).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            bool IsCompletion(UserNotification notice) => notice.Category == "ReleasePreviewResult"
+                && (notice.SourceKey == ReleasePreviewNotifications.Source(package.Id, "completed") || notice.Title == "图纸转换已完成");
+            var completed = group.Any(IsCompletion)
+                ? (await ReleasePreviewNotifications.RecipientsAsync(repository, directory, authorization, package, project, ct, completed: true)).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                : null;
             var currentPendingIds = group.Where(item => item.Category == "ReleaseApprovalPending")
                 .GroupBy(item => item.Recipient, StringComparer.OrdinalIgnoreCase)
                 .Select(items => items.OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.Id).First().Id).ToHashSet();
@@ -118,7 +128,8 @@ public static class ReleaseManagementNotifications
                     ? currentPendingIds.Contains(notice.Id) && package.State is ReleasePackageState.ProcessReview or ReleasePackageState.Approval
                         && package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault(task => task.Decision is null)?.Assignee.Equals(notice.Recipient, StringComparison.OrdinalIgnoreCase) == true
                     : notice.Category == "ReleaseApprovalRejected" ? submitters.Contains(notice.Recipient)
-                    : notice.Category == "ReleaseManagementRisk" ? managers.Contains(notice.Recipient) && !technical.Contains(notice.Recipient) : technical.Contains(notice.Recipient);
+                    : notice.Category == "ReleaseManagementRisk" ? managers.Contains(notice.Recipient) && !technical.Contains(notice.Recipient)
+                    : IsCompletion(notice) ? completed?.Contains(notice.Recipient) == true : technical.Contains(notice.Recipient);
                 var finished = notice.Category == "ReleaseApprovalPending" && package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval)
                     || notice.Category == "ReleaseApprovalRejected" && package.State != ReleasePackageState.Rejected
                     || notice.Category == "ReleasePreviewPending" && package.PreviewState is ReleasePreviewState.Succeeded or ReleasePreviewState.None

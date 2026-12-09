@@ -35,7 +35,7 @@ internal static partial class Program
         var assembly = Assembly.LoadFrom(desktop);
         var application = new Application();
         application.Resources["WindowBackground"] = new SolidColorBrush(Color.FromRgb(244, 246, 248));
-        var window = (Window)Activator.CreateInstance(assembly.GetType("Upton.Pdm.Desktop.MainWindow", true));
+        var window = CreateAcceptanceWindow(assembly);
         window.WindowState = WindowState.Normal; window.Width = 1500; window.Height = 950;
         window.Left = -20000; window.Top = -20000; window.ShowInTaskbar = false; window.ShowActivated = false;
         var originalClient = window.GetType().GetField("apiClient", Flags).GetValue(window) as HttpClient;

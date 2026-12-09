@@ -8,10 +8,8 @@ internal static class WorkspaceDocumentRead
     internal static async Task<object> ReadAsync(Guid projectId, IReadOnlySet<Guid> visibleFolders, IReadOnlySet<Guid> readableProjects,
         string actor, UserRole role, IPdmRepository repository, CancellationToken ct)
     {
-        var currentDocuments = (await repository.ListDocumentsAsync(projectId, ct))
-            .Where(item => item.FolderId.HasValue && visibleFolders.Contains(item.FolderId.Value)).ToArray();
         var referenceRoot = await repository.GetReferenceTreeAsync(projectId, ct);
-        var ids = currentDocuments.Select(item => item.Id).ToHashSet();
+        var ids = new HashSet<Guid>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (referenceRoot is not null)
         {
@@ -24,7 +22,8 @@ internal static class WorkspaceDocumentRead
                 foreach (var child in node.Children) pending.Push(child);
             }
         }
-        var indexed = await repository.ListWorkspaceDocumentsAsync(projectId, ids, names, ct);
+        var (currentDocuments, indexed) = await repository.ReadWorkspaceDocumentCandidatesAsync(projectId, visibleFolders, ids, names, ct);
+        ids.UnionWith(currentDocuments.Select(item => item.Id));
         // 同名候选必须保留以判断歧义，但不能因此扩展它们各自的全部工程图关系。
         ids.UnionWith(indexed.GroupBy(item => item.FileName.Trim().Replace('\\', '/').Split('/')[^1], StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1 && names.Contains(group.Key)).Select(group => group.Single().Id));
@@ -51,7 +50,28 @@ internal static class WorkspaceDocumentRead
             currentDocuments,
             libraryDocuments,
             documentRelations = relations.Where(item => visibleIds.Contains(item.ModelDocumentId) && visibleIds.Contains(item.DrawingDocumentId)).ToArray(),
-            referenceRoot,
+            referenceRoot = referenceRoot is null ? null : WorkspaceReferenceNode.From(referenceRoot),
         };
+    }
+
+    private sealed record WorkspaceReferenceNode(
+        Guid NodeId,
+        Guid? DocumentId,
+        string InstancePath,
+        string FileName,
+        string DisplayName,
+        DocumentKind Kind,
+        string Configuration,
+        int Quantity,
+        ReferenceNodeStatus Status,
+        RevisionLabel? Revision,
+        ReferenceRole Role,
+        bool StructureIndexPending,
+        IReadOnlyList<WorkspaceReferenceNode> Children)
+    {
+        internal static WorkspaceReferenceNode From(DocumentReferenceNode source) =>
+            new(source.NodeId, source.DocumentId, source.InstancePath, source.FileName, source.DisplayName, source.Kind,
+                source.Configuration, source.Quantity, source.Status, source.Revision, source.Role, source.StructureIndexPending,
+                source.Children.Select(From).ToArray());
     }
 }

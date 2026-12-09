@@ -59,6 +59,50 @@ public sealed class ProjectApplicationServiceTests
         Assert.Equal(150.25m, history.Last().ApprovedData!.Input.BudgetAmounts!["Standard"]);
         await service.ApproveAsync(submitted.Id, Approval(submitted), "planner", UserRole.PlanningManager, default);
         Assert.Equal(1, (await budgets.FindAsync(approved.ProjectId.Value, default))!.RowVersion);
+
+        var project = (await repository.FindProjectAsync(approved.ProjectId.Value, default))!;
+        var child = await repository.CreateSubprojectAsync(new(project.Id, "预算子项目", null, 1), default);
+        var defaults = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.Equal("PlanningManager", Assert.Single(defaults.Templates, template =>
+            template.Grants.Any(grant => grant.Permission == PermissionCodes.ProjectOriginalBudgetView)).RoleCode);
+        var budgetService = new ProjectBudgetService(repository, budgets, new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));
+        await budgets.SaveAsync(saved with { Lines = saved.Lines.Select(line =>
+            line.Category == "Standard" ? line with { BudgetAmount = 300m } : line).ToArray() }, saved.RowVersion, default);
+
+        var mainBudget = await budgetService.GetAsync(project.Id, "planner", UserRole.PlanningManager, default);
+        Assert.True(mainBudget.CanViewOriginalBudget);
+        Assert.Null(mainBudget.OriginalBudgetSourceProjectCode);
+        Assert.Equal(720.25m, mainBudget.OriginalBudgetAmount);
+        Assert.Equal(120.25m, mainBudget.Rows.Single(row => row.Input.Category == "Standard").OriginalBudgetAmount);
+        var childBudget = await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default);
+        Assert.True(childBudget.CanViewOriginalBudget);
+        Assert.Equal(project.Code, childBudget.OriginalBudgetSourceProjectCode);
+        Assert.Equal(mainBudget.OriginalBudgetAmount, childBudget.OriginalBudgetAmount);
+
+        await PermissionTestUsers.Revoke(repository, "PlanningManager", PermissionCodes.ProjectOriginalBudgetView);
+        await repository.GetAuthorizationSettingsAsync(default);
+        var revoked = await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default);
+        Assert.False(revoked.CanViewOriginalBudget);
+        Assert.Null(revoked.OriginalBudgetAmount);
+        Assert.Null(revoked.OriginalBudgetSourceProjectCode);
+        Assert.All(revoked.Rows, row => Assert.Null(row.OriginalBudgetAmount));
+
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var scoped = new AuthorizationTemplate("qa-application-budget", "测试立项金额授权", "", [new(PermissionCodes.ProjectOriginalBudgetView, ["company"])]);
+        var childAssignment = new AuthorizationAssignment(Guid.NewGuid(), "planner", scoped.Key, project.OrganizationId!.Value, "project", child.Id);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [..settings.Templates, scoped],
+            Assignments = [..settings.Assignments, childAssignment]
+        }, settings.Revision, default);
+        var childOnly = await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default);
+        Assert.False(childOnly.CanViewOriginalBudget);
+        Assert.Null(childOnly.OriginalBudgetAmount);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Assignments = [..settings.Assignments, childAssignment with { Id = Guid.NewGuid(), TargetId = project.Id }]
+        }, settings.Revision, default);
+        Assert.Equal(720.25m, (await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default)).OriginalBudgetAmount);
     }
 
     [Theory]

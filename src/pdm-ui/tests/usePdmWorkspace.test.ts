@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { buildDocumentDisplayRoot, countUniqueDocumentKinds } from '../src/composables/usePdmWorkspace'
+import { createSSRApp, h } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { buildDocumentDisplayRoot, countUniqueDocumentKinds, usePdmWorkspace } from '../src/composables/usePdmWorkspace'
 import type { DocumentNode, ManagedDocument } from '../src/types'
 
 describe('countUniqueDocumentKinds', () => {
@@ -80,5 +82,24 @@ describe('buildDocumentDisplayRoot', () => {
     expect(result.children[0]).toBe(archivedRoot)
     expect(result.children[1]?.name).toBe('独立图档 / 待纳入结构')
     expect(result.children[1]?.children[0]?.documentId).toBe('part-1')
+  })
+
+  it('reuses an unfiltered tree snapshot and restores the full tree after search and issue filtering', async () => {
+    const app = createSSRApp({ setup() {
+      const workspace = usePdmWorkspace()
+      const part = { ...placeholder, id: 'part', documentId: 'part', drawingNumber: 'P-101', children: [] }
+      const missing = { ...part, id: 'missing', documentId: 'missing', drawingNumber: 'P-404', status: 'Missing' as const }
+      workspace.root.value = { ...placeholder, documentId: 'root', children: [part, missing] }
+      expect(workspace.filteredTree.value).toBe(workspace.root.value)
+      workspace.searchQuery.value = 'P-404'
+      expect(workspace.filteredTree.value?.children.map(node => node.id)).toEqual(['missing'])
+      workspace.searchQuery.value = ''
+      workspace.documentFilter.value = 'issue'
+      expect(workspace.filteredTree.value?.children.map(node => node.id)).toEqual(['missing'])
+      workspace.documentFilter.value = 'all'
+      expect(workspace.filteredTree.value).toBe(workspace.root.value)
+      return () => h('div')
+    } })
+    await renderToString(app)
   })
 })

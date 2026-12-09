@@ -53,7 +53,10 @@ internal static partial class Program
 
             var scope = (Func<string, bool>)plugin.GetType().GetMethod("CreatePropertyDrawingScope", Flags).Invoke(plugin, new[] { root });
             var build = plugin.GetType().GetMethod("BuildScopedBatchOperationItems", Flags);
-            string[] Paths() => ((IEnumerable)build.Invoke(null, new object[] { root, scope })).Cast<object>()
+            var arguments = build.GetParameters().Length == 2
+                ? new object[] { root, scope }
+                : new object[] { root, scope, System.Type.Missing };
+            string[] Paths() => ((IEnumerable)build.Invoke(null, arguments)).Cast<object>()
                 .Select(item => (string)Get(Get(item, "Node"), "FullPath")).ToArray();
             if (!Paths().SequenceEqual(new[] { rootPath }))
                 throw new Exception("无工程图的副本引入了旧图或旧图引用的模型");
@@ -69,11 +72,17 @@ internal static partial class Program
                 new Dictionary<string, string>(), new Dictionary<string, string>(), new string[0], "", "");
             var items = Array.CreateInstance(Type("BatchPropertyEditItem"), 1);
             items.SetValue(item, 0);
+            void CheckTitleBar(Form window, string name) => CheckPlmTitleBarIcon(window, name, (condition, message) =>
+            {
+                TreeCheck(condition, message);
+                Console.WriteLine("PASS: " + message);
+            });
             using (var dialog = (Form)New("BatchPropertyEditDialog", items, Array.CreateInstance(Type("PropertyWritebackPreviewItem"), 0),
                 0, Enum.Parse(Type("PropertyOperationMode"), "BatchEdit"), null, null, null, null, null, null, null, null, host.Handle))
             {
                 dialog.Opacity = 0;
                 dialog.Show(host);
+                CheckTitleBar(dialog, "属性编辑窗口");
                 if (dialog.Modal || !dialog.MinimizeBox || !IsWindowEnabled(host.Handle))
                     throw new Exception("属性窗口仍锁住宿主");
                 var draft = (TextBox)Field(dialog, "fillValue");
@@ -93,6 +102,16 @@ internal static partial class Program
                 if (!dialog.IsDisposed) throw new Exception("非模态窗口关闭按钮未关闭窗体");
             }
             Console.WriteLine("PASS: 属性窗口最小化、恢复草稿、宿主操作和关闭按钮");
+
+            var writebackItems = Array.CreateInstance(Type("PropertyWritebackPreviewItem"), 1);
+            writebackItems.SetValue(New("PropertyWritebackPreviewItem", Guid.NewGuid(), "assembly.SLDASM", "V1", "材料", "测试员", ""), 0);
+            using (var writeback = (Form)New("BatchPropertyEditDialog", Array.CreateInstance(Type("BatchPropertyEditItem"), 0), writebackItems,
+                0, Enum.Parse(Type("PropertyOperationMode"), "PropertyWriteback"), null, null, null, null, null, null, null, null, host.Handle))
+            {
+                writeback.Opacity = 0;
+                writeback.Show(host);
+                CheckTitleBar(writeback, "属性回写确认窗口");
+            }
         }
         finally { Directory.Delete(folder, true); }
     }

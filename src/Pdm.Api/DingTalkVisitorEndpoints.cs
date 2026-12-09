@@ -22,6 +22,9 @@ public static class DingTalkVisitorEndpoints
             InSession(context, sessions, integration, async (ticket, actor) => {
                 var root = await RequireBoundProjectAsync(projectId, ticket, integration, repository, ct);
                 var (input, uploads) = await ProjectOplEndpointExtensions.ReadFormAsync<OplVisitorInput>(context, ct);
+                if (string.IsNullOrWhiteSpace(input.Description) && uploads.Any(upload => upload.Content.Length > 0
+                    && ProjectOplEndpointExtensions.OplAudioContentType(Path.GetFileName(upload.Name.Replace('\\', '/'))) is not null))
+                    input = input with { Description = "语音问题" };
                 var issue = await opl.SubmitVisitorAsync(root, input, uploads, actor, ticket.Name, ct);
                 var notification = await integration.NotifyAsync(issue, false, ct);
                 return Results.Ok(new { issue.Number, submittedBy = ticket.Name, notificationSent = notification.Sent, notificationMessage = notification.Message });

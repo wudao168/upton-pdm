@@ -40,10 +40,27 @@ public sealed partial class MySqlPdmRepository
             }
             if (stored.RolesUnified && stored.DingTalkSelfBindingDefaultsApplied && stored.AiWebDefaultsApplied
                 && stored.UserManagementDefaultsApplied && stored.DocumentReleaseDefaultsApplied
-                && stored.HistoricalProjectImportDefaultsApplied) return stored;
+                && stored.MaterialValidationDefaultsApplied && stored.HistoricalProjectImportDefaultsApplied
+                && stored.OriginalBudgetViewDefaultsApplied && stored.BudgetSummaryAmountEditDefaultsApplied && stored.ProjectBudgetExecutionEditDefaultsApplied
+                && stored.GalleryViewDefaultsApplied && stored.GalleryPinDefaultsApplied && stored.GalleryAssistantDefaultsApplied
+                && stored.OrganizationDeleteDefaultsApplied && stored.DesignToolsUnifiedApplied && stored.ValidationPlanExportDefaultsApplied
+                && stored.ProjectDingTalkBindingDefaultsApplied && stored.ProjectDingTalkBindingAdministratorDefaultsApplied
+                && stored.WorkHoursSettingsDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableHistoricalProjectImportDefaults(
-                AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults)));
+                AuthorizationMigration.EnableMaterialValidationDefaults(AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
+            upgraded = AuthorizationMigration.EnableOriginalBudgetViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableBudgetSummaryAmountEditDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectBudgetExecutionEditDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableGalleryViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableGalleryPinDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableGalleryAssistantDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableOrganizationDeleteDefaults(upgraded);
+            upgraded = AuthorizationMigration.UnifyDesignTools(upgraded);
+            upgraded = AuthorizationMigration.EnableValidationPlanExportDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectDingTalkBindingDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableWorkHoursSettingsDefaults(upgraded);
             try { return await CommitAuthorizationSettingsAsync(upgraded, stored.Revision, !stored.RolesUnified, ct); }
             catch (PdmConflictException)
             {
@@ -66,6 +83,8 @@ public sealed partial class MySqlPdmRepository
             "SELECT setting_value FROM pdm_system_setting WHERE setting_key='authorization_center_v1' FOR UPDATE", transaction: transaction, cancellationToken: ct));
         var previous = JsonSerializer.Deserialize<AuthorizationSettings>(json!, jsonOptions)!;
         if (previous.Revision != expectedRevision) throw new PdmConflictException("权限配置已被其他人修改，请刷新后重新核对。");
+        await LockOrganizationReferencesAsync(connection, transaction,
+            OrganizationUnitDeletion.AuthorizationUnits(settings).Except(OrganizationUnitDeletion.AuthorizationUnits(previous)), ct);
         var existingSubjects = previous.Assignments.Select(assignment => assignment.Username).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var newSubjects = settings.Assignments.Select(assignment => assignment.Username)
             .Where(username => !existingSubjects.Contains(username)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -82,7 +101,21 @@ public sealed partial class MySqlPdmRepository
             AiWebDefaultsApplied = previous.AiWebDefaultsApplied || settings.AiWebDefaultsApplied,
             UserManagementDefaultsApplied = previous.UserManagementDefaultsApplied || settings.UserManagementDefaultsApplied,
             DocumentReleaseDefaultsApplied = previous.DocumentReleaseDefaultsApplied || settings.DocumentReleaseDefaultsApplied,
-            HistoricalProjectImportDefaultsApplied = previous.HistoricalProjectImportDefaultsApplied || settings.HistoricalProjectImportDefaultsApplied
+            MaterialValidationDefaultsApplied = previous.MaterialValidationDefaultsApplied || settings.MaterialValidationDefaultsApplied,
+            HistoricalProjectImportDefaultsApplied = previous.HistoricalProjectImportDefaultsApplied || settings.HistoricalProjectImportDefaultsApplied,
+            OriginalBudgetViewDefaultsApplied = previous.OriginalBudgetViewDefaultsApplied || settings.OriginalBudgetViewDefaultsApplied,
+            BudgetSummaryAmountEditDefaultsApplied = previous.BudgetSummaryAmountEditDefaultsApplied || settings.BudgetSummaryAmountEditDefaultsApplied,
+            ProjectBudgetExecutionEditDefaultsApplied = previous.ProjectBudgetExecutionEditDefaultsApplied || settings.ProjectBudgetExecutionEditDefaultsApplied,
+            GalleryViewDefaultsApplied = previous.GalleryViewDefaultsApplied || settings.GalleryViewDefaultsApplied,
+            GalleryPinDefaultsApplied = previous.GalleryPinDefaultsApplied || settings.GalleryPinDefaultsApplied,
+            GalleryAssistantDefaultsApplied = previous.GalleryAssistantDefaultsApplied || settings.GalleryAssistantDefaultsApplied,
+            OrganizationDeleteDefaultsApplied = previous.OrganizationDeleteDefaultsApplied || settings.OrganizationDeleteDefaultsApplied,
+            GageDefaultsApplied = previous.GageDefaultsApplied || settings.GageDefaultsApplied,
+            DesignToolsUnifiedApplied = previous.DesignToolsUnifiedApplied || settings.DesignToolsUnifiedApplied,
+            ValidationPlanExportDefaultsApplied = previous.ValidationPlanExportDefaultsApplied || settings.ValidationPlanExportDefaultsApplied,
+            ProjectDingTalkBindingDefaultsApplied = previous.ProjectDingTalkBindingDefaultsApplied || settings.ProjectDingTalkBindingDefaultsApplied,
+            ProjectDingTalkBindingAdministratorDefaultsApplied = previous.ProjectDingTalkBindingAdministratorDefaultsApplied || settings.ProjectDingTalkBindingAdministratorDefaultsApplied,
+            WorkHoursSettingsDefaultsApplied = previous.WorkHoursSettingsDefaultsApplied || settings.WorkHoursSettingsDefaultsApplied
         };
         if (updateRoles) await SyncAuthorizationRolesAsync(connection, transaction, previous, saved, ct);
         await connection.ExecuteAsync(new CommandDefinition(

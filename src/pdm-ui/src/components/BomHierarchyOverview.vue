@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { compareProjectChildren } from '../projectOrder'
 import { computed, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
@@ -48,6 +49,7 @@ const longLeadScopes: Record<VisibleBomKind, ReleaseScope> = {
 const detailCache = ref<Record<string, ProjectDetail>>({})
 const detailErrors = ref<Record<string, string>>({})
 const expandedProjects = ref<Record<string, boolean>>({})
+const categoryRowsCollapsed = ref(false)
 const loading = ref(false)
 const overviewRoot = ref<HTMLElement>()
 const checkedU9Rows = new Map<string, { at: number; fingerprint: string }>()
@@ -115,7 +117,7 @@ const hierarchyProjects = computed(() => props.projects
   .filter(project => props.project.id === rootProjectId.value
     ? (project.rootProjectId || project.id) === rootProjectId.value
     : project.id === props.project.id)
-  .sort((left, right) => (left.childSequence ?? 0) - (right.childSequence ?? 0) || left.code.localeCompare(right.code)))
+  .sort(compareProjectChildren))
 const hierarchySignature = computed(() => JSON.stringify(hierarchyProjects.value.map(project => ({
   id: project.id,
   code: project.code,
@@ -248,7 +250,8 @@ const overviewRows = computed(() => orderedProjects.value.flatMap(({ project, de
     parentHeader: undefined,
   }, ...categoryRows]
 }))
-const visibleOverviewRows = computed(() => overviewRows.value.filter(row => row.isMaster || (!detailErrors.value[row.project.id] && isProjectExpanded(row.project))))
+const visibleOverviewRows = computed(() => overviewRows.value.filter(row => row.isMaster
+  || (!categoryRowsCollapsed.value && !detailErrors.value[row.project.id] && isProjectExpanded(row.project))))
 
 function isHeaderEligible(row: (typeof overviewRows.value)[number]) {
   return !rootHasChildren.value || row.project.id !== rootProjectId.value || row.headerKind === 'Master'
@@ -536,6 +539,8 @@ watch(() => props.active, (active, previous) => {
     <div v-if="Object.keys(detailErrors).length" class="bom-overview__error" role="alert">部分项目BOM读取失败：{{ hierarchyProjects.filter(project => detailErrors[project.id]).map(project => project.code).join('、') }}。其他项目仍可查看，请刷新重试。</div>
     <div class="bom-overview__generation">
       <span v-if="editable">{{ Object.keys(detailErrors).length && !eligibleHeaderRows.length ? '项目BOM读取失败，暂无法统计自动流程' : missingHeaderCount ? `待BOM发布后自动生成并同步 ${missingHeaderCount} 个BOM料号` : pendingHeaderCount ? `${pendingHeaderCount} 个BOM料号尚未完成自动处理，请查看各行状态` : '全部BOM料号已由U9C回写' }}</span>
+      <button type="button" class="pdm-secondary-action pdm-capsule-action" :aria-label="categoryRowsCollapsed ? '展开全部三类BOM' : '折叠全部三类BOM'"
+        :aria-expanded="!categoryRowsCollapsed" @click="categoryRowsCollapsed = !categoryRowsCollapsed">{{ categoryRowsCollapsed ? '展开' : '折叠' }}</button>
       <button type="button" class="pdm-secondary-action" aria-label="刷新多级BOM" :disabled="loading || !!syncingRowKey || !token" @click="refreshOverview">刷新</button>
     </div>
 
@@ -549,7 +554,7 @@ watch(() => props.active, (active, previous) => {
             <td v-if="detailErrors[row.project.id]" colspan="12" class="bom-overview__project-error" :style="{ paddingLeft: `${row.depth * 18 + 8}px` }">{{ row.project.code }} · {{ row.project.name }}：{{ detailErrors[row.project.id] }}</td>
             <template v-else>
             <td :title="`${row.project.code} · ${row.project.name}`">
-              <span class="bom-overview__project" :style="{ paddingLeft: `${row.depth * 18}px` }"><button v-if="row.isMaster && row.project.parentProjectId" type="button" class="bom-overview__toggle" :aria-expanded="isProjectExpanded(row.project)" :aria-label="`${isProjectExpanded(row.project) ? '折叠' : '展开'}${row.project.code}的三类BOM`" @click="toggleProject(row.project)">{{ isProjectExpanded(row.project) ? '▾' : '▸' }}</button><i v-if="!row.isMaster">↳</i><strong v-if="row.isMaster">{{ row.project.code }}</strong><span v-if="row.isMaster">{{ row.project.name }} · 项目主BOM</span><button v-else type="button" class="bom-overview__link" :aria-label="`进入${row.project.code}的${row.label}`" :title="`进入${row.project.code}的${row.label}`" @click="emit('openBom', row.project.id, row.kind as VisibleBomKind)">{{ row.label }}</button></span>
+              <span class="bom-overview__project" :style="{ paddingLeft: `${row.depth * 18}px` }"><button v-if="!categoryRowsCollapsed && row.isMaster && row.project.parentProjectId" type="button" class="bom-overview__toggle" :aria-expanded="isProjectExpanded(row.project)" :aria-label="`${isProjectExpanded(row.project) ? '折叠' : '展开'}${row.project.code}的三类BOM`" @click="toggleProject(row.project)">{{ isProjectExpanded(row.project) ? '▾' : '▸' }}</button><i v-if="!row.isMaster">↳</i><strong v-if="row.isMaster">{{ row.project.code }}</strong><span v-if="row.isMaster">{{ row.project.name }} · 项目主BOM</span><button v-else type="button" class="bom-overview__link" :aria-label="`进入${row.project.code}的${row.label}`" :title="`进入${row.project.code}的${row.label}`" @click="emit('openBom', row.project.id, row.kind as VisibleBomKind)">{{ row.label }}</button></span>
             </td>
             <td>{{ headerCategoryLabel(row.project, row.headerKind) }}</td>
             <td><span v-stocked-material="row.header?.materialCode" :class="row.header?.materialCode ? '' : isHeaderEligible(row) ? 'is-warning' : 'is-muted'" :title="isHeaderEligible(row) ? headerCodeTitle(row.header) : '主项目已有子项目，本级三类BOM不申请料号'">{{ headerCodeText(row.header, isHeaderEligible(row)) }}</span></td>

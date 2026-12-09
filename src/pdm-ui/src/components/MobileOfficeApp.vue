@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { activeCompanyKey, legacyPlmKey } from '../plmStorage'
+import { sessionExpiredEvent } from '../plmProtocol'
 import CompanyName from './CompanyName.vue'
 import PersonName from './PersonName.vue'
 import PlmCubeIcon from './PlmCubeIcon.vue'
@@ -10,9 +12,8 @@ import type { MyApprovalTask, ProjectPlan, ProjectSummary, UserNotification } fr
 import { dingTalkOfficeAuthCode } from '../dingtalkOffice'
 import { useWorkHoursReminder } from '../composables/useWorkHoursReminder'
 import { canViewProjectTab, projectCenterAccessKey } from '../projectCenterAccess'
-import { userDisplayNameKey } from '../userDisplay'
+import { useDirectoryDisplayName, userDisplayNameKey } from '../userDisplay'
 import { getOrganizationDirectory, requestJson } from '../api'
-import { resolveUserDisplayName } from '../userDisplay'
 import type { OrganizationDirectory } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
 import { isTaskCenterNotification, oplResponseCategory, oplResponseIssueId } from '../taskNotifications'
@@ -50,10 +51,11 @@ const visibleNotifications = computed(() => notifications.value.filter(isTaskCen
 const unread = computed(() => notifications.value.filter(item => isTaskCenterNotification(item) && !item.readAt).length)
 const reminder = useWorkHoursReminder(() => ({ token: token.value, companyId: session.value?.activeCompanyId ?? '', username: session.value?.username ?? '' }))
 provide(projectCenterAccessKey, permissions)
+const directoryName = useDirectoryDisplayName(() => people.value)
 const displayUserName = (username?: string | null, fallback = '—') => {
   if (!username) return fallback
   const name = session.value && username.toLowerCase() === session.value.username.toLowerCase() ? session.value.displayName : ''
-  return name && name.toLowerCase() !== username.toLowerCase() ? name : resolveUserDisplayName(people.value, username, fallback)
+  return name && name.toLowerCase() !== username.toLowerCase() ? name : directoryName(username, fallback)
 }
 provide(userDisplayNameKey, displayUserName)
 const canView = (tab: string) => canViewProjectTab(permissions.value, tab)
@@ -138,7 +140,7 @@ async function signIn() {
     const code = await dingTalkOfficeAuthCode(bootstrap.corpId, bootstrap.appKey)
     const result = await loginDingTalkOffice(bootstrap.companyId, code)
     if (disposed) return
-    window.localStorage.setItem('pdm_active_organization', result.activeCompanyId)
+    window.localStorage.setItem(activeCompanyKey, result.activeCompanyId)
     generation++; projectGeneration++; refreshing.value = false
     projects.value = []; tasks.value = []; notifications.value = []; selectedTask.value = undefined; projectId.value = ''; plan.value = null; workHoursVisited.value = false; todayHours.value = null
     session.value = result
@@ -229,20 +231,20 @@ async function keepAlive() {
   catch (cause) { error.value = failure(cause, '登录状态核对失败，请检查网络。') }
 }
 function companyChanged(event: StorageEvent) {
-  if (session.value && event.key === 'pdm_active_organization' && event.newValue !== session.value.activeCompanyId) {
-    window.localStorage.setItem('pdm_active_organization', session.value.activeCompanyId)
+  if (session.value && (event.key === activeCompanyKey || event.key === legacyPlmKey(activeCompanyKey)) && event.newValue !== session.value.activeCompanyId) {
+    window.localStorage.setItem(activeCompanyKey, session.value.activeCompanyId)
     error.value = '其他页面切换了公司，当前移动办公仍使用已绑定的企业，请核对后再操作。'
   }
 }
 onMounted(() => {
   document.documentElement.classList.add('pdm-mobile-office')
   document.body.classList.add('pdm-mobile-office')
-  window.addEventListener('pdm-session-expired', expired); window.addEventListener('storage', companyChanged)
+  window.addEventListener(sessionExpiredEvent, expired); window.addEventListener('storage', companyChanged)
   heartbeat = setInterval(() => void keepAlive(), 60_000)
   void fetch('./client-bootstrap.json', { cache: 'no-store' }).then(response => response.ok ? response.json() : null).then(value => { version.value = value?.ConfigurationVersion ?? '' }).catch(() => {})
   void signIn()
 })
-onBeforeUnmount(() => { disposed = true; generation++; projectGeneration++; document.documentElement.classList.remove('pdm-mobile-office'); document.body.classList.remove('pdm-mobile-office'); window.removeEventListener('pdm-session-expired', expired); window.removeEventListener('storage', companyChanged); if (heartbeat) clearInterval(heartbeat) })
+onBeforeUnmount(() => { disposed = true; generation++; projectGeneration++; document.documentElement.classList.remove('pdm-mobile-office'); document.body.classList.remove('pdm-mobile-office'); window.removeEventListener(sessionExpiredEvent, expired); window.removeEventListener('storage', companyChanged); if (heartbeat) clearInterval(heartbeat) })
 </script>
 <template>
   <div class="mobile-office" :data-layout-theme="layout.theme">
@@ -279,7 +281,7 @@ onBeforeUnmount(() => { disposed = true; generation++; projectGeneration++; docu
         <section v-if="page === 'projects' && canViewProjects" aria-label="移动项目">
           <template v-if="!selectedProject"><label class="mobile-field">搜索项目<SearchField><input v-model="search" aria-label="搜索项目" placeholder="项目号、名称或客户" /></SearchField></label><button v-for="project in visibleProjects" :key="project.id" class="mobile-record mobile-record-button" @click="openProject(project.id)"><strong>{{ project.code }} · {{ project.name }}</strong><span>{{ project.stage }} · {{ project.parentProjectId ? '子项目' : '主项目' }}</span><small><CompanyName :name="project.customerName" />{{ project.deliveryDate ? ` · 交期 ${project.deliveryDate}` : '' }}</small></button><p v-if="!visibleProjects.length">暂无符合条件的项目。</p></template>
           <template v-else><button @click="() => { if (canLeave()) { projectGeneration++; projectId = ''; projectSection = 'overview' } }">返回项目列表</button><h1>{{ selectedProject.code }} · {{ selectedProject.name }}</h1><div class="mobile-tabs"><button v-if="canView('overview')" :aria-pressed="projectSection === 'overview'" @click="openProject(selectedProject.id)">项目概况</button><button v-if="canView('opl')" :aria-pressed="projectSection === 'opl'" @click="openProject(selectedProject.id, 'opl')">OPL开口问题</button><button @click="projectHours">填写项目工时</button></div>
-            <ProjectOplManager v-if="projectSection === 'opl'" ref="opl" :key="selectedProject.id" :project="selectedProject" :token="token" :mobile="true" :requested-issue-id="requestedOplIssueId" @issue-request-handled="requestedOplIssueId = undefined" @saved="refresh" @open-release="notice = '请在待办中打开对应审批；历史发布资料可在电脑端查看。'" />
+            <ProjectOplManager v-if="projectSection === 'opl'" ref="opl" :key="selectedProject.id" :project="selectedProject" :projects="projects" :token="token" :mobile="true" :requested-issue-id="requestedOplIssueId" @issue-request-handled="requestedOplIssueId = undefined" @saved="refresh" @open-release="notice = '请在待办中打开对应审批；历史发布资料可在电脑端查看。'" />
             <template v-else><dl class="mobile-project-facts"><dt>项目状态</dt><dd>{{ selectedProject.stage }}</dd><dt>客户</dt><dd><CompanyName :name="selectedProject.customerName || '—'" /></dd><dt>项目经理</dt><dd><PersonName :name="displayUserName(selectedProject.primaryProjectManager || selectedProject.owner)" /></dd><dt>协同经理</dt><dd>{{ selectedProject.collaborativeProjectManagers?.join('、') || '—' }}</dd><dt>设计人员</dt><dd>{{ selectedProject.designers?.join('、') || '—' }}</dd><dt>交付日期</dt><dd>{{ selectedProject.deliveryDate || '—' }}</dd></dl>
               <h2 v-if="canView('project-plan')">项目计划</h2><p v-if="projectLoading" role="status">正在读取项目计划…</p><p v-if="projectError" class="mobile-error" role="alert">{{ projectError }} <button @click="openProject(selectedProject.id)">重试</button></p><p v-if="canView('project-plan') && !projectLoading && !projectError && !plan">项目尚未建立计划。</p><template v-if="plan"><p>{{ plan.templateName }} · 计划完成 {{ plan.plannedFinish }}</p><article v-for="item in plan.tasks" :key="item.id" class="mobile-record"><strong>{{ item.name }}</strong><p><PersonName :name="displayUserName(item.assignee, '未分派')" /> · {{ item.plannedStart }} 至 {{ item.plannedFinish }}</p><progress :value="item.completionPercent" max="100" :aria-label="`${item.name}完成比例`" /><span>{{ item.completionPercent }}%</span></article></template>
             </template>

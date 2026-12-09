@@ -29,6 +29,7 @@ public sealed class MySqlExpenseRequestRepository(IOptions<PdmDatabaseOptions> o
         await using var connection = new MySqlConnection(options.Value.ConnectionString);
         await connection.OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
+        await MySqlPdmRepository.LockOrganizationReferencesAsync(connection, transaction, OrganizationUnitDeletion.ExpenseUnits(request), ct);
         // Lock the parent for first saves as well as concurrent decisions on an existing request.
         await connection.ExecuteScalarAsync<long>(new CommandDefinition("SELECT row_version FROM project WHERE id=@ProjectId FOR UPDATE",
             new { request.ProjectId }, transaction, cancellationToken: ct));

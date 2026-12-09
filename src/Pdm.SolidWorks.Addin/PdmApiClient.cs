@@ -11,6 +11,8 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using Upton.Pdm.ClientShared;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal sealed partial class PdmApiClient : IDisposable
@@ -225,6 +227,14 @@ internal sealed partial class PdmApiClient : IDisposable
     public Task<object> CancelArchiveRegistrationAsync(Guid batchId, Guid sessionId, CancellationToken token) =>
         PostJsonAsync<object>("api/archive-batches/" + batchId + "/cancel-registration", new { sessionId }, token);
 
+    internal async Task AbandonPreparedArchiveBatchAsync(InterruptedArchiveBatch batch, CancellationToken token)
+    {
+        var result = await PostJsonAsync<Dictionary<string, bool>>("api/archive-batches/" + batch.BatchId + "/cancel-registration",
+            new { batch.SessionId, batch.Prepared.ProjectId }, token).ConfigureAwait(false);
+        if (result == null || !result.TryGetValue("abandoned", out var abandoned) || !abandoned)
+            throw new InvalidOperationException("服务器未确认终止原批次，请刷新核对存档结果。");
+    }
+
     public Task<List<DocumentVersionDto>> GetVersionsAsync(Guid documentId, CancellationToken cancellationToken, int? take = null) =>
         GetJsonAsync<List<DocumentVersionDto>>(string.Concat("api/documents/", documentId, "/versions", take.HasValue ? "?take=" + take.Value : string.Empty), cancellationToken);
 
@@ -391,15 +401,34 @@ internal sealed partial class PdmApiClient : IDisposable
         } };
     }
 
-    public async Task<ArchiveBatchReceiptDto> CommitArchiveBatchAsync(Guid batchId, Guid sessionId, IReadOnlyList<object> files, CancellationToken token)
+    public Task<ArchiveBatchReceiptDto> CommitArchiveBatchAsync(Guid batchId, Guid sessionId, IReadOnlyList<object> files, CancellationToken token) =>
+        CommitRecoverableArchiveBatchAsync(batchId, sessionId, files, token, null);
+
+    internal Task<ArchiveBatchReceiptDto> CommitRecoverableArchiveBatchAsync(Guid batchId, Guid sessionId, IReadOnlyList<object> files,
+        CancellationToken token, Action<string> beforeSubmit)
+    {
+        var json = serializer.Serialize(new { batchId, checkoutSessionId = sessionId, files });
+        var expectedIds = files.Select(file => Guid.Parse(Convert.ToString(file.GetType().GetProperty("documentId").GetValue(file)))).ToArray();
+        return SubmitFrozenArchiveAsync(batchId, expectedIds, json, false, beforeSubmit, token);
+    }
+
+    internal Task<ArchiveBatchReceiptDto> ResumeArchiveBatchAsync(InterruptedArchiveBatch batch, string json, CancellationToken token) =>
+        SubmitFrozenArchiveAsync(batch.BatchId, batch.Prepared.Files.Select(file => file.DocumentId).ToArray(), json, true, null, token);
+
+    private async Task<ArchiveBatchReceiptDto> SubmitFrozenArchiveAsync(Guid batchId, Guid[] expectedIds, string json,
+        bool checkReceiptFirst, Action<string> beforeSubmit, CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMinutes(15));
         var commitToken = deadline.Token;
-        var payload = new { batchId, checkoutSessionId = sessionId, files };
-        var expectedIds = files.Select(file => Guid.Parse(Convert.ToString(file.GetType().GetProperty("documentId").GetValue(file)))).ToArray();
-        var json = serializer.Serialize(payload);
-        await ValidateArchivePayloadSizeAsync(Encoding.UTF8.GetByteCount(json), files.Count, false, commitToken).ConfigureAwait(false);
+        if (checkReceiptFirst)
+        {
+            var existing = await GetArchiveBatchReceiptOrNullAsync(batchId, commitToken).ConfigureAwait(false);
+            if (existing != null) return RequireCompleteArchiveReceipt(existing, batchId, expectedIds);
+        }
+        await ValidateArchivePayloadSizeAsync(Encoding.UTF8.GetByteCount(json), expectedIds.Length, false, commitToken).ConfigureAwait(false);
+        commitToken.ThrowIfCancellationRequested();
+        beforeSubmit?.Invoke(json);
         try
         {
             return await RecoverArchiveConnectionAsync("整批提交结果", async (retryToken, retry) =>
@@ -421,14 +450,14 @@ internal sealed partial class PdmApiClient : IDisposable
                 {
                     var receipt = await GetArchiveBatchReceiptOrNullAsync(batchId, verify.Token).ConfigureAwait(false);
                     if (receipt != null) return RequireCompleteArchiveReceipt(receipt, batchId, expectedIds);
-                    if (original is InvalidOperationException && !(original is ArchiveConnectionTimeoutException)
-                        && !(original is ServiceUnavailableException) && !original.Data.Contains("ArchiveReceiptIncomplete")) original.Data["ArchiveBatchNotCommitted"] = true;
+                    if (original is InvalidOperationException
+                        && original.Data["ArchiveSubmitRejected"] is bool rejected && rejected)
+                        original.Data["ArchiveBatchNotCommitted"] = true;
                 }
                 catch (Exception verification) { PluginDiagnosticLog.Record("批次", "暂未取得整批存档回执：" + batchId + "，" + verification.GetType().Name); }
             }
             if (token.IsCancellationRequested) throw new OperationCanceledException(token);
-            if (original is InvalidOperationException && !(original is ArchiveConnectionTimeoutException)
-                && !(original is ServiceUnavailableException)) throw;
+            if (original.Data["ArchiveBatchNotCommitted"] is bool rejectedSubmit && rejectedSubmit) throw;
             var uncertain = new InvalidOperationException("整批提交结果暂未确认。本地文件已保留；连接恢复后插件会核对原批次，在结果明确前请勿重新提交。服务器按整批提交，不会产生部分存档。", original);
             uncertain.Data["ArchiveResultUncertain"] = true;
             throw uncertain;
@@ -824,7 +853,7 @@ internal sealed partial class PdmApiClient : IDisposable
 
     public async Task<string> DownloadVersionToTempAsync(Guid documentId, Guid versionId, string fileName, string revision, CancellationToken cancellationToken)
     {
-        var historyRoot = Path.Combine(Path.GetTempPath(), "UPTON-PDM", "history");
+        var historyRoot = Path.Combine(PlmClientDataPaths.TemporaryRoot, "history");
         var versionKey = versionId.ToString("N");
         var directory = Path.Combine(historyRoot, documentId.ToString("N"), versionKey);
         var leaf = BuildVersionCopyFileName(fileName, revision, versionId);
@@ -880,7 +909,7 @@ internal sealed partial class PdmApiClient : IDisposable
         var stagingId = Guid.NewGuid().ToString("N");
         var leaf = Path.GetFileName(fileName);
         var directory = ManagedCadPaths.ChooseStagingDirectory(
-            Path.Combine(tempRoot, "UPTON-PDM", "workspace-stage", stagingId), stagingId, new[] { leaf });
+            Path.Combine(PlmClientDataPaths.GetTemporaryRoot(tempRoot), "workspace-stage", stagingId), stagingId, new[] { leaf });
         var path = ManagedCadPaths.Resolve(directory, leaf);
         var partialPath = ManagedCadPaths.TemporarySibling(path);
         Directory.CreateDirectory(directory);
@@ -1098,7 +1127,13 @@ internal sealed partial class PdmApiClient : IDisposable
                     ThrowAuthenticationExpiredIfNeeded(response);
                 }
                 ThrowServiceUnavailableIfNeeded(response);
-                throw ServiceError(response.StatusCode.ToString(), body);
+                var error = ServiceError(response.StatusCode.ToString(), body);
+                if (path == "api/archive-batches")
+                {
+                    if ((int)response.StatusCode is 400 or 403 or 404 or 409 or 413 or 422)
+                        error.Data["ArchiveSubmitRejected"] = true;
+                }
+                throw error;
             }
 
             return serializer.Deserialize<T>(body);

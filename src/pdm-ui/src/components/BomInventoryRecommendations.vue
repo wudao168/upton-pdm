@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { readPlmStorage } from '../plmStorage'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listMaterialInventory, matchApprovedMaterials, refreshMaterialInventory } from '../api'
 import type { PdmMaterial, U9InventoryRow } from '../types'
@@ -22,12 +23,12 @@ const warehouseNames = ref<string[]>([])
 const selectedWarehouses = ref<string[] | null>(null)
 const draftWarehouses = ref<string[]>([])
 const settingsOpen = ref(false)
-const warehouseStorageKey = `upton-pdm:bom-inventory-warehouses:${props.username || 'anonymous'}`
+const warehouseStorageKey = `upton-plm:bom-inventory-warehouses:${props.username || 'anonymous'}`
 const effectiveWarehouses = computed(() => selectedWarehouses.value ?? warehouseNames.value.filter(isDefaultInventoryWarehouse))
 function inSelectedWarehouse(row: U9InventoryRow) { return effectiveWarehouses.value.includes(row.warehouseName.trim()) }
 function restoreWarehouses() {
   try {
-    const saved = JSON.parse(window.localStorage.getItem(warehouseStorageKey) ?? 'null') as { warehouses?: unknown } | null
+    const saved = JSON.parse(readPlmStorage(window.localStorage, warehouseStorageKey) ?? 'null') as { warehouses?: unknown } | null
     if (Array.isArray(saved?.warehouses)) selectedWarehouses.value = saved.warehouses.filter((value): value is string => typeof value === 'string')
   } catch { /* Personal warehouse settings fall back to the existing five default categories. */ }
 }

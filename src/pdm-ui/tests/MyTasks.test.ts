@@ -10,7 +10,7 @@ describe('MyTasks', () => {
       content: '主项目：P700017；子项目：P700017-2；发布包：RP-001\n请按冻结发布内容安排后续工作。',
       projectId: 'child-project', releasePackageId: 'release-copy', sourceKey: 'approval-copy:task:1', createdAt: '2026-11-19T06:00:00Z' }
     const ordinary = { ...copy, id: 'ordinary', category: 'System', title: '普通系统消息', content: '原有消息内容', projectId: undefined, releasePackageId: undefined }
-    const wrapper = mount(MyTasks, { props: { tasks: [], notifications: [copy, ordinary], locks: [], materialCodeTasks: [], passwordResetTasks: [],
+    const wrapper = mount(MyTasks, { props: { displayModes: false, tasks: [], notifications: [copy, ordinary], locks: [], materialCodeTasks: [], passwordResetTasks: [],
       pending: false, onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
     expect(wrapper.findAll('.pdm-task-copy-title')).toHaveLength(1)
     expect(wrapper.get('.pdm-task-copy-title').text()).toBe(copy.title)
@@ -23,7 +23,7 @@ describe('MyTasks', () => {
     wrapper.unmount()
   })
   it.each(['', 'zhangsan'])('密码重置申请缺少姓名或误填账号时不展示账号：%s', displayName => {
-    const wrapper = mount(MyTasks, { props: { tasks: [], locks: [], materialCodeTasks: [],
+    const wrapper = mount(MyTasks, { props: { displayModes: false, tasks: [], locks: [], materialCodeTasks: [],
       passwordResetTasks: [{ id: 'reset', username: 'zhangsan', displayName, requestedAt: '2026-11-11T00:00:00Z' }],
       pending: false, onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
     expect(wrapper.text()).toContain('姓名待补充 密码重置申请')
@@ -134,7 +134,7 @@ describe('MyTasks', () => {
     wrapper.unmount()
   })
   it('解除的生产资料风险移出未读待办，并在历史中显示已解除', async () => {
-    const wrapper = mount(MyTasks, { props: { tasks: [], notifications: [
+    const wrapper = mount(MyTasks, { props: { displayModes: false, tasks: [], notifications: [
       { id: 'risk', recipient: 'manager', category: 'ReleaseManagementRisk', title: '生产资料未齐，需协调', content: 'P700016 · RP-01', sourceKey: 'risk', createdAt: '2026-11-01T01:00:00Z' },
       { id: 'closed', recipient: 'manager', category: 'ReleaseManagementRisk', title: '生产资料未齐，需协调', content: 'P700016 · RP-02', sourceKey: 'closed', createdAt: '2026-11-01T00:00:00Z', readAt: '2026-11-01T01:00:00Z', resolvedAt: '2026-11-01T01:00:00Z' },
       { id: 'old', recipient: 'manager', category: 'ReleasePreviewResult', title: '图纸转换已完成', content: '历史记录', sourceKey: 'old', createdAt: '2026-10-31T00:00:00Z', readAt: '2026-11-01T01:00:00Z' },
@@ -152,7 +152,7 @@ describe('MyTasks', () => {
       id: `filter-${index}`, recipient: 'engineer', category, title: category === 'work-hours' ? '隐藏的工时催填' : `保留消息${index}`, content: '工时相关业务资料',
       sourceKey: `filter-${index}`, createdAt: '2026-10-31T02:00:00Z', ...(index === 0 || index === 4 ? { readAt: '2026-10-31T03:00:00Z' } : {}),
     }))
-    const wrapper = mount(MyTasks, { props: { tasks: [], notifications, locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
+    const wrapper = mount(MyTasks, { props: { displayModes: false, tasks: [], notifications, locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
       onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
     expect(wrapper.text()).not.toContain('隐藏的工时催填')
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
@@ -168,7 +168,7 @@ describe('MyTasks', () => {
   })
 
   it('只有工时催填时显示零待办，不显示全部已读操作', () => {
-    const wrapper = mount(MyTasks, { props: { tasks: [], notifications: [{ id: 'hours-only', recipient: 'engineer', category: 'work-hours', title: '请核对并补全工时', content: '历史欠填', sourceKey: 'hours-only', createdAt: '2026-10-31T02:00:00Z' }],
+    const wrapper = mount(MyTasks, { props: { displayModes: false, tasks: [], notifications: [{ id: 'hours-only', recipient: 'engineer', category: 'work-hours', title: '请核对并补全工时', content: '历史欠填', sourceKey: 'hours-only', createdAt: '2026-10-31T02:00:00Z' }],
       locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false, onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn() } })
     expect(wrapper.get('[role="tab"]').text()).toBe('全部待办（0）')
     expect(wrapper.findAll('tbody tr')).toHaveLength(0)
@@ -186,7 +186,7 @@ describe('MyTasks', () => {
       id: category, recipient: 'engineer', category, title: category, content: category + '内容', projectId: 'project',
       sourceKey: category, createdAt: '2026-10-28T02:00:00Z', ...(index === 2 ? { readAt: '2026-10-28T03:00:00Z' } : {}),
     }))
-    const wrapper = mount(MyTasks, { props: {
+    const wrapper = mount(MyTasks, { props: { displayModes: false,
       tasks: [{ id: 'task', projectId: 'project', projectCode: 'P001', projectName: '测试项目', releasePackageId: 'release',
         releasePackageNumber: 'RP-001', stage: 'Approval', packageState: 'Approval', createdAt: '2026-10-28T02:00:00Z' }],
       notifications, locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
@@ -219,7 +219,7 @@ describe('MyTasks', () => {
       id: category, recipient: 'engineer', category, title: category, content: '测试消息',
       sourceKey: category, createdAt: '2026-10-28T02:00:00Z',
     }))
-    const wrapper = mount(MyTasks, { props: {
+    const wrapper = mount(MyTasks, { props: { displayModes: false,
       tasks: [{ id: 'task', projectId: 'project', projectCode: 'P001', projectName: '测试项目', releasePackageId: 'release',
         releasePackageNumber: 'RP-001', stage: 'Approval', packageState: 'Approval', createdAt: '2026-10-28T02:00:00Z' }],
       notifications, locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
@@ -260,7 +260,7 @@ describe('MyTasks', () => {
       sourceKey: `message-${index}`, createdAt: '2026-10-28T02:00:00Z',
       ...(index < 37 ? { readAt: '2026-10-28T03:00:00Z' } : {}),
     }))
-    const wrapper = mount(MyTasks, { props: {
+    const wrapper = mount(MyTasks, { props: { displayModes: false,
       tasks: [], notifications, locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
       onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn(),
     } })
@@ -285,7 +285,7 @@ describe('MyTasks', () => {
       createdAt: '2026-09-03T08:11:56Z',
     }
     const wrapper = mount(MyTasks, {
-      props: {
+      props: { displayModes: false,
         tasks: [], notifications: [notification], locks: [], materialCodeTasks: [], passwordResetTasks: [], pending: false,
         onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn(), onMarkAllNotificationsRead,
       },
@@ -355,7 +355,7 @@ describe('MyTasks', () => {
 
   it('uses one CRM-style message list with task type filters', async () => {
     const wrapper = mount(MyTasks, {
-      props: {
+      props: { displayModes: false,
         tasks: [{
           id: 'task-1', projectId: 'project-1', projectCode: 'P700001', projectName: '气密设备',
           releasePackageId: 'release-1', releasePackageNumber: 'RP-P700001-0', stage: 'MainDesigner', packageState: 'Approval', createdAt: '2026-08-21T08:00:00Z',

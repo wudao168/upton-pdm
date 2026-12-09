@@ -1,11 +1,13 @@
 import type { App } from 'vue'
-import { isInactiveDom } from './activeDom'
+import { connectedSubtreeRoots, isInactiveDom } from './activeDom'
 import { ClickScrollPlugin, OverlayScrollbars, type OverlayScrollbars as ScrollbarInstance } from 'overlayscrollbars'
 import 'overlayscrollbars/overlayscrollbars.css'
 import './styles/scrollbars.css'
 
 const candidates = 'div, section, main, aside, nav, ol, ul, pre, article, form, header, footer, fieldset, menu, dl, figure'
-const ignored = '.el-scrollbar, [class^="os-"]'
+const nativeScrollAttribute = 'data-pdm-native-scroll'
+const nativeScroll = `[${nativeScrollAttribute}]`
+const ignored = `.el-scrollbar, [class^="os-"], ${nativeScroll}`
 
 // Firefox has no scrollbar hover pseudo-element; reveal native bars only in their gutter.
 function installNativeScrollbarHover(owner: Document) {
@@ -62,7 +64,7 @@ export function installGlobalScrollbars(app: App, owner: Document = document) {
   let frame = 0
 
   function scan(root: Element) {
-    if (isInactiveDom(root)) return
+    if (root.closest(ignored) || isInactiveDom(root)) return
     const elements = [root, ...root.querySelectorAll(candidates)]
     for (const element of elements) {
       if (!(element instanceof HTMLElement) || !element.matches(candidates)
@@ -86,21 +88,17 @@ export function installGlobalScrollbars(app: App, owner: Document = document) {
   function flush() {
     frame = 0
     for (const [element, instance] of instances) {
-      if (!element.isConnected) {
+      if (!element.isConnected || element.closest(nativeScroll)) {
         instance.destroy()
         instances.delete(element)
       }
     }
-    for (const root of pending) if (root.isConnected) scan(root)
+    for (const root of connectedSubtreeRoots(pending)) scan(root)
     pending.clear()
   }
 
   function schedule(root: Element) {
     if (root.closest(ignored)) return
-    for (const queued of pending) {
-      if (queued.contains(root)) return
-      if (root.contains(queued)) pending.delete(queued)
-    }
     pending.add(root)
     if (!frame) frame = requestAnimationFrame(flush)
   }
@@ -109,7 +107,11 @@ export function installGlobalScrollbars(app: App, owner: Document = document) {
     for (const record of records) {
       if (record.type === 'attributes') {
         const element = record.target as Element
-        if (!instances.has(element as HTMLElement)) schedule(element)
+        if (record.attributeName === nativeScrollAttribute) {
+          // 模式切换时先销毁已有实例，移除标记后重新发现滚动区。
+          pending.add(element)
+          if (!frame) frame = requestAnimationFrame(flush)
+        } else if (!instances.has(element as HTMLElement)) schedule(element)
       } else {
         for (const node of record.addedNodes) if (node instanceof Element) schedule(node)
         // A removed subtree can contain several registered scroll containers.
@@ -117,7 +119,7 @@ export function installGlobalScrollbars(app: App, owner: Document = document) {
       }
     }
   })
-  observer.observe(owner.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] })
+  observer.observe(owner.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', nativeScrollAttribute] })
   const rescan = (event: Event) => schedule(event.type === 'load' && event.target instanceof Element ? event.target.parentElement ?? event.target : owner.body)
   window.addEventListener('resize', rescan)
   owner.addEventListener('load', rescan, true)

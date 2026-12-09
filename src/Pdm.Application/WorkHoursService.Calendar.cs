@@ -29,6 +29,7 @@ public sealed partial class WorkHoursService
         if (moved.Length == 0) throw new PdmRuleException("源日期没有可剪切的工时，请刷新后重新选择。");
         var merged = target.Entries.Where(x => x.Date == command.TargetDate).ToDictionary(x => (x.ProjectId, x.Location));
         var visible = (await repository.ListProjectsForUserAsync(actor, user.Role, ct)).Where(x => x.OrganizationId == company).ToArray();
+        var mainProjects = ProjectsWithFillableChildren(visible);
         foreach (var entry in moved)
         {
             var key = (entry.ProjectId, entry.Location);
@@ -37,6 +38,7 @@ public sealed partial class WorkHoursService
             {
                 var project = visible.FirstOrDefault(x => x.Id == entry.ProjectId && x.IsActive);
                 if (project is null) throw new UnauthorizedAccessException("源工时的项目已停用或不在可填报范围内，请核对后再剪切。");
+                RequireFillableWorkHoursProject(project, mainProjects);
                 var option = ProjectOption(project, visible);
                 merged[key] = new(Guid.NewGuid(), command.TargetDate, entry.Location, entry.Hours, option.Id,
                     option.Code, option.Name, option.RootProjectId, option.RootProjectCode, option.RootProjectName);

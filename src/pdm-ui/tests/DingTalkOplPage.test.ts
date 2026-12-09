@@ -40,7 +40,7 @@ it.each(['pc','ios'])('selects the bound project on %s without any group picker 
   expect(picker).not.toHaveBeenCalled()
   expect(fetchMock).toHaveBeenCalledTimes(4)
 })
-it.each(['ios', 'pc'])('uses a submit-only guest session on %s without requiring a DingTalk user agent', async (platform) => {
+it.each([['ios', false], ['pc', false], ['ios', true]] as const)('uses a submit-only guest session on %s, audio-only %s', async (platform, audioOnly) => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone WebView')
   vi.stubGlobal('dd', { env: { platform }, ready: (callback: () => void) => callback(), runtime: { permission: { requestAuthCode: ({ onSuccess }: { onSuccess: (result: { code: string }) => void }) => onSuccess({ code: 'verified-code' }) } } })
   const append = document.head.appendChild.bind(document.head)
@@ -54,15 +54,39 @@ it.each(['ios', 'pc'])('uses a submit-only guest session on %s without requiring
   expect(wrapper.text()).toContain('提交人：张三')
   const loginBody = JSON.parse(fetchMock.mock.calls[1]![1].body)
   expect(loginBody).toEqual({ projectId, companyId: null, groupId: null, code: 'verified-code' })
-  await wrapper.get('textarea').setValue('支架松动'); await wrapper.get('form').trigger('submit'); await flushPromises()
+  const description = wrapper.get('textarea')
+  if (audioOnly) {
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.get('[role="alert"]').text()).toContain('请填写问题描述或添加录音')
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:opl-voice-test' }
+      static revokeObjectURL() {}
+    })
+    const picker = wrapper.get<HTMLInputElement>('input[aria-label="上传录音"]')
+    const voice = new File([new Uint8Array([1, 2, 3, 4])], 'test.m4a', { type: 'audio/mp4' })
+    Object.defineProperty(picker.element, 'files', { value: [voice] })
+    await picker.trigger('change')
+    expect(wrapper.get('audio').attributes('src')).toBe('blob:opl-voice-test')
+    expect(description.attributes('required')).toBeUndefined()
+    expect(description.element.value).toBe('')
+  } else {
+    await description.setValue('支架松动')
+  }
+  await wrapper.get('form').trigger('submit'); await flushPromises()
   const [path, request] = fetchMock.mock.calls[4]!
   expect(path).toContain('/guest/projects/' + projectId + '/submit')
   expect(request.headers.get('X-DingTalk-Session')).toBe('verified-token')
   expect(request.headers.has('Authorization')).toBe(false)
-  expect(JSON.parse(request.body.get('data')).description).toBe('支架松动')
+  expect(JSON.parse(request.body.get('data')).description).toBe(audioOnly ? '' : '支架松动')
+  if (audioOnly) {
+    expect(request.body.get('files')).toMatchObject({ name: expect.stringMatching(/^OPL录音-.*\.m4a$/), size: 4 })
+    expect(wrapper.find('audio').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('录音已添加')
+  }
   expect(wrapper.get('[role="status"]').text()).toContain('#9 已提交')
   expect(wrapper.get('[role="status"]').text()).toContain('群通知暂未送达')
   expect(fetchMock.mock.calls.filter(([url]) => url.includes('/submit'))).toHaveLength(1)
+  expect(fetchMock.mock.calls.some(([url]) => url.includes('/speech/transcribe'))).toBe(false)
   expect(fetchMock.mock.calls.some(([url]) => url === '/api/projects/' + projectId + '/opl')).toBe(false)
   expect(wrapper.text()).not.toContain('问题清单')
   expect(wrapper.text()).not.toContain('发送群提醒')

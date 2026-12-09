@@ -65,7 +65,7 @@ public static class ProjectOplEndpointExtensions
         return await OplSpeechTranscription.ReadAndRecognizeAsync(context, speech, ct);
     }
 
-    private static string? OplAudioContentType(string name) => Path.GetExtension(name).ToLowerInvariant() switch
+    internal static string? OplAudioContentType(string name) => Path.GetExtension(name).ToLowerInvariant() switch
     {
         ".wav" => "audio/wav", ".mp3" => "audio/mpeg", ".m4a" => "audio/mp4", ".aac" => "audio/aac",
         ".ogg" or ".opus" => "audio/ogg", ".flac" => "audio/flac",

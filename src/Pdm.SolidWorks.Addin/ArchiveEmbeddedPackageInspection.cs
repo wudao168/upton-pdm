@@ -10,6 +10,8 @@ using System.Xml;
 using System.Xml.Linq;
 using SolidWorks.Interop.sldworks;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal static class ArchiveEmbeddedPackageInspection
@@ -143,7 +145,7 @@ internal static class ArchiveEmbeddedPackageInspection
     {
         var bytes = (item.Buffer as Array)?.Cast<object>().Select(value => unchecked((byte)Convert.ToInt32(value))).ToArray();
         if (bytes == null || bytes.Length != item.BufferSize || bytes.Length > maximum + 1024 * 1024) return null;
-        var directory = Path.Combine(Path.GetTempPath(), "UPTON-PDM", "ole-inspection");
+        var directory = Path.Combine(PlmClientDataPaths.TemporaryRoot, "ole-inspection");
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".bin");
         IStorage storage = null; IStream stream = null;

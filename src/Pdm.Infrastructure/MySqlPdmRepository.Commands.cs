@@ -944,10 +944,21 @@ public sealed partial class MySqlPdmRepository
         await transaction.CommitAsync(cancellationToken);
     }
 
-    public async Task CreateUserAsync(UserAccount user, CancellationToken cancellationToken)
+    public Task CreateUserAsync(UserAccount user, CancellationToken cancellationToken) => InsertUserAsync(user, null, cancellationToken);
+
+    public Task CreateManagedAccountAsync(UserAccount user, ManagedUserEditActor actor, CancellationToken cancellationToken) =>
+        InsertUserAsync(user, actor, cancellationToken);
+
+    private async Task InsertUserAsync(UserAccount user, ManagedUserEditActor? actor, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var transaction = actor is null ? await connection.BeginTransactionAsync(cancellationToken)
+            : await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        if (actor is not null)
+        {
+            var (settings, accounts) = await ReadUserAdministrationStateAsync(connection, transaction, cancellationToken);
+            new ManagedAccountAccess(settings, accounts, actor.Username, actor.CompanyId).RequireSave(null, user, actor.Scope);
+        }
         await connection.ExecuteAsync(new CommandDefinition(
             """
             INSERT INTO pdm_user(id,username,display_name,password_hash,role,assigned_role_code,company_id,cross_company_view,is_active,token_version,row_version,created_at)
@@ -978,6 +989,8 @@ public sealed partial class MySqlPdmRepository
                 IsPrimary = index == 0,
                 CreatedAt = timeProvider.GetUtcNow().UtcDateTime
             }), transaction, cancellationToken: cancellationToken));
+        if (actor?.Scope is { } scope)
+            await WriteUserCompanyScopeAsync(connection, transaction, user.Username, scope, actor.Username, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -987,10 +1000,13 @@ public sealed partial class MySqlPdmRepository
         await using var transaction = editActor is null
             ? await connection.BeginTransactionAsync(cancellationToken)
             : await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var writeScope = false;
         if (editActor is not null)
         {
             var (settings, accounts) = await ReadUserAdministrationStateAsync(connection, transaction, cancellationToken);
-            UserAccountAdministration.RequireEdit(settings, accounts, editActor, username, role, roleCode, roleCodes, isActive);
+            var previousScope = editActor.Scope is null ? null : await ReadUserCompanyAccessIdsAsync(connection, transaction,
+                ManagedAccountAccess.FindTarget(accounts, username).Id, cancellationToken);
+            writeScope = UserAccountAdministration.RequireEdit(settings, accounts, editActor, username, role, roleCode, roleCodes, isActive, previousScope);
         }
         var affected = await connection.ExecuteAsync(new CommandDefinition(
             "UPDATE pdm_user SET display_name=@DisplayName,role=@Role,assigned_role_code=@RoleCode,is_active=@IsActive,token_version=token_version+1,row_version=row_version+1 WHERE username=@Username",
@@ -1006,6 +1022,8 @@ public sealed partial class MySqlPdmRepository
             "INSERT INTO pdm_user_role(user_id,role_code,is_primary,created_at) VALUES(@UserId,@RoleCode,@IsPrimary,@CreatedAt)",
             normalizedRoles.Select((code, index) => new { UserId = userId, RoleCode = code, IsPrimary = index == 0, CreatedAt = timeProvider.GetUtcNow().UtcDateTime }),
             transaction, cancellationToken: cancellationToken));
+        if (writeScope && editActor?.Scope is { } scope)
+            await WriteUserCompanyScopeAsync(connection, transaction, username, scope, editActor.Username, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return await FindUserAsync(username, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
     }
@@ -1060,10 +1078,14 @@ public sealed partial class MySqlPdmRepository
         entry.Action,
         entry.EntityType,
         entry.EntityId,
-        DetailJson = JsonSerializer.Serialize(new { detail = entry.Detail }, jsonOptions)
+        DetailJson = entry.RelatedProjectNoteId is Guid relatedProjectNoteId
+            ? JsonSerializer.Serialize(new { detail = entry.Detail, projectId = entry.ProjectScopeId, relatedProjectNoteId }, jsonOptions)
+            : entry.ProjectScopeId is Guid projectId
+            ? JsonSerializer.Serialize(new { detail = entry.Detail, projectId }, jsonOptions)
+            : JsonSerializer.Serialize(new { detail = entry.Detail }, jsonOptions)
     };
 
-    private static Task InsertAuditAsync(DbConnection connection, DbTransaction? transaction, object parameters, CancellationToken cancellationToken) =>
+    internal static Task InsertAuditAsync(DbConnection connection, DbTransaction? transaction, object parameters, CancellationToken cancellationToken) =>
         connection.ExecuteAsync(new CommandDefinition(
             """
             INSERT INTO audit_entry(id, occurred_at, actor, action_name, entity_type, entity_id, detail_json)

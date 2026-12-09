@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { compareProjectsDescending } from './projectOrder'
+import { readPlmStorage } from './plmStorage'
 import { documentVersionSummary } from './drawingRevision'
 import { drawingReviewTreeBadges } from './drawingReviewLabels'
 import { executeDrawingReviewBatch } from './drawingReviewBatch'
@@ -9,15 +11,17 @@ import AppHeader from './components/AppHeader.vue'
 import AuditLog from './components/AuditLog.vue'
 import DocumentTree from './components/DocumentTree.vue'
 import DrawingReviewPanel from './components/DrawingReviewPanel.vue'
+import { resetDocumentThumbnails } from './documentThumbnails'
 import ReleaseDrawingWorkspace from './components/ReleaseDrawingWorkspace.vue'
 import PreviewMarkupTools from './components/PreviewMarkupTools.vue'
 import ReleaseDrawingReviewPanel from './components/ReleaseDrawingReviewPanel.vue'
 import DrawingReviewAnnotationCard from './components/DrawingReviewAnnotationCard.vue'
 import LoginView from './components/LoginView.vue'
 import { pagePreferenceScopeKey, readPagePreference, writePagePreference } from './pagePreference'
-import { refreshTablePreferences } from './tablePreferences'
+import { refreshTablePreferences } from './plmTablePreferences'
+import { clientVersionEvent, legacyClientVersionEvent } from './plmProtocol'
 import { refreshMaterialStockPlans, setMaterialStockContext } from './materialStockPlans'
-import { listEditLocks, listMaterialStockPlans, listReleaseDrawingReviews } from './api'
+import { listEditLocks, listMaterialStockPlans, listReleaseDrawingReviews, requestJson } from './api'
 import ProjectWorkspaceHeader from './components/ProjectWorkspaceHeader.vue'
 import type { ProjectTab } from './components/ProjectWorkspaceHeader.vue'
 import SideNav from './components/SideNav.vue'
@@ -33,13 +37,14 @@ import type { U9SyncBlocker } from './api'
 import { usePdmWorkspace } from './composables/usePdmWorkspace'
 import { useWorkHoursReminder } from './composables/useWorkHoursReminder'
 import { isTaskCenterNotification, oplResponseIssueId, releaseApprovalTaskForNotification, releaseDrawingReworkDocumentId } from './taskNotifications'
-import { canViewProjectTab, projectCenterAccessKey } from './projectCenterAccess'
+import { canPerformProjectOperation, canViewProjectTab, projectCenterAccessKey, projectCenterPermissions } from './projectCenterAccess'
 import type { AddDrawingReviewMarkupInput, DocumentNode, DrawingReviewBatchEntry, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget, EditLockSummary, UserNotification, WorkspaceLocalFileState, WorkspaceLocalStateSnapshot } from './types'
-import { resolveUserDisplayName, userDisplayNameKey } from './userDisplay'
+import { useDirectoryDisplayName, userDisplayNameKey } from './userDisplay'
 import { applyPdmTheme, isPdmTheme, watchPdmSystemTheme, type PdmTheme } from './themes'
 
 const BomManager = defineAsyncComponent(() => import('./components/BomManager.vue'))
 const ProjectFileLibrary = defineAsyncComponent(() => import('./components/ProjectFileLibrary.vue'))
+const ProjectGallery = defineAsyncComponent(() => import('./components/ProjectGallery.vue'))
 const QualityManager = defineAsyncComponent(() => import('./components/QualityManager.vue'))
 const ProjectInformation = defineAsyncComponent(() => import('./components/ProjectInformation.vue'))
 const MaterialManagement = defineAsyncComponent(() => import('./components/MaterialManagement.vue'))
@@ -65,18 +70,23 @@ const ProductionWorkbench = defineAsyncComponent(() => import('./components/Prod
 const SparePartWorkbench = defineAsyncComponent(() => import('./components/SparePartWorkbench.vue'))
 const PurchaseAnalysis = defineAsyncComponent(() => import('./components/PurchaseAnalysis.vue'))
 const AiAssistant = defineAsyncComponent(() => import('./components/AiAssistant.vue'))
+const DesignTools = defineAsyncComponent(() => import('./components/DesignTools.vue'))
 const QualityReviewWorkbench = defineAsyncComponent(() => import('./components/QualityReviewWorkbench.vue'))
 const ProjectRetrospective = defineAsyncComponent(() => import('./components/ProjectRetrospective.vue'))
 const SystemManagement = defineAsyncComponent(() => import('./components/SystemManagement.vue'))
 const WorkbenchHome = defineAsyncComponent(() => import('./components/WorkbenchHome.vue'))
 
 const workspace = usePdmWorkspace()
+const workHoursSettingsRevision = ref(0)
+const systemManagement = ref<{ canLeave(): boolean }>()
 const workHoursReminder = useWorkHoursReminder(() => ({
   token: workspace.authenticated.value ? workspace.getAccessToken() : '',
   companyId: workspace.activeCompanyId.value,
   username: workspace.currentUsername.value,
 }))
-provide(projectCenterAccessKey, computed(() => workspace.currentPermissions.value))
+const currentProjectCenterPermissions = computed(() => projectCenterPermissions(workspace.project.value, workspace.currentPermissions.value))
+provide(projectCenterAccessKey, currentProjectCenterPermissions)
+watch([workspace.currentUsername, workspace.activeCompanyId, () => workspace.project.value.id], resetDocumentThumbnails, { flush: 'sync' })
 const retrospectiveProject = computed(() => {
   const current = workspace.project.value
   const rootId = current.rootProjectId ?? current.parentProjectId
@@ -87,8 +97,19 @@ const retrospectiveProject = computed(() => {
 })
 const canViewTab = (tab: string) => workspace.hasPermission('project.view') && (tab === 'summary'
   ? workspace.project.value.canReadContent && !!retrospectiveProject.value?.canReadContent && canViewProjectTab(retrospectiveProject.value.effectiveProjectPermissions ?? [], tab)
-  : canViewProjectTab(workspace.currentPermissions.value, tab))
-const canProjectOperation = (action: string) => !workspace.currentPermissions.value.includes('system.project-center-permissions.v1') || workspace.hasPermission(`project.content.${action}`)
+  : canViewProjectTab(currentProjectCenterPermissions.value, tab))
+const canProjectOperation = (action: string) => canPerformProjectOperation(currentProjectCenterPermissions.value, action)
+const canResetProjectContent = computed(() => canProjectOperation('write') && currentProjectCenterPermissions.value.includes('project.content.reset'))
+const canRestoreDocumentVersion = computed(() => {
+  const project = workspace.project.value
+  const documentId = workspace.selectedNode.value.documentId
+  const ownerId = documentId && workspace.managedDocuments.value.find(document => document.id === documentId)?.projectId
+  const owner = ownerId && ownerId !== project.id ? workspace.projects.value.find(item => item.id === ownerId) : project
+  if (!owner?.canReadContent) return false
+  const permissions = projectCenterPermissions(owner, workspace.currentPermissions.value)
+  return canPerformProjectOperation(permissions, 'write') && (permissions.includes('document.restore')
+    || (owner.permissionSchemaVersion ?? 0) < 2 && workspace.hasPermission('document.edit'))
+})
 const releasePreviewIssues = ref<Record<string, boolean>>({})
 watch(() => workspace.currentUsername.value, () => { releasePreviewIssues.value = {} })
 async function refreshCurrentBom() {
@@ -99,7 +120,8 @@ async function refreshCurrentBom() {
     ElMessage.error(error instanceof Error ? error.message : 'BOM刷新失败，请重试。')
   }
 }
-const displayUserName = (username?: string | null, emptyText = '—') => resolveUserDisplayName([...workspace.users.value, ...workspace.organizationDirectory.value.users], username, emptyText)
+const displayUserName = useDirectoryDisplayName(() => workspace.users.value === workspace.organizationDirectory.value.users
+  ? workspace.users.value : [...workspace.users.value, ...workspace.organizationDirectory.value.users])
 provide(userDisplayNameKey, displayUserName)
 type NavKey = NavigationKey
 type ActiveView = NavKey | 'workspace'
@@ -116,7 +138,8 @@ async function chooseCommand(item: { id: string; kind: string }) {
     if (projectTab.value === 'documents' && workspace.selectDocument(item.id)) activeView.value = 'workspace'
   }
 }
-const activeView = ref<ActiveView>('project-center')
+const defaultView: NavKey = 'tasks'
+const activeView = ref<ActiveView>(defaultView)
 const projectNavigationTabs = [
   { key: 'project-reports', label: '项目报表' },
   { key: 'project-workbench', label: '项目明细' },
@@ -154,7 +177,7 @@ const selectedWorkspaceLocalState = computed(() => workspace.selectedNode.value.
 const canNavigate = (key: ActiveView) => canViewNavigation(key, workspace.hasPermission)
 const canManageSystem = computed(() => canNavigate('admin'))
 const visibleNavigationKeys = computed(() => {
-  const keys: NavKey[] = ['project-center', 'ai-assistant', 'quality-review', 'work-hours', 'tasks', 'production-drawings', 'spare-parts', 'purchase-analysis', 'standard-library', 'program-templates', 'materials', 'admin']
+  const keys: NavKey[] = ['project-center', 'ai-assistant', 'design-tools', 'quality-review', 'work-hours', 'tasks', 'production-drawings', 'spare-parts', 'purchase-analysis', 'standard-library', 'program-templates', 'materials', 'admin']
   return [...(projectNavigationTabs.some(tab => canNavigate(tab.key)) ? ['project-workbench'] : []), ...keys.filter(canNavigate)]
 })
 const requestedPlanTaskId = ref<string>()
@@ -162,6 +185,14 @@ const showSingleProjectPlan = ref(false)
 const requestedOplIssueId = ref<string>()
 const projectTab = ref<ProjectTab>('overview')
 const requestedFormArchive = ref<{ projectId: string; folderId: string; fileId: string }>()
+const requestedGalleryFolder = ref<{ projectId: string; folderId: string }>()
+const canOpenGalleryFolder = computed(() => canViewTab('files') && currentProjectCenterPermissions.value.includes('project.file.view'))
+function openGalleryFolder(folderId: string) {
+  const projectId = workspace.project.value.id
+  if (!projectId || !canOpenGalleryFolder.value) return
+  requestedGalleryFolder.value = { projectId, folderId }
+  void openProjectTab('files')
+}
 function openFormArchive(folderId: string, fileId: string) {
   const projectId = workspace.project.value?.id
   if (!projectId) return
@@ -194,7 +225,7 @@ const requestedQualitySection = ref('quality')
 const requestedBomKind = ref<'Overview' | 'Source' | 'WearPart' | 'Release' | import('./types').BomKind>()
 const visitedViews = ref(new Set<ActiveView>())
 // 这些页面自行按当前账号读取数据，不依赖项目工作区的全局初始化。
-const independentViews = new Set<ActiveView>(['project-reports', 'ai-assistant', 'purchase-analysis', 'quality-review', 'spare-parts', 'work-hours', 'standard-library', 'stocked-materials', 'program-templates', 'production-drawings'])
+const independentViews = new Set<ActiveView>(['project-reports', 'design-tools', 'ai-assistant', 'purchase-analysis', 'quality-review', 'spare-parts', 'work-hours', 'standard-library', 'stocked-materials', 'program-templates', 'production-drawings'])
 const activePageReady = computed(() => workspace.ready.value || (workspace.authenticated.value && independentViews.has(activeView.value) && canNavigate(activeView.value)))
 watch(activeView, (view, previous) => {
   workspace.setProjectPageActive(view === 'workspace')
@@ -242,12 +273,13 @@ const restoreNote = ref('从历史版本恢复生成新的工作版本')
 const bomHasUnsavedChanges = ref(false)
 const projectTabRefreshVersion = ref(0)
 const projectCenterOpening = ref(false)
+let projectCenterOpenSequence = 0
 const switchingProjectId = ref('')
-const projectTabMemoryKey = 'upton-pdm-project-tabs'
-const projectCenterMemoryKey = 'upton-pdm-project-center'
-const activeNavigationMemoryKey = 'upton-pdm-active-navigation'
-const sidebarCollapsedMemoryKey = 'upton-pdm-sidebar-collapsed'
-const sidebarCollapsed = ref(window.localStorage.getItem(sidebarCollapsedMemoryKey) === 'true')
+const projectTabMemoryKey = 'upton-plm-project-tabs'
+const projectCenterMemoryKey = 'upton-plm-project-center'
+const activeNavigationMemoryKey = 'upton-plm-active-navigation'
+const sidebarCollapsedMemoryKey = 'upton-plm-sidebar-collapsed'
+const sidebarCollapsed = ref(readPlmStorage(window.localStorage, sidebarCollapsedMemoryKey) === 'true')
 type SystemReleaseHistoryEntry = {
   Version?: string
   ReleasedAt?: string
@@ -264,7 +296,7 @@ const desktopClientVersion = ref('')
 const publishedDesktopVersion = ref('')
 const solidWorksAddinVersion = ref('')
 const messageDrawerOpen = ref(false)
-const savedTheme = window.localStorage.getItem('pdm_theme')
+const savedTheme = readPlmStorage(window.localStorage, 'plm_theme')
 const theme = ref<PdmTheme>(isPdmTheme(savedTheme) ? savedTheme : 'g')
 const stopSystemThemeWatch = watchPdmSystemTheme(() => theme.value)
 const materialApprovalNotices = computed(() => workspace.canReceiveMaterialNotifications.value ? workspace.materialCodeApprovalTasks.value : [])
@@ -442,14 +474,12 @@ const canResubmitSelectedDrawingReview = computed(() => workspace.hasPermission(
   && selectedDrawingReviewItem.value?.drawingState === 'ChangesRequested'
   && selectedDrawingReviewPackage.value?.createdBy === workspace.currentUsername.value)
 const canManageDrawingReviewWithdrawal = computed(() => workspace.project.value.effectiveProjectPermissions?.includes("drawing-review.manage") === true)
-const canAddProjectManagerNote = computed(() => {
-  if (workspace.hasPermission('system.platform.manage')) return true
-  const username = workspace.currentUsername.value.trim().toLocaleLowerCase()
-  const project = workspace.project.value
-  const root = project.parentProjectId ? workspace.projects.value.find(item => item.id === (project.rootProjectId ?? project.parentProjectId)) : project
-  return [project, root].some(item => item && [item.primaryProjectManager, ...(item.collaborativeProjectManagers ?? [])]
-    .some(candidate => candidate?.trim().toLocaleLowerCase() === username))
-})
+function canAddProjectManagerNote(projectId: string) {
+  const current = workspace.project.value
+  const target = projectId === current.id ? current : workspace.projects.value.find(project => project.id === projectId)
+  const permissions = target?.effectiveProjectPermissions ?? []
+  return permissions.includes('project.record.manage') && permissions.includes('project.content.write')
+}
 const drawingReviewReviewerOptions = computed(() => {
   return workspace.drawingReviewReviewers.value
     .map(user => ({ username: user.username, label: user.displayName }))
@@ -562,7 +592,7 @@ function setSystemOrganizationId(organizationId: string) {
 
 function selectTheme(value: PdmTheme) {
   theme.value = value
-  window.localStorage.setItem('pdm_theme', value)
+  window.localStorage.setItem('plm_theme', value)
   // 主题跟账号同步：写入个人资料，换电脑登录后沿用同一主题。
   const profile = workspace.currentProfile.value
   if (workspace.authenticated.value && profile) {
@@ -581,7 +611,7 @@ watch(() => workspace.currentProfile.value?.theme, value => {
   if (!isPdmTheme(value)) return
   if (value === theme.value) return
   theme.value = value
-  window.localStorage.setItem('pdm_theme', value)
+  window.localStorage.setItem('plm_theme', value)
 }, { immediate: true })
 
 watch(theme, value => {
@@ -598,11 +628,24 @@ function navigationMemoryKey(key: string) {
   return `${key}:${JSON.stringify([workspace.currentUsername.value, workspace.activeCompanyId.value])}`
 }
 
+function readWindowNavigation(): NavKey | null {
+  try {
+    const saved = readPlmStorage(window.sessionStorage, navigationMemoryKey(activeNavigationMemoryKey))
+    return saved && saved !== 'workspace' && canNavigate(saved as NavKey) ? saved as NavKey : null
+  } catch { return null }
+}
+
+function rememberWindowNavigation(view: ActiveView) {
+  try {
+    window.sessionStorage.setItem(navigationMemoryKey(activeNavigationMemoryKey), view === 'workspace' ? 'project-center' : view)
+  } catch { /* 浏览器禁用会话存储时仍可正常切换页面。 */ }
+}
+
 function readRememberedProjectTab(projectId: string): ProjectTab {
   const page = readRememberedProjectCenterPage()
   if (page?.projectId === projectId) return page.tab
   try {
-    const tabs = JSON.parse(window.sessionStorage.getItem(navigationMemoryKey(projectTabMemoryKey)) ?? '{}') as Record<string, ProjectTab>
+    const tabs = JSON.parse(readPlmStorage(window.sessionStorage, navigationMemoryKey(projectTabMemoryKey)) ?? '{}') as Record<string, ProjectTab>
     return supportedProjectTabs.includes(tabs[projectId]) ? tabs[projectId] : 'overview'
   } catch {
     return 'overview'
@@ -611,26 +654,23 @@ function readRememberedProjectTab(projectId: string): ProjectTab {
 
 function rememberProjectTab(projectId: string, tab: ProjectTab) {
   try {
-    const tabs = JSON.parse(window.sessionStorage.getItem(navigationMemoryKey(projectTabMemoryKey)) ?? '{}') as Record<string, ProjectTab>
+    const tabs = JSON.parse(readPlmStorage(window.sessionStorage, navigationMemoryKey(projectTabMemoryKey)) ?? '{}') as Record<string, ProjectTab>
     window.sessionStorage.setItem(navigationMemoryKey(projectTabMemoryKey), JSON.stringify({ ...tabs, [projectId]: tab }))
   } catch {
     // Session storage may be unavailable in restricted WebView environments.
   }
-  try {
-    window.localStorage.setItem(navigationMemoryKey(projectCenterMemoryKey), JSON.stringify({
-      projectId,
-      tab,
-      username: workspace.currentUsername.value,
-      companyId: workspace.activeCompanyId.value,
-    }))
-  } catch {
-    // Local storage may be unavailable in restricted WebView environments.
-  }
+  writePagePreference(navigationMemoryKey(projectCenterMemoryKey), JSON.stringify({
+    projectId,
+    tab,
+    username: workspace.currentUsername.value,
+    companyId: workspace.activeCompanyId.value,
+  }))
 }
 
 function readRememberedProjectCenterPage() {
   try {
-    const page = JSON.parse(window.localStorage.getItem(navigationMemoryKey(projectCenterMemoryKey)) ?? window.localStorage.getItem(projectCenterMemoryKey) ?? 'null') as { projectId?: string; tab?: ProjectTab; username?: string; companyId?: string } | null
+    const saved = readPagePreference(navigationMemoryKey(projectCenterMemoryKey)) ?? readPlmStorage(window.localStorage, projectCenterMemoryKey)
+    const page = JSON.parse(saved ?? 'null') as { projectId?: string; tab?: ProjectTab; username?: string; companyId?: string } | null
     if (page?.projectId
       && page.tab
       && page.username === workspace.currentUsername.value
@@ -642,31 +682,7 @@ function readRememberedProjectCenterPage() {
   return null
 }
 
-function rememberNavigation(key: NavKey) {
-  writePagePreference(navigationMemoryKey(activeNavigationMemoryKey), key)
-  try {
-    window.localStorage.setItem(activeNavigationMemoryKey, key)
-    window.localStorage.setItem(`${activeNavigationMemoryKey}:owner`, navigationContextKey.value)
-  } catch {
-    // Local storage may be unavailable in restricted WebView environments.
-  }
-}
-
-function readRememberedNavigation(): NavKey | null {
-  try {
-    const ownPage = readPagePreference(navigationMemoryKey(activeNavigationMemoryKey))
-    const owner = ownPage ? null : window.localStorage.getItem(`${activeNavigationMemoryKey}:owner`)
-    const saved = ownPage
-      ?? ([null, navigationContextKey.value].includes(owner)
-        ? window.localStorage.getItem(activeNavigationMemoryKey) : null)
-    const pages: NavKey[] = ['project-center', 'ai-assistant', 'project-reports', 'project-workbench', 'project-calendar', 'projects', 'project-applications', 'production-drawings', 'spare-parts', 'purchase-analysis', 'quality-review', 'work-hours', 'tasks', 'materials', 'standard-library', 'stocked-materials', 'standard-structure', 'program-templates', 'admin']
-    if (!pages.includes(saved as NavKey)) return null
-    if (!canNavigate(saved as NavKey)) return null
-    return saved as NavKey
-  } catch { return null }
-}
-
-async function openProjectTab(tab: ProjectTab, planView?: 'single') {
+async function openProjectTab(tab: ProjectTab, planView?: 'single', refresh = false, previousReviews = workspace.drawingReviews.value, recordRead: 'full' | 'retry' = 'full') {
   const allowedTabs = supportedProjectTabs.filter(candidate => canViewTab(candidate) && (workspace.project.value.canReadContent || candidate === 'overview' || candidate === 'records'))
   if (!canNavigate('workspace') || !allowedTabs.length) { await handleNavigation('tasks'); return }
   if (!allowedTabs.includes(tab)) tab = allowedTabs[0]!
@@ -684,28 +700,44 @@ async function openProjectTab(tab: ProjectTab, planView?: 'single') {
   const nextTab: ProjectTab = releaseRequested && panelTab === 'bom' ? 'release' : panelTab
   const sequence = ++projectTabNavigationSequence
   const targetProjectId = workspace.project.value.id
+  const revision = navigationRevision
+  const current = () => sequence === projectTabNavigationSequence && revision === navigationRevision && targetProjectId === workspace.project.value.id && projectTab.value === nextTab
   showSingleProjectPlan.value = nextTab === 'project-plan' && planView === 'single'
   projectTab.value = nextTab
   projectTabPending.value = true
-  try { await workspace.ensureProjectTab(nextTab) }
+  try {
+    await workspace.ensureProjectTab(nextTab, refresh)
+    if (!current()) return
+    if (refresh && panelTab === 'information') await informationPanel.value?.refresh()
+  }
   catch (cause) { console.error('页面资料读取失败', cause); if (sequence === projectTabNavigationSequence) ElMessage.error('页面资料读取失败，请刷新后重试。'); return }
   finally { if (sequence === projectTabNavigationSequence) projectTabPending.value = false }
-  if (sequence !== projectTabNavigationSequence || targetProjectId !== workspace.project.value.id) return
+  if (!current()) return
+  if (refresh) projectTabRefreshVersion.value++
   if (panelTab === 'information') mountedInformationProjectId.value = workspace.project.value.id
   if (panelTab === 'information') await informationPanel.value?.refreshIfStale()
+  if (!current()) return
   if (panelTab === 'bom') mountedBomProjectId.value = workspace.project.value.id
   if (panelTab === 'documents') mountedDocumentsProjectId.value = workspace.project.value.id
   projectTab.value = nextTab
   if (releaseRequested && nextTab === 'release') requestedBomKind.value = 'Release'
   else if (panelTab === 'bom' && activeBomKind.value === 'Release') requestedBomKind.value = 'Source'
   if (workspace.project.value.id) rememberProjectTab(workspace.project.value.id, nextTab)
-  if (panelTab === 'documents') await workspace.refreshDrawingReviews()
-  if (panelTab === 'records') await workspace.loadProjectAuditEntries()
-  const projectId = workspace.project.value.id
+  try {
+    if (panelTab === 'documents') {
+      const loaded = previousReviews !== workspace.drawingReviews.value && !workspace.moduleErrors.value.some(error => error.tab === 'documents')
+      await workspace.refreshDrawingReviews(loaded)
+    }
+    if (panelTab === 'records') await workspace.loadProjectAuditEntries(recordRead)
+  } catch {
+    if (current() && panelTab === 'documents') ElMessage.error('图纸审核状态读取失败，请刷新重试。')
+    return false
+  }
   await nextTick()
+  if (!current()) return false
   const failed = workspace.moduleErrors.value.some(error => error.tab === nextTab || (nextTab === 'files' && error.tab === 'documents') || (nextTab === 'release' && error.tab === 'bom') || (nextTab === 'bom' && error.tab === 'release'))
-  if (!failed && projectId === workspace.project.value.id && projectTab.value === nextTab) window.dispatchEvent(new CustomEvent('pdm-tab-content-viewed', { detail: { projectId, tab: nextTab } }))
-  return !failed && sequence === projectTabNavigationSequence && projectId === workspace.project.value.id && projectTab.value === nextTab
+  if (!failed) window.dispatchEvent(new CustomEvent('pdm-tab-content-viewed', { detail: { projectId: targetProjectId, tab: nextTab } }))
+  return !failed
 }
 
 async function openProjectTabFromHeader(tab: ProjectTab, hasUpdates = false) {
@@ -715,17 +747,11 @@ async function openProjectTabFromHeader(tab: ProjectTab, hasUpdates = false) {
     await openManagedProject(project.rootProjectId ?? project.parentProjectId, tab)
     return
   }
-  if (hasUpdates) {
-    if ((projectTab.value === 'bom' || projectTab.value === 'release') && bomHasUnsavedChanges.value) {
-      ElMessage.warning('当前BOM有未保存修改，请先保存或撤销修改后再查看更新。')
-      return
-    }
-    await workspace.ensureProjectTab(tab, true)
-    if (tab === 'information') await informationPanel.value?.refresh()
-    if (workspace.project.value.id !== project.id) return
-    projectTabRefreshVersion.value++
+  if (hasUpdates && (projectTab.value === 'bom' || projectTab.value === 'release') && bomHasUnsavedChanges.value) {
+    ElMessage.warning('当前BOM有未保存修改，请先保存或撤销修改后再查看更新。')
+    return
   }
-  await openProjectTab(tab)
+  await openProjectTab(tab, undefined, hasUpdates)
 }
 
 // BOM面板切换视图时同步顶部页签：发布视图高亮“发布”，切回其它视图高亮“BOM”。
@@ -742,7 +768,6 @@ function handleBomKindChange(kind: string) {
 function openProjectList() {
   if (!canNavigate('projects')) return
   activeView.value = 'projects'
-  rememberNavigation('projects')
 }
 
 function handleSidebarNavigation(key: NavKey) {
@@ -758,52 +783,15 @@ function handleNavigationTabChange(name: string | number) {
 
 async function handleNavigation(key: NavKey) {
   if (!canNavigate(key)) return
-  initialPageRestored = true
+  if (key !== 'admin' && activeView.value === 'admin' && systemManagement.value?.canLeave() === false) return
+  initializeWindowNavigation()
+  if (key === 'project-center' && activeView.value === 'project-center' && projectCenterOpening.value) return
   navigationRevision += 1
   if (key === 'project-center') return openProjectCenter()
-  if (key === 'project-reports' || key === 'project-workbench' || key === 'project-calendar' || key === 'project-applications') {
-    activeView.value = key
-    rememberNavigation(key)
-  }
-  if (key === 'projects') openProjectList()
-  if (key === 'production-drawings' || key === 'spare-parts' || key === 'purchase-analysis' || key === 'quality-review' || key === 'ai-assistant') {
-    activeView.value = key
-    rememberNavigation(key)
-  }
-  if (key === 'materials') {
-    activeView.value = 'materials'
-    rememberNavigation(key)
-  }
-  if (key === 'standard-library') {
-    activeView.value = 'standard-library'
-    rememberNavigation(key)
-  }
-  if (key === 'stocked-materials') {
-    activeView.value = key
-    rememberNavigation(key)
-  }
-  if (key === 'standard-structure') {
-    activeView.value = 'standard-structure'
-    rememberNavigation(key)
-  }
-  if (key === 'program-templates') {
-    activeView.value = 'program-templates'
-    rememberNavigation(key)
-  }
-  if (key === 'tasks') {
-    activeView.value = 'tasks'
-    rememberNavigation(key)
-    await workspace.loadMyApprovalTasks()
-  }
-  if (key === 'work-hours') {
-    activeView.value = key
-    rememberNavigation(key)
-  }
-  if (key === 'admin') {
-    activeView.value = 'admin'
-    rememberNavigation(key)
-    if (workspace.hasPermission('audit.view')) await workspace.loadAuditEntries()
-  }
+  if (key === 'projects') return openProjectList()
+  activeView.value = key
+  if (key === 'tasks') await workspace.loadMyApprovalTasks()
+  if (key === 'admin' && workspace.hasPermission('audit.view')) await workspace.loadAuditEntries()
 }
 
 async function openMaterialApprovals() {
@@ -814,7 +802,6 @@ async function openMaterialApprovals() {
   }
   materialRequestedTab.value = 'code-approvals'
   activeView.value = 'materials'
-  rememberNavigation('materials')
 }
 
 async function openManagedProject(projectId: string, requestedTab?: ProjectTab, planView?: 'single') {
@@ -825,15 +812,14 @@ async function openManagedProject(projectId: string, requestedTab?: ProjectTab, 
   }
   const revision = ++navigationRevision
   try {
+    const previousReviews = workspace.drawingReviews.value
     await workspace.selectProject(projectId, requestedTab ?? readRememberedProjectTab(projectId))
     if (revision !== navigationRevision) return false
     if (!workspace.ready.value || workspace.project.value.id !== projectId) {
       throw new Error(workspace.loadError.value || '项目数据未能加载，请重试')
     }
     activeView.value = 'workspace'
-    rememberNavigation('project-center')
-    await openProjectTab(requestedTab ?? readRememberedProjectTab(projectId), planView)
-    return true
+    return await openProjectTab(requestedTab ?? readRememberedProjectTab(projectId), planView, false, previousReviews) === true
   } catch (error) {
     if (revision !== navigationRevision) return false
     ElMessage.error(error instanceof Error ? error.message : '项目加载失败')
@@ -986,24 +972,33 @@ async function openProgramTemplate(templateId: string) {
   }
   requestedProgramTemplateId.value = templateId
   activeView.value = 'program-templates'
-  rememberNavigation('program-templates')
 }
 
-type ProjectNavigationRequest = { projectId: string; tab: ProjectTab }
-const supportedProjectTabs: ProjectTab[] = ['overview', 'information', 'project-plan', 'opl', 'summary', 'budget', 'files', 'validation-plan', 'documents', 'bom', 'release', 'procurement', 'records']
+type VersionComparisonRequest = { documentId: string; leftVersionId?: string; rightVersionId?: string }
+type ProjectNavigationRequest = { projectId: string; tab: ProjectTab } | VersionComparisonRequest
+const supportedProjectTabs: ProjectTab[] = ['overview', 'information', 'project-plan', 'opl', 'summary', 'budget', 'files', 'validation-plan', 'documents', 'bom', 'release', 'procurement', 'gallery', 'records']
 let pendingProjectNavigation: ProjectNavigationRequest | null = null
 let projectNavigationInProgress = false
-let initialPageRestored = false
+const startupNavigation = window.performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined
+const legacyStartupNavigation = startupNavigation ? undefined : window.performance.navigation
+let restoreRememberedView = startupNavigation
+  ? startupNavigation.type === 'reload' || startupNavigation.type === 'back_forward'
+  : !!legacyStartupNavigation && (legacyStartupNavigation.type === legacyStartupNavigation.TYPE_RELOAD
+    || legacyStartupNavigation.type === legacyStartupNavigation.TYPE_BACK_FORWARD)
+let initializedNavigationContext = ''
 let navigationRevision = 0
 let projectSwitchPromise: Promise<boolean> | null = null
 
+function initializeWindowNavigation() {
+  initializedNavigationContext = navigationContextKey.value
+  restoreRememberedView = true
+}
+
 async function openProjectCenter() {
   if (!canNavigate('project-center')) { await handleNavigation('tasks'); return }
-  if (projectCenterOpening.value) return
-  rememberNavigation('project-center')
+  if (activeView.value === 'project-center' && projectCenterOpening.value) return
   if (!workspace.ready.value) {
     activeView.value = 'project-center'
-    initialPageRestored = false
     return
   }
   if (workspace.project.value.id) {
@@ -1011,6 +1006,7 @@ async function openProjectCenter() {
     return
   }
 
+  const opening = ++projectCenterOpenSequence
   projectCenterOpening.value = true
   activeView.value = 'project-center'
   try {
@@ -1027,7 +1023,7 @@ async function openProjectCenter() {
     ].some(value => value?.trim().toLocaleLowerCase() === username)
     const byRecency = (left: (typeof workspace.projects.value)[number], right: (typeof workspace.projects.value)[number]) =>
       (right.signedDate ?? '').localeCompare(left.signedDate ?? '')
-      || right.code.localeCompare(left.code, 'zh-CN', { numeric: true, sensitivity: 'base' })
+      || compareProjectsDescending(left, right)
     const target = workspace.projects.value.find(project => project.id === remembered?.projectId)
       ?? [...workspace.projects.value].filter(isResponsible).sort(byRecency)[0]
       ?? [...workspace.projects.value].sort(byRecency)[0]
@@ -1036,22 +1032,10 @@ async function openProjectCenter() {
       return
     }
     const opened = await openManagedProject(target.id, target.id === remembered?.projectId ? remembered.tab : 'overview')
-    if (!opened && activeView.value === 'project-center') activeView.value = 'projects'
+    if (!opened && opening === projectCenterOpenSequence && activeView.value === 'project-center') activeView.value = 'projects'
   } finally {
-    projectCenterOpening.value = false
+    if (opening === projectCenterOpenSequence) projectCenterOpening.value = false
   }
-}
-
-async function restoreLastPage() {
-  if (initialPageRestored
-    || pendingProjectNavigation
-    || projectNavigationInProgress
-    || !workspace.authenticated.value
-    || !workspace.ready.value) return
-  initialPageRestored = true
-  const remembered = readRememberedNavigation()
-  if (remembered) await handleNavigation(remembered)
-  else await openProjectCenter()
 }
 
 async function applyPendingProjectNavigation() {
@@ -1060,15 +1044,37 @@ async function applyPendingProjectNavigation() {
     || !workspace.authenticated.value
     || !workspace.ready.value) return
 
+  initializeWindowNavigation()
   const request = pendingProjectNavigation
   pendingProjectNavigation = null
   projectNavigationInProgress = true
-  initialPageRestored = true
   try {
-    await openManagedProject(request.projectId, request.tab)
+    if ('documentId' in request) await openRequestedVersionComparison(request)
+    else await openManagedProject(request.projectId, request.tab)
   } finally {
     projectNavigationInProgress = false
     if (pendingProjectNavigation) void applyPendingProjectNavigation()
+  }
+}
+
+async function openRequestedVersionComparison(request: VersionComparisonRequest) {
+  const context = navigationContextKey.value
+  const revision = navigationRevision
+  try {
+    const documentId = encodeURIComponent(request.documentId)
+    const document = await requestJson<{ id: string; projectId: string }>(
+      `/api/documents/${documentId}`, {}, workspace.getAccessToken())
+    if (!workspace.authenticated.value || navigationContextKey.value !== context || navigationRevision !== revision || pendingProjectNavigation) return
+    if (!document?.projectId || document.id?.toLowerCase() !== request.documentId.toLowerCase())
+      throw new Error('图档归属或编号无法确认。')
+    if (!await openManagedProject(document.projectId, 'documents') || projectTab.value !== 'documents') return
+    if (!workspace.authenticated.value || navigationContextKey.value !== context || pendingProjectNavigation) return
+    if (!workspace.selectDocument(document.id)) throw new Error('该图档不在当前项目的可查看图档中。')
+    await workspace.openVersionDrawer(request.leftVersionId, request.rightVersionId)
+  } catch (error) {
+    if (!workspace.authenticated.value || navigationContextKey.value !== context) return
+    console.error('桌面请求的图档版本对比读取失败', error)
+    ElMessage.error('无法打开此图档的版本对比，请检查图档是否存在及当前账号的查看权限。')
   }
 }
 
@@ -1080,32 +1086,58 @@ function handleProjectNavigation(event: Event) {
   void applyPendingProjectNavigation()
 }
 
+function handleVersionComparisonNavigation(event: Event) {
+  const detail = (event as CustomEvent<VersionComparisonRequest | undefined>).detail
+  if (!detail || typeof detail.documentId !== 'string' || !detail.documentId.trim()) return
+  workspace.closeVersionComparison()
+  pendingProjectNavigation = { documentId: detail.documentId.trim(), leftVersionId: detail.leftVersionId, rightVersionId: detail.rightVersionId }
+  void applyPendingProjectNavigation()
+}
+
 watch([workspace.authenticated, workspace.ready, navigationContextKey], ([authenticated, ready, context], previous) => {
-  if (previous && previous[2] !== context) initialPageRestored = false
   if (!authenticated) {
-    initialPageRestored = false
-    activeView.value = 'project-center'
+    initializedNavigationContext = ''
+    activeView.value = defaultView
     projectTab.value = 'overview'
     return
   }
-  if (!ready) {
-    const remembered = readRememberedNavigation()
-    if (!initialPageRestored && !validReleaseLink && !pendingProjectNavigation && remembered && independentViews.has(remembered)) void handleNavigation(remembered)
-    return
+  if (previous?.[0] && previous[2] !== context) {
+    navigationRevision += 1
+    activeView.value = defaultView
   }
+  if (initializedNavigationContext !== context
+    && !(validReleaseLink && !releaseLinkOpened)
+    && !pendingProjectNavigation && !projectNavigationInProgress) {
+    const remembered = restoreRememberedView ? readWindowNavigation() : null
+    if (ready || remembered && independentViews.has(remembered)) {
+      initializeWindowNavigation()
+      if (remembered && remembered !== defaultView) {
+        void handleNavigation(remembered)
+        return
+      }
+      activeView.value = defaultView
+      rememberWindowNavigation(defaultView)
+    }
+  }
+  if (!ready) return
   void (async () => {
     if (validReleaseLink && !releaseLinkOpened) {
       releaseLinkOpened = true
-      initialPageRestored = true
+      initializeWindowNavigation()
       await openReleasePackage(releaseLinkProject, releaseLinkPackage)
       return
     }
+    if (projectNavigationInProgress) return
     await applyPendingProjectNavigation()
-    await restoreLastPage()
+    if (activeView.value === 'project-center') await openProjectCenter()
   })()
 }, { immediate: true })
 
-watch([workspace.currentPermissions, canManageSystem, activeView, workspace.ready, workspace.loading], () => {
+watch(activeView, view => {
+  if (workspace.authenticated.value && initializedNavigationContext === navigationContextKey.value) rememberWindowNavigation(view)
+})
+
+watch([workspace.currentPermissions, currentProjectCenterPermissions, canManageSystem, activeView, workspace.ready, workspace.loading], () => {
   if (!workspace.authenticated.value) return
   for (const view of visitedViews.value) if (!canNavigate(view)) visitedViews.value.delete(view)
   if (activeView.value === 'workspace' && !canViewTab(projectTab.value)) visitedViews.value.delete('workspace')
@@ -1136,11 +1168,13 @@ watch([() => workspace.project.value.id, () => workspace.root.value], () => requ
 onMounted(() => {
   window.addEventListener('pdm-refresh-current-bom', refreshCurrentBom)
   window.addEventListener('pdm-open-project', handleProjectNavigation)
+  window.addEventListener('pdm-open-version-compare', handleVersionComparisonNavigation)
   window.addEventListener('pdm-workspace-local-state', handleWorkspaceLocalState)
   window.addEventListener('pdm-solidworks-status', handleWorkspaceSolidWorksStatus)
-  window.addEventListener('pdm-client-version', handleClientVersion)
+  window.addEventListener(clientVersionEvent, handleClientVersion)
+  window.addEventListener(legacyClientVersionEvent, handleClientVersion)
   window.chrome?.webview?.addEventListener('message', handleReviewOverlayAction)
-  if (desktopAvailable) postDesktopMessage('client-version-request')
+  if (desktopAvailable) postDesktopMessage('client-version-request', clientVersionEvent)
   if (desktopAvailable) {
     void refreshWorkspaceEditLock()
     workspaceEditLockTimer = window.setInterval(refreshWorkspaceEditLock, 15_000)
@@ -1150,9 +1184,11 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('pdm-refresh-current-bom', refreshCurrentBom)
   window.removeEventListener('pdm-open-project', handleProjectNavigation)
+  window.removeEventListener('pdm-open-version-compare', handleVersionComparisonNavigation)
   window.removeEventListener('pdm-workspace-local-state', handleWorkspaceLocalState)
   window.removeEventListener('pdm-solidworks-status', handleWorkspaceSolidWorksStatus)
-  window.removeEventListener('pdm-client-version', handleClientVersion)
+  window.removeEventListener(clientVersionEvent, handleClientVersion)
+  window.removeEventListener(legacyClientVersionEvent, handleClientVersion)
   window.chrome?.webview?.removeEventListener?.('message', handleReviewOverlayAction)
   window.clearInterval(workspaceEditLockTimer)
   workspaceEditLockRequest?.abort()
@@ -1208,7 +1244,7 @@ function bomChangeKind(kind: string | number) {
 }
 
 async function restoreSelectedVersion() {
-  if (!workspace.leftVersionId.value) return
+  if (!canRestoreDocumentVersion.value || !workspace.leftVersionId.value) return
   try {
     await workspace.restoreVersion(workspace.leftVersionId.value, restoreNote.value)
     ElMessage.success('已从历史版本创建新的工作版本，当前文件未被覆盖')
@@ -1477,6 +1513,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         </AppHeader>
         <el-drawer v-model="messageDrawerOpen" class="pdm-message-drawer" title="消息" size="920px" append-to-body>
           <MyTasks
+            :display-modes="false"
             :tasks="workspace.myApprovalTasks.value"
             :notifications="workspace.notifications.value"
             :material-code-tasks="materialApprovalNotices"
@@ -1579,10 +1616,19 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         <ProjectWorkbench
           :active="activeView === 'project-workbench'"
           :organization-units="workspace.organizationDirectory.value.units"
+          :organization-directory="workspace.organizationDirectory.value"
+          :can-view-all-workbench="workspace.hasPermission('workbench.all')"
           :users="workspace.users.value"
+          :projects="workspace.projects.value"
           :token="workspace.getAccessToken()"
           :current-username="workspace.currentUsername.value"
           :company-id="workspace.activeCompanyId.value"
+          :can-use-manager-view="workspace.hasPermission('workbench.view.manager')"
+          :prefer-managed-projects="workspace.hasRole('ProjectManager')"
+          :show-company-review-entry="canOpenCompanyReview"
+          :company-review-revision="qualityThemeRevision"
+          @open-release="openReleasePackage"
+          @open-company-review="openCompanyReview"
           @open="(projectId, tab, taskId) => { requestedPlanTaskId = taskId; tab === 'quality-records' ? openValidationPlan(projectId, true, 'customer') : tab === 'validation-plan' ? openValidationPlan(projectId, true) : openManagedProject(projectId, tab) }"
         />
         </div>
@@ -1591,6 +1637,11 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         </div>
         <div v-if="activeView === 'purchase-analysis' && canNavigate('purchase-analysis')" class="pdm-navigation-page" data-navigation-page="purchase-analysis">
           <PurchaseAnalysis :key="navigationContextKey" :token="workspace.getAccessToken()" />
+        </div>
+        <div v-if="visitedViews.has('design-tools') && canNavigate('design-tools')" v-show="activeView === 'design-tools'" class="pdm-navigation-page" data-navigation-page="design-tools">
+          <DesignTools :key="navigationContextKey" :scope="navigationContextKey" :token="workspace.getAccessToken()" :author="workspace.currentUser.value"
+            :active="activeView === 'design-tools'"
+            :company-name="companyName" :projects="workspace.projects.value" :customers="workspace.customers.value" />
         </div>
         <div v-if="activeView === 'quality-review' && canNavigate('quality-review')" class="pdm-navigation-page" data-navigation-page="quality-review">
           <QualityReviewWorkbench :show-company-review-entry="canOpenCompanyReview" :company-review-revision="qualityThemeRevision" @open-company-review="openCompanyReview" :key="navigationContextKey" :token="workspace.getAccessToken()" :company-id="workspace.activeCompanyId.value" @open-issue="openQualityIssue" @updated="workspace.refreshApprovalInbox()" />
@@ -1602,10 +1653,11 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         <ProductionWorkbench :active="activeView === 'production-drawings'" :token="workspace.getAccessToken()" :username="workspace.currentUsername.value" :permissions="workspace.currentPermissions.value" />
         </div>
         <div v-if="visitedViews.has('work-hours')" v-show="activeView === 'work-hours'" class="pdm-navigation-page" data-navigation-page="work-hours">
-          <WorkHoursManager :token="workspace.getAccessToken()" :company-id="workspace.activeCompanyId.value" :active="activeView === 'work-hours'" @changed="workHoursReminder.refresh" />
+          <WorkHoursManager :token="workspace.getAccessToken()" :company-id="workspace.activeCompanyId.value" :active="activeView === 'work-hours'" :settings-revision="workHoursSettingsRevision" :can-view-report="workspace.hasPermission('work-hours.report.view')" @changed="workHoursReminder.refresh" />
         </div>
         <div v-if="visitedViews.has('tasks')" v-show="activeView === 'tasks'" class="pdm-navigation-page" data-navigation-page="tasks">
-        <MyTasks  :tasks="workspace.myApprovalTasks.value" :notifications="workspace.notifications.value" :material-code-tasks="materialApprovalNotices" :program-template-tasks="workspace.programTemplateTasks.value" :locks="workspace.editLocks.value" :password-reset-tasks="workspace.passwordResetTasks.value" :pending="workspace.operationPending.value" :on-request-release="workspace.requestEditLockRelease" :on-force-release="workspace.forceReleaseEditLock" :on-emergency-release="workspace.emergencyReleaseEditLock" :on-reset-password="workspace.resetRequestedPassword" :on-mark-all-notifications-read="workspace.markAllNotificationsRead" @refresh="runOperation(workspace.loadMyApprovalTasks, '待办任务已刷新')" @open="openReleasePackage" @open-validation-plan="openValidationPlan" @open-notification="openNotification" @open-material-approvals="openMaterialApprovals" @open-program-template="openProgramTemplate" />
+        <MyTasks :show-system-messages-in-type="workspace.hasPermission('settings.organization.manage')"
+          :tasks="workspace.myApprovalTasks.value" :notifications="workspace.notifications.value" :material-code-tasks="materialApprovalNotices" :program-template-tasks="workspace.programTemplateTasks.value" :locks="workspace.editLocks.value" :password-reset-tasks="workspace.passwordResetTasks.value" :pending="workspace.operationPending.value" :on-request-release="workspace.requestEditLockRelease" :on-force-release="workspace.forceReleaseEditLock" :on-emergency-release="workspace.emergencyReleaseEditLock" :on-reset-password="workspace.resetRequestedPassword" :on-mark-all-notifications-read="workspace.markAllNotificationsRead" @refresh="runOperation(workspace.loadMyApprovalTasks, '待办任务已刷新')" @open="openReleasePackage" @open-validation-plan="openValidationPlan" @open-notification="openNotification" @open-material-approvals="openMaterialApprovals" @open-program-template="openProgramTemplate" />
         </div>
         <div v-if="visitedViews.has('program-templates')" v-show="activeView === 'program-templates'" class="pdm-navigation-page" data-navigation-page="program-templates">
         <ProgramTemplateLibrary
@@ -1618,6 +1670,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         </div>
         <div v-if="visitedViews.has('materials')" v-show="activeView === 'materials'" class="pdm-navigation-page" data-navigation-page="materials">
         <MaterialManagement
+          :can-manage-validation="workspace.hasPermission('material.validation-links.manage') && workspace.hasPermission('material.view')"
           :can-receive-notices="workspace.canReceiveMaterialNotifications.value"
           :token="workspace.getAccessToken()"
           :can-edit="workspace.hasPermission('material.manage')"
@@ -1641,6 +1694,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         </div>
         <div v-if="visitedViews.has('standard-library')" v-show="activeView === 'standard-library'" class="pdm-navigation-page" data-navigation-page="standard-library">
         <StandardLibrary
+          :can-manage-validation="workspace.hasPermission('material.validation-links.manage') && workspace.hasPermission('material.view')"
           :token="workspace.getAccessToken()"
           :active="activeView === 'standard-library'"
           :can-manage="workspace.hasPermission('standard-library.manage')"
@@ -1648,7 +1702,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         />
         </div>
         <div v-if="visitedViews.has('stocked-materials')" v-show="activeView === 'stocked-materials'" class="pdm-navigation-page" data-navigation-page="stocked-materials">
-          <StockedMaterials :key="workspace.activeCompanyId.value" :token="workspace.getAccessToken()" :active="activeView === 'stocked-materials'" :can-manage="workspace.hasPermission('stock.manage')" />
+          <StockedMaterials :key="workspace.activeCompanyId.value" :token="workspace.getAccessToken()" :active="activeView === 'stocked-materials'" :can-manage="workspace.hasPermission('stock.manage')" :include-inactive-categories="workspace.hasPermission('standard-library.manage')" />
         </div>
         <div v-if="visitedViews.has('standard-structure')" v-show="activeView === 'standard-structure'" data-navigation-page="standard-structure" class="pdm-navigation-page">
           <StandardStructureLibrary :token="workspace.getAccessToken()" :projects="workspace.projects.value" :can-reference="workspace.hasPermission('bom.mechanical.edit')" :active="activeView === 'standard-structure'" />
@@ -1657,6 +1711,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         <div v-if="adminSettingsPending" role="status">正在读取系统设置…</div>
         <div v-else-if="adminSettingsError" role="alert">{{ adminSettingsError }} <button type="button" @click="loadAdminSettings">重试</button></div>
         <SystemManagement v-if="adminSettingsReady" v-show="!adminSettingsPending && !adminSettingsError"
+          ref="systemManagement"
           :active="activeView === 'admin'"
           :token="workspace.getAccessToken()"
           :customers="workspace.customers.value"
@@ -1667,6 +1722,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
           :organization-directory="workspace.organizationDirectory.value"
           :role-permission-directory="workspace.rolePermissionDirectory.value"
           :active-organization-id="systemOrganizationId"
+          :company-id="workspace.activeCompanyId.value"
           :permissions="workspace.currentPermissions.value"
           :current-username="workspace.currentUsername.value"
           :project-id="workspace.project.value.id"
@@ -1683,6 +1739,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
           :on-update-counters="workspace.updateOrganizationCounters"
           :on-save-organization="workspace.saveProjectOrganization"
           :on-save-unit="workspace.saveOrganizationUnit"
+          :on-delete-unit="workspace.deleteOrganizationUnit"
           :on-update-memberships="workspace.updateOrganizationMemberships"
           :on-update-managers="workspace.updateOrganizationUnitManagers"
           :on-save-user="workspace.saveUser"
@@ -1694,6 +1751,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
           :on-create-role="workspace.createRole"
           :on-delete-role="workspace.deleteRole"
           @update-active-organization-id="setSystemOrganizationId"
+          @work-hours-settings-changed="workHoursSettingsRevision++; workHoursReminder.refresh()"
           @refresh-audit="runOperation(workspace.loadAuditEntries, '全局审计已刷新')"
         >
           <template #version>
@@ -1711,17 +1769,17 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         </SystemManagement>
         </div>
         <section v-if="visitedViews.has('workspace')" v-show="activeView === 'workspace'" data-navigation-page="workspace" class="pdm-project-workspace">
-          <ProjectWorkspaceHeader :active="activeView === 'workspace'" :key="projectTabRefreshVersion" :project="workspace.project.value" :projects="workspace.projects.value" :active-tab="projectTab" :can-view-summary="canViewTab('summary')"
+          <ProjectWorkspaceHeader :active="activeView === 'workspace'" :reading-active-tab="workspace.loading.value || projectTabPending" :key="projectTabRefreshVersion" :project="workspace.project.value" :projects="workspace.projects.value" :active-tab="projectTab" :can-view-summary="canViewTab('summary')"
             :project-types="workspace.projectNumberingOptions.value.projectTypes" :customers="workspace.customers.value"
             :organization-units="workspace.organizationDirectory.value.units" :company-id="workspace.activeCompanyId.value"
-            :release-packages="workspace.releasePackages.value" :release-preview-issues="releasePreviewIssues" :active-project-document-status="activeProjectDocumentStatus" :active-document-counts="workspace.isProjectTabLoaded('documents') ? workspace.documentFilterCounts.value : undefined" :current-username="workspace.currentUsername.value" :switching-project-id="switchingProjectId" :token="workspace.getAccessToken()" :can-copy-content="workspace.hasPermission('project.create')" :can-reset-content="workspace.hasPermission('project.content.reset')" :pending="workspace.operationPending.value" :on-preview-project-copy="workspace.previewProjectCopy" :on-copy-project-content="workspace.copyProjectContent" :on-content-reset-complete="() => workspace.reload(workspace.project.value!.id)" @back="openProjectList" @switch="switchProject" @tab="openProjectTabFromHeader">
+            :release-packages="workspace.releasePackages.value" :release-preview-issues="releasePreviewIssues" :active-project-document-status="activeProjectDocumentStatus" :active-document-counts="workspace.isProjectTabLoaded('documents') ? workspace.documentFilterCounts.value : undefined" :current-username="workspace.currentUsername.value" :switching-project-id="switchingProjectId" :token="workspace.getAccessToken()" :can-copy-content="workspace.hasPermission('project.create')" :can-reset-content="canResetProjectContent" :pending="workspace.operationPending.value" :on-preview-project-copy="workspace.previewProjectCopy" :on-copy-project-content="workspace.copyProjectContent" :on-content-reset-complete="() => workspace.reload(workspace.project.value!.id)" @back="openProjectList" @switch="switchProject" @tab="openProjectTabFromHeader">
             <section v-if="workspace.moduleErrors.value.some(error => projectTab === 'overview' || error.tab === projectTab || (projectTab === 'release' && error.tab === 'bom') || (projectTab === 'bom' && error.tab === 'release') || (projectTab === 'files' && error.tab === 'documents'))" class="pdm-panel pdm-module-error" role="alert">
               <strong>项目模块读取失败</strong>
               <span v-for="error in workspace.moduleErrors.value.filter(error => projectTab === 'overview' || error.tab === projectTab || (projectTab === 'release' && error.tab === 'bom') || (projectTab === 'bom' && error.tab === 'release') || (projectTab === 'files' && error.tab === 'documents'))" :key="error.module">{{ error.module }}：{{ error.message }}</span>
               <button type="button" @click="workspace.reload(workspace.project.value.id)">重试读取</button>
             </section>
             <div v-if="canViewTab(projectTab)" class="pdm-project-tab-content">
-            <SquareLoader v-if="projectTabPending" :overlay="projectTab !== 'overview'" show-label label="正在读取页面资料…" />
+            <SquareLoader v-if="projectTabPending" overlay show-label label="正在读取页面资料…" />
             <BomManager @release-review-documents="openDocumentReleaseReview" :can-add-spare-parts="workspace.hasPermission('spare-parts.maintain')" :active="activeView === 'workspace' && (projectTab === 'bom' || projectTab === 'release')" @release-preview-attention="(projectId, hasIssue) => { releasePreviewIssues[projectId] = hasIssue }" @release-confirmation="workspace.confirmBomRelease" :drawing-reviews="workspace.drawingReviews.value" :drawing-review-candidates="workspace.drawingReviewCandidates.value" :requested-bom-kind="requestedBomKind" @open-bom="openHierarchyBom" @kind-change="handleBomKindChange" @bom-request-handled="requestedBomKind = undefined" v-if="mountedBomProjectId === workspace.project.value.id && !workspace.moduleErrors.value.some(error => error.tab === 'bom' || ((projectTab === 'release' || projectTab === 'bom') && error.tab === 'release'))" v-show="projectTab === 'bom' || projectTab === 'release'" :source-data="workspace.bomSourceData.value" :source-data-loaded="workspace.bomSourceDataLoaded.value" :standard="workspace.standardBom.value" :non-standard="workspace.nonStandardBom.value" :unclassified="workspace.unclassifiedBom.value" :electrical="workspace.electricalBom.value" :reference-root="workspace.root.value" :documents="workspace.managedDocuments.value" :document-relations="workspace.documentRelations.value" :validation-rules="workspace.systemSettings.value.validationRules" :release-change-reason-types="workspace.systemSettings.value.releaseChangeReasonTypes" :change-reason-labels="workspace.systemSettings.value.releaseChangeReasonLabels" :formal-supplement-policies="workspace.systemSettings.value.formalSupplementPolicies" :declarations="workspace.bomEmptyDeclarations.value" :versions="workspace.bomVersions.value" :baselines="workspace.bomBaselines.value" :release-packages="workspace.releasePackages.value" :username="workspace.currentUsername.value" :upload-progress="workspace.uploadProgress.value" :operation-error="workspace.operationError.value" :can-manage-release="workspace.project.value.effectiveProjectPermissions?.includes('release.manage') === true" :can-manage-mechanical-release="workspace.project.value.effectiveProjectPermissions?.includes('release.manage') === true && workspace.project.value.effectiveProjectPermissions?.includes('release.mechanical') === true" :can-decide-approval="workspace.hasPermission('approval.decide')" :can-emergency-decide="workspace.hasPermission('approval.emergency-substitute')" :requested-release-package-id="requestedReleasePackageId" :pending="workspace.operationPending.value" :editable="bomEditable" :token="workspace.getAccessToken()" :project-id="workspace.project.value.id" :project="workspace.project.value" :projects="workspace.projects.value" :preview-reconciliation="workspace.previewBomFromDrawings" @dirty-change="bomHasUnsavedChanges = $event" @save-multiplier="(kind, multiplier, expected) => runOperation(() => workspace.updateBomMultiplier(kind, multiplier, expected), 'BOM整套倍率已保存；发布将使用该倍率')" @save="(kind, items) => runOperation(() => workspace.saveBomItems(kind, items), 'BOM已保存；CAD来源物料的变更已进入SolidWorks待写回队列')" @import="(kind, file) => runOperation(() => workspace.importBomFile(kind, file), 'BOM已导入并保存')" @export="(kind, mode) => runOperation(() => workspace.exportBomFile(kind, mode), 'BOM已导出')" @export-wear-parts="mode => runOperation(() => workspace.exportWearPartBomFile(mode), '易损件BOM已导出')" @resolve="(itemId, action, targetKind) => runOperation(() => workspace.resolveBomItem(itemId, action, targetKind), '待处理项已更新，保存BOM后再写回SolidWorks')" @batch-retain="itemIds => runOperation(() => workspace.retainBomItems(itemIds), '所选待处理BOM项已确认保留')" @batch-update="(input) => runOperation(() => workspace.batchUpdateBomItems(input), 'BOM属性已更新，保存BOM后再写回SolidWorks')" @batch-delete="(itemIds, reason) => runOperation(() => workspace.batchDeleteBomItems(itemIds, reason), '所选BOM物料已移入回收站')" @batch-restore="(itemIds, mode) => runOperation(() => workspace.batchRestoreBomItems(itemIds, mode), mode === 'AsManual' ? '所选物料已转为人工物料并恢复' : '所选BOM物料已恢复')" @batch-permanently-delete-manual="itemIds => runOperation(() => workspace.permanentlyDeleteManualBomItems(itemIds), '所选人工来源BOM物料已彻底删除')" @release-exclusion="(itemIds, excluded, reason) => runOperation(() => workspace.setBomReleaseExclusion(itemIds, excluded, reason), excluded ? '所选物料已设为不发布' : '所选物料已恢复发布')" @restore-source="(itemIds) => runOperation(() => workspace.restoreBomItemsFromSource(itemIds), '所选BOM属性已恢复为最新图档源数据；分类与排序保持不变')" @release-create="(input) => runOperation(() => workspace.createPackage(input), '发布草稿已创建，范围与审批模板已固化')" @release-update-draft="(releasePackageId, input) => runOperation(() => workspace.updatePackageDraft(releasePackageId, input), '发布草稿已更新')" @release-delete-draft="releasePackageId => runOperation(() => workspace.deletePackageDraft(releasePackageId), '发布草稿已删除')" @release-upload="(releasePackageId, file) => runOperation(() => workspace.uploadPackageFile(releasePackageId, file), '发包文件已上传并通过SHA-256校验')" @release-submit="releasePackageId => submitReleasePackage(releasePackageId)" @release-withdraw="withdrawCurrentPackage" @release-retry-u9="releasePackageId => runOperation(() => workspace.retryLongLeadU9(releasePackageId), 'BOM料号申请已补建，正式料号齐全后将自动续传U9C')" @release-retry-preview="releasePackageId => runOperation(() => workspace.retryReleasePreview(releasePackageId), '转图已重新排队，完成后会在站内消息里反馈结果')" @release-decide="(taskId, decision, comment, note) => runOperation(() => workspace.decideApprovalTask(taskId, decision, comment, note), decision === 'Approved' ? '审批已流转' : '发布包已退回')" @release-transfer="(taskId, targetUsername, comment) => runOperation(() => workspace.transferApprovalTask(taskId, targetUsername, comment), '审批已转交')" @release-emergency-decide="(taskId, decision, reason) => runOperation(() => workspace.emergencyDecideApprovalTask(taskId, decision, reason), decision === 'Approved' ? '当前节点已紧急代批并继续流转' : '当前节点已紧急代退回')" @release-request-handled="requestedReleasePackageId = ''" @material-code-changed="workspace.reload(workspace.project.value.id)" />
             <WorkbenchHome
               :active="activeView === 'workspace' && projectTab === 'overview'"
@@ -1753,15 +1811,21 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
               @bom="openOverviewBom"
               @opl="openProjectTab('opl')"
               @project-plan="taskId => { requestedPlanTaskId = taskId; openProjectTab('project-plan') }"
-              @open-portfolio-plan="projectId => { requestedPlanTaskId = undefined; openManagedProject(projectId, 'project-plan', 'single') }"
               @validation-plan="openProjectTab('validation-plan')"
               @release="openProjectTab('release')"
             />
-            <ProjectFileLibrary :requested-archive="requestedFormArchive" @archive-located="requestedFormArchive = undefined" :form-permissions="bonusProjectPermissions ?? []" v-if="projectTab === 'files' && !workspace.moduleErrors.value.some(error => error.tab === 'files' || error.module === '图档工作区')" :project-id="workspace.project.value.id" :token="workspace.getAccessToken()" :folders="workspace.projectFolders.value" :documents="workspace.managedDocuments.value" :users="workspace.users.value" :roles="workspace.rolePermissionDirectory.value.roles" :administrator="workspace.hasPermission('settings.folder.manage')" :can-recycle-documents="workspace.hasPermission('document.recycle')" :pending="workspace.operationPending.value" :on-update-permissions="workspace.updateProjectFolderPermissions" :on-reload="() => workspace.reload(workspace.project.value.id)" />
+            <ProjectFileLibrary :company-id="workspace.activeCompanyId.value" :requested-archive="requestedFormArchive" @archive-located="requestedFormArchive = undefined" :requested-folder="requestedGalleryFolder" @folder-located="requestedGalleryFolder = undefined" :form-permissions="bonusProjectPermissions ?? []" v-if="projectTab === 'files' && !workspace.moduleErrors.value.some(error => error.tab === 'files' || error.module === '图档工作区')" :project-id="workspace.project.value.id" :project-permissions="workspace.project.value.permissionSchemaVersion === 2 ? workspace.project.value.effectiveProjectPermissions ?? [] : undefined" :token="workspace.getAccessToken()" :folders="workspace.projectFolders.value" :documents="workspace.managedDocuments.value" :users="workspace.users.value" :roles="workspace.rolePermissionDirectory.value.roles" :administrator="workspace.hasPermission('settings.folder.manage')" :can-recycle-documents="workspace.hasPermission('document.recycle')" :pending="workspace.operationPending.value" :on-update-permissions="workspace.updateProjectFolderPermissions" :on-reload="() => workspace.reload(workspace.project.value.id)" />
             <ProjectBudgetManager v-else-if="projectTab === 'budget'" :project="workspace.project.value" :bonus-permissions="bonusProjectPermissions" :token="workspace.getAccessToken()" />
             <ProjectRetrospective v-else-if="projectTab === 'summary' && retrospectiveProject" :key="retrospectiveProject.id" :project-id="retrospectiveProject.id" :project-code="retrospectiveProject.code" :token="workspace.getAccessToken()" @updated="workspace.refreshApprovalInbox()" />
-            <ProjectOplManager :show-company-review-entry="canOpenCompanyReview" :company-review-revision="qualityThemeRevision" @open-company-review="openCompanyReview" v-else-if="projectTab === 'opl'" :key="workspace.project.value.id" :project="workspace.project.value" :token="workspace.getAccessToken()" :requested-issue-id="requestedOplIssueId" @issue-request-handled="requestedOplIssueId = undefined" @saved="workspace.refreshApprovalInbox()" @open-release="openReleasePackage" />
-            <ProjectInformation :customers="workspace.customers.value" :administrator="workspace.hasPermission('settings.storage.manage')" ref="informationPanel" v-if="mountedInformationProjectId === workspace.project.value.id" v-show="projectTab === 'information'" :project="workspace.project.value" :projects="workspace.projects.value" :token="workspace.getAccessToken()" :users="workspace.users.value" :current-username="workspace.currentUsername.value" :directory="workspace.organizationDirectory.value" :on-update-main-staffing="workspace.updateMainProjectStaffing" :on-update-designers="workspace.updateChildProjectDesigners" :on-update-phase-owners="workspace.updateProjectPhaseOwners" :can-edit-application-order-date="workspace.hasPermission('project.application.approve') || workspace.hasPermission('project.edit')" :can-view-applications="workspace.hasPermission('project.application.submit') || workspace.hasPermission('project.application.approve')" @open-application="async id => { requestedApplicationId = id; await handleNavigation('project-applications') }" />
+            <ProjectOplManager :show-company-review-entry="canOpenCompanyReview" :company-review-revision="qualityThemeRevision" @open-company-review="openCompanyReview" v-else-if="projectTab === 'opl'" :key="workspace.project.value.id" :project="workspace.project.value" :projects="workspace.projects.value" :token="workspace.getAccessToken()" :requested-issue-id="requestedOplIssueId" @issue-request-handled="requestedOplIssueId = undefined" @saved="workspace.refreshApprovalInbox()" @open-release="openReleasePackage" />
+            <ProjectInformation ref="informationPanel" v-if="mountedInformationProjectId === workspace.project.value.id" v-show="projectTab === 'information'"
+              :project="workspace.project.value" :projects="workspace.projects.value" :token="workspace.getAccessToken()" :users="workspace.users.value"
+              :current-username="workspace.currentUsername.value" :directory="workspace.organizationDirectory.value" :customers="workspace.customers.value"
+              :pending="workspace.operationPending.value" :on-update-execution-unit="workspace.updateProjectExecutionUnit"
+              :on-update-main-staffing="workspace.updateMainProjectStaffing" :on-update-designers="workspace.updateChildProjectDesigners" :on-update-phase-owners="workspace.updateProjectPhaseOwners"
+              :can-edit-application-order-date="workspace.hasPermission('project.application.approve')"
+              :can-view-applications="workspace.hasPermission('project.application.submit') || workspace.hasPermission('project.application.approve')"
+              @open-application="async id => { requestedApplicationId = id; await handleNavigation('project-applications') }" />
             <ProjectPlanManager :requested-task-id="requestedPlanTaskId" :single-plan="showSingleProjectPlan" @task-request-handled="requestedPlanTaskId = undefined" v-if="projectTab === 'project-plan'" :project="workspace.project.value" :projects="workspace.projects.value" :company-name="companyName" :token="workspace.getAccessToken()" :current-username="workspace.currentUsername.value" :current-role="workspace.currentRole.value" :developer="workspace.hasRole('developer')" :can-edit="canManageProjectPlan" :can-manage-system-templates="canManageProjectPlanTemplates" @switch-project="projectId => openManagedProject(projectId, 'project-plan')" />
             <QualityManager :show-company-review-entry="canOpenCompanyReview" :company-review-revision="qualityThemeRevision" @open-company-review="openCompanyReview" @open-issue="openQualityIssue" :form-permissions="bonusProjectPermissions ?? []" @locate-archive="openFormArchive" v-if="projectTab === 'validation-plan'" :project-id="workspace.project.value.id" :project-code="workspace.project.value.code" :project-name="workspace.project.value.name" :projects="workspace.projects.value" :token="workspace.getAccessToken()" :current-username="workspace.currentUsername.value" :current-display-name="workspace.currentUser.value" :can-edit="workspace.project.value.effectiveProjectPermissions?.includes('validation-plan.edit') === true" :can-manage-catalog="workspace.hasPermission('validation-catalog.manage')" :can-decide-approval="workspace.hasPermission('approval.decide') || workspace.hasPermission('validation-plan.edit')" :requested-project-id="requestedValidationPlanProjectId" :requested-quality-acceptance="requestedQualityAcceptance" :requested-section="requestedQualitySection" @request-handled="requestedValidationPlanProjectId = ''" />
             <section v-if="mountedDocumentsProjectId === workspace.project.value.id && !workspace.moduleErrors.value.some(error => error.module === '图档工作区')" v-show="projectTab === 'documents'" class="pdm-document-workspace">
@@ -1804,7 +1868,10 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
               </ReleaseDrawingWorkspace>
             </section>
             <ProcurementTracking v-if="projectTab === 'procurement'" :project-id="workspace.project.value.id" :token="workspace.getAccessToken()" :username="workspace.currentUsername.value" />
-            <AuditLog v-else-if="projectTab === 'records'" :entries="workspace.projectAuditEntries.value" :projects="workspace.projectAuditProjects.value" :users="workspace.users.value" :project-id="workspace.project.value.id" :token="workspace.getAccessToken()" :can-add-manager-note="canAddProjectManagerNote" project-records-only hide-heading @refresh="runOperation(workspace.loadProjectAuditEntries, '项目记录已刷新')" />
+            <ProjectGallery v-if="projectTab === 'gallery' && canViewTab('gallery') && workspace.project.value.canReadContent"
+              :key="workspace.project.value.id" :project-id="workspace.project.value.id" :token="workspace.getAccessToken()"
+              :can-open-folder="canOpenGalleryFolder" @open-folder="openGalleryFolder" />
+            <AuditLog v-else-if="projectTab === 'records'" :entries="workspace.projectAuditEntries.value" :projects="workspace.projectAuditProjects.value" :users="workspace.users.value" :project-id="workspace.project.value.id" :token="workspace.getAccessToken()" :can-add-manager-note="canAddProjectManagerNote" :load-error="workspace.projectAuditError.value" project-records-only hide-heading @refresh="openProjectTab('records')" @retry="openProjectTab('records', undefined, false, undefined, 'retry')" />
             </div>
           </ProjectWorkspaceHeader>
         </section>
@@ -1814,9 +1881,9 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
     </div>
 
     <el-drawer v-if="workspace.authenticated.value" v-model="workspace.versionDrawerOpen.value" title="图档历史版本对比" size="680px">
-      <div class="pdm-version-summary">
-        <strong>{{ workspace.selectedNode.value.drawingNumber }} · {{ documentVersionSummary(workspace.selectedNode.value) }}</strong>
-        <span>{{ workspace.selectedNode.value.fileName }} · 历史版本永久不可变</span>
+      <div v-if="workspace.versionDocument.value" class="pdm-version-summary">
+        <strong>{{ workspace.versionDocument.value.drawingNumber }} · {{ documentVersionSummary(workspace.versionDocument.value) }}</strong>
+        <span>{{ workspace.versionDocument.value.fileName }} · 历史版本永久不可变</span>
       </div>
       <div v-if="workspace.versionLoading.value" class="pdm-empty-info">正在读取版本与快照差异…</div>
       <p v-else-if="workspace.versionError.value" class="pdm-empty-info">{{ workspace.versionError.value }}</p>
@@ -1833,7 +1900,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
           <section><h3>引用树差异（{{ workspace.versionComparison.value.referenceChanges.length }}）</h3><ul><li v-for="(change, index) in workspace.versionComparison.value.referenceChanges" :key="`r-${index}`">【{{ referenceChangeKind(change.kind) }}】{{ change.instancePath }}：{{ change.previousValue ?? '无' }} → {{ change.currentValue ?? '无' }}</li></ul><p v-if="!workspace.versionComparison.value.referenceChanges.length">无变化</p></section>
           <section><h3>BOM差异（{{ workspace.versionComparison.value.bomChanges.length }}）</h3><ul><li v-for="(change, index) in workspace.versionComparison.value.bomChanges" :key="`b-${index}`">【{{ bomChangeKind(change.kind) }}】{{ change.drawingNumber }} · {{ change.field }}：{{ change.previousValue ?? '无' }} → {{ change.currentValue ?? '无' }}</li></ul><p v-if="!workspace.versionComparison.value.bomChanges.length">无变化</p></section>
         </div>
-        <div v-if="canProjectOperation('write') && workspace.hasPermission('document.edit')" class="pdm-version-restore"><el-input v-model="restoreNote" maxlength="500" placeholder="填写恢复说明" /><button type="button" class="pdm-primary-action" @click="restoreSelectedVersion">以左版为基线创建新工作版</button><small>不会覆盖当前文件，也不会修改历史版本。</small></div>
+        <div v-if="canRestoreDocumentVersion" class="pdm-version-restore"><el-input v-model="restoreNote" maxlength="500" placeholder="填写恢复说明" /><button type="button" class="pdm-primary-action" @click="restoreSelectedVersion">以左版为基线创建新工作版</button><small>不会覆盖当前文件，也不会修改历史版本。</small></div>
       </template>
     </el-drawer>
 

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
@@ -91,6 +92,50 @@ public sealed class AuthorizationMigrationRegressionTests
         var read = await repository.GetAuthorizationSettingsAsync(default);
         Assert.Same(saved, read);
         Assert.DoesNotContain(read.Templates.SelectMany(t => t.Grants), g => g.Permission == "document.checkout" || g.Permission == ProjectCenterPermissions.Tab("documents"));
+    }
+
+    [Fact]
+    public async Task ProjectDingTalkBindingAdministratorDefaultsPreserveCustomScopesManagerGrantsAndRevocation()
+    {
+        const string permission = AuthorizationActions.ProjectDingTalkBindingManage;
+        var repository = new InMemoryPdmRepository(TimeProvider.System);
+        var initial = await repository.GetAuthorizationSettingsAsync(default);
+        AuthorizationTemplate Administrator(AuthorizationSettings settings) => settings.Templates.Single(role => role.RoleCode == nameof(UserRole.Administrator));
+        var manager = initial.Templates.Single(role => role.RoleCode == "ProjectManager");
+        Assert.Equal(new[] { "root-primary-manager" }, manager.Grants.Single(grant => grant.Permission == permission).Scopes);
+        Assert.Equal(new[] { "company" }, Administrator(initial).Grants.Single(grant => grant.Permission == permission).Scopes);
+        Assert.True(initial.ProjectDingTalkBindingAdministratorDefaultsApplied);
+
+        AuthorizationSettings WithAdministratorGrant(AuthorizationSettings settings, AuthorizationGrant? grant) => settings with
+        {
+            Templates = settings.Templates.Select(role => role.RoleCode == nameof(UserRole.Administrator) ? role with
+            {
+                Grants = role.Grants.Where(item => item.Permission != permission).Concat(grant is null ? [] : [grant]).ToArray()
+            } : role).ToArray()
+        };
+        var previous = WithAdministratorGrant(initial with { ProjectDingTalkBindingAdministratorDefaultsApplied = false }, null);
+        var upgraded = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(previous);
+        Assert.True(upgraded.ProjectDingTalkBindingAdministratorDefaultsApplied);
+        Assert.Same(previous.Assignments, upgraded.Assignments);
+        Assert.Equal(new[] { "company" }, Administrator(upgraded).Grants.Single(grant => grant.Permission == permission).Scopes);
+        Assert.Equal(Administrator(previous).Grants, Administrator(upgraded).Grants.Where(grant => grant.Permission != permission));
+        foreach (var unchanged in previous.Templates.Where(role => role.RoleCode != nameof(UserRole.Administrator)))
+            Assert.Same(unchanged, upgraded.Templates.Single(role => role.Key == unchanged.Key));
+
+        var custom = new AuthorizationGrant(permission, ["project-manager"]);
+        var explicitNoScope = new AuthorizationGrant(permission, []);
+        foreach (var overrideGrant in new[] { custom, explicitNoScope })
+        {
+            var explicitConfiguration = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(WithAdministratorGrant(previous, overrideGrant));
+            Assert.Same(overrideGrant, Administrator(explicitConfiguration).Grants.Single(grant => grant.Permission == permission));
+        }
+
+        var revoked = await repository.SaveAuthorizationSettingsAsync(previous, initial.Revision, default);
+        Assert.True(revoked.ProjectDingTalkBindingAdministratorDefaultsApplied);
+        var persisted = JsonSerializer.Deserialize<AuthorizationSettings>(JsonSerializer.Serialize(revoked))!;
+        var reloaded = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(persisted);
+        Assert.Same(persisted, reloaded);
+        Assert.DoesNotContain(Administrator(reloaded).Grants, grant => grant.Permission == permission);
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Upton.Pdm.Domain;
 namespace Upton.Pdm.Application;
 
@@ -7,7 +9,8 @@ public sealed record ReportDrawingChange(DateTimeOffset At, string Revision, IRe
 public sealed record ReportFinance(decimal? Settlement, decimal? Budget, decimal? Actual, decimal? Estimated, IReadOnlyList<ReportExpense> Expenses);
 public sealed record ReportExpense(string Category, decimal? Budget, decimal? Actual, decimal? Estimated);
 public sealed record ReportProjectDetail(Guid ProjectId, ReportFinance? Finance, DateTimeOffset? StageEnteredAt, IReadOnlyList<ReportDrawing>? Drawings, IReadOnlyList<string> Warnings);
-public sealed record ProjectReportingView(ProjectWorkbench Workbench, bool CanViewCompany, string ScopeLabel, IReadOnlyList<ReportProjectDetail> Details);
+public sealed record ProjectReportingView(ProjectWorkbench Workbench, bool CanViewCompany, string ScopeLabel, IReadOnlyList<ReportProjectDetail> Details,
+    DateTimeOffset? GeneratedAt = null, bool SnapshotRefreshing = false, bool SnapshotRefreshFailed = false);
 
 /// <summary>经营报表仅组合已授权数据，不改变工作台和财务业务权限。</summary>
 public sealed class ProjectReportingService(IPdmRepository repository, ProjectWorkbenchService workbench,
@@ -36,25 +39,69 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
     }
 
     public async Task<ProjectReportingView> GetAsync(string actor, UserRole role, CancellationToken ct)
+        => await GenerateAsync(await ReadScopeAsync(actor, role, ct), actor, role, ct);
+
+    public sealed record ReportScope(ProjectWorkbenchService.ReadAccess Workbench, bool CompanyAccess, string PermissionsKey)
+    {
+        public ProjectReportingView ForReader(ProjectReportingView view, string actor)
+        {
+            if (view.Workbench.Risks.Count == 0) return view;
+            var projects = Workbench.Projects.ToDictionary(p => p.Id);
+            return view with { Workbench = view.Workbench with { Risks = view.Workbench.Risks
+                .Select(risk => ProjectWorkbenchService.AuthorizeRisk(risk, projects[risk.ProjectId], actor)).ToArray() } };
+        }
+    }
+
+    public async Task<ReportScope> ReadScopeAsync(string actor, UserRole role, CancellationToken ct)
     {
         if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, ct))
             throw new UnauthorizedAccessException("当前账号无权查看项目报表。");
-        var user = await repository.FindUserAsync(actor, ct) ?? throw new UnauthorizedAccessException("登录信息无效，请重新登录。");
-        var company = TenantContext.CompanyId ?? user.CompanyId;
-        if (company is null) throw new UnauthorizedAccessException("请先选择所属公司。");
+        var company = TenantContext.CompanyId ?? (await repository.FindUserAsync(actor, ct))?.CompanyId
+            ?? throw new UnauthorizedAccessException("请先选择所属公司。");
         var directory = await repository.GetOrganizationDirectoryAsync(ct);
         var companyAccess = await repository.HasUserPermissionAsync(actor, role, AuthorizationActions.CompanyReporting, ct);
-        var allowed = AllowedUnits(directory, actor, company.Value);
-        var source = await workbench.GetAsync(null, actor, role, ct, scope: "company", summaryOnly: true);
-        var roots = source.Projects.Where(p => p.Project.ParentProjectId is null && p.Project.OrganizationId == company
-            && (companyAccess || p.Project.ExecutionUnitId is Guid unit && allowed.Contains(unit))).ToArray();
-        var rootIds = roots.Select(p => p.Project.Id).ToHashSet();
-        var items = source.Projects.Where(p => p.Project.OrganizationId == company && (rootIds.Contains(p.Project.Id)
-            || rootIds.Contains(p.Project.RootProjectId ?? p.Project.ParentProjectId ?? Guid.Empty))).ToArray();
+        var allowed = companyAccess ? [] : AllowedUnits(directory, actor, company);
+        var access = await workbench.ReadAccessAsync(actor, role, ct, directory: directory, headersOnly: true);
+        var rootIds = access.Projects.Where(p => p.ParentProjectId is null && p.OrganizationId == company
+            && (companyAccess || p.ExecutionUnitId is Guid unit && allowed.Contains(unit))).Select(p => p.Id).ToHashSet();
+        var projects = access.Projects.Where(p => p.OrganizationId == company && (rootIds.Contains(p.Id)
+            || rootIds.Contains(p.RootProjectId ?? p.ParentProjectId ?? Guid.Empty))).ToArray();
+        // Compare the live scope before every reuse. Department membership and project assignments can
+        // change without writing to the global permission configuration.
+        var signature = new
+        {
+            Company = company, CompanyAccess = companyAccess, access.Views,
+            Projects = projects.OrderBy(p => p.Id).Select(p =>
+            {
+                var grant = access.Grants[p.Id];
+                var finance = p.ParentProjectId is null && grant.Allows(PermissionCodes.ProjectBudgetView)
+                    ? ProjectFinancialAccessPolicy.Read(grant) : null;
+                return new { p.Id, p.ExecutionUnitId, p.ParentProjectId, p.RootProjectId, p.CanSubmitArchive, p.CanAssignExecutionUnit,
+                    p.CanManageMainStaffing, p.CanAssignDesigners, Effective = p.EffectiveProjectPermissions.Order(StringComparer.Ordinal),
+                    Granted = grant.Permissions.Order(StringComparer.Ordinal), Departments = finance?.Departments.Order() };
+            })
+        };
+        var key = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(signature)));
+        return new(access with { Projects = projects }, companyAccess, key);
+    }
+
+    public async Task<ProjectReportingView> GenerateAsync(ReportScope scope, string actor, UserRole role, CancellationToken ct)
+    {
+        var idsInScope = scope.Workbench.Projects.Select(p => p.Id).ToHashSet();
+        var projects = idsInScope.Count == 0 ? [] : (await repository.ListProjectsForUserAsync(actor, role, ct))
+            .Where(p => idsInScope.Contains(p.Id) && p.IsActive && p.CanReadContent).ToArray();
+        var visibleRoots = projects.Where(p => p.ParentProjectId is null).Select(p => p.Id).ToHashSet();
+        projects = projects.Where(p => visibleRoots.Contains(p.Id)
+            || visibleRoots.Contains(p.RootProjectId ?? p.ParentProjectId ?? Guid.Empty)).ToArray();
+        var source = await workbench.BuildAsync(scope.Workbench with { Projects = projects }, null, actor, role, ct, scope: "company", summaryOnly: true);
+        var items = source.Projects;
+        var roots = items.Where(p => p.Project.ParentProjectId is null).ToArray();
+        var grants = scope.Workbench.Grants;
         var ids = items.Select(p => p.Project.Id).ToHashSet();
+        var refreshFailed = items.Any(item => item.Warnings.Contains(ProjectWorkbenchService.OplCountUnavailable)) ? 1 : 0;
         IReadOnlyList<ReportDrawingVersion>? drawingHistory = null;
         try { drawingHistory = await repository.ListReportDrawingVersionsAsync(ids, ct); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { Console.Error.WriteLine($"报表图纸元数据读取失败: {ex}"); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { refreshFailed = 1; Console.Error.WriteLine($"报表图纸元数据读取失败: {ex}"); }
         var rootByProject = items.ToDictionary(item => item.Project.Id, item => item.Project.RootProjectId ?? item.Project.ParentProjectId ?? item.Project.Id);
         var drawingsByRoot = drawingHistory?.ToLookup(version => rootByProject[version.ProjectId]);
         var details = new List<ReportProjectDetail>(roots.Length);
@@ -66,15 +113,15 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
             var warnings = new List<string>(); ReportFinance? finance = null; DateTimeOffset? entered = null;
             try
             {
-                var value = await budgets.GetAsync(root.Project.Id, actor, role, ct);
+                var value = await budgets.ReadReportBudgetAsync(grants.GetValueOrDefault(root.Project.Id), ct);
                 // 部门局部成本不能伪装为整个项目的成本。
-                if (!value.IsDepartmentScoped)
+                if (value is not null)
                     finance = new(value.SettlementAmount, value.BudgetAmount, value.ActualAmount, value.EstimatedAmount,
                         value.Rows.Select(r => new ReportExpense(r.Input.Category, r.BudgetAmount, r.ActualAmount, r.EstimatedAmount)).ToArray());
                 else warnings.Add("仅有部门费用权限，未计入项目预算汇总");
             }
             catch (UnauthorizedAccessException) { warnings.Add("金额或预算无查看权限"); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { Console.Error.WriteLine($"报表预算读取失败 {root.Project.Id}: {ex}"); warnings.Add("金额或预算读取失败，请刷新重试"); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { Interlocked.Exchange(ref refreshFailed, 1); Console.Error.WriteLine($"报表预算读取失败 {root.Project.Id}: {ex}"); warnings.Add("金额或预算读取失败，请刷新重试"); }
             if (root.Plan is { ApprovalStatus: ProjectPlanApprovalStatus.Approved } plan)
             {
                 try
@@ -83,7 +130,7 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
                     foreach (var version in history) { if (version.Snapshot.CurrentStage != plan.CurrentStage) break; entered = version.CreatedAt; }
                     // 无历史不使用更新时间冒充进入阶段的时间。
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException) { Console.Error.WriteLine($"报表阶段历史读取失败: {ex}"); warnings.Add("阶段历史读取失败，请刷新重试"); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { Interlocked.Exchange(ref refreshFailed, 1); Console.Error.WriteLine($"报表阶段历史读取失败: {ex}"); warnings.Add("阶段历史读取失败，请刷新重试"); }
             }
             List<ReportDrawing>? drawings = drawingHistory is null ? null : [];
             if (drawingHistory is null) warnings.Add("正式图纸记录读取失败，请刷新重试");
@@ -99,7 +146,7 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
             }
             return new(root.Project.Id, finance, entered, drawings, warnings);
         }
-        return new(source with { Projects = items, Risks = source.Risks.Where(r => ids.Contains(r.ProjectId)).ToArray(), Scopes = companyAccess ? ["company", "division"] : ["division"] },
-            companyAccess, companyAccess ? "公司授权项目" : "所属事业部授权项目", details);
+        return new(source with { Scopes = scope.CompanyAccess ? ["company", "division"] : ["division"] },
+            scope.CompanyAccess, scope.CompanyAccess ? "公司授权项目" : "所属事业部授权项目", details, SnapshotRefreshFailed: refreshFailed != 0);
     }
 }

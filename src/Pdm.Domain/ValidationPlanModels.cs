@@ -27,7 +27,12 @@ public sealed record ValidationCheckCategory(
     DateTimeOffset CreatedAt,
     string UpdatedBy,
     DateTimeOffset UpdatedAt,
-    long RowVersion);
+    long RowVersion)
+{
+    public Guid? GroupId { get; init; }
+}
+
+public sealed record ValidationCheckGroup(Guid Id, string Name, long CategoryCount, long RowVersion);
 
 public sealed record ValidationCheckItem(
     Guid Id,
@@ -46,7 +51,10 @@ public sealed record ValidationCheckItem(
 
 public sealed record ValidationCheckCatalog(
     IReadOnlyList<ValidationCheckCategory> Categories,
-    IReadOnlyList<ValidationCheckItem> Items);
+    IReadOnlyList<ValidationCheckItem> Items)
+{
+    public IReadOnlyList<ValidationCheckGroup> Groups { get; init; } = [];
+}
 
 public sealed record ProjectValidationPlanItem(
     Guid Id,
@@ -61,7 +69,10 @@ public sealed record ProjectValidationPlanItem(
     string? ResponsiblePerson,
     string? Remark,
     int SortOrder,
-    string? ValidationStandard = null);
+    string? ValidationStandard = null)
+{
+    public Guid? SourceAdoptionId { get; init; }
+}
 
 public sealed record ProjectValidationPlan(
     Guid Id,
@@ -79,6 +90,9 @@ public sealed record ProjectValidationPlan(
     DateTimeOffset UpdatedAt,
     long RowVersion)
 {
+    public IReadOnlyList<BomValidationRequirement> BomRequirements { get; init; } = [];
+    public bool BomSyncPending { get; init; }
+    public bool ArchivePending { get; init; }
     public string? WorkflowCode { get; init; }
     public int? WorkflowVersion { get; init; }
     public string? SubmittedBy { get; init; }
@@ -103,6 +117,19 @@ public sealed record ValidationPlanApprovalTask(
     public IReadOnlyList<string>? EmergencyRoleCodes { get; init; }
     public ApprovalGroup? Participants { get; init; }
 }
+
+public sealed record ProjectValidationPlanSummary(
+    Guid Id,
+    Guid ProjectId,
+    int RevisionNumber,
+    ProjectValidationPlanState State,
+    string? PreparedBy,
+    DateOnly? ValidationDate,
+    int ItemCount,
+    IReadOnlyList<ValidationPlanApprovalTask> ApprovalTasks,
+    IReadOnlyList<ValidationPlanAttachment> Attachments,
+    DateTimeOffset UpdatedAt,
+    long RowVersion);
 
 
 public sealed record ValidationPlanAttachment(

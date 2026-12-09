@@ -4,14 +4,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $localRoot = Join-Path $projectRoot '.local'
 $receiptPath = Join-Path $localRoot 'deployment-receipt.json'
-$secretPath = Join-Path $localRoot 'secrets\pdm-secrets.json'
+$secretPath = Resolve-UplmSecretsFile $localRoot
 $rootClientPath = Join-Path $localRoot 'secrets\mysql-root-client.ini'
 $myIniPath = Join-Path $localRoot 'mysql\my.ini'
-$mysqlServiceName = 'UptonPdmMySQL'
-$apiServiceName = 'UptonPdmApi'
 $migrationMarker = Join-Path $localRoot 'mysql\credentials-initialized'
 $seedMarker = Join-Path $localRoot 'mysql\demo-project-seeded'
 $transcriptPath = Join-Path $localRoot 'install-services.log'
@@ -77,6 +76,26 @@ if (-not (Test-Path -LiteralPath $receiptPath) -or -not (Test-Path -LiteralPath 
 $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $ServerOnly = $ServerOnly -or ($receipt.deploymentMode -eq 'server-only')
 $secrets = Get-Content -LiteralPath $secretPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$mysqlService = Find-UplmService MySQL
+$apiService = Find-UplmService Api
+$mysqlServiceName = if ($mysqlService) { $mysqlService.Name } else { 'UptonPlmMySQL' }
+$apiServiceName = if ($apiService) { $apiService.Name } else { 'UptonPlmApi' }
+$legacyLocal = [IO.Path]::GetFileName($secretPath) -eq 'pdm-secrets.json'
+$databaseName = if ($legacyLocal) { 'pdm' } else { 'plm' }
+$databaseAccount = if ($legacyLocal) { 'pdm_app' } else { 'plm_app' }
+$databaseConnection = "Server=127.0.0.1;Port=3308;Database=$databaseName;User ID=$databaseAccount;GuidFormat=Binary16;SslMode=None;Allow User Variables=true;Connection Timeout=5;Default Command Timeout=30"
+$apiRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$apiServiceName"
+$previousEnvironment = @()
+if ($apiService) {
+    $appDirectory = Split-Path -Parent $receipt.apiPath
+    Assert-UplmApiServiceDirectory $apiServiceName $appDirectory
+    $previousEnvironment = @((Get-ItemProperty -LiteralPath $apiRegistryPath -Name Environment -ErrorAction SilentlyContinue).Environment)
+    $databaseTarget = Get-UplmUpgradeDatabaseTarget $appDirectory $previousEnvironment
+    $databaseName = $databaseTarget.Database
+    $databaseAccount = $databaseTarget.Account
+    $databaseConnection = $databaseTarget.ConnectionString
+}
+$quotedDatabase = [char]96 + $databaseName + [char]96
 $mysqldPath = Join-Path $receipt.mysqlHome 'bin\mysqld.exe'
 $mysqlClient = Join-Path $receipt.mysqlHome 'bin\mysql.exe'
 $mysqlDump = Join-Path $receipt.mysqlHome 'bin\mysqldump.exe'
@@ -110,7 +129,6 @@ if ($hasPreparedUpgrade -and -not $ServerOnly) {
     }
 }
 
-$mysqlService = Get-Service -Name $mysqlServiceName -ErrorAction SilentlyContinue
 if ($null -eq $mysqlService) {
     & $mysqldPath --install $mysqlServiceName "--defaults-file=$myIniPath"
     if ($LASTEXITCODE -ne 0) {
@@ -133,10 +151,10 @@ if (-not (Test-Path -LiteralPath $migrationMarker)) {
     if ($rootClientExitCode -ne 0) {
         $setupSql = @"
 ALTER USER 'root'@'localhost' IDENTIFIED BY '$($secrets.mysqlRootPassword)';
-CREATE DATABASE IF NOT EXISTS pdm CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-CREATE USER IF NOT EXISTS 'pdm_app'@'127.0.0.1' IDENTIFIED BY '$($secrets.databasePassword)';
-ALTER USER 'pdm_app'@'127.0.0.1' IDENTIFIED BY '$($secrets.databasePassword)';
-GRANT ALL PRIVILEGES ON pdm.* TO 'pdm_app'@'127.0.0.1';
+CREATE DATABASE IF NOT EXISTS $quotedDatabase CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE USER IF NOT EXISTS '$databaseAccount'@'127.0.0.1' IDENTIFIED BY '$($secrets.databasePassword)';
+ALTER USER '$databaseAccount'@'127.0.0.1' IDENTIFIED BY '$($secrets.databasePassword)';
+GRANT ALL PRIVILEGES ON $quotedDatabase.* TO '$databaseAccount'@'127.0.0.1';
 FLUSH PRIVILEGES;
 "@
         $setupSql | & $mysqlClient --protocol=TCP --host=127.0.0.1 --port=3308 --user=root --batch --raw
@@ -148,10 +166,9 @@ FLUSH PRIVILEGES;
 }
 
 $apiBinaryPath = '"{0}" "{1}"' -f $dotnetPath, $receipt.apiPath
-$apiService = Get-Service -Name $apiServiceName -ErrorAction SilentlyContinue
 if ($hasPreparedUpgrade) {
     $backupRoot = Join-Path $localRoot (Join-Path 'backup' ([DateTimeOffset]::Now.ToString('yyyyMMdd-HHmmss')))
-    $databaseBackupPath = Join-Path $backupRoot 'pdm.sql'
+    $databaseBackupPath = Join-Path $backupRoot "$databaseName.sql"
     New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
     $backupComponents = if ($ServerOnly) { @('api') } else { @('api', 'client', 'solidworks-addin', 'preview-worker') }
     foreach ($component in $backupComponents) {
@@ -160,7 +177,7 @@ if ($hasPreparedUpgrade) {
             Copy-Item -LiteralPath $source -Destination (Join-Path $backupRoot $component) -Recurse -Force
         }
     }
-    & $mysqlDump "--defaults-extra-file=$rootClientPath" --single-transaction --routines --triggers --hex-blob "--result-file=$databaseBackupPath" pdm
+    & $mysqlDump "--defaults-file=$rootClientPath" --no-login-paths --single-transaction --routines --triggers --hex-blob "--result-file=$databaseBackupPath" $databaseName
     if ($LASTEXITCODE -ne 0) {
         throw "PLM database backup failed with exit code $LASTEXITCODE. Upgrade files were not switched."
     }
@@ -232,16 +249,19 @@ else {
 
 $apiEnvironment = @(
     'ASPNETCORE_ENVIRONMENT=Production',
-    "PDM_DB_PASSWORD=$($secrets.databasePassword)",
-    "PDM_JWT_SIGNING_KEY=$($secrets.jwtSigningKey)",
-    "PDM_BOOTSTRAP_ADMIN_PASSWORD=$($secrets.bootstrapAdminPassword)",
-    "Pdm__Storage__UploadTempRoot=$(Join-Path $localRoot 'uploads')",
-    "Pdm__Storage__ProgramTemplateRoot=$(Join-Path $localRoot 'program-templates')"
+    "PLM_DATABASE_NAME=$databaseName",
+    "ConnectionStrings__Plm=$databaseConnection",
+    "PLM_DB_PASSWORD=$($secrets.databasePassword)",
+    "PLM_JWT_SIGNING_KEY=$($secrets.jwtSigningKey)",
+    "PLM_BOOTSTRAP_ADMIN_PASSWORD=$($secrets.bootstrapAdminPassword)",
+    "Plm__Storage__UploadTempRoot=$(Join-Path $localRoot 'uploads')",
+    "Plm__Storage__ProgramTemplateRoot=$(Join-Path $localRoot 'program-templates')"
 )
 if (-not $ServerOnly) {
-    $apiEnvironment += "PDM_PREVIEW_WORKER_PATH=$($receipt.previewWorkerPath)"
+    $apiEnvironment += "PLM_PREVIEW_WORKER_PATH=$($receipt.previewWorkerPath)"
 }
-$apiRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$apiServiceName"
+$updatedKeys = Get-UplmServiceEnvironment $apiEnvironment
+$apiEnvironment += @($previousEnvironment | Where-Object { $_ -match '^([^=]+)=' -and -not $updatedKeys.ContainsKey($Matches[1]) })
 New-ItemProperty -LiteralPath $apiRegistryPath -Name Environment -PropertyType MultiString -Value $apiEnvironment -Force | Out-Null
 
 Start-Service -Name $apiServiceName
@@ -252,7 +272,7 @@ if (-not (Test-Path -LiteralPath $seedMarker)) {
     $releaseLocation = (Join-Path $localRoot 'release\PRJ-2026-018').Replace('\', '\\')
     $rootJson = '{"nodeId":"33333333-3333-3333-3333-333333333334","documentId":"22222222-2222-2222-2222-222222222222","instancePath":"A01-000","fileName":"A01-000.SLDASM","displayName":"Demo Assembly","kind":0,"configuration":"Default","quantity":1,"status":0,"revision":{"baseRevision":null,"workIteration":1,"isReleased":false},"checkedOutBy":null,"children":[]}'
     $seedSql = @"
-USE pdm;
+USE $quotedDatabase;
 INSERT INTO project(id, code, name, owner, vault_location, release_location, is_active, created_at, updated_at)
 VALUES(UUID_TO_BIN('11111111-1111-1111-1111-111111111111'), 'PRJ-2026-018', 'Automatic Assembly Line', 'Administrator', '$vaultLocation', '$releaseLocation', 1, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
 ON DUPLICATE KEY UPDATE name=VALUES(name), vault_location=VALUES(vault_location), release_location=VALUES(release_location), updated_at=UTC_TIMESTAMP(6);
@@ -277,7 +297,7 @@ ON DUPLICATE KEY UPDATE name=VALUES(name), quantity=VALUES(quantity), material=V
     New-Item -ItemType File -Path $seedMarker -Force | Out-Null
 }
 
-$apiEnvironmentWithoutBootstrap = $apiEnvironment | Where-Object { $_ -notlike 'PDM_BOOTSTRAP_ADMIN_PASSWORD=*' }
+$apiEnvironmentWithoutBootstrap = $apiEnvironment | Where-Object { $_ -notmatch '^(PLM|PDM)_BOOTSTRAP_ADMIN_PASSWORD=' }
 Set-ItemProperty -LiteralPath $apiRegistryPath -Name Environment -Value $apiEnvironmentWithoutBootstrap
 
 if ($ServerOnly) {

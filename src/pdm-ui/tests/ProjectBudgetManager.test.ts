@@ -7,6 +7,10 @@ import type { BudgetLine } from '../src/projectBudget'
 
 const api = vi.hoisted(() => ({ getBudgetAssessments: vi.fn(), getProjectBudget: vi.fn(), saveProjectBudget: vi.fn(), saveBudgetAssessment: vi.fn(), saveAssessmentLaborRates: vi.fn(), addProjectBudgetNote: vi.fn() }))
 vi.mock('../src/api', () => api)
+vi.mock('@lucide/vue', () => {
+  const icon = { render: () => null }
+  return { ArrowLeft: icon, Plus: icon, RotateCw: icon, Save: icon, Trash2: icon }
+})
 const line = (category: string): BudgetLine => ({ category, budgetAmount: 1000, actualAmount: 100, remainingAmount: 0,
   plannedHours: 10, hourlyRate: 100, actualHours: 1, actualHourlyRate: 100, remainingHours: 0, note: null })
 const response = (editable = true) => ({ projectId: 'p1', rows: budgetCategories.filter(category => category.key !== 'RiskReserve').map(category => calculateBudgetRow(line(category.key), null)),
@@ -14,16 +18,61 @@ const response = (editable = true) => ({ projectId: 'p1', rows: budgetCategories
 beforeEach(() => { vi.clearAllMocks(); api.getBudgetAssessments.mockResolvedValue({ sheets: [], amounts: { Standard: 250, MechanicalDesign: 800 } }); api.getProjectBudget.mockResolvedValue(response()); api.saveProjectBudget.mockResolvedValue(response()) })
 
 describe('project budget', () => {
+  it('shows authorized original application amounts read-only and removes them after a revoked refresh', async () => {
+    const original = { Standard: 1250.25, Nonstandard: 0, MechanicalDesign: 650.75 } as Record<string, number>
+    const base = response()
+    const approved = { ...base, canViewOriginalBudget: true,
+      rows: base.rows.map(row => ({ ...row, originalBudgetAmount: original[row.input.category] ?? null })) }
+    api.getProjectBudget.mockResolvedValue(approved)
+    api.saveProjectBudget.mockResolvedValue(approved)
+    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      const [material, labor] = wrapper.findAll('.pdm-budget__costs table')
+      expect(material!.findAll('thead th').slice(0, 3).map(cell => cell.text())).toEqual(['费用分类', '立项申请金额', '预算金额'])
+      expect(labor!.findAll('thead th').slice(0, 3).map(cell => cell.text())).toEqual(['费用分类', '立项申请金额', '预算工时费用'])
+      expect(material!.findAll('tbody .pdm-budget__original-amount').slice(0, 3).map(cell => cell.text())).toEqual(['¥ 1,250.25', '¥ 0.00', '—'])
+      expect(labor!.get('tbody .pdm-budget__original-amount').text()).toBe('¥ 650.75')
+      expect(material!.get('tfoot .pdm-budget__original-amount').text()).toBe('¥ 1,250.25')
+      expect(labor!.get('tfoot .pdm-budget__original-amount').text()).toBe('¥ 650.75')
+      expect(wrapper.find('.pdm-budget__original-amount input').exists()).toBe(false)
+      await wrapper.get('input[aria-label="预算金额"]').setValue('1500')
+      await wrapper.findAll('button').find(button => button.text() === '保存预算')!.trigger('click')
+      await flushPromises()
+      const save = api.saveProjectBudget.mock.calls[0]?.[1]
+      expect(save?.lines[0]?.budgetAmount).toBe(1500)
+      expect(save?.lines.some((line: BudgetLine) => 'originalBudgetAmount' in line)).toBe(false)
+      expect(material!.get('tbody .pdm-budget__original-amount').text()).toBe('¥ 1,250.25')
+      api.getProjectBudget.mockResolvedValue({ ...approved, projectId: 'p2', originalBudgetSourceProjectCode: 'P700016' })
+      await wrapper.setProps({ project: { id: 'p2' } })
+      await flushPromises()
+      const inheritedHeader = wrapper.get('th.pdm-budget__original-amount')
+      expect(inheritedHeader.text()).toBe('主项目立项金额')
+      expect(inheritedHeader.attributes('title')).toContain('P700016 的立项申请金额，未分摊至子项目')
+      api.getProjectBudget.mockResolvedValue({ ...approved, projectId: 'p2', canViewOriginalBudget: false })
+      await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.pdm-budget__original-amount').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('1,250.25')
+    } finally { wrapper.unmount() }
+  })
+
   it('保存评估保留当前编辑页，更新版本号且继续编辑不会丢失其他项目评估', async () => {
     const group = { id: 'g1', name: '控制部分', category: 'Standard', laborCategory: null, departmentId: 'old-department', items: [{ id: 'i1', name: '模块', model: null, brand: null, note: null, quantity: 1, unitPrice: 100 }] }
     const root = { projectId: 'p1', projectCode: 'P1', projectName: '主项目', designLead: 'engineer', canEdit: true, rowVersion: 1, total: 100, updatedBy: null, updatedAt: null, groups: [group] }
     const child = { ...root, projectId: 'p2', projectCode: 'P1-1', projectName: '子项目', groups: [{ ...group, id: 'g2' }] }
-    api.getBudgetAssessments.mockResolvedValue({ sheets: [root, child], amounts: { Standard: 200 }, departments: [{ id: 'old-department', name: '原部门' }] })
+    const others = [10, 11, 12, 13, 14, 2, 3, 4, 5, 6, 7, 8, 9].map(number => ({
+      ...child, projectId: `child-${number}`, projectCode: `P1-${number}`, groups: [],
+    }))
+    const expectedOrder = ['P1', ...Array.from({ length: 14 }, (_, index) => `P1-${index + 1}`)]
+    api.getBudgetAssessments.mockResolvedValue({ sheets: [...others, child, root], amounts: { Standard: 200 }, departments: [{ id: 'old-department', name: '原部门' }] })
     api.saveBudgetAssessment.mockImplementation(async (id, input) => ({ sheets: [{ ...root, projectId: id, groups: JSON.parse(JSON.stringify(input.groups)), rowVersion: input.expectedRowVersion + 1 }], amounts: { Standard: 100 } }))
     const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises()
       await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '预算评估')!.trigger('click')
+      const codes = () => wrapper.findAll('.pdm-budget-assessment__list tbody tr td:first-child').map(cell => cell.text())
+      expect(codes()).toEqual(expectedOrder)
       await wrapper.findAll('button').find(button => button.text() === '编辑评估')!.trigger('click')
       expect(wrapper.find('[aria-label="评估归属部门"]').exists()).toBe(false)
       await wrapper.get('input[aria-label="分组名称"]').setValue('已修改的控制部分')
@@ -38,6 +87,7 @@ describe('project budget', () => {
       expect(api.getBudgetAssessments).toHaveBeenCalledTimes(1)
       await wrapper.findAll('button').find(button => button.text() === '返回列表')!.trigger('click'); await flushPromises()
       expect(wrapper.text()).toContain('子项目')
+      expect(codes()).toEqual(expectedOrder)
       await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '预算汇总')!.trigger('click')
       await wrapper.get('input[aria-label="预算金额"]').setValue('1500')
       await wrapper.findAll('button').find(button => button.text() === '保存预算')!.trigger('click'); await flushPromises()
@@ -92,8 +142,8 @@ describe('project budget', () => {
   it('lets a viewer add notes, shows newest content, and opens the full history', async () => {
     const oldNote = { id: 'n1', category: 'Standard', content: '原备注', createdBy: 'planner', createdAt: '2026-10-01T12:00:00Z' }
     const newNote = { id: 'n2', category: 'Standard', content: '新备注', createdBy: 'viewer', createdAt: '2026-10-02T01:00:00Z' }
-    api.getProjectBudget.mockResolvedValue({ ...response(false), notes: [oldNote] })
-    api.addProjectBudgetNote.mockResolvedValue({ ...response(false), notes: [oldNote, newNote], rowVersion: 2 })
+    api.getProjectBudget.mockResolvedValue({ ...response(false), canAddNote: true, notes: [oldNote] })
+    api.addProjectBudgetNote.mockResolvedValue({ ...response(false), canAddNote: true, notes: [oldNote, newNote], rowVersion: 2 })
     const wrapper = mount(ProjectBudgetManager, { attachTo: document.body, props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(wrapper.find('button[aria-label="标准件备注"]').text()).toBe('原备注')
@@ -114,6 +164,35 @@ describe('project budget', () => {
     expect(dialog.querySelector('article')?.textContent).toContain('新备注')
     expect(wrapper.text()).not.toContain('保存预算')
     wrapper.unmount()
+  })
+
+  it('shows existing notes without offering new notes or labor-rate edits to a read-only account', async () => {
+    const oldNote = { id: 'n1', category: 'Standard', content: '原备注', createdBy: 'planner', createdAt: null }
+    api.getProjectBudget.mockResolvedValue({ ...response(false), canAddNote: false, notes: [oldNote] })
+    api.getBudgetAssessments.mockResolvedValue({ sheets: [{ projectId: 'p1', projectCode: 'P1', projectName: '名称', canEdit: false,
+      canAddNote: false, rowVersion: 1, groups: [], notes: [{ ...oldNote, category: 'Assessment', content: '评估历史备注' }] }], amounts: {}, canEditLaborRates: false })
+    const wrapper = mount(ProjectBudgetManager, { attachTo: document.body, props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      expect(wrapper.find('button[aria-label="非标件备注"]').exists()).toBe(false)
+      await wrapper.get('button[aria-label="标准件备注"]').trigger('click')
+      await flushPromises()
+      const findDialog = (note: string) => Array.from(document.body.querySelectorAll('[role="dialog"]')).find(dialog => dialog.textContent?.includes(note))!
+      let dialog = findDialog('原备注')
+      expect(dialog.textContent).toContain('原备注')
+      expect(dialog.querySelector('textarea')).toBeNull()
+      expect(dialog.textContent).not.toContain('添加备注')
+      Array.from(dialog.querySelectorAll('button')).find(button => button.textContent?.trim() === '关闭')!.click()
+      await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '预算评估')!.trigger('click')
+      await wrapper.get('button[aria-label="P1评估备注"]').trigger('click')
+      await flushPromises()
+      dialog = findDialog('评估历史备注')
+      expect(dialog.textContent).toContain('评估历史备注')
+      expect(dialog.querySelector('textarea')).toBeNull()
+      expect(dialog.textContent).not.toContain('添加备注')
+      expect(wrapper.text()).not.toContain('工时单价设置')
+      expect(api.addProjectBudgetNote).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
   })
 
   it('formats Chinese uppercase money across sections and cents', () => {
@@ -139,6 +218,10 @@ describe('project budget', () => {
     expect(calculateBudgetRow({ ...line('SiteElectrical'), remainingHours: 8 }, null).alert).toBe('Warning')
   })
   it('renders four summaries, excludes hidden reserve, and persists manual amounts', async () => {
+    const result = response()
+    const storedDepartments: Record<string, string> = { Standard: 'material-department', MechanicalDesign: 'labor-department' }
+    result.rows = result.rows.map(row => ({ ...row, input: { ...row.input, departmentId: storedDepartments[row.input.category] } }))
+    api.getProjectBudget.mockResolvedValue(result)
     const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(wrapper.findAll('.pdm-budget__cards article')).toHaveLength(6)
@@ -149,7 +232,9 @@ describe('project budget', () => {
     expect(wrapper.findAll('.pdm-budget__costs')).toHaveLength(1)
     expect(wrapper.findAll('.pdm-budget__costs .pdm-budget__group')).toHaveLength(2)
     expect(wrapper.find('.pdm-budget__costs .pdm-primary-action').exists()).toBe(true)
-    expect(wrapper.findAll('thead th')).toHaveLength(16)
+    expect(wrapper.findAll('thead th')).toHaveLength(14)
+    expect(wrapper.text()).not.toContain('归属部门')
+    expect(wrapper.findAll('tfoot tr').map(row => row.findAll('th, td').length)).toEqual([7, 7])
     expect(wrapper.findAll('tfoot tr')).toHaveLength(2)
     expect(wrapper.findAll('tfoot')[0]!.text()).toContain('¥ 5,000.00')
     expect(wrapper.findAll('tfoot')[0]!.text()).toContain('¥ 4,500.00')
@@ -157,9 +242,11 @@ describe('project budget', () => {
     expect(wrapper.findAll('.pdm-budget__cards article')[4]!.text()).toContain('50.0%')
     expect(wrapper.text()).toContain('剩余工时费用')
     expect(wrapper.find('[aria-label="计划工时"]').exists()).toBe(false)
-    expect(wrapper.findAll('input[aria-label="预算金额"]')).toHaveLength(10)
+    expect(wrapper.findAll('input[aria-label="预算金额"]')).toHaveLength(5)
+    expect(wrapper.findAll('input[aria-label="预算工时费用"]')).toHaveLength(5)
     expect(wrapper.find('.pdm-budget__hint').exists()).toBe(false)
-    expect(wrapper.findAll('input[aria-label="实际金额"]')).toHaveLength(10)
+    expect(wrapper.findAll('input[aria-label="实际金额"]')).toHaveLength(5)
+    expect(wrapper.findAll('input[aria-label="实际工时费用"]')).toHaveLength(5)
     const input = wrapper.find('input[aria-label="预算金额"]')
     await input.setValue('1500')
     await input.trigger('blur')
@@ -168,7 +255,10 @@ describe('project budget', () => {
     expect(save.attributes('disabled')).toBeUndefined()
     await save.trigger('click')
     await flushPromises()
-    expect(api.saveProjectBudget).toHaveBeenCalledWith('p1', expect.objectContaining({ expectedRowVersion: 1, lines: expect.arrayContaining([expect.objectContaining({ category: 'Standard', budgetAmount: 1500 })]) }), 'token')
+    expect(api.saveProjectBudget).toHaveBeenCalledWith('p1', expect.objectContaining({ expectedRowVersion: 1, lines: expect.arrayContaining([
+      expect.objectContaining({ category: 'Standard', budgetAmount: 1500, departmentId: 'material-department' }),
+      expect.objectContaining({ category: 'MechanicalDesign', departmentId: 'labor-department' }),
+    ]) }), 'token')
     wrapper.unmount()
   })
   it('sums entered amounts when other categories are empty', async () => {
@@ -189,12 +279,48 @@ describe('project budget', () => {
     const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(wrapper.find('input[aria-label="预算金额"]').attributes('disabled')).toBeDefined()
-    const input = wrapper.findAll('input[aria-label="实际金额"]')[5]!
+    const input = wrapper.get('input[aria-label="实际工时费用"]')
     await input.setValue('777')
     await input.trigger('blur')
     await wrapper.findAll('button').find(button => button.text().includes('保存预算'))!.trigger('click')
     await flushPromises()
     expect(api.saveProjectBudget).toHaveBeenCalledWith('p1', expect.objectContaining({ lines: expect.arrayContaining([expect.objectContaining({ category: 'MechanicalDesign', actualAmount: 777, actualHours: 1 })]) }), 'token')
+    wrapper.unmount()
+  })
+  it.each([
+    ['canEditMaterialBudgetAmount', '预算金额', 'Standard', 'budgetAmount'],
+    ['canEditMaterialActualAmount', '实际金额', 'Standard', 'actualAmount'],
+    ['canEditLaborBudgetAmount', '预算工时费用', 'MechanicalDesign', 'budgetAmount'],
+    ['canEditLaborActualAmount', '实际工时费用', 'MechanicalDesign', 'actualAmount'],
+  ] as const)('honors the individual summary permission %s', async (permission, label, category, field) => {
+    const permissions = {
+      canEditMaterialBudgetAmount: false,
+      canEditMaterialActualAmount: false,
+      canEditLaborBudgetAmount: false,
+      canEditLaborActualAmount: false,
+    }
+    const view = { ...response(), ...permissions, canEditBudget: false, canEditActual: false, [permission]: true }
+    api.getProjectBudget.mockResolvedValue(view)
+    api.saveProjectBudget.mockResolvedValue(view)
+    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    const allowed = wrapper.findAll('input:not([disabled])')
+    expect(allowed).toHaveLength(5)
+    expect(allowed.every(input => input.attributes('aria-label') === label)).toBe(true)
+    await allowed[0]!.setValue('350')
+    await allowed[0]!.trigger('blur')
+    await wrapper.get('.pdm-budget__actions .pdm-primary-action').trigger('click')
+    await flushPromises()
+    expect(api.saveProjectBudget).toHaveBeenCalledWith('p1', expect.objectContaining({
+      lines: expect.arrayContaining([expect.objectContaining({ ...line(category), [field]: 350 })]),
+      expectedRowVersion: 1,
+    }), 'token')
+
+    api.getProjectBudget.mockResolvedValue({ ...view, ...permissions, canEdit: false })
+    await wrapper.get('.pdm-budget__actions .pdm-secondary-action').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('input:not([disabled])')).toHaveLength(0)
+    expect(wrapper.find('.pdm-budget__actions .pdm-primary-action').exists()).toBe(false)
     wrapper.unmount()
   })
   it('renders a read only view for viewers and reports denied access', async () => {

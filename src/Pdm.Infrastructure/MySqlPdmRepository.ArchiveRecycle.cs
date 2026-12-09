@@ -106,6 +106,7 @@ public sealed partial class MySqlPdmRepository : IArchiveRecycleStore
         await connection.ExecuteAsync(new CommandDefinition(
             "INSERT INTO archive_document_recycle_set(id,project_id,batch_id,created_at,expires_at,payload_json) VALUES(@Id,@ProjectId,@BatchId,@at,@expires,@json)",
             new { set.Id, set.ProjectId, set.BatchId, at = now.UtcDateTime, expires = set.ExpiresAt.UtcDateTime, json = JsonSerializer.Serialize(set, jsonOptions) }, tx, cancellationToken: ct));
+        if (set.BomItemIds.Count > 0) await MySqlValidationPlanRepository.QueueProjectAsync(connection, tx, projectId, ct);
         await RebuildRecycleForest(connection, tx, projectId, ct);
         await RecycleSetAudit(connection, tx, set, actor, "document.recycle.set", now, ct);
         await tx.CommitAsync(ct); return set;
@@ -137,6 +138,7 @@ public sealed partial class MySqlPdmRepository : IArchiveRecycleStore
         set = set with { RestoredAt = now };
         await connection.ExecuteAsync(new CommandDefinition("UPDATE archive_document_recycle_set SET restored_at=@at,payload_json=@json WHERE id=@setId",
             new { at = now.UtcDateTime, json = JsonSerializer.Serialize(set, jsonOptions), setId }, tx, cancellationToken: ct));
+        if (set.BomItemIds.Count > 0) await MySqlValidationPlanRepository.QueueProjectAsync(connection, tx, projectId, ct);
         await RebuildRecycleForest(connection, tx, projectId, ct);
         await RecycleSetAudit(connection, tx, set, actor, "document.restore.set", now, ct);
         await tx.CommitAsync(ct); return set;

@@ -38,8 +38,20 @@ async function save() {
 watch(() => props.budget.projectId, () => { mode.value = null })
 </script>
 <template>
-  <article v-if="budget.canViewSettlement" class="pdm-budget__editable-card" role="button" tabindex="0" aria-label="结算金额明细" @click="open('settlement')" @keydown.enter="open('settlement')" @keydown.space.prevent="open('settlement')"><div class="pdm-budget__card-header"><div class="pdm-budget__card-heading"><span>结算金额</span></div><span class="pdm-budget__card-caption"><template v-if="budget.settlementAmount != null">{{ uppercaseMoney(budget.settlementAmount).slice(3) }}</template><template v-else>—</template></span></div><div class="pdm-budget__card-value"><strong>{{ money(budget.settlementAmount) }}</strong></div></article>
-  <article :class="{ 'pdm-budget__editable-card': budget.canEditBonus }" :role="budget.canEditBonus ? 'button' : undefined" :tabindex="budget.canEditBonus ? 0 : undefined" :aria-label="budget.canEditBonus ? '项目奖金比例' : undefined" @click="open('bonus')" @keydown.enter="open('bonus')" @keydown.space.prevent="open('bonus')"><div class="pdm-budget__card-header"><div class="pdm-budget__card-heading"><span>项目奖金</span></div><span class="pdm-budget__card-caption"><template v-if="budget.settlementAmount != null && budget.settlementAmount < 200000">结算金额不足20万元，奖金为0</template><template v-else-if="budget.bonusAmount != null">{{ uppercaseMoney(budget.bonusAmount).slice(3) }}</template><template v-else>—</template></span></div><div class="pdm-budget__card-value"><strong>{{ money(budget.bonusAmount) }}</strong><strong v-if="budget.canEditBonus" class="pdm-budget__ratio" data-status="Material">{{ Number(((budget.bonusRate ?? .005) * 100).toFixed(4)) }}%</strong></div></article>
+  <article v-if="budget.canViewSettlement" class="pdm-budget__editable-card" role="button" tabindex="0" aria-label="结算金额明细" @click="open('settlement')" @keydown.enter="open('settlement')" @keydown.space.prevent="open('settlement')">
+    <div class="pdm-budget__card-heading"><span>结算金额</span></div>
+    <div class="pdm-budget__card-value"><strong>{{ money(budget.settlementAmount) }}</strong></div>
+    <span class="pdm-budget__card-caption">{{ budget.settlementAmount == null ? '—' : uppercaseMoney(budget.settlementAmount).slice(3) }}</span>
+  </article>
+  <article :class="{ 'pdm-budget__editable-card': budget.canEditBonus }" :role="budget.canEditBonus ? 'button' : undefined" :tabindex="budget.canEditBonus ? 0 : undefined" :aria-label="budget.canEditBonus ? '项目奖金比例' : undefined" @click="open('bonus')" @keydown.enter="open('bonus')" @keydown.space.prevent="open('bonus')">
+    <div class="pdm-budget__card-heading"><span>项目奖金</span></div>
+    <div class="pdm-budget__card-value"><strong>{{ money(budget.bonusAmount) }}</strong><strong v-if="budget.canEditBonus" class="pdm-budget__ratio" data-status="Material">{{ Number(((budget.bonusRate ?? .005) * 100).toFixed(4)) }}%</strong></div>
+    <span class="pdm-budget__card-caption">
+      <template v-if="budget.settlementAmount != null && budget.settlementAmount < 200000">结算金额不足20万元，奖金为0</template>
+      <template v-else-if="budget.bonusAmount != null">{{ uppercaseMoney(budget.bonusAmount).slice(3) }}</template>
+      <template v-else>—</template>
+    </span>
+  </article>
   <el-dialog :model-value="mode !== null" :title="mode === 'settlement' ? '结算金额明细' : '项目奖金'" :width="mode === 'settlement' ? '1000px' : '460px'" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @update:model-value="(value: boolean) => { if (!value) mode = null }">
     <template v-if="mode === 'settlement'">
       <div class="pdm-budget__actions pdm-settlement-actions"><button v-if="canEdit" class="pdm-secondary-action" :disabled="saving" @click="add">添加明细</button></div>

@@ -47,10 +47,12 @@ public sealed class IndependentBusinessPermissionTests
         var contacts = new ProjectContactInformationService(repository, new InMemoryProjectContactInformationRepository(), TimeProvider.System);
         var nameplates = new ProjectNameplateService(repository, new InMemoryProjectNameplateRepository(repository), TimeProvider.System);
         await repository.SetChildProjectDesignersAsync(project.Id, ["engineer"], "admin", default);
-        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectContentView, PermissionCodes.ProjectContactEdit], default);
+        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectContentView, PermissionCodes.ProjectContactEdit,
+            ProjectCenterPermissions.Tab("information"), ProjectCenterPermissions.Write], default);
         Assert.True((await contacts.GetAsync(project.Id, "engineer", UserRole.Engineer, default)).CanEdit);
         Assert.False((await nameplates.GetAsync(project.Id, "engineer", UserRole.Engineer, default)).CanEdit);
-        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectContentView, PermissionCodes.ProjectNameplateEdit, "project.nameplate.execution.edit"], default);
+        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectContentView, PermissionCodes.ProjectNameplateEdit, "project.nameplate.execution.edit",
+            ProjectCenterPermissions.Tab("information"), ProjectCenterPermissions.Write], default);
         Assert.False((await contacts.GetAsync(project.Id, "engineer", UserRole.Engineer, default)).CanEdit);
         Assert.True((await nameplates.GetAsync(project.Id, "engineer", UserRole.Engineer, default)).CanEdit);
     }

@@ -32,6 +32,31 @@ public sealed class ProjectFinancialAccessTests
         Assert.Null(result.OverrunAmount);
     }
 
+    [Fact]
+    public void OriginalBudgetIncludesOnlyVisibleDepartmentsAndKeepsFinancialColumnsIndependent()
+    {
+        var own = Guid.NewGuid();
+        var value = SensitiveView(own, Guid.NewGuid());
+        value = value with {
+            CanViewOriginalBudget = true,
+            Rows = value.Rows.Select(row => row with { OriginalBudgetAmount = row.BudgetAmount }).ToArray()
+        };
+        var restricted = new ProjectFinancialAccess(false, false, new HashSet<Guid> { own }) { HasDepartmentReadGrant = true };
+        var ownView = restricted.Filter(value);
+        Assert.Equal(100m, Assert.Single(ownView.Rows).OriginalBudgetAmount);
+        Assert.Equal(100m, ownView.OriginalBudgetAmount);
+
+        var missingDepartment = (restricted with { Departments = new HashSet<Guid>() }).Filter(value);
+        Assert.Empty(missingDepartment.Rows);
+        Assert.Null(missingDepartment.OriginalBudgetAmount);
+
+        var originalsOnly = new ProjectFinancialAccess(false, false, new HashSet<Guid>()).Filter(value);
+        Assert.Equal(1700m, originalsOnly.OriginalBudgetAmount);
+        Assert.Null(originalsOnly.BudgetAmount);
+        Assert.Null(originalsOnly.ActualAmount);
+        Assert.All(originalsOnly.Rows, row => Assert.Null(row.Input.DepartmentId));
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -91,6 +116,8 @@ public sealed class ProjectFinancialAccessTests
     {
         var repository = new InMemoryPdmRepository(TimeProvider.System);
         await repository.CreateUserAsync(new(Guid.NewGuid(), "lead", "主设", "unused", UserRole.Administrator, true), default);
+        await PermissionTestUsers.Revoke(repository, "Administrator", PermissionCodes.ProjectMaterialActualAmountEdit);
+        await PermissionTestUsers.Revoke(repository, "Administrator", PermissionCodes.ProjectLaborActualAmountEdit);
         var project = Assert.Single(await repository.ListProjectsAsync(default));
         await repository.SetMainProjectStaffingAsync(project.Id, new("manager", [], ["lead"]), "admin", default);
         var store = new InMemoryProjectBudgetRepository();

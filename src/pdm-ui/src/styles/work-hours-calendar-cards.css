@@ -102,3 +102,12 @@
     :root body .work-hours .wh-day-indicator__back { transition: none !important; }
   }
 }
+
+/* 工时项目名称输入框 */
+@layer pdm-button-sizing {
+  :root body .work-hours .wh-day-editor input.wh-project-name,
+  :root body .work-hours .wh-day-editor input[aria-label="自动带出项目名称"] {
+    border-radius: 999px !important;
+    background: var(--pdm-surface) !important;
+  }
+}

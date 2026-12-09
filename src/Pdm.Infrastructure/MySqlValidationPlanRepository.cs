@@ -7,8 +7,11 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
+public sealed partial class MySqlValidationPlanRepository : IValidationPlanRepository
 {
+    private const int PlanItemInsertBatchSize = 50;
+    private static readonly string[] PlanItemParameterNames = ["Id", "CategoryId", "ItemId", "Category", "Content", "Standard",
+        "Source", "Date", "Result", "Reviewer", "Owner", "Remark", "Sort", "Adoption"];
     private readonly string connectionString;
     private readonly string tablePrefix;
 
@@ -22,32 +25,33 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
     public async Task<ValidationCheckCatalog> ListCatalogAsync(bool includeInactive, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        var categoryRows = await connection.QueryAsync<CategoryRow>(new CommandDefinition(
-            CategorySelect + " WHERE (@IncludeInactive OR c.is_active=1) ORDER BY c.sort_order,c.name",
+        using var results = await connection.QueryMultipleAsync(new CommandDefinition(
+            GroupSelect + " ORDER BY g.name;" +
+            CategorySelect + " WHERE (@IncludeInactive OR c.is_active=1) ORDER BY c.sort_order,c.name;" +
+            ItemSelect + $" INNER JOIN {tablePrefix}validation_check_category c ON c.id=i.category_id" +
+            " WHERE (@IncludeInactive OR (c.is_active=1 AND i.is_active=1)) ORDER BY i.sort_order,i.content;",
             new { IncludeInactive = includeInactive }, cancellationToken: cancellationToken));
-        var categoryIds = categoryRows.Select(item => item.Id).ToArray();
-        if (categoryIds.Length == 0) return new([], []);
-        var itemRows = await connection.QueryAsync<ItemRow>(new CommandDefinition(
-            ItemSelect + " WHERE i.category_id IN @CategoryIds AND (@IncludeInactive OR i.is_active=1) ORDER BY i.sort_order,i.content",
-            new { CategoryIds = categoryIds, IncludeInactive = includeInactive }, cancellationToken: cancellationToken));
-        return new(categoryRows.Select(row => MapCategory(row)!).ToArray(), itemRows.Select(row => MapItem(row)!).ToArray());
+        var groups = (await results.ReadAsync<ValidationCheckGroup>()).AsList();
+        var categories = (await results.ReadAsync<CategoryRow>()).Select(row => MapCategory(row)!).ToArray();
+        var items = (await results.ReadAsync<ItemRow>()).Select(row => MapItem(row)!).ToArray();
+        return new(categories, items) { Groups = groups };
     }
 
     public async Task<ValidationCheckCategory> CreateCategoryAsync(ValidationCheckCategory category, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        await connection.ExecuteAsync(new CommandDefinition(
-            $"INSERT INTO {tablePrefix}validation_check_category(id,name,sort_order,is_active,note,created_by,created_at,updated_by,updated_at,row_version) VALUES(@Id,@Name,@SortOrder,@IsActive,@Note,@CreatedBy,@CreatedAt,@UpdatedBy,@UpdatedAt,1)",
-            ToCategoryParameters(category), cancellationToken: cancellationToken));
+        await WriteCatalogCategoryAsync(connection,
+            $"INSERT INTO {tablePrefix}validation_check_category(id,group_id,name,sort_order,is_active,note,created_by,created_at,updated_by,updated_at,row_version) VALUES(@Id,@GroupId,@Name,@SortOrder,@IsActive,@Note,@CreatedBy,@CreatedAt,@UpdatedBy,@UpdatedAt,1)",
+            ToCategoryParameters(category), cancellationToken);
         return await FindCategoryAsync(connection, category.Id, cancellationToken) ?? throw new PdmNotFoundException("验证分类保存失败。");
     }
 
     public async Task<ValidationCheckCategory> UpdateCategoryAsync(ValidationCheckCategory category, long expectedRowVersion, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        var affected = await connection.ExecuteAsync(new CommandDefinition(
-            $"UPDATE {tablePrefix}validation_check_category SET name=@Name,sort_order=@SortOrder,is_active=@IsActive,note=@Note,updated_by=@UpdatedBy,updated_at=@UpdatedAt,row_version=row_version+1 WHERE id=@Id AND row_version=@ExpectedRowVersion",
-            new { category.Id, category.Name, category.SortOrder, category.IsActive, category.Note, category.UpdatedBy, UpdatedAt = category.UpdatedAt.UtcDateTime, ExpectedRowVersion = expectedRowVersion }, cancellationToken: cancellationToken));
+        var affected = await WriteCatalogCategoryAsync(connection,
+            $"UPDATE {tablePrefix}validation_check_category SET group_id=@GroupId,name=@Name,sort_order=@SortOrder,is_active=@IsActive,note=@Note,updated_by=@UpdatedBy,updated_at=@UpdatedAt,row_version=row_version+1 WHERE id=@Id AND row_version=@ExpectedRowVersion",
+            new { category.Id, category.GroupId, category.Name, category.SortOrder, category.IsActive, category.Note, category.UpdatedBy, UpdatedAt = category.UpdatedAt.UtcDateTime, ExpectedRowVersion = expectedRowVersion }, cancellationToken);
         if (affected == 0) throw new PdmConflictException("验证分类已被其他用户修改，请刷新后重试。");
         return await FindCategoryAsync(connection, category.Id, cancellationToken) ?? throw new PdmNotFoundException("验证分类不存在。");
     }
@@ -89,6 +93,41 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
         if (affected == 0) throw new PdmConflictException("检查项已变化，请刷新后重试。");
     }
 
+    public async Task<IReadOnlyList<ProjectValidationPlanSummary>> ListPlanSummariesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken)
+    {
+        if (projectIds.Count == 0) return [];
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, isReadOnly: true, cancellationToken);
+        var plans = (await connection.QueryAsync<PlanSummaryRow>(new CommandDefinition($"""
+            SELECT p.id,p.project_id,p.revision_number,p.state,p.prepared_by,p.validation_date,p.updated_at,p.row_version,
+                (SELECT COUNT(*) FROM {tablePrefix}project_validation_plan_item i WHERE i.plan_id=p.id) item_count
+            FROM {tablePrefix}project_validation_plan p
+            INNER JOIN project pr ON pr.id=p.project_id
+            WHERE p.project_id IN @ProjectIds
+                AND (@CompanyId IS NULL OR pr.organization_id=@CompanyId)
+                AND p.id=(SELECT d.id FROM {tablePrefix}project_validation_plan d WHERE d.project_id=p.project_id ORDER BY d.revision_number DESC LIMIT 1)
+            """, new { ProjectIds = projectIds, CompanyId = TenantContext.CompanyId }, transaction, cancellationToken: cancellationToken))).AsList();
+        if (plans.Count == 0) return [];
+
+        using var related = await connection.QueryMultipleAsync(new CommandDefinition($"""
+            SELECT id,plan_id,step_order,stage,step_name,assignee,decision,decision_by,decision_comment,created_at,decided_at,emergency_roles_json,participants_json
+            FROM {tablePrefix}validation_plan_approval_task WHERE plan_id IN @PendingPlanIds AND decision IS NULL ORDER BY step_order;
+            SELECT id,plan_id,attachment_kind,original_file_name,file_version,storage_relative_path,file_length,sha256,uploaded_by,uploaded_at
+            FROM {tablePrefix}validation_plan_attachment WHERE plan_id IN @PlanIds ORDER BY uploaded_at DESC;
+            """, new
+            {
+                PendingPlanIds = plans.Where(plan => plan.State == nameof(ProjectValidationPlanState.PendingApproval)).Select(plan => plan.Id).ToArray(),
+                PlanIds = plans.Select(plan => plan.Id).ToArray()
+            }, transaction, cancellationToken: cancellationToken));
+        var tasks = (await related.ReadAsync<ApprovalTaskRow>()).GroupBy(task => task.PlanId)
+            .ToDictionary(group => group.Key, group => MapApprovalTask(group.First()));
+        var attachments = (await related.ReadAsync<AttachmentRow>()).ToLookup(row => row.PlanId, MapAttachment);
+        await transaction.CommitAsync(cancellationToken);
+        return plans.Select(plan => new ProjectValidationPlanSummary(plan.Id, plan.ProjectId, plan.RevisionNumber,
+            Enum.Parse<ProjectValidationPlanState>(plan.State), plan.PreparedBy, ToDateOnly(plan.ValidationDate), plan.ItemCount,
+            tasks.TryGetValue(plan.Id, out var task) ? [task] : [], attachments[plan.Id].ToArray(), Utc(plan.UpdatedAt), plan.RowVersion)).ToArray();
+    }
+
     public async Task<ProjectValidationPlan?> FindPlanAsync(Guid projectId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -114,25 +153,29 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
         if (currentVersion is null)
         {
             if (expectedRowVersion is not null) throw new PdmConflictException("验证计划状态已变化，请刷新后重试。");
-            await InsertPlanAsync(connection, transaction, plan, cancellationToken);
+            try { await InsertPlanAsync(connection, transaction, plan, cancellationToken); }
+            catch (MySqlException error) when (error.Number == 1062)
+            { throw new PdmConflictException("项目验证计划已建立，请刷新后重试。"); }
         }
         else
         {
             if (expectedRowVersion != currentVersion) throw new PdmConflictException("验证计划已被其他用户修改，请刷新后重试。");
             var affected = await connection.ExecuteAsync(new CommandDefinition(
-                $"UPDATE {tablePrefix}project_validation_plan SET prepared_by=@PreparedBy,validation_date=@ValidationDate,updated_by=@UpdatedBy,updated_at=@UpdatedAt,row_version=row_version+1 WHERE id=@Id AND state IN ('Draft','Rejected') AND row_version=@ExpectedRowVersion",
-                new { plan.Id, plan.PreparedBy, ValidationDate = ToDateTime(plan.ValidationDate), plan.UpdatedBy, UpdatedAt = plan.UpdatedAt.UtcDateTime, ExpectedRowVersion = expectedRowVersion }, transaction, cancellationToken: cancellationToken));
+                $"UPDATE {tablePrefix}project_validation_plan SET prepared_by=@PreparedBy,validation_date=@ValidationDate,updated_by=@UpdatedBy,updated_at=@UpdatedAt,row_version=row_version+1 WHERE id=@Id AND (state IN ('Draft','Rejected') OR (@EditCurrent AND state IN ('PendingApproval','Effective'))) AND row_version=@ExpectedRowVersion",
+                new { plan.Id, plan.PreparedBy, ValidationDate = ToDateTime(plan.ValidationDate), plan.UpdatedBy, UpdatedAt = plan.UpdatedAt.UtcDateTime, ExpectedRowVersion = expectedRowVersion, EditCurrent = tablePrefix.Length == 0 }, transaction, cancellationToken: cancellationToken));
             if (affected == 0) throw new PdmConflictException("验证计划已被其他用户修改，请刷新后重试。");
-            await connection.ExecuteAsync(new CommandDefinition($"DELETE FROM {tablePrefix}project_validation_plan_item WHERE plan_id=@PlanId", new { PlanId = plan.Id }, transaction, cancellationToken: cancellationToken));
+            try
+            {
+                await connection.ExecuteAsync(new CommandDefinition($"DELETE FROM {tablePrefix}project_validation_plan_item WHERE plan_id=@PlanId AND id NOT IN @Kept",
+                    new { PlanId = plan.Id, Kept = plan.Items.Select(i => i.Id).ToArray() }, transaction, cancellationToken: cancellationToken));
+            }
+            catch (MySqlException e) when (e.Number == 1451)
+            {
+                throw new PdmConflictException("检查项已有执行记录，请保留该项后再保存。");
+            }
         }
 
-        if (plan.Items.Count > 0)
-        {
-            await connection.ExecuteAsync(new CommandDefinition(
-                $"INSERT INTO {tablePrefix}project_validation_plan_item(id,plan_id,catalog_category_id,catalog_item_id,category_name,validation_content,validation_standard,information_source,validation_date,result,reviewer,responsible_person,remark,sort_order) VALUES(@Id,@PlanId,@CatalogCategoryId,@CatalogItemId,@CategoryName,@ValidationContent,@ValidationStandard,@InformationSource,@ValidationDate,@Result,@Reviewer,@ResponsiblePerson,@Remark,@SortOrder)",
-                plan.Items.Select(item => new { item.Id, PlanId = plan.Id, item.CatalogCategoryId, item.CatalogItemId, item.CategoryName, item.ValidationContent, item.ValidationStandard, item.InformationSource, ValidationDate = ToDateTime(item.ValidationDate), item.Result, item.Reviewer, item.ResponsiblePerson, item.Remark, item.SortOrder }),
-                transaction, cancellationToken: cancellationToken));
-        }
+        await InsertItemsAsync(connection, transaction, plan.Id, plan.Items, cancellationToken, updateExisting: currentVersion.HasValue);
 
         await transaction.CommitAsync(cancellationToken);
         return await FindPlanByIdAsync(connection, null, plan.Id, cancellationToken) ?? throw new PdmNotFoundException("验证计划保存失败。");
@@ -143,16 +186,10 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var affected = await connection.ExecuteAsync(new CommandDefinition(
-            $"UPDATE {tablePrefix}project_validation_plan SET updated_by=@Actor,updated_at=@UpdatedAt,row_version=row_version+1 WHERE id=@PlanId AND state='Effective' AND row_version=@ExpectedRowVersion",
-            new { PlanId = planId, ExpectedRowVersion = expectedRowVersion, Actor = actor, UpdatedAt = updatedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
+            $"UPDATE {tablePrefix}project_validation_plan SET updated_by=@Actor,updated_at=@UpdatedAt,row_version=row_version+1 WHERE id=@PlanId AND (state='Effective' OR (@AllowPending AND state='PendingApproval')) AND row_version=@ExpectedRowVersion",
+            new { AllowPending = tablePrefix.Length == 0, PlanId = planId, ExpectedRowVersion = expectedRowVersion, Actor = actor, UpdatedAt = updatedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
         if (affected == 0) throw new PdmConflictException("验证计划状态已变化，请刷新后重试。");
-        if (items.Count > 0)
-        {
-            await connection.ExecuteAsync(new CommandDefinition(
-                $"INSERT INTO {tablePrefix}project_validation_plan_item(id,plan_id,catalog_category_id,catalog_item_id,category_name,validation_content,validation_standard,information_source,validation_date,result,reviewer,responsible_person,remark,sort_order) VALUES(@Id,@PlanId,@CatalogCategoryId,@CatalogItemId,@CategoryName,@ValidationContent,@ValidationStandard,@InformationSource,@ValidationDate,@Result,@Reviewer,@ResponsiblePerson,@Remark,@SortOrder)",
-                items.Select(item => new { item.Id, PlanId = planId, item.CatalogCategoryId, item.CatalogItemId, item.CategoryName, item.ValidationContent, item.ValidationStandard, item.InformationSource, ValidationDate = ToDateTime(item.ValidationDate), item.Result, item.Reviewer, item.ResponsiblePerson, item.Remark, item.SortOrder }),
-                transaction, cancellationToken: cancellationToken));
-        }
+        await InsertItemsAsync(connection, transaction, planId, items, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return await FindPlanByIdAsync(connection, null, planId, cancellationToken) ?? throw new PdmNotFoundException("验证计划不存在。");
     }
@@ -166,9 +203,32 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
             new { plan.ProjectId }, transaction, cancellationToken: cancellationToken));
         if ((latestRevision ?? 0) >= plan.RevisionNumber) throw new PdmConflictException("验证计划版本已变化，请刷新后重试。");
         await InsertPlanAsync(connection, transaction, plan, cancellationToken);
-        await InsertItemsAsync(connection, transaction, plan, cancellationToken);
+        await InsertItemsAsync(connection, transaction, plan.Id, plan.Items, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return await FindPlanByIdAsync(connection, null, plan.Id, cancellationToken) ?? throw new PdmNotFoundException("验证计划新版本创建失败。");
+    }
+
+    internal async Task WriteExperienceDraftAsync(MySqlConnection connection, MySqlTransaction transaction,
+        ProjectValidationPlan? previous, ProjectValidationPlan plan, CancellationToken ct)
+    {
+        var latest = await connection.QuerySingleOrDefaultAsync<PlanRow>(new CommandDefinition(
+            $"SELECT id,row_version,state FROM {tablePrefix}project_validation_plan WHERE project_id=@ProjectId ORDER BY revision_number DESC LIMIT 1 FOR UPDATE",
+            new { plan.ProjectId }, transaction, cancellationToken: ct));
+        if (latest?.Id != previous?.Id || latest?.RowVersion != previous?.RowVersion || latest?.State != previous?.State.ToString())
+            throw new PdmConflictException("验证计划已变化，请刷新后重试。");
+
+        if (previous?.Id != plan.Id)
+        {
+            await InsertPlanAsync(connection, transaction, plan, ct);
+            await InsertItemsAsync(connection, transaction, plan.Id, plan.Items, ct);
+            return;
+        }
+
+        var affected = await connection.ExecuteAsync(new CommandDefinition(
+            $"UPDATE {tablePrefix}project_validation_plan SET updated_by=@UpdatedBy,updated_at=@UpdatedAt,row_version=row_version+1 WHERE id=@Id AND state IN ('Draft','Rejected') AND row_version=@ExpectedVersion",
+            new { plan.Id, plan.UpdatedBy, UpdatedAt = plan.UpdatedAt.UtcDateTime, ExpectedVersion = previous.RowVersion }, transaction, cancellationToken: ct));
+        if (affected != 1) throw new PdmConflictException("验证计划已变化，请刷新后重试。");
+        await InsertItemsAsync(connection, transaction, plan.Id, plan.Items.Skip(previous.Items.Count).ToArray(), ct);
     }
 
     public async Task<ProjectValidationPlan> SubmitAsync(Guid planId, long expectedRowVersion, string workflowCode, int workflowVersion, IReadOnlyList<ValidationPlanApprovalTask> tasks, string actor, DateTimeOffset submittedAt, CancellationToken cancellationToken)
@@ -321,13 +381,13 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
     }
 
     private string CategorySelect =>
-        "SELECT c.id,c.name,c.sort_order,c.is_active,c.note,c.created_by,c.created_at,c.updated_by,c.updated_at,c.row_version," +
+        "SELECT c.id,c.group_id,c.name,c.sort_order,c.is_active,c.note,c.created_by,c.created_at,c.updated_by,c.updated_at,c.row_version," +
         $"(SELECT COUNT(*) FROM {tablePrefix}validation_check_item i WHERE i.category_id=c.id) item_count," +
         $"(SELECT COUNT(*) FROM {tablePrefix}project_validation_plan_item p WHERE p.catalog_category_id=c.id) reference_count FROM {tablePrefix}validation_check_category c";
 
     private string ItemSelect =>
         "SELECT i.id,i.category_id,i.content,i.default_information_source,i.sort_order,i.is_active,i.note,i.created_by,i.created_at,i.updated_by,i.updated_at,i.row_version," +
-        $"(SELECT COUNT(*) FROM {tablePrefix}project_validation_plan_item p WHERE p.catalog_item_id=i.id) reference_count FROM {tablePrefix}validation_check_item i";
+        $"(SELECT COUNT(*) FROM {tablePrefix}project_validation_plan_item p WHERE p.catalog_item_id=i.id) + {(tablePrefix.Length == 0 ? "(SELECT COUNT(*) FROM material_validation_link v WHERE v.catalog_item_id=i.id)" : "0")} reference_count FROM {tablePrefix}validation_check_item i";
 
     private async Task<ValidationCheckCategory?> FindCategoryAsync(MySqlConnection connection, Guid id, CancellationToken cancellationToken) =>
         MapCategory(await connection.QuerySingleOrDefaultAsync<CategoryRow>(new CommandDefinition(CategorySelect + " WHERE c.id=@Id", new { Id = id }, cancellationToken: cancellationToken)));
@@ -342,7 +402,7 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
             new { PlanId = planId }, transaction, cancellationToken: cancellationToken));
         if (row is null) return null;
         var itemRows = await connection.QueryAsync<PlanItemRow>(new CommandDefinition(
-            $"SELECT id,catalog_category_id,catalog_item_id,category_name,validation_content,validation_standard,information_source,validation_date,result,reviewer,responsible_person,remark,sort_order FROM {tablePrefix}project_validation_plan_item WHERE plan_id=@PlanId ORDER BY sort_order,id",
+            $"SELECT id,catalog_category_id,catalog_item_id,category_name,validation_content,validation_standard,information_source,validation_date,result,reviewer,responsible_person,remark,sort_order,source_adoption_id FROM {tablePrefix}project_validation_plan_item WHERE plan_id=@PlanId ORDER BY sort_order,id",
             new { PlanId = row.Id }, transaction, cancellationToken: cancellationToken));
         var taskRows = await connection.QueryAsync<ApprovalTaskRow>(new CommandDefinition(
             $"SELECT id,plan_id,step_order,stage,step_name,assignee,decision,decision_by,decision_comment,created_at,decided_at,emergency_roles_json,participants_json FROM {tablePrefix}validation_plan_approval_task WHERE plan_id=@PlanId ORDER BY step_order",
@@ -367,17 +427,38 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
             $"INSERT INTO {tablePrefix}project_validation_plan(id,project_id,revision_number,state,prepared_by,validation_date,workflow_code,workflow_version,submitted_by,submitted_at,effective_by,effective_at,created_by,created_at,updated_by,updated_at,row_version) VALUES(@Id,@ProjectId,@RevisionNumber,@State,@PreparedBy,@ValidationDate,@WorkflowCode,@WorkflowVersion,@SubmittedBy,@SubmittedAt,@EffectiveBy,@EffectiveAt,@CreatedBy,@CreatedAt,@UpdatedBy,@UpdatedAt,1)",
             new { plan.Id, plan.ProjectId, plan.RevisionNumber, State = plan.State.ToString(), plan.PreparedBy, ValidationDate = ToDateTime(plan.ValidationDate), plan.WorkflowCode, plan.WorkflowVersion, plan.SubmittedBy, SubmittedAt = plan.SubmittedAt?.UtcDateTime, plan.EffectiveBy, EffectiveAt = plan.EffectiveAt?.UtcDateTime, plan.CreatedBy, CreatedAt = plan.CreatedAt.UtcDateTime, plan.UpdatedBy, UpdatedAt = plan.UpdatedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
 
-    private Task InsertItemsAsync(MySqlConnection connection, MySqlTransaction transaction, ProjectValidationPlan plan, CancellationToken cancellationToken) =>
-        plan.Items.Count == 0 ? Task.CompletedTask : connection.ExecuteAsync(new CommandDefinition(
-            $"INSERT INTO {tablePrefix}project_validation_plan_item(id,plan_id,catalog_category_id,catalog_item_id,category_name,validation_content,validation_standard,information_source,validation_date,result,reviewer,responsible_person,remark,sort_order) VALUES(@Id,@PlanId,@CatalogCategoryId,@CatalogItemId,@CategoryName,@ValidationContent,@ValidationStandard,@InformationSource,@ValidationDate,@Result,@Reviewer,@ResponsiblePerson,@Remark,@SortOrder)",
-            plan.Items.Select(item => new { item.Id, PlanId = plan.Id, item.CatalogCategoryId, item.CatalogItemId, item.CategoryName, item.ValidationContent, item.ValidationStandard, item.InformationSource, ValidationDate = ToDateTime(item.ValidationDate), item.Result, item.Reviewer, item.ResponsiblePerson, item.Remark, item.SortOrder }),
-            transaction, cancellationToken: cancellationToken));
+    private async Task InsertItemsAsync(MySqlConnection connection, MySqlTransaction transaction, Guid planId,
+        IReadOnlyList<ProjectValidationPlanItem> items, CancellationToken ct, bool updateExisting = false)
+    {
+        foreach (var batch in items.Chunk(PlanItemInsertBatchSize))
+        {
+            var parameters = new DynamicParameters();
+            parameters.Add("planId", planId);
+            var values = new string[batch.Length];
+            for (var index = 0; index < batch.Length; index++)
+            {
+                var item = batch[index];
+                object?[] data = [item.Id, item.CatalogCategoryId, item.CatalogItemId, item.CategoryName,
+                    item.ValidationContent, item.ValidationStandard, item.InformationSource, ToDateTime(item.ValidationDate),
+                    item.Result, item.Reviewer, item.ResponsiblePerson, item.Remark, item.SortOrder, item.SourceAdoptionId];
+                for (var column = 0; column < PlanItemParameterNames.Length; column++)
+                    parameters.Add(PlanItemParameterNames[column] + index, data[column]);
+                values[index] = $"(@planId,{string.Join(",", PlanItemParameterNames.Select(name => $"@{name}{index}"))})";
+            }
+            var statement = $"INSERT INTO {tablePrefix}project_validation_plan_item(plan_id,id,catalog_category_id,catalog_item_id,category_name,validation_content,validation_standard,information_source,validation_date,result,reviewer,responsible_person,remark,sort_order,source_adoption_id) VALUES {string.Join(",", values)}";
+            if (updateExisting)
+                statement += " ON DUPLICATE KEY UPDATE validation_content=VALUES(validation_content),validation_standard=VALUES(validation_standard),information_source=VALUES(information_source),validation_date=VALUES(validation_date),result=VALUES(result),reviewer=VALUES(reviewer),responsible_person=VALUES(responsible_person),remark=VALUES(remark),sort_order=VALUES(sort_order)";
+            await connection.ExecuteAsync(new CommandDefinition(statement, parameters, transaction, cancellationToken: ct));
+        }
+    }
 
-    private static object ToCategoryParameters(ValidationCheckCategory category) => new { category.Id, category.Name, category.SortOrder, category.IsActive, category.Note, category.CreatedBy, CreatedAt = category.CreatedAt.UtcDateTime, category.UpdatedBy, UpdatedAt = category.UpdatedAt.UtcDateTime };
+    private static object ToCategoryParameters(ValidationCheckCategory category) => new { category.Id, category.GroupId, category.Name, category.SortOrder, category.IsActive, category.Note, category.CreatedBy, CreatedAt = category.CreatedAt.UtcDateTime, category.UpdatedBy, UpdatedAt = category.UpdatedAt.UtcDateTime };
     private static object ToItemParameters(ValidationCheckItem item) => new { item.Id, item.CategoryId, item.Content, item.DefaultInformationSource, item.SortOrder, item.IsActive, item.Note, item.CreatedBy, CreatedAt = item.CreatedAt.UtcDateTime, item.UpdatedBy, UpdatedAt = item.UpdatedAt.UtcDateTime };
-    private static ValidationCheckCategory? MapCategory(CategoryRow? row) => row is null ? null : new(row.Id, row.Name, row.SortOrder, row.IsActive, row.Note, row.ItemCount, row.ReferenceCount, row.CreatedBy, Utc(row.CreatedAt), row.UpdatedBy, Utc(row.UpdatedAt), row.RowVersion);
+    private static ValidationCheckCategory? MapCategory(CategoryRow? row) => row is null ? null :
+        new ValidationCheckCategory(row.Id, row.Name, row.SortOrder, row.IsActive, row.Note, row.ItemCount, row.ReferenceCount,
+            row.CreatedBy, Utc(row.CreatedAt), row.UpdatedBy, Utc(row.UpdatedAt), row.RowVersion) { GroupId = row.GroupId };
     private static ValidationCheckItem? MapItem(ItemRow? row) => row is null ? null : new(row.Id, row.CategoryId, row.Content, row.DefaultInformationSource, row.SortOrder, row.IsActive, row.Note, row.ReferenceCount, row.CreatedBy, Utc(row.CreatedAt), row.UpdatedBy, Utc(row.UpdatedAt), row.RowVersion);
-    private static ProjectValidationPlanItem MapPlanItem(PlanItemRow row) => new(row.Id, row.CatalogCategoryId, row.CatalogItemId, row.CategoryName, row.ValidationContent, row.InformationSource, ToDateOnly(row.ValidationDate), row.Result, row.Reviewer, row.ResponsiblePerson, row.Remark, row.SortOrder, row.ValidationStandard);
+    private static ProjectValidationPlanItem MapPlanItem(PlanItemRow row) => new(row.Id, row.CatalogCategoryId, row.CatalogItemId, row.CategoryName, row.ValidationContent, row.InformationSource, ToDateOnly(row.ValidationDate), row.Result, row.Reviewer, row.ResponsiblePerson, row.Remark, row.SortOrder, row.ValidationStandard) { SourceAdoptionId = row.SourceAdoptionId };
     private static ValidationPlanApprovalTask MapApprovalTask(ApprovalTaskRow row) => new(row.Id, row.PlanId, row.StepOrder, Enum.Parse<ApprovalStage>(row.Stage), row.StepName, row.Assignee,
         row.Decision is null ? null : Enum.Parse<ApprovalDecision>(row.Decision), row.DecisionBy, row.DecisionComment, Utc(row.CreatedAt), row.DecidedAt is null ? null : Utc(row.DecidedAt.Value)) { Participants = ApprovalGroupJson.Read(row.ParticipantsJson), EmergencyRoleCodes = row.EmergencyRolesJson is null ? null : JsonSerializer.Deserialize<string[]>(row.EmergencyRolesJson) };
     private static ValidationPlanAttachment MapAttachment(AttachmentRow row) => new(row.Id, row.PlanId, Enum.Parse<ValidationPlanAttachmentKind>(row.AttachmentKind), row.OriginalFileName, row.FileVersion, row.StorageRelativePath, row.FileLength, row.Sha256, row.UploadedBy, Utc(row.UploadedAt));
@@ -399,6 +480,7 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
     private sealed class CategoryRow
     {
         public Guid Id { get; init; }
+        public Guid? GroupId { get; init; }
         public string Name { get; init; } = string.Empty;
         public int SortOrder { get; init; }
         public bool IsActive { get; init; }
@@ -429,6 +511,19 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
         public long RowVersion { get; init; }
     }
 
+    private sealed class PlanSummaryRow
+    {
+        public Guid Id { get; init; }
+        public Guid ProjectId { get; init; }
+        public int RevisionNumber { get; init; }
+        public string State { get; init; } = string.Empty;
+        public string? PreparedBy { get; init; }
+        public DateTime? ValidationDate { get; init; }
+        public int ItemCount { get; init; }
+        public DateTime UpdatedAt { get; init; }
+        public long RowVersion { get; init; }
+    }
+
     private sealed class PlanRow
     {
         public Guid Id { get; init; }
@@ -452,6 +547,7 @@ public sealed class MySqlValidationPlanRepository : IValidationPlanRepository
 
     private sealed class PlanItemRow
     {
+        public Guid? SourceAdoptionId { get; set; }
         public Guid Id { get; init; }
         public Guid? CatalogCategoryId { get; init; }
         public Guid? CatalogItemId { get; init; }

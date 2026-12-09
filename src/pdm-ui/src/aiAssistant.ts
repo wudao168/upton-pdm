@@ -1,3 +1,4 @@
+import { sessionExpiredEvent } from './plmProtocol'
 import { apiBase, authenticatedHeaders, requestJson } from './api'
 export { productionRequestId as aiRequestId } from './productionTracking'
 
@@ -24,7 +25,7 @@ export async function streamAi(id: string, data: unknown, token: string, signal:
   const response = await fetch(`${apiBase}/api/ai/conversations/${id}/messages`, { method: 'POST', headers, body: JSON.stringify(data), signal, cache: 'no-store' })
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}))
-    if (response.status === 401) window.dispatchEvent(new CustomEvent('pdm-session-expired', { detail: { token, message: '登录已过期，请重新登录。' } }))
+    if (response.status === 401) window.dispatchEvent(new CustomEvent(sessionExpiredEvent, { detail: { token, message: '登录已过期，请重新登录。' } }))
     throw new Error(aiError(new Error(problem.detail || problem.message || problem.title || '请求失败，请重新登录或检查权限。')))
   }
   if (!response.body) throw new Error('浏览器未收到流式回复，请刷新后重试。')

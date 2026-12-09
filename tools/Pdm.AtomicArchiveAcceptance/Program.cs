@@ -8,9 +8,8 @@ using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
 
 var root = Path.GetFullPath(args[0]);
-using var settings = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, ".local/api/appsettings.json")));
 using var secrets = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, ".local/secrets/pdm-secrets.json")).TrimStart('\uFEFF'));
-var builder = new MySqlConnectionStringBuilder(settings.RootElement.GetProperty("ConnectionStrings").GetProperty("Pdm").GetString() ?? throw new Exception("数据库测试配置缺失"));
+var builder = PlmConfiguration.DatabaseConnectionFromFile(Path.Combine(root, ".local/api/appsettings.json"));
 if (args.Length == 3 && args[1] == "--inspect-project")
 {
     builder.UserID = "root"; builder.Password = secrets.RootElement.GetProperty("mysqlRootPassword").GetString();
@@ -50,7 +49,13 @@ if (args.Contains("--status"))
     {
         Console.WriteLine("Fixture database: " + name);
         if (name.StartsWith("pdm_atomic_qa_", StringComparison.Ordinal) && name.Length == 46)
-            Console.WriteLine("Latest fixture migration: " + await admin.QuerySingleOrDefaultAsync<string>($"SELECT version FROM `{name}`.pdm_schema_migration ORDER BY version DESC LIMIT 1"));
+        {
+            builder.Database = name;
+            await using var fixture = new MySqlConnection(builder.ConnectionString);
+            var historyTable = await MySqlMigrationRunner.FindHistoryTableAsync(fixture);
+            if (historyTable is not null)
+                Console.WriteLine("Latest fixture migration: " + await fixture.QuerySingleOrDefaultAsync<string>($"SELECT version FROM {historyTable} ORDER BY version DESC LIMIT 1"));
+        }
     }
     return;
 }

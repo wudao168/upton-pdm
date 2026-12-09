@@ -103,7 +103,12 @@ onMounted(() => {
   scene = new THREE.Scene()
   scene.background = new THREE.Color(0xeaf1f7)
   camera = new THREE.PerspectiveCamera(42, 1, 0.01, 1000)
-  renderer = new THREE.WebGLRenderer({ canvas: canvas.value, antialias: true, alpha: false })
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas: canvas.value, antialias: true, alpha: false })
+  } catch {
+    emit('error', '当前浏览器无法启用三维预览，请下载 STEP 模型查看。')
+    return
+  }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
   renderer.outputColorSpace = THREE.SRGBColorSpace
   scene.add(new THREE.HemisphereLight(0xffffff, 0x526577, 2.25))

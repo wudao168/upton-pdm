@@ -18,6 +18,24 @@ let materialRequestsUnauthorized = false
 let resumeRequestsUnauthorized = false
 let passwordResetRequestsForbidden = false
 let drawingReviewsResponse: Array<Record<string, unknown>> = []
+let releaseDrawingReviewsResponse: Array<Record<string, unknown>> = []
+
+function reviewPackage() {
+  return {
+    id: 'release-review', projectId, number: 'RP-TEST', state: 'Approval', scope: 'NonStandardWithDrawing',
+    approvalTasks: [{ id: 'review-task', stepName: '主设审核', assignee: 'engineer', stepOrder: 1 }],
+    nonStandardBomSnapshot: [], selectedBomItemIds: [], versionBindings: [],
+    drawingReview: { revision: 1, roundId: 'round', items: [{ documentId: 'doc-drawing',
+      versionId: 'drawing-version-w2', sha256: 'B'.repeat(64), token: 'frozen-review',
+      fileName: 'REAL-ASM-001.SLDDRW', required: true, status: 'Pending', bomItemIds: [], notes: [] }] },
+  }
+}
+
+async function chooseReview(wrapper: ReturnType<typeof mount>) {
+  await wrapper.get('select[aria-label="选择图档发布审核"]').setValue('release-review')
+  await flushPromises()
+}
+
 let nonStandardBomResponse: Array<Record<string, unknown>> = []
 
 function json(value: unknown, status = 200) {
@@ -134,7 +152,7 @@ function installApiMock(projectsBeforeDefault: Array<Record<string, unknown>> = 
     if (url.endsWith('/api/projects')) {
       if (init?.method === 'POST') {
         const request = JSON.parse(String(init.body)) as Record<string, unknown>
-        const created = { id: 'project-created', ...request, code: 'P700001', projectAlias: request.projectAlias, organizationName: '昆山阿普顿自动化系统有限公司', customerCode: 'C00465', customerName: '中山比亚迪电子有限公司', customerProjectSequence: 1, deviceModel: 'AK-2-C00465-001-00', owner: 'engineer', responsibleUsers: ['engineer'], vaultLocation: 'D:\\PDM\\Vault\\P700001', releaseLocation: 'D:\\PDM\\Release\\P700001', serialNumbers: ['70000001', '70000002'], isActive: true }
+        const created = { id: 'project-created', ...request, code: 'P700001', projectAlias: request.projectAlias, organizationName: '昆山阿普顿自动化系统有限公司', customerCode: 'C00465', customerName: '中山比亚迪电子有限公司', customerProjectSequence: 1, deviceModel: 'AK-2-C00465-001-00', owner: 'engineer', responsibleUsers: ['engineer'], vaultLocation: 'D:\\PDM\\Vault\\P700001', releaseLocation: 'D:\\PDM\\Release\\P700001', serialNumbers: ['70000001', '70000002'], canReadContent: true, effectiveProjectPermissions: ['project.content.write', 'project.child.create', 'project.edit'], isActive: true }
         projects.push(created)
         return json(created, 201)
       }
@@ -147,7 +165,7 @@ function installApiMock(projectsBeforeDefault: Array<Record<string, unknown>> = 
         const sequence = index + 1
         const code = `P700001-${sequence}`
         const serialNumbers = Array.from({ length: Number(item.quantity) }, () => String(nextSerial++))
-        return { id: index === 0 ? 'project-child' : `project-child-${sequence}`, ...item, code, parentProjectId: 'project-created', childSequence: sequence, owner: 'engineer', responsibleUsers: ['engineer'], vaultLocation: `D:/PDM/Vault/${code}`, releaseLocation: `D:/PDM/Release/${code}`, customerCode: 'C00465', customerName: '中山比亚迪电子有限公司', deviceModel: `AK-2-C00465-001-${String(sequence).padStart(2, '0')}`, serialNumbers, isActive: true }
+        return { id: index === 0 ? 'project-child' : `project-child-${sequence}`, ...item, code, parentProjectId: 'project-created', childSequence: sequence, owner: 'engineer', responsibleUsers: ['engineer'], vaultLocation: `D:/PDM/Vault/${code}`, releaseLocation: `D:/PDM/Release/${code}`, customerCode: 'C00465', customerName: '中山比亚迪电子有限公司', deviceModel: `AK-2-C00465-001-${String(sequence).padStart(2, '0')}`, serialNumbers, canReadContent: true, effectiveProjectPermissions: ['project.content.write', 'project.edit'], isActive: true }
       })
       projects.push(...children)
       return json(children, 201)
@@ -233,6 +251,9 @@ function installApiMock(projectsBeforeDefault: Array<Record<string, unknown>> = 
     if (url.endsWith('/release-packages')) {
       return json([{ id: 'package-1', number: 'RP-REAL-001', state: 2, approvalTasks: [{ stage: 1, assignee: '工艺工程师', decisionBy: '工艺工程师', decision: 0, decidedAt: '2026-08-11T01:00:00Z' }, { stage: 2, assignee: '批准人', decisionBy: null, decision: null, decidedAt: null }], publishedAt: null }])
     }
+    if (url.endsWith('/release-drawing-reviews')) return json(releaseDrawingReviewsResponse)
+    if (url.endsWith('/api/documents/doc-root')) return json({ id: 'doc-root', projectId })
+    if (url.endsWith('/api/documents/doc-part')) return json({ id: 'doc-part', projectId })
     if (url.endsWith('/api/documents/doc-root/versions')) {
       return json([
         { id: 'version-w2', documentId: 'doc-root', revision: { display: 'W2' }, status: 'Work', fileLength: 20, sha256: 'B'.repeat(64), createdBy: 'engineer', createdAt: '2026-08-11T02:00:00Z', changeNote: '调整材料' },
@@ -258,6 +279,12 @@ async function login(wrapper: ReturnType<typeof mount>, openProject = true, user
   await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
   await flushPromises()
   if (openProject) {
+    await navigateTo(wrapper, '项目中心')
+    if (!wrapper.find('.pdm-project-tabs').exists()) {
+      await navigateTo(wrapper, '项目列表')
+      await runProjectAction(wrapper, 'open')
+      await flushPromises()
+    }
     await projectTabByText(wrapper, '图档').trigger('click')
     await flushPromises()
   } else {
@@ -290,6 +317,10 @@ async function navigateTo(wrapper: ReturnType<typeof mount>, label: string) {
     const tab = wrapper.get('.pdm-navigation-tabs').findAll('[role="tab"]').find(tab => tab.text() === (label === '项目总览' ? '项目明细' : label === '项目列表' ? '立项信息' : label))!
     await tab.trigger('click')
     await flushPromises()
+    if (label === '项目列表') {
+      const all = wrapper.findAll('.pdm-project-type-tabs [role="tab"]').find(item => item.text() === '全部项目')
+      if (all) { await all.trigger('click'); await flushPromises() }
+    }
   }
 }
 
@@ -330,6 +361,7 @@ describe('PLM client workspace', () => {
     resumeRequestsUnauthorized = false
     passwordResetRequestsForbidden = false
     drawingReviewsResponse = []
+    releaseDrawingReviewsResponse = []
     nonStandardBomResponse = []
     window.sessionStorage.clear()
     window.localStorage.clear()
@@ -495,9 +527,11 @@ describe('PLM client workspace', () => {
       expect(wrapper.find('.pdm-sidebar__version').exists()).toBe(false)
       await buttonByText(wrapper, '系统设置').trigger('click')
       await flushPromises()
-      const version = wrapper.get('.pdm-admin-workspace .pdm-system-version-trigger')
-      expect(version.text()).toBe('版本 V2026.09.12.1234')
-      expect(version.attributes('title')).toBe('版本 2026.09.12.1234-version-display，点击查看详情')
+      await buttonByText(wrapper, '系统信息').trigger('click')
+      await flushPromises()
+      const version = wrapper.get('[aria-label="系统版本信息"]')
+      expect(version.text()).toContain('V2026.09.12.1234')
+      expect(version.text()).toContain('2026.09.12.1234-version-display')
     } finally { wrapper.unmount() }
   }, 30000)
 
@@ -614,7 +648,7 @@ describe('PLM client workspace', () => {
 
     await wrapper.get('.pdm-titlebar__sidebar-toggle').trigger('click')
     expect(wrapper.get('.pdm-app-body').classes()).not.toContain('is-sidebar-collapsed')
-    expect(window.localStorage.getItem('upton-pdm-sidebar-collapsed')).toBe('false')
+    expect(window.localStorage.getItem('upton-plm-sidebar-collapsed')).toBe('false')
 
     wrapper.unmount()
   })
@@ -628,7 +662,7 @@ describe('PLM client workspace', () => {
     try {
       await login(wrapper)
       if (desktop) {
-        expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'review-overlay-state', payload: expect.objectContaining({ visible: true, collapsed: true }) }))
+        expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'review-overlay-state', payload: expect.objectContaining({ visible: false, collapsed: true }) }))
       } else {
         expect(wrapper.get('[aria-label="图纸审核面板"]').classes()).toContain('is-collapsed')
         await wrapper.get('button[aria-label="展开图纸审核栏"]').trigger('click')
@@ -652,6 +686,7 @@ describe('PLM client workspace', () => {
     await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
     await flushPromises()
 
+    await navigateTo(wrapper, '项目中心')
     await projectTabByText(wrapper, '图档').trigger('click')
     await flushPromises()
 
@@ -671,7 +706,7 @@ describe('PLM client workspace', () => {
     const originalFetch = vi.mocked(fetch).getMockImplementation()!
     vi.mocked(fetch).mockImplementation((input, init) => {
       const url = String(input)
-      if (url.endsWith('/health') || url.endsWith('/api/auth/resume') || url.endsWith('/api/me/table-preferences')) return new Promise<Response>(() => {})
+      if (url.endsWith('/health') || url.endsWith('/api/auth/resume') || url.includes('/api/me/table-preferences')) return new Promise<Response>(() => {})
       return originalFetch(input, init)
     })
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
@@ -683,7 +718,7 @@ describe('PLM client workspace', () => {
   })
 
   it.each(['standard-library', 'program-templates'])('opens independent %s while unrelated global data is still pending', async page => {
-    window.localStorage.setItem('upton-pdm-active-navigation', page)
+    window.sessionStorage.setItem('upton-pdm-active-navigation:' + JSON.stringify(['engineer', '']), page)
     window.localStorage.setItem('upton-pdm-session', JSON.stringify({
       accessToken: 'test-token', expiresAt: '2099-01-01T00:00:00Z',
       username: 'engineer', displayName: '真实工程师', role: 'Engineer', permissions: ['project.view', 'standard-library.view', 'program-template.view'],
@@ -698,7 +733,7 @@ describe('PLM client workspace', () => {
   })
 
   it('does not open an unauthorized independent remembered page while global data is pending', async () => {
-    window.localStorage.setItem('upton-pdm-active-navigation', 'standard-library')
+    window.sessionStorage.setItem('upton-pdm-active-navigation:' + JSON.stringify(['engineer', '']), 'standard-library')
     window.localStorage.setItem('upton-pdm-session', JSON.stringify({accessToken:'test-token', expiresAt:'2099-01-01T00:00:00Z', username:'engineer', role:'Engineer', permissions:['project.view']}))
     const originalFetch = vi.mocked(fetch).getMockImplementation()!
     vi.mocked(fetch).mockImplementation((input, init) => String(input).endsWith('/api/customers') ? new Promise<Response>(() => {}) : originalFetch(input, init))
@@ -766,12 +801,12 @@ describe('PLM client workspace', () => {
     expect(standardStructurePage.text()).toContain('分类筛选')
     expect(standardStructurePage.get('[aria-label="标准结构功能"]').findAll('button').map(button => button.text()).filter(Boolean)).toEqual(['图档', 'BOM'])
     expect(standardStructurePage.text()).not.toContain('审核')
-    expect(window.localStorage.getItem('upton-pdm-active-navigation')).toBe('standard-structure')
+    expect(window.sessionStorage.getItem('upton-plm-active-navigation:' + JSON.stringify(['engineer', '']))).toBe('standard-structure')
     wrapper.unmount()
   })
 
   it('loads review drawings without requesting submit-only reviewer options for a user without submit permission', async () => {
-    drawingReviewsResponse = [{ id: 'review-1', projectId, number: 'DR-TEST', state: 'WritingProperties', createdBy: 'designer', createdAt: '2026-09-30T00:00:00Z', markups: [], items: [{ id: 'item-1', drawingDocumentId: 'doc-drawing', drawingNumber: 'REAL-ASM-001', drawingState: 'Approved', modelState: 'NotRequired' }] }]
+    releaseDrawingReviewsResponse = [reviewPackage()]
     const originalFetch = vi.mocked(fetch).getMockImplementation()!
     vi.mocked(fetch).mockImplementation((input, init) => String(input).endsWith('/drawing-reviewers')
       ? Promise.resolve(json({ message: '当前角色未配置执行此操作的权限。' }, 403))
@@ -782,7 +817,9 @@ describe('PLM client workspace', () => {
     await flushPromises()
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/drawing-reviewers'))).toBe(false)
     await wrapper.get('button[aria-label="展开图纸审核栏"]').trigger('click')
-    expect(wrapper.get('[aria-label="图纸审核状态表"]').text()).toContain('REAL-ASM-001')
+    await chooseReview(wrapper)
+    expect(wrapper.getComponent({ name: 'ReleaseDrawingReviewPanel' }).props('selectedDocumentId')).toBe('doc-drawing')
+    expect(wrapper.get('[aria-label="项目设计树"]').text()).toContain('REAL-ASM-001')
     expect(wrapper.text()).not.toContain('当前角色未配置执行此操作的权限。')
     wrapper.unmount()
   })
@@ -790,36 +827,43 @@ describe('PLM client workspace', () => {
   it.each([false, true].flatMap(desktop => ['granted', 'ungranted', 'revoked', 'other-project'].map(scope => ({ desktop, scope }))))('图纸审核入口按审核单项目授权更新，主设名单不授予权限（桌面：$desktop，范围：$scope）', async ({ desktop, scope }) => {
     const postMessage = vi.fn()
     Object.defineProperty(window, 'chrome', { configurable: true, value: desktop ? { webview: { postMessage, addEventListener: vi.fn() } } : undefined })
-    installApiMock([], undefined, ['project.view', 'project.content.view', 'drawing-review.decide'])
-    let projectPermissions = scope === 'ungranted' ? [] : ['drawing-review.decide']
-    const project = () => ({ id: projectId, code: 'PRJ-REAL-001', name: '审核权限项目', owner: 'engineer', primaryProjectManager: 'engineer', designLeads: ['engineer'], designers: [], vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', isActive: true, quantity: 1, serialNumbers: [], canReadContent: true, effectiveProjectPermissions: projectPermissions })
+    installApiMock([], undefined, ['project.view', 'project.content.view', 'release.view', 'approval.decide'])
+    let canDecide = scope !== 'ungranted' && scope !== 'other-project'
+    const project = () => ({ id: projectId, code: 'PRJ-REAL-001', name: '审核权限项目', owner: 'engineer',
+      designLeads: ['engineer'], designers: [], vaultLocation: '', releaseLocation: '', isActive: true,
+      quantity: 1, serialNumbers: [], canReadContent: true,
+      effectiveProjectPermissions: ['release.view', 'project.content.view', ...(canDecide ? ['approval.decide'] : [])] })
     const originalFetch = vi.mocked(fetch).getMockImplementation()!
     vi.mocked(fetch).mockImplementation((input, init) => {
       const path = String(input).split('?')[0]
-      if (path.endsWith('/api/projects')) return Promise.resolve(json([project()]))
+      if (path.endsWith('/api/projects')) return Promise.resolve(json(scope === 'other-project'
+        ? [project(), { ...project(), id: 'other-project', code: 'PRJ-OTHER', effectiveProjectPermissions: ['approval.decide', 'release.view'] }]
+        : [project()]))
       if (path.endsWith(`/api/projects/${projectId}`)) return Promise.resolve(json(project()))
       return originalFetch(input, init)
     })
-    drawingReviewsResponse = [{ id: 'review-permission', projectId: scope === 'other-project' ? 'ungranted-other-project' : projectId, number: 'DR-PERMISSION', state: 'InReview', createdBy: 'designer', createdAt: '2026-11-11T00:00:00Z', assignedReviewers: ['engineer'], markups: [], items: [{ id: 'review-item-permission', drawingDocumentId: 'doc-drawing', drawingNumber: 'REAL-ASM-001', drawingState: 'Pending', modelState: 'NotRequired', drawingCreatedBy: 'designer' }] }]
+    releaseDrawingReviewsResponse = [reviewPackage()]
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper)
-    const expectPermission = (allowed: boolean) => {
-      if (desktop) {
-        const states = postMessage.mock.calls.map(([message]) => message).filter(message => message.type === 'review-overlay-state')
-        expect(states.at(-1)?.payload).toMatchObject({ canDecide: allowed })
-      } else {
-        expect(wrapper.getComponent({ name: 'DrawingReviewPanel' }).props('canDecide')).toBe(allowed)
-        for (const card of wrapper.findAllComponents({ name: 'DrawingReviewAnnotationCard' })) expect(card.props('canDecide')).toBe(allowed)
-      }
-    }
-    expectPermission(scope === 'granted' || scope === 'revoked')
+    await wrapper.get('button[aria-label="展开图纸审核栏"]').trigger('click')
+    await chooseReview(wrapper)
+    const panel = () => wrapper.getComponent({ name: 'ReleaseDrawingReviewPanel' })
+    expect(panel().props('editable')).toBe(canDecide)
     if (scope === 'revoked') {
-      projectPermissions = []
-      if (desktop) window.dispatchEvent(new Event('pdm-refresh-current-bom'))
-      else await wrapper.get('[aria-label="刷新设计树"]').trigger('click')
+      canDecide = false
+      window.dispatchEvent(new Event('pdm-authorization-changed'))
       await flushPromises()
-      expectPermission(false)
+      await navigateTo(wrapper, '项目中心')
+      await projectTabByText(wrapper, '图档').trigger('click')
+      await flushPromises()
+      const expand = wrapper.find('button[aria-label="展开图纸审核栏"]')
+      if (expand.exists()) await expand.trigger('click')
+      await chooseReview(wrapper)
+      expect(panel().props('editable')).toBe(false)
     }
+    if (desktop) expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'review-overlay-state', payload: expect.objectContaining({ visible: false }),
+    }))
     wrapper.unmount()
   })
 
@@ -844,10 +888,11 @@ describe('PLM client workspace', () => {
 
     await flushPromises()
 
-    expect(wrapper.find('[aria-label="图纸审核面板"]').exists()).toBe(false)
+    await wrapper.get('button[aria-label="展开图纸审核栏"]').trigger('click')
+    expect(wrapper.get('[aria-label="图纸审核面板"]').classes()).not.toContain('is-collapsed')
     expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'review-overlay-state',
-      payload: expect.objectContaining({ visible: true, selectedDocumentId: 'doc-root' }),
+      payload: expect.objectContaining({ visible: false, selectedDocumentId: 'doc-root' }),
     }))
     expect(postMessage.mock.calls.filter(([message]) => message.type === 'preview-document')).toHaveLength(previewCallsBeforeOpen)
     wrapper.unmount()
@@ -859,22 +904,13 @@ describe('PLM client workspace', () => {
       configurable: true,
       value: { webview: { postMessage, addEventListener: vi.fn() } },
     })
-    drawingReviewsResponse = [{
-      id: 'review-writeback', projectId, number: 'DR-20260824-0001', state: 'WritingProperties', createdBy: 'submitter', createdAt: '2026-08-24T00:00:00Z', markups: [],
-      items: [{
-        id: 'review-item-writeback', packageId: 'review-writeback', bomItemId: 'bom-1', drawingNumber: 'REAL-ASM-001', name: '真实总装配',
-        modelDocumentId: 'doc-root', modelVersionId: 'version-w2', modelRevision: 'W2', modelSha256: 'A'.repeat(64), modelCreatedBy: 'designer',
-        drawingDocumentId: 'doc-drawing', drawingVersionId: 'drawing-version-w2', drawingRevision: 'W2', drawingSha256: 'B'.repeat(64), drawingCreatedBy: 'drawing-designer',
-        modelState: 'NotRequired', drawingState: 'Approved', effectiveModelVersionId: 'version-w2', effectiveDrawingVersionId: 'drawing-version-w2',
-      }],
-    }]
+    releaseDrawingReviewsResponse = [reviewPackage()]
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper)
     window.dispatchEvent(new CustomEvent('pdm-solidworks-capability', { detail: { available: true } }))
     await flushPromises()
-    await wrapper.findAll('.pdm-tree-row').find(row => row.text().includes('真实总装工程图'))!.trigger('click')
-    await flushPromises()
-
+    await wrapper.get('button[aria-label="展开图纸审核栏"]').trigger('click')
+    await chooseReview(wrapper)
     await buttonByText(wrapper, '打开审核版').trigger('click')
     expect(postMessage).toHaveBeenCalledWith({
       type: 'open-document',
@@ -886,19 +922,8 @@ describe('PLM client workspace', () => {
       }),
     })
 
-    window.dispatchEvent(new CustomEvent('pdm-solidworks-status', { detail: { state: 'ready', message: '请求已发送' } }))
-    await flushPromises()
-    await buttonByText(wrapper, '回写审核标记').trigger('click')
-    expect(postMessage).toHaveBeenCalledWith({
-      type: 'open-document',
-      payload: expect.objectContaining({
-        projectId,
-        documentId: 'doc-drawing',
-        mode: 'PropertyWriteback',
-        versionId: undefined,
-      }),
-    })
-
+    expect(wrapper.findAll('button').some(button => button.text().includes('回写审核标记'))).toBe(false)
+    expect(postMessage.mock.calls.some(([event]) => event.type === 'open-document' && event.payload.mode === 'PropertyWriteback')).toBe(false)
     wrapper.unmount()
   })
 
@@ -920,21 +945,21 @@ describe('PLM client workspace', () => {
   it('restores independent pages per account and gives this window priority over another window', async () => {
     let wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper, false)
-    await navigateTo(wrapper, '我的待办'); await flushPromises()
+    await navigateTo(wrapper, '标准程序'); await flushPromises()
     wrapper.unmount()
     window.localStorage.setItem('upton-pdm-active-navigation:' + JSON.stringify(['engineer','']), 'projects')
     wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await flushPromises()
-    expect(wrapper.get('[data-navigation-page="tasks"]').isVisible()).toBe(true)
+    expect(wrapper.get('[data-navigation-page="program-templates"]').isVisible()).toBe(true)
     expect(wrapper.find('.pdm-project-workspace').exists()).toBe(false)
     await buttonByText(wrapper, '退出').trigger('click'); await flushPromises()
     await wrapper.get('input[name="username"]').setValue('admin')
     await wrapper.get('input[name="password"]').setValue('correct-password')
     await wrapper.get('form[aria-label="登录PLM"]').trigger('submit'); await flushPromises()
-    expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('项目中心')
+    expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('我的待办')
     wrapper.unmount()
   })
-  it('uses the project center as the first home and restores the current page and project tab after refresh', async () => {
+  it('uses tasks as the first home and restores the current page and project tab after refresh', async () => {
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await openLogin(wrapper)
     await wrapper.get('input[name="username"]').setValue('engineer')
@@ -942,6 +967,8 @@ describe('PLM client workspace', () => {
     await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
     await flushPromises()
 
+    expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('我的待办')
+    await navigateTo(wrapper, '项目中心')
     expect(wrapper.find('.pdm-project-workspace').exists()).toBe(true)
     expect(wrapper.findAll('.pdm-sidebar__nav .pdm-nav-item').map(item => item.text().trim())).toEqual(['项目总览', '项目中心', '工时管理', '我的待办', '制造中心', '标准物料', '标准程序', '料品管理'])
     expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('项目中心')
@@ -949,7 +976,6 @@ describe('PLM client workspace', () => {
     await flushPromises()
 
     wrapper.unmount()
-    window.sessionStorage.clear()
     const restoredProjectPage = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(restoredProjectPage.find('.pdm-project-workspace').exists()).toBe(true)
@@ -958,17 +984,18 @@ describe('PLM client workspace', () => {
     await navigateTo(restoredProjectPage, '项目列表')
     expect(restoredProjectPage.get('[aria-label="项目中心"]').text()).toContain('PRJ-REAL-001')
     expect(restoredProjectPage.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('项目总览')
-    expect(window.localStorage.getItem('upton-pdm-active-navigation')).toBe('projects')
+    expect(window.sessionStorage.getItem('upton-plm-active-navigation:' + JSON.stringify(['engineer', '']))).toBe('projects')
 
     restoredProjectPage.unmount()
     const restoredHome = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await flushPromises()
+    await navigateTo(restoredHome, '项目列表')
     expect(restoredHome.text()).toContain('PRJ-REAL-001')
     expect(restoredHome.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('项目总览')
     expect(restoredHome.find('.pdm-project-workspace').exists()).toBe(false)
     expect(restoredHome.get('[data-navigation-page="projects"]').isVisible()).toBe(true)
-    expect(JSON.parse(window.localStorage.getItem('upton-pdm-project-center:' + JSON.stringify(['engineer', ''])) ?? '{}')).toMatchObject({ projectId, tab: 'bom', username: 'engineer' })
-    expect(window.localStorage.getItem('upton-pdm-active-navigation')).toBe('projects')
+    expect(JSON.parse(window.localStorage.getItem('upton-plm-project-center:' + JSON.stringify(['engineer', ''])) ?? '{}')).toMatchObject({ projectId, tab: 'bom', username: 'engineer' })
+    expect(window.sessionStorage.getItem('upton-plm-active-navigation:' + JSON.stringify(['engineer', '']))).toBe('projects')
     await navigateTo(restoredHome, '项目中心')
     await flushPromises()
     expect(restoredHome.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
@@ -1155,19 +1182,21 @@ describe('PLM client workspace', () => {
       await wrapper.get('input[name="password"]').setValue('correct-password')
       await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
       await flushPromises()
+      await navigateTo(wrapper, '项目中心')
 
       expect(wrapper.find('.pdm-project-workspace').exists()).toBe(true)
       expect(wrapper.text()).toContain('PRJ-REAL-001')
       expect(wrapper.text()).not.toContain('PRJ-FALLBACK-001')
       expect(wrapper.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
       expect(wrapper.get('.pdm-sidebar__nav .pdm-nav-item.is-active').text()).toContain('项目中心')
-      expect(JSON.parse(window.localStorage.getItem('upton-pdm-project-center:' + JSON.stringify(['engineer', ''])) ?? '{}')).toMatchObject({ projectId, tab: 'bom', username: 'engineer' })
+      expect(JSON.parse(window.localStorage.getItem('upton-plm-project-center:' + JSON.stringify(['engineer', ''])) ?? '{}')).toMatchObject({ projectId, tab: 'bom', username: 'engineer' })
       await buttonByText(wrapper, '退出').trigger('click')
       await flushPromises()
       await wrapper.get('input[name="username"]').setValue('admin')
       await wrapper.get('input[name="password"]').setValue('correct-password')
       await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
       await flushPromises()
+      await navigateTo(wrapper, '项目中心')
       expect(wrapper.get('.pdm-project-tabs button.is-active').text()).toBe('概览')
       await projectTabByText(wrapper, '信息').trigger('click')
       await flushPromises()
@@ -1177,12 +1206,14 @@ describe('PLM client workspace', () => {
       await wrapper.get('input[name="password"]').setValue('correct-password')
       await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
       await flushPromises()
+      await navigateTo(wrapper, '项目中心')
       expect(wrapper.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
-      expect(JSON.parse(window.localStorage.getItem('upton-pdm-project-center:' + JSON.stringify(['admin', ''])) ?? '{}')).toMatchObject({ projectId, tab: 'information', username: 'admin' })
+      expect(JSON.parse(window.localStorage.getItem('upton-plm-project-center:' + JSON.stringify(['admin', ''])) ?? '{}')).toMatchObject({ projectId, tab: 'information', username: 'admin' })
       wrapper.unmount()
       window.sessionStorage.clear()
       wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
       await flushPromises()
+      await navigateTo(wrapper, '项目中心')
       expect(wrapper.get('.pdm-project-tabs button.is-active').text()).toBe('BOM')
       expect(wrapper.text()).toContain('PRJ-REAL-001')
     } finally {
@@ -1224,7 +1255,8 @@ describe('PLM client workspace', () => {
       payload: { username: 'engineer', password: 'correct-password' },
     })
     expect(wrapper.find('form[aria-label="登录PLM"]').exists()).toBe(false)
-    expect(window.localStorage.getItem('upton-pdm-project-center:' + JSON.stringify(['engineer', '']))).toContain(projectId)
+    await navigateTo(wrapper, '项目中心')
+    expect(window.localStorage.getItem('upton-plm-project-center:' + JSON.stringify(['engineer', '']))).toContain(projectId)
     expect([...Array(window.localStorage.length)].map((_, index) => window.localStorage.key(index)).join(' ')).not.toContain('credential')
     expect([...Array(window.localStorage.length)].map((_, index) => window.localStorage.getItem(window.localStorage.key(index) ?? '')).join(' ')).not.toContain('correct-password')
     expect(window.localStorage.getItem('upton-pdm-session')).not.toContain('correct-password')
@@ -1548,7 +1580,7 @@ describe('PLM client workspace', () => {
     const existingFetch = vi.mocked(fetch)
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input).replace(/\?summary=true$/, '')
-      if (url.endsWith('/api/approval-tasks/mine') || url.includes('/versions') || url.includes('/audit?take=')) {
+      if (url.endsWith('/api/approval-tasks/mine') || url.includes('/versions') || url.includes('/audit?take=') || url.includes('/record-audits?')) {
         return Promise.resolve(json({ title: 'Not Found' }, 404))
       }
       return existingFetch(input, init)
@@ -1733,6 +1765,7 @@ describe('PLM client workspace', () => {
     await wrapper.get('input[name="password"]').setValue('correct-password')
     await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
     await flushPromises()
+    await navigateTo(wrapper, '项目中心')
     await projectTabByText(wrapper, '图档').trigger('click')
     await flushPromises()
     await wrapper.get('[aria-label="项目设计树"] input[aria-label="搜索图号或名称"]').setValue('REAL-PRT-001')
@@ -1802,7 +1835,7 @@ describe('PLM client workspace', () => {
     const properties = preview.get('.pdm-preview-properties-bar').find('.pdm-preview-properties')
     expect(properties.exists()).toBe(true)
     expect(properties.text()).toContain('物料编码')
-    expect(preview.find('#drawing-review-decision-host').exists()).toBe(true)
+    expect(preview.find('[aria-label="图纸审核面板"]').exists()).toBe(true)
   })
 
   it('waits for an explicit drawing selection before loading a 2D preview', async () => {
@@ -1999,7 +2032,7 @@ describe('PLM client workspace', () => {
 
     await projectTabByText(wrapper, 'BOM').trigger('click')
     await flushPromises()
-    expect(wrapper.get('button[role="tab"][aria-selected="true"]').text()).toContain('多级总览')
+    expect(wrapper.get('[aria-label="BOM维护"] button[role="tab"][aria-selected="true"]').text()).toContain('多级总览')
     expect(wrapper.get('[aria-label="BOM多级总览"]').text()).toContain('本级BOM料号')
     expect(wrapper.get('[aria-label="BOM多级总览"]').text()).toContain('上级BOM料号')
     await wrapper.findAll('button[role="tab"]').find(button => button.text().includes('源数据'))!.trigger('click')
@@ -2024,7 +2057,7 @@ describe('PLM client workspace', () => {
     expect(wrapper.find('button[aria-label="适合窗口"]').exists()).toBe(false)
     await projectTabByText(wrapper, 'BOM').trigger('click')
     expect(wrapper.get('[aria-label="BOM维护"]').isVisible()).toBe(true)
-    expect(wrapper.get('button[role="tab"][aria-selected="true"]').text()).toContain('源数据')
+    expect(wrapper.get('[aria-label="BOM维护"] button[role="tab"][aria-selected="true"]').text()).toContain('源数据')
     await buttonByText(wrapper, '消息').trigger('click')
     await flushPromises()
     expect(document.body.querySelector('.pdm-message-drawer')).not.toBeNull()
@@ -2083,6 +2116,15 @@ describe('PLM client workspace', () => {
       configurable: true,
       value: { webview: { postMessage, addEventListener: vi.fn() } },
     })
+    const existingFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const result = await existingFetch(input, init)
+      if (String(input).endsWith('/api/auth/login')) {
+        const session = await result.json()
+        return json({ ...session, permissions: [...session.permissions, 'drawing-review.annotate'] })
+      }
+      return result
+    })
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper)
 
@@ -2115,23 +2157,26 @@ describe('PLM client workspace', () => {
     expect(wrapper.text()).not.toContain('在客户端内预览')
     const previewToolbar = wrapper.get('.pdm-preview-toolbar')
     expect(previewToolbar.find('.pdm-preview-document-switcher').exists()).toBe(false)
-    expect(wrapper.find('.pdm-preview-markup-row #drawing-review-decision-host').exists()).toBe(true)
+    await wrapper.get('button[aria-label="展开图纸审核栏"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[aria-label="图纸审核面板"]').exists()).toBe(true)
     expect(previewToolbar.find('.pdm-selected-file').exists()).toBe(false)
-    const markupToolbar = wrapper.get('.pdm-preview-markup-row [aria-label="图形批注工具"]')
+    const markupToolbar = wrapper.get('[aria-label="图纸审核面板"] [aria-label="图形批注工具"]')
     expect(markupToolbar.findAll('button').map(button => button.attributes('aria-label'))).toEqual([
       '引线批注', '云线批注', '框选批注', '手绘批注',
     ])
     expect(previewToolbar.findAll('.pdm-preview-command').map(button => button.attributes('aria-label'))).toEqual(['全屏预览', '打开最新'])
-    expect(wrapper.findAll('.pdm-preview-markup-row .pdm-preview-command').map(button => button.attributes('aria-label'))).toEqual([
+    expect(wrapper.findAll('[aria-label="图纸审核面板"] .pdm-preview-command').map(button => button.attributes('aria-label'))).toEqual([
       '保存批注',
     ])
     expect(previewToolbar.find('button[aria-label="使用位置"]').exists()).toBe(false)
     expect(previewToolbar.find('button[aria-label="作废图档"]').exists()).toBe(false)
+    window.dispatchEvent(new CustomEvent('pdm-preview-status', { detail: { state: 'ready', fileName: 'REAL-ASM-001.SLDASM' } }))
+    await flushPromises()
     await markupToolbar.get('button[aria-label="引线批注"]').trigger('click')
     expect(postMessage).toHaveBeenCalledWith({ type: 'preview-host-command', payload: { command: 'markup-text-leader' } })
 
-    window.dispatchEvent(new CustomEvent('pdm-preview-status', { detail: { state: 'ready', fileName: 'REAL-ASM-001.SLDASM' } }))
-    await flushPromises()
+
     expect(slot.attributes('data-preview-state')).toBe('ready')
     expect(wrapper.find('[aria-label="eDrawings快捷操作"]').exists()).toBe(false)
 
@@ -2173,7 +2218,7 @@ describe('PLM client workspace', () => {
 
     const previewDocumentCallsBeforeReview = postMessage.mock.calls.filter(([message]) => message.type === 'preview-document').length
     await flushPromises()
-    expect(wrapper.find('[aria-label="图纸审核面板"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="图纸审核面板"]').exists()).toBe(true)
     window.dispatchEvent(new Event('resize'))
     await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()))
     await flushPromises()
@@ -2181,58 +2226,24 @@ describe('PLM client workspace', () => {
       type: 'preview-host-bounds',
       payload: expect.objectContaining({ left: 260, width: 700, visible: true }),
     }))
-    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'review-overlay-bounds',
-      payload: expect.objectContaining({ left: 926, width: 34, height: 520, visible: true }),
-    }))
-    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'review-overlay-state',
-      payload: expect.objectContaining({ visible: true, selectedDocumentId: 'doc-root' }),
-    }))
+    expect(postMessage).toHaveBeenCalledWith({ type: 'review-overlay-hide', payload: undefined })
+    expect(postMessage.mock.calls.some(([message]) => message.type === 'review-overlay-bounds' && message.payload?.visible)).toBe(false)
     expect(postMessage.mock.calls.filter(([message]) => message.type === 'preview-document')).toHaveLength(previewDocumentCallsBeforeReview)
-
+    expect(wrapper.get('.pdm-preview-properties-bar').find('[aria-label="图档属性"]').exists()).toBe(true)
+    const reviewPanel = wrapper.get('[aria-label="图纸审核面板"]')
+    expect(reviewPanel.find('[aria-label="图形批注工具"]').exists()).toBe(true)
+    expect(reviewPanel.find('[aria-label="保存批注"]').exists()).toBe(true)
     const reviewMessageListeners = vi.mocked(window.chrome!.webview!.addEventListener).mock.calls
       .filter(([type]) => type === 'message').map(([, listener]) => listener)
-    expect(reviewMessageListeners.length).toBeGreaterThan(0)
-    const collapseMessage = new MessageEvent('message', { data: { type: 'review-overlay-action', payload: { action: 'collapse', collapsed: false } } })
-    for (const listener of reviewMessageListeners) listener(collapseMessage)
-    await flushPromises()
-    window.dispatchEvent(new Event('resize'))
-    await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()))
-    await flushPromises()
-    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'review-overlay-bounds',
-      payload: expect.objectContaining({ left: 660, width: 300, height: 520, visible: true }),
-    }))
-    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'review-overlay-state',
-      payload: expect.objectContaining({ visible: true, collapsed: false }),
-    }))
-
-    // 客户端与网页端一致：图档属性行在客户端同样常驻显示。
-    expect(wrapper.get('.pdm-preview-properties-bar').find('[aria-label="图档属性"]').exists()).toBe(true)
-
-    // 审核结论栏与网页端同一份 DOM：位于批注工具行内、保存批注右侧，不再使用独立浮层窗口。
-    const row = wrapper.get('.pdm-preview-markup-row')
-    const decisionHost = row.get('#drawing-review-decision-host')
-    expect(decisionHost.element.previousElementSibling?.getAttribute('aria-label')).toBe('保存批注')
-    expect(row.find('.pdm-markup-toolbar').exists()).toBe(true)
-    expect(postMessage.mock.calls.filter(([message]) => message.type === 'review-annotation-bounds')).toHaveLength(0)
-
     const collapseAgainMessage = new MessageEvent('message', { data: { type: 'review-overlay-action', payload: { action: 'collapse', collapsed: true } } })
     for (const listener of reviewMessageListeners) listener(collapseAgainMessage)
     await flushPromises()
     await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()))
     await flushPromises()
-    // 收起后仍保留 34px 窄条（客户端不再整块隐藏），结论卡随收起隐藏。
-    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'review-overlay-bounds',
-      payload: expect.objectContaining({ left: 926, width: 34, visible: true }),
-    }))
-    // 结论栏常驻：审核栏收起后结论栏仍在工具条里（只是不可操作）。
-    const barAfterCollapse = wrapper.find('#drawing-review-decision-host [aria-label="图纸审核结论"]')
-    expect(barAfterCollapse.exists()).toBe(true)
-    expect(barAfterCollapse.get('textarea[aria-label="审核意见"]').attributes('disabled')).toBeDefined()
+    expect(reviewPanel.classes()).toContain('is-collapsed')
+    expect(wrapper.find('button[aria-label="展开图纸审核栏"]').exists()).toBe(true)
+    expect(postMessage.mock.calls.some(([message]) => message.type === 'review-overlay-bounds' && message.payload?.visible)).toBe(false)
+    expect(postMessage.mock.calls.filter(([message]) => message.type === 'preview-document')).toHaveLength(previewDocumentCallsBeforeReview)
 
     const drawingFilter = wrapper.findAll('button[role="tab"]').find(button => button.text().includes('2D'))
     expect(drawingFilter).toBeTruthy()
@@ -2392,14 +2403,43 @@ describe('PLM client workspace', () => {
   it('keeps a SolidWorks comparison request until login and real workspace loading finish', async () => {
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     window.dispatchEvent(new CustomEvent('pdm-open-version-compare', { detail: { documentId: 'doc-root', leftVersionId: 'version-w1', rightVersionId: 'version-w2' } }))
-    await login(wrapper)
+    await openLogin(wrapper)
+    await wrapper.get('input[name="username"]').setValue('engineer')
+    await wrapper.get('input[name="password"]').setValue('correct-password')
+    await wrapper.get('form[aria-label="登录PLM"]').trigger('submit')
     await flushPromises()
 
     expect(document.body.textContent).toContain('图档历史版本对比')
     expect(document.body.textContent).toContain('W1')
     expect(document.body.textContent).toContain('W2')
     expect(document.body.textContent).toContain('数量变化')
+    expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/api/documents/doc-root/versions/compare?'))).toHaveLength(1)
+    wrapper.unmount()
   }, 10_000)
+
+  it('keeps the requested file and versions separate from the selected tree row', async () => {
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    await login(wrapper)
+    const part = wrapper.findAll('.pdm-tree-row').find(row => row.text().includes('REAL-PRT-001'))!
+    await part.trigger('click')
+    window.dispatchEvent(new CustomEvent('pdm-open-version-compare', { detail: { documentId: 'doc-root', leftVersionId: 'version-w1', rightVersionId: 'version-w2' } }))
+    await flushPromises()
+    expect(document.body.querySelector('.pdm-version-summary')?.textContent).toContain('REAL-ASM-001')
+    expect(document.body.querySelector('.pdm-diff-sections')?.textContent).toContain('Material')
+
+    window.dispatchEvent(new CustomEvent('pdm-open-version-compare', { detail: { documentId: 'doc-part', leftVersionId: 'version-w1', rightVersionId: 'version-w2' } }))
+    await flushPromises()
+    expect(document.body.textContent).toContain('所选版本不属于当前图档')
+    expect(document.body.querySelector('.pdm-diff-sections')).toBeNull()
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).endsWith('/api/documents/restricted')
+      ? Promise.resolve(json({ detail: '没有访问此图档的权限。' }, 403)) : originalFetch(input, init))
+    window.dispatchEvent(new CustomEvent('pdm-open-version-compare', { detail: { documentId: 'restricted' } }))
+    await flushPromises()
+    expect(document.body.querySelector('.pdm-version-summary')).toBeNull()
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).endsWith('/api/documents/restricted/versions'))).toBe(false)
+    wrapper.unmount()
+  })
 
   it('keeps a SolidWorks project request until login and opens that project on the documents tab', async () => {
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })

@@ -53,6 +53,48 @@ public sealed class StandardLibraryImportApiTests
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/standard-library/imports", new { materialCodes = new[] { "01020000001" } })).StatusCode);
         Assert.Equal(0, erp.Writes);
     }
+    [Fact]
+    public async Task CategoryIconPersistsAndFollowsExistingMaintenancePermission()
+    {
+        using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        const string categoriesPath = "/api/standard-library/categories";
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", "Administrator"));
+
+        var catalog = (await client.GetFromJsonAsync<StandardLibraryCategory[]>(categoriesPath))!;
+        Assert.Null(Assert.Single(catalog, StandardLibraryDefaults.IsUncategorized).IconKey);
+
+        var name = $"图标验收分类-{Guid.NewGuid():N}";
+        var create = await client.PostAsJsonAsync(categoriesPath, new { name, sortOrder = 10, isActive = true, iconKey = "wrench" });
+        create.EnsureSuccessStatusCode();
+        var created = (await create.Content.ReadFromJsonAsync<StandardLibraryCategory>())!;
+        Assert.Equal("wrench", created.IconKey);
+        var categoryPath = $"{categoriesPath}/{created.Id}";
+
+        var move = await client.PutAsJsonAsync(categoryPath, new { name, sortOrder = 20, isActive = true, expectedRowVersion = created.RowVersion });
+        move.EnsureSuccessStatusCode();
+        var moved = (await move.Content.ReadFromJsonAsync<StandardLibraryCategory>())!;
+        Assert.Equal(20, moved.SortOrder);
+        Assert.Equal("wrench", moved.IconKey);
+
+        var stale = await client.PutAsJsonAsync(categoryPath, new { name, sortOrder = 20, isActive = true, expectedRowVersion = created.RowVersion, iconKey = "tag" });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var invalid = await client.PutAsJsonAsync(categoryPath, new { name, sortOrder = 20, isActive = true, expectedRowVersion = moved.RowVersion, iconKey = "自定义图标" });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Contains("标准分类图标样式无效", await invalid.Content.ReadAsStringAsync());
+
+        var save = await client.PutAsJsonAsync(categoryPath, new { name, sortOrder = 20, isActive = true, expectedRowVersion = moved.RowVersion, iconKey = "tag" });
+        save.EnsureSuccessStatusCode();
+        var saved = (await save.Content.ReadFromJsonAsync<StandardLibraryCategory>())!;
+        Assert.Equal("tag", saved.IconKey);
+
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("engineer", "Engineer"));
+        var categories = (await client.GetFromJsonAsync<StandardLibraryCategory[]>(categoriesPath))!;
+        Assert.Equal("tag", Assert.Single(categories, item => item.Id == created.Id).IconKey);
+        var denied = await client.PutAsJsonAsync(categoryPath, new { name, sortOrder = 20, isActive = true, expectedRowVersion = saved.RowVersion, iconKey = "wrench" });
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+    }
+
     private sealed class ReadOnlyErp : IU9OpenApiClient
     {
         public int Writes;

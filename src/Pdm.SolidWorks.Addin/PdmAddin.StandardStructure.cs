@@ -9,6 +9,8 @@ using System.Windows.Forms;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 public sealed partial class PdmAddin
@@ -111,7 +113,7 @@ public sealed partial class PdmAddin
                         }
                     }
                     // 所有上传内容先固定为私有副本，网络传输期间不读取仍在编辑的业务文件。
-                    temporaryRoot = Path.Combine(Path.GetTempPath(), "UPTON-PDM", "standard-structure", Guid.NewGuid().ToString("N"));
+                    temporaryRoot = Path.Combine(PlmClientDataPaths.TemporaryRoot, "standard-structure", Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(temporaryRoot);
                     var uploads = new Dictionary<string, string>();
                     var nativeKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -244,7 +246,7 @@ public sealed partial class PdmAddin
                 RestoreOriginalDocumentAfterCheckIn(originalDocumentPath, (application.ActiveDoc as IModelDoc2)?.GetPathName());
             if (temporaryRoot != null)
             {
-                var parent = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "UPTON-PDM", "standard-structure")) + Path.DirectorySeparatorChar;
+                var parent = Path.GetFullPath(Path.Combine(PlmClientDataPaths.TemporaryRoot, "standard-structure")) + Path.DirectorySeparatorChar;
                 try { if (Path.GetFullPath(temporaryRoot).StartsWith(parent, StringComparison.OrdinalIgnoreCase)) Directory.Delete(temporaryRoot, true); }
                 catch (Exception error) { LogDiagnostic("清理标准结构临时副本", error); }
             }

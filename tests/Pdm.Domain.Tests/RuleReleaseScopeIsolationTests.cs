@@ -45,7 +45,8 @@ public sealed class RuleReleaseScopeIsolationTests
             Assert.Equal(2, captured.VersionBindings!.Count);
             Assert.All(captured.VersionBindings, binding => { Assert.False(binding.Publish); Assert.False(binding.RequiresPromotion); });
             Assert.False(captured.LocksDocuments);
-            Assert.Equal(0, captured.DrawingDocumentCount);
+            Assert.Contains(captured.VersionBindings, binding => binding.DocumentId == drawing.Id);
+            Assert.Equal(1, captured.DrawingDocumentCount);
         }
     }
 

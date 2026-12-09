@@ -16,11 +16,21 @@ public sealed partial class MySqlPdmRepository
         DbConnection connection, DbTransaction? transaction, ProjectRow[] projects, CancellationToken cancellationToken, string connectionString)
     {
         var familyIds = projects.Select(project => project.RootProjectId ?? project.ParentProjectId ?? project.Id).Distinct().ToArray();
+        // 单项目详情先按家族限定项目，再用 project_id 索引读取图档。
+        var singleFamily = familyIds.Length == 1;
+        var familyFilter = singleFamily
+            ? """
+                (p.root_project_id IN @FamilyIds OR (p.root_project_id IS NULL AND p.parent_project_id IN @FamilyIds)
+                  OR (p.root_project_id IS NULL AND p.parent_project_id IS NULL AND p.id IN @FamilyIds))
+                """
+            : "COALESCE(p.root_project_id,p.parent_project_id,p.id) IN @FamilyIds";
+        var documentSource = singleFamily ? "project p STRAIGHT_JOIN document d ON d.project_id=p.id"
+            : "document d INNER JOIN project p ON p.id=d.project_id";
         var documentRows = (await connection.QueryAsync<CountDocumentRow>(new CommandDefinition(
-            """
+            $"""
             SELECT COALESCE(p.root_project_id,p.parent_project_id,p.id) family_id, d.id, d.project_id, d.file_name, d.kind
-            FROM document d INNER JOIN project p ON p.id=d.project_id
-            WHERE COALESCE(p.root_project_id,p.parent_project_id,p.id) IN @FamilyIds AND d.deleted_at IS NULL AND d.purged_at IS NULL
+            FROM {documentSource}
+            WHERE {familyFilter} AND d.deleted_at IS NULL AND d.purged_at IS NULL
             """, new { FamilyIds = familyIds }, transaction, cancellationToken: cancellationToken))).ToArray();
         var relationRows = (await connection.QueryAsync<CountRelationRow>(new CommandDefinition(
             """

@@ -332,6 +332,13 @@ public interface IMaterialRepository
     Task<MaterialPage> ListMaterialPageAsync(string? query, string? categoryCode, string? brand, bool includeArchived, int page, int pageSize, CancellationToken cancellationToken, string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null);
     Task<IReadOnlyList<PdmMaterial>> ListPendingMasterMaterialsAsync(CancellationToken cancellationToken);
     Task<PdmMaterial?> FindMaterialAsync(Guid materialId, CancellationToken cancellationToken);
+    async Task<IReadOnlyList<PdmMaterial>> FindMaterialsByIdsAsync(IReadOnlyList<Guid> materialIds, CancellationToken cancellationToken)
+    {
+        var result = new List<PdmMaterial>();
+        foreach (var id in materialIds.Distinct())
+            if (await FindMaterialAsync(id, cancellationToken) is { } material) result.Add(material);
+        return result;
+    }
     Task<PdmMaterial?> FindMaterialByCodeAsync(string materialCode, CancellationToken cancellationToken);
     Task<IReadOnlyList<PdmMaterial>> FindMaterialsByCodesAsync(IReadOnlyList<string> materialCodes, CancellationToken cancellationToken);
     Task<IReadOnlyList<PdmMaterial>> FindMaterialsByDuplicateFieldsAsync(string? name, string? specification, string? brand, IReadOnlyList<string> fields, CancellationToken cancellationToken);
@@ -346,6 +353,13 @@ public interface IMaterialRepository
     }
     Task<IReadOnlyList<MaterialAttachment>> ListMaterialAttachmentsAsync(Guid materialId, MaterialAttachmentKind? kind, CancellationToken cancellationToken);
     Task<MaterialAttachment?> FindMaterialAttachmentAsync(Guid attachmentId, CancellationToken cancellationToken);
+    async Task<IReadOnlyList<MaterialAttachment>> FindMaterialAttachmentsByIdsAsync(IReadOnlyList<Guid> attachmentIds, CancellationToken cancellationToken)
+    {
+        var result = new List<MaterialAttachment>();
+        foreach (var id in attachmentIds.Distinct())
+            if (await FindMaterialAttachmentAsync(id, cancellationToken) is { } attachment) result.Add(attachment);
+        return result;
+    }
     Task<MaterialAttachment> CreateMaterialAttachmentAsync(MaterialAttachment attachment, CancellationToken cancellationToken);
     Task<bool> DeleteMaterialAttachmentAsync(Guid materialId, Guid attachmentId, CancellationToken cancellationToken);
     Task<PdmMaterial> ReplaceMaterialImagesAsync(PdmMaterial material, IReadOnlyList<Guid> attachmentIds, long expectedRowVersion, CancellationToken cancellationToken);

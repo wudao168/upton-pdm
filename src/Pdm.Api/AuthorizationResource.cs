@@ -10,6 +10,12 @@ internal static class AuthorizationResource
     {
         const string key = "authorization.resource.project";
         if (http.Items.TryGetValue(key, out var cached)) return cached as Guid?;
+        // 这类操作由业务入口从实际资源读取归属。项目查询参数和表单字段无法确定资源归属。
+        if (FunctionPermissionMiddleware.ProjectAuthorizedByHandler(http.Request))
+        {
+            http.Items[key] = null;
+            return null;
+        }
         var ct = http.RequestAborted;
         var path = http.Request.Path.Value ?? "";
         Guid? id = null;

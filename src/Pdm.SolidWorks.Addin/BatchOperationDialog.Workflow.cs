@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -13,6 +14,8 @@ internal sealed partial class BatchOperationDialog
     private bool workflowFinished;
     private readonly Dictionary<string, string> workflowStates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> workflowVersions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<BatchOperationItem> workflowNameIndexItems;
+    private ILookup<string, BatchOperationItem> workflowItemsByName;
     internal Button CancelOperationButton => operationCancel;
 
     private void InitializeArchiveWorkflowControls(Control header, Control selectors)
@@ -22,6 +25,7 @@ internal sealed partial class BatchOperationDialog
         acquire.CheckedChanged += (_, _) => UpdateWorkflowButtons();
         checkIn.CheckedChanged += (_, _) => UpdateWorkflowButtons();
         standardLibrary.CheckedChanged += (_, _) => UpdateWorkflowButtons();
+        execute.EnabledChanged += (_, _) => UpdateExecuteForeground();
         UpdateWorkflowButtons();
     }
 
@@ -39,9 +43,16 @@ internal sealed partial class BatchOperationDialog
         if (workflowHeader == null || IsDisposed) return;
         var busy = workflowDisplayOnly;
         execute.Text = acquire.Checked ? "获取权限" : "确认存档";
+        execute.Width = acquire.Checked ? ArchiveActionSize.Width : ArchiveInputWidth;
         execute.Enabled = !workflowFinished && !archiveAnalysisInProgress && !busy
             && SelectedItems.Any(item => !IsEmbedded(item.Node) && CanSelectNode(item.Node));
         recheck.Enabled = !workflowFinished && !busy && !archiveAnalysisInProgress && checkIn.Checked && !ArchiveToStandardLibrary;
+        UpdateExecuteForeground();
+    }
+
+    private void UpdateExecuteForeground()
+    {
+        if (execute.Enabled) execute.ForeColor = acquire.Checked ? Color.White : Color.Black;
     }
 
     internal void SetWorkflowBusy()
@@ -84,37 +95,70 @@ internal sealed partial class BatchOperationDialog
 
     internal void SetWorkflowFile(CadTreeNode node, string message, string versionText = null)
     {
-        if (string.IsNullOrWhiteSpace(node?.FullPath)) return;
-        workflowStates[node.FullPath] = message;
-        workflowVersions[node.FullPath] = versionText ?? node.BusinessVersionText;
-        RefreshFileTreePresentation(); files.Invalidate();
+        var path = UpdateWorkflowFileStatus(node, message, versionText);
+        if (path != null) InvalidateWorkflowRows(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { path });
     }
 
-    internal void SetWorkflowFile(string fileName, string message)
-    {
-        var matches = operationItems.Where(item => checkedPaths.Contains(SelectionKey(item.Node))
-            && string.Equals(item.Node.FileName, fileName, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (matches.Length == 1) SetWorkflowFile(matches[0].Node, message);
-    }
+    internal void SetWorkflowFile(string fileName, string message) => SetWorkflowFile(FindWorkflowFile(fileName), message);
 
     internal void SetWorkflowFiles(IEnumerable<ArchiveSession.ProgressUpdate> updates)
     {
-        var byName = operationItems.Where(item => checkedPaths.Contains(SelectionKey(item.Node)))
-            .GroupBy(item => item.Node.FileName ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single().Node, StringComparer.OrdinalIgnoreCase);
-        var changed = false;
+        HashSet<string> changedPaths = null;
         foreach (var update in updates)
         {
-            var node = update.Node;
-            if (node == null && (string.IsNullOrWhiteSpace(update.FileName) || !byName.TryGetValue(update.FileName, out node))) continue;
-            if (string.IsNullOrWhiteSpace(node.FullPath)) continue;
-            workflowStates[node.FullPath] = update.Message;
-            workflowVersions[node.FullPath] = update.VersionText ?? node.BusinessVersionText;
-            changed = true;
+            var path = UpdateWorkflowFileStatus(update.Node ?? FindWorkflowFile(update.FileName), update.Message, update.VersionText);
+            if (path == null) continue;
+            if (changedPaths == null) changedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            changedPaths.Add(path);
         }
-        // Progress changes only the owner-drawn status/version columns. Selection and
-        // hierarchy stay fixed, so do not recalculate checkboxes or rebuild a filtered tree.
-        if (changed) files.Invalidate();
+        if (changedPaths != null) InvalidateWorkflowRows(changedPaths);
+    }
+
+    private CadTreeNode FindWorkflowFile(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return null;
+        if (!ReferenceEquals(workflowNameIndexItems, operationItems))
+        {
+            workflowItemsByName = operationItems.ToLookup(item => item.Node.FileName, StringComparer.OrdinalIgnoreCase);
+            workflowNameIndexItems = operationItems;
+        }
+
+        // A filename-only progress record identifies a row only if one selected item matches.
+        CadTreeNode match = null;
+        foreach (var item in workflowItemsByName[fileName])
+        {
+            if (!checkedPaths.Contains(SelectionKey(item.Node))) continue;
+            if (match != null) return null;
+            match = item.Node;
+        }
+        return match;
+    }
+
+    private string UpdateWorkflowFileStatus(CadTreeNode node, string message, string versionText)
+    {
+        var path = node?.FullPath;
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        var version = versionText ?? node.BusinessVersionText;
+        if (workflowStates.TryGetValue(path, out var previousState) && previousState == message
+            && workflowVersions.TryGetValue(path, out var previousVersion) && previousVersion == version) return null;
+        workflowStates[path] = message;
+        workflowVersions[path] = version;
+        return path;
+    }
+
+    private void InvalidateWorkflowRows(HashSet<string> changedPaths)
+    {
+        if (!files.IsHandleCreated || !files.Visible) return;
+        var client = files.ClientRectangle;
+        // Off-screen and collapsed rows read the latest state when they are first drawn.
+        for (var row = files.TopNode; row != null; row = row.NextVisibleNode)
+        {
+            var bounds = row.Bounds;
+            if (bounds.Top >= client.Bottom) break;
+            if (!(row.Tag is BatchTreeOccurrence occurrence) || !changedPaths.Contains(occurrence.Model.FullPath)) continue;
+            files.Invalidate(System.Drawing.Rectangle.Intersect(client,
+                new System.Drawing.Rectangle(0, bounds.Top, client.Width, bounds.Height)));
+        }
     }
 
     internal void FinishWorkflow()

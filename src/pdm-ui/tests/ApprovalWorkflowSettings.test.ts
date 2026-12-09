@@ -300,4 +300,53 @@ describe('ApprovalWorkflowSettings', () => {
     wrapper.unmount()
   })
 
+  it('saves assessment choices by reason key and synchronizes the saved rules', async () => {
+    const material = '物料问题 / 交期不满足'
+    const drawing = '图纸问题 / 图纸错误'
+    const onSave = vi.fn(async (settings: PdmSystemSettings) => ({ ...settings, releaseAssessmentReasonTypes: ['客户原因 / 客户需求变更'] }))
+    const wrapper = mount(ApprovalWorkflowSettings, { props: {
+      settings: { releaseAssessmentReasonTypes: [material, '其他'] } as PdmSystemSettings, pending: false, onSave,
+    } })
+    try {
+      const box = (label: string) => wrapper.get(`input[aria-label="加入考核 ${label}"]`)
+      expect(box('交期不满足').element).toHaveProperty('checked', true)
+      expect(box('图纸错误').element).toHaveProperty('checked', false)
+      expect(wrapper.find('.change-reason-list section:first-child .reason-assessment').exists()).toBe(false)
+      expect(wrapper.find('.change-reason-list section:last-child .reason-assessment').exists()).toBe(false)
+      await wrapper.get('input[aria-label="物料问题具体原因 交期不满足"]').setValue('交期异常')
+      expect(box('交期异常').element).toHaveProperty('checked', true)
+      await box('图纸错误').setValue(true)
+      await wrapper.get('button[aria-label="删除物料问题原因 交期异常"]').trigger('click')
+      expect(onSave).not.toHaveBeenCalled()
+      await wrapper.get('.change-reason-settings header button').trigger('click')
+      await flushPromises()
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ releaseAssessmentReasonTypes: [drawing] }))
+      expect(onSave.mock.lastCall?.[0].releaseChangeReasonTypes).not.toContain(material)
+      expect(box('图纸错误').element).toHaveProperty('checked', false)
+      expect(box('客户需求变更').element).toHaveProperty('checked', true)
+    } finally { wrapper.unmount() }
+  })
+
+  it('adds, reorders and saves a custom reason under the unplanned category', async () => {
+    const onSave = vi.fn().mockImplementation(async value => value)
+    const wrapper = mount(ApprovalWorkflowSettings, { props: { settings: {} as PdmSystemSettings, pending: false, onSave } })
+    const group = wrapper.findAll('.change-reason-list section').find(section => section.get('strong').text() === '计划外')!
+    const values = () => group.findAll('input').map(input => (input.element as HTMLInputElement).value)
+    expect(values()).toEqual(['维修更换', '丢失补订', '报废补制', '其他'])
+    await group.findAll('button').find(button => button.text() === '新增原因')!.trigger('click')
+    await group.findAll('input').at(-1)!.setValue('现场返修')
+    await group.get('[aria-label="上移其他原因 现场返修"]').trigger('click')
+    expect(values()).toEqual(['维修更换', '丢失补订', '报废补制', '现场返修', '其他'])
+    await wrapper.get('.change-reason-settings header button').trigger('click')
+    await flushPromises()
+    const saved = onSave.mock.lastCall![0] as PdmSystemSettings
+    const keys = saved.releaseChangeReasonTypes!.filter(key => key === '其他' || key.startsWith('其他 / '))
+    expect(new Set(keys).size).toBe(5)
+    expect(keys[3]).toMatch(/^其他 \/ custom-/)
+    expect(keys.map(key => saved.releaseChangeReasonLabels![key])).toEqual(values())
+    await wrapper.setProps({ settings: saved })
+    expect(values()).toEqual(['维修更换', '丢失补订', '报废补制', '现场返修', '其他'])
+    wrapper.unmount()
+  })
+
 })

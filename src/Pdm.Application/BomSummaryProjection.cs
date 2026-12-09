@@ -40,16 +40,16 @@ public static class BomSummaryProjection
         }))
         .Select((group, index) => {
             var members = group.OrderBy(item => string.IsNullOrWhiteSpace(item.DrawingNumber)).ThenBy(item => item.Sequence).ThenBy(item => item.Id).ToArray();
-            return members[0] with {
+            var summary = members[0] with {
                 Sequence = index + 1, Quantity = members.Sum(item => item.Quantity),
                 IsComplete = members.All(item => item.IsComplete),
-                InventoryReplacementMaterialCode = members.Any(item => !string.IsNullOrWhiteSpace(item.InventoryReplacementMaterialCode)
-                    && Normalize(item.InventoryReplacementMaterialCode) == Normalize(item.DrawingNumber)) ? members[0].DrawingNumber : null,
+                InventoryReplacementMaterialCode = members.Any(BomInventoryReplacement.IsActive) ? members[0].DrawingNumber : null,
                 SummaryItemIds = members.Select(item => item.Id).ToArray(),
                 ReleaseReviewTokens = members.SelectMany(item => item.ReleaseReviewTokens ?? new Dictionary<Guid, string>()).ToDictionary(pair => pair.Key, pair => pair.Value),
                 ReleaseConfirmation = members.All(item => item.ReleaseConfirmation is not null) ? members[0].ReleaseConfirmation : null,
                 SummaryFingerprint = includeFingerprint ? Fingerprint(members) : null
             };
+            return BomInventoryReplacement.WithOriginals(summary, members.SelectMany(BomInventoryReplacement.ReadOriginals));
         }).ToArray();
     }
 
@@ -84,7 +84,7 @@ public static class BomSummaryProjection
 
     private static string Fingerprint(IEnumerable<BomItem> items) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(items.OrderBy(item => item.Id).Select(item => new {
-            Values = Input(item), item.RelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
+            Values = Input(item), item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
             item.IsReleaseExcluded, item.ReleaseExclusionReason, item.IsManuallyExcluded
         })))));
 
@@ -114,7 +114,7 @@ public static class BomSummaryProjection
             if (edit.Fields.Contains("engineeringKitReference") && (edit.Values.EngineeringKitReferenceId != group.EngineeringKitReferenceId
                 || edit.Values.EngineeringKitRevisionId != group.EngineeringKitRevisionId || edit.Values.EngineeringKitComponentId != group.EngineeringKitComponentId))
                 throw new PdmRuleException("已有套件的来源不能改写，请移除整个引用后重新添加。");
-            if (fields.Any(field => field is not ("drawingNumber" or "name" or "unit" or "material" or "specification" or "remark" or "brand" or "surfaceTreatment" or "heatTreatment" or "weight" or "isWearPart" or "impactStage" or "inventoryReplacementMaterialCode" or "revision" or "quantity" or "kind")))
+            if (fields.Any(field => field is not ("drawingNumber" or "name" or "unit" or "material" or "specification" or "remark" or "brand" or "surfaceTreatment" or "heatTreatment" or "weight" or "isWearPart" or "impactStage" or "inventoryReplacementMaterialCode" or "inventoryReplacementOriginalMaterialCode" or "revision" or "quantity" or "kind")))
                 throw new PdmRuleException("汇总BOM包含不支持的修改字段。");
             if (edit.Fields.Contains("quantity"))
             {
@@ -143,6 +143,7 @@ public static class BomSummaryProjection
                         "isWearPart" => value with { IsWearPart = edit.Values.IsWearPart },
                         "impactStage" => value with { ImpactStage = edit.Values.ImpactStage },
                         "inventoryReplacementMaterialCode" => value with { InventoryReplacementMaterialCode = edit.Values.InventoryReplacementMaterialCode },
+                        "inventoryReplacementOriginalMaterialCode" => value with { InventoryReplacementOriginalMaterialCode = edit.Values.InventoryReplacementOriginalMaterialCode },
                         "revision" => value with { Revision = edit.Values.Revision },
                         _ => value
                     };
@@ -191,5 +192,5 @@ public static class BomSummaryProjection
         item.HeatTreatment, item.EngineeringKitReferenceId, item.EngineeringKitId, item.EngineeringKitRevisionId,
         item.EngineeringKitCode, item.EngineeringKitVersionNumber, item.EngineeringKitComponentId,
         item.EngineeringKitComponentOptional, item.IsWearPart, item.ImpactStage, item.InventoryReplacementMaterialCode,
-        item.IsSummaryQuantity || item.Source == "Summary");
+        item.IsSummaryQuantity || item.Source == "Summary", InventoryReplacementOriginalMaterialCode: item.InventoryReplacementOriginalMaterialCode);
 }

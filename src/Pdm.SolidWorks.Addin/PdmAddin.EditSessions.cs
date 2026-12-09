@@ -8,6 +8,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using SolidWorks.Interop.sldworks;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 public sealed partial class PdmAddin
@@ -71,8 +73,7 @@ public sealed partial class PdmAddin
     private string CurrentEditJournalScope() => apiClient?.IsAuthenticated == true && !string.IsNullOrWhiteSpace(authenticatedUsername)
         ? apiClient.EditJournalScope + "|" + authenticatedUsername.ToLowerInvariant() : null;
 
-    private static EditDraftJournal CreateEditJournal(string scope) => new EditDraftJournal(Path.Combine(
-        System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "UPTON PDM", "edit-drafts"), scope);
+    private static EditDraftJournal CreateEditJournal(string scope) => new EditDraftJournal(PlmClientDataPaths.GetPath("edit-drafts"), scope);
 
     private void RestoreEditJournal(EditDraftJournal journal, string scope, IReadOnlyList<LocalEditDraft> entries)
     {
@@ -166,12 +167,11 @@ public sealed partial class PdmAddin
         watch.Restart();
         try
         {
-            if (snapshot.RecoverableBatch)
+            if (snapshot.RecoverableBatch && DateTime.UtcNow >= nextArchiveBatchRecoveryUtc)
             {
-                if (DateTime.UtcNow < nextArchiveBatchRecoveryUtc) return;
                 nextArchiveBatchRecoveryUtc = DateTime.UtcNow.AddSeconds(30);
                 await ReconcileArchiveBatchesAsync();
-                return; // Recovery can change the journal; consume a fresh snapshot next time.
+                if (sequence != journal.ChangeSequence || !CanMaintainEdits()) return;
             }
             // Archive reconciliation can yield to a foreground operation. Reserve
             // the same workspace gate while retrying acquisition rollback so a

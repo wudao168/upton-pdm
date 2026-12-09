@@ -130,15 +130,31 @@ public sealed partial class InMemoryPdmRepository
     public async Task CreateUserNotificationsAsync(IReadOnlyList<UserNotification> notifications, CancellationToken cancellationToken)
     {
         notifications = await NotificationRecipientPolicy.FilterAsync(this, notifications, cancellationToken);
+        lock (gate) InsertUserNotifications(notifications);
+    }
+
+    public async Task<DateTimeOffset> SaveLinkedProjectTodoAsync(AuditEntry audit, IReadOnlyList<UserNotification> notifications, CancellationToken ct)
+    {
+        notifications = await NotificationRecipientPolicy.FilterAsync(this, notifications, ct);
+        ct.ThrowIfCancellationRequested();
         lock (gate)
         {
-            foreach (var notification in notifications)
-            {
-                if (userNotifications.Values.Any(item =>
-                    string.Equals(item.Recipient, notification.Recipient, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(item.SourceKey, notification.SourceKey, StringComparison.Ordinal))) continue;
-                userNotifications[notification.Id] = notification;
-            }
+            var prior = audits.FirstOrDefault(entry => entry.Id == audit.Id);
+            if (prior is not null) return prior.OccurredAt;
+            InsertUserNotifications(notifications);
+            audits.Enqueue(audit);
+            return audit.OccurredAt;
+        }
+    }
+
+    private void InsertUserNotifications(IReadOnlyList<UserNotification> notifications)
+    {
+        foreach (var notification in notifications)
+        {
+            if (userNotifications.Values.Any(item =>
+                string.Equals(item.Recipient, notification.Recipient, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(item.SourceKey, notification.SourceKey, StringComparison.Ordinal))) continue;
+            userNotifications[notification.Id] = notification;
         }
     }
 

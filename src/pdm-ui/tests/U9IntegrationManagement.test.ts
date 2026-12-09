@@ -42,7 +42,7 @@ function mountPage() {
   return mount(U9IntegrationManagement, {
     props: {
       token: 'token', customers: [{ id: 'customer-1', code: 'C001', name: '测试客户', isActive: true }], customerSettings,
-      pending: false, canManageBase: true, canManageCustomers: true,
+      pending: false, canViewU9: true, canManageBase: true, canManageCustomers: true,
       onSaveCustomerSettings: vi.fn(async input => ({ ...customerSettings, ...input, passwordConfigured: true })),
       onTestCustomerConnection: vi.fn(async () => ({ customerCount: 1, skippedCount: 0, testedAt: '2026-08-20T00:00:00Z' })),
       onSyncCustomers: vi.fn(async () => ({ customerCount: 1, skippedCount: 0, syncedAt: '2026-08-20T00:00:00Z', settings: customerSettings, customers: [] })),

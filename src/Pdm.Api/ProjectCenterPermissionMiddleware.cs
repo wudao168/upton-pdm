@@ -26,8 +26,12 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         var projectId = await AuthorizationResource.ProjectAsync(context, repository);
         if (projectId is Guid target)
         {
-            var resourceContext = await AuthorizationPolicy.CreateContextAsync(repository, target, actor, context.RequestAborted);
-            permissions = resourceContext is null ? new HashSet<string>() : AuthorizationPolicy.Decisions(await repository.GetAuthorizationSettingsAsync(context.RequestAborted), resourceContext).Where(d => d.Allowed).Select(d => d.Permission).ToHashSet();
+            if (AuthorizationPolicy.TryGetRequestProjectGrant(target, actor, out var grant)) permissions = grant?.Permissions ?? new HashSet<string>();
+            else
+            {
+                var resourceContext = await AuthorizationPolicy.CreateContextAsync(repository, target, actor, context.RequestAborted);
+                permissions = resourceContext is null ? new HashSet<string>() : AuthorizationPolicy.Decisions(await repository.GetAuthorizationSettingsAsync(context.RequestAborted), resourceContext).Where(d => d.Allowed).Select(d => d.Permission).ToHashSet();
+            }
         }
         bool Allows(string code) => permissions.Contains(code);
         void Require(string code, string message) { if (!Allows(code)) throw new UnauthorizedAccessException(message); }
@@ -49,7 +53,12 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         if (path.EndsWith("/export") || resource == "export-metadata")
             Require(ProjectCenterPermissions.Export, "当前账号未开放数据导出。");
         if (!read && !readPost && !archive)
-            Require(ProjectCenterPermissions.Write, "当前账号仅允许查看项目资料，不能执行编辑或业务处理操作。");
+        {
+            if (HttpMethods.IsPost(context.Request.Method) && resource.TrimEnd('/') is "gallery/pin" or "gallery/unpin")
+                Require(PermissionCodes.ProjectGalleryPin, "当前账号没有该项目的图库置顶权限。");
+            else
+                Require(ProjectCenterPermissions.Write, "当前账号仅允许查看项目资料，不能执行编辑或业务处理操作。");
+        }
         await next(context);
     }
 
@@ -58,16 +67,16 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         var first = resource.Split('/')[0];
         return first switch
         {
-            "risk-overview" => "overview",
+            "risk-overview" or "short-term-goal" => "overview",
             "contact-information" or "nameplate" or "position-members" or "dingtalk" => "information",
-            "files" => "files",
-            "plan" => "project-plan", "opl" => "opl", "budget" => "budget",
+            "files" or "folders" => "files",
+            "plan" => "project-plan", "opl" => "opl", "budget" => "budget", ProjectCenterPermissions.GalleryKey => ProjectCenterPermissions.GalleryKey,
             "validation-plan" or "quality-acceptance" or "quality-inspections" or "quality-upload-access" or "quality-inspection-uploads" => "validation-plan",
             "documents" or "folder-documents" or "document-relations" or "reference-tree" or "drawing-reviews" or "release-drawing-reviews" => "documents",
             "boms" or "bom-files" or "bom-source-data" or "bom-versions" or "bom-headers" => "bom",
             "release-packages" or "release-preview-items" or "manufacturing-bom-baselines" => "release",
             "procurement-tracking" or "procurement-files" => "procurement",
-            "audit" or "overview-records" => "records",
+            "audit" or "overview-records" or "record-audits" => "records",
             _ => null
         };
     }

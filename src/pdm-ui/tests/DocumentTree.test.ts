@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import DocumentTree from '../src/components/DocumentTree.vue'
 import type { DocumentNode, WorkspaceLocalFileState } from '../src/types'
 
@@ -83,6 +83,62 @@ describe('DocumentTree', () => {
     await wrapper.setProps({ query: '   ', root: { ...root } })
     expect(wrapper.findAll('[role="treeitem"]')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('以实际视口加载较大树的行细节，保留屏外选中、键盘焦点和分支锚点', async () => {
+    const previousObserver = window.IntersectionObserver
+    const previousChrome = window.chrome
+    const postMessage = vi.fn()
+    const elements = new Set<Element>()
+    let notify: IntersectionObserverCallback
+    let source: IntersectionObserver
+    class Observer {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = callback
+        source = this as unknown as IntersectionObserver
+      }
+      observe(element: Element) { elements.add(element) }
+      unobserve(element: Element) { elements.delete(element) }
+      disconnect() { elements.clear() }
+    }
+    vi.stubGlobal('IntersectionObserver', Observer)
+    vi.stubGlobal('chrome', { webview: { postMessage } })
+
+    const leaf: DocumentNode = { id: 'leaf', documentId: 'leaf', drawingNumber: 'PART-LEAF', name: '子件', fileName: 'PART.SLDPRT', kind: 'Part', configuration: '', quantity: 1, version: 'W2', status: 'Normal', children: [] }
+    const branches: DocumentNode[] = Array.from({ length: 41 }, (_, index) => ({ ...leaf, id: `branch-${index}`, documentId: `branch-${index}`, drawingNumber: `ASM-${index}`, kind: 'Assembly', children: index === 40 ? [leaf] : [] }))
+    const root = { ...leaf, id: 'root', documentId: 'root', kind: 'Assembly' as const, children: branches }
+    const wrapper = mountTree(false)
+    try {
+      await wrapper.setProps({ root, selectedId: branches[40]!.id })
+      const allRows = () => wrapper.findAll('[role="treeitem"]')
+      const first = allRows()[0]!
+      const last = allRows().at(-1)!
+      expect(allRows()).toHaveLength(42)
+      expect(elements.size).toBe(42)
+      expect(last.text()).toContain('ASM-40')
+      expect(last.classes()).toContain('is-selected')
+      expect(last.find('.pdm-cad-icon').exists()).toBe(false)
+      expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'tree-thumbnail-request' }))
+      notify!([{ target: first.element, isIntersecting: true } as IntersectionObserverEntry], source!)
+      await wrapper.vm.$nextTick()
+      expect(first.find('.pdm-tree-drawing-version').exists()).toBe(true)
+      expect(postMessage).toHaveBeenCalledWith({ type: 'tree-thumbnail-request', payload: { documentId: root.documentId } })
+      await last.trigger('focus')
+      expect(last.find('.pdm-tree-drawing-version').exists()).toBe(true)
+      expect(postMessage).toHaveBeenCalledWith({ type: 'tree-thumbnail-request', payload: { documentId: branches[40]!.documentId } })
+      await last.get('.pdm-tree-row__toggle').trigger('click')
+      expect(allRows().at(-1)!.text()).toContain('PART-LEAF')
+      expect(elements.size).toBe(43)
+      await last.trigger('blur')
+      expect(last.find('.pdm-cad-icon').exists()).toBe(false)
+      await last.trigger('contextmenu')
+      expect(wrapper.emitted('select')?.at(-1)?.[0]).toEqual(branches[40])
+    } finally {
+      wrapper.unmount()
+      vi.stubGlobal('IntersectionObserver', previousObserver)
+      vi.stubGlobal('chrome', previousChrome)
+    }
+    expect(elements.size).toBe(0)
   })
 
   it('renders large 2D drawing lists in bounded pages', async () => {

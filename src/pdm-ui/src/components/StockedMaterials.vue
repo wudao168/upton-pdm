@@ -2,7 +2,6 @@
 import { u9UnitName } from '../u9Units'
 import SearchField from './SearchField.vue'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Tag } from '../solidMenuIcons'
 import { ElMessageBox } from 'element-plus'
 import { addStockedMaterials, listMaterialStockPlans, listMaterials, listStandardLibraryCategories, listStockedMaterials,
   maintainStockedMaterial, materialAttachmentObjectUrl, readStockedMaterialPlan, refreshStockedMaterials, removeStockedMaterial } from '../api'
@@ -12,15 +11,15 @@ import { formalStockedMaterial, stockSyncLabel, stockTime, type StockedMaterialP
 import type { PdmMaterial, StandardLibraryCategory } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
 import MaterialImagePreview from './MaterialImagePreview.vue'
-import StockedMaterialCategories from './StockedMaterialCategories.vue'
+import StandardCategoryFilter from './StandardCategoryFilter.vue'
 
-const props = defineProps<{ token: string; active?: boolean; canManage: boolean }>()
+const props = defineProps<{ token: string; active?: boolean; canManage: boolean; includeInactiveCategories?: boolean }>()
 type TreeNode = StandardLibraryCategory & { children: TreeNode[]; disabled: boolean }
 type SelectionTable = { clearSelection: () => void; toggleRowSelection: (row: PdmMaterial, selected: boolean) => void }
 const categories = ref<StandardLibraryCategory[]>([]), result = ref<StockedMaterialPage | null>(null)
 const loading = ref(false), refreshing = ref(false), error = ref(''), categoryId = ref(''), query = ref(''), brand = ref('')
 const page = ref(1), pageSize = ref(50), selected = ref<StockedMaterialRow[]>([]), removing = ref(false)
-const table = ref<{ clearSelection: () => void } | null>(null), categoryManagerOpen = ref(false)
+const table = ref<{ clearSelection: () => void } | null>(null)
 const coverUrls = reactive<Record<string, string>>({}), preview = ref<{ materialId: string; initialId: string } | null>(null)
 let loadVersion = 0
 const rows = computed(() => result.value?.items ?? [])
@@ -35,10 +34,19 @@ function message(reason: unknown, fallback: string) { return userErrorMessage(re
 function releaseCovers() { for (const url of Object.values(coverUrls)) if (url.startsWith('blob:')) URL.revokeObjectURL(url); for (const key of Object.keys(coverUrls)) delete coverUrls[key] }
 async function load() {
   const version = ++loadVersion; loading.value = true; error.value = ''
+  const token = props.token
+  const category = categoryId.value
+  const filters = { query: query.value, brand: brand.value, page: page.value, pageSize: pageSize.value }
   try {
-    const [categoryRows, data] = await Promise.all([listStandardLibraryCategories(props.token),
-      listStockedMaterials({ categoryId: categoryId.value, query: query.value, brand: brand.value, page: page.value, pageSize: pageSize.value }, props.token)])
+    let [categoryRows, data] = await Promise.all([listStandardLibraryCategories(token, props.includeInactiveCategories || undefined),
+      listStockedMaterials({ ...filters, categoryId: category }, token)])
     if (version !== loadVersion) return
+    if (category && !categoryRows.some(item => item.id === category)) {
+      categoryId.value = ''
+      page.value = 1
+      data = await listStockedMaterials({ ...filters, page: 1 }, token)
+      if (version !== loadVersion) return
+    }
     categories.value = categoryRows; result.value = data; selected.value = []; table.value?.clearSelection(); releaseCovers()
     await Promise.all(data.items.filter(row => row.coverImage).map(async row => {
       try { const url = await materialAttachmentObjectUrl(row.material.id, row.coverImage!.id, props.token, 120)
@@ -49,7 +57,7 @@ async function load() {
   finally { if (version === loadVersion) loading.value = false }
 }
 function search() { page.value = 1; void load() }
-function selectCategory(node?: StandardLibraryCategory) { categoryId.value = node?.id ?? ''; search() }
+function selectCategory(id: string) { categoryId.value = id; search() }
 async function refresh(manual = false) {
   if (refreshing.value || manual && !result.value?.canSynchronize) return
   refreshing.value = true; error.value = ''
@@ -143,10 +151,7 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
 
 <template>
   <section class="stocked-materials" aria-label="常备件">
-    <aside class="stocked-tree pdm-panel"><button type="button" class="all-categories" :class="{ 'is-active': !categoryId }" @click="selectCategory()">全部分类</button>
-      <el-tree :data="tree" node-key="id" :current-node-key="categoryId || undefined" :props="{ label: 'name', children: 'children' }" highlight-current @node-click="selectCategory"><template #default="{ data, node }"><span class="category-label"><Tag :filled="data.id === categoryId" v-if="node.level === 1" :size="15" aria-hidden="true" />{{ data.name }}</span></template></el-tree>
-      <div v-if="canManage" class="category-actions"><el-button type="primary" size="small" @click="categoryManagerOpen = true">分类维护</el-button></div>
-    </aside>
+    <StandardCategoryFilter class="stocked-tree" :categories="categories" :model-value="categoryId" aria-label="常备件分类筛选" :include-inactive="includeInactiveCategories" :show-unclassified-placeholder="false" @update:model-value="selectCategory" />
     <main class="stocked-content pdm-panel pdm-project-table-panel">
       <div class="stocked-toolbar"><el-button :loading="loading" :disabled="refreshing" @click="load">刷新</el-button><el-button type="primary" :disabled="!canManage || refreshing" @click="openAdd">新增常备件</el-button><el-button :disabled="!canManage || selected.length !== 1 || refreshing || maintaining" :loading="maintaining" @click="maintain">维护</el-button><el-button type="danger" plain :disabled="!canManage || !selected.length || refreshing" :loading="removing" @click="remove">移除</el-button>
         <div class="stocked-filters"><el-select v-model="brand" aria-label="筛选常备件品牌" filterable clearable placeholder="品牌"><el-option v-for="item in brands" :key="item" :value="item" :label="item" /></el-select><SearchField @search="search"><input v-model="query" type="search" aria-label="搜索常备件" placeholder="名称/料号/型号/品牌" @keydown.enter.prevent="search" /></SearchField><el-button type="primary" :loading="refreshing" :disabled="!result?.canSynchronize || loading" :title="result?.canSynchronize ? '从U9C同步全部常备件及库存数据' : '当前账号没有立即同步权限'" @click="refresh(true)">{{ refreshing ? '同步中…' : '立即同步' }}</el-button></div>
@@ -195,12 +200,10 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
       <p class="field-help">保存将库存参数和四项规划设置同步到U9C，并回查核对。安全库存量大于0时，设为再订货点法、即时规划，勾选按需求货主补货，按需求和上限/再订货量的较大量补货；设为0时，恢复MRP规划，清空规划时机和补货方法，取消勾选，并取消全局常备件标识。</p>
       <template #footer><el-button :disabled="saving" @click="editorOpen = false">取消</el-button><el-button type="primary" :loading="saving" @click="savePlan">保存并同步U9C</el-button></template>
     </el-dialog>
-    <StockedMaterialCategories v-model="categoryManagerOpen" :token="token" @changed="load" />
     <MaterialImagePreview v-if="preview" :model-value="true" :material-id="preview.materialId" :initial-id="preview.initialId" :token="token" @update:model-value="value => { if (!value) preview = null }" />
   </section>
 </template>
 
 <style scoped>
-.stocked-materials{display:grid;grid-template-columns:200px minmax(0,1fr);gap:6px;height:100%;min-height:0;font-size:var(--pdm-font-size-body)}.stocked-tree{display:flex;flex-direction:column;padding:10px 6px;overflow:auto;min-height:0}.all-categories{border:0;border-radius:5px;background:transparent;text-align:left;padding:10px;margin:6px 0;color:var(--pdm-text);font:inherit;cursor:pointer}.all-categories.is-active{ color:var(--pdm-text);background:var(--pdm-primary-soft)}.category-label{display:flex;align-items:center;gap:6px}.category-actions{margin-top:auto;padding:16px 8px 4px}.stocked-content{display:flex;min-width:0;min-height:0;flex-direction:column;padding:12px;overflow:hidden}.stocked-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}.stocked-toolbar :deep(.el-button+.el-button){margin-left:0}.stocked-filters{display:flex;gap:8px;flex:1;min-width:0;flex-wrap:wrap}.stocked-filters .el-input{flex:1;min-width:120px}.stocked-filters .el-select{width:150px;flex:0 0 150px}.stocked-summary{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--pdm-muted);margin:0 0 10px;flex-wrap:wrap}.stocked-table{flex:1;min-height:0;width:100%;max-width:100%;min-width:0}.stocked-table :deep(.el-table__cell .cell){padding-inline:4px;box-sizing:border-box;min-width:0!important;width:100%!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.stocked-table :deep(.el-table-column--selection .cell){padding-inline:0}.stocked-table :deep(.el-table__cell){font-size:11px;height:30px;padding:0;text-align:center}.stocked-table :deep(.el-table__body tr.is-low-stock){--el-table-tr-bg-color:var(--el-color-danger-light-9);--el-table-row-hover-bg-color:var(--el-color-danger-light-8)}.stocked-table :deep(tr.is-low-stock td.el-table__cell){background:var(--el-color-danger-light-9)}.stocked-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 8px;color:var(--pdm-muted);font-size:11px;line-height:1.5}.requested-stock-text{color:var(--el-color-warning-dark-2)}.stocked-table :deep(tr.is-low-stock.is-requested td.el-table__cell){background:var(--el-color-warning-light-9)}.stocked-table :deep(tr.is-requested .low-stock-text){color:var(--el-color-warning-dark-2)}.low-stock-text{color:var(--el-color-danger);font-weight:600}.stocked-error{color:var(--el-color-danger);font-size:12px;line-height:1.6}.sync-success{color:var(--el-color-success)}.cover-button{width:26px;height:26px;border:0;padding:0;background:transparent;cursor:pointer}.cover-button img{width:26px;height:26px;object-fit:contain}.stocked-content footer{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--pdm-border-soft);padding-top:10px;margin-top:10px;font-size:12px;color:var(--pdm-muted);gap:8px;flex-wrap:wrap}.stocked-add-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 250px;gap:12px;height:min(600px,65vh)}.stocked-add-layout>section{display:flex;flex-direction:column;min-width:0;min-height:0;padding:12px;border:1px solid var(--pdm-border-soft);border-radius:6px}.stocked-add-layout header{min-height:100px}.stocked-add-layout p,.field-help{font-size:12px;line-height:1.6;color:var(--pdm-muted)}.eligible-filters{display:flex;gap:6px}.eligible-filters .el-select{flex:0 0 100px}.stocked-add-layout .el-table,.stocked-add-layout .el-tree{flex:1;min-height:0;overflow:auto}.stocked-editor .el-input-number{width:100%}.stocked-editor__readonly{box-sizing:border-box;width:100%;min-height:32px;padding:0 11px;border:1px solid var(--pdm-border-soft);border-radius:var(--el-border-radius-base);background:var(--el-fill-color-light);color:var(--pdm-muted);line-height:30px;overflow-wrap:anywhere}@media(max-width:1520px){.stocked-filters{flex-basis:100%}}@media(max-width:800px){.stocked-materials{grid-template-columns:150px minmax(0,1fr)}.stocked-filters{min-width:0;flex-wrap:wrap}.stocked-filters .el-input{flex-basis:100%}.stocked-add-layout{display:flex;flex-direction:column;overflow:auto}.stocked-add-layout>section{min-height:320px;flex-shrink:0}}@media(max-width:600px){.stocked-materials{grid-template-columns:1fr}.stocked-tree{max-height:180px}.stocked-content{min-height:500px}}
-.stocked-tree .category-label>svg{color:var(--pdm-muted);fill:none}.stocked-tree :deep(.el-tree-node.is-current > .el-tree-node__content){background:var(--pdm-selection-bg);box-shadow:inset 3px 0 var(--pdm-theme-accent)}.stocked-tree :deep(.el-tree-node.is-current > .el-tree-node__content .category-label>svg){color:var(--pdm-theme-accent)}
+.stocked-materials{display:grid;grid-template-columns:200px minmax(0,1fr);gap:6px;height:100%;min-height:0;font-size:var(--pdm-font-size-body)}.stocked-content{display:flex;min-width:0;min-height:0;flex-direction:column;padding:12px;overflow:hidden}.stocked-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}.stocked-toolbar :deep(.el-button+.el-button){margin-left:0}.stocked-filters{display:flex;gap:8px;flex:1;min-width:0;flex-wrap:wrap}.stocked-filters .el-input{flex:1;min-width:120px}.stocked-filters .el-select{width:150px;flex:0 0 150px}.stocked-summary{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--pdm-muted);margin:0 0 10px;flex-wrap:wrap}.stocked-table{flex:1;min-height:0;width:100%;max-width:100%;min-width:0}.stocked-table :deep(.el-table__cell .cell){padding-inline:4px;box-sizing:border-box;min-width:0!important;width:100%!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.stocked-table :deep(.el-table-column--selection .cell){padding-inline:0}.stocked-table :deep(.el-table__cell){font-size:11px;height:30px;padding:0;text-align:center}.stocked-table :deep(.el-table__body tr.is-low-stock){--el-table-tr-bg-color:var(--el-color-danger-light-9);--el-table-row-hover-bg-color:var(--el-color-danger-light-8)}.stocked-table :deep(tr.is-low-stock td.el-table__cell){background:var(--el-color-danger-light-9)}.stocked-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 8px;color:var(--pdm-muted);font-size:11px;line-height:1.5}.requested-stock-text{color:var(--el-color-warning-dark-2)}.stocked-table :deep(tr.is-low-stock.is-requested td.el-table__cell){background:var(--el-color-warning-light-9)}.stocked-table :deep(tr.is-requested .low-stock-text){color:var(--el-color-warning-dark-2)}.low-stock-text{color:var(--el-color-danger);font-weight:600}.stocked-error{color:var(--el-color-danger);font-size:12px;line-height:1.6}.sync-success{color:var(--el-color-success)}.cover-button{width:26px;height:26px;border:0;padding:0;background:transparent;cursor:pointer}.cover-button img{width:26px;height:26px;object-fit:contain}.stocked-content footer{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--pdm-border-soft);padding-top:10px;margin-top:10px;font-size:12px;color:var(--pdm-muted);gap:8px;flex-wrap:wrap}.stocked-add-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 250px;gap:12px;height:min(600px,65vh)}.stocked-add-layout>section{display:flex;flex-direction:column;min-width:0;min-height:0;padding:12px;border:1px solid var(--pdm-border-soft);border-radius:6px}.stocked-add-layout header{min-height:100px}.stocked-add-layout p,.field-help{font-size:12px;line-height:1.6;color:var(--pdm-muted)}.eligible-filters{display:flex;gap:6px}.eligible-filters .el-select{flex:0 0 100px}.stocked-add-layout .el-table,.stocked-add-layout .el-tree{flex:1;min-height:0;overflow:auto}.stocked-editor .el-input-number{width:100%}.stocked-editor__readonly{box-sizing:border-box;width:100%;min-height:32px;padding:0 11px;border:1px solid var(--pdm-border-soft);border-radius:var(--el-border-radius-base);background:var(--el-fill-color-light);color:var(--pdm-muted);line-height:30px;overflow-wrap:anywhere}@media(max-width:1520px){.stocked-filters{flex-basis:100%}}@media(max-width:800px){.stocked-materials{grid-template-columns:150px minmax(0,1fr)}.stocked-filters{min-width:0;flex-wrap:wrap}.stocked-filters .el-input{flex-basis:100%}.stocked-add-layout{display:flex;flex-direction:column;overflow:auto}.stocked-add-layout>section{min-height:320px;flex-shrink:0}}@media(max-width:600px){.stocked-materials{grid-template-columns:1fr}.stocked-tree{max-height:180px}.stocked-content{min-height:500px}}
 </style>

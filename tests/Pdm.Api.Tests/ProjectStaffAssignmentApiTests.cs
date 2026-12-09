@@ -56,5 +56,25 @@ public sealed class ProjectStaffAssignmentApiTests
         Assert.Equal("staff-pm", (await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!.PhaseOwners["ElectricalEngineer"]);
         Authenticate("staff-outsider");
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{root.Id}/phase-owners", new { phaseOwners = childOwners })).StatusCode);
+
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", PermissionCodes.ProjectExecutionAssign, PermissionCodes.ProjectStaffingManage);
+        Authenticate("staff-pm");
+        var accessible = (await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!;
+        Assert.True(accessible.CanAssignExecutionUnit);
+        Assert.True(accessible.CanManageMainStaffing);
+        Assert.True(accessible.CanAssignDesigners);
+        authorization = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(authorization with
+        {
+            Templates = authorization.Templates.Select(template => template.RoleCode == "Engineer"
+                ? template with { Grants = template.Grants.Where(grant => grant.Permission != ProjectCenterPermissions.Write).ToArray() }
+                : template).ToArray()
+        }, authorization.Revision, default);
+        var readOnly = (await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!;
+        Assert.False(readOnly.CanAssignExecutionUnit);
+        Assert.False(readOnly.CanManageMainStaffing);
+        Assert.False(readOnly.CanAssignDesigners);
+        Assert.False((await client.GetFromJsonAsync<Project>($"/api/projects/{child.Id}"))!.CanAssignDesigners);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{root.Id}/phase-owners", new { phaseOwners = childOwners })).StatusCode);
     }
 }

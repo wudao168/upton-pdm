@@ -5,6 +5,7 @@ param(
     [ValidateRange(1024,65535)][int]$Port = 5443
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '请以管理员身份配置扫码HTTPS。' }
 $ip = [Net.IPAddress]::Parse($IpAddress)
 if ($ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { throw '请提供当前内网服务器的IPv4地址。' }
@@ -40,7 +41,8 @@ if (-not $leaf -or -not $leaf.HasPrivateKey -or $leaf.NotAfter -lt (Get-Date).Ad
 # 签发密钥留在计算机证书存储中，不导出私钥。只公开供手机安装的根证书。
 $metadata = [pscustomobject]@{IpAddress=$IpAddress;RootThumbprint=$ca.Thumbprint;ServerThumbprint=$leaf.Thumbprint;Port=$Port}
 $metadata | ConvertTo-Json | Set-Content -LiteralPath $metadataPath -Encoding utf8
-$service = Get-CimInstance Win32_Service -Filter "Name='UptonPdmApi'"
+$apiService = Find-UplmService Api
+$service = if ($apiService) { Get-CimInstance Win32_Service -Filter "Name='$($apiService.Name)'" }
 if ($service.StartName -and $service.StartName -notin @('LocalSystem','NT AUTHORITY\SYSTEM')) {
     $identity = if ($service.StartName -eq 'NT AUTHORITY\NetworkService') { 'NT AUTHORITY\NETWORK SERVICE' } else { $service.StartName }
     $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($leaf)

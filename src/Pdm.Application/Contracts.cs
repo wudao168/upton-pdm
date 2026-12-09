@@ -99,6 +99,9 @@ public sealed record StoredFile(
     string Sha256,
     DateTimeOffset StoredAt);
 
+public sealed record DocumentVersionHeader(Guid Id, Guid DocumentId, RevisionLabel Revision, DocumentVersionStatus Status,
+    string CreatedBy, DateTimeOffset CreatedAt, string ChangeNote);
+
 public sealed record DocumentVersionCommit(
     StoredFile File,
     string ChangeNote,
@@ -372,7 +375,8 @@ public sealed record BomItemInput(
     string? ImpactStage = null,
     string? InventoryReplacementMaterialCode = null,
     bool IsSummaryQuantity = false,
-    IReadOnlyList<Guid>? ConsolidatedSourceIds = null);
+    IReadOnlyList<Guid>? ConsolidatedSourceIds = null,
+    string? InventoryReplacementOriginalMaterialCode = null);
 
 public sealed record BomGenerationResult(
     IReadOnlyList<BomItem> StandardItems,
@@ -501,16 +505,32 @@ public interface ICrmCredentialProtector
     string Unprotect(string ciphertext);
 }
 
-public interface IPdmRepository
+public interface IPdmRepository : IGageRecords
 {
+    Task<CycleTimeSchemePage> ListCycleTimeSchemesAsync(Guid companyId, Guid viewerId, CycleTimeSchemeQuery query, CancellationToken ct);
+    Task<CycleTimeSchemeRecord?> FindCycleTimeSchemeAsync(Guid companyId, Guid ownerId, Guid id, CancellationToken ct);
+    Task<CycleTimeSchemeSummary> SaveCycleTimeSchemeAsync(Guid companyId, CycleTimeSchemeRecord scheme,
+        DateTimeOffset? expectedSavedAt, CancellationToken ct);
+    Task<int> EditCycleTimeSchemesAsync(Guid companyId, Guid actorId, CycleTimeSchemeBatch batch, DateTimeOffset savedAt, CancellationToken ct);
+    Task DeleteCycleTimeSchemeAsync(Guid companyId, Guid ownerId, Guid id, DateTimeOffset expectedSavedAt, CancellationToken ct);
+
     Task<IReadOnlyList<Project>> ListProjectsAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<Project>> ListProjectHeadersAsync(CancellationToken ct) => ListProjectsAsync(ct);
+    async Task<IReadOnlyList<Project>> ListProjectFamilyHeadersAsync(Guid rootId, CancellationToken ct) =>
+        (await ListProjectHeadersAsync(ct)).Where(project => project.Id == rootId || project.RootProjectId == rootId || project.ParentProjectId == rootId).ToArray();
     Task<IReadOnlyList<Project>> ListProjectHeadersForUserAsync(string actor, UserRole role, CancellationToken ct) => ListProjectsForUserAsync(actor, role, ct);
     Task<IReadOnlyList<Project>> ListProjectsForUserAsync(string actor, UserRole role, CancellationToken cancellationToken);
     Task<IReadOnlyList<Project>> ListProjectNavigationForUserAsync(string actor, UserRole role, CancellationToken ct) => ListProjectsForUserAsync(actor, role, ct);
     async Task<Project?> FindProjectForUserAsync(Guid projectId, string actor, UserRole role, CancellationToken ct) =>
         (await ListProjectsForUserAsync(actor, role, ct)).FirstOrDefault(project => project.Id == projectId);
     Task<Project?> FindProjectAsync(Guid projectId, CancellationToken cancellationToken);
+    async Task<IReadOnlyList<Project>> FindProjectsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken)
+    {
+        var result = new List<Project>(projectIds.Count);
+        foreach (var id in projectIds)
+            if (await FindProjectAsync(id, cancellationToken) is Project project) result.Add(project);
+        return result;
+    }
     Task<ProjectContactInformation?> FindProjectContactInformationAsync(Guid projectId, CancellationToken cancellationToken) => Task.FromResult<ProjectContactInformation?>(null);
     Task<bool> HasProjectReadAccessAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken);
     Task<bool> HasProjectContentReadAccessAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken);
@@ -519,6 +539,8 @@ public interface IPdmRepository
     Task<HistoricalProjectImportResult> ImportHistoricalProjectsAsync(IReadOnlyList<Project> projects, ProjectOrganization organization, bool preview, CancellationToken cancellationToken);
     Task DeleteProjectAsync(Guid projectId, CancellationToken cancellationToken);
     Task<ProjectNumberingOptions> GetProjectNumberingOptionsAsync(CancellationToken cancellationToken);
+    async Task<IReadOnlyList<ProjectOrganization>> ListActiveProjectOrganizationsAsync(CancellationToken cancellationToken) =>
+        (await GetProjectNumberingOptionsAsync(cancellationToken)).Organizations.Where(item => item.IsActive).ToArray();
     Task<ProjectNumberingOptions> AdvanceOrganizationCountersAsync(Guid organizationId, int currentProjectSequence, int currentSerialSequence, CancellationToken cancellationToken);
     Task<IReadOnlyList<PdmCustomer>> ListCustomersAsync(bool includeInactive, CancellationToken cancellationToken);
     Task<PdmCustomer?> FindCustomerAsync(Guid customerId, CancellationToken cancellationToken);
@@ -563,7 +585,11 @@ public interface IPdmRepository
     Task<CompanyBusinessDetails> SaveCompanyBusinessDetailsAsync(Guid companyId, string kind, CompanyBusinessDetails input, CancellationToken ct);
     Task<ProjectOrganization> SaveProjectOrganizationAsync(SaveProjectOrganizationCommand command, CancellationToken cancellationToken);
     Task<OrganizationUnit> SaveOrganizationUnitAsync(SaveOrganizationUnitCommand command, CancellationToken cancellationToken);
+    Task<OrganizationUnitDeletionReadiness> GetOrganizationUnitDeletionReadinessAsync(Guid unitId, Guid? companyId, CancellationToken cancellationToken);
+    Task DeleteOrganizationUnitAsync(Guid unitId, Guid? companyId, string actor, CancellationToken cancellationToken);
     Task<OrganizationDirectory> SetOrganizationMembershipsAsync(string username, IReadOnlyList<Guid> unitIds, Guid primaryUnitId, CancellationToken cancellationToken);
+    Task<OrganizationDirectory> SetManagedMembershipsAsync(string username, IReadOnlyList<Guid> unitIds, Guid primaryUnitId,
+        ManagedUserEditActor actor, CancellationToken cancellationToken);
     Task<OrganizationDirectory> SetOrganizationUnitManagersAsync(Guid unitId, string primaryManager, IReadOnlyList<string> collaborativeManagers, CancellationToken cancellationToken);
     Task<Project> UpdateProjectDetailsAsync(Guid projectId, UpdateProjectDetailsCommand command, CancellationToken cancellationToken);
     Task<Project> SetProjectExecutionUnitAsync(Guid projectId, Guid executionUnitId, string actor, CancellationToken cancellationToken);
@@ -579,6 +605,8 @@ public interface IPdmRepository
     Task<IReadOnlyList<Project>> CreateSubprojectsAsync(CreateSubprojectsCommand command, string? actor, CancellationToken cancellationToken);
     Task EnsureProjectFolderTreeAsync(Guid projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectFolder>> ListProjectFoldersAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ProjectFolder>> ListProjectGalleryFoldersAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken) =>
+        ListProjectFoldersAsync(projectId, actor, role, cancellationToken);
     Task<IReadOnlyList<ProjectFolderTemplateNode>> ListFolderTemplateAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectFolderTemplateNode>> SaveFolderTemplateAsync(IReadOnlyList<SaveFolderTemplateNodeCommand> nodes, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectFolder>> SetProjectFolderPermissionsAsync(Guid projectId, Guid folderId, IReadOnlyList<SaveFolderPermissionCommand> permissions, string actor, UserRole role, CancellationToken cancellationToken);
@@ -588,12 +616,24 @@ public interface IPdmRepository
     Task DeleteProjectFolderAsync(Guid projectId, Guid folderId, CancellationToken cancellationToken);
     Task<IReadOnlyList<PdmDocument>> ListDocumentsAsync(Guid projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<PdmDocument>> ListProjectTreeDocumentsAsync(Guid projectId, CancellationToken cancellationToken);
+    async Task<(IReadOnlyList<PdmDocument> Current, IReadOnlyList<PdmDocument> Indexed)> ReadWorkspaceDocumentCandidatesAsync(
+        Guid projectId, IReadOnlySet<Guid> visibleFolders, IReadOnlyCollection<Guid> referenceIds, IReadOnlyCollection<string> fileNames, CancellationToken ct)
+    {
+        var family = await ListProjectTreeDocumentsAsync(projectId, ct);
+        var current = family.Where(item => item.ProjectId == projectId && item.FolderId is Guid folder && visibleFolders.Contains(folder))
+            .OrderBy(item => item.DrawingNumber).ThenBy(item => item.Kind).ToArray();
+        return (current, FilterWorkspaceDocuments(family, referenceIds.Concat(current.Select(item => item.Id)), fileNames));
+    }
     async Task<IReadOnlyList<PdmDocument>> ListWorkspaceDocumentsAsync(Guid projectId, IReadOnlyCollection<Guid> documentIds,
-        IReadOnlyCollection<string> fileNames, CancellationToken ct)
+        IReadOnlyCollection<string> fileNames, CancellationToken ct) =>
+        FilterWorkspaceDocuments(await ListProjectTreeDocumentsAsync(projectId, ct), documentIds, fileNames);
+
+    private static IReadOnlyList<PdmDocument> FilterWorkspaceDocuments(IEnumerable<PdmDocument> documents, IEnumerable<Guid> documentIds,
+        IReadOnlyCollection<string> fileNames)
     {
         var ids = documentIds.ToHashSet();
         var names = fileNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return (await ListProjectTreeDocumentsAsync(projectId, ct)).Where(item => ids.Contains(item.Id)
+        return documents.Where(item => ids.Contains(item.Id)
             || names.Contains(item.FileName.Trim().Replace('\\', '/').Split('/')[^1])).ToArray();
     }
     async Task<IReadOnlyList<PdmDocument>> ListFolderDocumentsAsync(Guid projectId, Guid folderId, CancellationToken ct) =>
@@ -618,6 +658,7 @@ public interface IPdmRepository
     Task<PdmDocument> RegisterDocumentAsync(RegisterDocumentCommand command, string actor, CancellationToken cancellationToken);
     Task<PdmDocument> ReserveArchiveDocumentAsync(RegisterDocumentCommand command, string actor, ArchiveRegistrationContext context, CancellationToken cancellationToken);
     Task CancelArchiveRegistrationAsync(Guid batchId, string actor, Guid sessionId, CancellationToken cancellationToken);
+    Task AbandonPreparedArchiveAsync(Guid batchId, Guid projectId, string actor, Guid sessionId, CancellationToken cancellationToken);
     Task<bool> HasDocumentReadAccessAsync(Guid documentId, string actor, UserRole role, CancellationToken cancellationToken);
     Task<bool> HasDocumentAccessAsync(Guid documentId, string actor, UserRole role, FolderAccess requiredAccess, CancellationToken cancellationToken);
     async Task<IReadOnlyDictionary<Guid, Guid>> GetReadableDocumentProjectsAsync(IReadOnlyCollection<Guid> documentIds,
@@ -646,6 +687,15 @@ public interface IPdmRepository
         return result;
     }
     Task<IReadOnlyList<DocumentVersion>> ListDocumentVersionsAsync(Guid documentId, CancellationToken cancellationToken, int? limit = null);
+    async Task<IReadOnlyList<DocumentVersionHeader>> ListDocumentVersionHeadersAsync(
+        IReadOnlyCollection<Guid> documentIds, CancellationToken cancellationToken)
+    {
+        var headers = new List<DocumentVersionHeader>();
+        foreach (var documentId in documentIds.Distinct())
+            headers.AddRange((await ListDocumentVersionsAsync(documentId, cancellationToken)).Select(version => new DocumentVersionHeader(
+                version.Id, version.DocumentId, version.Revision, version.Status, version.CreatedBy, version.CreatedAt, version.ChangeNote)));
+        return headers;
+    }
     async Task<IReadOnlyList<BomSourceVersionProperties>> ListBomSourceVersionPropertiesAsync(IReadOnlyCollection<Guid> documentIds, CancellationToken ct)
     {
         var results = new List<BomSourceVersionProperties>();
@@ -764,6 +814,15 @@ public interface IPdmRepository
     Task<IReadOnlyList<ManufacturingBomBaseline>> ListManufacturingBomBaselinesAsync(Guid projectId, CancellationToken cancellationToken);
     Task<ManufacturingBomBaseline> CreateManufacturingBomBaselineAsync(ManufacturingBomBaseline baseline, CancellationToken cancellationToken);
     Task<IReadOnlyList<ReleasePackage>> ListReleasePackagesAsync(Guid projectId, CancellationToken cancellationToken);
+    async Task<IReadOnlyList<PublishedSupplementChange>> ListPublishedSupplementChangesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        var result = new List<PublishedSupplementChange>();
+        foreach (var id in projectIds.Distinct())
+            result.AddRange((await ListReleasePackagesAsync(id, ct))
+                .Where(item => item.State == ReleasePackageState.Published && ProjectReleaseChangeOverview.Categories.ContainsKey(item.Scope))
+                .Select(item => new PublishedSupplementChange(item.Id, item.Scope, item.ChangeReason, item.ChangeReasonSelections)));
+        return result;
+    }
     async Task<IReadOnlyList<PreviewPackageHeader>> ListPreviewPackageHeadersAsync(Guid[] projectIds, CancellationToken ct)
     {
         var result = new List<PreviewPackageHeader>();
@@ -875,19 +934,24 @@ public interface IPdmRepository
     Task<UserProfile?> FindUserProfileAsync(string username, CancellationToken cancellationToken);
     Task<UserProfile> UpdateUserProfileAsync(string username, string? nickname, string gender, string? landline, string? mobilePhone, string? email, string? theme, CancellationToken cancellationToken);
     Task<UserAccount> UpdateUserPasswordAsync(string username, string passwordHash, CancellationToken cancellationToken);
+    Task<UserAccount> ResetManagedPasswordAsync(string username, string passwordHash, ManagedUserEditActor actor, CancellationToken cancellationToken);
     Task CreatePasswordResetRequestAsync(UserAccount user, DateTimeOffset requestedAt, CancellationToken cancellationToken);
     Task<IReadOnlyList<PasswordResetTask>> ListPasswordResetTasksAsync(CancellationToken cancellationToken);
     Task CompletePasswordResetTaskAsync(Guid taskId, string passwordHash, string actor, DateTimeOffset completedAt, CancellationToken cancellationToken);
     Task<int> CountUsersAsync(CancellationToken cancellationToken);
     Task CreateUserAsync(UserAccount user, CancellationToken cancellationToken);
+    Task CreateManagedAccountAsync(UserAccount user, ManagedUserEditActor actor, CancellationToken cancellationToken);
     Task<UserAccount> UpdateUserAsync(string username, string displayName, UserRole role, string roleCode, IReadOnlyList<string> roleCodes, bool isActive, CancellationToken cancellationToken, ManagedUserEditActor? editActor = null);
     Task<IReadOnlyDictionary<string, string>> GetUserDeletionReferencesAsync(IReadOnlyList<UserAccount> candidates, CancellationToken cancellationToken);
     Task<UserAccount> DeactivateManagedUserAsync(string username, string actor, Guid? companyId, CancellationToken cancellationToken);
     Task DeleteUnreferencedUserAsync(string username, string actor, Guid? companyId, CancellationToken cancellationToken);
     Task AppendAuditAsync(AuditEntry entry, CancellationToken cancellationToken);
+    Task<bool> MatchesProjectManagerNoteAsync(Guid noteId, Guid projectId, string actor, string content, CancellationToken ct);
+    Task<DateTimeOffset> SaveLinkedProjectTodoAsync(AuditEntry audit, IReadOnlyList<UserNotification> notifications, CancellationToken ct);
     Task<IReadOnlyList<AuditEntry>> ListAuditAsync(string actor, UserRole role, int take, CancellationToken cancellationToken);
     Task<IReadOnlyList<AuditEntry>> ListStandardStructureReferenceAuditsAsync(CancellationToken cancellationToken);
     Task<IReadOnlyList<AuditEntry>> ListProjectAuditAsync(Guid projectId, int take, CancellationToken cancellationToken);
+    Task<IReadOnlyList<AuditEntry>> ListProjectRecordAuditAsync(Guid projectId, int take, CancellationToken ct) => ListProjectAuditAsync(projectId, take, ct);
     async Task<IReadOnlyList<AuditEntry>> ListProjectOverviewRecordsAsync(IReadOnlyList<Guid> projectIds, int take, CancellationToken ct)
     {
         var ids = projectIds.Select(id => id.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);

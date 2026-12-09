@@ -5,6 +5,8 @@ using System.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 // Only owned copies are activated, rebuilt, saved or closed. The standalone
@@ -53,7 +55,7 @@ internal sealed class ArchiveNativeCopyWorkspace : IDisposable
     internal ArchiveNativeCopyWorkspace(ISldWorks app, IEnumerable<string> inventory,
         IReadOnlyDictionary<string, string> requestedCopies, string stagingRoot, Action<string> report, Func<ISldWorks> freshReader)
     {
-        directory = System.IO.Path.Combine(stagingRoot ?? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "UPTON-PDM", "native-isolation"), Guid.NewGuid().ToString("N"));
+        directory = System.IO.Path.Combine(stagingRoot ?? System.IO.Path.Combine(PlmClientDataPaths.TemporaryRoot, "native-isolation"), Guid.NewGuid().ToString("N"));
         var originalDocuments = (app.GetDocuments() as Array)?.OfType<IModelDoc2>().ToArray() ?? new IModelDoc2[0];
         if (originalDocuments.Length != 0)
             throw new InvalidOperationException("独立归档进程已载入其他图档，未继续操作，原窗口已保留。");

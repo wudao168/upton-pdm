@@ -3,7 +3,10 @@ namespace Upton.Pdm.Domain;
 // 授权数据是唯一来源；角色名称只用于匹配成员，不包含任何隐含业务特权。
 public sealed record AuthorizationGrant(string Permission, IReadOnlyList<string> Scopes);
 public sealed record AuthorizationTemplate(string Key, string Name, string Description,
-    IReadOnlyList<AuthorizationGrant> Grants, string? RoleCode = null, bool IsActive = true, bool ProjectAssignable = false);
+    IReadOnlyList<AuthorizationGrant> Grants, string? RoleCode = null, bool IsActive = true, bool ProjectAssignable = false)
+{
+    public IReadOnlyList<string>? ProjectPositionKeys { get; init; }
+}
 public sealed record AuthorizationAssignment(Guid Id, string Username, string TemplateKey,
     Guid CompanyId, string Scope, Guid? TargetId = null);
 public sealed record AuthorizationSettings(long Revision, IReadOnlyList<AuthorizationTemplate> Templates,
@@ -14,11 +17,37 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool AiWebDefaultsApplied { get; init; }
     public bool UserManagementDefaultsApplied { get; init; }
     public bool DocumentReleaseDefaultsApplied { get; init; }
+    public bool MaterialValidationDefaultsApplied { get; init; }
     public bool HistoricalProjectImportDefaultsApplied { get; init; }
+    public bool OriginalBudgetViewDefaultsApplied { get; init; }
+    public bool BudgetSummaryAmountEditDefaultsApplied { get; init; }
+    public bool ProjectBudgetExecutionEditDefaultsApplied { get; init; }
+    public bool GalleryViewDefaultsApplied { get; init; }
+    public bool GalleryPinDefaultsApplied { get; init; }
+    public bool GalleryAssistantDefaultsApplied { get; init; }
+    public bool OrganizationDeleteDefaultsApplied { get; init; }
+    public bool GageDefaultsApplied { get; init; }
+    public bool DesignToolsUnifiedApplied { get; init; }
+    public bool ValidationPlanExportDefaultsApplied { get; init; }
+    public bool ProjectDingTalkBindingDefaultsApplied { get; init; }
+    public bool ProjectDingTalkBindingAdministratorDefaultsApplied { get; init; }
+    public bool WorkHoursSettingsDefaultsApplied { get; init; }
 }
 
 public static class AuthorizationActions
 {
+    private const string CompanyScopePrefix = "company:";
+
+    public static string CompanyScope(Guid companyId) => CompanyScopePrefix + companyId.ToString("D");
+
+    public static bool TryGetCompanyScope(string? scope, out Guid companyId)
+    {
+        companyId = Guid.Empty;
+        return scope is not null && scope.StartsWith(CompanyScopePrefix, StringComparison.Ordinal)
+            && Guid.TryParseExact(scope.AsSpan(CompanyScopePrefix.Length), "D", out companyId)
+            && companyId != Guid.Empty;
+    }
+
     public const string FinancialBudgetRead = "financial.budget.read";
     public const string FinancialActualRead = "financial.actual.read";
     public const string FinancialBudgetMaintain = "financial.budget.maintain";
@@ -32,6 +61,7 @@ public static class AuthorizationActions
     public const string BusinessNotifications = "notifications.business.receive";
     public const string ClientLogs = "system.client-logs.view";
     public const string PlatformManage = "system.platform.manage";
+    public const string ProjectDingTalkBindingManage = "project.dingtalk.binding.manage";
     public const string TechnicalCandidate = "project.staffing.candidate";
     public const string ArchiveSubmit = "document.archive.submit";
     public const string FolderView = "folder.view";
@@ -53,7 +83,7 @@ public static class AuthorizationActions
         new PermissionDefinition("material.application.manage-others", "管理他人的料号申请", "料品管理", Sensitive: true) { Scope = "system" },
         new PermissionDefinition("work-hours.manage.company", "管理公司工时", "工时管理", Sensitive: true) { Scope = "system" },
         new PermissionDefinition("work-hours.manage.department", "管理本部门工时", "工时管理", Sensitive: true) { Scope = "system" },
-        new PermissionDefinition("work-hours.roster.manage", "管理所属事业部工时人员", "工时管理", Sensitive: true) { Scope = "system" },
+        new PermissionDefinition("work-hours.roster.manage", "按所属事业部处理工时", "工时管理", "与部门工时管理权限配合，按所属事业部核定提醒和更正范围。", Sensitive: true) { Scope = "system" },
         new PermissionDefinition("workbench.all", "查看全部工作台视角", "项目工作台", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("workbench.view.division", "使用事业部工作台视角", "项目工作台", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("workbench.view.manager", "使用项目经理工作台视角", "项目工作台", Sensitive: true) { Scope = "project" },
@@ -67,7 +97,7 @@ public static class AuthorizationActions
         new PermissionDefinition("release.mechanical", "发布标准件／非标件", "审批发布", Sensitive: true) { Scope = "project" },
         new PermissionDefinition(FinancialBudgetRead, "查看项目预算金额", "财务数据范围"),
         new PermissionDefinition(FinancialActualRead, "查看项目实际成本", "财务数据范围"),
-        new PermissionDefinition(FinancialBudgetMaintain, "修改预算金额（汇总和评估共用）", "财务数据范围", "勾选预算汇总或预算评估的编辑权限时，系统会补选此项。", Sensitive: true) { Action = "edit" },
+        new PermissionDefinition(FinancialBudgetMaintain, "维护设计预算评估", "财务数据范围", "作为设计预算评估和工时评估单价维护的前置权限。", Sensitive: true) { Action = "edit" },
         new PermissionDefinition(FinancialActualMaintain, "维护项目实际成本", "财务数据范围", Sensitive: true),
         new PermissionDefinition(FinancialDepartmentRead, "查看所属部门财务明细", "财务数据范围"),
         new PermissionDefinition(LaborRatesManage, "维护工时单价", "财务数据范围", Sensitive: true),
@@ -93,6 +123,8 @@ public static class AuthorizationActions
     public static IReadOnlyDictionary<string, string> Scopes { get; } = new Dictionary<string, string>
     {
         ["company"] = "授权公司／项目范围内全部", ["MainManager"] = "本人担任主项目经理（含子项目）",
+        [AuthorizationRoleProjectScope.MainAndChildren] = "负责的主项目及其子项目",
+        [AuthorizationRoleProjectScope.DirectProjects] = "仅直接分工的项目",
         ["ChildManager"] = "本人担任子项目负责人", ["MainDesigner"] = "本人担任主设计（含子项目）",
         ["Engineer"] = "本人被分配为设计人员／电气硬件", ["Other"] = "未担任项目岗位的人员（历史规则）",
         ["primary-project-manager"] = "当前项目主项目经理", ["root-primary-manager"] = "主项目主项目经理（含子项目）",

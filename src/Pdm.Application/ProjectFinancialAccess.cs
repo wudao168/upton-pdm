@@ -2,34 +2,59 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
+internal readonly record struct ProjectBudgetAmountAccess(bool MaterialBudget, bool MaterialActual, bool LaborBudget, bool LaborActual)
+{
+    public bool Any => MaterialBudget || MaterialActual || LaborBudget || LaborActual;
+    public bool BudgetFor(string category) => ProjectBudgetCategories.Labor.Contains(category) ? LaborBudget : MaterialBudget;
+    public bool ActualFor(string category) => ProjectBudgetCategories.Labor.Contains(category) ? LaborActual : MaterialActual;
+
+    public static ProjectBudgetAmountAccess Read(AuthorizationPolicy.ProjectGrantSnapshot grants, bool legacyBudget, bool legacyActual) =>
+        new(legacyBudget || grants.Allows(PermissionCodes.ProjectMaterialBudgetAmountEdit),
+            legacyActual || grants.Allows(PermissionCodes.ProjectMaterialActualAmountEdit),
+            legacyBudget || grants.Allows(PermissionCodes.ProjectLaborBudgetAmountEdit),
+            legacyActual || grants.Allows(PermissionCodes.ProjectLaborActualAmountEdit));
+}
+
 public sealed record ProjectFinancialAccess(bool Budget, bool Actual, IReadOnlySet<Guid> Departments,
     bool? BudgetMaintenance = null, bool? ActualMaintenance = null, bool CanMaintainAssessment = false)
 {
     public bool CanMaintainBudget => BudgetMaintenance ?? Budget;
     public bool CanMaintainActual => ActualMaintenance ?? Actual;
+    public bool CanAddNote { get; init; }
+    public bool CanEditLaborRates { get; init; }
+    public bool HasDepartmentReadGrant { get; init; }
+    public bool IsDepartmentScoped => !Budget && !Actual && Departments.Count > 0;
     public bool BudgetFor(Guid? department) => Budget || department.HasValue && Departments.Contains(department.Value);
     public bool ActualFor(Guid? department) => Actual || department.HasValue && Departments.Contains(department.Value);
+    public bool IsOriginalBudgetDepartmentScoped => !Budget && (HasDepartmentReadGrant || Departments.Count > 0);
+    public bool OriginalBudgetFor(Guid? department) => !IsOriginalBudgetDepartmentScoped || BudgetFor(department);
 
-    public ProjectBudgetView Filter(ProjectBudgetView value)
+    public ProjectBudgetView Filter(ProjectBudgetView value) => Filter(value, default);
+
+    internal ProjectBudgetView Filter(ProjectBudgetView value, ProjectBudgetAmountAccess amounts)
     {
-        var rows = value.Rows.Where(row => BudgetFor(row.Input.DepartmentId) || ActualFor(row.Input.DepartmentId)).Select(row =>
+        var rows = value.Rows.Where(row => BudgetFor(row.Input.DepartmentId) || ActualFor(row.Input.DepartmentId)
+            || amounts.BudgetFor(row.Input.Category) || amounts.ActualFor(row.Input.Category)
+            || value.CanViewOriginalBudget && OriginalBudgetFor(row.Input.DepartmentId)).Select(row =>
         {
             var budget = BudgetFor(row.Input.DepartmentId);
             var actual = ActualFor(row.Input.DepartmentId);
             return row with {
                 Input = row.Input with {
-                    BudgetAmount = budget ? row.Input.BudgetAmount : null,
+                    BudgetAmount = budget || amounts.BudgetFor(row.Input.Category) ? row.Input.BudgetAmount : null,
                     PlannedHours = budget ? row.Input.PlannedHours : null,
                     HourlyRate = budget ? row.Input.HourlyRate : null,
-                    ActualAmount = actual ? row.Input.ActualAmount : null,
+                    ActualAmount = actual || amounts.ActualFor(row.Input.Category) ? row.Input.ActualAmount : null,
                     ActualHours = actual ? row.Input.ActualHours : null,
                     ActualHourlyRate = actual ? row.Input.ActualHourlyRate : null,
                     RemainingAmount = actual ? row.Input.RemainingAmount : null,
                     RemainingHours = actual ? row.Input.RemainingHours : null,
-                    Note = budget && actual ? row.Input.Note : null
+                    Note = budget && actual ? row.Input.Note : null,
+                    DepartmentId = budget || actual ? row.Input.DepartmentId : null
                 },
-                BudgetAmount = budget ? row.BudgetAmount : null,
-                ActualAmount = actual ? row.ActualAmount : null,
+                BudgetAmount = budget || amounts.BudgetFor(row.Input.Category) ? row.BudgetAmount : null,
+                OriginalBudgetAmount = value.CanViewOriginalBudget && OriginalBudgetFor(row.Input.DepartmentId) ? row.OriginalBudgetAmount : null,
+                ActualAmount = actual ? row.ActualAmount : amounts.ActualFor(row.Input.Category) ? row.Input.ActualAmount : null,
                 OrderAmount = actual ? row.OrderAmount : null,
                 EstimatedAmount = actual ? row.EstimatedAmount : null,
                 Variance = budget && actual ? row.Variance : null,
@@ -37,9 +62,11 @@ public sealed record ProjectFinancialAccess(bool Budget, bool Actual, IReadOnlyS
             };
         }).ToArray();
         var actualCategories = rows.Where(row => ActualFor(row.Input.DepartmentId)).Select(row => row.Input.Category).ToHashSet();
+        var originalAmounts = rows.Select(row => row.OriginalBudgetAmount).OfType<decimal>().ToArray();
         return value with {
             Rows = rows,
             BudgetAmount = Sum(rows.Select(row => row.BudgetAmount)),
+            OriginalBudgetAmount = originalAmounts.Length > 0 ? originalAmounts.Sum() : null,
             ActualAmount = Sum(rows.Select(row => row.ActualAmount)),
             EstimatedAmount = Sum(rows.Select(row => row.EstimatedAmount)),
             OverrunAmount = Budget && Actual ? value.OverrunAmount : null,
@@ -47,10 +74,14 @@ public sealed record ProjectFinancialAccess(bool Budget, bool Actual, IReadOnlyS
             Notes = Budget && Actual ? value.Notes : [],
             CanEditBudget = value.CanEditBudget && CanMaintainBudget,
             CanEditActual = value.CanEditActual && CanMaintainActual,
-            CanEdit = value.CanEditBudget && CanMaintainBudget || value.CanEditActual && CanMaintainActual,
+            CanEdit = amounts.Any || value.CanEditBudget && CanMaintainBudget || value.CanEditActual && CanMaintainActual,
+            CanEditMaterialBudgetAmount = amounts.MaterialBudget,
+            CanEditMaterialActualAmount = amounts.MaterialActual,
+            CanEditLaborBudgetAmount = amounts.LaborBudget,
+            CanEditLaborActualAmount = amounts.LaborActual,
             CanViewBudget = Budget || Departments.Count > 0,
             CanViewActual = Actual || Departments.Count > 0,
-            IsDepartmentScoped = !Budget && !Actual && Departments.Count > 0,
+            IsDepartmentScoped = IsDepartmentScoped && !amounts.Any,
             Departments = Budget ? value.Departments : []
         };
     }
@@ -77,15 +108,23 @@ public static class ProjectFinancialAccessPolicy
         var root = project.ParentProjectId is null ? project : await repository.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, ct);
         if (root is null || root.OrganizationId != project.OrganizationId) return denied;
         var directory = context?.Directory ?? await repository.GetOrganizationDirectoryAsync(ct);
-        var companyUnits = directory.Units.Where(unit => unit.IsActive && unit.OrganizationId == project.OrganizationId).ToDictionary(unit => unit.Id);
         var authorization = await AuthorizationPolicy.CreateContextAsync(repository, project.Id, actor, ct);
         if (authorization is null) return denied;
         var settings = await repository.GetAuthorizationSettingsAsync(ct);
         var allowed = AuthorizationPolicy.Decisions(settings, authorization).Where(decision => decision.Allowed).Select(decision => decision.Permission).ToHashSet();
-        bool Allows(string code) => allowed.Contains(code);
-        var departmentRole = Allows(AuthorizationActions.FinancialDepartmentRead);
+        return Read(project, actor, directory, allowed);
+    }
+
+    internal static ProjectFinancialAccess Read(AuthorizationPolicy.ProjectGrantSnapshot grants) =>
+        Read(grants.Resource.Project, grants.Resource.User.Username, grants.Resource.Directory, grants.Permissions);
+
+    private static ProjectFinancialAccess Read(Project project, string actor, OrganizationDirectory directory, IReadOnlySet<string> allowed)
+    {
         var departments = new HashSet<Guid>();
-        if (departmentRole)
+        var hasDepartmentReadGrant = allowed.Contains(AuthorizationActions.FinancialDepartmentRead);
+        if (hasDepartmentReadGrant)
+        {
+            var companyUnits = directory.Units.Where(unit => unit.IsActive && unit.OrganizationId == project.OrganizationId).ToDictionary(unit => unit.Id);
             foreach (var membership in directory.Memberships.Where(member => Same(member.Username, actor)))
             {
                 Guid? current = membership.UnitId;
@@ -96,8 +135,19 @@ public static class ProjectFinancialAccessPolicy
                     current = unit.ParentUnitId;
                 }
             }
-        return new(Allows(AuthorizationActions.FinancialBudgetRead), Allows(AuthorizationActions.FinancialActualRead), departments,
-            Allows(AuthorizationActions.FinancialBudgetMaintain), Allows(AuthorizationActions.FinancialActualMaintain), Allows(PermissionCodes.ProjectBudgetAssessmentEdit));
+        }
+        var budget = allowed.Contains(AuthorizationActions.FinancialBudgetRead);
+        var actual = allowed.Contains(AuthorizationActions.FinancialActualRead);
+        var canMaintainExecutionBudget = allowed.Contains(PermissionCodes.ProjectBudgetExecutionEdit);
+        var canMaintainDesignBudget = allowed.Contains(AuthorizationActions.FinancialBudgetMaintain);
+        var canWriteBudgetTab = allowed.Contains(PermissionCodes.ProjectBudgetView) && allowed.Contains(ProjectCenterPermissions.Tab("budget"))
+            && allowed.Contains(ProjectCenterPermissions.Write);
+        return new(budget, actual, departments, canMaintainExecutionBudget, allowed.Contains(AuthorizationActions.FinancialActualMaintain), allowed.Contains(PermissionCodes.ProjectBudgetAssessmentEdit))
+        {
+            HasDepartmentReadGrant = hasDepartmentReadGrant,
+            CanAddNote = canWriteBudgetTab && (budget || actual),
+            CanEditLaborRates = canWriteBudgetTab && canMaintainDesignBudget && allowed.Contains(AuthorizationActions.LaborRatesManage)
+        };
     }
 
     private static bool Same(string? left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);

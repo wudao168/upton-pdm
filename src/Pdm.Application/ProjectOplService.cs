@@ -142,9 +142,9 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
                 people.Add(new(user.Username, string.IsNullOrWhiteSpace(user.DisplayName) || Same(user.DisplayName, user.Username)
                     ? "姓名待补充" : user.DisplayName, await NotificationRecipientPolicy.CanReceiveAsync(projects, user.Username, ct)
                     && await CanRespondAsync(projects, projectId, user.Username, ct)));
-        var subprojects = includePeople ? (await projects.ListProjectsForUserAsync(actor, role, ct))
+        var subprojects = includePeople ? (await projects.ListProjectNavigationForUserAsync(actor, role, ct))
             .Where(x => x.ParentProjectId is not null && (x.RootProjectId ?? x.ParentProjectId) == root.Id && x.CanReadContent)
-            .OrderBy(x => x.Code).Select(x => new OplProject(x.Id, x.Code, x.Name)).ToArray() : [];
+            .Select(x => new OplProject(x.Id, x.Code, x.Name)).ToArray() : [];
         if (includePeople && rows.Length > 0)
         {
             var histories = new Dictionary<Guid, List<OplReleaseRecord>>();

@@ -5,10 +5,10 @@ namespace Upton.Pdm.SolidWorks;
 
 internal static class ArchiveCommandAppearance
 {
-    internal static void Apply(Button button, Color? active = null, Color? disabled = null)
+    internal static void Apply(Button button, Color? active = null, Color? disabled = null, Color? activeForeground = null)
     {
         var background = active ?? Color.FromArgb(246, 247, 249);
-        var foreground = active.HasValue ? Color.White : Color.FromArgb(31, 49, 72);
+        var foreground = activeForeground ?? (active.HasValue ? Color.White : Color.FromArgb(31, 49, 72));
         button.FlatStyle = FlatStyle.Flat;
         button.UseVisualStyleBackColor = false;
         button.FlatAppearance.BorderSize = 1;

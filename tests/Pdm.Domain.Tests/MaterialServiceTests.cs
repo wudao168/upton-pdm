@@ -1556,10 +1556,19 @@ public sealed partial class MaterialServiceTests
             [new BomItemInput(1, "DRAW-1", "安装板", 1, "001", "6061", "200x100", "W1", true),
              new BomItemInput(2, "DRAW-2", "安装板", 2, "001", "6061", "200x100", "W1", true)],
             "admin", UserRole.Administrator, default);
+        var project = (await repository.FindProjectAsync(ProjectId, default))!;
+        var session = Guid.NewGuid();
+        var drawing = await repository.RegisterDocumentAsync(new(ProjectId, "QA-BG-DRAW", "安装板工程图", "QA-BG-DRAW.SLDDRW", DocumentKind.Drawing), "admin", default);
+        drawing = await repository.CheckoutAsync(drawing.Id, "admin", session, "QA", DateTimeOffset.UtcNow.AddMinutes(15), null, default);
+        var frozen = Assert.IsType<DocumentVersion>((await repository.CheckInVersionAsync(drawing.Id, "admin", session,
+            ArchiveBatchTests.Commit(project, drawing, ArchiveBatchTests.Node(drawing), 'A'), default)).Version);
         var package = new ReleasePackage(Guid.NewGuid(), ProjectId, "RP-BACKGROUND", ReleasePackageState.Publishing,
             null, "W1", "W1", [], DateTimeOffset.UtcNow, null, null)
         {
             Scope = ReleaseScope.NonStandardLongLead,
+            VersionBindings = [new(drawing.Id, frozen.Id, frozen.Revision.Display, frozen.Sha256, false, RequiresPromotion: false)],
+            DrawingReview = new(1, [new(drawing.Id, frozen.Id, frozen.Sha256, drawing.FileName, "frozen",
+                bom.Select(item => item.Id).ToArray(), true, "Confirmed", [])]),
             NonStandardBomSnapshot = bom,
             MechanicalBomSnapshot = bom,
             SelectedBomItemIds = bom.Select(item => item.Id).ToArray()

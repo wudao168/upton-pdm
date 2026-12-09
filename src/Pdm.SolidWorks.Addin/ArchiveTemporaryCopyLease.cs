@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 // A copy is leased from its creation through the last upload/recovery use. The
@@ -15,7 +17,7 @@ internal static class ArchiveTemporaryCopyLease
     internal const string CompactDirectoryPrefix = "c-";
     private const string NativeCompactKind = "t";
 
-    internal static string RootDirectory => Path.Combine(Path.GetTempPath(), "UPTON-PDM", "checkin");
+    internal static string RootDirectory => Path.Combine(PlmClientDataPaths.TemporaryRoot, "checkin");
 
     internal static string CreateCopyPath(string sourcePath, Guid documentId, bool preserveFileName)
     {

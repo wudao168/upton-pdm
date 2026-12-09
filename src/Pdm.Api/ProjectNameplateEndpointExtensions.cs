@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
+using Upton.Pdm.Protocol;
 
 namespace Upton.Pdm.Api;
 
@@ -10,7 +11,8 @@ public static class ProjectNameplateEndpointExtensions
     {
         var api = app.MapGroup("/api").RequireAuthorization();
         api.MapGet("/projects/{projectId:guid}/nameplate", async (Guid projectId, HttpContext context, ProjectNameplateService service, CancellationToken ct) =>
-            context.Request.Headers["X-PDM-Nameplate-View"] == "family-access"
+            (context.Request.Headers[PlmHttpContract.NameplateViewHeader].FirstOrDefault()
+                ?? context.Request.Headers[PlmHttpContract.LegacyNameplateViewHeader].FirstOrDefault()) == "family-access"
                 ? Results.Ok((object)await service.ListAccessAsync(projectId, Actor(context), Role(context), ct))
                 : Results.Ok(await service.GetAsync(projectId, Actor(context), Role(context), ct)));
         api.MapPut("/projects/{projectId:guid}/nameplate", async (Guid projectId, SaveProjectNameplateCommand command, HttpContext context, ProjectNameplateService service, CancellationToken ct) => Results.Ok(await service.SaveAsync(projectId, command, Actor(context), Role(context), ct)));

@@ -35,6 +35,10 @@ public static class QualityReviewEndpoints
         var project = app.MapGroup("/api/projects/{projectId:guid}").RequireAuthorization();
         project.MapGet("/quality-review", async (Guid projectId, HttpContext context, QualityReviewService service, CancellationToken ct) =>
             Results.Ok(await service.ProjectAsync(projectId, Actor(context), Role(context), ct)));
+        project.MapGet("/experience-adoptions", async (Guid projectId, HttpContext context, QualityReviewService service, CancellationToken ct) =>
+            Results.Ok(await service.ProjectExperienceCandidatesAsync(projectId, Actor(context), Role(context), ct)));
+        project.MapPost("/experience-adoptions", async (Guid projectId, AddProjectExperienceAdoptions input, HttpContext context, QualityReviewService service, CancellationToken ct) =>
+            Results.Ok(await service.AddProjectExperienceAdoptionsAsync(projectId, input, Actor(context), Role(context), ct)));
         project.MapGet("/quality-review/issues/{issueId:guid}", async (Guid projectId, Guid issueId, HttpContext context, QualityReviewService service, CancellationToken ct) =>
             Results.Ok(await service.IssueAsync(projectId, issueId, Actor(context), Role(context), ct)));
         project.MapPut("/quality-review/issues/{issueId:guid}", async (Guid projectId, Guid issueId, SaveQualityIssueProfile input, HttpContext context, QualityReviewService service, CancellationToken ct) =>

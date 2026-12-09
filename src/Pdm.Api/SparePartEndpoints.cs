@@ -10,11 +10,12 @@ public static class SparePartEndpoints
     public static void MapSparePartEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/spare-parts").RequireAuthorization();
-        api.MapGet("", async (Guid? projectId, string? query, string? category, int? page, int? pageSize,
+        api.MapGet("", async (Guid? projectId, string? query, string? projectQuery, string? materialQuery, string? category, int? page, int? pageSize,
             HttpContext context, SparePartService service, CancellationToken ct) =>
         {
             var (actor, role) = User(context);
-            return Results.Ok(await service.ListAsync(projectId, query, category, page ?? 1, pageSize ?? 50, actor, role, ct));
+            return Results.Ok(await service.ListAsync(projectId, query, category, page ?? 1, pageSize ?? 50, actor, role, ct,
+                projectQuery: projectQuery, materialQuery: materialQuery));
         });
         api.MapPost("/manual", async (SpareManualInput input, HttpContext context, SparePartService service, CancellationToken ct) =>
         {
@@ -76,12 +77,13 @@ public static class SparePartEndpoints
         api.MapGet("/{id:guid}/drawings/{index:int}/download", (Guid id, int index, HttpContext context, SparePartService service,
             IPdmRepository repository, IFileStorage storage, PdmWorkflowService workflow, CancellationToken ct) =>
             DrawingAsync(id, index, true, context, service, repository, storage, workflow, ct));
-        api.MapGet("/export", async (Guid? projectId, string? query, string? category, bool? quotation, Guid[]? ids,
+        api.MapGet("/export", async (Guid? projectId, string? query, string? projectQuery, string? materialQuery, string? category, bool? quotation, Guid[]? ids,
             HttpContext context, SparePartService service, IPdmRepository repository, TimeProvider clock, CancellationToken ct) =>
         {
             var (actor, role) = User(context);
             var page = await service.ListAsync(projectId, query, category, 1, 50, actor, role, ct,
-                exportIds: (ids ?? []).ToHashSet(), quotation: quotation == true);
+                exportIds: (ids ?? []).ToHashSet(), quotation: quotation == true,
+                projectQuery: projectQuery, materialQuery: materialQuery);
             if (quotation != true && !page.CanSeeCost) throw new UnauthorizedAccessException("当前账号无权导出包含成本的备件清单。");
             var directory = await repository.GetOrganizationDirectoryAsync(ct);
             var user = directory.Users.FirstOrDefault(value => value.Username.Equals(actor, StringComparison.OrdinalIgnoreCase));

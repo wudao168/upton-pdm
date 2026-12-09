@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { canViewNavigation, canViewProductionTab, systemManagementTabs } from '../src/navigationAccess'
+import { canViewNavigation, canViewProductionTab, designToolsPermission, systemManagementTabs } from '../src/navigationAccess'
+import { permissionNavigationLocation } from '../src/authorizationNavigation'
 
 const can = (...permissions: string[]) => (permission: string) => permissions.includes(permission)
 describe('导航查看权限', () => {
+  it('设计工具用一项授权控制入口，权限中心直接按设计工具展示', () => {
+    expect(canViewNavigation('design-tools', can(designToolsPermission))).toBe(true)
+    expect(canViewNavigation('design-tools', can('design-tools.cycle-time.use', 'design-tools.gage.use'))).toBe(false)
+    expect(permissionNavigationLocation({ code: designToolsPermission, module: '设计工具' }))
+      .toMatchObject({ entryKey: 'design-tools', sectionLabel: '', path: '设计工具' })
+  })
   it('未授权的业务模块隐藏，本人待办和本人工时沿用登录权限', () => {
     for (const key of ['project-center', 'project-workbench', 'project-calendar', 'projects', 'materials', 'standard-library', 'program-templates', 'production-drawings', 'admin'] as const)
       expect(canViewNavigation(key, can()), key).toBe(false)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -129,11 +130,22 @@ internal sealed partial class BatchOperationDialog
 
     private sealed class FileSelectionTreeView : TreeView
     {
+        private const int SetExtendedStyle = 0x112C;
+        private static readonly IntPtr DoubleBufferStyle = new IntPtr(0x0004);
         public FileSelectionTreeView() => TreeControlDiagnostics.Attach(this, "存档选择树");
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            SendMessage(Handle, SetExtendedStyle, DoubleBufferStyle, DoubleBufferStyle);
+        }
 
         protected override CreateParams CreateParams
         {
             get { var parameters = base.CreateParams; parameters.Style |= 0x8000; return parameters; }
         }
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
     }
 }

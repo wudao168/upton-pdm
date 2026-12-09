@@ -42,9 +42,8 @@ public sealed class StandardStructureApiTests
             const string path = "/api/standard-structures";
             Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(path)).StatusCode);
             var repository = factory.Services.GetRequiredService<IPdmRepository>();
-            await repository.CreateUserAsync(new(Guid.NewGuid(), "std", "标准化工程师", "unused", UserRole.ProcessReviewer, true), default);
-            await repository.CreateUserAsync(new(Guid.NewGuid(), "admin", "管理员", "unused", UserRole.Administrator, true), default);
-            await repository.CreateUserAsync(new(Guid.NewGuid(), "engineer", "工程师", "unused", UserRole.Engineer, true), default);
+            await ApiTestAuthorization.CreateUserAsync(repository, new(Guid.NewGuid(), "std", "标准化工程师", "unused", UserRole.ProcessReviewer, true), default);
+            await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.ProcessReviewer), PermissionCodes.StandardLibraryView);
             var company = Guid.Parse("70000000-0000-0000-0000-000000000001");
             var department = await repository.SaveOrganizationUnitAsync(new(null, company, null, "STD-HTTP", "标准化部", OrganizationUnitKind.BusinessDivision, true, 1, false, true), default);
             await repository.SetOrganizationMembershipsAsync("std", [department.Id], department.Id, default);

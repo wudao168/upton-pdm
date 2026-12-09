@@ -9,3 +9,29 @@
 .pdm-project-form .pdm-user-select .el-select__placeholder {
   pointer-events: none;
 }
+
+@layer pdm-button-sizing {
+  :root body :is(.el-select.pdm-user-select--multiple, .el-select.pdm-user-select--multiple > .el-select__wrapper) {
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  :root body .el-select.pdm-user-select--multiple > .el-select__wrapper {
+    padding-block: 2px !important;
+  }
+}
+
+.pdm-user-select--multiple .el-select__selected-item {
+  max-inline-size: 100%;
+}
+
+.pdm-user-select--multiple .el-select__selection .el-tag {
+  block-size: auto;
+  min-block-size: var(--el-tag-size, 20px);
+}
+
+.pdm-user-select--multiple .el-select__tags-text,
+.pdm-user-select--multiple .el-select__selection .pdm-person-name__text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

@@ -873,7 +873,7 @@ public sealed class DrawingReviewWorkflowTests
     }
 
     [Fact]
-    public async Task NonStandardLongLeadReleaseRequiresCompletedDrawingReviewBeforeSubmission()
+    public async Task NonStandardLongLeadDraftRequiresFrozenDrawingsForSubmission()
     {
         var (repository, workflow, _, _) = await PrepareReviewAsync();
         var release = await CreateNonStandardLongLeadReleasePackageAsync(repository, ReleasePackageState.Draft);
@@ -881,7 +881,8 @@ public sealed class DrawingReviewWorkflowTests
         var blocked = await Assert.ThrowsAsync<PdmRuleException>(() =>
             workflow.SubmitReleasePackageAsync(release.Id, "admin", UserRole.Administrator, default));
 
-        Assert.Contains("尚无已完成", blocked.Message);
+        Assert.Contains("缺少可审核的冻结图纸", blocked.Message);
+        Assert.Contains(release.NonStandardBomSnapshot.Single().Specification ?? release.NonStandardBomSnapshot.Single().DrawingNumber!, blocked.Message);
         Assert.Equal(ReleasePackageState.Draft, (await repository.FindReleasePackageAsync(release.Id, default))!.State);
     }
 

@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.TestHost;
 using Upton.Pdm.Api;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
+using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Api.Tests;
 
@@ -19,9 +20,19 @@ public sealed class ProjectOplApiTests
     [Fact]
     public async Task AssignmentTodoFollowsTheIssueAndAuthorizedUsersCanFillTheResponse()
     {
+        var storage = Directory.CreateTempSubdirectory("pdm-opl-attachments-");
+        try { await VerifyIssueAssignmentAsync(storage.FullName); }
+        finally { storage.Delete(recursive: true); }
+    }
+
+    private static async Task VerifyIssueAssignmentAsync(string attachmentRoot)
+    {
         await using var host = new PdmApiFactory();
         await using var factory = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
-            services.AddSingleton<IOplSpeechRecognizer, TestSpeechRecognizer>()));
+        {
+            services.AddSingleton<IOplSpeechRecognizer, TestSpeechRecognizer>();
+            services.AddSingleton<IServerStoragePaths>(new PdmStorageOptions { OplAttachmentRoot = attachmentRoot });
+        }));
         using var client = factory.CreateClient();
         var repo = factory.Services.GetRequiredService<IPdmRepository>();
         var company = (await repo.GetOrganizationDirectoryAsync(default)).Organizations.First().Id;

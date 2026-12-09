@@ -192,7 +192,7 @@ internal sealed class BatchRenameControl : UserControl
     private const int SharedControlHeight = 30;
     private const int SharedControlGap = 3;
     private const int SharedTextBottomPadding = 2;
-    private const string SharedRenameFieldColumnName = "BatchRenameField";
+    internal const string SharedRenameFieldColumnName = "BatchRenameField";
     private const string SharedRenameValueColumnName = "BatchRenameValue";
     private const string SharedRenameStatusColumnName = "BatchRenameStatus";
     private readonly IReadOnlyList<BatchPropertyEditItem> items;
@@ -816,9 +816,9 @@ internal sealed class BatchRenameControl : UserControl
             var fileDisplayIndex = previewGrid.Columns.Cast<DataGridViewColumn>()
                 .FirstOrDefault(column => string.Equals(column.HeaderText, "文件", StringComparison.Ordinal))
                 ?.DisplayIndex ?? 0;
-            AddSharedPreviewColumn(SharedRenameValueColumnName, "新文件名/新值", 240, false, fileDisplayIndex + 1);
+            AddSharedPreviewColumn(SharedRenameValueColumnName, "新文件名/新值", 240, fileDisplayIndex + 1);
             AddSharedPreviewColumn(SharedRenameFieldColumnName, "改名类型", 120);
-            AddSharedPreviewColumn(SharedRenameStatusColumnName, "改名状态", 280, true);
+            AddSharedPreviewColumn(SharedRenameStatusColumnName, "改名状态", 280);
             previewGrid.CellValueChanged += OnPreviewGridCellValueChanged;
             previewGrid.CurrentCellDirtyStateChanged += OnPreviewGridCurrentCellDirtyStateChanged;
             previewGrid.CellFormatting += OnSharedPreviewCellFormatting;
@@ -852,7 +852,7 @@ internal sealed class BatchRenameControl : UserControl
         previewGrid.CurrentCellDirtyStateChanged += OnPreviewGridCurrentCellDirtyStateChanged;
     }
 
-    private void AddSharedPreviewColumn(string name, string header, int width, bool fill = false, int displayIndex = -1)
+    private void AddSharedPreviewColumn(string name, string header, int width, int displayIndex = -1)
     {
         if (previewGrid.Columns.Contains(name)) return;
         var column = new DataGridViewTextBoxColumn
@@ -866,17 +866,6 @@ internal sealed class BatchRenameControl : UserControl
                 : string.Empty,
             SortMode = DataGridViewColumnSortMode.NotSortable
         };
-        if (fill)
-        {
-            column.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-            column.MinimumWidth = width;
-        }
-        if (usesSharedPreviewGrid)
-        {
-            column.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-            column.MinimumWidth = string.Equals(name, SharedRenameValueColumnName, StringComparison.Ordinal) ? 105 : 42;
-            column.FillWeight = Math.Max(42F, width);
-        }
         previewGrid.Columns.Add(column);
         if (displayIndex >= 0)
         {

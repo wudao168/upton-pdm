@@ -1,10 +1,12 @@
+import { readPlmStorage } from './plmStorage'
 import { installGlobalScrollbars } from './globalScrollbars'
 import { installContainerBorders } from './containerBorders'
 import { installCapsuleTabs } from './capsuleTabs'
 import { installButtonTypography } from './buttonTypography'
 import { installButtonStyles } from './buttonStyles'
 import { installPanelHeaderActions } from './panelHeaderActions'
-import { installColumnResize } from './columnResize'
+import { installColumnResize, syncTableHeaderStyle } from './columnResize'
+import { observeControlChanges } from './activeDom'
 import { installDatePickers } from './datePickers'
 import './styles/column-resize.css'
 import { createApp, defineAsyncComponent } from 'vue'
@@ -36,7 +38,7 @@ import { applyPdmTheme, isPdmTheme, watchPdmSystemTheme } from './themes'
 
 const App = defineAsyncComponent(() => import('./App.vue'))
 const query = new URLSearchParams(window.location.search)
-const savedTheme = window.localStorage.getItem('pdm_theme')
+const savedTheme = readPlmStorage(window.localStorage, 'plm_theme')
 applyPdmTheme(isPdmTheme(savedTheme) ? savedTheme : 'g')
 const reportPreview = query.get('projectReportPreview') === '1'
 const bindingScan = query.get('dingtalkBinding') === '1'
@@ -63,5 +65,7 @@ if (!query.has('dingtalkOffice') && !bindingScan) {
   installGlobalScrollbars(app)
   app.onUnmount(installContainerBorders())
   app.onUnmount(installCapsuleTabs())
+} else {
+  app.onUnmount(observeControlChanges('table', [], syncTableHeaderStyle))
 }
 app.mount('#app')

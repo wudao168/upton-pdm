@@ -3,7 +3,11 @@ using Upton.Pdm.Domain;
 namespace Upton.Pdm.Application;
 
 public sealed record UserAccountOperations(bool CanDeactivate, string? DeactivateReason, bool CanDelete, string? DeleteReason);
-public sealed record ManagedUserEditActor(string Username, Guid? CompanyId);
+public sealed record ManagedAccountCompanyScope(Guid CompanyId, bool CrossCompanyView, IReadOnlyList<Guid> AccessibleCompanyIds);
+public sealed record ManagedUserEditActor(string Username, Guid? CompanyId)
+{
+    public ManagedAccountCompanyScope? Scope { get; init; }
+}
 
 public static class UserAccountAdministration
 {
@@ -18,7 +22,7 @@ public static class UserAccountAdministration
         bool delete, bool allowAlreadyInactive = false)
     {
         if (actor.Id == target.Id) return delete ? "不能删除当前登录账号。" : "不能停用当前登录账号。";
-        if (CanManagePlatform(settings, target with { IsActive = true }) && !CanManagePlatform(settings, actor))
+        if (CanManagePlatform(settings, target with { IsActive = true }) && !Allows(settings, actor, target.CompanyId, AuthorizationActions.PlatformManage))
             return "该账号具有平台管理权限，请由具备平台管理权限的管理员操作。";
         if (!delete && !target.IsActive && !allowAlreadyInactive) return "该账号已停用。";
         if (CanManagePermissions(settings, target) && !accounts.Any(user => user.Id != target.Id && CanManagePermissions(settings, user)))
@@ -42,15 +46,18 @@ public static class UserAccountAdministration
         return target;
     }
 
-    public static void RequireEdit(AuthorizationSettings settings, IReadOnlyList<UserAccount> accounts, ManagedUserEditActor actor,
-        string username, UserRole role, string roleCode, IReadOnlyList<string> roleCodes, bool isActive)
+    public static bool RequireEdit(AuthorizationSettings settings, IReadOnlyList<UserAccount> accounts, ManagedUserEditActor actor,
+        string username, UserRole role, string roleCode, IReadOnlyList<string> roleCodes, bool isActive, IReadOnlyCollection<Guid>? previousScope)
     {
         var current = accounts.FirstOrDefault(user => string.Equals(user.Username, username, StringComparison.OrdinalIgnoreCase))
             ?? throw new PdmNotFoundException("用户不存在。");
         if (current.IsActive && !isActive) RequireOperation(settings, accounts, actor.Username, username, actor.CompanyId, false);
-        var candidate = current with { Role = role, RoleCode = roleCode, RoleCodes = roleCodes, IsActive = isActive };
+        var candidate = current with { Role = role, RoleCode = roleCode, RoleCodes = roleCodes, IsActive = isActive, CompanyId = actor.Scope?.CompanyId ?? current.CompanyId };
+        var access = new ManagedAccountAccess(settings, accounts, actor.Username, actor.CompanyId);
+        var writeScope = access.RequireSave(current, candidate, actor.Scope, previousScope);
         if (!accounts.Select(user => user.Id == current.Id ? candidate : user).Any(user => CanManagePermissions(settings, user)))
             throw new PdmRuleException("至少保留一位启用且能管理权限的人员。");
+        return writeScope;
     }
 
     public static async Task<IReadOnlyDictionary<string, UserAccountOperations>> ListOperationsAsync(IPdmRepository repository,

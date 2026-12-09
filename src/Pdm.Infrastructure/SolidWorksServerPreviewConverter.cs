@@ -8,6 +8,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
+using Upton.Pdm.Protocol;
 
 namespace Upton.Pdm.Infrastructure;
 
@@ -439,7 +440,7 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
             Content = new StreamContent(File.OpenRead(requestPath))
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        if (!string.IsNullOrWhiteSpace(conversion.AgentToken)) request.Headers.Add(PreviewAgentProtocol.TokenHeader, conversion.AgentToken);
+        if (!string.IsNullOrWhiteSpace(conversion.AgentToken)) PreviewAgentProtocol.AddToken(request, conversion.AgentToken);
 
         // 只有本方法自己的计时器到点才算“超过N分钟”；HttpClient 自身超时、连接中断等取消按真实耗时和原因反馈，
         // 否则 15 秒的连接超时或 HttpClient 默认 100 秒超时都会被误报成“超过60分钟”。
@@ -754,9 +755,11 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
 /// <summary>API服务器与转图电脑上“转图代理”之间的约定（zip 包结构：manifest.json + sources/**；返回 result.json + outputs/**）。</summary>
 public static class PreviewAgentProtocol
 {
-    public const string TokenHeader = "X-Pdm-Agent-Token";
+    public const string TokenHeader = PlmHttpContract.AgentTokenHeader;
     public const string HealthPath = "/health";
     public const string ConvertPath = "/convert";
+
+    public static void AddToken(HttpRequestMessage request, string token) => PlmHttpContract.AddAgentToken(request.Headers, token);
 
     public static string DescribeError(string? body)
     {

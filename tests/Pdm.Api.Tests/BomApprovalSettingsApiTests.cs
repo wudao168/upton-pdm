@@ -1,7 +1,10 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 using Upton.Pdm.Application;
@@ -11,6 +14,53 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class BomApprovalSettingsApiTests
 {
+    [Fact]
+    public async Task AssessmentFlagsPersistByReasonKeyAndArePrunedWhenReasonsAreRemoved()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var token = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("upton-pdm", "upton-pdm-clients",
+            [new Claim(ClaimTypes.Name, "admin"), new Claim(ClaimTypes.Role, "Administrator")], expires: DateTime.UtcNow.AddMinutes(10),
+            signingCredentials: new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")), SecurityAlgorithms.HmacSha256)));
+        client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+        var initial = (await client.GetFromJsonAsync<PdmSystemSettings>("/api/system-settings"))!;
+        Assert.Empty(initial.ReleaseAssessmentReasonTypes);
+        const string design = "设计问题 / 设计错误";
+        const string custom = "图纸问题 / custom-assessment-test";
+        var configured = initial.ReleaseChangeReasonTypes.Append(custom).ToArray();
+        using var enabled = await client.PutAsJsonAsync("/api/system-settings", initial with
+        {
+            ReleaseChangeReasonTypes = configured,
+            ReleaseChangeReasonLabels = new Dictionary<string, string> { [custom] = "初始图纸标签" },
+            ReleaseAssessmentReasonTypes = [design, custom, design]
+        });
+        enabled.EnsureSuccessStatusCode();
+
+        var saved = (await client.GetFromJsonAsync<PdmSystemSettings>("/api/system-settings"))!;
+        Assert.Equal([design, custom], saved.ReleaseAssessmentReasonTypes);
+        var oldPayload = JsonSerializer.SerializeToNode(saved, JsonSerializerOptions.Web)!.AsObject();
+        oldPayload.Remove("releaseAssessmentReasonTypes");
+        oldPayload["releaseChangeReasonLabels"]![custom] = "已重命名的图纸标签";
+        using var renamed = await client.PutAsJsonAsync("/api/system-settings", oldPayload);
+        renamed.EnsureSuccessStatusCode();
+        var reloaded = (await client.GetFromJsonAsync<PdmSystemSettings>("/api/system-settings"))!;
+        Assert.Equal([design, custom], reloaded.ReleaseAssessmentReasonTypes);
+        Assert.Equal("已重命名的图纸标签", reloaded.ReleaseChangeReasonLabels[custom]);
+
+        using var invalid = await client.PutAsJsonAsync("/api/system-settings", reloaded with { ReleaseAssessmentReasonTypes = ["正式补充"] });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Equal([design, custom], (await client.GetFromJsonAsync<PdmSystemSettings>("/api/system-settings"))!.ReleaseAssessmentReasonTypes);
+
+        oldPayload["releaseChangeReasonTypes"] = JsonSerializer.SerializeToNode(configured.Where(key => key != custom), JsonSerializerOptions.Web);
+        using var deleted = await client.PutAsJsonAsync("/api/system-settings", oldPayload);
+        deleted.EnsureSuccessStatusCode();
+        reloaded = (await client.GetFromJsonAsync<PdmSystemSettings>("/api/system-settings"))!;
+        Assert.Equal([design], reloaded.ReleaseAssessmentReasonTypes);
+        using var cleared = await client.PutAsJsonAsync("/api/system-settings", reloaded with { ReleaseAssessmentReasonTypes = [] });
+        cleared.EnsureSuccessStatusCode();
+        Assert.Empty((await client.GetFromJsonAsync<PdmSystemSettings>("/api/system-settings"))!.ReleaseAssessmentReasonTypes);
+    }
+
     [Fact]
     public async Task SystemSettings_SavesSeparateBomTemplatesAndReturnsThemAfterReload()
     {

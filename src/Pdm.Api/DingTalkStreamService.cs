@@ -16,6 +16,7 @@ public sealed class DingTalkStreamStatusCache(TimeProvider clock)
 
 public sealed class DingTalkStreamService(IServiceScopeFactory scopes, IHttpClientFactory clients, DingTalkStreamStatusCache status, ILogger<DingTalkStreamService> logger) : BackgroundService
 {
+    private const long CallbackReceiptLogIntervalMilliseconds = 30_000;
     private sealed record Connection(string Key, CancellationTokenSource Stop, Task Task);
     private readonly Dictionary<Guid,Connection> connections = [];
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -93,6 +94,7 @@ public sealed class DingTalkStreamService(IServiceScopeFactory scopes, IHttpClie
                 await socket.ConnectAsync(uri,timeout.Token);
                 status.Set(setting.CompanyId,"connected","已连接。在PLM项目设置中生成专用绑定指令，在目标群内 @UPLM 发送后即可直接绑定。");
                 delay=5;
+                var nextCallbackReceiptLogAt = long.MinValue;
                 while(socket.State==WebSocketState.Open && !ct.IsCancellationRequested)
                 {
                     using var message=new MemoryStream(); var buffer=new byte[8192]; WebSocketReceiveResult received;
@@ -104,6 +106,13 @@ public sealed class DingTalkStreamService(IServiceScopeFactory scopes, IHttpClie
                     } while(!received.EndOfMessage);
                     if(received.MessageType==WebSocketMessageType.Close) break;
                     var ack=await HandleFrameAsync(message.ToArray(), async body => {
+                        var receivedAt = Environment.TickCount64;
+                        if (receivedAt >= nextCallbackReceiptLogAt)
+                        {
+                            nextCallbackReceiptLogAt = receivedAt + CallbackReceiptLogIntervalMilliseconds;
+                            logger.LogInformation("钉钉Stream收到机器人消息回调，公司 {CompanyId}，接收时间 {ReceivedAt:O}。",
+                                setting.CompanyId, DateTimeOffset.UtcNow);
+                        }
                         try {
                             using var scope=scopes.CreateScope();
                             var service = scope.ServiceProvider.GetRequiredService<DingTalkConfigurationService>();

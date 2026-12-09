@@ -149,7 +149,7 @@ describe('BomInventoryRecommendations', () => {
     await button('库存设置').trigger('click')
     for (const checkbox of wrapper.findAll('.bom-inventory__warehouses input[type="checkbox"]')) await checkbox.setValue(false)
     await button('保存并扫描').trigger('click'); await flushPromises()
-    expect(JSON.parse(localStorage.getItem('upton-pdm:bom-inventory-warehouses:anonymous')!).warehouses).toEqual([])
+    expect(JSON.parse(localStorage.getItem('upton-plm:bom-inventory-warehouses:anonymous')!).warehouses).toEqual([])
     expect(wrapper.findAll('.bom-inventory__existing-table tbody tr')).toHaveLength(0)
     expect(wrapper.get('.bom-inventory__scope').text()).toContain('未选择仓库')
   })

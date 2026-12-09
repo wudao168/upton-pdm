@@ -1,10 +1,11 @@
+using System.Data.Common;
 using System.Text;
 using System.Text.RegularExpressions;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
-public sealed class ValidationPlanService(
+public sealed partial class ValidationPlanService(
     IValidationPlanRepository validationPlans,
     IPdmRepository repository,
     IFileStorage storage,
@@ -38,6 +39,8 @@ public sealed class ValidationPlanService(
         var catalog = await validationPlans.ListCatalogAsync(true, cancellationToken);
         if (catalog.Categories.Any(item => item.Id != categoryId && string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)))
             throw new PdmConflictException("已存在同名验证分类。");
+        if (command.SetGroup && command.GroupId is Guid groupId && catalog.Groups.All(group => group.Id != groupId))
+            throw new PdmNotFoundException("所属一级分类不存在，请刷新后重新选择。");
 
         var now = timeProvider.GetUtcNow();
         ValidationCheckCategory saved;
@@ -45,7 +48,7 @@ public sealed class ValidationPlanService(
         {
             saved = await validationPlans.CreateCategoryAsync(new(
                 Guid.NewGuid(), name, command.SortOrder, command.IsActive, note, 0, 0,
-                actor, now, actor, now, 1), cancellationToken);
+                actor, now, actor, now, 1) { GroupId = command.SetGroup ? command.GroupId : null }, cancellationToken);
         }
         else
         {
@@ -55,6 +58,7 @@ public sealed class ValidationPlanService(
             saved = await validationPlans.UpdateCategoryAsync(current with
             {
                 Name = name,
+                GroupId = command.SetGroup ? command.GroupId : current.GroupId,
                 SortOrder = command.SortOrder,
                 IsActive = command.IsActive,
                 Note = note,
@@ -125,21 +129,81 @@ public sealed class ValidationPlanService(
         var catalog = await validationPlans.ListCatalogAsync(true, cancellationToken);
         var current = catalog.Items.FirstOrDefault(item => item.Id == itemId)
             ?? throw new PdmNotFoundException("检查项不存在。");
-        if (current.ReferenceCount > 0) throw new PdmConflictException("已被项目引用的检查项不能删除，请停用。");
+        if (current.ReferenceCount > 0) throw new PdmConflictException("已被料品或项目引用的检查项不能删除，请停用。");
         await validationPlans.DeleteItemAsync(itemId, expectedRowVersion, cancellationToken);
         await AuditAsync(actor, "validation-catalog.item.delete", nameof(ValidationCheckItem), itemId, $"删除验证检查项：{current.Content}", cancellationToken);
     }
 
-    public async Task<ProjectValidationPlan?> GetPlanAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
+    private Task<IReadOnlyList<BomValidationRequirement>> SynchronizeBomAsync(Guid projectId, CancellationToken ct) =>
+        !qualityAcceptance && validationPlans is IMaterialValidationRepository store
+            ? store.SynchronizeAsync(projectId, ct) : Task.FromResult<IReadOnlyList<BomValidationRequirement>>([]);
+
+    private async Task<ProjectValidationPlan> WithBomAsync(ProjectValidationPlan plan, CancellationToken ct)
+    {
+        if (qualityAcceptance || validationPlans is not IMaterialValidationRepository) return plan;
+        var requirements = await SynchronizeBomAsync(plan.ProjectId, ct);
+        if (requirements.Count == 0) return plan;
+        var current = await validationPlans.FindPlanAsync(plan.ProjectId, ct);
+        return current is null ? plan : current with { BomRequirements = requirements };
+    }
+
+    public async Task<ProjectValidationPlanSummaryResult> ListPlanSummariesAsync(IReadOnlyList<Guid>? projectIds, string actor, CancellationToken cancellationToken)
+    {
+        if (projectIds is null || projectIds.Count > 500 || projectIds.Contains(Guid.Empty))
+            throw new PdmRuleException("每次最多查询 500 个项目，请提供有效的项目编号。");
+        var requestedProjectIds = projectIds.Distinct().ToArray();
+        var allowedProjectIds = await AuthorizationPolicy.FilterProjectsAsync(repository, requestedProjectIds, actor,
+            PermissionCodes.ProjectContentView, cancellationToken);
+        var plans = await validationPlans.ListPlanSummariesAsync(allowedProjectIds, cancellationToken);
+        return new(plans, requestedProjectIds.Except(allowedProjectIds).ToArray());
+    }
+
+    public async Task<ProjectValidationPlan?> GetStoredPlanSnapshotAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequireProjectReadAsync(projectId, actor, role, cancellationToken);
+        return await validationPlans.FindPlanAsync(projectId, cancellationToken);
+    }
+
+    public async Task<ProjectValidationPlan?> GetPlanAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken,
+        TimeSpan? inlineWorkTimeout = null, Action<Exception>? reportWarning = null)
+    {
+        await RequireProjectReadAsync(projectId, actor, role, cancellationToken);
+        using var inlineWork = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        inlineWork.CancelAfter(inlineWorkTimeout ?? TimeSpan.FromSeconds(3));
+        IReadOnlyList<BomValidationRequirement> requirements = [];
+        var bomSyncPending = false;
+        try
+        {
+            requirements = await SynchronizeBomAsync(projectId, inlineWork.Token);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+            (error is DbException or TimeoutException || error is OperationCanceledException && inlineWork.IsCancellationRequested))
+        {
+            bomSyncPending = true;
+            reportWarning?.Invoke(error);
+        }
+
         var plan = await validationPlans.FindPlanAsync(projectId, cancellationToken);
+        if (plan is null && bomSyncPending)
+            throw new PdmConflictException("项目的 BOM 验证内容正在同步，请稍后重试。");
+        var archivePending = false;
         if (plan?.State == ProjectValidationPlanState.Effective)
         {
-            var project = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
-            await EnsureArchivedAsync(project, plan, cancellationToken);
+            try
+            {
+                inlineWork.Token.ThrowIfCancellationRequested();
+                var project = await repository.FindProjectAsync(projectId, inlineWork.Token) ?? throw new PdmNotFoundException("项目不存在。");
+                await EnsureArchivedAsync(project, plan, inlineWork.Token);
+            }
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+                (error is DbException or TimeoutException or IOException or UnauthorizedAccessException or PdmNotFoundException
+                    || error is OperationCanceledException && inlineWork.IsCancellationRequested))
+            {
+                archivePending = true;
+                reportWarning?.Invoke(error);
+            }
         }
-        return plan;
+        return plan is null ? null : plan with { BomRequirements = requirements, BomSyncPending = bomSyncPending, ArchivePending = archivePending };
     }
 
     public async Task<ProjectValidationPlan> SavePlanAsync(Guid projectId, SaveProjectValidationPlanCommand command, string actor, UserRole role, CancellationToken cancellationToken)
@@ -148,10 +212,11 @@ public sealed class ValidationPlanService(
         await RequirePlanEditAsync(projectId, actor, role, cancellationToken);
         var project = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
         var current = await validationPlans.FindPlanAsync(projectId, cancellationToken);
-        if (current?.State == ProjectValidationPlanState.PendingApproval) throw new PdmConflictException("验证计划正在审批，不能修改。");
-        if (current?.State is ProjectValidationPlanState.Effective or ProjectValidationPlanState.Superseded) throw new PdmConflictException("已生效验证计划不可修改，请先创建新版本。");
+        if (current?.State == ProjectValidationPlanState.Superseded) throw new PdmConflictException("此版本已被替代，请打开当前计划。");
+        if (qualityAcceptance && current?.State is (ProjectValidationPlanState.PendingApproval or ProjectValidationPlanState.Effective))
+            throw new PdmConflictException("当前质量验收计划状态不支持修改明细。");
         if (current is not null && command.ExpectedRowVersion is null) throw new PdmRuleException("修改验证计划必须提供数据版本。");
-        if (command.Items.Count > 500) throw new PdmRuleException("单个项目验证计划最多支持500条检查项。");
+        if (command.Items.Count > MaterialValidationRules.PlanCapacity) throw new PdmRuleException("单个项目验证计划最多支持500条检查项。");
         var duplicate = command.Items.Where(item => item.CatalogItemId.HasValue).GroupBy(item => item.CatalogItemId).FirstOrDefault(group => group.Count() > 1);
         if (duplicate is not null) throw new PdmConflictException("同一个检查项不能重复加入验证计划。");
 
@@ -159,12 +224,55 @@ public sealed class ValidationPlanService(
         var itemById = catalog.Items.ToDictionary(item => item.Id);
         var categoryById = catalog.Categories.ToDictionary(item => item.Id);
         var currentByCatalogId = current?.Items.Where(item => item.CatalogItemId.HasValue).ToDictionary(item => item.CatalogItemId!.Value) ?? [];
+        var submittedCatalogIds = command.Items.Select(i => i.CatalogItemId).ToHashSet();
+        var removedCatalogIds = currentByCatalogId.Keys.Where(id => !submittedCatalogIds.Contains(id)).ToHashSet();
+        if (removedCatalogIds.Count != 0 && (await SynchronizeBomAsync(projectId, cancellationToken))
+            .Any(r => r.Materials.Count > 0 && removedCatalogIds.Contains(r.CatalogItemId)))
+            throw new PdmConflictException("当前 BOM 仍有料品要求该验证内容，请保留对应检查项。");
+        var linkedItems = current?.Items.Where(item => item.SourceAdoptionId.HasValue).ToDictionary(item => item.Id) ?? [];
+        var customItems = current?.Items.Where(item => item.CatalogItemId is null && item.SourceAdoptionId is null)
+            .ToDictionary(item => item.Id) ?? [];
         var items = new List<ProjectValidationPlanItem>(command.Items.Count);
         foreach (var input in command.Items.OrderBy(item => item.SortOrder))
         {
+            var linkedId = input.Id;
+            if (linkedId is null && input.InformationSource == "经验采用")
+            {
+                var matches = linkedItems.Values.Where(item => item.ValidationContent == input.ValidationContent)
+                    .OrderBy(item => item.SortOrder != input.SortOrder).ToArray();
+                if (matches.Length == 0)
+                    throw new PdmConflictException("经验采用验证项已变化，请刷新后重试。");
+                linkedId = matches[0].Id;
+            }
+            if (linkedId is { } id && linkedItems.Remove(id, out var linked))
+            {
+                items.Add(linked with
+                {
+                    ValidationContent = Required(input.ValidationContent, 1500, "验证内容"),
+                    ValidationDate = input.ValidationDate,
+                    Result = Optional(input.Result, 1500, "验证结果"),
+                    Reviewer = Optional(input.Reviewer, 100, "审核人"),
+                    ResponsiblePerson = Optional(input.ResponsiblePerson, 100, "责任人"),
+                    Remark = Optional(input.Remark, 1000, "备注"),
+                    SortOrder = input.SortOrder,
+                    ValidationStandard = Optional(input.ValidationStandard, 1000, "验证标准")
+                });
+                continue;
+            }
+            if (input.InformationSource == "经验采用")
+                throw new PdmConflictException("经验采用验证项已变化，请刷新后重试。");
             if (!input.CatalogItemId.HasValue)
             {
-                items.Add(new(Guid.NewGuid(), null, null, "自定义", Required(input.ValidationContent, 1500, "验证内容"),
+                var content = Required(input.ValidationContent, 1500, "验证内容");
+                var previousId = input.Id;
+                if (previousId is null)
+                {
+                    // Older clients omitted IDs. Preserve an unambiguous existing row and its execution references.
+                    var matches = customItems.Values.Where(i => i.ValidationContent == content).Take(2).ToArray();
+                    if (matches.Length == 1) previousId = matches[0].Id;
+                }
+                var rowId = previousId.HasValue && customItems.Remove(previousId.Value) ? previousId.Value : Guid.NewGuid();
+                items.Add(new(rowId, null, null, "自定义", content,
                     NormalizeInformationSource(input.InformationSource), input.ValidationDate,
                     Optional(input.Result, 1500, "验证结果"), Optional(input.Reviewer, 100, "审核人"), Optional(input.ResponsiblePerson, 100, "责任人"),
                     Optional(input.Remark, 1000, "备注"), input.SortOrder, Optional(input.ValidationStandard, 1000, "验证标准")));
@@ -184,6 +292,10 @@ public sealed class ValidationPlanService(
                 Optional(input.Remark, 1000, "备注"), input.SortOrder, Optional(input.ValidationStandard, 1000, "验证标准")));
         }
 
+        // Earlier clients do not send the IDs of custom rows. Keep linked items across their saves.
+        items.AddRange(linkedItems.Values);
+        if (items.Count > MaterialValidationRules.PlanCapacity) throw new PdmRuleException("单个项目验证计划最多支持500条检查项。");
+
         var now = timeProvider.GetUtcNow();
         var plan = new ProjectValidationPlan(
             current?.Id ?? Guid.NewGuid(), project.Id, current?.RevisionNumber ?? 1, current?.State ?? ProjectValidationPlanState.Draft,
@@ -199,7 +311,7 @@ public sealed class ValidationPlanService(
         };
         var saved = await validationPlans.SavePlanAsync(plan, command.ExpectedRowVersion, cancellationToken);
         await AuditAsync(actor, "project.validation-plan.save", nameof(ProjectValidationPlan), saved.Id, $"保存项目验证计划：{project.Code} · {saved.Items.Count}项", cancellationToken);
-        return saved;
+        return await WithBomAsync(saved, cancellationToken);
     }
 
     public async Task<ProjectValidationPlan> AppendPlanItemsAsync(Guid projectId, AppendProjectValidationPlanItemsCommand command, string actor, UserRole role, CancellationToken cancellationToken)
@@ -208,9 +320,9 @@ public sealed class ValidationPlanService(
         await RequirePlanEditAsync(projectId, actor, role, cancellationToken);
         var project = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
         var current = await validationPlans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目尚未建立验证计划。");
-        if (current.State != ProjectValidationPlanState.Effective) throw new PdmConflictException("只有已生效验证计划可以追加检查项。");
+        if (current.State != ProjectValidationPlanState.Effective && (qualityAcceptance || current.State != ProjectValidationPlanState.PendingApproval)) throw new PdmConflictException("当前计划状态不支持此追加操作。");
         if (command.Items.Count == 0) throw new PdmRuleException("请至少选择一项新增内容。");
-        if (current.Items.Count + command.Items.Count > 500) throw new PdmRuleException("单个项目验证计划最多支持500条检查项。");
+        if (current.Items.Count + command.Items.Count > MaterialValidationRules.PlanCapacity) throw new PdmRuleException("单个项目验证计划最多支持500条检查项。");
 
         var duplicate = command.Items.Where(item => item.CatalogItemId.HasValue).GroupBy(item => item.CatalogItemId).FirstOrDefault(group => group.Count() > 1);
         if (duplicate is not null) throw new PdmConflictException("同一个检查项不能重复加入验证计划。");
@@ -245,9 +357,9 @@ public sealed class ValidationPlanService(
 
         var now = timeProvider.GetUtcNow();
         var saved = await validationPlans.AppendPlanItemsAsync(current.Id, items, command.ExpectedRowVersion, actor, now, cancellationToken);
-        await EnsureArchivedAsync(project, saved, cancellationToken);
-        await AuditAsync(actor, "project.validation-plan.items.append", nameof(ProjectValidationPlan), saved.Id, $"已生效验证计划追加检查项：{project.Code} · {items.Count}项", cancellationToken);
-        return saved;
+        if (saved.State == ProjectValidationPlanState.Effective) await EnsureArchivedAsync(project, saved, cancellationToken);
+        await AuditAsync(actor, "project.validation-plan.items.append", nameof(ProjectValidationPlan), saved.Id, $"验证计划追加检查项：{project.Code} · {items.Count}项", cancellationToken);
+        return await WithBomAsync(saved, cancellationToken);
     }
 
     public async Task<ProjectValidationPlan> UpdatePlanStandardsAsync(Guid projectId, UpdateProjectValidationPlanStandardsCommand command, string actor, UserRole role, CancellationToken cancellationToken)
@@ -274,8 +386,14 @@ public sealed class ValidationPlanService(
         }, command.ExpectedRowVersion, cancellationToken);
         await EnsureArchivedAsync(project, saved, cancellationToken);
         await AuditAsync(actor, "project.validation-plan.standards.update", nameof(ProjectValidationPlan), saved.Id, $"维护已生效验证计划验证标准：{project.Code} · {command.Items.Count}项", cancellationToken);
-        return saved;
+        return await WithBomAsync(saved, cancellationToken);
     }
+
+    internal static ProjectValidationPlan NewDraft(Guid projectId, ProjectValidationPlan? previous, string actor, DateTimeOffset now) =>
+        new(Guid.NewGuid(), projectId, (previous?.RevisionNumber ?? 0) + 1, ProjectValidationPlanState.Draft,
+            previous?.PreparedBy, previous?.ValidationDate,
+            previous?.Items.Select(item => item with { Id = Guid.NewGuid() }).ToArray() ?? [],
+            [], [], actor, now, actor, now, 1);
 
     public async Task<ProjectValidationPlan> CreateRevisionAsync(Guid projectId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
     {
@@ -285,11 +403,10 @@ public sealed class ValidationPlanService(
         if (current.RowVersion != expectedRowVersion) throw new PdmConflictException("验证计划已变化，请刷新后重试。");
         if (current.State != ProjectValidationPlanState.Effective) throw new PdmConflictException("只有已生效验证计划可以创建新版本。");
         var now = timeProvider.GetUtcNow();
-        var revision = new ProjectValidationPlan(Guid.NewGuid(), current.ProjectId, current.RevisionNumber + 1, ProjectValidationPlanState.Draft,
-            current.PreparedBy, current.ValidationDate, current.Items.Select(item => item with { Id = Guid.NewGuid() }).ToArray(), [], [], actor, now, actor, now, 1);
+        var revision = NewDraft(current.ProjectId, current, actor, now);
         var saved = await validationPlans.CreateRevisionAsync(revision, cancellationToken);
         await AuditAsync(actor, "project.validation-plan.revision.create", nameof(ProjectValidationPlan), saved.Id, $"创建验证计划R{saved.RevisionNumber}", cancellationToken);
-        return saved;
+        return await WithBomAsync(saved, cancellationToken);
     }
 
     public async Task<ProjectValidationPlan> SubmitAsync(Guid projectId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
@@ -298,6 +415,9 @@ public sealed class ValidationPlanService(
         await RequirePlanEditAsync(projectId, actor, role, cancellationToken);
         var project = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
         var current = await validationPlans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目尚未建立验证计划。");
+        current = await WithBomAsync(current, cancellationToken);
+        if (current.BomRequirements.Any(r => r.Materials.Count != 0 && !current.Items.Any(i => i.CatalogItemId == r.CatalogItemId)))
+            throw new PdmRuleException("验证计划已达上限，仍有 BOM 验证内容待加入，请核对后提交。");
         if (current.RowVersion != expectedRowVersion || current.State is not (ProjectValidationPlanState.Draft or ProjectValidationPlanState.Rejected)) throw new PdmConflictException("验证计划状态已变化，请刷新后重试。");
         if (current.Items.Count == 0) throw new PdmRuleException("验证计划至少需要一个检查项才能提交审批。");
         if (string.IsNullOrWhiteSpace(current.PreparedBy) || current.ValidationDate is null) throw new PdmRuleException("请填写编制人和计划日期后再提交审批。");
@@ -309,7 +429,7 @@ public sealed class ValidationPlanService(
         var saved = await validationPlans.SubmitAsync(current.Id, expectedRowVersion, workflow.Code, workflow.Version, tasks, actor, now, cancellationToken);
         if (!qualityAcceptance && workflowNotifications is not null) await workflowNotifications.CaptureValidationAsync(saved, cancellationToken);
         await AuditAsync(actor, "project.validation-plan.submit", nameof(ProjectValidationPlan), saved.Id, $"提交验证计划R{saved.RevisionNumber}审批；模板v{workflow.Version}", cancellationToken);
-        return saved;
+        return await WithBomAsync(saved, cancellationToken);
     }
 
     public async Task<bool> CanEmergencyDecideAsync(Guid taskId, string actor, UserRole role, CancellationToken cancellationToken, bool businessInbox = false)
@@ -333,7 +453,7 @@ public sealed class ValidationPlanService(
             await EnsureArchivedAsync(project, saved, cancellationToken);
         }
         await AuditAsync(actor, "project.validation-plan.emergency-decision", nameof(ValidationPlanApprovalTask), taskId, reason.Trim(), cancellationToken);
-        return saved;
+        return await WithBomAsync(saved, cancellationToken);
     }
 
     public async Task<ProjectValidationPlan> DecideAsync(Guid taskId, ApprovalDecision decision, string? comment, string actor, UserRole role, CancellationToken cancellationToken, string? businessNote = null)
@@ -352,7 +472,7 @@ public sealed class ValidationPlanService(
             await EnsureArchivedAsync(project, saved, cancellationToken);
         }
         await AuditAsync(actor, "project.validation-plan.approval.decide", nameof(ValidationPlanApprovalTask), taskId, $"R{saved.RevisionNumber}；{decision}" + (businessNote is null ? "" : $"；计划备注改为：{businessNote.Trim()}"), cancellationToken);
-        return saved;
+        return await WithBomAsync(saved, cancellationToken);
     }
 
     private async Task NotifyDecisionAsync(ProjectValidationPlan plan, Guid taskId, CancellationToken ct)
@@ -376,7 +496,7 @@ public sealed class ValidationPlanService(
             throw new UnauthorizedAccessException("仅本次提交人可以撤回验证计划。");
         var saved = await validationPlans.WithdrawAsync(current.Id, expectedRowVersion, actor, timeProvider.GetUtcNow(), cancellationToken);
         await AuditAsync(actor, "project.validation-plan.withdraw", nameof(ProjectValidationPlan), saved.Id, $"撤回验证计划R{saved.RevisionNumber}", cancellationToken);
-        return saved;
+        return await WithBomAsync(saved, cancellationToken);
     }
 
     public async Task<ProjectValidationPlan> TransferAsync(Guid taskId, string newAssignee, string actor, UserRole role, CancellationToken cancellationToken)
@@ -392,7 +512,7 @@ public sealed class ValidationPlanService(
             throw new PdmRuleException("接收人未启用或没有验证计划审批权限。");
         var saved = await validationPlans.TransferAsync(taskId, actor, target.Username, timeProvider.GetUtcNow(), cancellationToken);
         await AuditAsync(actor, "project.validation-plan.approval.transfer", nameof(ValidationPlanApprovalTask), taskId, $"{actor} -> {target.Username}；R{saved.RevisionNumber}", cancellationToken);
-        return saved;
+        return await WithBomAsync(saved, cancellationToken);
     }
 
     private async Task<bool> CanDecideAsync(string actor, UserRole role, CancellationToken ct) =>

@@ -70,29 +70,54 @@ public sealed class ProjectFileService(
         return await storage.StartAsync(projectId, folderId, NormalizeName(fileName, "文件名"), totalLength, sha256, root, actor, cancellationToken);
     }
 
-    public Task<ProjectFileUploadSession> WriteChunkAsync(Guid sessionId, int chunkIndex, Stream content, string actor, CancellationToken cancellationToken) =>
-        storage.WriteChunkAsync(sessionId, chunkIndex, content, actor, cancellationToken);
+    public async Task<ProjectFileUploadSession> WriteChunkAsync(Guid sessionId, int chunkIndex, Stream content, string actor, CancellationToken cancellationToken)
+    {
+        await using var uploadLock = await storage.LockUploadAsync(sessionId, cancellationToken);
+        return await storage.WriteChunkAsync(sessionId, chunkIndex, content, actor, cancellationToken);
+    }
 
     public async Task<ProjectFile> CompleteUploadAsync(Guid sessionId, string? comment, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        var upload = await storage.CompleteAsync(sessionId, actor, cancellationToken);
-        try
+        await using var uploadLock = await storage.LockUploadAsync(sessionId, cancellationToken);
+        var receipt = storage.UploadMayHaveReceipt(sessionId)
+            ? await files.FindUploadReceiptAsync(sessionId, actor, cancellationToken) : null;
+        if (receipt is not null)
         {
-            var folders = await VisibleFoldersAsync(upload.ProjectId, actor, role, cancellationToken);
-            await ProjectPermissionPolicy.RequireAsync(repository, upload.ProjectId, actor, role, "project.file.upload", cancellationToken);
-            RequireBusinessFolder(folders, upload.FolderId, FolderAccess.Upload);
-            var file = await files.AddVersionAsync(upload, actor, comment?.Trim(), cancellationToken);
-            await AuditAsync(actor, "project.file.upload", nameof(ProjectFile), file.Id, $"上传项目文件：{file.FileName} · {upload.Sha256}", cancellationToken);
-            return file;
+            await RequireUploadAccessAsync(receipt.ProjectId, receipt.File.FolderId, actor, role, cancellationToken);
+            await RemoveCompletedSessionAsync(sessionId, actor);
+            return receipt.File;
         }
-        catch
-        {
-            await storage.DiscardAsync(upload, cancellationToken);
-            throw;
-        }
+
+        var upload = await storage.StageUploadAsync(sessionId, actor, cancellationToken);
+        await RequireUploadAccessAsync(upload.ProjectId, upload.FolderId, actor, role, cancellationToken);
+        var saved = await files.CommitUploadAsync(upload, actor, comment?.Trim(), cancellationToken);
+        await RemoveCompletedSessionAsync(sessionId, actor);
+        return saved;
     }
 
-    public Task CancelUploadAsync(Guid sessionId, string actor, CancellationToken cancellationToken) => storage.CancelAsync(sessionId, actor, cancellationToken);
+    public async Task CancelUploadAsync(Guid sessionId, string actor, CancellationToken cancellationToken)
+    {
+        await using var uploadLock = await storage.LockUploadAsync(sessionId, cancellationToken);
+        if (storage.UploadMayHaveReceipt(sessionId) && await files.FindUploadReceiptAsync(sessionId, actor, cancellationToken) is not null)
+        {
+            await RemoveCompletedSessionAsync(sessionId, actor);
+            return;
+        }
+        await storage.CancelAsync(sessionId, actor, cancellationToken, discardStagedUpload: true);
+    }
+
+    private async Task RequireUploadAccessAsync(Guid projectId, Guid folderId, string actor, UserRole role, CancellationToken ct)
+    {
+        var folders = await VisibleFoldersAsync(projectId, actor, role, ct);
+        await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, "project.file.upload", ct);
+        RequireBusinessFolder(folders, folderId, FolderAccess.Upload);
+    }
+
+    private async Task RemoveCompletedSessionAsync(Guid sessionId, string actor)
+    {
+        try { await storage.CancelAsync(sessionId, actor, CancellationToken.None); }
+        catch (PdmNotFoundException) { }
+    }
 
     internal async Task<StoredProjectFileUpload> PrepareGeneratedFileAsync(Guid projectId, Guid folderId, string name,
         byte[] content, string actor, UserRole role, CancellationToken ct)

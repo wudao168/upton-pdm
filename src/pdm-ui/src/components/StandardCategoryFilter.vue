@@ -3,15 +3,21 @@ import { computed } from 'vue'
 import type { StandardLibraryCategory } from '../types'
 import { isUncategorized, standardCategoryTree } from '../standardLibraryCategories'
 import CategoryNavigation from './CategoryNavigation.vue'
-const props = defineProps<{ categories: StandardLibraryCategory[]; modelValue: string; includeInactive?: boolean }>()
+import StandardCategoryIcon from './StandardCategoryIcon.vue'
+const props = withDefaults(defineProps<{ categories: StandardLibraryCategory[]; modelValue: string; includeInactive?: boolean; ariaLabel?: string; showUnclassifiedPlaceholder?: boolean }>(), { ariaLabel: '标准物料分类筛选', showUnclassifiedPlaceholder: true })
 const emit = defineEmits<{ 'update:modelValue': [id: string] }>()
 const tree = computed(() => {
   const nodes = standardCategoryTree(props.categories, props.includeInactive)
-  if (!props.categories.some(isUncategorized)) nodes.push({ id: '__unclassified__', label: '未分类', isActive: true, children: [] })
+  if (props.showUnclassifiedPlaceholder && !props.categories.some(isUncategorized)) nodes.push({ id: '__unclassified__', label: '未分类', isActive: true, children: [] })
   return nodes
 })
 </script>
 
 <template>
-  <CategoryNavigation class="standard-category-filter" :nodes="tree" :model-value="modelValue" aria-label="标准物料分类筛选" @update:model-value="emit('update:modelValue', $event)"><template v-if="$slots.actions" #actions><slot name="actions" /></template></CategoryNavigation>
+  <CategoryNavigation class="standard-category-filter" :nodes="tree" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="emit('update:modelValue', $event)">
+    <template #icon="{ node, level, selected }">
+      <StandardCategoryIcon v-if="level === 1 && !node.parentId" :icon-key="node.iconKey" :category-name="node.label" :selected="selected" />
+    </template>
+    <template v-if="$slots.actions" #actions><slot name="actions" /></template>
+  </CategoryNavigation>
 </template>

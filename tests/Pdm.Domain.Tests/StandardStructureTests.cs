@@ -56,6 +56,10 @@ public sealed class StandardStructureTests
         {
             SetRole("ProcessReviewer");
             Repository.CreateUserAsync(new(Guid.NewGuid(), "std", "标准化人员", "unused", UserRole.ProcessReviewer, true), default).GetAwaiter().GetResult();
+            PermissionTestUsers.Ensure(Repository, ("admin", UserRole.Administrator), ("approver", UserRole.Approver),
+                ("reviewer", UserRole.ProcessReviewer), ("engineer", UserRole.Engineer)).GetAwaiter().GetResult();
+            foreach (var role in new[] { UserRole.Approver, UserRole.ProcessReviewer, UserRole.Engineer })
+                PermissionTestUsers.Grant(Repository, role.ToString(), PermissionCodes.StandardLibraryView).GetAwaiter().GetResult();
             var department = Repository.SaveOrganizationUnitAsync(new(null, Company, null, "STD", "标准化部", OrganizationUnitKind.BusinessDivision, true, 1, false, true), default).GetAwaiter().GetResult();
             Department = department.Id;
             Repository.SetOrganizationMembershipsAsync("std", [Department], Department, default).GetAwaiter().GetResult();

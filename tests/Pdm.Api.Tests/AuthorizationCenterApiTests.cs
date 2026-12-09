@@ -23,6 +23,95 @@ public sealed class AuthorizationCenterApiTests
     private static AuthorizationTemplate Template(string key, params string[] codes) => new(key, key, "", codes.Select(c => new AuthorizationGrant(c, ["company"])).ToArray());
 
     [Fact]
+    public async Task RoleProjectScopeRequiresConfiguredPositionAndRemainsProjectOnly()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var before = await repository.GetAuthorizationSettingsAsync(default);
+        var role = before.Templates.Single(item => item.RoleCode == nameof(UserRole.Engineer));
+        const string endpoint = "/api/authorization-center";
+        var scope = AuthorizationRoleProjectScope.DirectProjects;
+        var permission = ProjectCenterPermissions.Tab("budget");
+        AuthorizationSettings Change(AuthorizationSettings settings, IReadOnlyList<string>? keys, string code) => settings with
+        {
+            Templates = settings.Templates.Select(item => item.Key != role.Key ? item : item with
+            {
+                ProjectPositionKeys = keys,
+                Grants = [..item.Grants.Where(grant => grant.Permission != code), new(code, [scope])],
+            }).ToArray(),
+        };
+        Login(client, "admin", nameof(UserRole.Administrator));
+        using var missing = await client.PutAsJsonAsync(endpoint, Change(before, [], permission));
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        using var companyOperation = await client.PutAsJsonAsync(endpoint, Change(before, [AuthorizationRoleProjectScope.Designer], PermissionCodes.RoleSettingsView));
+        Assert.Equal(HttpStatusCode.BadRequest, companyOperation.StatusCode);
+        using var save = await client.PutAsJsonAsync(endpoint, Change(before, [AuthorizationRoleProjectScope.Designer], permission));
+        Assert.True(save.IsSuccessStatusCode, await save.Content.ReadAsStringAsync());
+        var after = (await save.Content.ReadFromJsonAsync<AuthorizationSettings>())!;
+        using var stale = await client.PutAsJsonAsync(endpoint, Change(before, [AuthorizationRoleProjectScope.Designer], permission));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var oldClient = await client.PutAsJsonAsync(endpoint, Change(after, null, permission));
+        Assert.True(oldClient.IsSuccessStatusCode, await oldClient.Content.ReadAsStringAsync());
+        var saved = (await repository.GetAuthorizationSettingsAsync(default)).Templates.Single(item => item.Key == role.Key);
+        Assert.Equal([AuthorizationRoleProjectScope.Designer], saved.ProjectPositionKeys);
+        Assert.Equal([scope], saved.Grants.Single(item => item.Permission == permission).Scopes);
+    }
+
+    [Fact]
+    public async Task CurrentCompanyGrantCanBecomeSharedInOneSaveWithoutChangingOtherCompanies()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var admin = (await repository.FindUserAsync("admin", default))!;
+        var engineer = (await repository.FindUserAsync("engineer", default))!;
+        var company = admin.CompanyId!.Value;
+        var otherCompany = (await repository.GetOrganizationDirectoryAsync(default)).Organizations.First(item => item.IsActive && item.Id != company).Id;
+        var existing = await repository.GetAuthorizationSettingsAsync(default);
+        var role = existing.Templates.Single(template => template.RoleCode == nameof(UserRole.Engineer));
+        var otherPermission = ProjectCenterPermissions.Tab("files");
+        AuthorizationSettings ChangeGrants(AuthorizationSettings settings, params AuthorizationGrant[] updates) => settings with
+        {
+            Templates = settings.Templates.Select(template => template.Key != role.Key ? template : template with
+            {
+                Grants = [..template.Grants.Where(grant => updates.All(update => update.Permission != grant.Permission)), ..updates]
+            }).ToArray()
+        };
+
+        var companyGrant = new AuthorizationGrant(PermissionCodes.ProductionAssign, [AuthorizationActions.CompanyScope(company)]);
+        var otherGrant = new AuthorizationGrant(otherPermission, [AuthorizationActions.CompanyScope(otherCompany)]);
+        var before = await repository.SaveAuthorizationSettingsAsync(ChangeGrants(existing, companyGrant, otherGrant), existing.Revision, default);
+        var shared = companyGrant with { Scopes = ["company"] };
+        var desired = ChangeGrants(before, shared);
+        const string endpoint = "/api/authorization-center";
+        var engineerInOtherCompany = engineer with { CompanyId = otherCompany };
+        Assert.True(AuthorizationPolicy.GlobalAllows(before, engineer, company, companyGrant.Permission));
+        Assert.False(AuthorizationPolicy.GlobalAllows(before, engineerInOtherCompany, otherCompany, companyGrant.Permission));
+
+        Login(client, engineer.Username);
+        using var denied = await client.PutAsJsonAsync(endpoint, desired);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        Login(client, admin.Username, nameof(UserRole.Administrator));
+        using var foreignChange = await client.PutAsJsonAsync(endpoint, ChangeGrants(before, shared, otherGrant with { Scopes = ["company"] }));
+        Assert.Equal(HttpStatusCode.Forbidden, foreignChange.StatusCode);
+        Assert.Equal(before.Revision, (await repository.GetAuthorizationSettingsAsync(default)).Revision);
+
+        using var save = await client.PutAsJsonAsync(endpoint, desired);
+        Assert.True(save.IsSuccessStatusCode, await save.Content.ReadAsStringAsync());
+        var after = (await save.Content.ReadFromJsonAsync<AuthorizationSettings>())!;
+        Assert.Equal(before.Revision + 1, after.Revision);
+        var grants = after.Templates.Single(template => template.Key == role.Key).Grants;
+        Assert.Equal(shared.Scopes, grants.Single(grant => grant.Permission == shared.Permission).Scopes.ToArray());
+        Assert.Equal(otherGrant.Scopes, grants.Single(grant => grant.Permission == otherGrant.Permission).Scopes.ToArray());
+        Assert.True(AuthorizationPolicy.GlobalAllows(after, engineer, company, shared.Permission));
+        Assert.True(AuthorizationPolicy.GlobalAllows(after, engineerInOtherCompany, otherCompany, shared.Permission));
+        using var stale = await client.PutAsJsonAsync(endpoint, desired);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+    }
+
+    [Fact]
     public async Task AccountActionsEnforceCompanyGrantAndReferencesAtTheEndpoint()
     {
         await using var factory = new PdmApiFactory();
@@ -120,14 +209,17 @@ public sealed class AuthorizationCenterApiTests
             "project.risk.manage", "project.record.manage", PermissionCodes.DingTalkSelfBind) with { ProjectAssignable = true };
         var settings = await repo.SaveAuthorizationSettingsAsync(existing with { Templates = [manager, viewer], Assignments = [new(Guid.NewGuid(), "permission-worker", "viewer", company, "project", a.Id)] }, existing.Revision, default);
         Login(client, "permission-worker");
+        var workerToken = client.DefaultRequestHeaders.Authorization;
+        var visibleProject = await client.GetFromJsonAsync<Project>($"/api/projects/{a.Id}");
+        Assert.Equal(a.Id, visibleProject!.Id);
+        Assert.True(visibleProject.CanReadContent);
+        Assert.Contains((await client.GetAsync($"/api/projects/{b.Id}")).StatusCode, new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound });
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/authorization-center")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/authorization-center/projects/{a.Id}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/me/dingtalk-binding")).StatusCode);
-        var assignments = settings.Assignments.Where(assignment => assignment.TargetId == a.Id).ToArray();
-        var projectUpdate = await client.PutAsJsonAsync($"/api/authorization-center/projects/{a.Id}", new ProjectAuthorizationRequest(settings.Revision, assignments));
-        Assert.True(projectUpdate.IsSuccessStatusCode, await projectUpdate.Content.ReadAsStringAsync());
-        settings = await repo.GetAuthorizationSettingsAsync(default);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/authorization-center/projects/{b.Id}")).StatusCode);
+        var retiredProjectAuthorization = $"/api/authorization-center/projects/{a.Id}";
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(retiredProjectAuthorization)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync(retiredProjectAuthorization, new { settings.Revision, Assignments = Array.Empty<AuthorizationAssignment>() })).StatusCode);
+        Assert.Equal(settings.Revision, (await repo.GetAuthorizationSettingsAsync(default)).Revision);
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/projects/{a.Id}/nameplate")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{b.Id}/nameplate")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{a.Id}/plan")).StatusCode);
@@ -140,19 +232,28 @@ public sealed class AuthorizationCenterApiTests
         Assert.True(await repo.HasUserPermissionAsync("permission-admin", UserRole.Engineer, PermissionCodes.RoleSettingsView, default));
         var centerResponse = await client.GetAsync("/api/authorization-center");
         Assert.True(centerResponse.IsSuccessStatusCode, await centerResponse.Content.ReadAsStringAsync());
+        var center = await centerResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.DoesNotContain(center.GetProperty("permissions").EnumerateArray(), permission => permission.GetProperty("code").GetString() == "project.templates.assign");
+        var current = center.GetProperty("settings").Deserialize<AuthorizationSettings>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Contains(current.Assignments, assignment => assignment.TemplateKey == viewer.Key && assignment.TargetId == a.Id);
         var preview = await client.GetFromJsonAsync<AuthorizationDecision[]>($"/api/authorization-center/preview?username=permission-worker&projectId={a.Id}");
-        Assert.True(preview!.Single(d => d.Permission == "project.templates.assign").Allowed);
+        Assert.DoesNotContain(preview!, d => d.Permission == "project.templates.assign");
+        Assert.True(preview!.Single(d => d.Permission == "project.risk.manage").Allowed);
         Assert.False(preview!.Single(d => d.Permission == PermissionCodes.DingTalkSelfBind).Allowed);
-        var savedResponse = await client.PutAsJsonAsync("/api/authorization-center", settings with { Assignments = [] });
+        var savedResponse = await client.PutAsJsonAsync("/api/authorization-center", current with { Assignments = [] });
         Assert.True(savedResponse.IsSuccessStatusCode, await savedResponse.Content.ReadAsStringAsync());
-        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/api/authorization-center", settings)).StatusCode);
-        Login(client, "permission-worker");
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/authorization-center/projects/{a.Id}")).StatusCode);
+        var retained = (await savedResponse.Content.ReadFromJsonAsync<AuthorizationSettings>())!.Templates.Single(template => template.Key == viewer.Key);
+        Assert.True(retained.ProjectAssignable);
+        Assert.Equal(["company"], retained.Grants.Single(grant => grant.Permission == "project.templates.assign").Scopes);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/api/authorization-center", current)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = workerToken;
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{a.Id}/nameplate")).StatusCode);
+        Assert.Contains((await client.GetAsync($"/api/projects/{a.Id}")).StatusCode, new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound });
         Assert.False((await client.PutAsJsonAsync("/api/project-permissions", new { rules = new { } })).IsSuccessStatusCode);
     }
 
     [Fact]
-    public async Task CannotRemoveLastPermissionManagerOrCreateProjectTemplateWithSystemActions()
+    public async Task ScopedAssignmentRejectsSystemActionsAndLegacyProjectAssignableDoesNotBlockRoleSave()
     {
         await using var factory = new PdmApiFactory(); using var client = factory.CreateClient();
         var repo = factory.Services.GetRequiredService<IPdmRepository>();
@@ -161,9 +262,18 @@ public sealed class AuthorizationCenterApiTests
         var settings = await repo.GetAuthorizationSettingsAsync(default); Login(client, "permission-owner", "Administrator");
         var empty = settings with { Templates = settings.Templates.Select(t => t with { Grants = [] }).ToArray() };
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/api/authorization-center", empty)).StatusCode);
-        var invalid = settings with { Templates = settings.Templates.Append(Template("invalid", PermissionCodes.RoleSettingsEdit) with { ProjectAssignable = true }).ToArray() };
+        var legacy = Template("legacy-project-template", PermissionCodes.RoleSettingsEdit) with { ProjectAssignable = true };
+        var withLegacy = settings with { Templates = [.. settings.Templates, legacy] };
+        var response = await client.PutAsJsonAsync("/api/authorization-center", withLegacy);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var saved = (await response.Content.ReadFromJsonAsync<AuthorizationSettings>())!;
+        Assert.True(saved.Templates.Single(template => template.Key == legacy.Key).ProjectAssignable);
+
+        var customer = (await repo.ListCustomersAsync(false, default)).First();
+        var project = await repo.CreateNumberedProjectAsync(new(company, "P", 2, customer.Id, "测试范围授权", null, null, 1, "permission-owner", @"C:\PDM\Vault", @"C:\PDM\Release"), default);
+        var invalid = saved with { Assignments = [.. saved.Assignments, new(Guid.NewGuid(), "permission-owner", legacy.Key, company, "project", project.Id)] };
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/api/authorization-center", invalid)).StatusCode);
-        Assert.Equal(settings.Revision, (await repo.GetAuthorizationSettingsAsync(default)).Revision);
+        Assert.Equal(saved.Revision, (await repo.GetAuthorizationSettingsAsync(default)).Revision);
     }
 
     [Fact]

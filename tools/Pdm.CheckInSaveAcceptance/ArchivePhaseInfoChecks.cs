@@ -53,22 +53,23 @@ internal static partial class Program
                 Check(!LayerVisible(handle), "完成后主动关闭或隐藏窗口不会被重新弹出");
                 return;
             }
-            Check(Stage().StartsWith("步骤1/10：读取文件清单｜"), "首帧读取即显示阶段编号及名称");
+            Check(Stage().StartsWith("阶段1/3：确定范围 · 读取文件清单｜"), "首帧读取即显示阶段编号及名称");
             var names = new[] { "读取文件清单", "核对版本与权限", "固定快照与最终校验", "上传文件" };
-            var steps = new[] { 1, 4, 7, 8 };
+            var stages = new[] { "阶段1/3：确定范围", "阶段2/3：准备文件", "阶段2/3：准备文件", "阶段3/3：提交并核对结果" };
             for (var phase = 1; phase <= 4; phase++)
             {
+                var heading = stages[phase - 1] + " · " + names[phase - 1];
                 TreeCall(session, "SetPhase", phase, "正在执行当前动作");
                 TreeCall(session, "ReportFile", 1, 2, "阶段样件.SLDPRT", "没有编号的文件进度");
-                Check(Stage() == "步骤" + steps[phase - 1] + "/10：" + names[phase - 1] + "｜没有编号的文件进度",
+                Check(Stage() == heading + "｜没有编号的文件进度",
                     "阶段" + phase + "：无编号的嵌套动作继承实际阶段");
                 TreeCall(session, "SetStage", "阶段1/4：正在核对引用版本");
-                Check(Stage() == "步骤" + steps[phase - 1] + "/10：" + names[phase - 1] + "｜正在核对引用版本",
+                Check(Stage() == heading + "｜正在核对引用版本",
                     "阶段" + phase + "：旧消息前缀不能错误回退阶段");
                 var history = ArchiveHistory(session);
-                Check(history.Contains("步骤" + steps[phase - 1] + "/10：" + names[phase - 1] + "。提示："),
+                Check(history.Contains(heading + "。提示："),
                     "阶段" + phase + "：进入阶段即记录中文说明");
-                Check(history.Split(new[] { "步骤" + steps[phase - 1] + "/10：" + names[phase - 1] + "。提示：" }, StringSplitOptions.None).Length == 2,
+                Check(history.Split(new[] { heading + "。提示：" }, StringSplitOptions.None).Length == 2,
                     "阶段" + phase + "：密集更新不会重复刷阶段说明");
             }
             ArchiveUi(session, () =>
@@ -81,7 +82,7 @@ internal static partial class Program
                 return true;
             });
             TreeCall(session, "RequestCancellation");
-            Check(Stage().StartsWith("步骤8/10：上传文件｜正在取消"), "取消等待仍保留所处阶段");
+            Check(Stage().StartsWith("阶段3/3：提交并核对结果 · 上传文件｜正在取消"), "取消等待仍保留所处阶段");
             TreeCall(session, "Complete", "已停止并核对服务器结果。", true, false);
             Check(Stage() == "存档未完成，请查看原因和处理建议。", "最终失败结果使用实际结果，不被阶段文案覆盖");
         }

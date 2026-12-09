@@ -7,6 +7,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
+using Upton.Pdm.Infrastructure;
+using Upton.Pdm.Protocol;
 
 namespace Upton.Pdm.Api;
 
@@ -14,7 +16,7 @@ public static class ClientLogEndpoints
 {
     public static void AddClientLogs(this IServiceCollection services, IConfiguration configuration)
     {
-        services.Configure<ClientLogOptions>(configuration.GetSection("Pdm:ClientLogs"));
+        services.Configure<ClientLogOptions>(PlmConfiguration.GetSection(configuration, "ClientLogs"));
         services.AddSingleton<ClientLogStore>();
         services.AddHostedService<ClientLogCleanupService>();
         services.AddRateLimiter(options =>
@@ -50,7 +52,10 @@ public static class ClientLogEndpoints
         });
         group.MapPost("/preview-agent/batches", async (HttpContext context, ClientLogStore store, IPdmRepository repository, CancellationToken ct) =>
         {
-            var credential = context.Request.Headers["X-Pdm-Agent-Token"].ToString();
+            var current = context.Request.Headers[PlmHttpContract.AgentTokenHeader];
+            var legacy = context.Request.Headers[PlmHttpContract.LegacyAgentTokenHeader];
+            if (current.Count > 1 || legacy.Count > 1) return Results.Unauthorized();
+            var credential = PlmHttpContract.ReadAgentToken(current.FirstOrDefault(), legacy.FirstOrDefault());
             if (string.IsNullOrWhiteSpace(credential) || credential.Length > 512) return Results.Unauthorized();
             var settings = (await repository.GetSystemSettingsAsync(ct)).PreviewConversion;
             var servers = settings.GetConfiguredServers();

@@ -23,7 +23,7 @@ it('filters project navigation and chooses a permitted default without changing 
 it('renders selected home blocks in configured order and hides project data without permission', () => {
   const layout = defaultMobileOfficeLayout(); layout.blocks.reverse(); layout.blocks.find(item => item.key === 'metrics')!.enabled = false
   wrapper = mount(MobileOfficeHome, { props: { layout, displayName: '张工', today: '2026-11-05', tasks: [], projects: [], unread: 0, todayHours: 4.5, canViewProjects: false } })
-  expect(wrapper.findAll('[data-block]').map(item => item.attributes('data-block'))).toEqual(['approvals', 'shortcuts', 'welcome'])
+  expect(wrapper.findAll('[data-block]').map(item => item.attributes('data-block'))).toEqual(['approvals', 'welcome'])
   expect(wrapper.text()).not.toContain('我的项目')
 })
 it('renders renamed navigation with the actual visible column count and emits navigation', async () => {
@@ -58,7 +58,7 @@ it('preserves unsaved inputs on conflict and asks before replacing them', async 
 })
 it('reorders modules using keyboard-accessible buttons and does not edit the saved snapshot', async () => {
   await editor(); await wrapper.get('[aria-label="上移审批列表"]').trigger('click')
-  expect(wrapper.findAll('.layout-phone [data-block]').map(item => item.attributes('data-block'))).toEqual(['welcome', 'metrics', 'approvals', 'shortcuts', 'projects'])
+  expect(wrapper.findAll('.layout-phone [data-block]').map(item => item.attributes('data-block'))).toEqual(['welcome', 'approvals', 'metrics', 'projects'])
   expect(initial().draft.blocks.map(item => item.key)).toEqual(['welcome', 'metrics', 'shortcuts', 'approvals', 'projects'])
 })
 it('previews a historical version and confirms rollback without discarding the current draft', async () => {

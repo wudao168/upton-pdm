@@ -1,5 +1,6 @@
 import { PdmApiError, requestJson } from './api'
 import type { OplIssue } from './projectOpl'
+import type { ProjectValidationPlan } from './types'
 
 export interface QualityIssueProfile { issueId:string; domain:string; category:string; severity:string; occurredOn:string|null; themeId:string|null; duplicateOfIssueId:string|null; recurrenceOfIssueId:string|null; immediateAction:string; rootCause:string; correctiveAction:string; verificationResult:string; evidenceNote:string; evidenceAttachmentIds:string[]; updatedBy:string; updatedAt:string; verifiedBy?:string|null; verifiedAt?:string|null }
 export interface QualityTheme { id:string; name:string; description:string; isActive:boolean }
@@ -14,27 +15,53 @@ export interface QualityAction { id:string; title:string; owner:string; dueOn:st
 export interface QualityObservation { projectId:string; appliedOn:string; observedOn:string; passed:boolean; evidence:string; recordedBy:string; recordedAt:string }
 export interface QualityImprovementEvent { action:string; actor:string; actorName:string; at:string; note:string }
 export interface QualityImprovementCycle { endedAt:string;reason:string;state:string;actions:QualityAction[];observations:QualityObservation[];observationStartedAt:string|null;verifiedBy:string|null;closedAt:string|null;minimumSamples:number;observationDays:number;maximumFailures:number }
-export interface QualityImprovement { id:string; themeId:string; title:string; state:string; owner:string; rootCause:string; goal:string; dueOn:string; minimumSamples:number; observationDays:number; maximumFailures:number; actions:QualityAction[]; observations:QualityObservation[]; observationStartedAt:string|null; createdBy:string; createdAt:string; history:QualityImprovementEvent[]; verifiedBy?:string|null; closedAt?:string|null; previousCycles?:QualityImprovementCycle[] }
+export interface QualityImprovement { id:string; themeId:string; title:string; state:string; owner:string; owners?:string[]; rootCause:string; goal:string; dueOn:string; minimumSamples:number; observationDays:number; maximumFailures:number; actions:QualityAction[]; observations:QualityObservation[]; observationStartedAt:string|null; createdBy:string; createdAt:string; history:QualityImprovementEvent[]; verifiedBy?:string|null; closedAt?:string|null; previousCycles?:QualityImprovementCycle[] }
 export interface QualityExperience { id:string; improvementId:string; title:string; content:string; applicability:string; publishedBy:string; publishedAt:string; revision:number; projectTags?:string[]; recommendedProjectIds?:string[] }
-export interface QualityAdoption { id:string; experienceId:string; projectId:string; owner:string; dueOn:string; state:string; evidence:string; confirmedBy?:string|null; confirmedAt?:string|null }
+export interface QualityAdoption { id:string; experienceId:string; projectId:string; owner:string; dueOn:string; state:string; evidence:string; confirmedBy?:string|null; confirmedAt?:string|null; validationPlanRevision?:number|null }
 export interface QualityCatalog { companyId:string; rowVersion:number; profiles:QualityIssueProfile[]; themes:QualityTheme[]; summaries:ProjectSummaryReview[]; improvements:QualityImprovement[]; experiences:QualityExperience[]; adoptions:QualityAdoption[]; settings:{windowDays:number;eventThreshold:number;projectThreshold:number} }
 export interface QualityWorkspace { catalog:QualityCatalog; issues:QualityIssueRow[]; metrics:QualityThemeMetric[]; projects:QualityProject[]; people:QualityPerson[]; capabilities:QualityCapabilities; windowFrom:string; windowTo:string }
 export interface RetrospectiveWorkspace {
   projectId:string; rowVersion:number; summaries:ProjectSummaryReview[]; issues:QualityIssueRow[]
   experiences:QualityExperience[]; adoptions:QualityAdoption[]; canEdit:boolean; canReview:boolean; canAdopt:boolean
-  canPublish?:boolean; canViewIssues?:boolean; people:QualityPerson[]; themes:QualityTheme[]; improvements?:QualityImprovement[]
+  canAddAdoptions?:boolean; canPublish?:boolean; canViewIssues?:boolean; people:QualityPerson[]; themes:QualityTheme[]; improvements?:QualityImprovement[]
   summarySources?: Record<string, { projectCode:string; canEdit:boolean; canReview:boolean; canPublish:boolean }>
+}
+export interface ProjectExperienceCandidate {
+  id: string
+  title: string
+  content: string
+  applicability: string
+  category: string
+  sourceProjects: string[]
+  revision: number
+  publishedAt: string
+}
+export interface ProjectExperienceCandidates {
+  rowVersion: number
+  experiences: ProjectExperienceCandidate[]
+  planState?: ProjectValidationPlan['state'] | null
+}
+export interface ProjectExperienceAdoptionsInput {
+  expectedRowVersion: number
+  experienceIds: string[]
+  owner: string
+  dueOn: string
 }
 export interface QualityIssueWorkspace { rowVersion:number; row:QualityIssueRow; themes:QualityTheme[]; people:QualityPerson[]; relatedIssues:QualityIssueRow[]; canManageIssues:boolean; canVerifyIssues:boolean; canCloseIssues:boolean; canReopenIssues:boolean; canVoidIssues:boolean }
 export interface QualitySettings { rowVersion:number; settings:{windowDays:number;eventThreshold:number;projectThreshold:number} }
 export type SaveIssueProfile = Omit<QualityIssueProfile,'issueId'|'updatedBy'|'updatedAt'|'verifiedBy'|'verifiedAt'> & { expectedRowVersion:number }
-export type SaveImprovement = Pick<QualityImprovement,'themeId'|'title'|'owner'|'rootCause'|'goal'|'dueOn'|'minimumSamples'|'observationDays'|'maximumFailures'|'actions'> & { expectedRowVersion:number }
+export type SaveImprovement = Pick<QualityImprovement,'themeId'|'title'|'owner'|'owners'|'rootCause'|'goal'|'dueOn'|'minimumSamples'|'observationDays'|'maximumFailures'|'actions'> & { expectedRowVersion:number }
 export type SaveSummary = Pick<ProjectSummaryReview,'kind'|'title'|'achievements'|'lessons'|'remainingPlan'|'coverageFrom'|'coverageTo'|'targetResults'> & { expectedRowVersion:number }
 type Saved = { rowVersion:number }
 const part = encodeURIComponent
 const write = (url:string, body:unknown, token:string, method='PUT') => requestJson<Saved>(url,{method,body:JSON.stringify(body)},token)
 export const readQualityReview = (token:string) => requestJson<QualityWorkspace>('/api/quality-review',{},token)
 export const readProjectRetrospective = (projectId:string,token:string) => requestJson<RetrospectiveWorkspace>(`/api/projects/${part(projectId)}/quality-review`,{},token)
+const experienceAdoptionsUrl = (projectId: string) => `/api/projects/${part(projectId)}/experience-adoptions`
+export const readProjectExperienceCandidates = (projectId: string, token: string) =>
+  requestJson<ProjectExperienceCandidates>(experienceAdoptionsUrl(projectId), {}, token)
+export const addProjectExperienceAdoptions = (projectId: string, input: ProjectExperienceAdoptionsInput, token: string) =>
+  requestJson<{ count: number; planRevision: number }>(experienceAdoptionsUrl(projectId), { method: 'POST', body: JSON.stringify(input) }, token)
 export const readQualityIssue = (projectId:string,issueId:string,token:string) => requestJson<QualityIssueWorkspace>(`/api/projects/${part(projectId)}/quality-review/issues/${part(issueId)}`,{},token)
 export const saveQualityIssue = (projectId:string,issueId:string,input:SaveIssueProfile,token:string) => write(`/api/projects/${part(projectId)}/quality-review/issues/${part(issueId)}`,input,token)
 export const saveQualityTheme = (id:string,input:{expectedRowVersion:number;name:string;description:string;isActive:boolean},token:string) => write(`/api/quality-review/themes/${part(id)}`,input,token)

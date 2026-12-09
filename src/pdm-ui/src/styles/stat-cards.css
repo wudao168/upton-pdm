@@ -40,7 +40,7 @@
 
 :root body :is(.pdm-stat-card.is-danger, .pdm-overview-alerts > .is-danger, .procurement-tracking__stats > .is-danger,
     .pdm-budget__cards > .is-overrun, .pdm-workspace-usage > .has-recovery) { --pdm-stat-accent: var(--pdm-danger); }
-:root body :is(.pdm-stat-card.is-warning, .pdm-overview-alerts > .is-warning, .procurement-tracking__stats > .is-warning) { --pdm-stat-accent: var(--pdm-orange); }
+:root body :is(.pdm-stat-card.is-warning, .pdm-overview-alerts > .is-warning, .procurement-tracking__stats > .is-warning:where(:not([data-metric="ready"]))) { --pdm-stat-accent: var(--pdm-orange); }
 
 :root body :is(.pdm-stat-card > span, .pdm-overview-alerts > article > span, .pdm-overview-alerts > button > span,
     .pdm-plan-summary > article > span,
@@ -103,6 +103,7 @@
 }
 :root body :is(.pdm-stat-card.is-danger > strong, .pdm-overview-alerts > .is-danger > strong, .procurement-stats-card.is-danger > strong) { color: var(--pdm-danger); }
 :root body :is(.pdm-stat-card.is-warning > strong, .pdm-overview-alerts > .is-warning > strong, .procurement-stats-card.is-warning > strong) { color: var(--pdm-orange); }
+:root body .pdm-stat-card.is-success > :is(span, strong) { color: var(--pdm-green); }
 :root body .procurement-stats-card.is-success > strong { color: #02972f; }
 :root body :is(.pdm-stat-card__detail, .pdm-overview-alerts > article > em, .pdm-overview-alerts > button > em) {
   margin-top: auto;
@@ -161,7 +162,7 @@
 :root body .procurement-tracking .procurement-tracking__stats {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
   margin-block: 0;
-  padding-block: 20px !important;
+  padding-block: var(--pdm-content-inset) !important;
 }
 :root body .pdm-workspace-usage > article > strong {
   margin: 12px 0 4px;
@@ -187,7 +188,7 @@
   height: 20px;
   background-size: 14px;
 }
-:root body :is(.pdm-budget__card-header, .pdm-budget__card-value, .pdm-plan-summary__value) {
+:root body :is(.pdm-budget__card-value, .pdm-plan-summary__value) {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -195,9 +196,29 @@
   min-width: 0;
 }
 :root body :is(.pdm-budget__card-value, .pdm-plan-summary__value) { flex-wrap: wrap; }
+:root body .pdm-budget .pdm-budget__cards > article {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-items: start;
+  justify-content: stretch;
+}
+:root body .pdm-budget__card-value {
+  --pdm-budget-value-line-height: 28px;
+  align-content: flex-start;
+  min-block-size: calc(2 * var(--pdm-budget-value-line-height) + 4px);
+}
+@supports (grid-template-rows: subgrid) {
+  :root body .pdm-budget .pdm-budget__cards {
+    grid-auto-rows: auto auto minmax(min-content, 1fr);
+  }
+  :root body .pdm-budget .pdm-budget__cards > article {
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+  }
+}
 :root body .pdm-budget__card-heading > span { font-size: inherit; white-space: normal; }
 :root body .pdm-budget__card-caption {
-  max-width: 55%;
+  align-self: end;
   color: var(--pdm-muted);
   font-size: 12px;
   line-height: 16px;
@@ -215,6 +236,7 @@
   overflow-wrap: anywhere;
 }
 :root body .pdm-plan-shipping-card .pdm-plan-summary__value > strong { white-space: nowrap; }
+:root body .pdm-budget__card-value > strong { line-height: var(--pdm-budget-value-line-height); }
 :root body .pdm-budget__card-value > .pdm-budget__ratio { margin-inline-start: auto; font-size: 18px; }
 :root body .pdm-plan-summary .pdm-plan-progress {
   flex: 0 0 clamp(64px, 30%, 150px);
@@ -225,8 +247,7 @@
 @media (min-width: 1280px) {
   :root body :is(.pdm-plan-summary, .pdm-budget__cards) > article { gap: 4px; padding-block: 5px !important; }
   :root body .pdm-budget .pdm-budget__cards > article { gap: 2px; }
-  :root body .pdm-budget__card-header { display: contents; }
-  :root body .pdm-budget__card-caption { order: 2; max-width: 100%; line-height: 14px; }
+  :root body .pdm-budget__card-caption { line-height: 14px; }
   :root body .pdm-plan-summary__value { column-gap: 6px; }
   :root body .pdm-plan-summary .pdm-plan-shipping-countdown { flex-direction: column; align-items: flex-end; gap: 0; }
   :root body .pdm-plan-summary .pdm-plan-shipping-countdown > span { line-height: 12px; white-space: nowrap; }
@@ -250,13 +271,12 @@
     line-height: 22px;
   }
   :root body .pdm-budget__card-value > .pdm-budget__ratio { font-size: 14px; }
-  :root body .pdm-budget__card-header { display: contents; }
-  :root body .pdm-budget__card-caption { order: 2; max-width: 100%; font-size: 11px; line-height: 12px; }
+  :root body .pdm-budget__card-value { --pdm-budget-value-line-height: 22px; }
+  :root body .pdm-budget__card-caption { font-size: 11px; line-height: 12px; }
 }
 :root body .procurement-stats-card__value.is-compact { font-size: 22px; line-height: 30px; }
-:root body .procurement-stats-card__sub { margin-top: 8px; white-space: normal; line-height: 18px; }
 /* Procurement summaries leave more vertical space for the material table. */
-:root body .procurement-tracking__stats > .procurement-stats-card {
+:root body :is(.procurement-tracking__stats > .procurement-stats-card, .pdm-stat-card.pdm-stat-card--compact) {
   height: 50px;
   min-height: 50px;
   max-height: 50px;
@@ -267,9 +287,8 @@
   gap: 8px;
 }
 :root body .procurement-stats-card > .procurement-stats-card__text { flex:1; flex-direction:row; align-items:center; gap:6px; }
-:root body .procurement-stats-card .procurement-stats-card__label { flex-shrink:0; font-size:14px; line-height:20px; white-space:nowrap; }
-:root body .procurement-stats-card .procurement-stats-card__label::before { flex-basis:20px; width:20px; height:20px; background-size:14px 14px; }
-:root body .procurement-stats-card .procurement-stats-card__sub { margin-top:0; line-height:16px; white-space:nowrap; }
+:root body :is(.procurement-stats-card .procurement-stats-card__label, .pdm-stat-card--compact > .pdm-stat-card__heading) { flex-shrink:0; font-size:14px; line-height:20px; white-space:nowrap; }
+:root body :is(.procurement-stats-card .procurement-stats-card__label, .pdm-stat-card--compact > .pdm-stat-card__heading)::before { flex-basis:20px; width:20px; height:20px; background-size:14px 14px; }
 :root body .procurement-stats-card > .procurement-stats-card__value { margin:0; font-size:24px; line-height:30px; white-space:nowrap; }
 :root body .pdm-plan-progress { height: 8px; margin-top: auto; border-radius: 4px; background: var(--pdm-border); overflow: hidden; }
 :root body .pdm-plan-progress > i { height: 100%; border-radius: 4px; background: #10b981; }

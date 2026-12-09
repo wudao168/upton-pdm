@@ -214,12 +214,12 @@ onUnmounted(() => {
           <time :datetime="headerNow.toISOString()">{{ headerDateTime }}</time>
         </button>
         <time v-else class="pdm-header-clock" :datetime="headerNow.toISOString()">{{ headerDateTime }}</time>
-        <slot name="quick-actions" />
         <button type="button" class="pdm-header-control pdm-message-button" @click="emit('notifications')">
           <Bell :size="17" aria-hidden="true" />
           <span>消息</span>
           <em>{{ props.notificationCount }}</em>
         </button>
+        <slot name="quick-actions" />
         <button type="button" class="pdm-header-control pdm-theme-trigger" aria-label="切换深浅色主题" title="切换深浅色主题" @click="toggleTheme">
           <Sun class="pdm-theme-icon--light" :size="17" aria-hidden="true" />
           <Moon class="pdm-theme-icon--dark" :size="17" aria-hidden="true" />

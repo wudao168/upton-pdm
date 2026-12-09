@@ -30,25 +30,47 @@ function allocationRecipe(allocation: MaterialRelationAllocation | undefined, ch
 export function buildBomConfigurationGroups(rows: BomItem[], checks: Check[], kitParent: (source: BomItem) => BomItem,
   published: (row: BomItem) => string): ConfigurationGroup[] {
   const result = new Map<string, ConfigurationGroup>()
-  const ownerIds = new Set(rows.flatMap(row => row.relationMainBomItemId ? [row.relationMainBomItemId] : []))
-  const kits = new Map<string, BomItem>()
-  for (const row of rows) if (row.engineeringKitReferenceId && !kits.has(row.engineeringKitReferenceId)) kits.set(row.engineeringKitReferenceId, row)
-  const owners: Array<{id: string; main: BomItem; kit: boolean; check?: Check}> = [...kits].map(([id, source]) => {
-    const main=kitParent(source),actual=checks.find(check=>check.mainBomItemId===id),template=checks.find(check=>check.mainMaterialCode===source.engineeringKitCode)
+  if (!checks.length && !rows.some(row => row.engineeringKitReferenceId || row.relationMainBomItemId || row.relationAllocations?.length)) return []
+  const kits = new Map<string, BomItem[]>()
+  const bySource = new Map<string, BomItem[]>()
+  const accessoriesByOwner = new Map<string, BomItem[]>()
+  function append(index: Map<string, BomItem[]>, id: string, row: BomItem) {
+    const bucket = index.get(id)
+    if (bucket) bucket.push(row)
+    else index.set(id, [row])
+  }
+  for (const row of rows) {
+    if (row.engineeringKitReferenceId) append(kits, row.engineeringKitReferenceId, row)
+    if (row.relationMainBomItemId) append(accessoriesByOwner, row.relationMainBomItemId, row)
+    for (const id of new Set(sourceIds(row))) append(bySource, id, row)
+  }
+  const checksById = new Map<string, Check>()
+  const checksByCode = new Map<string, Check>()
+  for (const check of checks) {
+    if (!checksById.has(check.mainBomItemId)) checksById.set(check.mainBomItemId, check)
+    if (!checksByCode.has(check.mainMaterialCode)) checksByCode.set(check.mainMaterialCode, check)
+  }
+  const owners: Array<{id: string; main: BomItem; kit: boolean; check?: Check}> = [...kits].map(([id, members]) => {
+    const source = members[0]!
+    const main = kitParent(source), actual = checksById.get(id), template = source.engineeringKitCode == null ? undefined : checksByCode.get(source.engineeringKitCode)
     const check=actual ?? (template?{...template,mainBomItemId:id,mainQuantity:main.quantity,allocations:[],isComplete:false,
       groups:template.groups.map(group=>({...group,selectedOptionIds:[],reviewDecision:null,accessoryBomItemIds:{},actualQuantity:0,expectedQuantity:0,isComplete:false}))}:undefined)
     return {id,main,kit:true,check}
   })
   for (const check of checks) {
     if (kits.has(check.mainBomItemId)) continue
-    const source = rows.find(row => sourceIds(row).includes(check.mainBomItemId))
+    const source = bySource.get(check.mainBomItemId)?.[0]
     if (source) owners.push({id:check.mainBomItemId, main:{...source,id:check.mainBomItemId,quantity:sourceIds(source).length > 1 ? check.mainQuantity : source.quantity},kit:false,check})
   }
-  for (const row of rows) if (row.id && !owners.some(owner => owner.id === row.id)
-    && (row.relationAllocations?.length || ownerIds.has(row.id))) owners.push({id:row.id,main:row,kit:false})
+  const mainIds = new Set(owners.filter(owner => !owner.kit).map(owner => owner.id))
+  for (const row of rows) {
+    if (!row.id || kits.has(row.id) || mainIds.has(row.id) || (!row.relationAllocations?.length && !accessoriesByOwner.has(row.id))) continue
+    mainIds.add(row.id)
+    owners.push({ id: row.id, main: row, kit: false })
+  }
   for (const owner of owners) {
-    const own = rows.filter(row => owner.kit ? row.engineeringKitReferenceId === owner.id : sourceIds(row).includes(owner.id))
-    const accessories = rows.filter(row => row.relationMainBomItemId === owner.id)
+    const own = (owner.kit ? kits : bySource).get(owner.id) ?? []
+    const accessories = accessoriesByOwner.get(owner.id) ?? []
     const allocations = owner.main.relationAllocations?.length ? owner.main.relationAllocations : owner.check?.allocations ?? []
     const variants: Array<MaterialRelationAllocation | undefined> = allocations.length ? allocations : [undefined]
     const publication = [...new Set(own.map(published))].sort().join('、') || published(owner.main)
@@ -71,7 +93,7 @@ export function buildBomConfigurationGroups(rows: BomItem[], checks: Check[], ki
       group.row.quantity += quantity
       group.row.sequence = Math.min(group.row.sequence, owner.main.sequence)
       group.row._quantityMembers!.push({mainBomItemId:owner.id,allocationId:allocation?.id})
-      if(owner.kit && own.some(row=>owners.some(candidate=>!candidate.kit && candidate.id===row.id)))group.row._configurationChildrenSeparate=true
+      if(owner.kit && own.some(row=>row.id && mainIds.has(row.id)))group.row._configurationChildrenSeparate=true
       if(owner.kit)group.row._kitReferenceIds!.push(owner.id)
       own.forEach(row=>group!.consumed.add(row));accessories.forEach(row=>group!.consumed.add(row))
       const addChild = (row: BomItem, amount: number) => {
@@ -79,7 +101,7 @@ export function buildBomConfigurationGroups(rows: BomItem[], checks: Check[], ki
         if(existing)existing.quantity += amount
         else group!.children.push({...row,quantity:amount,displayRevision:published(row),_configurationChild:true})
       }
-      if(owner.kit)for(const row of own.filter(row=>!owners.some(candidate=>!candidate.kit && candidate.id===row.id)))
+      if(owner.kit)for(const row of own.filter(row=>!row.id || !mainIds.has(row.id)))
         addChild(row, owner.main.quantity ? row.quantity / owner.main.quantity * quantity : row.quantity)
       if(allocation) {
         const options = allocation.groups.flatMap(group => group.options ?? [])

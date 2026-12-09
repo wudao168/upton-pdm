@@ -3,11 +3,11 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { appendOplFiles, oplRecordingFile, oplRecordingLimit, oplSpeechWave } from '../oplSpeech'
 
 const props = defineProps<{
-  description: string
+  description?: string
   files: File[]
   retained?: number
   disabled?: boolean
-  transcribe: (wave: Blob, signal: AbortSignal) => Promise<string>
+  transcribe?: (wave: Blob, signal: AbortSignal) => Promise<string>
 }>()
 const emit = defineEmits<{ 'update:description': [text: string]; 'update:files': [files: File[]]; busy: [busy: boolean] }>()
 const stage = ref<'idle' | 'permission' | 'recording' | 'stopping' | 'recognizing'>('idle')
@@ -29,7 +29,11 @@ let disposed = false
 
 watch(busy, value => emit('busy', value), { immediate: true, flush: 'sync' })
 watch(() => lastFile.value && props.files.includes(lastFile.value), present => {
-  if (present === false) clearPreview()
+  if (present === false) {
+    clearPreview()
+    status.value = ''
+    error.value = ''
+  }
 })
 
 function clearPreview() {
@@ -101,7 +105,13 @@ async function addVoice(blob: Blob, name = '') {
     lastFile.value = file
     lastUrl.value = URL.createObjectURL(file)
     emit('update:files', files)
-    await recognize(file)
+    if (props.transcribe) {
+      await recognize(file)
+    } else {
+      error.value = ''
+      status.value = '录音已添加，可以提交。'
+      stage.value = 'idle'
+    }
   } catch (cause) {
     stage.value = 'idle'
     error.value = cause instanceof Error && /[\u3400-\u9fff]/.test(cause.message) ? cause.message : '未收到有效录音，请重新录制。'
@@ -114,19 +124,22 @@ function pick(event: Event) {
   if (file && !busy.value && !props.disabled) void addVoice(file, file.name)
 }
 async function recognize(file: File) {
+  const transcribe = props.transcribe
+  if (!transcribe) return
   stage.value = 'recognizing'; error.value = ''; status.value = ''; retry.value = false
   const controller = new AbortController()
   recognition = controller
   try {
     const wave = await oplSpeechWave(file)
     if (disposed || lastFile.value !== file) return
-    const text = (await props.transcribe(wave, controller.signal)).trim()
+    const text = (await transcribe(wave, controller.signal)).trim()
     if (disposed || lastFile.value !== file) return
     if (!text) throw new Error('未识别到文字，可回听录音或手动填写。')
-    const separator = props.description.trim() ? '\n' : ''
-    const room = Math.max(0, 2000 - props.description.length - separator.length)
+    const description = props.description ?? ''
+    const separator = description.trim() ? '\n' : ''
+    const room = Math.max(0, 2000 - description.length - separator.length)
     const excerpt = text.slice(0, room).replace(/[\uD800-\uDBFF]$/, '')
-    if (excerpt) emit('update:description', props.description + separator + excerpt)
+    if (excerpt) emit('update:description', description + separator + excerpt)
     status.value = room >= text.length ? '识别文字已填入，可修改后提交。' : '描述达到2000字上限，录音已保留，可整理描述后继续。'
   } catch (cause) {
     if (!disposed && lastFile.value === file) {
@@ -155,11 +168,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="opl-speech" aria-label="问题描述语音录入">
+  <section class="opl-speech" :aria-label="transcribe ? '问题描述语音录入' : '问题录音'">
     <div class="opl-speech__actions">
       <button v-if="canRecord && !recording" type="button" class="pdm-secondary-action" :disabled="busy || disabled" @click="start">开始录音</button>
       <template v-if="recording">
-        <button type="button" class="pdm-primary-action" @click="stop">停止录音</button>
+        <button type="button" class="pdm-primary-action" @click="stop">{{ transcribe ? '停止录音' : '完成录音' }}</button>
         <button type="button" class="pdm-secondary-action" @click="cancelRecording">取消录音</button>
         <span role="status">录音中 {{ seconds }} / {{ oplRecordingLimit }} 秒</span>
       </template>

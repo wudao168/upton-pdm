@@ -43,7 +43,7 @@ public sealed class WorkHoursTests
     {
         var (_, _, service, root, child) = await Setup();
         var source = new DateOnly(2026, 10, 15); var target = source.AddDays(1); var other = source.AddDays(-1);
-        await service.SaveAsync(new(other, target, [new(other,"厂内",3,child.Id),new(source,"厂内",8,root.Id),new(target,"厂内",2,root.Id)], [new("2026-10",0)]),"worker",UserRole.Engineer,default);
+        await service.SaveAsync(new(other, target, [new(other,"厂内",3,child.Id),new(source,"厂内",8,child.Id),new(target,"厂内",2,child.Id)], [new("2026-10",0)]),"worker",UserRole.Engineer,default);
         var moved = await service.MoveDayAsync(new(root.OrganizationId!.Value,source,target,1,1),"worker",UserRole.Engineer,default);
         var sheet = Assert.Single(moved.Sheets);
         Assert.DoesNotContain(sheet.Entries,x=>x.Date==source);
@@ -58,10 +58,11 @@ public sealed class WorkHoursTests
     [Fact]
     public async Task CalendarMoveAcrossDistantMonthsIsAtomicAndPreservesUnrelatedEntries()
     {
-        var (_, _, service, root, child) = await Setup();
+        var (repo, _, service, root, child) = await Setup();
+        var sibling = await repo.CreateSubprojectAsync(new(root.Id, "下料单元", null, 1), default);
         var source = new DateOnly(2026,9,1);var target = new DateOnly(2026,10,20);
-        await service.SaveAsync(new(source,source.AddDays(1),[new(source,"厂内",4,root.Id),new(source,"厂外",4,child.Id),new(source.AddDays(1),"厂内",2,root.Id)],[new("2026-09",0)]),"worker",UserRole.Engineer,default);
-        await service.SaveAsync(new(target.AddDays(-1),target,[new(target.AddDays(-1),"厂内",3,root.Id),new(target,"厂外",3,child.Id)],[new("2026-10",0)]),"worker",UserRole.Engineer,default);
+        await service.SaveAsync(new(source,source.AddDays(1),[new(source,"厂内",4,sibling.Id),new(source,"厂外",4,child.Id),new(source.AddDays(1),"厂内",2,sibling.Id)],[new("2026-09",0)]),"worker",UserRole.Engineer,default);
+        await service.SaveAsync(new(target.AddDays(-1),target,[new(target.AddDays(-1),"厂内",3,sibling.Id),new(target,"厂外",3,child.Id)],[new("2026-10",0)]),"worker",UserRole.Engineer,default);
         await service.MoveDayAsync(new(root.OrganizationId!.Value,source,target,1,1),"worker",UserRole.Engineer,default);
         var view = await service.ReadAsync(source,target,false,"worker",UserRole.Engineer,default);
         var entries = view.Sheets.SelectMany(x=>x.Entries).ToArray();
@@ -77,8 +78,8 @@ public sealed class WorkHoursTests
     [Fact]
     public async Task CalendarMoveRejectsOver24StaleVersionsFutureWrongCompanyAndEmptySource()
     {
-        var (_, _, service, root, _) = await Setup();var source=new DateOnly(2026,10,15);var target=source.AddDays(1);
-        await service.SaveAsync(new(source,target,[new(source,"厂内",8,root.Id),new(target,"厂内",20,root.Id)],[new("2026-10",0)]),"worker",UserRole.Engineer,default);
+        var (_, _, service, root, child) = await Setup();var source=new DateOnly(2026,10,15);var target=source.AddDays(1);
+        await service.SaveAsync(new(source,target,[new(source,"厂内",8,child.Id),new(target,"厂内",20,child.Id)],[new("2026-10",0)]),"worker",UserRole.Engineer,default);
         var command=new MoveWorkHoursDay(root.OrganizationId!.Value,source,target,1,1);
         await Assert.ThrowsAsync<PdmRuleException>(()=>service.MoveDayAsync(command,"worker",UserRole.Engineer,default));
         await Assert.ThrowsAsync<PdmConflictException>(()=>service.MoveDayAsync(command with{SourceRowVersion=0},"worker",UserRole.Engineer,default));
@@ -101,9 +102,9 @@ public sealed class WorkHoursTests
     [Fact]
     public async Task CalendarMoveCommitConflictDoesNotRemoveSourceOrOverwriteConcurrentTarget()
     {
-        var (repo,store,service,root,_) = await Setup();var source=new DateOnly(2026,9,1);var target=new DateOnly(2026,10,20);
-        await service.SaveAsync(new(source,source,[new(source,"厂内",8,root.Id)],[new("2026-09",0)]),"worker",UserRole.Engineer,default);
-        var racing=new WorkHoursService(repo,new CalendarRaceStore(store,async()=>{await service.SaveAsync(new(target,target,[new(target,"厂内",3,root.Id)],[new("2026-10",0)]),"worker",UserRole.Engineer,default);}),new Clock());
+        var (repo,store,service,root,child) = await Setup();var source=new DateOnly(2026,9,1);var target=new DateOnly(2026,10,20);
+        await service.SaveAsync(new(source,source,[new(source,"厂内",8,child.Id)],[new("2026-09",0)]),"worker",UserRole.Engineer,default);
+        var racing=new WorkHoursService(repo,new CalendarRaceStore(store,async()=>{await service.SaveAsync(new(target,target,[new(target,"厂内",3,child.Id)],[new("2026-10",0)]),"worker",UserRole.Engineer,default);}),new Clock());
         await Assert.ThrowsAsync<PdmConflictException>(()=>racing.MoveDayAsync(new(root.OrganizationId!.Value,source,target,1,0),"worker",UserRole.Engineer,default));
         var view=await service.ReadAsync(source,target,false,"worker",UserRole.Engineer,default);
         Assert.Equal(8,view.Sheets.SelectMany(x=>x.Entries).Single(x=>x.Date==source).Hours);
@@ -117,10 +118,10 @@ public sealed class WorkHoursTests
         var view = await service.ReadAsync(From, To, false, "worker", UserRole.Engineer, default);
         Assert.Equal(new(2026, 10, 20), view.StartDate);
         Assert.Contains(view.Projects, x => x.Id == child.Id);
-        var input = Input(view, new(From, "厂内", 4.5m, child.Id), new(new(2026, 10, 1), "厂外", 8, root.Id));
+        var input = Input(view, new(From, "厂内", 4.5m, child.Id), new(new(2026, 10, 1), "厂外", 8, child.Id));
         view = await service.SaveAsync(input, "worker", UserRole.Engineer, default);
         Assert.Equal(2, view.Sheets.Sum(x => x.Entries.Count));
-        var childEntry = view.Sheets.SelectMany(x => x.Entries).Single(x => x.ProjectId == child.Id);
+        var childEntry = view.Sheets.SelectMany(x => x.Entries).Single(x => x.Date == From && x.ProjectId == child.Id);
         Assert.Equal(root.Id, childEntry.RootProjectId);
         Assert.Equal(root.Code, childEntry.RootProjectCode);
         await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(input, "worker", UserRole.Engineer, default));
@@ -146,9 +147,9 @@ public sealed class WorkHoursTests
     [InlineData(4, "远程")]
     public async Task InvalidHoursAndLocationsDoNotWrite(decimal hours, string location)
     {
-        var (_, store, service, root, _) = await Setup();
+        var (_, store, service, root, child) = await Setup();
         var view = await service.ReadAsync(From, To, false, "worker", UserRole.Engineer, default);
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(Input(view, new WorkHourInput(From, location, hours, root.Id)), "worker", UserRole.Engineer, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(Input(view, new WorkHourInput(From, location, hours, child.Id)), "worker", UserRole.Engineer, default));
         Assert.Empty(await store.ReadAsync(root.OrganizationId!.Value, "2026-09", "2026-10", default));
     }
 
@@ -157,8 +158,10 @@ public sealed class WorkHoursTests
     {
         var (_, _, service, root, child) = await Setup();
         var view = await service.ReadAsync(From, To, false, "worker", UserRole.Engineer, default);
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(Input(view, new(From, "厂内", 8, root.Id), new(From, "厂内", 4, root.Id)), "worker", UserRole.Engineer, default));
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(Input(view, new(From, "厂内", 16, root.Id), new(From, "厂外", 9, child.Id)), "worker", UserRole.Engineer, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(Input(view, new(From, "厂内", 8, child.Id), new(From, "厂内", 4, child.Id)), "worker", UserRole.Engineer, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(Input(view, new(From, "厂内", 16, child.Id), new(From, "厂外", 9, child.Id)), "worker", UserRole.Engineer, default));
+        var mainProjectError = await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(Input(view, new WorkHourInput(From, "厂内", 8, root.Id)), "worker", UserRole.Engineer, default));
+        Assert.Contains("请选择对应子项目", mainProjectError.Message);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(Input(view, new WorkHourInput(From, "厂内", 8, Guid.NewGuid())), "worker", UserRole.Engineer, default));
         await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(new(new(2026, 10, 21), new(2026, 10, 21), [], []), "worker", UserRole.Engineer, default));
         await Assert.ThrowsAsync<PdmRuleException>(() => service.ReadAsync(new(2025, 1, 1), new(2026, 1, 2), true, "worker", UserRole.Engineer, default));

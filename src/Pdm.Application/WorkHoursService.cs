@@ -21,7 +21,6 @@ public sealed record WorkHoursView(DateOnly Today, DateOnly StartDate, string Us
     IReadOnlyList<WorkHoursPerson> People, IReadOnlyList<WorkHoursProject> Projects, IReadOnlyList<WorkHoursMonth> Sheets)
 {
     public bool CanManage { get; init; }
-    public bool CanManageSettings { get; init; }
     public IReadOnlyList<string> ManageableUsernames { get; init; } = [];
     public string DefaultDepartment { get; init; } = "";
     public Guid? DefaultDepartmentId { get; init; }
@@ -63,16 +62,26 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
     }
     private static WorkHoursProject ProjectOption(Project project, IReadOnlyList<Project> projects)
     {
-        var rootId = project.RootProjectId ?? project.ParentProjectId ?? project.Id;
+        var rootId = WorkHoursRoot(project);
         var root = projects.FirstOrDefault(x => x.Id == rootId) ?? project;
         return new(project.Id, project.Code, project.Name, rootId, root.Code, root.Name);
+    }
+    private static Guid WorkHoursRoot(Project project) => project.RootProjectId ?? project.ParentProjectId ?? project.Id;
+    private static HashSet<Guid> ProjectsWithFillableChildren(IEnumerable<Project> visible) =>
+        visible.Where(project => project.IsActive && WorkHoursRoot(project) != project.Id)
+            .Select(WorkHoursRoot).ToHashSet();
+
+    private static void RequireFillableWorkHoursProject(Project project, HashSet<Guid> mainProjects)
+    {
+        if (mainProjects.Contains(project.Id))
+            throw new PdmRuleException($"项目 {project.Code} 有可填报的子项目，请选择对应子项目填写工时。");
     }
     public async Task<WorkHoursView> ReadAsync(DateOnly from, DateOnly to, bool report, string actor, UserRole role, CancellationToken ct, bool includeProjects = true)
     {
         Range(from, to, 366);
         var (company, directory, user) = await Context(actor, ct);
         var catalog = await store.ReadCatalogAsync(company, ct);
-        var management = ManagementScope(company, directory, user, catalog);
+        var management = await ManagementScope(company, directory, user, catalog, ct);
         var allCompany = report && await repository.HasUserPermissionAsync(actor, role, PermissionCodes.WorkHoursReportView, ct);
         var units = directory.Units.Where(x => x.OrganizationId == company).ToArray();
         var managed = report ? directory.Managers.Where(x => Same(x.PrimaryManager, actor) || x.CollaborativeManagers.Any(n => Same(n, actor)))
@@ -116,10 +125,9 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
         var start = await store.StartDateAsync(company, Today, ct);
         return new(Today, start, actor, user.DisplayName,
             allCompany ? "当前公司" : report && managed.Count > 0 ? "本人及管理部门" : "仅本人",
-            people, projects.Select(x => ProjectOption(x, projects)).OrderBy(x => x.Code).ToArray(), sheets)
+            people, projects.Select(x => ProjectOption(x, projects)).ToArray(), sheets)
         {
             CanManage = management.Admin || management.Units.Count > 0,
-            CanManageSettings = management.Admin || management.Units.Count > 0 || ManagementScope(company, directory, user, catalog, true).Units.Count > 0,
             ManageableUsernames = management.Names.ToArray(),
             DefaultDepartment = defaultDepartment?.Department ?? "",
             DefaultDepartmentId = defaultDepartment?.DepartmentId,
@@ -151,6 +159,7 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
         var sheets = (await store.ReadAsync(company, Month(command.From), Month(command.To), ct)).Where(x => Same(x.Username, target)).ToArray();
         var targetUser = (await Context(target, ct)).User;
         var visible = (await repository.ListProjectsForUserAsync(target, targetUser.Role, ct)).Where(x => x.OrganizationId == company).ToArray();
+        var mainProjects = ProjectsWithFillableChildren(visible);
         var entries = new List<WorkHourEntry>();
         foreach (var item in command.Entries)
         {
@@ -161,6 +170,7 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
             if (existing is not null) entries.Add(existing with { Hours = item.Hours });
             else
             {
+                RequireFillableWorkHoursProject(project!, mainProjects);
                 var option = ProjectOption(project!, visible);
                 entries.Add(new(Guid.NewGuid(), item.Date, item.Location, item.Hours, option.Id, option.Code, option.Name,
                     option.RootProjectId, option.RootProjectCode, option.RootProjectName));

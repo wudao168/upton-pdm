@@ -25,11 +25,12 @@ public sealed class WorkHoursApiTests
         await repo.CreateUserAsync(new(Guid.NewGuid(), worker, "工时测试人员", "unused", UserRole.Engineer, true, CompanyId: company), default);
         var root = await repo.CreateNumberedProjectAsync(new(company, "P", 2, Guid.Parse("c0046500-0000-0000-0000-000000000001"), "每日项目数测试", null, source, 1, worker, "D:/test", "D:/release"), default);
         await repo.SetMainProjectStaffingAsync(root.Id, new(worker, [], [worker]), "admin", default);
+        var first = await repo.CreateSubprojectAsync(new(root.Id, "第一项目", null, 1), default);
         var second = await repo.CreateSubprojectAsync(new(root.Id, "第二项目", null, 1), default);
         var third = await repo.CreateSubprojectAsync(new(root.Id, "第三项目", null, 1), default);
         var fourth = await repo.CreateSubprojectAsync(new(root.Id, "第四项目", null, 1), default);
         var url = $"/api/work-hours?from={source:yyyy-MM-dd}&to={today:yyyy-MM-dd}";
-        var valid = new WorkHourInput[] { new(today, "厂内", 2, root.Id), new(today, "厂外", 2, root.Id), new(today, "厂内", 4, second.Id), new(today, "厂内", 6, third.Id), new(source, "厂内", 2, fourth.Id) };
+        var valid = new WorkHourInput[] { new(today, "厂内", 2, first.Id), new(today, "厂外", 2, first.Id), new(today, "厂内", 4, second.Id), new(today, "厂内", 6, third.Id), new(source, "厂内", 2, fourth.Id) };
         var initial = new SaveWorkHours(source, today, valid, [.. new[] { source, today }.Select(day => day.ToString("yyyy-MM")).Distinct().Select(month => new WorkHoursVersion(month, 0))]);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PutAsJsonAsync("/api/work-hours", initial)).StatusCode);
         client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
@@ -132,18 +133,30 @@ public sealed class WorkHoursApiTests
         Assert.Equal(unit.Id, Assert.Single(ownReport.People).DepartmentId);
         Assert.Contains(ownReport.OrganizationUnits, x => x.Id == unit.Id && x.ParentUnitId == unit.ParentUnitId);
         Authenticate(client, "wh-assistant", UserRole.Engineer);
-        var settings = (await client.GetFromJsonAsync<WorkHoursManagementView>("/api/work-hours/settings"))!;
-        Assert.DoesNotContain(settings.People, x => x.Username == "wh-outsider");
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/work-hours/settings", new SaveWorkHoursGroupSettings(company, settings.RowVersion, [new(unit.Id,false)], []))).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/api/work-hours/settings", new SaveWorkHoursGroupSettings(Guid.NewGuid(), settings.RowVersion, [], [new("wh-worker",true)]))).StatusCode);
-        var requirement = new SetWorkHoursRequirement(["wh-worker"], day, null, 8, true, "开始工时填报", settings.RowVersion);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/work-hours/settings")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/work-hours/settings", new SaveWorkHoursGroupSettings(company, initialSettings.RowVersion, [new(unit.Id,false)], []))).StatusCode);
+        var requirement = new SetWorkHoursRequirement(["wh-worker"], day, null, 8, true, "开始工时填报", initialSettings.RowVersion + 1);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/work-hours/settings/requirements", requirement)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/work-hours/adjustments?username=wh-outsider")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/work-hours/settings/grants", new SetWorkHoursGrant("wh-assistant", [], "越权", initialSettings.RowVersion))).StatusCode);
+
+        Authenticate(client, "wh-admin", UserRole.Administrator);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/api/work-hours/settings", new SaveWorkHoursGroupSettings(Guid.NewGuid(), requirement.RowVersion, [], [new("wh-worker",true)]))).StatusCode);
         var response = await client.PutAsJsonAsync("/api/work-hours/settings/requirements", requirement);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        settings = (await response.Content.ReadFromJsonAsync<WorkHoursManagementView>())!;
-        Assert.Single(settings.Requirements); Assert.Equal("wh-assistant", settings.History.Last().Actor);
+        var settings = (await response.Content.ReadFromJsonAsync<WorkHoursManagementView>())!;
+        Assert.Single(settings.Requirements);
+        Assert.Equal("wh-admin", settings.History.Last().Actor);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/api/work-hours/settings/requirements", requirement)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/work-hours/settings/requirements", requirement with { Usernames = ["wh-outsider"], RowVersion = settings.RowVersion })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/work-hours/settings/grants", new SetWorkHoursGrant("wh-assistant", [], "越权", settings.RowVersion))).StatusCode);
+
+        Authenticate(client, "wh-assistant", UserRole.Engineer);
+        var adjustments = (await client.GetFromJsonAsync<WorkHoursAdjustmentView>("/api/work-hours/adjustments?username=wh-worker"))!;
+        Assert.Equal(settings.RowVersion, adjustments.RowVersion);
+        response = await client.PostAsJsonAsync("/api/work-hours/adjustments", new SetWorkHoursException("wh-worker", day, day, "mute", null, "临时暂停", adjustments.RowVersion));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var after = (await response.Content.ReadFromJsonAsync<WorkHoursAdjustmentView>())!;
+        var adjustment = Assert.Single(after.Exceptions);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/work-hours/adjustments/remove", new RemoveWorkHoursException(adjustment.Id, "恢复提醒", after.RowVersion))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/work-hours/correction?username=wh-outsider&month={day:yyyy-MM}")).StatusCode);
         var correction = (await client.GetFromJsonAsync<WorkHoursCorrectionView>($"/api/work-hours/correction?username=wh-worker&month={day:yyyy-MM}"))!;
         var command = new CorrectWorkHours("wh-worker", new(day, day, [new(day, "厂外", 7.5m, project.Id)], [new(day.ToString("yyyy-MM"), correction.Sheet.RowVersion)]), "核对后代更正");
@@ -174,11 +187,11 @@ public sealed class WorkHoursApiTests
         var company = (await repo.GetProjectNumberingOptionsAsync(default)).Organizations.First();
         await repo.CreateUserAsync(new(Guid.NewGuid(), "hours-admin", "工时管理员", "unused", UserRole.Administrator, true) { CompanyId = company.Id }, default);
         await repo.CreateUserAsync(new(Guid.NewGuid(), "hours-worker", "普通员工", "unused", UserRole.Engineer, true) { CompanyId = company.Id }, default);
-        await repo.CreateNumberedProjectAsync(new(company.Id, "P", 2, Guid.Parse("c0046500-0000-0000-0000-000000000001"), "HTTP工时测试", null, day, 1, "hours-admin", "D:/test", "D:/release"), default);
+        var project = await repo.CreateNumberedProjectAsync(new(company.Id, "P", 2, Guid.Parse("c0046500-0000-0000-0000-000000000001"), "HTTP工时测试", null, day, 1, "hours-admin", "D:/test", "D:/release"), default);
         Authenticate(client, "hours-admin", UserRole.Administrator);
         client.DefaultRequestHeaders.Add("X-Company-Id", company.Id.ToString());
         var view = (await client.GetFromJsonAsync<WorkHoursView>(path))!;
-        var project = view.Projects.First();
+        Assert.Contains(view.Projects, option => option.Id == project.Id);
         var command = new SaveWorkHours(day, day, [new(day, "厂外", 7.5m, project.Id)], view.Sheets.Select(x => new WorkHoursVersion(x.Month, x.RowVersion)).ToArray());
         var savedResponse = await client.PutAsJsonAsync("/api/work-hours", command);
         Assert.Equal(HttpStatusCode.OK, savedResponse.StatusCode);
@@ -188,6 +201,26 @@ public sealed class WorkHoursApiTests
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/api/work-hours", command with { Entries = [new(day, "厂内", 0.25m, project.Id)] })).StatusCode);
         var history = (await client.GetFromJsonAsync<WorkHourRevision[]>($"/api/work-hours/history?month={day:yyyy-MM}"))!;
         Assert.Equal(7.5m, Assert.Single(Assert.Single(history).After).Hours);
+        var child = await repo.CreateSubprojectAsync(new(project.Id, "工时子项目", null, 1), default);
+        var refreshed = (await client.GetFromJsonAsync<WorkHoursView>(path))!;
+        Assert.Contains(refreshed.Projects, option => option.Id == child.Id && option.RootProjectId == project.Id);
+        var historical = command.Entries.Single();
+        var current = command with
+        {
+            Versions = refreshed.Sheets.Select(sheet => new WorkHoursVersion(sheet.Month, sheet.RowVersion)).ToArray(),
+            Entries = [historical, new(day, "厂内", 2m, project.Id)]
+        };
+        using var rejected = await client.PutAsJsonAsync("/api/work-hours", current);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Contains("请选择对应子项目", await rejected.Content.ReadAsStringAsync());
+        using var accepted = await client.PutAsJsonAsync("/api/work-hours", current with
+        {
+            Entries = [historical, new(day, "厂内", 2m, child.Id)]
+        });
+        Assert.True(accepted.IsSuccessStatusCode, await accepted.Content.ReadAsStringAsync());
+        var recorded = (await accepted.Content.ReadFromJsonAsync<WorkHoursView>())!.Sheets.SelectMany(sheet => sheet.Entries).ToArray();
+        Assert.Contains(recorded, item => item.ProjectId == project.Id && item.Hours == 7.5m);
+        Assert.Contains(recorded, item => item.ProjectId == child.Id && item.RootProjectId == project.Id && item.Hours == 2m);
         Authenticate(client, "hours-worker", UserRole.Engineer);
         var other = (await client.GetFromJsonAsync<WorkHoursView>(path + "&report=true"))!;
         Assert.Single(other.People);

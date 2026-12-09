@@ -106,6 +106,7 @@ $serverStage = Join-Path $stage 'server-publish-package'
 New-Item -ItemType Directory -Path $serverStage -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $source 'Publish-ClientUpdatesOnServer.ps1') -Destination $serverStage
 Copy-Item -LiteralPath (Join-Path $source 'server-publish') -Destination (Join-Path $serverStage 'server-publish') -Recurse
+Copy-Item -LiteralPath (Join-Path $source 'ServerDeployment.Common.ps1') -Destination $serverStage
 $serverPublisher = Join-Path $serverStage 'Publish-ClientUpdatesOnServer.ps1'
 [IO.File]::WriteAllText($serverPublisher, (Get-Content -LiteralPath $serverPublisher -Raw -Encoding UTF8), $utf8Bom)
 if (Test-Path -LiteralPath $serverPublishZip) { Remove-Item -LiteralPath $serverPublishZip -Force }

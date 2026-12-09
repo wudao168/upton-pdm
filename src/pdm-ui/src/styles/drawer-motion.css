@@ -9,6 +9,7 @@
  :root body .el-overlay:has(.el-overlay-dialog > .el-dialog:not(.is-fullscreen)), :root body .el-overlay:has(> .el-drawer.rtl), :root body .pdm-dialog-backdrop:has(> .pdm-custom-drawer) { background:var(--pdm-drawer-backdrop,rgba(0,0,0,.12)) !important; }
  :root body .dialog-fade-enter-active:has(.el-dialog:not(.is-fullscreen)), :root body .el-drawer-fade-enter-active:has(.el-drawer.rtl), :root body .pdm-drawer-enter-active { animation:pdm-panel-backdrop-in 560ms linear both !important; transition:none !important; }
  :root body .dialog-fade-leave-active:has(.el-dialog:not(.is-fullscreen)), :root body .el-drawer-fade-leave-active:has(.el-drawer.rtl), :root body .pdm-drawer-leave-active { animation:pdm-panel-backdrop-out 480ms linear both !important; transition:none !important; pointer-events:none !important; }
+ :root body :is(.el-drawer-fade-enter-active,.el-drawer-fade-leave-active):has(> .el-drawer.rtl[data-pdm-drawer-motion="quick"]) { animation-duration:var(--pdm-quick-drawer-duration,120ms) !important; }
  :root body [data-pdm-genie-source] { opacity:0 !important; }
  :root body :is(.el-dialog:not(.is-fullscreen),.el-drawer.rtl,.pdm-custom-drawer) { font-size:14px !important; line-height:1.6 !important; }
  :root body :is(.el-dialog:not(.is-fullscreen),.el-drawer.rtl) :is(.el-dialog__header,.el-drawer__header), :root body .pdm-custom-drawer > header { position:relative !important; padding:24px 24px 20px !important; margin:0 !important; border:0 !important; min-height:72px !important; box-sizing:border-box !important; align-items:center !important; gap:12px !important; }
@@ -33,6 +34,7 @@
  :root body :is(.el-dialog__headerbtn,.el-drawer__close-btn) .el-icon { font-size:18px !important; color:inherit !important; }
  @media(max-width:600px) { :root body .el-overlay-dialog > .el-dialog:not(.is-fullscreen), :root body .el-drawer.rtl, :root body .pdm-dialog-backdrop > .pdm-custom-drawer { border-radius:16px !important; } }
  @media(prefers-reduced-motion:reduce) { :root body :is(.dialog-fade-enter-active,.dialog-fade-leave-active):has(.el-dialog:not(.is-fullscreen)), :root body :is(.el-drawer-fade-enter-active,.el-drawer-fade-leave-active):has(.el-drawer.rtl), :root body :is(.pdm-drawer-enter-active,.pdm-drawer-leave-active) { animation-duration:1ms !important; } }
+ @media(prefers-reduced-motion:reduce) { :root { --pdm-quick-drawer-duration:1ms; } }
 }
 :root[data-pdm-color-scheme="dark"] { --pdm-drawer-backdrop:rgba(0,0,0,.36); --pdm-drawer-section:#242424; }
 .pdm-genie-layer { position:fixed !important; pointer-events:none !important; overflow:visible !important; margin:0 !important; padding:0 !important; border:0 !important; background:transparent !important; contain:layout style; }

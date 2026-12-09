@@ -88,16 +88,16 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     records.two.state.projectId = 'other'
     records.two.state.projectCode = 'P10'
     vi.mocked(api.listProductionTrackingProjects).mockResolvedValue([
-      { ...base, code: 'P2', packages: [{ ...base.packages[0]!, projectCode: 'P2', publishedAt: '2026-10-18T00:00:00Z', status: '待接收', hasUnscheduledProduction: true }] },
+      { ...base, code: 'P2', packages: [{ ...base.packages[0]!, projectCode: 'P2', publishedAt: '2026-10-18T00:00:00Z', status: '待生产接图', hasUnscheduledProduction: true }] },
       { id: 'other', code: 'P10', name: '其他项目', packages: [{ ...base.packages[1]!, projectId: 'other', projectCode: 'P10', publishedAt: '2026-10-20T00:00:00Z', status: '已排产待执行' }] },
     ])
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['project.content.view'] } })
     await flushPromises()
     const packages = wrapper.findAll('.production-workbench__package')
     expect(packages.map(item => item.get('.production-workbench__package-number').text())).toEqual(['P10 · RP-two', 'P2 · RP-one'])
-    expect(packages[0]!.classes()).not.toContain('is-unscheduled')
-    expect(packages[1]!.classes()).toContain('is-unscheduled')
-    expect(packages[1]!.text()).toContain('未排产')
+    expect(packages[0]!.find('.is-awaiting-receipt').exists()).toBe(false)
+    expect(packages[1]!.get('.production-workbench__package-status > .is-awaiting-receipt').text()).toBe('待生产接图')
+    expect(packages[1]!.get('.production-workbench__package-unscheduled').text()).toBe('未排产')
     expect(packages[0]!.classes()).toContain('selected')
     const reads = vi.mocked(api.readProductionTrackingRelease).mock.calls.length
     await wrapper.get('[aria-label="发布包排序"]').setValue('project')
@@ -125,8 +125,8 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     expect(item.text()).toContain('质检中')
     await item.trigger('click'); await flushPromises()
     expect(wrapper.get('.production-workbench__project.selected').text()).toContain('P001')
-    expect(wrapper.get('.production-workbench__package.selected .pdm-solid-menu-icon').attributes('fill')).toBe('currentColor')
-    expect(wrapper.get('.production-workbench__project.selected .pdm-solid-menu-icon').attributes('fill')).toBe('currentColor')
+    expect(wrapper.get('.production-workbench__package.selected').find('svg').exists()).toBe(false)
+    expect(wrapper.get('.production-workbench__project.selected').find('svg').exists()).toBe(false)
     wrapper.unmount()
   })
   it('展开折叠总控只调整项目列表，保留当前发布包', async () => {
@@ -737,7 +737,9 @@ describe('三栏自制排程', () => {
       { ...base.packages[0]!, status: '待分配', hasUnscheduledProduction: true },
     ] }])
     const wrapper = await openSchedule()
-    expect(wrapper.get('.production-workbench__package.selected.is-unscheduled').text()).toContain('RP-one')
+    const selected = wrapper.get('.production-workbench__package.selected')
+    expect(selected.text()).toContain('RP-one')
+    expect(selected.get('.production-workbench__package-unscheduled').text()).toBe('未排产')
     expect(wrapper.get('[aria-label="自制批次明细"]').text()).toContain('当前发布包暂无自制批次')
     wrapper.unmount()
   })

@@ -16,7 +16,18 @@ public sealed class ProjectCopyService(
     private static readonly BomKind[] CopiedBomKinds =
         [BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified, BomKind.Virtual, BomKind.Electrical];
 
+    private const decimal MaximumBomQuantity = 99_999_999_999_999.9999m;
+
     public async Task<ProjectCopyPreview> PreviewAsync(
+        Guid sourceProjectId,
+        Guid targetProjectId,
+        ProjectCopyOptions options,
+        string actor,
+        UserRole role,
+        CancellationToken cancellationToken) =>
+        (await PrepareAsync(sourceProjectId, targetProjectId, options, actor, role, cancellationToken)).Preview;
+
+    private async Task<(ProjectCopyPreview Preview, Project Source, Project Target, BomItem[] SourceBom)> PrepareAsync(
         Guid sourceProjectId,
         Guid targetProjectId,
         ProjectCopyOptions options,
@@ -67,9 +78,25 @@ public sealed class ProjectCopyService(
             .ToArray();
         var missingLatest = selectedDocuments.Count(document => !latestVersions.ContainsKey(document.Id));
         var copyableDocuments = selectedDocuments.Where(document => latestVersions.ContainsKey(document.Id)).ToArray();
-        var sourceBom = options.CopyBom
-            ? (await Task.WhenAll(CopiedBomKinds.Select(kind => repository.GetBomAsync(source.Id, kind, cancellationToken)))).SelectMany(items => items).Where(item => item.DeletedAt is null).ToArray()
-            : [];
+        BomItem[] sourceBom = [];
+        ProjectCopyPlannedOutsideRow[] plannedOutsideRows = [];
+        if (options.CopyBom)
+        {
+            var bomReads = ReadBomKindsAsync(source.Id, cancellationToken);
+            var historyRead = ReadPlannedOutsideHistoryAsync(source.Id, cancellationToken);
+            await Task.WhenAll(bomReads, historyRead);
+            sourceBom = (await bomReads).SelectMany(items => items).Where(item => item.DeletedAt is null).ToArray();
+            var evidenceById = PlannedOutsideReleaseProjection.Build(await historyRead, sourceBom)
+                .ToDictionary(item => item.BomItemId);
+            plannedOutsideRows = sourceBom.Where(item => evidenceById.ContainsKey(item.Id)).Select(item =>
+            {
+                var evidence = evidenceById[item.Id];
+                return new ProjectCopyPlannedOutsideRow(item.Id, item.Kind, item.Sequence, item.DrawingNumber,
+                    item.Name, item.Specification, item.SourceConfiguration, item.Unit, item.Quantity,
+                    evidence.DesignQuantity, evidence.Releases.OrderByDescending(release => release.PublishedAt)
+                        .ThenBy(release => release.ReleasePackageId).ToArray());
+            }).ToArray();
+        }
         var sourcePlan = options.CopyValidationItems ? await validationPlans.FindPlanAsync(source.Id, cancellationToken) : null;
 
         var blocking = new List<string>();
@@ -91,7 +118,7 @@ public sealed class ProjectCopyService(
         var targetDocuments = await repository.ListDocumentsAsync(target.Id, cancellationToken);
         if (options.CopyModels && targetDocuments.Any(document => document.Kind != DocumentKind.Drawing)) blocking.Add("目标项目已经包含3D图档。");
         if (options.CopyDrawings && targetDocuments.Any(document => document.Kind == DocumentKind.Drawing)) blocking.Add("目标项目已经包含2D图档。");
-        if (options.CopyBom && (await Task.WhenAll(CopiedBomKinds.Select(kind => repository.GetBomAsync(target.Id, kind, cancellationToken)))).Any(items => items.Count > 0))
+        if (options.CopyBom && (await ReadBomKindsAsync(target.Id, cancellationToken)).Any(items => items.Count > 0))
             blocking.Add("目标项目已经包含BOM数据。");
         if (options.CopyValidationItems && await validationPlans.FindPlanAsync(target.Id, cancellationToken) is not null)
             blocking.Add("目标项目已经包含验证计划。");
@@ -113,21 +140,34 @@ public sealed class ProjectCopyService(
 
         if (options.CopyModels && copyableDocuments.All(document => document.Kind == DocumentKind.Drawing)) warnings.Add("源项目没有可复制的3D图档。");
         if (options.CopyDrawings && copyableDocuments.All(document => document.Kind != DocumentKind.Drawing)) warnings.Add("源项目没有可复制的2D图档。");
-        if (options.CopyBom && sourceBom.Length == 0) warnings.Add("源项目没有可复制的BOM数据。");
+        var copyableBomCount = sourceBom.Length - plannedOutsideRows.Count(row => row.DesignQuantity == 0);
+        if (options.CopyBom && copyableBomCount == 0) warnings.Add("源项目没有可复制的设计BOM数据。");
         if (options.CopyValidationItems && (sourcePlan is null || sourcePlan.Items.Count == 0)) warnings.Add("源项目没有可复制的验证检查项目。");
 
         var documentBytes = copyableDocuments.Sum(document => latestVersions[document.Id].FileLength);
         var projectFileBytes = selectedSourceFiles.Sum(file => file.CurrentVersion!.FileLength);
-        return new(source.Id, target.Id,
+        var preview = new ProjectCopyPreview(source.Id, target.Id,
             copyableDocuments.Count(document => document.Kind != DocumentKind.Drawing),
             copyableDocuments.Count(document => document.Kind == DocumentKind.Drawing),
-            sourceBom.Length,
+            copyableBomCount,
             sourcePlan?.Items.Count ?? 0,
             selectedSourceFiles.Count,
             documentBytes + projectFileBytes,
             folderOptions,
             blocking.Distinct().ToArray(),
-            warnings);
+            warnings)
+        {
+            PlannedOutsideRows = plannedOutsideRows,
+            PlannedOutsideReviewToken = plannedOutsideRows.Any(row => row.RequiresReview)
+                ? Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    SourceProjectId = source.Id,
+                    TargetProjectId = target.Id,
+                    Rows = plannedOutsideRows.OrderBy(row => row.SourceBomItemId)
+                })))
+                : null
+        };
+        return (preview, source, target, sourceBom);
     }
 
     public async Task<ProjectCopyResult> ExecuteAsync(
@@ -138,14 +178,13 @@ public sealed class ProjectCopyService(
         UserRole role,
         CancellationToken cancellationToken)
     {
-        var preview = await PreviewAsync(sourceProjectId, targetProjectId, options, actor, role, cancellationToken);
+        var (preview, source, target, sourceBom) = await PrepareAsync(sourceProjectId, targetProjectId, options, actor, role, cancellationToken);
         if (!preview.CanExecute) throw new PdmConflictException(string.Join("；", preview.BlockingReasons));
         if (options.CopyModels || options.CopyDrawings) await RequirePermissionAsync(actor, role, PermissionCodes.DocumentEdit, cancellationToken);
         if (options.CopyBom) await ProjectPermissionPolicy.RequireAsync(repository, targetProjectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
         if (options.CopyValidationItems) await ProjectPermissionPolicy.RequireAsync(repository, targetProjectId, actor, role, PermissionCodes.ValidationPlanEdit, cancellationToken);
+        var designQuantities = ResolveDesignQuantities(preview, options);
 
-        var source = await RequireProjectAsync(sourceProjectId, cancellationToken);
-        var target = await RequireProjectAsync(targetProjectId, cancellationToken);
         var sourceFolders = await repository.ListProjectFoldersAsync(source.Id, actor, role, cancellationToken);
         var targetFolders = (await repository.ListProjectFoldersAsync(target.Id, actor, role, cancellationToken)).ToList();
         var sourceDocuments = await repository.ListDocumentsAsync(source.Id, cancellationToken);
@@ -240,26 +279,47 @@ public sealed class ProjectCopyService(
         var copiedBomCount = 0;
         if (options.CopyBom)
         {
-            foreach (var kind in CopiedBomKinds)
+            foreach (var group in sourceBom.ToLookup(item => item.Kind))
             {
-                var sourceItems = (await repository.GetBomAsync(source.Id, kind, cancellationToken)).Where(item => item.DeletedAt is null).ToArray();
-                var copied = sourceItems.Select(item => item with
+                var copied = new List<BomItem>();
+                foreach (var item in group)
                 {
-                    Id = Guid.NewGuid(),
-                    ProjectId = target.Id,
-                    Revision = item.SourceDocumentId.HasValue && documentMap.ContainsKey(item.SourceDocumentId.Value) ? "W1" : item.Revision,
-                    SourceDocumentId = item.SourceDocumentId.HasValue ? documentMap.GetValueOrDefault(item.SourceDocumentId.Value) : null,
-                    PropertyWritebackStatus = null,
-                    ReconciliationStatus = null,
-                    ReconciliationNote = null,
-                    ReconciliationUpdatedBy = null,
-                    ReconciliationUpdatedAt = null,
-                    DeletedAt = null,
-                    DeletedBy = null,
-                    DeleteReason = null
-                }).ToArray();
-                if (copied.Length > 0) await repository.ReplaceBomAsync(target.Id, kind, copied, cancellationToken);
-                copiedBomCount += copied.Length;
+                    var quantity = item.Quantity;
+                    if (designQuantities.TryGetValue(item.Id, out var designQuantity))
+                    {
+                        if (designQuantity == 0) continue;
+                        quantity = designQuantity;
+                    }
+                    var id = Guid.NewGuid();
+                    var copiedDocumentId = item.SourceDocumentId is Guid sourceDocumentId
+                        && documentMap.TryGetValue(sourceDocumentId, out var targetDocumentId)
+                        ? targetDocumentId : (Guid?)null;
+                    copied.Add(item with
+                    {
+                        Id = id,
+                        ReleaseTrackingId = id,
+                        ProjectId = target.Id,
+                        Quantity = quantity,
+                        Revision = copiedDocumentId.HasValue ? "W1" : item.Revision,
+                        SourceDocumentId = copiedDocumentId,
+                        DisplayRevision = null,
+                        IsPublishedInBom = null,
+                        BomPublishedVersion = null,
+                        ReleaseReviewToken = null,
+                        ReleaseReviewTokens = null,
+                        ReleaseConfirmation = null,
+                        PropertyWritebackStatus = null,
+                        ReconciliationStatus = null,
+                        ReconciliationNote = null,
+                        ReconciliationUpdatedBy = null,
+                        ReconciliationUpdatedAt = null,
+                        DeletedAt = null,
+                        DeletedBy = null,
+                        DeleteReason = null
+                    });
+                }
+                if (copied.Count > 0) await repository.ReplaceBomAsync(target.Id, group.Key, copied, cancellationToken);
+                copiedBomCount += copied.Count;
             }
         }
 
@@ -291,6 +351,41 @@ public sealed class ProjectCopyService(
             $"从{source.Code}复制到{target.Code}：图档{documentMap.Count}，BOM{copiedBomCount}，验证检查项{copiedValidationCount}，项目文件{copiedProjectFiles.Count}"), cancellationToken);
         return new(source.Id, target.Id, documentMap.Count, copiedBomCount, copiedValidationCount, copiedProjectFiles.Count,
             documentBytes + copiedProjectFiles.Sum(item => item.CurrentVersion?.FileLength ?? 0));
+    }
+
+    private Task<IReadOnlyList<BomItem>[]> ReadBomKindsAsync(Guid projectId, CancellationToken cancellationToken) =>
+        Task.WhenAll(CopiedBomKinds.Select(kind => repository.GetBomItemsForUpdateAsync(projectId, kind, cancellationToken)));
+
+    private async Task<IReadOnlyList<ReleasePackage>> ReadPlannedOutsideHistoryAsync(Guid projectId, CancellationToken cancellationToken) =>
+        (await repository.ListPublishedSupplementChangesAsync([projectId], cancellationToken))
+            .Any(PlannedOutsideReleaseProjection.IsPlannedOutside)
+            ? await repository.ListReleasePackagesAsync(projectId, cancellationToken)
+            : [];
+
+    private static IReadOnlyDictionary<Guid, decimal> ResolveDesignQuantities(ProjectCopyPreview preview, ProjectCopyOptions options)
+    {
+        if (!string.Equals(preview.PlannedOutsideReviewToken, options.PlannedOutsideReviewToken, StringComparison.Ordinal))
+            throw new PdmConflictException(options.PlannedOutsideReviewToken is null
+                ? "请先预检并逐项确认计划外物料的设计用量。"
+                : "计划外物料或发布记录已变化，请重新预检并确认设计用量。");
+
+        var quantities = preview.PlannedOutsideRows.Where(row => !row.RequiresReview)
+            .ToDictionary(row => row.SourceBomItemId, row => row.DesignQuantity!.Value);
+        var pending = preview.PlannedOutsideRows.Where(row => row.RequiresReview)
+            .ToDictionary(row => row.SourceBomItemId);
+        foreach (var confirmation in options.PlannedOutsideConfirmations ?? [])
+        {
+            if (confirmation is null || !pending.Remove(confirmation.SourceBomItemId, out var row))
+                throw new PdmRuleException("只可逐项确认本次预检中待核对的计划外物料，每项只能确认一次。");
+            if (confirmation.Quantity is not decimal quantity || quantity < 0 || quantity > MaximumBomQuantity
+                || quantity != decimal.Round(quantity, 4))
+                throw new PdmRuleException($"请为物料“{row.MaterialCode}”填写有效的设计用量，最多保留4位小数，填写0表示本次不复制。");
+            U9UnitCatalog.RequireWholeQuantity(quantity, row.UnitCode, $"物料“{row.MaterialCode}”的设计用量");
+            quantities.Add(row.SourceBomItemId, quantity);
+        }
+        if (pending.Count != 0)
+            throw new PdmRuleException("请逐项确认所有待核对的计划外物料，填写0可跳过相应物料。");
+        return quantities;
     }
 
     private async Task<PdmDocument> RegisterCopyAsync(

@@ -1,8 +1,8 @@
 [CmdletBinding()]
-param([string]$InstallRoot = 'C:\UPLM\pdm')
+param([string]$InstallRoot)
 
 $ErrorActionPreference = 'Stop'
-$serviceName = 'UptonPdmApi'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -11,7 +11,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 
 $packageRoot = Split-Path -Parent $PSCommandPath
 $payload = Join-Path $packageRoot 'app'
-$installRootFull = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+$installRootFull = Resolve-UplmServerRoot $InstallRoot
 $appTarget = Join-Path $installRootFull 'app'
 foreach ($required in @($payload, (Join-Path $payload 'Pdm.Api.exe'), (Join-Path $payload 'hostfxr.dll'), (Join-Path $payload 'coreclr.dll'), $appTarget)) {
     if (-not (Test-Path -LiteralPath $required)) { throw "修复包或服务器文件不完整：$required" }
@@ -20,7 +20,10 @@ foreach ($required in @($payload, (Join-Path $payload 'Pdm.Api.exe'), (Join-Path
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backup = Join-Path $installRootFull "backup\api-runtime-repair-$stamp"
 New-Item -ItemType Directory -Path $backup -Force | Out-Null
-$service = Get-Service -Name $serviceName -ErrorAction Stop
+$service = Find-UplmService Api
+if (-not $service) { throw '未找到已安装的 UPLM API 服务。' }
+$serviceName = $service.Name
+Assert-UplmApiServiceDirectory $serviceName $appTarget
 if ($service.Status -ne 'Stopped') {
     Stop-Service -Name $serviceName -Force
     $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))

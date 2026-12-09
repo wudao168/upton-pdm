@@ -2,6 +2,12 @@ using System.Text.Json.Serialization;
 
 namespace Upton.Pdm.Domain;
 
+public sealed record DirectProjectStaffing(string? PrimaryManager, IReadOnlyList<string> CollaborativeManagers,
+    IReadOnlyList<string> DesignLeads)
+{
+    public static DirectProjectStaffing Empty { get; } = new(null, [], []);
+}
+
 public sealed record Project(
     Guid Id,
     string Code,
@@ -65,6 +71,9 @@ public sealed record Project(
     public string? DesignLead { get; init; }
 
     public IReadOnlyList<string> DesignLeads { get; init; } = [];
+
+    [JsonIgnore]
+    public DirectProjectStaffing? DirectStaffing { get; init; }
 
     public IReadOnlyList<string> Designers { get; init; } = [];
 
@@ -177,6 +186,15 @@ public sealed record PdmSystemSettings(string VaultRoot, string ReleaseRoot)
 {
     public bool BrowserCadArchiveEnabled { get; init; } = true;
 
+    public static IReadOnlyDictionary<string, string> OtherReleaseReasonDefaults { get; } =
+        new Dictionary<string, string>
+        {
+            ["其他 / custom-repair-replacement"] = "维修更换",
+            ["其他 / custom-loss-reorder"] = "丢失补订",
+            ["其他 / custom-scrap-remake"] = "报废补制",
+            ["其他"] = "其他"
+        };
+
     public static IReadOnlyList<string> DefaultReleaseChangeReasonTypes { get; } =
         [
             "正式补充",
@@ -184,7 +202,7 @@ public sealed record PdmSystemSettings(string VaultRoot, string ReleaseRoot)
             "图纸问题 / 图纸漏下", "图纸问题 / 图纸错误",
             "设计问题 / 设计变更", "设计问题 / 设计错误",
             "客户原因 / 客户需求变更", "客户原因 / 客户信息输入错误", "客户原因 / 客户未及时确认", "客户原因 / 客户未及时提供产品",
-            "其他"
+            ..OtherReleaseReasonDefaults.Keys
         ];
 
     public int CheckoutHeartbeatSeconds { get; init; } = 60;
@@ -238,6 +256,8 @@ public sealed record PdmSystemSettings(string VaultRoot, string ReleaseRoot)
     public IReadOnlyList<string> ReleaseChangeReasonTypes { get; init; } = DefaultReleaseChangeReasonTypes;
 
     public IReadOnlyDictionary<string, string> ReleaseChangeReasonLabels { get; init; } = new Dictionary<string, string>();
+
+    public IReadOnlyList<string> ReleaseAssessmentReasonTypes { get; init; } = [];
 
     public ProgramTemplateOptionCatalog ProgramTemplateOptions { get; init; } = ProgramTemplateOptionCatalog.Empty;
 
@@ -701,6 +721,8 @@ public sealed record BomItem(
     public string? ImpactStage { get; init; }
 
     public string? InventoryReplacementMaterialCode { get; init; }
+    public string? InventoryReplacementOriginalMaterialCode { get; init; }
+    public IReadOnlyList<string>? InventoryReplacementOriginalMaterialCodes { get; init; }
 
     public Guid? SourceDocumentId { get; init; }
 
@@ -985,6 +1007,9 @@ public sealed record ReleasePackage(
 
     public IReadOnlyList<ReleaseChangeReasonSelection> ChangeReasonSelections { get; init; } = [];
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludedInAssessment { get; init; }
+
     public bool FormalSupplementPolicySnapshotted { get; init; }
 
     public int? FormalSupplementMaximumCount { get; init; }
@@ -1016,4 +1041,10 @@ public sealed record AuditEntry(
     string Action,
     string EntityType,
     string EntityId,
-    string Detail);
+    string Detail)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? RelatedProjectNoteId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid? ProjectScopeId { get; init; }
+}

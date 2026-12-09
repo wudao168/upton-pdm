@@ -240,6 +240,31 @@ describe('ReleaseCenter', () => {
     electricalBomSnapshot: scope === 'ElectricalSupplement' ? items : [],
   })
   const frozenProps = { username: 'reviewer', pending: false, progress: 0, error: '', canManage: true, canDecide: false }
+  it('草稿各操作使用单独授权，撤销编辑后关闭编辑表单', async () => {
+    const releasePackage = frozenPackage([frozenItem('draft-item')], 'StandardFormal')
+    const wrapper = mount(ReleaseCenter, { props: {
+      ...frozenProps, releasePackage, canManageAction: action => action === 'submit',
+    } })
+    const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)
+    expect(button('编辑草稿')).toBeUndefined()
+    expect(button('删除草稿')).toBeUndefined()
+    await button('提交审批')!.trigger('click')
+    expect(wrapper.emitted('submit')).toEqual([[releasePackage.id]])
+
+    await wrapper.setProps({ canManageAction: action => action === 'edit' })
+    expect(button('提交审批')).toBeUndefined()
+    await button('编辑草稿')!.trigger('click')
+    expect(wrapper.find('.pdm-release-create-form').exists()).toBe(true)
+    await wrapper.setProps({ canManageAction: () => false })
+    expect(wrapper.find('.pdm-release-create-form').exists()).toBe(false)
+
+    await wrapper.setProps({ releasePackage: { ...releasePackage, state: '审批中' } })
+    expect(button('撤回审批')).toBeUndefined()
+    await wrapper.setProps({ canManageAction: action => action === 'withdraw' })
+    await button('撤回审批')!.trigger('click')
+    expect(wrapper.emitted('withdraw')).toEqual([[releasePackage.id]])
+    wrapper.unmount()
+  })
   it('联合发布只在图档页审核，发布页保留入口而不重复通过', async () => {
     const release: ReleasePackageSummary = {...frozenPackage([],'NonStandardSupplement'),state:'工艺审核',steps:[{id:'main',stage:'主设审核',assignee:'reviewer',status:'current',detail:''}],drawingReview:{revision:1,items:[]}}
     const wrapper=mount(ReleaseCenter,{props:{...frozenProps,canDecide:true,releasePackage:release}})
@@ -585,12 +610,28 @@ describe('ReleaseCenter', () => {
     })
 
     expect(wrapper.text()).toContain('已发布 1/2 次')
+    const plannedOutsideGroup = wrapper.findAll('.release-change-reason-group')
+      .find(group => group.get('strong').text() === '计划外')!
+    expect(plannedOutsideGroup.text()).toContain('维修更换')
+    expect(wrapper.get('.release-change-reason-picker').text()).toContain('丢失补订')
+    expect(wrapper.get('.release-change-reason-picker').text()).toContain('报废补制')
+    expect(wrapper.get('.release-change-reason-picker').text()).not.toContain('临时增购')
+    expect(wrapper.get('.release-change-reason-picker').text()).not.toContain('非项目直接费用')
+    const repair = wrapper.get('input[aria-label="变更原因 其他 / custom-repair-replacement"]')
+    await repair.setValue(true)
+    expect(wrapper.get('input[aria-label="变更原因 其他 / custom-loss-reorder"]').attributes()).toHaveProperty('disabled')
+    expect(wrapper.get('input[aria-label="变更原因 正式补充"]').attributes()).toHaveProperty('disabled')
+    expect(repair.attributes()).not.toHaveProperty('disabled')
+    expect(wrapper.find('input[aria-label="其他具体原因"]').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    expect((wrapper.emitted('create')?.[0]?.[0] as CreateReleasePackageInput).changeReason).toBe('其他 / custom-repair-replacement')
+    await repair.setValue(false)
     await wrapper.get('input[aria-label="变更原因 其他"]').setValue(true)
     expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes()).toHaveProperty('disabled')
     await wrapper.get('input[aria-label="其他具体原因"]').setValue('现场临时调整')
     expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes()).not.toHaveProperty('disabled')
     await wrapper.get('form').trigger('submit')
-    expect((wrapper.emitted('create')?.[0]?.[0] as CreateReleasePackageInput).changeReason).toBe('其他 / 现场临时调整')
+    expect((wrapper.emitted('create')?.[1]?.[0] as CreateReleasePackageInput).changeReason).toBe('其他 / 现场临时调整')
   })
 
   it('limits release types per BOM and submits the selected frozen package', async () => {

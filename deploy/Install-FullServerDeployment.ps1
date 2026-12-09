@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$LanBaseUrl,
-    [string]$InstallRoot = 'C:\UPLM\pdm'
+    [string]$InstallRoot = 'C:\UPLM\plm',
+    [switch]$UsePreparedEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,37 +23,112 @@ $appSource = Join-Path $serverRoot 'app'
 $mysqlZip = Join-Path $serverRoot 'mysql-8.4.11-winx64.zip'
 $vcRedist = Join-Path $serverRoot 'vc_redist.x64.exe'
 $clientRoot = Join-Path $packageRoot 'Client'
-foreach ($required in @($manifestPath, (Join-Path $appSource 'Pdm.Api.exe'), (Join-Path $appSource 'Pdm.Api.dll'), $mysqlZip, $vcRedist, (Join-Path $clientRoot 'Install-UPLMClient.ps1'), (Join-Path $clientRoot 'Uninstall-UPLMClient.ps1'))) {
+$requiredFiles = @($manifestPath, (Join-Path $appSource 'Pdm.Api.exe'), (Join-Path $appSource 'Pdm.Api.dll'), (Join-Path $clientRoot 'Install-UPLMClient.ps1'), (Join-Path $clientRoot 'Uninstall-UPLMClient.ps1'))
+if (-not $UsePreparedEnvironment) { $requiredFiles += @($mysqlZip, $vcRedist) }
+foreach ($required in $requiredFiles) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "部署包不完整：$required" }
 }
-if (Get-Service -Name 'UptonPdmApi' -ErrorAction SilentlyContinue) { throw '已检测到 UptonPdmApi 服务；新服务器首装包不会覆盖已有部署。' }
-if (Get-Service -Name 'UptonPdmMySQL' -ErrorAction SilentlyContinue) { throw '已检测到 UptonPdmMySQL 服务；请先完成旧部署迁移或清理。' }
+if (Get-Service -Name 'UptonPlmApi', 'UptonPdmApi' -ErrorAction SilentlyContinue) { throw '已检测到 UPLM API 服务。请按现有环境的迁移或升级流程处理。' }
 $installRootFull = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
 if (Test-Path -LiteralPath (Join-Path $installRootFull 'app\Pdm.Api.exe')) { throw "目标目录已经包含 UPLM 应用：$installRootFull" }
 
-foreach ($port in @(3308, 5080, 5173)) {
+$occupiedPorts = @(5080, 5173)
+if (-not $UsePreparedEnvironment) {
+    if (Get-Service -Name 'UptonPlmMySQL', 'UptonPdmMySQL' -ErrorAction SilentlyContinue) { throw '已检测到 UPLM MySQL 服务。请先核对预装环境或迁移流程。' }
+    $occupiedPorts += 3308
+}
+foreach ($port in $occupiedPorts) {
     if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1) { throw "端口 $port 已被占用，首装已停止。" }
 }
-
-$vcProcess = Start-Process -FilePath $vcRedist -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
-if ($vcProcess.ExitCode -notin @(0, 1638, 3010)) { throw "VC++ x64 运行库安装失败，退出码：$($vcProcess.ExitCode)" }
-$rebootRequired = $vcProcess.ExitCode -eq 3010
 
 $runtimeRoot = Join-Path $installRootFull 'runtime'
 $mysqlHome = Join-Path $runtimeRoot 'mysql-8.4.11-winx64'
 $localRoot = Join-Path $installRootFull 'local'
 $secretsRoot = Join-Path $localRoot 'secrets'
+$secretPath = Join-Path $secretsRoot 'plm-secrets.json'
+$rootClient = Join-Path $secretsRoot 'mysql-root-client.ini'
+$myIni = Join-Path $localRoot 'mysql\my.ini'
+$mysqlData = Join-Path $localRoot 'mysql\data'
+$mysqld = Join-Path $mysqlHome 'bin\mysqld.exe'
+$mysql = Join-Path $mysqlHome 'bin\mysql.exe'
 $appTarget = Join-Path $installRootFull 'app'
 $dataProtectionRoot = Join-Path $installRootFull 'secrets\data-protection-keys'
+$rebootRequired = $false
+
+if ($UsePreparedEnvironment) {
+    $environmentStatusPath = Join-Path $localRoot 'environment-status.json'
+    foreach ($required in @($environmentStatusPath, $mysqld, $mysql, $myIni, $rootClient)) {
+        if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "预装环境文件缺失：$required" }
+    }
+    if ((Test-Path -LiteralPath $secretPath) -or (Test-Path -LiteralPath (Join-Path $secretsRoot 'pdm-secrets.json'))) {
+        throw '目标目录已有业务凭据。请先核对是否为已有部署或上一次首装未完成。'
+    }
+
+    $environmentStatus = Get-Content -LiteralPath $environmentStatusPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($environmentStatus.format -eq 'upton-pdm-server-environment-v1' -or (Get-Service -Name 'UptonPdmMySQL' -ErrorAction SilentlyContinue)) {
+        throw '检测到旧 PDM 预装环境。请保留原服务和数据，按迁移流程处理后再部署。'
+    }
+    if ($environmentStatus.format -ne 'upton-plm-server-environment-v1' -or $environmentStatus.mysqlVersion -ne '8.4.11' -or
+        $environmentStatus.mysqlService -ne 'UptonPlmMySQL' -or $environmentStatus.mysqlHost -ne '127.0.0.1' -or $environmentStatus.mysqlPort -ne 3308) {
+        throw '预装环境收据与本次首装所需的 MySQL 配置不一致。'
+    }
+
+    $mysqlService = Get-CimInstance Win32_Service -Filter "Name = 'UptonPlmMySQL'"
+    $binaryPath = [regex]::Escape($mysqld)
+    $configPath = [regex]::Escape($myIni)
+    $expectedCommand = '^(?:"{0}"|{0})\s+(?:"--defaults-file={1}"|--defaults-file=(?:"{1}"|{1}))\s+"?UptonPlmMySQL"?\s*$' -f $binaryPath, $configPath
+    if ($mysqlService.State -ne 'Running' -or $mysqlService.PathName -notmatch $expectedCommand) {
+        throw '预装的 UptonPlmMySQL 未运行，或服务使用了其他程序与配置路径。'
+    }
+    $mysqlListeners = @(Get-NetTCPConnection -State Listen -LocalPort 3308 -ErrorAction SilentlyContinue)
+    if ($mysqlListeners.Count -ne 1 -or $mysqlListeners[0].LocalAddress -ne '127.0.0.1') {
+        throw '预装 MySQL 必须由本次核对的服务独占监听 127.0.0.1:3308。'
+    }
+    $listenerPid = $mysqlListeners[0].OwningProcess
+    if ($listenerPid -ne $mysqlService.ProcessId) {
+        # The Windows service monitor can start another mysqld process to own the socket.
+        $mysqlProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $listenerPid"
+        if ($mysqlProcess.ParentProcessId -ne $mysqlService.ProcessId -or $mysqlProcess.ExecutablePath -ne $mysqld) {
+            throw '预装 MySQL 的监听进程不属于本次核对的服务。'
+        }
+    }
+
+    $rootClientLines = @(Get-Content -LiteralPath $rootClient -Encoding UTF8)
+    $expectedOptions = @('[client]', 'user=root', 'host=127.0.0.1', 'port=3308', 'protocol=TCP')
+    if ($rootClientLines.Count -ne 6 -or ($rootClientLines[0, 1, 3, 4, 5] -join "`n") -cne ($expectedOptions -join "`n") -or
+        $rootClientLines[2] -cnotmatch '^password="(MysqlRoot![A-Za-z0-9_-]{24,})"$') {
+        throw '预装 MySQL 管理凭据格式不匹配，请先运行环境核验。'
+    }
+    $mysqlRootPassword = $Matches[1]
+    $verifySql = @'
+SELECT @@version, @@port, @@bind_address, @@datadir,
+       EXISTS(SELECT 1 FROM information_schema.schemata WHERE LOWER(schema_name) IN ('plm', 'pdm')),
+       EXISTS(SELECT 1 FROM mysql.user WHERE LOWER(user) IN ('plm_app', 'pdm_app'));
+'@
+    $databaseFacts = & $mysql "--defaults-file=$rootClient" --no-login-paths --connect-timeout=5 --ssl-mode=REQUIRED --batch --unbuffered --raw --skip-column-names "--execute=$verifySql"
+    if ($LASTEXITCODE -ne 0 -or @($databaseFacts).Count -ne 1) { throw '无法使用预装凭据登录 MySQL 并核对环境。' }
+    $facts = $databaseFacts -split "`t"
+    if ($facts.Count -ne 6 -or $facts[0] -ne '8.4.11' -or $facts[1] -ne '3308' -or $facts[2] -ne '127.0.0.1' -or
+        $facts[3].Replace('/', '\').TrimEnd('\') -ne $mysqlData) {
+        throw '预装 MySQL 的实际版本、监听配置或数据目录与预期不一致。'
+    }
+    if ($facts[4] -ne '0' -or $facts[5] -ne '0') { throw '预装实例已存在业务数据库或账号，首装已停止。' }
+}
+else {
+    $vcProcess = Start-Process -FilePath $vcRedist -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
+    if ($vcProcess.ExitCode -notin @(0, 1638, 3010)) { throw "VC++ x64 运行库安装失败，退出码：$($vcProcess.ExitCode)" }
+    $rebootRequired = $vcProcess.ExitCode -eq 3010
+}
+
 foreach ($directory in @($installRootFull, $runtimeRoot, $localRoot, $secretsRoot, $dataProtectionRoot, $appTarget,
-    (Join-Path $localRoot 'mysql\data'), (Join-Path $localRoot 'mysql\logs'), (Join-Path $localRoot 'mysql\tmp'),
+    $mysqlData, (Join-Path $localRoot 'mysql\logs'), (Join-Path $localRoot 'mysql\tmp'),
     (Join-Path $localRoot 'vault'), (Join-Path $localRoot 'release'), (Join-Path $localRoot 'uploads'), (Join-Path $localRoot 'program-templates'))) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
 }
-if (-not (Test-Path -LiteralPath (Join-Path $mysqlHome 'bin\mysqld.exe') -PathType Leaf)) { Expand-Archive -LiteralPath $mysqlZip -DestinationPath $runtimeRoot -Force }
-$mysqld = Join-Path $mysqlHome 'bin\mysqld.exe'
-$mysql = Join-Path $mysqlHome 'bin\mysql.exe'
-if (-not (Test-Path -LiteralPath $mysqld -PathType Leaf)) { throw 'MySQL 解压后缺少 mysqld.exe。' }
+if (-not $UsePreparedEnvironment) {
+    if (-not (Test-Path -LiteralPath $mysqld -PathType Leaf)) { Expand-Archive -LiteralPath $mysqlZip -DestinationPath $runtimeRoot -Force }
+    if (-not (Test-Path -LiteralPath $mysqld -PathType Leaf)) { throw 'MySQL 解压后缺少 mysqld.exe。' }
+}
 
 function New-RandomText([int]$byteCount) {
     $bytes = New-Object byte[] $byteCount
@@ -60,34 +136,39 @@ function New-RandomText([int]$byteCount) {
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
     [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
 }
+if (-not $UsePreparedEnvironment) { $mysqlRootPassword = 'MysqlRoot!' + (New-RandomText 24) }
 $secrets = [ordered]@{
-    mysqlRootPassword = 'MysqlRoot!' + (New-RandomText 24); databasePassword = 'PdmDb!' + (New-RandomText 24)
-    bootstrapAdminUsername = 'admin'; bootstrapAdminPassword = 'PdmAdmin!' + (New-RandomText 24)
+    mysqlRootPassword = $mysqlRootPassword; databasePassword = 'PlmDb!' + (New-RandomText 24)
+    bootstrapAdminUsername = 'admin'; bootstrapAdminPassword = 'PlmAdmin!' + (New-RandomText 24)
     jwtSigningKey = New-RandomText 48; createdAt = [DateTimeOffset]::Now.ToString('O')
 }
-$secretPath = Join-Path $secretsRoot 'pdm-secrets.json'
 $secrets | ConvertTo-Json | Set-Content -LiteralPath $secretPath -Encoding UTF8
-& icacls.exe $secretPath /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' | Out-Null
+& icacls.exe $secretPath /inheritance:r /grant:r '*S-1-5-32-544:(F)' '*S-1-5-18:(F)' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw '无法保护服务器密钥文件。' }
-$rootClient = Join-Path $secretsRoot 'mysql-root-client.ini'
-[IO.File]::WriteAllLines($rootClient, @('[client]', 'user=root', "password=$($secrets.mysqlRootPassword)", 'host=127.0.0.1', 'port=3308', 'protocol=TCP'), [Text.UTF8Encoding]::new($false))
-& icacls.exe $rootClient /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw '无法保护 MySQL 管理凭据。' }
 
-$myIni = Join-Path $localRoot 'mysql\my.ini'
-[IO.File]::WriteAllLines($myIni, @('[mysqld]', "basedir=$($mysqlHome.Replace('\','/'))", "datadir=$((Join-Path $localRoot 'mysql\data').Replace('\','/'))", "tmpdir=$((Join-Path $localRoot 'mysql\tmp').Replace('\','/'))", 'port=3308', 'bind-address=127.0.0.1', 'mysqlx=0', 'character-set-server=utf8mb4', 'collation-server=utf8mb4_0900_ai_ci', 'skip-log-bin', "log-error=$((Join-Path $localRoot 'mysql\logs\mysql-error.log').Replace('\','/'))", 'pid-file=upton-pdm-mysql.pid'), [Text.UTF8Encoding]::new($false))
-if (-not (Test-Path -LiteralPath (Join-Path $localRoot 'mysql\data\auto.cnf') -PathType Leaf)) {
-    & $mysqld "--defaults-file=$myIni" --initialize-insecure --console
-    if ($LASTEXITCODE -ne 0) { throw 'MySQL 初始化失败。' }
+$databaseSetupSql = @('CREATE DATABASE plm CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;', "CREATE USER 'plm_app'@'127.0.0.1' IDENTIFIED BY '$($secrets.databasePassword)';", "GRANT ALL PRIVILEGES ON plm.* TO 'plm_app'@'127.0.0.1';", 'FLUSH PRIVILEGES;')
+if ($UsePreparedEnvironment) {
+    $databaseSetupSql | & $mysql "--defaults-file=$rootClient" --no-login-paths --connect-timeout=5 --ssl-mode=REQUIRED
 }
-& $mysqld --install UptonPdmMySQL "--defaults-file=$myIni"
-if ($LASTEXITCODE -ne 0) { throw 'MySQL 服务注册失败。' }
-& sc.exe config UptonPdmMySQL start= auto | Out-Null
-& sc.exe failure UptonPdmMySQL reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
-Start-Service UptonPdmMySQL
-for ($index = 0; $index -lt 60; $index++) { if (Test-NetConnection 127.0.0.1 -Port 3308 -InformationLevel Quiet) { break }; Start-Sleep -Seconds 1 }
-if (-not (Test-NetConnection 127.0.0.1 -Port 3308 -InformationLevel Quiet)) { throw 'MySQL 未能在端口 3308 启动。' }
-@("ALTER USER 'root'@'localhost' IDENTIFIED BY '$($secrets.mysqlRootPassword)';", 'CREATE DATABASE pdm CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;', "CREATE USER 'pdm_app'@'127.0.0.1' IDENTIFIED BY '$($secrets.databasePassword)';", "GRANT ALL PRIVILEGES ON pdm.* TO 'pdm_app'@'127.0.0.1';", 'FLUSH PRIVILEGES;') | & $mysql --protocol=TCP --host=127.0.0.1 --port=3308 --user=root
+else {
+    [IO.File]::WriteAllLines($rootClient, @('[client]', 'user=root', "password=$($secrets.mysqlRootPassword)", 'host=127.0.0.1', 'port=3308', 'protocol=TCP'), [Text.UTF8Encoding]::new($false))
+    & icacls.exe $rootClient /inheritance:r /grant:r '*S-1-5-32-544:(F)' '*S-1-5-18:(F)' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '无法保护 MySQL 管理凭据。' }
+
+    [IO.File]::WriteAllLines($myIni, @('[mysqld]', "basedir=$($mysqlHome.Replace('\','/'))", "datadir=$($mysqlData.Replace('\','/'))", "tmpdir=$((Join-Path $localRoot 'mysql\tmp').Replace('\','/'))", 'port=3308', 'bind-address=127.0.0.1', 'mysqlx=0', 'character-set-server=utf8mb4', 'collation-server=utf8mb4_0900_ai_ci', 'skip-log-bin', "log-error=$((Join-Path $localRoot 'mysql\logs\mysql-error.log').Replace('\','/'))", 'pid-file=upton-plm-mysql.pid'), [Text.UTF8Encoding]::new($false))
+    if (-not (Test-Path -LiteralPath (Join-Path $mysqlData 'auto.cnf') -PathType Leaf)) {
+        & $mysqld "--defaults-file=$myIni" --initialize-insecure --console
+        if ($LASTEXITCODE -ne 0) { throw 'MySQL 初始化失败。' }
+    }
+    & $mysqld --install UptonPlmMySQL "--defaults-file=$myIni"
+    if ($LASTEXITCODE -ne 0) { throw 'MySQL 服务注册失败。' }
+    & sc.exe config UptonPlmMySQL start= auto | Out-Null
+    & sc.exe failure UptonPlmMySQL reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+    Start-Service UptonPlmMySQL
+    for ($index = 0; $index -lt 60; $index++) { if (Test-NetConnection 127.0.0.1 -Port 3308 -InformationLevel Quiet) { break }; Start-Sleep -Seconds 1 }
+    if (-not (Test-NetConnection 127.0.0.1 -Port 3308 -InformationLevel Quiet)) { throw 'MySQL 未能在端口 3308 启动。' }
+    (@("ALTER USER 'root'@'localhost' IDENTIFIED BY '$($secrets.mysqlRootPassword)';") + $databaseSetupSql) | & $mysql --protocol=TCP --host=127.0.0.1 --port=3308 --user=root
+}
 if ($LASTEXITCODE -ne 0) { throw 'MySQL 应用账号初始化失败。' }
 
 Copy-Item -Path (Join-Path $appSource '*') -Destination $appTarget -Recurse -Force
@@ -107,21 +188,21 @@ $bootstrap.UiBaseUrl = "$LanBaseUrl/"
 [IO.File]::WriteAllText($bootstrapPath, ($bootstrap | ConvertTo-Json -Depth 8), $utf8)
 
 $apiBin = '"{0}"' -f (Join-Path $appTarget 'Pdm.Api.exe')
-New-Service -Name UptonPdmApi -BinaryPathName $apiBin -DisplayName 'UPLM API' -Description 'UPLM API on ports 5080 and 5173' -StartupType Automatic | Out-Null
-& sc.exe config UptonPdmApi depend= UptonPdmMySQL | Out-Null
-& sc.exe failure UptonPdmApi reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
-$apiRegistry = 'HKLM:\SYSTEM\CurrentControlSet\Services\UptonPdmApi'
-$apiEnvironment = @('ASPNETCORE_ENVIRONMENT=Production', "PDM_DB_PASSWORD=$($secrets.databasePassword)", "PDM_JWT_SIGNING_KEY=$($secrets.jwtSigningKey)", "PDM_BOOTSTRAP_ADMIN_PASSWORD=$($secrets.bootstrapAdminPassword)", "Pdm__Storage__UploadTempRoot=$(Join-Path $localRoot 'uploads')", "Pdm__Storage__ProgramTemplateRoot=$(Join-Path $localRoot 'program-templates')")
+New-Service -Name UptonPlmApi -BinaryPathName $apiBin -DisplayName 'UPLM API' -Description 'UPLM API on ports 5080 and 5173' -StartupType Automatic | Out-Null
+& sc.exe config UptonPlmApi depend= UptonPlmMySQL | Out-Null
+& sc.exe failure UptonPlmApi reset= 86400 actions= restart/5000/restart/15000/restart/30000 | Out-Null
+$apiRegistry = 'HKLM:\SYSTEM\CurrentControlSet\Services\UptonPlmApi'
+$apiEnvironment = @('ASPNETCORE_ENVIRONMENT=Production', "PLM_DB_PASSWORD=$($secrets.databasePassword)", "PLM_JWT_SIGNING_KEY=$($secrets.jwtSigningKey)", "PLM_BOOTSTRAP_ADMIN_PASSWORD=$($secrets.bootstrapAdminPassword)", "Plm__Storage__UploadTempRoot=$(Join-Path $localRoot 'uploads')", "Plm__Storage__ProgramTemplateRoot=$(Join-Path $localRoot 'program-templates')")
 New-ItemProperty -LiteralPath $apiRegistry -Name Environment -PropertyType MultiString -Value $apiEnvironment -Force | Out-Null
-Start-Service UptonPdmApi
+Start-Service UptonPlmApi
 for ($index = 0; $index -lt 90; $index++) { try { $health = Invoke-RestMethod 'http://127.0.0.1:5080/health' -TimeoutSec 3; if ($health.status -eq 'ok' -and $health.database -eq 'MySql') { break } } catch { }; Start-Sleep -Seconds 1 }
 if ($null -eq $health -or $health.status -ne 'ok') { throw 'UPLM API 健康检查失败。' }
-Set-ItemProperty -LiteralPath $apiRegistry -Name Environment -Value ($apiEnvironment | Where-Object { $_ -notlike 'PDM_BOOTSTRAP_ADMIN_PASSWORD=*' })
+Set-ItemProperty -LiteralPath $apiRegistry -Name Environment -Value ($apiEnvironment | Where-Object { $_ -notlike 'PLM_BOOTSTRAP_ADMIN_PASSWORD=*' })
 Get-NetFirewallRule -DisplayName 'UPLM LAN UI (5173)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName 'UPLM LAN UI (5173)' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 5173 -RemoteAddress LocalSubnet -Profile Domain,Private | Out-Null
 $onlineBootstrap = Invoke-RestMethod 'http://127.0.0.1:5173/client-bootstrap.json' -TimeoutSec 5
 if ($onlineBootstrap.ConfigurationVersion -ne $manifest.version -or $onlineBootstrap.Desktop.Version -ne $manifest.desktopVersion -or $onlineBootstrap.SolidWorksAddin.Version -ne $manifest.solidWorksAddinVersion) { throw '在线客户端升级配置与部署包版本不一致。' }
-$status = [ordered]@{ installedAt = [DateTimeOffset]::Now.ToString('O'); version = $manifest.version; lanBaseUrl = $LanBaseUrl; mysqlService = 'UptonPdmMySQL'; apiService = 'UptonPdmApi'; health = $health.status; bootstrapAdminSecret = $secretPath; clientTools = $clientRoot; rebootRequired = $rebootRequired }
+$status = [ordered]@{ installedAt = [DateTimeOffset]::Now.ToString('O'); version = $manifest.version; lanBaseUrl = $LanBaseUrl; mysqlService = 'UptonPlmMySQL'; apiService = 'UptonPlmApi'; health = $health.status; bootstrapAdminSecret = $secretPath; clientTools = $clientRoot; rebootRequired = $rebootRequired }
 $status | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $localRoot 'installation-status.json') -Encoding UTF8
 Write-Host "UPLM Windows Server 2019 首装完成：$($manifest.version)" -ForegroundColor Green
 Write-Host "客户端工具目录：$clientRoot"

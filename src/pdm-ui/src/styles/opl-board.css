@@ -13,7 +13,7 @@
   :root body .opl-board-column__header h3 { font-size:13px !important; font-weight:600 !important; margin:0 !important; color:var(--pdm-text) !important; }
   :root body .opl-board-count { font-size:12px !important; color:var(--pdm-muted) !important; font-variant-numeric:tabular-nums !important; }
   :root body .opl-board-column__cards { display:flex !important;flex-direction:column !important;gap:7px !important;overflow-y:auto !important;min-height:160px !important;flex:1 !important;padding:1px 1px 8px !important; }
-  :root body .opl-board-card { display:flex !important;flex-direction:column !important;flex-shrink:0 !important;position:relative !important;padding:12px !important;border:0 !important;border-radius:12px !important;background:var(--pdm-surface) !important;box-shadow:0 1px 2px var(--pdm-shadow) !important;min-width:0 !important;transition:box-shadow 160ms,border-color 160ms,opacity 160ms !important; }
+  :root body .opl-board-card { display:var(--pdm-board-card-display,flex) !important;flex-direction:column !important;flex-shrink:0 !important;position:relative !important;padding:12px !important;border:0 !important;border-radius:12px !important;background:var(--pdm-surface) !important;box-shadow:0 1px 2px var(--pdm-shadow) !important;min-width:0 !important;transition:box-shadow 160ms,border-color 160ms,opacity 160ms !important; }
   :root body .opl-board-card[draggable="true"] { cursor:grab !important; }
   :root body .opl-board-card:hover { box-shadow:0 4px 12px var(--pdm-shadow-strong) !important;border-color:var(--pdm-border) !important; }
   :root body .opl-board-card.is-dragging { opacity:.35 !important; }

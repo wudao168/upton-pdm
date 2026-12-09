@@ -8,6 +8,7 @@ import SearchField from './SearchField.vue'
 import { releaseEarlyCredits, releaseMaterialKey, releaseUnitCode } from '../releaseEarlyCredits'
 import { u9UnitName } from '../u9Units'
 import { matchesUserSearch } from '../userSearch'
+import { isPlannedOutsideReason, otherReleaseReasonOptions, releaseReasonCategoryLabel } from '../releaseChangeReasons'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, export: projectExport } = useProjectCenterAccess()
 import NameplateContentPanel from './NameplateContentPanel.vue'
@@ -26,7 +27,7 @@ import { computed, ref, useId, watch } from 'vue'
 import { addReleaseItemComment, downloadGeneratedFile, getBomInstances, getProjectExportMetadata, listApprovalTransferCandidates, listReleaseItemComments, readProjectPlan } from '../api'
 import { createProductionBomWorkbook } from '../productionBomWorkbook'
 import { canRetryReleasePreview, requiresReleasePreview, releasePreviewNeedsAttention, releasePreviewStateLabel } from '../releasePreviewState'
-import type { ApprovalTransferCandidate, BomItem, CreateReleasePackageInput, DrawingDeliveryOverride, DrawingPriority, DrawingReviewCandidate, DrawingReviewPackage, FormalSupplementPolicies, ProjectPlan, ReleaseItemComment, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
+import type { ApprovalTransferCandidate, BomItem, CreateReleasePackageInput, DrawingDeliveryOverride, DrawingPriority, DrawingReviewCandidate, DrawingReviewPackage, FormalSupplementPolicies, ProjectPlan, ReleaseItemComment, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
 import { useUserDisplayName } from '../userDisplay'
 import type { DocumentNode } from '../types'
 
@@ -40,11 +41,14 @@ const props = withDefaults(defineProps<{
   token?: string
   standardItems?: BomItem[]
   releaseItems?: BomItem[]
+  initialBomItemIds?: string[]
+  hasSourceDataIssues?: boolean
   username: string
   pending: boolean
   progress: number
   error: string
   canManage: boolean
+  canManageAction?: (action: ReleasePackageAction) => boolean
   canDecide: boolean
   canEmergencyDecide?: boolean
   allowedScopes?: Array<Exclude<ReleaseScope, 'LegacyCombined'>>
@@ -122,7 +126,7 @@ const defaultChangeReasonGroups = [
   { category: '图纸问题', reasons: ['图纸漏下', '图纸错误'].map(reason => ({ label: reason, value: `图纸问题 / ${reason}` })) },
   { category: '设计问题', reasons: ['设计变更', '设计错误'].map(reason => ({ label: reason, value: `设计问题 / ${reason}` })) },
   { category: '客户原因', reasons: ['客户需求变更', '客户信息输入错误', '客户未及时确认', '客户未及时提供产品'].map(reason => ({ label: reason, value: `客户原因 / ${reason}` })) },
-  { category: '其他', reasons: [{ label: '其他', value: '其他' }] },
+  { category: '其他', reasons: otherReleaseReasonOptions },
 ]
 const changeReasonGroups = computed(() => defaultChangeReasonGroups.map(group => ({ ...group,
   reasons: props.changeReasonTypes == null ? group.reasons : props.changeReasonTypes.filter(key => key === group.category || key.startsWith(group.category + ' / ')).map(value => ({ value, label: props.changeReasonLabels?.[value] || group.reasons.find(item => item.value === value)?.label || value.split(' / ').slice(1).join(' / ') })),
@@ -191,6 +195,9 @@ const selectedSupplementKeys = ref<string[]>([])
 const relatedOplIssueIds = ref<string[]>([])
 const longLeadRequestedQuantities = ref<Record<string, number>>({})
 const editingDraft = ref(false)
+const canManageReleaseAction = (action: ReleasePackageAction) => props.canManage && projectWritable.value && (props.canManageAction?.(action) ?? true)
+const canShowReleaseForm = computed(() => props.releasePackage
+  ? editingDraft.value && canManageReleaseAction('edit') : canManageReleaseAction('create'))
 const comment = ref('')
 const approvalCommentError = ref('')
 const businessNote = ref<string>()
@@ -271,8 +278,27 @@ const formalSupplementAvailability = computed(() => {
 })
 const changeReasonText = computed(() => selectedChangeReasons.value.map(reason =>
   reason === '其他' ? `其他 / ${otherChangeReason.value.trim()}` : reason).join('；'))
-const changeReasonSummary = computed(() => selectedChangeReasons.value.map(reason =>
-  reason === '其他' ? `其他 / ${otherChangeReason.value.trim() || '请填写具体原因'}` : props.changeReasonLabels?.[reason] ? (reason.includes(' / ') ? reason.split(' / ')[0] + ' / ' : '') + props.changeReasonLabels[reason] : reason).join('；'))
+const changeReasonSummary = computed(() => selectedChangeReasons.value.map(reason => {
+  if (reason === '其他') return `计划外 / ${otherChangeReason.value.trim() || '请填写具体原因'}`
+  const label = props.changeReasonLabels?.[reason] ?? otherReleaseReasonOptions.find(option => option.value === reason)?.label
+  return label ? (reason.includes(' / ') ? releaseReasonCategoryLabel(reason.split(' / ')[0]!) + ' / ' : '') + label : reason
+}).join('；'))
+const hasPlannedOutsideReason = computed(() => selectedChangeReasons.value.some(isPlannedOutsideReason))
+const hasMixedPlannedOutsideReasons = computed(() => hasPlannedOutsideReason.value && selectedChangeReasons.value.length > 1)
+const plannedOutsideBatchMessage = '每个计划外发布包只选一个原因，请将其他原因另行发布。'
+
+function changeReasonDisabled(reason: string) {
+  if (selectedChangeReasons.value.includes(reason)) return false
+  if (reason === '正式补充' && !formalSupplementAvailability.value.allowed) return true
+  return hasPlannedOutsideReason.value || isPlannedOutsideReason(reason) && selectedChangeReasons.value.length > 0
+}
+
+const draftHasMixedPlannedOutsideReasons = computed(() => {
+  const reasons = props.releasePackage?.changeReasonSelections
+  if (reasons?.length) return reasons.length > 1 && reasons.some(reason => reason.categoryCode === 'Other')
+  const legacyReasons = props.releasePackage?.changeReason?.split('；').map(reason => reason.trim()).filter(Boolean) ?? []
+  return legacyReasons.length > 1 && legacyReasons.some(isPlannedOutsideReason)
+})
 const availableReleaseItems = computed(() => (props.releaseItems.length ? props.releaseItems
   : scope.value.startsWith('Standard') ? props.standardItems : [])
   .filter(row => !row.manuallyExcluded && !row.releaseExcluded && !row.pendingRemoval && !row.releaseConfirmation
@@ -511,6 +537,8 @@ const isFormalRelease = computed(() => scope.value === 'StandardFormal' || scope
 const selectedScopedBomItemIds = computed<string[] | undefined>(() => isLongLeadRelease.value
   ? selectedBomItemIds.value
   : isFormalRelease.value ? selectedFormalBomItemIds.value : selectedSupplementBomItemIds.value)
+const initialBomItemIds = computed(() => props.releasePackage || !props.initialBomItemIds
+  ? undefined : new Set(props.initialBomItemIds))
 const releaseDetailRowCount = computed(() => {
   if (isLongLeadRelease.value) return longLeadReleaseRows.value.length
   if (isFormalRelease.value) return formalReleaseRows.value.length
@@ -528,7 +556,7 @@ const releaseDetailPageCount = computed(() => {
 })
 const releaseDetailLegend = computed(() => {
   if (isLongLeadRelease.value) return `选择长交期${scope.value === 'NonStandardLongLead' ? '非标件' : scope.value === 'ElectricalLongLead' ? '电气件' : '标准件'}（已选 ${selectedLongLeadKeys.value.length} 项）`
-  if (isFormalRelease.value) return `正式发布内容（已选 ${selectedFormalKeys.value.length} / 共 ${formalReleaseRows.value.length} 项 · 默认全选 · 整套倍率 ×${wholeSetMultiplier.value}${fullyPublishedFormalRowCount.value ? ` · ${fullyPublishedFormalRowCount.value} 项已发布不再重复下发` : ''}）`
+  if (isFormalRelease.value) return `正式发布内容（已选 ${selectedFormalKeys.value.length} / 共 ${formalReleaseRows.value.length} 项${initialBomItemIds.value ? '' : ' · 默认全选'} · 整套倍率 ×${wholeSetMultiplier.value}${fullyPublishedFormalRowCount.value ? ` · ${fullyPublishedFormalRowCount.value} 项已发布不再重复下发` : ''}）`
   const deferrableCount = supplementRows.value.filter(row => row.change !== '删除' && supplementRowSelectable(row)).length
   return deferrableCount
     ? `增补/变更内容（共 ${supplementRows.value.length} 项变更 · 新增/修改项已选 ${selectedSupplementKeys.value.filter(key => !key.startsWith('删除|')).length} / ${deferrableCount} 项 · 未勾选的新增/修改项顺延到下一次变更 · 删除项须逐项确认 · 整套倍率 ×${wholeSetMultiplier.value}）`
@@ -576,6 +604,7 @@ const createDisabled = computed(() => props.pending
   || hasUnconfirmedMultiplierChanges.value
   || needsReleaseInstances.value && (releaseInstancesLoading.value || Boolean(releaseInstancesError.value))
   || isSupplement.value && selectedChangeReasons.value.length === 0
+  || isSupplement.value && hasMixedPlannedOutsideReasons.value
   || isSupplement.value && selectedChangeReasons.value.includes('其他') && !otherChangeReason.value.trim()
   || isSupplement.value && selectedChangeReasons.value.includes('正式补充') && !formalSupplementAvailability.value.allowed
   || hasBlockedNonStandardDrawingReview.value)
@@ -793,16 +822,64 @@ watch([() => longLeadReleaseRows.value.map(row => row.key).join('\n'), () => pro
   longLeadRequestedQuantities.value = Object.fromEntries(Object.entries(longLeadRequestedQuantities.value).filter(([key]) => availableKeys.has(key)))
 })
 watch([scope, () => formalReleaseRows.value.map(row => row.key).join('\n')], () => {
+  if (initialBomItemIds.value) return
   selectedFormalKeys.value = isFormalRelease.value ? formalReleaseRows.value.map(row => row.key) : []
 }, { immediate: true, flush: 'sync' })
 watch([scope, () => readySupplementKeys.value.join('\n')], () => {
+  if (initialBomItemIds.value) return
   selectedSupplementKeys.value = isSupplement.value
     ? [...readySupplementKeys.value]
     : []
 }, { immediate: true, flush: 'sync' })
 
+// 汇总行需等结构实例到齐，再按表格勾选的实例身份初始化一次，保留随后手动调整的选择。
+const awaitingInitialInstances = computed(() => needsReleaseInstances.value && !releaseInstances.value.length)
+let initialSelectionApplied = false
+watch([scope, initialBomItemIds, awaitingInitialInstances], ([nextScope, ids, waiting], previous) => {
+  if (!ids) {
+    if (previous?.[1] && !props.releasePackage) {
+      selectedLongLeadKeys.value = []
+      longLeadRequestedQuantities.value = {}
+      selectedFormalKeys.value = isFormalRelease.value ? formalReleaseRows.value.map(row => row.key) : []
+      selectedSupplementKeys.value = isSupplement.value ? [...readySupplementKeys.value] : []
+    }
+    return
+  }
+  const newSelection = nextScope !== previous?.[0] || ids !== previous?.[1]
+  if (newSelection) {
+    initialSelectionApplied = false
+    selectedLongLeadKeys.value = []
+    longLeadRequestedQuantities.value = {}
+    selectedFormalKeys.value = []
+    selectedSupplementKeys.value = []
+  }
+  if (waiting || initialSelectionApplied) return
+  initialSelectionApplied = true
+  const matchesItem = (item: BomItem) => releaseInstanceIds(item).some(id => ids.has(id))
+  const pageFor = (index: number) => index < 0 ? 1 : Math.floor(index / releasePageSize) + 1
+  if (isLongLeadRelease.value) {
+    const rows = longLeadReleaseRows.value
+    const selectedRows = rows.filter(row => row.sourceItems.some(matchesItem) && releaseRowDrawingReviewReady(row))
+    selectedLongLeadKeys.value = selectedRows.map(row => row.key)
+    longLeadRequestedQuantities.value = Object.fromEntries(selectedRows.map(row => [row.key, Number(row.item.quantity)]))
+    longLeadPage.value = pageFor(rows.findIndex(row => row === selectedRows[0]))
+  } else if (isFormalRelease.value) {
+    const rows = formalReleaseRows.value
+    const selectedRows = rows.filter(row => row.sourceItems.some(matchesItem))
+    selectedFormalKeys.value = selectedRows.map(row => row.key)
+    formalPage.value = pageFor(rows.findIndex(row => row === selectedRows[0]))
+  } else {
+    const rows = supplementRows.value
+    const readyRows = rows.filter(row => row.change !== '删除' && supplementRowReady(row))
+    const groups = new Set(readyRows.filter(row => matchesItem(row.item)).map(row => frozenMaterialKey(row.item)))
+    const selectedRows = readyRows.filter(row => groups.has(frozenMaterialKey(row.item)))
+    selectedSupplementKeys.value = selectedRows.map(supplementRowKey)
+    supplementPage.value = pageFor(rows.findIndex(row => row === selectedRows[0]))
+  }
+}, { immediate: true })
+
 function create() {
-  if (createDisabled.value) return
+  if (!canShowReleaseForm.value || createDisabled.value) return
   const input: CreateReleasePackageInput = {
     changeReason: isSupplement.value ? changeReasonText.value : releaseNote.value,
     scope: scope.value,
@@ -878,7 +955,7 @@ function toggleSupplementSelection(row: { change: string; item: BomItem }, check
 
 function startDraftEdit() {
   const releasePackage = props.releasePackage
-  if (!releasePackage || releasePackage.state !== '草稿' || releasePackage.scope === 'LegacyCombined') return
+  if (!canManageReleaseAction('edit') || !releasePackage || releasePackage.state !== '草稿' || releasePackage.scope === 'LegacyCombined') return
   relatedOplIssueIds.value = [...(releasePackage.relatedOplIssueIds ?? [])]
   scope.value = releasePackage.scope
   drawingPriority.value = releasePackage.drawingPriority ?? 'Normal'
@@ -898,7 +975,7 @@ function startDraftEdit() {
     if (releasePackage.changeReasonSelections?.length) {
       selectedChangeReasons.value = releasePackage.changeReasonSelections.map(item => {
         if (item.categoryCode === 'FormalSupplement') return '正式补充'
-        if (item.categoryCode === 'Other') {
+        if (item.categoryCode === 'Other' && item.reasonCode === 'Other') {
           otherChangeReason.value = item.detail || ''
           return '其他'
         }
@@ -951,7 +1028,7 @@ function startDraftEdit() {
 
 function deleteDraft() {
   const releasePackage = props.releasePackage
-  if (!releasePackage || releasePackage.state !== '草稿') return
+  if (!canManageReleaseAction('delete') || !releasePackage || releasePackage.state !== '草稿') return
   if (!window.confirm(`确定删除草稿发布包 ${releasePackage.number}？该操作会清理草稿审批任务和暂存文件，并保留审计记录。`)) return
   emit('deleteDraft', releasePackage.id)
 }
@@ -1071,7 +1148,7 @@ async function saveItemComment() {
         <small v-if="releasePreviewNeedsAttention(releasePackage) && !canManage">请联系项目经理处理。</small>
       </p>
       <ReleaseExecutionPanel v-if="releasePackage && token" :package-id="releasePackage.id" :token="token" :can-manage="canManage" :preview-applicable="requiresReleasePreview(releasePackage)" />
-      <template v-if="!canManage || !editingDraft">
+      <template v-if="!canShowReleaseForm">
         <section class="pdm-release-top-workflow" aria-label="发布审批流程与操作">
           <details :key="releasePackage.id" class="pdm-release-details" aria-label="审批流程">
             <summary>审批流程</summary>
@@ -1088,17 +1165,18 @@ async function saveItemComment() {
           </div>
           </details>
 
-          <PanelActions><div v-if="canManage && releasePackage.state === '草稿'" class="pdm-manager-actions pdm-release-draft-management">
-            <button type="button" class="pdm-secondary-action" :disabled="pending" @click="startDraftEdit">编辑草稿</button>
-            <button type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="deleteDraft">删除草稿</button>
+          <PanelActions><div v-if="releasePackage.state === '草稿' && (canManageReleaseAction('edit') || canManageReleaseAction('delete'))" class="pdm-manager-actions pdm-release-draft-management">
+            <button v-if="canManageReleaseAction('edit')" type="button" class="pdm-secondary-action" :disabled="pending" @click="startDraftEdit">编辑草稿</button>
+            <button v-if="canManageReleaseAction('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="deleteDraft">删除草稿</button>
           </div></PanelActions>
 
-          <div v-if="canManage && canPrepare" class="pdm-release-preparation">
+          <div v-if="canManageReleaseAction('submit') && canPrepare" class="pdm-release-preparation">
             <h3>发布资料</h3>
             <p v-if="requiresDrawingFiles">非标件BOM已固化为XLSX；图纸发布预览由系统生成，审批通过后与BOM原子发布。</p>
             <p v-else>系统已按本次发布范围生成受控BOM XLSX，无需上传机械图纸。</p>
             <PanelActions><div class="pdm-manager-actions">
-              <button type="button" class="pdm-primary-action" :disabled="pending" @click="emit('submit', releasePackage.id)">{{ releasePackage.state === '已退回' ? '重新提交审批' : '提交审批' }}</button>
+              <p v-if="draftHasMixedPlannedOutsideReasons" class="pdm-inline-warning" role="status">{{ plannedOutsideBatchMessage }}请先编辑草稿。</p>
+              <button type="button" class="pdm-primary-action" :disabled="pending || draftHasMixedPlannedOutsideReasons" @click="emit('submit', releasePackage.id)">{{ releasePackage.state === '已退回' ? '重新提交审批' : '提交审批' }}</button>
             </div></PanelActions>
             <progress v-if="pending && progress > 0" :value="progress" max="100">{{ progress }}%</progress>
           </div>
@@ -1112,7 +1190,7 @@ async function saveItemComment() {
               <button type="button" class="pdm-primary-action" :disabled="pending" @click="submitDecision('Approved')">通过</button>
             </div></PanelActions>
           </div>
-          <div v-else-if="canManage && ['审批中', '工艺审核', '待批准', '已退回', '发布失败'].includes(releasePackage.state)" class="pdm-decision-box pdm-withdraw-decision">
+          <div v-else-if="canManageReleaseAction('withdraw') && ['审批中', '工艺审核', '待批准', '已退回', '发布失败'].includes(releasePackage.state)" class="pdm-decision-box pdm-withdraw-decision">
             <small>{{ releasePackage.state === '发布失败' ? '退回草稿后可修改发布范围并重新审批，原失败原因和审批记录保留在操作记录中。' : releasePackage.state === '已退回' ? '退回后撤回：发布包恢复为草稿，可编辑草稿重新绑定当前BOM，或删除后重新创建。' : releasePackage.locksDocuments ? '撤回后图档与非标件BOM恢复为工作中。' : '撤回后当前BOM版本恢复为草稿。' }}</small>
             <PanelActions><div class="pdm-manager-actions">
               <button type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="emit('withdraw', releasePackage.id)">{{ releasePackage.state === '发布失败' ? '退回草稿' : releasePackage.state === '已退回' ? '撤回为草稿' : '撤回审批' }}</button>
@@ -1151,7 +1229,7 @@ async function saveItemComment() {
       </template>
     </div>
     <p v-if="error" class="pdm-inline-error" role="alert">{{ error }}</p>
-    <form v-if="canManage && (!releasePackage || editingDraft)" :id="createFormId" class="pdm-form-grid pdm-release-create-form" @submit.prevent="create">
+    <form v-if="canShowReleaseForm" :id="createFormId" class="pdm-form-grid pdm-release-create-form" @submit.prevent="create">
       <section class="pdm-release-create-header" :class="{ 'has-drawing-delivery': deliveryScope }" aria-label="发布参数">
         <div class="pdm-release-type-row">
           <label>发布类型
@@ -1175,6 +1253,7 @@ async function saveItemComment() {
           <label v-if="isSupplement">变更单号<input value="创建草稿后自动生成" readonly aria-label="变更单号由系统自动生成"></label>
         </div>
         <div class="pdm-release-parameter-slot">
+          <p v-if="hasSourceDataIssues" class="pdm-inline-warning" role="status">源数据中仍有待分类或待核对的物料。可继续发布，请在BOM中核对待处理项。</p>
           <p v-if="releaseInstancesLoading" class="pdm-inline-info" role="status">正在核对BOM结构实例及可发布数量…</p>
           <p v-if="releaseInstancesError" class="pdm-inline-warning" role="status">{{ releaseInstancesError }}</p>
           <p v-if="supplementMultiplierChanged" class="pdm-inline-warning" role="status">BOM整套倍率由 ×{{ previousVersionMultiplier ?? 1 }} 调整为 ×{{ wholeSetMultiplier }}，必须确认全部受影响的变更和删除项，不能将部分变更顺延。</p>
@@ -1183,13 +1262,14 @@ async function saveItemComment() {
           <p v-if="drawingReviewBlockMessage" class="pdm-inline-warning" role="status">{{ drawingReviewBlockMessage }}</p>
           <label v-if="!isSupplement" class="pdm-release-reason">备注<textarea v-model.trim="releaseNote" rows="3" maxlength="500" placeholder="可填写本次发布备注（选填）"></textarea></label>
           <fieldset v-else class="release-change-reason-picker">
-            <legend>变更原因（可跨分类多选，必须选择具体原因，已选 {{ selectedChangeReasons.length }} 项）</legend>
+            <legend>变更原因（已选 {{ selectedChangeReasons.length }} 项）</legend>
+            <p class="pdm-inline-info" :class="{ 'pdm-inline-warning': hasMixedPlannedOutsideReasons }">{{ plannedOutsideBatchMessage }}</p>
             <div class="release-change-reason-groups">
               <section v-for="group in changeReasonGroups" :key="group.category" class="release-change-reason-group">
-                <strong>{{ group.category }}</strong>
+                <strong>{{ releaseReasonCategoryLabel(group.category) }}</strong>
                 <div>
-                  <label v-for="reason in group.reasons" :key="reason.value" :class="{ 'is-disabled': reason.value === '正式补充' && !formalSupplementAvailability.allowed }">
-                    <input v-model="selectedChangeReasons" type="checkbox" :value="reason.value" :disabled="reason.value === '正式补充' && !formalSupplementAvailability.allowed" :aria-label="`变更原因 ${reason.value}`">
+                  <label v-for="reason in group.reasons" :key="reason.value" :class="{ 'is-disabled': changeReasonDisabled(reason.value) }">
+                    <input v-model="selectedChangeReasons" type="checkbox" :value="reason.value" :disabled="changeReasonDisabled(reason.value)" :aria-label="`变更原因 ${reason.value}`">
                     <span>{{ changeReasonLabels?.[reason.value] || reason.label }}</span>
                   </label>
                   <input v-if="group.category === '其他' && selectedChangeReasons.includes('其他')" v-model.trim="otherChangeReason" class="release-other-reason-input" maxlength="200" placeholder="请填写具体原因（必填）" aria-label="其他具体原因">

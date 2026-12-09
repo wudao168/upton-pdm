@@ -307,7 +307,10 @@ public sealed record StandardLibraryCategory(
     string UpdatedBy,
     DateTimeOffset UpdatedAt,
     long RowVersion,
-    string? Code = null);
+    string? Code = null)
+{
+    public string? IconKey { get; init; }
+}
 
 public sealed record StandardLibraryMembership(
     Guid CategoryId,

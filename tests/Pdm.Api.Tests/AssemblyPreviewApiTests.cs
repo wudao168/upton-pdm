@@ -50,9 +50,11 @@ public sealed class AssemblyPreviewApiTests
             var response = await client.PostAsync($"/api/documents/{document.Id}/assembly-preview", null);
             response.EnsureSuccessStatusCode();
             Assert.Equal(result.Version!.Id.ToString("D"), response.Headers.GetValues("X-Pdm-Preview-Version").Single());
+            Assert.Equal(result.Version.Id.ToString("D"), response.Headers.GetValues("X-Plm-Preview-Version").Single());
             var bytes = await response.Content.ReadAsByteArrayAsync();
             Assert.Equal(converter.Bytes, bytes);
             Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), response.Headers.GetValues("X-Pdm-Preview-Sha256").Single());
+            Assert.Equal(response.Headers.GetValues("X-Pdm-Preview-Sha256").Single(), response.Headers.GetValues("X-Plm-Preview-Sha256").Single());
             Assert.Equal(bytes.Length, response.Content.Headers.ContentLength);
             Assert.True(response.Headers.CacheControl!.NoStore);
             Assert.False(converter.Manifest!.ForEdit);

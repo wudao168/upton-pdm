@@ -6,6 +6,8 @@ using System.Text.RegularExpressions;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal static class EmbeddedAssemblyStructure
@@ -16,7 +18,7 @@ internal static class EmbeddedAssemblyStructure
             && node.Status == CadReferenceStatus.Virtual
             && !node.Children.Any(child => child.Kind != CadDocumentKind.Drawing)).ToArray();
         if (missing.Length == 0 || !File.Exists(owner.GetPathName())) return;
-        var directory = Path.Combine(Path.GetTempPath(), "UPTON-PDM", "embedded-inspection", Guid.NewGuid().ToString("N"));
+        var directory = Path.Combine(PlmClientDataPaths.TemporaryRoot, "embedded-inspection", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var originalName = Path.GetFileNameWithoutExtension(owner.GetPathName());
         var copiedName = originalName + "_UPLM_" + Guid.NewGuid().ToString("N");

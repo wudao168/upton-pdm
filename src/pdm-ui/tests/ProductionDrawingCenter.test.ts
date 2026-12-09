@@ -99,7 +99,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     expect(sheet).toContain('MAT-50')
     wrapper.unmount()
   })
-  afterEach(() => { vi.restoreAllMocks(); window.localStorage.removeItem('upton-pdm:production-drawing-columns:tester') })
+  afterEach(() => { vi.restoreAllMocks(); window.localStorage.removeItem('upton-plm:production-drawing-columns:tester') })
 
   it('shows frozen BOM fields by default and saves optional columns per user', async () => {
     vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([withQuantities({

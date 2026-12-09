@@ -121,7 +121,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         if (!HasUserPermission(actor, role, PermissionCodes.ProjectView)) return [];
         var result = new List<Project>();
         var activation = productionTracking is null ? DateTimeOffset.MaxValue : await productionTracking.ActivationAtAsync(cancellationToken);
-        foreach (var project in projects.Values.Where(IsInActiveCompany).OrderBy(project => project.Code))
+        foreach (var project in projects.Values.Where(IsInActiveCompany))
             if (await AuthorizationPolicy.CanAsync(this, project.Id, actor, PermissionCodes.ProjectView, cancellationToken))
             {
                 var summary = ApplyCapabilities(project, actor, role);
@@ -136,7 +136,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 }
                 result.Add(summary);
             }
-        return result;
+        return ProjectListOrder.Sort(result);
     }
 
     public Task<Project?> FindProjectAsync(Guid projectId, CancellationToken cancellationToken)
@@ -452,22 +452,32 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         return Task.FromResult<UserCompanyScope?>(new UserCompanyScope(user.Id, user.CompanyId, user.CrossCompanyView, access));
     }
 
-    public Task<UserCompanyScope> SetUserCompanyScopeAsync(string username, Guid companyId, bool crossCompanyView, IReadOnlyList<Guid> accessibleCompanyIds, string actor, CancellationToken cancellationToken)
+    public Task<UserCompanyScope> SetUserCompanyScopeAsync(string username, Guid companyId, bool crossCompanyView, IReadOnlyList<Guid> accessibleCompanyIds, string actor, CancellationToken cancellationToken) =>
+        Task.FromResult(StoreUserCompanyScope(username, new(companyId, crossCompanyView, accessibleCompanyIds)));
+
+    private void ValidateManagedCompanies(ManagedAccountCompanyScope scope)
+    {
+        if (!organizations.TryGetValue(scope.CompanyId, out var company) || !company.IsActive) throw new PdmRuleException("所属公司不存在或已停用。");
+        if (scope.AccessibleCompanyIds.Any(id => !organizations.TryGetValue(id, out var target) || !target.IsActive))
+            throw new PdmRuleException("跨公司授权目标不存在或已停用。");
+    }
+
+    private UserCompanyScope StoreUserCompanyScope(string username, ManagedAccountCompanyScope scope)
     {
         lock (gate)
         {
+            var (companyId, crossCompanyView, accessibleCompanyIds) = scope;
             var user = users.Values.FirstOrDefault(item => string.Equals(item.Username, username, StringComparison.OrdinalIgnoreCase))
                 ?? throw new PdmNotFoundException("用户不存在。");
-            if (!organizations.TryGetValue(companyId, out var company) || !company.IsActive) throw new PdmRuleException("所属公司不存在或已停用。");
+            ValidateManagedCompanies(scope);
             var normalized = accessibleCompanyIds.Where(id => id != companyId).Distinct().ToArray();
-            if (normalized.Any(id => !organizations.TryGetValue(id, out var target) || !target.IsActive)) throw new PdmRuleException("跨公司授权目标不存在或已停用。");
             var updated = user with { CompanyId = companyId, CrossCompanyView = crossCompanyView && normalized.Length > 0, TokenVersion = user.TokenVersion + 1 };
             users[user.Id] = updated;
             userCompanyAccess[user.Id] = normalized.ToHashSet();
             if (organizationMemberships.TryGetValue(username, out var membership)
                 && membership.UnitIds.Any(id => organizationUnits.TryGetValue(id, out var unit) && unit.OrganizationId != companyId))
                 organizationMemberships.TryRemove(username, out _);
-            return Task.FromResult(new UserCompanyScope(user.Id, companyId, updated.CrossCompanyView, normalized));
+            return new UserCompanyScope(user.Id, companyId, updated.CrossCompanyView, normalized);
         }
     }
 
@@ -504,6 +514,22 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
     public async Task<OrganizationDirectory> SetOrganizationMembershipsAsync(string username, IReadOnlyList<Guid> unitIds, Guid primaryUnitId, CancellationToken cancellationToken)
     {
         organizationMemberships[username] = (unitIds.ToArray(), primaryUnitId);
+        return await GetOrganizationDirectoryAsync(cancellationToken);
+    }
+
+    public async Task<OrganizationDirectory> SetManagedMembershipsAsync(string username, IReadOnlyList<Guid> unitIds, Guid primaryUnitId,
+        ManagedUserEditActor actor, CancellationToken cancellationToken)
+    {
+        await GetAuthorizationSettingsAsync(cancellationToken);
+        lock (gate)
+        {
+            var accounts = users.Values.ToArray();
+            var target = ManagedAccountAccess.FindTarget(accounts, username);
+            new ManagedAccountAccess(authorizationSettings!, accounts, actor.Username, actor.CompanyId).RequireMembershipEdit(target);
+            if (!unitIds.Contains(primaryUnitId) || unitIds.Any(id => !organizationUnits.TryGetValue(id, out var unit) || !unit.IsActive || unit.OrganizationId != target.CompanyId))
+                throw new PdmRuleException("部门状态或所属公司已变化，请刷新后重试。");
+            organizationMemberships[username] = (unitIds.ToArray(), primaryUnitId);
+        }
         return await GetOrganizationDirectoryAsync(cancellationToken);
     }
 
@@ -633,7 +659,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             };
             projects[projectId] = project;
             foreach (var child in projects.Values.Where(item => item.RootProjectId == projectId && item.Id != projectId).ToArray())
-                projects[child.Id] = child with { ExecutionUnitId = unit.Id, ExecutionUnitName = unit.Name, PrimaryProjectManager = null, CollaborativeProjectManagers = [], DesignLead = null, DesignLeads = [], Designers = [], PhaseOwners = new Dictionary<string, string>() };
+                projects[child.Id] = child with { ExecutionUnitId = unit.Id, ExecutionUnitName = unit.Name, PrimaryProjectManager = null, CollaborativeProjectManagers = [], DesignLead = null, DesignLeads = [], DirectStaffing = DirectProjectStaffing.Empty, Designers = [], PhaseOwners = new Dictionary<string, string>() };
             return Task.FromResult(project);
         }
     }
@@ -647,7 +673,14 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             project = project with { PrimaryProjectManager = command.PrimaryProjectManager, CollaborativeProjectManagers = command.CollaborativeProjectManagers.ToArray(), DesignLead = command.DesignLeads.FirstOrDefault(), DesignLeads = command.DesignLeads.ToArray() };
             projects[projectId] = project;
             foreach (var child in projects.Values.Where(item => item.RootProjectId == projectId && item.Id != projectId).ToArray())
-                projects[child.Id] = child with { PrimaryProjectManager = string.IsNullOrWhiteSpace(child.PrimaryProjectManager) || string.Equals(child.PrimaryProjectManager, previousPrimaryProjectManager, StringComparison.OrdinalIgnoreCase) ? command.PrimaryProjectManager : child.PrimaryProjectManager, CollaborativeProjectManagers = command.CollaborativeProjectManagers.ToArray(), DesignLead = command.DesignLeads.FirstOrDefault(), DesignLeads = command.DesignLeads.ToArray() };
+                projects[child.Id] = child with
+                {
+                    DirectStaffing = ReadDirectStaffing(child),
+                    PrimaryProjectManager = string.IsNullOrWhiteSpace(child.PrimaryProjectManager) || string.Equals(child.PrimaryProjectManager, previousPrimaryProjectManager, StringComparison.OrdinalIgnoreCase) ? command.PrimaryProjectManager : child.PrimaryProjectManager,
+                    CollaborativeProjectManagers = command.CollaborativeProjectManagers.ToArray(),
+                    DesignLead = command.DesignLeads.FirstOrDefault(),
+                    DesignLeads = command.DesignLeads.ToArray(),
+                };
             return Task.FromResult(project);
         }
     }
@@ -679,11 +712,19 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         lock (gate)
         {
             if (!projects.TryGetValue(projectId, out var project) || project.ParentProjectId is null) throw new PdmNotFoundException("子项目不存在。");
-            project = project with { PrimaryProjectManager = projectManager };
+            project = project with
+            {
+                PrimaryProjectManager = projectManager,
+                DirectStaffing = ReadDirectStaffing(project) with { PrimaryManager = projectManager },
+            };
             projects[projectId] = project;
             return Task.FromResult(project);
         }
     }
+
+    private static DirectProjectStaffing ReadDirectStaffing(Project project) =>
+        project.DirectStaffing ?? new(project.PrimaryProjectManager, project.CollaborativeProjectManagers,
+            project.DesignLeads.Count > 0 ? project.DesignLeads : project.DesignLead is { } lead ? [lead] : []);
 
     public Task<Project> CreateNumberedProjectAsync(CreateNumberedProjectCommand command, CancellationToken cancellationToken,
         Action<Project>? authorizeChildren = null)
@@ -1520,6 +1561,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
 
     public async Task<IReadOnlyList<BomItem>> ReplaceBomAsync(Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken)
     {
+        items = items.Select(BomInventoryReplacement.Normalize).ToArray();
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
         lock (gate)
         {
@@ -1527,6 +1569,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 && !BomMaterialCodeApplicationRules.IsRemoved(item)).Select(item => item.Id).ToHashSet();
             bomItems.RemoveAll(item => item.ProjectId == projectId && item.Kind == kind);
             bomItems.AddRange(items);
+            ValidationWork[projectId] = 0;
             MaterialApplications?.WithdrawRemovedBomApplications(projectId, items.Where(item => activeIds.Contains(item.Id)), timeProvider.GetUtcNow());
             return items.OrderBy(item => item.Sequence).ToArray();
         }
@@ -1538,13 +1581,10 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         lock (gate)
         {
             BomBatchApplyCount++;
+            ValidationWork[projectId] = 0;
             bomItems.RemoveAll(item => item.ProjectId == projectId && item.Kind is BomKind.Standard or BomKind.NonStandard or BomKind.Unclassified or BomKind.Electrical or BomKind.Virtual or BomKind.ComponentDrawing);
-            bomItems.AddRange(standardItems);
-            bomItems.AddRange(nonStandardItems);
-            bomItems.AddRange(unclassifiedItems);
-            bomItems.AddRange(electricalItems);
-            bomItems.AddRange(virtualItems);
-            bomItems.AddRange(componentDrawingItems);
+            bomItems.AddRange(standardItems.Concat(nonStandardItems).Concat(unclassifiedItems).Concat(electricalItems)
+                .Concat(virtualItems).Concat(componentDrawingItems).Select(BomInventoryReplacement.Normalize));
             foreach (var request in writebacks)
             {
                 foreach (var existing in cadPropertyWritebacks.Values
@@ -1574,15 +1614,16 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         {
             var index = bomItems.FindIndex(item => item.ProjectId == projectId && item.Id == itemId);
             if (index < 0) throw new PdmNotFoundException("BOM物料不存在。");
-            var current = bomItems[index];
-            var saved = current with
+            var current = BomInventoryReplacement.Normalize(bomItems[index]);
+            var saved = BomInventoryReplacement.Normalize(current with
             {
                 DrawingNumber = materialCode.Trim(),
                 PropertyWritebackStatus = current.SourceDocumentId.HasValue && current.Kind != BomKind.Electrical
                     ? CadPropertyWritebackStatus.Pending
                     : current.PropertyWritebackStatus
-            };
+            });
             bomItems[index] = saved;
+            ValidationWork[projectId] = 0;
             return Task.FromResult(saved);
         }
     }
@@ -1608,6 +1649,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 ReconciliationUpdatedAt = updatedAt
             };
             bomItems[index] = saved;
+            ValidationWork[projectId] = 0;
             return Task.FromResult(saved);
         }
     }
@@ -2880,6 +2922,20 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
+    public async Task<UserAccount> ResetManagedPasswordAsync(string username, string passwordHash, ManagedUserEditActor actor, CancellationToken cancellationToken)
+    {
+        await GetAuthorizationSettingsAsync(cancellationToken);
+        Task<UserAccount> saved;
+        lock (gate)
+        {
+            var accounts = users.Values.ToArray();
+            new ManagedAccountAccess(authorizationSettings!, accounts, actor.Username, actor.CompanyId)
+                .RequirePasswordReset(ManagedAccountAccess.FindTarget(accounts, username));
+            saved = UpdateUserPasswordAsync(username, passwordHash, cancellationToken);
+        }
+        return await saved;
+    }
+
     public Task CreatePasswordResetRequestAsync(UserAccount user, DateTimeOffset requestedAt, CancellationToken cancellationToken)
     {
         lock (gate)
@@ -2913,6 +2969,24 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
 
     public Task CreateUserAsync(UserAccount user, CancellationToken cancellationToken)
     {
+        InsertUser(user);
+        return Task.CompletedTask;
+    }
+
+    public async Task CreateManagedAccountAsync(UserAccount user, ManagedUserEditActor actor, CancellationToken cancellationToken)
+    {
+        await GetAuthorizationSettingsAsync(cancellationToken);
+        lock (gate)
+        {
+            new ManagedAccountAccess(authorizationSettings!, users.Values.ToArray(), actor.Username, actor.CompanyId).RequireSave(null, user, actor.Scope);
+            if (actor.Scope is not null) ValidateManagedCompanies(actor.Scope);
+            InsertUser(user);
+            if (actor.Scope is not null) StoreUserCompanyScope(user.Username, actor.Scope);
+        }
+    }
+
+    private void InsertUser(UserAccount user)
+    {
         if (user.CompanyId is null)
         {
             Guid? defaultCompanyId = null;
@@ -2933,7 +3007,6 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 throw new PdmConflictException("用户名已经存在。 ");
         }
 
-        return Task.CompletedTask;
     }
 
     public async Task<UserAccount> UpdateUserAsync(string username, string displayName, UserRole role, string roleCode, IReadOnlyList<string> roleCodes, bool isActive, CancellationToken cancellationToken, ManagedUserEditActor? editActor = null)
@@ -2941,14 +3014,18 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         if (editActor is not null) await GetAuthorizationSettingsAsync(cancellationToken);
         lock (gate)
         {
-            if (editActor is not null)
-                UserAccountAdministration.RequireEdit(authorizationSettings!, users.Values.ToArray(), editActor, username, role, roleCode, roleCodes, isActive);
             var user = users.Values.FirstOrDefault(item => string.Equals(item.Username, username, StringComparison.OrdinalIgnoreCase))
                 ?? throw new PdmNotFoundException("用户不存在。");
+            var writeScope = false;
+            if (editActor is not null)
+                writeScope = UserAccountAdministration.RequireEdit(authorizationSettings!, users.Values.ToArray(), editActor, username, role, roleCode,
+                    roleCodes, isActive, userCompanyAccess.GetValueOrDefault(user.Id));
+            if (writeScope && editActor?.Scope is not null) ValidateManagedCompanies(editActor.Scope);
             var normalizedRoles = roleCodes.Prepend(roleCode).Where(code => !string.IsNullOrWhiteSpace(code)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var updated = user with { DisplayName = displayName, Role = role, RoleCode = roleCode, RoleCodes = normalizedRoles, IsActive = isActive, TokenVersion = user.TokenVersion + 1 };
             users[user.Id] = updated;
-            return updated;
+            if (writeScope && editActor?.Scope is not null) StoreUserCompanyScope(username, editActor.Scope);
+            return users[user.Id];
         }
     }
 
@@ -2960,13 +3037,24 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         return Task.CompletedTask;
     }
 
+    public Task<bool> MatchesProjectManagerNoteAsync(Guid noteId, Guid projectId, string actor, string content, CancellationToken ct) =>
+        Task.FromResult(audits.Any(entry => entry.Id == noteId && entry.Action == "project.manager-note"
+            && entry.EntityType == nameof(Project) && entry.EntityId == projectId.ToString()
+            && string.Equals(entry.Actor, actor, StringComparison.OrdinalIgnoreCase) && entry.Detail == content));
+
     public Task<IReadOnlyList<AuditEntry>> ListAuditAsync(string actor, UserRole role, int take, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<AuditEntry>>(audits.Where(entry => HasUserPermission(actor, role, PermissionCodes.AuditView) || string.Equals(entry.Actor, actor, StringComparison.OrdinalIgnoreCase)).OrderByDescending(entry => entry.OccurredAt).Take(Math.Clamp(take, 1, 500)).ToArray());
 
     public Task<IReadOnlyList<AuditEntry>> ListStandardStructureReferenceAuditsAsync(CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<AuditEntry>>(audits.Where(entry => entry.Action == "standard-structure.reference" && entry.EntityType == "StandardStructure").ToArray());
 
-    public Task<IReadOnlyList<AuditEntry>> ListProjectAuditAsync(Guid projectId, int take, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<AuditEntry>> ListProjectAuditAsync(Guid projectId, int take, CancellationToken cancellationToken) =>
+        ReadProjectAuditAsync(projectId, take, includePlanRecords: false);
+
+    public Task<IReadOnlyList<AuditEntry>> ListProjectRecordAuditAsync(Guid projectId, int take, CancellationToken ct) =>
+        ReadProjectAuditAsync(projectId, take, includePlanRecords: true);
+
+    private Task<IReadOnlyList<AuditEntry>> ReadProjectAuditAsync(Guid projectId, int take, bool includePlanRecords)
     {
         var documentIds = documents.Values.Where(item => item.ProjectId == projectId).Select(item => item.Id).ToHashSet();
         var versionIds = versions.Values.Where(item => documentIds.Contains(item.DocumentId)).Select(item => item.Id).ToHashSet();
@@ -2979,7 +3067,10 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 || (entry.EntityType == nameof(PdmDocument) && Guid.TryParse(entry.EntityId, out var documentId) && documentIds.Contains(documentId))
                 || (entry.EntityType == nameof(DocumentVersion) && Guid.TryParse(entry.EntityId, out var versionOrDocumentId) && (versionIds.Contains(versionOrDocumentId) || documentIds.Contains(versionOrDocumentId)))
                 || (entry.EntityType == nameof(ReleasePackage) && Guid.TryParse(entry.EntityId, out var packageId) && packageIds.Contains(packageId))
-                || (entry.EntityType == nameof(ApprovalTask) && Guid.TryParse(entry.EntityId, out var taskId) && taskIds.Contains(taskId)))
+                || (entry.EntityType == nameof(ApprovalTask) && Guid.TryParse(entry.EntityId, out var taskId) && taskIds.Contains(taskId))
+                || includePlanRecords && entry.ProjectScopeId == projectId &&
+                    (entry.EntityType == nameof(ProjectPlan) && entry.Action == "project-plan.bom-release"
+                     || entry.EntityType == nameof(ProjectPlanTask) && entry.Action == "project-plan.progress" && entry.Detail.EndsWith("；100%", StringComparison.Ordinal)))
             .OrderByDescending(entry => entry.OccurredAt)
             .Take(Math.Clamp(take, 1, 500))
             .ToArray();

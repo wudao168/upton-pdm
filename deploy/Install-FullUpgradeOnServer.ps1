@@ -1,8 +1,8 @@
 ﻿[CmdletBinding()]
-param([string]$InstallRoot = 'C:\UPLM\pdm')
+param([string]$InstallRoot)
 
 $ErrorActionPreference = 'Stop'
-$serviceName = 'UptonPdmApi'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -17,17 +17,24 @@ $verifyScript = Join-Path $packageRoot 'Verify-FullUpgradePackage.ps1'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $serverOnly = $manifest.scope -eq 'web-api-database-preview-worker'
 
-$installRootFull = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+$installRootFull = Resolve-UplmServerRoot $InstallRoot
 $appTarget = Join-Path $installRootFull 'app'
 $appSource = Join-Path $serverRoot 'app'
 $localRoot = Join-Path $installRootFull 'local'
-$secretPath = Join-Path $localRoot 'secrets\pdm-secrets.json'
+$secretPath = Resolve-UplmSecretsFile $localRoot
 $runtimeRoot = Join-Path $installRootFull 'runtime'
-$service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+$service = Find-UplmService Api
 foreach ($required in @($appTarget, $appSource, $secretPath, $runtimeRoot)) {
     if (-not (Test-Path -LiteralPath $required)) { throw "服务器升级所需路径不存在：$required" }
 }
-if ($null -eq $service) { throw "没有找到服务 $serviceName；此包仅用于升级现有服务器。" }
+if ($null -eq $service) { throw '没有找到 UPLM API 服务；此包仅用于升级现有服务器。' }
+$serviceName = $service.Name
+Assert-UplmApiServiceDirectory $serviceName $appTarget
+$apiRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
+$previousEnvironment = @((Get-ItemProperty -LiteralPath $apiRegistryPath -Name Environment -ErrorAction SilentlyContinue).Environment)
+$databaseTarget = Get-UplmUpgradeDatabaseTarget $appTarget $previousEnvironment
+$databaseName = $databaseTarget.Database
+$databaseAccount = $databaseTarget.Account
 
 $mysqlHome = Get-ChildItem -LiteralPath $runtimeRoot -Directory -Filter 'mysql-*-winx64' |
     Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'bin\mysqldump.exe') } |
@@ -68,7 +75,7 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backupRoot = Join-Path $installRootFull "backup\full-upgrade-$stamp"
 $backupApp = Join-Path $backupRoot 'app'
 $appNext = Join-Path $installRootFull "app-next-$stamp"
-$databaseBackup = Join-Path $backupRoot 'pdm.sql'
+$databaseBackup = Join-Path $backupRoot "$databaseName.sql"
 $rootClient = Join-Path $backupRoot 'mysql-root-client.ini'
 New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
 [IO.File]::WriteAllLines($rootClient, @(
@@ -79,7 +86,7 @@ New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
     'port=3308',
     'protocol=TCP'
 ), (New-Object Text.UTF8Encoding($false)))
-& icacls.exe $rootClient /inheritance:r /grant:r 'Administrators:(F)' 'SYSTEM:(F)' | Out-Null
+& icacls.exe $rootClient /inheritance:r /grant:r '*S-1-5-32-544:(F)' '*S-1-5-18:(F)' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw '无法保护临时数据库备份凭据。' }
 
 New-Item -ItemType Directory -Path $appNext -Force | Out-Null
@@ -95,39 +102,47 @@ if ($serverOnly) {
 if (-not (Test-Path -LiteralPath (Join-Path $appNext 'Pdm.Api.dll') -PathType Leaf)) {
     throw '新的 API 暂存目录不完整，尚未切换服务器文件。'
 }
-& $mysqlDump "--defaults-extra-file=$rootClient" --single-transaction --routines --triggers --hex-blob "--result-file=$databaseBackup" pdm
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $databaseBackup) -or (Get-Item -LiteralPath $databaseBackup).Length -eq 0) {
-    throw '数据库备份失败，尚未替换任何程序文件。'
-}
-# MySQL conditional comments wrapping a trigger must not contain the SIGNAL
-# statement terminator before the closing comment.  Keep the dump compatible
-# with the bundled mysql client used for rollback.
-$dumpText = [IO.File]::ReadAllText($databaseBackup, [Text.Encoding]::UTF8)
-$signalTriggerPattern = '(?m)(/\*!\d+ TRIGGER [^\r\n]*SIGNAL SQLSTATE [^\r\n]*); (\*/;;)$'
-$normalizedDumpText = [Text.RegularExpressions.Regex]::Replace($dumpText, $signalTriggerPattern, '$1 $2')
-if ($normalizedDumpText -ne $dumpText) {
-    [IO.File]::WriteAllText($databaseBackup, $normalizedDumpText, [Text.UTF8Encoding]::new($false))
-}
-
-$apiRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
-$previousEnvironment = @((Get-ItemProperty -LiteralPath $apiRegistryPath -Name Environment -ErrorAction SilentlyContinue).Environment)
 $previewWorkerPath = Join-Path $appTarget 'preview-worker\Upton.Pdm.SolidWorks.PreviewWorker.exe'
-$updatedEnvironment = @($previousEnvironment | Where-Object { $_ -and $_ -notlike 'PDM_PREVIEW_WORKER_PATH=*' }) + "PDM_PREVIEW_WORKER_PATH=$previewWorkerPath"
+$updatedEnvironment = @($previousEnvironment | Where-Object {
+    $_ -and $_ -notmatch '^(PLM_PREVIEW_WORKER_PATH|PLM_DATABASE_NAME|ConnectionStrings__Plm)='
+}) + @("PLM_PREVIEW_WORKER_PATH=$previewWorkerPath", "PLM_DATABASE_NAME=$databaseName", "ConnectionStrings__Plm=$($databaseTarget.ConnectionString)")
 $deploymentStarted = $false
 $originalAppMoved = $false
 $newAppActivated = $false
 $databaseMayHaveChanged = $false
 function Restore-DatabaseBackup {
-    param([string]$MySqlPath, [string]$ClientDefaultsPath, [string]$BackupPath)
+    param([string]$MySqlPath, [string]$ClientDefaultsPath, [string]$BackupPath, [string]$DatabaseName)
 
-    # Do not pipe Get-Content to mysql: Windows PowerShell turns batched lines into
-    # text objects and can corrupt an extended INSERT in a SQL dump. cmd redirection
-    # passes the original backup bytes directly to mysql's standard input.
-    $command = '""{0}" --defaults-extra-file="{1}" --binary-mode=1 pdm < "{2}""' -f $MySqlPath, $ClientDefaultsPath, $BackupPath
-    & $env:ComSpec /d /s /c $command
-    if ($LASTEXITCODE -ne 0) { throw "数据库恢复失败，退出码：$LASTEXITCODE" }
+    # Send the original SQL bytes straight to the client without text or shell conversion.
+    $start = [Diagnostics.ProcessStartInfo]::new($MySqlPath)
+    $start.Arguments = '"--defaults-file={0}" --no-login-paths --binary-mode=1 "{1}"' -f $ClientDefaultsPath, $DatabaseName
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $source = [IO.File]::OpenRead($BackupPath)
+    try {
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $source.CopyTo($process.StandardInput.BaseStream)
+            $process.StandardInput.Close()
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) { throw "数据库恢复失败，退出码：$($process.ExitCode)" }
+        } finally { $process.Dispose() }
+    } finally { $source.Dispose() }
+}
+function Get-DatabaseIdentity {
+    $query = "SELECT @@server_uuid, @@datadir, EXISTS(SELECT 1 FROM mysql.user WHERE User = '$databaseAccount');"
+    $row = @(& $mysql "--defaults-file=$rootClient" --no-login-paths --connect-timeout=5 --batch --unbuffered --raw --skip-column-names "--database=$databaseName" "--execute=$query")
+    if ($LASTEXITCODE -ne 0 -or $row.Count -ne 1) { throw '无法核对将操作的 MySQL 实例与数据库。' }
+    $facts = $row[0] -split "`t"
+    if ($facts.Count -ne 3 -or $facts[0] -notmatch '^[a-f0-9-]{36}$' -or $facts[2] -ne '1' -or
+        $facts[1].Replace('/', '\').TrimEnd('\') -ne (Join-Path $localRoot 'mysql\data')) {
+        throw 'MySQL 实例、数据目录或应用账号与升级目标不匹配。'
+    }
+    return $facts[0]
 }
 try {
+    $databaseIdentity = Get-DatabaseIdentity
     Stop-Service -Name $serviceName -Force
     $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
@@ -139,6 +154,19 @@ try {
         throw "服务进程仍未退出：PID $($serviceProcess.ProcessId)"
     }
     $deploymentStarted = $true
+
+    & $mysqlDump "--defaults-file=$rootClient" --no-login-paths --single-transaction --routines --triggers --hex-blob "--result-file=$databaseBackup" $databaseName
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $databaseBackup -PathType Leaf) -or (Get-Item -LiteralPath $databaseBackup).Length -eq 0) {
+        throw '数据库备份失败，尚未替换任何程序文件。'
+    }
+    # Normalize the bundled client's conditional-comment syntax for trigger statements.
+    $dumpText = [IO.File]::ReadAllText($databaseBackup, [Text.Encoding]::UTF8)
+    $signalTriggerPattern = '(?m)(/\*!\d+ TRIGGER [^\r\n]*SIGNAL SQLSTATE [^\r\n]*); (\*/;;)$'
+    $normalizedDumpText = [Text.RegularExpressions.Regex]::Replace($dumpText, $signalTriggerPattern, '$1 $2')
+    if ($normalizedDumpText -ne $dumpText) {
+        [IO.File]::WriteAllText($databaseBackup, $normalizedDumpText, [Text.UTF8Encoding]::new($false))
+    }
+    $databaseBackupHash = (Get-FileHash -LiteralPath $databaseBackup -Algorithm SHA256).Hash
 
     $appTargetFull = [IO.Path]::GetFullPath($appTarget)
     $appNextFull = [IO.Path]::GetFullPath($appNext)
@@ -189,7 +217,23 @@ try {
     $web = Invoke-WebRequest 'http://127.0.0.1:5173/' -UseBasicParsing -TimeoutSec 5
     if ($web.StatusCode -ne 200) { throw "网页健康检查失败：HTTP $($web.StatusCode)" }
 
-    $appliedMigrations = @(& $mysql "--defaults-extra-file=$rootClient" --batch --skip-column-names --execute 'SELECT version FROM pdm.pdm_schema_migration ORDER BY version')
+    $migrationTableQuery = "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('plm_schema_migration','pdm_schema_migration');"
+    $migrationTables = @(& $mysql "--defaults-file=$rootClient" --no-login-paths --batch --unbuffered --skip-column-names "--database=$databaseName" "--execute=$migrationTableQuery")
+    if ($LASTEXITCODE -ne 0 -or $migrationTables.Count -eq 0) {
+        throw '无法确认现有数据库的迁移记录表。'
+    }
+    $migrationTable = $migrationTables[0]
+    if ($migrationTables.Count -eq 2) {
+        $historyQuery = 'SELECT EXISTS(SELECT 1 FROM plm_schema_migration), EXISTS(SELECT 1 FROM pdm_schema_migration);'
+        $rows = @(& $mysql "--defaults-file=$rootClient" --no-login-paths --batch --unbuffered --skip-column-names "--database=$databaseName" "--execute=$historyQuery")
+        if ($LASTEXITCODE -ne 0 -or $rows.Count -ne 1 -or $rows[0] -notmatch '^([01])\t([01])$') {
+            throw '无法核对新旧数据库迁移台账。'
+        }
+        if ($Matches[1] -eq '1' -and $Matches[2] -eq '1') { throw '数据库同时包含两份有记录的迁移台账，请先核对历史迁移记录。' }
+        $migrationTable = if ($Matches[2] -eq '1') { 'pdm_schema_migration' } else { 'plm_schema_migration' }
+    }
+    if ($migrationTable -notin @('plm_schema_migration', 'pdm_schema_migration')) { throw '无法确认现有数据库的迁移记录表。' }
+    $appliedMigrations = @(& $mysql "--defaults-file=$rootClient" --no-login-paths --batch --unbuffered --skip-column-names "--database=$databaseName" "--execute=SELECT version FROM $migrationTable ORDER BY version")
     if ($LASTEXITCODE -ne 0) { throw '无法读取数据库迁移记录。' }
     $missingMigrations = @($manifest.databaseMigrations | Where-Object { $_ -notin $appliedMigrations })
     if ($missingMigrations.Count -gt 0) {
@@ -210,6 +254,7 @@ try {
         latestMigration = @($manifest.databaseMigrations)[-1]
         health = $health.status
         database = $health.database
+        databaseName = $databaseName
         clientBootstrapVersion = $bootstrap.ConfigurationVersion
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $receiptRoot "full-upgrade-$stamp.json") -Encoding UTF8
 }
@@ -230,10 +275,16 @@ catch {
         Set-ItemProperty -LiteralPath $apiRegistryPath -Name Environment -Value $previousEnvironment
 
         if ($databaseMayHaveChanged) {
-            & $mysql "--defaults-extra-file=$rootClient" --execute 'DROP DATABASE IF EXISTS pdm; CREATE DATABASE pdm CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;'
+            if ((Get-DatabaseIdentity) -ne $databaseIdentity -or
+                -not (Test-Path -LiteralPath $databaseBackup -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $databaseBackup -Algorithm SHA256).Hash -ne $databaseBackupHash) {
+                throw '回滚前 MySQL 实例身份或备份校验不一致。已保留原始备份，未删除数据库。'
+            }
+            $quotedDatabase = [char]96 + $databaseName + [char]96
+            & $mysql "--defaults-file=$rootClient" --no-login-paths "--execute=DROP DATABASE IF EXISTS $quotedDatabase; CREATE DATABASE $quotedDatabase CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
             if ($LASTEXITCODE -ne 0) { throw "程序升级失败且数据库重建失败。原始错误：$originalError" }
             try {
-                Restore-DatabaseBackup -MySqlPath $mysql -ClientDefaultsPath $rootClient -BackupPath $databaseBackup
+                Restore-DatabaseBackup -MySqlPath $mysql -ClientDefaultsPath $rootClient -BackupPath $databaseBackup -DatabaseName $databaseName
             }
             catch {
                 throw "程序升级失败且数据库恢复失败。备份位于：$databaseBackup。原始错误：$originalError；恢复错误：$($_.Exception.Message)"

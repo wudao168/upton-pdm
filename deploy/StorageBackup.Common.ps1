@@ -1,4 +1,5 @@
 ﻿$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 . (Join-Path $PSScriptRoot 'StorageBackup.Runtime.ps1')
 
 function ConvertTo-PdmRestorableSqlDump([AllowEmptyString()][string]$Sql) {
@@ -60,22 +61,35 @@ function Get-PdmStorageBackupPlan([string]$ProjectRoot, [switch]$IncludeTableCou
     $dll = Join-Path $api 'Pdm.Api.dll'
     if (-not (Test-Path -LiteralPath $dll)) { throw '未找到已部署的API，请先部署支持集中存储设置的版本。' }
     $savedEnvironment = @{}
-    $serviceEnvironment = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\UptonPdmApi' -Name Environment -ErrorAction SilentlyContinue).Environment)
+    $apiService = Find-UplmService Api
+    $serviceEnvironment = @()
+    if ($apiService) {
+        Assert-UplmApiServiceDirectory $apiService.Name $api
+        $registryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$($apiService.Name)"
+        $serviceEnvironment = @((Get-ItemProperty -LiteralPath $registryPath -Name Environment -ErrorAction SilentlyContinue).Environment)
+    }
     try {
         foreach ($entry in $serviceEnvironment) {
-            if ($entry -notmatch '^(PDM_[^=]+|Pdm__[^=]+|ASPNETCORE_ENVIRONMENT)=(.*)$') { continue }
+            if ($entry -notmatch '^((?:PLM|PDM)_[^=]+|(?:Plm|Pdm)__[^=]+|ConnectionStrings__(?:Plm|Pdm)|ASPNETCORE_ENVIRONMENT)=(.*)$') { continue }
             $key = $Matches[1]; $value = $Matches[2]
             $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
             [Environment]::SetEnvironmentVariable($key, $value, 'Process')
         }
-        if (-not $env:PDM_DB_PASSWORD -and @($serviceEnvironment | Where-Object { $_ }).Count -eq 0) {
+        if (-not $env:PLM_DB_PASSWORD -and -not $env:PDM_DB_PASSWORD -and @($serviceEnvironment | Where-Object { $_ }).Count -eq 0) {
             # 本机启动脚本使用私有配置文件，未注册Windows服务时沿用同一组配置。
-            $secretPath = Join-Path $local 'secrets\pdm-secrets.json'
+            $secretPath = Resolve-UplmSecretsFile $local
             if (Test-Path -LiteralPath $secretPath -PathType Leaf) {
                 $secrets = Get-Content -LiteralPath $secretPath -Raw -Encoding UTF8 | ConvertFrom-Json
                 $localEnvironment = @{
                     'ASPNETCORE_ENVIRONMENT' = 'Production'
+                    'PLM_DB_PASSWORD' = [string]$secrets.databasePassword
                     'PDM_DB_PASSWORD' = [string]$secrets.databasePassword
+                    'ConnectionStrings__Plm' = Get-UplmLocalDatabaseConnection $secretPath
+                    'ConnectionStrings__Pdm' = Get-UplmLocalDatabaseConnection $secretPath
+                    'PLM_JWT_SIGNING_KEY' = [string]$secrets.jwtSigningKey
+                    'Plm__Storage__UploadTempRoot' = Join-Path $local 'uploads'
+                    'Plm__Storage__ProgramTemplateRoot' = Join-Path $local 'program-templates'
+                    'Plm__PreviewWorker__AllowLocalExecution' = 'false'
                     'PDM_JWT_SIGNING_KEY' = [string]$secrets.jwtSigningKey
                     'Pdm__Storage__UploadTempRoot' = Join-Path $local 'uploads'
                     'Pdm__Storage__ProgramTemplateRoot' = Join-Path $local 'program-templates'
@@ -88,11 +102,13 @@ function Get-PdmStorageBackupPlan([string]$ProjectRoot, [switch]$IncludeTableCou
                 }
             }
         }
-        if (-not $env:PDM_DB_PASSWORD) { throw '缺少API服务的数据库配置，不能确认实际备份范围。' }
+        if (-not $env:PLM_DB_PASSWORD -and -not $env:PDM_DB_PASSWORD) { throw '缺少API服务的数据库配置，不能确认实际备份范围。' }
         if ($Database) {
             if ($Database -notmatch '^[A-Za-z0-9_]+_qa$') { throw '恢复验证只允许使用隔离验收数据库。' }
-            if (-not $savedEnvironment.ContainsKey('PDM_DATABASE_NAME')) { $savedEnvironment['PDM_DATABASE_NAME'] = $env:PDM_DATABASE_NAME }
-            $env:PDM_DATABASE_NAME = $Database
+            foreach ($key in @('PLM_DATABASE_NAME', 'PDM_DATABASE_NAME')) {
+                if (-not $savedEnvironment.ContainsKey($key)) { $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, 'Process') }
+                [Environment]::SetEnvironmentVariable($key, $Database, 'Process')
+            }
         }
         Push-Location $api
         try {
@@ -101,7 +117,7 @@ function Get-PdmStorageBackupPlan([string]$ProjectRoot, [switch]$IncludeTableCou
             $output = (& $dotnet @arguments | Out-String)
             if ($LASTEXITCODE -ne 0) { throw '读取实际存储清单失败；未开始备份，请检查服务器诊断日志。' }
             $plan = $output | ConvertFrom-Json
-            if ($plan.format -ne 'upton-pdm-backup-plan-v2') { throw '服务器返回的存储清单格式不受支持。' }
+            if ($plan.format -notin @('upton-plm-backup-plan-v2', 'upton-pdm-backup-plan-v2')) { throw '服务器返回的存储清单格式不受支持。' }
             return $plan
         } finally { Pop-Location }
     } finally {

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
+using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.SolidWorks;
 
@@ -216,6 +217,7 @@ internal sealed class ProjectBrowserDialog : Form
     private Control childGroup;
     private Button cancel;
     private Action<ProjectDto> taskPaneSelection;
+    private string documentStatusNotice;
     private IReadOnlyList<ProjectDto> projects;
     private readonly TextBox search = new TextBox { Dock = DockStyle.Fill, AutoSize = false, Margin = Padding.Empty };
     private readonly ListBox mainProjects = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
@@ -408,6 +410,7 @@ internal sealed class ProjectBrowserDialog : Form
     internal void SetProjects(IReadOnlyList<ProjectDto> value)
     {
         var selectedId = SelectedProject?.Id;
+        documentStatusNotice = null;
         projects = value ?? Array.Empty<ProjectDto>();
         ApplySearch();
         SelectProjectItem(childProjects, selectedId);
@@ -415,6 +418,14 @@ internal sealed class ProjectBrowserDialog : Form
     }
 
     internal void SetSearchText(string value) => search.Text = value ?? string.Empty;
+
+    internal void SetDocumentStatusNotice(string notice)
+    {
+        if (documentStatusNotice == notice) return;
+        documentStatusNotice = notice;
+        foreach (ListViewItem item in childProjects.Items)
+            UpdateDocumentStatus(item, (ProjectDto)item.Tag, notice);
+    }
 
     private static Control BuildProjectGroup(string title, Control list, Control footer)
     {
@@ -438,7 +449,7 @@ internal sealed class ProjectBrowserDialog : Form
             .Where(project => !project.ParentProjectId.HasValue)
             .Where(project => Matches(project, query) || MatchesMainDocuments(project, query)
                 || matchChildText && projects.Any(child => child.ParentProjectId == project.Id && Matches(child, query)))
-            .OrderBy(project => project.Code, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(project => project.Code, ProjectCodeOrder.Descending)
             .ToArray();
 
         mainProjects.BeginUpdate();
@@ -462,19 +473,19 @@ internal sealed class ProjectBrowserDialog : Form
             : projects
                 .Where(project => project.ParentProjectId == parent.Id)
                 .Where(project => string.IsNullOrWhiteSpace(query) || Matches(parent, query) || Matches(project, query))
-                .OrderBy(project => project.ChildSequence ?? int.MaxValue)
-                .ThenBy(project => project.Code, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(project => project.ChildSequence ?? 0)
+                .ThenBy(project => project.Code, ProjectCodeOrder.Ascending)
                 .ToArray();
 
         childProjects.BeginUpdate();
         childProjects.Items.Clear();
         if (parent != null && (string.IsNullOrWhiteSpace(query) || Matches(parent, query) || MatchesMainDocuments(parent, query)))
         {
-            childProjects.Items.Add(CreateProjectItem(parent, isMainDocuments: true));
+            AddProjectItem(parent, isMainDocuments: true);
         }
         foreach (var child in children)
         {
-            childProjects.Items.Add(CreateProjectItem(child, isMainDocuments: false));
+            AddProjectItem(child, isMainDocuments: false);
         }
         childProjects.EndUpdate();
         childProjects.Enabled = parent != null;
@@ -621,39 +632,46 @@ internal sealed class ProjectBrowserDialog : Form
         }
     }
 
+    private void AddProjectItem(ProjectDto project, bool isMainDocuments)
+    {
+        var item = CreateProjectItem(project, isMainDocuments);
+        if (documentStatusNotice != null) UpdateDocumentStatus(item, project, documentStatusNotice);
+        childProjects.Items.Add(item);
+    }
+
     private static ListViewItem CreateProjectItem(ProjectDto project, bool isMainDocuments)
     {
         var name = isMainDocuments
             ? string.Concat(project.Code, "-0 · 主项目图档")
             : project.ToString();
-        var documentStatus = !project.CanReadContent
-            ? "无查看权限"
-            : project.DocumentCount.GetValueOrDefault() > 0
-                ? string.Concat("有图档（", project.DocumentCount.Value, "）")
-                : "暂无图档";
-        var businessStatus = project.CanReadContent
+        var item = new ListViewItem(name) { Tag = project };
+        item.SubItems.Add(string.Empty);
+        item.SubItems.Add(project.CanReadContent
             ? string.IsNullOrWhiteSpace(project.BusinessStatus) ? "正常" : project.BusinessStatus
-            : "—";
-        var submissionStatus = project.CanSubmitArchive ? "可提交" : "无存档权限";
-        var item = new ListViewItem(name)
-        {
-            Tag = project,
-            ToolTipText = string.Concat(name, "\r\n图档状态：", documentStatus, "\r\n业务状态：", businessStatus, "\r\n存档权限：", submissionStatus)
-        };
-        item.SubItems.Add(documentStatus);
-        item.SubItems.Add(businessStatus);
-        item.SubItems.Add(submissionStatus);
+            : "—");
+        item.SubItems.Add(project.CanSubmitArchive ? "可提交" : "无存档权限");
+        UpdateDocumentStatus(item, project, null);
+        return item;
+    }
+
+    private static void UpdateDocumentStatus(ListViewItem item, ProjectDto project, string notice)
+    {
+        var hasDocuments = project.CanReadContent && notice == null && project.DocumentCount.GetValueOrDefault() > 0;
+        var documentStatus = !project.CanReadContent ? "无查看权限"
+            : notice ?? (hasDocuments ? string.Concat("有图档（", project.DocumentCount.Value, "）") : "暂无图档");
+        item.SubItems[1].Text = documentStatus;
+        item.ToolTipText = string.Concat(item.Text, "\r\n图档状态：", documentStatus,
+            "\r\n业务状态：", item.SubItems[2].Text, "\r\n存档权限：", item.SubItems[3].Text);
         if (!project.CanSubmitArchive)
         {
             item.BackColor = Color.FromArgb(242, 242, 242);
             item.ForeColor = SystemColors.GrayText;
         }
-        else if (project.CanReadContent && project.DocumentCount.GetValueOrDefault() > 0)
+        else
         {
-            item.BackColor = Color.FromArgb(232, 245, 233);
-            item.ForeColor = Color.FromArgb(22, 101, 52);
+            item.BackColor = hasDocuments ? Color.FromArgb(232, 245, 233) : SystemColors.Window;
+            item.ForeColor = hasDocuments ? Color.FromArgb(22, 101, 52) : SystemColors.WindowText;
         }
-        return item;
     }
 
     private void ResizeChildColumns()

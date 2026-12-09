@@ -3,13 +3,14 @@ import PersonName from './PersonName.vue'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, canViewTab } = useProjectCenterAccess()
 import ProjectTodoFields from './ProjectTodoFields.vue'
-import { CheckCircle2, ChevronRight, FolderTree, ListTodo, RotateCw as RefreshCw } from '@lucide/vue'
-import { addProjectManagerNote, createProjectTodo, getMaterialRelationCompleteness, readProjectOverviewRecords, readProjectOpl, listProjectPlanVersions, readProjectPlanPortfolio, readProjectValidationPlan } from '../api'
+import { projectRecordLogRows } from '../projectRecordLog'
+import { CheckCircle2, ChevronRight, FolderTree, ListTodo } from '@lucide/vue'
+import { addProjectManagerNote, createProjectTodo, getMaterialRelationCompleteness, readProjectOverviewRecords, readProjectOpl, listProjectPlanVersions, readProjectPlanPortfolio, readProjectValidationPlanSummaries } from '../api'
 import OverviewTimeline from './OverviewTimeline.vue'
 import ProjectReleaseChangeOverview from './ProjectReleaseChangeOverview.vue'
 import { chinaToday } from '../projectCalendar'
 import { ElMessage } from '../statusMessage'
-import { resolveUserDisplayName } from '../userDisplay'
+import { useDirectoryDisplayName } from '../userDisplay'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { AuditEntry, DocumentNode, DrawingReviewPackage, MaterialCodeApplication, MaterialRelationCompleteness, PdmUser, ProjectPlan, ProjectPlanPortfolio, ProjectSummary, ProjectValidationPlan, ReleasePackageSummary } from '../types'
 
@@ -37,10 +38,10 @@ const props = withDefaults(defineProps<{
   releasePackage: ReleasePackageSummary | null
   pending: boolean
   token: string
-  canAddManagerNote: boolean
+  canAddManagerNote: (projectId: string) => boolean
 }>(), { active: true })
 
-const emit = defineEmits<{ documents: []; bom: [kind?: import('../types').BomKind]; opl: []; projectPlan: [taskId?: string]; openPortfolioPlan: [projectId: string]; validationPlan: []; release: [] }>()
+const emit = defineEmits<{ documents: []; bom: [kind?: import('../types').BomKind]; opl: []; projectPlan: [taskId?: string]; validationPlan: []; release: [] }>()
 
 const activeProject = computed(() => props.projects.find(item => item.id === props.project.id) ?? props.project)
 const rootProject = computed(() => {
@@ -61,12 +62,15 @@ const alertDetailOpen = computed({ get: () => !!alertDetail.value, set: open => 
 const planPortfolio = ref<ProjectPlanPortfolio | null>(null)
 const initialBaseline = ref<ProjectPlan | null>(null)
 const baselineUnavailable = ref(false)
-const validationPlan = ref<ProjectValidationPlan | null>(null)
+const validationPlanState = ref<ProjectValidationPlan['state'] | null>(null)
 const relationCompleteness = ref<MaterialRelationCompleteness | null>(null)
 const managerNotes = ref<AuditEntry[]>([])
 const projectRecordHistory = ref<AuditEntry[]>([])
+const displayedProjectRecordHistory = computed(() => projectRecordLogRows(projectRecordHistory.value))
 const managerNoteDialogOpen = ref(false)
+const savedManagerNote = ref<{ projectId: string; content: string; entry: AuditEntry }>()
 const managerNoteTarget = ref<{ id: string; code: string; name: string } | null>(null)
+const canEditManagerNote = computed(() => Boolean(managerNoteTarget.value && props.canAddManagerNote(managerNoteTarget.value.id)))
 const managerNoteContent = ref('')
 const savingManagerNote = ref(false)
 const todoDueDate = ref<string>()
@@ -85,7 +89,7 @@ async function fetchOperationalSummary() {
   const requestId = ++overviewRequestId, token = props.token
   if (!token) {
     initialBaseline.value = null; baselineUnavailable.value = false; planPortfolio.value = null
-    validationPlan.value = null; relationCompleteness.value = null; oplPendingCount.value = 0; oplSummaryFailed.value = false
+    validationPlanState.value = null; relationCompleteness.value = null; oplPendingCount.value = 0; oplSummaryFailed.value = false
     managerNotes.value = []; projectRecordHistory.value = []; projectRecordError.value = ''
     return
   }
@@ -112,9 +116,15 @@ async function fetchOperationalSummary() {
       } else { initialBaseline.value = null; baselineUnavailable.value = false }
     } else { initialBaseline.value = null; baselineUnavailable.value = false }
   })()
-  const validationRead = (activeProject.value.canReadContent && canViewTab('validation-plan') ? readProjectValidationPlan(activeProject.value.id, token) : Promise.resolve(null)).then(value => {
-    if (requestId === overviewRequestId) validationPlan.value = value
-  }, () => { if (requestId === overviewRequestId) validationPlan.value = null })
+  const validationProjectId = activeProject.value.id
+  const validationRead = (activeProject.value.canReadContent && canViewTab('validation-plan')
+    ? readProjectValidationPlanSummaries([validationProjectId], token)
+    : Promise.resolve(null)).then(value => {
+    if (requestId === overviewRequestId) {
+      validationPlanState.value = value && !value.deniedProjectIds.includes(validationProjectId)
+        ? value.plans.find(plan => plan.projectId === validationProjectId)?.state ?? null : null
+    }
+  }, () => { if (requestId === overviewRequestId) validationPlanState.value = null })
   const relationRead = (activeProject.value.canReadContent && canViewTab('bom') && projectWritable.value ? getMaterialRelationCompleteness(activeProject.value.id, token) : Promise.resolve(null)).then(value => {
     if (requestId === overviewRequestId) relationCompleteness.value = value
   }, () => { if (requestId === overviewRequestId) relationCompleteness.value = null })
@@ -126,7 +136,7 @@ async function fetchOperationalSummary() {
     managerNotes.value = projectAudits.filter(entry => entry.action === 'project.manager-note').slice(0, 30)
     projectRecordHistory.value = projectAudits.filter(isProjectRecordHistoryEntry).slice(0, 50)
     projectRecordError.value = ''
-  }, () => { if (requestId === overviewRequestId) projectRecordError.value = '项目记录读取失败，请刷新项目概览重试。' })
+  }, () => { if (requestId === overviewRequestId) projectRecordError.value = '项目记录读取失败，请刷新页面后重试。' })
   const oplRead = (canReadOpl.value ? readProjectOpl(activeProject.value.id, token, false) : Promise.resolve(null)).then(value => {
     if (requestId !== overviewRequestId) return
     oplPendingCount.value = (value?.rows ?? []).filter(row => !['已完成', '已作废'].includes(row.issue.status)
@@ -148,7 +158,7 @@ watch([() => props.project.id, () => props.token, () => recordProjects.value.map
   managerNotes.value = []; projectRecordHistory.value = []; projectRecordError.value = ''
   managerNoteDialogOpen.value = false; managerNoteTarget.value = null
   alertDetail.value = undefined; oplPendingCount.value = 0; oplSummaryFailed.value = false
-  validationPlan.value = null; relationCompleteness.value = null
+  validationPlanState.value = null; relationCompleteness.value = null
   initialBaseline.value = null
   baselineUnavailable.value = false
   return loadOperationalSummary()
@@ -248,9 +258,7 @@ const shippingCountdownState = computed(() => {
   return { label: '已超期', value: String(Math.abs(days)), detail, tone: 'danger' }
 })
 
-function personName(username?: string | null) {
-  return resolveUserDisplayName(props.users, username)
-}
+const personName = useDirectoryDisplayName(() => props.users)
 
 function phaseOwnerText(project: ProjectSummary, stage?: string) {
   const owners = project.phaseOwners ?? {}
@@ -356,38 +364,58 @@ function addProjectRecordHistory(entries: AuditEntry[]) {
 }
 
 function openManagerNote(projectId: string, projectCode: string, projectName: string) {
+  if (savingManagerNote.value) return
   managerNoteTarget.value = { id: projectId, code: projectCode, name: projectName }
   managerNoteContent.value = ''
+  savedManagerNote.value = undefined
   todoDueDate.value = undefined
   todoRecipients.value = []
   managerNoteDialogOpen.value = true
 }
 
+watch(managerNoteContent, content => {
+  if (savedManagerNote.value?.content !== content.trim()) savedManagerNote.value = undefined
+})
+watch(managerNoteDialogOpen, open => { if (!open) savedManagerNote.value = undefined })
+
 async function saveManagerNote() {
-  if (!props.canAddManagerNote) return ElMessage.warning('当前账号仅可查看项目记录。')
+  if (savingManagerNote.value) return
+  if (!canEditManagerNote.value) return ElMessage.warning('当前账号仅可查看项目记录。')
   const content = managerNoteContent.value.trim()
   const target = managerNoteTarget.value
-  if (!target || !content) return ElMessage.warning('请输入项目备注')
-  if (todoDueDate.value && !todoRecipients.value.length) return ElMessage.warning('设置待办截止日期时请选择接收人')
+  const token = props.token
+  const dueDate = todoDueDate.value
+  const recipients = [...todoRecipients.value]
+  if (!target || !content || !token) return ElMessage.warning('请输入项目备注')
+  if (dueDate && !recipients.length) return ElMessage.warning('设置待办截止日期时请选择接收人')
+  const sameEditor = () => managerNoteDialogOpen.value && managerNoteTarget.value === target && props.token === token
+    && managerNoteContent.value.trim() === content
   savingManagerNote.value = true
   try {
-    const entry = await addProjectManagerNote(target.id, content, props.token)
-    if (todoRecipients.value.length) {
-      await createProjectTodo(target.id, { content, dueDate: todoDueDate.value, recipientUsernames: todoRecipients.value }, props.token)
+    const previous = savedManagerNote.value
+    const entry = previous?.projectId === target.id && previous.content === content ? previous.entry : await addProjectManagerNote(target.id, content, token)
+    if (sameEditor()) {
+      savedManagerNote.value = { projectId: target.id, content, entry }
+      managerNotes.value = [entry, ...managerNotes.value.filter(note => note.id !== entry.id)]
+        .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))
+        .slice(0, 30)
+      addProjectRecordHistory([entry])
     }
-    managerNotes.value = [entry, ...managerNotes.value.filter(note => note.id !== entry.id)]
-      .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))
-      .slice(0, 30)
-    const records = [entry]
-    if (todoRecipients.value.length) {
-      const recipients = todoRecipients.value.map(personName).join('、')
-      const dueDate = todoDueDate.value ? `；截止 ${todoDueDate.value}` : ''
-      records.push({ ...entry, id: `${entry.id}:todo`, action: 'project.todo.create', detail: `创建待办并推送给 ${recipients}${dueDate}：${content}` })
+    if (recipients.length) {
+      await createProjectTodo(target.id, { content, dueDate, recipientUsernames: recipients, sourceNoteId: entry.id }, token)
+      if (sameEditor()) {
+        const names = recipients.map(username => personName(username)).join('、')
+        const deadline = dueDate ? `；截止 ${dueDate}` : ''
+        addProjectRecordHistory([{ ...entry, id: `${entry.id}:todo`, action: 'project.todo.create', detail: `创建待办并推送给 ${names}${deadline}：${content}`, relatedProjectNoteId: entry.id }])
+      }
     }
-    addProjectRecordHistory(records)
+    if (!sameEditor()) return
     managerNoteDialogOpen.value = false
-    ElMessage.success(todoRecipients.value.length ? `项目记录已保存，待办已推送给 ${todoRecipients.value.length} 人` : '项目备注已记录')
-  } catch (error) { ElMessage.error(error instanceof Error ? error.message : '项目备注保存失败') }
+    ElMessage.success(recipients.length ? `项目记录已保存，待办已推送给 ${recipients.length} 人` : '项目备注已记录')
+  } catch (error) {
+    console.error('项目记录保存失败', error)
+    if (sameEditor()) ElMessage.error(savedManagerNote.value ? '项目日志已保存，待办推送失败，请重试。' : '项目日志保存失败，请检查权限或网络后重试。')
+  }
   finally { savingManagerNote.value = false }
 }
 
@@ -414,7 +442,7 @@ const attentionItems = computed(() => {
 const approvalItems = computed(() => {
   const items: AlertItem[] = [
     { key: 'drawing', label: '图档审核', count: props.drawingReviews.filter(item => ['InReview', 'PendingSupervisorApproval', 'WritingProperties'].includes(item.state)).length, tab: 'documents', open: () => emit('documents') },
-    { key: 'validation', label: '质量计划', count: validationPlan.value?.state === 'PendingApproval' ? 1 : 0, tab: 'validation-plan', open: () => emit('validationPlan') },
+    { key: 'validation', label: '质量计划', count: validationPlanState.value === 'PendingApproval' || validationPlanState.value === 1 ? 1 : 0, tab: 'validation-plan', open: () => emit('validationPlan') },
   ]
   const releases = [...props.releasePackages]
   if (props.releasePackage && !releases.some(item => item.id === props.releasePackage!.id)) releases.push(props.releasePackage)
@@ -444,9 +472,9 @@ const overviewAlerts = computed(() => [
   <section class="pdm-workbench" aria-label="工作台主页面">
     <div class="pdm-overview-layout">
       <section class="pdm-panel pdm-overview-status" aria-label="项目状态与下一步">
-        <header><span><CheckCircle2 :size="18" /></span><h2>项目状态与下一步</h2><p>{{ projectStageLabel }}阶段 · {{ projectHealth.label }} · 项目进度 {{ projectProgress === null ? '—' : `${projectProgress}%` }} · 计划完成 {{ projectFinish }}</p><button class="pdm-overview-refresh pdm-text-action" type="button" :disabled="refreshingOverview" aria-label="刷新项目概览" title="自动每5分钟更新，也可手动刷新" @click="refreshOverview"><RefreshCw :size="13" />刷新</button></header>
+        <header><span><CheckCircle2 :size="18" /></span><h2>项目状态与下一步</h2><p>{{ projectStageLabel }}阶段 · {{ projectHealth.label }} · 项目进度 {{ projectProgress === null ? '—' : `${projectProgress}%` }} · 计划完成 {{ projectFinish }}</p></header>
         <div class="pdm-overview-status__body">
-          <OverviewTimeline :plan="activePlan" :baseline="initialBaseline" :baseline-unavailable="baselineUnavailable" :progress-tone="projectHealth.tone" @open-task="taskId => emit('projectPlan', taskId)" />
+          <OverviewTimeline :plan="activePlan" :baseline="initialBaseline" :baseline-unavailable="baselineUnavailable" :shipping-date="shippingDate" :progress-tone="projectHealth.tone" @open-task="taskId => emit('projectPlan', taskId)" />
         </div>
       </section>
       <section class="pdm-panel pdm-overview-risk" aria-label="项目待办与风险">
@@ -473,8 +501,8 @@ const overviewAlerts = computed(() => [
           <header><span><FolderTree :size="18" /></span><h2>项目总览</h2><p>当前主项目及全部子项目的阶段、负责人和计划风险</p><button v-if="!portfolioRows.length && token" type="button" class="pdm-text-action" @click="openManagerNote(activeProject.id, activeProject.code, activeProject.name)">查看记录</button><button type="button" class="pdm-overview-link" @click="emit('projectPlan')">进入项目计划 <ChevronRight :size="13" /></button></header>
           <div class="pdm-project-portfolio__table-wrap">
             <table><thead><tr><th>项目</th><th>执行</th><th>阶段</th><th>计划完成</th><th>剩余工期</th><th>进度</th><th>负责人</th><th>当前</th><th>状态</th><th>备注</th></tr></thead><tbody>
-              <tr v-for="row in portfolioRows" :key="row.projectId" :class="{ 'is-root': row.isRoot }" tabindex="0" @click="emit('openPortfolioPlan', row.planProjectId)" @keydown.enter.self.prevent="emit('openPortfolioPlan', row.planProjectId)" @keydown.space.self.prevent="emit('openPortfolioPlan', row.planProjectId)">
-                <td><strong>{{ row.projectCode }}</strong><small>{{ row.projectName }}</small></td><td :class="{ 'is-pending': row.engineers === '—' }"><PersonName :name="row.engineers" /></td><td>{{ row.stageLabel }}</td><td :title="row.currentStageFinish ? `当前主任务“${row.stageLabel}”计划完成 ${displayDate(row.currentStageFinish)}` : '当前主任务未排期'">{{ displayDate(row.currentStageFinish) }}</td><td><span :class="`is-${row.remainingWorkPeriod.tone}`" :title="row.remainingWorkPeriod.basis">{{ row.remainingWorkPeriod.label }}</span></td><td><span class="pdm-project-portfolio__progress"><em>{{ row.hasPlan ? `${row.completionPercent}%` : '—' }}</em><i><em :style="{ width: `${row.completionPercent}%` }" /></i></span></td><td :class="{ 'is-pending': row.owner === '—' }"><PersonName :name="row.owner" /></td><td class="pdm-project-portfolio__task" :title="row.currentTask?.name"><strong v-if="row.currentTask">{{ row.currentTask.name }}</strong><small v-if="row.currentTask"><PersonName :name="personName(row.currentTask.assignee)" /> · {{ displayDate(row.currentTask.plannedFinish) }}</small><span v-else>暂无待办</span></td><td><span class="pdm-project-portfolio__overdue" :class="`is-${row.overdueTaskSummary.tone}`" :title="row.overdueTaskSummary.basis"><i v-for="line in row.overdueTaskSummary.lines" :key="line">{{ line }}</i></span></td><td class="pdm-project-portfolio__notes"><ol><li v-for="note in notesForProject(row.projectId)" :key="note.id"><span :title="note.detail">{{ note.detail }}</span></li><li v-if="!notesForProject(row.projectId).length" class="is-empty">暂无备注</li></ol><button type="button" class="pdm-text-action" :aria-label="`${canAddManagerNote ? '维护' : '查看'} ${row.projectCode} 的记录`" v-if="canViewTab('records')" @click.stop="openManagerNote(row.projectId, row.projectCode, row.projectName)">记录</button></td>
+              <tr v-for="row in portfolioRows" :key="row.projectId" :class="{ 'is-root': row.isRoot }">
+                <td><strong>{{ row.projectCode }}</strong><small>{{ row.projectName }}</small></td><td :class="{ 'is-pending': row.engineers === '—' }"><PersonName :name="row.engineers" /></td><td>{{ row.stageLabel }}</td><td :title="row.currentStageFinish ? `当前主任务“${row.stageLabel}”计划完成 ${displayDate(row.currentStageFinish)}` : '当前主任务未排期'">{{ displayDate(row.currentStageFinish) }}</td><td><span :class="`is-${row.remainingWorkPeriod.tone}`" :title="row.remainingWorkPeriod.basis">{{ row.remainingWorkPeriod.label }}</span></td><td><span class="pdm-project-portfolio__progress"><em>{{ row.hasPlan ? `${row.completionPercent}%` : '—' }}</em><i><em :style="{ width: `${row.completionPercent}%` }" /></i></span></td><td :class="{ 'is-pending': row.owner === '—' }"><PersonName :name="row.owner" /></td><td class="pdm-project-portfolio__task" :title="row.currentTask?.name"><strong v-if="row.currentTask">{{ row.currentTask.name }}</strong><small v-if="row.currentTask"><PersonName :name="personName(row.currentTask.assignee)" /> · {{ displayDate(row.currentTask.plannedFinish) }}</small><span v-else>暂无待办</span></td><td><span class="pdm-project-portfolio__overdue" :class="`is-${row.overdueTaskSummary.tone}`" :title="row.overdueTaskSummary.basis"><i v-for="line in row.overdueTaskSummary.lines" :key="line">{{ line }}</i></span></td><td class="pdm-project-portfolio__notes"><ol><li v-for="note in notesForProject(row.projectId)" :key="note.id"><span :title="note.detail">{{ note.detail }}</span></li><li v-if="!notesForProject(row.projectId).length" class="is-empty">暂无备注</li></ol><button type="button" class="pdm-text-action" :aria-label="`${canAddManagerNote(row.projectId) ? '维护' : '查看'} ${row.projectCode} 的日志`" v-if="canViewTab('records')" @click.stop="openManagerNote(row.projectId, row.projectCode, row.projectName)">日志</button></td>
               </tr>
               <tr v-if="!portfolioRows.length" class="is-empty"><td colspan="10">尚未加载项目计划总览</td></tr>
             </tbody></table>
@@ -493,18 +521,18 @@ const overviewAlerts = computed(() => [
           <tr v-if="!alertDetailItems.length"><td colspan="4">{{ refreshingOverview ? '正在读取事项…' : `暂无${alertDetailLabel}事项` }}</td></tr>
         </tbody>
       </table>
-      <p v-if="alertDetail === 'attention' && oplSummaryFailed" role="status" class="overview-alert-help">OPL事项读取失败，请刷新项目概览后重试。</p>
+      <p v-if="alertDetail === 'attention' && oplSummaryFailed" role="status" class="overview-alert-help">OPL事项读取失败，请刷新页面后重试。</p>
       <template #footer><button type="button" class="pdm-secondary-action" @click="alertDetailOpen = false">关闭</button></template>
     </el-drawer>
 
-    <el-dialog v-model="managerNoteDialogOpen" class="pdm-manager-note-dialog" :title="managerNoteTarget ? `${canAddManagerNote ? '维护' : '查看'}项目记录 · ${managerNoteTarget.code}` : '项目记录'" width="520px" append-to-body>
-      <template v-if="canAddManagerNote"><label class="pdm-dialog-field">备注内容<textarea v-model="managerNoteContent" class="pdm-manager-note-dialog__input" maxlength="1000" rows="5" placeholder="记录进度、风险或需要跟进的事项" aria-label="项目备注内容" /></label>
+    <el-dialog v-model="managerNoteDialogOpen" class="pdm-manager-note-dialog" :title="managerNoteTarget ? '项目日志 · ' + managerNoteTarget.code : '项目日志'" width="520px" append-to-body>
+      <template v-if="canEditManagerNote"><label class="pdm-dialog-field">备注内容<textarea v-model="managerNoteContent" class="pdm-manager-note-dialog__input" maxlength="1000" rows="5" placeholder="记录进度、风险或需要跟进的事项" aria-label="项目备注内容" /></label>
       <ProjectTodoFields v-model:due-date="todoDueDate" v-model:recipients="todoRecipients" :users="todoRecipientCandidates" :pending="savingManagerNote" /></template>
       <section class="pdm-project-record-history" aria-label="当前项目及子项目历史记录">
         <header><strong>历史记录</strong><span>当前项目及子项目</span></header>
         <p v-if="projectRecordError" role="alert">{{ projectRecordError }}</p>
-        <div v-if="projectRecordHistory.length" class="pdm-project-record-history__list">
-          <article v-for="entry in projectRecordHistory" :key="entry.id">
+        <div v-if="displayedProjectRecordHistory.length" class="pdm-project-record-history__list">
+          <article v-for="entry in displayedProjectRecordHistory" :key="entry.id">
             <header><strong>{{ projectRecordHistoryLabel(entry) }}</strong><span>{{ projectRecordHistoryType(entry) }}</span></header>
             <p><span><PersonName :name="personName(entry.actor)" /></span><time>{{ projectRecordHistoryTime(entry) }}</time></p>
             <small>{{ entry.detail }}</small>
@@ -512,7 +540,7 @@ const overviewAlerts = computed(() => [
         </div>
         <p v-else-if="!projectRecordError" class="pdm-project-record-history__empty">暂无历史记录</p>
       </section>
-      <template #footer><el-button @click="managerNoteDialogOpen=false">{{ canAddManagerNote ? '取消' : '关闭' }}</el-button><el-button v-if="canAddManagerNote" type="primary" :loading="savingManagerNote" @click="saveManagerNote">保存记录</el-button></template>
+      <template #footer><el-button @click="managerNoteDialogOpen=false">{{ canEditManagerNote ? '取消' : '关闭' }}</el-button><el-button v-if="canEditManagerNote" type="primary" :loading="savingManagerNote" @click="saveManagerNote">保存记录</el-button></template>
     </el-dialog>
 
 

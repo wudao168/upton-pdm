@@ -23,7 +23,7 @@ internal static partial class Program
         var assembly = Assembly.LoadFrom(Path.Combine(directory, "Upton.Pdm.Desktop.exe"));
         var app = new Application();
         app.Resources["WindowBackground"] = new SolidColorBrush(Color.FromRgb(244, 246, 248));
-        var window = (Window)Activator.CreateInstance(assembly.GetType("Upton.Pdm.Desktop.MainWindow", true));
+        var window = CreateAcceptanceWindow(assembly);
         window.Opacity = 0; window.ShowInTaskbar = false; window.Left = -20000; window.Top = -20000;
         Exception failure = null;
         var done = false; var busy = false; var started = DateTime.UtcNow;
@@ -45,7 +45,8 @@ internal static partial class Program
                 await Execute(core, "window.__loginStableDocument=true;window.__loginStableImage=document.querySelector('.pdm-login-artwork__image');const field=document.querySelector('input[name=username]');field.value='稳定性验收';field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();field.setSelectionRange(2,4)");
                 var configType = assembly.GetType("Upton.Pdm.ClientShared.ClientBootstrapConfiguration", true);
                 var configuration = Activator.CreateInstance(configType);
-                configType.GetProperty("UiBaseUrl").SetValue(configuration, "https://appassets.pdm.local/");
+                var localUiHost = (string)window.GetType().GetField("localUiHostName", Flags).GetValue(window);
+                configType.GetProperty("UiBaseUrl").SetValue(configuration, $"https://{localUiHost}/");
                 var apply = window.GetType().GetMethod("ApplyServerUiConfiguration", Flags);
                 var token = window.GetType().GetField("accessToken", Flags);
                 token.SetValue(window, "");

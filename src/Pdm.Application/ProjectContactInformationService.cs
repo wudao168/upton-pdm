@@ -14,26 +14,32 @@ public interface IProjectContactInformationRepository
 
 public sealed class ProjectContactInformationService(IPdmRepository repository, IProjectContactInformationRepository contacts, TimeProvider timeProvider)
 {
-    private async Task<Project> ReadRootAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
+    private async Task<(Project Root, bool CanEdit)> ReadAccessAsync(Guid projectId, string actor, CancellationToken ct)
     {
-        var project = await repository.FindProjectAsync(projectId, ct) ?? throw new PdmNotFoundException("项目不存在。");
-        if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, ct))
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, ct);
+        if (access is null && await repository.FindProjectAsync(projectId, ct) is null)
+            throw new PdmNotFoundException("项目不存在。");
+        if (access is null || !access.Allows(PermissionCodes.ProjectContentView))
             throw new UnauthorizedAccessException("无权查看该项目信息。");
-        return project.ParentProjectId is null ? project
-            : await repository.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, ct) ?? throw new PdmNotFoundException("主项目不存在。");
+
+        var root = access.Resource.Root;
+        var canEdit = AllowsEdit(access);
+        if (canEdit && root.Id != projectId)
+            canEdit = AllowsEdit(await AuthorizationPolicy.ReadProjectGrantAsync(repository, root.Id, actor, ct));
+        return (root, canEdit);
     }
 
     public async Task<ProjectContactInformationView> GetAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
-        var root = await ReadRootAsync(projectId, actor, role, ct);
+        var (root, canEdit) = await ReadAccessAsync(projectId, actor, ct);
         var information = await contacts.FindAsync(root.Id, ct) ?? new(root.Id);
-        return new(information with { Entries = information.Entries ?? LegacyEntries(information.CustomerContact, information.CustomerPhone, information.ShippingAddress, information.ShippingContact, information.ShippingPhone) }, root.CustomerName ?? "", await CanEditAsync(actor, role, ct));
+        return new(information with { Entries = information.Entries ?? LegacyEntries(information.CustomerContact, information.CustomerPhone, information.ShippingAddress, information.ShippingContact, information.ShippingPhone) }, root.CustomerName ?? "", canEdit);
     }
 
     public async Task<ProjectContactInformationView> SaveAsync(Guid projectId, SaveProjectContactInformationCommand command, string actor, UserRole role, CancellationToken ct)
     {
-        var root = await ReadRootAsync(projectId, actor, role, ct);
-        if (!await CanEditAsync(actor, role, ct)) throw new UnauthorizedAccessException("当前账号没有客户及发货信息维护权限。");
+        var (root, canEdit) = await ReadAccessAsync(projectId, actor, ct);
+        if (!canEdit) throw new UnauthorizedAccessException("当前账号没有主项目的客户及发货信息维护权限。");
         var shortFields = new[] { command.CustomerContact, command.CustomerPhone, command.ShippingContact, command.ShippingPhone };
         if (shortFields.Any(value => value is null || value.Length > 100) || command.ShippingAddress is null || command.ShippingAddress.Length > 500)
             throw new PdmRuleException("联系人、联系方式和职位最多100个字符，收货地址和备注最多500个字符。");
@@ -60,6 +66,7 @@ public sealed class ProjectContactInformationService(IPdmRepository repository, 
         return entries;
     }
 
-    private Task<bool> CanEditAsync(string actor, UserRole role, CancellationToken ct) =>
-        repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectContactEdit, ct);
+    private static bool AllowsEdit(AuthorizationPolicy.ProjectGrantSnapshot? access) =>
+        access is not null && access.Allows(PermissionCodes.ProjectContactEdit)
+            && access.Allows(ProjectCenterPermissions.Tab("information")) && access.Allows(ProjectCenterPermissions.Write);
 }

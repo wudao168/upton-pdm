@@ -8,7 +8,8 @@ namespace Upton.Pdm.Desktop;
 /// </summary>
 internal static class ReviewOverlaySource
 {
-    public static Uri Build(string page, string? serverUiBaseUrl, string configurationVersion, long localUiVersion, bool useLocalFallback)
+    public static Uri Build(string page, string? serverUiBaseUrl, string configurationVersion, long localUiVersion, bool useLocalFallback,
+        string localUiHostName = MainWindow.UiHostName)
     {
         if (!useLocalFallback
             && !string.IsNullOrWhiteSpace(serverUiBaseUrl)
@@ -16,6 +17,6 @@ internal static class ReviewOverlaySource
         {
             return new Uri(serverUri, $"{page}?configuration={Uri.EscapeDataString(configurationVersion ?? string.Empty)}");
         }
-        return new Uri($"https://{MainWindow.UiHostName}/{page}?v={localUiVersion}");
+        return new Uri($"https://{localUiHostName}/{page}?v={localUiVersion}");
     }
 }

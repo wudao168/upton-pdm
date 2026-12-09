@@ -14,9 +14,21 @@ public sealed partial class InMemoryPdmRepository
         {
             if (authorizationSettings is not null) return authorizationSettings;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(migrated));
-            var unified = AuthorizationPolicy.BindRoles(
+            var upgraded =
                 AuthorizationMigration.EnableHistoricalProjectImportDefaults(
-                    AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
+                    AuthorizationMigration.EnableMaterialValidationDefaults(AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
+            upgraded = AuthorizationMigration.EnableOriginalBudgetViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableBudgetSummaryAmountEditDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectBudgetExecutionEditDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableGalleryViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableGalleryPinDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableGalleryAssistantDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableOrganizationDeleteDefaults(upgraded);
+            var unified = AuthorizationPolicy.BindRoles(AuthorizationMigration.EnableValidationPlanExportDefaults(upgraded));
+            unified = AuthorizationMigration.UnifyDesignTools(unified);
+            unified = AuthorizationMigration.EnableProjectDingTalkBindingDefaults(unified);
+            unified = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(unified);
+            unified = AuthorizationMigration.EnableWorkHoursSettingsDefaults(unified);
             SyncAuthorizationRoles(migrated, unified);
             return authorizationSettings = unified;
         }
@@ -34,11 +46,25 @@ public sealed partial class InMemoryPdmRepository
             {
                 Revision = expectedRevision + 1,
                 RolesUnified = authorizationSettings.RolesUnified || updateRoles,
+                ProjectDingTalkBindingDefaultsApplied = authorizationSettings.ProjectDingTalkBindingDefaultsApplied,
+                ProjectDingTalkBindingAdministratorDefaultsApplied = authorizationSettings.ProjectDingTalkBindingAdministratorDefaultsApplied,
                 DingTalkSelfBindingDefaultsApplied = authorizationSettings.DingTalkSelfBindingDefaultsApplied,
                 AiWebDefaultsApplied = authorizationSettings.AiWebDefaultsApplied,
                 UserManagementDefaultsApplied = authorizationSettings.UserManagementDefaultsApplied,
                 DocumentReleaseDefaultsApplied = authorizationSettings.DocumentReleaseDefaultsApplied,
-                HistoricalProjectImportDefaultsApplied = authorizationSettings.HistoricalProjectImportDefaultsApplied
+                MaterialValidationDefaultsApplied = authorizationSettings.MaterialValidationDefaultsApplied,
+                HistoricalProjectImportDefaultsApplied = authorizationSettings.HistoricalProjectImportDefaultsApplied,
+                OriginalBudgetViewDefaultsApplied = authorizationSettings.OriginalBudgetViewDefaultsApplied,
+                BudgetSummaryAmountEditDefaultsApplied = authorizationSettings.BudgetSummaryAmountEditDefaultsApplied,
+                ProjectBudgetExecutionEditDefaultsApplied = authorizationSettings.ProjectBudgetExecutionEditDefaultsApplied,
+                GalleryViewDefaultsApplied = authorizationSettings.GalleryViewDefaultsApplied,
+                GalleryPinDefaultsApplied = authorizationSettings.GalleryPinDefaultsApplied,
+                GalleryAssistantDefaultsApplied = authorizationSettings.GalleryAssistantDefaultsApplied,
+                OrganizationDeleteDefaultsApplied = authorizationSettings.OrganizationDeleteDefaultsApplied,
+                GageDefaultsApplied = authorizationSettings.GageDefaultsApplied,
+                DesignToolsUnifiedApplied = authorizationSettings.DesignToolsUnifiedApplied,
+                ValidationPlanExportDefaultsApplied = authorizationSettings.ValidationPlanExportDefaultsApplied,
+                WorkHoursSettingsDefaultsApplied = authorizationSettings.WorkHoursSettingsDefaultsApplied
             };
             if (updateRoles) SyncAuthorizationRoles(authorizationSettings, next);
             authorizationSettings = next;

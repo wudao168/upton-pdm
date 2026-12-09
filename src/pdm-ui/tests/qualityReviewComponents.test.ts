@@ -81,6 +81,25 @@ describe('质量与复盘界面权限和流程',()=>{
     const call=api.requestJson.mock.calls.find(([,init])=>init?.method==='PUT')!
     expect(call[0]).toBe('/api/projects/project-1/quality-review/issues/issue-1');expect(JSON.parse(call[1].body)).toMatchObject({expectedRowVersion:7,domain:'质量',verificationResult:'通过',evidenceNote:'已连续运行8小时，无误触发'})
   })
+  it('OPL 简化闭环表单保存时保留已有的发生日期和临时处置', async () => {
+    const view = { ...issueView(), canManageIssues: true, canVerifyIssues: true, row: { ...row, profile: profile() } }
+    api.requestJson.mockResolvedValue(view)
+    const wrapper = await createIssue({ token: 'token', projectId: 'project-1', issueId: 'issue-1', compact: true })
+    expect(wrapper.find('input[type="date"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toMatch(/实际发生日期|临时处置|措施完成后由获授权人员确认效果/)
+    await wrapper.get('fieldset[aria-label="日常填报"] textarea').setValue('复核安装位置')
+    await wrapper.get('[aria-label="效果验证"]').setValue('通过')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    const call = api.requestJson.mock.calls.find(([, init]) => init?.method === 'PUT')!
+    expect(JSON.parse(call[1].body)).toMatchObject({
+      expectedRowVersion: 7,
+      occurredOn: '2026-11-01',
+      immediateAction: '隔离',
+      rootCause: '复核安装位置',
+      verificationResult: '通过',
+    })
+  })
   it.each([{duplicateOfIssueId:'historical-duplicate',recurrenceOfIssueId:null},{duplicateOfIssueId:null,recurrenceOfIssueId:'historical-recurrence'}])('隐藏历史分类和关系操作，日常保存原样保留历史字段 %j',async relations=>{
     const view=issueView();view.canManageIssues=true;view.row={...row,profile:profile(relations)};api.requestJson.mockResolvedValue(view)
     const wrapper=await create(QualityIssuePanel,{token:'token',projectId:'project-1',issueId:'issue-1'})

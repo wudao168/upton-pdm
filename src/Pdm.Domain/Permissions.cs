@@ -3,9 +3,17 @@ namespace Upton.Pdm.Domain;
 public static class PermissionCodes
 {
     public const string WorkHoursReportView = "work-hours.report.view";
+    public const string WorkHoursSettingsManage = "work-hours.settings.manage";
     public const string ProjectBudgetView = "project.budget.view";
+    public const string ProjectOriginalBudgetView = "project.budget.original.view";
+    public const string ProjectGalleryPin = "project.gallery.pin";
+    public const string ProjectMaterialBudgetAmountEdit = "project.budget.summary.material.budget.edit";
+    public const string ProjectMaterialActualAmountEdit = "project.budget.summary.material.actual.edit";
+    public const string ProjectLaborBudgetAmountEdit = "project.budget.summary.labor.budget.edit";
+    public const string ProjectLaborActualAmountEdit = "project.budget.summary.labor.actual.edit";
     public const string ProjectBudgetActualEdit = "project.budget.actual.edit";
     public const string ProjectBudgetEdit = "project.budget.edit";
+    public const string ProjectBudgetExecutionEdit = "project.budget.execution.edit";
     public const string ProjectBudgetAssessmentEdit = "project.budget.assessment.edit";
     public const string ProjectExpenseView = "project.expense.view";
     public const string ProjectExpenseSubmit = "project.expense.submit";
@@ -56,6 +64,7 @@ public static class PermissionCodes
     public const string BomMechanicalEdit = "bom.mechanical.edit";
     public const string BomElectricalEdit = "bom.electrical.edit";
     public const string ValidationPlanEdit = "validation-plan.edit";
+    public const string ValidationPlanExport = "validation-plan.export";
     public const string ValidationCatalogManage = "validation-catalog.manage";
     public const string MaterialView = "material.view";
     public const string MaterialNotify = "material.notify";
@@ -87,11 +96,13 @@ public static class PermissionCodes
     public const string MaterialRelationView = "material-relation.view";
     public const string MaterialRelationManage = "material-relation.manage";
     public const string MaterialRelationActivity = "material-relation.activity";
+    public const string MaterialValidationManage = "material.validation-links.manage";
     public const string MaterialRelationDelete = "material-relation.delete";
     public const string EngineeringKitDelete = "engineering-kit.delete";
     public const string MaterialRelationPublish = "material-relation.publish";
     public const string CustomerSettingsManage = "settings.customer.manage";
     public const string OrganizationSettingsManage = "settings.organization.manage";
+    public const string OrganizationDelete = "settings.organization.delete";
     public const string FolderSettingsManage = "settings.folder.manage";
     public const string StorageSettingsManage = "settings.storage.manage";
     public const string DingTalkSelfBind = "account.dingtalk.bind";
@@ -110,9 +121,15 @@ public static class RolePermissionCatalog
     [
         new(PermissionCodes.WorkHoursReportView, "查看公司工时汇总", "工时管理", "查看当前公司员工的工时明细与汇总；不包含代填或修改他人工时。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetView, "查看项目预算", "项目预算", "预算金额和实际成本按财务数据范围显示。"),
+        new(PermissionCodes.ProjectMaterialBudgetAmountEdit, "预算汇总 · 编辑物料预算金额", "项目预算", "在授权项目的预算汇总中查看和编辑物料预算金额。", Sensitive: true),
+        new(PermissionCodes.ProjectMaterialActualAmountEdit, "预算汇总 · 编辑物料实际金额", "项目预算", "在授权项目的预算汇总中查看和编辑物料实际金额。", Sensitive: true),
+        new(PermissionCodes.ProjectLaborBudgetAmountEdit, "预算汇总 · 编辑人工预算金额", "项目预算", "在授权项目的预算汇总中查看和编辑人工预算金额。", Sensitive: true),
+        new(PermissionCodes.ProjectLaborActualAmountEdit, "预算汇总 · 编辑人工实际金额", "项目预算", "在授权项目的预算汇总中查看和编辑人工实际金额。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetActualEdit, "维护实际成本及工时", "项目预算", "登记实际金额和工时，需要在当前项目范围内获得实际成本维护权限。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetEdit, "预算汇总 · 修改并保存", "项目预算", "修改「预算汇总」里的预算金额和剩余成本预估。", Sensitive: true),
+        new(PermissionCodes.ProjectBudgetExecutionEdit, "维护执行预算", "项目预算", "允许在授权项目的预算汇总中维护执行预算。具体可编辑的分类由预算汇总和金额编辑权限决定。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetAssessmentEdit, "维护预算评估", "项目预算", "新增及保存项目预算评估明细，需要在当前项目范围内获得预算金额查看和维护权限。", Sensitive: true),
+        new(PermissionCodes.ProjectOriginalBudgetView, "查看立项申请金额", "项目预算", "按授权项目和财务数据范围查看立项申请时填写的各项金额。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetReserve, "查看及维护风险预留", "项目预算", Sensitive: true),
         new(PermissionCodes.ProjectBudgetSettlementView, "查看项目结算", "项目预算"),
         new(PermissionCodes.ProjectBudgetSettlementEdit, "维护项目结算", "项目预算", Sensitive: true),
@@ -151,6 +168,7 @@ public static class RolePermissionCatalog
         new(PermissionCodes.BomMechanicalEdit, "维护标准件与非标件BOM", "项目内容", "维护项目标准件BOM和非标件BOM明细（默认给机械工程师、机械经理、技术助理、调试工程师）。", Sensitive: true),
         new(PermissionCodes.BomElectricalEdit, "维护电气件BOM", "项目内容", "维护项目电气件BOM明细（默认给电气工程师、硬件工程师）。", Sensitive: true),
         new(PermissionCodes.ValidationPlanEdit, "维护项目验证计划", "项目内容"),
+        new(PermissionCodes.ValidationPlanExport, "导出与打印验证计划", "项目内容", Sensitive: true),
         new(PermissionCodes.ValidationCatalogManage, "管理验证检查项库", "标准库", "维护全局验证分类和检查项；已被项目引用的内容只能停用，不能删除。", Sensitive: true),
         new(PermissionCodes.MaterialView, "查看料品管理", "料品管理", "查看料品主档、审批状态和U9C同步结果。"),
         new(PermissionCodes.MaterialNotify, "接收料品管理消息提示", "料品管理", "接收料品管理和料号审批的待处理角标、审批及同步待办提示；系统管理角色按兼任业务角色的消息权限接收。"),

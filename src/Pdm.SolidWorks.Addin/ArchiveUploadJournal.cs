@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal sealed class ArchiveUploadState
@@ -15,8 +17,7 @@ internal sealed class ArchiveUploadState
 
 internal static class ArchiveUploadJournal
 {
-    private static string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "UPTON PDM", "archive-transfers");
+    private static string directory = PlmClientDataPaths.GetPath("archive-transfers");
 
     public static string PathFor(Guid projectId, Guid documentId, string sourcePath, string sha256, long length)
     {

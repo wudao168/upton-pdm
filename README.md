@@ -10,19 +10,22 @@
 | API | 5080 | 8080 |
 | 客户端UI开发服务 | 5173 | 5174 |
 
-PLM使用独立数据库`pdm`、独立服务名和独立存储目录。不要将PLM配置指向CRM数据库或CRM文件目录。
+新装 PLM 默认使用 `C:\UPLM\plm`、MySQL 数据库 `plm`、应用账号 `plm_app` 和 Windows 服务 `UptonPlmApi`、`UptonPlmMySQL`。原有部署继续按已配置的服务、数据库和存储目录运行。PLM 和 CRM 使用各自的数据库与文件库。
+
+先准备 Windows 服务器环境时，参阅 [离线环境安装](deploy/server-environment/README.md)。
 
 ## 本地构建
 
 ```powershell
-$dotnet = Join-Path $PWD '.dotnet\dotnet.exe'
+. .\deploy\LocalDotnetSdk.ps1
+$dotnet = Resolve-PdmDotnetSdk -ProjectRoot $PWD.ProviderPath
 & $dotnet restore Pdm.slnx
 & $dotnet build Pdm.slnx --no-restore
 pnpm.cmd install
 pnpm.cmd ui:build
 ```
 
-开发环境API默认监听`http://127.0.0.1:5080`，客户端UI默认监听`http://127.0.0.1:5173`。生产环境必须通过环境变量提供数据库密码、管理员初始密码和JWT签名密钥。
+开发环境 API 默认监听 `http://127.0.0.1:5080`，客户端 UI 默认监听 `http://127.0.0.1:5173`。新装生产环境通过 `PLM_DB_PASSWORD`、`PLM_BOOTSTRAP_ADMIN_PASSWORD` 和 `PLM_JWT_SIGNING_KEY` 提供数据库密码、管理员初始密码和 JWT 签名密钥。
 
 ## 目录
 

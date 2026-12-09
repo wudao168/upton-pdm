@@ -97,6 +97,22 @@ const browseUnits = [
 describe('ProjectWorkspaceHeader', () => {
   beforeEach(() => vi.restoreAllMocks())
 
+  it('关闭项目浏览后将键盘焦点还给打开它的按钮', async () => {
+    const wrapper = mount(ProjectWorkspaceHeader, {
+      attachTo: document.body,
+      props: { project: rootProject, projects: [rootProject], activeTab: 'overview' },
+    })
+    try {
+      const opener = wrapper.get<HTMLButtonElement>('button[aria-label="浏览项目"]')
+      opener.element.focus()
+      await opener.trigger('click')
+      const close = wrapper.get<HTMLButtonElement>('button[aria-label="关闭项目浏览"]')
+      close.element.focus()
+      await close.trigger('click')
+      expect(document.activeElement).toBe(opener.element)
+    } finally { wrapper.unmount() }
+  })
+
   it('转图排队不显示异常点，失败持续显示橙色标识且恢复后移除', async () => {
     const release = { scope:'NonStandardSupplement', locksDocuments:true, state:'已发布', previewState:'Pending' } as ReleasePackageSummary
     const wrapper = mount(ProjectWorkspaceHeader, { props:{ project:rootProject, projects:[rootProject], activeTab:'overview', releasePackages:[release] } })
@@ -209,8 +225,12 @@ describe('ProjectWorkspaceHeader', () => {
     expect(projectTabs.at(-1)?.attributes('aria-label')).toBe('项目设置')
     expect(wrapper.text()).not.toContain('图纸审核')
     expect(sidebar.get('[aria-label="选择项目号 P700002"] .pdm-project-family__state').text()).toBe('可编辑')
-    expect(sidebar.get('[aria-label="选择项目号 P700002-1"] .pdm-project-family__state').text()).toBe('正常')
-    expect(sidebar.get('[aria-label="选择项目号 P700002-2"] .pdm-project-family__state').text()).toBe('陈工程师编辑中')
+    const normalStatus = sidebar.get('[aria-label="选择项目号 P700002-1"] .pdm-project-family__state')
+    expect(normalStatus.text()).toBe('正常')
+    expect(normalStatus.classes()).toContain('is-ok')
+    const editingStatus = sidebar.get('[aria-label="选择项目号 P700002-2"] .pdm-project-family__state')
+    expect(editingStatus.text()).toBe('陈工程师编辑中')
+    expect(editingStatus.classes()).not.toContain('is-ok')
     expect(sidebar.get('[aria-label="选择项目号 P700002"] .pdm-project-family__document-counts').text()).toBe('21')
     expect(sidebar.get('[aria-label="选择项目号 P700002"] .pdm-project-family__document-counts').attributes('aria-label')).toBe('3D图档 2，2D图档 1')
     expect(sidebar.get('[aria-label="选择项目号 P700002-1"] .pdm-project-family__document-counts').text()).toBe('00')

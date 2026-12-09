@@ -6,6 +6,7 @@ import { ElTabs, ElTabPane } from 'element-plus'
 import WorkflowNotificationSettings from './WorkflowNotificationSettings.vue'
 import ApprovalFlowCanvas from './ApprovalFlowCanvas.vue'
 import ApprovalConditionEditor from './ApprovalConditionEditor.vue'
+import { otherReleaseReasonOptions, releaseReasonCategoryLabel } from '../releaseChangeReasons'
 import ApprovalCopyRecipientsEditor from './ApprovalCopyRecipientsEditor.vue'
 import ProjectBonusSettings from './ProjectBonusSettings.vue'
 import { incompleteCopy } from '../workflowNotifications'
@@ -107,33 +108,54 @@ const defaultReasonGroups = [
   { category: '图纸问题', reasons: ['图纸漏下', '图纸错误'] },
   { category: '设计问题', reasons: ['设计变更', '设计错误'] },
   { category: '客户原因', reasons: ['客户需求变更', '客户信息输入错误', '客户未及时确认', '客户未及时提供产品'] },
-  { category: '其他', reasons: ['填写具体原因'] },
+  { category: '其他', reasons: otherReleaseReasonOptions.map(({ value }) => value === '其他' ? value : value.slice(5)) },
 ]
 const reasonGroups = reactive(defaultReasonGroups.map(group => ({ ...group, reasons: [...group.reasons] })))
 const reasonLabels = reactive<Record<string, string>>({})
-const reasonKey = (category: string, reason: string) => category === '正式补充' || category === '其他' ? category : `${category} / ${reason}`
-watch(() => [props.settings.releaseChangeReasonTypes, props.settings.releaseChangeReasonLabels] as const, ([types, value]) => {
+const assessmentReasons = reactive(new Set<string>())
+const reasonKey = (category: string, reason: string) => category === reason ? category : `${category} / ${reason}`
+const canAssessReason = (category: string) => !['正式补充', '其他'].includes(category)
+function applyAssessmentReasons(keys?: readonly string[]) {
+  const configured = new Set(keys)
+  assessmentReasons.clear()
+  for (const group of reasonGroups) {
+    if (!canAssessReason(group.category)) continue
+    for (const reason of group.reasons) {
+      const key = reasonKey(group.category, reason)
+      if (configured.has(key)) assessmentReasons.add(key)
+    }
+  }
+}
+function setAssessmentReason(key: string, included: boolean) {
+  if (included) assessmentReasons.add(key)
+  else assessmentReasons.delete(key)
+}
+watch(() => [props.settings.releaseChangeReasonTypes, props.settings.releaseChangeReasonLabels, props.settings.releaseAssessmentReasonTypes] as const, ([types, value, assessment]) => {
   if (saving.value) return
   for (const key of Object.keys(reasonLabels)) delete reasonLabels[key]
   for (const group of reasonGroups) {
     group.reasons = types == null ? [...defaultReasonGroups.find(item => item.category === group.category)!.reasons]
-      : types.filter(key => key === group.category || key.startsWith(group.category + ' / ')).map(key => key === group.category ? (group.category === '其他' ? '填写具体原因' : group.category) : key.slice(group.category.length + 3))
+      : types.filter(key => key === group.category || key.startsWith(group.category + ' / ')).map(key => key === group.category ? key : key.slice(group.category.length + 3))
   }
   for (const group of reasonGroups) for (const reason of group.reasons) {
     const key = reasonKey(group.category, reason)
-    reasonLabels[key] = value?.[key] ?? reason
+    reasonLabels[key] = value?.[key] ?? otherReleaseReasonOptions.find(option => option.value === key)?.label ?? reason
   }
+  applyAssessmentReasons(assessment)
 }, { immediate: true, deep: true })
 function addReason(group: { category: string; reasons: string[] }) {
-  const special = group.category === '正式补充' || group.category === '其他'
-  if (special && group.reasons.length) return
-  const reason = special ? group.category === '其他' ? '填写具体原因' : group.category : `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const formalSupplement = group.category === '正式补充'
+  if (formalSupplement && group.reasons.length) return
+  const useDefault = formalSupplement || (group.category === '其他' && !group.reasons.length)
+  const reason = useDefault ? group.category : `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   group.reasons.push(reason)
-  reasonLabels[reasonKey(group.category, reason)] = special ? reason : '新增原因'
+  reasonLabels[reasonKey(group.category, reason)] = useDefault ? reason : '新增原因'
 }
 function removeReason(group: { category: string; reasons: string[] }, reason: string) {
   group.reasons.splice(group.reasons.indexOf(reason), 1)
-  delete reasonLabels[reasonKey(group.category, reason)]
+  const key = reasonKey(group.category, reason)
+  delete reasonLabels[key]
+  assessmentReasons.delete(key)
 }
 function moveReason(group: { reasons: string[] }, index: number, offset: -1 | 1) {
   const target = index + offset
@@ -272,10 +294,12 @@ async function save(code: string) {
       }
       settings.releaseChangeReasonTypes = reasonGroups.flatMap(group => group.reasons.map(reason => reasonKey(group.category, reason)))
       settings.releaseChangeReasonLabels = Object.fromEntries(Object.entries(reasonLabels).map(([key, label]) => [key, label.trim()]))
+      settings.releaseAssessmentReasonTypes = settings.releaseChangeReasonTypes.filter(key => assessmentReasons.has(key))
       settings.formalSupplementPolicies = { standard: { ...formalSupplementPolicies.standard }, electrical: { ...formalSupplementPolicies.electrical } }
     }
     const saved = await props.onSave(settings)
     if (workflowKey) draft[workflowKey] = cloneSettings(saved.approvalWorkflows ?? fallback())[workflowKey]!
+    else applyAssessmentReasons(saved.releaseAssessmentReasonTypes)
 
   } finally { saving.value = false }
 }
@@ -314,7 +338,7 @@ function toggleUnlimited(kind: keyof FormalSupplementPolicies, field: 'maximumCo
   formalSupplementPolicies[kind][field] = unlimited ? null : field === 'maximumCount' ? 2 : 30
 }
 function reasonCategoryLabel(category: string) {
-  return category.replace(/^(物料|图纸|设计)问题$/, '$1原因')
+  return releaseReasonCategoryLabel(category).replace(/^(物料|图纸|设计)问题$/, '$1原因')
 }
 </script>
 
@@ -466,7 +490,7 @@ function reasonCategoryLabel(category: string) {
         </section>
       </div>
       <div class="change-reason-list">
-        <section v-for="group in reasonGroups" :key="group.category"><strong>{{ reasonCategoryLabel(group.category) }}</strong><div class="change-reason-rows"><div v-for="(reason, index) in group.reasons" :key="reason" class="change-reason-item"><input v-model="reasonLabels[reasonKey(group.category, reason)]" :aria-label="`${group.category}具体原因 ${reason}`" maxlength="60" :disabled="pending || saving" /><div class="change-reason-actions"><label v-if="!['正式补充', '其他'].includes(group.category)" class="reason-assessment" title="考核功能尚未启用"><input type="checkbox" disabled />加入考核</label><button type="button" class="pdm-secondary-action" :aria-label="`上移${group.category}原因 ${reasonLabels[reasonKey(group.category, reason)]}`" :disabled="pending || saving || index === 0" @click="moveReason(group, index, -1)">上移</button><button type="button" class="pdm-secondary-action" :aria-label="`下移${group.category}原因 ${reasonLabels[reasonKey(group.category, reason)]}`" :disabled="pending || saving || index === group.reasons.length - 1" @click="moveReason(group, index, 1)">下移</button><button type="button" class="pdm-text-danger" :aria-label="`删除${group.category}原因 ${reasonLabels[reasonKey(group.category, reason)]}`" :disabled="pending || saving" @click="removeReason(group, reason)">删除</button></div></div></div><div class="change-reason-footer"><button v-if="!['正式补充','其他'].includes(group.category) || !group.reasons.length" type="button" class="pdm-primary-action" :disabled="pending || saving" @click="addReason(group)">新增原因</button></div></section>
+        <section v-for="group in reasonGroups" :key="group.category"><strong>{{ reasonCategoryLabel(group.category) }}</strong><div class="change-reason-rows"><div v-for="(reason, index) in group.reasons" :key="reason" class="change-reason-item"><input v-model="reasonLabels[reasonKey(group.category, reason)]" :aria-label="`${group.category}具体原因 ${reason}`" maxlength="60" :disabled="pending || saving" /><div class="change-reason-actions"><label v-if="canAssessReason(group.category)" class="reason-assessment" title="纳入发布总览的修改率"><input type="checkbox" :aria-label="'加入考核 ' + reasonLabels[reasonKey(group.category, reason)]" :disabled="pending || saving" :checked="assessmentReasons.has(reasonKey(group.category, reason))" @change="setAssessmentReason(reasonKey(group.category, reason), ($event.target as HTMLInputElement).checked)" />加入考核</label><button type="button" class="pdm-secondary-action" :aria-label="`上移${group.category}原因 ${reasonLabels[reasonKey(group.category, reason)]}`" :disabled="pending || saving || index === 0" @click="moveReason(group, index, -1)">上移</button><button type="button" class="pdm-secondary-action" :aria-label="`下移${group.category}原因 ${reasonLabels[reasonKey(group.category, reason)]}`" :disabled="pending || saving || index === group.reasons.length - 1" @click="moveReason(group, index, 1)">下移</button><button type="button" class="pdm-text-danger" :aria-label="`删除${group.category}原因 ${reasonLabels[reasonKey(group.category, reason)]}`" :disabled="pending || saving" @click="removeReason(group, reason)">删除</button></div></div></div><div class="change-reason-footer"><button v-if="group.category !== '正式补充' || !group.reasons.length" type="button" class="pdm-primary-action" :disabled="pending || saving" @click="addReason(group)">新增原因</button></div></section>
       </div>
     </section>
       </el-tab-pane>

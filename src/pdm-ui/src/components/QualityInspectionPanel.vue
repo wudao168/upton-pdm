@@ -14,8 +14,9 @@ import { readQualityInspections, uploadQualityInspection, readQualityInspectionF
 import PdfDrawingViewer from './PdfDrawingViewer.vue'
 import type { ProjectSummary } from '../types'
 import { ElMessage } from '../statusMessage'
+import { userErrorMessage } from '../userErrorMessage'
 
-const props = defineProps<{ kind: 'incoming' | 'assembly' | 'preAcceptance' | 'finalAcceptance'; writableProjectIds?: string[]; refreshVersion?: number; projects: ProjectSummary[]; projectId: string; token: string; canEdit: boolean }>()
+const props = withDefaults(defineProps<{ kind: 'incoming' | 'assembly' | 'preAcceptance' | 'finalAcceptance'; active?: boolean; writableProjectIds?: string[]; refreshVersion?: number; projects: ProjectSummary[]; projectId: string; token: string; canEdit: boolean }>(), { active: true })
 const emit = defineEmits<{ saved: [] }>()
 const customerAcceptance = computed(() => props.kind === 'preAcceptance' || props.kind === 'finalAcceptance')
 const selectedKind = ref<'preAcceptance' | 'finalAcceptance'>('preAcceptance')
@@ -37,15 +38,23 @@ const stations = computed(() => [...new Set(records.value.map(x => x.station).fi
 const visibleRecords = computed(() => records.value.filter(x => !stationFilter.value || x.station === stationFilter.value))
 const writableProjects = computed(() => props.projects.filter(x => projectWritable.value && x.canReadContent && (props.writableProjectIds ? props.writableProjectIds.includes(x.id) : props.canEdit)))
 const projectLabel = (id: string) => props.projects.find(x => x.id === id)?.code ?? id
+const readableProjectIds = computed(() => props.projects.filter(project => project.canReadContent).map(project => project.id))
+const recordsContext = computed(() => JSON.stringify([props.token, readableProjectIds.value, props.refreshVersion]))
 let loadGeneration = 0
+let loadedContext = ''
 async function load() {
   const generation = ++loadGeneration
+  const context = recordsContext.value
+  const token = props.token
   loading.value = true
   error.value = ''
   try {
-    const result = await Promise.all(props.projects.filter(x => x.canReadContent).map(x => readQualityInspections(x.id, props.token)))
-    if (generation === loadGeneration) records.value = result.flat().filter(x => x.kind === props.kind)
-  } catch (e) { if (generation === loadGeneration) error.value = e instanceof Error ? e.message : '检验记录加载失败' }
+    const result = await Promise.all(readableProjectIds.value.map(id => readQualityInspections(id, token)))
+    if (generation === loadGeneration) {
+      records.value = result.flat().filter(x => x.kind === props.kind)
+      loadedContext = context
+    }
+  } catch (e) { if (generation === loadGeneration) error.value = userErrorMessage(e instanceof Error ? e.message : '检验记录加载失败，请重试。') }
   finally { if (generation === loadGeneration) loading.value = false }
 }
 function openUpload() {
@@ -105,7 +114,13 @@ async function preview(record: QualityInspectionRecord) {
 }
 onBeforeUnmount(clearPreview)
 
-watch(() => [props.projects.map(x => x.id).join(','), props.token, props.refreshVersion], load, { immediate: true })
+watch([() => props.active, recordsContext], ([active, context], [, previousContext]) => {
+  if (context !== previousContext) {
+    loadGeneration++
+    records.value = []
+  }
+  if (active && context !== loadedContext) void load()
+}, { immediate: true })
 </script>
 
 <template>

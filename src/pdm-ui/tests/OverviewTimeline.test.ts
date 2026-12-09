@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import OverviewTimeline from '../src/components/OverviewTimeline.vue'
 import type { ProjectPlan } from '../src/types'
 
@@ -7,6 +8,7 @@ const task = { id: 'design', name: '设计确认', stage: 'Design', plannedStart
 const plan = { tasks: [task] } as unknown as ProjectPlan
 
 describe('overview timeline', () => {
+  afterEach(() => vi.restoreAllMocks())
   it('fills 82% of the planned stage width regardless of actual date duration', () => {
     const progressPlan = { plannedStart: '2026-09-01', plannedFinish: '2026-09-30', tasks: [
       { ...task, weight: 9, completionPercent: 80, actualStart: '2026-09-02', actualFinish: '2026-09-03' },
@@ -27,8 +29,10 @@ describe('overview timeline', () => {
     ['2026-09-24', '2026-11-26', 10],
     ['2026-01-01', '2026-12-31', 53],
     ['2026-12-30', '2027-01-02', 2],
-  ])('shows weekly ticks for the planned range %s to %s', (plannedStart, plannedFinish, count) => {
+  ])('shows weekly ticks when the full planned range %s to %s has room', async (plannedStart, plannedFinish, count) => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(3840)
     const wrapper = mount(OverviewTimeline, { props: { plan: { tasks: [], plannedStart, plannedFinish } as unknown as ProjectPlan, baseline: null, baselineUnavailable: false } })
+    await nextTick()
     const ticks = wrapper.get('[aria-label="计划时间刻度"]').findAll('time')
     const dates = ticks.map(tick => tick.attributes('datetime')!)
     expect(dates[0]).toBe(plannedStart)
@@ -68,7 +72,9 @@ describe('overview timeline', () => {
   })
 
   it('compares all rows on the same scale and opens the selected stage', async () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(768)
     const wrapper = mount(OverviewTimeline, { props: { plan, baseline: plan, baselineUnavailable: false } })
+    await nextTick()
     expect(wrapper.findAll('.pdm-overview-timeline__row').map(row => row.attributes('aria-label'))).toEqual(['实际进度', '当前计划', '初始基线'])
     expect(wrapper.find('.pdm-overview-timeline__legend').exists()).toBe(false)
     expect(wrapper.find('[aria-label="每日时间轴"]').exists()).toBe(false)
@@ -94,6 +100,65 @@ describe('overview timeline', () => {
       expect(wrapper.get('[aria-label="当前计划"]').find('.pdm-overview-timeline__today-arrow').exists()).toBe(true)
       wrapper.unmount()
     } finally { vi.useRealTimers() }
+  })
+
+  it('pins the exact shipping day once and exposes the same offset to the progress tracks', async () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(240)
+    const wrapper = mount(OverviewTimeline, { props: { plan, baseline: plan, baselineUnavailable: false, shippingDate: '2026-09-08' } })
+    await nextTick()
+    const tick = '.pdm-overview-timeline__tick.is-shipping'
+    expect(wrapper.classes()).toContain('has-shipping-date')
+    expect(wrapper.findAll('time[datetime="2026-09-08"]')).toHaveLength(1)
+    expect(wrapper.get(tick).get('time').attributes('datetime')).toBe('2026-09-08')
+    expect(wrapper.get(tick).attributes('style')).toContain((wrapper.element as HTMLElement).style.getPropertyValue('--overview-shipping-offset'))
+    expect(wrapper.get('.pdm-overview-timeline__truck').attributes('aria-label')).toBe('计划发货日期 2026-09-08')
+
+    await wrapper.setProps({ shippingDate: undefined })
+    expect(wrapper.classes()).not.toContain('has-shipping-date')
+    expect(wrapper.find(tick).exists()).toBe(false)
+    expect(wrapper.get('.pdm-overview-timeline__truck').attributes('aria-label')).toContain('货车行驶中')
+    wrapper.unmount()
+  })
+
+  it('marks the last planned design completion date on the axis and all three tracks', async () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(175)
+    const current = { tasks: [
+      task,
+      { ...task, id: 'final-design', plannedFinish: '2026-09-18' },
+      { ...task, id: 'assembly', stage: 'Assembly', plannedFinish: '2026-09-21' },
+    ] } as unknown as ProjectPlan
+    const wrapper = mount(OverviewTimeline, { props: { plan: current, baseline: plan, baselineUnavailable: false, shippingDate: '2026-09-19' } })
+    await nextTick()
+    const design = wrapper.get('.pdm-overview-timeline__tick.is-design-finish')
+    expect(design.get('time').attributes('datetime')).toBe('2026-09-18')
+    expect(design.attributes('title')).toBe('计划设计完成日期 2026-09-18')
+    const lines = wrapper.findAll('.pdm-overview-timeline__design-finish-line')
+    expect(lines).toHaveLength(3)
+    expect(lines.every(line => line.attributes('style') === design.attributes('style'))).toBe(true)
+    const icon = '.pdm-overview-timeline__design-finish-icon'
+    expect(wrapper.findAll(icon)).toHaveLength(1)
+    expect(wrapper.get('[aria-label="当前计划"]').find(icon).exists()).toBe(true)
+    expect(wrapper.get(icon).attributes('src')).toContain('overview-design-finish.png')
+    const shipment = wrapper.get('.pdm-overview-timeline__tick.is-shipping')
+    expect(shipment.get('time').attributes('style')).not.toBe(design.get('time').attributes('style'))
+    await wrapper.setProps({ shippingDate: '2026-10-18' })
+    expect(wrapper.get('[aria-label="实际进度"]').find(icon).exists()).toBe(true)
+    await wrapper.setProps({ shippingDate: '2026-09-18' })
+    const shared = wrapper.get('.pdm-overview-timeline__tick.is-shipping.is-design-finish')
+    expect(shared.attributes('title')).toBe('计划设计完成日期、计划发货日期 2026-09-18')
+    expect(wrapper.findAll('time[datetime="2026-09-18"]')).toHaveLength(1)
+    expect(wrapper.findAll('.pdm-overview-timeline__design-finish-line')).toHaveLength(0)
+    expect(wrapper.get('[aria-label="当前计划"]').find(icon).exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('does not mark the historical design date when the current plan has no design tasks', () => {
+    const current = { tasks: [{ ...task, stage: 'Assembly' }] } as unknown as ProjectPlan
+    const wrapper = mount(OverviewTimeline, { props: { plan: current, baseline: plan, baselineUnavailable: false } })
+    expect(wrapper.find('.pdm-overview-timeline__tick.is-design-finish').exists()).toBe(false)
+    expect(wrapper.find('.pdm-overview-timeline__design-finish-line').exists()).toBe(false)
+    expect(wrapper.find('.pdm-overview-timeline__design-finish-icon').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('does not invent dates for missing actuals or missing initial baseline', () => {

@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$BackupPath,
-    [string]$Database = 'pdm_restore_qa'
+    [string]$Database = 'plm_restore_qa'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,21 +28,31 @@ $rootClientPath = Join-Path $localRoot 'secrets\mysql-root-client.ini'
 $receipt = Get-Content -LiteralPath (Join-Path $localRoot 'deployment-receipt.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $mysql = Resolve-PdmMySqlTool $projectRoot $receipt 'mysql.exe'
 if (-not (Test-Path -LiteralPath $manifestPath) -or -not (Test-Path -LiteralPath $databasePath)) { throw 'The backup manifest or database dump is missing.' }
-if ($manifest.format -notin @('upton-pdm-backup-v1','upton-pdm-backup-v2')) { throw '备份格式不受支持。' }
+if ($manifest.format -notin @('upton-pdm-backup-v1','upton-pdm-backup-v2','upton-plm-backup-v2')) { throw '备份格式不受支持。' }
 Test-PdmStorageBackupFiles $manifest $backupRoot
 if ((Get-FileHash -LiteralPath $databasePath -Algorithm SHA256).Hash -ne $manifest.databaseDump.sha256) { throw 'The database dump SHA-256 does not match.' }
 
 $startedAt = [DateTimeOffset]::Now
-$setupSql = "DROP DATABASE IF EXISTS $Database; CREATE DATABASE $Database CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; GRANT ALL PRIVILEGES ON $Database.* TO 'pdm_app'@'127.0.0.1'; FLUSH PRIVILEGES;"
-& $mysql "--defaults-extra-file=$rootClientPath" --batch --raw --execute $setupSql
+$secretPath = Resolve-UplmSecretsFile $localRoot
+$apiService = Find-UplmService Api
+$connectionEntries = if ($apiService) {
+    Assert-UplmApiServiceDirectory $apiService.Name (Join-Path $localRoot 'api')
+    $registryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$($apiService.Name)"
+    @((Get-ItemProperty -LiteralPath $registryPath -Name Environment -ErrorAction SilentlyContinue).Environment)
+} else { "ConnectionStrings__Plm=$(Get-UplmLocalDatabaseConnection $secretPath)" }
+$databaseTarget = Get-UplmUpgradeDatabaseTarget (Join-Path $localRoot 'api') $connectionEntries
+if ($Database -eq $databaseTarget.Database -or $Database -eq $manifest.sourceDatabase) { throw '恢复验证库不得与运行中的业务库或备份源同名。' }
+$databaseAccount = $databaseTarget.Account
+$setupSql = "DROP DATABASE IF EXISTS $Database; CREATE DATABASE $Database CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; GRANT ALL PRIVILEGES ON $Database.* TO '$databaseAccount'@'127.0.0.1'; FLUSH PRIVILEGES;"
+& $mysql "--defaults-file=$rootClientPath" --no-login-paths --batch --raw --execute $setupSql
 if ($LASTEXITCODE -ne 0) { throw 'Failed to rebuild the isolated restore database.' }
 
 $restoreLogRoot = Join-Path $localRoot 'qa\restore-logs'
 New-Item -ItemType Directory -Path $restoreLogRoot -Force | Out-Null
 $stdoutPath = Join-Path $restoreLogRoot ($Database + '.stdout.log')
 $stderrPath = Join-Path $restoreLogRoot ($Database + '.stderr.log')
-$defaultsArgument = '--defaults-extra-file="{0}"' -f $rootClientPath
-$arguments = @($defaultsArgument, "--database=$Database", '--batch', '--raw')
+$defaultsArgument = '"--defaults-file={0}"' -f $rootClientPath
+$arguments = @($defaultsArgument, '--no-login-paths', "--database=$Database", '--batch', '--raw')
 $restoreInputPath = $databasePath
 $compatibleInputPath = $null
 try {
@@ -60,7 +70,7 @@ try {
 }
 if ($restore.ExitCode -ne 0) { throw "Database restore failed: $(Get-Content -LiteralPath $stderrPath -Raw -ErrorAction SilentlyContinue)" }
 
-if ($manifest.format -eq 'upton-pdm-backup-v2') {
+if ($manifest.format -in @('upton-pdm-backup-v2','upton-plm-backup-v2')) {
     $restored = Get-PdmStorageBackupPlan $projectRoot -IncludeTableCounts -Database $Database
     foreach ($property in $manifest.databaseCounts.PSObject.Properties) {
         $actual = $restored.tableCounts.PSObject.Properties[$property.Name]
@@ -75,12 +85,12 @@ if ($manifest.format -eq 'upton-pdm-backup-v2') {
         }
     }
 } else {
-$secretPath = Join-Path $localRoot 'secrets\pdm-secrets.json'
 $dotnet = Join-Path $projectRoot '.dotnet\dotnet.exe'
 $acceptanceDll = Join-Path $projectRoot 'tools\Pdm.Acceptance\bin\Debug\net10.0\Pdm.Acceptance.dll'
 $secrets = Get-Content -LiteralPath $secretPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$env:PDM_DB_PASSWORD = $secrets.databasePassword
-$env:PDM_ACCEPTANCE_CONNECTION = "Server=127.0.0.1;Port=3308;Database=$Database;UserID=pdm_app;GuidFormat=Binary16;SslMode=None;AllowUserVariables=true;ConnectionTimeout=5;DefaultCommandTimeout=30"
+$env:PLM_DB_PASSWORD = $secrets.databasePassword
+$env:PDM_DB_PASSWORD = $env:PLM_DB_PASSWORD
+$env:PDM_ACCEPTANCE_CONNECTION = "Server=127.0.0.1;Port=3308;Database=$Database;UserID=$databaseAccount;GuidFormat=Binary16;SslMode=None;AllowUserVariables=true;ConnectionTimeout=5;DefaultCommandTimeout=30"
 Remove-Item Env:PDM_ACCEPTANCE_SEED -ErrorAction SilentlyContinue
 $verificationJson = (& $dotnet $acceptanceDll --restored-snapshot | Out-String)
 if ($LASTEXITCODE -ne 0) { throw 'Restored database verification failed.' }
@@ -107,7 +117,7 @@ $restoreDataRoot = Join-Path $localRoot (Join-Path 'qa\restored-data' ([DateTime
 New-Item -ItemType Directory -Path $restoreDataRoot -Force | Out-Null
 $sourceData = Join-Path $backupRoot 'data'
 if (Test-Path -LiteralPath $sourceData) { Copy-Item -Path (Join-Path $sourceData '*') -Destination $restoreDataRoot -Recurse -Force }
-if ($manifest.format -eq 'upton-pdm-backup-v2') {
+if ($manifest.format -in @('upton-pdm-backup-v2','upton-plm-backup-v2')) {
     $sourceConfiguration = Join-Path $backupRoot 'configuration'
     if (Test-Path -LiteralPath $sourceConfiguration) { Copy-Item -LiteralPath $sourceConfiguration -Destination (Join-Path $restoreDataRoot 'configuration') -Recurse -Force }
 }

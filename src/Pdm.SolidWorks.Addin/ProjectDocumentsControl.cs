@@ -61,6 +61,7 @@ internal sealed class ProjectDocumentsControl : UserControl
     private readonly Panel projectPickerHost = new Panel { Dock = DockStyle.Fill, Visible = false, Padding = new Padding(0, 3, 0, 3) };
     private ProjectBrowserDialog inlineProjectBrowser;
     private Control inlineProjectContent;
+    private string projectStatusNotice;
     private readonly ImageList structureImages = PdmTaskPaneControl.BuildStructureImages();
     private readonly Label empty = new Label();
     private readonly Label selectedFile = new Label();
@@ -289,7 +290,9 @@ internal sealed class ProjectDocumentsControl : UserControl
         projectPickerHost.Enabled = true;
         projectPickerHost.Visible = true;
         projectPickerHost.BringToFront();
+        inlineProjectBrowser.SetDocumentStatusNotice(projectStatusNotice);
         UpdateSelectionState();
+        ProjectBrowserOpened?.Invoke(this, EventArgs.Empty);
     }
 
     private void CloseProjectBrowser()
@@ -343,6 +346,15 @@ internal sealed class ProjectDocumentsControl : UserControl
 
     public event EventHandler<ControlledOpenEventArgs> OpenRequested;
     public event EventHandler<ProjectBrowseEventArgs> ProjectSelected;
+    internal event EventHandler ProjectBrowserOpened;
+
+    internal bool IsProjectBrowserOpen => inlineProjectBrowser != null;
+
+    internal void SetProjectStatusNotice(string notice)
+    {
+        projectStatusNotice = notice;
+        inlineProjectBrowser?.SetDocumentStatusNotice(notice);
+    }
 
     public Guid? SelectedProjectId => projectSelector.SelectedProjectId;
 
@@ -366,13 +378,23 @@ internal sealed class ProjectDocumentsControl : UserControl
         if (projectToolbar.Height != height) projectToolbar.Height = height;
     }
 
-    public void SetProjects(IReadOnlyList<ProjectDto> projects)
+    public void SetProjects(IReadOnlyList<ProjectDto> projects) => SetProjectsCore(projects, resetWorkspace: true);
+
+    internal void UpdateProjects(IReadOnlyList<ProjectDto> projects) => SetProjectsCore(projects, resetWorkspace: false);
+
+    private void SetProjectsCore(IReadOnlyList<ProjectDto> projects, bool resetWorkspace)
     {
+        var previousProjectId = projectSelector.SelectedProjectId;
         projectSelector.SetProjects(projects);
+        projectStatusNotice = null;
         inlineProjectBrowser?.SetProjects(projects);
-        projectSelector.SelectProject(null);
+        if (resetWorkspace || previousProjectId.HasValue && projectSelector.SelectedProject?.CanReadContent != true)
+        {
+            projectSelector.SelectProject(null);
+            ConfigureStructureLoading(null, null);
+            SetTree(null);
+        }
         UpdateWorkspaceLocation();
-        SetTree(null);
     }
 
     public void ConfigureStructureLoading(Func<CadTreeNode, Task> loader, ISet<Guid> pending)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { compareProjectCodesDescending } from '../projectOrder'
 import { ElMessage } from '../statusMessage'
 import type { TableColumnCtx } from 'element-plus'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -65,7 +66,7 @@ async function loadInventory(resetPage = false) {
     rows.value = result.items
     warehouseOptions.value = result.warehouseNames ?? []
     brandOptions.value = result.brandNames ?? []
-    projectOptions.value = result.projectCodes ?? []
+    projectOptions.value = [...(result.projectCodes ?? [])].sort(compareProjectCodesDescending)
     subprojectOptions.value = result.subprojectOptions ?? []
     total.value = result.total
     page.value = result.page
@@ -98,7 +99,7 @@ async function refreshRequestedMaterial() {
     rows.value = result.items
     warehouseOptions.value = result.warehouseNames ?? []
     brandOptions.value = result.brandNames ?? []
-    projectOptions.value = result.projectCodes ?? []
+    projectOptions.value = [...(result.projectCodes ?? [])].sort(compareProjectCodesDescending)
     subprojectOptions.value = result.subprojectOptions ?? []
     total.value = result.total
     page.value = result.page

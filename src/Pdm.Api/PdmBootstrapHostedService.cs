@@ -7,6 +7,7 @@ namespace Upton.Pdm.Api;
 public sealed class PdmBootstrapHostedService(
     IServiceProvider serviceProvider,
     IHostEnvironment environment,
+    IConfiguration configuration,
     ILogger<PdmBootstrapHostedService> logger) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
@@ -27,12 +28,12 @@ public sealed class PdmBootstrapHostedService(
             return;
         }
 
-        var password = Environment.GetEnvironmentVariable("PDM_BOOTSTRAP_ADMIN_PASSWORD");
+        var password = PlmConfiguration.EnvironmentValue(configuration, "BOOTSTRAP_ADMIN_PASSWORD");
         if (string.IsNullOrWhiteSpace(password))
         {
             if (!environment.IsDevelopment())
             {
-                logger.LogWarning("PLM has no users. Set PDM_BOOTSTRAP_ADMIN_PASSWORD before first production start.");
+                logger.LogWarning("PLM has no users. Set PLM_BOOTSTRAP_ADMIN_PASSWORD before first production start.");
             }
 
             return;

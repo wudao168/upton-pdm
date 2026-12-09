@@ -125,14 +125,14 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
     }
 
     [Fact]
-    public async Task Health_ReportsIsolatedPdmPorts()
+    public async Task Health_InMemoryHostDoesNotReportFixedPorts()
     {
         var health = await client.GetFromJsonAsync<HealthResponse>("/health");
 
         Assert.NotNull(health);
         Assert.Equal("ok", health.Status);
-        Assert.Equal(5080, health.ApiPort);
-        Assert.Equal(3308, health.MySqlPort);
+        Assert.Equal(0, health.ApiPort);
+        Assert.Equal(0, health.MySqlPort);
     }
 
     [Fact]
@@ -895,7 +895,41 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         Assert.Equal("ProjectTodo", notification.Category);
         Assert.Equal(new DateOnly(2026, 10, 1), notification.DueDate);
         Assert.Equal(project.Id, notification.ProjectId);
-        Assert.Contains(await repository.ListProjectAuditAsync(project.Id, 20, CancellationToken.None), item => item.Action == "project.todo.create");
+        Assert.Contains(await repository.ListProjectAuditAsync(project.Id, 20, CancellationToken.None),
+            item => item.Action == "project.todo.create" && item.RelatedProjectNoteId is null);
+
+        const string noteContent = "确认本项目的交付检查安排";
+        var noteResponse = await client.PostAsJsonAsync($"/api/projects/{project.Id}/manager-notes", new { content = noteContent });
+        noteResponse.EnsureSuccessStatusCode();
+        var note = (await noteResponse.Content.ReadFromJsonAsync<AuditEntry>())!;
+        var otherActor = note with { Id = Guid.NewGuid(), Actor = "different-actor" };
+        var otherProject = note with { Id = Guid.NewGuid(), EntityId = Guid.NewGuid().ToString() };
+        await repository.AppendAuditAsync(otherActor, CancellationToken.None);
+        await repository.AppendAuditAsync(otherProject, CancellationToken.None);
+
+        var assignee = $"log-recipient-{Guid.NewGuid():N}";
+        await ApiTestAuthorization.CreateUserAsync(repository, new UserAccount(Guid.NewGuid(), assignee,
+            "项目日志待办验收", "unused", UserRole.Engineer, true), CancellationToken.None);
+        var linkedInput = new { content = noteContent, recipientUsernames = new[] { "admin", assignee }, dueDate = "2026-10-05", sourceNoteId = note.Id };
+        var path = $"/api/projects/{project.Id}/todos";
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, linkedInput with { sourceNoteId = otherActor.Id })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, linkedInput with { sourceNoteId = otherProject.Id })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(path, linkedInput with { content = "不能关联不同内容" })).StatusCode);
+        var linkedResponses = await Task.WhenAll(client.PostAsJsonAsync(path, linkedInput),
+            client.PostAsJsonAsync(path, linkedInput with { recipientUsernames = new[] { assignee, "admin" } }));
+        var linkedNotifications = new List<UserNotification[]>();
+        foreach (var linkedResponse in linkedResponses)
+        {
+            linkedResponse.EnsureSuccessStatusCode();
+            linkedNotifications.Add((await linkedResponse.Content.ReadFromJsonAsync<UserNotification[]>())!);
+        }
+        Assert.Equal(2, linkedNotifications[0].Length);
+        Assert.Equal(linkedNotifications[0].OrderBy(item => item.Id), linkedNotifications[1].OrderBy(item => item.Id));
+        var actualTodo = Assert.Single(await repository.ListUserNotificationsAsync(assignee, 20, CancellationToken.None), item => item.ProjectId == project.Id);
+        Assert.Equal(linkedNotifications[0].Single(item => item.Recipient == assignee).Id, actualTodo.Id);
+        var logs = await client.GetFromJsonAsync<AuditEntry[]>($"/api/projects/{project.Id}/overview-records");
+        Assert.Contains(logs!, entry => entry.Action == "project.manager-note" && entry.Id == note.Id && entry.Detail == noteContent);
+        Assert.Single(logs!, entry => entry.Action == "project.todo.create" && entry.RelatedProjectNoteId == note.Id);
     }
 
     [Fact]
@@ -1413,7 +1447,7 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         Assert.Matches("^AK-2-C00465-[0-9]{3}-00$", created.DeviceModel);
         Assert.Equal(2, created.SerialNumbers.Count);
         Assert.Equal(int.Parse(created.SerialNumbers[0]) + 1, int.Parse(created.SerialNumbers[1]));
-        Assert.Equal($@"D:\PDM\Vault\{created.Code}\{created.Code}-0", created.VaultLocation);
+        Assert.Equal(Path.Combine(factory.VaultRoot, created.Code, created.Code + "-0"), created.VaultLocation);
 
         var childResponse = await client.PostAsJsonAsync($"/api/projects/{created.Id}/children", new
         {
@@ -1592,7 +1626,7 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         Assert.NotNull(factory.Services.GetRequiredService<TestU9OpenApiClient>().LastRequest);
 
         var settings = await client.GetFromJsonAsync<SystemSettingsResponse>("/api/system-settings");
-        Assert.Equal(@"D:\PDM\Vault", settings!.VaultRoot);
+        Assert.Equal(factory.VaultRoot, settings!.VaultRoot);
         var equipmentTypes = await client.GetFromJsonAsync<List<EquipmentTypeResponse>>("/api/system-settings/equipment-types");
         Assert.Equal(100, equipmentTypes!.Count);
         var equipmentResponse = await client.PutAsJsonAsync("/api/system-settings/equipment-types/99", new { name = "停用验收类型", isActive = false });
@@ -1814,7 +1848,10 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
             new UserAccount(Guid.NewGuid(), "designer-own", "本事业部设计", "unused", UserRole.Engineer, true),
             new UserAccount(Guid.NewGuid(), "designer-other", "跨事业部设计", "unused", UserRole.Engineer, true),
             new UserAccount(Guid.NewGuid(), "production-user", "生产人员", "unused", UserRole.ProductionViewer, true),
-            new UserAccount(Guid.NewGuid(), "legacy-procurement", "采购人员", "unused", UserRole.Engineer, true, RoleCode: "ProcurementSpecialist")
+            new UserAccount(Guid.NewGuid(), "legacy-procurement", "采购人员", "unused", UserRole.Engineer, true, RoleCode: "ProcurementSpecialist"),
+            new UserAccount(Guid.NewGuid(), "staffing-no-membership", "无组织归属人员", "unused", UserRole.ProductionViewer, true, CompanyId: Guid.Parse("70000000-0000-0000-0000-000000000001")),
+            new UserAccount(Guid.NewGuid(), "staffing-inactive", "停用人员", "unused", UserRole.Engineer, false, CompanyId: Guid.Parse("70000000-0000-0000-0000-000000000001")),
+            new UserAccount(Guid.NewGuid(), "staffing-other-company", "其他公司人员", "unused", UserRole.Engineer, true, CompanyId: Guid.Parse("30000000-0000-0000-0000-000000000001"))
         })
         {
             if (await repository.FindUserAsync(user.Username, CancellationToken.None) is null)
@@ -1869,9 +1906,28 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
 
         var administratorStaffingResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/staffing", new
         {
-            primaryProjectManager = "project-manager", collaborativeProjectManagers = Array.Empty<string>(), designLead = "design-lead"
+            primaryProjectManager = "project-manager", collaborativeProjectManagers = Array.Empty<string>(), designLeads = new[] { "design-lead", "designer-other", "staffing-no-membership" }
         });
         Assert.Equal(HttpStatusCode.OK, administratorStaffingResponse.StatusCode);
+        Assert.Equal(new[] { "design-lead", "designer-other", "staffing-no-membership" },
+            (await administratorStaffingResponse.Content.ReadFromJsonAsync<Project>())!.DesignLeads);
+
+        foreach (var candidate in new[] { "staffing-inactive", "staffing-other-company" })
+        {
+            var invalidLead = await client.PutAsJsonAsync($"/api/projects/{project.Id}/staffing", new
+            {
+                primaryProjectManager = "project-manager", collaborativeProjectManagers = Array.Empty<string>(), designLeads = new[] { candidate }
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, invalidLead.StatusCode);
+        }
+        foreach (var staffing in new[]
+        {
+            new { primaryProjectManager = "designer-other", collaborativeProjectManagers = Array.Empty<string>() },
+            new { primaryProjectManager = "project-manager", collaborativeProjectManagers = new[] { "staffing-no-membership" } }
+        })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"/api/projects/{project.Id}/staffing", staffing)).StatusCode);
+        }
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("plan-user", "PlanningManager"));
         var planningProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
@@ -1905,14 +1961,21 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         var projectManagerProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
         Assert.True(Assert.Single(projectManagerProjects!, item => item.Id == project.Id).CanAssignDesigners);
         Assert.True(Assert.Single(projectManagerProjects!, item => item.Id == child.Id).CanAssignDesigners);
-        var projectManagerMainDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/designers", new { designers = new[] { "designer-own" } });
+        var projectManagerMainDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/designers", new { designers = new[] { "staffing-no-membership" } });
         Assert.Equal(HttpStatusCode.OK, projectManagerMainDesignersResponse.StatusCode);
+        Assert.Equal(new[] { "staffing-no-membership" }, (await projectManagerMainDesignersResponse.Content.ReadFromJsonAsync<Project>())!.Designers);
         var projectManagerDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "designer-own" } });
         Assert.Equal(HttpStatusCode.OK, projectManagerDesignersResponse.StatusCode);
-        var nonTechnicalDesignerResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "production-user" } });
-        Assert.Equal(HttpStatusCode.BadRequest, nonTechnicalDesignerResponse.StatusCode);
-        var legacyNonTechnicalDesignerResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "legacy-procurement" } });
-        Assert.Equal(HttpStatusCode.BadRequest, legacyNonTechnicalDesignerResponse.StatusCode);
+        var companyDesigners = new[] { "production-user", "legacy-procurement", "staffing-no-membership" };
+        var companyDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = companyDesigners });
+        Assert.Equal(HttpStatusCode.OK, companyDesignersResponse.StatusCode);
+        Assert.Equal(companyDesigners, (await companyDesignersResponse.Content.ReadFromJsonAsync<Project>())!.Designers);
+        foreach (var candidate in new[] { "staffing-inactive", "staffing-other-company" })
+        {
+            var invalidDesigners = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "designer-own", candidate } });
+            Assert.Equal(HttpStatusCode.BadRequest, invalidDesigners.StatusCode);
+            Assert.Equal(companyDesigners, (await repository.FindProjectAsync(child.Id, default))!.Designers);
+        }
         var childManagerResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/manager", new { projectManager = "project-manager-2" });
         Assert.Equal(HttpStatusCode.OK, childManagerResponse.StatusCode);
         Assert.Equal("project-manager-2", (await childManagerResponse.Content.ReadFromJsonAsync<Project>())!.PrimaryProjectManager);
@@ -2069,11 +2132,27 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
             var chunkResponse = await client.PutAsync($"/api/project-file-uploads/{sessionId}/chunks/0", chunk);
             Assert.Equal(HttpStatusCode.OK, chunkResponse.StatusCode);
 
-            var complete = await client.PostAsJsonAsync($"/api/project-file-uploads/{sessionId}/complete", new { comment = "首次受控上传" });
+            var completionEndpoint = $"/api/project-file-uploads/{sessionId}/complete";
+            var completions = await Task.WhenAll(
+                client.PostAsJsonAsync(completionEndpoint, new { comment = "首次受控上传" }),
+                client.PostAsJsonAsync(completionEndpoint, new { comment = "首次受控上传" }));
+            using var complete = completions[0];
             Assert.Equal(HttpStatusCode.OK, complete.StatusCode);
             using var completeJson = JsonDocument.Parse(await complete.Content.ReadAsStringAsync());
             var fileId = completeJson.RootElement.GetProperty("id").GetGuid();
             Assert.Equal(1, completeJson.RootElement.GetProperty("currentVersion").GetProperty("versionNumber").GetInt32());
+            using var simultaneous = completions[1];
+            Assert.Equal(HttpStatusCode.OK, simultaneous.StatusCode);
+            using var simultaneousJson = JsonDocument.Parse(await simultaneous.Content.ReadAsStringAsync());
+            Assert.Equal(fileId, simultaneousJson.RootElement.GetProperty("id").GetGuid());
+            Assert.Equal(sessionId, simultaneousJson.RootElement.GetProperty("currentVersion").GetProperty("id").GetGuid());
+
+            using var otherClient = factory.CreateClient();
+            otherClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("engineer", "Engineer"));
+            using var otherReceipt = await otherClient.PostAsJsonAsync(completionEndpoint, new { comment = "他人上传回执" });
+            Assert.Equal(HttpStatusCode.NotFound, otherReceipt.StatusCode);
+            using var cancel = await client.DeleteAsync($"/api/project-file-uploads/{sessionId}");
+            Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
 
             var versions = await client.GetFromJsonAsync<JsonElement[]>($"/api/projects/{project.Id}/files/{fileId}/versions");
             Assert.Single(versions!);
@@ -2100,7 +2179,7 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
             Assert.Equal(firstContent, await (await client.GetAsync($"/api/projects/{project.Id}/files/{fileId}/content?download=false")).Content.ReadAsByteArrayAsync());
 
             var audit = await repository.ListAuditAsync("admin", UserRole.Administrator, 200, CancellationToken.None);
-            Assert.Contains(audit, item => item.Action == "project.file.upload" && item.EntityId == fileId.ToString());
+            Assert.Single(audit, item => item.Action == "project.file.upload" && item.EntityId == fileId.ToString());
             Assert.Contains(audit, item => item.Action == "project.file.description.update" && item.EntityId == fileId.ToString());
             Assert.Contains(audit, item => item.Action == "project.file.restore" && item.EntityId == fileId.ToString());
         }
@@ -2238,6 +2317,41 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         await repository.DecideApprovalAsync(approvalTaskId, "release-comment-tester", ApprovalDecision.Approved, "测试清理", false, null, CancellationToken.None);
     }
 
+    [Fact]
+    public async Task ValidationPlanOutput_RequiresIndependentProjectGrantForExcelAndPrint()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var outputClient = isolated.CreateClient();
+        using var scope = isolated.Services.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
+        var vault = Path.GetTempPath();
+        var project = await ApiTestAuthorization.CreateProjectAsync(repository,
+            new CreateProjectCommand("VP-" + Guid.NewGuid().ToString("N"), "验证计划输出测试", "admin", vault, vault), "admin", default);
+        var service = scope.ServiceProvider.GetRequiredService<ValidationPlanService>();
+        await service.SavePlanAsync(project.Id, new(null, null, [new(null, "核对测试内容", null, null, null, null, null, null, 1)]),
+            "admin", UserRole.Administrator, default);
+        outputClient.DefaultRequestHeaders.Authorization = new("Bearer", CreateToken("admin", "Administrator"));
+        var path = $"/api/projects/{project.Id}/validation-plan/export";
+        using var excel = await outputClient.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, excel.StatusCode);
+        Assert.Equal("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", excel.Content.Headers.ContentType?.MediaType);
+        using var print = await outputClient.GetAsync(path + "?format=print");
+        Assert.Equal(HttpStatusCode.OK, print.StatusCode);
+        using var printable = JsonDocument.Parse(await print.Content.ReadAsStringAsync());
+        Assert.Equal("核对测试内容", printable.RootElement.GetProperty("items")[0].GetProperty("validationContent").GetString());
+
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var granted = Assert.Single(settings.Templates, template => template.Grants.Any(grant => grant.Permission == PermissionCodes.ValidationPlanExport));
+        Assert.Equal(nameof(UserRole.Administrator), granted.RoleCode);
+        var templates = settings.Templates.Select(template => template.Key == granted.Key
+            ? template with { Grants = template.Grants.Where(grant => grant.Permission != PermissionCodes.ValidationPlanExport).ToArray() }
+            : template).ToArray();
+        await repository.SaveAuthorizationSettingsAsync(settings with { Templates = templates }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.OK, (await outputClient.GetAsync($"/api/projects/{project.Id}/validation-plan")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await outputClient.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await outputClient.GetAsync(path + "?format=print")).StatusCode);
+    }
+
     [Theory]
     [InlineData(false, "PlanDocument")]
     [InlineData(false, "Evidence")]
@@ -2348,6 +2462,9 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
 
 public class PdmApiFactory : WebApplicationFactory<Program>
 {
+    private readonly string storageRoot = Path.Combine(AppContext.BaseDirectory, "fixtures", Guid.NewGuid().ToString("N"));
+    internal string VaultRoot => Path.Combine(storageRoot, "vault");
+
     protected override IHost CreateHost(IHostBuilder builder)
     {
         var host = builder.Build();
@@ -2355,6 +2472,13 @@ public class PdmApiFactory : WebApplicationFactory<Program>
         var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
         if (repository is not Upton.Pdm.Infrastructure.InMemoryPdmRepository)
             throw new InvalidOperationException("接口回归必须使用隔离的内存仓库。");
+        var settings = repository.GetSystemSettingsAsync(default).GetAwaiter().GetResult();
+        repository.UpdateSystemSettingsAsync(settings with
+        {
+            VaultRoot = VaultRoot,
+            ReleaseRoot = Path.Combine(storageRoot, "release"),
+            MaterialAttachmentRoot = Path.Combine(storageRoot, "material-attachments")
+        }, default).GetAwaiter().GetResult();
         // 业务接口测试必须使用已注册账号，不能依靠 JWT 中的角色名称取得权限。
         var company = Guid.Parse("70000000-0000-0000-0000-000000000001");
         // 历史内存样例早于多公司功能；测试宿主补齐样例数据公司，正式仓库不受影响。

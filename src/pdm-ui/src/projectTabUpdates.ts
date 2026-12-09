@@ -1,8 +1,9 @@
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { activeCompanyKey, readPlmStorage } from './plmStorage'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ProjectSummary } from './types'
 import { useProjectCenterAccess } from './projectCenterAccess'
 
-type Context = { project: ProjectSummary; currentUsername?: string; token?: string; activeTab: string; active?: boolean }
+type Context = { project: ProjectSummary; currentUsername?: string; companyId?: string; token?: string; activeTab: string; active?: boolean; readingActiveTab?: boolean }
 type Row = Record<string, any>
 type Snapshot = { fingerprint: string; tokens?: string[]; revisions?: Record<string, string>; updatedAt?: string; actor?: string }
 type Update = Snapshot & { unread: boolean }
@@ -57,7 +58,10 @@ export function projectTabSnapshot(tab: string, data: any[], project: ProjectSum
   }
   if (tab === 'budget') content = business(data)
   if (tab === 'validation-plan') content = business(data)
-  if (tab === 'documents') revisions = Object.fromEntries((first ?? []).filter((row: Row) => !row.deletedAt).map((row: Row) => [row.id, row.storedVersionCount === 0 ? '' : String(row.revision ?? '')]))
+  if (tab === 'documents') revisions = Object.fromEntries((first ?? []).filter((row: Row) => !row.deletedAt).map((row: Row) => {
+    const label = typeof row.revision === 'string' ? row.revision : row.revision?.display
+    return [row.id, row.storedVersionCount === 0 ? '' : label ?? '']
+  }))
   if (tab === 'bom') content = data.map(rows => sorted((rows ?? []).map((row: Row) => pick(row, ['kind', 'sequence', 'drawingNumber', 'name', 'quantity', 'unit', 'material', 'specification', 'remark', 'brand', 'surfaceTreatment', 'heatTreatment', 'weight', 'revision', 'materialCode', 'materialId', 'isWearPart', 'impactStage', 'sourceDocumentId', 'sourceConfiguration', 'isManuallyExcluded', 'isReleaseExcluded', 'isPendingRemoval', 'isPendingClassification']))))
   if (tab === 'release') tokens = (first ?? []).flatMap((row: Row) => [`package:${row.id}`, ...(row.publishedAt ? [`published:${row.id}:${row.publishedAt}`] : [])])
   if (tokens) tokens = [...new Set(tokens)].sort()
@@ -65,43 +69,56 @@ export function projectTabSnapshot(tab: string, data: any[], project: ProjectSum
 }
 export function hasProjectTabUpdate(previous: Snapshot, next: Snapshot) {
   if (next.tokens) return next.tokens.some(token => !previous.tokens?.includes(token))
-  if (next.revisions) return Object.entries(next.revisions).some(([id, revision]) => Boolean(revision && previous.revisions?.[id] && previous.revisions[id] !== revision))
+  if (next.revisions) return Object.entries(next.revisions).some(([id, revision]) => {
+    const seen = previous.revisions?.[id]
+    return Boolean(revision && seen && seen !== '[object Object]' && seen !== revision)
+  })
   return previous.fingerprint !== next.fingerprint
 }
 export function useProjectTabUpdates(context: Context) {
   const projectAccess = useProjectCenterAccess()
   const latest = ref<Record<string, Update>>({})
-  let generation = 0, running = false, serial = 0
+  const verified = ref(new Set<string>())
+  let generation = 0, serial = 0
   let lastRefreshAt = 0
+  let backgroundRead: AbortController | undefined
   const isActive = () => context.active !== false
   const controllers = new Set<AbortController>(), readOrder: Record<string, number> = {}
   const acknowledgements = new Map<string, Promise<void>>()
-  const apiBase = (import.meta.env.VITE_PDM_API_BASE ?? '').replace(/\/$/, '')
-  const storageKey = () => `upton-pdm-tab-seen:${JSON.stringify([context.currentUsername, context.project.id])}`
-  function persist() { try { localStorage.setItem(storageKey(), JSON.stringify({ schemaVersion: 2, latest: latest.value })) } catch { /* 存储不可用时保留本次会话状态。 */ } }
-  const pending = computed(() => Object.fromEntries(Object.entries(latest.value).filter(([tab, value]) => projectUpdateTabs.includes(tab) && value.unread)))
+  const apiBase = (import.meta.env.VITE_PLM_API_BASE ?? import.meta.env.VITE_PDM_API_BASE ?? '').replace(/\/$/, '')
+  const company = () => context.companyId || readPlmStorage(localStorage, activeCompanyKey) || ''
+  const storageKey = () => `upton-plm-tab-seen:${JSON.stringify([context.currentUsername, context.project.id, ...(company() ? [company()] : [])])}`
+  const accessScope = () => JSON.stringify([context.project.canReadContent, context.project.permissionSchemaVersion,
+    [...(context.project.effectiveProjectPermissions ?? [])].sort(), projectUpdateTabs.filter(projectAccess.canViewTab)])
+  function persist() { try { localStorage.setItem(storageKey(), JSON.stringify({ schemaVersion: 2, scope: accessScope(), latest: latest.value })) } catch { /* 存储不可用时保留本次会话状态。 */ } }
+  const pending = computed(() => Object.fromEntries(Object.entries(latest.value).filter(([tab, value]) =>
+    context.project.canReadContent && verified.value.has(tab) && projectAccess.canViewTab(tab) && value.unread)))
   function routes(project: ProjectSummary): Record<string, string[]> {
     if (!project.canReadContent) return {}
     const base = `/api/projects/${project.id}`
     return {
       information: [base, `${base}/contact-information`, `${base}/nameplate`],
       files: [`${base}/files?includeDeleted=true`], 'project-plan': [`${base}/plan`], opl: [`${base}/opl?includePeople=false`],
-      budget: [`${base}/budget`, `${base}/budget/assessments`], 'validation-plan': [`${base}/validation-plan`],
+      budget: [`${base}/budget`, `${base}/budget/assessments`], 'validation-plan': [`${base}/validation-plan?snapshot=true`],
       documents: [`${base}/documents`], bom: ['Standard', 'NonStandard', 'Electrical', 'Unclassified'].map(kind => `${base}/boms/${kind}`),
       release: [`${base}/release-packages`],
     }
   }
-  async function refreshTab(tab: string, acknowledge = false) {
+  async function refreshTab(tab: string, acknowledge = false, backgroundSignal?: AbortSignal) {
     const urls = routes(context.project)[tab]
     if (!isActive() || !projectAccess.canViewTab(tab) || !urls || !context.token || !context.currentUsername) return
     const current = generation, project = context.project, order = ++serial
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 20000)
+    const signal = backgroundSignal ? AbortSignal.any([backgroundSignal, controller.signal]) : controller.signal
     controllers.add(controller)
     const headers = new Headers({ Authorization: `Bearer ${context.token}` })
-    const companyId = localStorage.getItem('pdm_active_organization')
+    const companyId = company()
     if (companyId) headers.set('X-Company-Id', companyId)
     async function read(url: string) {
-      const response = await fetch(`${apiBase}${url}`, { headers, signal: controller.signal })
+      const response = await fetch(`${apiBase}${url}`, { headers, signal })
+      if ((response.status === 401 || response.status === 403) && current === generation && !signal.aborted && order >= (readOrder[tab] ?? 0)) {
+        readOrder[tab] = order; verified.value.delete(tab); delete latest.value[tab]; persist()
+      }
       if (!response.ok) throw new Error('更新状态暂不可用')
       if (response.status === 204) return null
       const text = await response.text()
@@ -110,13 +127,14 @@ export function useProjectTabUpdates(context: Context) {
     try {
       const data = await Promise.all(urls.map(read))
       if (tab === 'validation-plan' && data[0]?.id) data.push(await read(`/api/validation-plans/${data[0].id}/execution-records`))
-      if (current !== generation) return
+      if (current !== generation || signal.aborted) return
       const next = projectTabSnapshot(tab, data, project), previous = latest.value[tab]
       if (order < (readOrder[tab] ?? 0)) {
         if (acknowledge && context.activeTab === tab && previous?.fingerprint === next.fingerprint) { previous.unread = false; persist() }
         return
       }
       readOrder[tab] = order
+      verified.value.add(tab)
       const changed = Boolean(previous && hasProjectTabUpdate(previous, next))
       const viewed = acknowledge && context.activeTab === tab
       latest.value[tab] = {
@@ -137,26 +155,49 @@ export function useProjectTabUpdates(context: Context) {
     acknowledgements.set(tab, promise)
     return promise
   }
-  async function refresh() {
-    if (running || !isActive() || document.visibilityState === 'hidden') return
-    const current = generation
-    running = true
-    try {
-      const tabs = Object.keys(routes(context.project))
-      for (let start = 0; start < tabs.length && current === generation; start += 3) await Promise.all(tabs.slice(start, start + 3).map(tab => refreshTab(tab)))
-    } finally { if (current === generation) { running = false; if (isActive()) lastRefreshAt = Date.now() } }
-  }
-  watch([() => context.project.id, () => context.token, () => context.currentUsername], () => {
+  function pauseBackgroundRead() {
+    if (!backgroundRead) return
+    backgroundRead.abort()
+    backgroundRead = undefined
     lastRefreshAt = 0
-    generation++; controllers.forEach(controller => controller.abort()); running = false; latest.value = {}; acknowledgements.clear()
+  }
+  async function refresh() {
+    if (backgroundRead || context.readingActiveTab || !isActive() || document.visibilityState === 'hidden') return
+    const current = generation
+    const read = new AbortController()
+    backgroundRead = read
+    try {
+      // 页面以同一轮渲染完成“已查看”登记；先复用它正在读取的结果，再检查其他页签。
+      await nextTick()
+      const tabs = Object.keys(routes(context.project))
+      for (let start = 0; start < tabs.length && current === generation && !read.signal.aborted; start += 3) {
+        await Promise.all(tabs.slice(start, start + 3).map(tab => acknowledgements.get(tab) ?? refreshTab(tab, false, read.signal)))
+      }
+    } finally {
+      if (backgroundRead === read) {
+        backgroundRead = undefined
+        if (isActive()) lastRefreshAt = Date.now()
+      }
+    }
+  }
+  function resetUpdates(discard: boolean) {
+    lastRefreshAt = 0
+    generation++; pauseBackgroundRead(); controllers.forEach(controller => controller.abort()); latest.value = {}; verified.value.clear(); acknowledgements.clear()
     for (const tab of Object.keys(readOrder)) delete readOrder[tab]
     try {
-      const stored = JSON.parse(localStorage.getItem(storageKey()) || '{}')
-      if (stored.schemaVersion === 2) latest.value = stored.latest ?? {}
+      const stored = JSON.parse(readPlmStorage(localStorage, storageKey()) || '{}')
+      if (!discard && stored.schemaVersion === 2 && (stored.scope === accessScope() || (!stored.scope && !company() && !context.project.permissionSchemaVersion))) latest.value = stored.latest ?? {}
     } catch { /* 首次使用建立基线，旧版待办红点不沿用。 */ }
+    if (discard) persist()
     void refresh()
-  }, { immediate: true })
-  watch(() => context.active, active => { if (active && (!lastRefreshAt || Date.now() - lastRefreshAt > 60000)) void refresh() })
+  }
+  watch([() => context.project.id, () => context.token, () => context.currentUsername, () => context.companyId, accessScope], () => resetUpdates(false), { immediate: true })
+  const authorizationChanged = () => resetUpdates(true)
+  window.addEventListener('pdm-authorization-changed', authorizationChanged)
+  watch([() => context.active, () => context.readingActiveTab], ([active, reading]) => {
+    if (active === false || reading) pauseBackgroundRead()
+    else if (!lastRefreshAt || Date.now() - lastRefreshAt > 60000) void refresh()
+  })
   function viewed(event: Event) {
     const detail = (event as CustomEvent<{ projectId: string; tab: string }>).detail
     if (detail?.projectId === context.project.id && detail.tab === context.activeTab) void markSeen(detail.tab)
@@ -165,6 +206,6 @@ export function useProjectTabUpdates(context: Context) {
   window.addEventListener('pdm-tab-content-viewed', viewed)
   window.addEventListener('focus', focus)
   const timer = setInterval(focus, 60000)
-  onBeforeUnmount(() => { generation++; controllers.forEach(controller => controller.abort()); clearInterval(timer); window.removeEventListener('pdm-tab-content-viewed', viewed); window.removeEventListener('focus', focus) })
+  onBeforeUnmount(() => { generation++; pauseBackgroundRead(); controllers.forEach(controller => controller.abort()); clearInterval(timer); window.removeEventListener('pdm-tab-content-viewed', viewed); window.removeEventListener('focus', focus); window.removeEventListener('pdm-authorization-changed', authorizationChanged) })
   return { pending, markSeen }
 }

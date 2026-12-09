@@ -834,13 +834,18 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         await Assert.ThrowsAsync<UnauthorizedAccessException>(Create);
     }
     [Fact]
-    public async Task ReleasePackage_RejectsUnclassifiedSourceItems()
+    public async Task LegacyReleasePackage_AllowsUnclassifiedSourceItemsOutsideReleaseSnapshot()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
+        await PrepareApprovedNonStandardDrawingReviewAsync(repository, workflow);
+        await workflow.ReplaceBomAsync(ProjectId, BomKind.Electrical,
+            [new BomItemInput(1, "EL-PENDING-SOURCE", "测试电气物料", 1, "件", null, "M18", "A", true)],
+            "admin", UserRole.Administrator, default);
+        var pendingId = Guid.NewGuid();
         await repository.ReplaceBomAsync(ProjectId, BomKind.Unclassified,
         [
-            new BomItem(Guid.NewGuid(), ProjectId, BomKind.Unclassified, 1, "PENDING-001", "待分类物料", 1, "个", null, null, "W1", false)
+            new BomItem(pendingId, ProjectId, BomKind.Unclassified, 1, "PENDING-001", "待分类物料", 1, "个", null, null, "W1", false)
             {
                 SourceDocumentId = Guid.NewGuid(),
                 Source = "Auto",
@@ -848,10 +853,14 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             }
         ], default);
 
-        var exception = await Assert.ThrowsAsync<PdmRuleException>(() => workflow.CreateReleasePackageAsync(
-            ProjectId, null, $"RP-PENDING-{Guid.NewGuid():N}", "admin", "admin", "admin", UserRole.Administrator, default));
+        var draft = await workflow.CreateReleasePackageAsync(
+            ProjectId, null, $"RP-PENDING-{Guid.NewGuid():N}", "admin", "admin", "admin", UserRole.Administrator, default);
+        var submitted = await workflow.SubmitReleasePackageAsync(draft.Id, "admin", UserRole.Administrator, default);
 
-        Assert.Contains("待分类", exception.Message);
+        Assert.Equal(ReleasePackageState.Draft, draft.State);
+        Assert.Equal(ReleasePackageState.ProcessReview, submitted.State);
+        Assert.DoesNotContain(submitted.MechanicalBomSnapshot, item => item.Id == pendingId);
+        Assert.Equal(pendingId, Assert.Single(await repository.GetBomAsync(ProjectId, BomKind.Unclassified, default)).Id);
     }
 
     [Fact]
@@ -1984,8 +1993,15 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         Assert.DoesNotContain("不一致", updated.ReconciliationNote);
     }
 
-    [Fact]
-    public async Task MechanicalBomReconcile_ReportsCanonicalBrandMismatch_WhenApprovedMasterDoesNotMatch()
+    [Theory]
+    [InlineData("", null, false, null, null)]
+    [InlineData("", null, false, "人工型号", "型号")]
+    [InlineData("01020014733", null, false, null, "物料编码")]
+    [InlineData("01020014733", "美亚特", false, null, null)]
+    [InlineData("01020014733", "其他品牌", false, null, "品牌")]
+    [InlineData("01020014733", "其他品牌", true, null, "物料编码、品牌")]
+    public async Task MechanicalBomReconcile_ReportsDifferencesOnlyWhenComparisonHasAReference(
+        string code, string? masterBrand, bool archived, string? maintainedModel, string? difference)
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         var materials = new InMemoryMaterialRepository(TimeProvider.System);
@@ -2000,16 +2016,37 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         await repository.CheckoutAsync(sourceDocument.Id, "admin", default);
         var snapshot = await repository.GetLatestReferenceSnapshotAsync(ProjectId, default) ?? throw new InvalidOperationException();
         await repository.CheckInVersionAsync(sourceDocument.Id, "admin", new DocumentVersionCommit(
-            new StoredFile("versions/material-brand-mismatch.sldprt", 10, new string('D', 64), DateTimeOffset.UtcNow),
-            "品牌对账测试", StandardMaterialProperties("01020014733", "SHF20", "美亚特"), snapshot, [], [], ForceVersion: true), default);
-        await AddApprovedStandardMaterialAsync(materials, "01020014733", "SHF20", "其他品牌");
+            new StoredFile("versions/material-master-comparison.sldprt", 10, new string('D', 64), DateTimeOffset.UtcNow),
+            "料品主档对账测试", StandardMaterialProperties(code, "SHF20", "美亚特"), snapshot, [], [], ForceVersion: true), default);
+        if (masterBrand is not null)
+            await AddApprovedStandardMaterialAsync(materials, code, "SHF20", masterBrand);
+        if (archived)
+        {
+            var material = await materials.FindMaterialByCodeAsync(code, default) ?? throw new InvalidOperationException();
+            await materials.ArchiveMaterialAsync(material.Id, material.RowVersion, "admin", DateTimeOffset.UtcNow, default);
+        }
 
         var generated = await workflow.GenerateMechanicalBomAsync(ProjectId, true, "admin", UserRole.Administrator, default);
         var item = generated.StandardItems.First(candidate => candidate.SourceDocumentId == sourceDocument.Id);
+        if (maintainedModel is not null)
+        {
+            var maintained = item with { Specification = maintainedModel, IsManuallyOverridden = true };
+            await repository.ReplaceBomAsync(ProjectId, BomKind.Standard,
+                generated.StandardItems.Select(candidate => candidate.Id == maintained.Id ? maintained : candidate).ToArray(), default);
+            generated = await workflow.GenerateMechanicalBomAsync(ProjectId, true, "admin", UserRole.Administrator, default);
+            item = generated.StandardItems.First(candidate => candidate.SourceDocumentId == sourceDocument.Id);
+        }
 
-        Assert.Equal("ManualOverrideMismatch", item.ReconciliationStatus);
-        Assert.Contains("品牌", item.ReconciliationNote);
-        Assert.DoesNotContain("品牌与料品主档不一致", item.ReconciliationNote);
+        if (difference is null)
+        {
+            Assert.NotEqual("ManualOverrideMismatch", item.ReconciliationStatus);
+            Assert.DoesNotContain("不一致", item.ReconciliationNote ?? string.Empty);
+        }
+        else
+        {
+            Assert.Equal("ManualOverrideMismatch", item.ReconciliationStatus);
+            Assert.EndsWith($"不一致：{difference}。", item.ReconciliationNote);
+        }
     }
 
     [Fact]
@@ -2766,6 +2803,11 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             ReleaseScope.StandardSupplement, CurrentIds(repository, BomKind.Standard), "admin", UserRole.Administrator, default));
         Assert.Contains("不是有效的具体原因", invalid.Message);
 
+        var mixedPlannedOutside = await Assert.ThrowsAsync<PdmRuleException>(() => workflow.CreateScopedReleasePackageAsync(
+            ProjectId, null, string.Empty, string.Empty, "其他 / custom-repair-replacement；设计问题 / 设计变更", "未指定", null,
+            ReleaseScope.StandardSupplement, CurrentIds(repository, BomKind.Standard), "admin", UserRole.Administrator, default));
+        Assert.Contains("分批发布", mixedPlannedOutside.Message);
+
         var package = await workflow.CreateScopedReleasePackageAsync(
             ProjectId, null, string.Empty, "MANUAL-VALUE-IGNORED", "设计问题 / 设计变更；客户原因 / 客户需求变更", "SHOULD-NOT-APPLY", null,
             ReleaseScope.StandardSupplement, CurrentIds(repository, BomKind.Standard), "admin", UserRole.Administrator, default);
@@ -2775,10 +2817,19 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         Assert.NotEqual("MANUAL-VALUE-IGNORED", package.ChangeNumber);
         Assert.Equal("设计问题 / 设计变更；客户原因 / 客户需求变更", package.ChangeReason);
         Assert.Equal(["DesignChange", "RequirementChanged"], package.ChangeReasonSelections.Select(item => item.ReasonCode));
+
+        var twoPlannedOutside = await Assert.ThrowsAsync<PdmRuleException>(() => workflow.UpdateReleasePackageDraftAsync(
+            package.Id, "其他 / custom-repair-replacement；其他 / custom-loss-reorder", package.SelectedBomItemIds, null,
+            "admin", UserRole.Administrator, default));
+        Assert.Contains("分批发布", twoPlannedOutside.Message);
     }
 
-    [Fact]
-    public async Task CustomReasons_AreSelectableAndRemainFrozenAfterRemoval()
+    [Theory]
+    [InlineData("物料问题 / custom-inventory", "临时库存替代")]
+    [InlineData("其他 / custom-repair-replacement", "维修更换")]
+    [InlineData("其他 / custom-loss-reorder", "丢失补订")]
+    [InlineData("其他 / custom-scrap-remake", "报废补制")]
+    public async Task CustomReasons_AreSelectableAndRemainFrozenAfterRemoval(string key, string label)
     {
         var time = new FixedTimeProvider(DateTimeOffset.Parse("2026-09-02T18:30:00Z"));
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(time);
@@ -2793,19 +2844,19 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             formal = await workflow.DecideAsync(task.Id, task.Assignee, UserRole.Approver, ApprovalDecision.Approved, "同意", default);
 
         var settings = await repository.GetSystemSettingsAsync(default);
-        const string key = "物料问题 / custom-inventory";
         await repository.UpdateSystemSettingsAsync(settings with {
-            ReleaseChangeReasonTypes = [key], ReleaseChangeReasonLabels = new Dictionary<string, string> { [key] = "临时库存替代" }
+            ReleaseChangeReasonTypes = [key], ReleaseChangeReasonLabels = new Dictionary<string, string> { [key] = label }
         }, default);
         await Assert.ThrowsAsync<PdmRuleException>(() => workflow.CreateScopedReleasePackageAsync(
             ProjectId, null, "", "", "设计问题 / 设计变更", "未指定", null, ReleaseScope.StandardSupplement, CurrentIds(repository, BomKind.Standard), "admin", UserRole.Administrator, default));
         var package = await workflow.CreateScopedReleasePackageAsync(ProjectId, null, "", "", key, "未指定", null,
             ReleaseScope.StandardSupplement, CurrentIds(repository, BomKind.Standard), "admin", UserRole.Administrator, default);
-        Assert.Equal("物料问题 / 临时库存替代", package.ChangeReason);
-        Assert.Equal("custom-inventory", Assert.Single(package.ChangeReasonSelections).ReasonCode);
+        var parts = key.Split(" / ");
+        Assert.Equal($"{parts[0]} / {label}", package.ChangeReason);
+        Assert.Equal(parts[1], Assert.Single(package.ChangeReasonSelections).ReasonCode);
         await repository.UpdateSystemSettingsAsync(settings with { ReleaseChangeReasonTypes = [], ReleaseChangeReasonLabels = new Dictionary<string, string>() }, default);
         package = await workflow.SubmitReleasePackageAsync(package.Id, "admin", UserRole.Administrator, default);
-        Assert.Equal("临时库存替代", Assert.Single(package.ChangeReasonSelections).Reason);
+        Assert.Equal(label, Assert.Single(package.ChangeReasonSelections).Reason);
     }
 
     [Fact]
@@ -2840,12 +2891,17 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             ReleaseScope.StandardSupplement, CurrentIds(repository, BomKind.Standard), "admin", UserRole.Administrator, default));
         Assert.Contains("必须填写", missingOther.Message);
 
-        var supplement = await workflow.CreateScopedReleasePackageAsync(
+        var mixedPlannedOutside = await Assert.ThrowsAsync<PdmRuleException>(() => workflow.CreateScopedReleasePackageAsync(
             ProjectId, null, string.Empty, string.Empty,
             "正式补充；物料问题 / 交期不满足；其他 / 临时工艺补充", "未指定", null,
+            ReleaseScope.StandardSupplement, CurrentIds(repository, BomKind.Standard), "admin", UserRole.Administrator, default));
+        Assert.Contains("分批发布", mixedPlannedOutside.Message);
+
+        var supplement = await workflow.CreateScopedReleasePackageAsync(
+            ProjectId, null, string.Empty, string.Empty,
+            "正式补充；物料问题 / 交期不满足", "未指定", null,
             ReleaseScope.StandardSupplement, CurrentIds(repository, BomKind.Standard), "admin", UserRole.Administrator, default);
-        Assert.Equal(["FormalSupplement", "LeadTimeUnsatisfied", "Other"], supplement.ChangeReasonSelections.Select(item => item.ReasonCode));
-        Assert.Equal("临时工艺补充", supplement.ChangeReasonSelections.Single(item => item.CategoryCode == "Other").Detail);
+        Assert.Equal(["FormalSupplement", "LeadTimeUnsatisfied"], supplement.ChangeReasonSelections.Select(item => item.ReasonCode));
         supplement = await PublishThroughAllStepsAsync(workflow, supplement);
 
         var exhausted = await Assert.ThrowsAsync<PdmRuleException>(() => workflow.CreateScopedReleasePackageAsync(
@@ -3246,6 +3302,12 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             [new BomItemInput(1, "NS-LL-001", "非标长交期件", 4, "个", "Q235B", "机架", "W1", true)],
             "admin", UserRole.Administrator, default);
         var item = Assert.Single(await repository.GetBomAsync(ProjectId, BomKind.NonStandard, default));
+        var pending = new BomItem(Guid.NewGuid(), ProjectId, BomKind.Unclassified, 1, "NS-LL-PENDING", "待分类物料", 1, "个", null, null, "W1", false)
+        {
+            SourceDocumentId = Guid.NewGuid(),
+            IsPendingClassification = true
+        };
+        await repository.ReplaceBomAsync(ProjectId, BomKind.Unclassified, [pending], default);
 
         var draft = await workflow.CreateScopedReleasePackageAsync(
             ProjectId, null, string.Empty, string.Empty, "非标长交期", "未指定", null,
@@ -3255,7 +3317,10 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         Assert.False(draft.LocksDocuments);
         Assert.False(draft.CreatesManufacturingBaseline);
         Assert.Null(draft.NonStandardBomVersionId);
-        Assert.Equal(2, Assert.Single(draft.NonStandardBomSnapshot).Quantity);
+        var releasedItem = Assert.Single(draft.NonStandardBomSnapshot);
+        Assert.Equal(item.Id, releasedItem.Id);
+        Assert.Equal(2, releasedItem.Quantity);
+        Assert.Equal(pending.Id, Assert.Single(await repository.GetBomAsync(ProjectId, BomKind.Unclassified, default)).Id);
         await workflow.DeleteReleasePackageDraftAsync(draft.Id, "admin", UserRole.Administrator, default);
 
         await repository.CreateReleasePackageAsync(new ReleasePackage(

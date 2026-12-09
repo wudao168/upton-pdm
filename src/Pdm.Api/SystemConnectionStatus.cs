@@ -50,7 +50,7 @@ public sealed class SystemConnectionStatus(
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
                 using var client = clients.CreateClient("preview-workbench");
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-                if (!string.IsNullOrWhiteSpace(server.AgentToken)) request.Headers.Add(PreviewAgentProtocol.TokenHeader, server.AgentToken);
+                if (!string.IsNullOrWhiteSpace(server.AgentToken)) PreviewAgentProtocol.AddToken(request, server.AgentToken);
                 using var response = await client.SendAsync(request, timeout.Token);
                 response.EnsureSuccessStatusCode();
                 using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));

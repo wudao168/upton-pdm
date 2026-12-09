@@ -209,6 +209,8 @@ public sealed partial class PdmAddin : ISwAddin
             CancelMetadataRefresh();
             CancelProjectNavigation();
             lifetime?.Cancel();
+            propertyReadProgress?.CloseForHandoff();
+            propertyReadProgress = null;
             propertyWindow?.Dispose();
             propertyWindow = null;
             ArchiveSession.Current?.CloseForShutdown();
@@ -328,6 +330,7 @@ public sealed partial class PdmAddin : ISwAddin
         taskPaneControl.CompareVersionsRequested += OnCompareVersionsRequested;
         taskPaneControl.ControlledOpenRequested += OnControlledOpenRequested;
         taskPaneControl.ProjectBrowseRequested += OnProjectBrowseRequested;
+        taskPaneControl.WorkspaceProjectBrowserOpened += OnWorkspaceProjectBrowserOpened;
         taskPaneControl.WhereUsedRequested += OnWhereUsedRequested;
         taskPaneControl.RequestReleaseRequested += OnRequestReleaseRequested;
         taskPaneControl.WithdrawApprovalRequested += OnWithdrawApprovalRequested;
@@ -372,6 +375,7 @@ public sealed partial class PdmAddin : ISwAddin
         taskPaneControl.CompareVersionsRequested -= OnCompareVersionsRequested;
         taskPaneControl.ControlledOpenRequested -= OnControlledOpenRequested;
         taskPaneControl.ProjectBrowseRequested -= OnProjectBrowseRequested;
+        taskPaneControl.WorkspaceProjectBrowserOpened -= OnWorkspaceProjectBrowserOpened;
         taskPaneControl.WhereUsedRequested -= OnWhereUsedRequested;
         taskPaneControl.RequestReleaseRequested -= OnRequestReleaseRequested;
         taskPaneControl.WithdrawApprovalRequested -= OnWithdrawApprovalRequested;
@@ -1059,6 +1063,7 @@ public sealed partial class PdmAddin : ISwAddin
     private void TryOpenPendingPropertyWritebackDialog()
     {
         if (Volatile.Read(ref pendingPropertyWritebackDialog) == 0
+            || propertyReadProgress != null
             || currentTree == null
             || currentTree.IsReadOnlyPreview)
         {
@@ -1286,6 +1291,7 @@ public sealed partial class PdmAddin : ISwAddin
         taskPaneControl.SetConnectionState(false, "正在登录");
         var response = await apiClient.LoginAsync(username, password, lifetime.Token);
         ResetArchivedOccurrenceEvidence();
+        workspaceProjectsRefresh = null;
         authenticatedUsername = response.Username ?? string.Empty;
         authenticatedSessionJson = new JavaScriptSerializer().Serialize(new
         {
@@ -1311,7 +1317,9 @@ public sealed partial class PdmAddin : ISwAddin
         catch (Exception error) { standardLibraryArchiveAllowed = false; LogDiagnostic("读取标准库部门权限", error); }
         taskPaneControl.SetConnectionState(true, "服务正常");
         taskPaneControl.SetCheckoutReminder(string.Empty, false);
+        var projectRevision = workspaceProjectsRevision;
         var projects = await apiClient.GetProjectsAsync(lifetime.Token);
+        workspaceProjectsSnapshotRevision = projectRevision;
         availableProjects = projects;
         await RefreshUserDisplayNamesAsync();
         taskPaneControl.SetProjects(projects);
@@ -1348,7 +1356,14 @@ public sealed partial class PdmAddin : ISwAddin
         {
             try
             {
+                using var batchLock = ArchiveBatchJournal.TryLock(batch.BatchId);
+                if (batchLock == null) continue;
                 var receipt = await apiClient.GetArchiveBatchReceiptOrNullAsync(batch.BatchId, lifetime.Token);
+                if (receipt == null && batch.Prepared != null)
+                {
+                    taskPaneControl.SetCheckoutReminder("上次存档的上传已保留。打开原图档后点击“存档”可继续原批次。", true);
+                    continue;
+                }
                 if (receipt == null)
                 {
                     // Cancellation locks the same pending records as commit. A concurrently
@@ -1358,6 +1373,11 @@ public sealed partial class PdmAddin : ISwAddin
                     if (receipt == null)
                         ClearCanceledArchiveIdentities(currentTree == null ? Array.Empty<CadTreeNode>() : EnumerateArchiveNodes(currentTree),
                             batch.ReservedDocumentIds ?? new List<Guid>());
+                }
+                if (receipt != null)
+                {
+                    if (batch.Prepared != null) await CompletePreparedArchiveRecoveryAsync(batch, receipt);
+                    else MarkWorkspaceProjectsChanged();
                 }
                 var message = receipt != null
                     ? "上次中断的存档已在服务器整批完成，请刷新项目核对。批次：" + batch.BatchId
@@ -1397,7 +1417,7 @@ public sealed partial class PdmAddin : ISwAddin
             var projects = await apiClient.GetProjectsAsync(lifetime.Token);
             var messages = new List<string>();
             foreach (var project in projects.Where(project => (project.Designers ?? new List<string>())
-                .Any(designer => string.Equals(designer, username, StringComparison.OrdinalIgnoreCase))).OrderBy(project => project.Code))
+                .Any(designer => string.Equals(designer, username, StringComparison.OrdinalIgnoreCase))))
             {
                 var plan = await apiClient.GetProjectPlanAsync(project.Id, lifetime.Token);
                 messages.AddRange((plan?.Tasks ?? new List<ProjectPlanTaskDto>())
@@ -3528,70 +3548,40 @@ public sealed partial class PdmAddin : ISwAddin
         return null;
     }
 
-    private IModelDoc2 FindLoadedBatchDocument(CadTreeNode node)
+    private IModelDoc2 FindLoadedBatchDocument(CadTreeNode node) => FindLoadedBatchDocumentCore(node, FindLoadedDocument);
+
+    private IModelDoc2 FindLoadedBatchDocumentCore(CadTreeNode node, Func<string, IModelDoc2> findLoadedDocument,
+        Func<IModelDoc2, CadTreeNode, IComponent2> findAssemblyComponent = null)
     {
         if (node == null)
         {
             return null;
         }
 
-        var loaded = FindLoadedDocument(node.FullPath);
-        if (loaded != null)
+        var loaded = findLoadedDocument(node.FullPath);
+        if (loaded != null || node.Kind == CadDocumentKind.Drawing)
         {
             return loaded;
         }
 
         try
         {
-            var rootDocument = FindLoadedDocument(currentTree?.FullPath)
+            var rootDocument = findLoadedDocument(currentTree?.FullPath)
                 ?? application?.ActiveDoc as IModelDoc2;
             if (rootDocument?.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
             {
                 return null;
             }
 
-            var components = ((rootDocument as IAssemblyDoc)?.GetComponents(false) as Array)
-                ?.OfType<IComponent2>()
-                .ToArray()
-                ?? Array.Empty<IComponent2>();
-            var nameMatches = components.Where(candidate =>
-                !string.IsNullOrWhiteSpace(node.ComponentSelectionName)
-                && string.Equals(candidate.Name2, node.ComponentSelectionName, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            var component = !string.IsNullOrWhiteSpace(node.FullPath)
-                ? nameMatches.FirstOrDefault(candidate =>
-                    {
-                        try
-                        {
-                            return PathsEqual(candidate.GetPathName(), node.FullPath);
-                        }
-                        catch
-                        {
-                            return false;
-                        }
-                    })
-                : null;
-            if (component == null && nameMatches.Length == 1)
+            IComponent2 component;
+            if (findAssemblyComponent == null)
             {
-                component = nameMatches[0];
+                var components = ReadBatchAssemblyComponents(rootDocument);
+                component = MatchBatchComponent(node,
+                    name => components.Where(candidate => string.Equals(candidate.Name2, name, StringComparison.OrdinalIgnoreCase)),
+                    _ => components);
             }
-            if (component == null && !string.IsNullOrWhiteSpace(node.FullPath))
-            {
-                var pathMatches = components.Where(candidate =>
-                    {
-                        try
-                        {
-                            return PathsEqual(candidate.GetPathName(), node.FullPath);
-                        }
-                        catch
-                        {
-                            return false;
-                        }
-                    })
-                    .Take(2)
-                    .ToArray();
-                component = pathMatches.Length == 1 ? pathMatches[0] : null;
-            }
+            else component = findAssemblyComponent(rootDocument, node);
 
             var componentDocument = component?.GetModelDoc2() as IModelDoc2;
             if (componentDocument != null)
@@ -3603,7 +3593,7 @@ public sealed partial class PdmAddin : ISwAddin
             }
             return componentDocument;
         }
-        catch (Exception exception)
+        catch (Exception exception) when (findAssemblyComponent == null)
         {
             LogDiagnostic(string.Concat("FindLoadedBatchDocument.", node.FileName), exception);
             return null;
@@ -3922,16 +3912,22 @@ public sealed partial class PdmAddin : ISwAddin
         OnBatchPropertyEditRequested(this, eventArgs ?? new CadTreeNodeEventArgs(currentTree));
     }
 
-    private async void OnBatchPropertyEditRequested(object sender, CadTreeNodeEventArgs eventArgs)
+    private void OnBatchPropertyEditRequested(object sender, CadTreeNodeEventArgs eventArgs)
     {
-        ReconcileNativeCommandBeforeUserOperation();
+        var elapsed = Stopwatch.StartNew();
         var openPropertyCard = Interlocked.Exchange(ref openPropertyCardTab, 0) != 0;
         var initialOperation = openPropertyCard
             ? PropertyOperationMode.PropertyCardAssignment
             : Interlocked.Exchange(ref openPropertyWritebackTab, 0) != 0
                 ? PropertyOperationMode.PropertyWriteback
                 : PropertyOperationMode.BatchEdit;
-        if (initialOperation != PropertyOperationMode.PropertyWriteback && propertyWindow != null && !propertyWindow.IsDisposed)
+        if (initialOperation != PropertyOperationMode.PropertyWriteback && propertyReadProgress != null)
+        {
+            propertyReadProgress.Activate();
+            return;
+        }
+        if (initialOperation != PropertyOperationMode.PropertyWriteback && propertyWindow != null
+            && !propertyWindow.IsDisposed && propertyWindow.Visible)
         {
             if (propertyWindow.WindowState == FormWindowState.Minimized)
                 propertyWindow.WindowState = FormWindowState.Normal;
@@ -3948,52 +3944,90 @@ public sealed partial class PdmAddin : ISwAddin
             ShowError("请先登录PLM。");
             return;
         }
-        IModelDoc2 propertyDocument;
-        try
+        if (initialOperation == PropertyOperationMode.PropertyWriteback)
         {
-            propertyDocument = application?.ActiveDoc as IModelDoc2;
-            if (propertyDocument != null && !PropertyPathsMatch(propertyDocument.GetPathName(), currentTree?.FullPath))
-                RefreshTree(true);
-            EnsureNativeTreeForOperation(null);
-        }
-        catch (Exception error) { ShowError(ArchivePreflightError(error)); return; }
-        if (propertyDocument == null || currentTree == null || currentTree.IsReadOnlyPreview
-            || !PropertyPathsMatch(propertyDocument.GetPathName(), currentTree.FullPath))
-        {
-            ShowError("请先打开当前工作装配，只读预览不能执行属性操作。");
+            _ = PrepareBatchPropertyWindowAsync(initialOperation, null, null, null, null, null, null);
             return;
         }
 
-        var propertyRoot = currentTree;
-        var projectId = currentProjectId ?? GetExplicitProjectId(propertyRoot.FullPath);
-        if (initialOperation == PropertyOperationMode.PropertyWriteback && !projectId.HasValue)
+        BatchPropertyEditDialog loadingWindow = null;
+        try
         {
-            ShowError("请先选择当前项目。");
-            return;
-        }
-        var operationItems = Array.Empty<BatchOperationItem>();
-        if (initialOperation != PropertyOperationMode.PropertyWriteback)
-        {
-            RefreshLoadedDocumentModificationFlags(currentTree);
-            var includeDrawing = CreatePropertyDrawingScope(propertyRoot);
-            operationItems = BuildScopedBatchOperationItems(propertyRoot, includeDrawing)
-                .Where(item => BatchLocalDocumentRule.CanEdit(
-                    FindLoadedBatchDocument(item.Node) != null,
-                    !string.IsNullOrWhiteSpace(item.Node.FullPath) && File.Exists(item.Node.FullPath),
-                    item.Node.Status == CadReferenceStatus.Virtual,
-                    IsSolidWorksTemporaryVirtualComponentPath(item.Node.FullPath)))
-                .ToArray();
-            if (operationItems.Length == 0)
+            var requestedDocument = application?.ActiveDoc as IModelDoc2;
+            if (requestedDocument == null)
             {
-                ShowError("当前结构中没有可编辑的SolidWorks图档。");
+                ShowError("请先打开当前工作装配，只读预览不能执行属性操作。");
                 return;
             }
+
+            var requestedPath = requestedDocument.GetPathName();
+            var requestedConfiguration = requestedDocument.GetType() == (int)swDocumentTypes_e.swDocDRAWING
+                ? null : requestedDocument.ConfigurationManager?.ActiveConfiguration?.Name;
+            var window = loadingWindow = new BatchPropertyEditDialog(initialOperation, taskPaneControl.Handle);
+            propertyWindow = window;
+            window.FormClosed += (_, _) => { if (ReferenceEquals(propertyWindow, window)) propertyWindow = null; };
+            var cadOwner = DialogWindowSizing.ResolveNativeOwner(taskPaneControl.Handle);
+            var bounds = DialogWindowSizing.CenteredBounds(Screen.FromHandle(cadOwner).WorkingArea, window.Size);
+            var progress = propertyReadProgress = PropertyReadProgressSession.Start(cadOwner, bounds);
+            GetTaskPaneSynchronizationContext().Post(ignored =>
+            {
+                _ = PrepareBatchPropertyWindowAsync(initialOperation, window, progress,
+                    requestedDocument, requestedPath, requestedConfiguration, elapsed);
+            }, null);
+        }
+        catch (Exception error)
+        {
+            if (ReferenceEquals(propertyWindow, loadingWindow)) propertyWindow = null;
+            propertyReadProgress?.CloseForHandoff();
+            propertyReadProgress = null;
+            loadingWindow?.Dispose();
+            LogDiagnostic("打开属性窗口", error);
+            ShowError(ArchivePreflightError(error));
+        }
+    }
+
+    private async Task PrepareBatchPropertyWindowAsync(PropertyOperationMode initialOperation, BatchPropertyEditDialog loadingWindow,
+        PropertyReadProgressSession readProgress, IModelDoc2 requestedDocument, string requestedPath, string requestedConfiguration, Stopwatch elapsed)
+    {
+        var propertyReadOperationStarted = false;
+        var ready = false;
+        IDisposable ownerInput = null;
+        var initialClient = apiClient;
+        var initialCompany = initialClient?.EditJournalScope;
+        var initialSession = authenticatedSessionJson;
+        var initialAccount = authenticatedUsername;
+        void CheckReadSession()
+        {
+            if (disconnecting || lifetime?.IsCancellationRequested == true || readProgress.Closed.IsCompleted
+                || !ReferenceEquals(propertyReadProgress, readProgress))
+                throw new OperationCanceledException();
+            if (!ReferenceEquals(apiClient, initialClient)
+                || !string.Equals(apiClient?.EditJournalScope, initialCompany, StringComparison.Ordinal)
+                || !string.Equals(authenticatedSessionJson, initialSession, StringComparison.Ordinal)
+                || !string.Equals(authenticatedUsername, initialAccount, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("读取期间，当前登录会话已切换，请重新打开属性。");
         }
 
-        var propertyReadOperationStarted = false;
         try
         {
-            if (initialOperation != PropertyOperationMode.PropertyWriteback)
+            if (readProgress != null)
+            {
+                if (!await readProgress.Ready || disconnecting || !await readProgress.BeginReadAsync()) return;
+                if (loadingWindow.IsDisposed) return;
+                CheckReadSession();
+                LogOperation("属性窗口首屏已显示；耗时=" + elapsed.ElapsedMilliseconds + "毫秒");
+                readProgress.Report("正在核对实际图档结构…");
+            }
+            ReconcileNativeCommandBeforeUserOperation();
+            if (Volatile.Read(ref workspaceOperationInProgress) != 0)
+            {
+                ShowWorkspaceOperationBusy();
+                return;
+            }
+            if (readProgress != null && IsSolidWorksCommandActive())
+                throw new InvalidOperationException("请先完成当前 SolidWorks 操作，再重新打开属性。");
+            EnsurePropertyOpenTarget(requestedDocument, requestedPath, requestedConfiguration);
+            if (readProgress != null)
             {
                 if (!TryBeginWorkspaceOperation("正在批量读取图纸属性"))
                 {
@@ -4001,6 +4035,36 @@ public sealed partial class PdmAddin : ISwAddin
                     return;
                 }
                 propertyReadOperationStarted = true;
+                ownerInput = DialogWindowSizing.BlockOwnerInput(taskPaneControl.Handle);
+            }
+            var phase = Stopwatch.StartNew();
+            var propertyDocument = application?.ActiveDoc as IModelDoc2;
+            if (propertyDocument != null && !PropertyPathsMatch(propertyDocument.GetPathName(), currentTree?.FullPath))
+                RefreshTree(true);
+            EnsureNativeTreeForOperation(null);
+            if (propertyDocument == null || currentTree == null || currentTree.IsReadOnlyPreview
+                || !PropertyPathsMatch(propertyDocument.GetPathName(), currentTree.FullPath))
+                throw new InvalidOperationException("请先打开当前工作装配，只读预览不能执行属性操作。");
+
+            var propertyRoot = currentTree;
+            var projectSelection = currentProjectId;
+            var projectId = projectSelection ?? GetExplicitProjectId(propertyRoot.FullPath);
+            if (initialOperation == PropertyOperationMode.PropertyWriteback && !projectId.HasValue)
+                throw new InvalidOperationException("请先选择当前项目。");
+            var operationItems = Array.Empty<BatchOperationItem>();
+            if (readProgress != null)
+            {
+                LogOperation("属性窗口核对实际结构；耗时=" + phase.ElapsedMilliseconds + "毫秒");
+                phase.Restart();
+                readProgress.Report("正在核对可读取的图档…");
+                RefreshLoadedDocumentModificationFlags(propertyRoot);
+                var includeDrawing = CreatePropertyDrawingScope(propertyRoot);
+                operationItems = BuildScopedBatchOperationItems(propertyRoot, includeDrawing)
+                    .Where(item => CanReadInitialBatchProperties(item.Node))
+                    .ToArray();
+                if (operationItems.Length == 0)
+                    throw new InvalidOperationException("当前结构中没有可编辑的SolidWorks图档。");
+                LogOperation("属性窗口准备读取范围；图档数=" + operationItems.Length + "；耗时=" + phase.ElapsedMilliseconds + "毫秒");
                 taskPaneControl.SetWorkspaceOperationProgress(
                     string.Concat("准备读取图纸属性，共 ", operationItems.Length, " 个图档"),
                     0,
@@ -4021,36 +4085,40 @@ public sealed partial class PdmAddin : ISwAddin
                     throw new InvalidOperationException("当前归属项目不在用户的可用项目列表中，请刷新项目权限后重试。");
                 }
             }
+            phase.Restart();
+            readProgress?.Report("正在读取属性模板…", 0, operationItems.Length);
             var nativePropertyCards = DiscoverNativePropertyCards();
-            var editItems = initialOperation != PropertyOperationMode.PropertyWriteback
-                ? BuildBatchPropertyEditItems(
-                     operationItems,
-                     string.Empty,
-                     string.Empty,
-                     nativePropertyCards,
-                     (message, completed, total) => taskPaneControl.SetWorkspaceOperationProgress(
-                         string.Concat(message, "（", completed, "/", total, "）"),
-                         completed,
-                         total))
-                 : Array.Empty<BatchPropertyEditItem>();
-            if (propertyReadOperationStarted)
+            void CheckReadContext()
             {
-                taskPaneControl.SetWorkspaceOperationProgress(
-                    string.Concat("图纸属性读取完成，共 ", editItems.Count, " 个图档"),
-                    editItems.Count,
-                    editItems.Count);
-                EndWorkspaceOperation();
-                propertyReadOperationStarted = false;
+                CheckReadSession();
+                EnsurePropertyOpenTarget(requestedDocument, requestedPath, requestedConfiguration);
+                if (!ReferenceEquals(currentTree, propertyRoot) || propertyRoot.IsReadOnlyPreview || currentProjectId != projectSelection)
+                    throw new InvalidOperationException("读取期间，当前图档或项目已切换，请重新打开属性。");
             }
-            var nodesByDocument = EnumerateCadNodes(currentTree)
-                .Where(node => node.DocumentId.HasValue && !string.IsNullOrWhiteSpace(node.FullPath) && File.Exists(node.FullPath))
-                .GroupBy(node => node.DocumentId.Value)
-                .ToDictionary(group => group.Key, group => group.First());
+            var editItems = readProgress != null
+                ? await ReadPropertyWindowItemsAsync(operationItems, nativePropertyCards, readProgress, CheckReadContext)
+                 : Array.Empty<BatchPropertyEditItem>();
+            if (readProgress != null)
+            {
+                CheckReadContext();
+                LogOperation("属性窗口读取模板及属性；已处理=" + operationItems.Length + "；成功=" + editItems.Count
+                    + "；耗时=" + phase.ElapsedMilliseconds + "毫秒");
+                taskPaneControl.SetWorkspaceOperationProgress(
+                    string.Concat("已处理 ", operationItems.Length, " 个图档，成功读取 ", editItems.Count, " 个"),
+                    operationItems.Length,
+                    operationItems.Length);
+                readProgress.Report("属性读取结束，成功 " + editItems.Count + " 个，正在生成列表…",
+                    operationItems.Length, operationItems.Length);
+            }
             var queuedWritebacks = initialOperation == PropertyOperationMode.PropertyWriteback
                 ? (await apiClient.GetCadPropertyWritebacksAsync(projectId.Value, lifetime.Token))
                     .Where(item => item.Status == 0)
                     .ToArray()
                 : Array.Empty<CadPropertyWritebackDto>();
+            var nodesByDocument = queuedWritebacks.Length == 0 ? new Dictionary<Guid, CadTreeNode>() : EnumerateCadNodes(currentTree)
+                .Where(node => node.DocumentId.HasValue && !string.IsNullOrWhiteSpace(node.FullPath) && File.Exists(node.FullPath))
+                .GroupBy(node => node.DocumentId.Value)
+                .ToDictionary(group => group.Key, group => group.First());
             var documentsById = projectDocuments.ToDictionary(document => document.Id);
             var availableWritebacks = queuedWritebacks
                 .Where(item => nodesByDocument.ContainsKey(item.SourceDocumentId)
@@ -4071,11 +4139,12 @@ public sealed partial class PdmAddin : ISwAddin
                 ResolveUserDisplayName(item.RequestedBy),
                 item.RequestedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")))
                 .ToArray();
-            var dialog = new BatchPropertyEditDialog(
+            phase.Restart();
+            var dialog = loadingWindow ?? new BatchPropertyEditDialog(initialOperation, taskPaneControl.Handle);
+            dialog.InitializeContents(
                 editItems,
                 writebackPreviews,
                 queuedWritebacks.Length - availableWritebacks.Length,
-                initialOperation,
                 nativePropertyCards,
                 initialOperation != PropertyOperationMode.PropertyWriteback
                     ? new Func<IReadOnlyList<BatchPropertyEditItem>, Action<string, int, int>, int>(
@@ -4111,14 +4180,22 @@ public sealed partial class PdmAddin : ISwAddin
                         return ExecuteBatchDocumentRenames(requests, includeDrawing);
                 },
                 (IReadOnlyList<string>)(selectedProject?.SerialNumbers ?? new List<string>()),
-                currentTree?.FileName,
-                taskPaneControl.Handle);
-            if (initialOperation != PropertyOperationMode.PropertyWriteback)
+                propertyRoot.FileName);
+            if (readProgress != null)
             {
-                propertyWindow = dialog;
-                dialog.FormClosed += (_, _) => propertyWindow = null;
-                try { dialog.Show(taskPaneControl); }
-                catch { propertyWindow = null; dialog.Dispose(); throw; }
+                var bounds = await readProgress.HandoffBoundsAsync();
+                CheckReadContext();
+                if ((currentProjectId ?? GetExplicitProjectId(propertyRoot.FullPath)) != projectId)
+                    throw new InvalidOperationException("读取期间，当前图档归属项目已切换，请重新打开属性。");
+                dialog.Load += (_, _) => dialog.Bounds = bounds;
+                ownerInput?.Dispose();
+                ownerInput = null;
+                dialog.Show(taskPaneControl);
+                dialog.Update();
+                ready = true;
+                readProgress.CloseForHandoff();
+                LogOperation("属性窗口可操作；图档数=" + editItems.Count + "；构建及绘制="
+                    + phase.ElapsedMilliseconds + "毫秒；总耗时=" + elapsed.ElapsedMilliseconds + "毫秒");
                 return;
             }
             using (dialog)
@@ -4142,16 +4219,36 @@ public sealed partial class PdmAddin : ISwAddin
                 return;
             }
         }
+        catch (OperationCanceledException) when (disconnecting || lifetime?.IsCancellationRequested == true
+            || (readProgress != null && (readProgress.Closed.IsCompleted || !ReferenceEquals(propertyReadProgress, readProgress))))
+        {
+        }
         catch (Exception exception)
         {
             LogDiagnostic("OnBatchPropertyEditRequested", exception);
+            ownerInput?.Dispose();
+            ownerInput = null;
+            if (readProgress != null)
+            {
+                readProgress.CloseForHandoff();
+                await readProgress.Closed;
+            }
             ShowError(ArchivePreflightError(exception));
         }
         finally
         {
+            ownerInput?.Dispose();
             if (propertyReadOperationStarted)
             {
                 EndWorkspaceOperation();
+            }
+            if (readProgress != null)
+            {
+                readProgress.CloseForHandoff();
+                if (ReferenceEquals(propertyReadProgress, readProgress)) propertyReadProgress = null;
+                if (!ready && loadingWindow != null && !loadingWindow.IsDisposed) loadingWindow.Dispose();
+                if (!ready && ReferenceEquals(propertyWindow, loadingWindow)) propertyWindow = null;
+                if (Volatile.Read(ref pendingPropertyWritebackDialog) != 0) ScheduleTreeRefresh(false, false);
             }
         }
     }
@@ -4175,6 +4272,7 @@ public sealed partial class PdmAddin : ISwAddin
 
         Interlocked.Increment(ref refreshSuppressionDepth);
         var succeeded = 0;
+        using var reads = new BatchPropertyReadContext(this, "重新读取属性卡");
         try
         {
             taskPaneControl.UseWaitCursor = true;
@@ -4182,29 +4280,18 @@ public sealed partial class PdmAddin : ISwAddin
             {
                 var item = items[index];
                 var node = item.OperationItem.Node;
-                IModelDoc2 document = null;
-                var openedForRead = false;
                 reportProgress?.Invoke(
                     string.Concat("读取当前属性卡", System.Environment.NewLine, item.FileName),
                     index,
                     items.Length);
                 try
                 {
-                    document = FindLoadedBatchDocument(node);
-                    if (document == null)
-                    {
-                        document = OpenDocumentInvisiblyForBatch(
-                            node.FullPath,
-                            ToSolidWorksDocumentType(node.Kind),
-                            item.ConfigurationName);
-                        openedForRead = true;
-                    }
-
-                    var activePropertyCard = ResolveActiveNativePropertyCard(node, nativePropertyCards, document);
+                    NativePropertyCardTemplate activePropertyCard = null;
                     var unread = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    if (document == null || node.Status != CadReferenceStatus.Virtual && !PathsEqual(document.GetPathName(), node.FullPath))
-                        throw new InvalidOperationException("未能安全读取指定图档，请核对引用路径：" + node.FileName);
-                    var localProperties = ReadEditableProperties(document, item.ConfigurationName, node.Kind != CadDocumentKind.Drawing, unread);
+                    var localProperties = ReadBatchPropertyValuesCore(node, unread,
+                        document => activePropertyCard = ResolveActiveNativePropertyCard(node, nativePropertyCards, document, reads.LoadTemplate),
+                        reads, item.ConfigurationName);
+                    if (localProperties == null) continue;
                     ExtractBatchPropertyValues(
                         localProperties,
                         item.ConfigurationName,
@@ -4230,10 +4317,6 @@ public sealed partial class PdmAddin : ISwAddin
                 }
                 finally
                 {
-                    if (openedForRead && document != null)
-                    {
-                        CloseBatchOpenedDocument(document);
-                    }
                     reportProgress?.Invoke(
                         string.Concat("已读取", System.Environment.NewLine, item.FileName),
                         index + 1,
@@ -4300,7 +4383,7 @@ public sealed partial class PdmAddin : ISwAddin
                         {
                             skipped.Add(item.FileName + "：" + (item.HasUnreadProperties
                                 ? "部分属性未读取，已保留原属性卡及字段值。"
-                                : "尚未确认新的属性卡，已保留原属性卡及字段值。"));
+                                : "未选择可用的属性卡，已保留原属性卡及字段值。"));
                             continue;
                         }
                     }
@@ -4578,7 +4661,7 @@ public sealed partial class PdmAddin : ISwAddin
             .ToArray();
         if (folders.Length == 0)
         {
-            throw new InvalidOperationException("未找到已确认属性卡所在的有效文件夹。");
+            throw new InvalidOperationException("未找到所选属性卡所在的文件夹。");
         }
 
         var configuredValue = string.Join(";", folders);
@@ -4608,7 +4691,7 @@ public sealed partial class PdmAddin : ISwAddin
         if (item.HasUnreadProperties || item.PropertyCardFields.Count == 0)
         {
             PluginDiagnosticLog.Record("属性卡", "已跳过属性卡设置，保留原属性卡及字段值：" + node.FileName
-                + (item.HasUnreadProperties ? "；部分属性尚未读取。" : "；尚未确认新的属性卡。"));
+                + (item.HasUnreadProperties ? "；部分属性尚未读取。" : "；未选择可用的属性卡。"));
             return false;
         }
         if (string.IsNullOrWhiteSpace(item.PropertyCardPath) || !File.Exists(item.PropertyCardPath))
@@ -4925,8 +5008,17 @@ public sealed partial class PdmAddin : ISwAddin
         string projectName,
         IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> nativePropertyCards,
         Action<string, int, int> reportProgress = null)
+        => EnumerateBatchPropertyEditItems(operationItems, projectNumber, projectName, nativePropertyCards, reportProgress)
+            .Where(item => item != null).ToArray();
+
+    private IEnumerable<BatchPropertyEditItem> EnumerateBatchPropertyEditItems(
+        IReadOnlyList<BatchOperationItem> operationItems,
+        string projectNumber,
+        string projectName,
+        IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> nativePropertyCards,
+        Action<string, int, int> reportProgress)
     {
-        var result = new List<BatchPropertyEditItem>();
+        using var reads = new BatchPropertyReadContext(this, "初次读取属性");
         Interlocked.Increment(ref refreshSuppressionDepth);
         try
         {
@@ -4938,10 +5030,11 @@ public sealed partial class PdmAddin : ISwAddin
                 NativePropertyCardTemplate activePropertyCard = null;
                 var unread = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var localProperties = ReadBatchPropertyValuesCore(node, unread,
-                    document => activePropertyCard = ResolveActiveNativePropertyCard(node, nativePropertyCards, document));
+                    document => activePropertyCard = ResolveActiveNativePropertyCard(node, nativePropertyCards, document, reads.LoadTemplate), reads: reads);
                 if (localProperties == null)
                 {
                     reportProgress?.Invoke("属性未能读取，已跳过并保留原值：" + node.FileName, index + 1, operationItems.Count);
+                    yield return null;
                     continue;
                 }
                 var configurationName = BatchConfigurationName(node, localProperties);
@@ -4983,21 +5076,21 @@ public sealed partial class PdmAddin : ISwAddin
                     values["项目名称"]);
                 item.SetActivePropertyCard(activePropertyCard);
                 item.SetUnreadProperties(unread);
-                result.Add(item);
                 reportProgress?.Invoke(string.Concat("已读取图纸属性：", node.FileName), index + 1, operationItems.Count);
+                yield return item;
             }
         }
         finally
         {
             Interlocked.Decrement(ref refreshSuppressionDepth);
         }
-        return result;
     }
 
     private NativePropertyCardTemplate ResolveActiveNativePropertyCard(
         CadTreeNode node,
         IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> nativePropertyCards,
-        IModelDoc2 loadedDocument = null)
+        IModelDoc2 loadedDocument = null,
+        Func<string, NativePropertyCardTemplate> loadTemplate = null)
     {
         if (node == null
             || nativePropertyCards == null
@@ -5045,7 +5138,7 @@ public sealed partial class PdmAddin : ISwAddin
 
         return string.IsNullOrWhiteSpace(selectedPath)
             ? null
-            : NativePropertyCardTemplate.Load(selectedPath);
+            : (loadTemplate ?? NativePropertyCardTemplate.Load)(selectedPath);
     }
 
     private static string DefaultNativePropertyCardFileName(CadDocumentKind kind)
@@ -5266,28 +5359,57 @@ public sealed partial class PdmAddin : ISwAddin
         => ReadBatchPropertyValuesCore(node, unreadProperties, null);
 
     private IReadOnlyDictionary<string, string> ReadBatchPropertyValuesCore(CadTreeNode node,
-        ISet<string> unreadProperties, Action<IModelDoc2> inspectDocument)
+        ISet<string> unreadProperties, Action<IModelDoc2> inspectDocument,
+        BatchPropertyReadContext reads = null, string configurationName = null)
     {
         IModelDoc2 document = null;
         var openedForRead = false;
         try
         {
-            document = FindLoadedBatchDocument(node);
+            var started = Stopwatch.GetTimestamp();
+            document = reads == null ? FindLoadedBatchDocument(node) : reads.FindLoaded(node);
+            if (reads != null) reads.LookupTicks += Stopwatch.GetTimestamp() - started;
             if (document == null)
             {
                 if (node.Status == CadReferenceStatus.Virtual)
                     throw new InvalidOperationException("嵌入组件尚未在父装配体内加载，请还原该组件后再读取属性：" + node.FileName);
-                document = OpenDocumentInvisiblyForBatch(
-                    node.FullPath,
-                    ToSolidWorksDocumentType(node.Kind),
-                    node.Configuration ?? string.Empty);
-                openedForRead = true;
+                started = Stopwatch.GetTimestamp();
+                try
+                {
+                    var documentsBeforeOpen = reads == null ? application.GetDocuments() as Array : reads.CaptureOpenDocuments();
+                    if (documentsBeforeOpen == null && application.GetDocumentCount() == 0) documentsBeforeOpen = Array.Empty<object>();
+                    if (reads != null) reads.OpenCount++;
+                    document = OpenDocumentInvisiblyForBatch(node.FullPath, ToSolidWorksDocumentType(node.Kind),
+                        configurationName ?? node.Configuration ?? string.Empty);
+                    if (document != null)
+                    {
+                        var returnedPath = document.GetPathName();
+                        var isRequested = PathsEqual(returnedPath, node.FullPath);
+                        openedForRead = isRequested
+                            ? documentsBeforeOpen != null && !documentsBeforeOpen.Cast<object>().Any(model => ReferenceEquals(model, document))
+                            : CanCloseUnexpectedBatchPropertyDocument(document, returnedPath, documentsBeforeOpen);
+                        if (!isRequested)
+                            throw new InvalidOperationException("未能安全读取指定图档，请核对引用路径：" + node.FileName);
+                    }
+                }
+                finally
+                {
+                    if (reads != null) reads.OpenTicks += Stopwatch.GetTimestamp() - started;
+                }
             }
+            else if (reads != null) reads.LoadedCount++;
             if (document == null || node.Status != CadReferenceStatus.Virtual && !PathsEqual(document.GetPathName(), node.FullPath))
                 throw new InvalidOperationException("未能安全读取指定图档，请核对引用路径：" + node.FileName);
-            inspectDocument?.Invoke(document);
-            return ReadEditableProperties(document, node.Configuration, node.Kind != CadDocumentKind.Drawing,
-                unreadProperties ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            started = Stopwatch.GetTimestamp();
+            try { inspectDocument?.Invoke(document); }
+            finally { if (reads != null) reads.CardTicks += Stopwatch.GetTimestamp() - started; }
+            started = Stopwatch.GetTimestamp();
+            try
+            {
+                return ReadEditableProperties(document, configurationName ?? node.Configuration, node.Kind != CadDocumentKind.Drawing,
+                    unreadProperties ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            }
+            finally { if (reads != null) reads.PropertyTicks += Stopwatch.GetTimestamp() - started; }
         }
         catch (Exception exception)
         {
@@ -5299,8 +5421,46 @@ public sealed partial class PdmAddin : ISwAddin
         {
             if (openedForRead && document != null)
             {
+                var started = Stopwatch.GetTimestamp();
                 CloseBatchOpenedDocument(document);
+                if (reads != null) reads.CloseTicks += Stopwatch.GetTimestamp() - started;
             }
+        }
+    }
+
+    private bool CanCloseUnexpectedBatchPropertyDocument(IModelDoc2 document, string path, Array documentsBeforeOpen)
+    {
+        if (documentsBeforeOpen == null || string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var title = document.GetTitle();
+            if (string.IsNullOrWhiteSpace(title) || document.GetSaveFlag()) return false;
+
+            bool Conflicts(IModelDoc2 model)
+            {
+                var modelPath = model.GetPathName();
+                return PathsEqual(modelPath, path)
+                    || string.Equals(model.GetTitle(), title, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(Path.GetFileName(modelPath), title, StringComparison.OrdinalIgnoreCase);
+            }
+
+            foreach (var existing in documentsBeforeOpen)
+                if (!(existing is IModelDoc2 model) || ReferenceEquals(model, document) || Conflicts(model)) return false;
+
+            if (!(application.GetDocuments() is Array documentsAfterOpen)) return false;
+            var opened = 0;
+            foreach (var existing in documentsAfterOpen)
+            {
+                if (!(existing is IModelDoc2 model)) return false;
+                if (ReferenceEquals(model, document)) opened++;
+                else if (Conflicts(model)) return false;
+            }
+            return opened == 1 && PathsEqual(document.GetPathName(), path);
+        }
+        catch (Exception error)
+        {
+            LogDiagnostic("核对临时属性读取窗口", error);
+            return false;
         }
     }
 
@@ -5804,6 +5964,9 @@ public sealed partial class PdmAddin : ISwAddin
         }
 
         var operationToken = ArchiveOperationToken;
+        if (initialOperation == BatchOperationKind.CheckIn && !initialStandardLibrary
+            && await TryResumePreparedArchiveAsync((application.ActiveDoc as IModelDoc2)?.GetPathName(), operationToken))
+            return;
         ArchiveSession.Current?.SetStage("正在读取项目和标准库权限…");
         await RefreshArchiveProjectsAsync(operationToken);
         StandardStructureViewDto standardLibraryView = null;
@@ -5861,46 +6024,24 @@ public sealed partial class PdmAddin : ISwAddin
         ArchiveSession.Current?.SetStage("正在核对图档归属，准备项目和文件选择…");
         var inheritedDrawingProjects = await ResolveInheritedDrawingProjectsAsync(items, initialProjectId);
         LogCheckInCheckpoint("batch-dialog-create", currentTree.FullPath);
-        ArchiveSelection dialog;
-        var includePairedChanges = true;
-        while (true)
+        ArchiveSession.Current?.SetStep(2, "请选择本次存档项目和图档，点击确认存档后将自动检查并完成提交。", 1);
+        var dialog = ShowArchiveSelection(() => CreateBatchOperationDialog(
+            currentTree,
+            items,
+            availableProjects,
+            initialProjectId,
+            authenticatedUsername,
+            initialOperation,
+            initiallySelectedPaths,
+            inheritedDrawingProjects,
+            userDisplayNames, standardLibraryArchiveAllowed, initialStandardLibrary, initialStandardDrawingType));
+        LogCheckInCheckpoint("batch-dialog-show", currentTree.FullPath);
+        var dialogResult = dialog.Result;
+        LogCheckInCheckpoint("batch-dialog-result-" + dialogResult, currentTree.FullPath);
+        if (dialogResult != DialogResult.OK)
         {
-            ArchiveSession.Current?.SetStep(2, "请选择本次存档项目和图档，点击确认存档后将自动检查并完成提交。", 1);
-            dialog = ShowArchiveSelection(() => CreateBatchOperationDialog(
-                currentTree,
-                items,
-                availableProjects,
-                initialProjectId,
-                authenticatedUsername,
-                initialOperation,
-                initiallySelectedPaths,
-                inheritedDrawingProjects,
-                userDisplayNames, standardLibraryArchiveAllowed, initialStandardLibrary, initialStandardDrawingType,
-                includePairedChanges));
-            LogCheckInCheckpoint("batch-dialog-show", currentTree.FullPath);
-            var dialogResult = dialog.Result;
-            LogCheckInCheckpoint("batch-dialog-result-" + dialogResult, currentTree.FullPath);
-            if (dialogResult == DialogResult.Retry && !string.IsNullOrWhiteSpace(dialog.AdditionalDrawingFolder))
-            {
-                scanner.AddRelatedDrawings(currentTree, dialog.AdditionalDrawingFolder, true);
-                taskPaneControl.SetTree(currentTree);
-                items = BuildBatchOperationItems(currentTree);
-                initiallySelectedPaths = dialog.SelectedItems.Select(item => item.Node.FullPath).ToArray();
-                includePairedChanges = false;
-                initialProjectId = dialog.SelectedProjectId ?? initialProjectId;
-                if (initialOperation == BatchOperationKind.CheckIn && initialProjectId.HasValue)
-                    await RefreshArchiveSelectionAccessAsync(currentTree, initialProjectId.Value, operationToken);
-                initialStandardLibrary = dialog.ArchiveToStandardLibrary;
-                initialStandardDrawingType = dialog.StandardLibraryDrawingType;
-                inheritedDrawingProjects = await ResolveInheritedDrawingProjectsAsync(items, initialProjectId);
-                continue;
-            }
-            if (dialogResult != DialogResult.OK)
-            {
-                ArchiveSession.Current?.CancelBeforeSubmission();
-                return;
-            }
-            break;
+            ArchiveSession.Current?.CancelBeforeSubmission();
+            return;
         }
 
         {
@@ -5931,6 +6072,8 @@ public sealed partial class PdmAddin : ISwAddin
             {
                 if (dialog.Operation == BatchOperationKind.CheckIn)
                 {
+                    if (initialOperation != BatchOperationKind.CheckIn
+                        && await TryResumePreparedArchiveAsync(currentTree.FullPath, operationToken)) return;
                     if (!await ReconcileArchiveBatchesAsync())
                     {
                         ShowError("上次整批存档结果尚未核对，请确认服务器连接后重试。本地文件和恢复记录已保留。");
@@ -8318,15 +8461,40 @@ public sealed partial class PdmAddin : ISwAddin
             LogOperation("整批存档提交编号：" + batchId);
             reportProgress?.Invoke(0, 0, string.Empty, "阶段4/4：全部" + orderedItems.Length + "个文件暂存完成，正在提交整批版本，等待服务器确认…");
             ArchiveSession.Current?.SetStep(9, "全部文件已暂存，正在等待服务器确认整批提交…", 1);
-            commitAttempted = true;
             ArchiveBatchReceiptDto receipt;
-            try { receipt = await apiClient.CommitArchiveBatchAsync(batchId, checkoutSessionId, staged.Select(file => file.Request).ToArray(), cancellationToken); }
+            var resumePrepared = false;
+            try
+            {
+                receipt = await apiClient.CommitRecoverableArchiveBatchAsync(batchId, checkoutSessionId, staged.Select(file => file.Request).ToArray(), cancellationToken, json =>
+                {
+                    if (drawingReviewWritebackIds == null && !string.IsNullOrWhiteSpace(originalDocumentPath))
+                    {
+                        ArchiveBatchJournal.Prepare(batchId, new PreparedArchiveBatch
+                        {
+                            ProjectId = projectId,
+                            ProjectCode = availableProjects.FirstOrDefault(project => project.Id == projectId)?.Code,
+                            RootPath = originalDocumentPath,
+                            Files = staged.Select(file => new PreparedArchiveSource
+                            {
+                                DocumentId = file.Node.DocumentId.Value, SourcePath = file.Node.FullPath, SourceHash = file.SourceHash,
+                                MemorySnapshot = file.MemorySnapshot,
+                                SyncIdentity = file.Node.HistoricalRepair == null && !file.Node.NativeIsolationOnly && !file.NativeIsolation
+                            }).ToArray()
+                        }, json);
+                        resumePrepared = true;
+                    }
+                    commitAttempted = true;
+                });
+            }
             catch (Exception error)
             {
-                if (error.Data["ArchiveBatchNotCommitted"] is bool notCommitted && notCommitted) commitAttempted = false;
+                if (!resumePrepared && error.Data["ArchiveBatchNotCommitted"] is bool notCommitted && notCommitted) commitAttempted = false;
+                if (resumePrepared && error.Data["ArchiveResultUncertain"] is bool uncertain && uncertain)
+                    throw PreparedArchiveUncertain(error);
                 throw;
             }
             committed = true;
+            MarkWorkspaceProjectsChanged();
             ArchiveSession.Current?.ReportFile(1, 1, null, "服务器已确认本批提交");
             ArchiveSession.Current?.SetStep(10, "服务器已确认，正在核对结果并刷新状态…", staged.Count);
             foreach (var warning in archiveWarnings) result.BomWarnings.Add(warning);
@@ -10233,7 +10401,7 @@ public sealed partial class PdmAddin : ISwAddin
 
         try
         {
-            var historyRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "UPTON-PDM", "history"))
+            var historyRoot = Path.GetFullPath(Path.Combine(PlmClientDataPaths.TemporaryRoot, "history"))
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
             var fullPath = Path.GetFullPath(path);
@@ -10312,7 +10480,7 @@ public sealed partial class PdmAddin : ISwAddin
         var workspaceRoot = string.Empty;
         try { workspaceRoot = Path.GetFullPath(WorkspaceSettingsStore.GetWorkspaceRoot()).TrimEnd('\\', '/') + Path.DirectorySeparatorChar; }
         catch { }
-        var historyRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "UPTON-PDM", "history")).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        var historyRoot = Path.GetFullPath(Path.Combine(PlmClientDataPaths.TemporaryRoot, "history")).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
         var managedRoots = PdmDocumentIdentityStore.CurrentManagedWorkspaceRoots();
         void Visit(CadTreeNode current, bool historicalParent, bool latestParent)
         {
@@ -11025,6 +11193,7 @@ public sealed partial class PdmAddin : ISwAddin
 
     private void InvalidateCurrentTreeCache()
     {
+        batchPropertyStructureRevision++;
         archiveBatchReads?.Invalidate();
         archiveCurrentInstances = null; archiveCachedInstances = null;
         if (Volatile.Read(ref draftSnapshotInProgress) != 0) return;
@@ -12813,7 +12982,7 @@ public sealed partial class PdmAddin : ISwAddin
 
     private static string CreateTaskPaneIcon()
     {
-        var directory = Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "UPTON PDM");
+        var directory = PlmClientDataPaths.Root;
         Directory.CreateDirectory(directory);
         byte[] iconBytes;
         using (var stream = typeof(PdmAddin).Assembly.GetManifestResourceStream("Upton.Pdm.SolidWorks.Assets.PdmClient.png"))
@@ -12912,7 +13081,7 @@ public sealed partial class PdmAddin : ISwAddin
         ClientDiagnostics.Record("error", operation, exception.ToString());
         try
         {
-            var directory = Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "UPTON PDM");
+            var directory = PlmClientDataPaths.Root;
             Directory.CreateDirectory(directory);
             var line = ClientLogRedaction.Clean(string.Concat(DateTime.Now.ToString("O"), " ", operation, " ", exception, System.Environment.NewLine));
             RotateOperationLogIfNeeded(Path.Combine(directory, "addin-errors.log"));
@@ -12959,7 +13128,7 @@ public sealed partial class PdmAddin : ISwAddin
                 _ => null
             };
             if (label != null) PluginDiagnosticLog.Record("步骤", label + "：" + fullPath);
-            var directory = Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "UPTON PDM");
+            var directory = PlmClientDataPaths.Root;
             Directory.CreateDirectory(directory);
             var path = Path.Combine(directory, "addin-checkin.log");
             RotateOperationLogIfNeeded(path);
@@ -12992,7 +13161,7 @@ public sealed partial class PdmAddin : ISwAddin
     {
         try
         {
-            var directory = Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "UPTON PDM");
+            var directory = PlmClientDataPaths.Root;
             Directory.CreateDirectory(directory);
             var path = Path.Combine(directory, "addin-operations.log");
             RotateOperationLogIfNeeded(path);

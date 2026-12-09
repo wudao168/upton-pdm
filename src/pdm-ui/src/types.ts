@@ -100,6 +100,8 @@ export interface ProjectCopyOptionsInput {
   copyBom: boolean
   copyValidationItems: boolean
   folderIds: string[] | null
+  plannedOutsideReviewToken?: string | null
+  plannedOutsideConfirmations?: Array<{ sourceBomItemId: string; quantity: number }>
 }
 
 export interface ProjectCopyFolderOption {
@@ -110,6 +112,21 @@ export interface ProjectCopyFolderOption {
   fileCount: number
   totalBytes: number
   defaultSelected: boolean
+}
+
+export interface ProjectCopyPlannedOutsideRow {
+  sourceBomItemId: string
+  materialCode: string
+  materialName: string
+  bomKind?: BomClassification | 'Mechanical'
+  sequence?: number
+  specification?: string | null
+  sourceConfiguration?: string | null
+  currentQuantity: number
+  unitCode: string
+  designQuantity: number | null
+  requiresReview: boolean
+  releases: BomPlannedOutsideRelease[]
 }
 
 export interface ProjectCopyPreview {
@@ -125,6 +142,8 @@ export interface ProjectCopyPreview {
   blockingReasons: string[]
   warnings: string[]
   canExecute: boolean
+  plannedOutsideRows?: ProjectCopyPlannedOutsideRow[]
+  plannedOutsideReviewToken?: string | null
 }
 
 export interface ProjectCopyResult {
@@ -383,6 +402,21 @@ export interface ManagedPdmUser extends PdmUser {
   canDelete: boolean
   deleteReason?: string | null
 }
+export interface UserManagementAccountAccess {
+  username: string
+  canViewAccount: boolean
+  canEditAccount: boolean
+  canResetPassword: boolean
+  canEditMemberships: boolean
+}
+export interface UserManagementAccess {
+  companyId: string
+  canCreateAccount: boolean
+  manageableCompanyIds: string[]
+  adjustableScopeCompanyIds: string[]
+  assignableRoleCodes: string[]
+  accounts: UserManagementAccountAccess[]
+}
 export interface SavePdmUserInput {
   username: string
   displayName: string
@@ -450,6 +484,7 @@ export interface PdmSystemSettings {
   materialCodeApproval?: MaterialCodeApprovalSettings
   releaseChangeReasonTypes?: string[]
   releaseChangeReasonLabels?: Record<string, string>
+  releaseAssessmentReasonTypes?: string[]
   formalSupplementPolicies?: FormalSupplementPolicies
   drawingQrPolicy?: DrawingQrPolicy
   pdfTitleBlockFill?: { enabledFields: string[]; drawingLabels?: Record<string, string> | null }
@@ -501,6 +536,12 @@ export interface OrganizationUnit {
 }
 export interface OrganizationMembership { unitId: string; username: string; isPrimary: boolean }
 export interface OrganizationUnitManagers { unitId: string; primaryManager: string; collaborativeManagers: string[] }
+export interface OrganizationUnitDeletionReadiness {
+  unitId: string
+  unitName: string
+  canDelete: boolean
+  blockers: { code: string; label: string; count: number }[]
+}
 export interface OrganizationDirectory {
   organizations: ProjectOrganization[]
   units: OrganizationUnit[]
@@ -515,6 +556,7 @@ export interface PermissionDefinition {
   module: string
   description?: string | null
   sensitive: boolean
+  isReadOnly?: boolean
   action?: 'view' | 'create' | 'edit' | 'delete' | 'notify' | 'other'
   scope?: 'system' | 'project'
   projectAuthorization?: 'role' | 'position' | 'budget'
@@ -739,6 +781,57 @@ export interface ProjectFile {
   currentVersion?: ProjectFileVersion
 }
 
+export type ProjectGalleryMediaKind = 'image' | 'video'
+export type ProjectGalleryBatchAction = 'pin' | 'unpin' | 'recycle'
+
+export interface ProjectGallerySelection {
+  fileIds?: string[]
+  allMatching?: boolean
+  excludedIds?: string[]
+  kind?: ProjectGalleryMediaKind
+  selectionAsOf?: string
+  operationId?: string
+}
+
+export interface ProjectGalleryBatchResult {
+  matched: number
+  changed: number
+  skipped: number
+}
+
+export interface ProjectGalleryItem {
+  id: string
+  versionId: string
+  fileName: string
+  description?: string | null
+  kind: ProjectGalleryMediaKind
+  contentType: string
+  fileLength: number
+  uploadedAt: string
+  folderPath: string
+  hasThumbnail?: boolean | null
+  canRename?: boolean
+  canDelete?: boolean
+  isPinned?: boolean
+  canPin?: boolean
+}
+
+export interface ProjectGalleryPage {
+  folderId: string | null
+  folderName: string | null
+  items: ProjectGalleryItem[]
+  page: number
+  pageSize: number
+  total: number
+  mediaExpiresAt?: string
+  canUpload?: boolean
+  acceptedUploadExtensions?: string[]
+  maxUploadBytes?: number
+  canPin?: boolean
+  canBatchRecycle?: boolean
+  selectionAsOf?: string
+}
+
 export interface EditLockSummary {
   documentId: string
   projectId: string
@@ -772,6 +865,15 @@ export interface BomConfigurationQuantityChange {
   confirmationToken?: string
 }
 export interface BomQuantityDifference { bomItemId?: string; materialCode: string; materialName: string; before: number; after: number; isAccessory: boolean; unit?: string }
+export interface BomPlannedOutsideRelease {
+  releasePackageId: string
+  packageNumber: string
+  publishedAt: string
+  reason: string
+  publishedQuantity: number | null
+  unitCode: string
+}
+
 export interface BomItem {
   configurationQuantities?: BomConfigurationQuantityChange[]
   isSummaryQuantity?: boolean
@@ -803,6 +905,8 @@ export interface BomItem {
   heatTreatment?: string
   weight?: string
   inventoryReplacementMaterialCode?: string
+  inventoryReplacementOriginalMaterialCode?: string
+  inventoryReplacementOriginalMaterialCodes?: string[]
   isWearPart?: boolean
   impactStage?: 'Assembly' | 'Commissioning'
   revision: string
@@ -1113,6 +1217,7 @@ export interface ReleaseItemComment {
 }
 
 export type ReleaseScope = 'LegacyCombined' | 'StandardLongLead' | 'StandardFormal' | 'StandardSupplement' | 'ElectricalFormal' | 'ElectricalSupplement' | 'NonStandardWithDrawing' | 'NonStandardLongLead' | 'NonStandardSupplement' | 'ElectricalLongLead' | 'Nameplate'
+export type ReleasePackageAction = 'create' | 'edit' | 'delete' | 'submit' | 'withdraw'
 export type DrawingPriority = 'Normal' | 'Priority' | 'Urgent'
 export interface DrawingDeliveryOverride { priority: DrawingPriority; requiredOn: string }
 export interface ProductionDrawingModelFile {
@@ -1167,6 +1272,8 @@ export interface ReleasePackageSummary {
   drawingReview?: ReleaseDrawingReview | null
   relatedOplIssueIds?: string[]
   confirmedRemovedBomItemIds?: string[]
+  includedInAssessment?: boolean
+  drawingDocumentCount?: number
   rootDocumentId?: string | null
   id: string
   number: string
@@ -1381,6 +1488,7 @@ export interface AuditEntry {
   entityType: string
   entityId: string
   detail: string
+  relatedProjectNoteId?: string
   /** 记录页聚合主项目与子项目审计时使用的归属项目。 */
   projectId?: string
 }
@@ -1586,6 +1694,7 @@ export interface MaterialDuplicateRule {
 
 export interface StandardLibraryCategory {
   code?: string | null
+  iconKey?: string | null
   id: string
   name: string
   parentId?: string | null
@@ -2635,9 +2744,17 @@ export interface ProgramTemplateDraftInput {
   parameters: ProgramTemplateParameterInput[]
 }
 
+export interface ValidationCheckGroup {
+  id: string
+  name: string
+  categoryCount: number
+  rowVersion: number
+}
+
 export interface ValidationCheckCategory {
   id: string
   name: string
+  groupId?: string | null
   sortOrder: number
   isActive: boolean
   note?: string | null
@@ -2667,12 +2784,14 @@ export interface ValidationCheckItem {
 }
 
 export interface ValidationCheckCatalog {
+  groups: ValidationCheckGroup[]
   categories: ValidationCheckCategory[]
   items: ValidationCheckItem[]
 }
 
 export interface ProjectValidationPlanItem {
   id: string
+  sourceAdoptionId?: string | null
   catalogCategoryId?: string | null
   catalogItemId?: string | null
   categoryName: string
@@ -2687,7 +2806,18 @@ export interface ProjectValidationPlanItem {
   sortOrder: number
 }
 
+export interface BomValidationRequirement {
+  catalogItemId: string
+  categoryName: string
+  content: string
+  informationSource: string
+  materials: { materialId: string; materialCode: string; name: string }[]
+}
+
 export interface ProjectValidationPlan {
+  bomRequirements?: BomValidationRequirement[]
+  bomSyncPending?: boolean
+  archivePending?: boolean
   id: string
   projectId: string
   revisionNumber: number
@@ -2708,6 +2838,11 @@ export interface ProjectValidationPlan {
   updatedBy: string
   updatedAt: string
   rowVersion: number
+}
+
+export type ProjectValidationPlanSummary = Pick<ProjectValidationPlan,
+  'id' | 'projectId' | 'revisionNumber' | 'state' | 'preparedBy' | 'validationDate' | 'approvalTasks' | 'attachments' | 'updatedAt' | 'rowVersion'> & {
+  itemCount: number
 }
 
 export interface ValidationPlanApprovalTask {
@@ -2820,6 +2955,7 @@ export interface ValidationPlanApprovalTaskSummary {
 
 export interface SaveValidationCheckCategoryInput {
   name: string
+  groupId?: string | null
   sortOrder: number
   isActive: boolean
   note?: string | null
@@ -2840,6 +2976,7 @@ export interface SaveProjectValidationPlanInput {
   preparedBy?: string | null
   validationDate?: string | null
   items: Array<{
+    id?: string | null
     catalogItemId?: string | null
     validationContent?: string | null
     validationStandard?: string | null

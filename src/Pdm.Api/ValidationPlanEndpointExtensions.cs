@@ -25,6 +25,31 @@ public static class ValidationPlanEndpointExtensions
             return Results.Ok(await service.ListCatalogAsync(includeInactive ?? false, actor, role, cancellationToken));
         });
 
+        api.MapPost("/validation-check-catalog/groups", async (SaveValidationCheckGroupRequest request,
+            HttpContext context, IServiceProvider services, CancellationToken ct) =>
+        {
+            var service = qualityAcceptance ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.SaveCatalogGroupAsync(null, request.Name, request.ExpectedRowVersion, actor, role, ct));
+        });
+
+        api.MapPut("/validation-check-catalog/groups/{groupId:guid}", async (Guid groupId, SaveValidationCheckGroupRequest request,
+            HttpContext context, IServiceProvider services, CancellationToken ct) =>
+        {
+            var service = qualityAcceptance ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.SaveCatalogGroupAsync(groupId, request.Name, request.ExpectedRowVersion, actor, role, ct));
+        });
+
+        api.MapDelete("/validation-check-catalog/groups/{groupId:guid}", async (Guid groupId, long? expectedRowVersion,
+            HttpContext context, IServiceProvider services, CancellationToken ct) =>
+        {
+            var service = qualityAcceptance ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
+            var (actor, role) = CurrentUser(context.User);
+            await service.DeleteCatalogGroupAsync(groupId, expectedRowVersion ?? 0, actor, role, ct);
+            return Results.NoContent();
+        });
+
         api.MapPost("/validation-check-catalog/categories", async (SaveValidationCheckCategoryRequest request, HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
         {
             var service = qualityAcceptance ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
@@ -69,11 +94,25 @@ public static class ValidationPlanEndpointExtensions
             return Results.NoContent();
         });
 
-        api.MapGet("/projects/{projectId:guid}/validation-plan", async (Guid projectId, HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
+        api.MapPost("/validation-plan-summaries", async (ReadProjectValidationPlanSummariesRequest request, HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
+        {
+            var service = qualityAcceptance ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
+            var (actor, _) = CurrentUser(context.User);
+            return Results.Ok(await service.ListPlanSummariesAsync(request.ProjectIds, actor, cancellationToken));
+        });
+
+        api.MapGet("/projects/{projectId:guid}/validation-plan", async (Guid projectId, bool? snapshot, HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
         {
             var service = qualityAcceptance ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
             var (actor, role) = CurrentUser(context.User);
-            return Results.Json(await service.GetPlanAsync(projectId, actor, role, cancellationToken));
+            if (snapshot is true)
+                return Results.Json(await service.GetStoredPlanSnapshotAsync(projectId, actor, role, cancellationToken));
+
+            var configuration = services.GetRequiredService<IConfiguration>();
+            var inlineWorkTimeout = TimeSpan.FromMilliseconds(Math.Clamp(configuration.GetValue("ValidationPlan:InlineReadWorkMilliseconds", 3000), 250, 10000));
+            var logger = services.GetRequiredService<ILogger<ValidationPlanService>>();
+            return Results.Json(await service.GetPlanAsync(projectId, actor, role, cancellationToken, inlineWorkTimeout,
+                error => logger.LogWarning(error, "项目 {ProjectId} 的验证计划辅助处理失败，保留已保存内容。", projectId)));
         });
 
         api.MapPut("/projects/{projectId:guid}/validation-plan", async (Guid projectId, SaveProjectValidationPlanRequest request, HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
@@ -97,17 +136,29 @@ public static class ValidationPlanEndpointExtensions
             return Results.Ok(await service.UpdatePlanStandardsAsync(projectId, request.ToCommand(), actor, role, cancellationToken));
         });
 
-        api.MapGet("/projects/{projectId:guid}/validation-plan/export", async (Guid projectId, HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
+        api.MapGet("/projects/{projectId:guid}/validation-plan/export", async (Guid projectId, string? format, HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
         {
             var service = qualityAcceptance ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
             var (actor, role) = CurrentUser(context.User);
-            var export = await service.PrepareExportAsync(projectId, actor, role, cancellationToken);
             var repository = services.GetRequiredService<IPdmRepository>();
+            if (!qualityAcceptance && !await AuthorizationPolicy.CanAsync(repository, projectId, actor, PermissionCodes.ValidationPlanExport, cancellationToken))
+                throw new UnauthorizedAccessException("当前账号无权导出或打印此项目的验证计划。");
+            if (format is not null && (format != "print" || qualityAcceptance))
+                return Results.BadRequest(new { detail = "不支持此验证计划输出格式。" });
+            var export = await service.PrepareExportAsync(projectId, actor, role, cancellationToken);
             var mainId = export.Project.RootProjectId ?? export.Project.ParentProjectId ?? export.Project.Id;
             var main = await repository.FindProjectAsync(mainId, cancellationToken) ?? export.Project;
             var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
             var header = ProjectWorkbookMetadata.ForProject(export.Project, main, directory, qualityAcceptance ? "项目质量验收计划" : "项目验证计划", "计划版本", $"R{export.Plan.RevisionNumber:D3}", export.ExportedAt, actor);
-            header = header with { Notes = $"编制：{export.Plan.PreparedBy ?? export.Plan.UpdatedBy}　审核：{export.ReviewPerson}　批准：{export.ApprovalPerson}　验证日期：{export.Plan.ValidationDate?.ToString("yyyy-MM-dd") ?? "待明确"}" };
+            var preparedBy = export.Plan.PreparedBy ?? export.Plan.UpdatedBy;
+            var preparedName = directory.Users.FirstOrDefault(user => string.Equals(user.Username, preparedBy, StringComparison.OrdinalIgnoreCase))?.DisplayName;
+            header = header with { Notes = $"编制：{(string.IsNullOrWhiteSpace(preparedName) ? "姓名待补充" : preparedName)}　审核：{export.ReviewPerson}　批准：{export.ApprovalPerson}　验证日期：{export.Plan.ValidationDate?.ToString("yyyy-MM-dd") ?? "待明确"}" };
+            if (format == "print")
+                return Results.Ok(new { header, items = export.Plan.Items.OrderBy(item => item.SortOrder).Select(item => new
+                {
+                    item.CategoryName, item.ValidationContent, item.ValidationStandard, item.InformationSource,
+                    item.ValidationDate, item.Result, item.Reviewer, item.ResponsiblePerson, item.Remark
+                }) });
             return Results.File(ProjectWorkbookHeader.Apply(ValidationPlanWorkbook.Write(export, qualityAcceptance ? "质量验收" : "验证计划"), header, 4, 5), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ValidationPlanWorkbook.FileName(export, qualityAcceptance ? "质量验收" : "验证计划"));
         });
 
@@ -164,7 +215,7 @@ public static class ValidationPlanEndpointExtensions
             var service = qualityAcceptance ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
             var (actor, role) = CurrentUser(context.User);
             if (TenantContext.Current?.HasPermission(AuthorizationActions.BusinessNotifications) != true) return Results.Ok(Array.Empty<ValidationPlanApprovalTaskResponse>());
-            var projects = (await repository.ListProjectsForUserAsync(actor, role, cancellationToken)).ToDictionary(item => item.Id);
+            var projects = (await repository.ListProjectNavigationForUserAsync(actor, role, cancellationToken)).ToDictionary(item => item.Id);
             var tasks = await service.ListMyApprovalTasksAsync(actor, role, cancellationToken, businessInbox: true);
             return Results.Ok(tasks.Where(item => projects.ContainsKey(item.ProjectId)).Select(item => new ValidationPlanApprovalTaskResponse(
                 item.Id, item.PlanId, item.ProjectId, projects[item.ProjectId].Code, projects[item.ProjectId].Name, item.RevisionNumber, item.Stage, item.StepName, item.CreatedAt)));
@@ -224,18 +275,35 @@ public static class ValidationPlanEndpointExtensions
 
 public sealed record SaveValidationCheckCategoryRequest(string Name, int SortOrder, bool IsActive, string? Note, long? ExpectedRowVersion)
 {
-    public SaveValidationCheckCategoryCommand ToCommand() => new(Name, SortOrder, IsActive, Note, ExpectedRowVersion);
+    private Guid? groupId;
+    [JsonIgnore] public bool SetGroup { get; private set; }
+    public Guid? GroupId
+    {
+        get => groupId;
+        init
+        {
+            groupId = value;
+            SetGroup = true;
+        }
+    }
+
+    public SaveValidationCheckCategoryCommand ToCommand() =>
+        new(Name, SortOrder, IsActive, Note, ExpectedRowVersion) { GroupId = GroupId, SetGroup = SetGroup };
 }
+
+public sealed record SaveValidationCheckGroupRequest(string Name, long? ExpectedRowVersion = null);
 
 public sealed record SaveValidationCheckItemRequest(Guid CategoryId, string Content, string? DefaultInformationSource, int SortOrder, bool IsActive, string? Note, long? ExpectedRowVersion)
 {
     public SaveValidationCheckItemCommand ToCommand() => new(CategoryId, Content, DefaultInformationSource, SortOrder, IsActive, Note, ExpectedRowVersion);
 }
 
-public sealed record SaveProjectValidationPlanItemRequest(Guid? CatalogItemId, string? ValidationContent, string? InformationSource, DateOnly? ValidationDate, string? Result, string? Reviewer, string? ResponsiblePerson, string? Remark, int SortOrder, string? ValidationStandard = null)
+public sealed record SaveProjectValidationPlanItemRequest(Guid? CatalogItemId, string? ValidationContent, string? InformationSource, DateOnly? ValidationDate, string? Result, string? Reviewer, string? ResponsiblePerson, string? Remark, int SortOrder, string? ValidationStandard = null, Guid? Id = null)
 {
-    public SaveProjectValidationPlanItemCommand ToCommand() => new(CatalogItemId, ValidationContent, InformationSource, ValidationDate, Result, Reviewer, ResponsiblePerson, Remark, SortOrder, ValidationStandard);
+    public SaveProjectValidationPlanItemCommand ToCommand() => new(CatalogItemId, ValidationContent, InformationSource, ValidationDate, Result, Reviewer, ResponsiblePerson, Remark, SortOrder, ValidationStandard, Id);
 }
+
+public sealed record ReadProjectValidationPlanSummariesRequest(IReadOnlyList<Guid>? ProjectIds);
 
 public sealed record SaveProjectValidationPlanRequest(string? PreparedBy, DateOnly? ValidationDate, IReadOnlyList<SaveProjectValidationPlanItemRequest> Items, long? ExpectedRowVersion)
 {

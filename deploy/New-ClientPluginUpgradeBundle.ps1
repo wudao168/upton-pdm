@@ -31,6 +31,7 @@ Copy-Item -LiteralPath $webUiSource -Destination (Join-Path $serverDirectory 'we
 $utf8Bom = [Text.UTF8Encoding]::new($true)
 foreach ($script in @(
     @{ Source = 'Install-ClientPluginUpgradeOnServer.ps1'; Target = (Join-Path $serverDirectory 'Install-ClientPluginUpgradeOnServer.ps1') },
+    @{ Source = 'ServerDeployment.Common.ps1'; Target = (Join-Path $serverDirectory 'ServerDeployment.Common.ps1') },
     @{ Source = 'Verify-ClientPluginUpgradePackage.ps1'; Target = (Join-Path $stage 'Verify-ClientPluginUpgradePackage.ps1') }
 )) {
     $sourcePath = Join-Path $PSScriptRoot $script.Source
@@ -53,7 +54,7 @@ SolidWorks 插件版本：$solidWorksAddinVersion
 服务器操作（管理员 PowerShell）：
 Set-Location 'C:\UPLM\package\upgrade-$Version'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Verify-ClientPluginUpgradePackage.ps1'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Server\Install-ClientPluginUpgradeOnServer.ps1' -InstallRoot 'C:\UPLM\pdm'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Server\Install-ClientPluginUpgradeOnServer.ps1'
 `$result = Invoke-RestMethod 'http://127.0.0.1:5173/client-bootstrap.json'
 `$result.ConfigurationVersion
 

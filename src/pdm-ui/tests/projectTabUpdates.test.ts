@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { defineComponent, reactive } from 'vue'
+import { defineComponent, nextTick, reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { useProjectTabUpdates, projectTabSnapshot, hasProjectTabUpdate, projectUpdateTabs } from '../src/projectTabUpdates'
 import type { ProjectSummary } from '../src/types'
@@ -9,7 +9,7 @@ const snapshot = (tab: string, ...data: any[]) => projectTabSnapshot(tab, data, 
 const changed = (tab: string, before: any[], after: any[]) => hasProjectTabUpdate(snapshot(tab, ...before), snapshot(tab, ...after))
 let wrapper: ReturnType<typeof mount>
 let state: ReturnType<typeof useProjectTabUpdates>
-const context = reactive({ project, currentUsername: 'user1', token: 'token', activeTab: 'information', active: true })
+const context = reactive({ project, currentUsername: 'user1', companyId: '', token: 'token', activeTab: 'information', active: true, readingActiveTab: false })
 let issues: any[] = [{ issue: { id: '1', status: '待处理', description: '原问题' } }], fail = false
 function setup(clear = true) {
   if (clear) localStorage.clear()
@@ -26,7 +26,7 @@ function setup(clear = true) {
 }
 async function refresh() { await vi.advanceTimersByTimeAsync(60000); await flushPromises() }
 function viewed(tab = 'opl') { window.dispatchEvent(new CustomEvent('pdm-tab-content-viewed', { detail: { projectId: context.project.id, tab } })) }
-afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.unstubAllGlobals(); issues = [{ issue: { id: '1', status: '待处理', description: '原问题' } }]; fail = false; context.currentUsername = 'user1'; context.activeTab = 'information'; context.project = project; context.active = true })
+afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.unstubAllGlobals(); issues = [{ issue: { id: '1', status: '待处理', description: '原问题' } }]; fail = false; context.currentUsername = 'user1'; context.activeTab = 'information'; context.project = project; context.active = true; context.readingActiveTab = false })
 
 it('相同上下文对象更新不重启全量核对，隐藏期间暂停并在恢复后更新', async () => {
   setup(); await flushPromises()
@@ -40,6 +40,102 @@ it('相同上下文对象更新不重启全量核对，隐藏期间暂停并在�
   context.active = true
   await flushPromises()
   expect(fetch).toHaveBeenCalled()
+})
+
+it('前台加载时挂起红点轮询，丢弃取消回包并在就绪后重新读取', async () => {
+  setup(); await flushPromises()
+  const original = vi.mocked(fetch).getMockImplementation()!
+  let finish: ((response: Response) => void) | undefined
+  let staleSignal: AbortSignal | undefined
+  vi.mocked(fetch).mockImplementation(async (url: any, init?: any) => {
+    if (url.endsWith('/opl?includePeople=false') && !finish) {
+      staleSignal = init.signal
+      return new Promise<Response>(resolve => { finish = resolve })
+    }
+    return original(url)
+  })
+  window.dispatchEvent(new Event('focus')); await flushPromises()
+  expect(finish).toBeDefined()
+  context.readingActiveTab = true; await flushPromises()
+  expect(staleSignal?.aborted).toBe(true)
+  vi.mocked(fetch).mockClear()
+  finish!(new Response(JSON.stringify({ rows: [{ issue: { id: 'old' } }] })))
+  await refresh()
+  expect(fetch).not.toHaveBeenCalled()
+  expect(state.pending.value.opl).toBeUndefined()
+
+  issues.push({ issue: { id: '2' } })
+  context.readingActiveTab = false; await flushPromises()
+  expect(state.pending.value.opl).toBeDefined()
+  context.activeTab = 'opl'; viewed(); await flushPromises()
+  expect(state.pending.value.opl).toBeUndefined()
+})
+
+it('页面就绪时前台已读和后台核对共用同一次文件读取，后续刷新仍获取新版本', async () => {
+  context.readingActiveTab = true
+  context.activeTab = 'files'
+  setup(); await flushPromises()
+  const mock = vi.mocked(fetch)
+  const previous = mock.getMockImplementation()!
+  let complete!: (response: Response) => void
+  mock.mockImplementation(async (url: any, init?: any) =>
+    url.includes('/files?') ? new Promise<Response>(resolve => { complete = resolve }) : previous(url, init))
+  context.readingActiveTab = false
+  await nextTick()
+  const seen = state.markSeen('files')
+  await flushPromises()
+  const fileReads = () => mock.mock.calls.filter(([url]) => String(url).includes('/files?'))
+  expect(fileReads()).toHaveLength(1)
+  complete(new Response('[]')); await seen; await flushPromises()
+  mock.mockImplementation(async (url: any, init?: any) => url.includes('/files?')
+    ? new Response(JSON.stringify([{ id: 'new', currentVersion: { id: 'V2' } }])) : previous(url, init))
+  await refresh()
+  expect(fileReads()).toHaveLength(2)
+  expect(state.pending.value.files).toBeDefined()
+})
+
+it('切公司不复用上个公司的已读回包', async () => {
+  context.readingActiveTab = true; context.activeTab = 'files'; context.companyId = 'first'
+  setup(); await flushPromises()
+  const mock = vi.mocked(fetch)
+  const pending: ((response: Response) => void)[] = []
+  mock.mockImplementation(() => new Promise<Response>(resolve => pending.push(resolve)))
+  const previous = state.markSeen('files')
+  context.companyId = 'second'; await flushPromises()
+  const current = state.markSeen('files')
+  expect(mock.mock.calls.map(([, init]) => new Headers(init?.headers).get('X-Company-Id'))).toEqual(['first', 'second'])
+  pending[1]!(new Response('[{"id":"current","currentVersion":{"id":"V2"}}]')); await current
+  pending[0]!(new Response('[{"id":"old","currentVersion":{"id":"V1"}}]')); await previous
+  const saved = JSON.parse(localStorage.getItem('upton-plm-tab-seen:["user1","p1","second"]')!)
+  expect(saved.latest.files.tokens).toEqual(['current:V2'])
+  context.companyId = ''
+})
+
+it('公司切换、已授范围变化和撤权时隐藏原范围红点并按授权重建基线', async () => {
+  context.companyId = 'first'
+  setup(); await flushPromises()
+  issues.push({ issue: { id: 'first-only' } }); await refresh()
+  expect(state.pending.value.opl).toBeDefined()
+  context.readingActiveTab = true; context.companyId = 'second'; await flushPromises()
+  expect(state.pending.value.opl).toBeUndefined()
+  context.readingActiveTab = false; await flushPromises()
+  expect(state.pending.value.opl).toBeUndefined()
+  issues.push({ issue: { id: 'second-only' } }); await refresh()
+  expect(state.pending.value.opl).toBeDefined()
+  context.project = { ...project, effectiveProjectPermissions: ['project.opl.view'] }; await flushPromises()
+  expect(state.pending.value.opl).toBeUndefined()
+  issues.push({ issue: { id: 'third' } }); await refresh()
+  expect(state.pending.value.opl).toBeDefined()
+  window.dispatchEvent(new Event('pdm-authorization-changed')); await flushPromises()
+  expect(state.pending.value.opl).toBeUndefined()
+  issues.push({ issue: { id: 'again' } }); await refresh()
+  expect(state.pending.value.opl).toBeDefined()
+  const original=vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation((url: any, options?: any) => url.endsWith('/opl?includePeople=false')
+    ? Promise.resolve(new Response(null,{status:403})) : original(url, options))
+  await refresh()
+  expect(state.pending.value.opl).toBeUndefined()
+  context.companyId = ''
 })
 
 it('only monitors the nine requested tabs, never overview, procurement or records', () => {
@@ -79,11 +175,40 @@ it.each(['budget', 'validation-plan'])('%s detects content but not row versions,
   expect(changed(tab, [before], [{ ...before, rows: [...before.rows].reverse(), rowVersion: 2, canEdit: false, updatedAt: '2026-10-19' }])).toBe(false)
   expect(changed(tab, [before], [{ ...before, rows: [{ id: '1', amount: 3 }, before.rows[1]] }])).toBe(true)
 })
+it('uses a saved validation plan snapshot and still detects item and execution updates', async () => {
+  let plan = { id: 'validation1', items: [{ id: 'item1', validationContent: '原验证内容' }] }
+  let records = [{ id: 'execution1', result: '待验证' }]
+  setup()
+  vi.mocked(fetch).mockImplementation(async (url: any) => {
+    if (url.endsWith('/validation-plan?snapshot=true')) return new Response(JSON.stringify(plan))
+    if (url.endsWith('/validation-plans/validation1/execution-records')) return new Response(JSON.stringify(records))
+    return new Response('null')
+  })
+  await flushPromises()
+  await refresh()
+  expect(state.pending.value['validation-plan']).toBeUndefined()
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/validation-plan'))).toBe(false)
+  plan = { ...plan, items: [{ ...plan.items[0]!, validationContent: '新验证内容' }] }
+  await refresh()
+  expect(state.pending.value['validation-plan']).toBeDefined()
+  context.activeTab = 'validation-plan'
+  await state.markSeen('validation-plan')
+  expect(state.pending.value['validation-plan']).toBeUndefined()
+  records = [{ ...records[0]!, result: '合格' }]
+  await refresh()
+  expect(state.pending.value['validation-plan']).toBeDefined()
+})
 it('drawing notifications require a revision change on an existing drawing', () => {
   const doc = { id: 'd1', revision: 'W1', storedVersionCount: 1 }
   expect(changed('documents', [[]], [[doc]])).toBe(false)
   expect(changed('documents', [[doc]], [[{ ...doc, checkedOutBy: 'user', rowVersion: 8, storedVersionCount: 2 }]])).toBe(false)
   expect(changed('documents', [[doc]], [[{ ...doc, revision: 'W2' }]])).toBe(true)
+  const fromApi = { ...doc, revision: { baseRevision: null, workIteration: 1, isReleased: false, display: 'W1' } }
+  const released = { ...fromApi, revision: { baseRevision: 'A', workIteration: 0, isReleased: true, display: 'A' } }
+  expect(changed('documents', [[doc]], [[fromApi]])).toBe(false)
+  expect(changed('documents', [[{ ...doc, revision: '[object Object]' }]], [[fromApi]])).toBe(false)
+  expect(changed('documents', [[fromApi]], [[released]])).toBe(true)
+  expect(changed('documents', [[fromApi]], [[fromApi, { ...released, id: 'd2' }]])).toBe(false)
 })
 it('BOM changes notify, transient row IDs, order and checkout metadata do not', () => {
   const rows = [{ id: '1', drawingNumber: 'A', quantity: 1 }, { id: '2', drawingNumber: 'B', quantity: 2 }]
@@ -156,7 +281,7 @@ it('an older background read cannot re-light a successfully viewed update', asyn
 it('baselines empty HTTP 200 responses as absent content', async () => {
   setup(); vi.mocked(fetch).mockImplementation(async () => new Response(''))
   await flushPromises(); await refresh();
-  const saved = JSON.parse(localStorage.getItem('upton-pdm-tab-seen:["user1","p1"]')!)
+  const saved = JSON.parse(localStorage.getItem('upton-plm-tab-seen:["user1","p1"]')!)
   expect(Object.keys(saved.latest)).toHaveLength(9)
   expect(Object.keys(state.pending.value)).toHaveLength(0)
 })

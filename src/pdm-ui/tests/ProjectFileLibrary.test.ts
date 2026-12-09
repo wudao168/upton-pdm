@@ -33,17 +33,22 @@ describe('ProjectFileLibrary', () => {
     const folders = [root, mechanical, branch, { ...controlledFolder, id: 'part', name: '零件目录', parentFolderId: branch.id }, electrical,
       { ...controlledFolder, id: 'electric-part', name: '电气子目录', parentFolderId: electrical.id }, { ...businessFolder, parentFolderId: root.id }]
     const wrapper = mountLibrary(folders); await flushPromises()
+    expect(wrapper.get('.pdm-folder-pane').attributes('data-pdm-native-scroll')).toBeDefined()
+    expect(wrapper.get('.pdm-folder-content').attributes('data-pdm-native-scroll')).toBeUndefined()
     const tree = wrapper.findComponent({ name: 'ElTree' }).vm as unknown as { getNode(id: string): { expanded: boolean } }
     const toggle = async (name: string) => {
       const label = wrapper.findAll('.pdm-folder-node').find(node => node.text().startsWith(name))!
       ;(label.element.closest('.el-tree-node__content')!.querySelector('.el-tree-node__expand-icon') as HTMLElement).click()
       await flushPromises()
     }
+    expect(tree.getNode(mechanical.id).expanded).toBe(false)
+    await toggle(mechanical.name)
     expect(tree.getNode(mechanical.id).expanded).toBe(true)
     await toggle(branch.name); await toggle(mechanical.name)
     expect(tree.getNode(mechanical.id).expanded).toBe(false)
     expect(tree.getNode(branch.id).expanded).toBe(true)
     await wrapper.findAll('.pdm-folder-node').find(node => node.text().startsWith(businessFolder.name))!.trigger('click'); await flushPromises()
+    await toggle(electrical.name)
     await wrapper.findAll('.pdm-folder-node').find(node => node.text().startsWith('电气子目录'))!.trigger('click'); await flushPromises()
     expect(tree.getNode(mechanical.id).expanded).toBe(false)
     expect(tree.getNode(electrical.id).expanded).toBe(true)
@@ -61,20 +66,88 @@ describe('ProjectFileLibrary', () => {
   })
   beforeEach(() => { vi.clearAllMocks(); api.listProjectFiles.mockResolvedValue([file]); api.listControlledDocumentRecycleBin.mockResolvedValue([]); api.readProjectFileContent.mockResolvedValue(new Blob(['media'])) })
 
+  it('文件按钮同时校验操作授权和实际目录权限，撤销后隐藏对应入口', async () => {
+    const wrapper = mountLibrary()
+    const readOnly = ['project.file.view', 'project.content.write']
+    await wrapper.setProps({ projectPermissions: readOnly })
+    await flushPromises()
+    expect(wrapper.text()).toContain('会议纪要.pdf')
+    expect(wrapper.text()).not.toContain('上传文件')
+    expect(wrapper.find('button[title="下载"]').exists()).toBe(false)
+    const filePermissions = [...readOnly, 'project.file.upload', 'project.file.download']
+    await wrapper.setProps({ projectPermissions: filePermissions }); await flushPromises()
+    await wrapper.get('input[aria-label="选择当前列表全部项目文件"]').setValue(true)
+    expect(wrapper.find('button[title="下载"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('批量下载')
+    const allowed = [...filePermissions, 'project.content.download']
+    await wrapper.setProps({ projectPermissions: allowed }); await flushPromises()
+    expect(wrapper.text()).toContain('上传文件')
+    expect(wrapper.find('button[title="下载"]').exists()).toBe(true)
+    await wrapper.get('input[aria-label="选择当前列表全部项目文件"]').setValue(true)
+    expect(wrapper.text()).toContain('批量下载')
+
+    await wrapper.setProps({ folders: [{ ...businessFolder, effectiveAccess: 27 }] }); await flushPromises()
+    expect(wrapper.text()).not.toContain('上传文件')
+    expect(wrapper.find('button[title="下载"]').exists()).toBe(true)
+    await wrapper.setProps({ projectPermissions: [] })
+    expect(wrapper.text()).not.toContain('会议纪要.pdf')
+    wrapper.unmount()
+  })
+
   it('仅读取当前目录图档，切换目录时复用计数而不加载完整项目树', async () => {
     const wrapper = mountLibrary([businessFolder, controlledFolder])
     await flushPromises()
     expect(api.readFolderDocumentIndex).toHaveBeenCalledTimes(1)
-    expect(api.readFolderDocuments).toHaveBeenLastCalledWith('project-1', 'folder-1', 'token')
+    expect(api.readFolderDocuments).not.toHaveBeenCalled()
     await wrapper.findAll('.pdm-folder-node').find(node => node.text().includes('P700001-0'))!.trigger('click')
     await flushPromises()
     expect(api.readFolderDocuments).toHaveBeenLastCalledWith('project-1', 'folder-2', 'token')
     expect(api.readFolderDocumentIndex).toHaveBeenCalledTimes(1)
+    expect(api.listProjectFiles).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('刚读到零数量时跳过空目录详情，再次进入仍重新检查目录内容', async () => {
+    const wrapper = mountLibrary([{ ...controlledFolder, sortOrder: 0 }, businessFolder])
+    await flushPromises()
+    expect(api.readFolderDocuments).not.toHaveBeenCalled()
+    await wrapper.findAll('.pdm-folder-node').find(node => node.text().includes('项目文件'))!.trigger('click')
+    await flushPromises()
+    const added = { id: 'doc', folderId: controlledFolder.id, drawingNumber: 'NEW', name: '刚入库的图档', kind: 'Part' }
+    api.readFolderDocuments.mockResolvedValue([added])
+    await wrapper.findAll('.pdm-folder-node').find(node => node.text().includes(controlledFolder.name))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain(added.name)
+    expect(api.listProjectFiles).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('上传后立即更新，下次公司、目录权限或会话变化时清除旧清单', async () => {
+    const wrapper = mountLibrary([businessFolder, controlledFolder])
+    await flushPromises()
+    const added = { ...file, id: 'new', fileName: '新资料.pdf' }
+    api.listProjectFiles.mockResolvedValue([file, added])
+    const input = wrapper.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['新资料'], added.fileName)] })
+    await input.trigger('change'); await flushPromises()
+    expect(api.uploadProjectFile).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain(added.fileName)
+    window.dispatchEvent(new Event('pdm-authorization-changed')); await flushPromises()
+    expect(wrapper.text()).not.toContain(added.fileName)
+    api.listProjectFiles.mockResolvedValue([])
+    await wrapper.setProps({ companyId: 'other' }); await flushPromises()
+    expect(wrapper.text()).not.toContain(added.fileName)
+    await wrapper.setProps({ folders: [{ ...businessFolder, effectiveAccess: 1 }, controlledFolder] }); await flushPromises()
+    expect(api.listProjectFiles).toHaveBeenCalledTimes(4)
+    await wrapper.setProps({ projectPermissions: [] }); await flushPromises()
+    expect(api.listProjectFiles).toHaveBeenCalledTimes(4)
+    await wrapper.setProps({ projectPermissions: ['project.file.view'], token: 'new-token' }); await flushPromises()
+    expect(api.listProjectFiles).toHaveBeenLastCalledWith('project-1', undefined, false, 'new-token')
     wrapper.unmount()
   })
 
   it('切换项目后丢弃原目录迟到的图档响应', async () => {
-    const wrapper = mountLibrary([controlledFolder])
+    const wrapper = mountLibrary([controlledFolder], [{ id: 'initial', folderId: controlledFolder.id }])
     await flushPromises()
     let finish!: (documents: any[]) => void
     api.readFolderDocuments.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
@@ -86,6 +159,27 @@ describe('ProjectFileLibrary', () => {
     finish([{ id: 'old', projectId: 'project-1', folderId: 'folder-2', name: '过期图档', fileName: 'OLD.SLDPRT', kind: 'Part', revision: 'W1' }])
     await flushPromises()
     expect(wrapper.text()).not.toContain('过期图档')
+    wrapper.unmount()
+  })
+
+  it('失败的文件索引不复用，再切受控目录时重新读取；迟到文件清单不越过会话', async () => {
+    api.listProjectFiles.mockRejectedValueOnce(new Error('读取失败，请重试。'))
+    const wrapper = mountLibrary([{ ...businessFolder, sortOrder: 0 }, controlledFolder])
+    await flushPromises()
+    let finish!: (files: typeof file[]) => void
+    api.listProjectFiles.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await wrapper.findAll('.pdm-folder-node').find(node => node.text().includes(controlledFolder.name))!.trigger('click')
+    await flushPromises()
+    expect(api.listProjectFiles).toHaveBeenCalledTimes(2)
+    api.listProjectFiles.mockResolvedValue([])
+    await wrapper.setProps({ companyId: 'B', token: 'another-account' }); await flushPromises()
+    expect(api.listProjectFiles).toHaveBeenLastCalledWith('project-1', undefined, false, 'another-account')
+    finish([file]); await flushPromises()
+    const node = wrapper.findAll('.pdm-folder-node').find(item => item.text().includes(businessFolder.name))!
+    expect(node.find('small').exists()).toBe(false)
+    expect(wrapper.get('section[aria-label="项目文件夹"]').attributes('aria-busy')).toBe('false')
+    await node.trigger('click'); await flushPromises()
+    expect(wrapper.text()).not.toContain(file.fileName)
     wrapper.unmount()
   })
 

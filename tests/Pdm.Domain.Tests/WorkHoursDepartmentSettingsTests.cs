@@ -77,18 +77,16 @@ public sealed partial class WorkHoursManagementTests
     [Theory]
     [InlineData("ProductionAssistant")]
     [InlineData("SalesAssistant")]
-    public async Task DepartmentAssistantRolesCanMaintainTheirOwnDepartment(string roleCode)
+    public async Task DepartmentAssistantRolesDoNotGetSettingsOrReminderPermissionsByDefault(string roleCode)
     {
         var f = await Setup();
         await f.Repo.CreateUserAsync(new(Guid.NewGuid(), "department-assistant", "部门助理", "unused", UserRole.Engineer, true, RoleCode:roleCode, CompanyId:f.Company), default);
         await f.Repo.SetOrganizationMembershipsAsync("department-assistant", [f.OtherUnit], f.OtherUnit, default);
         var settings = await Enable(f, f.OtherUnit);
-        settings = await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("outside", true)]), "department-assistant", default);
-        Assert.True(settings.DepartmentGroups.Single(x => x.Id == f.OtherUnit).People.Single(x => x.Username == "outside").Required);
-        Assert.False(settings.DepartmentGroups.Single(x => x.Id == f.Unit).People.Single(x => x.Username == "worker").CanEdit);
-        Assert.False(settings.CanAdjust);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ReadManagementAsync("department-assistant", default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("outside", true)]), "department-assistant", default));
         var own = await f.Service.ReadAsync(f.Clock.Day, f.Clock.Day, false, "department-assistant", UserRole.Engineer, default);
-        Assert.True(own.CanManageSettings); Assert.False(own.CanManage);
+        Assert.False(own.CanManage);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ReadCorrectionAsync("outside", "2026-10", "department-assistant", default));
     }
     private static async Task<WorkHoursManagementView> Enable(Fixture f, params Guid[] units)
@@ -97,47 +95,44 @@ public sealed partial class WorkHoursManagementTests
         return await f.Service.SaveGroupSettingsAsync(new(f.Company, view.RowVersion, units.Select(x => new WorkHoursDepartmentChange(x, true)).ToArray(), []), "admin", default);
     }
     [Fact]
-    public async Task GroupedSettingsSeparateAdministratorDepartmentAndAssistantPeoplePermissions()
-    {
-        var f = await Setup(); var view = await Enable(f, f.Unit, f.OtherUnit);
-        Assert.True(view.CanAuthorize);
-        Assert.All(view.DepartmentGroups.SelectMany(x => x.People), x => Assert.False(x.CanEdit));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, view.RowVersion, [], [new("worker", true)]), "admin", default));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SetRequirementAsync(new(["worker"], f.Clock.Day, null, 8, true, "越权代选", view.RowVersion), "admin", default));
-        var assistant = await f.Service.ReadManagementAsync("assistant", default);
-        Assert.False(assistant.CanAuthorize);
-        Assert.True(assistant.DepartmentGroups.Single(x => x.Id == f.Unit).People.Single(x => x.Username == "worker").CanEdit);
-        Assert.False(assistant.DepartmentGroups.Single(x => x.Id == f.OtherUnit).People.Single(x => x.Username == "outside").CanEdit);
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, view.RowVersion, [new(f.OtherUnit, false)], []), "assistant", default));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, view.RowVersion, [], [new("outside", true)]), "assistant", default));
-        view = await f.Service.SaveGroupSettingsAsync(new(f.Company, view.RowVersion, [], [new("worker", true)]), "assistant", default);
-        Assert.Equal(8, Assert.Single(view.Requirements).Hours); Assert.Equal(f.Clock.Day, view.Requirements.Single().From);
-        Assert.Contains(view.History, x => x.Actor == "assistant" && x.AfterRequirements.Any(r => r.Username == "worker"));
-    }
-    [Fact]
-    public async Task AssistantInNestedAssistantTeamCanMaintainDivisionAndRosterListsEachPersonOnce()
+    public async Task SettingsGrantIsIndependentFromDepartmentReminderAccess()
     {
         var f = await Setup();
-        var team = await f.Repo.SaveOrganizationUnitAsync(new(null, f.Company, f.Unit, "ASSIST", "技术助理", OrganizationUnitKind.Team, true, 2), default);
-        var engineers = await f.Repo.SaveOrganizationUnitAsync(new(null, f.Company, f.Unit, "MECH", "机械组", OrganizationUnitKind.Department, true, 3), default);
-        await f.Repo.SetOrganizationMembershipsAsync("assistant", [team.Id], team.Id, default);
-        await f.Repo.SetOrganizationMembershipsAsync("worker", [engineers.Id, f.OtherUnit], engineers.Id, default);
-        var view = await Enable(f, f.Unit);
-        view = await f.Service.ReadManagementAsync("assistant", default);
-        Assert.DoesNotContain(view.DepartmentGroups, x => x.Id == team.Id || x.Id == engineers.Id);
-        var worker = Assert.Single(view.DepartmentGroups.SelectMany(x => x.People), x => x.Username == "worker");
-        Assert.True(worker.CanEdit); Assert.Equal("机械组", worker.Department);
-        await f.Service.SaveGroupSettingsAsync(new(f.Company, view.RowVersion, [], [new("worker", true)]), "assistant", default);
+        var settings = await Enable(f, f.Unit, f.OtherUnit);
+        Assert.True(settings.CanAuthorize);
+        Assert.All(settings.DepartmentGroups.SelectMany(x => x.People), x => Assert.True(x.CanEdit));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ReadManagementAsync("assistant", default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [new(f.Unit, false)], []), "assistant", default));
+        await f.Service.ReadAdjustmentsAsync("worker", "assistant", default);
+        var authorization = await f.Repo.GetAuthorizationSettingsAsync(default);
+        var settingsOnly = new AuthorizationTemplate("hours-settings", "工时设置测试", "", [new(PermissionCodes.WorkHoursSettingsManage, ["company"])]);
+        var assignment = new AuthorizationAssignment(Guid.NewGuid(), "outside", settingsOnly.Key, f.Company, "company");
+        await f.Repo.SaveAuthorizationSettingsAsync(authorization with
+        {
+            Templates = [.. authorization.Templates, settingsOnly],
+            Assignments = [.. authorization.Assignments, assignment]
+        }, authorization.Revision, default);
+        settings = await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("worker", true), new("outside", true)]), "outside", default);
+        Assert.Equal(2, settings.Requirements.Count);
+        Assert.Equal(2, settings.History.Last().AfterRequirements.Count);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ReadAdjustmentsAsync("worker", "outside", default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.RemindAsync(new(["worker"]), "outside", default));
+        await Assert.ThrowsAsync<PdmConflictException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion - 1, [], [new("worker", false)]), "outside", default));
+        authorization = await f.Repo.GetAuthorizationSettingsAsync(default);
+        await f.Repo.SaveAuthorizationSettingsAsync(authorization with { Assignments = authorization.Assignments.Where(item => item.Id != assignment.Id).ToArray() }, authorization.Revision, default);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ReadManagementAsync("outside", default));
     }
     [Fact]
-    public async Task AssistantCanSaveSeveralAuthorizedDepartmentsInOneTransaction()
+    public async Task SettingsListEachPersonOnceUsingPrimaryDepartment()
     {
-        var f = await Setup(); var view = await Enable(f, f.Unit, f.OtherUnit);
-        view = await f.Service.SetGrantAsync(new("assistant", [f.OtherUnit], "兼管装配", view.RowVersion), "admin", default);
-        view = await f.Service.SaveGroupSettingsAsync(new(f.Company, view.RowVersion, [], [new("worker", true), new("outside", true)]), "assistant", default);
-        Assert.Equal(2, view.Requirements.Count); Assert.Equal(2, view.History.Last().AfterRequirements.Count);
-        await Assert.ThrowsAsync<PdmConflictException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, view.RowVersion - 1, [], [new("worker", false)]), "assistant", default));
-        Assert.Equal(2, (await f.Store.ReadCatalogAsync(f.Company, default)).Requirements.Count);
+        var f = await Setup();
+        var team = await f.Repo.SaveOrganizationUnitAsync(new(null, f.Company, f.Unit, "MECH", "机械组", OrganizationUnitKind.Department, true, 3), default);
+        await f.Repo.SetOrganizationMembershipsAsync("worker", [team.Id, f.OtherUnit], team.Id, default);
+        var settings = await Enable(f, f.Unit);
+        Assert.DoesNotContain(settings.DepartmentGroups, x => x.Id == team.Id);
+        var worker = Assert.Single(settings.DepartmentGroups.SelectMany(x => x.People), x => x.Username == "worker");
+        Assert.True(worker.CanEdit);
+        Assert.Equal("机械组", worker.Department);
     }
     [Fact]
     public async Task ClosingDepartmentPreservesRosterAndPastStatisticsButStopsRemindersAndFutureRequirements()
@@ -149,7 +144,7 @@ public sealed partial class WorkHoursManagementTests
         Assert.True(Assert.Single(settings.Requirements).To is null);
         Assert.False(settings.DepartmentGroups.Single(x => x.Id == f.Unit).Participating);
         Assert.NotNull(Assert.Single(await f.Repo.ListUserNotificationsAsync("worker", 200, default)).ReadAt);
-        await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("assistant", true)]), "assistant", default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("assistant", true)]), "admin", default));
         f.Clock.Day = new(2026, 10, 22);
         var report = await f.Service.ReadAsync(new(2026, 10, 20), f.Clock.Day, true, "admin", UserRole.Administrator, default);
         var compliance = Assert.Single(report.Compliance); Assert.Single(compliance.Days); Assert.Equal(20, compliance.Days.Single().Date.Day); Assert.False(compliance.ReminderEnabled);
@@ -165,7 +160,7 @@ public sealed partial class WorkHoursManagementTests
     {
         var f = await Setup(); var settings = await Enroll(f, "worker"); f.Clock.Day = new(2026, 10, 21);
         await f.Service.RemindAsync(new(["worker"]), "assistant", default);
-        settings = await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("worker", false)]), "assistant", default);
+        settings = await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("worker", false)]), "admin", default);
         Assert.True(settings.DepartmentGroups.Single(x => x.Id == f.Unit).Participating);
         Assert.Equal(new DateOnly(2026, 10, 20), Assert.Single(settings.Requirements).To);
         Assert.NotNull(Assert.Single(await f.Repo.ListUserNotificationsAsync("worker", 200, default)).ReadAt);
@@ -187,9 +182,9 @@ public sealed partial class WorkHoursManagementTests
         var legacy = new WorkHoursCatalog(f.Company, 0, [new(Guid.NewGuid(), "worker", date, null, 4)], [], [], []);
         Assert.True(await f.Store.SaveCatalogAsync(legacy, default));
         f.Clock.Day = date.AddDays(2);
-        var settings = await f.Service.ReadManagementAsync("assistant", default);
+        var settings = await f.Service.ReadManagementAsync("admin", default);
         Assert.True(settings.DepartmentGroups.Single(x => x.Id == f.Unit).Participating);
-        settings = await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("assistant", true)]), "assistant", default);
+        settings = await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("assistant", true)]), "admin", default);
         var catalog = await f.Store.ReadCatalogAsync(f.Company, default); Assert.Equal(f.Clock.Day, catalog.DepartmentScopeFrom);
         Assert.Equal(4, catalog.Requirements.Single(x => x.Username == "worker").Hours);
         var old = Assert.Single((await f.Service.ReadAsync(date, date.AddDays(1), false, "worker", UserRole.Engineer, default)).Compliance);

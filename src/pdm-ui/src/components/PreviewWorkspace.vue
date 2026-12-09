@@ -697,5 +697,9 @@ onBeforeUnmount(() => {
 :global(.pdm-document-workspace > .pdm-workspace:has(.pdm-preview-panel.is-maximized) > .pdm-stage){grid-area:1 / 2}
 .pdm-preview-component-unavailable{color:var(--pdm-muted)}
 .pdm-preview-maximize{white-space:nowrap}
+.pdm-solidworks-actions .pdm-preview-maximize > svg { display: inline-block !important; flex: none; }
+@layer pdm-button-sizing {
+  :root body .pdm-solidworks-actions .pdm-preview-maximize > svg { font-size: inherit; width: 1em !important; height: 1em !important; }
+}
 .pdm-preview-work-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:4px;background:var(--pdm-orange-soft);color:var(--pdm-orange);font-size:12px;font-weight:600;white-space:nowrap}
 </style>

@@ -4,6 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $localRoot = [IO.Path]::GetFullPath((Join-Path $projectRoot '.local'))
 $apiSource = [IO.Path]::GetFullPath((Join-Path $localRoot 'api-next'))
@@ -15,7 +16,10 @@ $previewTarget = [IO.Path]::GetFullPath((Join-Path $localRoot 'preview-worker'))
 $programTemplateRoot = [IO.Path]::GetFullPath((Join-Path $localRoot 'program-templates'))
 $resultPath = Join-Path $localRoot 'deploy-webapi-only-result.json'
 $errorPath = Join-Path $localRoot 'deploy-webapi-only-error.txt'
-$serviceName = 'UptonPdmApi'
+$service = Find-UplmService Api
+if (-not $service) { throw '未找到已安装的 UPLM API 服务。' }
+$serviceName = $service.Name
+Assert-UplmApiServiceDirectory $serviceName $apiTarget
 trap {
     ($_ | Out-String) | Set-Content -LiteralPath $errorPath -Encoding UTF8
     exit 1
@@ -84,8 +88,8 @@ try {
 
     $apiRegistryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName"
     $serviceEnvironment = @((Get-ItemProperty -LiteralPath $apiRegistryPath -Name Environment -ErrorAction SilentlyContinue).Environment)
-    $serviceEnvironment = @($serviceEnvironment | Where-Object { $_ -notlike 'Pdm__Storage__ProgramTemplateRoot=*' })
-    $serviceEnvironment += "Pdm__Storage__ProgramTemplateRoot=$programTemplateRoot"
+    $serviceEnvironment = @($serviceEnvironment | Where-Object { $_ -notlike '*__Storage__ProgramTemplateRoot=*' })
+    $serviceEnvironment += "Plm__Storage__ProgramTemplateRoot=$programTemplateRoot"
     New-ItemProperty -LiteralPath $apiRegistryPath -Name Environment -PropertyType MultiString -Value $serviceEnvironment -Force | Out-Null
 
     $activeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $apiTarget 'Pdm.Api.dll')).Hash

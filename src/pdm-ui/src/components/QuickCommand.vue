@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Search } from '@lucide/vue'
 import CompanyName from './CompanyName.vue'
 import SearchField from './SearchField.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
@@ -43,7 +44,7 @@ function chooseFirst() {
 }
 </script>
 <template>
-  <button type="button" class="pdm-command-trigger pdm-header-control" aria-label="快速查找" aria-keyshortcuts="Control+k Meta+k" @click="open">快速查找 <kbd>Ctrl K</kbd></button>
+  <button type="button" class="pdm-command-trigger pdm-header-control" aria-label="快速查找" title="快速查找（Ctrl+K）" aria-keyshortcuts="Control+k Meta+k" @click="open"><Search :size="17" aria-hidden="true" /></button>
   <el-drawer v-model="opened" title="快速查找" class="pdm-command-drawer" direction="rtl" size="min(640px, 100vw)" append-to-body @opened="input?.focus()">
     <SearchField @search="chooseFirst()"><input ref="input" v-model="query" class="pdm-command-input" aria-label="查找项目、图档、发布包或料品" placeholder="输入项目号、名称、图号或料号" @keydown.down.prevent="moveResult(1)" @keydown.enter.prevent="chooseFirst()"></SearchField>
     <p class="pdm-muted">项目按当前权限检索；图档与发布包限定当前项目。</p>

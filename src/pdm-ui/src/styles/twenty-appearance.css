@@ -104,9 +104,6 @@
     color:var(--pdm-text) !important;
   }
   :root[data-pdm-color-scheme] body .pdm-sidebar :is(.pdm-nav-item.is-active, .pdm-sidebar__highlight) { background:var(--pdm-nav-capsule-bg) !important; }
-  :root[data-pdm-color-scheme] body .production-workbench .production-workbench__tree :is(.production-workbench__project,.production-workbench__package) { background:var(--pdm-surface) !important; }
-  :root[data-pdm-color-scheme] body .production-workbench .production-workbench__tree .production-workbench__project.selected { background:var(--pdm-selection-bg) !important; }
-  :root[data-pdm-color-scheme] body .production-workbench .production-workbench__tree .production-workbench__package.selected { background:var(--pdm-surface-muted) !important; }
 }
 /* 分类图标保持同一鲜明颜色，深色提高亮度；选中状态不再被统一主题色覆盖。 */
 :root body .pdm-sidebar .pdm-nav-item > svg.pdm-menu-icon { color:var(--pdm-nav-icon-color, var(--pdm-theme-accent)) !important; }

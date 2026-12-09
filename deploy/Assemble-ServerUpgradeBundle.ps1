@@ -47,9 +47,9 @@ if ($migrationFiles.Count -eq 0) { throw '未找到数据库迁移文件。' }
 $migrationFiles | Copy-Item -Destination $migrationOutput -Force
 
 $utf8Bom = [Text.UTF8Encoding]::new($true)
-foreach ($scriptName in @('Install-FullUpgradeOnServer.ps1', 'Verify-FullUpgradePackage.ps1')) {
+foreach ($scriptName in @('Install-FullUpgradeOnServer.ps1','ServerDeployment.Common.ps1', 'Verify-FullUpgradePackage.ps1')) {
     $source = Join-Path $PSScriptRoot $scriptName
-    $target = if ($scriptName -eq 'Install-FullUpgradeOnServer.ps1') {
+    $target = if ($scriptName -in @('Install-FullUpgradeOnServer.ps1','ServerDeployment.Common.ps1')) {
         Join-Path $serverRoot $scriptName
     } else {
         Join-Path $stage $scriptName
@@ -63,17 +63,17 @@ UPLM 仅服务器全量升级包 $Version
 
 包含 Web、Windows x64 自包含 API、数据库迁移和服务器预览组件。
 不包含客户端安装包或插件安装包；升级时保留服务器现有 client-bootstrap.json 和 updates 目录，不触发客户端版本变更。
-仅用于已有且健康的 C:\UPLM\pdm 安装；程序会先备份 API 和 pdm 数据库，升级失败时尝试回滚。
+仅用于已有且健康的 UPLM 安装。脚本识别 C:\UPLM\plm 或既有 C:\UPLM\pdm，并备份实际运行的 API 与业务库。升级失败时按原业务库回滚。使用自定义目录时传入 -InstallRoot。
 
 管理员 PowerShell 在解压目录执行：
 & '.\Verify-FullUpgradePackage.ps1' -PackageRoot (Get-Location).Path
-& '.\Server\Install-FullUpgradeOnServer.ps1' -InstallRoot 'C:\UPLM\pdm'
+& '.\Server\Install-FullUpgradeOnServer.ps1'
 "@
 [IO.File]::WriteAllText((Join-Path $stage '升级说明.txt'), $readme, $utf8Bom)
 
 $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object Name -ne 'manifest.json')
 $manifest = [ordered]@{
-    format = 'upton-pdm-full-upgrade-v1'
+    format = 'upton-plm-full-upgrade-v1'
     version = $Version
     releaseNote = $ReleaseNote
     createdAt = [DateTimeOffset]::Now.ToString('O')

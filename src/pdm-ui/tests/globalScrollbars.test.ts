@@ -80,4 +80,18 @@ describe('global content scrollbars', () => {
     document.body.append(document.createElement('section')); await flush()
     expect(OverlayScrollbars).toHaveBeenCalledTimes(2)
   })
+
+  it('keeps marked lists native and restores enhancement when the scope changes', async () => {
+    document.body.innerHTML = '<section data-pdm-native-scroll><div style="overflow-y:auto">明细</div></section><aside style="overflow-y:auto">侧栏</aside>'
+    const scope = document.querySelector('section')!
+    const list = scope.firstElementChild!
+    install(); await flush()
+    expect(OverlayScrollbars).toHaveBeenCalledTimes(1)
+    scope.removeAttribute('data-pdm-native-scroll'); await flush()
+    expect(vi.mocked(OverlayScrollbars).mock.calls[1]![0]).toMatchObject({ target: list })
+    const listInstance = vi.mocked(OverlayScrollbars).mock.results[1]!.value
+    scope.setAttribute('data-pdm-native-scroll', ''); await flush()
+    expect(listInstance.destroy).toHaveBeenCalledOnce()
+    expect(vi.mocked(OverlayScrollbars).mock.results[0]!.value.destroy).not.toHaveBeenCalled()
+  })
 })

@@ -3,6 +3,8 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal static class RememberedCredentialsStore
@@ -11,10 +13,7 @@ internal static class RememberedCredentialsStore
     private const string FileName = "solidworks-login.dat";
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("UPTON PDM SolidWorks login");
 
-    private static string StoragePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "UPTON PDM",
-        FileName);
+    private static string StoragePath => PlmClientDataPaths.GetPath(FileName);
 
     public static bool TryLoad(out string username, out string password)
     {

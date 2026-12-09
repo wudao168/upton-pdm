@@ -3,10 +3,11 @@ import SearchField from './SearchField.vue'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, download: projectDownload } = useProjectCenterAccess()
 import { documentVersionSummary, documentDrawingVersion, documentPublishedVersion } from '../drawingRevision'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
 import { RotateCw } from '@lucide/vue'
 import { postDesktopMessage } from '../api'
 import type { DocumentFilter, DocumentNode, DrawingReviewBadge, SolidWorksOpenMode, WorkspaceLocalFileState } from '../types'
+import { provideDocumentTreeRowWindow } from '../documentTreeRowWindow'
 import CadDocumentIcon from './CadDocumentIcon.vue'
 import DocumentTreeNode from './DocumentTreeNode.vue'
 
@@ -34,6 +35,8 @@ const contextTop = ref(0)
 const solidWorksAvailable = ref(false)
 const drawingPage = ref(0)
 const drawingList = ref<HTMLUListElement | null>(null)
+const referenceList = ref<HTMLUListElement | null>(null)
+provideDocumentTreeRowWindow(referenceList, toRef(props, 'root'))
 const drawingPageSize = 80
 const drawingPageCount = computed(() => Math.ceil(props.drawings.length / drawingPageSize))
 const visibleDrawings = computed(() => props.drawings.slice(drawingPage.value * drawingPageSize, (drawingPage.value + 1) * drawingPageSize))
@@ -99,7 +102,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="pdm-panel pdm-tree-panel" aria-label="项目设计树">
+  <section class="pdm-panel pdm-tree-panel" data-pdm-native-scroll aria-label="项目设计树">
     <slot name="scope" />
     <div class="pdm-tree-search-row">
       <form class="pdm-tree-search" @submit.prevent="submitSearch">
@@ -164,7 +167,7 @@ onBeforeUnmount(() => {
         <button type="button" :disabled="drawingPage + 1 >= drawingPageCount" @click="changeDrawingPage(drawingPage + 1)">下一页</button>
       </li>
     </ul>
-    <ul v-else-if="filter !== 'drawing' && root" class="pdm-tree" role="tree">
+    <ul v-else-if="filter !== 'drawing' && root" ref="referenceList" class="pdm-tree" role="tree">
       <DocumentTreeNode :node="root" :search-query="query" :selected-id="selectedId" :review-states="reviewStates" :local-states="localStates" @select="emit('select', $event)" @context="showContext" />
     </ul>
     <div v-else class="pdm-tree-empty" role="status">

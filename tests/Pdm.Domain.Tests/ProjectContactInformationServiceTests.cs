@@ -78,7 +78,8 @@ public sealed class ProjectContactInformationServiceTests
         await PermissionTestUsers.Ensure(repository, ("pm", UserRole.Engineer), ("co-pm", UserRole.Engineer), ("designer", UserRole.Engineer));
         var root = Assert.Single(await repository.ListProjectsAsync(default));
         await repository.SetMainProjectStaffingAsync(root.Id, new("pm", ["co-pm"], ["designer"]), "admin", default);
-        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectContactEdit], default);
+        await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectContactEdit,
+            ProjectCenterPermissions.Tab("information"), ProjectCenterPermissions.Write], default);
         var service = new ProjectContactInformationService(repository, new InMemoryProjectContactInformationRepository(), TimeProvider.System);
         foreach (var actor in new[] { "pm", "co-pm" })
         {

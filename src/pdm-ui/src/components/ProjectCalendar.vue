@@ -9,6 +9,7 @@ import { readProjectCalendar, readCalendarTodos, createUserTodo, updateProjectPl
 import { ElDialog, ElPopover } from 'element-plus'
 import { ElMessage } from '../statusMessage'
 import ProjectTodoFields from './ProjectTodoFields.vue'
+import ProjectCalendarEventCard from './ProjectCalendarEventCard.vue'
 import type { PdmUser, UserNotification } from '../types'
 import type { WorkbenchData, WorkbenchTab } from '../projectWorkbench'
 import { addDays, isMine } from '../projectWorkbench'
@@ -28,8 +29,9 @@ const todoUsers = computed(() => {
 })
 const activeEventId = ref('')
 const activeDayAgenda = ref('')
-function setDayAgenda(day: string, visible: boolean) { if (visible) { activeDayAgenda.value = day; activeEventId.value = ''; select(day) } else if (activeDayAgenda.value === day) activeDayAgenda.value = '' }
-function setEventVisible(id: string, visible: boolean) { if (visible) { completionError.value = ''; activeEventId.value = id; activeDayAgenda.value = '' } else if (activeEventId.value === id) activeEventId.value = '' }
+const dayAgendaPopperOptions = { modifiers: [{ name: 'preventOverflow', options: { altAxis: true, tether: false, padding: 12 } }, { name: 'flip', options: { padding: 12 } }] }
+function setDayAgenda(day: string, visible: boolean) { if (visible) { completionError.value = null; activeDayAgenda.value = day; activeEventId.value = ''; select(day) } else if (activeDayAgenda.value === day) activeDayAgenda.value = '' }
+function setEventVisible(id: string, visible: boolean) { if (visible) { completionError.value = null; activeEventId.value = id; activeDayAgenda.value = '' } else if (activeEventId.value === id) activeEventId.value = '' }
 function closeEventOnEscape(event: KeyboardEvent) { if (event.key === 'Escape') { activeEventId.value = ''; activeDayAgenda.value = '' } }
 window.addEventListener('keydown', closeEventOnEscape)
 onBeforeUnmount(() => window.removeEventListener('keydown', closeEventOnEscape))
@@ -105,7 +107,7 @@ const allEvents = computed<CalendarEvent[]>(() => [...calendarEvents(items.value
   .map(todo => ({ id: `todo-${todo.id}`, todoId: todo.id, projectId: todo.projectId || '', code: '待办', projectName: todo.title,
     title: todo.content, date: todo.dueDate!, owner: todo.recipient, kind: 'todo' as const, tab: 'overview' as const,
     tone: 'normal' as const,
-    detail: '仅创建者和指定接收人可见；与“我的待办”共用。' }))].sort((a, b) => a.date.localeCompare(b.date)))
+    detail: '仅创建者和指定接收人可见；与“我的待办”共用。' }))].map(event => event.tone !== 'done' && event.date < today.value ? { ...event, tone: 'overdue' as const } : event).sort((a, b) => a.date.localeCompare(b.date)))
 const events = computed(() => allEvents.value.filter(event => !kind.value || event.kind === kind.value))
 const months = computed(() => display.value === 'double' ? [month.value, shiftMonth(month.value, 1)] : [month.value])
 const end = computed(() => shiftMonth(month.value, display.value === 'month' ? 1 : 2))
@@ -123,7 +125,7 @@ const weekDays = computed(() => {
 })
 const label = (value: string) => `${value.slice(0, 4)}年${Number(value.slice(5, 7))}月`
 const name = (username?: string) => props.users.find(user => user.username === username)?.displayName || (username ? '姓名待补充' : '待安排')
-const toneLabel = { normal: '未完成', done: '完成' }
+const toneLabel = { normal: '未完成', done: '完成', overdue: '延期' }
 const kindLabel = { milestone: '里程碑', stage: '阶段节点', shipping: '计划发货', risk: '风险期限', todo: '待办事项' }
 const holidayDays = ref(new Map<string, { name: string; isOffDay: boolean }>())
 void loadGlobalStatusContent().then(library => {
@@ -144,8 +146,12 @@ function move(offset: number) { activeEventId.value = ''; activeDayAgenda.value 
 }
 function reset() { today.value = chinaToday(); month.value = today.value.slice(0, 7) + '-01'; selected.value = today.value }
 function select(day: string) { selected.value = day }
+function openDayAgenda(day: string, inMonth: boolean) {
+  if (inMonth && dayEvents(day).length) setDayAgenda(day, activeDayAgenda.value !== day)
+  else { setDayAgenda(activeDayAgenda.value, false); select(day) }
+}
 const completing = ref(false)
-const completionError = ref('')
+const completionError = ref<{ eventId: string; message: string } | null>(null)
 function completionTarget(event: CalendarEvent) {
   if (event.tone !== 'normal' || !event.taskId || (event.kind !== 'milestone' && event.kind !== 'stage')) return
   const item = allItems.value.find(row => row.project.id === event.projectId)
@@ -163,7 +169,7 @@ async function complete(event: CalendarEvent) {
   const sameContext = () => context[0] === props.token && context[1] === props.companyId && context[2] === props.currentUsername
   const date = chinaToday()
   completing.value = true
-  completionError.value = ''
+  completionError.value = null
   try {
     const saved = await updateProjectPlanTaskProgress(plan.projectId, task.id, {
       completionPercent: 100, actualStart: task.actualStart || date, actualFinish: date, expectedRowVersion: plan.rowVersion,
@@ -175,11 +181,12 @@ async function complete(event: CalendarEvent) {
     await load()
   } catch (reason) {
     if (!sameContext()) return
-    completionError.value = reason instanceof PdmApiError && reason.status === 409
+    const message = reason instanceof PdmApiError && reason.status === 409
       ? '计划已更新，请刷新日历后重新确认。'
       : reason instanceof PdmApiError && reason.status === 403
         ? '当前账号没有该项目的计划进度填报权限。'
         : '完成操作未能确认，请刷新日历核对后重试。'
+    completionError.value = { eventId: event.id, message }
   } finally { completing.value = false }
 }
 function open(event: CalendarEvent) { activeEventId.value = ''; activeDayAgenda.value = '';  if (event.kind === 'todo') { const todo = todos.value.find(item => item.id === event.todoId); if (todo) emit('openNotification', todo); return }; emit('open', event.projectId, event.tab, event.taskId) }
@@ -206,18 +213,45 @@ function open(event: CalendarEvent) { activeEventId.value = ''; activeDayAgenda.
       <article v-for="entry in months" :key="entry" class="pc-month pdm-panel">
         <h2>{{ label(entry) }}<small v-if="entry.startsWith(today.slice(0, 7))">本月</small><small v-else-if="entry === shiftMonth(today, 1)">下月</small></h2>
         <div class="pc-weekdays"><span v-for="day in ['一','二','三','四','五','六','日']" :key="day">{{ day }}</span></div>
-        <div class="pc-grid"><div role="button" tabindex="0" @keydown.enter.self="select(day)" @keydown.space.prevent.self="select(day)" v-for="day in monthDays(entry)" :key="day" class="pc-day" :class="{ outside: !day.startsWith(entry.slice(0, 7)), selected: day === selected }" :aria-label="`${day}，${holidayLabels.get(day) ? holidayLabels.get(day)!.title + '，' : ''}${day.startsWith(entry.slice(0, 7)) ? dayEvents(day).length : 0}项事项`" :aria-pressed="day === selected" @click="select(day)">
+        <div class="pc-grid"><div role="button" tabindex="0" @keydown.enter.self="openDayAgenda(day, day.startsWith(entry.slice(0, 7)))" @keydown.space.prevent.self="openDayAgenda(day, day.startsWith(entry.slice(0, 7)))" v-for="day in monthDays(entry)" :key="day" class="pc-day" :class="{ outside: !day.startsWith(entry.slice(0, 7)), selected: day === selected }" :aria-label="`${day}，${holidayLabels.get(day) ? holidayLabels.get(day)!.title + '，' : ''}${day.startsWith(entry.slice(0, 7)) ? dayEvents(day).length : 0}项事项`" :aria-pressed="day === selected" @click.stop="openDayAgenda(day, day.startsWith(entry.slice(0, 7)))">
           <span class="pc-day-heading"><span class="pc-date" :class="{ today: day === today }">{{ Number(day.slice(8)) }}</span><span v-if="holidayLabels.get(day)" class="pc-holiday" :class="`is-${holidayLabels.get(day)!.tone}`" :title="holidayLabels.get(day)!.title">{{ holidayLabels.get(day)!.label }}</span>
-<el-popover v-if="day.startsWith(entry.slice(0, 7)) && dayEvents(day).length > visibleEventLimit" trigger="click" :visible="activeDayAgenda === day" @update:visible="setDayAgenda(day, $event)" placement="right-start" :width="360" popper-class="pc-event-popover pc-day-agenda" transition="pc-card" :show-arrow="false" :hide-after="0"><template #reference><button type="button" class="pc-more" :aria-label="`${day}，另有${dayEvents(day).length - visibleEventLimit}项，查看全部事项`" @click.stop="select(day)">另有{{ dayEvents(day).length - visibleEventLimit }}项</button></template><div class="pc-event-card"><header><strong>{{ day }} · 全部事项</strong><span>共 {{ dayEvents(day).length }} 项</span></header><div class="pc-agenda-list"><button v-for="event in dayEvents(day)" :key="event.id" type="button" class="pc-agenda-event" @click="open(event)"><strong>{{ event.code }} · {{ event.title }}</strong><span>{{ event.projectName }} · {{ toneLabel[event.tone] }}</span></button></div></div></el-popover>
+<el-popover v-if="day.startsWith(entry.slice(0, 7)) && dayEvents(day).length > 0" trigger="click" :visible="activeDayAgenda === day" @update:visible="setDayAgenda(day, $event)" placement="bottom" :width="dayEvents(day).length * 362 + 12" :popper-options="dayAgendaPopperOptions" popper-class="pc-event-popover pc-day-agenda" transition="pc-card" :show-arrow="false" :hide-after="0"><template #reference><button type="button" class="pc-more" :class="{ 'pc-agenda-anchor': dayEvents(day).length <= visibleEventLimit }" :tabindex="dayEvents(day).length > visibleEventLimit ? 0 : -1" :aria-hidden="dayEvents(day).length <= visibleEventLimit" :aria-label="dayEvents(day).length > visibleEventLimit ? `${day}，另有${dayEvents(day).length - visibleEventLimit}项，查看全部事项` : `${day}，查看全部事项`" @click.stop="select(day)">{{ dayEvents(day).length > visibleEventLimit ? `另有${dayEvents(day).length - visibleEventLimit}项` : '' }}</button></template>
+        <div class="pc-day-agenda-content">
+          <header class="pc-day-agenda-summary"><strong>{{ day }} · 全部事项</strong><span>共 {{ dayEvents(day).length }} 项</span></header>
+          <div class="pc-agenda-list" role="region" tabindex="0" aria-label="当天事项详情">
+            <template v-if="activeDayAgenda === day">
+              <ProjectCalendarEventCard v-for="event in dayEvents(day)" :key="event.id"
+              :event="event"
+              :owner-name="name(event.owner)"
+              :status-label="toneLabel[event.tone]"
+              :can-complete="!!completionTarget(event)"
+              :busy="completing || loading"
+              :error="completionError?.eventId === event.id ? completionError.message : undefined"
+              @complete="complete(event)"
+              @open="open(event)"
+              />
+            </template>
+          </div>
+        </div>
+      </el-popover>
 </span>
           <template v-if="day.startsWith(entry.slice(0, 7))"><el-popover v-for="event in dayEvents(day).slice(0, visibleEventLimit)" :key="event.id" trigger="click" :visible="activeEventId === event.id" @update:visible="setEventVisible(event.id, $event)" placement="right-start" :width="350" popper-class="pc-event-popover" transition="pc-card" :show-arrow="false" :hide-after="0">
-<template #reference><button type="button" class="pc-event" :class="event.tone" :title="`${event.title} · ${event.code} · ${event.detail}`" @click.stop="select(day)"><b>{{ event.code }} · {{ event.title }}</b></button></template>
-<div class="pc-event-card"><header><strong>{{ event.title }}</strong><span>{{ event.date }}</span></header><dl><div><dt>项目</dt><dd>{{ event.code }} · {{ event.projectName }}</dd></div><div><dt>负责人</dt><dd><PersonName :name="name(event.owner) || '未分配'" /></dd></div><div><dt>状态</dt><dd>{{ toneLabel[event.tone] }}</dd></div><div v-if="event.baseline"><dt>基线日期</dt><dd>{{ event.baseline }}</dd></div><div v-if="event.actual"><dt>实际日期</dt><dd>{{ event.actual }}</dd></div><div><dt>说明</dt><dd>{{ event.detail || '暂无补充说明' }}</dd></div></dl><p v-if="completionError" role="alert" class="pc-todo-error">{{ completionError }}</p><div class="pc-event-actions"><button v-if="completionTarget(event)" type="button" class="pdm-primary-action" :disabled="completing || loading" @click="complete(event)">完成</button><button type="button" class="pdm-primary-action pc-event-action" :class="event.tone" @click="open(event)">{{ event.kind === 'todo' ? '查看待办' : event.kind === 'risk' ? '查看项目' : '查看计划' }}</button></div></div>
+<template #reference><button type="button" class="pc-event" :class="event.tone" :title="`${event.title} · ${event.code} · ${event.detail}`" @click.stop="select(day)"><b><strong>{{ event.code }}</strong> · {{ event.title }}</b></button></template>
+<ProjectCalendarEventCard
+            :event="event"
+            :owner-name="name(event.owner)"
+            :status-label="toneLabel[event.tone]"
+            :can-complete="!!completionTarget(event)"
+            :busy="completing || loading"
+            :error="completionError?.eventId === event.id ? completionError.message : undefined"
+            @complete="complete(event)"
+            @open="open(event)"
+          />
 </el-popover></template>
         </div></div>
       </article>
     </div>
-    <div v-else-if="display === 'week'" class="pc-week-view"><article v-for="day in weekDays" :key="day" class="pdm-panel"><button @click="select(day)">{{ day }}</button><span v-if="holidayLabels.get(day)" class="pc-holiday" :class="`is-${holidayLabels.get(day)!.tone}`" :title="holidayLabels.get(day)!.title">{{ holidayLabels.get(day)!.label }}</span><button v-for="event in dayEvents(day)" :key="event.id" class="pc-event" :class="event.tone" :title="`${event.code} · ${event.title} · ${event.detail}`" @click="open(event)"><b>{{ event.code }} · {{ event.title }}</b></button><p v-if="!dayEvents(day).length">暂无事项</p></article></div>
+    <div v-else-if="display === 'week'" class="pc-week-view"><article v-for="day in weekDays" :key="day" class="pdm-panel"><button @click="select(day)">{{ day }}</button><span v-if="holidayLabels.get(day)" class="pc-holiday" :class="`is-${holidayLabels.get(day)!.tone}`" :title="holidayLabels.get(day)!.title">{{ holidayLabels.get(day)!.label }}</span><button v-for="event in dayEvents(day)" :key="event.id" class="pc-event" :class="event.tone" :title="`${event.code} · ${event.title} · ${event.detail}`" @click="open(event)"><b><strong>{{ event.code }}</strong> · {{ event.title }}</b></button><p v-if="!dayEvents(day).length">暂无事项</p></article></div>
     <div v-else class="pc-list pdm-panel"><button v-for="event in inRange" :key="event.id" @click="open(event)"><span>{{ event.date }}</span><strong>{{ event.code }} · {{ event.title }}</strong><span><PersonName :name="name(event.owner)" /></span><span :class="event.tone">{{ toneLabel[event.tone] }}</span></button><p v-if="!inRange.length" class="pc-empty">所选月份暂无符合条件的重要事项</p></div>
     <div class="pc-legend"><span v-for="(text, tone) in toneLabel" :key="tone" :class="tone">● {{ text }}</span></div>
 
@@ -257,5 +291,5 @@ function open(event: CalendarEvent) { activeEventId.value = ''; activeDayAgenda.
 </style>
 
 <style scoped>
-.pc-details-header{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--pdm-border);padding-right:8px;flex-shrink:0}.pc-details-header h2{border:0}.pc-details-header>.pdm-primary-action{box-sizing:border-box;flex:0 0 60px;width:60px;min-width:60px;max-width:60px;height:28px;min-height:28px;max-height:28px;padding:0;font-size:12px;line-height:1;white-space:nowrap;color:#fff}.pc-todo-error{color:var(--pdm-danger)}
+.pc-details-header{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--pdm-border);padding-right:8px;flex-shrink:0}.pc-details-header h2{border:0}.pc-details-header>.pdm-primary-action{box-sizing:border-box;flex:0 0 60px;width:60px;min-width:60px;max-width:60px;height:28px;min-height:28px;max-height:28px;padding:0;font-size:12px;line-height:1;white-space:nowrap;color:#fff}
 </style>

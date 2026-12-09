@@ -1713,35 +1713,42 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
     <template v-else>
       <section class="pdm-plan-summary">
         <article class="pdm-plan-shipping-card">
-          <span>项目发货日期</span>
-          <div class="pdm-plan-summary__value">
-            <strong>{{ shippingDate || '未排程' }}</strong>
-            <div v-if="shippingCountdown" class="pdm-plan-shipping-countdown" :class="{ 'is-today': shippingCountdownDays === 0, 'is-overdue': (shippingCountdownDays ?? 0) < 0 }" :aria-label="shippingCountdown">
-              <strong><b>{{ Math.abs(shippingCountdownDays ?? 0) }}</b><em v-if="shippingCountdownDays !== 0">天</em></strong>
-              <span>{{ (shippingCountdownDays ?? 0) > 0 ? '距发货' : shippingCountdownDays === 0 ? '今日发货' : '已超期' }}</span>
-            </div>
+          <div class="pdm-budget__card-heading"><span>项目发货日期</span></div>
+          <div class="pdm-budget__card-value"><strong>{{ shippingDate || '未排程' }}</strong></div>
+          <div v-if="shippingCountdown" class="pdm-budget__card-caption pdm-plan-shipping-countdown" :class="{ 'is-today': shippingCountdownDays === 0, 'is-overdue': (shippingCountdownDays ?? 0) < 0 }" :aria-label="shippingCountdown">
+            <strong><b>{{ Math.abs(shippingCountdownDays ?? 0) }}</b><em v-if="shippingCountdownDays !== 0">天</em></strong>
+            <span>{{ (shippingCountdownDays ?? 0) > 0 ? '距发货' : shippingCountdownDays === 0 ? '今日发货' : '已超期' }}</span>
           </div>
         </article>
         <article class="pdm-plan-active-stage-card">
-          <span>{{ portfolioMode ? '当前阶段' : '当前活动阶段' }}</span>
-          <div class="pdm-plan-summary__value">
-            <strong class="pdm-plan-active-stage-card__value"><i class="pdm-plan-stage-dot" :class="hasEffectivePlans ? stageTone(activeStage) : 'is-neutral'" /><span>{{ activeStageSummary }}</span></strong>
-            <div v-if="activeStageCountdown" class="pdm-plan-shipping-countdown" :class="{ 'is-today': activeStageCountdownDays === 0, 'is-overdue': (activeStageCountdownDays ?? 0) < 0 }" :aria-label="activeStageCountdown">
-              <strong><b>{{ Math.abs(activeStageCountdownDays ?? 0) }}</b><em v-if="activeStageCountdownDays !== 0">天</em></strong>
-              <span>{{ (activeStageCountdownDays ?? 0) > 0 ? '距当前节点' : activeStageCountdownDays === 0 ? '当前节点到期' : '当前节点已超期' }}</span>
-            </div>
+          <div class="pdm-budget__card-heading"><span>{{ portfolioMode ? '当前阶段' : '当前活动阶段' }}</span></div>
+          <div class="pdm-budget__card-value">
+            <strong class="pdm-plan-active-stage-card__value"><i class="pdm-plan-stage-dot" :class="hasEffectivePlans ? stageTone(activeStage) : 'is-neutral'" /><span :title="activeStageSummary">{{ activeStageSummary }}</span></strong>
+          </div>
+          <div v-if="activeStageCountdown" class="pdm-budget__card-caption pdm-plan-shipping-countdown" :class="{ 'is-today': activeStageCountdownDays === 0, 'is-overdue': (activeStageCountdownDays ?? 0) < 0 }" :aria-label="activeStageCountdown">
+            <strong><b>{{ Math.abs(activeStageCountdownDays ?? 0) }}</b><em v-if="activeStageCountdownDays !== 0">天</em></strong>
+            <span>{{ (activeStageCountdownDays ?? 0) > 0 ? '距当前节点' : activeStageCountdownDays === 0 ? '当前节点到期' : '当前节点已超期' }}</span>
           </div>
         </article>
         <article>
-          <span>{{ progressLabel }}</span>
-          <div class="pdm-plan-summary__value">
+          <div class="pdm-budget__card-heading"><span>{{ progressLabel }}</span></div>
+          <div class="pdm-budget__card-value">
             <strong>{{ overallProgress }}%</strong>
             <div class="pdm-plan-progress"><i :style="{ width: `${overallProgress}%` }" /></div>
           </div>
         </article>
-        <article><span>计划风险</span><strong>{{ portfolioMode ? `${portfolio?.laggingProjectCount ?? 0} 滞后 / ${portfolio?.riskProjectCount ?? 0} 风险` : !isEffective(plan) ? '待审批生效' : `${plan?.tasks.filter(item => item.status !== 'Completed' && item.plannedFinish < isoDate(new Date())).length ?? 0} 项逾期` }}</strong></article>
-        <article><span>计划基线</span><strong>{{ plan?.baselineVersion ? `V${plan.baselineVersion}` : '未设置' }}</strong></article>
-        <article><button type="button" class="pdm-plan-summary-action" aria-label="查看阶段进度详情" @click="stageProgressDialogOpen = true"><span>阶段进度</span><strong>{{ stageCount ? `${completedStageCount} / ${stageCount}` : '暂无计划' }}</strong></button></article>
+        <article>
+          <div class="pdm-budget__card-heading"><span>计划风险</span></div>
+          <div class="pdm-budget__card-value"><strong>{{ portfolioMode ? `${portfolio?.laggingProjectCount ?? 0} 滞后 / ${portfolio?.riskProjectCount ?? 0} 风险` : !isEffective(plan) ? '待审批生效' : `${plan?.tasks.filter(item => item.status !== 'Completed' && item.plannedFinish < isoDate(new Date())).length ?? 0} 项逾期` }}</strong></div>
+        </article>
+        <article>
+          <div class="pdm-budget__card-heading"><span>计划基线</span></div>
+          <div class="pdm-budget__card-value"><strong>{{ plan?.baselineVersion ? `V${plan.baselineVersion}` : '未设置' }}</strong></div>
+        </article>
+        <article class="pdm-budget__editable-card" role="button" tabindex="0" aria-label="查看阶段进度详情" @click="stageProgressDialogOpen = true" @keydown.enter="stageProgressDialogOpen = true" @keydown.space.prevent="stageProgressDialogOpen = true">
+          <div class="pdm-budget__card-heading"><span>阶段进度</span></div>
+          <div class="pdm-budget__card-value"><strong>{{ stageCount ? `${completedStageCount} / ${stageCount}` : '暂无计划' }}</strong></div>
+        </article>
       </section>
 
       <section class="pdm-plan-panel">
@@ -1749,7 +1756,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
           <div v-if="portfolioMode" class="pdm-plan-view-tabs"><strong>全部子项目（{{ visibleTimelineRows.length }}）</strong></div>
           <div v-if="displayedPlans.length" class="pdm-plan-filters" role="group" aria-label="甘特图任务筛选">
             <label>阶段<el-select v-model="timelineStageFilter" aria-label="筛选阶段" placeholder="全部阶段" multiple filterable clearable collapse-tags collapse-tags-tooltip><el-option v-for="name in timelineStageOptions" :key="name" :label="name" :value="name" /></el-select></label>
-            <label>责任人<UserSelect v-model="timelineAssigneeFilter" aria-label="筛选责任人" placeholder="全部责任人" multiple filterable clearable collapse-tags collapse-tags-tooltip><el-option v-for="person in timelineAssigneeOptions" :key="person.value" :label="person.label" :value="person.value" /></UserSelect></label>
+            <label>责任人<UserSelect v-model="timelineAssigneeFilter" aria-label="筛选责任人" placeholder="全部责任人" multiple filterable clearable><el-option v-for="person in timelineAssigneeOptions" :key="person.value" :label="person.label" :value="person.value" /></UserSelect></label>
             <button type="button" class="pdm-secondary-action" :disabled="!hasTimelineFilters" @click="clearTimelineFilters">清空筛选</button>
             <small role="status"><template v-if="taskSortPreview">正在保存任务顺序…</template><template v-else>匹配 {{ matchingPlanTasks.length }} / {{ planTaskEntries.length }} 项任务</template></small>
           </div>
@@ -1778,9 +1785,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
             <button v-if="!portfolioMode && isMasterWithChildren" type="button" class="pdm-secondary-action" @click="masterPlanMode = false">查看子项目汇总</button>
             <button v-if="!portfolioMode && canEdit && ((!plan && !project.parentProjectId) || (ownsDisplayedPlan && canEditSchedule(plan)))" type="button" class="pdm-primary-action" @click="openGenerate()"><Calendar :size="14" />{{ plan ? '重新生成' : '生成初始计划' }}</button>
             <label v-if="hasVisibleBaseline" class="pdm-plan-switch"><input v-model="showBaseline" type="checkbox">显示基线</label>
-            <div class="pdm-plan-switch">
-              <input v-model="showNonWorkingDays" aria-label="显示假期" type="checkbox">
-            </div>
+            <label class="pdm-plan-switch"><input v-model="showNonWorkingDays" aria-label="显示假期" type="checkbox">显示假期</label>
             <div class="pdm-plan-zoom pdm-tabs" aria-label="甘特图缩放"><button v-for="item in ([['month','月'],['week','周'],['day','日']] as const)" :key="item[0]" :class="{ 'is-active': zoom === item[0] }" @click="zoom = item[0]">{{ item[1] }}</button></div>
             <button v-if="!portfolioMode && canEditSchedule(plan)" type="button" class="pdm-secondary-action" @click="shiftPlan">批量调整</button>
             <button v-if="!portfolioMode && plan && canEditSchedule(plan) && !hasStageAllocation(plan.stages)" type="button" class="pdm-secondary-action" @click="openStageConfiguration">阶段配置</button>
@@ -2148,37 +2153,51 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
 .pdm-plan-page { --plan-accent: var(--shell-accent, var(--pdm-blue)); --plan-accent-hover: var(--shell-accent-hover, var(--pdm-blue)); --plan-accent-soft: var(--shell-accent-soft, var(--pdm-blue-soft)); --plan-accent-border: var(--shell-accent-border, var(--pdm-border)); min-width: 0; height: 100%; display: flex; flex-direction: column; gap: var(--pdm-container-gap); padding: 0; overflow: auto; color: var(--pdm-text); background: var(--pdm-bg); }
 .pdm-plan-toolbar__actions { margin-inline-start:auto; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:var(--pdm-control-gap); white-space:nowrap; }.pdm-plan-toolbar__actions > .pdm-primary-action,.pdm-plan-toolbar__actions > .pdm-secondary-action,.pdm-plan-toolbar__actions > .pdm-plan-delete-action{box-sizing:border-box;width:auto;min-width:80px;height:var(--pdm-button-large);min-height:var(--pdm-button-large);padding:0 4px;font-size:11px}.pdm-plan-delete-action{border:1px solid var(--pdm-danger);border-radius:5px;background:var(--pdm-danger);color:#fff;cursor:pointer}.pdm-plan-delete-action:not(:disabled):hover,.pdm-plan-delete-action:not(:disabled):focus-visible{filter:brightness(.92);outline:2px solid color-mix(in srgb,var(--pdm-danger) 25%,transparent);outline-offset:1px}.pdm-plan-delete-action:disabled{border-color:var(--pdm-border);background:var(--pdm-surface-muted);color:var(--pdm-muted);cursor:not-allowed;opacity:1}
 .pdm-plan-delete-task{border:1px solid var(--pdm-danger);border-radius:5px;background:transparent;color:var(--pdm-danger);padding:7px 12px}.pdm-plan-delete-task:disabled{border-color:var(--pdm-border);color:var(--pdm-muted);cursor:not-allowed}.pdm-plan-dialog-spacer{flex:1}.pdm-plan-workflow-lock{padding:8px 10px;border:1px solid var(--plan-accent-border);border-radius:5px;background:var(--plan-accent-soft); color:var(--pdm-text) !important}
-.pdm-plan-summary-action {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--pdm-text);
-  text-align: left;
-  cursor: pointer;
+/* Plan cards use the budget card rows within the existing plan strip height. */
+.pdm-plan-page .pdm-plan-summary > article {
+  --pdm-plan-summary-card-height: 82px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  align-items: start;
+  justify-content: stretch;
+  height: var(--pdm-plan-summary-card-height);
+  min-height: var(--pdm-plan-summary-card-height);
 }
-.pdm-plan-active-stage-card__value { display: flex; align-items: baseline; gap: 7px; }
-.pdm-plan-active-stage-card__value > span { min-width: 0; }
-.pdm-plan-summary .pdm-plan-shipping-countdown {
+.pdm-plan-summary .pdm-budget__card-value { min-block-size: 0; }
+@media (min-width: 1280px) {
+  .pdm-plan-page .pdm-plan-summary > article { --pdm-plan-summary-card-height: 112px; }
+  @container project-metrics (max-width: 1240px) {
+    .pdm-plan-page .pdm-plan-summary > article { --pdm-plan-summary-card-height: 94px; }
+  }
+}
+.pdm-plan-active-stage-card__value { display: flex; align-items: center; gap: 7px; }
+.pdm-plan-active-stage-card__value > span {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.pdm-plan-page .pdm-plan-summary .pdm-plan-shipping-countdown {
   display: flex;
+  flex-direction: row;
   align-items: baseline;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
   max-width: 100%;
-  margin-inline-start: auto;
+  white-space: nowrap;
   color: var(--pdm-green);
-  font-weight: 600;
 }
-.pdm-plan-shipping-countdown strong { display: flex; align-items: baseline; gap: 4px; white-space: nowrap; }
-.pdm-plan-shipping-countdown em { font-size: 12px; font-style: normal; }
-.pdm-plan-shipping-countdown span { font-size: 12px; line-height: 16px; text-align: right; }
-.pdm-plan-shipping-countdown.is-today { color: var(--pdm-text); }
-.pdm-plan-shipping-countdown.is-overdue { color: var(--pdm-danger); }
+.pdm-plan-summary .pdm-plan-shipping-countdown strong {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font-size: inherit;
+  line-height: inherit;
+}
+.pdm-plan-shipping-countdown em { font-style: normal; }
+.pdm-plan-page .pdm-plan-shipping-countdown.is-today { color: var(--pdm-text); }
+.pdm-plan-page .pdm-plan-shipping-countdown.is-overdue { color: var(--pdm-danger); }
 .pdm-plan-stage-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--plan-accent); box-shadow: 0 0 0 4px var(--plan-accent-soft); }.pdm-plan-stage-dot.is-warning{background:var(--pdm-orange)}.pdm-plan-stage-dot.is-danger{background:var(--pdm-danger)}.pdm-plan-stage-dot.is-complete{background:var(--pdm-green)}
 .pdm-plan-progress { height: 10px; margin-top: 8px; overflow: hidden; border-radius: 5px; background: var(--pdm-surface-muted); }.pdm-plan-progress i { display: block; height: 100%; border-radius: inherit; background: var(--plan-accent); }
 .pdm-plan-panel { min-height: 420px; display: flex; flex: 1; flex-direction: column; overflow: hidden; border: 1px solid var(--pdm-border); border-radius: 8px; background: var(--pdm-surface); box-shadow: var(--pdm-shadow-sm); }

@@ -1,11 +1,14 @@
+import { ref } from 'vue'
 import type { StandardLibraryCategory } from './types'
+
+export const standardCategoryRevision = ref(0)
 
 export const isUncategorized = (category: StandardLibraryCategory) => !category.parentId && category.name === '未分类'
 
 export function standardCategoryTree(categories: StandardLibraryCategory[], includeInactive = false) {
-  type Node = { id: string; label: string; isActive: boolean; children: Node[] }
+  type Node = { id: string; label: string; parentId?: string | null; iconKey?: string | null; isActive: boolean; children: Node[] }
   const sorted = [...categories].filter(item => includeInactive || item.isActive).sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'zh-CN'))
-  const nodes = new Map(sorted.map(item => [item.id, { id: item.id, label: item.name, isActive: item.isActive, children: [] as Node[] }]))
+  const nodes = new Map(sorted.map(item => [item.id, { id: item.id, label: item.name, parentId: item.parentId, iconKey: item.iconKey, isActive: item.isActive, children: [] as Node[] }]))
   const roots: Node[] = []
   for (const item of sorted) {
     const node = nodes.get(item.id)!, parent = item.parentId ? nodes.get(item.parentId) : undefined

@@ -60,9 +60,15 @@ public sealed class MySqlWorkflowNotificationStore(IOptions<PdmDatabaseOptions> 
     public async Task<bool> SaveAsync(WorkflowNotificationCatalog catalog, long expectedVersion, CancellationToken ct)
     {
         await using var db = Connection();
+        await db.OpenAsync(ct);
+        await using var transaction = await db.BeginTransactionAsync(ct);
+        await MySqlPdmRepository.LockOrganizationReferencesAsync(db, transaction, OrganizationUnitDeletion.WorkflowNoticeUnits(catalog), ct);
         var sql = expectedVersion == 0 ? "INSERT IGNORE INTO workflow_notification_catalog(company_id,payload_json,row_version) VALUES(@CompanyId,@json,1)"
             : "UPDATE workflow_notification_catalog SET payload_json=@json,row_version=row_version+1 WHERE company_id=@CompanyId AND row_version=@expectedVersion";
-        return await db.ExecuteAsync(new CommandDefinition(sql, new { catalog.CompanyId, json = JsonSerializer.Serialize(catalog, Json), expectedVersion }, cancellationToken: ct)) == 1;
+        var changed = await db.ExecuteAsync(new CommandDefinition(sql, new { catalog.CompanyId, json = JsonSerializer.Serialize(catalog, Json), expectedVersion },
+            transaction, cancellationToken: ct)) == 1;
+        await transaction.CommitAsync(ct);
+        return changed;
     }
     public async Task CaptureAsync(WorkflowNoticeJob job, CancellationToken ct)
     {

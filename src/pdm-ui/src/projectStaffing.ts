@@ -1,5 +1,9 @@
 import type { OrganizationDirectory, ProjectSummary } from './types'
 
+export function companyStaffingUsers(directory: OrganizationDirectory, companyId?: string) {
+  return companyId ? directory.users.filter(user => user.isActive && user.companyId === companyId) : []
+}
+
 export function divisionStaffingUsers(directory: OrganizationDirectory, divisionId?: string) {
   if (!divisionId) return []
   const activeUnits = new Map(directory.units.filter(unit => unit.isActive).map(unit => [unit.id, unit]))
@@ -27,4 +31,25 @@ export function canChangeProjectManager(currentUsername: string, project: Projec
   return !project?.primaryProjectManager
     || currentUsername.toLowerCase() !== project.primaryProjectManager.toLowerCase()
     || project.effectiveProjectPermissions?.includes('project.staffing.replace-self') === true
+}
+
+function canWriteProject(project: ProjectSummary) {
+  return project.effectiveProjectPermissions?.includes('project.content.write') === true
+}
+
+export function canManageMainProjectStaffing(project: ProjectSummary) {
+  return project.canManageMainStaffing && canWriteProject(project)
+}
+
+export function canAssignProjectDesigners(project: ProjectSummary) {
+  return project.canAssignDesigners && canWriteProject(project)
+}
+
+export function canManageProjectPhaseOwners(project: ProjectSummary) {
+  return canAssignProjectDesigners(project) && project.effectiveProjectPermissions?.includes('project.phase-owners.manage') === true
+}
+
+export function canEditCustomProjectPositions(project: ProjectSummary) {
+  return (canManageMainProjectStaffing(project) || canAssignProjectDesigners(project))
+    && project.effectiveProjectPermissions?.includes('project.tab.information.view') === true
 }

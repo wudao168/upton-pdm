@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import '../styles/category-manager.css'
 import SearchField from './SearchField.vue'
 import { ElMessage } from '../statusMessage'
 import { Box, Folder } from '@lucide/vue'
+import StandardCategoryManager from './StandardCategoryManager.vue'
 import { ElMessageBox } from 'element-plus'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import MaterialEditorDialog from './MaterialEditorDialog.vue'
 import StandardMaterialDrawings from './StandardMaterialDrawings.vue'
 import StandardCategoryFilter from './StandardCategoryFilter.vue'
@@ -21,7 +21,6 @@ import {
   importStandardLibraryMaterials,
   readStandardLibraryImportFile,
   changeApprovedMaterial,
-  deleteStandardLibraryCategory,
   downloadMaterialAttachment,
   listMaterialAttachments,
   listMaterialCategories,
@@ -31,7 +30,6 @@ import {
   moveEngineeringKitCategory,
   removeStandardLibraryMaterial,
   materialAttachmentObjectUrl,
-  saveStandardLibraryCategory,
   setMaterialCover,
   replaceMaterialImages,
   setStandardLibraryRecommendation,
@@ -40,15 +38,17 @@ import {
 } from '../api'
 import type { EngineeringKit, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, PdmMaterial, SaveMaterialInput, StandardLibraryCategory, StandardLibraryMaterial, StandardLibraryImportResult } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
-import { standardCategoryCode } from '../standardLibraryCategories'
+import { standardCategoryRevision } from '../standardLibraryCategories'
 import { u9UnitOptions } from '../u9Units'
 import MaterialImageAdd from './MaterialImageAdd.vue'
 import { materialImageAccept, materialImageLimit } from '../materialImages'
+import MaterialAttachmentPreview from './MaterialAttachmentPreview.vue'
+import { materialAttachmentPreviewKind, materialAttachmentPreviewTableHeight, materialAttachmentPreviewWidth } from '../materialAttachmentPreview'
+import { useUserDisplayName } from '../userDisplay'
 
-const PdfDrawingViewer = defineAsyncComponent(() => import('./PdfDrawingViewer.vue'))
-const props = defineProps<{ token: string; canManage: boolean; canEdit: boolean; active?: boolean }>()
+const props = defineProps<{ token: string; canManage: boolean; canEdit: boolean; canManageValidation?: boolean; active?: boolean }>()
+const displayName = useUserDisplayName()
 type CategoryTreeNode = StandardLibraryCategory & { children: CategoryTreeNode[]; disabled: boolean }
-type FlatCategoryRow = { category: StandardLibraryCategory; depth: number }
 type MaterialSelectionTable = { clearSelection: () => void; toggleRowSelection: (row: PdmMaterial, selected: boolean) => void }
 type StandardLibrarySelectionTable = { clearSelection: () => void }
 type CategorySelectionTree = { filter: (value: string) => void; setCheckedKeys: (keys: string[]) => void }
@@ -77,6 +77,8 @@ const removing = ref(false)
 const materialTable = ref<StandardLibrarySelectionTable | null>(null)
 const coverUrls = reactive<Record<string, string>>({})
 const imagePreview = ref<{ materialId: string; initialId: string } | null>(null)
+let listLoadSequence = 0
+let disposed = false
 
 const batchEditorOpen = ref(false)
 const batchSaving = ref(false)
@@ -136,10 +138,7 @@ function removeBatchImage(index: number) {
 watch(batchEditorOpen, open => { if (!open) clearBatchImages() })
 
 const categoryManagerOpen = ref(false)
-const categoryFormOpen = ref(false)
-const categorySorting = ref(false)
-const editingCategoryId = ref<string | null>(null)
-const categoryForm = reactive({ name: '', code: '', parentId: '' as string, sortOrder: 0, isActive: true, expectedRowVersion: null as number | null })
+let loadedCategoryRevision = -1
 
 const addDialogOpen = ref(false)
 const eligibleMaterials = ref<PdmMaterial[]>([])
@@ -194,39 +193,12 @@ const attachmentDialogOpen = ref(false)
 const attachmentDialogTitle = ref('')
 const attachmentItems = ref<MaterialAttachment[]>([])
 const attachmentMaterialId = ref('')
-const attachmentPreviewOpen = ref(false)
 const attachmentPreview = ref<MaterialAttachment | null>(null)
-const attachmentPreviewUrl = ref('')
-const attachmentPreviewLoading = ref(false)
-const attachmentPreviewError = ref('')
-let attachmentPreviewRequest = 0
-function canPreviewAttachment(attachment: MaterialAttachment) {
-  return /\.(pdf|png|jpe?g|gif|webp|bmp)$/i.test(attachment.originalFileName)
-}
-function closeAttachmentPreview() {
-  attachmentPreviewRequest++
-  attachmentPreviewOpen.value = false
-  if (attachmentPreviewUrl.value) URL.revokeObjectURL(attachmentPreviewUrl.value)
-  attachmentPreviewUrl.value = ''
+let attachmentListRequest = 0
+
+function closeAttachments() {
+  attachmentListRequest++
   attachmentPreview.value = null
-  attachmentPreviewLoading.value = false
-  attachmentPreviewError.value = ''
-}
-async function previewAttachment(attachment: MaterialAttachment) {
-  if (!canPreviewAttachment(attachment)) return
-  closeAttachmentPreview()
-  const request = attachmentPreviewRequest
-  const materialId = attachmentMaterialId.value
-  attachmentPreview.value = attachment
-  attachmentPreviewOpen.value = true
-  attachmentPreviewLoading.value = true
-  try {
-    const url = await materialAttachmentObjectUrl(materialId, attachment.id, props.token)
-    if (request !== attachmentPreviewRequest) { URL.revokeObjectURL(url); return }
-    attachmentPreviewUrl.value = url
-  } catch (error) {
-    if (request === attachmentPreviewRequest) attachmentPreviewError.value = userErrorMessage(error instanceof Error ? error.message : '附件预览加载失败，请重试或下载查看。')
-  } finally { if (request === attachmentPreviewRequest) attachmentPreviewLoading.value = false }
 }
 
 const editorOpen = ref(false)
@@ -253,21 +225,12 @@ const categoryTree = computed<CategoryTreeNode[]>(() => {
   sort(roots)
   return roots
 })
-const flatCategoryRows = computed<FlatCategoryRow[]>(() => {
-  const result: FlatCategoryRow[] = []
-  const visit = (items: CategoryTreeNode[], depth: number) => items.forEach(item => {
-    if (!isUncategorized(item)) result.push({ category: item, depth })
-    visit(item.children, depth + 1)
-  })
-  visit(categoryTree.value, 0)
-  return result
-})
 const filteredEligibleMaterials = computed(() => eligibleMaterials.value.filter(item => !eligibleBrand.value || item.brand?.trim() === eligibleBrand.value))
 const eligibleEmptyText = computed(() => eligibleQuery.value.trim().length < 4 ? '请输入至少4个字符后搜索料品' : eligibleLoading.value ? '正在搜索料品…' : eligibleSearchError.value || '没有符合条件的可加入料品，请调整搜索内容或品牌')
 const eligibleBrands = computed(() => [...new Set(eligibleMaterials.value.map(item => item.brand?.trim()).filter((item): item is string => Boolean(item)))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
 const brands = computed(() => [...new Set(rows.value.map(item => item.material.brand?.trim()).filter((item): item is string => Boolean(item)))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
 const creatableMaterialCategories = computed(() => materialCategories.value.filter(item => item.allowCreate && item.isActive && item.isVisible && item.pdmKind))
-const canMaintainSelected = computed(() => selectedRows.value.length > 0 && (props.canEdit || props.canManage) && (selectedRows.value.length === 1 || selectedRows.value.every(row => !row.kit)))
+const canMaintainSelected = computed(() => selectedRows.value.length > 0 && (props.canEdit || props.canManage || (props.canManageValidation && selectedRows.value.length === 1 && !selectedRows.value[0]?.kit)) && (selectedRows.value.length === 1 || selectedRows.value.every(row => !row.kit)))
 const removeDisabledReason = computed(() => !props.canManage ? '需要标准物料管理权限'
   : !selectedRows.value.length ? '请先勾选要移除的物料'
   : selectedRows.value.some(row => row.kit) ? '套件由发布自动收录，请通过维护停用或调整分类'
@@ -276,25 +239,54 @@ const batchCanUploadImages = computed(() => props.canEdit && selectedRows.value.
 const batchHasChanges = computed(() => (props.canManage && batchRecommendation.value !== 'Keep') || (props.canEdit && (batchSelectionAdviceEnabled.value || batchReferencePriceEnabled.value)) || (batchCanUploadImages.value && batchImagesEnabled.value))
 
 async function load(refreshCategories = true) {
+  if (disposed) return
+  const sequence = ++listLoadSequence
+  const token = props.token
   loading.value = true
   try {
-    if (refreshCategories) categories.value = await listStandardLibraryCategories(props.token, props.canManage)
-    const result = await listStandardLibraryMaterials(props.token, { categoryId: selectedCategoryId.value || undefined, query: query.value, brand: brand.value, recommendedOnly: recommendedOnly.value, page: page.value, pageSize: pageSize.value, includeInactive: showInactive.value })
+    if (refreshCategories) {
+      const revision = standardCategoryRevision.value
+      const loaded = await listStandardLibraryCategories(token, props.canManage)
+      if (!isCurrentListLoad(sequence, token)) return
+      categories.value = loaded
+      loadedCategoryRevision = revision
+      if (selectedCategoryId.value && !categories.value.some(item => item.id === selectedCategoryId.value)) {
+        selectedCategoryId.value = ''
+        page.value = 1
+      }
+    }
+    const result = await listStandardLibraryMaterials(token, { categoryId: selectedCategoryId.value || undefined, query: query.value, brand: brand.value, recommendedOnly: recommendedOnly.value, page: page.value, pageSize: pageSize.value, includeInactive: showInactive.value })
+    if (!isCurrentListLoad(sequence, token)) return
+    clearCoverUrls()
     rows.value = result.items
     total.value = result.total
-    await loadCoverUrls(result.items)
+    void loadCoverUrls(result.items, sequence, token)
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '标准库加载失败')
+    if (isCurrentListLoad(sequence, token)) ElMessage.error(error instanceof Error ? error.message : '标准库加载失败')
   } finally {
-    loading.value = false
+    if (isCurrentListLoad(sequence, token)) loading.value = false
   }
 }
 
-async function loadCoverUrls(items: StandardLibraryMaterial[]) {
+function isCurrentListLoad(sequence: number, token: string) {
+  return !disposed && sequence === listLoadSequence && token === props.token
+}
+
+function clearCoverUrls() {
   for (const url of Object.values(coverUrls)) if (url.startsWith('blob:')) URL.revokeObjectURL(url)
   for (const key of Object.keys(coverUrls)) delete coverUrls[key]
-  await Promise.all(items.filter(item => item.coverImage).map(async item => {
-    try { coverUrls[item.material.id] = await materialAttachmentObjectUrl(item.material.id, item.coverImage!.id, props.token, 120) } catch { /* status remains visible without blocking the table */ }
+}
+
+async function loadCoverUrls(items: StandardLibraryMaterial[], sequence: number, token: string) {
+  await Promise.all(items.map(async item => {
+    const attachmentId = item.coverImage?.id
+    if (!attachmentId) return
+    const materialId = item.material.id
+    try {
+      const url = await materialAttachmentObjectUrl(materialId, attachmentId, token, 120)
+      if (isCurrentListLoad(sequence, token) && item.coverImage?.id === attachmentId && !coverUrls[materialId]) coverUrls[materialId] = url
+      else if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+    } catch { /* A failed cover leaves the row usable; the normal refresh retries it. */ }
   }))
 }
 
@@ -315,85 +307,7 @@ function filterCategoryNode(value: string, data: CategoryTreeNode) {
 }
 
 watch(categoryQuery, value => addCategoryTree.value?.filter(value))
-watch(() => props.active, active => { if (active) void load(false) })
-
-function openCategoryManager() {
-  categoryManagerOpen.value = true
-  categoryFormOpen.value = false
-  editingCategoryId.value = null
-}
-
-function openCategoryEditor(category?: StandardLibraryCategory, parentId?: string) {
-  const effectiveParentId = category?.parentId ?? parentId ?? ''
-  const siblings = categories.value.filter(item => (item.parentId ?? '') === effectiveParentId)
-  editingCategoryId.value = category?.id ?? null
-  Object.assign(categoryForm, { name: category?.name ?? '', code: category?.code ?? '', parentId: effectiveParentId, sortOrder: category?.sortOrder ?? Math.max(0, ...siblings.map(item => item.sortOrder)) + 10, isActive: category?.isActive ?? true, expectedRowVersion: category?.rowVersion ?? null })
-  categoryFormOpen.value = true
-}
-
-function closeCategoryEditor() {
-  categoryFormOpen.value = false
-  editingCategoryId.value = null
-}
-
-async function saveCategory() {
-  try {
-    const parentId = categoryForm.parentId || null
-    const existing = categories.value.find(item => item.id === editingCategoryId.value)
-    const parentChanged = existing && existing.parentId !== parentId
-    const siblings = categories.value.filter(item => item.id !== editingCategoryId.value && item.parentId === parentId)
-    const sortOrder = !existing || parentChanged ? Math.max(0, ...siblings.map(item => item.sortOrder)) + 10 : categoryForm.sortOrder
-    await saveStandardLibraryCategory({ ...categoryForm, parentId, sortOrder }, props.token, editingCategoryId.value ?? undefined)
-    closeCategoryEditor()
-    await load()
-    ElMessage.success('标准分类已保存')
-  } catch (error) { ElMessage.error(error instanceof Error ? error.message : '标准分类保存失败') }
-}
-
-async function deleteCategory(category: StandardLibraryCategory) {
-  try {
-    await ElMessageBox.confirm(`仅无子分类且无成员时可删除“${category.name}”。`, '删除标准分类', { type: 'warning' })
-    await deleteStandardLibraryCategory(category.id, category.rowVersion, props.token)
-    if (selectedCategoryId.value === category.id) selectedCategoryId.value = ''
-    if (editingCategoryId.value === category.id) closeCategoryEditor()
-    await load()
-    ElMessage.success('标准分类已删除')
-  } catch (error) { if (error !== 'cancel') ElMessage.error(error instanceof Error ? error.message : '标准分类删除失败') }
-}
-
-function categorySiblings(category: StandardLibraryCategory) {
-  return categories.value
-    .filter(item => item.parentId === category.parentId)
-    .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'zh-CN'))
-}
-
-function canMoveCategory(category: StandardLibraryCategory, direction: -1 | 1) {
-  const siblings = categorySiblings(category)
-  const index = siblings.findIndex(item => item.id === category.id)
-  return index >= 0 && index + direction >= 0 && index + direction < siblings.length
-}
-
-async function moveCategory(category: StandardLibraryCategory, direction: -1 | 1) {
-  if (!canMoveCategory(category, direction) || categorySorting.value) return
-  const reordered = categorySiblings(category)
-  const index = reordered.findIndex(item => item.id === category.id)
-  ;[reordered[index], reordered[index + direction]] = [reordered[index + direction], reordered[index]]
-  categorySorting.value = true
-  try {
-    for (const [orderIndex, item] of reordered.entries()) {
-      const nextSortOrder = (orderIndex + 1) * 10
-      if (item.sortOrder === nextSortOrder) continue
-      await saveStandardLibraryCategory({ name: item.name, code: item.code, parentId: item.parentId, sortOrder: nextSortOrder, isActive: item.isActive, expectedRowVersion: item.rowVersion }, props.token, item.id)
-    }
-    await load()
-    ElMessage.success('分类顺序已更新')
-  } catch (error) {
-    await load()
-    ElMessage.error(error instanceof Error ? error.message : '分类排序失败')
-  } finally {
-    categorySorting.value = false
-  }
-}
+watch(() => props.active, active => { if (active) void load(loadedCategoryRevision !== standardCategoryRevision.value) })
 
 async function openAddDialog() {
   if (!props.canManage) return
@@ -438,7 +352,12 @@ function queueEligibleSearch() {
 }
 
 watch([() => eligibleQuery.value.trim(), addDialogOpen], queueEligibleSearch, { flush: 'sync' })
-watch(() => props.token, () => { addDialogOpen.value = false })
+watch(() => props.token, token => {
+  addDialogOpen.value = false
+  clearCoverUrls()
+  if (props.active !== false && token) void load()
+  else loading.value = false
+})
 
 function updateAddCategories(_category: CategoryTreeNode, state: { checkedKeys: Array<string | number> }) {
   selectedAddCategoryIds.value = state.checkedKeys.filter((key): key is string => typeof key === 'string')
@@ -472,7 +391,7 @@ async function addMaterials() {
 function openSelectedMaintenance() {
   if (!canMaintainSelected.value) return
   if (selectedRows.value.length === 1 && selectedRows.value[0]?.kit) { assetKit.value = selectedRows.value[0].kit; return }
-  if (selectedRows.value.length === 1 && props.canEdit) {
+  if (selectedRows.value.length === 1 && (props.canEdit || props.canManageValidation)) {
     void openEditor(selectedRows.value[0])
     return
   }
@@ -628,12 +547,18 @@ async function saveBatchMaintenance() {
 }
 
 async function openAttachments(row: StandardLibraryMaterial, kind: 'Model3D' | 'Document') {
+  const request = ++attachmentListRequest
+  const { id, materialCode } = row.material
+  const token = props.token
   try {
-    attachmentMaterialId.value = row.material.id
-    attachmentDialogTitle.value = `${row.material.materialCode} · ${kind === 'Model3D' ? '3D' : '资料'}`
-    attachmentItems.value = await listMaterialAttachments(row.material.id, props.token, kind)
+    const files = await listMaterialAttachments(id, token, kind)
+    if (disposed || request !== attachmentListRequest || token !== props.token) return
+    attachmentPreview.value = null
+    attachmentMaterialId.value = id
+    attachmentDialogTitle.value = `${materialCode} · ${kind === 'Model3D' ? '3D' : '资料'}`
+    attachmentItems.value = files
     attachmentDialogOpen.value = true
-  } catch (error) { ElMessage.error(error instanceof Error ? error.message : '附件加载失败') }
+  } catch { if (!disposed && request === attachmentListRequest && token === props.token) ElMessage.error('附件列表读取失败，请重试。') }
 }
 
 async function downloadAttachment(attachment: MaterialAttachment, materialId = attachmentMaterialId.value || editingMaterial.value?.id || '') {
@@ -762,10 +687,10 @@ onMounted(async () => {
   await load()
 })
 onBeforeUnmount(() => {
+  disposed = true
   clearBatchImages()
-  closeAttachmentPreview()
   cancelEligibleSearch()
-  for (const url of Object.values(coverUrls)) if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+  clearCoverUrls()
   replaceEditorCoverUrl('')
 })
 </script>
@@ -773,7 +698,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="standard-library" aria-label="标准库">
     <div class="standard-library__body pdm-project-list-layout">
-      <StandardCategoryFilter :categories="categories" :model-value="selectedCategoryId" include-inactive @update:model-value="selectCategory(categories.find(category => category.id === $event))"><template v-if="canManage" #actions><el-button size="small" type="primary" @click="openCategoryManager">分类维护</el-button></template></StandardCategoryFilter>
+      <StandardCategoryFilter :categories="categories" :model-value="selectedCategoryId" include-inactive @update:model-value="selectCategory(categories.find(category => category.id === $event))"><template v-if="canManage" #actions><el-button size="small" type="primary" @click="categoryManagerOpen = true">分类维护</el-button></template></StandardCategoryFilter>
       <main class="standard-library__content pdm-panel pdm-project-table-panel">
         <div class="standard-library__toolbar pdm-toolbar">
           <el-button :loading="loading" @click="load(true)">刷新</el-button>
@@ -829,40 +754,7 @@ onBeforeUnmount(() => {
       <template #footer><el-button :disabled="movingCategory" @click="movingKit = null">取消</el-button><el-button type="primary" :disabled="!moveCategoryId" :loading="movingCategory" @click="saveKitCategory">保存分类</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="categoryManagerOpen" title="标准分类维护" width="min(860px, calc(100vw - 32px))">
-      <div class="category-manager">
-        <section class="category-manager__list">
-          <header class="category-manager__header"><div><strong>多级分类</strong><span>使用上下箭头调整同级顺序</span></div><el-button type="primary" size="small" @click="openCategoryEditor()">新增顶级分类</el-button></header>
-          <div class="category-manager__rows">
-            <div v-if="!flatCategoryRows.length" class="category-manager__empty">暂无标准分类</div>
-            <div v-for="item in flatCategoryRows" :key="item.category.id" class="category-manager__row" :class="{ 'is-child': item.depth > 0 }">
-              <div class="category-manager__name" :style="{ paddingLeft: `${item.depth * 20}px` }"><span v-if="item.depth" class="category-branch">└</span><strong>{{ item.category.name }}</strong><span v-if="!item.depth">{{ item.category.code }}</span><el-tag size="small" :type="item.category.isActive ? 'success' : 'info'">{{ item.category.isActive ? '启用' : '停用' }}</el-tag></div>
-              <div class="category-manager__actions">
-                <el-button link :disabled="categorySorting || !canMoveCategory(item.category, -1)" @click="moveCategory(item.category, -1)">上移</el-button>
-                <el-button link :disabled="categorySorting || !canMoveCategory(item.category, 1)" @click="moveCategory(item.category, 1)">下移</el-button>
-                <el-button link type="primary" @click="openCategoryEditor(undefined, item.category.id)">添加子级</el-button>
-                <el-button link @click="openCategoryEditor(item.category)">编辑</el-button>
-                <el-button link type="danger" @click="deleteCategory(item.category)">删除</el-button>
-              </div>
-            </div>
-          </div>
-        </section>
-        <section class="category-manager__editor">
-          <template v-if="categoryFormOpen">
-            <h3>{{ editingCategoryId ? '编辑分类' : '新增分类' }}</h3>
-            <el-form label-position="top">
-              <el-form-item label="名称" required><el-input v-model="categoryForm.name" /></el-form-item>
-              <el-form-item label="分类编号"><el-input :model-value="categoryForm.parentId ? standardCategoryCode(categories, categoryForm.parentId) : categoryForm.code" readonly :placeholder="categoryForm.parentId ? '沿用所属一级分类编号' : '保存时自动生成，如 UTJ-01'" /></el-form-item>
-              <el-form-item label="上级分类"><el-select v-model="categoryForm.parentId" clearable placeholder="顶级分类"><el-option v-for="item in categories.filter(value => value.id !== editingCategoryId && !isUncategorized(value))" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
-              <el-form-item><el-switch v-model="categoryForm.isActive" active-text="启用" inactive-text="停用" /></el-form-item>
-            </el-form>
-            <div class="category-manager__editor-actions"><el-button @click="closeCategoryEditor">取消</el-button><el-button type="primary" @click="saveCategory">保存</el-button></div>
-          </template>
-          <div v-else class="category-manager__placeholder"><strong>分类编辑</strong><p>在左侧新增顶级分类、添加子级或选择“编辑”。排序号由系统自动维护。</p></div>
-        </section>
-      </div>
-      <template #footer><el-button @click="categoryManagerOpen = false">关闭</el-button></template>
-    </el-dialog>
+    <StandardCategoryManager v-if="canManage" v-model="categoryManagerOpen" :categories="categories" :token="token" :reload="() => load()" />
 
     <el-dialog v-model="addDialogOpen" class="standard-library-add-dialog" title="从料品加入标准库" width="min(1380px, calc(100vw - 32px))">
       <div class="add-material-dialog-body">
@@ -933,14 +825,16 @@ onBeforeUnmount(() => {
       <template #footer><p v-if="batchProgress" class="batch-material-note" role="status">{{ batchProgress }}</p><el-alert v-if="batchError" class="batch-material-error" type="error" :closable="false" show-icon :title="batchError" /><el-button :disabled="batchSaving" @click="batchEditorOpen = false">取消</el-button><el-button type="primary" :loading="batchSaving" :disabled="!batchHasChanges" @click="saveBatchMaintenance">批量保存</el-button></template>
     </MaterialEditorDialog>
 
-    <el-dialog v-model="attachmentDialogOpen" :title="attachmentDialogTitle" width="620px" @close="closeAttachmentPreview"><el-table :data="attachmentItems" max-height="420"><el-table-column prop="originalFileName" label="文件名" min-width="260" show-overflow-tooltip /><el-table-column prop="uploadedBy" label="上传人" width="100" /><el-table-column label="操作" width="140"><template #default="{ row }"><el-button link type="primary" :disabled="!canPreviewAttachment(row)" :title="canPreviewAttachment(row) ? '预览附件' : '此格式暂不支持在线预览，请下载查看'" @click="previewAttachment(row)">预览</el-button><el-button link type="primary" @click="downloadAttachment(row)">下载</el-button></template></el-table-column></el-table></el-dialog>
-
-    <el-dialog v-model="attachmentPreviewOpen" :title="attachmentPreview?.originalFileName || '附件预览'" width="min(1100px, 95vw)" append-to-body @close="closeAttachmentPreview">
-      <p v-if="attachmentPreviewLoading" role="status">正在加载附件预览…</p>
-      <p v-else-if="attachmentPreviewError" role="alert">{{ attachmentPreviewError }}</p>
-      <PdfDrawingViewer v-else-if="attachmentPreviewUrl && /\.pdf$/i.test(attachmentPreview?.originalFileName || '')" :url="attachmentPreviewUrl" />
-      <img v-else-if="attachmentPreviewUrl" :src="attachmentPreviewUrl" :alt="attachmentPreview?.originalFileName" style="display:block;max-width:100%;max-height:75vh;margin:auto" @error="attachmentPreviewError = '图片预览失败，请重试或下载查看。'" />
-      <template #footer><el-button v-if="attachmentPreview" @click="previewAttachment(attachmentPreview)">重新加载</el-button><el-button v-if="attachmentPreview" type="primary" @click="downloadAttachment(attachmentPreview)">下载</el-button></template>
+    <el-dialog v-model="attachmentDialogOpen" :title="attachmentDialogTitle" :width="attachmentPreview ? materialAttachmentPreviewWidth : '620px'" @close="closeAttachments">
+      <el-table :data="attachmentItems" :max-height="attachmentPreview ? materialAttachmentPreviewTableHeight : 420" empty-text="暂无附件">
+        <el-table-column prop="originalFileName" label="文件名" min-width="160" show-overflow-tooltip />
+        <el-table-column label="上传人" width="96"><template #default="{ row }">{{ displayName(row.uploadedBy) }}</template></el-table-column>
+        <el-table-column label="操作" width="112"><template #default="{ row }">
+          <el-button link type="primary" :disabled="!materialAttachmentPreviewKind(row.originalFileName)" :aria-pressed="attachmentPreview?.id === row.id" :title="materialAttachmentPreviewKind(row.originalFileName) ? '在列表下方预览' : '此格式暂不支持在线预览，请下载查看'" @click="attachmentPreview = row">预览</el-button>
+          <el-button link type="primary" @click="downloadAttachment(row)">下载</el-button>
+        </template></el-table-column>
+      </el-table>
+      <MaterialAttachmentPreview v-if="attachmentPreview" :key="attachmentPreview.id" :material-id="attachmentMaterialId" :file="attachmentPreview" :token="token" @close="attachmentPreview = null" @download="downloadAttachment(attachmentPreview)" />
     </el-dialog>
 
     <MaterialEditorDialog :token="token" v-model="editorOpen" :editing-id="editingMaterial?.id" :form="editorForm" :categories="creatableMaterialCategories" material-code-placeholder="" :attachments="editorAttachments" :saving="saving || materialActivityPending || changingEditorCover" :uploading-kind="uploadingKind" :upload-progress="uploadProgress" :cover-url="editorCoverUrl" :cover-attachment-id="editingMaterial?.coverImageAttachmentId" :changing-cover="changingEditorCover" :u9-fields-locked="Boolean(editingMaterial && ['Pending', 'NeedsReview'].includes(editingMaterial.syncStatus))" :can-edit="canEdit && !editingMaterial?.isArchived && !materialActivityPending" @category-change="applyMaterialCategory" @attachment-files="handleEditorFiles" :can-delete-attachments="canEdit && !editingMaterial?.isArchived" :can-manage-drawings="canManage && !editingMaterial?.isArchived && !materialActivityPending" @attachments-changed="editorAttachments = $event; load(false)" @attachment-deleted="editorAttachmentDeleted" @download-attachment="attachment => downloadAttachment(attachment, editingMaterial?.id)" @clear-cover="changeEditorCover(null)" @set-cover="changeEditorCover" @save="saveEditor">

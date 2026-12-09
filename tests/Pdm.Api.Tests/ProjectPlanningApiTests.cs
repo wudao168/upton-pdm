@@ -18,6 +18,42 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
     public ProjectPlanningApiTests(PdmApiFactory factory) => this.factory = factory;
 
     [Fact]
+    public async Task CompletedPlanTaskAppearsInItsProjectsRecentAuditWindow()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var client = isolated.CreateClient();
+        using var scope = isolated.Services.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
+        var planning = scope.ServiceProvider.GetRequiredService<IProjectPlanningRepository>();
+        var service = scope.ServiceProvider.GetRequiredService<ProjectPlanningService>();
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var customer = (await repository.ListCustomersAsync(true, default))[0];
+        var project = await repository.CreateNumberedProjectAsync(new(company, "P", 0, customer.Id, "计划记录", null, null, 1, "admin", @"C:\qa-vault", @"C:\qa-release"), default);
+        var other = await repository.CreateNumberedProjectAsync(new(company, "P", 0, customer.Id, "其他计划记录", null, null, 1, "admin", @"C:\qa-vault", @"C:\qa-release"), default);
+        project = await AssignProjectManager(repository, project);
+        var template = (await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default))[0];
+        var draft = await service.GenerateAsync(project.Id, new(template.Id, new DateOnly(2026, 9, 10), 60, false, null), "admin", UserRole.Administrator, default);
+        var plan = await planning.SavePlanAsync(draft with { ApprovalStatus = ProjectPlanApprovalStatus.Approved }, draft.RowVersion, null, default);
+        var old = DateTimeOffset.UtcNow.AddDays(-1);
+        for (var i = 0; i < 205; i++)
+            await repository.AppendAuditAsync(new(Guid.NewGuid(), old.AddSeconds(i), "admin", "project.manager-note", nameof(Project), project.Id.ToString(), "较早记录"), default);
+        AuthorizeAdmin(client);
+        var task = plan.Tasks[0];
+        var prefix = $"/api/projects/{project.Id}";
+        using var progress = await client.PutAsJsonAsync($"{prefix}/plan/tasks/{task.Id}/progress", new { completionPercent = 100, expectedRowVersion = plan.RowVersion });
+        Assert.True(progress.IsSuccessStatusCode, await progress.Content.ReadAsStringAsync());
+
+        var records = await client.GetFromJsonAsync<AuditEntry[]>($"{prefix}/audit?take=200");
+        Assert.Equal(200, records!.Length);
+        var completed = Assert.Single(records, entry => entry.Action == "project-plan.progress");
+        Assert.Equal(nameof(ProjectPlanTask), completed.EntityType);
+        Assert.Equal(task.Id.ToString(), completed.EntityId);
+        Assert.EndsWith("；100%", completed.Detail);
+        Assert.Equal(completed.Id, Assert.Single((await client.GetFromJsonAsync<AuditEntry[]>($"{prefix}/audit?take=1"))!).Id);
+        Assert.DoesNotContain((await client.GetFromJsonAsync<AuditEntry[]>($"/api/projects/{other.Id}/audit?take=200"))!, entry => entry.Id == completed.Id);
+    }
+
+    [Fact]
     public async Task HolidayOverridesUseScopedPlanEditPermissionAndPreserveApprovedSchedule()
     {
         await using var isolated = new PdmApiFactory();

@@ -1,12 +1,18 @@
 import { requestJson } from './api'
 import type { PermissionDefinition, ProjectPositionDefinition } from './types'
 export interface AuthorizationGrant { permission: string; scopes: string[] }
-export interface AuthorizationTemplate { key: string; name: string; description: string; grants: AuthorizationGrant[]; roleCode: string | null; isActive: boolean; projectAssignable?: boolean }
+export interface AuthorizationTemplate {
+  key: string; name: string; description: string; grants: AuthorizationGrant[]; roleCode: string | null
+  isActive: boolean; projectAssignable?: boolean; projectPositionKeys?: string[] | null
+}
 export interface AuthorizationAssignment { id: string; username: string; templateKey: string; companyId: string; scope: 'company' | 'department' | 'project' | 'subtree'; targetId: string | null }
 export interface AuthorizationSettings { revision: number; templates: AuthorizationTemplate[]; assignments: AuthorizationAssignment[]; positions: ProjectPositionDefinition[]; migratedAt: string }
 export interface AuthorizationDirectory {
   settings: AuthorizationSettings; permissions: PermissionDefinition[]; scopes: Record<string, string>; canEdit: boolean
+  editableCompanyScope?: string | null
   defaultRoleGrants?: AuthorizationGrant[]
+  roleProjectPositions?: { key: string; name: string; isActive: boolean }[]
+  suggestedRoleProjectPositions?: Record<string, string[]>
   users: { username: string; displayName: string; companyId: string; roles?: string[]; role: string; isActive: boolean }[]
   projects: { id: string; code: string; name: string; parentProjectId?: string; organizationId: string }[]
   departments: { id: string; name: string; organizationId: string }[]

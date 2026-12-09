@@ -14,7 +14,8 @@ public sealed class ProjectCopyServiceTests
         var settings = await repository.GetAuthorizationSettingsAsync(default);
         var actor = (await repository.FindUserAsync("admin", default))!;
         var codes = new HashSet<string> { PermissionCodes.ProjectCreate, PermissionCodes.ProjectView, PermissionCodes.ProjectContentView,
-            PermissionCodes.DocumentEdit, PermissionCodes.ValidationPlanEdit, AuthorizationActions.FolderView, AuthorizationActions.FolderDownload, AuthorizationActions.FolderUpload };
+            PermissionCodes.DocumentEdit, PermissionCodes.BomEdit, PermissionCodes.ValidationPlanEdit,
+            AuthorizationActions.FolderView, AuthorizationActions.FolderDownload, AuthorizationActions.FolderUpload };
         var pending = new Queue<string>(codes);
         while (pending.TryDequeue(out var code))
             foreach (var dependency in RolePermissionCatalog.Permissions.Single(item => item.Code == code).Dependencies)
@@ -22,6 +23,110 @@ public sealed class ProjectCopyServiceTests
         await repository.SaveAuthorizationSettingsAsync(settings with { Templates = settings.Templates.Select(template => template.RoleCode == actor.EffectiveRoleCode
             ? template with { Grants = [.. template.Grants.Where(grant => !codes.Contains(grant.Permission)), .. codes.Select(code => new AuthorizationGrant(code, ["company"]))] }
             : template).ToArray() }, settings.Revision, default);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CopiesDesignQuantitiesAndRequiresCurrentExplicitDecisionsForUnclearHistory()
+    {
+        var clock = TimeProvider.System;
+        var repository = new InMemoryPdmRepository(clock);
+        await ConfigureCopyActorAsync(repository);
+        var root = Path.Combine(Path.GetTempPath(), "pdm-copy-design-quantity", Guid.NewGuid().ToString("N"));
+        var source = await repository.CreateProjectAsync(new("COPY-SOURCE", "复制源", "admin",
+            Path.Combine(root, "source-vault"), Path.Combine(root, "source-release")), "admin", default);
+        var target = await repository.CreateProjectAsync(new("COPY-DESIGN", "复制设计用量", "admin",
+            Path.Combine(root, "vault"), Path.Combine(root, "release")), "admin", default);
+        var storageOptions = Options.Create(new PdmStorageOptions { UploadTempRoot = Path.Combine(root, "upload") });
+        var service = new ProjectCopyService(repository, new LocalFileStorage(storageOptions, repository, clock),
+            new InMemoryProjectFileRepository(clock), new LocalProjectFileStorage(storageOptions, clock),
+            new InMemoryValidationPlanRepository(), clock);
+        var options = new ProjectCopyOptions(false, false, true, false, []);
+        var actor = "admin";
+        var role = UserRole.Administrator;
+        var now = clock.GetUtcNow();
+        BomItem Item(int sequence, string materialCode, decimal quantity) =>
+            new(Guid.NewGuid(), source.Id, BomKind.Standard, sequence, materialCode, materialCode, quantity, "001", null, null, "", true);
+        var normal = Item(1, "NORMAL", 7);
+        var mixed = Item(2, "MIXED", 2);
+        var plannedOnly = Item(3, "PLANNED", 1);
+        var unclear = Item(4, "UNCLEAR", 2);
+        var omit = Item(5, "OMIT", 1);
+        var formal = new ReleasePackage(Guid.NewGuid(), source.Id, "FORMAL-1", ReleasePackageState.Published,
+            null, "", "", [], now.AddDays(-2), now.AddDays(-2), null)
+        {
+            Scope = ReleaseScope.StandardFormal,
+            StandardBomSnapshot = [normal, mixed, unclear, omit],
+            WholeSetMultiplier = 2
+        };
+        var planned = formal with
+        {
+            Id = Guid.NewGuid(),
+            Number = "PLANNED-1",
+            Scope = ReleaseScope.StandardSupplement,
+            CreatedAt = now.AddDays(-1),
+            PublishedAt = now.AddDays(-1),
+            StandardBomSnapshot = [normal, mixed with { Quantity = 3 }, plannedOnly, unclear with { Quantity = 3 }, omit with { Quantity = 2 }],
+            SelectedBomItemIds = [mixed.Id, plannedOnly.Id, unclear.Id, omit.Id],
+            ChangeReasonSelections = [new("Other", "Repair", "计划外", "维修更换")]
+        };
+        await repository.CreateReleasePackageAsync(formal, default);
+        await repository.CreateReleasePackageAsync(planned, default);
+        var working = planned.StandardBomSnapshot.Select(item => item.Id == unclear.Id || item.Id == omit.Id
+            ? item with { Quantity = 5 } : item).ToArray();
+        await repository.ReplaceBomAsync(source.Id, BomKind.Standard, working, default);
+
+        var preview = await service.PreviewAsync(source.Id, target.Id, options, actor, role, default);
+        var mixedPreview = Assert.Single(preview.PlannedOutsideRows, row => row.SourceBomItemId == mixed.Id);
+        Assert.Equal(2, mixedPreview.DesignQuantity);
+        Assert.Equal(2, Assert.Single(mixedPreview.Releases).PublishedQuantity);
+        Assert.Equal(0, Assert.Single(preview.PlannedOutsideRows, row => row.SourceBomItemId == plannedOnly.Id).DesignQuantity);
+        Assert.Equal(2, preview.PlannedOutsideRows.Count(row => row.RequiresReview));
+        Assert.Equal(4, preview.BomItemCount);
+        Assert.NotNull(preview.PlannedOutsideReviewToken);
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.ExecuteAsync(source.Id, target.Id, options, actor, role, default));
+        var confirmed = options with
+        {
+            PlannedOutsideReviewToken = preview.PlannedOutsideReviewToken,
+            PlannedOutsideConfirmations = [new(unclear.Id, 4), new(omit.Id, 0)]
+        };
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.ExecuteAsync(source.Id, target.Id,
+            confirmed with { PlannedOutsideConfirmations = [new(unclear.Id, 4)] }, actor, role, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.ExecuteAsync(source.Id, target.Id,
+            confirmed with { PlannedOutsideConfirmations = [new(unclear.Id, 4.5m), new(omit.Id, 0)] }, actor, role, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.ExecuteAsync(source.Id, target.Id,
+            confirmed with { PlannedOutsideConfirmations = [new(unclear.Id, null), new(omit.Id, 0)] }, actor, role, default));
+
+        working = working.Select(item => item.Id == unclear.Id ? item with { Quantity = 6 } : item).ToArray();
+        await repository.ReplaceBomAsync(source.Id, BomKind.Standard, working, default);
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.ExecuteAsync(source.Id, target.Id, confirmed, actor, role, default));
+        Assert.Empty(await repository.GetBomAsync(target.Id, BomKind.Standard, default));
+        var refreshed = await service.PreviewAsync(source.Id, target.Id, options, actor, role, default);
+        Assert.NotEqual(preview.PlannedOutsideReviewToken, refreshed.PlannedOutsideReviewToken);
+        confirmed = confirmed with { PlannedOutsideReviewToken = refreshed.PlannedOutsideReviewToken };
+        var authorizedSettings = await repository.GetAuthorizationSettingsAsync(default);
+        var roleCode = (await repository.FindUserAsync(actor, default))!.EffectiveRoleCode;
+        var revokedSettings = await repository.SaveAuthorizationSettingsAsync(authorizedSettings with
+        {
+            Templates = authorizedSettings.Templates.Select(template => template.RoleCode == roleCode
+                ? template with { Grants = template.Grants.Where(grant => grant.Permission != PermissionCodes.BomEdit).ToArray() }
+                : template).ToArray()
+        }, authorizedSettings.Revision, default);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ExecuteAsync(source.Id, target.Id, confirmed, actor, role, default));
+        Assert.Empty(await repository.GetBomAsync(target.Id, BomKind.Standard, default));
+        await repository.SaveAuthorizationSettingsAsync(authorizedSettings, revokedSettings.Revision, default);
+        var result = await service.ExecuteAsync(source.Id, target.Id, confirmed, actor, role, default);
+        Assert.Equal(3, result.BomItemCount);
+        var copied = await repository.GetBomAsync(target.Id, BomKind.Standard, default);
+        Assert.Equal(7, Assert.Single(copied, item => item.DrawingNumber == normal.DrawingNumber).Quantity);
+        Assert.Equal(2, Assert.Single(copied, item => item.DrawingNumber == mixed.DrawingNumber).Quantity);
+        Assert.Equal(4, Assert.Single(copied, item => item.DrawingNumber == unclear.DrawingNumber).Quantity);
+        Assert.All(copied, item =>
+        {
+            Assert.Equal(item.Id, item.ReleaseTrackingId);
+            Assert.DoesNotContain(working, sourceItem => sourceItem.Id == item.Id);
+        });
+        Assert.Empty(await repository.ListReleasePackagesAsync(target.Id, default));
+        Assert.Equal(2, (await repository.ListReleasePackagesAsync(source.Id, default)).Count);
     }
 
     [Theory]

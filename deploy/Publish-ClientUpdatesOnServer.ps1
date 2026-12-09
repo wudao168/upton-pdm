@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
-param([string]$InstallRoot = 'C:\UPLM\pdm')
+param([string]$InstallRoot)
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw '请以管理员身份运行本脚本。'
@@ -11,7 +12,7 @@ $packageRoot = Split-Path -Parent $PSCommandPath
 $source = Join-Path $packageRoot 'server-publish'
 $bootstrapSource = Join-Path $source 'client-bootstrap.json'
 $updatesSource = Join-Path $source 'updates'
-$webRoot = Join-Path $InstallRoot 'app\wwwroot'
+$webRoot = Join-Path (Resolve-UplmServerRoot $InstallRoot) 'app\wwwroot'
 $updatesTarget = Join-Path $webRoot 'updates'
 if (-not (Test-Path -LiteralPath $bootstrapSource) -or -not (Test-Path -LiteralPath $updatesSource)) {
     throw '客户端服务器发布文件不完整。'
@@ -57,4 +58,4 @@ try {
     else { [IO.File]::Move($temporary, $manifest) }
 } finally { if (Test-Path -LiteralPath $temporary) { [IO.File]::Delete($temporary) } }
 Write-Host "客户端自动升级文件已发布：$($bootstrap.ConfigurationVersion)" -ForegroundColor Green
-Write-Host '无需重启 UptonPdmApi 服务。'
+Write-Host '无需重启 UPLM API 服务。'

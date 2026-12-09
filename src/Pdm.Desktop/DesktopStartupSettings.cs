@@ -6,7 +6,8 @@ namespace Upton.Pdm.Desktop;
 
 internal static class DesktopStartupSettings
 {
-    private const string PreferenceKeyPath = @"Software\UPTON\PDM Desktop";
+    private const string PreferenceKeyPath = @"Software\UPTON\PLM Desktop";
+    private const string LegacyPreferenceKeyPath = @"Software\UPTON\PDM Desktop";
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string PreferenceName = "StartWithWindows";
     private const string RunValueName = "UPLM";
@@ -17,12 +18,14 @@ internal static class DesktopStartupSettings
     {
         using var preferenceKey = Registry.CurrentUser.CreateSubKey(PreferenceKeyPath);
         var configured = preferenceKey?.GetValue(PreferenceName);
-        var enabled = configured == null || Convert.ToInt32(configured) != 0;
         if (configured == null)
         {
-            preferenceKey?.SetValue(PreferenceName, 1, RegistryValueKind.DWord);
+            using var legacyKey = Registry.CurrentUser.OpenSubKey(LegacyPreferenceKeyPath);
+            configured = legacyKey?.GetValue(PreferenceName) ?? 1;
+            preferenceKey?.SetValue(PreferenceName, Convert.ToInt32(configured), RegistryValueKind.DWord);
         }
 
+        var enabled = Convert.ToInt32(configured) != 0;
         ApplyRunEntry(enabled);
         return enabled;
     }

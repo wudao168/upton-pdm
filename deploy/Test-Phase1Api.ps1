@@ -1,18 +1,20 @@
 [CmdletBinding()]
 param(
-    [string]$Database = 'pdm_phase1_qa',
+    [string]$Database = 'plm_phase1_qa',
     [int]$ApiPort = 5180,
     [Parameter(Mandatory)]
     [string]$QaAssemblyPath
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 if ($Database -notmatch '^[A-Za-z0-9_]+_qa$') { throw '验收数据库名必须以_qa结尾。' }
 $QaAssemblyPath = (Resolve-Path -LiteralPath $QaAssemblyPath -ErrorAction Stop).Path
 if ([IO.Path]::GetExtension($QaAssemblyPath) -ine '.sldasm') { throw '服务器发布验收必须提供有效的SLDASM测试装配体。' }
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$secretPath = Join-Path $projectRoot '.local\secrets\pdm-secrets.json'
+$localRoot = Join-Path $projectRoot '.local'
+$secretPath = Resolve-UplmSecretsFile $localRoot
 $dotnet = Join-Path $projectRoot '.dotnet\dotnet.exe'
 $acceptanceDll = Join-Path $projectRoot 'tools\Pdm.Acceptance\bin\Debug\net10.0\Pdm.Acceptance.dll'
 $apiDll = Join-Path $projectRoot 'src\Pdm.Api\bin\Debug\net10.0\Pdm.Api.dll'
@@ -25,15 +27,24 @@ $secrets = Get-Content -LiteralPath $secretPath -Raw -Encoding UTF8 | ConvertFro
 $receipt = Get-Content -LiteralPath (Join-Path $projectRoot '.local\deployment-receipt.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $mysql = Join-Path $receipt.mysqlHome 'bin\mysql.exe'
 $rootClient = Join-Path $projectRoot '.local\secrets\mysql-root-client.ini'
+$apiService = Find-UplmService Api
+$connectionEntries = if ($apiService) {
+    Assert-UplmApiServiceDirectory $apiService.Name (Join-Path $localRoot 'api')
+    $registryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$($apiService.Name)"
+    @((Get-ItemProperty -LiteralPath $registryPath -Name Environment -ErrorAction SilentlyContinue).Environment)
+} else { "ConnectionStrings__Plm=$(Get-UplmLocalDatabaseConnection $secretPath)" }
+$databaseTarget = Get-UplmUpgradeDatabaseTarget (Join-Path $localRoot 'api') $connectionEntries
+if ($Database -eq $databaseTarget.Database) { throw '隔离验收库不得与正在运行的业务库同名。' }
+$databaseAccount = $databaseTarget.Account
 
 foreach ($path in @($qaRoot, $vault, $release, $uploads)) { New-Item -ItemType Directory -Path $path -Force | Out-Null }
 
 @"
 DROP DATABASE IF EXISTS $Database;
 CREATE DATABASE $Database CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-GRANT ALL PRIVILEGES ON $Database.* TO 'pdm_app'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON $Database.* TO '$databaseAccount'@'127.0.0.1';
 FLUSH PRIVILEGES;
-"@ | & $mysql "--defaults-extra-file=$rootClient" --batch --raw
+"@ | & $mysql "--defaults-file=$rootClient" --no-login-paths --batch --raw
 if ($LASTEXITCODE -ne 0) { throw '隔离验收数据库重建失败。' }
 
 function Assert-Phase1([bool]$condition, [string]$message) {
@@ -108,8 +119,9 @@ function Test-ResumableUpload($headers, [string]$projectId) {
     return $true
 }
 
-$env:PDM_DB_PASSWORD = $secrets.databasePassword
-$env:PDM_ACCEPTANCE_CONNECTION = "Server=127.0.0.1;Port=3308;Database=$Database;UserID=pdm_app;GuidFormat=Binary16;SslMode=None;AllowUserVariables=true;ConnectionTimeout=5;DefaultCommandTimeout=30"
+$env:PLM_DB_PASSWORD = $secrets.databasePassword
+$env:PDM_DB_PASSWORD = $env:PLM_DB_PASSWORD
+$env:PDM_ACCEPTANCE_CONNECTION = "Server=127.0.0.1;Port=3308;Database=$Database;UserID=$databaseAccount;GuidFormat=Binary16;SslMode=None;AllowUserVariables=true;ConnectionTimeout=5;DefaultCommandTimeout=30"
 $env:PDM_ACCEPTANCE_ADMIN_PASSWORD = $secrets.bootstrapAdminPassword
 $env:PDM_ACCEPTANCE_VAULT = $vault
 $env:PDM_ACCEPTANCE_RELEASE = $release
@@ -119,13 +131,13 @@ if ($LASTEXITCODE -ne 0) { throw '隔离验收数据库迁移或种子准备失�
 
 $env:ASPNETCORE_ENVIRONMENT = 'Production'
 $env:DOTNET_ENVIRONMENT = 'Production'
-$env:PDM_JWT_SIGNING_KEY = $secrets.jwtSigningKey
-$env:PDM_BOOTSTRAP_ADMIN_PASSWORD = $secrets.bootstrapAdminPassword
-$env:PDM_DATABASE_NAME = $Database
-$env:PDM_HTTP_URL = $apiBase
-$env:Pdm__Storage__UploadTempRoot = $uploads
-$env:ConnectionStrings__Pdm = $env:PDM_ACCEPTANCE_CONNECTION
-$apiArguments = '"{0}" --environment Production --Pdm:Database:Provider=MySql --Pdm:Database:RunMigrations=true' -f $apiDll
+$env:PLM_JWT_SIGNING_KEY = $secrets.jwtSigningKey
+$env:PLM_BOOTSTRAP_ADMIN_PASSWORD = $secrets.bootstrapAdminPassword
+$env:PLM_DATABASE_NAME = $Database
+$env:PLM_HTTP_URL = $apiBase
+$env:Plm__Storage__UploadTempRoot = $uploads
+$env:ConnectionStrings__Plm = $env:PDM_ACCEPTANCE_CONNECTION
+$apiArguments = '"{0}" --environment Production --Plm:Database:Provider=MySql --Plm:Database:RunMigrations=true' -f $apiDll
 $apiStdout = Join-Path $qaRoot 'api-test.stdout.log'
 $apiStderr = Join-Path $qaRoot 'api-test.stderr.log'
 $apiProcess = Start-Process -FilePath $dotnet -ArgumentList $apiArguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $apiStdout -RedirectStandardError $apiStderr

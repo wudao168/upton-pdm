@@ -24,7 +24,7 @@ internal static partial class Program
    var parent=Project("P"+(700000+i),"主项目验证"+i);
    for(var j=1;j<=4;j++)
    {
-    var child=Project((string)Get(parent,"Code")+"-"+j,"搜索验收子项目"+i+"号"+j,(Guid)Get(parent,"Id"),!(i==27&&j==4));
+    var child=Project((string)Get(parent,"Code")+"-"+j,"搜索验收子项目"+i+"号"+j,(Guid)Get(parent,"Id"),!(i==27&&j==4));Set(child,"ChildSequence",j);
     if(i==23&&j==2)initial=child;if(i==27&&j==2)target=child;if(i==27&&j==4)forbidden=child;
    }
   }
@@ -73,6 +73,11 @@ internal static partial class Program
      var window=ArchiveWindow(session);window.Size=defaultSize;var picker=Picker();var panel=(Panel)Field(window,"confirmation");var history=(TextBox)Field(window,"history");
      var search=(TextBox)Field(picker,"search");var main=(ListBox)Field(picker,"mainProjects");var children=(ListView)Field(picker,"childProjects");
      var confirm=(Button)Field(picker,"confirm");var cancel=(Button)picker.CancelButton;
+     var expectedRoots=Enumerable.Range(700000,48).Reverse().Select(code=>"P"+code);
+     Check(main.Items.Cast<object>().Select(item=>(string)Get(item,"Code")).SequenceEqual(expectedRoots),"主项目按立项信息自然倒序排列");
+     var selectedMainCode=(string)Get(main.SelectedItem,"Code");
+     Check(children.Items.Cast<ListViewItem>().Select(item=>(string)Get(item.Tag,"Code"))
+      .SequenceEqual(new[]{selectedMainCode,selectedMainCode+"-1",selectedMainCode+"-2",selectedMainCode+"-3",selectedMainCode+"-4"}),"主项目图档置顶，子项目按立项编号排列");
      void LayoutCheck(string label)
      {
       window.PerformLayout();picker.PerformLayout();
@@ -87,9 +92,14 @@ internal static partial class Program
      }
      Save(window,"project-picker-before-search");LayoutCheck("默认窗口");
      var information=(Control)Field(window,"information");
-     Check(((Panel)Field(window,"selection")).Width==820&&information.ClientSize.Width-information.Padding.Horizontal==804,"右侧从483加宽至804像素，左侧宽度保持820像素");
+     var selection=(Panel)Field(window,"selection");
+     var body=(TableLayoutPanel)selection.Parent;
+     var leftWidth=820+Math.Max(0,TextRenderer.MeasureText("确认范围并存档",window.Font).Width+12-80);
+     Check(selection.Width==leftWidth&&selection.Width+information.Width==body.ClientSize.Width-body.Padding.Horizontal,"按原有宽度分配左右区域，并适应显示器工作区");
      Check(children.Columns.Cast<ColumnHeader>().Sum(column=>column.Width)<=children.ClientSize.Width,"加宽后的项目选择仍可同时显示名称与三项状态列");
      var originalHandle=window.Handle;
+     search.Text="P70004";
+     Check(main.Items.Cast<object>().Select(item=>(string)Get(item,"Code")).SequenceEqual(expectedRoots.Take(8)),"搜索后的主项目保持自然倒序");
      search.Text=(string)Get(target,"Code");
      Check(main.Items.Count==1&&children.Items.Count==1&&ReferenceEquals(children.Items[0].Tag,target)&&!confirm.Enabled,"按子项目号直接定位所属主项目和子项目，不自动确认");
      search.Text=(string)Get(target,"Name");Check(main.Items.Count==1&&children.Items.Count==1&&ReferenceEquals(children.Items[0].Tag,target),"项目名称搜索可用");

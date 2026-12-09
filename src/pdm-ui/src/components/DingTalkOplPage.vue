@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import UserSelect from './UserSelect'
 import OplSpeechInput from './OplSpeechInput.vue'
-import { appendOplFiles } from '../oplSpeech'
+import { appendOplFiles, oplAudioMime } from '../oplSpeech'
 import { computed, nextTick, onMounted, ref } from 'vue'
 
 type DingSdk = { env?: { platform?: string }; ready: (callback: () => void) => void; runtime: { permission: { requestAuthCode: (input: { corpId: string; onSuccess: (result: { code: string }) => void; onFail: () => void }) => void } } }
@@ -12,7 +12,8 @@ const projectId = ref(''), previousProject = ref(''), projects = ref<ProjectOpti
 const selected = computed(() => projects.value.find(project => project.id === projectId.value))
 const token = ref(''), user = ref(''), error = ref(''), notice = ref(''), pending = ref(false)
 const description = ref(''), relatedProjectId = ref<string | null>(null), files = ref<File[]>([])
-const speechBusy = ref(false)
+const recordingBusy = ref(false)
+const hasAudio = computed(() => files.value.some(file => !!oplAudioMime(file.name)))
 const priority = ref('普通'), status = ref('待处理'), owner = ref(''), dueDate = ref(''), solution = ref('')
 const people = ref<Array<{ username: string; displayName: string }>>([])
 const message = (cause: unknown, fallback: string) => cause instanceof Error && /[\u3400-\u9fff]/.test(cause.message) ? cause.message : fallback
@@ -70,10 +71,10 @@ async function login() {
   finally { pending.value = false }
 }
 async function submit() {
-  if (pending.value || speechBusy.value || !selected.value) return
+  if (pending.value || recordingBusy.value || !selected.value) return
   error.value = ''; notice.value = ''
-  if (!description.value.trim()) { error.value = '请填写问题描述。'; return }
-  if (files.value.length > 10 || files.value.some(file => !file.size || file.size > 10 * 1024 * 1024) || files.value.reduce((sum, file) => sum + file.size, 0) > 30 * 1024 * 1024) { error.value = '最多10个附件，单个不超过10MB，总大小不超过30MB。'; return }
+  if (!description.value.trim() && !hasAudio.value) { error.value = '请填写问题描述或添加录音。'; return }
+  if (!appendOplFiles([], files.value)) { error.value = '最多10个附件，单个不超过10MB，总大小不超过30MB。'; return }
   pending.value = true
   try {
     const body = new FormData(); body.append('data', JSON.stringify({ description: description.value, relatedProjectId: relatedProjectId.value, priority: priority.value, status: status.value, owner: owner.value, dueDate: dueDate.value || null, solution: solution.value })); files.value.forEach(file => body.append('files', file))
@@ -83,12 +84,6 @@ async function submit() {
     await nextTick(); document.querySelector<HTMLElement>('.ding-opl')?.scrollTo?.({ top: 0, behavior: 'smooth' })
   } catch (cause) { error.value = message(cause, '问题提交失败，请检查网络后重试。') }
   finally { pending.value = false }
-}
-async function recognizeSpeech(wave: Blob, signal: AbortSignal) {
-  const result = await request(`/api/integrations/dingtalk/opl/guest/projects/${projectId.value}/speech/transcribe`, {
-    method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wave, signal,
-  })
-  return result.text
 }
 function selectFiles(event: Event) {
   const input = event.target as HTMLInputElement
@@ -103,17 +98,28 @@ onMounted(login)
 
 <template>
   <main class="ding-opl">
-    <header><h1>OPL 开口问题反馈</h1><p v-if="user">提交人：{{ user }}</p><p>描述现场问题并上传附件，即可提交给项目人员处理。</p></header>
-    <p v-if="error" role="alert" class="ding-error">{{ error }}</p><p v-if="notice" role="status" class="ding-success">{{ notice }}</p>
-    <p v-if="pending && !token">正在识别钉钉姓名…</p>
-    <label v-if="token">所属项目<select v-model="projectId" :disabled="pending || speechBusy || projects.length === 1" @change="changeProject"><option v-if="projects.length !== 1" value="">请选择项目</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.code }} · {{ project.name }}</option></select></label>
-    <p v-if="token && selected && query.get('groupId') && projects.length === 1">已自动关联当前群绑定的项目。</p>
-    <p v-if="token && !pending && !projects.length">当前入口尚未关联项目，请联系项目人员设置群绑定。</p>
-    <form v-if="token && selected" @submit.prevent="submit">
+    <header class="ding-header">
+      <div>
+        <h1>OPL 开口问题反馈</h1>
+        <p v-if="user">提交人：{{ user }}</p>
+      </div>
+      <button v-if="token && selected" type="submit" form="dingtalk-opl-form" class="pdm-primary-action" data-pdm-primary :disabled="pending || recordingBusy">{{ pending ? '正在提交…' : '提交问题' }}</button>
+    </header>
+    <p v-if="error" role="alert" class="ding-message ding-error">{{ error }}</p>
+    <p v-if="notice" role="status" class="ding-message ding-success">{{ notice }}</p>
+    <p v-if="pending && !token" class="ding-message">正在识别钉钉姓名…</p>
+    <div v-if="token" class="ding-fields ding-project-fields">
+      <label>所属项目<select v-model="projectId" :disabled="pending || recordingBusy || projects.length === 1" @change="changeProject"><option v-if="projects.length !== 1" value="">请选择项目</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.code }} · {{ project.name }}</option></select></label>
+      <label v-if="selected">子项目（非必填）<select v-model="relatedProjectId" :disabled="pending"><option :value="null">项目整体</option><option v-for="project in selected.subprojects" :key="project.id" :value="project.id">{{ project.code }} · {{ project.name }}</option></select></label>
+    </div>
+    <p v-if="token && selected && query.get('groupId') && projects.length === 1" class="ding-message ding-hint">已自动关联当前群绑定的项目。</p>
+    <p v-if="token && !pending && !projects.length" class="ding-message">当前入口尚未关联项目，请联系项目人员设置群绑定。</p>
+    <form v-if="token && selected" id="dingtalk-opl-form" @submit.prevent="submit">
       <fieldset :disabled="pending">
-        <label>子项目（非必填）<select v-model="relatedProjectId"><option :value="null">项目整体</option><option v-for="project in selected.subprojects" :key="project.id" :value="project.id">{{ project.code }} · {{ project.name }}</option></select></label>
-        <label>问题描述<textarea v-model="description" required maxlength="2000" placeholder="请描述现场问题" /></label>
-        <OplSpeechInput :key="projectId" v-model:description="description" v-model:files="files" :disabled="pending" :transcribe="recognizeSpeech" @busy="speechBusy = $event" />
+        <div class="ding-description">
+          <label>问题描述<textarea v-model="description" :required="!hasAudio" maxlength="2000" placeholder="填写描述，或直接录音" /></label>
+          <OplSpeechInput :key="projectId" v-model:files="files" :disabled="pending" @busy="recordingBusy = $event" />
+        </div>
         <div class="ding-fields">
           <label>优先级<select v-model="priority"><option v-for="value in ['紧急','高','普通','低']" :key="value">{{ value }}</option></select></label>
           <label>实施状态<select v-model="status"><option v-for="value in ['待处理','处理中','待确认','已完成','已作废']" :key="value">{{ value }}</option></select></label>
@@ -121,17 +127,82 @@ onMounted(login)
           <label>需求完成日期<input v-model="dueDate" type="date"></label>
         </div>
         <label>解决措施<textarea v-model="solution" maxlength="4000" :required="status === '待确认'" placeholder="请填写处理过程和解决结果" /></label>
-        <label>图片和附件<input id="dingtalk-opl-files" type="file" multiple @change="selectFiles"></label>
-        <small>最多10个附件，单个不超过10MB，总大小不超过30MB。</small>
-        <ul v-if="files.length" class="ding-attachments"><li v-for="(file, index) in files" :key="index"><span>{{ file.name }}</span><button class="pdm-text-action" type="button" :disabled="speechBusy" @click="files.splice(index, 1)">移除</button></li></ul>
-        <button type="submit" :disabled="speechBusy">{{ pending ? '正在提交…' : '提交问题' }}</button>
+        <div class="ding-attachment-field">
+          <div class="ding-attachment-controls">
+            <label class="ding-attachment-picker pdm-primary-action">图片和附件<input id="dingtalk-opl-files" type="file" multiple @change="selectFiles"></label>
+            <small class="ding-hint">最多10个附件，单个不超过10MB，总大小不超过30MB。</small>
+          </div>
+          <ul v-if="files.length" class="ding-attachments"><li v-for="(file, index) in files" :key="index"><span>{{ file.name }}</span><button class="pdm-text-action" type="button" :disabled="recordingBusy" @click="files.splice(index, 1)">移除</button></li></ul>
+        </div>
       </fieldset>
     </form>
   </main>
 </template>
 <style scoped>
-.ding-opl { max-width:720px;margin:0 auto;padding:20px;color:var(--pdm-text,var(--pdm-text));overflow:auto;height:100vh;box-sizing:border-box;background:var(--pdm-surface); }
-.ding-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}
-.ding-attachments{list-style:none;padding:0;margin:6px 0}.ding-attachments li{display:flex;gap:8px;align-items:center;overflow-wrap:anywhere}.ding-attachments button.pdm-text-action{margin:0;padding:0;background:none;color:var(--pdm-theme-accent);border:0}
-h1{font-size:20px}header p{color:var(--pdm-text-soft)}fieldset{border:0;margin:0;padding:0;min-width:0}label{display:flex;flex-direction:column;gap:6px;margin:14px 0}input,select,textarea{box-sizing:border-box;width:100%;padding:10px;border:1px solid var(--pdm-border);border-radius:5px;font:inherit}textarea{height:100px;resize:vertical}button{padding:10px 16px;margin-top:12px;background:var(--pdm-theme-accent);border:0;border-radius:5px;color:white;cursor:pointer}fieldset:disabled{opacity:.65}.ding-error{color:var(--pdm-danger)}.ding-success{background:var(--pdm-green-soft);padding:12px;border-radius:5px;line-height:1.7}small{display:block;color:var(--pdm-text-soft)}
+.ding-opl {
+  max-width: 720px;
+  height: 100vh;
+  height: 100dvh;
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 0 12px max(10px, env(safe-area-inset-bottom));
+  overflow: auto;
+  scroll-padding-block-start: 58px;
+  color: var(--pdm-text);
+  background: var(--pdm-surface);
+}
+.ding-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: max(6px, env(safe-area-inset-top)) 0 6px;
+  margin-bottom: 6px;
+  background: var(--pdm-surface);
+  border-bottom: 1px solid var(--pdm-container-border, var(--pdm-border));
+}
+.ding-header h1 { margin: 0; font-size: 18px; line-height: 1.3; }
+.ding-header p { margin: 3px 0 0; color: var(--pdm-text-soft); font-size: 12px; }
+.ding-header .pdm-primary-action { flex: 0 0 auto; white-space: nowrap; }
+.ding-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.ding-project-fields { margin-bottom: 6px; }
+fieldset { display: grid; gap: 7px; border: 0; margin: 0; padding: 0; min-width: 0; }
+fieldset:disabled { opacity: .65; }
+label { display: grid; gap: 3px; min-width: 0; font-size: 14px; }
+:is(select, input[type='date'], textarea) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--pdm-container-border, var(--pdm-border));
+  background: var(--pdm-surface);
+  color: var(--pdm-text);
+  font: inherit;
+  font-size: 16px;
+}
+:is(select, input[type='date']) { height: 28px; padding: 0 8px; border-radius: 999px; }
+textarea { height: 50px; min-height: 44px; padding: 5px 8px; border-radius: 8px; resize: vertical; }
+.ding-description :deep(.opl-speech) { gap: 4px; margin-top: 4px; }
+.ding-description :deep(.opl-speech__actions audio) { flex: 1 1 160px; min-width: 0; }
+.ding-message { margin: 0 0 6px; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.ding-hint { color: var(--pdm-text-soft); font-size: 12px; }
+.ding-error { color: var(--pdm-danger); }
+.ding-success { background: var(--pdm-green-soft); padding: 6px 8px; border-radius: 8px; }
+.ding-attachment-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; }
+.ding-attachment-picker {
+  position: relative;
+  flex: 0 0 80px;
+  padding-inline: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ding-attachment-picker:focus-within { outline: 2px solid var(--pdm-theme-accent); outline-offset: 2px; }
+.ding-attachment-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: inherit; }
+.ding-attachment-controls small { flex: 1 1 170px; }
+.ding-attachments { margin: 3px 0 0; padding: 0; max-height: 84px; overflow: auto; list-style: none; font-size: 12px; }
+.ding-attachments li { display: flex; gap: 6px; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
 </style>

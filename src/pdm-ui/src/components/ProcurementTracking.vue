@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { readPlmStorage } from '../plmStorage'
 import PersonName from './PersonName.vue'
 import ColumnSettingsList from './ColumnSettingsList.vue'
 import { orderColumns, useColumnSettings } from '../columnSettings'
@@ -17,7 +18,7 @@ import BomFilesDialog from './BomFilesDialog.vue'
 import { downloadProcurementWorkbook } from '../procurementWorkbook'
 import { isManufacturing, manufacturingValue, manufacturingStats } from '../procurementManufacturing'
 import { productionMovementLabels } from '../productionTracking'
-import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../tablePreferences'
+import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../plmTablePreferences'
 import { materialStockPlan } from '../materialStockPlans'
 
 const props = defineProps<{ projectId: string; token: string; username: string }>()
@@ -109,12 +110,12 @@ const inventoryWarehouseNames = ref<string[]>([])
 const inventoryWarehousesLoading = ref(false)
 const inventoryWarehousesError = ref('')
 const inventorySettingsVisible = ref(false)
-const inventoryStorageKey = computed(() => `upton-pdm:procurement-inventory:${props.username || 'anonymous'}`)
+const inventoryStorageKey = computed(() => `upton-plm:procurement-inventory:${props.username || 'anonymous'}`)
 
 function restoreInventoryScopes() {
   selectedInventoryWarehouses.value = null
   try {
-    const saved = JSON.parse(window.localStorage.getItem(inventoryStorageKey.value) ?? 'null') as { warehouses?: unknown } | null
+    const saved = JSON.parse(readPlmStorage(window.localStorage, inventoryStorageKey.value) ?? 'null') as { warehouses?: unknown } | null
     if (Array.isArray(saved?.warehouses)) selectedInventoryWarehouses.value = saved.warehouses.filter((name): name is string => typeof name === 'string')
   } catch { /* 无法读取个人设置时采用默认五类仓库。 */ }
 }
@@ -242,6 +243,7 @@ function matchesBomKind(row: ProjectProcurementTrackingItem) {
 }
 function multiFilterSummary(field: typeof multiFilterFields[number]) {
   const selected = filters[field.key]
+  if (field.key === 'buyerName' && selected.length) return selected.join('、')
   return !selected.length ? `全部${field.label}` : selected.length === 1 ? selected[0] : `${selected[0]} +${selected.length - 1}`
 }
 const filteredItems = computed(() => {
@@ -285,7 +287,7 @@ const { draftVisible, draftOrder } = columnSettings
 let refreshTimer: number | undefined
 let refreshCooldownTimer: number | undefined
 
-const storageKey = computed(() => `upton-pdm:procurement-columns:${props.username || 'anonymous'}`)
+const storageKey = computed(() => `upton-plm:procurement-columns:${props.username || 'anonymous'}`)
 const hasManufacturing = computed(() => !!result.value?.items.some(isManufacturing))
 const manufacturingOnly = computed(() => filters.bomKind === '非标件' || !!result.value?.items.length && result.value.items.every(isManufacturing))
 const mixedSources = computed(() => hasManufacturing.value && !manufacturingOnly.value && !filters.bomKind)
@@ -537,33 +539,27 @@ const statsCards = computed(() => {
   return [
     {
       key: 'ready', label: '齐套率', value: percentText(stats.total ? stats.complete / stats.total : null),
-      tone: stats.total && stats.complete === stats.total ? 'is-success' : 'is-warning',
-      sub: `${stats.complete}/${stats.total} 项已齐套`,
+      tone: stats.complete === stats.total ? 'is-success' : 'is-warning',
       title: '已齐套物料行数÷有效需求物料行数。采购件按有效到货数、制造件按检验合格数满足需求判断；交检、返工、报废不计为合格。仅统计当前项目所选BOM类别，排除出入库明细及无有效需求的行。',
     },
     {
       key: 'overdue', label: '超期物料', value: String(stats.overdue), tone: tone(stats.overdue),
-      sub: '交期已过，仍未齐套',
       title: '最新交期（无则取预计交期）或未完成任务的承诺交期已过今天、仍未齐套的物料行数。同一行只计一次；未维护交期的不计入。',
     },
     {
       key: 'mismatch', label: '交期不符', value: String(stats.mismatch), tone: tone(stats.mismatch),
-      sub: '晚于需求日期',
       title: '预计交期晚于需求日期的物料行数。采用最新交期（无则取预计交期）及未完成任务的承诺交期；缺少日期的不计入。',
     },
     {
       key: 'shortage', label: '缺料风险', value: String(stats.shortage), tone: tone(stats.shortage),
-      sub: '影响装配或调试',
       title: '尚未齐套且预计交期晚于装配或调试计划开始日期的物料行数；未维护相关日期的不计入。',
     },
     {
       key: 'critical', label: '关键物料', value: String(stats.critical), tone: stats.critical && stats.criticalComplete < stats.critical ? 'is-warning' : 'is-success',
-      sub: `齐套率 ${percentText(stats.critical ? stats.criticalComplete / stats.critical : null)}`,
       title: '影响装配或调试的有效需求物料行数，及其中已齐套物料行数占比。',
     },
     {
       key: 'pending', label: '待落实物料', value: String(stats.pending), tone: tone(stats.pending),
-      sub: '需求尚未完成安排',
       title: '尚无采购订单或购买数未覆盖需求，以及尚未生产接收或任务分配未覆盖需求的物料行数。同一物料行只计一次，不将不同待办状态相加。',
     },
   ]
@@ -645,8 +641,8 @@ async function exportExcel() {
       return typeof value === 'number' ? value : cellText(row, key)
     }))
     const date = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }).replaceAll('-', '')
-    const sequenceKey = `upton-pdm:material-status-export:${props.username}:${props.projectId}:${date}`
-    const previousSequence = Number(window.localStorage.getItem(sequenceKey) ?? '0')
+    const sequenceKey = `upton-plm:material-status-export:${props.username}:${props.projectId}:${date}`
+    const previousSequence = Number(readPlmStorage(window.localStorage, sequenceKey) ?? '0')
     if (!Number.isInteger(previousSequence) || previousSequence < 0 || previousSequence >= 99) throw new Error('当日导出流水号不可用或已达99次，请次日再导出')
     const sequence = previousSequence + 1
     window.localStorage.setItem(sequenceKey, String(sequence))
@@ -693,7 +689,7 @@ onBeforeUnmount(() => {
       </label>
       <el-popover v-for="field in multiFilterFields" :key="field.key" placement="bottom-start" trigger="click" :width="190">
         <template #reference>
-          <button type="button" class="procurement-tracking__multi-filter" :class="{ 'has-value': filters[field.key].length }" :aria-label="`筛选${field.label}`" :title="multiFilterSummary(field)">
+          <button type="button" class="procurement-tracking__multi-filter" :class="{ 'has-value': filters[field.key].length, 'is-buyer-filter': field.key === 'buyerName' }" :aria-label="`筛选${field.label}`" :title="multiFilterSummary(field)">
             <span>{{ multiFilterSummary(field) }}</span>
           </button>
         </template>
@@ -730,10 +726,9 @@ onBeforeUnmount(() => {
     <el-alert v-if="result?.lastRefreshError && !manufacturingOnly" :title="`U9C最近一次刷新失败，采购数据继续显示上次完整快照：${result.lastRefreshError}`" type="warning" :closable="false" show-icon />
 
     <div class="procurement-tracking__stats" role="group" aria-label="采购跟踪统计">
-      <article v-for="card in statsCards" :key="card.key" class="procurement-stats-card" :class="card.tone" :title="card.title" :aria-label="`${card.label}：${card.value}，${card.sub}`">
+      <article v-for="card in statsCards" :key="card.key" class="procurement-stats-card" :class="card.tone" :data-metric="card.key" :title="card.title" :aria-label="`${card.label}：${card.value}`">
         <span class="procurement-stats-card__text">
           <span class="procurement-stats-card__label">{{ card.label }}</span>
-          <span class="procurement-stats-card__sub">{{ card.sub }}</span>
         </span>
         <strong class="procurement-stats-card__value" :class="{ 'is-compact': 'compactValue' in card && card.compactValue }">{{ card.value }}</strong>
       </article>
@@ -854,7 +849,22 @@ onBeforeUnmount(() => {
 .procurement-tracking__movement.is-transfer{color:var(--pdm-orange)}
 .procurement-tracking__movement.is-stockin{ color:var(--pdm-text)}
 .procurement-tracking__search{height:30px;box-sizing:border-box;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-panel,var(--pdm-surface));color:var(--pdm-text);font:inherit;font-size:11px;padding:0 8px;min-width:0}
-.procurement-tracking__multi-filter{display:flex;width:80px;max-width:100%;height:30px;box-sizing:border-box;flex:0 0 80px;align-items:center;padding:0 5px;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-panel,var(--pdm-surface));color:var(--pdm-text);font:inherit;font-size:11px;cursor:pointer}.procurement-tracking__multi-filter>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.procurement-tracking__multi-filter.has-value{border-color:var(--pdm-blue); color:var(--pdm-text)}.procurement-tracking__search{width:168px;max-width:100%;flex:0 0 168px}
+.procurement-tracking__multi-filter{display:flex;width:var(--pdm-procurement-filter-width);max-width:100%;height:30px;box-sizing:border-box;flex:0 0 var(--pdm-procurement-filter-width);align-items:center;padding:0 5px;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-panel,var(--pdm-surface));color:var(--pdm-text);font:inherit;font-size:11px;cursor:pointer}.procurement-tracking__multi-filter>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.procurement-tracking__multi-filter.has-value{border-color:var(--pdm-blue); color:var(--pdm-text)}.procurement-tracking__search{width:168px;max-width:100%;flex:0 0 168px}
+@layer pdm-button-sizing {
+  :root body button.procurement-tracking__multi-filter.is-buyer-filter {
+    width: var(--pdm-procurement-filter-width) !important;
+    flex: 0 0 var(--pdm-procurement-filter-width) !important;
+    height: auto !important;
+    min-height: var(--pdm-field-height, 28px) !important;
+    max-height: none !important;
+  }
+}
+.procurement-tracking { --pdm-procurement-filter-width: 80px; }
+.procurement-tracking__multi-filter.is-buyer-filter > span:first-child {
+  padding-block: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .procurement-tracking__multi-options{display:grid;gap:7px;max-height:260px;overflow:auto}.procurement-tracking__multi-options label{display:flex;align-items:center;gap:7px;color:var(--pdm-text);font-size:11px}.procurement-tracking__multi-options>span{color:var(--pdm-muted);font-size:11px}.procurement-tracking__multi-options>button{justify-self:end;border:0;background:transparent; color:var(--pdm-text);font-size:11px;cursor:pointer}
 .procurement-tracking__delay-filter{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--pdm-text);white-space:nowrap}
 .procurement-tracking__filters .el-button{height:30px;margin:0;white-space:nowrap}
@@ -886,12 +896,12 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .procurement-tracking :deep(td.el-table__cell.is-delivery-delay) { animation: none; }
 }
+.procurement-tracking__heading:has(+ .procurement-tracking__stats) { margin-bottom: 0; }
 /* 统计卡：单行自适应铺满，高度控制在约 52px（≈1.7 行明细）。 */
 .procurement-tracking__stats { display: flex; flex-shrink: 0; align-items: stretch; gap: 6px; margin: 0 0 6px; overflow-x: auto; overflow-y: hidden; }
 .procurement-stats-card { display: flex; min-width: 96px; flex: 1 1 0; align-items: center; justify-content: space-between; gap: 8px; height: 54px; padding: 4px 8px; border: 1px solid var(--pdm-border-soft); border-left: 3px solid var(--pdm-muted); border-radius: 6px; background: var(--pdm-surface-muted); line-height: 1.25; }
 .procurement-stats-card__text { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
 .procurement-stats-card__label { overflow: hidden; color: var(--pdm-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.procurement-stats-card__sub { overflow: hidden; color: var(--pdm-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .procurement-stats-card__value { flex: 0 0 auto; color: var(--pdm-text); font-size: 24px; line-height: 1.1; white-space: nowrap; }
 .procurement-stats-card__value.is-compact { font-size: 18px; }
 .procurement-stats-card.is-success { border-left-color: var(--pdm-green); }

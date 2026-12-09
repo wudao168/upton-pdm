@@ -1,5 +1,5 @@
 import './styles/control-spacing.css'
-import { isInactiveDom } from './activeDom'
+import { connectedSubtreeRoots, isInactiveDom } from './activeDom'
 
 const control = 'button, input:not([type="hidden"]), select, textarea, [role="tab"], .el-input, .el-select, .el-date-editor, .el-cascader, .el-input-number, .el-dropdown, .el-checkbox, .el-radio-group, .el-switch'
 const wrapper = 'label, fieldset, .el-form-item, .pdm-inline-search, .pdm-titlebar__left, .pdm-titlebar__actions, .pdm-project-filters, .pdm-bom-selection-actions, .pdm-bom-filters, .pdm-bom-version-picker'
@@ -14,7 +14,7 @@ export function installControlSpacing() {
     || (element.matches(wrapper) && !!element.querySelector(control))
   const flush = () => {
     frame = 0
-    for (const node of subtrees) if (node.isConnected && !isInactiveDom(node)) node.querySelectorAll(`${control}, ${wrapper}`).forEach(element => { if (element.parentElement) pending.add(element.parentElement) })
+    for (const node of connectedSubtreeRoots(subtrees)) if (!isInactiveDom(node)) node.querySelectorAll(`${control}, ${wrapper}`).forEach(element => { if (element.parentElement) pending.add(element.parentElement) })
     subtrees.clear()
     const updates = [...pending].filter(element => element.isConnected && !isInactiveDom(element)).map(element => {
       const children = [...element.children]
@@ -45,11 +45,7 @@ export function installControlSpacing() {
     if (!(node instanceof Element)) return
     pending.add(node)
     if (node.parentElement) pending.add(node.parentElement)
-    if (deep) {
-      let covered = false
-      for (const queued of subtrees) { if (queued.contains(node)) { covered = true; break }; if (node.contains(queued)) subtrees.delete(queued) }
-      if (!covered) subtrees.add(node)
-    }
+    if (deep) subtrees.add(node)
     if (!frame) frame = requestAnimationFrame(flush)
   }
   const observer = new MutationObserver(records => {

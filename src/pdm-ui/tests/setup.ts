@@ -1,6 +1,15 @@
 import { beforeEach, vi } from 'vitest'
 import { config } from '@vue/test-utils'
+import { h } from 'vue'
 import { stockedMaterial } from '../src/materialStockPlans'
+
+// Icon rendering belongs to browser coverage. Keep component tests on the same
+// Vue instance when the icon package and the test runner resolve Vue differently.
+vi.mock('@lucide/vue', async importOriginal => {
+  const icons = await importOriginal<Record<string, unknown>>()
+  const icon = { render: () => h('svg', { fill: 'none' }) }
+  return { ...Object.fromEntries(Object.keys(icons).map(name => [name, icon])), createLucideIcon: () => icon }
+})
 
 config.global.directives['stocked-material'] = stockedMaterial
 

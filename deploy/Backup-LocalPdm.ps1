@@ -47,9 +47,13 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $backupRoot 'database') -Force | Out-Null
     $incomplete = Join-Path $backupRoot 'backup.incomplete.json'
     @{ status = 'incomplete'; startedAt = [DateTimeOffset]::Now.ToString('O') } | ConvertTo-Json | Set-Content -LiteralPath $incomplete -Encoding UTF8
-    $databasePath = Join-Path $backupRoot 'database\pdm.sql'
+    if ($plan.database -notmatch '^[A-Za-z0-9_]{1,64}$' -or $plan.database -in @('mysql', 'sys', 'information_schema', 'performance_schema')) {
+        throw '无法安全确认本次备份的业务数据库。'
+    }
+    $databaseRelative = "database/$($plan.database).sql"
+    $databasePath = Join-Path $backupRoot $databaseRelative
     Assert-PdmBackupApiQuiescent $apiRuntime
-    & $mysqlDump "--defaults-extra-file=$rootClientPath" --single-transaction --routines --triggers --events --hex-blob "--result-file=$databasePath" $plan.database
+    & $mysqlDump "--defaults-file=$rootClientPath" --no-login-paths --single-transaction --routines --triggers --events --hex-blob "--result-file=$databasePath" $plan.database
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $databasePath)) { throw '数据库导出失败，本批次不算完整备份。' }
     # Keep executable trigger comments restorable by the bundled MySQL client.
     $dumpText = [IO.File]::ReadAllText($databasePath, [Text.Encoding]::UTF8)
@@ -69,9 +73,9 @@ try {
         [pscustomobject]@{ relativePath = 'configuration/' + $_.Name; length = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
     })
     $manifest = [ordered]@{
-        format = 'upton-pdm-backup-v2'; createdAt = [DateTimeOffset]::Now.ToString('O'); sourceDatabase = $plan.database
+        format = 'upton-plm-backup-v2'; createdAt = [DateTimeOffset]::Now.ToString('O'); sourceDatabase = $plan.database
         consistency = 'API实例停止且本仓库自动拉起任务暂停期间导出数据库并复制文件'; sourceMachine = $env:COMPUTERNAME
-        databaseDump = @{ relativePath = 'database/pdm.sql'; length = (Get-Item -LiteralPath $databasePath).Length; sha256 = (Get-FileHash -LiteralPath $databasePath -Algorithm SHA256).Hash }
+        databaseDump = @{ relativePath = $databaseRelative; length = (Get-Item -LiteralPath $databasePath).Length; sha256 = (Get-FileHash -LiteralPath $databasePath -Algorithm SHA256).Hash }
         sources = $copied.sources; files = @($copied.files) + $configurationFiles; references = $copied.references; databaseCounts = $plan.tableCounts
         warnings = $plan.warnings; historicalFilesPreserved = $true
     }

@@ -6,6 +6,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal static class CadFileThumbnailCache
@@ -170,11 +172,7 @@ internal static class CadFileThumbnailCache
             "-",
             size,
             ".png");
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "UPTON PDM",
-            "ThumbnailCache",
-            fileName);
+        return Path.Combine(PlmClientDataPaths.GetPath("ThumbnailCache"), fileName);
     }
 
     private static void TryDelete(string path)

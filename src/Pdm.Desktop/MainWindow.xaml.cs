@@ -22,6 +22,7 @@ using System.Windows.Media;
 using Microsoft.Web.WebView2.Core;
 using Upton.Pdm.ClientShared;
 using Upton.Pdm.LocalSettings;
+using Upton.Pdm.Protocol;
 using Upton.Pdm.SolidWorks;
 using WinForms = System.Windows.Forms;
 using WpfMessageBox = System.Windows.MessageBox;
@@ -30,7 +31,14 @@ namespace Upton.Pdm.Desktop;
 
 public partial class MainWindow : Window
 {
-    internal const string UiHostName = "appassets.pdm.local";
+    internal const string UiHostName = PlmHttpContract.UiHost;
+    private static readonly string[] ForwardedApiHeaders =
+    {
+        "Accept", "Authorization", "X-Company-Id", PlmHttpContract.RequestIdHeader, PlmHttpContract.LegacyRequestIdHeader,
+        PlmHttpContract.DocumentViewHeader, PlmHttpContract.LegacyDocumentViewHeader,
+        PlmHttpContract.FolderIdHeader, PlmHttpContract.LegacyFolderIdHeader,
+        PlmHttpContract.NameplateViewHeader, PlmHttpContract.LegacyNameplateViewHeader
+    };
     private const int WindowMessageSystemCommand = 0x0112;
     private const int MenuExit = 0x1FE0;
     private const int MenuServerSettings = 0x1FD0;
@@ -78,6 +86,7 @@ public partial class MainWindow : Window
     private WinForms.NotifyIcon? trayIcon;
     private string[]? pendingExternalRequestArgs;
     private bool workspaceNavigationReady;
+    private string localUiHostName = UiHostName;
     private bool hideAfterStartupNavigation;
     private ClientBootstrapConfiguration bootstrapConfiguration = new();
     private bool usingServerUi;
@@ -157,6 +166,7 @@ public partial class MainWindow : Window
 
         var profile = Path.Combine(ClientUpdateState.StateRoot(ClientUpdateState.Desktop, DesktopTarget), "webview2");
         var legacyProfile = Path.Combine(DesktopTarget, "Upton.Pdm.Desktop.exe.WebView2");
+        localUiHostName = ResolveLocalUiHost(profile, legacyProfile);
         if (!Directory.Exists(profile) && Directory.Exists(legacyProfile))
         {
             try
@@ -181,7 +191,7 @@ public partial class MainWindow : Window
                     attemptedLocalUiFallback = true;
                     usingServerUi = false;
                     var fallbackVersion = File.GetLastWriteTimeUtc(indexFile).Ticks;
-                    WorkspaceView.Source = new Uri($"https://{UiHostName}/index.html?v={fallbackVersion}");
+                    WorkspaceView.Source = new Uri($"https://{localUiHostName}/index.html?v={fallbackVersion}");
                     return;
                 }
 
@@ -215,14 +225,14 @@ public partial class MainWindow : Window
         };
         var uiVersion = File.GetLastWriteTimeUtc(indexFile).Ticks;
         reviewOverlay = new ReviewOverlayWindow(this, WorkspaceView.CoreWebView2.Environment, uiFolder, uiVersion,
-            bootstrapConfiguration.UiBaseUrl, bootstrapConfiguration.ConfigurationVersion, core => ConfigureLocalUiRequests(core, uiFolder));
+            bootstrapConfiguration.UiBaseUrl, bootstrapConfiguration.ConfigurationVersion, core => ConfigureLocalUiRequests(core, uiFolder), localUiHostName);
         reviewOverlay.MessageReceived += OnReviewOverlayMessageReceived;
         reviewOverlay.ActivityChanged += ApplyPreviewSurfaces;
         usingServerUi = Uri.TryCreate(bootstrapConfiguration.UiBaseUrl, UriKind.Absolute, out var serverUiUrl)
             && (serverUiUrl.Scheme == Uri.UriSchemeHttp || serverUiUrl.Scheme == Uri.UriSchemeHttps);
         WorkspaceView.Source = usingServerUi
             ? new Uri(serverUiUrl!, $"?configuration={Uri.EscapeDataString(bootstrapConfiguration.ConfigurationVersion)}")
-            : new Uri($"https://{UiHostName}/index.html?v={uiVersion}");
+            : new Uri($"https://{localUiHostName}/index.html?v={uiVersion}");
     }
 
     private async Task MonitorBootstrapAsync()
@@ -324,6 +334,24 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string ResolveLocalUiHost(string profile, string legacyProfile)
+    {
+        // WebView2's local storage is bound to its exact origin. An existing
+        // profile continues to open its old origin, while new profiles use PLM.
+        var stateDirectory = Path.GetDirectoryName(profile)!;
+        var marker = Path.Combine(stateDirectory, "appassets-virtual-host");
+        try
+        {
+            if (File.Exists(marker) && File.ReadAllText(marker) == UiHostName) return UiHostName;
+            if (Directory.Exists(profile) || Directory.Exists(legacyProfile)) return PlmHttpContract.LegacyUiHost;
+            Directory.CreateDirectory(stateDirectory);
+            File.WriteAllText(marker, UiHostName);
+            return UiHostName;
+        }
+        catch (IOException) { return PlmHttpContract.LegacyUiHost; }
+        catch (UnauthorizedAccessException) { return PlmHttpContract.LegacyUiHost; }
+    }
+
     private void ConfigureLocalUiRequests(CoreWebView2 webView, string uiFolder)
     {
         webView.DownloadStarting += OnDownloadStarting;
@@ -333,7 +361,7 @@ public partial class MainWindow : Window
             var uri = new Uri(args.Request.Uri);
             var api = new Uri(bootstrapConfiguration.ApiBaseUrl);
             if (!uri.AbsolutePath.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
-                || (!string.Equals(uri.Authority, api.Authority, StringComparison.OrdinalIgnoreCase) && !string.Equals(uri.Host, UiHostName, StringComparison.OrdinalIgnoreCase))) return;
+                || (!string.Equals(uri.Authority, api.Authority, StringComparison.OrdinalIgnoreCase) && !string.Equals(uri.Host, localUiHostName, StringComparison.OrdinalIgnoreCase))) return;
             var authorization = args.Request.Headers.Contains("Authorization") ? args.Request.Headers.GetHeader("Authorization") : "";
             var proof = ClientDeviceIdentity.Headers(args.Request.Method, uri, authorization);
             args.Request.Headers.SetHeader("X-UPLM-Device", proof.Item1);
@@ -341,11 +369,11 @@ public partial class MainWindow : Window
         };
         // Virtual-host folder mapping bypasses WebResourceRequested, so serve both
         // bundled assets and API requests through the same intercepted origin.
-        webView.AddWebResourceRequestedFilter($"https://{UiHostName}/*", CoreWebView2WebResourceContext.All);
+        webView.AddWebResourceRequestedFilter($"https://{localUiHostName}/*", CoreWebView2WebResourceContext.All);
         webView.WebResourceRequested += (_, args) =>
         {
             var requestUri = new Uri(args.Request.Uri);
-            if (!string.Equals(requestUri.Host, UiHostName, StringComparison.OrdinalIgnoreCase)) return;
+            if (!string.Equals(requestUri.Host, localUiHostName, StringComparison.OrdinalIgnoreCase)) return;
             if (requestUri.AbsolutePath.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(requestUri.AbsolutePath, "/health", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(requestUri.AbsolutePath, "/client-bootstrap.json", StringComparison.OrdinalIgnoreCase))
@@ -386,24 +414,18 @@ public partial class MainWindow : Window
     private void ProxyLocalApiRequest(CoreWebView2 webView, CoreWebView2WebResourceRequestedEventArgs args)
     {
         var requestUri = new Uri(args.Request.Uri);
-        if (!string.Equals(requestUri.Host, UiHostName, StringComparison.OrdinalIgnoreCase)) return;
+        if (!string.Equals(requestUri.Host, localUiHostName, StringComparison.OrdinalIgnoreCase)) return;
 
         try
         {
             var targetUri = new Uri(new Uri(bootstrapConfiguration.ApiBaseUrl), requestUri.PathAndQuery.TrimStart('/'));
             using (var request = new HttpRequestMessage(new HttpMethod(args.Request.Method), targetUri))
             {
-                foreach (var name in new[] { "Accept", "Authorization", "X-Company-Id", "X-PDM-Request-ID" })
+                foreach (var name in ForwardedApiHeaders)
                 {
-                    try
-                    {
-                        var value = args.Request.Headers.GetHeader(name);
-                        if (!string.IsNullOrWhiteSpace(value)) request.Headers.TryAddWithoutValidation(name, value);
-                    }
-                    catch
-                    {
-                        // The header was not set by this browser request.
-                    }
+                    if (!args.Request.Headers.Contains(name)) continue;
+                    var value = args.Request.Headers.GetHeader(name);
+                    if (!string.IsNullOrWhiteSpace(value)) request.Headers.TryAddWithoutValidation(name, value);
                 }
 
                 if (args.Request.Content != null)
@@ -490,7 +512,8 @@ public partial class MainWindow : Window
             pendingExternalRequestArgs = arguments
                 .Where((_, index) => index != handoffArgumentIndex && index != handoffArgumentIndex + 1)
                 .ToArray();
-            var handoffScript = $"window.localStorage.setItem('upton-pdm-session', JSON.stringify({Serialize(session)})); window.sessionStorage.removeItem('upton-pdm-session'); window.location.reload();";
+            var keys = new[] { PlmHttpContract.SessionStorageKey, PlmHttpContract.LegacySessionStorageKey };
+            var handoffScript = $"const session = JSON.stringify({Serialize(session)}); for (const key of {Serialize(keys)}) {{ window.localStorage.setItem(key, session); window.sessionStorage.removeItem(key); }} window.location.reload();";
             await WorkspaceView.CoreWebView2.ExecuteScriptAsync(handoffScript);
             return;
         }
@@ -555,7 +578,9 @@ public partial class MainWindow : Window
 
         if (type == "client-version-request")
         {
-            _ = PublishClientVersionAsync();
+            var usesPlmEvent = message.TryGetValue("payload", out var eventName)
+                && eventName as string == PlmHttpContract.ClientVersionEvent;
+            _ = PublishClientVersionAsync(usesPlmEvent ? PlmHttpContract.ClientVersionEvent : PlmHttpContract.LegacyClientVersionEvent);
             return;
         }
 
@@ -824,7 +849,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPTON PDM");
+                var directory = PlmClientDataPaths.Root;
                 Directory.CreateDirectory(directory);
                 var logPath = Path.Combine(directory, "desktop-solidworks-bridge.log");
                 if (File.Exists(logPath) && new FileInfo(logPath).Length > 1024 * 1024)
@@ -864,8 +889,7 @@ public partial class MainWindow : Window
         var draftScope = new Uri(bootstrapConfiguration.ApiBaseUrl.TrimEnd('/') + "/").AbsoluteUri.ToLowerInvariant()
             + "|" + (Guid.TryParse(activeCompanyId, out var draftCompany) ? draftCompany : Guid.Empty).ToString("N")
             + "|" + (request.CurrentUsername ?? string.Empty).ToLowerInvariant();
-        var draftJournal = new EditDraftJournal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "UPTON PDM", "edit-drafts"), draftScope);
+        var draftJournal = new EditDraftJournal(PlmClientDataPaths.GetPath("edit-drafts"), draftScope);
         bool SameVerificationContext() => verificationToken == accessToken
             && verificationScope == bootstrapConfiguration.ApiBaseUrl + "|" + activeCompanyId + "|"
                 + workspaceStateRequest?.CurrentUsername + "|" + workspaceStateRequest?.ProjectId;
@@ -1158,15 +1182,15 @@ public partial class MainWindow : Window
         HideReviewOverlay();
         showingServerSettings = true;
         usingServerUi = false;
-        WorkspaceView.Source = new Uri($"https://{UiHostName}/server-settings.html");
+        WorkspaceView.Source = new Uri($"https://{localUiHostName}/server-settings.html");
     }
 
-    private async Task PublishClientVersionAsync()
+    private async Task PublishClientVersionAsync(string eventName = PlmHttpContract.LegacyClientVersionEvent)
     {
         if (WorkspaceView.CoreWebView2 == null) return;
         var version = LoadedDesktopVersion;
         var detail = new { version };
-        var script = $"window.dispatchEvent(new CustomEvent('pdm-client-version', {{ detail: {Serialize(detail)} }}));";
+        var script = $"window.dispatchEvent(new CustomEvent('{eventName}', {{ detail: {Serialize(detail)} }}));";
         try { await WorkspaceView.CoreWebView2.ExecuteScriptAsync(script); }
         catch (InvalidOperationException) { }
     }
@@ -1655,7 +1679,7 @@ public partial class MainWindow : Window
             metadataMs = elapsed.ElapsedMilliseconds;
             var stageStarted = elapsed.ElapsedMilliseconds;
             if (string.IsNullOrWhiteSpace(fileName)) fileName = "document.bin";
-            var cacheDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPTON", "PDM", "Preview", documentId.ToString("N"), version.Id.ToString("N"));
+            var cacheDirectory = Path.Combine(PlmClientDataPaths.PreviewCacheRoot, documentId.ToString("N"), version.Id.ToString("N"));
             Directory.CreateDirectory(cacheDirectory);
             var cachedFile = Path.Combine(cacheDirectory, fileName);
             var markupPath = Path.Combine(cacheDirectory, "review.markup");

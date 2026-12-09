@@ -26,6 +26,9 @@ public static class DrawingModelRelations
 
     public static bool HasCompleteModelIndex(DocumentReferenceNode drawing) => drawing.Kind == DocumentKind.Drawing
         && !drawing.StructureIndexPending && !drawing.ReferenceTypeUnverified
+        // A legacy root-only snapshot stores no reference inventory. A verified
+        // native inventory can positively establish that the drawing has no models.
+        && (drawing.Children.Count > 0 || drawing.UsesNativeFileInventory)
         && !drawing.Children.Any(node => node.ReferenceTypeUnverified || IsDirectModel(node)
             && (!node.DocumentId.HasValue || node.Status is ReferenceNodeStatus.Missing or ReferenceNodeStatus.Virtual));
 }

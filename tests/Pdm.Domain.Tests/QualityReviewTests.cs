@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
@@ -135,6 +137,56 @@ public sealed class QualityReviewTests
             var cycle = Assert.Single(reopened.PreviousCycles);
             Assert.Equal("已关闭", cycle.State); Assert.Equal(2, cycle.Observations.Count); Assert.NotNull(cycle.ClosedAt);
             Assert.Equal(Fixture.Reviewer, cycle.VerifiedBy);
+        }
+        finally { TenantContext.Clear(); }
+    }
+
+    [Fact]
+    public async Task ImprovementOwnersStayCompatibleAndFollowCompanyAndVerificationRules()
+    {
+        var f = await Fixture.Create(); f.Act();
+        try
+        {
+            var permissions = QualityReviewPermissions.Definitions().Select(p => p.Code).Append(AuthorizationActions.BusinessNotifications).ToArray();
+            await f.Grant(Fixture.Actor, permissions);
+            await f.Grant(Fixture.Reviewer, permissions);
+            var otherCompany = (await f.Repository.GetOrganizationDirectoryAsync(default)).Organizations.First(o => o.Id != f.Company).Id;
+            const string foreign = "quality-foreign-owner";
+            await f.Repository.CreateUserAsync(new(Guid.NewGuid(), foreign, "其他公司负责人", "unused", UserRole.Engineer, true, RoleCode: "quality-test", CompanyId: otherCompany), default);
+
+            var theme = Guid.NewGuid();
+            var id = Guid.NewGuid();
+            var catalog = await f.Service.SaveThemeAsync(theme, new(0, "多人改善", "", true), Fixture.Actor, UserRole.Engineer, default);
+            var input = new SaveQualityImprovement(catalog.RowVersion, theme, "改善装配防护", Fixture.Actor, "缺少保护", "减少装配损伤", f.Today, 1, 1, 0,
+                [new(Guid.NewGuid(), "增加装配保护", Fixture.Actor, f.Today, false, "")]);
+            Task<QualityReviewCatalog> Save(SaveQualityImprovement definition) =>
+                f.Service.SaveImprovementAsync(id, definition, Fixture.Actor, UserRole.Engineer, default);
+            await Assert.ThrowsAsync<PdmRuleException>(() => Save(input with { Owners = [] }));
+            await Assert.ThrowsAsync<PdmRuleException>(() => Save(input with { Owners = [Fixture.Actor, foreign] }));
+            Assert.Equal(catalog.RowVersion, (await f.Store.ReadAsync(f.Company, default)).RowVersion);
+
+            catalog = await Save(input);
+            var item = Assert.Single(catalog.Improvements);
+            var legacy = JsonSerializer.SerializeToNode(item)!.AsObject();
+            legacy.Remove(nameof(QualityImprovement.Owners));
+            Assert.Equal([Fixture.Actor], legacy.Deserialize<QualityImprovement>()!.Owners);
+
+            catalog = await Save(input with { ExpectedRowVersion = catalog.RowVersion,
+                Owners = [Fixture.Actor, " " + Fixture.Reviewer.ToUpperInvariant(), Fixture.Reviewer] });
+            item = Assert.Single(catalog.Improvements);
+            Assert.Equal(Fixture.Actor, item.Owner);
+            Assert.Equal([Fixture.Actor, Fixture.Reviewer], item.Owners);
+            Assert.Equal(item.Owners, JsonSerializer.Deserialize<QualityImprovement>(JsonSerializer.Serialize(item))!.Owners);
+            Assert.Equal(Fixture.Actor, Assert.Single(item.Actions).Owner);
+            Assert.Throws<PdmRuleException>(() => QualityReviewRules.RequireIndependentVerifier(item, Fixture.Reviewer));
+            QualityReviewRules.RequireIndependentVerifier(item, "independent-reviewer");
+            var reminders = await f.Repository.ListUnreadUserNotificationsAsync(Fixture.Reviewer, default);
+            Assert.Single(reminders, n => n.SourceKey.EndsWith(":improvement:" + id.ToString("N"), StringComparison.Ordinal));
+
+            catalog = await f.Transition(id, catalog, "approve");
+            await Assert.ThrowsAsync<PdmRuleException>(() => Save(input with { ExpectedRowVersion = catalog.RowVersion, Owners = [Fixture.Actor] }));
+            catalog = await Save(input with { ExpectedRowVersion = catalog.RowVersion });
+            Assert.Equal([Fixture.Actor, Fixture.Reviewer], Assert.Single(catalog.Improvements).Owners);
         }
         finally { TenantContext.Clear(); }
     }
@@ -356,6 +408,78 @@ public sealed class QualityReviewTests
     }
 
     [Fact]
+    public async Task ProjectExperienceAdoptionCreatesOneLinkedItemPerExperienceAndRetainsApprovalBoundaries()
+    {
+        var f = await Fixture.Create(); f.Act();
+        try
+        {
+            var theme = new QualityTheme(Guid.NewGuid(), "装配防错", "", true);
+            var now = f.Clock.GetUtcNow();
+            var improvement = new QualityImprovement(Guid.NewGuid(), theme.Id, "改善", "已关闭", Fixture.Actor,
+                "原因", "目标", f.Today, 1, 1, 0, [],
+                [new(f.Project.Id, f.Today, f.Today, true, "已验证", Fixture.Reviewer, now)],
+                now, Fixture.Actor, now, [], Fixture.Reviewer, now);
+            var experiences = Enumerable.Range(1, 3).Select(n => new QualityExperience(Guid.NewGuid(), improvement.Id,
+                $"防错经验{n}", "检查定位销", "设备装配", Fixture.Actor, now, n)).ToArray();
+            Assert.True(await f.Store.SaveAsync(Empty() with { CompanyId = f.Company, Themes = [theme],
+                Improvements = [improvement], Experiences = experiences }, 0, default));
+
+            var input = new AddProjectExperienceAdoptions(1, [experiences[0].Id, experiences[1].Id, experiences[1].Id], Fixture.Reviewer, f.Today);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.AddProjectExperienceAdoptionsAsync(f.Project.Id, input, Fixture.Actor, UserRole.Engineer, default));
+            await f.Grant(Fixture.Actor, QualityReviewPermissions.Experience, QualityReviewPermissions.SummaryView,
+                ProjectCenterPermissions.Write, PermissionCodes.ValidationPlanEdit);
+            await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.AddProjectExperienceAdoptionsAsync(f.Project.Id, input, Fixture.Actor, UserRole.Engineer, default));
+            await f.Grant(Fixture.Reviewer, QualityReviewPermissions.AdoptionConfirm);
+
+            var candidates = await f.Service.ProjectExperienceCandidatesAsync(f.Project.Id, Fixture.Actor, UserRole.Engineer, default);
+            Assert.Equal(3, candidates.Experiences.Count);
+            Assert.All(candidates.Experiences, candidate =>
+            {
+                Assert.Equal(theme.Name, candidate.Category);
+                Assert.Contains(f.Project.Code, candidate.SourceProjects);
+            });
+            var result = await f.Service.AddProjectExperienceAdoptionsAsync(f.Project.Id, input, Fixture.Actor, UserRole.Engineer, default);
+            Assert.Equal(new ProjectExperienceAdoptionResult(2, 1), result);
+            Assert.Equal(result, await f.Service.AddProjectExperienceAdoptionsAsync(f.Project.Id, input, Fixture.Actor, UserRole.Engineer, default));
+            var draft = (await f.Plans.FindPlanAsync(f.Project.Id, default))!;
+            Assert.Equal(ProjectValidationPlanState.Draft, draft.State);
+            Assert.Equal(2, draft.Items.Count);
+            var savedCatalog = await f.Store.ReadAsync(f.Company, default);
+            Assert.All(savedCatalog.Adoptions, adoption =>
+                Assert.Single(draft.Items, item => item.SourceAdoptionId == adoption.Id && item.ResponsiblePerson == "独立验证人"));
+            Assert.Single((await f.Service.ProjectExperienceCandidatesAsync(f.Project.Id, Fixture.Actor, UserRole.Engineer, default)).Experiences);
+
+            var validation = new ValidationPlanService(f.Plans, f.Repository, null!, null!, null!, f.Clock);
+            var updated = await validation.SavePlanAsync(f.Project.Id, new(null, null, draft.Items.Select(item =>
+                new SaveProjectValidationPlanItemCommand(null, item.ValidationContent, item.InformationSource, f.Today,
+                    "待验证", null, item.ResponsiblePerson, null, item.SortOrder, Id: item.Id)).ToArray(), draft.RowVersion),
+                Fixture.Actor, UserRole.Engineer, default);
+            Assert.Equal(draft.Items.Select(item => item.SourceAdoptionId), updated.Items.Select(item => item.SourceAdoptionId));
+
+            var task = new ValidationPlanApprovalTask(Guid.NewGuid(), draft.Id, 1, ApprovalStage.ProcessReview, "验证计划审批",
+                Fixture.Actor, null, null, null, now, null);
+            await f.Plans.SubmitAsync(draft.Id, updated.RowVersion, "test", 1, [task], Fixture.Actor, now, default);
+            var remaining = input with { ExpectedRowVersion = savedCatalog.RowVersion, ExperienceIds = [experiences[2].Id] };
+            await Assert.ThrowsAsync<PdmConflictException>(() => f.Service.AddProjectExperienceAdoptionsAsync(f.Project.Id, remaining, Fixture.Actor, UserRole.Engineer, default));
+            Assert.Equal(savedCatalog.RowVersion, (await f.Store.ReadAsync(f.Company, default)).RowVersion);
+            var effective = await f.Plans.DecideAsync(task.Id, Fixture.Actor, ApprovalDecision.Approved, null, now, default);
+            var revised = await f.Service.AddProjectExperienceAdoptionsAsync(f.Project.Id, remaining, Fixture.Actor, UserRole.Engineer, default);
+
+            Assert.Equal(2, revised.PlanRevision);
+            Assert.Equal(effective, await f.Plans.FindPlanByIdAsync(effective.Id, default));
+            var latest = (await f.Plans.FindPlanAsync(f.Project.Id, default))!;
+            Assert.Equal(ProjectValidationPlanState.Draft, latest.State);
+            Assert.Equal(3, latest.Items.Select(item => item.SourceAdoptionId).Distinct().Count());
+
+            await f.Grant(Fixture.Actor, QualityReviewPermissions.SummaryView);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ProjectExperienceCandidatesAsync(f.Project.Id, Fixture.Actor, UserRole.Engineer, default));
+            f.Act(company: Guid.NewGuid());
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.AddProjectExperienceAdoptionsAsync(f.Project.Id, remaining, Fixture.Actor, UserRole.Engineer, default));
+        }
+        finally { TenantContext.Clear(); }
+    }
+
+    [Fact]
     public async Task ExperienceAdoptionPreservesEvidenceAndNotificationRequiresCompanyAndCurrentPermission()
     {
         var f = await Fixture.Create(); f.Act();
@@ -404,12 +528,17 @@ public sealed class QualityReviewTests
         public TestClock Clock { get; } = new();
         public InMemoryPdmRepository Repository { get; }
         public InMemoryProjectOplRepository Issues { get; } = new();
-        public InMemoryQualityReviewStore Store { get; } = new();
+        public InMemoryValidationPlanRepository Plans { get; } = new();
+        public InMemoryQualityReviewStore Store { get; }
         public Project Project { get; private set; } = null!;
         public Guid Company => Project.OrganizationId!.Value;
         public DateOnly Today => DateOnly.FromDateTime(Clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8)).Date);
-        public QualityReviewService Service => new(Repository, Issues, Store, Clock);
-        private Fixture() => Repository = new(Clock);
+        public QualityReviewService Service => new(Repository, Issues, Store, Clock, Plans);
+        private Fixture()
+        {
+            Repository = new(Clock);
+            Store = new(Plans);
+        }
         public static async Task<Fixture> Create()
         {
             var f = new Fixture(); f.Project = await f.NewProject();

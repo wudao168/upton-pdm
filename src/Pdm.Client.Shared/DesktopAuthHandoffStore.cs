@@ -4,16 +4,15 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.ClientShared;
 
 public static class DesktopAuthHandoffStore
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(2);
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("UPLM.Desktop.AuthHandoff.v1");
-    private static readonly string DirectoryPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "UPTON PDM",
-        "auth-handoff");
+    private static readonly string DirectoryPath = PlmClientDataPaths.GetPath("auth-handoff");
 
     public static string Create(string sessionJson)
     {

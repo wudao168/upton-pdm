@@ -30,8 +30,7 @@ internal static class PdmDocumentIdentityStore
     private const uint FileShareDelete = 0x00000004;
     private const uint CreateAlways = 2;
     private const uint OpenExisting = 3;
-    private static string bindingDirectory = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPTON PDM", "document-bindings");
+    private static string bindingDirectory = PlmClientDataPaths.GetPath("document-bindings");
     private static Func<string> workspaceRootResolver = WorkspaceSettingsStore.GetWorkspaceRoot;
     internal static string CurrentWorkspaceRoot => workspaceRootResolver();
     private static bool isolatedReadScope;

@@ -282,8 +282,8 @@ describe('ProjectManager', () => {
     expect(cells[4].text()).toBe('70000001')
     expect(cells[5].text()).toBe('测试客户')
     expect(cells[6].text()).toBe('自动化事业部')
-    expect(cells[7].text()).toBe('project-manager、project-manager-2')
-    expect(cells[8].text()).toBe('design-lead')
+    expect(cells[7].text()).toBe('姓名待补充、姓名待补充')
+    expect(cells[8].text()).toBe('姓名待补充')
     expect(cells[10].text()).toBe('2026-08-13')
   })
 

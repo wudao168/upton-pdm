@@ -5,71 +5,161 @@ export interface RelationOption {
   label: string
   description: string
   summary?: string
+  disabled?: boolean
 }
 
 interface RelationGroup {
   title: string
   options: RelationOption[]
-  advanced?: RelationOption[]
-  secondary?: boolean
+}
+
+export const authorizationProjectRelationModes = [
+  { key: 'unrestricted', label: '不限项目分工', description: '仅在角色已获授权的公司和项目范围内生效。' },
+  { key: 'restricted', label: '按项目分工限制', description: '至少选择一项适用条件，满足任一项即可匹配。' },
+] as const
+
+export type ProjectRelationMode = typeof authorizationProjectRelationModes[number]['key']
+
+export const authorizationRoleProjectScopes = [
+  { key: 'role-project.main-and-children', label: '负责的主项目及其子项目', description: '本人在主项目承担该角色对应分工时，权限覆盖该主项目及其子项目。' },
+  { key: 'role-project.direct', label: '仅直接分工的项目', description: '只覆盖本人实际被分配的项目。主项目的分工不自动覆盖子项目。' },
+] as const
+
+export const isRoleProjectScope = (key: string) => authorizationRoleProjectScopes.some(scope => scope.key === key)
+
+function equivalentRoleScope(key: string, positions: readonly string[]) {
+  if (positions.length !== 1) return key
+  if (key === 'MainManager' && positions[0] === 'project-manager') return authorizationRoleProjectScopes[0].key
+  if ((key === 'sales-contact' && positions[0] === 'sales') || (key === 'presales-contact' && positions[0] === 'presales'))
+    return authorizationRoleProjectScopes[0].key
+  if ((key === 'current-designer' && positions[0] === 'designer')
+    || (key === 'current-hardware' && positions[0] === 'phase:ElectricalHardware'))
+    return authorizationRoleProjectScopes[1].key
+  return key
+}
+
+export function presentedRoleScopes(scopes: readonly string[], positions: readonly string[]) {
+  return [...new Set(scopes.map(key => equivalentRoleScope(key, positions)))]
+}
+
+export function resolveRoleScopeSelection(selection: readonly string[], previous: readonly string[], positions: readonly string[]) {
+  return selection.flatMap(option => {
+    const existing = previous.filter(key => equivalentRoleScope(key, positions) === option)
+    return existing.length ? existing : [option]
+  })
+}
+
+interface RelationDraft {
+  scopes: string[]
+  mode: ProjectRelationMode
+  restrictedScopes: string[]
+}
+
+export function createRelationDraft(scopes: readonly string[]): RelationDraft {
+  return {
+    scopes: [...scopes],
+    mode: scopes.includes('company') ? 'unrestricted' : 'restricted',
+    restrictedScopes: scopes.filter(key => key !== 'company' && !isNamedCompanyScope(key)),
+  }
+}
+
+export function applyProjectRelationMode(draft: RelationDraft, mode: ProjectRelationMode) {
+  if (draft.mode === mode) return
+  if (draft.mode === 'restricted') draft.restrictedScopes = [...draft.scopes]
+  draft.mode = mode
+  draft.scopes = mode === 'unrestricted' ? ['company'] : [...draft.restrictedScopes]
+}
+
+const managedProjectScopes = ['MainManager', 'ChildManager']
+const managedProjects: RelationOption = {
+  key: 'managed-main-or-child-projects',
+  label: '负责的主项目或子项目',
+  description: '本人是主项目的项目经理或协同项目经理时，适用于该主项目及其子项目。本人仅负责子项目时，适用于本人负责的子项目。',
+  summary: '项目经理（负责的主项目或子项目）',
+}
+
+export function relationOptionSelection(scopes: readonly string[]) {
+  if (!managedProjectScopes.every(scope => scopes.includes(scope))) return [...scopes]
+  return [...new Set(scopes.map(scope => managedProjectScopes.includes(scope) ? managedProjects.key : scope))]
+}
+
+export function scopesForRelationOptions(options: readonly string[]) {
+  return [...new Set(options.flatMap(key => key === managedProjects.key ? managedProjectScopes : [key]))]
 }
 
 const groups: RelationGroup[] = [
-  { title: '授权范围', options: [
-    { key: 'company', label: '授权范围内的所有项目', description: '在角色获授权的范围内，无需项目分工即可匹配。' },
-  ] },
-  { title: '项目经理', options: [
-    { key: 'MainManager', label: '本人负责的主项目及其子项目', description: '本人是主项目的项目经理或协同项目经理时，适用于该主项目及其子项目。', summary: '项目经理（主项目及子项目）' },
-    { key: 'ChildManager', label: '仅本人负责的子项目', description: '本人是该子项目的项目经理或协同项目经理时，只适用于该子项目。', summary: '项目经理（仅负责的子项目）' },
-  ], advanced: [
-    { key: 'project-manager', label: '仅当前项目，含协同项目经理', description: '只看当前打开的主项目或子项目的「项目经理」和「协同项目经理」。', summary: '项目经理（仅当前项目，含协同项目经理）' },
-    { key: 'primary-project-manager', label: '仅当前项目，不含协同项目经理', description: '只看当前打开的主项目或子项目的「项目经理」。', summary: '项目经理（仅当前项目，不含协同项目经理）' },
-    { key: 'root-primary-manager', label: '主项目及子项目，不含协同项目经理', description: '只看所属主项目的「项目经理」，适用于该主项目及其子项目。', summary: '项目经理（主项目及子项目，不含协同项目经理）' },
-  ] },
   { title: '主设计', options: [
     { key: 'MainDesigner', label: '本人负责的项目', description: '本人是主项目的主设计时，适用于主项目及其子项目。本人是子项目的主设计时，只适用于该子项目。', summary: '主设计（负责的项目）' },
-  ], advanced: [
-    { key: 'project-lead', label: '仅当前项目', description: '只看当前打开的主项目或子项目的「主设计」。', summary: '主设计（仅当前项目）' },
-    { key: 'root-design-lead', label: '仅主项目', description: '只在操作主项目时检查该主项目的「主设计」。', summary: '主设计（仅主项目）' },
   ] },
   { title: '设计与电气', options: [
-    { key: 'Engineer', label: '设计人员、电气工程师或硬件工程师', description: '匹配当前项目的这三类人员。主项目的电气工程师和硬件工程师也适用于子项目。' },
-  ], advanced: [
     { key: 'current-designer', label: '仅本项目设计人员', description: '只看正在操作的项目的设计人员名单。' },
     { key: 'current-hardware', label: '仅本项目硬件工程师', description: '只看当前打开项目的「硬件工程师」。' },
     { key: 'project-designer', label: '本项目的主设计或设计人员', description: '匹配正在操作的项目中这两类分工。' },
   ] },
-  { title: '事业部范围', secondary: true, options: [
+  { title: '事业部范围', options: [
     { key: 'division-manager', label: '我管理的事业部项目', description: '项目由本人管理的事业部或其下级单位执行。' },
     { key: 'division-member', label: '我所在的事业部项目', description: '本人是项目执行单位或其下级单位的成员。' },
   ] },
-  { title: '销售与售前', secondary: true, options: [
+  { title: '销售与售前', options: [
     { key: 'sales-contact', label: '销售经理', description: '以所属主项目的「销售经理」为准。' },
     { key: 'presales-contact', label: '售前工程师', description: '以所属主项目的「售前工程师」为准。' },
   ] },
-  { title: '文件目录', secondary: true, options: [
+  { title: '文件目录', options: [
     { key: 'commercial-folder', label: '仅售前资料或客户资料目录', description: '只在操作项目的售前资料或客户资料目录时匹配。' },
     { key: 'release-folder', label: '仅发布资料目录', description: '只在操作项目的发布资料目录时匹配。' },
   ] },
-  { title: '历史规则', secondary: true, options: [
-    { key: 'Other', label: '未分配项目岗位的人员', description: '本人在当前项目和主项目均不是项目经理、协同项目经理、主设计、设计人员、电气工程师或硬件工程师，也未匹配已启用的自定义岗位。' },
-  ] },
 ]
-const labels = new Map(groups.flatMap(group => [...group.options, ...(group.advanced ?? [])])
+const existingOnly: RelationOption[] = [
+  { key: 'MainManager', label: '项目经理（负责的主项目及其子项目）', description: '根据所属主项目的项目经理和协同项目经理匹配。' },
+  { key: 'ChildManager', label: '项目经理（仅负责的子项目）', description: '根据当前子项目的项目经理和协同项目经理匹配。' },
+  { key: 'project-manager', label: '项目经理（仅当前项目，含协同）', description: '' },
+  { key: 'primary-project-manager', label: '项目经理（仅当前项目，不含协同）', description: '' },
+  { key: 'root-primary-manager', label: '项目经理（负责的主项目及其子项目，不含协同）', description: '' },
+  { key: 'project-lead', label: '主设计（仅当前项目）', description: '' },
+  { key: 'root-design-lead', label: '主设计（仅主项目）', description: '' },
+  { key: 'Engineer', label: '设计人员、电气工程师或硬件工程师', description: '匹配当前项目的这三类人员，并包含所属主项目的电气和硬件分工。' },
+  { key: 'Other', label: '未分配项目岗位的人员', description: '' },
+]
+const labels = new Map([...groups.flatMap(group => group.options), ...existingOnly, managedProjects]
   .map(option => [option.key, option.summary ?? option.label] as const))
+const roleSpecificLegacyScopes = new Set(['MainDesigner', 'current-designer', 'current-hardware', 'project-designer',
+  'sales-contact', 'presales-contact', managedProjects.key])
 const folderPermissions = new Set(['folder.view', 'folder.download', 'folder.upload', 'folder.edit', 'folder.manage'])
+const companyDivisionManagerScope = 'company-division-manager'
+const applicationBudgetPermissions = new Set(['project.application.budget.view', 'project.application.budget.edit'])
+export const isNamedCompanyScope = (key: string) => key.startsWith('company:')
 
 export function authorizationRelationLabel(key: string, permissionScope: string | undefined, available: Record<string, string>) {
-  if (key === 'company' && permissionScope !== 'project') return '授权公司内'
-  return labels.get(key) ?? available[key] ?? key
+  if (key === 'company') return permissionScope === 'project' ? authorizationProjectRelationModes[0].label : '授权公司内'
+  return authorizationRoleProjectScopes.find(scope => scope.key === key)?.label ?? labels.get(key) ?? available[key] ?? key
 }
 
 export function authorizationRelationGroups(permission: { code: string; scope?: string }, available: Record<string, string>,
-  positions: ProjectPositionDefinition[], saved: string[]): RelationGroup[] {
+  positions: ProjectPositionDefinition[], saved: string[], editableCompanyScope?: string | null,
+  rolePositions?: readonly string[]): RelationGroup[] {
   if (permission.scope !== 'project') {
-    return [{ title: '授权范围', options: available.company ? [
+    const options = available.company ? [
       { key: 'company', label: '授权公司内', description: '在已授予该角色的公司范围内适用。' },
-    ] : [] }]
+    ] : []
+    if (applicationBudgetPermissions.has(permission.code) && available[companyDivisionManagerScope]) {
+      options.push({
+        key: companyDivisionManagerScope, label: available[companyDivisionManagerScope],
+        description: '本人是当前公司有效事业部的负责人或协同负责人时适用。',
+      })
+    }
+    return [{ title: '授权范围', options }]
+  }
+
+  if (saved.some(isNamedCompanyScope)) {
+    const options: RelationOption[] = saved.filter(isNamedCompanyScope).map(key => ({
+      key, label: available[key] ?? '指定公司', description: '按项目实际归属的公司匹配。', disabled: key !== editableCompanyScope,
+    }))
+    if (available.company && saved.length === 1 && saved[0] === editableCompanyScope) {
+      options.push({
+        ...authorizationProjectRelationModes[0], key: 'company',
+      })
+    }
+    return [{ title: '已保存的指定公司范围', options }]
   }
 
   const hasFolder = folderPermissions.has(permission.code)
@@ -82,15 +172,15 @@ export function authorizationRelationGroups(permission: { code: string; scope?: 
         ? options.filter(option => saved.includes(option.key))
           .map(option => ({ ...option, description: '此操作不涉及文件目录，保留显示以便核对已有配置。' }))
         : options,
-      advanced: availableOptions(group.advanced ?? []),
     }
-  }).filter(group => group.options.length > 0 || group.advanced.length > 0)
+  }).filter(group => group.options.length > 0)
+  if (managedProjectScopes.every(scope => Object.hasOwn(available, scope))) {
+    result.unshift({ title: '项目经理', options: [managedProjects] })
+  }
   const custom = positions.filter(position => !position.isSystem && Object.hasOwn(available, position.key))
-  const extra: RelationGroup[] = []
   if (custom.length) {
-    extra.push({
+    result.push({
       title: '自定义项目岗位',
-      secondary: true,
       options: custom.map(position => ({
         key: position.key,
         label: position.name + (position.isActive ? '' : '（已停用）'),
@@ -100,11 +190,29 @@ export function authorizationRelationGroups(permission: { code: string; scope?: 
       })),
     })
   }
-  const known = new Set([...labels.keys(), ...custom.map(position => position.key)])
-  const additional = Object.entries(available).filter(([key]) => !known.has(key))
+  const known = new Set(['company', companyDivisionManagerScope, ...labels.keys(), ...authorizationRoleProjectScopes.map(scope => scope.key),
+    ...custom.map(position => position.key)])
+  const additional = Object.entries(available).filter(([key]) => !known.has(key) && !isNamedCompanyScope(key))
   if (additional.length) {
-    extra.push({ title: '其他关系', secondary: true,
+    result.push({ title: '其他关系',
       options: additional.map(([key, label]) => ({ key, label, description: '' })) })
   }
-  return [...result, ...extra]
+  const savedOptions = relationOptionSelection(rolePositions ? presentedRoleScopes(saved, rolePositions) : saved)
+  const savedExisting = existingOnly.filter(option => savedOptions.includes(option.key))
+  if (savedExisting.length) result.push({ title: '已保存的旧条件', options: savedExisting })
+  if (!rolePositions) return result
+
+  const legacy = result.flatMap(group => group.options.filter(option => roleSpecificLegacyScopes.has(option.key)
+    && equivalentRoleScope(option.key, rolePositions) === option.key && savedOptions.includes(option.key)))
+  const advanced = result.map(group => ({
+    ...group,
+    options: group.options.filter(option => equivalentRoleScope(option.key, rolePositions) === option.key
+      && !roleSpecificLegacyScopes.has(option.key)),
+  })).filter(group => group.options.length > 0)
+  if (legacy.length) {
+    const group = advanced.find(item => item.title === '已保存的旧条件')
+    if (group) group.options.push(...legacy)
+    else advanced.push({ title: '已保存的旧条件', options: legacy })
+  }
+  return advanced
 }

@@ -200,7 +200,7 @@ describe('BomHierarchyOverview', () => {
     wrapper.unmount()
   })
 
-  it('expands all children by default and remembers manual collapse on refresh', async () => {
+  it('collapses all category rows while retaining master rows and the individual collapse state through refresh', async () => {
     const root = project({ id: 'root', code: 'ROOT', name: '主项目' })
     const child = project({ id: 'child', code: 'CHILD', name: '子项目', parentProjectId: 'root', rootProjectId: 'root' })
     const grandchild = project({ id: 'grandchild', code: 'GRANDCHILD', name: '下级项目', parentProjectId: 'child', rootProjectId: 'root' })
@@ -216,10 +216,24 @@ describe('BomHierarchyOverview', () => {
     await wrapper.get('[aria-label="折叠CHILD的三类BOM"]').trigger('click')
     expect(wrapper.findAll('tbody tr')).toHaveLength(9)
     expect(wrapper.get('[aria-label="展开CHILD的三类BOM"]').attributes('aria-expanded')).toBe('false')
+    const toolbarToggle = wrapper.get('[aria-label="折叠全部三类BOM"]')
+    expect(toolbarToggle.element.nextElementSibling?.getAttribute('aria-label')).toBe('刷新多级BOM')
+    expect(toolbarToggle.attributes('aria-expanded')).toBe('true')
+    await toolbarToggle.trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(3)
+    expect(wrapper.findAll('.is-master-row')).toHaveLength(3)
+    expect(wrapper.get('[aria-label="展开全部三类BOM"]').attributes('aria-expanded')).toBe('false')
+    expect(api.readBomHierarchyOverview).toHaveBeenCalledTimes(1)
     await wrapper.get('[aria-label="刷新多级BOM"]').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('tbody tr')).toHaveLength(9)
+    expect(wrapper.findAll('tbody tr')).toHaveLength(3)
     expect(wrapper.text()).toContain('待BOM发布后自动生成并同步 9 个BOM料号')
+    await wrapper.get('[aria-label="展开全部三类BOM"]').trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(9)
+    expect(wrapper.get('[aria-label="展开CHILD的三类BOM"]').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[aria-label="进入ROOT的标准件BOM"]').exists()).toBe(true)
+    expect(wrapper.find('[aria-label="进入GRANDCHILD的电气件BOM"]').exists()).toBe(true)
+    expect(api.readBomHierarchyOverview).toHaveBeenCalledTimes(2)
     await wrapper.get('[aria-label="展开CHILD的三类BOM"]').trigger('click')
     expect(wrapper.findAll('tbody tr')).toHaveLength(12)
     expect(wrapper.findAll('.is-master-row')).toHaveLength(3)
@@ -382,7 +396,7 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.find('.bom-overview__header').exists()).toBe(false)
     expect(wrapper.find('input[type="search"]').exists()).toBe(false)
     expect(wrapper.findAll('.bom-overview__link')).toHaveLength(6)
-    expect(wrapper.findAll('button')).toHaveLength(8)
+    expect(wrapper.findAll('button')).toHaveLength(9)
     expect(wrapper.get('button[aria-label="刷新多级BOM"]').text()).toBe('刷新')
   })
 
@@ -456,7 +470,7 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.text()).toContain('自动流程')
     expect(wrapper.findAll('tbody tr')[0].text()).toContain('设备 0302')
     expect(wrapper.findAll('tbody tr')[1].text()).toContain('0201')
-    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['刷新'])
+    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['折叠', '刷新'])
   })
 
   it('excludes the main project category BOMs when child projects exist', async () => {
@@ -480,7 +494,7 @@ describe('BomHierarchyOverview', () => {
     const rootRows = wrapper.findAll('tbody tr').slice(0, 4)
     expect(rootRows[0].text()).toContain('待BOM发布')
     expect(rootRows.slice(1).every(row => row.text().includes('不生成'))).toBe(true)
-    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['刷新'])
+    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['折叠', '刷新'])
   })
 
   it('shows an unfinished automatic empty-BOM creation without requiring a second manual operation', async () => {

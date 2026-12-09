@@ -494,7 +494,7 @@ public sealed class ProjectPlanningService(
             UpdatedBy = actor,
             UpdatedAt = now
         }, command.ExpectedRowVersion, NewVersion(EffectivePlan(current), $"填报“{task.Name}”实际进度{command.CompletionPercent}%", actor, now), cancellationToken);
-        await AuditAsync(actor, "project-plan.progress", nameof(ProjectPlanTask), taskId, $"{project.Code}；{task.Name}；{command.CompletionPercent}%", cancellationToken);
+        await AuditAsync(actor, "project-plan.progress", nameof(ProjectPlanTask), taskId, $"{project.Code}；{task.Name}；{command.CompletionPercent}%", cancellationToken, projectId);
         return saved;
     }
 
@@ -544,7 +544,7 @@ public sealed class ProjectPlanningService(
             CurrentStage = EvaluateStage(tasks, current.ManualStage, current.Stages), ForecastFinish = ForecastFinish(tasks),
             ChangeDraftSource = source, UpdatedBy = actor, UpdatedAt = now }, current.RowVersion,
             NewVersion(EffectivePlan(current), $"BOM正式发布自动完成：{changed}", actor, now), cancellationToken);
-        await AuditAsync(actor, "project-plan.bom-release", nameof(ProjectPlan), saved.Id, $"BOM正式发布自动完成：{changed}", cancellationToken);
+        await AuditAsync(actor, "project-plan.bom-release", nameof(ProjectPlan), saved.Id, $"BOM正式发布自动完成：{changed}", cancellationToken, projectId);
     }
 
     public async Task<ProjectPlan> SetStageAsync(Guid projectId, SetProjectPlanStageCommand command, string actor, UserRole role, CancellationToken cancellationToken)
@@ -1366,8 +1366,9 @@ public sealed class ProjectPlanningService(
         return normalized;
     }
 
-    private Task AuditAsync(string actor, string action, string entityType, Guid id, string details, CancellationToken cancellationToken) =>
-        repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, action, entityType, id.ToString(), details), cancellationToken);
+    private Task AuditAsync(string actor, string action, string entityType, Guid id, string details, CancellationToken cancellationToken, Guid? projectScopeId = null) =>
+        repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, action, entityType, id.ToString(), details)
+        { ProjectScopeId = projectScopeId }, cancellationToken);
 }
 
 internal static class ProjectPlanningEnumerableExtensions

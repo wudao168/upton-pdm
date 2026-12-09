@@ -1,4 +1,5 @@
 /* 左侧主题色表示选中；右侧由业务状态独立显示，不随选中重复上色。 */
+:root { --pdm-project-list-row-height:49px; }
 :root body .wr-project-list { padding-inline: 0; }
 :root body .wr-project-list > .wr-project { position:relative; padding-inline:17px; }
 :root body .pdm-project-family__list { padding-inline:0; }
@@ -8,19 +9,70 @@
   :root body :is(.wr-project-list > .wr-project, .pdm-project-family__list > button) { border-radius:0 !important; }
   :root body .wr-project-list > .wr-project.selected,
   :root body .pdm-project-family__list > button.is-active { box-shadow:inset 5px 0 0 var(--pdm-theme-accent) !important; background:var(--pdm-selection-bg) !important; }
-  :root body .production-workbench__tree .production-workbench__project-packages { margin-inline:0 !important; padding-inline:5px 0 !important; border-left:0 !important; }
+  :root body .production-workbench__tree .production-workbench__project-packages { margin-inline:0 !important; border-left:0 !important; }
+  :root body .production-workbench__tree .production-workbench__project + .production-workbench__project-packages { padding-inline-start:5px !important; }
   :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package),
   :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package).is-release-attention {
     box-sizing:border-box; width:100% !important; max-width:100% !important; margin-inline:0 !important; padding-inline:17px !important;
     border:0 !important; border-radius:0 !important; box-shadow:none !important;
   }
-  :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package).selected {
+  :root body :is(.pdm-project-family__list > button, .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package)) {
+    min-height:var(--pdm-project-list-row-height) !important; height:auto !important; max-height:none !important;
+  }
+  :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package):not(.selected) { background:transparent !important; }
+  :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package):not(.selected):hover { background:var(--pdm-surface-muted) !important; }
+  :root[data-pdm-color-scheme] body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package).selected {
     box-shadow:inset 5px 0 0 var(--pdm-theme-accent) !important; background:var(--pdm-selection-bg) !important;
   }
   :root body .production-workbench__tree-actions > .production-workbench__all-categories {
     background:transparent !important; color:var(--pdm-text) !important; border-color:transparent !important;
   }
   :root body .production-workbench__tree-actions > .production-workbench__all-categories.selected { box-shadow:inset 0 -3px 0 var(--pdm-theme-accent) !important; }
+}
+:root body .production-drawings__projects { padding-inline: 0; gap: 2px; }
+:root body :is(.wr-project-list > .wr-project, .production-drawings__project-node > .production-drawings__project) {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--pdm-project-list-row-height);
+  height: auto;
+  align-content: center;
+  gap: 3px;
+  padding-block: 7px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+:root body .production-drawings__project-node > .production-drawings__project {
+  padding-inline: 17px;
+  border: 0;
+  background: transparent;
+}
+:root body .production-drawings__project-node > .production-drawings__project:hover {
+  background: var(--pdm-surface-muted);
+}
+:root body .production-drawings__project-node .production-drawings__project-title,
+:root body .production-drawings__project-node .production-drawings__project-meta {
+  font-size: inherit;
+  line-height: inherit;
+}
+:root body .production-drawings__project-title > strong { font-weight: 700; }
+:root body .production-drawings__project-title > .production-drawings__nav-arrow {
+  position: absolute;
+  inset-inline-start: 7px;
+  inset-block-start: 12px;
+  margin: 0;
+}
+@layer pdm-button-sizing {
+  :root body .production-drawings__project-node > .production-drawings__project {
+    min-height: var(--pdm-project-list-row-height) !important;
+    height: auto !important;
+    padding-inline: 17px !important;
+    border-radius: 0 !important;
+  }
+  :root body .production-drawings__project-node > .production-drawings__project.is-selected {
+    box-shadow: inset 5px 0 0 var(--pdm-theme-accent) !important;
+    background: var(--pdm-selection-bg) !important;
+  }
 }
 /* 异常橙条与绿色新发布提示共用全高5px位置，保持常亮。 */
 :root body :is(.wr-project-list > .wr-project, .pdm-project-family__list > button, .production-workbench__project, .production-workbench__package) > .pdm-release-attention-border {

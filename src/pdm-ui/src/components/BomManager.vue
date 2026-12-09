@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { previousReleaseBaseline } from '../frozenBomChanges'
 import ColumnSettingsList from './ColumnSettingsList.vue'
+import BomFieldIssueTooltip from './BomFieldIssueTooltip.vue'
 import { orderColumns, useColumnSettings } from '../columnSettings'
 import { buildBomConfigurationGroups, type ConfigurationRow } from '../bomConfigurationGroups'
 import { recoverRelationAllocations } from '../materialRelationDrafts'
 import { previewBomConfigurationQuantity, requestJson } from '../api'
-import type { BomConfigurationQuantityChange, BomQuantityDifference } from '../types'
+import type { BomConfigurationQuantityChange, BomPlannedOutsideRelease, BomQuantityDifference } from '../types'
 import SearchField from './SearchField.vue'
 import ObjectInspector from './ObjectInspector.vue'
 import MoreActions from './MoreActions.vue'
@@ -13,8 +14,8 @@ import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, download: projectDownload, export: projectExport } = useProjectCenterAccess()
 import { vQuantity } from '../quantityInput'
 import { bomRevisionLabel, packageRevisionLabel, drawingRevisionHint, classifyVersionAlignment, isWorkRevision } from '../drawingRevision'
-import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../tablePreferences'
-import { materialStockPlan } from '../materialStockPlans'
+import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../plmTablePreferences'
+import { materialStockPlan, materialStockTooltip } from '../materialStockPlans'
 import RawDrawerPanel from './RawDrawerPanel.vue'
 import PanelActions from './PanelActions.vue'
 
@@ -22,6 +23,7 @@ import { createClientUuid } from '../clientId'
 import { matchApprovedMaterials, listProductionDrawings, readProductionDrawingPreview, queryU9Material } from '../api'
 import PdfDrawingViewer from './PdfDrawingViewer.vue'
 import BomBrandEditor from './BomBrandEditor.vue'
+import { minimumWindowedRows, useTableRowWindow } from '../composables/useTableRowWindow'
 import BomFilesDialog from './BomFilesDialog.vue'
 import { bomFilesLabel } from '../bomFiles'
 import type { BomFileReference } from '../bomFiles'
@@ -40,7 +42,7 @@ import type { ComputedRef } from 'vue'
 import { applyForBomMaterialCodes, applyMaterialRelations, downloadDocumentPreviewFile, expandEngineeringKit, getMaterialRelationCompleteness, linkBomMaterial, linkBomMaterials, listCadPropertyWritebackVersions, listDocumentVersions, listDrawingReviewCandidates, listEngineeringKits, listMaterials, previewBomSourceReclassification, reclassifyBomItemsFromSource, resolveBomMaterialCodes, validateBomMaterialCodes, withdrawMaterialCodeApplication } from '../api'
 import type { CadPropertyWritebackVersion, DocumentVersionSummary } from '../types'
 import type { EngineeringKitExpansion } from '../types'
-import type { BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomItem, BomKind, BomSourceReclassificationPreview, BomValidationField, BomValidationRules, BomVersion, CreateReleasePackageInput, DocumentModelDrawingRelation, DocumentNode, DrawingReviewCandidate, DrawingReviewPackage, EngineeringKit, FormalSupplementPolicies, ManagedDocument, ManufacturingBomBaseline, MaterialCodeResolution, MaterialRelationCompleteness, MaterialRelationGroupCheck, PdmMaterial, ProjectSummary, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
+import type { BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomItem, BomKind, BomSourceReclassificationPreview, BomValidationField, BomValidationRules, BomVersion, CreateReleasePackageInput, DocumentModelDrawingRelation, DocumentNode, DrawingReviewCandidate, DrawingReviewPackage, EngineeringKit, FormalSupplementPolicies, ManagedDocument, ManufacturingBomBaseline, MaterialCodeResolution, MaterialRelationCompleteness, MaterialRelationGroupCheck, PdmMaterial, ProjectSummary, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
 import { u9UnitName, u9UnitOptions, requiresWholeQuantity } from '../u9Units'
 import BomHierarchyOverview from './BomHierarchyOverview.vue'
 import ReleaseCenter from './ReleaseCenter.vue'
@@ -76,7 +78,7 @@ const bomColumnDefinitions: BomColumnDefinition[] = [
   { key: 'drawingNumber', label: '物料编码' }, { key: 'name', label: '物料名称' }, { key: 'parentDrawingNumber', label: '上级物料编码' }, { key: 'specification', label: '型号' }, { key: 'revision', label: '发布版本' },
   { key: 'remark', label: '备注信息' }, { key: 'brand', label: '品牌' }, { key: 'material', label: '材质' }, { key: 'surfaceTreatment', label: '表面处理' }, { key: 'heatTreatment', label: '热处理' },
   { key: 'weight', label: '重量' }, { key: 'quantity', label: '数量' }, { key: 'quantityReference', label: '发布  总/源' }, { key: 'attachments', label: '图纸附件' }, { key: 'drawing', label: '图纸' },
-  { key: 'issue', label: '信息' }, { key: 'dataStatus', label: '资料状态' },
+  { key: 'issue', label: '状态' }, { key: 'dataStatus', label: '资料状态' },
 ]
 
 const props = withDefaults(defineProps<{
@@ -149,10 +151,6 @@ const props = withDefaults(defineProps<{
   releaseChangeReasonTypes: () => ['正式补充', '物料问题 / 交期不满足', '物料问题 / 物料下单晚', '物料问题 / 买错物料', '物料问题 / 物料漏买', '图纸问题 / 图纸漏下', '图纸问题 / 图纸错误', '设计问题 / 设计变更', '设计问题 / 设计错误', '客户原因 / 客户需求变更', '客户原因 / 客户信息输入错误', '客户原因 / 客户未及时确认', '客户原因 / 客户未及时提供产品', '其他'],
   formalSupplementPolicies: () => ({ standard: { maximumCount: 2, validDays: null }, electrical: { maximumCount: 2, validDays: null } }),
 })
-const structureIndexPending = computed(() => {
-  const pending = (node?: DocumentNode): boolean => Boolean(node && (node.structureIndexPending || node.children.some(pending)))
-  return pending(props.referenceRoot)
-})
 const emit = defineEmits<{
   releaseReviewDocuments: [releasePackageId: string, documentId?: string]
   releasePreviewAttention: [projectId: string, hasIssue: boolean]
@@ -192,9 +190,11 @@ const emit = defineEmits<{
 }>()
 const kind = ref<BomView>('Source')
 const supportsMaterialCodes = computed(() => kind.value === 'Standard' || kind.value === 'Electrical')
-const canManageCurrentRelease = computed(() => kind.value === 'Standard' || kind.value === 'NonStandard'
+const canManageCurrentRelease = computed(() => projectWritable.value && (kind.value === 'Standard' || kind.value === 'NonStandard'
   ? props.canManageMechanicalRelease
-  : props.canManageRelease)
+  : props.canManageRelease))
+const canManageReleaseAction = (action: ReleasePackageAction) => canManageCurrentRelease.value
+  && (props.project?.permissionSchemaVersion !== 2 || props.project.effectiveProjectPermissions?.includes(`release.${action}`) === true)
 const currentDrawingReviewCandidates = ref<DrawingReviewCandidate[]>([])
 let drawingReviewRequest = 0
 watch(() => props.drawingReviewCandidates, candidates => { currentDrawingReviewCandidates.value = [...candidates] }, { immediate: true })
@@ -298,6 +298,7 @@ const removalHistory = computed(() => kind.value === 'Standard' || kind.value ==
   ? bomRemovalHistory(kind.value, props.versions, props.releasePackages) : [])
 const removalHistoryByKey = computed(() => new Map(removalHistory.value.map(entry => [entry.key, entry])))
 const issueDetailRow = ref<EditableBomRow | null>(null)
+const fieldTooltip = ref<InstanceType<typeof BomFieldIssueTooltip> | null>(null)
 const rows = ref<EditableBomRow[]>([])
 const fileInput = ref<HTMLInputElement>()
 const inspection = ref<EditableBomRow>(), inspectionOpen = ref(false)
@@ -405,14 +406,18 @@ function applyInventoryRecommendation(original: InventoryBomRow, material: PdmMa
     ElMessage.warning('该BOM行已变化，请关闭库存推荐后重新扫描。')
     return
   }
+  const priorCodes = inventoryReplacementOriginalCodes(row)
+  const sourceCode = row.drawingNumber.trim()
   const values = { drawingNumber: material.materialCode, name: material.name, unit: material.unitCode,
     specification: material.specification ?? '', brand: material.brand ?? '', material: material.material ?? '',
     surfaceTreatment: material.surfaceTreatment ?? '', weight: material.weight == null ? '' : String(material.weight),
-    inventoryReplacementMaterialCode: material.materialCode }
+    inventoryReplacementMaterialCode: material.materialCode,
+    inventoryReplacementOriginalMaterialCode: (priorCodes.length === 1 ? priorCodes[0] : sourceCode) || undefined }
   const itemIds = operationItemIds(row)
   pendingInventoryReferences.set(original.key, { itemIds, sequence: row.sequence, material })
   markStagedEdits(row, Object.keys(values))
   Object.assign(row, values)
+  row.inventoryReplacementOriginalMaterialCodes = priorCodes.length > 1 ? priorCodes : undefined
   const key = rowSelectionKey(row)
   if (key) unconfirmedDuplicateDraftRows.delete(key)
   ElMessage.success(`已暂存 ${original.drawingNumber || original.name} → ${material.materialCode}，请点击“保存BOM”提交。`)
@@ -467,6 +472,8 @@ const autoLinkedDraftRows = new Set<string>()
 const unconfirmedDuplicateDraftRows = new Set<string>()
 const releaseDrawerOpen = ref(false)
 const selectedReleasePackageId = ref('')
+const releaseInitialBomItemIds = ref<string[]>()
+let releaseDrawerRequest = 0
 const reconciliationDrawerOpen = ref(false)
 const reconciliationPreviewLoading = ref(false)
 const reconciliationPreviewError = ref('')
@@ -588,8 +595,14 @@ async function requestMultiplierEdit() {
       type: 'warning', confirmButtonText: '确认修改', cancelButtonText: '取消', closeOnClickModal: false,
     })
     if (context === multiplierContext() && !props.pending && canOperateCurrentView.value && !hasStagedEdits.value) {
-      multiplierInput.value?.setCustomValidity('')
+      const input = multiplierInput.value
+      if (!input) return
+      const menu = input.closest('details')
+      if (menu) menu.open = true
+      input.setCustomValidity('')
       multiplierEditEnabled.value = true
+      await nextTick()
+      input.focus({ preventScroll: true })
     }
   } catch { /* 取消确认时保持只读，不修改倍率。 */ }
   finally { multiplierConfirmationPending.value = false }
@@ -635,10 +648,16 @@ const relationCheckByMainId = computed(() => new Map((relationCompleteness.value
   .map(main => [main.mainBomItemId, main] as const)))
 const relationMainRows = computed(() => {
   if (kind.value !== 'Standard' && kind.value !== 'Electrical') return []
-  const active = currentCategoryRows.value.filter(item => !!item.id && !item.pendingRemoval)
-  return (relationCompleteness.value?.mainMaterials ?? []).flatMap(check => {
-    const source = active.find(item => operationItemIds(item).includes(check.mainBomItemId)
-      || item.engineeringKitReferenceId === check.mainBomItemId)
+  const checks = relationCompleteness.value?.mainMaterials
+  if (!checks?.length) return []
+  const sources = new Map<string, EditableBomRow>()
+  for (const row of currentCategoryRows.value) {
+    if (!row.id || row.pendingRemoval) continue
+    for (const id of operationItemIds(row)) if (!sources.has(id)) sources.set(id, row)
+    if (row.engineeringKitReferenceId && !sources.has(row.engineeringKitReferenceId)) sources.set(row.engineeringKitReferenceId, row)
+  }
+  return checks.flatMap(check => {
+    const source = sources.get(check.mainBomItemId)
     return source ? [{ ...source, id: check.mainBomItemId, drawingNumber: check.mainMaterialCode,
       name: check.mainMaterialName, quantity: check.mainQuantity, sequence: check.bomSequence ?? source.sequence }] : []
   })
@@ -670,11 +689,21 @@ function toggleRelationBatchMain(mainId: string, checked: boolean) {
   selectedRelationBatchIds.value = [...new Set([...selectedRelationBatchIds.value, mainId])]
 }
 const rawSourceRows = computed(() => kind.value === 'Source'
-  ? sourceDataRows.value.filter(item => !assemblyScope.value
-    || item.sourceInstancePath?.startsWith(`roots/${assemblyScope.value.replaceAll('-', '').toLowerCase()}/`))
+  ? (assemblyScope.value ? sourceDataRows.value.filter(item =>
+    item.sourceInstancePath?.startsWith(`roots/${assemblyScope.value.replaceAll('-', '').toLowerCase()}/`)) : sourceDataRows.value)
   : (selectedVersion.value?.items.filter(item => !item.manuallyExcluded && !item.pendingClassification) ?? currentCategoryRows.value))
-const summaryRowCount = computed(() => aggregateSourceRows(rawSourceRows.value, kind.value !== 'Source').length)
-const sourceRows = computed(() => kind.value !== 'Source' || displayMode.value === 'Summary' ? aggregateSourceRows(rawSourceRows.value) : rawSourceRows.value)
+const activeSummaryRows = computed(() => {
+  if (kind.value !== 'Source' && !selectedVersion.value) {
+    if (kind.value === 'Standard') return standardSummaryRows.value
+    if (kind.value === 'NonStandard') return nonStandardSummaryRows.value
+    if (kind.value === 'Electrical') return electricalSummaryRows.value
+    if (kind.value === 'WearPart') return wearPartSummaryRows.value
+  }
+  return aggregateSourceRows(rawSourceRows.value)
+})
+const summaryRowCount = computed(() => kind.value !== 'Source' ? activeSummaryRows.value.length
+  : assemblyScope.value ? aggregateSourceRows(rawSourceRows.value, false).length : sourceDataTotalCount.value)
+const sourceRows = computed(() => kind.value !== 'Source' || displayMode.value === 'Summary' ? activeSummaryRows.value : rawSourceRows.value)
 const isSourceView = computed(() => kind.value === 'Source')
 const isOverviewView = computed(() => kind.value === 'Overview')
 const isWearPartView = computed(() => kind.value === 'WearPart')
@@ -821,12 +850,11 @@ const filterOptionRows = computed(() => comparisonFilter.value === 'Removed'
   ? removedScope.value === 'History' ? removalHistory.value.map(entry => entry.item) : comparison.value.removed : rows.value)
 const brandOptions = computed(() => distinctFilterOptions(filterOptionRows.value.map(item => item.brand)))
 const materialOptions = computed(() => distinctFilterOptions(filterOptionRows.value.map(item => item.material)))
+const normalizedBomSearch = computed(() => searchQuery.value.trim().toLocaleLowerCase())
 function rowMatchesSearchFilters(row: EditableBomRow) {
-  const query = searchQuery.value.trim().toLocaleLowerCase()
-  const effectiveKind = rowKind(row) ?? 'Unclassified'
-  const searchable = [row.name, row.drawingNumber, row.specification, row.sourceInstancePath].join(' ').toLocaleLowerCase()
-  if (query && !searchable.includes(query)) return false
-  if (kindFilter.value !== 'All' && effectiveKind !== kindFilter.value) return false
+  const query = normalizedBomSearch.value
+  if (query && ![row.name, row.drawingNumber, row.specification, row.sourceInstancePath].join(' ').toLocaleLowerCase().includes(query)) return false
+  if (kindFilter.value !== 'All' && (rowKind(row) ?? 'Unclassified') !== kindFilter.value) return false
   if (brandFilter.value && row.brand?.trim() !== brandFilter.value) return false
   if (materialFilter.value && row.material?.trim() !== materialFilter.value) return false
   if (showPendingOnly.value && !rowNeedsProcessing(row)) return false
@@ -899,6 +927,7 @@ const summaryTreeRows = computed<BomRowEntry[]>(() => {
   const groups = buildBomConfigurationGroups([...displayRows,...otherRows], relationCompleteness.value?.mainMaterials ?? [], kitGroupRow, row => row.isPublishedInBom === false ? '未发布' : rowPublishedVersion(row))
     .filter(group=>[...group.consumed].some(row=>operationItemIds(row).some(id=>currentIds.has(id))))
   const consumed = new Set(groups.flatMap(group => [...group.consumed]))
+  const childrenByRoot = new Map<BomRowEntry, BomRowEntry[]>()
   const entries: BomRowEntry[] = []
   for (const group of groups) {
     group.row._configurationOutside = !group.kit && !operationItemIds(group.row).some(id=>currentIds.has(id))
@@ -911,23 +940,60 @@ const summaryTreeRows = computed<BomRowEntry[]>(() => {
     if (!rowMatchesFilters(group.row) && !group.children.some(rowMatchesFilters)) continue
     const key = 'configuration:' + group.key
     const expanded = filtersActive.value || expandedBomGroups.value.has(key)
-    entries.push({row:group.row,index:-1,depth:0,hasChildren:group.children.length>0,expanded,structureKey:key,kitGroup:group.kit,relationGroup:!group.kit,childCount:group.children.length})
-    if(expanded)group.children.forEach((row,index)=>entries.push({row,index:-1,depth:1,hasChildren:false,expanded:false,structureKey:key+':child:'+index}))
+    const root: BomRowEntry = { row: group.row, index: -1, depth: 0, hasChildren: group.children.length > 0, expanded,
+      structureKey: key, kitGroup: group.kit, relationGroup: !group.kit, childCount: group.children.length }
+    entries.push(root)
+    if (expanded && group.children.length) childrenByRoot.set(root, group.children.map((row, index) => ({
+      row, index: -1, depth: 1, hasChildren: false, expanded: false, structureKey: key + ':child:' + index,
+    })))
   }
-  displayRows.forEach((row,index)=>{if(!consumed.has(row) && rowMatchesFilters(row)) entries.push({row,index:configurationQuantityPreview.value ? rows.value.findIndex(item=>item.id===row.id) : index,depth:0,hasChildren:false,expanded:false,structureKey:rowSelectionKey(row)??'row:'+index})})
-  const roots = entries.filter(entry=>entry.depth===0).sort((a,b)=>a.row.sequence-b.row.sequence)
-  return roots.flatMap(root=>[root,...entries.filter(child=>child.depth>0 && child.structureKey.startsWith(root.structureKey+':child:'))])
+  const originalIndexes = new Map<BomItem['id'], number>()
+  if (configurationQuantityPreview.value) rows.value.forEach((row, index) => {
+    if (!originalIndexes.has(row.id)) originalIndexes.set(row.id, index)
+  })
+  displayRows.forEach((row, index) => {
+    if (!consumed.has(row) && rowMatchesFilters(row)) entries.push({
+      row, index: configurationQuantityPreview.value ? originalIndexes.get(row.id) ?? -1 : index, depth: 0,
+      hasChildren: false, expanded: false, structureKey: rowSelectionKey(row) ?? 'row:' + index,
+    })
+  })
+  entries.sort((left, right) => left.row.sequence - right.row.sequence)
+  return childrenByRoot.size ? entries.flatMap(root => [root, ...(childrenByRoot.get(root) ?? [])]) : entries
 })
 function finishConfigurationQuantityConfirmation(confirmed:boolean) {
   configurationQuantityConfirmation.value=null
   const resolve=configurationQuantityResolver;configurationQuantityResolver=null;resolve?.(confirmed)
 }
-function configurationSelectionKeys(row:EditableBomRow) {
-  const mains=rows.value.filter(item=>row._quantityMembers?.some(member=>operationItemIds(item).includes(member.mainBomItemId)))
-  const references=new Set([...(row._kitReferenceIds ?? []),...mains.flatMap(item=>item.engineeringKitReferenceId?[item.engineeringKitReferenceId]:[])])
-  if(row.engineeringKitReferenceId)references.add(row.engineeringKitReferenceId)
-  return [...new Set(rows.value.filter(item=>mains.includes(item) || !!item.engineeringKitReferenceId && references.has(item.engineeringKitReferenceId))
-    .flatMap(item=>rowSelectionKey(item)?[rowSelectionKey(item)!]:[]))]
+const configurationRowIndexes = computed(() => {
+  const mains = new Map<string, number[]>(), kits = new Map<string, number[]>()
+  function add(index: Map<string, number[]>, id: string, position: number) {
+    const positions = index.get(id)
+    if (positions) positions.push(position)
+    else index.set(id, [position])
+  }
+  rows.value.forEach((item, position) => {
+    for (const id of operationItemIds(item)) add(mains, id, position)
+    if (item.engineeringKitReferenceId) add(kits, item.engineeringKitReferenceId, position)
+  })
+  return { mains, kits }
+})
+function configurationSelectionKeys(row: EditableBomRow) {
+  const positions = new Set<number>(), references = new Set(row._kitReferenceIds)
+  if (row.engineeringKitReferenceId) references.add(row.engineeringKitReferenceId)
+  for (const member of row._quantityMembers ?? []) {
+    for (const position of configurationRowIndexes.value.mains.get(member.mainBomItemId) ?? []) {
+      positions.add(position)
+      const refId = rows.value[position]!.engineeringKitReferenceId
+      if (refId) references.add(refId)
+    }
+  }
+  for (const id of references) {
+    for (const position of configurationRowIndexes.value.kits.get(id) ?? []) positions.add(position)
+  }
+  return [...new Set([...positions].sort((a, b) => a - b).flatMap(position => {
+    const key = rowSelectionKey(rows.value[position]!)
+    return key ? [key] : []
+  }))]
 }
 function canSelectConfiguration(row:EditableBomRow) {
   return !row._configurationOutside && configurationSelectionKeys(row).length>0
@@ -1020,13 +1086,17 @@ function groupParentValue(row: EditableBomRow, key: BomColumnKey, kit: boolean, 
     return [...new Set(members.map(rowPublishedVersion))].join('、') || '未发布'
   }
   if (key === 'quantity') return kit ? (row.quantity > 0 ? formatQuantity(row.quantity) + ' 套' : '—') : formatQuantity(row.quantity)
-  if (key === 'issue' && row._configurationName) return row._configurationName
-    + (row._configurationChanged?' · 有修改，待重新发布':'')
-    + (row._configurationOutside ? ' · 主物料在其他分类' : '')
-    + (row._configurationChildrenSeparate?' · 子料配套另列':'')
-    + (row._configurationOtherChildren?' · 其他分类配件 '+row._configurationOtherChildren+' 项':'')
-    + (row.bomPublishedVersion && row.bomPublishedVersion!==row.displayRevision?' · '+(row.bomPublishedVersion.startsWith('待核对:')?'发布版本待核对':'BOM '+row.bomPublishedVersion):'')
-    + (row._configurationKitComponent ? ' · 套件子料 '+row.engineeringKitCode : kit ? ' · 套件 V' + String(row.engineeringKitVersionNumber ?? 1).padStart(2, '0') : '')
+  if (key === 'issue' && row._configurationName) {
+    const origin = !kit && !row._configurationOutside && !isWearPartView.value ? inventoryReplacementNote(row) : ''
+    return row._configurationName
+      + (row._configurationChanged?' · 有修改，待重新发布':'')
+      + (row._configurationOutside ? ' · 主物料在其他分类' : '')
+      + (row._configurationChildrenSeparate?' · 子料配套另列':'')
+      + (row._configurationOtherChildren?' · 其他分类配件 '+row._configurationOtherChildren+' 项':'')
+      + (row.bomPublishedVersion && row.bomPublishedVersion!==row.displayRevision?' · '+(row.bomPublishedVersion.startsWith('待核对:')?'发布版本待核对':'BOM '+row.bomPublishedVersion):'')
+      + (row._configurationKitComponent ? ' · 套件子料 '+row.engineeringKitCode : kit ? ' · 套件 V' + String(row.engineeringKitVersionNumber ?? 1).padStart(2, '0') : '')
+      + (origin ? ' · ' + origin : '')
+  }
   if (key === 'issue') return kit ? childCount + ' 项子料及配套 · 套件 V' + String(row.engineeringKitVersionNumber ?? 1).padStart(2, '0') : '主物料在其他分类 · 配套 ' + childCount + ' 项'
   return ['drawingNumber', 'name', 'specification', 'brand', 'remark'].includes(key) ? String(row[key as keyof BomItem] ?? '—') : '—'
 }
@@ -1047,6 +1117,32 @@ const pagedRows = computed<BomRowEntry[]>(() => {
   return displayMode.value === 'Summary' && quickEntryRow.value && canShowQuickEntry.value
     ? [{ row: quickEntryRow.value, index: rows.value.length, depth: 0, hasChildren: false, expanded: false, structureKey: rowSelectionKey(quickEntryRow.value) ?? `row:${rows.value.length}` }, ...entries]
     : entries
+})
+const bomViewport = ref<HTMLElement | null>(null)
+const windowFlatPage = computed(() => pagedRows.value.length > minimumWindowedRows && displayMode.value === 'Summary'
+  && pagedRows.value.every(entry => !entry.depth && !entry.hasChildren && !entry.kitGroup && !entry.relationGroup
+    && (entry.row._quickEntry || entry.row.id && !entry.row._configurationChild)))
+const windowSummaryPage = computed(() => windowFlatPage.value || displayMode.value === 'Summary'
+  && pagedRows.value.length > minimumWindowedRows && pagedRows.value.some(entry => entry.kitGroup || entry.relationGroup))
+const rowWindow = useTableRowWindow(bomViewport, bomTable, pagedRows, windowSummaryPage)
+watch([bomPage, bomPageSize, kind], rowWindow.resume)
+
+const flatPageScope = computed(() => [props.projectId, props.token, kind.value, selectedVersionId.value] as const)
+type FlatPageKeys = { page: number; scope: typeof flatPageScope.value; keys: Map<string, symbol> }
+const flatPageKeys = computed<FlatPageKeys>(previous => {
+  const page = bomPage.value
+  const scope = flatPageScope.value
+  const keys = new Map<string, symbol>()
+  if (windowFlatPage.value) {
+    const ids = new Set(pagedRows.value.flatMap(({ row }) => row.id ? [row.id] : []))
+    const prior = previous?.scope === scope ? previous.keys : undefined
+    // Keep existing identities during sorting/filtering. Only retired, unfocused page rows can be rebound.
+    const reusable = prior && previous?.page !== page && !bomTable.value?.contains(document.activeElement)
+      ? [...prior].filter(([id]) => !ids.has(id)).map(([, key]) => key) : []
+    let slot = 0
+    for (const id of ids) keys.set(id, prior?.get(id) ?? reusable[slot++] ?? Symbol())
+  }
+  return { page, scope, keys }
 })
 const selectableIds = computed(() => pagedRows.value.flatMap(({ row, kitGroup, relationGroup }) => {
   if(row._configurationChild)return []
@@ -1283,8 +1379,14 @@ const previousReleaseSummaryItems = computed(() => aggregateSourceRows(previousR
   .map(item => ({ ...item, summaryItemIds: item.summaryItemIds ?? item._sourceItemIds })))
 
 async function openReleaseDrawer(releasePackageId = '') {
-  if (kind.value === 'NonStandard') await refreshCurrentDrawingReviewCandidates()
-  selectedReleasePackageId.value = releasePackageId
+  const request = ++releaseDrawerRequest
+  const { projectId, token } = props
+  const bomKind = kind.value
+  const itemIds = !releasePackageId && selectedIds.value.length ? [...selectedPersistedIds.value] : undefined
+  if (bomKind === 'NonStandard') await refreshCurrentDrawingReviewCandidates()
+  if (request !== releaseDrawerRequest || projectId !== props.projectId || token !== props.token || bomKind !== kind.value) return
+  selectReleasePackage(releasePackageId)
+  releaseInitialBomItemIds.value = itemIds
   releaseDrawerOpen.value = true
 }
 
@@ -1304,7 +1406,7 @@ async function openReleaseFromOverview(releasePackageId: string) {
     // 用户取消了“放弃未保存修改”时不打开抽屉，避免用错分类的明细。
     if (kind.value !== targetKind) return
   }
-  selectedReleasePackageId.value = releasePackageId
+  selectReleasePackage(releasePackageId)
   releaseDrawerOpen.value = true
 }
 
@@ -1482,11 +1584,7 @@ async function applyForMaterialCodes(itemIds: string[]) {
   const invalidItems = itemIds.flatMap(itemId => {
     const item = itemById.get(itemId)
     if (!item) return []
-    const missing = [
-      !item.name?.trim() ? '物料名称' : '',
-      !item.specification?.trim() ? '型号' : '',
-      !item.brand?.trim() ? '品牌' : '',
-    ].filter(Boolean)
+    const missing = materialCodeIdentityFields.filter(field => !hasValidationValue(item, field)).map(validationFieldLabel)
     return missing.length ? [{ item, missing }] : []
   })
   if (invalidItems.length) {
@@ -1536,6 +1634,7 @@ function openMaterialCandidates(row: BomItem) {
 }
 
 function selectReleasePackage(releasePackageId: string) {
+  releaseInitialBomItemIds.value = undefined
   selectedReleasePackageId.value = releasePackageId
 }
 
@@ -1720,22 +1819,30 @@ function rawMismatchFields(row: BomItem) {
 }
 
 function mismatchFields(row: BomItem) {
-  const fields = rawMismatchFields(row).filter(field => {
-    if (field === '物料编码' && (row.kind === 'Standard' || row.kind === 'Electrical')) {
-      const current = issueCurrentRow(row as EditableBomRow)
-      const material = materialMasterState(current).material
+  const rawFields = rawMismatchFields(row)
+  if (!rawFields.length) return rawFields
+  const current = issueCurrentRow(row as EditableBomRow)
+  const code = materialLookupValue(current.drawingNumber)
+  const usesMaster = row.kind === 'Standard' || row.kind === 'Electrical'
+  const material = code && usesMaster ? materialResolution(current)?.material : undefined
+  const matchingMaster = material && materialLookupValue(material.materialCode) === code ? material : undefined
+
+  const fields = rawFields.filter(field => {
+    if (field === '物料编码') {
+      if (!code) return false
       // 停用期间留下的历史提示，以本次核对的主档可用性及当前编码重新判断。
-      return !material || material.isArchived || material.approvalStatus !== 'Approved'
-        || materialLookupValue(material.materialCode) !== materialLookupValue(current.drawingNumber)
+      return !usesMaster || !matchingMaster || matchingMaster.isArchived || matchingMaster.approvalStatus !== 'Approved'
     }
-    if ((field !== '品牌' && field !== '型号') || row.kind !== 'Standard') return true
-    const current = issueCurrentRow(row as EditableBomRow)
-    const material = materialMasterState(current).material
-    if (!material
-      || materialLookupValue(material.materialCode) !== materialLookupValue(current.drawingNumber)) return true
-    const currentValue = field === '品牌' ? current.brand : current.specification
-    const masterValue = field === '品牌' ? material.brand : material.specification
-    return !currentValue?.trim() || materialLookupValue(masterValue) !== materialLookupValue(currentValue)
+    if ((field !== '品牌' && field !== '型号') || !usesMaster) return true
+    const key = field === '品牌' ? 'brand' : 'specification'
+    const currentValue = current[key]
+    const source = rawSourceRowFor(current)
+    const sourceValue = source?.[key]
+    if (sourceValue?.trim() && normalizedComparisonValue(sourceValue) !== normalizedComparisonValue(currentValue)) return true
+    if (matchingMaster && materialLookupValue(matchingMaster[key]) !== materialLookupValue(currentValue)) return true
+    // 旧记录可能把未找到主档误记为对比不一致。仅保留有独立图档依据的历史提示。
+    return Boolean(row.reconciliationNote?.includes('图档源数据不一致')
+      && (!source || (field === '型号' && hasDrawingNameModelMismatch(current))))
   })
   const comparedFields = row.kind === 'Standard'
     ? new Set(['物料分类', '物料编码', '型号', '品牌', '数量'])
@@ -1754,8 +1861,9 @@ function isClassificationOnlyMismatch(row: BomItem) {
 
 function materialCodeMissingLabel(row: BomItem) {
   const current = issueCurrentRow(row as EditableBomRow)
-  if (rowKind(current) !== 'Standard') return ''
-  if (!current.drawingNumber?.trim()) return '未填写料号'
+  const effectiveKind = rowKind(current)
+  if (effectiveKind !== 'Standard' && effectiveKind !== 'Electrical') return ''
+  if (!current.drawingNumber?.trim()) return ''
   const resolution = materialResolution(current)
   return resolution?.status === 'CodeNotFound'
     || resolution?.issues.some(issue => issue.includes('料号不存在于料品主档')) ? '料号不存在' : ''
@@ -1787,7 +1895,6 @@ function reconciliationIssueTone(row: BomItem) {
 function reconciliationDescription(row: BomItem) {
   const missingCode = materialCodeMissingLabel(row)
   if (missingCode === '料号不存在') return `料号“${row.drawingNumber}”不存在于料品主档，无法核对型号和品牌；请引用已有料品或申请料号。`
-  if (missingCode === '未填写料号') return 'BOM未填写料号；请引用已有料品或申请料号。'
   const fields = mismatchFields(row)
   if (isClassificationOnlyMismatch(row)) return 'BOM分类已确认；其余图档属性与源数据一致。'
   if (row.reconciliationStatus === 'ManualOverrideMismatch' && fields.length) {
@@ -1905,13 +2012,14 @@ function issueComparisons(row: EditableBomRow): BomIssueComparison[] {
       })
     }
     if (field !== '物料编码' && field !== '型号' && field !== '品牌') continue
-    if (master.missing && (field === '物料编码' || !master.material)) {
+    if (master.missing && field === '物料编码') {
       push({
         field, basis: 'materialMaster', basisLabel: '料品主档', sourceLabel: '料品主档',
         source: master.issues.join('、') || '未维护该料号', currentLabel: `BOM${field}`, current: currentValue || '未填写',
       })
       continue
     }
+    if (!master.material || materialLookupValue(master.material.materialCode) !== materialLookupValue(current.drawingNumber)) continue
     const masterValue = field === '型号' ? master.material?.specification?.trim() ?? ''
       : field === '品牌' ? master.material?.brand?.trim() ?? ''
         : master.material?.materialCode?.trim() ?? ''
@@ -1974,12 +2082,13 @@ async function confirmIssueMasterValue(field: 'brand' | 'specification') {
     input.name = name
   }
   applyBatchInputToRows(input)
-  if (!shouldShowReconciliation(row)) issueDetailRow.value = null
+  if (!bomRowStatuses(row).length) issueDetailRow.value = null
   ElMessage.success(name ? `已填入${label}“${value}”和名称“${name}”，请保存BOM` : `已填入${label}“${value}”，请保存BOM`)
 }
 
 function openIssueDetails(row: EditableBomRow) {
-  if (shouldShowReconciliation(row) || drawingRevisionNotice(row)) issueDetailRow.value = row
+  fieldTooltip.value?.hide()
+  if (bomRowStatuses(row).length || plannedOutsideStatuses(row).length) issueDetailRow.value = row
 }
 
 function rowKindLabel(row: BomItem) {
@@ -2026,9 +2135,11 @@ function legacyValidationFields(bomKind: BomKind): BomValidationField[] {
   return core
 }
 
-function missingRequiredFields(row: BomItem) {
+const materialCodeIdentityFields = ['name', 'specification', 'brand'] as const
+
+function requiredValidationFields(row: BomItem): readonly BomValidationField[] {
   const effectiveKind = rowKind(row)
-  if (!effectiveKind || effectiveKind === 'Unclassified') return ['分类']
+  if (!effectiveKind || effectiveKind === 'Unclassified') return []
   if (effectiveKind === 'Virtual' || effectiveKind === 'ComponentDrawing') return []
   const snapshot = selectedVersion.value?.validationRequiredFields
   const requiredFields = selectedVersion.value
@@ -2038,11 +2149,112 @@ function missingRequiredFields(row: BomItem) {
         : effectiveKind === 'NonStandard'
           ? props.validationRules.nonStandard
           : props.validationRules.electrical
-  return requiredFields
-    .filter(field => effectiveKind !== 'NonStandard' || field !== 'drawingNumber')
+  return effectiveKind === 'NonStandard' ? requiredFields.filter(field => field !== 'drawingNumber') : requiredFields
+}
+
+function missingRequiredFields(row: BomItem) {
+  if (!rowKind(row) || rowKind(row) === 'Unclassified') return ['分类']
+  return requiredValidationFields(row)
     .filter(field => !hasValidationValue(row, field))
     .map(validationFieldLabel)
 }
+
+type FieldIssue = { tone: 'missing' | 'mismatch'; message: string; comparison?: BomIssueComparison }
+const fieldIssueCache = new WeakMap<BomItem, ComputedRef<Map<BomColumnKey, FieldIssue>>>()
+const emptyFieldIssues = new Map<BomColumnKey, FieldIssue>()
+const validationColumns = new Set<BomColumnKey>(['kind', 'drawingNumber', 'name', 'unit', 'specification', 'brand', 'material', 'surfaceTreatment', 'weight', 'quantity', 'revision', 'remark', 'heatTreatment'])
+const columnByLabel = new Map([...validationColumns].map(key => [
+  key === 'kind' ? '物料分类' : key === 'heatTreatment' ? '热处理' : validationFieldLabel(key as BomValidationField), key,
+]))
+
+function fieldIssues(row: EditableBomRow) {
+  if (row._quickEntry) return emptyFieldIssues
+  if (kind.value !== 'Standard' && kind.value !== 'NonStandard' && kind.value !== 'Electrical') return emptyFieldIssues
+  let cached = fieldIssueCache.get(row)
+  if (!cached) {
+    cached = computed(() => collectFieldIssues(row))
+    fieldIssueCache.set(row, cached)
+  }
+  return cached.value
+}
+
+function collectFieldIssues(row: EditableBomRow) {
+  const issues = new Map<BomColumnKey, FieldIssue>()
+  const required = new Set(requiredValidationFields(row))
+  const materialCheck = !selectedVersion.value && (rowKind(row) === 'Standard' || rowKind(row) === 'Electrical')
+  const code = materialCheck ? materialLookupValue(row.drawingNumber) : ''
+  const resolution = code ? materialResolution(row) : undefined
+  const material = resolution?.material
+  const master = material && materialLookupValue(material.materialCode) === code ? material : undefined
+  if (master?.brand?.trim()) required.add('brand')
+  required.delete('drawingNumber')
+  for (const key of required) {
+    if (!hasValidationValue(row, key)) issues.set(key, { tone: 'missing', message: `请填写${validationFieldLabel(key)}。` })
+  }
+  if (selectedVersion.value) return issues
+  if (row.reconciliationStatus === 'ManualOverrideMismatch' && !isClassificationOnlyMismatch(row)) {
+    for (const comparison of issueComparisons(row)) {
+      const key = columnByLabel.get(comparison.field)
+      if (key && !issues.has(key)) issues.set(key, { tone: 'mismatch', message: `${comparison.field}与${comparison.basisLabel}不一致`, comparison })
+    }
+    for (const field of mismatchFields(row)) {
+      const key = columnByLabel.get(field)
+      if (key && !issues.has(key)) issues.set(key, { tone: 'mismatch', message: `上次核对提示${field}不一致，请查看详情或重新核对。` })
+    }
+  }
+  if (!code) return issues
+  if (resolution?.status === 'CodeNotFound' || resolution?.issues.some(issue => issue.includes('料号不存在于料品主档'))) {
+    issues.set('drawingNumber', { tone: 'mismatch', message: `料号“${row.drawingNumber}”不存在于料品主档。` })
+  }
+  if (!master) return issues
+  for (const key of ['specification', 'brand'] as const) {
+    if (!row[key]?.trim() || !master[key]?.trim() || materialLookupValue(master[key]) === materialLookupValue(row[key])) continue
+    const field = validationFieldLabel(key)
+    issues.set(key, { tone: 'mismatch', message: `${field}与料品主档不一致`, comparison: {
+      field, basis: 'materialMaster', basisLabel: '料品主档', sourceLabel: `料品主档${field}`, source: master[key]!,
+      currentLabel: `BOM${field}`, current: row[key]!,
+    } })
+  }
+  return issues
+}
+
+function hideFieldTooltip() {
+  fieldTooltip.value?.hide()
+}
+watch(pagedRows, hideFieldTooltip)
+
+function fieldErrorAttributes(row: EditableBomRow, key: BomColumnKey) {
+  const issue = fieldIssues(row).get(key)
+  if (!issue) return
+  const show = (event: Event) => fieldTooltip.value?.show(event.currentTarget as HTMLElement, () => {
+    const current = fieldIssues(row).get(key)
+    if (!current) return ''
+    const comparison = current.comparison
+    const lines = [current.message]
+    if (comparison) lines.push(`${comparison.currentLabel}：${comparison.current}`, `${comparison.sourceLabel}：${comparison.source}`)
+    if (key === 'specification' && comparison?.basis !== 'drawingName' && hasDrawingNameModelMismatch(row)) {
+      lines.push(`设计树图纸名称与BOM型号不一致：${drawingNameFor(row)}`)
+    }
+    return lines.join('\n')
+  })
+  return { 'data-field-issue': issue.tone, 'aria-description': issue.message, onMouseenter: show, onMouseleave: hideFieldTooltip, onFocusin: show, onFocusout: hideFieldTooltip }
+}
+
+function fieldCellAttributes(row: EditableBomRow, key: BomColumnKey) {
+  const error = fieldErrorAttributes(row, key)
+  const stock = key === 'drawingNumber' || key === 'name' ? materialStockPlan(row.drawingNumber) : null
+  return stock ? { ...error, class: 'pdm-stocked-material', title: materialStockTooltip(stock) } : error
+}
+
+const detailFieldIssues = computed(() => issueDetailRow.value ? [...fieldIssues(issueDetailRow.value)] : [])
+const detailComparisons = computed(() => {
+  if (!issueDetailRow.value) return []
+  const values = issueComparisons(issueDetailRow.value)
+  for (const [, issue] of detailFieldIssues.value) {
+    if (issue.comparison && !values.some(v => v.basis === issue.comparison!.basis && v.field === issue.comparison!.field)) values.push(issue.comparison)
+  }
+  return values
+})
 
 function materialMasterIssues(row: BomItem) {
   if (!props.token || !props.projectId || kind.value !== 'Standard' || rowKind(row) !== 'Standard') return []
@@ -2085,6 +2297,21 @@ function validationFieldLabel(field: BomValidationField) {
 function isInventoryReplacement(row: BomItem) {
   return !!row.inventoryReplacementMaterialCode?.trim() && row.inventoryReplacementMaterialCode.trim().toUpperCase() === row.drawingNumber.trim().toUpperCase()
 }
+
+function inventoryReplacementOriginalCodes(row: BomItem): string[] {
+  if (!isInventoryReplacement(row)) return []
+  const codes = row.inventoryReplacementOriginalMaterialCodes?.length
+    ? row.inventoryReplacementOriginalMaterialCodes
+    : [row.inventoryReplacementOriginalMaterialCode ?? '']
+  const current = materialLookupValue(row.drawingNumber)
+  return codes.map(code => code.trim()).filter(code => code && materialLookupValue(code) !== current)
+}
+
+function inventoryReplacementNote(row: BomItem) {
+  const codes = inventoryReplacementOriginalCodes(row)
+  return codes.length ? `原料号 ${codes.join('、')}` : ''
+}
+
 function dataStatusLabel(row: BomItem) {
   if (isInventoryReplacement(row)) return '库存'
   if (row.releaseConfirmation) return '本次无需发布'
@@ -2095,6 +2322,148 @@ function dataStatusLabel(row: BomItem) {
   const status = missing.length === 0 ? '已完善' : `缺少${missing.join('、')}`
   return row.releaseExcluded ? `不发布 · ${status}` : status
 }
+
+type BomRowStatus = { label: string; description: string; tone?: 'is-warning' | 'is-critical' }
+type PlannedOutsideRow = { bomItemId: string; releases: BomPlannedOutsideRelease[] }
+
+function usesMergedBomStatus(view = kind.value) {
+  return view === 'Standard' || view === 'NonStandard' || view === 'Electrical'
+}
+
+const plannedOutsideByItem = ref(new Map<string, BomPlannedOutsideRelease[]>())
+const plannedOutsideStatusUnavailable = ref(false)
+const publishedReleaseStamp = computed(() => props.releasePackages.filter(item => item.state === '已发布')
+  .map(item => `${item.id}:${item.publishedAt ?? ''}`).join('|'))
+const canShowPlannedOutsideStatus = computed(() => props.active && usesMergedBomStatus() && selectedVersionId.value === 'current')
+
+watch([() => props.projectId, () => props.token, canShowPlannedOutsideStatus,
+  () => props.standard, () => props.nonStandard, () => props.electrical, publishedReleaseStamp],
+async ([projectId, token, visible, standard, nonStandard, electrical], previous, onCleanup) => {
+  if (previous[0] !== projectId || previous[1] !== token) {
+    plannedOutsideByItem.value = new Map()
+    plannedOutsideStatusUnavailable.value = false
+  }
+  if (!visible || !projectId || !token || !(standard.length || nonStandard.length || electrical.length)) return
+
+  let active = true
+  onCleanup(() => { active = false })
+  try {
+    const rows = await requestJson<PlannedOutsideRow[]>(`/api/projects/${projectId}/boms/planned-outside`, {}, token)
+    if (active) {
+      plannedOutsideByItem.value = new Map(rows.map(row => [row.bomItemId, row.releases]))
+      plannedOutsideStatusUnavailable.value = false
+    }
+  } catch {
+    if (active) plannedOutsideStatusUnavailable.value = true
+  }
+}, { immediate: true })
+
+function collectPlannedOutsideStatuses(row: EditableBomRow) {
+  if (!canShowPlannedOutsideStatus.value || row._quickEntry || !plannedOutsideByItem.value.size) return []
+  const ids = new Set([row.id, ...(row.summaryItemIds ?? row._sourceItemIds ?? [])])
+  const releases = new Map<string, BomPlannedOutsideRelease>()
+  for (const id of ids) {
+    if (!id) continue
+    for (const release of plannedOutsideByItem.value.get(id) ?? []) {
+      const key = `${release.releasePackageId}|${release.unitCode}`
+      const group = releases.get(key)
+      if (!group) releases.set(key, { ...release })
+      else group.publishedQuantity = group.publishedQuantity == null || release.publishedQuantity == null
+        ? null : group.publishedQuantity + release.publishedQuantity
+    }
+  }
+  return [...releases.values()].sort((left, right) => Date.parse(right.publishedAt) - Date.parse(left.publishedAt))
+    .map(release => {
+      const unit = u9UnitName(release.unitCode)
+      const quantity = release.publishedQuantity
+      const quantityLabel = quantity == null ? '数量待核对'
+        : `${quantity > 0 ? '+' : ''}${quantity.toLocaleString('zh-CN', { maximumFractionDigits: 8 })}${unit ? ` ${unit}` : ''}`
+      const label = `计划外 · ${release.reason} ${quantityLabel}`
+      const date = new Date(release.publishedAt).toLocaleString('zh-CN', { hour12: false })
+      return { label, reason: release.reason, quantityLabel, description: `${label} · ${release.packageNumber} · ${date}` }
+    })
+}
+
+const plannedOutsideRowCache = new WeakMap<EditableBomRow, ComputedRef<ReturnType<typeof collectPlannedOutsideStatuses>>>()
+
+function plannedOutsideStatuses(row: EditableBomRow) {
+  let status = plannedOutsideRowCache.get(row)
+  if (!status) {
+    status = computed(() => collectPlannedOutsideStatuses(row))
+    plannedOutsideRowCache.set(row, status)
+  }
+  return status.value
+}
+
+const bomRowStatusCache = new WeakMap<EditableBomRow, ComputedRef<BomRowStatus[]>>()
+
+function bomRowStatuses(row: EditableBomRow) {
+  let status = bomRowStatusCache.get(row)
+  if (!status) {
+    status = computed(() => collectBomRowStatuses(row))
+    bomRowStatusCache.set(row, status)
+  }
+  return status.value
+}
+
+function collectBomRowStatuses(row: EditableBomRow): BomRowStatus[] {
+  if (row._quickEntry) return []
+  const statuses: BomRowStatus[] = []
+  const revisionNotice = drawingRevisionNotice(row)
+  const reconciliation = reconciliationIssueLabel(row)
+  const tone = reconciliationIssueTone(row)
+  if (reconciliation && tone === 'is-critical') {
+    statuses.push({ label: reconciliation, description: reconciliationDescription(row), tone })
+  }
+  if (revisionNotice) statuses.push({ label: '图档已更新', description: revisionNotice, tone: 'is-warning' })
+  if (reconciliation && tone !== 'is-critical') {
+    statuses.push({ label: reconciliation, description: reconciliationDescription(row), tone })
+  }
+  if (!usesMergedBomStatus()) return statuses
+
+  const differences = [...fieldIssues(row)].filter(([, issue]) => issue.tone === 'mismatch')
+  const unknownCode = reconciliation === '料号不存在'
+  if (!reconciliation && differences.length) {
+    const fields = differences.map(([field]) => validationFieldLabel(field as BomValidationField) || '物料分类')
+    const label = fields.join('、') + '不一致'
+    statuses.push({ label, description: differences.map(([, issue]) => issue.message).join('；'), tone: 'is-warning' })
+  }
+
+  const checks = materialMasterIssues(row).filter(issue => {
+    if (issue === '料品主档校验中' || issue === '待校验料品主档') return false
+    if (unknownCode && issue.includes('料号不存在')) return false
+    if (issue === '图档品牌缺失' || issue === '图档型号缺失') return false
+    if (reconciliation === '物料编码不一致' && (issue === '料品主档已归档' || issue === '料品主档尚未批准')) return false
+    if (!issue.includes('与料品主档不一致')) return true
+    return !differences.some(([, difference]) => difference.message === issue
+      || (difference.comparison?.basis === 'materialMaster' && issue.includes(difference.comparison.field)))
+  })
+  for (const description of new Set(checks)) {
+    statuses.push({ label: description, description, tone: 'is-warning' })
+  }
+
+  const missing = missingRequiredFields(row)
+  if (missing.length) {
+    const description = '缺少' + missing.join('、')
+    const label = missing[0] === '物料编码' ? '待补料号' : '缺少' + missing[0]
+    statuses.push({ label, description })
+  }
+  if (!missing.includes('品牌') && fieldIssues(row).get('brand')?.tone === 'missing') {
+    statuses.push({ label: '缺少品牌', description: '料品主档有品牌，可在详情确认填入。' })
+  }
+  if (row.releaseConfirmation) {
+    statuses.push({ label: '本次无需发布', description: '本次无需发布：' + row.releaseConfirmation.reason })
+  } else if (row.releaseExcluded) {
+    statuses.push({ label: '不发布', description: '不发布：' + (row.releaseExclusionReason || '未记录原因') })
+  }
+  if (isInventoryReplacement(row)) {
+    statuses.push({ label: '库存替换', description: '已确认库存替换' })
+  }
+  return statuses
+}
+
+const detailStatuses = computed(() => issueDetailRow.value ? bomRowStatuses(issueDetailRow.value) : [])
+const detailPlannedOutside = computed(() => issueDetailRow.value ? plannedOutsideStatuses(issueDetailRow.value) : [])
 
 function displayValue(value: string | number | null | undefined) {
   return value === null || value === undefined || String(value).trim() === '' ? '—' : String(value)
@@ -2707,7 +3076,7 @@ function saveCurrentBom() {
       }
       // A summary row represents multiple instances; only edited fields may overwrite them.
       for (const field of ['kind', 'drawingNumber', 'name', 'unit', 'material', 'specification', 'remark', 'brand',
-        'surfaceTreatment', 'heatTreatment', 'weight', 'isWearPart', 'impactStage', 'inventoryReplacementMaterialCode', 'revision', 'parentDrawingNumber'] as const) {
+        'surfaceTreatment', 'heatTreatment', 'weight', 'isWearPart', 'impactStage', 'inventoryReplacementMaterialCode', 'inventoryReplacementOriginalMaterialCode', 'revision', 'parentDrawingNumber'] as const) {
         if (stagedEditKeys.value.has(`${id}:${field}`)) Object.assign(item, { [field]: displayItem[field] })
       }
       return [{ ...item, complete: dataStatusIssues(item).length === 0 }]
@@ -3499,6 +3868,7 @@ function configurableBomView(): ConfigurableBomView | undefined {
 
 function defaultBomColumnKeys(view: ConfigurableBomView): BomColumnKey[] {
   return bomColumnDefinitions.flatMap(column => {
+    if (column.key === 'dataStatus' && usesMergedBomStatus(view)) return []
     if (column.key === 'attachments' && view !== 'Standard') return []
     if (column.key === 'unit' || column.key === 'parentDrawingNumber') return []
     if (column.key === 'brand' && view === 'NonStandard') return []
@@ -3515,13 +3885,15 @@ function defaultBomColumnKeys(view: ConfigurableBomView): BomColumnKey[] {
 function availableBomColumns(view = configurableBomView()) {
   // 源数据视图也不显示图纸列：标准件/电气件不转 STEP/PDF，源数据里看图档来源用图档页签即可。
   if (!view) return bomColumnDefinitions.filter(column => column.key !== 'impact' && column.key !== 'heatTreatment' && column.key !== 'drawing')
-  return bomColumnDefinitions.filter(column => (column.key !== 'impact' || view !== 'WearPart')
+  return bomColumnDefinitions.filter(column => (column.key !== 'dataStatus' || !usesMergedBomStatus(view))
+    && (column.key !== 'impact' || view !== 'WearPart')
     && (column.key !== 'attachments' || view === 'Standard')
     && (column.key !== 'drawing' || (view !== 'Standard' && view !== 'Electrical')))
+    .map(column => column.key === 'issue' && view === 'WearPart' ? { ...column, label: '数据来源' } : column)
 }
 
 function bomColumnStorageKey(view: ConfigurableBomView) {
-  return `upton-pdm:bom-columns:${props.username || 'anonymous'}:${view}`
+  return `upton-plm:bom-columns:${props.username || 'anonymous'}:${view}`
 }
 
 function restoreBomColumns() {
@@ -3535,14 +3907,21 @@ function restoreBomColumns() {
   try {
     const saved = JSON.parse(readTablePreference(bomColumnStorageKey(view)) ?? 'null') as { visible?: string[]; order?: BomColumnKey[]; standardFiles?: boolean } | null
     const allowed = new Set(availableBomColumns(view).map(column => column.key))
-    bomColumnOrder.value = (saved?.order ?? []).filter(key => allowed.has(key))
-    const migrated = (saved?.visible ?? []).map(key => key === 'standard2d' || key === 'standard3d' ? 'attachments' : key)
-    const visible = migrated.filter((key, index, values): key is BomColumnKey => allowed.has(key as BomColumnKey) && values.indexOf(key) === index)
+    function migrate(keys: string[]) {
+      const renamed = keys.map(key => {
+        if (key === 'dataStatus' && usesMergedBomStatus(view)) return 'issue'
+        return key === 'standard2d' || key === 'standard3d' ? 'attachments' : key
+      })
+      return [...new Set(renamed.filter((key): key is BomColumnKey => allowed.has(key as BomColumnKey)))]
+    }
+    bomColumnOrder.value = migrate(saved?.order ?? [])
+    const visible = migrate(saved?.visible ?? [])
     if (visible.length) visibleBomColumnKeys.value = view === 'Standard' && !saved?.standardFiles ? [...new Set<BomColumnKey>([...visible, 'attachments'])] : visible
   } catch { /* 个人列设置不可读时使用当前BOM类型默认列。 */ }
 }
 
 function isBomColumnVisible(key: BomColumnKey) {
+  if (key === 'dataStatus' && usesMergedBomStatus()) return false
   if (key === 'attachments') return kind.value === 'Standard' && visibleBomColumnKeys.value.includes(key)
   if (kind.value === 'Source') return !['impact', 'drawing', 'unit', 'parentDrawingNumber'].includes(key)
   return visibleBomColumnKeys.value.includes(key)
@@ -3555,6 +3934,8 @@ const bomColumnWeights: Partial<Record<BomColumnKey, number>> = {
   kind: 55, wearPart: 45, impact: 40, quantityReference: 70, drawing: 65, issue: 70,
 }
 const hasGroupedBomRows = computed(() => displayMode.value === 'Summary' && rows.value.some(row => row.engineeringKitReferenceId || row.relationMainBomItemId))
+const plannedOutsideStatusWidth = 164
+const hasPlannedOutsideStatusColumn = computed(() => canShowPlannedOutsideStatus.value && isBomColumnVisible('issue') && plannedOutsideByItem.value.size > 0)
 const bomColumnTotalWeight = computed(() => 26 + 44 + 32 + bomColumnDefinitions
   .filter(column => isBomColumnVisible(column.key))
   .reduce((sum, column) => sum + (bomColumnWeights[column.key] ?? 60), 0))
@@ -3565,11 +3946,15 @@ function bomColumnWidth(key: BomColumnKey | 'select' | 'actions' | 'sequence') {
   if (key === 'drawingNumber' && hasGroupedBomRows.value) return 'width: 160px !important'
   if (key === 'drawing') return 'width: 60px !important'
   if (key === 'revision' && (kind.value === 'Standard' || kind.value === 'Electrical')) return 'width: 145px !important'
+  if (key === 'issue' && hasPlannedOutsideStatusColumn.value) return `width: ${plannedOutsideStatusWidth}px !important`
   const fixedDrawing = isBomColumnVisible('drawing')
   const fixedRevision = isBomColumnVisible('revision') && (kind.value === 'Standard' || kind.value === 'Electrical')
   const fixedCode = hasGroupedBomRows.value && isBomColumnVisible('drawingNumber')
-  const fixedWeight = (fixedCode ? bomColumnWeights.drawingNumber ?? 100 : 0) + 26 + 44 + 32 + (fixedDrawing ? bomColumnWeights.drawing ?? 60 : 0) + (fixedRevision ? bomColumnWeights.revision ?? 60 : 0)
+  const fixedWeight = (fixedCode ? bomColumnWeights.drawingNumber ?? 100 : 0) + 26 + 44 + 32
+    + (fixedDrawing ? bomColumnWeights.drawing ?? 60 : 0) + (fixedRevision ? bomColumnWeights.revision ?? 60 : 0)
+    + (hasPlannedOutsideStatusColumn.value ? bomColumnWeights.issue ?? 60 : 0)
   const fixedWidth = (fixedCode ? 160 : 0) + 28 + 80 + 36 + (fixedDrawing ? 60 : 0) + (fixedRevision ? 145 : 0)
+    + (hasPlannedOutsideStatusColumn.value ? plannedOutsideStatusWidth : 0)
   const weight = bomColumnWeights[key] ?? 60
   const ratio = weight / (bomColumnTotalWeight.value - fixedWeight)
   return `width: calc(${ratio * 100}% - ${ratio * fixedWidth}px) !important`
@@ -4386,6 +4771,8 @@ async function beginInlineEdit(row: EditableBomRow, field: EditableBomField) {
     : field === 'quantity' ? row.quantity : row[field] ?? ''
   editingCell.value = { itemId: row.id, field, initialValue: value }
   inlineValue = value
+  await nextTick()
+  if (isInlineEditing(row, field)) bomTable.value?.querySelector<HTMLElement>('.pdm-bom-inline-editor[autofocus]')?.focus({ preventScroll: true })
 }
 
 function editableFieldLabel(field: EditableBomField) {
@@ -4810,14 +5197,23 @@ async function submitBatchUpdate() {
 </script>
 
 <template>
-  <section class="pdm-panel pdm-manager-panel pdm-bom-manager-panel" aria-label="BOM维护">
+  <section class="pdm-panel pdm-manager-panel pdm-bom-manager-panel" data-pdm-native-scroll aria-label="BOM维护">
     <ObjectInspector v-model="inspectionOpen" :title="inspection?.name || '物料详情'" :fields="inspectionFields" :issues="inspection ? dataStatusIssues(inspection) : []" />
-    <p v-if="structureIndexPending" class="pdm-bom-reconcile-hint" role="status">原生图档已存档，部分装配结构待补全。已有BOM已保留，不按未读出的结构删除物料；补全结构后再核对BOM变更。</p>
     <input ref="fileInput" class="pdm-visually-hidden" type="file" accept=".xlsx" @change="importSelected">
     <div class="pdm-bom-detail-toolbar">
       <div class="pdm-segmented" role="tablist">
         <button v-if="project && projects.length" type="button" role="tab" class="pdm-bom-overview-tab" :aria-selected="kind === 'Overview'" @click="requestKind('Overview')">多级总览</button>
-        <button type="button" role="tab" class="pdm-source-data-tab" :aria-selected="kind === 'Source'" @click="requestKind('Source')">源数据<span v-if="sourceDataLoaded"> {{ sourceDataTotalCount }}</span></button>
+        <button
+          type="button"
+          role="tab"
+          class="pdm-source-data-tab"
+          :aria-selected="kind === 'Source'"
+          :title="unresolvedCount ? `待处理 ${unresolvedCount} 项` : undefined"
+          @click="requestKind('Source')"
+        >
+          源数据<span v-if="sourceDataLoaded"> {{ sourceDataTotalCount }}</span>
+          <i v-if="unresolvedCount" class="pdm-tab-update-dot" aria-hidden="true" />
+        </button>
         <button type="button" role="tab" :aria-selected="kind === 'Standard'" @click="requestKind('Standard')">标准件 {{ standardSummaryRows.length }}</button>
         <button type="button" role="tab" :aria-selected="kind === 'NonStandard'" @click="requestKind('NonStandard')">非标件 {{ nonStandardSummaryRows.length }}</button>
         <button type="button" role="tab" :aria-selected="kind === 'Electrical'" @click="requestKind('Electrical')">电气件 {{ electricalSummaryRows.length }}</button>
@@ -4875,7 +5271,9 @@ async function submitBatchUpdate() {
       </div>
       <div>
         <small>发布历史</small>
-        <strong>{{ categoryReleasePackages.length }} 个</strong>
+        <button v-if="categoryReleasePackages.length" type="button" class="pdm-bom-issue-button" aria-label="查看发布历史"
+          @click="openReleaseDrawer(latestPublishedPackage?.id)">{{ categoryReleasePackages.length }} 个</button>
+        <strong v-else>0 个</strong>
       </div>
       <div v-if="baselines.length" class="pdm-bom-baseline-picker pdm-bom-inline-baseline">
         <label>制造基线
@@ -4886,6 +5284,7 @@ async function submitBatchUpdate() {
         <span v-if="selectedBaseline">S {{ versionLabel(selectedBaseline.standardBomVersionId) }} · N {{ versionLabel(selectedBaseline.nonStandardBomVersionId) }} · E {{ versionLabel(selectedBaseline.electricalBomVersionId) }}</span>
       </div>
     </section>
+    <p v-if="canShowPlannedOutsideStatus && plannedOutsideStatusUnavailable" class="pdm-inline-warning" role="status">暂未读取到计划外发布记录，请刷新BOM后重试。</p>
     <div v-if="!isSourceView && !isWearPartView && comparisonOpen && comparisonBaseline && !releaseComparisonActive" class="pdm-bom-summary-actions" aria-label="BOM统计与操作">
       <div v-if="comparisonOpen && comparisonBaseline && !releaseComparisonActive" class="pdm-bom-comparison-summary">
         <span v-if="rows.some(row => row.releaseConfirmation)" class="pdm-muted">本次无需发布 {{ rows.filter(row => row.releaseConfirmation).length }}</span>
@@ -4921,26 +5320,28 @@ async function submitBatchUpdate() {
           <button v-if="canRestoreLegacyExclusion" type="button" class="pdm-secondary-action" :disabled="pending" @click="restoreLegacyExclusion">恢复旧的不发布设置</button>
           <button v-if="hasSelectedKitRows" type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="removeSelectedKitReferences">移除套件</button>
           <button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="deleteItems(selectedPersistedIds)">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button>
-          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="restoreSelectedFromSource" aria-label="恢复源数据">恢复所选源数据</button></template>
+          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="restoreSelectedFromSource" aria-label="恢复至源">恢复至源</button></template>
         </template>
         <template v-if="isSourceView"><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" @click="addSelectedSpareParts">加入备件</button></template>
         <span v-if="canSelectSpareParts && sparePartMessage" role="status">{{ sparePartMessage }}</span>
         <template v-if="!isSourceView"><template v-if="canEditCurrentView"><button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="deleteItems(selectedPersistedIds)">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button></template><div class="pdm-bom-operation-menu"><MoreActions><label v-if="kind === 'Standard' || kind === 'NonStandard' || kind === 'Electrical'" class="pdm-bom-multiplier-control" :title="'整套倍率：单套数量乘以此倍率得到发布总量，历史版本保留冻结值。' + (selectedVersion ? '版本冻结' : categoryVersions[0]?.isMultiplierOverridden ? '手动设置' : '项目默认')">
         <span>倍率</span><input ref="multiplierInput" class="pdm-bom-multiplier" type="number" min="1" max="1000" step="1" aria-label="BOM整套倍率" :value="selectedVersion?.wholeSetMultiplier ?? currentBomMultiplier" :readonly="!multiplierEditEnabled" :disabled="pending || !canOperateCurrentView || hasStagedEdits" :title="canOperateCurrentView ? multiplierEditEnabled ? '修改后离开输入框保存；按Esc取消' : '点击确认后修改整套倍率' : undefined" @click="requestMultiplierEdit" @keydown.enter.prevent="multiplierEditEnabled ? ($event.target as HTMLInputElement).blur() : requestMultiplierEdit()" @keydown.esc.stop.prevent="lockMultiplierEdit" @blur="lockMultiplierEdit" @change="saveMultiplier">
-      </label><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button v-if="editable && !releaseComparisonActive" type="button" class="pdm-secondary-action" :class="{ 'is-reconcile-needed': reconciliationReminderCount > 0 }" aria-label="对比源数据" :title="reconcileActionTitle" :disabled="pending || reconciliationPreviewLoading" @click="requestGenerate">{{ reconciliationPreviewLoading ? '生成中…' : '对账源数据' }}</button><button type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id || latestPublishedPackage?.id)">{{ activeReleasePackages.length ? `处理审批 ${activeReleasePackages.length}` : '发布记录' }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))])">申请料号</button>
+      </label><button v-if="activeReleasePackages.length" type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id)">处理审批 {{ activeReleasePackages.length }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))])">申请料号</button>
           <button v-if="hasRetainableSelection" type="button" class="pdm-secondary-action" :disabled="pending || !canRetainSelected" :title="!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : ''" @click="retainSelected">{{ selectedIds.length > 1 ? '批量确认保留' : '确认保留' }}</button>
           <button type="button" class="pdm-secondary-action pdm-bom-no-publish-action" :disabled="pending || !(canSetNoPublish || canRestorePublish)" :title="mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示'" @click="setSelectedReleaseExclusion(!selectedPublishConfirmed)">{{ selectedPublishConfirmed ? '恢复发布' : '暂不发布' }}</button>
           <button v-if="canRestoreLegacyExclusion" type="button" class="pdm-secondary-action" :disabled="pending" @click="restoreLegacyExclusion">恢复旧的不发布设置</button>
           <button v-if="hasSelectedKitRows" type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="removeSelectedKitReferences">移除套件</button>
-          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="restoreSelectedFromSource" aria-label="恢复源数据">恢复所选源数据</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" @click="addSelectedSpareParts">加入备件</button><button type="button" class="pdm-secondary-action" v-if="projectExport" @click="openExportDialog(kind as BomKind)" title="导出XLSX">导出</button>
+          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="restoreSelectedFromSource" aria-label="恢复至源">恢复至源</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" @click="addSelectedSpareParts">加入备件</button><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button type="button" class="pdm-secondary-action" v-if="projectExport" @click="openExportDialog(kind as BomKind)" title="导出XLSX">导出</button>
 <button v-if="canEditCurrentView && supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-inventory-action" :disabled="pending || !token || !projectId || !rows.length" title="扫描当前子项目完整BOM的库存相似型号，不受筛选和分页影响" @click="openInventoryRecommendations()">库存推荐</button>
-<button v-if="canEditCurrentView" type="button" class="pdm-secondary-action" :disabled="pending || u9BomReading || !selectedRows.length" @click="previewU9BomDifferences">{{ u9BomReading ? '读取U9…' : '按U9校正' }}</button></MoreActions>
-        <button v-if="canEditCurrentView" type="button" class="pdm-primary-action pdm-bom-save-action" :disabled="pending" @click="saveCurrentBom">{{ pending ? '保存中…' : '保存BOM' }}</button>
-        <button v-if="canManageCurrentRelease && !releaseComparisonActive" type="button" class="pdm-primary-action" @click="openReleaseDrawer()">发起发布</button></div>
+<button v-if="canEditCurrentView" type="button" class="pdm-secondary-action" :disabled="pending || u9BomReading || !selectedRows.length" @click="previewU9BomDifferences">{{ u9BomReading ? '读取U9…' : '按U9校正' }}</button></MoreActions></div>
         <span v-if="hasStagedEdits" class="pdm-bom-unsaved-count" role="status" aria-live="polite">未保存 {{ stagedEditCount }} 条物料</span>
         <button v-if="canEditCurrentView && hasStagedEdits" type="button" class="pdm-secondary-action pdm-bom-discard-action" :disabled="pending" @click="discardStagedEdits">撤销修改</button></template>
         <label v-if="isSourceView" class="pdm-bom-pending-filter"><input v-model="showPendingOnly" type="checkbox" aria-label="仅显示待处理"><span>仅显示待处理</span></label>
         <span v-if="selectedIds.length" class="pdm-bom-selection-summary" role="status" aria-live="polite">已选择 {{ selectedIds.length }} 项</span>
+        <div v-if="!isSourceView && (canEditCurrentView || canManageReleaseAction('create'))" class="pdm-bom-publish-actions">
+          <button v-if="canEditCurrentView" type="button" class="pdm-primary-action pdm-bom-save-action" :disabled="pending" @click="saveCurrentBom">{{ pending ? '保存中…' : '保存BOM' }}</button>
+          <button v-if="canManageReleaseAction('create')" type="button" class="pdm-primary-action" data-pdm-primary @click="openReleaseDrawer()">发布</button>
+        </div>
       </div>
       <div v-show="!releaseComparisonActive" class="pdm-bom-filters pdm-toolbar__group" role="search" aria-label="筛选BOM物料">
         <SearchField><input v-model.trim="searchQuery" type="search" aria-label="搜索BOM物料" placeholder="搜索名称、编码或型号"></SearchField>
@@ -4989,7 +5390,7 @@ async function submitBatchUpdate() {
       <button type="button" class="pdm-secondary-action" :aria-pressed="removedScope === 'History'" @click="removedScope = 'History'">历史已移除 {{ removalHistory.length }}</button>
       <span>{{ removedScope === 'History' ? '按历次发布记录只读展示；移除前总量包含当时的整套倍率，同一物料再次移除分别记录。' : '与当前发布基线对比；发布完成后，可在历史已移除中继续查看。' }}</span>
     </div>
-    <div v-show="!releaseComparisonActive" class="pdm-table-scroll">
+    <div v-show="!releaseComparisonActive" ref="bomViewport" class="pdm-table-scroll" @contextmenu="rowWindow.revealAll" @selectstart="rowWindow.onTextSelection" @focusin="rowWindow.rememberFocus" @focusout="rowWindow.forgetFocus">
       <table v-if="comparisonFilter === 'Removed' && !isSourceView" class="pdm-edit-table pdm-bom-removed-table pdm-fit-columns" :aria-label="removedScope === 'History' ? '历史已移除物料' : '本轮已移除物料'">
         <thead><tr><th>序号</th><th>物料编码</th><th>物料名称</th><th>型号</th><th>品牌</th><th>{{ removedScope === 'History' ? '移除前总量' : '基线数量' }}</th><th>单位</th><th>对比基线</th><th v-if="removedScope === 'History'">移除发布单</th><th v-if="removedScope === 'History'">移除时间</th></tr></thead>
         <tbody>
@@ -5007,16 +5408,25 @@ async function submitBatchUpdate() {
         <colgroup>
           <col class="is-select" :style="bomColumnWidth('select')"><col class="is-row-actions" data-pdm-fixed-width="80" :style="bomColumnWidth('actions')"><col class="is-sequence" :style="bomColumnWidth('sequence')"><col v-for="column in displayedBomColumns" :key="column.key" :class="bomColumnClasses[column.key]" :style="bomColumnWidth(column.key)">
         </colgroup>
-          <thead><tr><th><input type="checkbox" :aria-label="isSourceView ? '选择全部源数据物料' : '选择当前分类全部物料'" :checked="allRowsSelected" :disabled="!canSelectCurrentView || selectableIds.length === 0" @change="toggleAllRows"></th><th aria-label="行排序与插入操作"></th><th>序号</th><template v-for="column in displayedBomColumns" :key="column.key"><th v-if="column.key === 'kind'">物料分类</th><th v-if="column.key === 'wearPart'" title="在正式BOM中明确选择是或否；图档来源行保存后会生成属性写回任务">易损件</th><th v-if="column.key === 'impact'">关键</th><th v-if="column.key === 'unit'">单位</th><th v-if="column.key === 'drawingNumber'">物料编码</th><th v-if="column.key === 'name'">物料名称</th><th v-if="column.key === 'parentDrawingNumber'">上级物料编码</th><th v-if="column.key === 'specification'">型号</th><th v-if="column.key === 'revision'">发布版本</th><th v-if="column.key === 'remark'">备注信息</th><th v-if="column.key === 'brand'">品牌</th><th v-if="column.key === 'material'">材质</th><th v-if="column.key === 'surfaceTreatment'">表面处理</th><th v-if="column.key === 'heatTreatment'">热处理</th><th v-if="column.key === 'weight'">重量</th><th v-if="column.key === 'quantity'">{{ isSourceView ? '源数量' : '单套数量' }}</th><th v-if="column.key === 'quantityReference'" :title="isWearPartView ? '易损件统计视图不参与发布' : '已发布冻结基线总量 / 当前BOM单套合计 / 源数据合计；不是本次新增需求'">{{ isWearPartView ? '发布状态' : '发布  总/源' }}</th><th v-if="column.key === 'attachments'">图纸附件</th><th v-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-header" :title="shouldShowDrawingApprovalStatus ? '非标件BOM正式发布前显示图纸审批状态；正式发布后显示2D/3D图纸。' : undefined">{{ shouldShowDrawingApprovalStatus ? '图纸审批' : '图纸' }}</th><th v-if="column.key === 'issue'" class="pdm-bom-reconciliation-header">{{ isWearPartView ? '数据来源' : '信息' }}</th><th v-if="column.key === 'dataStatus'">资料状态</th></template></tr></thead>
-        <tbody>
-          <template v-for="{ row, index, depth, hasChildren, expanded, structureKey, kitGroup, relationGroup, childCount } in pagedRows" :key="kitGroup || relationGroup || row._configurationChild ? structureKey : row.id || row._clientKey">
-          <tr v-if="kitGroup || relationGroup" :data-configuration="row._configurationName" :data-group-row-index="groupActionIndex(row)" :data-bom-group-key="structureKey" class="pdm-bom-kit-group is-group-parent" :class="{ 'pdm-bom-relation-group': relationGroup, 'is-row-dragging': draggedRowIndexes.includes(groupActionIndex(row)), 'is-drag-over-before': dragOverGroupKey===structureKey && dragOverPosition==='before', 'is-drag-over-after': dragOverGroupKey===structureKey && dragOverPosition==='after' }" @click="clickBomGroupRow($event, hasChildren, structureKey)">
+          <thead><tr><th><input type="checkbox" :aria-label="isSourceView ? '选择全部源数据物料' : '选择当前分类全部物料'" :checked="allRowsSelected" :disabled="!canSelectCurrentView || selectableIds.length === 0" @change="toggleAllRows"></th><th aria-label="行排序与插入操作"></th><th>序号</th><template v-for="column in displayedBomColumns" :key="column.key"><th v-if="column.key === 'kind'">物料分类</th><th v-else-if="column.key === 'wearPart'" title="在正式BOM中明确选择是或否；图档来源行保存后会生成属性写回任务">易损件</th><th v-else-if="column.key === 'impact'">关键</th><th v-else-if="column.key === 'unit'">单位</th><th v-else-if="column.key === 'drawingNumber'">物料编码</th><th v-else-if="column.key === 'name'">物料名称</th><th v-else-if="column.key === 'parentDrawingNumber'">上级物料编码</th><th v-else-if="column.key === 'specification'">型号</th><th v-else-if="column.key === 'revision'">发布版本</th><th v-else-if="column.key === 'remark'">备注信息</th><th v-else-if="column.key === 'brand'">品牌</th><th v-else-if="column.key === 'material'">材质</th><th v-else-if="column.key === 'surfaceTreatment'">表面处理</th><th v-else-if="column.key === 'heatTreatment'">热处理</th><th v-else-if="column.key === 'weight'">重量</th><th v-else-if="column.key === 'quantity'">{{ isSourceView ? '源数量' : column.label }}</th><th v-else-if="column.key === 'quantityReference'" :title="isWearPartView ? '易损件统计视图不参与发布' : '已发布冻结基线总量 / 当前BOM单套合计 / 源数据合计；不是本次新增需求'">{{ isWearPartView ? '发布状态' : '发布  总/源' }}</th><th v-else-if="column.key === 'attachments'">图纸附件</th><th v-else-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-header" :title="shouldShowDrawingApprovalStatus ? '非标件BOM正式发布前显示图纸审批状态；正式发布后显示2D/3D图纸。' : undefined">{{ shouldShowDrawingApprovalStatus ? '图纸审批' : '图纸' }}</th><th v-else-if="column.key === 'issue'" class="pdm-bom-reconciliation-header">{{ isWearPartView ? '数据来源' : usesMergedBomStatus() ? '状态' : '信息' }}</th><th v-else-if="column.key === 'dataStatus'">资料状态</th></template></tr></thead>
+        <tbody @keydown.esc="hideFieldTooltip">
+          <template v-for="({ row, index, depth, hasChildren, expanded, structureKey, kitGroup, relationGroup, childCount }, pageIndex) in pagedRows" :key="kitGroup || relationGroup || row._configurationChild ? structureKey : (row.id && flatPageKeys.keys.get(row.id)) || row.id || row._clientKey">
+          <tr v-if="windowSummaryPage && (kitGroup || relationGroup || windowFlatPage && row.id) && !rowWindow.visible(pageIndex, kitGroup || relationGroup ? structureKey : index)"
+              :data-row-index="kitGroup || relationGroup ? undefined : index" :data-bom-group-key="kitGroup || relationGroup ? structureKey : undefined"
+              :data-group-row-index="kitGroup || relationGroup ? groupActionIndex(row) : undefined" :data-configuration="row._configurationName"
+              class="pdm-bom-deferred-row" :class="{ 'pdm-bom-kit-group is-group-parent': kitGroup || relationGroup, 'pdm-bom-relation-group': relationGroup }">
+            <td :colspan="3 + displayedBomColumns.length" tabindex="0" @focus="rowWindow.focusPlaceholder">
+              <span v-if="isBomColumnVisible('drawingNumber')">{{ row.drawingNumber }}</span>
+              <span v-if="isBomColumnVisible('name')">{{ row.name }}</span>
+            </td>
+          </tr>
+          <tr v-else-if="kitGroup || relationGroup" :data-configuration="row._configurationName" :data-group-row-index="groupActionIndex(row)" :data-bom-group-key="structureKey" class="pdm-bom-kit-group is-group-parent" :class="{ 'pdm-bom-relation-group': relationGroup, 'is-row-dragging': draggedRowIndexes.includes(groupActionIndex(row)), 'is-drag-over-before': dragOverGroupKey===structureKey && dragOverPosition==='before', 'is-drag-over-after': dragOverGroupKey===structureKey && dragOverPosition==='after' }" @click="clickBomGroupRow($event, hasChildren, structureKey)">
             <td><input v-if="!row._configurationOutside && canSelectCurrentView" type="checkbox" :aria-label="kitGroup?'选择套件 '+row.drawingNumber:'选择配置主料 '+row.drawingNumber" :disabled="!canSelectConfiguration(row)" :title="row.engineeringKitReferenceId?'选择整套套件及其全部子料；套件内的配套主料同步选中':'选择该主物料，包含此主物料的全部组合；单独删除组合请将该组合数量改为0'" :checked="canSelectConfiguration(row) && configurationSelectionKeys(row).every(id=>selectedIds.includes(id))" @click.stop @change="changeConfigurationSelection(row,$event)"></td>
             <td><div v-if="canEditCurrentView && !row._configurationOutside && groupActionIndex(row)>=0" class="pdm-bom-row-actions" @click.stop>
               <span class="pdm-bom-row-drag-handle" :class="{ 'is-disabled': pending }" role="button" tabindex="0" :aria-label="'拖动'+(kitGroup?'套件 ':'关联配置 ')+row.drawingNumber+' '+row._configurationName" title="拖动整组排序，主料、子料及配件一起移动；同一主料共用的组合一同排序" @pointerdown="startRowPointerDrag(groupActionIndex(row),$event,row)">⠿</span>
               <button type="button" class="pdm-bom-row-action pdm-bom-insert-button" :aria-label="'在'+(kitGroup?'套件 ':'关联配置 ')+row.drawingNumber+' '+row._configurationName+'后插入物料'" title="在整组后插入独立物料" :disabled="pending || !hasBomOperation('create')" @click="addRow(groupActionIndex(row))">+</button>
             </div></td><td></td>
-            <td v-for="column in displayedBomColumns" :key="column.key" :class="{ 'pdm-bom-standard-files-cell': column.key === 'attachments' }" :title="groupParentValue(row, column.key, !!kitGroup, childCount ?? 0)">
+            <td v-for="column in displayedBomColumns" :key="column.key" v-bind="!kitGroup && !row._configurationOutside && row.id ? fieldErrorAttributes(row, column.key) : undefined" :class="{ 'pdm-bom-standard-files-cell': column.key === 'attachments' }" :title="groupParentValue(row, column.key, !!kitGroup, childCount ?? 0)">
               <div v-if="column.key === 'drawingNumber'" class="pdm-bom-code-content is-grouped">
                 <span class="pdm-bom-structure-indent" :style="{ '--pdm-bom-depth': depth }"><button type="button" class="pdm-bom-structure-toggle" :disabled="!hasChildren" :title="!hasChildren ? row._configurationOtherChildren ? '本页无配件明细，请在对应BOM分类查看配套' : row._configurationChildrenSeparate ? '子料已按各自配置另列' : '暂无已选配配件可展开' : (expanded?'收起':'展开')+' '+row.drawingNumber+' · '+row._configurationName+' · '+groupParentValue(row,'revision',!!kitGroup,childCount??0)" :aria-label="`${expanded ? '折叠' : '展开'}${kitGroup ? '套件' : '配套'} ${row.drawingNumber}`" :aria-expanded="expanded" @click.stop="toggleBomGroup(structureKey)"><span class="pdm-bom-structure-arrow" aria-hidden="true">▶</span></button></span>
                 <span v-stocked-material="row.drawingNumber" class="pdm-bom-cell-value">{{ row.drawingNumber }}</span>
@@ -5041,23 +5451,16 @@ async function submitBatchUpdate() {
             </td>
             <td><button v-if="!row._quickEntry" type="button" class="pdm-inspect-link pdm-text-action pdm-bom-sequence-value" :aria-label="row._configurationChild ? `查看${row.drawingNumber}物料详情` : `查看第${index + 1}行物料详情`" @click="inspectBomRow(row)">{{ row._configurationChild ? '—' : index + 1 }}</button></td>
             <template v-for="column in displayedBomColumns" :key="column.key">
-            <td v-if="column.key === 'kind'">
+            <td v-if="validationColumns.has(column.key)" :data-bom-field="column.key"
+              v-bind="fieldCellAttributes(row, column.key)"
+              :class="{ 'pdm-bom-structure-code-cell': column.key === 'drawingNumber' && (displayMode === 'Structure' || depth > 0 || hasChildren), 'pdm-bom-model-cell': column.key === 'specification', 'pdm-bom-quantity-audit': column.key === 'quantity' }">
+              <template v-if="column.key === 'kind'">
               <select v-if="isInlineEditing(row, 'kind')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑物料分类" autofocus @change="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit"><option v-if="row.pendingClassification" value="" disabled>请选择分类</option><option value="Standard">标准件</option><option value="NonStandard">非标件</option><option value="Electrical">电气件</option><option value="Virtual">虚拟件</option><option value="ComponentDrawing">部件图</option></select>
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit pdm-bom-kind" :data-kind="rowKind(row)" :class="{ 'is-warning': row.pendingClassification }" title="点击编辑分类" aria-label="编辑物料分类" @click="beginInlineEdit(row, 'kind')">{{ rowKindLabel(row) }}</button>
               <span v-else class="pdm-bom-kind" :data-kind="rowKind(row)" :class="{ 'is-warning': rowNeedsClassification(row) }">{{ rowKindLabel(row) }}</span>
-            </td>
-            <td v-if="column.key === 'wearPart'" class="pdm-bom-wear-part-cell">
-              <select v-if="(canEditCurrentView && !row._configurationChild)" :value="row.isWearPart === true ? 'true' : 'false'" :aria-label="`选择${row.drawingNumber || row.name || '当前物料'}是否为易损件`" @change="setWearPart(row, $event)"><option value="false">否</option><option value="true">是</option></select>
-              <span v-else class="pdm-wear-part-state" :class="{ 'is-active': row.isWearPart }">{{ row.isWearPart ? '是' : '否' }}</span>
-            </td>
-            <td v-if="column.key === 'impact'" class="pdm-bom-impact-cell">
-              <template v-if="!row._quickEntry">
-                <select v-if="(canEditCurrentView && !row._configurationChild)" :value="row.impactStage ?? ''" :aria-label="`设置${row.drawingNumber || row.name || '当前物料'}影响阶段`" @change="setImpactStage(row, $event)"><option value="">—</option><option value="Assembly">装配</option><option value="Commissioning">调试</option></select>
-                <span v-else class="pdm-bom-cell-value">{{ impactStageLabel(row.impactStage) }}</span>
-              </template>
-            </td>
-            <td v-if="column.key === 'unit'"><span class="pdm-bom-cell-value">{{ u9UnitName(row.unit || '001') }}</span></td>
-            <td v-stocked-material="row.drawingNumber" v-if="column.key === 'drawingNumber'" :class="{ 'pdm-bom-structure-code-cell': displayMode === 'Structure' || depth > 0 || hasChildren }"><div class="pdm-bom-code-content" :class="{'is-grouped': displayMode === 'Structure' || depth > 0 || hasChildren}">
+            </template>
+              <template v-else-if="column.key === 'unit'"><span class="pdm-bom-cell-value">{{ u9UnitName(row.unit || '001') }}</span></template>
+              <template v-else-if="column.key === 'drawingNumber'"><div class="pdm-bom-code-content" :class="{'is-grouped': displayMode === 'Structure' || depth > 0 || hasChildren}">
               <span v-if="displayMode === 'Structure' || depth > 0 || hasChildren" class="pdm-bom-structure-indent" :style="{ '--pdm-bom-depth': depth }">
                 <button v-if="hasChildren" type="button" class="pdm-bom-structure-toggle" :aria-label="`${expanded ? '折叠' : '展开'} ${row.drawingNumber || row.name}`" :aria-expanded="expanded" @click="displayMode === 'Structure' ? toggleStructureRow(structureKey) : toggleBomGroup(structureKey)"><span class="pdm-bom-structure-arrow" aria-hidden="true">▶</span></button>
                 <span v-else class="pdm-bom-structure-spacer" aria-hidden="true"></span>
@@ -5070,18 +5473,14 @@ async function submitBatchUpdate() {
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.drawingNumber || '点击编辑物料编码'" aria-label="编辑物料编码" @click="beginInlineEdit(row, 'drawingNumber')">{{ displayValue(row.drawingNumber) }}</button>
               <input v-stocked-material="row.drawingNumber" v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.drawingNumber" required aria-label="物料编码" @blur="autofillDraftFromMaterialMaster(row, 'drawingNumber')" @keydown.enter.prevent="autofillDraftFromMaterialMaster(row, 'drawingNumber')">
               <span v-stocked-material="row.drawingNumber" v-else class="pdm-bom-cell-value" :title="row.drawingNumber">{{ displayValue(row.drawingNumber) }}</span>
-            </div></td>
-            <td v-stocked-material="row.drawingNumber" v-if="column.key === 'name'">
+            </div></template>
+              <template v-else-if="column.key === 'name'">
               <input v-if="isInlineEditing(row, 'name')" v-stocked-material.highlight="row.drawingNumber" v-model="inlineValue" class="pdm-bom-inline-editor pdm-bom-name-input" aria-label="内联编辑物料名称" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material.highlight="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit pdm-bom-name-value" :title="row.engineeringKitReferenceId ? `${row.engineeringKitCode} / V${String(row.engineeringKitVersionNumber).padStart(2, '0')} · ${row.engineeringKitComponentOptional ? '可选子料' : '必选子料'}` : row.name || '点击编辑物料名称'" aria-label="编辑物料名称" @click="beginInlineEdit(row, 'name')"><span v-if="row.engineeringKitReferenceId" class="pdm-bom-kit-chip">{{ row.engineeringKitCode }}</span>{{ displayValue(row.name) }}</button>
               <input v-stocked-material.highlight="row.drawingNumber" v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.name" class="pdm-bom-name-input" required aria-label="物料名称" :title="row.name">
               <span v-stocked-material.highlight="row.drawingNumber" v-else class="pdm-bom-cell-value pdm-bom-name-value" :title="row.name">{{ displayValue(row.name) }}</span>
-            </td>
-            <td v-if="column.key === 'parentDrawingNumber'">
-              <input v-if="!row.id && hasBomOperation('create') && !isSourceView" v-model.trim="row.parentDrawingNumber" aria-label="上级物料编码" placeholder="">
-              <span v-else class="pdm-bom-cell-value" :title="parentDrawingNumberDisplay(row)">{{ parentDrawingNumberDisplay(row) }}</span>
-            </td>
-            <td v-if="column.key === 'specification'" class="pdm-bom-model-cell">
+            </template>
+              <template v-else-if="column.key === 'specification'">
               <div v-if="inlineMaterialMatches.has(row.id ?? '')" class="pdm-bom-inline-match" role="status">
                 <span v-if="inlineMaterialMatches.get(row.id ?? '')?.status === 'pending'">匹配中…</span>
                 <template v-else>
@@ -5095,66 +5494,90 @@ async function submitBatchUpdate() {
                 <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-stocked-material.highlight="row.drawingNumber" v-model.trim="row.specification" aria-label="型号" @blur="autofillDraftFromMaterialMaster(row, 'specification')" @keydown.enter.prevent="autofillDraftFromMaterialMaster(row, 'specification')">
                 <span v-else v-stocked-material.highlight="row.drawingNumber" class="pdm-bom-cell-value" :title="row.specification">{{ displayValue(row.specification) }}</span>
                 <button v-if="(canEditCurrentView && !row._configurationChild) && supportsMaterialCodes && inventoryRecommendationCount(row)" type="button" class="pdm-bom-inventory-count" :aria-label="`查看${row.drawingNumber || row.name}的库存候选`" @click="openInventoryRecommendations(row)">库存 {{ inventoryRecommendationCount(row) }}</button>
-                <span v-if="hasDrawingNameModelMismatch(row)" class="pdm-bom-drawing-name-warning" aria-label="图纸名称与BOM型号不一致" :title="drawingNameMismatchTitle(row)">⚠</span>
+                <span v-if="hasDrawingNameModelMismatch(row) && !fieldIssues(row).has('specification')" class="pdm-bom-drawing-name-warning" aria-label="图纸名称与BOM型号不一致" :title="drawingNameMismatchTitle(row)">⚠</span>
               </div>
-            </td>
-            <td v-if="column.key === 'revision'">
+            </template>
+              <template v-else-if="column.key === 'revision'">
               <span v-if="row._quickEntry" class="pdm-bom-cell-value" :title="drawingRevisionHint(row.revision, rowPublishedVersion(row))">{{ rowPublishedVersion(row) }}</span>
               <input v-else-if="!row.id && hasBomOperation('create') && !isSourceView && kind !== 'Standard' && kind !== 'Electrical'" v-model.trim="row.revision" required aria-label="版本">
               <span v-else class="pdm-bom-cell-value" :title="`${drawingRevisionHint(row.revision, rowPublishedVersion(row))}；存档版本：${row.revision}`">{{ rowPublishedVersion(row) }}</span>
-            </td>
-            <td v-if="column.key === 'remark'">
+            </template>
+              <template v-else-if="column.key === 'remark'">
               <input v-if="isInlineEditing(row, 'remark')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑备注信息" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.remark || '点击编辑备注信息'" aria-label="编辑备注信息" @click="beginInlineEdit(row, 'remark')">{{ displayValue(row.remark) }}</button>
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.remark" aria-label="备注信息">
               <span v-else class="pdm-bom-cell-value" :title="row.remark">{{ displayValue(row.remark) }}</span>
-            </td>
-            <td v-if="column.key === 'brand'">
+            </template>
+              <template v-else-if="column.key === 'brand'">
               <BomBrandEditor v-if="isInlineEditing(row, 'brand')" :value="String(inlineValue)" :token="token" @commit="value => commitInlineBrand(row, value)" @cancel="cancelInlineEdit" />
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.brand || '点击编辑品牌'" aria-label="编辑品牌" @click="beginInlineEdit(row, 'brand')">{{ displayValue(row.brand) }}</button>
               <BomBrandEditor v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" :value="row.brand ?? ''" :token="token" persistent label="品牌" @update="value => row.brand = value" @commit="value => commitDraftBrand(row, value)" />
               <span v-else class="pdm-bom-cell-value" :title="row.brand">{{ displayValue(row.brand) }}</span>
-            </td>
-            <td v-if="column.key === 'material'">
+            </template>
+              <template v-else-if="column.key === 'material'">
               <input v-if="isInlineEditing(row, 'material')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑材质" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.material || '点击编辑材质'" aria-label="编辑材质" @click="beginInlineEdit(row, 'material')">{{ displayValue(row.material) }}</button>
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.material" aria-label="材质">
               <span v-else class="pdm-bom-cell-value" :title="row.material">{{ displayValue(row.material) }}</span>
-            </td>
-            <td v-if="column.key === 'surfaceTreatment'">
+            </template>
+              <template v-else-if="column.key === 'surfaceTreatment'">
               <input v-if="isInlineEditing(row, 'surfaceTreatment')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑表面处理" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.surfaceTreatment || '点击编辑表面处理'" aria-label="编辑表面处理" @click="beginInlineEdit(row, 'surfaceTreatment')">{{ displayValue(row.surfaceTreatment) }}</button>
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.surfaceTreatment" aria-label="表面处理">
               <span v-else class="pdm-bom-cell-value" :title="row.surfaceTreatment">{{ displayValue(row.surfaceTreatment) }}</span>
-            </td>
-            <td v-if="column.key === 'heatTreatment'">
+            </template>
+              <template v-else-if="column.key === 'heatTreatment'">
               <input v-if="isInlineEditing(row, 'heatTreatment')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑热处理" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.heatTreatment || '点击编辑热处理'" aria-label="编辑热处理" @click="beginInlineEdit(row, 'heatTreatment')">{{ displayValue(row.heatTreatment) }}</button>
               <input v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.heatTreatment" aria-label="热处理">
               <span v-else class="pdm-bom-cell-value" :title="row.heatTreatment">{{ displayValue(row.heatTreatment) }}</span>
-            </td>
-            <td v-if="column.key === 'weight'">
+            </template>
+              <template v-else-if="column.key === 'weight'">
               <input v-if="!row.id && hasBomOperation('create') && !isSourceView" v-model.trim="row.weight" aria-label="重量">
               <span v-else class="pdm-bom-cell-value">{{ displayValue(row.weight) }}</span>
-            </td>
-            <td v-if="column.key === 'quantity'" class="pdm-bom-quantity-audit">
+            </template>
+              <template v-else-if="column.key === 'quantity'">
               <template v-if="row._quickEntry"></template>
               <input v-quantity="requiresWholeQuantity(row.unit)" v-if="isInlineEditing(row, 'quantity')" v-model.number="inlineValue" type="number" min="0.0001" step="any" class="pdm-bom-inline-editor pdm-bom-quantity-editor" aria-label="内联编辑数量" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-else-if="!row._quickEntry && row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="quantityTitle(row)" aria-label="编辑数量" @click="beginInlineEdit(row, 'quantity')">{{ quantityDisplay(row) }}</button>
               <input v-quantity="requiresWholeQuantity(row.unit)" v-else-if="!row._quickEntry && (canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.number="row.quantity" type="number" min="0.0001" step="any" class="pdm-bom-quantity-editor" aria-label="数量">
               <span v-else-if="!row._quickEntry" class="pdm-bom-cell-value" :title="quantityTitle(row)">{{ quantityDisplay(row) }}</span>
+            </template>
             </td>
-            <td v-if="column.key === 'quantityReference'" class="pdm-bom-quantity-reference" :aria-label="row._quickEntry ? undefined : isWearPartView ? '统计清单，不参与发布' : quantityReferenceTitle(row)" :title="row._quickEntry ? undefined : isWearPartView ? '统计清单，不参与发布' : quantityReferenceTitle(row)">
+
+            <td v-else-if="column.key === 'wearPart'" class="pdm-bom-wear-part-cell">
+              <select v-if="(canEditCurrentView && !row._configurationChild)" :aria-label="`选择${row.drawingNumber || row.name || '当前物料'}是否为易损件`" @change="setWearPart(row, $event)"><option value="false" :selected="row.isWearPart !== true">否</option><option value="true" :selected="row.isWearPart === true">是</option></select>
+              <span v-else class="pdm-wear-part-state" :class="{ 'is-active': row.isWearPart }">{{ row.isWearPart ? '是' : '否' }}</span>
+            </td>
+            <td v-else-if="column.key === 'impact'" class="pdm-bom-impact-cell">
+              <template v-if="!row._quickEntry">
+                <select v-if="(canEditCurrentView && !row._configurationChild)" :aria-label="`设置${row.drawingNumber || row.name || '当前物料'}影响阶段`" @change="setImpactStage(row, $event)"><option value="" :selected="!row.impactStage">—</option><option value="Assembly" :selected="row.impactStage === 'Assembly'">装配</option><option value="Commissioning" :selected="row.impactStage === 'Commissioning'">调试</option></select>
+                <span v-else class="pdm-bom-cell-value">{{ impactStageLabel(row.impactStage) }}</span>
+              </template>
+            </td>
+
+            <td v-else-if="column.key === 'parentDrawingNumber'">
+              <input v-if="!row.id && hasBomOperation('create') && !isSourceView" v-model.trim="row.parentDrawingNumber" aria-label="上级物料编码" placeholder="">
+              <span v-else class="pdm-bom-cell-value" :title="parentDrawingNumberDisplay(row)">{{ parentDrawingNumberDisplay(row) }}</span>
+            </td>
+
+
+
+
+
+
+
+            <td v-else-if="column.key === 'quantityReference'" class="pdm-bom-quantity-reference" :aria-label="row._quickEntry ? undefined : isWearPartView ? '统计清单，不参与发布' : quantityReferenceTitle(row)" :title="row._quickEntry ? undefined : isWearPartView ? '统计清单，不参与发布' : quantityReferenceTitle(row)">
               <span v-if="isWearPartView" class="pdm-wear-part-no-release">不参与发布</span>
               <div v-else-if="!row._quickEntry" class="pdm-bom-quantity-reference-line">
                 <span :class="{ 'is-published': publishedQuantityTotal(row) !== undefined }">{{ quantityReferenceDisplay(publishedQuantityTotal(row) ?? 0) }}</span>
                 <span :class="{ 'is-total-source-mismatch': sourceQuantityDiffers(row) }"><span>{{ quantityReferenceDisplay(bomQuantityTotal(row)) }}</span><span>/</span><span>{{ quantityReferenceDisplay(sourceQuantityTotal(row)) }}</span></span>
               </div>
             </td>
-            <td v-if="column.key === 'attachments'" class="pdm-bom-standard-files-cell">
+            <td v-else-if="column.key === 'attachments'" class="pdm-bom-standard-files-cell">
               <button v-if="!row._quickEntry && row.id" type="button" class="pdm-bom-files-link" :aria-label="`${row.drawingNumber} · 图纸附件`" :disabled="row._previewNew || !row.drawingNumber?.trim()" :title="standardFileTitle(row)" @click="selectedFileRow = row">{{ standardFileLabel(row) }}</button>
             </td>
-            <td v-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-cell">
+            <td v-else-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-cell">
               <div v-if="!row._quickEntry" class="pdm-bom-drawing-audit-content">
                 <span v-if="kind === 'NonStandard' && !shouldShowDrawingApprovalStatus && selectedVersionId === 'current'" class="pdm-bom-drawing-review-status" :class="`is-${currentDrawingStatus(row).tone}`" :title="currentDrawingStatus(row).title">{{ currentDrawingStatus(row).label }}</span>
                 <span v-if="shouldShowDrawingApprovalStatus" class="pdm-bom-drawing-review-status" :class="`is-${drawingApprovalStatus(row).tone}`" :title="drawingApprovalStatus(row).title">{{ drawingApprovalStatus(row).label }}</span>
@@ -5166,16 +5589,20 @@ async function submitBatchUpdate() {
                 </div>
               </div>
             </td>
-            <td v-if="column.key === 'issue'" class="pdm-bom-reconciliation-cell">
+            <td v-else-if="column.key === 'issue'" class="pdm-bom-reconciliation-cell"
+              :class="{ 'pdm-bom-info-with-original': !isWearPartView && inventoryReplacementNote(row) }">
+              <span v-if="!isWearPartView && inventoryReplacementNote(row)" class="pdm-bom-inventory-original"
+                :title="inventoryReplacementNote(row)">{{ inventoryReplacementNote(row) }}</span>
               <span v-if="row.engineeringKitCode" class="pdm-bom-kit-source" :title="`${row.engineeringKitCode} / V${String(row.engineeringKitVersionNumber ?? 1).padStart(2, '0')}`">{{ row.engineeringKitCode }}</span>
               <span v-if="!row._quickEntry && !isWearPartView && materialStockPlan(row.drawingNumber)" v-stocked-material.highlight="row.drawingNumber" class="pdm-bom-cell-value">常备件</span>
               <span v-if="isWearPartView" class="pdm-bom-cell-value">{{ bomSourceLabel(row) }}</span>
-              <button v-else-if="!row._quickEntry && drawingRevisionNotice(row)" type="button"
-                class="pdm-bom-issue-button is-warning pdm-bom-drawing-revision-notice"
-                :title="drawingRevisionNotice(row)" :aria-label="drawingRevisionNotice(row)"
-                @click.stop="openIssueDetails(row)">图档已更新</button>
-              <div v-else-if="!row._quickEntry && shouldShowReconciliation(row)" class="pdm-bom-reconciliation" :title="reconciliationDescription(row)">
-                <button v-if="!(row.manualUnmatched && (canEditCurrentView && !row._configurationChild))" type="button" class="pdm-bom-issue-button pdm-bom-source" :class="reconciliationIssueTone(row)" :aria-label="`查看问题详情：${reconciliationIssueLabel(row)}`" @click="openIssueDetails(row)">{{ reconciliationIssueLabel(row) }}</button>
+              <span v-else-if="row._quickEntry && usesMergedBomStatus()" class="pdm-bom-data-status">待录入</span>
+              <div v-else-if="bomRowStatuses(row).length" class="pdm-bom-reconciliation" :title="bomRowStatuses(row)[0]!.description">
+                <button v-if="!(row.manualUnmatched && (canEditCurrentView && !row._configurationChild))" type="button" class="pdm-bom-issue-button pdm-bom-source"
+                  :title="bomRowStatuses(row)[0]!.description"
+                  :class="[bomRowStatuses(row)[0]!.tone, { 'pdm-bom-drawing-revision-notice': bomRowStatuses(row)[0]!.label === '图档已更新' }]"
+                  :aria-label="bomRowStatuses(row)[0]!.label === '图档已更新' ? bomRowStatuses(row)[0]!.description : '查看问题详情：' + bomRowStatuses(row)[0]!.label"
+                  @click.stop="openIssueDetails(row)">{{ bomRowStatuses(row)[0]!.label }}</button>
                 <div v-if="row.manualUnmatched && (canEditCurrentView && !row._configurationChild)" class="pdm-bom-reconciliation-actions">
                   <template v-if="row.reconciliationStatus === 'DuplicateSourcePending'">
                     <button type="button" class="is-retain" :disabled="pending" :aria-label="`合并人工BOM项到源数据 ${row.drawingNumber || row.name}`" @click="confirmManualMerge(row)">合并到源数据</button>
@@ -5187,9 +5614,15 @@ async function submitBatchUpdate() {
                   </template>
                 </div>
               </div>
-              <span v-else-if="!row._quickEntry && !row.engineeringKitCode && !materialStockPlan(row.drawingNumber)" class="pdm-bom-cell-value">—</span>
+              <span v-else-if="!row._quickEntry && !row.engineeringKitCode && !materialStockPlan(row.drawingNumber) && !inventoryReplacementNote(row) && !plannedOutsideStatuses(row).length" class="pdm-bom-cell-value">—</span>
+              <button v-if="plannedOutsideStatuses(row)[0]" type="button" class="pdm-bom-issue-button pdm-bom-planned-outside"
+                :title="plannedOutsideStatuses(row)[0]!.description" :aria-label="plannedOutsideStatuses(row)[0]!.label"
+                @click.stop="openIssueDetails(row)">
+                <span>计划外 · {{ plannedOutsideStatuses(row)[0]!.reason }}</span>
+                <strong>{{ plannedOutsideStatuses(row)[0]!.quantityLabel }}</strong>
+              </button>
             </td>
-            <td v-if="column.key === 'dataStatus' && row._quickEntry" class="pdm-bom-data-status-cell"><span class="pdm-bom-data-status">待录入</span></td>
+            <td v-else-if="column.key === 'dataStatus' && row._quickEntry" class="pdm-bom-data-status-cell"><span class="pdm-bom-data-status">待录入</span></td>
             <td v-else-if="column.key === 'dataStatus'" class="pdm-bom-data-status-cell" :class="dataStatusIssues(row).length ? 'is-incomplete' : row.releaseExcluded ? 'is-release-excluded' : 'is-complete'"><span class="pdm-bom-data-status" :class="dataStatusIssues(row).length ? 'is-incomplete' : row.releaseExcluded ? 'is-release-excluded' : 'is-complete'" :title="(isInventoryReplacement(row) ? '已确认库存替换；' : '') + (row.releaseConfirmation ? `本次无需发布：${row.releaseConfirmation.reason}；后续新修改会重新提示` : row.releaseExcluded ? `不发布：${row.releaseExclusionReason || '未记录原因'}` : dataStatusIssues(row).length ? `待完善：${dataStatusIssues(row).join('、')}` : '必填资料及料品主档校验均已通过')">{{ dataStatusLabel(row) }}</span></td>
           </template>
           </tr>
@@ -5200,26 +5633,30 @@ async function submitBatchUpdate() {
     </div>
     <div v-if="displayEntries.length && !releaseComparisonActive" class="pdm-bom-pagination" aria-label="BOM明细分页"><span>{{ comparisonFilter === 'Removed' ? `共 ${displayEntries.length} 条` : displayMode === 'Structure' ? `结构实例 ${rawSourceRows.length} 条 · 当前层级 ${displayEntries.length} 条` : `共 ${filteredRows.length} 条` }}</span><select v-model.number="bomPageSize" aria-label="BOM明细每页条数"><option :value="30">30条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option><option :value="200">200条/页</option></select><button type="button" class="pdm-secondary-action" aria-label="BOM明细上一页" :disabled="bomPage <= 1" @click="bomPage -= 1">‹</button><span>{{ bomPage }} / {{ bomPageCount }}</span><button type="button" class="pdm-secondary-action" aria-label="BOM明细下一页" :disabled="bomPage >= bomPageCount" @click="bomPage += 1">›</button></div>
 
+    <BomFieldIssueTooltip ref="fieldTooltip" :key="kind + ':' + bomPage" />
     <Transition name="pdm-drawer" appear><div v-if="issueDetailRow" class="pdm-dialog-backdrop pdm-bom-issue-backdrop" @click.self="issueDetailRow = null">
       <RawDrawerPanel class="pdm-bom-issue-dialog" role="dialog" aria-modal="true" aria-labelledby="pdm-bom-issue-title">
         <template #header="{ setActionTarget }"><header><div class="pdm-panel-topbar"><div class="pdm-panel-topbar-title">
-          <div><h3 id="pdm-bom-issue-title">问题详情</h3><p>{{ issueDetailRow.drawingNumber || issueDetailRow.name || '当前物料' }}</p></div>
+          <div><h3 id="pdm-bom-issue-title">{{ detailPlannedOutside.length ? 'BOM状态详情' : '问题详情' }}</h3><p>{{ issueDetailRow.drawingNumber || issueDetailRow.name || '当前物料' }}</p></div>
 
         </div><div class="pdm-panel-header-actions" :ref="setActionTarget"></div></div><button type="button" class="pdm-icon-button" aria-label="关闭问题详情" @click="issueDetailRow = null">×</button></header></template>
         <div class="pdm-bom-issue-body">
-          <div v-if="drawingRevisionNotice(issueDetailRow)" class="pdm-bom-issue-summary">
-            <span>图档已更新</span><p>{{ drawingRevisionNotice(issueDetailRow) }}</p>
+          <div v-for="status in detailPlannedOutside" :key="status.description" class="pdm-bom-issue-summary">
+            <p>{{ status.description }}</p>
           </div>
-          <div v-if="shouldShowReconciliation(issueDetailRow)" class="pdm-bom-issue-summary"><span :class="reconciliationIssueTone(issueDetailRow)">{{ reconciliationIssueLabel(issueDetailRow) }}</span><p>{{ reconciliationDescription(issueDetailRow) }}</p></div>
-          <div v-if="issueComparisons(issueDetailRow).length" class="pdm-bom-issue-comparisons">
-            <div v-for="comparison in issueComparisons(issueDetailRow)" :key="`${comparison.basis}-${comparison.field}`" class="pdm-bom-issue-comparison">
+          <div v-for="status in detailStatuses" :key="status.label + status.description" class="pdm-bom-issue-summary">
+            <span :class="status.tone">{{ status.label }}</span>
+            <p v-if="status.description !== status.label">{{ status.description }}</p>
+          </div>
+          <div v-if="detailComparisons.length" class="pdm-bom-issue-comparisons">
+            <div v-for="comparison in detailComparisons" :key="`${comparison.basis}-${comparison.field}`" class="pdm-bom-issue-comparison">
               <strong>{{ comparison.field }}<small class="pdm-bom-issue-basis">{{ comparison.basisLabel }}</small></strong>
               <dl><div><dt>{{ comparison.sourceLabel }}</dt><dd>{{ comparison.source }}</dd></div><div><dt>{{ comparison.currentLabel }}</dt><dd>{{ comparison.current }}</dd></div></dl>
             </div>
           </div>
           <p v-if="issueNameFromMaster" class="pdm-bom-issue-notice">确认填入时，物料名称将更新为料品主档中的「{{ issueNameFromMaster }}」。</p>
-          <p v-if="mismatchFields(issueDetailRow).length && !issueComparisons(issueDetailRow).length" class="pdm-bom-issue-stale">当前值与图档源数据一致，该提示可能为历史记录；可重新执行“对比源数据”刷新。</p>
-          <div class="pdm-bom-issue-notice">仅用于提醒，不限制保存、审批及后续操作。</div>
+          <p v-if="mismatchFields(issueDetailRow).length && !detailComparisons.length" class="pdm-bom-issue-stale">当前值与图档源数据一致，该提示可能为历史记录；可重新执行“对比源数据”刷新。</p>
+          <div v-if="!usesMergedBomStatus() || (detailStatuses.length === 1 && detailStatuses[0]?.label === '图档已更新')" class="pdm-bom-issue-notice">仅用于提醒，不限制保存、审批及后续操作。</div>
         </div>
         <PanelActions><footer><button v-if="issueSpecificationToFill" type="button" class="pdm-primary-action" @click="confirmIssueMasterValue('specification')">确认填入型号</button><button v-if="issueBrandToFill" type="button" class="pdm-primary-action" @click="confirmIssueMasterValue('brand')">确认填入品牌</button><button type="button" :class="issueBrandToFill || issueSpecificationToFill ? 'pdm-secondary-action' : 'pdm-primary-action'" @click="issueDetailRow = null">知道了</button></footer></PanelActions>
       </RawDrawerPanel>
@@ -5504,12 +5941,15 @@ async function submitBatchUpdate() {
           :bom-multiplier="currentBomMultiplier"
           :reference-root="referenceRoot"
           :release-items="kind === 'Standard' ? standardRows : kind === 'NonStandard' ? nonStandardRows : electricalRows"
+          :initial-bom-item-ids="releaseInitialBomItemIds"
+          :has-source-data-issues="unresolvedCount > 0 || reconciliationReminderCount > 0"
           :username="username"
           :token="token"
           :pending="pending"
           :progress="uploadProgress"
           :error="operationError"
           :can-manage="canManageCurrentRelease"
+          :can-manage-action="canManageReleaseAction"
           :can-decide="canDecideApproval"
           :can-emergency-decide="canEmergencyDecide"
           :allowed-scopes="createReleaseScopes"
@@ -5543,11 +5983,12 @@ async function submitBatchUpdate() {
 </template>
 
 <style scoped>
+.pdm-source-data-tab { position: relative; }
 .pdm-bom-removal-scopes{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;color:var(--pdm-muted);font-size:12px}.pdm-bom-removal-scopes button[aria-pressed=true]{background:var(--pdm-theme-accent-soft); color:var(--pdm-text);border-color:var(--pdm-theme-accent)}.pdm-bom-removed-table{min-width:1000px!important}.pdm-bom-removed-table td{overflow-wrap:anywhere}.pdm-bom-comparison-summary .is-history-removed{color:var(--pdm-danger)}
 .pdm-bom-manager-panel .pdm-bom-comparison-filters>button{flex:0 0 auto!important;width:auto!important;min-width:max-content!important;white-space:nowrap}
 .pdm-bom-manager-panel .pdm-bom-summary-actions .pdm-bom-comparison-filters{flex-wrap:wrap!important;overflow:visible!important;height:auto!important}
-.pdm-bom-multiplier-control{box-sizing:border-box;display:inline-flex;flex:0 0 60px;align-items:center;justify-content:center;gap:2px;width:60px;height:28px;padding:0 4px;border:1px solid var(--pdm-theme-accent-border);border-radius:999px;background:var(--pdm-surface); color:var(--pdm-text);white-space:nowrap}
-.pdm-bom-multiplier-control>span{font-size:11px}
+.pdm-bom-multiplier-control{box-sizing:border-box;display:inline-flex;flex:0 0 auto;align-items:center;justify-content:flex-start;gap:2px;width:max-content;min-width:max-content;height:28px;padding:0 4px;border:1px solid var(--pdm-theme-accent-border);border-radius:999px;background:var(--pdm-surface); color:var(--pdm-text);white-space:nowrap}
+.pdm-bom-multiplier-control>span{flex:none;font-size:11px}
 .pdm-bom-multiplier-control>.pdm-bom-multiplier{box-sizing:border-box;width:26px;min-width:0;max-width:26px;padding:0;border:0;background:transparent;box-shadow:none;font-size:11px!important;font-weight:600!important;text-align:center;color:inherit;appearance:textfield}
 .pdm-bom-multiplier::-webkit-inner-spin-button,.pdm-bom-multiplier::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 @media(max-width:1200px){.pdm-bom-release-strip{flex-wrap:wrap}}
@@ -5582,6 +6023,17 @@ async function submitBatchUpdate() {
 .pdm-bom-manager-panel{font-size:12px}.pdm-bom-manager-panel :deep(button),.pdm-bom-manager-panel :deep(input),.pdm-bom-manager-panel :deep(select),.pdm-bom-manager-panel :deep(textarea),.pdm-bom-manager-panel :deep(table),.pdm-bom-manager-panel :deep(label),.pdm-bom-manager-panel :deep(small),.pdm-bom-manager-panel :deep(strong){font-size:12px}
 .pdm-export-dialog-backdrop{align-items:center;justify-content:center;padding:12px}.pdm-export-dialog{width:min(440px,calc(100vw - 24px));height:auto;max-height:calc(100vh - 24px);border-radius:8px;animation:none}.pdm-export-options{display:grid;gap:10px;padding:18px}.pdm-export-options>label{display:flex;align-items:flex-start;gap:10px;padding:12px;border:1px solid var(--pdm-border);border-radius:7px;cursor:pointer}.pdm-export-options>label.is-selected{border-color:var(--pdm-theme-accent);background:var(--pdm-theme-accent-soft);box-shadow:0 0 0 1px var(--pdm-theme-accent)}.pdm-export-options input{margin-top:2px}.pdm-export-options span{display:grid;gap:3px}.pdm-export-options small{color:var(--pdm-muted);font-weight:400}
 .pdm-bom-manager-panel :deep(.pdm-bom-reconciliation){font-size:12px}
+.pdm-bom-manager-panel .pdm-bom-planned-outside {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--pdm-text);
+}
+.pdm-bom-planned-outside > span { overflow: hidden; text-overflow: ellipsis; }
+.pdm-bom-planned-outside > strong { flex: 0 0 auto; }
+.pdm-bom-manager-panel .pdm-bom-planned-outside:focus-visible { outline: 2px solid var(--pdm-theme-accent); outline-offset: -2px; }
+.pdm-bom-issue-summary p { overflow-wrap: anywhere; }
 .pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr),.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr>td){box-sizing:border-box;height:30px;max-height:30px}.pdm-bom-manager-panel :deep(.pdm-bom-table tbody tr>td){padding-top:0;padding-bottom:0}.pdm-bom-manager-panel :deep(.pdm-bom-reconciliation-header),.pdm-bom-manager-panel :deep(.pdm-bom-reconciliation-cell){text-align:center}.pdm-bom-manager-panel :deep(.pdm-bom-reconciliation-cell){overflow:hidden;vertical-align:middle;white-space:nowrap}.pdm-bom-manager-panel :deep(.pdm-bom-reconciliation){min-width:0;overflow:hidden;text-align:center;white-space:nowrap;line-height:1.2}.pdm-bom-manager-panel :deep(.pdm-bom-reconciliation .pdm-bom-source){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pdm-bom-manager-panel :deep(.pdm-bom-reconciliation .pdm-bom-source.is-critical){color:var(--pdm-danger);font-weight:600}
 .pdm-bom-issue-button{display:block;width:100%;height:20px;min-height:20px;padding:1px 4px;overflow:hidden;border:0;border-radius:4px;background:transparent;font:inherit;line-height:18px;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}.pdm-bom-issue-button:hover,.pdm-bom-issue-button:focus-visible{background:transparent;outline:none;text-decoration:underline;text-underline-offset:2px}.pdm-bom-issue-button.is-warning{color:var(--pdm-orange);font-weight:600}.pdm-bom-issue-button.is-critical{color:var(--pdm-danger);font-weight:600}.pdm-bom-issue-backdrop{align-items:center;justify-content:center;padding:16px}.pdm-bom-issue-dialog{display:flex;width:min(620px,calc(100vw - 32px));max-height:calc(100vh - 32px);flex-direction:column;overflow:hidden;border-radius:9px;background:var(--pdm-surface);box-shadow:0 20px 45px var(--pdm-shadow-strong)}.pdm-bom-issue-dialog>header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:16px 18px;border-bottom:1px solid var(--pdm-border)}.pdm-bom-issue-dialog h3,.pdm-bom-issue-dialog p{margin:0}.pdm-bom-issue-dialog header p{margin-top:4px;color:var(--pdm-muted)}.pdm-bom-issue-body{display:grid;gap:14px;overflow:auto;padding:18px}.pdm-bom-issue-summary{display:grid;gap:7px}.pdm-bom-issue-summary>span{width:max-content;padding:3px 8px;border-radius:999px;background:var(--pdm-orange-soft);color:var(--pdm-orange);font-weight:600}.pdm-bom-issue-summary>span.is-critical{background:var(--pdm-danger-soft);color:var(--pdm-danger)}.pdm-bom-issue-summary p{color:var(--pdm-text);line-height:1.4}.pdm-bom-issue-comparisons{display:grid;gap:10px}.pdm-bom-issue-comparison{display:grid;gap:7px;padding:11px;border:1px solid var(--pdm-orange-border);border-radius:7px;background:var(--pdm-orange-soft)}.pdm-bom-issue-comparison dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0}.pdm-bom-issue-comparison dl>div{min-width:0;padding:9px;border-radius:5px;background:var(--pdm-surface)}.pdm-bom-issue-comparison dt{color:var(--pdm-muted);font-size:11px}.pdm-bom-issue-comparison dd{margin:5px 0 0;overflow-wrap:anywhere;color:var(--pdm-text);font-weight:600}.pdm-bom-issue-notice{padding:9px 11px;border-radius:6px;background:var(--pdm-green-soft);color:var(--pdm-green)}.pdm-bom-issue-dialog>footer{display:flex;gap:8px;justify-content:flex-end;padding:12px 18px;border-top:1px solid var(--pdm-border)}
 .pdm-bom-manager-panel :deep(.pdm-bom-drawing-audit-header),.pdm-bom-manager-panel :deep(.pdm-bom-drawing-audit-cell){text-align:center;vertical-align:middle}.pdm-bom-manager-panel :deep(.pdm-bom-drawing-audit-cell .pdm-bom-audit){width:100%;align-items:center;justify-content:center;text-align:center}
@@ -5644,6 +6096,27 @@ async function submitBatchUpdate() {
 .pdm-bom-filters>:is(input,select){box-sizing:border-box;flex:0 0 auto}
 .pdm-bom-filters>input{width:150px;min-width:150px;max-width:150px}
 .pdm-bom-filters>select{width:120px;min-width:120px;max-width:120px}
+.pdm-bom-inventory-original {
+  display: inline-block;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+.pdm-bom-info-with-original > :is(.pdm-bom-cell-value, .pdm-bom-reconciliation, .pdm-bom-issue-button) {
+  display: inline-block;
+  inline-size: auto;
+  max-inline-size: 48%;
+  vertical-align: middle;
+}
+.pdm-bom-info-with-original:has(> :not(.pdm-bom-inventory-original)) > .pdm-bom-inventory-original {
+  margin-inline-end: 4px;
+  max-inline-size: 48%;
+}
+.pdm-bom-info-with-original:has(> .pdm-bom-cell-value ~ :is(.pdm-bom-reconciliation, .pdm-bom-issue-button))
+  > :is(.pdm-bom-inventory-original, .pdm-bom-reconciliation, .pdm-bom-issue-button) {
+  max-inline-size: 31%;
+}
 .pdm-relation-allocation-editor{display:grid;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--pdm-border)}.pdm-relation-allocation-editor .pdm-toolbar{flex-wrap:wrap}.pdm-relation-allocation-editor label{display:flex;align-items:center;gap:8px}.pdm-relation-allocation-editor input{box-sizing:border-box;width:120px;height:var(--pdm-button-default);padding:4px 8px;border:1px solid var(--pdm-border);border-radius:5px;background:var(--pdm-surface);color:var(--pdm-text);font:inherit}.pdm-relation-allocation-warning{color:var(--pdm-danger)}.pdm-material-relation-main-table th:first-child,.pdm-material-relation-main-table td:first-child{width:24px}.pdm-bom-kit-group .pdm-bom-cell-value{text-align:center}
 
 </style>
@@ -5689,6 +6162,15 @@ async function submitBatchUpdate() {
 .pdm-bom-manager-panel :deep(.pdm-bom-row-actions) { flex-wrap: nowrap; gap: 2px; }
 .pdm-bom-manager-panel :deep(.pdm-bom-table tr:is(.is-quick-entry,.is-entry-pending)>td :is(input:not([type=checkbox],.el-input__inner),select,textarea):not(:disabled):not([readonly])){box-sizing:border-box;border:1px solid var(--pdm-border)!important;box-shadow:none!important}
 .pdm-bom-manager-panel :deep(.pdm-bom-table tr:is(.is-quick-entry,.is-entry-pending)>td :is(input:not([type=checkbox],.el-input__inner),select,textarea):focus){border-color:var(--pdm-theme-accent)!important}
+.pdm-bom-manager-panel :deep(.pdm-bom-table tr.is-quick-entry) {
+  --pdm-bom-entry-border: color-mix(in srgb, var(--pdm-container-border, var(--pdm-border)) 78%, var(--pdm-text));
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table tr.is-quick-entry > td :is(input:not([type=checkbox], .el-input__inner), select, textarea):not(:disabled, [readonly], :hover, :focus, [aria-invalid="true"]):not(.is-error *)) {
+  --pdm-container-border: var(--pdm-bom-entry-border);
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table tr.is-quick-entry > td .el-input:not(.is-disabled):not(.is-error *)) {
+  --el-input-border-color: var(--pdm-bom-entry-border);
+}
 .pdm-bom-manager-panel :deep(.pdm-bom-table tr.is-entry-matched>td :is(input:not([type=checkbox],.el-input__inner),select,textarea):not(:focus)){border-color:transparent!important;box-shadow:none!important}
 .pdm-bom-manager-panel :deep(.pdm-bom-table tr.is-entry-matched>td :is(input:not([type=checkbox],.el-input__inner),select,textarea):focus){box-sizing:border-box;border:1px solid var(--pdm-theme-accent)!important;box-shadow:none!important}
 
@@ -5713,6 +6195,12 @@ async function submitBatchUpdate() {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--pdm-control-gap);
+}
+.pdm-bom-publish-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pdm-control-gap);
+  margin-inline-start: auto;
 }
 :root body .pdm-bom-row-actions .pdm-bom-row-drag-handle {
   border: 0 !important;
@@ -5742,4 +6230,34 @@ async function submitBatchUpdate() {
   min-height: 28px !important;
 }
 .pdm-bom-selection-toolbar.is-category-bom > .pdm-bom-version-picker { justify-self: end; }
+/* 字段校验标记贴合显示值和料号申请操作。 */
+.pdm-bom-manager-panel :deep(.pdm-bom-table td[data-field-issue]) {
+  --pdm-bom-field-issue-fill: color-mix(in srgb, #ffdf43 32%, var(--pdm-surface));
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table td[data-field-issue="mismatch"]) {
+  --pdm-bom-field-issue-fill: color-mix(in srgb, #ff963c 30%, var(--pdm-surface));
+}
+.pdm-bom-manager-panel :deep(.pdm-bom-table td[data-field-issue] :is(
+  .pdm-bom-cell-value:not(:has(> .pdm-bom-code-text)),
+  .pdm-bom-cell-edit:not(:has(> .pdm-bom-code-text)),
+  .pdm-bom-kind,
+  .pdm-bom-code-text,
+  .pdm-material-code-action,
+  .pdm-material-code-state
+)) {
+  display: inline-block;
+  box-sizing: border-box;
+  inline-size: fit-content;
+  min-inline-size: 0;
+  max-inline-size: calc(100% - 4px);
+  flex: 0 1 auto;
+  margin-inline: auto;
+  padding-inline: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  border-radius: 3px;
+  background-color: var(--pdm-bom-field-issue-fill) !important;
+}
 </style>

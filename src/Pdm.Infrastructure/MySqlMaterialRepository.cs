@@ -176,6 +176,20 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return await FindMaterialAsync(connection, null, materialId, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<PdmMaterial>> FindMaterialsByIdsAsync(IReadOnlyList<Guid> materialIds, CancellationToken cancellationToken)
+    {
+        if (materialIds.Count == 0) return [];
+        await using var connection = await OpenAsync(cancellationToken);
+        var result = new List<PdmMaterial>(materialIds.Count);
+        foreach (var ids in materialIds.Distinct().Chunk(500))
+        {
+            var rows = await connection.QueryAsync<MaterialRow>(new CommandDefinition(
+                MaterialSelect + " WHERE id IN @Ids", new { Ids = ids }, cancellationToken: cancellationToken));
+            result.AddRange(rows.Select(MapMaterial));
+        }
+        return result;
+    }
+
     public async Task<PdmMaterial?> FindMaterialByCodeAsync(string materialCode, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -274,6 +288,20 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         var row = await connection.QuerySingleOrDefaultAsync<MaterialAttachmentRow>(new CommandDefinition(
             MaterialAttachmentSelect + " WHERE id=@AttachmentId", new { AttachmentId = attachmentId }, cancellationToken: cancellationToken));
         return row is null ? null : MapMaterialAttachment(row);
+    }
+
+    public async Task<IReadOnlyList<MaterialAttachment>> FindMaterialAttachmentsByIdsAsync(IReadOnlyList<Guid> attachmentIds, CancellationToken cancellationToken)
+    {
+        if (attachmentIds.Count == 0) return [];
+        await using var connection = await OpenAsync(cancellationToken);
+        var result = new List<MaterialAttachment>(attachmentIds.Count);
+        foreach (var ids in attachmentIds.Distinct().Chunk(500))
+        {
+            var rows = await connection.QueryAsync<MaterialAttachmentRow>(new CommandDefinition(
+                MaterialAttachmentSelect + " WHERE id IN @Ids", new { Ids = ids }, cancellationToken: cancellationToken));
+            result.AddRange(rows.Select(MapMaterialAttachment));
+        }
+        return result;
     }
 
     public async Task<MaterialAttachment> CreateMaterialAttachmentAsync(MaterialAttachment attachment, CancellationToken cancellationToken)
@@ -1019,29 +1047,33 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         for (var index = 0; index < ids.Length; index++) parameters.Add($"Id{index}", ids[index]);
         var values = string.Join(",", Enumerable.Range(0, ids.Length).Select(index => $"(@Id{index},@MaterialId,@Actor,@LinkedAt)"));
         await using var connection = await OpenAsync(cancellationToken);
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
         await connection.ExecuteAsync(new CommandDefinition(
             "INSERT INTO bom_material_link(bom_item_id,material_id,linked_by,linked_at) VALUES" + values +
             " ON DUPLICATE KEY UPDATE material_id=VALUES(material_id),linked_by=VALUES(linked_by),linked_at=VALUES(linked_at)",
-            parameters, cancellationToken: cancellationToken));
+            parameters, tx, cancellationToken: cancellationToken));
+        await QueueBomValidationAsync(connection, tx, ids, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
     }
 
-    public async Task LinkBomItemAsync(Guid bomItemId, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken)
-    {
-        await using var connection = await OpenAsync(cancellationToken);
-        await connection.ExecuteAsync(new CommandDefinition(
-            """
-            INSERT INTO bom_material_link(bom_item_id,material_id,linked_by,linked_at)
-            VALUES(@BomItemId,@MaterialId,@Actor,@LinkedAt)
-            ON DUPLICATE KEY UPDATE material_id=VALUES(material_id),linked_by=VALUES(linked_by),linked_at=VALUES(linked_at)
-            """, new { BomItemId = bomItemId, MaterialId = materialId, Actor = actor, LinkedAt = linkedAt.UtcDateTime }, cancellationToken: cancellationToken));
-    }
+    private static Task QueueBomValidationAsync(MySqlConnection connection, MySqlTransaction tx, Guid[] ids, CancellationToken ct) =>
+        connection.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO material_validation_work(project_id) SELECT DISTINCT project_id FROM bom_item WHERE id IN @ids
+            ON DUPLICATE KEY UPDATE project_id=VALUES(project_id)
+            """, new { ids }, tx, cancellationToken: ct));
+
+    public Task LinkBomItemAsync(Guid bomItemId, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken) =>
+        LinkBomItemsAsync([bomItemId], materialId, actor, linkedAt, cancellationToken);
 
     public async Task UnlinkBomItemAsync(Guid bomItemId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        await connection.ExecuteAsync(new CommandDefinition(
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        var removed = await connection.ExecuteAsync(new CommandDefinition(
             "DELETE FROM bom_material_link WHERE bom_item_id=@BomItemId",
-            new { BomItemId = bomItemId }, cancellationToken: cancellationToken));
+            new { BomItemId = bomItemId }, tx, cancellationToken: cancellationToken));
+        if (removed > 0) await QueueBomValidationAsync(connection, tx, [bomItemId], cancellationToken);
+        await tx.CommitAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<MaterialCategory>> ListCategoriesAsync(bool includeHidden, CancellationToken cancellationToken)

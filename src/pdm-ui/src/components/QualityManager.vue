@@ -9,12 +9,15 @@ import ProjectQualityIssues from './ProjectQualityIssues.vue'
 import { readQualityUploadAccess } from '../api'
 import { ElMessage } from '../statusMessage'
 import type { ProjectSummary } from '../types'
+import { userErrorMessage } from '../userErrorMessage'
 
 const props = defineProps<{ projectId: string; projectCode: string; projectName: string; projects: ProjectSummary[]; token: string; currentUsername: string; currentDisplayName: string; canEdit: boolean; canManageCatalog: boolean; canDecideApproval?: boolean; requestedQualityAcceptance?: boolean; requestedProjectId?: string; requestedSection?: string; formPermissions?: readonly string[]; showCompanyReviewEntry?: boolean; companyReviewRevision?: number }>()
 const emit = defineEmits<{ requestHandled: []; locateArchive: [folderId: string, fileId: string]; openIssue: [projectId: string, issueId: string]; openCompanyReview: [] }>()
 const inspectionRevision = ref(0)
 const activeDetail = ref('')
 const activeTab = ref('quality')
+const visitedTabs = ref(new Set<string>())
+watch(activeTab, tab => visitedTabs.value.add(tab), { immediate: true })
 const qualityTabs = computed(() => [
   { key: 'quality', label: '质量检验' }, { key: 'process', label: '过程检验' }, { key: 'customer', label: '预/终验收' },
   ...(props.formPermissions?.includes('project.quality.view') ? [{ key: 'issues', label: '质量问题' }] : []),
@@ -42,13 +45,25 @@ const familyProjects = computed(() => {
   }
   return props.projects.filter(x => ids.has(x.id))
 })
-watch(() => [familyProjects.value.map(x => x.id).join(','), props.token], async () => {
+const readableProjectIds = computed(() => familyProjects.value.filter(project => project.canReadContent).map(project => project.id))
+const accessScope = computed(() => JSON.stringify([props.token, readableProjectIds.value]))
+const requiredAccessIds = computed(() => {
+  if (!projectWritable.value || !props.token) return []
+  if (activeTab.value === 'quality') return readableProjectIds.value.filter(id => id === props.projectId)
+  return activeTab.value === 'process' || activeTab.value === 'customer' ? readableProjectIds.value : []
+})
+watch([accessScope, () => requiredAccessIds.value.join('|')], async ([scope], [previousScope]) => {
   const generation = ++accessGeneration
-  access.value = {}
-  try {
-    const entries = await Promise.all(familyProjects.value.filter(x => x.canReadContent).map(async x => [x.id, await readQualityUploadAccess(x.id, props.token)] as const))
-    if (generation === accessGeneration) access.value = Object.fromEntries(entries)
-  } catch (e) { if (generation === accessGeneration) ElMessage.error(e instanceof Error ? e.message : '上传权限加载失败') }
+  if (scope !== previousScope) access.value = {}
+  const missing = requiredAccessIds.value.filter(id => !Object.hasOwn(access.value, id))
+  const token = props.token
+  const results = await Promise.allSettled(missing.map(async id => [id, await readQualityUploadAccess(id, token)] as const))
+  if (generation !== accessGeneration) return
+  for (const result of results) {
+    if (result.status === 'fulfilled') access.value[result.value[0]] = result.value[1]
+  }
+  const failure = results.find(result => result.status === 'rejected')
+  if (failure) ElMessage.error(userErrorMessage(failure.reason instanceof Error ? failure.reason.message : '上传权限加载失败，请重试。'))
 }, { immediate: true })
 function changeView(section: string, view: string) { activeDetail.value = view === 'detail' ? section : '' }
 </script>
@@ -63,11 +78,11 @@ function changeView(section: string, view: string) { activeDetail.value = view =
       <ValidationPlanManager v-show="!activeDetail || activeDetail === 'validation'" v-bind="props" :can-edit="canEditValidation" :requested-project-id="requestedQualityAcceptance ? undefined : requestedProjectId" class="quality-manager__plan" @view-changed="changeView('validation', $event)" @request-handled="emit('requestHandled')" />
       <ValidationPlanManager v-show="!activeDetail || activeDetail === 'acceptance'" v-bind="props" :can-edit="canEditQuality" :requested-project-id="requestedQualityAcceptance ? requestedProjectId : undefined" quality-acceptance class="quality-manager__plan" @view-changed="changeView('acceptance', $event)" @request-handled="emit('requestHandled')" />
     </div>
-    <div v-show="activeTab === 'process'" class="quality-manager__sections">
-      <QualityInspectionPanel v-for="kind in ['incoming', 'assembly'] as const" :key="kind" :kind="kind" :projects="familyProjects" :project-id="projectId" :token="token" :can-edit="canEdit" :writable-project-ids="writableIds(kind)" :refresh-version="inspectionRevision" @saved="inspectionRevision++" />
+    <div v-if="visitedTabs.has('process')" v-show="activeTab === 'process'" class="quality-manager__sections">
+      <QualityInspectionPanel v-for="kind in ['incoming', 'assembly'] as const" :key="kind" :kind="kind" :active="activeTab === 'process'" :projects="familyProjects" :project-id="projectId" :token="token" :can-edit="canEdit" :writable-project-ids="writableIds(kind)" :refresh-version="inspectionRevision" @saved="inspectionRevision++" />
     </div>
-    <div v-show="activeTab === 'customer'" class="quality-manager__sections">
-      <QualityInspectionPanel v-for="kind in ['preAcceptance', 'finalAcceptance'] as const" :key="kind" :kind="kind" :projects="familyProjects" :project-id="projectId" :token="token" :can-edit="canEdit" :writable-project-ids="writableIds(kind)" :refresh-version="inspectionRevision" @saved="inspectionRevision++">
+    <div v-if="visitedTabs.has('customer')" v-show="activeTab === 'customer'" class="quality-manager__sections">
+      <QualityInspectionPanel v-for="kind in ['preAcceptance', 'finalAcceptance'] as const" :key="kind" :kind="kind" :active="activeTab === 'customer'" :projects="familyProjects" :project-id="projectId" :token="token" :can-edit="canEdit" :writable-project-ids="writableIds(kind)" :refresh-version="inspectionRevision" @saved="inspectionRevision++">
         <template #actions>
           <ProjectFileForms v-if="activeTab === 'customer' && formPermissions?.length" :project-id="projectId" :token="token" :permissions="formPermissions"
             :only-kind="kind === 'preAcceptance' ? 'pre-acceptance' : 'final-acceptance'" show-archive-link @archived="(folderId, fileId) => emit('locateArchive', folderId, fileId)" />

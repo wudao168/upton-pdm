@@ -144,6 +144,7 @@ export interface ProductionReleaseSummary {
   receivedAt?: string | null
   hasReleaseAttention?: boolean
   hasUnscheduledProduction?: boolean
+  drawingDocumentCount?: number | null
   status: string
   totalLines: number
   totalQuantity: number

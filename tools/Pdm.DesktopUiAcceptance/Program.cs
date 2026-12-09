@@ -12,6 +12,16 @@ internal static partial class Program
 {
     const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    // 这些用例验证 WebView 和预览交互。开机启动与托盘注册属于正式桌面进程。
+    static Window CreateAcceptanceWindow(Assembly assembly)
+    {
+        var type = assembly.GetType("Upton.Pdm.Desktop.MainWindow", true);
+        var window = (Window)Activator.CreateInstance(type);
+        var initializeShell = type.GetMethod("OnSourceInitialized", Flags, null, new[] { typeof(object), typeof(EventArgs) }, null)
+            ?? throw new InvalidOperationException("未找到客户端外壳初始化方法，无法隔离验收窗口。");
+        window.SourceInitialized -= (EventHandler)Delegate.CreateDelegate(typeof(EventHandler), window, initializeShell);
+        return window;
+    }
     [STAThread] static int Main(string[] args)
     {
         try {
@@ -44,7 +54,7 @@ internal static partial class Program
         var assembly = Assembly.LoadFrom(Path.Combine(directory, "Upton.Pdm.Desktop.exe"));
         var application = new Application();
         application.Resources["WindowBackground"] = new SolidColorBrush(Color.FromRgb(244, 246, 248));
-        var window = (Window)Activator.CreateInstance(assembly.GetType("Upton.Pdm.Desktop.MainWindow", true));
+        var window = CreateAcceptanceWindow(assembly);
         window.Opacity = 0; window.ShowInTaskbar = false;
         window.WindowState = WindowState.Normal; window.Left = -20000; window.Top = -20000;
         Exception failure = null; bool done = false, busy = false;
@@ -258,30 +268,28 @@ internal static partial class Program
             throw new TimeoutException("WebView2脚本调用未在5秒内返回，请查看上一条验收步骤日志。");
         return await task;
     }
+    static async Task ClickVisible(object core, string element, string failure)
+    {
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            if (await Execute(core, "(()=>{const e=" + element + ";if(!e?.checkVisibility()||e.disabled)return false;setTimeout(()=>e.click(),0);return true})()") == "true") return;
+            await Task.Delay(100);
+        }
+        throw new Exception(failure);
+    }
     static async Task SelectTheme(object core, string theme)
     {
-        var labels = new System.Collections.Generic.Dictionary<string, string> { ["a"] = "系统", ["c"] = "深色", ["g"] = "浅色" };
-        var opened = await Execute(core, "(()=>{const trigger=[...document.querySelectorAll('.pdm-theme-trigger')].find(node=>node.checkVisibility());if(!trigger)return false;if(trigger.getAttribute('aria-expanded')!=='true')trigger.click();return true})()");
-        if (opened != "true") throw new Exception("主题菜单入口不可见。");
-        var clicked = false;
-        for (var attempt = 0; attempt < 30; attempt++)
-        {
-            var selected = await Execute(core, "(()=>{const item=[...document.querySelectorAll('.pdm-theme-menu .el-dropdown-menu__item')].find(node=>node.checkVisibility()&&!node.closest('[aria-hidden=\"true\"]')&&node.textContent.trim()===" + Json.Serialize(labels[theme]) + ");if(!item||item.getAttribute('aria-disabled')==='true')return false;item.click();return true})()");
-            if (selected == "true") { clicked = true; break; }
-            await Task.Delay(100);
-        }
-        if (!clicked)
-        {
-            Console.WriteLine("Native unavailable theme menu: " + await Execute(core, "JSON.stringify([...document.querySelectorAll('.pdm-theme-menu .el-dropdown-menu__item')].map(node=>({text:node.textContent,visible:node.checkVisibility()})))"));
-            throw new Exception("主题菜单中没有可操作的选项：" + labels[theme]);
-        }
+        await ClickVisible(core, "document.querySelector('.pdm-user-profile-trigger')", "个人设置入口不可见。");
+        await ClickVisible(core, "[...document.querySelectorAll('.personal-settings-dialog [role=tab]')].find(e=>e.textContent.trim()==='界面主题')", "个人设置中未找到界面主题页签。");
+        var radio = "document.querySelector('.personal-settings-dialog .personal-theme-group input[value=" + Json.Serialize(theme) + "]')?.closest('label')";
+        await ClickVisible(core, radio, "个人设置没有可操作的主题选项：" + theme);
+        await ClickVisible(core, "document.querySelector('.personal-settings-dialog .el-dialog__headerbtn')", "未找到关闭个人设置的按钮。");
         for (var attempt = 0; attempt < 30; attempt++)
         {
             await Task.Delay(100);
-            if (await Execute(core, "document.documentElement.dataset.pdmTheme===" + Json.Serialize(theme) + "&&document.querySelector('.pdm-theme-trigger')?.getAttribute('aria-expanded')!=='true'&&![...document.querySelectorAll('.pdm-theme-menu')].some(node=>node.checkVisibility())") == "true") return;
+            if (await Execute(core, "document.documentElement.dataset.pdmTheme===" + Json.Serialize(theme) + "&&!document.querySelector('.personal-settings-dialog')?.checkVisibility()") == "true") return;
         }
-        Console.WriteLine("Native theme menu after " + theme + ": " + await Execute(core, "JSON.stringify({theme:document.documentElement.dataset.pdmTheme,items:[...document.querySelectorAll('.pdm-theme-menu .el-dropdown-menu__item')].map(node=>({text:node.textContent,visible:node.checkVisibility()}))})"));
-        throw new Exception("主界面未应用所选主题：" + theme);
+        throw new Exception("主界面未应用所选主题，或个人设置未关闭：" + theme);
     }
     static async Task VerifyWorkspaceRecovery(Assembly assembly, Window window, System.Collections.Generic.Dictionary<string, object> fixture)
     {

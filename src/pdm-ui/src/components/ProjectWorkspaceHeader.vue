@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { compareProjectChildren, compareProjectsDescending } from '../projectOrder'
 import DepartmentSelectField from './DepartmentSelectField.vue'
 import DepartmentName from './DepartmentName.vue'
 import CompanyName from './CompanyName.vue'
@@ -22,10 +23,11 @@ import ProjectSettingsDrawer from './ProjectSettingsDrawer.vue'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const projectAccess = useProjectCenterAccess()
 
-export type ProjectTab = 'overview' | 'information' | 'budget' | 'project-plan' | 'opl' | 'files' | 'validation-plan' | 'documents' | 'bom' | 'release' | 'procurement' | 'records' | 'summary'
+export type ProjectTab = 'overview' | 'information' | 'budget' | 'project-plan' | 'opl' | 'files' | 'validation-plan' | 'documents' | 'bom' | 'release' | 'procurement' | 'gallery' | 'records' | 'summary'
 
 const props = withDefaults(defineProps<{
   active?: boolean
+  readingActiveTab?: boolean
   project: ProjectSummary
   projects: ProjectSummary[]
   projectTypes?: ProjectTypeDefinition[]
@@ -88,6 +90,7 @@ const tabs = [
   { key: 'bom', label: 'BOM' },
   { key: 'release', label: '发布' },
   { key: 'procurement', label: '备料' },
+  { key: 'gallery', label: '图库' },
   { key: 'records', label: '记录' },
 ] satisfies Array<{ key: ProjectTab; label: string }>
 
@@ -95,7 +98,7 @@ const rootProject = computed(() => {
   if (!props.project.parentProjectId) return props.project
   return props.projects.find(item => item.id === props.project.parentProjectId) ?? props.project
 })
-const rootProjects = computed(() => props.projects.filter(item => !item.parentProjectId))
+const rootProjects = computed(() => props.projects.filter(item => !item.parentProjectId).sort(compareProjectsDescending))
 const listAttention = useProjectAttention(() => props.token, () => [rootProject.value.id], () => props.active)
 const tabWarnings = computed(() => [
   ...listAttention.details(props.project.id, undefined, props.project.id === rootProject.value.id),
@@ -118,7 +121,7 @@ const familyProjects = computed(() => {
   const root = props.projects.find(item => item.id === rootProject.value.id) ?? rootProject.value
   const children = props.projects
     .filter(item => item.parentProjectId === root.id)
-    .sort((left, right) => (left.childSequence ?? 0) - (right.childSequence ?? 0))
+    .sort(compareProjectChildren)
   return [root, ...children.filter(item => item.id !== root.id)]
 })
 const childCount = computed(() => familyProjects.value.filter(item => item.parentProjectId === rootProject.value.id).length)
@@ -180,7 +183,6 @@ function matchesProjectSearch(item: ProjectSummary, query: string) {
 function quickProjectSuggestions(query: string, callback: (items: Array<{ id: string; code: string; name: string; value: string }>) => void) {
   const normalized = query.trim().toLocaleLowerCase()
   callback(rootProjects.value.filter(item => projectCodePrefix(item.code) === 'P' && matchesProjectSearch(item, normalized))
-    .sort((left, right) => right.code.localeCompare(left.code, 'zh-CN', { numeric: true, sensitivity: 'base' }))
     .slice(0, 20).map(item => ({ id: item.id, code: item.code, name: item.name, value: `${item.code} · ${item.name}` })))
 }
 function selectQuickProject(projectId: string) {
@@ -199,7 +201,7 @@ const filteredRootProjects = computed(() => {
     if (executionUnit && (item.executionUnitId ? item.executionUnitId !== executionUnit.id : item.executionUnitName !== executionUnit.name)) return false
     if (projectPersonFilter.value && ![item.primaryProjectManager, ...item.collaborativeProjectManagers, ...projectDesignLeads(item), ...item.designers].includes(projectPersonFilter.value)) return false
     return true
-  }).sort((left, right) => right.code.localeCompare(left.code, 'zh-CN', { numeric: true, sensitivity: 'base' }))
+  })
 })
 const projectPageCount = computed(() => Math.max(1, Math.ceil(filteredRootProjects.value.length / projectPageSize.value)))
 const pagedRootProjects = computed(() => {
@@ -271,6 +273,11 @@ function documentStatus(project: ProjectSummary, activeProject = false) {
     : `${displayUserName(owner)}编辑中`
 }
 
+const familyProjectRows = computed(() => familyProjects.value.map(item => ({
+  item,
+  status: item.id === props.switchingProjectId ? '切换中…' : documentStatus(item, item.id === props.project.id),
+})))
+
 function modelDocumentCount(project: ProjectSummary) {
   if (project.id === props.project.id && props.activeDocumentCounts) return props.activeDocumentCounts.model
   return project.modelDocumentCount ?? Math.max((project.documentCount ?? 0) - (project.drawingDocumentCount ?? 0), 0)
@@ -323,7 +330,7 @@ function drawingDocumentCount(project: ProjectSummary) {
         <header><strong>全部项目号</strong><span>{{ familyProjects.length }}</span></header>
         <div class="pdm-project-family__list">
           <button
-            v-for="item in familyProjects"
+            v-for="{ item, status } in familyProjectRows"
             :key="item.id"
             type="button"
             :class="{ 'is-active': item.id === project.id, 'is-release-attention': Boolean(listAttentionTone(item)) }"
@@ -338,7 +345,7 @@ function drawingDocumentCount(project: ProjectSummary) {
             <ReleaseAttentionBorder v-if="listAttentionTone(item)" :tone="listAttentionTone(item) as 'error' | 'new'" />
             <span class="pdm-project-family__identity"><strong>{{ item.code }}</strong><small :title="item.name">{{ item.name }}</small></span>
             <span class="pdm-project-family__meta">
-              <span class="pdm-project-family__state">{{ item.id === switchingProjectId ? '切换中…' : documentStatus(item, item.id === project.id) }}</span>
+              <span class="pdm-project-family__state" :class="{ 'pdm-status is-ok': status === '正常' }">{{ status }}</span>
               <span class="pdm-project-family__document-counts" :aria-label="`3D图档 ${modelDocumentCount(item)}，2D图档 ${drawingDocumentCount(item)}`">
                 <span class="is-model" :title="`3D图档 ${modelDocumentCount(item)}`">{{ modelDocumentCount(item) }}</span>
                 <span class="is-drawing" :title="`2D图档 ${drawingDocumentCount(item)}`">{{ drawingDocumentCount(item) }}</span>
@@ -440,6 +447,7 @@ function drawingDocumentCount(project: ProjectSummary) {
   .pdm-project-browser-pagination > span, .pdm-project-browser-pagination label, .pdm-project-browser-pagination button { white-space: nowrap; }
 }
 .pdm-project-tabs button.is-release-attention, .pdm-project-family__list button.is-release-attention { position: relative; }
+.pdm-project-family__state.pdm-status { padding: 0 5px; line-height: 16px; }
 /* From Uiverse.io by vinodjangid07，输入框宽度随项目侧栏收缩。 */
 .pdm-project-sidebar__context { height: calc(var(--pdm-tab-primary) + 2 * var(--pdm-tabs-padding)); flex-basis: calc(var(--pdm-tab-primary) + 2 * var(--pdm-tabs-padding)); padding: var(--pdm-tabs-padding) var(--pdm-content-inset); border-color: transparent; }
 .pdm-project-switcher__display { height: var(--pdm-tab-primary); gap: var(--pdm-control-gap); padding: 0; overflow: visible; border: 0; border-radius: 0; background: transparent; font-size: 16px; font-weight: 400; }

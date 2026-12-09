@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import '../styles/opl-board.css'
 import PanelActions from './PanelActions.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type FunctionalComponent } from 'vue'
 import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
 import { ClipboardCheck, KeyRound, RotateCw as RefreshCw } from '@lucide/vue'
@@ -22,6 +23,8 @@ const props = withDefaults(defineProps<{
   locks: EditLockSummary[]
   passwordResetTasks: PasswordResetTask[]
   pending: boolean
+  displayModes?: boolean
+  showSystemMessagesInType?: boolean
   onRequestRelease: (documentId: string, reason: string) => Promise<void>
   onForceRelease: (documentId: string, reason: string) => Promise<void>
   onEmergencyRelease?: (documentId: string, sessionId: string, checkedOutAt: string, reason: string) => Promise<void>
@@ -31,6 +34,7 @@ const props = withDefaults(defineProps<{
   notifications: () => [],
   programTemplateTasks: () => [],
   onMarkAllNotificationsRead: async () => {},
+  displayModes: true,
 })
 defineEmits<{ open: [projectId: string, releasePackageId: string]; openValidationPlan: [projectId: string, qualityAcceptance?: boolean]; openNotification: [notification: UserNotification]; openMaterialApprovals: []; openProgramTemplate: [templateId: string]; refresh: [] }>()
 const visibleNotifications = computed(() => props.notifications.filter(isTaskCenterNotification))
@@ -49,10 +53,18 @@ const approvalNotifications = computed(() => {
   return notifications
 })
 
-type TaskFilter = 'all' | 'todo' | 'notification' | 'approval' | 'material' | 'program' | 'lock' | 'password'
+type TaskFilter = 'all' | 'todo' | 'notification' | 'approval' | 'material' | 'program' | 'lock'
+const taskGroupLabels = {
+  todo: '项目待办',
+  approval: '审批任务',
+  material: '料号审批',
+  program: '程序模板',
+  lock: '编辑权限',
+  notification: '系统消息',
+} as const
 type TaskCenterRow = {
   key: string
-  kind: Exclude<TaskFilter, 'all'>
+  kind: Exclude<TaskFilter, 'all'> | 'password'
   status: string
   statusClass: string
   title: string
@@ -127,6 +139,15 @@ const materialTaskRows = computed<TaskCenterRow[]>(() => {
 })
 
 const taskFilter = ref<TaskFilter>('all')
+const selectedViewMode = ref<'type' | 'list'>('type')
+const viewMode = computed(() => props.displayModes ? selectedViewMode.value : 'list')
+const typeGroups = computed<Array<Exclude<TaskFilter, 'all'>>>(() => {
+  const groups: Array<Exclude<TaskFilter, 'all'>> = ['todo', 'approval', 'material', 'lock']
+  if (props.showSystemMessagesInType) groups.push('notification')
+  return groups
+})
+const FlatRows: FunctionalComponent = (_, { slots }) => slots.default?.()
+FlatRows.inheritAttrs = false
 const showHistory = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -288,25 +309,57 @@ const rows = computed<TaskCenterRow[]>(() => [
 
 const pendingBusinessTask = (row: TaskCenterRow) => ['ExpenseApprovalPending', 'ProjectBonusPending', oplResponseCategory].includes(row.notification?.category ?? '') && !row.notification?.resolvedAt
 const pendingRows = computed(() => rows.value.filter(row => row.approval || pendingBusinessTask(row) || !row.notification?.readAt))
+const taskGroupForRow = (row: TaskCenterRow) => row.kind === 'password' ? 'notification' : row.kind
+const includeInAll = (row: TaskCenterRow) => row.kind !== 'lock' &&
+  (viewMode.value === 'list' || typeGroups.value.includes(taskGroupForRow(row)))
+const matchesTaskFilter = (row: TaskCenterRow) =>
+  taskFilter.value === 'all' ? includeInAll(row) : taskGroupForRow(row) === taskFilter.value
 const filterCounts = computed(() => ({
-  all: pendingRows.value.filter(item => item.kind !== 'lock').length,
+  all: pendingRows.value.filter(includeInAll).length,
   todo: pendingRows.value.filter(item => item.kind === 'todo').length,
-  notification: pendingRows.value.filter(item => item.kind === 'notification').length,
+  notification: pendingRows.value.filter(row => taskGroupForRow(row) === 'notification').length,
   approval: pendingRows.value.filter(item => item.kind === 'approval').length,
   material: materialTaskRows.value.length,
   program: props.programTemplateTasks.length,
   lock: lockGroups.value.length,
-  password: props.passwordResetTasks.length,
 }))
 const filteredRows = computed(() => rows.value.filter(row =>
   (showHistory.value || row.approval || pendingBusinessTask(row) || !row.notification?.readAt)
-  && (taskFilter.value === 'all' ? row.kind !== 'lock' : row.kind === taskFilter.value)))
+  && matchesTaskFilter(row)))
 const pagedRows = computed(() => filteredRows.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value))
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / pageSize.value)))
+const displayGroups = computed(() => {
+  if (viewMode.value === 'list') return [{ key: 'all', label: '', rows: pagedRows.value, count: pagedRows.value.length }]
+  const groups = new Map<ReturnType<typeof taskGroupForRow>, TaskCenterRow[]>()
+  for (const row of pagedRows.value) {
+    const key = taskGroupForRow(row)
+    const group = groups.get(key) ?? []
+    group.push(row)
+    groups.set(key, group)
+  }
+  return typeGroups.value
+    .filter(key => taskFilter.value === 'all' || key === taskFilter.value)
+    .map(key => {
+      const rows = groups.get(key) ?? []
+      // 全部待办不合并编辑权限记录，保留该组入口并显示专属页签的数量。
+      const count = key === 'lock' && taskFilter.value === 'all' ? filterCounts.value.lock : rows.length
+      return { key, label: taskGroupLabels[key], rows, count }
+    })
+})
 
 function setTaskFilter(value: TaskFilter) {
   taskFilter.value = value
 }
+
+function setViewMode(mode: 'type' | 'list') {
+  if (selectedViewMode.value === mode) return
+  selectedViewMode.value = mode
+  currentPage.value = 1
+}
+
+watch([viewMode, typeGroups], ([mode, groups]) => {
+  if (mode === 'type' && taskFilter.value !== 'all' && !groups.includes(taskFilter.value)) setTaskFilter('all')
+}, { flush: 'sync' })
 
 watch(taskFilter, () => {
   currentPage.value = 1
@@ -404,32 +457,50 @@ async function resetPassword(task: PasswordResetTask) {
   <section class="pdm-project-manager pdm-task-center" aria-label="我的待办">
     <nav class="pdm-task-filters pdm-tabs" role="tablist" aria-label="待办类型">
       <button type="button" role="tab" :aria-selected="taskFilter === 'all'" @click="setTaskFilter('all')">全部待办（{{ filterCounts.all }}）</button>
-      <button v-if="visibleNotifications.some(isProjectTodo)" type="button" role="tab" :aria-selected="taskFilter === 'todo'" @click="setTaskFilter('todo')">项目待办（{{ filterCounts.todo }}）</button>
-      <button type="button" role="tab" :aria-selected="taskFilter === 'approval'" @click="setTaskFilter('approval')">审批任务（{{ filterCounts.approval }}）</button>
-      <button type="button" role="tab" :aria-selected="taskFilter === 'material'" @click="setTaskFilter('material')">料号审批（{{ filterCounts.material }}）</button>
-      <button v-if="programTemplateTasks.length" type="button" role="tab" :aria-selected="taskFilter === 'program'" @click="setTaskFilter('program')">程序模板（{{ filterCounts.program }}）</button>
-      <button type="button" role="tab" :aria-selected="taskFilter === 'lock'" @click="setTaskFilter('lock')">编辑权限（{{ filterCounts.lock }}）</button>
-      <button type="button" role="tab" :aria-selected="taskFilter === 'password'" @click="setTaskFilter('password')">密码重置（{{ filterCounts.password }}）</button>
-      <button type="button" role="tab" :aria-selected="taskFilter === 'notification'" @click="setTaskFilter('notification')">系统消息（{{ filterCounts.notification }}）</button>
+      <button v-if="visibleNotifications.some(isProjectTodo)" type="button" role="tab" :aria-selected="taskFilter === 'todo'" @click="setTaskFilter('todo')">{{ taskGroupLabels.todo }}（{{ filterCounts.todo }}）</button>
+      <button type="button" role="tab" :aria-selected="taskFilter === 'approval'" @click="setTaskFilter('approval')">{{ taskGroupLabels.approval }}（{{ filterCounts.approval }}）</button>
+      <button type="button" role="tab" :aria-selected="taskFilter === 'material'" @click="setTaskFilter('material')">{{ taskGroupLabels.material }}（{{ filterCounts.material }}）</button>
+      <button v-if="viewMode === 'list' && programTemplateTasks.length" type="button" role="tab" :aria-selected="taskFilter === 'program'" @click="setTaskFilter('program')">{{ taskGroupLabels.program }}（{{ filterCounts.program }}）</button>
+      <button type="button" role="tab" :aria-selected="taskFilter === 'lock'" @click="setTaskFilter('lock')">{{ taskGroupLabels.lock }}（{{ filterCounts.lock }}）</button>
+      <button v-if="viewMode === 'list' || showSystemMessagesInType" type="button" role="tab" :aria-selected="taskFilter === 'notification'" @click="setTaskFilter('notification')">{{ taskGroupLabels.notification }}（{{ filterCounts.notification }}）</button>
     </nav>
     <section class="pdm-panel pdm-task-message-panel" aria-label="消息中心">
-      <div class="pdm-task-toolbar">
+      <div class="pdm-task-toolbar" :class="{ 'pdm-task-toolbar--switchable': displayModes }">
         <button type="button" class="pdm-secondary-action" :disabled="pending" @click="$emit('refresh')"><RefreshCw :size="14" />刷新</button>
         <label class="pdm-history-toggle"><input v-model="showHistory" type="checkbox">显示已读记录</label>
         <div class="pdm-task-status-host" data-pdm-dialog-status-host></div>
-        <PanelActions><button v-if="visibleNotifications.some(item => !item.readAt)" type="button" class="pdm-secondary-action" :disabled="pending" @click="onMarkAllNotificationsRead">全部已读</button></PanelActions>
+        <PanelActions><button v-if="viewMode === 'list' && visibleNotifications.some(item => !item.readAt)" type="button" class="pdm-secondary-action" :disabled="pending" @click="onMarkAllNotificationsRead">全部已读</button></PanelActions>
+        <div v-if="displayModes" class="opl-view-switch pdm-task-view-switch" role="group" aria-label="待办显示方式">
+          <button type="button" :aria-pressed="viewMode === 'type'" @click="setViewMode('type')">类型</button>
+          <button type="button" :aria-pressed="viewMode === 'list'" @click="setViewMode('list')">列表</button>
+        </div>
       </div>
 
-      <div v-if="pagedRows.length" class="pdm-table-scroll pdm-task-table-scroll">
-        <table class="pdm-project-table pdm-task-table">
-          <thead><tr><th>状态</th><th>标题</th><th>内容</th><th>创建时间</th><th>操作</th></tr></thead>
+      <div v-if="viewMode === 'type' || pagedRows.length" :class="viewMode === 'type' ? 'pdm-task-board' : 'pdm-table-scroll pdm-task-table-scroll'"
+        :style="viewMode === 'type' ? { '--pdm-task-group-count': displayGroups.length } : undefined"
+        :aria-label="viewMode === 'type' ? '按待办类型分组' : undefined">
+        <component :is="viewMode === 'type' ? 'section' : FlatRows" v-for="group in displayGroups" :key="group.key"
+          :class="viewMode === 'type' ? 'opl-board-column' : undefined" :aria-label="group.label || undefined">
+          <header v-if="viewMode === 'type'" class="opl-board-column__header">
+            <h3>{{ group.label }}</h3>
+            <span class="opl-board-count">{{ group.count }}</span>
+          </header>
+        <div v-if="!group.rows.length" class="opl-board-empty">
+          <button v-if="group.key === 'lock' && group.count" type="button" class="pdm-text-action" @click="setTaskFilter('lock')">查看编辑权限</button>
+          <span v-else>暂无记录</span>
+        </div>
+        <table v-else class="pdm-task-table" :class="viewMode === 'type' ? 'pdm-task-card-table' : ['pdm-project-table', displayModes && 'pdm-task-list-table']"
+          :data-pdm-min-width="displayModes && viewMode === 'list' ? 620 : undefined"
+          :data-pdm-column-layout="displayModes && viewMode === 'list' ? 'custom' : undefined">
+          <thead v-if="viewMode === 'list'"><tr><th>状态</th><th>标题</th><th>内容</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="row in pagedRows" :key="row.key" :class="{ 'is-task-actionable': row.kind === 'todo' || row.kind === 'notification' || row.kind === 'approval' || row.kind === 'material' || row.kind === 'program' }" @click="row.notification ? $emit('openNotification', row.notification) : row.approval?.kind === 'validationPlan' ? $emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance) : row.approval ? $emit('open', row.approval.projectId, row.approval.releasePackageId!) : row.material ? $emit('openMaterialApprovals') : row.program ? $emit('openProgramTemplate', row.program.templateId) : undefined">
+            <tr v-for="row in group.rows" :key="row.key" :class="{ 'opl-board-card': viewMode === 'type', 'is-task-actionable': row.kind === 'todo' || row.kind === 'notification' || row.kind === 'approval' || row.kind === 'material' || row.kind === 'program' }" @click="row.notification ? $emit('openNotification', row.notification) : row.approval?.kind === 'validationPlan' ? $emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance) : row.approval ? $emit('open', row.approval.projectId, row.approval.releasePackageId!) : row.material ? $emit('openMaterialApprovals') : row.program ? $emit('openProgramTemplate', row.program.templateId) : undefined">
               <td><span class="pdm-status" :class="row.statusClass">{{ row.status }}</span></td>
               <td :class="{ 'pdm-task-copy-title': isReleaseApprovalCopy(row) }" :title="isReleaseApprovalCopy(row) ? row.title : undefined"><strong>{{ row.title }}</strong></td>
               <td :title="row.content">{{ row.content }}</td>
               <td>{{ formatDateTime(row.createdAt) }}</td>
               <td>
+                <div class="pdm-task-actions">
                 <button v-if="row.notification" type="button" class="pdm-text-action" @click.stop="$emit('openNotification', row.notification)">{{ notificationActionLabel(row.notification) }}</button>
                 <button v-else-if="row.approval?.kind === 'validationPlan'" type="button" class="pdm-text-action" @click.stop="$emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance)">查看</button>
                 <button v-else-if="row.approval" type="button" class="pdm-text-action" @click.stop="$emit('open', row.approval.projectId, row.approval.releasePackageId!)">查看</button>
@@ -442,10 +513,12 @@ async function resetPassword(task: PasswordResetTask) {
                 <span v-else-if="row.locks?.some(lock => lock.ownedByCurrentUser)" class="pdm-lock-own">关闭图档后自动结束编辑</span>
                 <span v-else>—</span>
                 <button v-if="onEmergencyRelease && row.locks?.some(lock => lock.canEmergencyRelease && lock.sessionId)" type="button" class="pdm-text-action is-danger" :disabled="pending" @click.stop="openForceRelease(row.locks!, true)">紧急接管</button>
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
+        </component>
       </div>
       <div v-else class="pdm-project-empty pdm-task-empty"><ClipboardCheck :size="42" /><h2>当前没有待办或消息</h2><p>新的审批、退回消息、编辑权限或密码重置任务会显示在这里。</p></div>
 
@@ -486,9 +559,105 @@ async function resetPassword(task: PasswordResetTask) {
   flex-shrink: 0;
   width: 100%;
 }
+.pdm-task-toolbar--switchable { flex-wrap: wrap; }
+.pdm-task-view-switch { margin-inline-start: auto; }
+.pdm-task-board {
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(var(--pdm-task-group-count), minmax(min(180px, 100%), 1fr));
+  align-items: stretch;
+  gap: 8px;
+  padding: 2px 2px 8px;
+}
 .pdm-task-table td.pdm-task-copy-title {
   white-space: normal;
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
+.pdm-task-table:is(.pdm-task-list-table, .pdm-task-card-table) td {
+  text-align: center;
+  vertical-align: middle;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.pdm-task-list-table {
+  --pdm-task-status-width: 76px;
+  --pdm-task-time-width: 122px;
+  --pdm-task-action-width: 126px;
+  min-width: 620px;
+}
+.pdm-task-list-table th { text-align: center; }
+.pdm-task-list-table th:nth-child(1) { width: var(--pdm-task-status-width); }
+.pdm-task-list-table th:nth-child(2) { width: 23%; }
+.pdm-task-list-table th:nth-child(4) { width: var(--pdm-task-time-width); }
+.pdm-task-list-table th:nth-child(5) { width: var(--pdm-task-action-width); }
+.pdm-task-table:is(.pdm-task-list-table, .pdm-task-card-table) .pdm-task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 2px 6px;
+}
+.pdm-task-table:is(.pdm-task-list-table, .pdm-task-card-table) .pdm-task-actions button { margin: 0; }
+.pdm-task-card-table,
+.pdm-task-card-table tbody {
+  min-width: 0;
+  display: grid;
+  gap: 7px;
+}
+.pdm-task-card-table {
+  --pdm-detail-row-height: auto;
+  width: 100%;
+  font-size: 11px;
+}
+.pdm-task-card-table .opl-board-card {
+  --pdm-board-card-display: grid;
+  --pdm-task-card-height: 148px;
+  --pdm-task-card-content-line-height: 16px;
+  box-sizing: border-box;
+  min-block-size: var(--pdm-task-card-height);
+  max-block-size: var(--pdm-task-card-height);
+  grid-template:
+    "status time" 20px
+    "title title" 20px
+    "content content" calc(2 * var(--pdm-task-card-content-line-height))
+    "actions actions" minmax(0, 1fr)
+    / max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 8px;
+}
+.pdm-task-card-table td {
+  display: block;
+  min-width: 0;
+  max-width: none;
+  height: auto;
+  padding: 2px 0;
+  border: 0;
+  text-align: left;
+}
+.pdm-task-card-table td:nth-child(1) { grid-area: status; }
+.pdm-task-card-table td:nth-child(2) {
+  grid-area: title;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pdm-task-card-table td:nth-child(3) {
+  grid-area: content;
+  align-self: start;
+  display: -webkit-box;
+  overflow: hidden;
+  padding-block: 0;
+  line-height: var(--pdm-task-card-content-line-height);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.pdm-task-card-table td:nth-child(4) { grid-area: time; text-align: right; color: var(--pdm-muted); }
+.pdm-task-card-table td:nth-child(5) { grid-area: actions; }
+.pdm-task-table.pdm-task-card-table .pdm-task-actions { justify-content: flex-start; }
 </style>

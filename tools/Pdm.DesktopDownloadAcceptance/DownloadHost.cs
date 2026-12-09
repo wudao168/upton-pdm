@@ -9,7 +9,7 @@ namespace Upton.Pdm.Desktop;
 // 仅提供下载处理需要的窗口环境，避免回归测试触发登录、自启动注册和SolidWorks。
 public partial class MainWindow : Window
 {
-    internal const string UiHostName = "appassets.pdm.local";
+    internal const string UiHostName = "appassets.plm.local";
     private readonly CancellationTokenSource bootstrapLifetime = new();
     private readonly WebView2CompositionControl view = new();
 

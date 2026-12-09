@@ -1,3 +1,4 @@
+import { sessionExpiredEvent } from '../src/plmProtocol'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProductionScanPage from '../src/components/ProductionScanPage.vue'
@@ -66,7 +67,7 @@ describe('生产现场记住账号和密码', () => {
     await wrapper.get('form').trigger('submit'); await flushPromises()
     expect(credentials.saveProductionScanCredentials).toHaveBeenCalledWith(saved)
     vi.mocked(credentials.readProductionScanCredentials).mockResolvedValue(saved)
-    window.dispatchEvent(new Event('pdm-session-expired')); await flushPromises()
+    window.dispatchEvent(new Event(sessionExpiredEvent)); await flushPromises()
     expect((wrapper.get('input[type=password]').element as HTMLInputElement).value).toBe(saved.password)
     expect((wrapper.get('input[type=checkbox]').element as HTMLInputElement).checked).toBe(true)
     wrapper.unmount()

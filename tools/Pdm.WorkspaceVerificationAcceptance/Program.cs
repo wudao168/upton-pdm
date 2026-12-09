@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Security.Cryptography;
+using Upton.Pdm.LocalSettings;
 using Upton.Pdm.SolidWorks;
 
 internal static partial class Program
@@ -17,6 +18,14 @@ internal static partial class Program
         {
             var root = Path.GetFullPath(args[0]); Directory.CreateDirectory(root);
             if(args.Length>1 && args[1]=="--live") { VerifyLiveBatchEndpoint(root).GetAwaiter().GetResult(); return 0; }
+            var namingTestRoot = Path.Combine(root, "data-root-" + Guid.NewGuid().ToString("N"));
+            var currentRoot = Path.Combine(namingTestRoot, "UPTON-PLM");
+            var previousRoot = Path.Combine(namingTestRoot, "UPTON-PDM");
+            Check(PlmClientDataPaths.GetTemporaryRoot(namingTestRoot) == currentRoot, "新环境采用 PLM 路径");
+            Directory.CreateDirectory(previousRoot);
+            Check(PlmClientDataPaths.GetTemporaryRoot(namingTestRoot) == previousRoot, "升级时继续读取已有 PDM 恢复目录");
+            Directory.CreateDirectory(currentRoot);
+            Check(PlmClientDataPaths.GetTemporaryRoot(namingTestRoot) == currentRoot, "已有 PLM 路径优先");
             const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
             typeof(PdmDocumentIdentityStore).GetField("bindingDirectory", flags).SetValue(null, Path.Combine(root, "bindings"));
             typeof(PdmDocumentIdentityStore).GetField("workspaceRootResolver", flags).SetValue(null, (Func<string>)(() => root));

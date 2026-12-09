@@ -83,16 +83,21 @@ public static class AuthorizationPolicy
         return settings with { Templates = settings.Templates.Select(t => t.Key == template.Key ? updated : t).ToArray() };
     }
     public static Project ApplyCapabilities(AuthorizationSettings settings, Context context)
+        => ApplyCapabilities(CreateGrantSnapshot(settings, context));
+
+    public static Project ApplyCapabilities(ProjectGrantSnapshot grants)
     {
+        var context = grants.Resource;
         var project = context.Project;
-        var allowed = Decisions(settings, context).Where(d => d.Allowed && RolePermissionCatalog.Permissions.Any(p => p.Code == d.Permission && p.Scope == "project")).Select(d => d.Permission).ToHashSet();
+        var allowed = RolePermissionCatalog.Permissions.Where(p => p.Scope == "project" && grants.Allows(p.Code)).Select(p => p.Code).ToHashSet();
         var read = allowed.Contains(PermissionCodes.ProjectContentView);
+        var write = allowed.Contains(ProjectCenterPermissions.Write);
         return project with
         {
             EffectiveProjectPermissions = allowed.ToArray(), CanReadContent = read,
-            CanAssignExecutionUnit = project.ParentProjectId is null && allowed.Contains(PermissionCodes.ProjectExecutionAssign),
-            CanManageMainStaffing = project.ParentProjectId is null && project.ExecutionUnitId is not null && allowed.Contains(PermissionCodes.ProjectStaffingManage),
-            CanAssignDesigners = (project.ExecutionUnitId ?? context.Root.ExecutionUnitId) is not null && allowed.Contains(PermissionCodes.ProjectDesignerAssign),
+            CanAssignExecutionUnit = write && project.ParentProjectId is null && allowed.Contains(PermissionCodes.ProjectExecutionAssign),
+            CanManageMainStaffing = write && project.ParentProjectId is null && project.ExecutionUnitId is not null && allowed.Contains(PermissionCodes.ProjectStaffingManage),
+            CanAssignDesigners = write && (project.ExecutionUnitId ?? context.Root.ExecutionUnitId) is not null && allowed.Contains(PermissionCodes.ProjectDesignerAssign),
             CanSubmitArchive = read && allowed.Contains(AuthorizationActions.ArchiveSubmit) && allowed.Contains("document.archive"),
             DocumentCount = read ? project.DocumentCount : null, ModelDocumentCount = read ? project.ModelDocumentCount : null,
             DrawingDocumentCount = read ? project.DrawingDocumentCount : null, BusinessStatus = read ? project.BusinessStatus : null,
@@ -102,12 +107,22 @@ public static class AuthorizationPolicy
     public sealed record Context(UserAccount User, Project Project, Project Root, OrganizationDirectory Directory,
         ProjectContactInformation? Contacts = null, string? FolderTemplate = null, IReadOnlySet<Guid>? Ancestors = null);
 
+    public sealed record ProjectGrantSnapshot(Context Resource, IReadOnlySet<string> Permissions)
+    {
+        public bool Allows(string permission) => Permissions.Contains(permission);
+    }
+
+    private static ProjectGrantSnapshot CreateGrantSnapshot(AuthorizationSettings settings, Context context) =>
+        new(context, Decisions(settings, context).Where(item => item.Allowed).Select(item => item.Permission).ToHashSet());
+
     public static IReadOnlySet<string> PotentialPermissions(AuthorizationSettings settings, UserAccount user, Guid? companyId)
     {
         if (!user.IsActive) return new HashSet<string>();
         var explicitKeys = settings.Assignments.Where(a => Same(a.Username, user.Username) && a.CompanyId == companyId).Select(a => a.TemplateKey).ToHashSet();
         var codes = settings.Templates.Where(t => t.IsActive && (t.RoleCode is not null && user.EffectiveRoleCodes.Contains(t.RoleCode, StringComparer.OrdinalIgnoreCase) || explicitKeys.Contains(t.Key)))
-            .SelectMany(t => t.Grants).Where(g => g.Scopes.Count > 0).Select(g => g.Permission).ToHashSet(StringComparer.Ordinal);
+            .SelectMany(t => t.Grants).Where(g => g.Scopes.Any(scope =>
+                !AuthorizationActions.TryGetCompanyScope(scope, out var target) || target == companyId))
+            .Select(g => g.Permission).ToHashSet(StringComparer.Ordinal);
         // 旧聚合权限只作接口兼容查询；不反向展开成已撤销的细粒度操作。
         foreach (var definition in RolePermissionCatalog.Permissions.Where(p => p.LegacyPermission is not null && codes.Contains(p.Code))) codes.Add(definition.LegacyPermission!);
         codes.RemoveWhere(code => RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == code) is { Scope: not "project" } && !GlobalAllows(settings, user, companyId, code));
@@ -117,10 +132,16 @@ public static class AuthorizationPolicy
 
     public static bool GlobalAllows(AuthorizationSettings settings, UserAccount user, Guid? companyId, string permission)
     {
-        if (!user.IsActive) return false;
-        var codes = settings.Templates.Where(t => t.IsActive && (t.RoleCode is not null && user.EffectiveRoleCodes.Contains(t.RoleCode, StringComparer.OrdinalIgnoreCase)
-            || settings.Assignments.Any(a => a.TemplateKey == t.Key && Same(a.Username, user.Username) && a.CompanyId == companyId && a.Scope == "company")))
-            .SelectMany(t => t.Grants).Where(g => g.Scopes.Contains("company")).Select(g => g.Permission).ToHashSet();
+        return user.IsActive && GlobalAllows(settings, user.EffectiveRoleCodes, user.Username, companyId, permission);
+    }
+
+    internal static bool GlobalAllows(AuthorizationSettings settings, IReadOnlyList<string> roleCodes, string? username, Guid? companyId, string permission)
+    {
+        var codes = settings.Templates.Where(t => t.IsActive && (t.RoleCode is not null && roleCodes.Contains(t.RoleCode, StringComparer.OrdinalIgnoreCase)
+            || username is not null && settings.Assignments.Any(a => a.TemplateKey == t.Key && Same(a.Username, username) && a.CompanyId == companyId && a.Scope == "company")))
+            .SelectMany(t => t.Grants).Where(g => g.Scopes.Any(scope =>
+                scope == "company" || AuthorizationActions.TryGetCompanyScope(scope, out var target) && target == companyId))
+            .Select(g => g.Permission).ToHashSet();
         foreach (var p in RolePermissionCatalog.Permissions.Where(p => p.LegacyPermission is not null && codes.Contains(p.Code))) codes.Add(p.LegacyPermission!);
         bool Allows(string code, HashSet<string> visiting)
         {
@@ -134,6 +155,7 @@ public static class AuthorizationPolicy
 
     public static async Task<bool> CanAsync(IPdmRepository repository, Guid projectId, string actor, string permission, CancellationToken ct)
     {
+        if (TryGetRequestProjectGrant(projectId, actor, out var grant)) return grant?.Allows(permission) == true;
         var context = await CreateContextAsync(repository, projectId, actor, ct);
         if (context is null) return false;
         return Decide(await repository.GetAuthorizationSettingsAsync(ct), context, permission).Allowed;
@@ -141,23 +163,161 @@ public static class AuthorizationPolicy
 
     public static async Task<Context?> CreateContextAsync(IPdmRepository repository, Guid projectId, string actor, CancellationToken ct)
     {
+        if (TryGetRequestProjectGrant(projectId, actor, out var grant)) return grant?.Resource;
         if (string.IsNullOrWhiteSpace(actor)) return null;
         var user = await repository.FindUserAsync(actor, ct);
-        var project = await repository.FindProjectAsync(projectId, ct);
-        if (user is null || !user.IsActive || project is null) return null;
-        var root = project.ParentProjectId is null ? project : await repository.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, ct);
+        if (user?.IsActive != true) return null;
+        return await ReadProjectContextAsync(repository, projectId, user, ct);
+    }
+
+    public static async Task<ProjectGrantSnapshot?> ReadProjectGrantAsync(IPdmRepository repository, Guid projectId,
+        UserAccount user, AuthorizationSettings settings, CancellationToken ct)
+    {
+        if (!user.IsActive) return null;
+        var context = await ReadProjectContextAsync(repository, projectId, user, ct);
+        return context is null ? null : CreateGrantSnapshot(settings, context);
+    }
+
+    public static async Task<ProjectGrantSnapshot?> ReadProjectGrantAsync(IPdmRepository repository, Guid projectId, string actor, CancellationToken ct)
+    {
+        if (TryGetRequestProjectGrant(projectId, actor, out var grant)) return grant;
+        var context = await CreateContextAsync(repository, projectId, actor, ct);
+        return context is null ? null : CreateGrantSnapshot(await repository.GetAuthorizationSettingsAsync(ct), context);
+    }
+
+    public static bool TryGetRequestProjectGrant(Guid projectId, string actor, out ProjectGrantSnapshot? grant)
+    {
+        var tenant = TenantContext.Current;
+        if (tenant is { ResourceAuthorizationComputedForRead: true } && tenant.ResourceProjectId == projectId && Same(tenant.Username, actor))
+        {
+            grant = tenant.ReadResourceAuthorization;
+            return true;
+        }
+        grant = null;
+        return false;
+    }
+
+    private static Task<Context?> ReadProjectContextAsync(IPdmRepository repository, Guid projectId, UserAccount user, CancellationToken ct) =>
+        CreateContextAsync(projectId, user, id => repository.FindProjectAsync(id, ct),
+            company => CanAccessProjectCompanyAsync(repository, user, company, ct), () => repository.GetOrganizationDirectoryAsync(ct),
+            id => repository.FindProjectContactInformationAsync(id, ct));
+
+    internal static async Task<IReadOnlyList<string>> FilterProjectUsersAsync(IPdmRepository repository, Project project,
+        OrganizationDirectory directory, AuthorizationSettings settings, IEnumerable<OrganizationDirectoryUser> candidates,
+        IReadOnlyList<string> permissions, CancellationToken ct)
+    {
+        var projects = new Dictionary<Guid, Project?> { [project.Id] = project };
+        ProjectContactInformation? contacts = null;
+        var contactsLoaded = false;
+        async Task<Project?> FindProject(Guid id)
+        {
+            if (!projects.TryGetValue(id, out var value)) projects[id] = value = await repository.FindProjectAsync(id, ct);
+            return value;
+        }
+        async Task<ProjectContactInformation?> FindContacts(Guid rootId)
+        {
+            if (!contactsLoaded)
+            {
+                contacts = await repository.FindProjectContactInformationAsync(rootId, ct);
+                contactsLoaded = true;
+            }
+            return contacts;
+        }
+
+        var result = new List<string>();
+        foreach (var candidate in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!candidate.IsActive) continue;
+            var account = new UserAccount(Guid.Empty, candidate.Username, candidate.DisplayName, "", candidate.Role, true,
+                RoleCode: candidate.EffectiveRoleCode, CompanyId: candidate.CompanyId, RoleCodes: candidate.EffectiveRoleCodes);
+            var context = await CreateContextAsync(project.Id, account, FindProject,
+                id => CanAccessProjectCompanyAsync(repository, account, id, ct), () => Task.FromResult(directory), FindContacts);
+            if (context is null) continue;
+            var allowed = Decisions(settings, context).Where(decision => decision.Allowed).Select(decision => decision.Permission).ToHashSet();
+            if (permissions.All(allowed.Contains)) result.Add(candidate.Username);
+        }
+        return result;
+    }
+
+    public static async Task<IReadOnlyList<Guid>> FilterProjectsAsync(IPdmRepository repository, IReadOnlyCollection<Guid> projectIds,
+        string actor, string permission, CancellationToken ct)
+    {
+        if (projectIds.Count == 0 || string.IsNullOrWhiteSpace(actor)) return [];
+        var resources = await repository.FindProjectsAsync(projectIds, ct);
+        var grants = await ReadProjectGrantsAsync(repository, projectIds, resources, actor, ct);
+        return projectIds.Where(id => grants.TryGetValue(id, out var grant) && grant.Allows(permission)).ToArray();
+    }
+
+    public static async Task<IReadOnlyDictionary<Guid, ProjectGrantSnapshot>> ReadProjectGrantsAsync(IPdmRepository repository,
+        IReadOnlyCollection<Guid> projectIds, IReadOnlyCollection<Project> resources, string actor, CancellationToken ct,
+        OrganizationDirectory? directory = null, string? includeApplicationRootForPermission = null)
+    {
+        var result = new Dictionary<Guid, ProjectGrantSnapshot>(projectIds.Count);
+        if (projectIds.Count == 0 || string.IsNullOrWhiteSpace(actor)) return result;
+        var user = await repository.FindUserAsync(actor, ct);
+        if (user?.IsActive != true) return result;
+        var settings = await repository.GetAuthorizationSettingsAsync(ct);
+        var organization = new Lazy<Task<OrganizationDirectory>>(() => directory is null ? repository.GetOrganizationDirectoryAsync(ct) : Task.FromResult(directory));
+        var projects = resources.ToDictionary(project => project.Id, project => (Project?)project);
+        var contactInformation = new Dictionary<Guid, ProjectContactInformation?>();
+        var companyAccess = new Dictionary<Guid, bool>();
+
+        async Task<Project?> ProjectAsync(Guid id)
+        {
+            if (!projects.TryGetValue(id, out var value)) projects[id] = value = await repository.FindProjectAsync(id, ct);
+            return value;
+        }
+        async Task<ProjectContactInformation?> ContactAsync(Guid id)
+        {
+            if (!contactInformation.TryGetValue(id, out var value)) contactInformation[id] = value = await repository.FindProjectContactInformationAsync(id, ct);
+            return value;
+        }
+        async Task<bool> CompanyAsync(Guid? id)
+        {
+            if (id is null) return await CanAccessProjectCompanyAsync(repository, user, null, ct);
+            if (!companyAccess.TryGetValue(id.Value, out var value))
+                companyAccess[id.Value] = value = await CanAccessProjectCompanyAsync(repository, user, id, ct);
+            return value;
+        }
+
+        foreach (var projectId in projectIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!projects.ContainsKey(projectId)) continue;
+            var context = await CreateContextAsync(projectId, user, ProjectAsync, CompanyAsync, () => organization.Value, ContactAsync);
+            if (context is null) continue;
+            var snapshot = CreateGrantSnapshot(settings, context);
+            result[projectId] = snapshot;
+            if (includeApplicationRootForPermission is not null && snapshot.Allows(includeApplicationRootForPermission)
+                && context.Root.SourceApplicationId.HasValue && context.Root.Id != projectId && !result.ContainsKey(context.Root.Id))
+            {
+                var mainProject = await CreateContextAsync(context.Root.Id, user, ProjectAsync, CompanyAsync, () => organization.Value, ContactAsync);
+                if (mainProject is not null) result[context.Root.Id] = CreateGrantSnapshot(settings, mainProject);
+            }
+        }
+        return result;
+    }
+
+    private static async Task<Context?> CreateContextAsync(Guid projectId, UserAccount user,
+        Func<Guid, Task<Project?>> findProject, Func<Guid?, Task<bool>> canAccessCompany,
+        Func<Task<OrganizationDirectory>> findDirectory, Func<Guid, Task<ProjectContactInformation?>> findContactInformation)
+    {
+        var project = await findProject(projectId);
+        if (project is null) return null;
+        var root = project.ParentProjectId is null ? project : await findProject(project.RootProjectId ?? project.ParentProjectId.Value);
         if (root is null || root.OrganizationId != project.OrganizationId || root.ParentProjectId is not null) return null;
-        if (!await CanAccessProjectCompanyAsync(repository, user, project.OrganizationId, ct)) return null;
+        if (!await canAccessCompany(project.OrganizationId)) return null;
         var ancestors = new HashSet<Guid>();
         var parentId = project.ParentProjectId;
         while (parentId is Guid parent && ancestors.Add(parent))
         {
-            var node = parent == root.Id ? root : await repository.FindProjectAsync(parent, ct);
+            var node = parent == root.Id ? root : await findProject(parent);
             if (node is null || node.OrganizationId != project.OrganizationId || ancestors.Count > 100) return null;
             parentId = node.ParentProjectId;
         }
         if (parentId is not null) return null;
-        return new(user, project, root, await repository.GetOrganizationDirectoryAsync(ct), await repository.FindProjectContactInformationAsync(root.Id, ct), Ancestors: ancestors);
+        return new(user, project, root, await findDirectory(), await findContactInformation(root.Id), Ancestors: ancestors);
     }
 
     internal static async Task<bool> CanAccessProjectCompanyAsync(IPdmRepository repository, UserAccount user, Guid? organizationId, CancellationToken ct)
@@ -175,7 +335,7 @@ public static class AuthorizationPolicy
     public static IReadOnlyList<AuthorizationDecision> Decisions(AuthorizationSettings settings, Context context)
     {
         var sources = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        var matchedScopes = new Dictionary<string, bool>();
+        var matchedScopes = new Dictionary<(string? Template, string Scope), bool>();
         if (context.User.IsActive)
         foreach (var template in settings.Templates.Where(t => t.IsActive))
         {
@@ -187,7 +347,12 @@ public static class AuthorizationPolicy
                     && !settings.Assignments.Any(a => a.TemplateKey == template.Key && Same(a.Username, context.User.Username)
                         && a.CompanyId == context.Project.OrganizationId && a.Scope == "company")) continue;
                 if (!grant.Scopes.Any(scope => {
-                    if (!matchedScopes.TryGetValue(scope, out var matches)) matchedScopes[scope] = matches = ScopeMatches(scope, context, settings.Positions);
+                    var roleScoped = AuthorizationRoleProjectScope.IsRoleScope(scope);
+                    var key = (roleScoped ? template.Key : null, scope);
+                    if (!matchedScopes.TryGetValue(key, out var matches))
+                        matchedScopes[key] = matches = roleScoped
+                            ? RoleProjectScopeMatches(scope, template.ProjectPositionKeys, context, settings.Positions)
+                            : ScopeMatches(scope, context, settings.Positions);
                     return matches;
                 })) continue;
                 if (!sources.TryGetValue(grant.Permission, out var list)) sources[grant.Permission] = list = [];
@@ -229,8 +394,40 @@ public static class AuthorizationPolicy
         };
     }
 
+    private static bool RoleProjectScopeMatches(string scope, IReadOnlyList<string>? keys, Context context,
+        IReadOnlyList<ProjectPositionDefinition> positions)
+    {
+        if (keys is not { Count: > 0 }) return false;
+        var project = scope == AuthorizationRoleProjectScope.MainAndChildren ? context.Root : context.Project;
+        var actor = context.User.Username;
+        var direct = project.DirectStaffing;
+        var contacts = project.Id == context.Root.Id ? context.Contacts : null;
+        bool Member(IEnumerable<string> users) => users.Any(user => Same(user, actor));
+        bool Contact(string? users) => Names(users ?? "").Any(user => Same(user, actor) || Same(user, context.User.DisplayName));
+
+        return keys.Any(key => key switch
+        {
+            AuthorizationRoleProjectScope.ProjectManager => Same(direct is null ? project.PrimaryProjectManager : direct.PrimaryManager, actor)
+                || Member(direct?.CollaborativeManagers ?? project.CollaborativeProjectManagers),
+            AuthorizationRoleProjectScope.DesignLead => direct is null
+                ? Same(project.DesignLead, actor) || Member(project.DesignLeads)
+                : Member(direct.DesignLeads),
+            AuthorizationRoleProjectScope.Designer => Member(project.Designers),
+            AuthorizationRoleProjectScope.Sales => Contact(contacts?.SalesPeople),
+            AuthorizationRoleProjectScope.Presales => Contact(contacts?.PresalesPeople),
+            _ when key.StartsWith(AuthorizationRoleProjectScope.PhasePrefix, StringComparison.Ordinal) =>
+                Member(Names(project.PhaseOwners.GetValueOrDefault(key[AuthorizationRoleProjectScope.PhasePrefix.Length..], ""))),
+            _ when key.StartsWith(AuthorizationRoleProjectScope.CustomPrefix, StringComparison.Ordinal) =>
+                positions.FirstOrDefault(position => !position.IsSystem && position.IsActive
+                    && position.Key == key[AuthorizationRoleProjectScope.CustomPrefix.Length..]) is { } position
+                && Member(project.CustomPositionMembers.GetValueOrDefault(position.Key, [])),
+            _ => false,
+        });
+    }
+
     public static bool ScopeMatches(string scope, Context c, IReadOnlyList<ProjectPositionDefinition> positions)
     {
+        if (AuthorizationActions.TryGetCompanyScope(scope, out var companyId)) return c.Project.OrganizationId == companyId;
         var actor = c.User.Username;
         bool Manager(Project p) => Same(p.PrimaryProjectManager, actor) || p.CollaborativeProjectManagers.Any(x => Same(x, actor));
         bool Lead(Project p) => Same(p.DesignLead, actor) || p.DesignLeads.Any(x => Same(x, actor));

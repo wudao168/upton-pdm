@@ -11,6 +11,8 @@ using System.Web.Script.Serialization;
 using SolidWorks.Interop.sldworks;
 using Microsoft.Win32;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 // Uses the existing private CAD reader. The engineer's SolidWorks process never
@@ -24,7 +26,7 @@ internal static partial class ArchiveNativeProcessWorkspace
     private static int activeReaderId;
     private static long activeReaderStarted;
     private static Action<int, long> readerStarted;
-    private static string Jobs => Path.Combine(Path.GetTempPath(), "UPTON-PDM", "native-isolation", "jobs");
+    private static string Jobs => Path.Combine(PlmClientDataPaths.TemporaryRoot, "native-isolation", "jobs");
     private static JavaScriptSerializer Json() => new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
     [DllImport("ole32.dll")] private static extern int CreateBindCtx(uint reserved, out IBindCtx context);
 

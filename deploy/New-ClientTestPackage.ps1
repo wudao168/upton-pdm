@@ -173,7 +173,7 @@ foreach ($component in @('Desktop', 'SolidWorksAddin')) {
 Copy-Item -LiteralPath $webViewInstaller -Destination $prerequisites
 Copy-Item -LiteralPath $net48Installer -Destination $prerequisites
 $utf8Bom = New-Object Text.UTF8Encoding($true)
-foreach ($scriptName in @('Install-ClientTestPackage.ps1', 'Publish-ClientUpdatesOnServer.ps1')) {
+foreach ($scriptName in @('Install-ClientTestPackage.ps1', 'Publish-ClientUpdatesOnServer.ps1', 'ServerDeployment.Common.ps1')) {
     $scriptSource = Join-Path $PSScriptRoot $scriptName
     $scriptTarget = Join-Path $output $scriptName
     [IO.File]::WriteAllText($scriptTarget, (Get-Content -LiteralPath $scriptSource -Raw -Encoding UTF8), $utf8Bom)

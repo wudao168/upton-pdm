@@ -1,14 +1,15 @@
 [CmdletBinding()]
-param([string]$InstallRoot = 'C:\UPLM\pdm')
+param([string]$InstallRoot)
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '请使用管理员 PowerShell 执行网页升级。' }
 
 $packageRoot = Split-Path -Parent $PSCommandPath
 & (Join-Path $packageRoot 'Verify-WebUiUpgradePackage.ps1') -PackageRoot $packageRoot
 $manifest = Get-Content -LiteralPath (Join-Path $packageRoot 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$installRootFull = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+$installRootFull = Resolve-UplmServerRoot $InstallRoot
 $webTarget = [IO.Path]::GetFullPath((Join-Path $installRootFull 'app\wwwroot'))
 $webSource = [IO.Path]::GetFullPath((Join-Path $packageRoot 'Web'))
 if (-not $webTarget.StartsWith($installRootFull + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "网页目录越界：$webTarget" }

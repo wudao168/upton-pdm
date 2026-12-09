@@ -10,15 +10,33 @@ namespace Upton.Pdm.LocalSettings
         public string WorkspaceRoot { get; set; } = string.Empty;
     }
 
+    internal static class PlmClientDataPaths
+    {
+        public static string Root { get; } = ResolveRoot(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPTON PLM", "UPTON PDM");
+        public static string TemporaryRoot { get; } = GetTemporaryRoot(Path.GetTempPath());
+        public static string PreviewCacheRoot { get; } = Path.Combine(ResolveRoot(
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPTON"), "PLM", "PDM"), "Preview");
+
+        public static string GetPath(string name) => Path.Combine(Root, name);
+
+        public static string GetTemporaryRoot(string parent) => ResolveRoot(parent, "UPTON-PLM", "UPTON-PDM");
+
+        // Keep the same root for existing clients so an update does not split edit
+        // drafts, credentials, or inter-process handoff files across two locations.
+        private static string ResolveRoot(string parent, string currentName, string legacyName)
+        {
+            var current = Path.Combine(parent, currentName);
+            var legacy = Path.Combine(parent, legacyName);
+            return !Directory.Exists(current) && Directory.Exists(legacy) ? legacy : current;
+        }
+    }
+
     internal static class WorkspaceSettingsStore
     {
-        private static readonly string SettingsDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "UPTON PDM");
+        private static readonly string SettingsPath = PlmClientDataPaths.GetPath("workspace-settings.json");
 
-        private static readonly string SettingsPath = Path.Combine(SettingsDirectory, "workspace-settings.json");
-
-        public static string DefaultWorkspaceRoot => Path.Combine(SettingsDirectory, "Workspace");
+        public static string DefaultWorkspaceRoot { get; } = PlmClientDataPaths.GetPath("Workspace");
 
         public static string GetWorkspaceRoot()
         {
@@ -43,7 +61,7 @@ namespace Upton.Pdm.LocalSettings
             var normalized = NormalizeWorkspaceRoot(workspaceRoot);
             Directory.CreateDirectory(normalized);
             VerifyWritable(normalized);
-            Directory.CreateDirectory(SettingsDirectory);
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
 
             var temporaryPath = string.Concat(SettingsPath, ".new");
             try
@@ -95,7 +113,7 @@ namespace Upton.Pdm.LocalSettings
 
         private static void VerifyWritable(string workspaceRoot)
         {
-            var probePath = Path.Combine(workspaceRoot, string.Concat(".upton-pdm-write-test-", Guid.NewGuid().ToString("N")));
+            var probePath = Path.Combine(workspaceRoot, string.Concat(".upton-plm-write-test-", Guid.NewGuid().ToString("N")));
             try
             {
                 using (File.Create(probePath))

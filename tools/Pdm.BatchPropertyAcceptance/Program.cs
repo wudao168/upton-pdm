@@ -6,7 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
 
-internal static class Program
+internal static partial class Program
 {
     private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
     private static Assembly assembly;
@@ -25,23 +25,31 @@ internal static class Program
             return File.Exists(path) ? Assembly.LoadFrom(path) : null;
         };
         assembly = Assembly.LoadFrom(assemblyPath);
+        var layoutBaseline = Environment.GetEnvironmentVariable("UPLM_PROPERTY_LAYOUT_BASELINE") == "1";
         try
         {
-            ModelChecks();
-            BomConfigurationChecks();
+            if (!layoutBaseline)
+            {
+                ModelChecks();
+                BomConfigurationChecks();
+            }
             using (var host = new Form { Opacity = 0, ShowInTaskbar = false })
             {
                 Exception failure = null;
                 host.Shown += (_, __) =>
                 {
-                    try { DialogChecks(host); DrawingSyncButtonChecks(host); }
+                    try
+                    {
+                        PropertyLayoutScenario(host, layoutBaseline);
+                        if (!layoutBaseline) { DialogChecks(host); DrawingSyncButtonChecks(host); PropertyCardButtonChecks(host); }
+                    }
                     catch (Exception e) { failure = e; }
                     finally { host.Close(); }
                 };
                 Application.Run(host);
                 if (failure != null) throw failure;
             }
-            Console.WriteLine("PASS: 全部批量属性模型与实际 WinForms 网格回归通过。");
+            Console.WriteLine(layoutBaseline ? "PASS: 属性表格基线已采样。" : "PASS: 全部批量属性模型与实际 WinForms 网格回归通过。");
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine("FAIL: " + e); return 1; }

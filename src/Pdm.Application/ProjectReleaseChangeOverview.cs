@@ -4,35 +4,38 @@ namespace Upton.Pdm.Application;
 
 public sealed record ReleaseChangeReasonCount(string Reason, int Count);
 public sealed record ReleaseChangeOverviewGroup(string Category, int Count, IReadOnlyList<ReleaseChangeReasonCount> Reasons);
+public sealed record PublishedSupplementChange(Guid Id, ReleaseScope Scope, string? ChangeReason,
+    IReadOnlyList<ReleaseChangeReasonSelection> ChangeReasonSelections);
 
 public sealed class ProjectReleaseChangeOverview(IPdmRepository repository)
 {
+    public static IReadOnlyDictionary<ReleaseScope, BomKind> Categories { get; } = new Dictionary<ReleaseScope, BomKind>
+    {
+        [ReleaseScope.StandardSupplement] = BomKind.Standard,
+        [ReleaseScope.NonStandardSupplement] = BomKind.NonStandard,
+        [ReleaseScope.ElectricalSupplement] = BomKind.Electrical
+    }.AsReadOnly();
+
     public async Task<IReadOnlyList<ReleaseChangeOverviewGroup>> ReadAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
-        var visible = (await repository.ListProjectsForUserAsync(actor, role, ct)).Where(CanReadRelease).ToArray();
-        var selected = visible.FirstOrDefault(project => project.Id == projectId);
-        if (selected is null || !await repository.HasProjectContentReadAccessAsync(projectId, actor, role, ct))
+        var selected = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, ct);
+        if (selected is null || !CanReadRelease(selected) || !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, ct))
             throw new UnauthorizedAccessException("当前账号无权查看该项目的发布记录。");
 
-        var candidates = selected.ParentProjectId is null
-            ? visible.Where(project => project.OrganizationId == selected.OrganizationId
-                && (project.Id == projectId || project.RootProjectId == projectId || project.ParentProjectId == projectId)).ToArray()
-            : [selected];
-        var releases = new List<ReleasePackage>();
-        foreach (var batch in candidates.Chunk(4))
+        IReadOnlyList<Guid> readableProjectIds = [projectId];
+        if (selected.Resource.Project.ParentProjectId is null)
         {
-            var records = await Task.WhenAll(batch.Select(async project =>
-            {
-                if (project.Id != projectId && !await repository.HasProjectContentReadAccessAsync(project.Id, actor, role, ct))
-                    return Array.Empty<ReleasePackage>();
-                return (await repository.ListReleasePackagesAsync(project.Id, ct))
-                    .Where(item => item.State == ReleasePackageState.Published && Category(item.Scope) is not null).ToArray();
-            }));
-            releases.AddRange(records.SelectMany(page => page));
+            var family = (await repository.ListProjectFamilyHeadersAsync(projectId, ct))
+                .Where(project => project.OrganizationId == selected.Resource.Project.OrganizationId).ToArray();
+            var childIds = family.Where(project => project.Id != projectId).Select(project => project.Id).ToArray();
+            var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, childIds, family, actor, ct, selected.Resource.Directory);
+            readableProjectIds = family.Where(project => project.Id == projectId ||
+                (grants.TryGetValue(project.Id, out var grant) && CanReadRelease(grant))).Select(project => project.Id).ToArray();
         }
 
+        var releases = await repository.ListPublishedSupplementChangesAsync(readableProjectIds, ct);
         var unique = releases.DistinctBy(item => item.Id).ToArray();
-        var byCategory = unique.ToLookup(item => Category(item.Scope));
+        var byCategory = unique.ToLookup(item => Categories[item.Scope]);
         return [
             Summarize("All", unique),
             Summarize(nameof(BomKind.Standard), byCategory[BomKind.Standard]),
@@ -41,19 +44,11 @@ public sealed class ProjectReleaseChangeOverview(IPdmRepository repository)
         ];
     }
 
-    private static bool CanReadRelease(Project project) =>
-        project.CanReadContent && project.EffectiveProjectPermissions.Contains(ProjectCenterPermissions.Tab("release"))
-        && project.EffectiveProjectPermissions.Contains("release.view");
+    private static bool CanReadRelease(AuthorizationPolicy.ProjectGrantSnapshot grant) =>
+        grant.Allows(PermissionCodes.ProjectView) && grant.Allows(PermissionCodes.ProjectContentView) &&
+        grant.Allows(ProjectCenterPermissions.Tab("release")) && grant.Allows("release.view");
 
-    private static BomKind? Category(ReleaseScope scope) => scope switch
-    {
-        ReleaseScope.StandardSupplement => BomKind.Standard,
-        ReleaseScope.NonStandardSupplement => BomKind.NonStandard,
-        ReleaseScope.ElectricalSupplement => BomKind.Electrical,
-        _ => null
-    };
-
-    private static ReleaseChangeOverviewGroup Summarize(string category, IEnumerable<ReleasePackage> packages)
+    private static ReleaseChangeOverviewGroup Summarize(string category, IEnumerable<PublishedSupplementChange> packages)
     {
         var reasons = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var count = 0;
@@ -67,7 +62,7 @@ public sealed class ProjectReleaseChangeOverview(IPdmRepository repository)
             .Select(pair => new ReleaseChangeReasonCount(pair.Key, pair.Value)).ToArray());
     }
 
-    private static IEnumerable<string> Reasons(ReleasePackage package)
+    private static IEnumerable<string> Reasons(PublishedSupplementChange package)
     {
         if (package.ChangeReasonSelections.Count > 0)
             return package.ChangeReasonSelections.Where(reason => reason.CategoryCode != "FormalSupplement")

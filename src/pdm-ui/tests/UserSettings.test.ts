@@ -1,12 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessageBox } from 'element-plus'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserSettings from '../src/components/UserSettings.vue'
-import type { OrganizationDirectory, RolePermissionDirectory } from '../src/types'
-import { listUserAccountOperations } from '../src/api'
+import type { OrganizationDirectory, RolePermissionDirectory, UserManagementAccess } from '../src/types'
+import { listUserAccountOperations, PdmApiError, readUserManagementAccess } from '../src/api'
 import { userAccountPermissions } from '../src/navigationAccess'
 
-vi.mock('../src/api', async importOriginal => ({ ...await importOriginal<typeof import('../src/api')>(), listUserAccountOperations: vi.fn() }))
+vi.mock('../src/api', async importOriginal => ({ ...await importOriginal<typeof import('../src/api')>(), listUserAccountOperations: vi.fn(), readUserManagementAccess: vi.fn() }))
 
 const directory: OrganizationDirectory = {
   organizations: [{ id: 'org-1', name: '昆山阿普顿自动化系统有限公司', projectCompanyCode: '7', modelCompanyCode: 'AK', crmCompanyName: '', isActive: true, currentProjectSequence: 1, currentSerialSequence: 1 }],
@@ -28,6 +28,153 @@ const roles: RolePermissionDirectory = {
 }
 
 describe('UserSettings', () => {
+  function accessFor(companyId: string): UserManagementAccess {
+    return { companyId, canCreateAccount: true, manageableCompanyIds: [companyId], adjustableScopeCompanyIds: [],
+      assignableRoleCodes: ['Engineer', 'PlanningManager'], accounts: ['engineer', 'unused'].map(username => ({
+      username, canViewAccount: true, canEditAccount: true, canResetPassword: true, canEditMemberships: true,
+    })) }
+  }
+  beforeEach(() => {
+    vi.mocked(readUserManagementAccess).mockReset().mockImplementation(async (_, companyId) => accessFor(companyId))
+    vi.mocked(listUserAccountOperations).mockReset().mockResolvedValue([])
+  })
+  function mountForAccess(input = directory) {
+    return mount(UserSettings, {
+      attachTo: document.body,
+      props: {
+        token: 'test-session', directory: input, roleDirectory: roles, activeOrganizationId: 'org-1',
+        permissions: ['settings.organization.manage', 'system.role.view', 'system.role.edit'],
+        currentUsername: 'operator', pending: false,
+        onSaveUser: vi.fn(), onResetPassword: vi.fn(), onDeactivateUser: vi.fn(), onDeleteUser: vi.fn(),
+        onSaveOrganization: vi.fn(), onSaveUnit: vi.fn(), onUpdateMemberships: vi.fn(), onUpdateManagers: vi.fn(),
+        onSaveRolePermissions: vi.fn(), onCreateRole: vi.fn(), onDeleteRole: vi.fn(),
+      },
+      global: { plugins: [ElementPlus] },
+    })
+  }
+
+  it('按服务端逐目标结果展示按钮和可分配角色，并响应用户维护权限撤销', async () => {
+    const revoked = { ...directory.users[0], role: 'developer', roles: ['developer'], companyId: 'org-1' }
+    const custom = { ...revoked, username: 'custom', displayName: '自定义角色测试', role: 'custom-maintainer', roles: ['custom-maintainer'] }
+    const access = accessFor('org-1')
+    access.assignableRoleCodes = ['developer', 'PlanningManager']
+    access.accounts = [
+      { username: 'ENGINEER', canViewAccount: true, canEditAccount: true, canEditMemberships: true, canResetPassword: false },
+      { username: 'custom', canViewAccount: true, canEditAccount: false, canEditMemberships: false, canResetPassword: false },
+    ]
+    vi.mocked(readUserManagementAccess).mockResolvedValue(access)
+    const wrapper = mountForAccess({ ...directory, users: [revoked, custom] })
+    await flushPromises()
+    const rows = wrapper.findAll('.user-directory tbody tr')
+    expect(rows[0].findAll('button').map(button => button.text())).toEqual(['编辑', '组织关系'])
+    expect(rows[1].findAll('button')).toHaveLength(0)
+    await rows[0].get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAllComponents({ name: 'ElOption' }).map(option => option.props('value'))).toEqual(['PlanningManager', 'developer'])
+    vi.mocked(readUserManagementAccess).mockResolvedValue({ ...accessFor('org-1'), accounts: [], canCreateAccount: false, assignableRoleCodes: [] })
+    window.dispatchEvent(new Event('pdm-authorization-changed'))
+    await flushPromises()
+    expect(wrapper.findAll('.user-directory tbody tr')).toHaveLength(0)
+    expect(wrapper.findAll('button').some(button => button.text() === '新建用户')).toBe(false)
+    expect(wrapper.getComponent({ name: 'ElDialog' }).props('modelValue')).toBe(false)
+    expect(wrapper.props('onSaveUser')).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('维护目录不可用或旧公司回包迟到时不展示旧授权，重试后恢复', async () => {
+    let finish!: (access: UserManagementAccess) => void
+    vi.mocked(readUserManagementAccess).mockRejectedValueOnce(new PdmApiError('找不到接口', 404))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const foreign = { ...directory.users[0], username: 'foreign', companyId: 'org-2', displayName: '乙公司人员' }
+    const wrapper = mountForAccess({ ...directory, users: [...directory.users, foreign] })
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('请更新服务后重试')
+    expect(wrapper.findAll('.user-directory tbody tr')).toHaveLength(0)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    const oldSignal = vi.mocked(readUserManagementAccess).mock.calls.at(-1)![2]
+    const otherAccess = accessFor('org-2')
+    otherAccess.accounts[0].username = 'foreign'
+    vi.mocked(readUserManagementAccess).mockResolvedValueOnce(otherAccess)
+    await wrapper.setProps({ activeOrganizationId: 'org-2' })
+    await flushPromises()
+    expect(oldSignal.aborted).toBe(true)
+    finish(accessFor('org-1'))
+    await flushPromises()
+    const rows = wrapper.findAll('.user-directory tbody tr')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].text()).toContain('乙公司人员')
+    expect(rows[0].text()).not.toContain('设计工程师')
+    wrapper.unmount()
+  })
+
+  it('编辑普通资料保留先前跨公司范围，改换目标公司时重新读取可分配角色', async () => {
+    const secondary = { ...directory.organizations[0], id: 'org-2', name: '测试乙公司' }
+    const user = { ...directory.users[0], companyId: 'org-1', crossCompanyView: true, accessibleCompanyIds: ['org-2'] }
+    const wrapper = mountForAccess({ ...directory, organizations: [...directory.organizations, secondary], users: [user] })
+    await flushPromises()
+    const row = wrapper.get('.user-directory tbody tr')
+    await row.get('button').trigger('click')
+    await flushPromises()
+    const save = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.el-dialog button')).find(button => button.textContent?.trim() === '保存')!
+    save.click()
+    await flushPromises()
+    expect(wrapper.props('onSaveUser')).toHaveBeenCalledWith(expect.objectContaining({
+      companyId: 'org-1', crossCompanyView: true, accessibleCompanyIds: ['org-2'],
+    }), false)
+    vi.mocked(readUserManagementAccess).mockImplementation(async (_, companyId) => ({
+      ...accessFor(companyId), manageableCompanyIds: ['org-1', 'org-2'], adjustableScopeCompanyIds: ['org-2'],
+    }))
+    await wrapper.setProps({ platformAdministrator: true, permissions: [...wrapper.props('permissions'), 'system.platform.manage'] })
+    await flushPromises()
+    await wrapper.findAll('.user-directory button').find(button => button.text() === '新建用户')!.trigger('click')
+    await flushPromises()
+    const roleSelect = wrapper.findAllComponents({ name:'ElSelect' })[0]
+    await roleSelect.vm.$emit('update:modelValue', ['Engineer'])
+    const select = Array.from(document.body.querySelectorAll<HTMLSelectElement>('.el-dialog select')).find(el => [...el.options].some(option => option.value === 'org-2'))!
+    vi.mocked(readUserManagementAccess).mockResolvedValueOnce({
+      ...accessFor('org-2'), accounts: [], assignableRoleCodes: ['PlanningManager'],
+    })
+    select.value = 'org-2'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    expect(readUserManagementAccess).toHaveBeenLastCalledWith('test-session', 'org-2', expect.any(AbortSignal), true)
+    expect(wrapper.findAllComponents({ name: 'ElOption' }).some(option => option.props('value') === 'Engineer')).toBe(false)
+    expect(roleSelect.props('modelValue')).toEqual(['Engineer'])
+    expect(document.body.textContent).toContain('请移除当前公司不可分配的角色（工程师）')
+    const currentSave = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.el-dialog button')).find(button => button.textContent?.trim() === '保存')!
+    expect(currentSave.disabled).toBe(true)
+    await roleSelect.vm.$emit('update:modelValue', ['PlanningManager'])
+    await flushPromises()
+    expect(currentSave.disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('按逐公司授权提供选项，保存获准的增量时保留无权调整的既有公司', async () => {
+    const company = (id: string, name: string) => ({ ...directory.organizations[0], id, name })
+    const user = { ...directory.users[0], companyId: 'org-1', crossCompanyView: true, accessibleCompanyIds: ['org-3'] }
+    const access = { ...accessFor('org-1'), manageableCompanyIds: ['org-1', 'org-2'], adjustableScopeCompanyIds: ['org-2'] }
+    vi.mocked(readUserManagementAccess).mockResolvedValue(access)
+    const wrapper = mountForAccess({ ...directory, organizations: [...directory.organizations,
+      company('org-2', '可调整公司'), company('org-3', '须保留公司'), company('org-4', '仅目录可见公司')], users:[user] })
+    await wrapper.setProps({ platformAdministrator:true })
+    await flushPromises()
+    await wrapper.get('.user-directory tbody tr button').trigger('click')
+    await flushPromises()
+    const home = Array.from(document.body.querySelectorAll<HTMLSelectElement>('.el-dialog select')).find(el =>
+      [...el.options].some(option => option.value === 'org-1'))!
+    expect([...home.options].map(option=>option.value)).toEqual(['org-1', 'org-2'])
+    const scope = wrapper.findAllComponents({name:'ElSelect'}).find(select => select.props('modelValue')?.includes('org-3'))!
+    expect(scope.findComponent({name:'ElOption'}).exists()).toBe(true)
+    expect(scope.findAllComponents({name:'ElOption'}).map(option => [option.props('value'),option.props('disabled')]))
+      .toEqual([['org-2',false],['org-3',true]])
+    await scope.vm.$emit('update:modelValue',['org-2'])
+    await flushPromises()
+    expect(scope.props('modelValue')).toEqual(['org-3','org-2'])
+    const save = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.el-dialog button')).find(btn=>btn.textContent?.trim()==='保存')!
+    save.click(); await flushPromises()
+    expect(wrapper.props('onSaveUser')).toHaveBeenCalledWith(expect.objectContaining({ accessibleCompanyIds:['org-3','org-2'] }),false)
+    wrapper.unmount()
+  })
   afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = '' })
 
   it('在一个页面提供用户、权限中心和组织关系，并可创建用户', async () => {
@@ -38,6 +185,7 @@ describe('UserSettings', () => {
         directory,
         roleDirectory: roles,
         activeOrganizationId: 'org-1',
+        token: 'local-test-token',
         permissions: ['settings.organization.manage', 'system.role.view', 'system.role.edit'],
         currentUsername: 'admin',
         pending: false,
@@ -63,10 +211,30 @@ describe('UserSettings', () => {
     expect(wrapper.get('[aria-label="用户设置功能"]').text()).toContain('用户权限中心组织关系公司管理')
     expect(wrapper.get('[aria-label="用户列表"]').text()).toContain('工程师')
     expect(wrapper.get('[aria-label="用户列表"]').text()).toContain('设计部')
+    const otherCompany = { ...directory.organizations[0], id: 'org-2', name: '测试公司二' }
+    const secondary = { ...directory.units[0], id: 'unit-2', name: '技术组', parentUnitId: 'unit-1' }
+    const external = { ...directory.units[0], id: 'unit-3', name: '外部设计部', organizationId: otherCompany.id }
+    await wrapper.setProps({ directory: {
+      ...directory, organizations: [...directory.organizations, otherCompany], units: [...directory.units, secondary, external],
+      memberships: [
+        { ...directory.memberships[0], username: 'ENGINEER' },
+        { unitId: secondary.id, username: 'Engineer', isPrimary: false },
+        { unitId: external.id, username: 'engineer', isPrimary: true },
+      ],
+    } })
+    const departmentCells = () => wrapper.get('.user-directory tbody tr').findAll('td').slice(4, 6).map(cell => cell.attributes('title'))
+    expect(departmentCells()).toEqual(['设计部', '设计部 / 技术组'])
+    await wrapper.setProps({ activeOrganizationId: otherCompany.id })
+    await flushPromises()
+    expect(departmentCells()).toEqual(['外部设计部', ''])
+    await wrapper.setProps({ directory, activeOrganizationId: 'org-1' })
+    await flushPromises()
+    expect(departmentCells()).toEqual(['设计部', ''])
     const userHeaders = () => wrapper.findAll('.user-directory th').map(cell => cell.text())
     expect(userHeaders().slice(0, 2)).toEqual(['账号', '姓名'])
     expect(wrapper.findAll('.user-directory tbody td').slice(0, 2).map(cell => cell.text())).toEqual(['engineer', '设计工程师'])
     await wrapper.setProps({ permissions: ['system.role.view'] })
+    await flushPromises()
     expect(userHeaders()).not.toContain('账号')
     expect(wrapper.get('.user-directory tbody td').text()).toBe('设计工程师')
     await wrapper.setProps({ permissions: ['settings.organization.manage', 'system.role.view', 'system.role.edit'] })
@@ -76,6 +244,7 @@ describe('UserSettings', () => {
     expect(wrapper.find('[aria-label="当前公司主体"]').exists()).toBe(false)
     expect(wrapper.get('[aria-label="权限中心"]').text()).toBe('角色管理')
     await wrapper.findAll('button').find(button => button.text() === '用户')!.trigger('click')
+    await flushPromises()
 
     await wrapper.findAll('button').find(button => button.text() === '新建用户')!.trigger('click')
     await flushPromises()

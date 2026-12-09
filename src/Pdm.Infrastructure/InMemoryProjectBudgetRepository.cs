@@ -7,6 +7,11 @@ public sealed class InMemoryProjectBudgetRepository : IProjectBudgetRepository
     private readonly Dictionary<Guid, ProjectBudget> budgets = new();
     private readonly object gate = new();
     private AssessmentLaborRateSettings? laborRates;
+    internal int CountDepartmentReferences(Guid unitId)
+    {
+        lock (gate) return budgets.Values.Count(budget => OrganizationUnitDeletion.BudgetUnits(budget).Contains(unitId));
+    }
+
     public Task<AssessmentLaborRateSettings?> FindLaborRatesAsync(CancellationToken cancellationToken)
     {
         lock (gate) return Task.FromResult(laborRates);

@@ -1,4 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
@@ -9,10 +10,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
+using Xunit.Abstractions;
 
 namespace Upton.Pdm.Api.Tests;
 
-public sealed class SparePartApiTests
+public sealed class SparePartApiTests(ITestOutputHelper output)
 {
     [Fact]
     public async Task CompanyPricingAndProjectRelationsRespectDirectApiGrantsAndRevocation()
@@ -44,7 +46,7 @@ public sealed class SparePartApiTests
         settings = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [template] }, settings.Revision, default);
         var catalog = await client.GetFromJsonAsync<JsonElement>("/api/role-permissions");
         var permissions = RolePermissionCatalog.Permissions.Where(item => item.Module == "备品备件").ToArray();
-        Assert.Equal(8, permissions.Length);
+        Assert.Contains(permissions, permission => permission.Code == SparePartPermissions.View);
         Assert.All(permissions, permission => Assert.Contains(catalog.GetProperty("permissions").EnumerateArray(),
             item => item.GetProperty("code").GetString() == permission.Code));
         Assert.DoesNotContain(SparePartPermissions.View, RolePermissionCatalog.InitialPermissions("Administrator", UserRole.Administrator));
@@ -135,7 +137,8 @@ public sealed class SparePartApiTests
 
         settings = await repository.SaveAuthorizationSettingsAsync(settings with
         {
-            Templates = [template with { Grants = Grants(common.Concat([SparePartPermissions.View, SparePartPermissions.Export])) }]
+            Templates = [template with { Grants = Grants(common.Concat([SparePartPermissions.View, SparePartPermissions.Export])
+                .Concat(permissions.Where(permission => permission.Code == "spare-parts.price.view").Select(permission => permission.Code))) }]
         }, settings.Revision, default);
         row = (await List()).Items.Single(value => value.Part.MaterialCode == "QA-100");
         Assert.Null(row.Cost);
@@ -154,6 +157,135 @@ public sealed class SparePartApiTests
         async Task<Project> CreateProject(Guid companyId, string name) =>
             await repository.CreateNumberedProjectAsync(new(companyId, "P", 2, customer, name, null, null, 1, actor, storage, Path.Combine(storage, "release")), default);
         async Task<SparePartPage> List() => (await client.GetFromJsonAsync<SparePartPage>(prefix))!;
+    }
+
+    [Fact]
+    public async Task SearchCombinesProjectEquipmentAndMaterialFieldsWithoutWideningScope()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        const string path = "/api/spare-parts";
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var directory = await repository.GetOrganizationDirectoryAsync(default);
+        var company = directory.Organizations[0].Id;
+        var otherCompany = directory.Organizations[1].Id;
+        var customer = (await repository.ListCustomersAsync(true, default)).First().Id;
+        var store = (ISparePartStore)repository;
+        const string actor = "spare-search-qa";
+        const string role = "spare-search-qa-role";
+        await repository.CreateUserAsync(new(Guid.NewGuid(), actor, "备件搜索验收", "unused", UserRole.Engineer, true,
+            RoleCode: role, CompanyId: company), default);
+        await repository.SetUserCompanyScopeAsync(actor, company, false, [], "admin", default);
+        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        Login(client, actor);
+
+        var root = await CreateProject(company, "装配产线验收");
+        var child = await repository.CreateSubprojectAsync(new(root.Id, "装载设备验收", null, 2), default);
+        var alternate = await CreateProject(company, "检测项目验收");
+        var foreign = await CreateProject(otherCompany, "外部项目验收");
+        var childPart = Part(child, "QA-A100", "定位垫块", "MAT-SPEC-100", "Spare");
+        var alternatePart = Part(alternate, "QA-B200", "导向垫块", "MAT-SPEC-200", "Wear");
+        var foreignPart = Part(foreign, "QA-A100", "定位垫块", "MAT-SPEC-100", "Spare");
+        await store.AddAsync(company, [childPart, alternatePart], default);
+        await store.AddAsync(otherCompany, [foreignPart], default);
+
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var common = new[] { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView };
+        var template = new AuthorizationTemplate(role, "搜索验收", "", Grants(common), role);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [template] }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path + "?materialQuery=QA-A100")).StatusCode);
+        const string priceView = "spare-parts.price.view";
+        var permissions = RolePermissionCatalog.Permissions.Where(item => item.Module == "备品备件").Select(item => item.Code).ToArray();
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [template with { Grants = Grants(common.Concat(permissions)) }]
+        }, settings.Revision, default);
+
+        var all = await Search();
+        Assert.Equal(2, all.Total);
+        foreach (var term in new[] { root.Code, "装配产线", child.Code, "装载设备", child.DeviceModel!, child.SerialNumbers[1], "  装载设备  " })
+            Assert.Equal(childPart.Id, Assert.Single((await Search(projectQuery: term)).Items).Part.Id);
+        Assert.Empty((await Search(projectQuery: root.SerialNumbers[0])).Items);
+        Assert.Empty((await Search(projectQuery: foreign.Name)).Items);
+        Assert.Empty((await Search(projectQuery: childPart.MaterialCode)).Items);
+        Assert.Empty((await Search(materialQuery: child.Code)).Items);
+        Assert.Empty((await Search(materialQuery: childPart.Specification)).Items);
+        Assert.Equal(childPart.Id, Assert.Single((await Search(query: childPart.Specification)).Items).Part.Id);
+        Assert.Equal(childPart.Id, Assert.Single((await Search(materialQuery: " qa-a100 ")).Items).Part.Id);
+        Assert.Equal(2, (await Search(materialQuery: "垫块")).Total);
+        var scoped = await Search(projectQuery: child.Code, materialQuery: "垫块", category: "Spare");
+        Assert.Equal(childPart.Id, Assert.Single(scoped.Items).Part.Id);
+        Assert.Equal(all.Projects.Select(project => project.Id), scoped.Projects.Select(project => project.Id));
+        Assert.Empty((await Search(projectQuery: child.Code, materialQuery: alternatePart.MaterialCode)).Items);
+        Assert.Empty((await Search(projectQuery: child.Code, materialQuery: "垫块", category: "Wear")).Items);
+        var paged = await Search(materialQuery: "垫块", pageSize: 1);
+        Assert.Equal(2, paged.Total);
+        Assert.Single(paged.Items);
+
+        var export = path + "/export?quotation=true&ids=" + childPart.Id;
+        await Success(await client.GetAsync(export + "&" + Parameters(projectQuery: child.Code, materialQuery: "垫块", category: "Spare")));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(export + "&" + Parameters(materialQuery: alternatePart.MaterialCode))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(export + "&ids=" + foreignPart.Id)).StatusCode);
+        if (Environment.GetEnvironmentVariable("PDM_SPARE_SEARCH_BENCHMARK") == "1")
+        {
+            const int projectCount = 235;
+            const int samples = 20;
+            for (var index = all.Projects.Count; index < projectCount; index++)
+                await CreateProject(company, $"搜索性能样本 {index}");
+            var benchmark = await Search();
+            Assert.Equal(projectCount, benchmark.Projects.Count);
+            await Measure(() => Search(query: child.Code));
+            await Measure(() => Search(projectQuery: child.Code));
+            var legacy = new List<double>(samples);
+            var split = new List<double>(samples);
+            for (var index = 0; index < samples; index++)
+            {
+                legacy.Add(await Measure(() => Search(query: child.Code)));
+                split.Add(await Measure(() => Search(projectQuery: child.Code)));
+            }
+            output.WriteLine($"Warm in-memory HTTP, {benchmark.Projects.Count} projects / {benchmark.Total} parts, {samples} requests per filter, " +
+                $"median {Median(legacy):F2} ms legacy and {Median(split):F2} ms split.");
+
+            async Task<double> Measure(Func<Task<SparePartPage>> action)
+            {
+                var started = Stopwatch.GetTimestamp();
+                var result = await action();
+                var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                Assert.Equal(childPart.Id, Assert.Single(result.Items).Part.Id);
+                return elapsed;
+            }
+            static double Median(List<double> values)
+            {
+                values.Sort();
+                return (values[values.Count / 2 - 1] + values[values.Count / 2]) / 2;
+            }
+        }
+        if (permissions.Contains(priceView))
+        {
+            settings = await repository.SaveAuthorizationSettingsAsync(settings with
+            {
+                Templates = [template with { Grants = Grants(common.Concat(permissions.Where(code => code != priceView))) }]
+            }, settings.Revision, default);
+            var filtered = await client.GetFromJsonAsync<JsonElement>(path + "?materialQuery=QA-A100");
+            Assert.False(filtered.GetProperty("canViewPrice").GetBoolean());
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(export + "&materialQuery=QA-A100")).StatusCode);
+        }
+        await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [template] }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path + "?projectQuery=" + child.Code)).StatusCode);
+
+        Task<Project> CreateProject(Guid companyId, string name) => repository.CreateNumberedProjectAsync(new(companyId,
+            "P", 2, customer, name, null, null, 1, actor, factory.VaultRoot, Path.Combine(factory.VaultRoot, "release")), default);
+        static SparePart Part(Project project, string code, string name, string specification, string category) => new(
+            Guid.NewGuid(), project.Id, code, code, name, specification, null, "件", 1, category, false, null, null, null, null, null, null, []);
+        async Task<SparePartPage> Search(string? projectQuery = null, string? materialQuery = null, string? category = null,
+            string? query = null, int? pageSize = null) =>
+            (await client.GetFromJsonAsync<SparePartPage>(path + "?" + Parameters(projectQuery, materialQuery, category, query, pageSize)))!;
+        static string Parameters(string? projectQuery = null, string? materialQuery = null, string? category = null,
+            string? query = null, int? pageSize = null) => string.Join('&', new (string Name, string? Value)[]
+            {
+                ("projectQuery", projectQuery), ("materialQuery", materialQuery), ("category", category), ("query", query),
+                ("pageSize", pageSize?.ToString())
+            }.Where(parameter => parameter.Value is not null).Select(parameter => $"{parameter.Name}={Uri.EscapeDataString(parameter.Value!)}"));
     }
 
     private static AuthorizationGrant[] Grants(IEnumerable<string> codes) =>

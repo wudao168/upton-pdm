@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using Upton.Pdm.Protocol;
 
 namespace Upton.Pdm.PreviewAgent;
 
@@ -37,12 +38,14 @@ internal static partial class Program
         {
             var request = await AgentHttpRequest.ReadAsync(stream);
             if (request is null) return;
+            var credential = PlmHttpContract.ReadAgentToken(request.Header(PlmHttpContract.AgentTokenHeader),
+                request.Header(PlmHttpContract.LegacyAgentTokenHeader));
             var path = request.Path.TrimEnd('/');
             if (string.Equals(path, "/health", StringComparison.OrdinalIgnoreCase))
             {
                 // Only the configured PLM server may request per-file progress.
                 var includeProgress = !string.IsNullOrWhiteSpace(options.Token)
-                    && string.Equals(request.Header("X-Pdm-Agent-Token"), options.Token, StringComparison.Ordinal)
+                    && string.Equals(credential, options.Token, StringComparison.Ordinal)
                     && request.Header("X-UPLM-Workbench") == "1";
                 var running = includeProgress && CurrentBatchId is Guid activeId ? Journal.ReadBatch(activeId) : null;
                 await WriteJsonAsync(stream, 200, new
@@ -84,7 +87,7 @@ internal static partial class Program
                 return;
             }
             if (!string.IsNullOrEmpty(options.Token)
-                && !string.Equals(request.Header("X-Pdm-Agent-Token"), options.Token, StringComparison.Ordinal))
+                && !string.Equals(credential, options.Token, StringComparison.Ordinal))
             {
                 await WriteJsonAsync(stream, 401, new { error = "转图代理访问令牌不正确。" });
                 return;

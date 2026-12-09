@@ -25,10 +25,17 @@ public sealed class UserTablePreferenceTests
         reopened.DefaultRequestHeaders.Authorization = alice.DefaultRequestHeaders.Authorization;
         var result = await reopened.GetFromJsonAsync<JsonElement>("/api/me/table-preferences");
         Assert.Contains("purchaseOrderNumbers", result.GetProperty("preferences").GetProperty(name).GetString());
+        const string currentName = "upton-plm:procurement-columns:example";
+        var current = await reopened.GetFromJsonAsync<JsonElement>("/api/me/table-preferences?keyFormat=plm");
+        Assert.Contains("purchaseOrderNumbers", current.GetProperty("preferences").GetProperty(currentName).GetString());
+        Assert.False(current.GetProperty("preferences").TryGetProperty(name, out _));
+        var writtenByPlm = new SaveUserTablePreference(name, "{\"visible\":[\"revision\"]}", currentName);
+        Assert.Equal(HttpStatusCode.NoContent, (await alice.PutAsJsonAsync("/api/me/table-preferences", writtenByPlm)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await alice.PutAsJsonAsync("/api/me/table-preferences", writtenByPlm with { PlmKey = currentName + "-other" })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.PutAsJsonAsync("/api/me/table-preferences", new SaveUserTablePreference(name, "invalid"))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.PutAsJsonAsync("/api/me/table-preferences", new SaveUserTablePreference("pdm_session", "{}"))).StatusCode);
         result = await reopened.GetFromJsonAsync<JsonElement>("/api/me/table-preferences");
-        Assert.Contains("purchaseOrderNumbers", result.GetProperty("preferences").GetProperty(name).GetString());
+        Assert.Contains("revision", result.GetProperty("preferences").GetProperty(name).GetString());
         using var bob = await Login(factory, "columns-b-" + Guid.NewGuid().ToString("N"));
         var other = await bob.GetFromJsonAsync<JsonElement>("/api/me/table-preferences");
         Assert.Empty(other.GetProperty("preferences").EnumerateObject());

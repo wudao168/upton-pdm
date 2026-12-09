@@ -9,6 +9,24 @@ public sealed class PendingDrawingRelationTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RootOnlySnapshotDisprovesRegisteredModelOnlyWithVerifiedInventory(bool verifiedInventory)
+    {
+        var (repository, project, session) = await Setup();
+        var model = await Model(repository, project, session, "REGISTERED");
+        var drawing = await Drawing(repository, project, session);
+        var root = ArchiveBatchTests.Node(drawing) with { UsesNativeFileInventory = verifiedInventory };
+        await Archive(repository, project, session, drawing, root, 'C');
+        StoredRelations(repository)[(drawing.Id, model.Id)] = new(model.Id, drawing.Id);
+
+        var relations = await repository.ListDocumentRelationsAsync(project.Id, default);
+
+        Assert.Equal(!verifiedInventory, relations.Any(row => row.DrawingDocumentId == drawing.Id && row.ModelDocumentId == model.Id));
+        Assert.True(StoredRelations(repository).ContainsKey((drawing.Id, model.Id)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task OldRelationAbsentFromSnapshotIsRemovedOnlyWithCompleteEvidence(bool pending)
     {
         var (repository, project, session) = await Setup();

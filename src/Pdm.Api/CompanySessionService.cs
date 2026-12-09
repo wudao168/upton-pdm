@@ -1,4 +1,5 @@
 using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Api;
 
@@ -11,17 +12,16 @@ public sealed record ResolvedCompanySession(
 
 public sealed class CompanySessionService(IPdmRepository repository)
 {
-    public async Task<ResolvedCompanySession> ResolveAsync(UserAccount account, string? requestedCompanyId, CancellationToken cancellationToken)
+    public async Task<ResolvedCompanySession> ResolveAsync(UserAccount account, string? requestedCompanyId, CancellationToken cancellationToken,
+        AuthorizationSettings? authorization = null)
     {
         var scope = await repository.GetUserCompanyScopeAsync(account.Username, cancellationToken)
             ?? throw new UnauthorizedAccessException("账号尚未配置所属公司。");
         var primaryCompanyId = scope.PrimaryCompanyId ?? throw new UnauthorizedAccessException("账号尚未配置主公司。");
-        var organizations = (await repository.GetProjectNumberingOptionsAsync(cancellationToken)).Organizations
-            .Where(item => item.IsActive)
-            .ToArray();
+        var organizations = await repository.ListActiveProjectOrganizationsAsync(cancellationToken);
         var primary = organizations.SingleOrDefault(item => item.Id == primaryCompanyId)
             ?? throw new UnauthorizedAccessException("所属公司已停用。");
-        var globalAdministrator = AuthorizationPolicy.GlobalAllows(await repository.GetAuthorizationSettingsAsync(cancellationToken), account, primaryCompanyId, Upton.Pdm.Domain.AuthorizationActions.PlatformManage);
+        var globalAdministrator = AuthorizationPolicy.GlobalAllows(authorization ?? await repository.GetAuthorizationSettingsAsync(cancellationToken), account, primaryCompanyId, AuthorizationActions.PlatformManage);
         var accessibleIds = new HashSet<Guid> { primaryCompanyId };
         if (globalAdministrator)
         {
@@ -30,8 +30,7 @@ public sealed class CompanySessionService(IPdmRepository repository)
         foreach (var companyId in scope.AccessibleCompanyIds) accessibleIds.Add(companyId);
         var accessibleCompanies = organizations.Where(item => accessibleIds.Contains(item.Id))
             .Select(item => new CompanyOption(item.Id, item.Name, item.ProjectCompanyCode))
-            .OrderBy(item => item.Name, StringComparer.Ordinal)
-            .ToArray();
+            .OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
         var activeCompanyId = string.IsNullOrWhiteSpace(requestedCompanyId)
             ? primaryCompanyId
             : Guid.TryParse(requestedCompanyId, out var parsed)

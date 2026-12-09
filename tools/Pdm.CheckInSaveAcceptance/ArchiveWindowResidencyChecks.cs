@@ -10,6 +10,8 @@ internal static partial class Program
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
     static extern IntPtr ResidencyOwner(IntPtr window, int index, IntPtr value);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", EntryPoint = "SetForegroundWindow")]
+    static extern bool ResidencySetForegroundWindow(IntPtr window);
 
     static async Task ArchiveWindowResidencyScenario(Form host, string output)
     {
@@ -58,24 +60,51 @@ internal static partial class Program
                     "其他应用在前端时不改变窗口顺序或抢焦点");
             }
             using (var cadFrame = new Form { Text = "UPLM 显示回归：模拟工程图", Opacity = interactive ? 1 : 0, ShowInTaskbar = interactive })
+            using (var orderingAnchor = interactive ? null : new Form { Opacity = 0, ShowInTaskbar = false })
             {
-                cadFrame.Show(host);
-                host.Enabled = true;
-                if (interactive)
+                var hostHandle = host.Handle;
+                const uint keepBoundsAndFocus = 0x13;
+                void EnableResidencyTimer(bool enabled) => ArchiveUi(session, () =>
                 {
-                    await WaitForForeground("cad");
-                    var foreground = GetForegroundWindow();
-                    Check(foreground == host.Handle || foreground == handle || foreground == cadFrame.Handle,
-                        "切换图档后所属窗口组取得前端");
-                }
-                ArchiveUi(session, () =>
-                {
-                    LayerRaise(handle, cadFrame.Handle, 0, 0, 0, 0, 0x13);
-                    Check(LayerDepth(cadFrame.Handle) < LayerDepth(handle), "隔离复现SolidWorks新图档窗口遮住存档窗口");
-                    TreeCall(ArchiveWindow(session), "MaintainResidency", cadFrame.Handle);
-                    Check(LayerDepth(handle) < LayerDepth(cadFrame.Handle), "SolidWorks前端的新图档窗口不会持续遮住存档窗口");
+                    ((System.Windows.Forms.Timer)Field(ArchiveWindow(session), "residencyTimer")).Enabled = enabled;
                     return true;
                 });
+                EnableResidencyTimer(false);
+                try
+                {
+                    orderingAnchor?.Show();
+                    cadFrame.Show(host);
+                    var cadHandle = cadFrame.Handle;
+                    var anchorHandle = orderingAnchor?.Handle ?? IntPtr.Zero;
+                    if (interactive)
+                    {
+                        await WaitForForeground("cad");
+                    }
+                    else
+                    {
+                        ResidencySetForegroundWindow(cadHandle);
+                        LayerRaise(cadHandle, IntPtr.Zero, 0, 0, 0, 0, keepBoundsAndFocus);
+                        LayerRaise(anchorHandle, IntPtr.Zero, 0, 0, 0, 0, keepBoundsAndFocus);
+                    }
+                    ArchiveUi(session, () =>
+                    {
+                        LayerRaise(handle, cadHandle, 0, 0, 0, 0, keepBoundsAndFocus);
+                        Check(LayerDepth(cadHandle) < LayerDepth(handle), "隔离复现SolidWorks新图档窗口遮住存档窗口");
+                        var foreground = GetForegroundWindow();
+                        var cadIsForeground = foreground == hostHandle || foreground == cadHandle;
+                        if (interactive) Check(cadIsForeground, "切换图档后所属窗口组取得真实前台");
+                        if (!cadIsForeground)
+                            Check(LayerDepth(anchorHandle) < LayerDepth(cadHandle), "后台重排前，独立窗口排在CAD与存档窗口上方");
+                        TreeCall(ArchiveWindow(session), "MaintainResidency", foreground);
+                        if (cadIsForeground)
+                            Check(LayerDepth(handle) < LayerDepth(cadHandle), "真实CAD前台的新图档窗口不会持续遮住存档窗口");
+                        else
+                            Check(LayerDepth(anchorHandle) < LayerDepth(handle) && LayerDepth(handle) < LayerDepth(cadHandle)
+                                && GetForegroundWindow() == foreground, "未取得CAD前台时，按实际前台保持后台新图档上方的存档窗口及其他窗口焦点");
+                        return true;
+                    });
+                }
+                finally { EnableResidencyTimer(true); }
                 var beforeActivation = ArchiveUi(session, () => (int)Get(ArchiveWindow(session), "RefreshTicks"));
                 cadFrame.Activate();
                 Thread.Sleep(1200);

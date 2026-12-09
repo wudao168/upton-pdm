@@ -11,7 +11,7 @@
 .pdm-more-actions[open]>div{position:absolute;right:0;top:100%;z-index:20;display:flex;flex-direction:column;gap:5px;padding:5px;min-width:160px;background:var(--pdm-surface);border:1px solid var(--pdm-container-border);box-shadow:0 8px 24px var(--pdm-shadow)}
 .pdm-object-inspector .el-drawer__body{padding:5px}.pdm-inspector-fields{margin:0}.pdm-inspector-fields>div{display:grid;grid-template-columns:90px minmax(0,1fr);gap:5px;padding:8px 5px;border-bottom:1px solid var(--pdm-container-border)}
 .pdm-inspector-fields dt{color:var(--pdm-muted)}.pdm-inspector-fields dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.pdm-inspector-issues{padding:8px 5px;background:var(--pdm-orange-soft);color:var(--pdm-orange)}
-.pdm-command-trigger{flex-shrink:0;white-space:nowrap}.pdm-command-trigger kbd{margin-left:5px;font-size:11px}.pdm-command-input{width:100%;height:34px;padding:0 8px;border:1px solid var(--pdm-border);border-radius:5px;font:inherit}
+.pdm-titlebar .pdm-command-trigger{width:28px;min-width:28px;flex:0 0 28px;padding:0}.pdm-command-input{width:100%;height:34px;padding:0 8px;border:1px solid var(--pdm-border);border-radius:5px;font:inherit}
 .pdm-command-drawer>.el-drawer__body{display:flex;flex-direction:column;overflow:hidden}
 .pdm-command-drawer>.el-drawer__body>:not(.pdm-command-results){flex-shrink:0}
 :root body .pdm-command-results button.pdm-text-action{width:100%;min-height:48px!important;height:auto!important;max-height:none!important;padding:8px!important;text-decoration:none}

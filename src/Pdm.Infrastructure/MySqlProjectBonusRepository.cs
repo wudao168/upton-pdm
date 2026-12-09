@@ -20,6 +20,7 @@ public sealed class MySqlProjectBonusRepository(IOptions<PdmDatabaseOptions> opt
     {
         await using var db = new MySqlConnection(options.Value.ConnectionString); await db.OpenAsync(ct);
         await using var tx = await db.BeginTransactionAsync(ct);
+        await MySqlPdmRepository.LockOrganizationReferencesAsync(db, tx, OrganizationUnitDeletion.BonusUnits(settings), ct);
         await db.ExecuteAsync(new CommandDefinition("INSERT IGNORE INTO project_bonus_settings(company_id,row_version) VALUES(@companyId,0)", new { companyId }, tx, cancellationToken: ct));
         var version = await db.ExecuteScalarAsync<long>(new CommandDefinition("SELECT row_version FROM project_bonus_settings WHERE company_id=@companyId FOR UPDATE", new { companyId }, tx, cancellationToken: ct));
         if (version != expectedVersion) throw new PdmConflictException("奖金规则已被其他人更新，请刷新后重试。");
@@ -46,6 +47,8 @@ public sealed class MySqlProjectBonusRepository(IOptions<PdmDatabaseOptions> opt
     {
         await using var db = new MySqlConnection(options.Value.ConnectionString); await db.OpenAsync(ct);
         await using var tx = await db.BeginTransactionAsync(ct);
+        await MySqlPdmRepository.LockOrganizationReferencesAsync(db, tx,
+            book.Applications.Select(item => item.Template).OfType<ProjectBonusSettings>().SelectMany(OrganizationUnitDeletion.BonusUnits), ct);
         await db.ExecuteScalarAsync<long>(new CommandDefinition("SELECT row_version FROM project WHERE id=@ProjectId FOR UPDATE", new { book.ProjectId }, tx, cancellationToken: ct));
         var version = await db.ExecuteScalarAsync<long?>(new CommandDefinition("SELECT row_version FROM project_bonus_book WHERE project_id=@ProjectId FOR UPDATE", new { book.ProjectId }, tx, cancellationToken: ct));
         if ((version ?? 0) != expectedVersion) throw new PdmConflictException("奖金申请已更新，请刷新后重试，避免覆盖其他部门的处理结果。");

@@ -14,6 +14,7 @@ public sealed partial class QualityReviewService
         var users = new List<UserAccount>();
         foreach (var user in (await repository.ListUsersAsync(ct)).Where(u => u.IsActive))
             if (await NotificationRecipientPolicy.InBusinessCompanyAsync(repository, user, companyId, ct)) users.Add(user);
+        var usersByName = users.ToDictionary(u => u.Username, StringComparer.OrdinalIgnoreCase);
         var notifications = new List<UserNotification>();
         var prefix = NotificationPrefix(companyId);
         bool Can(UserAccount user, string permission) => AuthorizationPolicy.GlobalAllows(settings, user, companyId, permission)
@@ -21,13 +22,18 @@ public sealed partial class QualityReviewService
         void Add(string kind, Guid id, UserAccount user, string title, DateOnly? due, Guid? project = null) =>
             notifications.Add(new(Guid.NewGuid(), user.Username, NotificationCategory, title,
                 "请进入质量复盘工作台查看当前记录并处理。", project, null, prefix + kind + ":" + id.ToString("N"), clock.GetUtcNow(), null, due));
+        void AddOwnerReminders(string kind, Guid id, QualityImprovement improvement, string title, DateOnly? due)
+        {
+            foreach (var username in improvement.Owners)
+                if (usersByName.TryGetValue(username, out var owner) && Can(owner, QualityReviewPermissions.View))
+                    Add(kind, id, owner, title, due);
+        }
         foreach (var item in catalog.Improvements)
         {
             if (item.State is "已关闭" or "已撤销") continue;
-            if (users.FirstOrDefault(u => Same(u.Username, item.Owner)) is { } owner && Can(owner, QualityReviewPermissions.View))
-                Add("improvement", item.Id, owner, item.DueOn < Today ? "公司改善已逾期" : "公司改善待跟踪", item.DueOn);
+            AddOwnerReminders("improvement", item.Id, item, item.DueOn < Today ? "公司改善已逾期" : "公司改善待跟踪", item.DueOn);
             foreach (var action in item.Actions.Where(a => !a.Completed && item.State == "实施中"))
-                if (users.FirstOrDefault(u => Same(u.Username, action.Owner)) is { } executor && Can(executor, QualityReviewPermissions.ImprovementExecute))
+                if (usersByName.TryGetValue(action.Owner, out var executor) && Can(executor, QualityReviewPermissions.ImprovementExecute))
                     Add("action", action.Id, executor, action.DueOn < Today ? "改善措施已逾期" : "改善措施待执行", action.DueOn);
             if (item.State == "草稿")
                 foreach (var user in users.Where(u => Can(u, QualityReviewPermissions.ImprovementApprove))) Add("approval", item.Id, user, "公司改善计划待批准", item.DueOn);
@@ -40,7 +46,7 @@ public sealed partial class QualityReviewService
                 }
         }
         foreach (var adoption in catalog.Adoptions.Where(a => a.State == "待检查"))
-            if (users.FirstOrDefault(u => Same(u.Username, adoption.Owner)) is { } owner
+            if (usersByName.TryGetValue(adoption.Owner, out var owner)
                 && Can(owner, AuthorizationActions.BusinessNotifications)
                 && await ProjectCanAsync(adoption.ProjectId, owner.Username, QualityReviewPermissions.AdoptionConfirm, ct))
                 Add("adoption", adoption.Id, owner, adoption.DueOn < Today ? "项目经验检查已逾期" : "项目经验待检查采用", adoption.DueOn, adoption.ProjectId);
@@ -52,8 +58,8 @@ public sealed partial class QualityReviewService
             if (catalog.Improvements.Any(i => i.ThemeId == profile.ThemeId && i.State is not ("已关闭" or "已撤销"))) continue;
             var closed = catalog.Improvements.Where(i => i.ThemeId == profile.ThemeId && i.ClosedAt is not null
                 && profile.OccurredOn >= DateOnly.FromDateTime(i.ClosedAt.Value.ToOffset(TimeSpan.FromHours(8)).Date)).OrderByDescending(i => i.ClosedAt).FirstOrDefault();
-            if (closed is not null && users.FirstOrDefault(u => Same(u.Username, closed.Owner)) is { } owner && Can(owner, QualityReviewPermissions.View))
-                Add("recurrence", row.Issue.Id, owner, "已关闭改善出现后续复发，请评估重开", null);
+            if (closed is not null)
+                AddOwnerReminders("recurrence", row.Issue.Id, closed, "已关闭改善出现后续复发，请评估重开", null);
         }
         var metrics = QualityReviewRules.Metrics(catalog, rows, Today);
         foreach (var metric in metrics.Where(m => m.IsCandidate && m.ActiveImprovementId is null))

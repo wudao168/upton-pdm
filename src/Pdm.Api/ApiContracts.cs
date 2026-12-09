@@ -76,7 +76,9 @@ public sealed record CopyProjectContentRequest(
     bool CopyDrawings = true,
     bool CopyBom = true,
     bool CopyValidationItems = true,
-    IReadOnlyList<Guid>? FolderIds = null);
+    IReadOnlyList<Guid>? FolderIds = null,
+    string? PlannedOutsideReviewToken = null,
+    IReadOnlyList<ProjectCopyBomConfirmation?>? PlannedOutsideConfirmations = null);
 
 public sealed record UpdateProjectDetailsRequest(
     Guid? OrganizationId,
@@ -132,7 +134,8 @@ public sealed record UpdateSystemSettingsRequest(
     int? CheckoutIdleReleaseMinutes = null,
     int? CheckoutReleaseCountdownSeconds = null,
     PdfTitleBlockFillSettings? PdfTitleBlockFill = null,
-    int? CheckoutOverdueReleaseGraceHours = null);
+    int? CheckoutOverdueReleaseGraceHours = null,
+    IReadOnlyList<string>? ReleaseAssessmentReasonTypes = null);
 
 public sealed record SetBomEmptyDeclarationRequest(bool DeclaredEmpty);
 
@@ -242,7 +245,7 @@ public sealed record UpdateChildProjectManagerRequest(string ProjectManager);
 
 public sealed record AddProjectManagerNoteRequest(string Content);
 
-public sealed record CreateProjectTodoRequest(string Content, DateOnly? DueDate, IReadOnlyList<string>? RecipientUsernames);
+public sealed record CreateProjectTodoRequest(string Content, DateOnly? DueDate, IReadOnlyList<string>? RecipientUsernames, Guid? SourceNoteId = null);
 
 public sealed record RegisterDocumentRequest(
     string DrawingNumber,
@@ -279,7 +282,7 @@ public sealed record SaveProjectFolderPermissionsRequest(IReadOnlyList<SaveFolde
 
 public sealed record CheckoutRequest(Guid SessionId, string MachineName, Guid? DrawingReviewWritebackId = null);
 public sealed record ReserveArchiveDocumentRequest(RegisterDocumentRequest Document, Guid SessionId, string MachineName);
-public sealed record CancelArchiveRegistrationRequest(Guid SessionId);
+public sealed record CancelArchiveRegistrationRequest(Guid SessionId, Guid? ProjectId = null);
 
 public sealed record EditSessionHeartbeatRequest(string MachineName, IReadOnlyList<Guid> DocumentIds);
 

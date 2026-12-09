@@ -8,11 +8,32 @@ export interface WorkHoursPerson { username: string; displayName: string; depart
 export interface WorkHoursOrganizationUnit { id: string; parentUnitId: string | null; name: string; sortOrder: number; isActive: boolean; code?: string | null }
 export interface WorkHoursDepartmentNode { id: string; name: string; children?: WorkHoursDepartmentNode[] }
 export interface WorkHoursProject { id: string; code: string; name: string; rootProjectId: string; rootProjectCode: string; rootProjectName: string }
+export interface WorkHoursProjectNode { value: string; label: string; children?: WorkHoursProjectNode[] }
+
+export function workHoursProjectTree(projects: readonly WorkHoursProject[]): WorkHoursProjectNode[] {
+  const byId = new Map(projects.map(project => [project.id, project]))
+  const roots = new Map<string, WorkHoursProjectNode>()
+  for (const project of projects) {
+    const rootId = project.rootProjectId || project.id
+    let node = roots.get(rootId)
+    if (!node) {
+      const root = byId.get(rootId)
+      node = { value: rootId, label: `${root?.code || project.rootProjectCode || project.code} · ${root?.name || project.rootProjectName || project.name}` }
+      roots.set(rootId, node)
+    }
+    if (rootId !== project.id) {
+      (node.children ??= []).push({ value: project.id, label: `${project.code} · ${project.name}` })
+    }
+  }
+  return [...roots.values()]
+}
+
 export interface WorkHoursView { today: string; startDate: string; username: string; displayName: string; scope: string; people: WorkHoursPerson[]; projects: WorkHoursProject[]; sheets: WorkHoursSheet[]; canManage?: boolean; canManageSettings?: boolean; manageableUsernames?: string[]; defaultDepartment?: string; defaultDepartmentId?: string | null; organizationUnits?: WorkHoursOrganizationUnit[]; participatingDepartmentIds?: string[]; compliance?: WorkHoursCompliance[] }
 export interface WorkHoursDayCheck { date: string; expected: number; actual: number; status: string; muted: boolean; reason: string }
 export interface WorkHoursCompliance { username: string; days: WorkHoursDayCheck[]; reminderEnabled?: boolean }
 export interface WorkHoursRequirement { id: string; username: string; from: string; to: string | null; hours: number }
 export interface WorkHoursException { id: string; username: string; from: string; to: string; kind: 'target' | 'mute'; hours: number | null; reason: string }
+export interface WorkHoursAdjustmentView { rowVersion: number; exceptions: WorkHoursException[] }
 export interface WorkHoursGrant { username: string; unitIds: string[] }
 export interface WorkHoursDepartmentPeriod { unitId: string; from: string; to: string | null }
 export interface WorkHoursDepartmentPerson extends WorkHoursPerson { required: boolean; canEdit: boolean }
@@ -53,16 +74,18 @@ export function missingDays(entries: WorkHourInput[], from: string, to: string, 
   return dateRange(from > start ? from : start, to).filter(day => day < today && workingDay(day, holidays) && hoursOn(entries, day) === 0)
 }
 export const maxWorkHourProjectsPerDay = 3
+export const workHourStep = 0.5
+export const maxWorkHoursPerDay = 24
 
 export function validateHours(entries: WorkHourInput[]) {
-  if (entries.some(x => !x.projectId || !['厂内', '厂外'].includes(x.location) || !Number.isFinite(x.hours) || x.hours <= 0 || x.hours > 24 || !Number.isInteger(x.hours * 2)))
+  if (entries.some(x => !x.projectId || !['厂内', '厂外'].includes(x.location) || !Number.isFinite(x.hours) || x.hours <= 0 || x.hours > maxWorkHoursPerDay || !Number.isInteger(x.hours / workHourStep)))
     return '请选择项目和所在地，工时须大于0并按0.5小时填写。'
   const keys = entries.map(x => `${x.date}/${x.projectId}/${x.location}`)
   if (new Set(keys).size !== keys.length) return '同一天、同一项目、同一所在地存在重复记录，请合并工时。'
   for (const date of new Set(entries.map(x => x.date))) {
     const day = entries.filter(entry => entry.date === date)
     if (new Set(day.map(entry => entry.projectId)).size > maxWorkHourProjectsPerDay) return '同一天最多填报3个不同项目的工时。'
-    if (hoursOn(day, date) > 24) return '同一天所有项目的工时合计不能超过24小时。'
+    if (hoursOn(day, date) > maxWorkHoursPerDay) return '同一天所有项目的工时合计不能超过24小时。'
   }
   return ''
 }

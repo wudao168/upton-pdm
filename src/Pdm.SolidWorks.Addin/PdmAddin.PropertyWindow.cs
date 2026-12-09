@@ -3,12 +3,43 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using SolidWorks.Interop.sldworks;
 
 namespace Upton.Pdm.SolidWorks;
 
 public sealed partial class PdmAddin
 {
+    private PropertyReadProgressSession propertyReadProgress;
+
+    private async Task<IReadOnlyList<BatchPropertyEditItem>> ReadPropertyWindowItemsAsync(
+        IReadOnlyList<BatchOperationItem> operationItems,
+        IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> nativePropertyCards,
+        PropertyReadProgressSession progress, Action checkWindowContext)
+    {
+        const int MaximumFilesPerSlice = 8;
+        const int MaximumSliceMilliseconds = 80;
+        var result = new List<BatchPropertyEditItem>();
+        var slice = System.Diagnostics.Stopwatch.StartNew();
+        var completed = 0;
+        var filesInSlice = 0;
+        checkWindowContext();
+        foreach (var item in EnumerateBatchPropertyEditItems(operationItems, string.Empty, string.Empty, nativePropertyCards, progress.Report))
+        {
+            if (item != null) result.Add(item);
+            completed++;
+            if (completed >= operationItems.Count
+                || ++filesInSlice < MaximumFilesPerSlice && slice.ElapsedMilliseconds < MaximumSliceMilliseconds) continue;
+            // A hidden read and its cleanup have both returned. Never yield while a temporary
+            // document or property manager is being opened, read, or closed.
+            await Task.Yield();
+            checkWindowContext();
+            filesInSlice = 0;
+            slice.Restart();
+        }
+        return result;
+    }
+
     private Func<string, bool> CreatePropertyDrawingScope(CadTreeNode root)
     {
         if (root.Kind == CadDocumentKind.Drawing || string.IsNullOrWhiteSpace(root.FullPath)) return null;
@@ -36,6 +67,24 @@ public sealed partial class PdmAddin
 
     private static bool PropertyPathsMatch(string left, string right) => PathsEqual(left, right)
         || (string.IsNullOrWhiteSpace(left) && string.IsNullOrWhiteSpace(right));
+
+    private void EnsurePropertyOpenTarget(IModelDoc2 requestedDocument, string requestedPath, string requestedConfiguration)
+    {
+        if (requestedDocument == null) return;
+        if (!ReferenceEquals(application?.ActiveDoc, requestedDocument)
+            || !PropertyPathsMatch(requestedDocument.GetPathName(), requestedPath)
+            || !string.IsNullOrWhiteSpace(requestedConfiguration)
+                && !string.Equals(requestedDocument.ConfigurationManager?.ActiveConfiguration?.Name, requestedConfiguration, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("打开属性期间，当前工作图档或配置已切换，请从目标图档重新打开属性。");
+    }
+
+    private bool CanReadInitialBatchProperties(CadTreeNode node)
+    {
+        if (!BatchLocalDocumentRule.CanEdit(true, false, node.Status == CadReferenceStatus.Virtual,
+            IsSolidWorksTemporaryVirtualComponentPath(node.FullPath))) return false;
+        // A verified local path is sufficient; do not also scan all loaded documents.
+        return File.Exists(node.FullPath) || FindLoadedBatchDocument(node) != null;
+    }
 
     private Func<string, bool> EnsurePropertyWindowContext(IModelDoc2 document, CadTreeNode root, Guid? projectId,
         IEnumerable<BatchPropertyEditItem> items)

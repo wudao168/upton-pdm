@@ -18,5 +18,9 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="..\Pdm.Infrastructure\Assets\ValidationPlanOcr.ps1" Link="ValidationPlanOcr.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="..\pdm-ui\src\designTools\cycleTime.css" LogicalName="CalculatorPdf.cycleTime.css" />
+    <EmbeddedResource Include="..\pdm-ui\src\components\gageStudy.css" LogicalName="CalculatorPdf.gageStudy.css" />
+    <EmbeddedResource Include="..\pdm-ui\src\styles\tokens.css" LogicalName="CalculatorPdf.tokens.css" />
+    <EmbeddedResource Include="..\pdm-ui\src\assets\upton-nav-lockup.svg" LogicalName="CalculatorPdf.logo.svg" />
   </ItemGroup>
 </Project>

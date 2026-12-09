@@ -58,10 +58,12 @@ export const stockedMaterial: Directive<StockElement, unknown> = {
       const plan = materialStockPlan(state.code)
       element.classList.toggle('pdm-stocked-material', !!plan)
       if (binding.modifiers.highlight) element.classList.toggle('pdm-stocked-material-highlight', !!plan)
-      if (plan) element.title = [state.title, materialStockTooltip(plan)].filter(Boolean).join('\n')
-      else if (state.title) element.title = state.title
-      else element.removeAttribute('title')
-      state.appliedTitle = element.getAttribute('title') || ''
+      const title = plan ? [state.title, materialStockTooltip(plan)].filter(Boolean).join('\n') : state.title
+      if (element.getAttribute('title') !== (title || null)) {
+        if (title) element.title = title
+        else element.removeAttribute('title')
+      }
+      state.appliedTitle = title
     }
     element.stockState = { code: binding.value, title: element.getAttribute('title') || '', appliedTitle: '', stop: () => scope.stop(), render }
     scope.run(() => watchEffect(render))

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { readSparePartFile, requestJson } from '../api'
-import CategoryNavigation from './CategoryNavigation.vue'
 import SearchField from './SearchField.vue'
 
 const PdfDrawingViewer = defineAsyncComponent(() => import('./PdfDrawingViewer.vue'))
@@ -29,9 +28,10 @@ interface Band { from: number; to: number | null; multiplier: number }
 interface Pricing { rowVersion: number; costMultiplier: number; bands: Band[]; u9OrganizationCode: string; currency: string }
 
 const pageData = ref<Page>()
-const projectId = ref('')
-const query = ref('')
-const appliedQuery = ref('')
+const projectQuery = ref('')
+const materialQuery = ref('')
+const appliedProjectQuery = ref('')
+const appliedMaterialQuery = ref('')
 const category = ref('')
 const selectedIds = ref<string[]>([])
 const page = ref(1)
@@ -51,22 +51,18 @@ let sequence = 0
 let previewSequence = 0
 
 function newManual(defaultCategory = 'Spare') {
-  return { projectId: projectId.value, materialCode: '', name: '', specification: '', brand: '', unit: '件',
+  return { projectId: '', materialCode: '', name: '', specification: '', brand: '', unit: '件',
     quantity: 1, quantityPerSet: '' as number | string, category: defaultCategory, machined: false, material: '', surfaceTreatment: '', note: '' }
 }
 
 const projects = computed(() => pageData.value?.projects ?? [])
-const projectCategories = computed(() => projects.value
-  .filter(project => project.id === project.rootId)
-  .map(project => ({ id: project.id, label: project.code, children: [] })))
 const pageCount = computed(() => Math.max(1, Math.ceil((pageData.value?.total ?? 0) / (pageData.value?.pageSize ?? 50))))
-const selectedProject = computed(() => projects.value.find(project => project.id === projectId.value))
 const categories = computed(() => pageData.value?.categories ?? [])
 const activeCategories = computed(() => categories.value.filter(item => item.isActive))
 const pageRowIds = computed(() => (pageData.value?.items ?? []).map(row => row.part.id))
 const allSelected = computed(() => pageRowIds.value.length > 0 && selectedIds.value.length === pageRowIds.value.length)
 const exportDisabled = computed(() => busy.value || loading.value || selectedIds.value.length === 0)
-const columnCount = computed(() => 10 + Number(!!pageData.value?.canSeeCost) + Number(!!pageData.value?.canExport))
+const columnCount = computed(() => 12 + Number(!!pageData.value?.canSeeCost) + Number(!!pageData.value?.canExport))
 const panelTitle = computed(() => panel.value === 'pricing' ? '定价设置' : panel.value === 'categories' ? '分类设置'
   : panel.value === 'manual' ? '新增备件' : '备件详情')
 const sourceLabels: Record<string, string> = { Standard: '标准件 BOM', NonStandard: '非标件 BOM', Electrical: '电气件 BOM' }
@@ -78,8 +74,8 @@ const bandLower = (index: number) => index === 0 ? 0 : pricing.value?.bands[inde
 
 function filters() {
   const params = new URLSearchParams({ page: String(page.value), pageSize: '50' })
-  if (projectId.value) params.set('projectId', projectId.value)
-  if (appliedQuery.value) params.set('query', appliedQuery.value)
+  if (appliedProjectQuery.value) params.set('projectQuery', appliedProjectQuery.value)
+  if (appliedMaterialQuery.value) params.set('materialQuery', appliedMaterialQuery.value)
   if (category.value) params.set('category', category.value)
   return params
 }
@@ -115,14 +111,9 @@ function failure(ex: unknown) {
   const text = ex instanceof Error ? ex.message : ''
   return /[\u4e00-\u9fff]/.test(text) ? text : '操作未完成，请检查连接并重试。'
 }
-function selectProject(id: string) {
-  projectId.value = id
-  selectedIds.value = []
-  page.value = 1
-  void load()
-}
 function search() {
-  appliedQuery.value = query.value.trim()
+  appliedProjectQuery.value = projectQuery.value.trim()
+  appliedMaterialQuery.value = materialQuery.value.trim()
   selectedIds.value = []
   page.value = 1
   void load()
@@ -301,16 +292,14 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
 
 <template>
   <section class="spare-parts" aria-label="备品备件">
-    <CategoryNavigation class="spare-parts__projects" :nodes="projectCategories" :model-value="projectId"
-      aria-label="项目目录" all-label="全部项目" @update:model-value="selectProject" />
     <div class="spare-parts__workspace">
       <div v-if="pageData" class="spare-parts__metrics">
         <article class="pdm-stat-card"><span>可查项目</span><strong>{{ projects.length }}</strong></article>
         <article class="pdm-stat-card"><span>备件记录</span><strong>{{ pageData.total }}</strong></article>
-        <article class="pdm-stat-card" :class="{ 'is-warning': pageData.missingPrice > 0 }">
+        <article class="pdm-stat-card is-success">
           <span>待定价</span><strong>{{ pageData.missingPrice }}</strong>
         </article>
-        <article v-if="pageData.canPreview" class="pdm-stat-card" :class="{ 'is-warning': pageData.missingDrawing > 0 }">
+        <article v-if="pageData.canPreview" class="pdm-stat-card is-success">
           <span>机加件待补图纸</span><strong>{{ pageData.missingDrawing }}</strong>
         </article>
       </div>
@@ -322,9 +311,15 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
               <option v-for="item in categories" :key="item.id" :value="item.id">{{ categoryLabel(item) }}</option>
               <optgroup label="属性"><option value="Machined">机加件</option></optgroup>
             </select>
-            <SearchField><input v-model="query" type="search" aria-label="料号、名称或项目" placeholder="料号 / 名称 / 项目" @keydown.enter.prevent="search">
-              <template #action><button type="button" class="pdm-primary-action" @click="search">搜索</button></template>
-            </SearchField>
+            <form class="spare-parts__searches" role="search" aria-label="搜索备件" @submit.prevent="search">
+              <SearchField :show-action="false">
+                <input v-model="projectQuery" type="search" aria-label="项目号 / 项目名称 / 设备型号 / 设备序列号" placeholder="项目号 / 项目名称 / 设备型号 / 设备序列号">
+              </SearchField>
+              <SearchField>
+                <input v-model="materialQuery" type="search" aria-label="物料编码 / 物料名称" placeholder="物料编码 / 物料名称">
+                <template #action><button type="submit" class="pdm-primary-action">搜索</button></template>
+              </SearchField>
+            </form>
             <button v-if="pageData?.canExport && pageData.canSeeCost" type="button" class="pdm-secondary-action" :disabled="exportDisabled" @click="exportList(false)">内部清单</button>
             <button v-if="pageData?.canExport" type="button" class="pdm-secondary-action" :disabled="exportDisabled" @click="exportList(true)">报价清单</button>
             <span v-if="selectedIds.length" role="status">已选 {{ selectedIds.length }} 项</span>
@@ -340,13 +335,13 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
         <div v-if="error && !panel" class="spare-parts__error spare-parts__list-notice" role="alert">{{ error }}</div>
         <div v-if="message && !panel" class="spare-parts__message spare-parts__list-notice" role="status">{{ message }}</div>
         <div class="spare-parts__table-wrap" :aria-busy="loading">
-          <table class="spare-parts__table">
+          <table class="spare-parts__table" data-pdm-min-width="1060">
             <thead><tr>
               <th v-if="pageData?.canExport" class="spare-parts__selection">
                 <input type="checkbox" aria-label="勾选当前页全部备件" :checked="allSelected"
                   :indeterminate.prop="selectedIds.length > 0 && !allSelected" :disabled="loading || !pageRowIds.length" @change="selectPage">
               </th>
-              <th>项目 / 子项目</th><th>设备型号</th><th>设备序列号</th><th>物料 / 规格</th><th>分类</th><th>图纸</th>
+              <th>项目 / 子项目</th><th>设备型号</th><th>设备序列号</th><th>物料编码</th><th>物料名称</th><th>物料型号</th><th>分类</th><th>图纸</th>
               <th>单套数量</th><th>最小起订量</th><th v-if="pageData?.canSeeCost">未税成本</th><th>未税售价</th><th>操作</th>
             </tr></thead>
             <tbody>
@@ -356,7 +351,9 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
                 <td><strong>{{ row.root.code }}</strong><small>{{ row.root.id === row.project.id ? row.project.name : row.project.code + ' · ' + row.project.name }}</small></td>
                 <td><span class="spare-parts__equipment" :title="row.project.deviceModel">{{ row.project.deviceModel || '—' }}</span></td>
                 <td><span class="spare-parts__equipment" :title="serialText(row.project)">{{ serialText(row.project) }}</span></td>
-                <td><strong>{{ row.part.name }}</strong><small>{{ row.part.materialCode || '待补料号' }}</small><small>{{ [row.part.specification, row.part.brand].filter(Boolean).join(' · ') }}</small></td>
+                <td class="spare-parts__material-value" :title="row.part.materialCode">{{ row.part.materialCode || '待补料号' }}</td>
+                <td class="spare-parts__material-value" :title="row.part.name"><strong>{{ row.part.name }}</strong></td>
+                <td class="spare-parts__material-value" :title="[row.part.specification, row.part.brand].filter(Boolean).join(' · ')">{{ row.part.specification || '—' }}</td>
                 <td>{{ row.categoryName }}<small v-if="row.part.machined">机加件</small></td>
                 <td>
                   <template v-if="!pageData?.canPreview">—</template>
@@ -376,7 +373,7 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
           </table>
         </div>
         <footer class="spare-parts__footer">
-          <span>{{ selectedProject?.code || '全部授权项目' }} · 共 {{ pageData?.total ?? 0 }} 条</span>
+          <span>全部授权项目 · 共 {{ pageData?.total ?? 0 }} 条</span>
           <div><button type="button" class="pdm-secondary-action" :disabled="page <= 1 || loading" @click="changePage(-1)">上一页</button>
             <span>{{ page }} / {{ pageCount }}</span><button type="button" class="pdm-secondary-action" :disabled="page >= pageCount || loading" @click="changePage(1)">下一页</button></div>
         </footer>
@@ -488,7 +485,7 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
 </template>
 
 <style scoped>
-.spare-parts { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: var(--pdm-container-gap, 12px); min-width: 0; min-height: 0; flex: 1; }
+.spare-parts { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; flex: 1; }
 .spare-parts__workspace { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 12px; }
 .spare-parts__toolbar, .spare-parts__footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 10px; }
 .spare-parts h3, .spare-parts p { margin: 0; }
@@ -498,12 +495,15 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
 .spare-parts__list-actions { margin-inline-start: auto; justify-content: flex-end; }
 .spare-parts__list-notice { padding-inline: 10px; }
 .spare-parts__list { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-.spare-parts__filters :deep(.pdm-search-field) { width: min(300px, 100%); }
+.spare-parts__searches { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 235px); gap: 8px; width: 543px; min-width: 0; max-width: 100%; margin: 0; }
+.spare-parts__searches :deep(.pdm-search-field.pdm-search-field) { width: 100%; }
+@media (max-width: 600px) { .spare-parts__searches { grid-template-columns: minmax(0, 1fr); } }
 .spare-parts__table-wrap { min-height: 0; overflow: auto; }
 .spare-parts__table { width: 100%; border-collapse: collapse; }
-.spare-parts__table-wrap .spare-parts__table { min-width: 930px; }
+.spare-parts__table-wrap .spare-parts__table { min-width: 1060px; }
 .spare-parts__selection { width: 36px; }
 .spare-parts__equipment { display: inline-block; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.spare-parts__material-value { overflow-wrap: anywhere; }
 .spare-parts__table :is(th, td) { text-align: center; vertical-align: middle; padding: 8px 6px; border-bottom: 1px solid var(--el-border-color-lighter); }
 .spare-parts__table th { background: var(--el-fill-color-light); }
 .spare-parts__table td strong { font-variant-numeric: tabular-nums; }
@@ -530,5 +530,4 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
 .spare-parts__drawings span { flex: 1; overflow-wrap: anywhere; }
 .spare-parts__image { max-width: 100%; max-height: 60vh; object-fit: contain; }
 .spare-parts__pdf { height: 55vh; }
-@media (max-width: 750px) { .spare-parts { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); } .spare-parts__projects { max-height: 160px; } }
 </style>

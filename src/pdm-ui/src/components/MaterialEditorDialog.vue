@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MaterialValidationLinks from './MaterialValidationLinks.vue'
 import MaterialBrandSelect from './MaterialBrandSelect.vue'
 import type { MaterialAttachment, MaterialAttachmentKind, MaterialCategory, PdmMaterial, SaveMaterialInput } from '../types'
 import { u9UnitOptions } from '../u9Units'
@@ -63,16 +64,21 @@ const emit = defineEmits<{
   relationsChanged: []
 }>()
 
-const activePane = ref<'material' | 'relations'>('material')
+const activePane = ref<'material' | 'relations' | 'validation'>('material')
 const relationPaneOpened = ref(false)
+const validationPaneOpened = ref(false)
 const relationTabVisible = computed(() => Boolean(props.editingId && props.mainMaterial && props.canViewRelations))
 watch([() => props.modelValue, () => props.editingId, () => props.initialTab], ([visible]) => {
   if (!visible) return
   relationPaneOpened.value = false
+  validationPaneOpened.value = false
   activePane.value = props.initialTab === 'relations' && relationTabVisible.value ? 'relations' : 'material'
   if (activePane.value === 'relations') relationPaneOpened.value = true
 })
-watch(activePane, value => { if (value === 'relations') relationPaneOpened.value = true })
+watch(activePane, value => {
+  if (value === 'relations') relationPaneOpened.value = true
+  if (value === 'validation') validationPaneOpened.value = true
+})
 
 const model3DAccept = '.sldprt,.sldasm,.step,.stp,.igs,.iges,.x_t,.x_b,.sat'
 const drawing2DAccept = '.pdf,.dwg,.dxf,.slddrw'
@@ -165,10 +171,11 @@ async function refreshDrawingVersions() {
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" class="material-editor-dialog" :title="title || (kitMode ? '套件资料维护' : editingId ? '料品明细' : '新增料品草稿')" :width="activePane === 'relations' ? 'min(1480px, 96vw)' : kitMode ? 'min(688px,96vw)' : '688px'" :close-on-click-modal="!attachmentBusy" :close-on-press-escape="!attachmentBusy" :show-close="!attachmentBusy" top="3vh" @update:model-value="emit('update:modelValue', $event)">
+  <el-dialog :model-value="modelValue" class="material-editor-dialog" :title="title || (kitMode ? '套件资料维护' : editingId ? '料品明细' : '新增料品草稿')" :width="activePane === 'relations' ? 'min(1480px, 96vw)' : 'min(688px,96vw)'" :close-on-click-modal="!attachmentBusy" :close-on-press-escape="!attachmentBusy" :show-close="!attachmentBusy" top="3vh" @update:model-value="emit('update:modelValue', $event)">
     <el-tabs v-if="editingId && !kitMode" v-model="activePane" class="material-editor-tabs">
       <el-tab-pane label="料品信息" name="material" />
       <el-tab-pane v-if="relationTabVisible" label="关联物料" name="relations" />
+      <el-tab-pane label="验证内容" name="validation" />
     </el-tabs>
     <div v-show="activePane === 'material'">
       <slot name="intro" />
@@ -225,12 +232,13 @@ async function refreshDrawingVersions() {
 
     </section></slot>
     </div>
+    <MaterialValidationLinks v-if="editingId && modelValue && validationPaneOpened" v-show="activePane === 'validation'" :key="editingId" :material-id="editingId" :token="token" />
     <MaterialRelationEditor v-if="relationPaneOpened && mainMaterial" v-show="activePane === 'relations'" :token="token" :main-material="mainMaterial" :can-manage="canManageRelations" :can-publish="canPublishRelations" @changed="emit('relationsChanged')" />
     <template #footer>
       <slot name="footer">
       <el-alert v-if="errorMessage && activePane === 'material'" class="material-editor-error" type="error" :closable="false" show-icon :title="errorMessage" />
       <slot v-if="activePane === 'material'" name="actions" />
-      <el-button :disabled="attachmentBusy" @click="emit('update:modelValue', false)">{{ activePane === 'relations' ? '关闭' : '取消' }}</el-button><el-button v-if="activePane === 'material' && canEdit" type="primary" :disabled="uploadingKind != null || changingCover || deletingAttachmentId !== null" :loading="saving" @click="emit('save')">{{ editingId ? '保存修改' : '保存草稿' }}</el-button>
+      <el-button :disabled="attachmentBusy" @click="emit('update:modelValue', false)">{{ activePane !== 'material' ? '关闭' : '取消' }}</el-button><el-button v-if="activePane === 'material' && canEdit" type="primary" :disabled="uploadingKind != null || changingCover || deletingAttachmentId !== null" :loading="saving" @click="emit('save')">{{ editingId ? '保存修改' : '保存草稿' }}</el-button>
       </slot>
     </template>
   </el-dialog>

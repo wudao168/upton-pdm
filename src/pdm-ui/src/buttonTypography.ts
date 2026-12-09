@@ -1,4 +1,5 @@
 import type { App } from 'vue'
+import { observeControlChanges } from './activeDom'
 import { buttonContentSelector, buttonNavigationSelector, isFoldButton } from './buttonStyles'
 import './styles/button-sizing.css'
 import { installControlSpacing } from './controlSpacing'
@@ -31,24 +32,8 @@ function updateButton(button: HTMLButtonElement) {
 /** 按用途统一尺寸和字体；延迟挂载的弹窗共用同一套规则。 */
 export function installButtonTypography(app: App) {
   const disposeSpacing = installControlSpacing()
-  const update = (node: Node) => {
-    if (!(node instanceof Element)) return
-    if (node instanceof HTMLButtonElement) updateButton(node)
-    node.querySelectorAll<HTMLButtonElement>('button').forEach(updateButton)
-  }
-  const observer = new MutationObserver(records => {
-    for (const record of records) {
-      if (record.type === 'attributes') update(record.target)
-      else {
-        if (record.type === 'childList') record.addedNodes.forEach(update)
-        const element = record.target instanceof Element ? record.target : record.target.parentElement
-        const button = element?.closest('button')
-        if (button) updateButton(button)
-      }
-    }
-  })
-  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ['class', 'role', 'style', 'aria-expanded', 'aria-haspopup', 'aria-label', 'title', 'data-pdm-button-label'] })
-  update(document.body)
-  app.onUnmount(() => { observer.disconnect(); disposeSpacing() })
+  const stop = observeControlChanges('button',
+    ['class', 'role', 'style', 'aria-expanded', 'aria-haspopup', 'aria-label', 'title', 'data-pdm-button-label'],
+    control => { if (control instanceof HTMLButtonElement) updateButton(control) })
+  app.onUnmount(() => { stop(); disposeSpacing() })
 }

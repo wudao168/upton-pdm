@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import designFinishIcon from '../assets/overview-design-finish.png'
 import type { ProjectPlan } from '../types'
 
-const props = defineProps<{ plan: ProjectPlan | null; baseline: ProjectPlan | null; baselineUnavailable: boolean; progressTone?: 'success' | 'warning' | 'danger' }>()
+const props = defineProps<{ plan: ProjectPlan | null; baseline: ProjectPlan | null; baselineUnavailable: boolean; shippingDate?: string; progressTone?: 'success' | 'warning' | 'danger' }>()
 const emit = defineEmits<{ openTask: [taskId?: string] }>()
 const phases = [
   { name: '设计', codes: ['Design'], color: 'var(--pdm-timeline-green)', baselineColor: '#85bf32' },
@@ -12,23 +13,50 @@ const phases = [
   { name: '验收', codes: ['AcceptanceProgress', 'FinalAcceptance'], color: 'var(--pdm-timeline-amber)', baselineColor: '#d8ad28' },
 ]
 const today = new Date().toLocaleDateString('sv-SE')
+const markerGap = 4
+const shippingMarkerWidth = 34
+const designMarkerSize = 18
 const progressLabel = computed(() => props.progressTone === 'danger' ? '已滞后' : props.progressTone === 'warning' ? '有风险' : props.progressTone === 'success' ? '正常' : '进度状态未知')
 const day = (date: string) => Date.parse(`${date.slice(0, 10)}T00:00:00Z`) / 86400000
+const designFinishDay = computed(() => {
+  let latest: number | null = null
+  for (const task of props.plan?.tasks ?? []) {
+    if (task.stage !== 'Design' || !task.plannedFinish) continue
+    const finish = day(task.plannedFinish)
+    if (Number.isFinite(finish) && (latest === null || finish > latest)) latest = finish
+  }
+  return latest
+})
+const shippingDay = computed(() => {
+  const value = props.shippingDate ? day(props.shippingDate) : NaN
+  return Number.isFinite(value) ? value : null
+})
 const baselineTasks = computed(() => props.baseline?.tasks ?? [])
 const bounds = computed(() => {
   const dates = [...[...(props.plan?.tasks ?? []), ...baselineTasks.value]
     .flatMap(task => [task.plannedStart, task.plannedFinish, task.baselineStart, task.baselineFinish, task.actualStart, task.actualFinish]), props.plan?.plannedStart, props.plan?.plannedFinish].filter((date): date is string => Boolean(date))
-  if (!dates.length) return null
   const values = dates.map(day)
+  if (shippingDay.value !== null) values.push(shippingDay.value)
+  if (!values.length) return null
   if (props.plan?.tasks.some(task => task.actualStart && !task.actualFinish)) values.push(day(today))
   return { start: Math.min(...values), finish: Math.max(...values) + 1 }
 })
-function position(date: string) {
+function dayPosition(value: number) {
   const range = bounds.value!
-  return Math.max(0, Math.min(100, (day(date) - range.start) / (range.finish - range.start) * 100))
+  return Math.max(0, Math.min(100, (value - range.start) / (range.finish - range.start) * 100))
 }
+const position = (date: string) => dayPosition(day(date))
+const designFinishOffset = computed(() => designFinishDay.value === null ? null : dayPosition(designFinishDay.value))
+const shippingOffset = computed(() => shippingDay.value === null ? null : dayPosition(shippingDay.value))
 const axis = ref<HTMLElement>()
 const axisWidth = ref(0)
+const designFinishIconRow = computed(() => {
+  const design = designFinishOffset.value, shipping = shippingOffset.value
+  if (design === null) return null
+  if (shipping === null) return 'planned'
+  const distance = (design - shipping) * axisWidth.value / 100
+  return distance < -designMarkerSize - markerGap || distance > shippingMarkerWidth + markerGap ? 'actual' : 'planned'
+})
 watch(axis, (element, _, onCleanup) => {
   axisWidth.value = element?.clientWidth ?? 0
   if (!element) return
@@ -43,28 +71,40 @@ const crossesYear = computed(() => {
   return !!range && new Date(range.start * 86400000).getUTCFullYear() !== new Date((range.finish - 1) * 86400000).getUTCFullYear()
 })
 const labelSpacing = computed(() => crossesYear.value ? 72 : 44)
-const stackedEndpoints = computed(() => {
-  const span = bounds.value ? bounds.value.finish - bounds.value.start - 1 : 0
-  return span > 0 && axisWidth.value * span / (span + 1) < labelSpacing.value * 2
-})
-const timeTicks = computed(() => {
+const timeAxis = computed(() => {
   const range = bounds.value
-  if (!range) return []
+  if (!range) return { ticks: [], height: 22 }
   const last = range.finish - 1
-  const pixelsPerDay = axisWidth.value / (range.finish - range.start)
-  const dates = [range.start]
-  if (!stackedEndpoints.value && pixelsPerDay > 0) {
-    const spacing = labelSpacing.value
-    const stride = Math.max(1, Math.ceil(spacing / (7 * pixelsPerDay))) * 7
-    for (let value = range.start + stride; (last - value) * pixelsPerDay >= spacing * 1.5; value += stride) {
-      if ((value - range.start) * pixelsPerDay >= spacing * 1.5) dates.push(value)
+  const dayWidth = axisWidth.value / (range.finish - range.start)
+  const spacing = labelSpacing.value
+  const reserved = [...new Set([range.start, last, shippingDay.value ?? last, designFinishDay.value ?? last])]
+  const dates = [...reserved]
+  if (dayWidth > 0) {
+    const stride = Math.max(1, Math.ceil(spacing / (7 * dayWidth))) * 7
+    for (let value = range.start + stride; value < last; value += stride) {
+      if (reserved.every(dayNumber => Math.abs(value - dayNumber) * dayWidth >= spacing * 1.5)) dates.push(value)
     }
   }
-  if (last > range.start) dates.push(last)
-  return dates.map(value => {
+
+  const laneRightEdges: number[] = []
+  const ticks = dates.sort((left, right) => left - right).map(value => {
     const date = new Date(value * 86400000).toISOString().slice(0, 10)
-    return { date, label: crossesYear.value ? date : date.slice(5), left: (value - range.start) / (range.finish - range.start) * 100 }
+    const first = value === range.start
+    const lastTick = !first && value === last
+    const x = (value - range.start) * dayWidth
+    const labelStart = x - (first ? 0 : lastTick ? spacing : spacing / 2)
+    const availableLane = laneRightEdges.findIndex(right => right + 4 <= labelStart)
+    const lane = availableLane < 0 ? laneRightEdges.length : availableLane
+    laneRightEdges[lane] = labelStart + spacing
+    const shipping = value === shippingDay.value
+    const designFinish = value === designFinishDay.value
+    const descriptions = []
+    if (designFinish) descriptions.push('计划设计完成日期')
+    if (shipping) descriptions.push('计划发货日期')
+    const title = descriptions.length ? `${descriptions.join('、')} ${date}` : date
+    return { date, label: crossesYear.value ? date : date.slice(5), left: dayPosition(value), first, last: lastTick, shipping, designFinish, lane, title }
   })
+  return { ticks, height: 22 + 14 * Math.max(0, laneRightEdges.length - 1) }
 })
 const rows = computed(() => ['actual', 'planned', 'baseline'].map(kind => {
   const tasks = kind === 'baseline' ? baselineTasks.value : props.plan?.tasks ?? []
@@ -106,12 +146,14 @@ function segmentBackground(segment: { left: number; width: number; color: string
 </script>
 
 <template>
-  <div class="pdm-overview-timeline" aria-label="三行项目进度">
+  <div class="pdm-overview-timeline" :class="{ 'has-shipping-date': shippingOffset !== null, 'has-design-finish': designFinishOffset !== null }"
+    :style="{ '--overview-shipping-offset': shippingOffset === null ? undefined : shippingOffset + '%', '--overview-marker-gap': markerGap + 'px', '--overview-shipping-truck-width': shippingMarkerWidth + 'px', '--overview-design-icon-size': designMarkerSize + 'px' }"
+    aria-label="三行项目进度">
     <div class="pdm-overview-timeline__chart">
       <div v-for="row in rows" :key="row.kind" class="pdm-overview-timeline__row" :aria-label="row.label">
         <strong>{{ row.label }}</strong>
         <div class="pdm-overview-timeline__track">
-          <span v-if="!row.segments.length" class="pdm-overview-timeline__empty" :class="{ 'has-truck': row.kind === 'actual' }">{{ row.empty }}</span>
+          <span v-if="!row.segments.length" class="pdm-overview-timeline__empty" :class="{ 'has-truck': row.kind === 'actual' && shippingOffset === null }">{{ row.empty }}</span>
           <button
             v-for="segment in row.segments"
             :key="segment.name"
@@ -125,8 +167,11 @@ function segmentBackground(segment: { left: number; width: number; color: string
             <i class="pdm-overview-timeline__fill" aria-hidden="true" />
             <span>{{ segment.name }}{{ row.kind === 'actual' ? ` ${segment.completion}%` : '' }}</span>
           </button>
+          <i v-if="designFinishOffset !== null && designFinishDay !== shippingDay" class="pdm-overview-timeline__design-finish-line" :style="{ left: designFinishOffset + '%' }" aria-hidden="true" />
+          <img v-if="designFinishOffset !== null && row.kind === designFinishIconRow" :src="designFinishIcon"
+            class="pdm-overview-timeline__design-finish-icon" :style="{ left: `calc(${designFinishOffset}% + var(--overview-marker-gap))` }" alt="" aria-hidden="true">
           <i v-if="(row.kind === 'planned' || row.kind === 'actual' && row.segments.length) && bounds && day(today) >= bounds.start && day(today) < bounds.finish" class="pdm-overview-timeline__today-arrow" :class="props.progressTone && `is-${props.progressTone}`" :style="{ left: `${position(today)}%` }" aria-label="当前日期位置" :title="`${today} · ${progressLabel}`" />
-          <div v-if="row.kind === 'actual'" class="pdm-overview-timeline__truck" :style="{ left: `min(calc(${Math.min(100, Math.max(0, ...row.segments.map(segment => segment.left + segment.width)))}% + 4px), calc(100% - 34px))` }" role="img" :aria-label="`${progressLabel}，货车行驶中`" :title="progressLabel">
+          <div v-if="row.kind === 'actual'" class="pdm-overview-timeline__truck" :style="shippingOffset !== null ? undefined : { left: `min(calc(${Math.min(100, Math.max(0, ...row.segments.map(segment => segment.left + segment.width)))}% + var(--overview-marker-gap)), calc(100% - var(--overview-shipping-truck-width)))` }" role="img" :aria-label="shippingOffset !== null ? '计划发货日期 ' + props.shippingDate : progressLabel + '，货车行驶中'" :title="shippingOffset !== null ? '计划发货日期 ' + props.shippingDate : progressLabel">
             <div class="pdm-overview-truck__wrapper" aria-hidden="true">
               <svg class="pdm-overview-truck__body" viewBox="0 0 130 70"><rect x="1" y="5" width="81" height="49" rx="4" fill="#008c95" /><path d="M86 22H108L124 41V59H86Z" fill="#f59e0b" /><path d="M94 27H106L117 41H94Z" fill="#dbeafe" /><path d="M1 59H128" stroke="#282828" stroke-width="7" /><rect x="119" y="47" width="8" height="5" rx="1" fill="#fff" /></svg>
               <div class="pdm-overview-truck__tires"><svg v-for="wheel in 2" :key="wheel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#282828" /><circle cx="12" cy="12" r="5" fill="#d1d5db" /><circle cx="12" cy="12" r="2" fill="#6b7280" /></svg></div>
@@ -138,9 +183,88 @@ function segmentBackground(segment: { left: number; width: number; color: string
       </div>
     </div>
     <div v-if="bounds" class="pdm-overview-timeline__dates" aria-label="计划时间刻度">
-      <div ref="axis" class="pdm-overview-timeline__axis" :style="stackedEndpoints ? { height: '36px' } : undefined">
-        <span v-for="(tick, index) in timeTicks" :key="tick.date" class="pdm-overview-timeline__tick" :class="{ 'is-first': index === 0, 'is-last': index === timeTicks.length - 1 && index > 0 }" :style="{ left: `${tick.left}%` }" :title="tick.date"><time :datetime="tick.date" :style="stackedEndpoints && index > 0 ? { marginTop: '14px' } : undefined">{{ tick.label }}</time></span>
+      <div ref="axis" class="pdm-overview-timeline__axis" :style="timeAxis.height > 22 ? { height: timeAxis.height + 'px' } : undefined">
+        <span v-for="tick in timeAxis.ticks" :key="tick.date" class="pdm-overview-timeline__tick" :class="{ 'is-first': tick.first, 'is-last': tick.last, 'is-shipping': tick.shipping, 'is-design-finish': tick.designFinish }" :style="{ left: tick.left + '%' }" :title="tick.title">
+          <time :datetime="tick.date" :style="tick.lane ? { marginTop: tick.lane * 14 + 'px' } : undefined">{{ tick.label }}</time>
+        </span>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.pdm-overview-timeline {
+  --overview-timeline-label-width: 72px;
+  --overview-marker-gutter: calc(var(--overview-marker-gap) + var(--overview-design-icon-size));
+  --overview-design-finish-ink: color-mix(in srgb, var(--pdm-timeline-green) 35%, var(--pdm-text));
+}
+.pdm-overview-timeline.has-shipping-date {
+  --overview-marker-gutter: calc(var(--overview-marker-gap) + var(--overview-shipping-truck-width));
+  --overview-shipping-ink: color-mix(in srgb, var(--pdm-theme-accent, var(--pdm-green)) 50%, var(--pdm-text));
+}
+:is(.has-shipping-date, .has-design-finish) .pdm-overview-timeline__chart,
+:is(.has-shipping-date, .has-design-finish) .pdm-overview-timeline__dates {
+  padding-inline-end: var(--overview-marker-gutter);
+}
+:is(.has-shipping-date, .has-design-finish) .pdm-overview-timeline__row {
+  grid-template-columns: var(--overview-timeline-label-width) minmax(0, 1fr);
+}
+:is(.has-shipping-date, .has-design-finish) .pdm-overview-timeline__dates {
+  padding-inline-start: var(--overview-timeline-label-width);
+}
+:is(.has-shipping-date, .has-design-finish) .pdm-overview-timeline__track {
+  isolation: isolate;
+}
+:is(.has-shipping-date, .has-design-finish) .pdm-overview-timeline__track::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline: 0 calc(-1 * var(--overview-marker-gutter));
+  border-radius: inherit;
+  background: inherit;
+  pointer-events: none;
+}
+.has-shipping-date .pdm-overview-timeline__track::after {
+  content: '';
+  left: var(--overview-shipping-offset);
+  color: var(--overview-shipping-ink);
+}
+.pdm-overview-timeline__design-finish-line {
+  color: var(--overview-design-finish-ink);
+}
+.has-shipping-date .pdm-overview-timeline__track::after,
+.pdm-overview-timeline__design-finish-line {
+  position: absolute;
+  z-index: 3;
+  inset-block: 0;
+  box-sizing: border-box;
+  width: 1px;
+  transform: translateX(-50%);
+  border-inline-start: 1px dashed currentColor;
+  pointer-events: none;
+}
+.has-shipping-date .pdm-overview-timeline__truck {
+  left: calc(var(--overview-shipping-offset) + var(--overview-marker-gap));
+  width: var(--overview-shipping-truck-width);
+}
+.pdm-overview-timeline__design-finish-icon {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  width: var(--overview-design-icon-size);
+  height: var(--overview-design-icon-size);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.pdm-overview-timeline__tick.is-design-finish {
+  color: var(--overview-design-finish-ink);
+}
+.pdm-overview-timeline__tick.is-shipping {
+  color: var(--overview-shipping-ink);
+}
+.pdm-overview-timeline__tick:is(.is-shipping, .is-design-finish) {
+  font-weight: 700;
+}
+.pdm-overview-timeline__tick:is(.is-shipping, .is-design-finish)::before { border-left-color: currentColor; }
+</style>

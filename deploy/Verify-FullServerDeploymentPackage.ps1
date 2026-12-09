@@ -7,7 +7,7 @@ $packageRootFull = [IO.Path]::GetFullPath($PackageRoot).TrimEnd('\')
 $manifestPath = Join-Path $packageRootFull 'manifest.json'
 if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "部署包缺少清单：$manifestPath" }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.format -ne 'upton-pdm-full-server-v1') { throw "不支持的部署包格式：$($manifest.format)" }
+if ($manifest.format -notin @('upton-plm-full-server-v1', 'upton-pdm-full-server-v1')) { throw "不支持的部署包格式：$($manifest.format)" }
 foreach ($name in @('version', 'desktopVersion', 'solidWorksAddinVersion')) {
     if ([string]::IsNullOrWhiteSpace([string]$manifest.$name)) { throw "部署包缺少版本字段：$name" }
 }

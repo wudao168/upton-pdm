@@ -87,7 +87,10 @@ SolidWorks 插件版本：$Version
 服务器必须是全新部署；不要用于覆盖已有 UPLM 服务。
 
 服务器管理员 PowerShell（ZIP 解压后）：
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Server\Install-FullServerDeployment.ps1' -LanBaseUrl 'http://服务器内网IP:5173' -InstallRoot 'C:\UPLM\pdm'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Server\Install-FullServerDeployment.ps1' -LanBaseUrl 'http://服务器内网IP:5173' -InstallRoot 'C:\UPLM\plm'
+
+如果已在同一路径单独准备了 UPLM 服务器环境，请用以下命令复用已运行的 MySQL。首装会核验服务、配置和凭据，再创建业务库及账号：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Server\Install-FullServerDeployment.ps1' -LanBaseUrl 'http://服务器内网IP:5173' -InstallRoot 'C:\UPLM\plm' -UsePreparedEnvironment
 
 客户端工具在 Client 目录。将整个 Client 目录复制到用户电脑，双击 UPLM-Client-Setup.exe，输入服务器地址后完成安装；也支持无人值守：
 UPLM-Client-Setup.exe --server 'http://服务器内网IP:5173'
@@ -100,7 +103,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Uninstall-UPLMClient.
 
 $files = Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object { $_.Name -ne 'manifest.json' }
 $manifest = [ordered]@{
-    format = 'upton-pdm-full-server-v1'; version = $Version; desktopVersion = $Version; solidWorksAddinVersion = $Version
+    format = 'upton-plm-full-server-v1'; version = $Version; desktopVersion = $Version; solidWorksAddinVersion = $Version
     releaseNote = $ReleaseNote; createdAt = [DateTimeOffset]::Now.ToString('O'); scope = 'windows-server-2019-self-contained-api-mysql-web-client-solidworks-tools'
     files = @($files | ForEach-Object { [ordered]@{ path = $_.FullName.Substring($stage.Length + 1).Replace('\', '/'); length = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } })
 }

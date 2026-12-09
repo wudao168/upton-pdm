@@ -3,7 +3,7 @@
 function Get-PdmBackupTrustedDotnetHosts([string]$ProjectRoot) {
     @((Join-Path $ProjectRoot '.dotnet\dotnet.exe'), (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'dotnet\dotnet.exe'))
 }
-function Get-PdmBackupRuntimePaths([string]$ProjectRoot, $Service) {
+function Get-PdmBackupRuntimePaths([string]$ProjectRoot, $Service, [switch]$SkipEndpointDiscovery) {
     $root = [IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\', '/')
     $apiCandidates = @((Join-Path $root '.local\api\Pdm.Api.dll'), (Join-Path $root 'app\Pdm.Api.dll'))
     foreach ($receiptPath in @((Join-Path $root '.local\deployment-receipt.json'), (Join-Path $root 'local\deployment-receipt.json'))) {
@@ -27,6 +27,7 @@ function Get-PdmBackupRuntimePaths([string]$ProjectRoot, $Service) {
     $paths = [pscustomobject]@{
         Root = $root; Dotnet = Join-Path $root '.dotnet\dotnet.exe'; ApiDll = $apiDll; ApiDirectory = $apiDirectory
         AppHost = Join-Path $apiDirectory 'Pdm.Api.exe'; Startup = Join-Path $root 'deploy\Start-LocalPdmRuntime.ps1'
+        LegacyStartup = Join-Path $root 'deploy\Start-LocalPdmRuntime-C.ps1'
         LocalRoot = if (Test-PdmBackupRuntimePath $apiDirectory (Join-Path $root 'app')) { Join-Path $root 'local' } else { Join-Path $root '.local' }
         TrustedDotnetHosts = @(Get-PdmBackupTrustedDotnetHosts $root); Ports = @(5080)
     }
@@ -34,6 +35,7 @@ function Get-PdmBackupRuntimePaths([string]$ProjectRoot, $Service) {
         Assert-PdmOrdinaryBackupPath $path
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'API运行文件不完整，不能安全暂停或恢复备份。' }
     }
+    if ($SkipEndpointDiscovery) { return $paths }
     $settings = Get-Content -LiteralPath (Join-Path $apiDirectory 'appsettings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $ports = @(5080)
     foreach ($endpoint in @($settings.Kestrel.Endpoints.PSObject.Properties)) {
@@ -64,14 +66,17 @@ function Assert-PdmBackupApiCommand([string]$CommandLine, $Paths) {
 function Assert-PdmBackupLocalRecovery($Paths, [string]$ExecutablePath) {
     if (!(Test-PdmBackupRuntimePath $Paths.ApiDll (Join-Path $Paths.Root '.local\api\Pdm.Api.dll')) -or
         ($ExecutablePath -and !(Test-PdmBackupRuntimePath $ExecutablePath $Paths.Dotnet))) { throw '独立API不是本仓库启动脚本管理的实例，已拒绝停止。' }
-    foreach ($path in @($Paths.Dotnet, $Paths.Startup, (Join-Path $Paths.LocalRoot 'secrets\pdm-secrets.json'))) {
+    foreach ($path in @($Paths.Dotnet, $Paths.Startup, (Resolve-UplmSecretsFile $Paths.LocalRoot))) {
         Assert-PdmOrdinaryBackupPath $path
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw '本机独立API恢复所需的启动文件或私有配置缺失，未停止API。' }
     }
 }
 
 # 将主机调用集中在这些小函数中，隔离回归可替换它们而不停止任何真实服务。
-function Get-PdmBackupApiService { Get-CimInstance Win32_Service -Filter "Name='UptonPdmApi'" -ErrorAction Stop }
+function Get-PdmBackupApiService {
+    $service = Find-UplmService Api
+    if ($service) { Get-CimInstance Win32_Service -Filter "Name='$($service.Name)'" -ErrorAction Stop }
+}
 function Get-PdmBackupApiProcesses { @(Get-CimInstance Win32_Process -Filter "Name='dotnet.exe' OR Name='Pdm.Api.exe'" -ErrorAction Stop) }
 function Get-PdmBackupCurrentUserSid { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
 function Get-PdmBackupProcessOwnerSid($Process) {
@@ -79,15 +84,15 @@ function Get-PdmBackupProcessOwnerSid($Process) {
     if ($owner.ReturnValue -ne 0 -or [string]::IsNullOrWhiteSpace($owner.Sid)) { throw '无法核验独立API的运行账户，未停止进程。' }
     return [string]$owner.Sid
 }
-function Get-PdmBackupServiceArchiveSource { Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\UptonPdmApi' -ErrorAction Stop }
+function Get-PdmBackupServiceArchiveSource([string]$ServiceName) { Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -ErrorAction Stop }
 function Get-PdmBackupApiListeners($Ports) { @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $Ports -contains $_.LocalPort }) }
 function Get-PdmBackupAutostartTask { @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -eq 'UPLM-LocalRuntime-Autostart' -and $_.TaskPath -eq '\' }) }
 function Disable-PdmBackupAutostartTask { Disable-ScheduledTask -TaskName 'UPLM-LocalRuntime-Autostart' -TaskPath '\' -ErrorAction Stop | Out-Null }
 function Enable-PdmBackupAutostartTask { Enable-ScheduledTask -TaskName 'UPLM-LocalRuntime-Autostart' -TaskPath '\' -ErrorAction Stop | Out-Null }
 function Stop-PdmBackupAutostartTask { Stop-ScheduledTask -TaskName 'UPLM-LocalRuntime-Autostart' -TaskPath '\' -ErrorAction Stop }
 function Start-PdmBackupAutostartTask { Start-ScheduledTask -TaskName 'UPLM-LocalRuntime-Autostart' -TaskPath '\' -ErrorAction Stop }
-function Stop-PdmBackupApiService { Stop-Service -Name 'UptonPdmApi' -ErrorAction Stop }
-function Start-PdmBackupApiService { Start-Service -Name 'UptonPdmApi' -ErrorAction Stop }
+function Stop-PdmBackupApiService([string]$ServiceName) { Stop-Service -Name $ServiceName -ErrorAction Stop }
+function Start-PdmBackupApiService([string]$ServiceName) { Start-Service -Name $ServiceName -ErrorAction Stop }
 function Test-PdmBackupApiHealth {
     try { return (Invoke-RestMethod 'http://127.0.0.1:5080/health' -TimeoutSec 3).status -eq 'ok' } catch { return $false }
 }
@@ -96,7 +101,8 @@ function Get-PdmBackupTaskIdentity($Task, $Paths) {
     $actions = @($Task.Actions)
     $shells = @((Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'), (Join-Path $PSHOME 'pwsh.exe'))
     $allowedShell = @($shells | Where-Object { Test-PdmBackupRuntimePath $actions[0].Execute $_ }).Count -gt 0
-    $expected = '^\s*-NoProfile\s+-ExecutionPolicy\s+Bypass\s+-File\s+"' + [regex]::Escape($Paths.Startup) + '"\s*$'
+    $startupPaths = @($Paths.Startup, $Paths.LegacyStartup) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }
+    $expected = '^\s*-NoProfile\s+-ExecutionPolicy\s+Bypass\s+-File\s+"(?:' + ($startupPaths -join '|') + ')"\s*$'
     if ($actions.Count -ne 1 -or !$allowedShell -or $actions[0].Arguments -notmatch $expected) {
         throw '自动启动任务不属于本仓库或启动参数已变化，不能安全暂停备份。'
     }
@@ -150,6 +156,7 @@ function Get-PdmBackupApiRuntime([string]$ProjectRoot) {
     }
     return [pscustomobject]@{
         Paths = $paths; Mode = $mode; WasRunning = ($null -ne $process); ServiceInstalled = ($null -ne $service)
+        ServiceName = if ($service) { [string]$service.Name } else { $null }
         ServiceAccount = if ($service) { [string]$service.StartName } else { $null }
         ProcessId = if ($process) { [int]$process.ProcessId } else { 0 }
         StartedAtUtc = if ($process) { ([DateTime]$process.CreationDate).ToUniversalTime() } else { $null }
@@ -194,7 +201,7 @@ function Assert-PdmBackupApiQuiescent($Runtime) {
 function Suspend-PdmBackupApiRuntime($Runtime) {
     Enter-PdmBackupRuntimeLock $Runtime
     $initial = Get-PdmBackupApiRuntime $Runtime.Paths.Root
-    if ($initial.WasRunning -ne $Runtime.WasRunning -or $initial.Mode -ne $Runtime.Mode -or $initial.ProcessId -ne $Runtime.ProcessId -or $initial.StartedAtUtc -ne $Runtime.StartedAtUtc) { throw 'API身份在暂停前发生变化，已拒绝停止，请重新生成备份计划。' }
+    if ($initial.WasRunning -ne $Runtime.WasRunning -or $initial.Mode -ne $Runtime.Mode -or $initial.ServiceName -ne $Runtime.ServiceName -or $initial.ProcessId -ne $Runtime.ProcessId -or $initial.StartedAtUtc -ne $Runtime.StartedAtUtc) { throw 'API身份在暂停前发生变化，已拒绝停止，请重新生成备份计划。' }
     if (!(Test-PdmBackupTaskSnapshot $initial.AutoTask $Runtime.AutoTask)) { throw '自动启动任务的账户、命令或启停状态在暂停前发生变化，未修改任务，请重新生成备份计划。' }
     if ($Runtime.AutoTask) {
         $Runtime.TaskChanged = $true
@@ -209,12 +216,12 @@ function Suspend-PdmBackupApiRuntime($Runtime) {
     }
     $current = Get-PdmBackupApiRuntime $Runtime.Paths.Root
     if ($Runtime.StopRequested -and $Runtime.AutoTask.WasRunning -and !$current.WasRunning) { Assert-PdmBackupApiQuiescent $Runtime; return }
-    if ($current.WasRunning -ne $Runtime.WasRunning -or $current.Mode -ne $Runtime.Mode -or $current.ProcessId -ne $Runtime.ProcessId -or $current.StartedAtUtc -ne $Runtime.StartedAtUtc) {
+    if ($current.WasRunning -ne $Runtime.WasRunning -or $current.Mode -ne $Runtime.Mode -or $current.ServiceName -ne $Runtime.ServiceName -or $current.ProcessId -ne $Runtime.ProcessId -or $current.StartedAtUtc -ne $Runtime.StartedAtUtc) {
         throw 'API身份在暂停前发生变化，已拒绝停止，请重新生成备份计划。'
     }
     if ($Runtime.WasRunning) {
         $Runtime.StopRequested = $true
-        if ($Runtime.Mode -eq 'service') { Stop-PdmBackupApiService } else { Stop-PdmVerifiedLocalApi $Runtime }
+        if ($Runtime.Mode -eq 'service') { Stop-PdmBackupApiService $Runtime.ServiceName } else { Stop-PdmVerifiedLocalApi $Runtime }
         $deadline = [DateTimeOffset]::Now.AddSeconds(30)
         do {
             try { Assert-PdmBackupApiQuiescent $Runtime; return } catch { if ([DateTimeOffset]::Now -ge $deadline) { throw 'API未完全停止，未开始备份；将尝试恢复原运行状态。' } }
@@ -233,7 +240,10 @@ function Restore-PdmBackupApiRuntime($Runtime) {
                 Start-Sleep -Milliseconds 200
             } while ($true)
             if (!$current.WasRunning) {
-                if ($Runtime.Mode -eq 'service') { Start-PdmBackupApiService } else { Start-PdmBackupLocalApi $Runtime }
+                if ($Runtime.Mode -eq 'service') {
+                    if ($current.ServiceName -ne $Runtime.ServiceName) { throw 'API 服务注册身份已改变，不能恢复原实例。' }
+                    Start-PdmBackupApiService $Runtime.ServiceName
+                } else { Start-PdmBackupLocalApi $Runtime }
             }
             $deadline = [DateTimeOffset]::Now.AddSeconds(30)
             do {
@@ -259,11 +269,11 @@ function Get-PdmBackupApiRuntimeConfiguration($Runtime) {
     # 只归档运行方式和可信路径，凭据仍由受保护的服务环境或本机私有配置提供。
     return [ordered]@{
         mode = $Runtime.Mode; wasRunning = $Runtime.WasRunning; serviceInstalled = $Runtime.ServiceInstalled
-        serviceName = if ($Runtime.ServiceInstalled) { 'UptonPdmApi' } else { $null }; serviceAccount = $Runtime.ServiceAccount
+        serviceName = $Runtime.ServiceName; serviceAccount = $Runtime.ServiceAccount
         executablePath = $Runtime.ExecutablePath; apiAssemblyPath = $Runtime.Paths.ApiDll; startupScript = if ($Runtime.Mode -eq 'local-process') { $Runtime.Paths.Startup } else { $null }
         processStartedAtUtc = $Runtime.StartedAtUtc; ports = $Runtime.Paths.Ports
         processOwnerSid = $Runtime.OwnerSid
-        credentialsIncluded = $false; credentialSource = if ($Runtime.Mode -eq 'service') { '受保护的Windows服务环境配置' } else { '.local/secrets/pdm-secrets.json' }
+        credentialsIncluded = $false; credentialSource = if ($Runtime.Mode -eq 'service') { '受保护的Windows服务环境配置' } else { '本机受保护的私有配置' }
         autostartWasEnabled = if ($Runtime.AutoTask) { $Runtime.AutoTask.Enabled } else { $null }
     }
 }
@@ -286,7 +296,7 @@ function Copy-PdmBackupApiConfiguration($Runtime, [string]$ConfigurationRoot) {
     Set-Acl -LiteralPath $ConfigurationRoot -AclObject $security
     $metadata = Get-PdmBackupApiRuntimeConfiguration $Runtime
     if ($Runtime.Mode -eq 'service') {
-        $service = Get-PdmBackupServiceArchiveSource
+        $service = Get-PdmBackupServiceArchiveSource $Runtime.ServiceName
         $null = Assert-PdmBackupApiCommand ([string]$service.ImagePath) $Runtime.Paths
         # 保留已有服务恢复格式；私密值仅写入用户已配置的备份文件，不返回到日志。
         $metadata['imagePath'] = $service.ImagePath; $metadata['account'] = $service.ObjectName; $metadata['environment'] = @($service.Environment)
@@ -297,9 +307,14 @@ function Copy-PdmBackupApiConfiguration($Runtime, [string]$ConfigurationRoot) {
     $sources = @(
         @{ Source = Join-Path $Runtime.Paths.ApiDirectory 'appsettings.json'; Name = 'api-appsettings.json'; Required = $true },
         @{ Source = Join-Path $Runtime.Paths.ApiDirectory 'appsettings.Production.json'; Name = 'api-appsettings.Production.json'; Required = $false },
-        @{ Source = Join-Path $Runtime.Paths.LocalRoot 'secrets\pdm-secrets.json'; Name = 'api-private-secrets.json'; Required = ($Runtime.Mode -eq 'local-process') }
+        @{ Source = Resolve-UplmSecretsFile $Runtime.Paths.LocalRoot; Name = 'api-private-secrets.json'; Required = ($Runtime.Mode -eq 'local-process') }
     )
-    if ($Runtime.Mode -eq 'local-process') { $sources += @{ Source = $Runtime.Paths.Startup; Name = 'api-start-local-runtime.ps1'; Required = $true } }
+    if ($Runtime.Mode -eq 'local-process') {
+        $sources += @(
+            @{ Source = $Runtime.Paths.Startup; Name = 'api-start-local-runtime.ps1'; Required = $true },
+            @{ Source = Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1'; Name = 'ServerDeployment.Common.ps1'; Required = $true }
+        )
+    }
     foreach ($source in $sources) {
         if (!(Test-Path -LiteralPath $source.Source -PathType Leaf)) { if ($source.Required) { throw 'API恢复所需的配置文件缺失，本次备份不算完成。' }; continue }
         Assert-PdmOrdinaryBackupPath $source.Source

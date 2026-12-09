@@ -7,7 +7,11 @@ public sealed record SaveValidationCheckCategoryCommand(
     int SortOrder,
     bool IsActive,
     string? Note,
-    long? ExpectedRowVersion = null);
+    long? ExpectedRowVersion = null)
+{
+    public Guid? GroupId { get; init; }
+    public bool SetGroup { get; init; }
+}
 
 public sealed record SaveValidationCheckItemCommand(
     Guid CategoryId,
@@ -28,7 +32,8 @@ public sealed record SaveProjectValidationPlanItemCommand(
     string? ResponsiblePerson,
     string? Remark,
     int SortOrder,
-    string? ValidationStandard = null);
+    string? ValidationStandard = null,
+    Guid? Id = null);
 
 public sealed record SaveProjectValidationPlanCommand(
     string? PreparedBy,
@@ -88,7 +93,11 @@ public interface IValidationPlanFileArchive
 
 public interface IValidationPlanRepository
 {
+    Task<IReadOnlyList<ProjectValidationPlanSummary>> ListPlanSummariesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken);
     Task<ValidationCheckCatalog> ListCatalogAsync(bool includeInactive, CancellationToken cancellationToken);
+    Task<ValidationCheckGroup> CreateGroupAsync(Guid groupId, string name, CancellationToken cancellationToken);
+    Task<ValidationCheckGroup> UpdateGroupAsync(Guid groupId, string name, long expectedRowVersion, CancellationToken cancellationToken);
+    Task DeleteGroupAsync(Guid groupId, long expectedRowVersion, CancellationToken cancellationToken);
     Task<ValidationCheckCategory> CreateCategoryAsync(ValidationCheckCategory category, CancellationToken cancellationToken);
     Task<ValidationCheckCategory> UpdateCategoryAsync(ValidationCheckCategory category, long expectedRowVersion, CancellationToken cancellationToken);
     Task DeleteCategoryAsync(Guid categoryId, long expectedRowVersion, CancellationToken cancellationToken);
@@ -109,3 +118,7 @@ public interface IValidationPlanRepository
     Task<IReadOnlyList<ValidationPlanExecutionRecord>> ListExecutionRecordsAsync(Guid planId, CancellationToken cancellationToken);
     Task<ValidationPlanExecutionRecord> AddExecutionRecordAsync(ValidationPlanExecutionRecord record, CancellationToken cancellationToken);
 }
+
+public sealed record ProjectValidationPlanSummaryResult(
+    IReadOnlyList<ProjectValidationPlanSummary> Plans,
+    IReadOnlyList<Guid> DeniedProjectIds);

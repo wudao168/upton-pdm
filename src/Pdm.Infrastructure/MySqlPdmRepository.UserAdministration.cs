@@ -16,7 +16,8 @@ public sealed partial class MySqlPdmRepository
         try
         {
             await using var connection = await OpenAsync(lookupBudget.Token);
-            return await ReadUserDeletionReferencesAsync(connection, null, candidates.Select(user => user.Username).ToArray(), lookupBudget.Token);
+            return await ReadUserDeletionReferencesAsync(connection, null, candidates.Select(user => user.Username).ToArray(), lookupBudget.Token,
+                optimizePreview: true);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && lookupBudget.IsCancellationRequested)
         {
@@ -112,7 +113,7 @@ public sealed partial class MySqlPdmRepository
             cancellationToken: ct));
 
     private static async Task<IReadOnlyDictionary<string, string>> ReadUserDeletionReferencesAsync(MySqlConnection connection,
-        MySqlTransaction? transaction, IReadOnlyList<string> usernames, CancellationToken ct)
+        MySqlTransaction? transaction, IReadOnlyList<string> usernames, CancellationToken ct, bool optimizePreview = false)
     {
         // 存档回执和冻结 BOM 保存快照，相关操作人员由版本、交接、BOM 和审计记录核对。
         // 待处理的交接通知、审批分工和独立业务配置仍核对其人员字段。采购同步行来自外部订单。
@@ -149,15 +150,78 @@ public sealed partial class MySqlPdmRepository
             """,
             transaction: transaction, cancellationToken: ct));
         var references = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        IReadOnlyDictionary<(string Table, string Column), UserReferencePreviewColumn>? previewColumns = null;
         foreach (var batch in columns.OrderBy(column => IsStructuredUserReference(column) ? 2 : column.ReferencedColumn.Length == 0 ? 1 : 0).Chunk(16))
         {
-            var statements = batch.Select(UserReferenceQuery);
+            var pending = usernames.Except(references.Keys, StringComparer.OrdinalIgnoreCase).ToArray();
+            var usePreview = optimizePreview && pending.Length is >= 2 and <= 4
+                && batch.Any(column => UserReferenceSharedScanTables.Contains(column.TableName));
+            if (usePreview)
+                previewColumns ??= await ReadUserReferencePreviewColumnsAsync(connection, transaction, ct);
+
+            var statements = usePreview && previewColumns is not null
+                ? UserReferencePreviewQueries(batch, previewColumns) : batch.Select(UserReferenceQuery);
             var rows = await connection.QueryAsync<UserReferenceMatch>(new CommandDefinition(string.Join("\nUNION ALL\n", statements),
-                new { Usernames = usernames.Except(references.Keys, StringComparer.OrdinalIgnoreCase).ToArray() }, transaction, cancellationToken: ct));
+                new { Usernames = pending }, transaction, cancellationToken: ct));
             foreach (var match in rows) references.TryAdd(match.Username, UserReferenceReason(batch[match.TableIndex].TableName));
             if (references.Count == usernames.Count) break;
         }
         return references;
+    }
+
+    private static readonly string[] UserReferenceSharedScanTables = ["document", "material_master"];
+
+    private static async Task<IReadOnlyDictionary<(string Table, string Column), UserReferencePreviewColumn>> ReadUserReferencePreviewColumnsAsync(
+        MySqlConnection connection, MySqlTransaction? transaction, CancellationToken ct)
+    {
+        var rows = await connection.QueryAsync<UserReferencePreviewColumn>(new CommandDefinition("""
+            SELECT source.TABLE_NAME TableName,source.COLUMN_NAME ColumnName,source.COLLATION_NAME CollationName,
+                EXISTS (SELECT 1 FROM information_schema.STATISTICS leading_index
+                    WHERE leading_index.TABLE_SCHEMA=source.TABLE_SCHEMA AND leading_index.TABLE_NAME=source.TABLE_NAME
+                        AND leading_index.COLUMN_NAME=source.COLUMN_NAME AND leading_index.SEQ_IN_INDEX=1 AND leading_index.IS_VISIBLE='YES') HasLeadingIndex
+            FROM information_schema.COLUMNS source
+            JOIN information_schema.TABLES db_table ON db_table.TABLE_SCHEMA=source.TABLE_SCHEMA AND db_table.TABLE_NAME=source.TABLE_NAME
+            WHERE source.TABLE_SCHEMA=DATABASE() AND ((source.TABLE_NAME='pdm_user' AND source.COLUMN_NAME='username')
+                OR (source.TABLE_NAME IN @Tables AND COALESCE(db_table.TABLE_ROWS,0)>=30000))
+            """, new { Tables = UserReferenceSharedScanTables }, transaction, cancellationToken: ct));
+        return rows.ToDictionary(column => (column.TableName, column.ColumnName));
+    }
+
+    private static IEnumerable<string> UserReferencePreviewQueries(UserReferenceColumn[] batch,
+        IReadOnlyDictionary<(string Table, string Column), UserReferencePreviewColumn> metadata)
+    {
+        var usernameCollation = metadata.GetValueOrDefault(("pdm_user", "username"))?.CollationName;
+        bool Eligible(UserReferenceColumn column) => usernameCollation is not null && column.ReferencedColumn.Length == 0
+            && (column.DataType is "varchar" or "char") && column.ColumnName != "principal_key"
+            && UserReferenceSharedScanTables.Contains(column.TableName)
+            && metadata.GetValueOrDefault((column.TableName, column.ColumnName)) is { HasLeadingIndex: false } details
+            && details.CollationName == usernameCollation;
+
+        for (var start = 0; start < batch.Length;)
+        {
+            var first = batch[start];
+            var end = start + 1;
+            if (Eligible(first))
+                while (end < batch.Length && batch[end].TableName == first.TableName && Eligible(batch[end])) end++;
+
+            if (end - start < 3)
+            {
+                yield return UserReferenceQuery(first, start++);
+                continue;
+            }
+
+            // Preserve the first branch's reason and stop duplicate full scans of the same unindexed table.
+            var fields = batch[start..end].Select(column => QuoteUserReferenceIdentifier(column.ColumnName)).ToArray();
+            var selected = string.Join(" OR ", fields.Select(field =>
+                $"{field} IN (SELECT username FROM pdm_user WHERE username IN @Usernames)"));
+            var matched = string.Join(" OR ", fields.Select(field => $"picked.{field}=account.username"));
+            yield return $"""
+                SELECT /*+ NO_MERGE(picked) */ DISTINCT account.username Username, {start} TableIndex
+                FROM (SELECT {string.Join(',', fields)} FROM {QuoteUserReferenceIdentifier(first.TableName)} WHERE {selected}) picked
+                STRAIGHT_JOIN pdm_user account ON ({matched}) WHERE account.username IN @Usernames
+                """;
+            start = end;
+        }
     }
 
     private static bool IsStructuredUserReference(UserReferenceColumn reference) =>
@@ -229,6 +293,13 @@ public sealed partial class MySqlPdmRepository
     };
 
     private sealed record UserReferenceColumn(string TableName, string ColumnName, string ReferencedColumn, string DataType);
+    private sealed class UserReferencePreviewColumn
+    {
+        public string TableName { get; init; } = "";
+        public string ColumnName { get; init; } = "";
+        public string? CollationName { get; init; }
+        public bool HasLeadingIndex { get; init; }
+    }
     private sealed class UserReferenceMatch
     {
         public string Username { get; init; } = "";

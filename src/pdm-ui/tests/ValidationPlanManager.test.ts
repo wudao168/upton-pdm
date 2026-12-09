@@ -7,6 +7,8 @@ import { userDisplayNameKey } from '../src/userDisplay'
 const api = vi.hoisted(() => ({
   readValidationCheckCatalog: vi.fn(),
   readProjectValidationPlan: vi.fn(),
+  readProjectValidationPlanSummaries: vi.fn(),
+  validationPlanSummaryBatchSize: 500,
   saveProjectValidationPlan: vi.fn(),
   appendProjectValidationPlanItems: vi.fn(),
   updateProjectValidationPlanStandards: vi.fn(),
@@ -107,17 +109,105 @@ describe('ValidationPlanManager', () => {
     })
     await flushPromises()
     expect(wrapper.get('h2').text()).toBe('质量验收')
-    expect(api.readProjectValidationPlan).toHaveBeenCalledWith(childProject.id, 'token', '/quality')
+    expect(api.readProjectValidationPlanSummaries).toHaveBeenCalledWith([rootProject.id, childProject.id], 'token', '/quality', expect.any(AbortSignal))
+    expect(api.readProjectValidationPlan).not.toHaveBeenCalled()
     await wrapper.findAll('tbody tr').find(row => row.text().includes(childProject.code))!.trigger('click')
+    await flushPromises()
+    expect(api.readProjectValidationPlan).toHaveBeenCalledWith(childProject.id, 'token', '/quality')
+    expect(api.readValidationCheckCatalog).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(button => button.text() === '选取内容')!.trigger('click')
     await flushPromises()
     expect(api.readValidationCheckCatalog).toHaveBeenCalledWith('token', false, '/quality')
     wrapper.unmount()
+  })
+
+  it('计划列表对失败提供重试，并区分已生效、未建立和无权限', async () => {
+    const deniedProject = { ...childProject, id: 'denied-plan', code: 'P700005-4' }
+    const emptyProject = { ...childProject, id: 'empty-plan', code: 'P700005-5' }
+    api.readProjectValidationPlanSummaries.mockRejectedValueOnce(new Error('SQLSTATE[HY000] timeout'))
+    const wrapper = mountSummary({ projects: [rootProject, childProject, deniedProject, emptyProject] })
+    try {
+      await flushPromises()
+      expect(wrapper.get('[aria-label="重试读取计划 P700005-3"]').attributes('title')).not.toContain('SQLSTATE')
+      api.readProjectValidationPlanSummaries.mockResolvedValueOnce({
+        plans: [{ ...childPlan, state: 'Effective', itemCount: 36 }],
+        deniedProjectIds: [deniedProject.id],
+      })
+      await wrapper.get('[aria-label="重试读取计划 P700005-3"]').trigger('click')
+      await flushPromises()
+      expect(api.readProjectValidationPlanSummaries).toHaveBeenLastCalledWith([childProject.id], 'token', '', expect.any(AbortSignal))
+      expect(wrapper.get('[aria-label="查看计划 P700005-3"]').element.closest('tr')?.textContent).toContain('已生效')
+      expect(wrapper.get('[aria-label="查看计划 P700005-3"]').element.closest('tr')?.textContent).toContain('36')
+      api.readProjectValidationPlanSummaries.mockResolvedValueOnce({ plans: [], deniedProjectIds: [deniedProject.id] })
+      await wrapper.get('[aria-label="重试读取计划 P700005-4"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[aria-label="查看计划 P700005-4"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[aria-label="查看计划 P700005-4"]').element.closest('tr')?.textContent).toContain('无访问权限')
+      api.readProjectValidationPlanSummaries.mockResolvedValueOnce({ plans: [], deniedProjectIds: [] })
+      await wrapper.get('[aria-label="重试读取计划 P700005-5"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[aria-label="查看计划 P700005-5"]').element.closest('tr')?.textContent).toContain('未建立')
+      expect(api.readProjectValidationPlan).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
+  it('切换登录范围后丢弃上一次列表响应', async () => {
+    let finishOldBatch!: (result: unknown) => void
+    api.readProjectValidationPlanSummaries.mockImplementationOnce(() => new Promise(resolve => { finishOldBatch = resolve }))
+      .mockResolvedValueOnce({ plans: [], deniedProjectIds: [childProject.id] })
+    const wrapper = mountSummary()
+    try {
+      const oldSignal = api.readProjectValidationPlanSummaries.mock.calls[0]![3] as AbortSignal
+      await wrapper.setProps({ token:'new-token' })
+      await flushPromises()
+      expect(oldSignal.aborted).toBe(true)
+      finishOldBatch({ plans: [{ ...childPlan, itemCount: 26 }], deniedProjectIds: [] })
+      await flushPromises()
+      expect(wrapper.get('[aria-label="查看计划 P700005-3"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[aria-label="查看计划 P700005-3"]').element.closest('tr')?.textContent).toContain('无访问权限')
+    } finally { wrapper.unmount() }
+  })
+
+  it('同一账号续期保留未保存明细并忽略旧令牌的执行记录', async () => {
+    let finishOldExecution!: (result: unknown) => void
+    const record = (sourceFileName: string) => [{ id: sourceFileName, sourceFileName, confirmedBy: 'engineer', confirmedAt: '2026-12-03', items: [] }]
+    api.readProjectValidationPlan.mockResolvedValue(childPlan)
+    api.readValidationPlanExecutionRecords.mockImplementation((_, token) => token === 'token'
+      ? new Promise(resolve => { finishOldExecution = resolve })
+      : Promise.resolve(record('当前执行记录.xlsx')))
+    const wrapper = mountSummary()
+    try {
+      await flushPromises()
+      await wrapper.get('[aria-label="查看计划 P700005-3"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[aria-label="添加自定义项"]').trigger('click')
+      expect(wrapper.text()).toContain('有未保存修改')
+      const summaryCalls = api.readProjectValidationPlanSummaries.mock.calls.length
+      await wrapper.setProps({ token: 'renewed-token' })
+      await flushPromises()
+      expect(wrapper.text()).toContain('有未保存修改')
+      expect(wrapper.text()).toContain('共 1 项')
+      expect(wrapper.text()).toContain('当前执行记录.xlsx')
+      finishOldExecution(record('旧令牌执行记录.xlsx'))
+      await flushPromises()
+      expect(wrapper.text()).toContain('当前执行记录.xlsx')
+      expect(wrapper.text()).not.toContain('旧令牌执行记录.xlsx')
+      expect(api.readProjectValidationPlanSummaries).toHaveBeenCalledTimes(summaryCalls)
+      expect(api.readValidationPlanExecutionRecords.mock.calls).toEqual([[childPlan.id, 'token'], [childPlan.id, 'renewed-token']])
+    } finally { wrapper.unmount() }
   })
 
   beforeEach(() => {
     vi.clearAllMocks()
     api.readValidationCheckCatalog.mockResolvedValue({ categories: [category], items: [item] })
     api.readProjectValidationPlan.mockResolvedValue(null)
+    api.readProjectValidationPlanSummaries.mockImplementation(async (projectIds: string[], ...args: unknown[]) => {
+      const plans = await Promise.all(projectIds.map(async projectId => {
+        const plan = await api.readProjectValidationPlan.getMockImplementation()?.(projectId, ...args)
+        return plan ? { ...plan, projectId, itemCount: plan.items.length } : null
+      }))
+      return { plans: plans.filter(Boolean), deniedProjectIds: [] }
+    })
     api.readValidationPlanExecutionRecords.mockResolvedValue([])
     api.saveProjectValidationPlan.mockImplementation(async (projectId: string, input: any) => ({
       id: 'plan-1', projectId, preparedBy: input.preparedBy, validationDate: input.validationDate,
@@ -350,7 +440,7 @@ describe('ValidationPlanManager', () => {
     await wrapper.findAll('button').find(button => button.text().includes('选取内容'))!.trigger('click')
     await flushPromises()
 
-    const categoryButtons = [...document.querySelectorAll<HTMLButtonElement>('.validation-selector aside button')]
+    const categoryButtons = [...document.querySelectorAll<HTMLButtonElement>('.validation-selector aside .validation-catalog__category')]
     expect(categoryButtons[0]!.querySelector('small')?.textContent?.trim()).toBe('0')
     expect(categoryButtons[0]!.textContent).not.toContain('可加')
     expect(categoryButtons[1]!.classList.contains('is-active')).toBe(true)
@@ -385,14 +475,14 @@ describe('ValidationPlanManager', () => {
     expect(wrapper.text()).toContain('P700005')
     expect(wrapper.text()).toContain('P700005-3')
     expect(wrapper.text()).not.toContain('P700006')
-    expect(api.readProjectValidationPlan).toHaveBeenCalledWith(rootProject.id, 'token')
-    expect(api.readProjectValidationPlan).toHaveBeenCalledWith(childProject.id, 'token')
-    expect(api.readProjectValidationPlan).not.toHaveBeenCalledWith(unrelatedProject.id, 'token')
+    expect(api.readProjectValidationPlanSummaries).toHaveBeenCalledExactlyOnceWith([rootProject.id, childProject.id], 'token', '', expect.any(AbortSignal))
+    expect(api.readProjectValidationPlan).not.toHaveBeenCalled()
 
     const summaryRow = wrapper.findAll('tbody tr').find(row => row.text().includes('P700005-3'))!
     expect(wrapper.text()).not.toContain('进入计划')
     await summaryRow.trigger('click')
     await flushPromises()
+    expect(api.readProjectValidationPlan).toHaveBeenCalledExactlyOnceWith(childProject.id, 'token')
     expect(wrapper.find('button[title="返回验证计划列表"]').exists()).toBe(true)
     await wrapper.find<HTMLButtonElement>('button[title="返回验证计划列表"]').trigger('click')
     await flushPromises()
@@ -491,13 +581,32 @@ describe('ValidationPlanManager', () => {
     wrapper.unmount()
   })
 
-  it('已生效计划允许追加内容但禁止删除已生效内容', async () => {
+  it.each(['PendingApproval', 'Effective'])('%s 直接显示 BOM 自动补入的内容及全部来源', async state => {
+    const materials = [{materialId:'m1',materialCode:'A01',name:'气缸'},{materialId:'m2',materialCode:'A02',name:'电磁阀'}]
+    const required = {catalogItemId:item.id,categoryName:category.name,content:item.content,informationSource:'内部评审',materials}
+    const approved = {id:'saved',catalogCategoryId:category.id,catalogItemId:item.id,categoryName:category.name,validationContent:item.content,informationSource:'内部评审',sortOrder:1}
+    const added = {...approved,id:'new',catalogItemId:'additional',validationContent:'行程检查',sortOrder:2}
+    const plan = {...childPlan,state,items:[approved,added],bomRequirements:[required,{...required,catalogItemId:'additional',content:'行程检查'}]}
+    api.readProjectValidationPlan.mockImplementation(async (id:string) => id === childProject.id ? plan : null)
+    const wrapper=mount(ValidationPlanManager,{props:{projectId:childProject.id,projectCode:childProject.code,projectName:childProject.name,
+      projects:[rootProject,childProject],token:'test',currentUsername:'engineer',currentDisplayName:'工程师',canEdit:true,canManageCatalog:false},global:{plugins:[ElementPlus]}})
+    await flushPromises()
+    await wrapper.findAll('tbody tr').find(row=>row.text().includes('P700005-3'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.validation-plan__table details').text()).toContain('A02 · 电磁阀')
+    expect(wrapper.get('.validation-plan__table').text()).toContain('行程检查')
+    expect(wrapper.find('.validation-plan__pending-bom').exists()).toBe(false)
+    expect(api.appendProjectValidationPlanItems).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['PendingApproval','Effective'] as const)('%s 可手动添加并直接保存', async state => {
     const addedItem = { ...item, id: 'item-2', content: '新增检查防护罩固定状态' }
     const approvedRow = { id: 'row-approved', catalogCategoryId: category.id, catalogItemId: item.id, categoryName: category.name, validationContent: item.content, informationSource: '内部评审', validationDate: null, result: null, reviewer: null, responsiblePerson: null, remark: null, sortOrder: 1 }
-    const effectivePlan = { ...childPlan, state: 'Effective' as const, effectiveAt: '2026-09-10T00:20:00Z', items: [approvedRow] }
+    const effectivePlan = { ...childPlan, state, effectiveAt: '2026-09-10T00:20:00Z', items: [approvedRow] }
     api.readValidationCheckCatalog.mockResolvedValue({ categories: [{ ...category, itemCount: 2 }], items: [item, addedItem] })
     api.readProjectValidationPlan.mockImplementation(async (projectId: string) => projectId === childProject.id ? effectivePlan : null)
-    api.appendProjectValidationPlanItems.mockResolvedValue({ ...effectivePlan, rowVersion: 2, items: [approvedRow, { ...approvedRow, id: 'row-added', catalogItemId: addedItem.id, validationContent: addedItem.content, sortOrder: 2 }] })
+    api.saveProjectValidationPlan.mockResolvedValue({ ...effectivePlan, rowVersion: 2, items: [approvedRow, { ...approvedRow, id: 'row-added', catalogItemId: addedItem.id, validationContent: addedItem.content, sortOrder: 2 }] })
     const wrapper = mount(ValidationPlanManager, {
       attachTo: document.body,
       props: { projectId: childProject.id, projectCode: childProject.code, projectName: childProject.name, projects: [rootProject, childProject], token: 'token', currentUsername: 'engineer', currentDisplayName: '工程师', canEdit: true, canManageCatalog: true },
@@ -509,8 +618,8 @@ describe('ValidationPlanManager', () => {
 
     const selectButton = wrapper.findAll<HTMLButtonElement>('button').find(button => button.text().includes('选取内容'))!
     expect(selectButton.element.disabled).toBe(false)
-    expect(wrapper.find<HTMLButtonElement>('button[title="移除"]').element.disabled).toBe(true)
-    expect(wrapper.find<HTMLSelectElement>('.validation-plan__table select').element.disabled).toBe(true)
+    expect(wrapper.find<HTMLButtonElement>('button[title="移除"]').element.disabled).toBe(false)
+    expect(wrapper.find<HTMLSelectElement>('.validation-plan__table select').element.disabled).toBe(false)
     await selectButton.trigger('click')
     await flushPromises()
     document.querySelector<HTMLInputElement>('.validation-selector__items input[type="checkbox"]')!.click()
@@ -518,24 +627,24 @@ describe('ValidationPlanManager', () => {
     ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('加入计划（1）'))!.click()
     await flushPromises()
 
-    const saveButton = wrapper.findAll<HTMLButtonElement>('button').find(button => button.text().includes('保存新增'))!
+    const saveButton = wrapper.findAll<HTMLButtonElement>('button').find(button => button.text() === '保存')!
     expect(saveButton.element.disabled).toBe(false)
     await saveButton.trigger('click')
     await flushPromises()
 
-    expect(api.appendProjectValidationPlanItems).toHaveBeenCalledWith(childProject.id, {
+    expect(api.saveProjectValidationPlan).toHaveBeenCalledWith(childProject.id, expect.objectContaining({
       expectedRowVersion: effectivePlan.rowVersion,
-      items: [expect.objectContaining({ catalogItemId: addedItem.id })],
-    }, 'token')
-    expect(api.saveProjectValidationPlan).not.toHaveBeenCalled()
+      items: [expect.objectContaining({id: approvedRow.id}), expect.objectContaining({ catalogItemId: addedItem.id })],
+    }), 'token')
+    expect(api.submitProjectValidationPlan).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('已生效计划仍可单独维护验证标准', async () => {
+  it('已生效计划可直接维护验证标准和结果', async () => {
     const approvedRow = { id: 'row-approved', catalogCategoryId: category.id, catalogItemId: item.id, categoryName: category.name, validationContent: item.content, validationStandard: '初始标准', informationSource: '内部评审', validationDate: null, result: null, reviewer: null, responsiblePerson: null, remark: null, sortOrder: 1 }
     const effectivePlan = { ...childPlan, state: 'Effective' as const, effectiveAt: '2026-09-10T00:20:00Z', items: [approvedRow] }
     api.readProjectValidationPlan.mockImplementation(async (projectId: string) => projectId === childProject.id ? effectivePlan : null)
-    api.updateProjectValidationPlanStandards.mockResolvedValue({ ...effectivePlan, rowVersion: 2, items: [{ ...approvedRow, validationStandard: '更新后的标准' }] })
+    api.saveProjectValidationPlan.mockResolvedValue({ ...effectivePlan, rowVersion: 2, items: [{ ...approvedRow, validationStandard: '更新后的标准' }] })
     const wrapper = mount(ValidationPlanManager, {
       attachTo: document.body,
       props: { projectId: childProject.id, projectCode: childProject.code, projectName: childProject.name, projects: [rootProject, childProject], token: 'token', currentUsername: 'engineer', currentDisplayName: '工程师', canEdit: true, canManageCatalog: true },
@@ -547,17 +656,17 @@ describe('ValidationPlanManager', () => {
 
     const standard = wrapper.find<HTMLInputElement>('input[placeholder="填写验证标准"]')
     expect(standard.element.disabled).toBe(false)
-    expect(wrapper.find<HTMLInputElement>('input[placeholder="填写结果"]').element.disabled).toBe(true)
+    expect(wrapper.find<HTMLInputElement>('input[placeholder="填写结果"]').element.disabled).toBe(false)
     await standard.setValue('更新后的标准')
-    const saveButton = wrapper.findAll<HTMLButtonElement>('button').find(button => button.text().includes('保存标准'))!
+    const saveButton = wrapper.findAll<HTMLButtonElement>('button').find(button => button.text() === '保存')!
     expect(saveButton.element.disabled).toBe(false)
     await saveButton.trigger('click')
     await flushPromises()
 
-    expect(api.updateProjectValidationPlanStandards).toHaveBeenCalledWith(childProject.id, {
+    expect(api.saveProjectValidationPlan).toHaveBeenCalledWith(childProject.id, expect.objectContaining({
       expectedRowVersion: effectivePlan.rowVersion,
-      items: [{ itemId: approvedRow.id, validationStandard: '更新后的标准' }],
-    }, 'token')
+      items: [expect.objectContaining({ id: approvedRow.id, validationStandard: '更新后的标准' })],
+    }), 'token')
     expect(api.appendProjectValidationPlanItems).not.toHaveBeenCalled()
     wrapper.unmount()
   })

@@ -28,16 +28,29 @@ public sealed record StoredProjectFileUpload(
 
 public sealed record ProjectFileDownload(ProjectFile File, ProjectFileVersion Version, Stream Content);
 
+public sealed record ProjectFileUploadReceipt(Guid ProjectId, ProjectFile File)
+{
+    public static AuditEntry CreateAudit(StoredProjectFileUpload upload, Guid fileId, string actor, DateTimeOffset occurredAt) =>
+        new(Guid.NewGuid(), occurredAt, actor, "project.file.upload", nameof(ProjectFile), fileId.ToString(),
+            $"上传项目文件：{upload.FileName} · {upload.Sha256}");
+}
+
 /// <summary>发布成品归档项：文件已经存在于发布目录，这里只登记它的名称、位置、长度和指纹。</summary>
 public sealed record ReleaseArchiveFile(string FileName, string StorageRelativePath, long FileLength, string Sha256);
 
 public interface IProjectFileRepository
 {
     Task<IReadOnlyList<ProjectFile>> ListAsync(Guid rootProjectId, Guid? folderId, bool includeDeleted, CancellationToken cancellationToken);
+    Task<ProjectGalleryFilePage> ListGalleryMediaAsync(Guid projectId, Guid rootProjectId, Guid[] folderIds, string[] extensions,
+        long offset, int limit, DateTimeOffset selectionAsOf, CancellationToken cancellationToken);
+    Task<ProjectFile?> FindGalleryMediaAsync(Guid rootProjectId, Guid fileId, CancellationToken cancellationToken);
+    Task<ProjectGalleryBatchResult> ApplyGalleryBatchAsync(ProjectGalleryBatch batch, string actor, UserRole role, CancellationToken cancellationToken);
     Task<ProjectFile?> FindAsync(Guid fileId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectFileVersion>> ListVersionsAsync(Guid fileId, CancellationToken cancellationToken);
     Task<ProjectFileVersion?> FindVersionAsync(Guid fileId, Guid versionId, CancellationToken cancellationToken);
     Task<ProjectFile> AddVersionAsync(StoredProjectFileUpload upload, string actor, string? comment, CancellationToken cancellationToken);
+    Task<ProjectFileUploadReceipt?> FindUploadReceiptAsync(Guid sessionId, string actor, CancellationToken cancellationToken);
+    Task<ProjectFile> CommitUploadAsync(StoredProjectFileUpload upload, string actor, string? comment, CancellationToken cancellationToken);
     Task<ProjectFile> RenameAsync(Guid fileId, string fileName, string actor, CancellationToken cancellationToken);
     Task<ProjectFile> UpdateDescriptionAsync(Guid fileId, string? description, string actor, CancellationToken cancellationToken);
     Task<ProjectFile> MoveAsync(Guid fileId, Guid folderId, string actor, CancellationToken cancellationToken);
@@ -60,12 +73,24 @@ public interface IProjectFileRepository
 
 public interface IProjectFileStorage
 {
+    bool AcceptsUploadExtension(string extension) => false;
+    long? MaximumUploadBytes => null;
     Task<ProjectFileUploadSession> StartAsync(Guid projectId, Guid folderId, string fileName, long totalLength, string sha256, string storageRoot, string actor, CancellationToken cancellationToken);
     Task<ProjectFileUploadSession> WriteChunkAsync(Guid sessionId, int chunkIndex, Stream content, string actor, CancellationToken cancellationToken);
     Task<StoredProjectFileUpload> CompleteAsync(Guid sessionId, string actor, CancellationToken cancellationToken);
-    Task CancelAsync(Guid sessionId, string actor, CancellationToken cancellationToken);
+    Task<IAsyncDisposable> LockUploadAsync(Guid sessionId, CancellationToken cancellationToken);
+    bool UploadMayHaveReceipt(Guid sessionId);
+    Task<StoredProjectFileUpload> StageUploadAsync(Guid sessionId, string actor, CancellationToken cancellationToken);
+    Task CancelAsync(Guid sessionId, string actor, CancellationToken cancellationToken, bool discardStagedUpload = false);
     Task VerifyAsync(ProjectFileVersion version, CancellationToken cancellationToken);
     Task<Stream> OpenReadAsync(ProjectFileVersion version, CancellationToken cancellationToken);
+    async Task<Stream> OpenVerifiedMediaAsync(ProjectFileVersion version, CancellationToken cancellationToken)
+    {
+        await VerifyAsync(version, cancellationToken);
+        return await OpenReadAsync(version, cancellationToken);
+    }
+    Task<ProjectGalleryThumbnail?> ReadMediaThumbnailAsync(ProjectFileVersion version, string contentType, CancellationToken cancellationToken) =>
+        Task.FromResult<ProjectGalleryThumbnail?>(null);
     Task DiscardAsync(StoredProjectFileUpload upload, CancellationToken cancellationToken);
     Task DeleteVersionsAsync(IReadOnlyList<ProjectFileVersion> versions, CancellationToken cancellationToken);
     Task<StoredProjectFileUpload> CopyVersionAsync(

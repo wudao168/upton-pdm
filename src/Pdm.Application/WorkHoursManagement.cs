@@ -40,6 +40,8 @@ public sealed record RemoveWorkHoursException(Guid Id, string Reason, long RowVe
 public sealed record SetWorkHoursGrant(string Username, IReadOnlyList<Guid> UnitIds, string Reason, long RowVersion);
 public sealed record CorrectWorkHours(string Username, SaveWorkHours Sheet, string Reason);
 public sealed record WorkHoursCorrectionView(WorkHoursMonth Sheet, IReadOnlyList<WorkHoursProject> Projects);
+public sealed record WorkHoursAdjustmentView(long RowVersion, IReadOnlyList<WorkHoursException> Exceptions);
+public sealed record WorkHoursGrantView(long RowVersion, IReadOnlyList<WorkHoursGrant> Grants);
 public sealed record RemindWorkHours(IReadOnlyList<string> Usernames);
 public sealed record WorkHoursReminderOutcome(string Username, string DisplayName, bool Sent, string Reason);
 public sealed record WorkHoursReminderResult(int Sent, int Skipped)
@@ -51,21 +53,22 @@ public sealed partial class WorkHoursService
 {
     private sealed record ManagementAccess(bool Admin, HashSet<Guid> Units, HashSet<string> Names);
     private static bool InCompany(OrganizationDirectoryUser user, Guid company) => user.CompanyId == company || user.CompanyId is null || user.AccessibleCompanyIds?.Contains(company) == true;
-    private bool Assistant(OrganizationDirectoryUser user) => repository.HasUserPermissionAsync(user.Username, user.Role, "work-hours.manage.department", default).GetAwaiter().GetResult();
-    private bool RosterAssistant(OrganizationDirectoryUser user) => repository.HasUserPermissionAsync(user.Username, user.Role, "work-hours.roster.manage", default).GetAwaiter().GetResult();
+    private Task<bool> CanManageDepartment(OrganizationDirectoryUser user, CancellationToken ct)
+        => repository.HasUserPermissionAsync(user.Username, user.Role, "work-hours.manage.department", ct);
     private static WorkHoursPerson Person(OrganizationDirectoryUser user, OrganizationDirectory directory, Guid company)
     {
         var unit = PrimaryUnit(user.Username, directory, company);
         return new(user.Username, user.DisplayName, unit?.Name ?? "未分配", user.IsActive) { DepartmentId = unit?.Id };
     }
-    private ManagementAccess ManagementScope(Guid company, OrganizationDirectory directory, OrganizationDirectoryUser user, WorkHoursCatalog catalog, bool personnelOnly = false)
+    private async Task<ManagementAccess> ManagementScope(Guid company, OrganizationDirectory directory, OrganizationDirectoryUser user, WorkHoursCatalog catalog, CancellationToken ct)
     {
-        var admin = !personnelOnly && repository.HasUserPermissionAsync(user.Username, user.Role, "work-hours.manage.company", default).GetAwaiter().GetResult();
-        var eligible = personnelOnly ? RosterAssistant(user) : Assistant(user);
+        var admin = await repository.HasUserPermissionAsync(user.Username, user.Role, "work-hours.manage.company", ct);
+        var eligible = !admin && await CanManageDepartment(user, ct);
+        var division = eligible && await repository.HasUserPermissionAsync(user.Username, user.Role, "work-hours.roster.manage", ct);
         var units = directory.Units.Where(x => x.OrganizationId == company && x.IsActive).ToArray();
         var selected = admin ? units.Select(x => x.Id).ToHashSet() : eligible
             ? directory.Managers.Where(x => Same(x.PrimaryManager, user.Username) || x.CollaborativeManagers.Any(n => Same(n, user.Username))).Select(x => x.UnitId)
-                .Concat(directory.Memberships.Where(x => Same(x.Username, user.Username)).Select(x => RosterAssistant(user) ? RootUnit(x.UnitId, units) : x.UnitId))
+                .Concat(directory.Memberships.Where(x => Same(x.Username, user.Username)).Select(x => division ? RootUnit(x.UnitId, units) : x.UnitId))
                 .Concat(catalog.Grants.Where(x => Same(x.Username, user.Username)).SelectMany(x => x.UnitIds)).Where(id => units.Any(u => u.Id == id)).ToHashSet()
             : [];
         for (var count = -1; count != selected.Count;)
@@ -77,14 +80,23 @@ public sealed partial class WorkHoursService
             .Select(x => x.Username).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return new(admin, selected, names);
     }
-    private async Task<(Guid Company, OrganizationDirectory Directory, WorkHoursCatalog Catalog, ManagementAccess Access)> Management(string actor, CancellationToken ct, bool settings = false)
+    private async Task<(Guid Company, OrganizationDirectory Directory, WorkHoursCatalog Catalog, ManagementAccess Access)> Management(string actor, CancellationToken ct)
     {
         var (company, directory, user) = await Context(actor, ct);
         var catalog = await store.ReadCatalogAsync(company, ct);
-        var access = ManagementScope(company, directory, user, catalog);
-        if (settings && !access.Admin && access.Units.Count == 0) access = ManagementScope(company, directory, user, catalog, true);
+        var access = await ManagementScope(company, directory, user, catalog, ct);
         if (!access.Admin && access.Units.Count == 0) throw new UnauthorizedAccessException("当前账号没有该公司的工时管理范围，请联系管理员配置角色及所属部门。");
         return (company, directory, catalog, access);
+    }
+    private async Task<(Guid Company, OrganizationDirectory Directory, WorkHoursCatalog Catalog, ManagementAccess Access)> SettingsManagement(string actor, CancellationToken ct)
+    {
+        var (company, directory, user) = await Context(actor, ct);
+        if (!await repository.HasUserPermissionAsync(actor, user.Role, PermissionCodes.WorkHoursSettingsManage, ct))
+            throw new UnauthorizedAccessException("当前账号无权维护本公司工时设置，请联系管理员核对权限中心配置。");
+        var access = new ManagementAccess(true,
+            directory.Units.Where(unit => unit.OrganizationId == company && unit.IsActive).Select(unit => unit.Id).ToHashSet(),
+            directory.Users.Where(person => InCompany(person, company)).Select(person => person.Username).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        return (company, directory, await store.ReadCatalogAsync(company, ct), access);
     }
     private static void CheckTarget(string username, ManagementAccess access)
     {
@@ -97,31 +109,26 @@ public sealed partial class WorkHoursService
     }
     public async Task<WorkHoursManagementView> ReadManagementAsync(string actor, CancellationToken ct)
     {
-        var (_, directory, catalog, access) = await Management(actor, ct, true);
-        var user = directory.Users.First(x => Same(x.Username, actor));
-        var personnel = ManagementScope(catalog.CompanyId, directory, user, catalog, true);
-        var adjustment = ManagementScope(catalog.CompanyId, directory, user, catalog);
+        var (_, directory, catalog, access) = await SettingsManagement(actor, ct);
+        return SettingsView(directory, catalog, access);
+    }
+    private WorkHoursManagementView SettingsView(OrganizationDirectory directory, WorkHoursCatalog catalog, ManagementAccess access)
+    {
         var people = directory.Users.Where(x => access.Names.Contains(x.Username)).Select(x => Person(x, directory, catalog.CompanyId)).OrderBy(x => x.Department).ThenBy(x => x.DisplayName).ToArray();
-        // 修订按人员裁剪，部门管理者不能通过设置历史读到其他部门的信息。
-        return new(Today, catalog.RowVersion, access.Admin, access.Admin ? "当前公司" : "授权部门及下级部门", people,
-            directory.Units.Where(x => access.Units.Contains(x.Id)).ToArray(),
-            access.Admin ? directory.Users.Where(x => InCompany(x, catalog.CompanyId) && x.IsActive && (Assistant(x))).Select(x => Person(x, directory, catalog.CompanyId)).ToArray() : [],
-            catalog.Requirements.Where(x => access.Names.Contains(x.Username)).ToArray(), catalog.Exceptions.Where(x => access.Names.Contains(x.Username)).ToArray(),
-            access.Admin ? catalog.Grants : [], catalog.History.Select(x => x with
+        return new(Today, catalog.RowVersion, true, "当前公司", people,
+            directory.Units.Where(x => x.OrganizationId == catalog.CompanyId).ToArray(), [],
+            catalog.Requirements.Where(x => access.Names.Contains(x.Username)).ToArray(), [], [],
+            catalog.History.Select(x => x with
             {
                 BeforeRequirements = x.BeforeRequirements.Where(r => access.Names.Contains(r.Username)).ToArray(), AfterRequirements = x.AfterRequirements.Where(r => access.Names.Contains(r.Username)).ToArray(),
-                BeforeExceptions = x.BeforeExceptions.Where(r => access.Names.Contains(r.Username)).ToArray(), AfterExceptions = x.AfterExceptions.Where(r => access.Names.Contains(r.Username)).ToArray(),
-                BeforeGrants = access.Admin ? x.BeforeGrants : [], AfterGrants = access.Admin ? x.AfterGrants : [],
-                BeforeDepartments = access.Admin ? x.BeforeDepartments : x.BeforeDepartments.Where(d => access.Units.Contains(d.UnitId)).ToArray(),
-                AfterDepartments = access.Admin ? x.AfterDepartments : x.AfterDepartments.Where(d => access.Units.Contains(d.UnitId)).ToArray()
-            }).Where(x => x.BeforeRequirements.Count + x.AfterRequirements.Count + x.BeforeExceptions.Count + x.AfterExceptions.Count + x.BeforeGrants.Count + x.AfterGrants.Count + x.BeforeDepartments.Count + x.AfterDepartments.Count > 0).ToArray())
+                BeforeExceptions = [], AfterExceptions = [], BeforeGrants = [], AfterGrants = []
+            }).Where(x => x.BeforeRequirements.Count + x.AfterRequirements.Count + x.BeforeDepartments.Count + x.AfterDepartments.Count > 0).ToArray())
         {
-            CanAdjust = adjustment.Admin || adjustment.Units.Count > 0,
-            DepartmentGroups = DepartmentGroups(directory, catalog, personnel),
+            DepartmentGroups = DepartmentGroups(directory, catalog, access),
             UnassignedPeopleCount = directory.Users.Count(x => x.IsActive && InCompany(x, catalog.CompanyId) && PrimaryUnit(x.Username, directory, catalog.CompanyId) is null)
         };
     }
-    private async Task SaveCatalog(WorkHoursCatalog before, WorkHoursCatalog after, long version, string actor, string action, string reason, CancellationToken ct)
+    private async Task<WorkHoursCatalog> SaveCatalog(WorkHoursCatalog before, WorkHoursCatalog after, long version, string actor, string action, string reason, CancellationToken ct)
     {
         if (before.RowVersion != version) throw new PdmConflictException("工时设置已被其他人更新，请刷新后重新操作；本次没有覆盖原设置。");
         var revision = new WorkHoursSettingRevision(Guid.NewGuid(), clock.GetUtcNow(), actor, action, Reason(reason),
@@ -131,13 +138,14 @@ public sealed partial class WorkHoursService
         {
             BeforeDepartments = before.Departments.Except(after.Departments).ToArray(), AfterDepartments = after.Departments.Except(before.Departments).ToArray()
         };
-        if (!await store.SaveCatalogAsync(after with { History = before.History.Append(revision).ToArray() }, ct))
+        var saved = after with { History = before.History.Append(revision).ToArray() };
+        if (!await store.SaveCatalogAsync(saved, ct))
             throw new PdmConflictException("工时设置已被其他人更新，请刷新后重新操作；本次没有覆盖原设置。");
+        return saved with { RowVersion = version + 1 };
     }
     public async Task<WorkHoursManagementView> SetRequirementAsync(SetWorkHoursRequirement input, string actor, CancellationToken ct)
     {
-        var (_, directory, catalog, access) = await Management(actor, ct, true);
-        access = ManagementScope(catalog.CompanyId, directory, directory.Users.First(x => Same(x.Username, actor)), catalog, true);
+        var (_, directory, catalog, access) = await SettingsManagement(actor, ct);
         if (input.Usernames is null || input.Usernames.Count is < 1 or > 500 || input.From < Today || input.To < input.From || input.From.Year > Today.Year + 5
             || input.Required && (input.Hours <= 0 || input.Hours > 24 || input.Hours * 2 != decimal.Truncate(input.Hours * 2)))
             throw new PdmRuleException("请选择人员及从今天起的生效日期；每日应填工时按0.5小时设置，须大于0且不超过24小时。");
@@ -156,10 +164,19 @@ public sealed partial class WorkHoursService
             }
             if (input.Required) requirements.Add(new(Guid.NewGuid(), target.Username, input.From, input.To, input.Hours));
         }
-        await SaveCatalog(catalog, InitializeDepartmentScope(catalog, directory) with { Requirements = requirements }, input.RowVersion, actor, input.Required ? "设置应填人员" : "结束应填要求", input.Reason, ct);
-        return await ReadManagementAsync(actor, ct);
+        var saved = await SaveCatalog(catalog, InitializeDepartmentScope(catalog, directory) with { Requirements = requirements }, input.RowVersion, actor, input.Required ? "设置应填人员" : "结束应填要求", input.Reason, ct);
+        return SettingsView(directory, saved, access);
     }
-    public async Task<WorkHoursManagementView> SetExceptionAsync(SetWorkHoursException input, string actor, CancellationToken ct)
+    public async Task<WorkHoursAdjustmentView> ReadAdjustmentsAsync(string username, string actor, CancellationToken ct)
+    {
+        var (_, _, catalog, access) = await Management(actor, ct);
+        CheckTarget(username, access);
+        return AdjustmentView(catalog, username);
+    }
+    private static WorkHoursAdjustmentView AdjustmentView(WorkHoursCatalog catalog, string username)
+        => new(catalog.RowVersion, catalog.Exceptions.Where(item => Same(item.Username, username)).ToArray());
+
+    public async Task<WorkHoursAdjustmentView> SetExceptionAsync(SetWorkHoursException input, string actor, CancellationToken ct)
     {
         var (company, _, catalog, access) = await Management(actor, ct);
         CheckTarget(input.Username, access); Range(input.From, input.To, 366);
@@ -169,29 +186,29 @@ public sealed partial class WorkHoursService
         if (!catalog.Requirements.Any(x => Same(x.Username, input.Username) && x.From <= input.To && (x.To is null || x.To >= input.From)))
             throw new PdmRuleException("该日期范围没有应填要求，请先核对人员名单及生效日期。");
         var item = new WorkHoursException(Guid.NewGuid(), input.Username, input.From, input.To, input.Kind, input.Kind == "target" ? input.Hours : null, Reason(input.Reason));
-        await SaveCatalog(catalog, catalog with { Exceptions = catalog.Exceptions.Append(item).ToArray() }, input.RowVersion, actor, input.Kind == "mute" ? "暂停提醒" : "调整应填要求", input.Reason, ct);
+        var saved = await SaveCatalog(catalog, catalog with { Exceptions = catalog.Exceptions.Append(item).ToArray() }, input.RowVersion, actor, input.Kind == "mute" ? "暂停提醒" : "调整应填要求", input.Reason, ct);
         await ResolveRemindersAsync(company, input.Username, ct);
-        return await ReadManagementAsync(actor, ct);
+        return AdjustmentView(saved, input.Username);
     }
-    public async Task<WorkHoursManagementView> RemoveExceptionAsync(RemoveWorkHoursException input, string actor, CancellationToken ct)
+    public async Task<WorkHoursAdjustmentView> RemoveExceptionAsync(RemoveWorkHoursException input, string actor, CancellationToken ct)
     {
         var (_, _, catalog, access) = await Management(actor, ct);
         var item = catalog.Exceptions.FirstOrDefault(x => x.Id == input.Id) ?? throw new PdmRuleException("该特殊处理记录不存在，请刷新后重试。");
         CheckTarget(item.Username, access);
-        await SaveCatalog(catalog, catalog with { Exceptions = catalog.Exceptions.Where(x => x.Id != input.Id).ToArray() }, input.RowVersion, actor, "撤销特殊处理", input.Reason, ct);
-        return await ReadManagementAsync(actor, ct);
+        var saved = await SaveCatalog(catalog, catalog with { Exceptions = catalog.Exceptions.Where(x => x.Id != input.Id).ToArray() }, input.RowVersion, actor, "撤销特殊处理", input.Reason, ct);
+        return AdjustmentView(saved, item.Username);
     }
-    public async Task<WorkHoursManagementView> SetGrantAsync(SetWorkHoursGrant input, string actor, CancellationToken ct)
+    public async Task<WorkHoursGrantView> SetGrantAsync(SetWorkHoursGrant input, string actor, CancellationToken ct)
     {
         var (company, directory, catalog, access) = await Management(actor, ct);
         if (!access.Admin) throw new UnauthorizedAccessException("只有系统管理员可以设置工时管理的授权部门。");
-        var target = directory.Users.FirstOrDefault(x => InCompany(x, company) && Same(x.Username, input.Username) && x.IsActive && (Assistant(x)));
-        if (target is null || input.UnitIds is null || input.UnitIds.Any(id => !directory.Units.Any(x => x.Id == id && x.OrganizationId == company && x.IsActive)))
+        var target = directory.Users.FirstOrDefault(x => InCompany(x, company) && Same(x.Username, input.Username) && x.IsActive);
+        if (target is null || !await CanManageDepartment(target, ct) || input.UnitIds is null || input.UnitIds.Any(id => !directory.Units.Any(x => x.Id == id && x.OrganizationId == company && x.IsActive)))
             throw new PdmRuleException("请选择当前公司的事业部负责人、技术助理及有效部门。");
         var grants = catalog.Grants.Where(x => !Same(x.Username, target.Username)).ToList();
         if (input.UnitIds.Count > 0) grants.Add(new(target.Username, input.UnitIds.Distinct().ToArray()));
-        await SaveCatalog(catalog, catalog with { Grants = grants }, input.RowVersion, actor, "调整管理授权部门", input.Reason, ct);
-        return await ReadManagementAsync(actor, ct);
+        var saved = await SaveCatalog(catalog, catalog with { Grants = grants }, input.RowVersion, actor, "调整管理授权部门", input.Reason, ct);
+        return new(saved.RowVersion, saved.Grants);
     }
     private IReadOnlyList<WorkHoursCompliance> BuildCompliance(WorkHoursCatalog catalog, IReadOnlyList<WorkHoursPerson> people,
         IReadOnlyList<WorkHoursMonth> sheets, DateOnly from, DateOnly to, DateOnly start, OrganizationDirectory directory)

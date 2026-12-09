@@ -18,7 +18,9 @@ public sealed class ProjectOplViewState(IOptions<PdmDatabaseOptions> options, Ti
         if (MySql)
         {
             await using var connection = new MySqlConnection(options.Value.ConnectionString);
-            var enabled = await connection.QuerySingleAsync<DateTime>(new CommandDefinition("SELECT applied_at FROM pdm_schema_migration WHERE version='178_project_opl_views'", cancellationToken: ct));
+            var historyTable = options.Value.MigrationHistoryTable ?? await MySqlMigrationRunner.FindHistoryTableAsync(connection, ct)
+                ?? throw new InvalidOperationException("无法读取数据库迁移记录。");
+            var enabled = await connection.QuerySingleAsync<DateTime>(new CommandDefinition($"SELECT applied_at FROM {historyTable} WHERE version='178_project_opl_views'", cancellationToken: ct));
             baseline = new DateTimeOffset(DateTime.SpecifyKind(enabled, DateTimeKind.Utc));
             seen = (await connection.QueryAsync<Guid>(new CommandDefinition("SELECT viewed.issue_id FROM project_opl_issue_view viewed JOIN project_opl_issue issue ON issue.id=viewed.issue_id WHERE issue.project_id=@ProjectId AND viewed.username=@username", new { ProjectId = view.RootProject.Id, username }, cancellationToken: ct))).ToHashSet();
         }

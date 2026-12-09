@@ -6,6 +6,8 @@ using System.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 internal sealed class SolidWorksReferenceTreeScanner
@@ -641,7 +643,7 @@ internal sealed class SolidWorksReferenceTreeScanner
 
         try
         {
-            var directory = Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "UPTON PDM");
+            var directory = PlmClientDataPaths.Root;
             Directory.CreateDirectory(directory);
             File.AppendAllText(Path.Combine(directory, "addin-scan.log"), string.Concat(DateTime.Now.ToString("O"), " ", message, System.Environment.NewLine));
         }

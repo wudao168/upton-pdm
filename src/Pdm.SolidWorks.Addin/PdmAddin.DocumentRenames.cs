@@ -7,12 +7,13 @@ using System.Web.Script.Serialization;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
+using Upton.Pdm.LocalSettings;
+
 namespace Upton.Pdm.SolidWorks;
 
 public sealed partial class PdmAddin
 {
-    private static string documentRenameRecoveryDirectory = Path.Combine(
-        System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData), "UPTON PDM", "rename-recovery");
+    private static string documentRenameRecoveryDirectory = PlmClientDataPaths.GetPath("rename-recovery");
 
     private string[] ReadRenameReferences(string path, bool search)
     {

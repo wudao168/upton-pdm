@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
@@ -23,7 +24,7 @@ public sealed class ProjectReleaseChangeOverviewApiTests
         await repository.CreateUserAsync(actor, default);
         var vault = Path.Combine(AppContext.BaseDirectory, ".data", "release-overview-tests", Guid.NewGuid().ToString("N"));
         var settings = await repository.GetSystemSettingsAsync(default);
-        await repository.UpdateSystemSettingsAsync(settings with { VaultRoot = vault }, default);
+        await repository.UpdateSystemSettingsAsync(settings with { VaultRoot = vault, ReleaseAssessmentReasonTypes = ["物料问题 / 买错物料"] }, default);
         Task<Project> Create(string name) => repository.CreateNumberedProjectAsync(
             new(company, "P", 2, customer, name, null, null, 1, actor.Username, vault, Path.Combine(vault, "release")), default);
         var root = await Create("发布概览主项目");
@@ -67,6 +68,15 @@ public sealed class ProjectReleaseChangeOverviewApiTests
         static string Route(Project project) => $"/api/projects/{project.Id}/release-packages/change-overview";
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(Route(root))).StatusCode);
         client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Services.GetRequiredService<ITokenIssuer>().Issue(actor, TimeSpan.FromMinutes(10)));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/system-settings")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/system-settings", settings)).StatusCode);
+        static string PackageRoute(Project project) => $"/api/projects/{project.Id}/release-packages";
+        var rootPackages = await client.GetFromJsonAsync<ReleasePackage[]>(PackageRoute(root));
+        Assert.Equal("RP-OVERVIEW-STANDARD", Assert.Single(rootPackages!, package => package.IncludedInAssessment).Number);
+        var childPackages = await client.GetFromJsonAsync<ReleasePackage[]>(PackageRoute(child));
+        Assert.Equal("RP-OVERVIEW-NONSTANDARD", Assert.Single(childPackages!, package => package.IncludedInAssessment).Number);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(PackageRoute(hidden))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(PackageRoute(outside))).StatusCode);
 
         var family = (await client.GetFromJsonAsync<ReleaseChangeOverviewGroup[]>(Route(root)))!.ToDictionary(group => group.Category);
         Assert.Equal(3, family["All"].Count);
@@ -76,6 +86,17 @@ public sealed class ProjectReleaseChangeOverviewApiTests
         Assert.Equal(2, family["All"].Reasons.Single(reason => reason.Reason == "买错物料").Count);
         Assert.Equal(3, family["All"].Reasons.Count);
         Assert.Empty(family["Electrical"].Reasons);
+        var projection = DispatchProxy.Create<IPdmRepository, ReleaseReadProbe>();
+        var reads = (ReleaseReadProbe)projection;
+        reads.Repository = repository;
+        var overview = new ProjectReleaseChangeOverview(projection);
+        Assert.Equal(3, (await overview.ReadAsync(root.Id, actor.Username, actor.Role, default)).Single(group => group.Category == "All").Count);
+        Assert.Equal([root.Id], reads.FamilyQueries);
+        Assert.Equal(new[] { root.Id, child.Id }.Order(), Assert.Single(reads.ReleaseQueries).Order());
+        reads.ReleaseQueries.Clear();
+        Assert.Equal(2, (await overview.ReadAsync(child.Id, actor.Username, actor.Role, default)).Single(group => group.Category == "All").Count);
+        Assert.Equal([root.Id], reads.FamilyQueries);
+        Assert.Equal([child.Id], Assert.Single(reads.ReleaseQueries));
         var childOnly = (await client.GetFromJsonAsync<ReleaseChangeOverviewGroup[]>(Route(child)))!.ToDictionary(group => group.Category);
         Assert.Equal(2, childOnly["All"].Count);
         Assert.Equal(0, childOnly["Standard"].Count);
@@ -87,5 +108,31 @@ public sealed class ProjectReleaseChangeOverviewApiTests
 
         await repository.SaveAuthorizationSettingsAsync(authorization with { Assignments = [] }, authorization.Revision, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Route(root))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(PackageRoute(root))).StatusCode);
+    }
+
+    public class ReleaseReadProbe : DispatchProxy
+    {
+        public IPdmRepository Repository { get; set; } = null!;
+        public List<Guid> FamilyQueries { get; } = [];
+        public List<Guid[]> ReleaseQueries { get; } = [];
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod!.Name)
+            {
+                case nameof(IPdmRepository.ListProjectsForUserAsync):
+                case nameof(IPdmRepository.ListProjectNavigationForUserAsync):
+                case nameof(IPdmRepository.ListReleasePackagesAsync):
+                    throw new InvalidOperationException("概览统计依赖了完整项目列表或发布包详情。");
+                case nameof(IPdmRepository.ListProjectFamilyHeadersAsync):
+                    FamilyQueries.Add((Guid)args![0]!);
+                    break;
+                case nameof(IPdmRepository.ListPublishedSupplementChangesAsync):
+                    ReleaseQueries.Add(((IReadOnlyCollection<Guid>)args![0]!).ToArray());
+                    break;
+            }
+            return targetMethod.Invoke(Repository, args);
+        }
     }
 }

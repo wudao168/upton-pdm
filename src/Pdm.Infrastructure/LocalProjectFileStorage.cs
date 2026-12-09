@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
@@ -15,13 +16,24 @@ public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options,
         ".zip", ".rar", ".7z"
     };
     private const long MaxFileLength = 2L * 1024 * 1024 * 1024;
+    private static readonly MemoryCache VerifiedMedia = new(new MemoryCacheOptions { SizeLimit = 512 });
+    private static readonly MemoryCache MediaThumbnails = new(new MemoryCacheOptions { SizeLimit = 32 * 1024 * 1024 });
+    private static readonly SemaphoreSlim[] MediaLocks = Enumerable.Range(0, 32).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    private static readonly SemaphoreSlim ImageCoverSlots = new(2, 2);
+    private static readonly SemaphoreSlim VideoCoverSlots = new(1, 1);
+    private static readonly SemaphoreSlim[] ImageCoverLocks = Enumerable.Range(0, 16).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    private static readonly SemaphoreSlim[] VideoCoverLocks = Enumerable.Range(0, 16).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+    private const int SmallImageBytes = 256 * 1024;
     private readonly PdmStorageOptions settings = options.Value;
     private readonly JsonSerializerOptions jsonOptions = new(JsonSerializerDefaults.Web);
+
+    public bool AcceptsUploadExtension(string extension) => AllowedExtensions.Contains(extension);
+    public long? MaximumUploadBytes => MaxFileLength;
 
     public async Task<ProjectFileUploadSession> StartAsync(Guid projectId, Guid folderId, string fileName, long totalLength, string sha256, string storageRoot, string actor, CancellationToken cancellationToken)
     {
         if (totalLength <= 0 || totalLength > MaxFileLength) throw new PdmRuleException("项目文件必须大于0字节且不能超过2GB。");
-        if (!AllowedExtensions.Contains(Path.GetExtension(fileName))) throw new PdmRuleException("不支持该文件类型；可上传常用Office、PDF、图片、文本、视频和压缩包，禁止程序及脚本文件。");
+        if (!AcceptsUploadExtension(Path.GetExtension(fileName))) throw new PdmRuleException("不支持该文件类型；可上传常用Office、PDF、图片、文本、视频和压缩包，禁止程序及脚本文件。");
         if (sha256.Length != 64 || sha256.Any(character => !Uri.IsHexDigit(character))) throw new PdmRuleException("必须提供64位SHA-256。");
         var session = new ProjectFileUploadSession(Guid.NewGuid(), projectId, folderId, fileName, totalLength, settings.ChunkSizeBytes, sha256.ToUpperInvariant(), 0, StorageLocationPolicy.Normalize(storageRoot), actor, timeProvider.GetUtcNow().AddHours(settings.UploadLifetimeHours));
         Directory.CreateDirectory(SessionDirectory(session.Id));
@@ -52,13 +64,48 @@ public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options,
 
     public async Task<StoredProjectFileUpload> CompleteAsync(Guid sessionId, string actor, CancellationToken cancellationToken)
     {
+        var staged = await StageUploadAsync(sessionId, actor, cancellationToken);
+        Directory.Delete(SessionDirectory(sessionId), true);
+        return staged;
+    }
+
+    public async Task<IAsyncDisposable> LockUploadAsync(Guid sessionId, CancellationToken cancellationToken)
+    {
+        var locks = Path.Combine(Path.GetDirectoryName(SessionDirectory(sessionId))!, ".locks");
+        Directory.CreateDirectory(locks);
+        var path = Path.Combine(locks, sessionId.ToString("N"));
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
+            catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 or 11)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(25), cancellationToken);
+            }
+        }
+    }
+
+    public bool UploadMayHaveReceipt(Guid sessionId)
+    {
+        var directory = SessionDirectory(sessionId);
+        return !File.Exists(Path.Combine(directory, "session.json")) || File.Exists(PreparedMarker(directory));
+    }
+
+    public async Task<StoredProjectFileUpload> StageUploadAsync(Guid sessionId, string actor, CancellationToken cancellationToken)
+    {
         var session = await ReadMetadataAsync(sessionId, cancellationToken);
         RequireOwner(session, actor);
         if (session.ExpiresAt <= timeProvider.GetUtcNow()) throw new PdmConflictException("上传会话已过期。");
         if (session.ReceivedLength != session.TotalLength) throw new PdmConflictException($"上传尚未完成：{session.ReceivedLength}/{session.TotalLength}字节。");
-        var versionId = Guid.NewGuid();
-        var relative = Path.Combine(".project-files", session.ProjectId.ToString("N"), "versions", versionId.ToString("N"), session.FileName);
-        var target = StorageLocationPolicy.ResolveUnder(session.StorageRoot, relative);
+        var staged = StagedUpload(session);
+        var target = StorageLocationPolicy.ResolveUnder(session.StorageRoot, staged.RelativePath);
+        if (File.Exists(target))
+        {
+            await VerifyFileAsync(target, staged.Length, staged.Sha256, cancellationToken);
+            File.SetAttributes(target, File.GetAttributes(target) | FileAttributes.ReadOnly);
+            RememberUploadedMedia(staged, target);
+            return staged;
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var assembled = Path.Combine(SessionDirectory(sessionId), "assembled.tmp");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -79,29 +126,129 @@ public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options,
         var actual = Convert.ToHexString(hash.GetHashAndReset());
         if (!actual.Equals(session.ExpectedSha256, StringComparison.OrdinalIgnoreCase)) { File.Delete(assembled); throw new PdmConflictException("文件SHA-256校验失败。"); }
         if (File.Exists(target)) throw new PdmConflictException("目标受控文件已存在。");
+        // Persist before moving the file. If the server is interrupted after this point,
+        // the next operation checks the database before it can change or remove the staged file.
+        using (var marker = File.Create(PreparedMarker(SessionDirectory(sessionId)))) marker.Flush(flushToDisk: true);
         File.Move(assembled, target);
         File.SetAttributes(target, File.GetAttributes(target) | FileAttributes.ReadOnly);
-        Directory.Delete(SessionDirectory(sessionId), true);
-        return new(versionId, session.ProjectId, session.FolderId, session.FileName, session.StorageRoot, relative, session.TotalLength, actual, timeProvider.GetUtcNow());
+        RememberUploadedMedia(staged, target);
+        return staged;
     }
 
-    public async Task CancelAsync(Guid sessionId, string actor, CancellationToken cancellationToken)
+    public async Task CancelAsync(Guid sessionId, string actor, CancellationToken cancellationToken, bool discardStagedUpload = false)
     {
         var session = await ReadMetadataAsync(sessionId, cancellationToken);
         RequireOwner(session, actor);
+        if (discardStagedUpload) await DiscardAsync(StagedUpload(session), cancellationToken);
         Directory.Delete(SessionDirectory(sessionId), true);
     }
-    public async Task VerifyAsync(ProjectFileVersion version, CancellationToken cancellationToken)
+    public Task VerifyAsync(ProjectFileVersion version, CancellationToken cancellationToken) =>
+        VerifyFileAsync(StorageLocationPolicy.ResolveUnder(version.StorageRoot, version.StorageRelativePath), version.FileLength, version.Sha256, cancellationToken);
+
+    private static async Task VerifyFileAsync(string path, long length, string sha256, CancellationToken cancellationToken)
     {
-        var path = StorageLocationPolicy.ResolveUnder(version.StorageRoot, version.StorageRelativePath);
         if (!File.Exists(path)) throw new PdmNotFoundException("项目文件内容不存在。");
         var info = new FileInfo(path);
-        if (info.Length != version.FileLength) throw new PdmConflictException("项目文件长度校验失败。");
+        if (info.Length != length) throw new PdmConflictException("项目文件长度校验失败。");
         await using var input = File.OpenRead(path);
         var actual = Convert.ToHexString(await SHA256.HashDataAsync(input, cancellationToken));
-        if (!actual.Equals(version.Sha256, StringComparison.OrdinalIgnoreCase)) throw new PdmConflictException("项目文件SHA-256校验失败。");
+        if (!actual.Equals(sha256, StringComparison.OrdinalIgnoreCase)) throw new PdmConflictException("项目文件SHA-256校验失败。");
     }
     public Task<Stream> OpenReadAsync(ProjectFileVersion version, CancellationToken cancellationToken) => Task.FromResult<Stream>(new FileStream(StorageLocationPolicy.ResolveUnder(version.StorageRoot, version.StorageRelativePath), FileMode.Open, FileAccess.Read, FileShare.Read, 256 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan));
+
+    public async Task<Stream> OpenVerifiedMediaAsync(ProjectFileVersion version, CancellationToken cancellationToken)
+    {
+        var path = StorageLocationPolicy.ResolveUnder(version.StorageRoot, version.StorageRelativePath);
+        FileStream stream;
+        try { stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.Asynchronous | FileOptions.RandomAccess); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        { throw new PdmNotFoundException("项目文件内容不存在。"); }
+        try
+        {
+            var key = GetMediaIdentity(version, path);
+            if (stream.Length != version.FileLength) throw new PdmConflictException("项目文件长度校验失败。");
+            if (VerifiedMedia.TryGetValue(key, out _)) return stream;
+            var gate = MediaLocks[(int)((uint)version.Id.GetHashCode() % MediaLocks.Length)];
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (!VerifiedMedia.TryGetValue(key, out _))
+                {
+                    var actual = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
+                    if (!actual.Equals(version.Sha256, StringComparison.OrdinalIgnoreCase) || key != GetMediaIdentity(version, path))
+                        throw new PdmConflictException("项目文件SHA-256校验失败。");
+                    stream.Position = 0;
+                    RememberVerifiedMedia(key);
+                }
+            }
+            finally { gate.Release(); }
+            return stream;
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static void RememberUploadedMedia(StoredProjectFileUpload upload, string path)
+    {
+        if (ProjectGalleryMedia.ContentType(upload.FileName) is not null)
+            RememberVerifiedMedia(GetMediaIdentity(upload.VersionId, path, upload.Sha256, upload.Length));
+    }
+
+    private static void RememberVerifiedMedia(MediaIdentity key) =>
+        VerifiedMedia.Set(key, true, new MemoryCacheEntryOptions().SetSize(1).SetSlidingExpiration(TimeSpan.FromMinutes(30)));
+
+    private static MediaIdentity GetMediaIdentity(ProjectFileVersion version, string path) =>
+        GetMediaIdentity(version.Id, path, version.Sha256, version.FileLength);
+
+    private static MediaIdentity GetMediaIdentity(Guid version, string path, string hash, long length)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists) throw new PdmNotFoundException("项目文件内容不存在。");
+        if (info.Length != length) throw new PdmConflictException("项目文件长度校验失败。");
+        return new(version, path, hash, length, info.LastWriteTimeUtc, info.CreationTimeUtc);
+    }
+
+    private sealed record MediaIdentity(Guid Version, string Path, string Hash, long Length, DateTime LastModified, DateTime Created);
+
+    public async Task<ProjectGalleryThumbnail?> ReadMediaThumbnailAsync(ProjectFileVersion version, string contentType, CancellationToken cancellationToken)
+    {
+        var path = StorageLocationPolicy.ResolveUnder(version.StorageRoot, version.StorageRelativePath);
+        var key = GetMediaIdentity(version, path);
+        if (MediaThumbnails.TryGetValue(key, out ProjectGalleryThumbnail? cached)) return cached;
+        var image = ProjectGalleryMedia.Kind(contentType) == "image";
+        if (image && version.FileLength > ProjectGalleryMedia.ImageThumbnailSourceLimit) return null;
+        var locks = image ? ImageCoverLocks : VideoCoverLocks;
+        var slots = image ? ImageCoverSlots : VideoCoverSlots;
+        var gate = locks[(int)((uint)version.Id.GetHashCode() % locks.Length)];
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (MediaThumbnails.TryGetValue(key, out cached)) return cached;
+            ProjectGalleryThumbnail? result = null;
+            await slots.WaitAsync(cancellationToken);
+            try
+            {
+                await using var source = await OpenVerifiedMediaAsync(version, cancellationToken);
+                var bytes = await Task.Run(() => ProjectMediaThumbnailRenderer.TryCreate(path, settings.UploadTempRoot, image, cancellationToken), cancellationToken);
+                if (bytes is not null) result = new(bytes, "image/jpeg");
+                else if (image && version.FileLength <= SmallImageBytes)
+                {
+                    bytes = new byte[(int)version.FileLength];
+                    await source.ReadExactlyAsync(bytes, cancellationToken);
+                    result = new(bytes, contentType);
+                }
+            }
+            finally { slots.Release(); }
+            if (key != GetMediaIdentity(version, path)) throw new PdmConflictException("项目文件已变化，请刷新后重试。");
+            MediaThumbnails.Set(key, result, new MemoryCacheEntryOptions().SetSize(result?.Bytes.Length ?? 1024)
+                .SetSlidingExpiration(TimeSpan.FromMinutes(result is null ? 5 : 30)));
+            return result;
+        }
+        finally { gate.Release(); }
+    }
     public Task DiscardAsync(StoredProjectFileUpload upload, CancellationToken cancellationToken)
     {
         var path = StorageLocationPolicy.ResolveUnder(upload.StorageRoot, upload.RelativePath);
@@ -170,7 +317,12 @@ public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options,
             if (File.Exists(temporary)) File.Delete(temporary);
         }
     }
+    private StoredProjectFileUpload StagedUpload(ProjectFileUploadSession session) => new(session.Id, session.ProjectId, session.FolderId,
+        session.FileName, session.StorageRoot, Path.Combine(".project-files", session.ProjectId.ToString("N"), "versions", session.Id.ToString("N"), session.FileName),
+        session.TotalLength, session.ExpectedSha256, timeProvider.GetUtcNow());
+
     private string SessionDirectory(Guid id) => settings.UploadPath(Path.Combine("project-files", id.ToString("N")));
+    private static string PreparedMarker(string directory) => Path.Combine(directory, "prepared");
     private async Task<ProjectFileUploadSession> ReadMetadataAsync(Guid id, CancellationToken cancellationToken)
     {
         var path = Path.Combine(SessionDirectory(id), "session.json");

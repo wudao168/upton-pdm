@@ -108,8 +108,11 @@ public sealed partial class MySqlPdmRepository
     public Task<IReadOnlyList<ProjectFolder>> ListProjectFoldersAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken) =>
         ReadProjectFoldersAsync(projectId, actor, role, cancellationToken);
 
+    public Task<IReadOnlyList<ProjectFolder>> ListProjectGalleryFoldersAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken) =>
+        ReadProjectFoldersAsync(projectId, actor, role, cancellationToken, galleryOnly: true);
+
     private async Task<IReadOnlyList<ProjectFolder>> ReadProjectFoldersAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken,
-        Guid? documentFolderId = null, bool defaultDocumentFolderOnly = false)
+        Guid? documentFolderId = null, bool defaultDocumentFolderOnly = false, bool galleryOnly = false)
     {
         await EnsureProjectFolderTreeAsync(projectId, cancellationToken);
         await using var connection = await OpenAsync(cancellationToken);
@@ -119,7 +122,11 @@ public sealed partial class MySqlPdmRepository
         var rows = (await connection.QueryAsync<ProjectFolderRow>(new CommandDefinition(
             "SELECT id,root_project_id,parent_folder_id,target_project_id,folder_key,template_key,name,purpose,sort_order,is_system,inherit_permissions FROM project_folder WHERE root_project_id=@RootId ORDER BY sort_order,name",
             new { RootId = rootId }, cancellationToken: cancellationToken))).ToArray();
-        var folderIds = rows.Select(item => item.Id).ToArray();
+        var byId = rows.ToDictionary(item => item.Id);
+        var selectedRows = galleryOnly ? ProjectGalleryRows(rows)
+            : rows.Where(row => documentFolderId.HasValue ? row.Id == documentFolderId.Value
+                : !defaultDocumentFolderOnly || row.TargetProjectId == projectId && row.TemplateKey == "mechanical.project").ToArray();
+        var folderIds = galleryOnly ? ProjectGalleryPermissionFolders(selectedRows, byId) : rows.Select(item => item.Id).ToArray();
         var permissionRows = folderIds.Length == 0
             ? []
             : (await connection.QueryAsync<FolderPermissionRow>(new CommandDefinition(
@@ -133,37 +140,61 @@ public sealed partial class MySqlPdmRepository
             : (await connection.QueryAsync<string>(new CommandDefinition(
                 "SELECT assignment.role_code FROM pdm_user user_account INNER JOIN pdm_user_role assignment ON assignment.user_id=user_account.id WHERE user_account.username=@Actor ORDER BY assignment.is_primary DESC,assignment.created_at,assignment.role_code",
                 new { Actor = actor }, cancellationToken: cancellationToken))).DefaultIfEmpty(role.ToString()).ToArray();
-        var byId = rows.ToDictionary(item => item.Id);
         // Permission checks below open their own connections; release this read connection first.
         await connection.CloseAsync();
         var authorization = await GetAuthorizationSettingsAsync(cancellationToken);
-        var authorizationContexts = new Dictionary<Guid, AuthorizationPolicy.Context?>();
-        async Task<FolderAccess> DefaultAccess(ProjectFolderRow row)
+        // 同一次读取共用项目授权快照，覆盖文件夹的可见性和模板默认权限。
+        var grants = new Dictionary<Guid, AuthorizationPolicy.ProjectGrantSnapshot?>();
+        var unresolved = new List<Guid>();
+        foreach (var target in selectedRows.Select(row => row.TargetProjectId ?? projectId).Distinct())
         {
-            var target = row.TargetProjectId ?? projectId;
-            if (!authorizationContexts.TryGetValue(target, out var context)) authorizationContexts[target] = context = await AuthorizationPolicy.CreateContextAsync(this, target, actor, cancellationToken);
-            return context is null ? FolderAccess.None : AuthorizationPolicy.FolderDefaults(authorization, context with { FolderTemplate = row.TemplateKey });
+            if (AuthorizationPolicy.TryGetRequestProjectGrant(target, actor, out var grant))
+                grants.Add(target, grant);
+            else
+                unresolved.Add(target);
         }
-        var result = new List<ProjectFolder>(rows.Length);
-        var targetAccess = new Dictionary<Guid, bool>();
-        foreach (var row in rows.Where(row => documentFolderId.HasValue ? row.Id == documentFolderId.Value
-            : !defaultDocumentFolderOnly || row.TargetProjectId == projectId && row.TemplateKey == "mechanical.project"))
+        if (unresolved.Count > 0)
         {
+            var resources = await FindProjectsAsync(unresolved, cancellationToken);
+            var batch = await AuthorizationPolicy.ReadProjectGrantsAsync(this, unresolved, resources, actor, cancellationToken);
+            foreach (var (target, grant) in batch) grants.Add(target, grant);
+        }
+
+        var result = new List<ProjectFolder>(selectedRows.Length);
+        foreach (var row in selectedRows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             var explicitRules = permissionRows.Where(item => item.FolderId == row.Id).Select(MapRule).ToArray();
-            var canSeeTarget = row.TargetProjectId is null || await CanReadTargetAsync(row.TargetProjectId.Value);
-            var access = canSeeTarget
-                ? ResolveAccess(row, byId, permissionRows, templatePermissionRows, actor, roleCodes, await DefaultAccess(row))
+            var grant = grants.GetValueOrDefault(row.TargetProjectId ?? projectId);
+            var defaultAccess = grant is null ? FolderAccess.None
+                : AuthorizationPolicy.FolderDefaults(authorization, grant.Resource with { FolderTemplate = row.TemplateKey });
+            var access = row.TargetProjectId is null || grant?.Allows(PermissionCodes.ProjectView) == true
+                ? ResolveAccess(row, byId, permissionRows, templatePermissionRows, actor, roleCodes, defaultAccess)
                 : FolderAccess.None;
             result.Add(MapFolder(row) with { EffectiveAccess = access, Permissions = explicitRules });
         }
         return result;
+    }
 
-        async Task<bool> CanReadTargetAsync(Guid targetId)
-        {
-            if (!targetAccess.TryGetValue(targetId, out var allowed))
-                targetAccess[targetId] = allowed = await HasProjectReadAccessAsync(targetId, actor, role, cancellationToken);
-            return allowed;
-        }
+    private static ProjectFolderRow[] ProjectGalleryRows(ProjectFolderRow[] rows)
+    {
+        var root = rows.FirstOrDefault(row => row.IsSystem && row.FolderKey == ProjectGalleryMedia.FolderKey);
+        if (root is null) return [];
+        var children = rows.ToLookup(row => row.ParentFolderId);
+        var found = new List<ProjectFolderRow> { root };
+        var seen = new HashSet<Guid> { root.Id };
+        for (var index = 0; index < found.Count; index++)
+            foreach (var child in children[found[index].Id])
+                if (seen.Add(child.Id)) found.Add(child);
+        return found.ToArray();
+    }
+
+    private static Guid[] ProjectGalleryPermissionFolders(ProjectFolderRow[] rows, IReadOnlyDictionary<Guid, ProjectFolderRow> byId)
+    {
+        var ids = rows.Select(row => row.Id).ToHashSet();
+        if (rows.Length > 0)
+            for (var next = rows[0].ParentFolderId; next is Guid id && ids.Add(id); next = byId.GetValueOrDefault(id)?.ParentFolderId) { }
+        return ids.ToArray();
     }
 
     public async Task<IReadOnlyList<ProjectFolderTemplateNode>> ListFolderTemplateAsync(CancellationToken cancellationToken)

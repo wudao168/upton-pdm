@@ -12,10 +12,10 @@ const fixture = (): ReleasePackageSummary => ({ id:'package',number:'RP-TEST',st
 const render = (release=fixture(), ready=true, editable=true) => mount(ReleaseDrawingReviewPanel,{props:{release,token:'login',editable,username:'admin',embedded:true,selectedDocumentId:'drawing',externalPreviewReady:ready}})
 beforeEach(()=>{vi.resetAllMocks()})
 describe('原图与冻结BOM联合审核',()=>{
- it('无PDF时原图就绪可以提交冻结版本审核',async()=>{const release=fixture();release.drawingReview!.items[0]!.preview=null;const w=render(release);await flushPromises();expect(api.readReleaseDrawingPreview).not.toHaveBeenCalled();expect(api.generateReleaseDrawingPreview).not.toHaveBeenCalled();expect(w.text()).not.toContain('缺少预览');expect(w.text()).not.toContain('本节点全部必审图纸');expect(w.text()).not.toContain('生成预览');vi.mocked(api.decideReleaseDrawing).mockResolvedValue(release);await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(api.decideReleaseDrawing).toHaveBeenCalledWith('package',expect.objectContaining({documentId:'drawing',token:'token',status:'Confirmed',approvalTaskId:'main',roundId:'round'}),'login');w.unmount()});
- it('未加载原图不能确认，问题说明必填',async()=>{const w=render(fixture(),false);await flushPromises();expect(w.findAll('button').find(b=>b.text()==='通过')!.attributes('disabled')).toBeDefined();await w.findAll('button').find(b=>b.text()==='不通过')!.trigger('click');expect(w.get('[role="alert"]').text()).toContain('不通过时必须说明原因');expect(api.decideReleaseDrawing).not.toHaveBeenCalled();w.unmount()});
- it('只读与已完成审批不能提交',async()=>{const w=render(fixture(),true,false);expect(w.findAll('button').some(b=>b.text()==='通过')).toBe(false);await w.setProps({release:{...fixture(),state:'已发布'},editable:true});expect(w.findAll('button').some(b=>b.text()==='不通过')).toBe(false);w.unmount()});
- it('复用外部原图和树选择',async()=>{const release=fixture();release.drawingReview!.items.push({...release.drawingReview!.items[0]!,documentId:'drawing2',versionId:'v2',token:'token2',fileName:'M2.SLDDRW'});const w=render(release,false);await flushPromises();expect(w.find('.review-workspace>aside').exists()).toBe(false);expect(w.find('.review-pdf').exists()).toBe(false);await w.setProps({externalPreviewReady:true});expect(w.findAll('button').find(b=>b.text()==='通过')!.attributes('disabled')).toBeUndefined();await w.setProps({selectedDocumentId:'drawing2',externalPreviewReady:false});expect(w.text()).toContain('M2.SLDDRW');expect(w.findAll('button').find(b=>b.text()==='通过')!.attributes('disabled')).toBeDefined();w.unmount()});
+ it('无PDF时原图就绪可以提交冻结版本审核',async()=>{const release=fixture();release.drawingReview!.items[0]!.preview=null;const w=render(release);await flushPromises();expect(api.readReleaseDrawingPreview).not.toHaveBeenCalled();expect(api.generateReleaseDrawingPreview).not.toHaveBeenCalled();expect(w.text()).not.toContain('缺少预览');expect(w.text()).not.toContain('本节点全部必审图纸');expect(w.text()).not.toContain('生成预览');vi.mocked(api.decideReleaseDrawing).mockResolvedValue(release);await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(api.decideReleaseDrawing).toHaveBeenCalledWith('package',expect.objectContaining({documentId:'drawing',token:'token',status:'Confirmed',approvalTaskId:'main',roundId:'round'}),'login',false);w.unmount()});
+ it('未加载原图不能确认，问题说明必填',async()=>{const w=render(fixture(),false);await flushPromises();expect(w.findAll('button').find(b=>b.text()==='通过')!.attributes('disabled')).toBeDefined();await w.findAll('button').find(b=>b.text()==='退回')!.trigger('click');expect(w.get('[role="alert"]').text()).toContain('请填写退回原因');expect(api.decideReleaseDrawing).not.toHaveBeenCalled();w.unmount()});
+ it('只读与已完成审批不能提交',async()=>{const w=render(fixture(),true,false);expect(w.findAll('button').find(b=>b.text()==='通过')!.attributes('disabled')).toBeDefined();await w.setProps({release:{...fixture(),state:'已发布'},editable:true});expect(w.findAll('button').find(b=>b.text()==='退回')!.attributes('disabled')).toBeDefined();expect(api.decideReleaseDrawing).not.toHaveBeenCalled();w.unmount()});
+ it('复用外部原图和树选择',async()=>{const release=fixture();release.drawingReview!.items.push({...release.drawingReview!.items[0]!,documentId:'drawing2',versionId:'v2',token:'token2',fileName:'M2.SLDDRW'});const w=render(release,false);await flushPromises();expect(w.find('.review-workspace>aside').exists()).toBe(false);expect(w.find('.review-pdf').exists()).toBe(false);await w.setProps({externalPreviewReady:true});expect(w.findAll('button').find(b=>b.text()==='通过')!.attributes('disabled')).toBeUndefined();await w.setProps({selectedDocumentId:'drawing2',externalPreviewReady:false});expect(w.emitted('selectDocument')?.at(-1)).toEqual(['drawing2']);expect(w.findAll('button').find(b=>b.text()==='通过')!.attributes('disabled')).toBeDefined();w.unmount()});
  it('浏览器不能通过PDF替代原图审核',async()=>{const w=mount(ReleaseDrawingReviewPanel,{props:{release:fixture(),token:'login',editable:true,username:'admin'}});await flushPromises();expect(w.text()).toContain('Windows 客户端');expect(api.readReleaseDrawingPreview).not.toHaveBeenCalled();expect(w.findAll('button').find(b=>b.text()==='通过')!.attributes('disabled')).toBeDefined();w.unmount()});
  it('紧急代批使用明确入口且原因必填',async()=>{
    const release=fixture();release.steps[0]!.participants={policy:{requireOpinion:true}} as NonNullable<typeof release.steps[number]['participants']>;
@@ -29,13 +29,13 @@ describe('原图与冻结BOM联合审核',()=>{
    expect(api.decideReleaseDrawing).toHaveBeenCalledWith('package',expect.objectContaining({comment:'负责人出差，受托核对尺寸无误',emergencyReason:'负责人出差，受托核对尺寸无误'}),'login',true);w.unmount()
  });
  it('退回节点使用下方同一意见，失败后保留输入供修改',async()=>{
-   const w=render();await flushPromises();const reject=w.findAll('button').find(b=>b.text()==='不通过')!;await reject.trigger('click');expect(api.decideReleaseDrawingNode).not.toHaveBeenCalled();
-   await w.get('[aria-label="图纸审核意见"]').setValue('孔径与BOM不符，请修改');vi.mocked(api.decideReleaseDrawingNode).mockRejectedValue(new Error('审批状态已改变，请刷新后重试。'));
-   await reject.trigger('click');await flushPromises();expect(api.decideReleaseDrawingNode).toHaveBeenCalledWith('package',expect.objectContaining({decision:'Rejected',comment:'孔径与BOM不符，请修改',approvalTaskId:'main',roundId:'round'}),'login');expect((w.get('textarea').element as HTMLTextAreaElement).value).toBe('孔径与BOM不符，请修改');w.unmount()
+   const w=render();await flushPromises();const reject=w.findAll('button').find(b=>b.text()==='退回')!;await reject.trigger('click');expect(api.decideReleaseDrawingNode).not.toHaveBeenCalled();
+   await w.get('[aria-label="图纸审核意见"]').setValue('孔径与BOM不符，请修改');vi.mocked(api.decideReleaseDrawing).mockRejectedValue(new Error('审批状态已改变，请刷新后重试。'));
+   await reject.trigger('click');await flushPromises();expect(api.decideReleaseDrawing).toHaveBeenCalledWith('package',expect.objectContaining({documentId:'drawing',token:'token',status:'Issue',comment:'孔径与BOM不符，请修改',approvalTaskId:'main',roundId:'round'}),'login',false);expect((w.get('textarea').element as HTMLTextAreaElement).value).toBe('孔径与BOM不符，请修改');w.unmount()
  });
  it('没有送审图纸的发布仍可填写意见并完成节点',async()=>{
    const release=fixture();release.drawingReview!.items=[];const w=render(release);await flushPromises();expect(w.findAll('textarea')).toHaveLength(1);
-   vi.mocked(api.decideReleaseDrawingNode).mockResolvedValue(release);await w.get('textarea').setValue('仅移除旧BOM，已核对');await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(api.decideReleaseDrawingNode).toHaveBeenCalledWith('package',expect.objectContaining({decision:'Approved',comment:'仅移除旧BOM，已核对'}),'login');w.unmount()
+   vi.mocked(api.decideReleaseDrawingNode).mockResolvedValue(release);await w.get('textarea').setValue('仅移除旧BOM，已核对');await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(api.decideReleaseDrawingNode).toHaveBeenCalledWith('package',expect.objectContaining({decision:'Approved',comment:'仅移除旧BOM，已核对'}),'login',false);w.unmount()
  });
  it('BOM明细与图纸分别计数，同图多明细不合并或丢失数量',()=>{
    const release=fixture();release.nonStandardBomSnapshot.push({...release.nonStandardBomSnapshot[0]!,id:'bom2',quantity:4});release.drawingReview!.items[0]!.bomItemIds.push('bom2');
@@ -73,14 +73,26 @@ describe('原图与冻结BOM联合审核',()=>{
 
  it('通过和不通过配合翻图按钮，成功后自动定位下一张未通过图纸',async()=>{
    const release=fixture();release.drawingReview!.items.push({...release.drawingReview!.items[0]!,documentId:'drawing2',versionId:'v2',token:'token2',notes:[]});
-   const w=render(release);await flushPromises();expect(w.findAll('.review-actions button').map(b=>b.text())).toEqual(['通过','不通过','上一张','下一张']);
+   const w=render(release);await flushPromises();expect(w.findAll('.review-actions button').map(b=>b.text())).toEqual(['通过','退回','下一张','上一张']);
    const saved=JSON.parse(JSON.stringify(release));saved.drawingReview.revision++;saved.drawingReview.items[0].notes=[{approvalTaskId:'main',roundId:'round',token:'token',actor:'admin',status:'Confirmed'}];vi.mocked(api.decideReleaseDrawing).mockResolvedValue(saved);
    await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(w.emitted('selectDocument')?.at(-1)).toEqual(['drawing2']);expect(api.decideReleaseDrawingNode).not.toHaveBeenCalled();w.unmount()
  });
- it('不通过一次提交退回流程并保留原因，不再单独登记问题',async()=>{
-   const release=fixture(),w=render(release);await flushPromises();vi.mocked(api.decideReleaseDrawingNode).mockResolvedValue({...release,state:'已退回'});
-   await w.get('textarea').setValue('孔径不符，请改为12');await w.findAll('button').find(b=>b.text()==='不通过')!.trigger('click');await flushPromises();expect(api.decideReleaseDrawing).not.toHaveBeenCalled();expect(api.decideReleaseDrawingNode).toHaveBeenCalledTimes(1);expect(api.decideReleaseDrawingNode).toHaveBeenCalledWith('package',expect.objectContaining({decision:'Rejected',comment:'孔径不符，请改为12'}),'login');expect(w.get('[role="status"]').text()).toContain('发布单已退回修改');w.unmount()
- });
+ it('退回当前图纸保留原因，同一节点可继续审核其他图纸', async () => {
+   const release = fixture()
+   const wrapper = render(release)
+   await flushPromises()
+   vi.mocked(api.decideReleaseDrawing).mockResolvedValue(release)
+   await wrapper.get('textarea').setValue('孔径不符，请改为12')
+   await wrapper.findAll('button').find(button => button.text() === '退回')!.trigger('click')
+   await flushPromises()
+   expect(api.decideReleaseDrawing).toHaveBeenCalledTimes(1)
+   expect(api.decideReleaseDrawing).toHaveBeenCalledWith('package', expect.objectContaining({
+     documentId: 'drawing', token: 'token', status: 'Issue', comment: '孔径不符，请改为12',
+   }), 'login', false)
+   expect(api.decideReleaseDrawingNode).not.toHaveBeenCalled()
+   expect(wrapper.get('[role="status"]').text()).toContain('当前图纸已退回')
+   wrapper.unmount()
+ })
  it('审核请求失败不自动跳图，也不清空原因',async()=>{
    const w=render();await flushPromises();vi.mocked(api.decideReleaseDrawing).mockRejectedValue(new Error('审批节点已变化，请刷新后重试。'));await w.get('textarea').setValue('尺寸无误');await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(w.emitted('selectDocument')).toBeUndefined();expect((w.get('textarea').element as HTMLTextAreaElement).value).toBe('尺寸无误');w.unmount()
  });

@@ -12,7 +12,7 @@ if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
 }
 
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.format -ne 'upton-pdm-full-upgrade-v1') {
+if ($manifest.format -notin @('upton-plm-full-upgrade-v1', 'upton-pdm-full-upgrade-v1')) {
     throw "不支持的升级包格式：$($manifest.format)"
 }
 if ([string]::IsNullOrWhiteSpace([string]$manifest.version)) {
@@ -64,6 +64,7 @@ if (-not $serverOnly) {
     $required += 'Server\app\wwwroot\client-bootstrap.json'
     $required += "Client\UPLM-Client-Setup-$($manifest.version).exe"
 }
+if ($manifest.format -eq 'upton-plm-full-upgrade-v1') { $required += 'Server\ServerDeployment.Common.ps1' }
 foreach ($relativePath in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $packageRootFull $relativePath) -PathType Leaf)) {
         throw "完整升级包缺少必要文件：$relativePath"

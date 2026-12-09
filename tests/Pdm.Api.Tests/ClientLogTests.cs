@@ -129,6 +129,12 @@ public sealed class ClientLogTests : IDisposable
         var response = await client.PostAsync(route, Content(batch));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains(batch.BatchId, await response.Content.ReadAsStringAsync());
+        client.DefaultRequestHeaders.Add("X-Plm-Agent-Token", "conflicting-token");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync(route, Content(batch))).StatusCode);
+        client.DefaultRequestHeaders.Remove("X-Plm-Agent-Token");
+        client.DefaultRequestHeaders.Add("X-Plm-Agent-Token", "registered-agent-secret");
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync(route, Content(batch))).StatusCode);
+        client.DefaultRequestHeaders.Remove("X-Pdm-Agent-Token");
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsync(route, Content(batch))).StatusCode);
         var store = factory.Services.GetRequiredService<ClientLogStore>();
         var row = Assert.Single((await store.ListAsync(company, All, 50, default)).Items);

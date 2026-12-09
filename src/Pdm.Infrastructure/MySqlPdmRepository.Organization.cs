@@ -117,11 +117,29 @@ public sealed partial class MySqlPdmRepository
         return new OrganizationUnit(id, command.OrganizationId, command.ParentUnitId, command.Code, command.Name, command.Kind, command.IsActive, command.SortOrder, command.CanManufacture, command.CanArchiveStandardLibrary);
     }
 
-    public async Task<OrganizationDirectory> SetOrganizationMembershipsAsync(string username, IReadOnlyList<Guid> unitIds, Guid primaryUnitId, CancellationToken cancellationToken)
+    public Task<OrganizationDirectory> SetOrganizationMembershipsAsync(string username, IReadOnlyList<Guid> unitIds, Guid primaryUnitId, CancellationToken cancellationToken) =>
+        WriteMembershipsAsync(username, unitIds, primaryUnitId, null, cancellationToken);
+
+    public Task<OrganizationDirectory> SetManagedMembershipsAsync(string username, IReadOnlyList<Guid> unitIds, Guid primaryUnitId, ManagedUserEditActor actor, CancellationToken cancellationToken) =>
+        WriteMembershipsAsync(username, unitIds, primaryUnitId, actor, cancellationToken);
+
+    private async Task<OrganizationDirectory> WriteMembershipsAsync(string username, IReadOnlyList<Guid> unitIds, Guid primaryUnitId, ManagedUserEditActor? actor, CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;
         await using var connection = await OpenAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var transaction = actor is null ? await connection.BeginTransactionAsync(cancellationToken)
+            : await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        if (actor is not null)
+        {
+            var (settings, accounts) = await ReadUserAdministrationStateAsync(connection, transaction, cancellationToken);
+            var target = ManagedAccountAccess.FindTarget(accounts, username);
+            new ManagedAccountAccess(settings, accounts, actor.Username, actor.CompanyId).RequireMembershipEdit(target);
+            var valid = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+                "SELECT COUNT(*) FROM organization_unit WHERE id IN @UnitIds AND organization_id=@CompanyId AND is_active=1",
+                new { UnitIds = unitIds, target.CompanyId }, transaction, cancellationToken: cancellationToken));
+            if (valid != unitIds.Count || !unitIds.Contains(primaryUnitId))
+                throw new PdmRuleException("部门状态或所属公司已变化，请刷新后重试。");
+        }
         await connection.ExecuteAsync(new CommandDefinition("DELETE FROM organization_membership WHERE username=@Username", new { Username = username }, transaction, cancellationToken: cancellationToken));
         await connection.ExecuteAsync(new CommandDefinition(
             "INSERT INTO organization_membership(unit_id,username,is_primary,assigned_at) VALUES(@UnitId,@Username,@IsPrimary,@Now)",

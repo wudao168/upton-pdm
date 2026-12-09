@@ -3,7 +3,7 @@
 :root body .pdm-sidebar .pdm-sidebar__nav .pdm-nav-item.is-active {
   width:calc(100% - 16px) !important;
   margin-inline-end:8px !important;
-  border:0 !important;
+  border:1px solid transparent !important;
   border-radius:999px !important;
   background:var(--shell-content-bg, var(--pdm-bg, #fff)) !important;
   box-shadow:none !important;

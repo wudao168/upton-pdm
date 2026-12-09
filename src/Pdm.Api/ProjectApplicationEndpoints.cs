@@ -28,8 +28,15 @@ public static class ProjectApplicationEndpoints
             Results.Ok(await service.WithdrawAsync(id, input, Actor(context), Role(context), ct)));
         api.MapPost("/{id:guid}/return", async (Guid id, ProjectApplicationActionInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
             Results.Ok(await service.ReturnAsync(id, input, Actor(context), Role(context), ct)));
-        api.MapPost("/{id:guid}/approve", async (Guid id, ProjectApplicationApprovalInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
-            Results.Ok(await service.ApproveAsync(id, input, Actor(context), Role(context), ct)));
+        api.MapPost("/{id:guid}/approve", async (Guid id, ProjectApplicationApprovalInput input, HttpContext context, ProjectApplicationService service,
+            DingTalkConfigurationService dingTalk, CancellationToken ct) =>
+        {
+            var actor = Actor(context);
+            var role = Role(context);
+            var result = await service.ApproveAsync(id, input, actor, role, ct);
+            if (result.ProjectId is Guid projectId) await dingTalk.EnsureProjectBindingCommandAsync(projectId, ct);
+            return Results.Ok(result);
+        });
     }
     private static string Actor(HttpContext context) => context.User.Identity?.Name ?? throw new UnauthorizedAccessException("登录信息无效。");
     private static UserRole Role(HttpContext context) => Enum.Parse<UserRole>(context.User.FindFirstValue(ClaimTypes.Role) ?? throw new UnauthorizedAccessException("角色信息无效。"));

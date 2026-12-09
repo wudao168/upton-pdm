@@ -1,4 +1,6 @@
+using System.Data.Common;
 using Dapper;
+using MySqlConnector;
 using Upton.Pdm.Domain;
 using Upton.Pdm.Application;
 
@@ -160,7 +162,34 @@ public sealed partial class MySqlPdmRepository
         notifications = await NotificationRecipientPolicy.FilterAsync(this, notifications, cancellationToken);
         if (notifications.Count == 0) return;
         await using var connection = await OpenAsync(cancellationToken);
-        await connection.ExecuteAsync(new CommandDefinition(
+        await InsertUserNotificationsAsync(connection, null, notifications, cancellationToken);
+    }
+
+    public async Task<DateTimeOffset> SaveLinkedProjectTodoAsync(AuditEntry audit, IReadOnlyList<UserNotification> notifications, CancellationToken ct)
+    {
+        notifications = await NotificationRecipientPolicy.FilterAsync(this, notifications, ct);
+        await using var connection = await OpenAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        try
+        {
+            // The deterministic audit primary key serializes retries of this same submission.
+            await InsertAuditAsync(connection, transaction, AuditParameters(audit), ct);
+        }
+        catch (MySqlException error) when (error.Number == 1062)
+        {
+            var prior = await connection.QuerySingleAsync<DateTime>(new CommandDefinition(
+                "SELECT occurred_at FROM audit_entry WHERE id=@Id FOR SHARE", new { audit.Id }, transaction, cancellationToken: ct));
+            await transaction.CommitAsync(ct);
+            return AsUtc(prior);
+        }
+        if (notifications.Count > 0) await InsertUserNotificationsAsync(connection, transaction, notifications, ct);
+        await transaction.CommitAsync(ct);
+        return audit.OccurredAt;
+    }
+
+    private static Task InsertUserNotificationsAsync(DbConnection connection, DbTransaction? transaction,
+        IReadOnlyList<UserNotification> notifications, CancellationToken ct) =>
+        connection.ExecuteAsync(new CommandDefinition(
             """
             INSERT IGNORE INTO user_notification(
                 id,recipient_username,category,title,content,project_id,release_package_id,source_key,created_at,read_at,due_date,is_sender_receipt,resolved_at)
@@ -183,8 +212,7 @@ public sealed partial class MySqlPdmRepository
                 item.IsSenderReceipt,
                 DueDate = item.DueDate?.ToDateTime(TimeOnly.MinValue)
             }),
-            cancellationToken: cancellationToken));
-    }
+            transaction, cancellationToken: ct));
 
     public async Task MarkUserNotificationReadAsync(Guid notificationId, string recipient, DateTimeOffset readAt, CancellationToken cancellationToken)
     {

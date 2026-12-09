@@ -2,6 +2,7 @@
 param()
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 $localRoot = Join-Path $projectRoot '.local'
 $ports = 3306, 3308, 5080, 5173, 5174, 8080
 $listeners = netstat -ano -p TCP | Select-String -Pattern ($ports.ForEach({ ':' + $_ + '\s' })) | Where-Object { $_.Line -match 'LISTENING' } | ForEach-Object { $_.Line.Trim() }
@@ -12,8 +13,8 @@ try {
 catch {
 }
 
-$mysqlService = Get-Service -Name 'UptonPdmMySQL' -ErrorAction SilentlyContinue
-$apiService = Get-Service -Name 'UptonPdmApi' -ErrorAction SilentlyContinue
+$mysqlService = Find-UplmService MySQL
+$apiService = Find-UplmService Api
 
 [ordered]@{
     mysqlService = if ($null -eq $mysqlService) { 'NotInstalled' } else { $mysqlService.Status.ToString() }

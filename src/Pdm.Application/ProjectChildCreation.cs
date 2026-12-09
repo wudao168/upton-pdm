@@ -75,7 +75,8 @@ public static class ProjectChildCreation
             PrimaryProjectManager = parent.PrimaryProjectManager,
             CollaborativeProjectManagers = parent.CollaborativeProjectManagers,
             DesignLead = parent.DesignLead,
-            DesignLeads = parent.DesignLeads
+            DesignLeads = parent.DesignLeads,
+            DirectStaffing = DirectProjectStaffing.Empty,
         };
     }
 }

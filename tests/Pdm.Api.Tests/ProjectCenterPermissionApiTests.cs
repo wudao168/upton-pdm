@@ -49,6 +49,51 @@ public sealed class ProjectCenterPermissionApiTests
             Assert.Equal(item.GetRawText(), detail);
         }
     }
+
+    [Fact]
+    public async Task ShortTermGoalChecksReadWriteAndManagerScopeOnTheActualProject()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var companies = (await repository.GetOrganizationDirectoryAsync(default)).Organizations;
+        var company = companies[0].Id;
+        var customer = (await repository.ListCustomersAsync(true, default))[0].Id;
+        const string actor = "engineer";
+        Task<Project> Create(Guid org, string name) => repository.CreateNumberedProjectAsync(new(org, "P", 0, customer, name, null,
+            new DateOnly(2026, 12, 29), 1, "admin", "C:/test/vault", "C:/test/release"), default);
+        var own = await Create(company, "目标权限本人项目");
+        var other = await Create(company, "目标权限同公司其他项目");
+        var foreign = await Create(companies.First(item => item.Id != company).Id, "目标权限跨公司项目");
+        await repository.SetMainProjectStaffingAsync(own.Id, new(actor, [], []), "admin", default);
+        await repository.SetUserCompanyScopeAsync(actor, company, false, [company], "admin", default);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token(actor, nameof(UserRole.Engineer)));
+        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        string Url(Guid id) => $"/api/projects/{id}/short-term-goal";
+        var input = new { content = "确定装配验收状态", dueDate = "2026-12-22", expectedRowVersion = 0 };
+        string[] readOnly = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("overview"),
+            ProjectCenterPermissions.Write, AuthorizationActions.BusinessNotifications];
+        await repository.SetRolePermissionsAsync("Engineer", readOnly, default);
+        (await client.GetAsync(Url(own.Id))).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(Url(own.Id), input)).StatusCode);
+
+        var previous = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(previous with
+        {
+            Templates = previous.Templates.Select(template => template.RoleCode == "Engineer"
+                ? template with { Grants = [.. template.Grants, new("project.record.manage", ["MainManager"])] }
+                : template).ToArray()
+        }, previous.Revision, default);
+        (await client.PutAsJsonAsync(Url(own.Id), input)).EnsureSuccessStatusCode();
+        (await client.GetAsync(Url(other.Id))).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(Url(other.Id), input)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Url(foreign.Id))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(Url(foreign.Id), input)).StatusCode);
+
+        await repository.SetRolePermissionsAsync("Engineer", readOnly, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(Url(own.Id), input)).StatusCode);
+        (await client.GetAsync(Url(own.Id))).EnsureSuccessStatusCode();
+    }
     [Theory]
     [InlineData("AssemblySupervisor")]
     [InlineData("AssemblyFitter")]
@@ -74,7 +119,7 @@ public sealed class ProjectCenterPermissionApiTests
             var response = await client.GetAsync($"/api/projects/{project.Id}/{suffix}");
             Assert.True(response.IsSuccessStatusCode, suffix + ": " + await response.Content.ReadAsStringAsync());
         }
-        foreach (var suffix in new[] { "contact-information", "nameplate", "files", "budget", "audit", "overview-records", "boms/Standard/export", "export-metadata" })
+        foreach (var suffix in new[] { "contact-information", "nameplate", "files", "folders", "budget", "audit", "overview-records", "boms/Standard/export", "export-metadata" })
             Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{project.Id}/{suffix}")).StatusCode);
         foreach (var suffix in new[] { "opl", "manager-notes", "todos", "plan/submit", "procurement-tracking/refresh", "release-preview-items/archive" })
             Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"/api/projects/{project.Id}/{suffix}", new { })).StatusCode);
@@ -87,6 +132,147 @@ public sealed class ProjectCenterPermissionApiTests
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/quality-inspections/{Guid.NewGuid()}/download")).StatusCode);
         // 在线预览走真实业务读取：不存在的文件返回404，而非被下载权限误拦截。
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/quality-inspections/{Guid.NewGuid()}/download?preview=true")).StatusCode);
+    }
+
+    [Fact]
+    public async Task ContactEditCapabilityTracksProjectWriteScopeAndRevocation()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var company = Guid.Parse("70000000-0000-0000-0000-000000000001");
+        var root = await repository.CreateNumberedProjectAsync(new(company, "P", 2, Guid.Parse("c0046500-0000-0000-0000-000000000001"),
+            "客户信息权限验证", null, new(2026, 12, 3), 1, "admin", "D:/test", "D:/release"), default);
+        var child = await repository.CreateSubprojectAsync(new(root.Id, "子项目", null, 1), default);
+        const string actor = "contact-permission-test";
+        await repository.CreateUserAsync(new(Guid.NewGuid(), actor, "客户信息权限测试", "unused", UserRole.Engineer, true, CompanyId: company), default);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token(actor, nameof(UserRole.Engineer)));
+
+        var scope = new[] { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectContactEdit, ProjectCenterPermissions.Tab("information") };
+        await repository.SetRolePermissionsAsync("Engineer", scope, default);
+        string Url(Guid id) => $"/api/projects/{id}/contact-information";
+        var readOnly = await client.GetFromJsonAsync<ProjectContactInformationView>(Url(root.Id));
+        Assert.False(readOnly!.CanEdit);
+        var change = new SaveProjectContactInformationCommand("联系人", "", "", "", "", readOnly.Information.RowVersion);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(Url(root.Id), change)).StatusCode);
+
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", ProjectCenterPermissions.Write);
+        Assert.True((await client.GetFromJsonAsync<ProjectContactInformationView>(Url(root.Id)))!.CanEdit);
+        var updated = await client.PutAsJsonAsync(Url(root.Id), change);
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        Assert.Equal("联系人", (await updated.Content.ReadFromJsonAsync<ProjectContactInformationView>())!.Information.CustomerContact);
+
+        var otherCompany = (await repository.GetOrganizationDirectoryAsync(default)).Organizations.First(item => item.Id != company).Id;
+        var foreign = await repository.CreateNumberedProjectAsync(new(otherCompany, "P", 2, Guid.Parse("c0046500-0000-0000-0000-000000000001"),
+            "其他公司客户信息", null, new(2026, 12, 3), 1, "admin", "D:/test", "D:/release"), default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Url(foreign.Id))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(Url(foreign.Id), change)).StatusCode);
+
+        await repository.SetChildProjectManagerAsync(child.Id, actor, "admin", default);
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(template => template.RoleCode == "Engineer"
+                ? template with { Grants = template.Grants.Select(grant => grant.Permission == ProjectCenterPermissions.Write
+                    ? grant with { Scopes = ["ChildManager"] } : grant).ToArray() }
+                : template).ToArray()
+        }, settings.Revision, default);
+        Assert.False((await client.GetFromJsonAsync<ProjectContactInformationView>(Url(root.Id)))!.CanEdit);
+        var childView = await client.GetFromJsonAsync<ProjectContactInformationView>(Url(child.Id));
+        Assert.Equal(root.Id, childView!.Information.ProjectId);
+        Assert.False(childView.CanEdit);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(Url(child.Id), change with
+        {
+            CustomerContact = "范围外修改", ExpectedRowVersion = childView.Information.RowVersion
+        })).StatusCode);
+        Assert.Equal("联系人", (await client.GetFromJsonAsync<ProjectContactInformationView>(Url(root.Id)))!.Information.CustomerContact);
+    }
+
+    [Fact]
+    public async Task ReadOnlyBudgetDoesNotAdvertiseEditsRequiringProjectWrite()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var company = Guid.Parse("70000000-0000-0000-0000-000000000001");
+        var project = await repository.CreateNumberedProjectAsync(new(company, "P", 2, Guid.Parse("c0046500-0000-0000-0000-000000000001"),
+            "预算权限验证", null, new(2026, 12, 3), 1, "admin", "D:/test", "D:/release"), default);
+        const string actor = "budget-readonly-test";
+        await ApiTestAuthorization.CreateUserAsync(repository, new(Guid.NewGuid(), actor, "预算权限测试", "unused", UserRole.Engineer, true, CompanyId: project.OrganizationId), default);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token(actor, nameof(UserRole.Engineer)));
+        var permissions = new[] { ProjectCenterPermissions.Tab("budget"), PermissionCodes.ProjectBudgetView, PermissionCodes.ProjectBudgetEdit,
+            PermissionCodes.ProjectBudgetActualEdit, PermissionCodes.ProjectBudgetSettlementEdit, PermissionCodes.ProjectBudgetBonusRateEdit,
+            PermissionCodes.ProjectMaterialBudgetAmountEdit, PermissionCodes.ProjectLaborBudgetAmountEdit,
+            AuthorizationActions.FinancialBudgetRead, AuthorizationActions.FinancialActualRead, AuthorizationActions.FinancialBudgetMaintain,
+            AuthorizationActions.LaborRatesManage };
+        await repository.SetRolePermissionsAsync("Engineer", [], default);
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", permissions);
+        await Revoke(ProjectCenterPermissions.Write);
+
+        var url = $"/api/projects/{project.Id}/budget";
+        var response = await client.GetAsync(url);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var view = (await response.Content.ReadFromJsonAsync<ProjectBudgetView>())!;
+        Assert.False(view.CanEdit);
+        Assert.False(view.CanEditBudget);
+        Assert.False(view.CanEditActual);
+        Assert.False(view.CanEditSettlement);
+        Assert.False(view.CanEditBonus);
+        Assert.False(view.CanAddNote);
+        Assert.True(view.CanViewSettlement);
+        Assert.Equal(.005m, view.BonusRate);
+        var settlement = new SaveProjectSettlementCommand([new("设备金额", "台", 1, 100)], view.RowVersion);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(url + "/settlement", settlement)).StatusCode);
+        var note = new AddProjectBudgetNoteCommand("Assessment", "预算评估补充", view.RowVersion);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(url + "/notes", note)).StatusCode);
+        var assessment = (await client.GetFromJsonAsync<BudgetAssessmentDirectory>(url + "/assessments"))!;
+        Assert.False(assessment.CanEditLaborRates);
+        Assert.False(Assert.Single(assessment.Sheets).CanAddNote);
+        var rates = new SaveAssessmentLaborRatesCommand(new Dictionary<string, decimal?> { ["MechanicalDesign"] = 100 }, assessment.RatesRowVersion);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(url + "/assessments/labor-rates", rates)).StatusCode);
+
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", ProjectCenterPermissions.Write);
+        view = (await client.GetFromJsonAsync<ProjectBudgetView>(url))!;
+        Assert.True(view.CanEditBudget);
+        Assert.True(view.CanEditActual);
+        Assert.True(view.CanEditSettlement);
+        Assert.True(view.CanEditBonus);
+        Assert.True(view.CanAddNote);
+        var settled = await client.PutAsJsonAsync(url + "/settlement", settlement);
+        Assert.Equal(HttpStatusCode.OK, settled.StatusCode);
+        view = (await settled.Content.ReadFromJsonAsync<ProjectBudgetView>())!;
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(url + "/notes", note with { ExpectedRowVersion = view.RowVersion })).StatusCode);
+        assessment = (await client.GetFromJsonAsync<BudgetAssessmentDirectory>(url + "/assessments"))!;
+        Assert.True(assessment.CanEditLaborRates);
+        Assert.True(Assert.Single(assessment.Sheets).CanAddNote);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(url + "/assessments/labor-rates", rates)).StatusCode);
+
+        await Revoke(PermissionCodes.ProjectBudgetExecutionEdit);
+        view = (await client.GetFromJsonAsync<ProjectBudgetView>(url))!;
+        Assert.False(view.CanEditBudget);
+        Assert.False(view.CanEditMaterialBudgetAmount);
+        Assert.False(view.CanEditLaborBudgetAmount);
+        Assert.True(view.CanEditActual);
+        Assert.True((await client.GetFromJsonAsync<BudgetAssessmentDirectory>(url + "/assessments"))!.CanEditLaborRates);
+        var updatedBudget = new SaveProjectBudgetCommand(view.Rows.Select(row => row.Input.Category == "Standard"
+            ? row.Input with { BudgetAmount = 200m } : row.Input).ToArray(), view.RowVersion);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(url, updatedBudget)).StatusCode);
+        Assert.Equal(view.RowVersion, (await client.GetFromJsonAsync<ProjectBudgetView>(url))!.RowVersion);
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", PermissionCodes.ProjectBudgetExecutionEdit);
+        using var updated = await client.PutAsJsonAsync(url, updatedBudget);
+        Assert.True(updated.IsSuccessStatusCode, await updated.Content.ReadAsStringAsync());
+        Assert.Equal(200m, (await updated.Content.ReadFromJsonAsync<ProjectBudgetView>())!.Rows.Single(row => row.Input.Category == "Standard").Input.BudgetAmount);
+
+        async Task Revoke(string code)
+        {
+            var settings = await repository.GetAuthorizationSettingsAsync(default);
+            await repository.SaveAuthorizationSettingsAsync(settings with
+            {
+                Templates = settings.Templates.Select(role => role.RoleCode == nameof(UserRole.Engineer)
+                    ? role with { Grants = role.Grants.Where(grant => grant.Permission != code).ToArray() }
+                    : role).ToArray()
+            }, settings.Revision, default);
+        }
     }
 
     [Fact]

@@ -255,7 +255,7 @@ public sealed partial class PdmWorkflowService(
     }
 
     public async Task<PdmSystemSettings> UpdateSystemSettingsAsync(PdmSystemSettings input, string actor, UserRole role, CancellationToken cancellationToken,
-        bool preservePreviewConversion = false)
+        bool preservePreviewConversion = false, IReadOnlyList<string>? releaseAssessmentReasonTypes = null)
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, cancellationToken);
         var current = await repository.GetSystemSettingsAsync(cancellationToken);
@@ -278,6 +278,7 @@ public sealed partial class PdmWorkflowService(
         if (string.Equals(materialAttachmentRoot, vaultRoot, StringComparison.OrdinalIgnoreCase)
             || string.Equals(materialAttachmentRoot, releaseRoot, StringComparison.OrdinalIgnoreCase))
             throw new PdmRuleException("料品资料目录必须与图档库、生产发包目录分开配置。");
+        var releaseReasonTypes = NormalizeReleaseChangeReasonTypes(input.ReleaseChangeReasonTypes);
         var settingsInput = BomPropertyMappingCatalog.Apply(input with
         {
             VaultRoot = vaultRoot,
@@ -286,8 +287,9 @@ public sealed partial class PdmWorkflowService(
             ValidationRules = NormalizeBomValidationRules(input.ValidationRules),
             ApprovalWorkflows = NormalizeApprovalWorkflows(input.ApprovalWorkflows, current.ApprovalWorkflows),
             MaterialCodeApproval = NormalizeMaterialCodeApproval(input.MaterialCodeApproval),
-            ReleaseChangeReasonTypes = NormalizeReleaseChangeReasonTypes(input.ReleaseChangeReasonTypes),
-            ReleaseChangeReasonLabels = NormalizeReleaseChangeReasonLabels(input.ReleaseChangeReasonLabels, NormalizeReleaseChangeReasonTypes(input.ReleaseChangeReasonTypes)),
+            ReleaseChangeReasonTypes = releaseReasonTypes,
+            ReleaseChangeReasonLabels = NormalizeReleaseChangeReasonLabels(input.ReleaseChangeReasonLabels, releaseReasonTypes),
+            ReleaseAssessmentReasonTypes = NormalizeReleaseAssessmentReasons(releaseAssessmentReasonTypes, current.ReleaseAssessmentReasonTypes, releaseReasonTypes),
             FormalSupplementPolicies = NormalizeFormalSupplementPolicies(input.FormalSupplementPolicies),
             PdfTitleBlockFill = new() { EnabledFields = pdfFields, DrawingLabels = pdfLabels },
             DrawingQrPolicy = DrawingQrPolicy.Default,
@@ -304,6 +306,9 @@ public sealed partial class PdmWorkflowService(
         await AuditAsync(actor, "system.approval-workflows.update", nameof(PdmSystemSettings), "approval-workflows", $"标准件模板v{settings.ApprovalWorkflows.Standard!.Version}；非标件模板v{settings.ApprovalWorkflows.NonStandard!.Version}；电气模板v{settings.ApprovalWorkflows.Electrical.Version}；验证计划模板v{settings.ApprovalWorkflows.ValidationPlan?.Version ?? 1}；紧急代批角色{settings.ApprovalWorkflows.EmergencySubstituteRoleCode}", cancellationToken);
         await AuditAsync(actor, "system.material-code-approval.update", nameof(PdmSystemSettings), "material-code-approval", string.Join('、', settings.MaterialCodeApproval.ApproverRoleCodes), cancellationToken);
         await AuditAsync(actor, "system.release-change-reasons.update", nameof(PdmSystemSettings), "release-change-reasons", string.Join('、', settings.ReleaseChangeReasonTypes), cancellationToken);
+        if (!settings.ReleaseAssessmentReasonTypes.ToHashSet(StringComparer.Ordinal).SetEquals(current.ReleaseAssessmentReasonTypes))
+            await AuditAsync(actor, "system.release-assessment-reasons.update", nameof(PdmSystemSettings), "release-assessment-reasons",
+                settings.ReleaseAssessmentReasonTypes.Count == 0 ? "已取消所有考核原因" : "加入考核：" + string.Join('、', settings.ReleaseAssessmentReasonTypes), cancellationToken);
         await AuditAsync(actor, "system.formal-supplement-policies.update", nameof(PdmSystemSettings), "formal-supplement-policies", $"标准件：{FormalSupplementPolicySummary(settings.FormalSupplementPolicies.Standard)}；电气：{FormalSupplementPolicySummary(settings.FormalSupplementPolicies.Electrical)}", cancellationToken);
         if (pdfSettingsChanged)
             await AuditAsync(actor, "system.pdf-title-block.update", nameof(PdmSystemSettings), "pdf-title-block",
@@ -365,7 +370,7 @@ public sealed partial class PdmWorkflowService(
     {
         if (input is null) return PdmSystemSettings.DefaultReleaseChangeReasonTypes;
         if (input.Count > 100) throw new PdmRuleException("具体原因最多100项。");
-        var categories = new[] { "物料问题", "图纸问题", "设计问题", "客户原因" };
+        var categories = new[] { "物料问题", "图纸问题", "设计问题", "客户原因", "其他" };
         var values = input.Select(value => value.Trim()).Distinct(StringComparer.Ordinal).ToArray();
         if (values.Any(value => !PdmSystemSettings.DefaultReleaseChangeReasonTypes.Contains(value)
             && !categories.Any(category => value.StartsWith(category + " / custom-", StringComparison.Ordinal) && value.Length <= 150)))
@@ -417,9 +422,15 @@ public sealed partial class PdmWorkflowService(
 
     private sealed record NormalizedReleaseDescription(string Text, IReadOnlyList<ReleaseChangeReasonSelection> Selections);
 
+    private static void RequireSeparatePlannedOutsideReason(IReadOnlyList<ReleaseChangeReasonSelection> selections)
+    {
+        if (selections.Count > 1 && selections.Any(PlannedOutsideReleaseProjection.IsPlannedOutsideReason))
+            throw new PdmRuleException("每个计划外发布包只能选择一个计划外原因。请按原因分别选择物料并分批发布。");
+    }
+
     private static string ReleaseChangeReasonDisplay(ReleaseChangeReasonSelection selection) =>
         selection.CategoryCode == "FormalSupplement" ? "正式补充"
-        : selection.CategoryCode == "Other" ? $"其他 / {selection.Detail}"
+        : selection.CategoryCode == "Other" && selection.ReasonCode == "Other" ? $"其他 / {selection.Detail}"
         : $"{selection.Category} / {selection.Reason}";
 
     private static NormalizedReleaseDescription NormalizeScopedReleaseDescription(string? input, ReleaseScope scope, IReadOnlyList<string> configuredReasonTypes, IReadOnlyDictionary<string, string>? labels = null)
@@ -436,6 +447,13 @@ public sealed partial class PdmWorkflowService(
             {
                 if (string.Equals(reason, "其他", StringComparison.OrdinalIgnoreCase))
                     throw new PdmRuleException("选择“其他”时必须填写具体原因。");
+                if (reason.StartsWith("其他 / custom-", StringComparison.Ordinal))
+                {
+                    if (!configuredReasonTypes.Contains(reason)) throw new PdmRuleException("该变更原因已移除，请刷新后重新选择。");
+                    normalized.Add(new ReleaseChangeReasonSelection("Other", reason[5..], "其他",
+                        labels?.GetValueOrDefault(reason) ?? PdmSystemSettings.OtherReleaseReasonDefaults.GetValueOrDefault(reason) ?? reason[5..]));
+                    continue;
+                }
                 if (reason.StartsWith("其他 / ", StringComparison.OrdinalIgnoreCase))
                 {
                     if (!configuredReasonTypes.Contains("其他")) throw new PdmRuleException("该变更原因已移除，请刷新后重新选择。");
@@ -470,6 +488,7 @@ public sealed partial class PdmWorkflowService(
             normalized = normalized
                 .DistinctBy(item => $"{item.CategoryCode}|{item.ReasonCode}|{item.Detail}", StringComparer.OrdinalIgnoreCase)
                 .ToList();
+            RequireSeparatePlannedOutsideReason(normalized);
             var text = string.Join('；', normalized.Select(ReleaseChangeReasonDisplay));
             if (text.Length > 1000) throw new PdmRuleException("变更原因合计不能超过1000个字符。");
             return new NormalizedReleaseDescription(text, normalized);
@@ -743,8 +762,9 @@ public sealed partial class PdmWorkflowService(
         var initialTokenVersion = ((BitConverter.ToInt64(userId.ToByteArray()) & long.MaxValue) >> 1) | 1L;
         var user = new UserAccount(userId, username, displayName, command.PasswordHash, targetRole.BaseRole, command.IsActive,
             TokenVersion: initialTokenVersion, RoleCode: targetRole.Role, CompanyId: companyId, CrossCompanyView: crossCompanyView, RoleCodes: roleCodes);
-        await repository.CreateUserAsync(user, cancellationToken);
-        await repository.SetUserCompanyScopeAsync(username, companyId, crossCompanyView, accessibleCompanyIds, actor, cancellationToken);
+        var managedActor = new ManagedUserEditActor(actor, UserAccountAdministration.ManagedCompanyId)
+            { Scope = new(companyId, crossCompanyView, accessibleCompanyIds) };
+        await repository.CreateManagedAccountAsync(user, managedActor, cancellationToken);
         await AuditAsync(actor, "user.create", nameof(UserAccount), username, $"{displayName} · {string.Join('、', targetRoles.Select(role => role.Name))} · {(command.IsActive ? "启用" : "停用")}", cancellationToken);
         return await repository.FindUserAsync(username, cancellationToken) ?? user;
     }
@@ -763,14 +783,21 @@ public sealed partial class PdmWorkflowService(
             throw new PdmRuleException("不能停用当前登录账号或修改其系统角色。");
         var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
         var companyId = ResolveManagedCompany(command.CompanyId == Guid.Empty ? current.CompanyId ?? Guid.Empty : command.CompanyId, directory);
-        var accessibleCompanyIds = NormalizeAccessibleCompanies(command.AccessibleCompanyIds, companyId, directory);
-        if ((command.CrossCompanyView || accessibleCompanyIds.Length > 0) && TenantContext.Current?.IsPlatformAdministrator != true)
-            throw new UnauthorizedAccessException("只有平台管理员可以配置跨公司权限。");
-        var crossCompanyView = command.CrossCompanyView && accessibleCompanyIds.Length > 0;
+        ManagedAccountCompanyScope? scope = null;
+        if (TenantContext.Current?.IsPlatformAdministrator == true)
+        {
+            var accessibleCompanyIds = NormalizeAccessibleCompanies(command.AccessibleCompanyIds, companyId, directory);
+            scope = new(companyId, command.CrossCompanyView && accessibleCompanyIds.Length > 0, accessibleCompanyIds);
+        }
+        else if (command.CrossCompanyView || command.AccessibleCompanyIds?.Any(id => id != companyId) == true)
+        {
+            var existing = await repository.GetUserCompanyScopeAsync(username, cancellationToken);
+            if (existing is null || existing.CrossCompanyView != command.CrossCompanyView
+                || !existing.AccessibleCompanyIds.Where(id => id != companyId).ToHashSet().SetEquals((command.AccessibleCompanyIds ?? []).Where(id => id != companyId)))
+                throw new UnauthorizedAccessException("当前账号无权更改用户的跨公司授权。");
+        }
         var saved = await repository.UpdateUserAsync(username, displayName, targetRole.BaseRole, targetRole.Role, roleCodes,
-            command.IsActive, cancellationToken, new ManagedUserEditActor(actor, UserAccountAdministration.ManagedCompanyId));
-        await repository.SetUserCompanyScopeAsync(username, companyId, crossCompanyView, accessibleCompanyIds, actor, cancellationToken);
-        saved = await repository.FindUserAsync(username, cancellationToken) ?? saved;
+            command.IsActive, cancellationToken, new ManagedUserEditActor(actor, UserAccountAdministration.ManagedCompanyId) { Scope = scope });
         await AuditAsync(actor, "user.update", nameof(UserAccount), username, $"{displayName} · {string.Join('、', targetRoles.Select(role => role.Name))} · {(command.IsActive ? "启用" : "停用")}", cancellationToken);
         return saved;
     }
@@ -780,7 +807,8 @@ public sealed partial class PdmWorkflowService(
         await RequirePermissionAsync(actor, actorRole, PermissionCodes.OrganizationSettingsManage, cancellationToken);
         username = NormalizeUsername(username);
         if (string.Equals(actor, username, StringComparison.OrdinalIgnoreCase)) throw new PdmRuleException("请在个人设置中修改当前账号密码。");
-        var saved = await repository.UpdateUserPasswordAsync(username, passwordHash, cancellationToken);
+        var saved = await repository.ResetManagedPasswordAsync(username, passwordHash,
+            new(actor, UserAccountAdministration.ManagedCompanyId), cancellationToken);
         await AuditAsync(actor, "user.password.reset", nameof(UserAccount), username, "管理员重置为初始密码", cancellationToken);
         return saved;
     }
@@ -867,7 +895,8 @@ public sealed partial class PdmWorkflowService(
         var user = await repository.FindUserAsync(username, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
         if (user.CompanyId is Guid companyId && companyId != units[0].OrganizationId) throw new PdmRuleException("组织关系必须属于用户的主公司。");
         if (TenantContext.Current?.IsPlatformAdministrator != true) RequirePrimaryCompany(units[0].OrganizationId);
-        var saved = await repository.SetOrganizationMembershipsAsync(username, distinctUnitIds, primaryUnitId, cancellationToken);
+        var saved = await repository.SetManagedMembershipsAsync(username, distinctUnitIds, primaryUnitId,
+            new(actor, UserAccountAdministration.ManagedCompanyId), cancellationToken);
         await AuditAsync(actor, "organization.memberships.update", nameof(OrganizationMembership), username, $"主组织：{primaryUnitId}；共{distinctUnitIds.Length}个组织", cancellationToken);
         return saved;
     }
@@ -999,10 +1028,12 @@ public sealed partial class PdmWorkflowService(
             throw new UnauthorizedAccessException("当前账号没有变更本人项目经理分配的权限。");
         var designLeads = NormalizeUsers(command.DesignLeads);
         var collaborators = NormalizeUsers(command.CollaborativeProjectManagers).Where(username => !string.Equals(username, primary, StringComparison.OrdinalIgnoreCase)).ToArray();
-        var candidates = new[] { primary }.Concat(designLeads).Concat(collaborators).ToArray();
         if (string.IsNullOrWhiteSpace(primary)
-            || candidates.Any(username => !IsActiveMemberOfDivision(directory, username, project.ExecutionUnitId.Value)))
-            throw new PdmRuleException("项目经理、协同项目经理和主设计必须是执行事业部内的启用账号。");
+            || !IsActiveMemberOfDivision(directory, primary, project.ExecutionUnitId.Value)
+            || collaborators.Any(username => !IsActiveMemberOfDivision(directory, username, project.ExecutionUnitId.Value)))
+            throw new PdmRuleException("项目经理和协同项目经理必须是执行事业部内的启用账号。");
+        if (designLeads.Any(username => !IsActiveAccountInCompany(directory, username, project.OrganizationId)))
+            throw new PdmRuleException("主设计必须是项目所属公司内的启用账号。");
         var saved = await repository.SetMainProjectStaffingAsync(projectId, new(primary, collaborators, designLeads), actor, cancellationToken);
         await AuditAsync(actor, "project.staffing.update", nameof(Project), project.Id.ToString(), $"项目经理：{primary}；主设计：{string.Join('、', designLeads)}；协同：{string.Join('、', collaborators)}", cancellationToken);
         await ProjectActivityFeed.StaffingAsync(repository, project, saved, actor, timeProvider.GetUtcNow(), cancellationToken);
@@ -1020,19 +1051,9 @@ public sealed partial class PdmWorkflowService(
             : await repository.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, cancellationToken) ?? throw new PdmNotFoundException("主项目不存在。");
         if (root.ExecutionUnitId is null) throw new PdmRuleException("请先为主项目分配执行事业部。");
         var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
-        var managesExecutionUnit = directory.Managers.Any(item => item.UnitId == root.ExecutionUnitId
-            && (string.Equals(item.PrimaryManager, actor, StringComparison.OrdinalIgnoreCase) || item.CollaborativeManagers.Contains(actor, StringComparer.OrdinalIgnoreCase)));
-        var user = directory.Users.FirstOrDefault(item => string.Equals(item.Username, actor, StringComparison.OrdinalIgnoreCase));
-        var isMechanicalSupervisor = user is not null
-            && user.EffectiveRoleCodes.Contains("MechanicalManager", StringComparer.OrdinalIgnoreCase)
-            && IsActiveMemberOfDivision(directory, actor, root.ExecutionUnitId.Value);
-        var isCurrentProjectManager = string.Equals(project.PrimaryProjectManager, actor, StringComparison.OrdinalIgnoreCase);
-        var isMainDesigner = project.DesignLeads.Contains(actor, StringComparer.OrdinalIgnoreCase)
-            || string.Equals(project.DesignLead, actor, StringComparison.OrdinalIgnoreCase);
-
         var normalized = NormalizeUsers(designers);
-        if (root.OrganizationId is null || normalized.Any(username => !IsActiveTechnicalMemberOfOrganization(directory, username, root.OrganizationId.Value)))
-            throw new PdmRuleException("工程师必须是项目公司内启用的机械、电气、硬件、标准化等技术岗位人员。");
+        if (root.OrganizationId is null || normalized.Any(username => !IsActiveAccountInCompany(directory, username, root.OrganizationId)))
+            throw new PdmRuleException("设计人员必须是项目所属公司内的启用账号。");
         var saved = await repository.SetChildProjectDesignersAsync(projectId, normalized, actor, cancellationToken);
         await AuditAsync(actor, "project.designers.update", nameof(Project), project.Id.ToString(), $"{project.Code} · {(normalized.Length == 0 ? "清空" : string.Join('、', normalized))}", cancellationToken);
         await ProjectActivityFeed.StaffingAsync(repository, project, saved, actor, timeProvider.GetUtcNow(), cancellationToken);
@@ -1600,6 +1621,15 @@ public sealed partial class PdmWorkflowService(
             }
         }
         return result;
+    }
+
+    public async Task AbandonPreparedArchiveAsync(Guid batchId, Guid projectId, string actor, UserRole role, Guid sessionId, CancellationToken cancellationToken)
+    {
+        if (batchId == Guid.Empty || projectId == Guid.Empty || sessionId == Guid.Empty)
+            throw new PdmRuleException("原存档批次的项目或编辑会话无效。");
+        await RequirePermissionAsync(actor, role, PermissionCodes.DocumentEdit, cancellationToken);
+        await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, "document.archive", cancellationToken);
+        await repository.AbandonPreparedArchiveAsync(batchId, projectId, actor, sessionId, cancellationToken);
     }
 
     public async Task<ArchiveBatchReceipt> CheckInBatchAsync(Guid batchId, string requestHash, string actor, UserRole role, Guid sessionId,
@@ -2788,15 +2818,12 @@ public sealed partial class PdmWorkflowService(
 
         var standard = await ReadCurrentBomAsync(projectId, BomKind.Standard, cancellationToken);
         var nonStandard = await repository.GetBomAsync(projectId, BomKind.NonStandard, cancellationToken);
-        var unclassified = await repository.GetBomAsync(projectId, BomKind.Unclassified, cancellationToken);
         var legacyMechanical = await repository.GetBomAsync(projectId, BomKind.Mechanical, cancellationToken);
         var mechanical = standard.Concat(nonStandard).Concat(legacyMechanical).Where(IsPublishableBomItem).ToArray();
         var electrical = await ReadCurrentBomAsync(projectId, BomKind.Electrical, cancellationToken);
         var validationRules = (await repository.GetSystemSettingsAsync(cancellationToken)).ValidationRules;
         var legacyMode = legacyMechanical.Count > 0 && standard.Count == 0 && nonStandard.Count == 0;
         if (!legacyMode) await EnsureStandardMaterialMasterReadyAsync(standard, cancellationToken);
-        if (unclassified.Any(item => !item.IsManuallyExcluded))
-            throw new PdmRuleException("源数据中仍有待分类或待确认物料，请处理完成后再创建发布包。");
         if ((!legacyMode && !BomReady(BomKind.Standard, standard, validationRules))
             || (!legacyMode && !BomReady(BomKind.NonStandard, nonStandard, validationRules))
             || !BomReady(BomKind.Electrical, electrical, validationRules))
@@ -2941,12 +2968,6 @@ public sealed partial class PdmWorkflowService(
             cancellationToken, rootDocumentId: rootDocumentId, hasConfirmedRemovals: confirmedRemovedBomItemIds?.Count > 0);
         if (!BomReady(targetKind, targetItems, settings.ValidationRules))
             throw new PdmRuleException($"{BomName(targetKind)}仍有资料不完整的物料，不能创建发布包。{MissingBomSummary(targetKind, targetItems, settings.ValidationRules)}");
-        if (targetKind == BomKind.NonStandard && !IsDrawingBomRelease(scope))
-        {
-            var unresolved = await repository.GetBomAsync(projectId, BomKind.Unclassified, cancellationToken);
-            if (unresolved.Any(item => !item.IsManuallyExcluded && InRoot(item)))
-                throw new PdmRuleException("源数据中仍有待分类或待确认物料，请处理完成后再创建机械发布包。");
-        }
 
         BomVersion? standardVersion = null;
         BomVersion? nonStandardVersion = null;
@@ -3518,9 +3539,6 @@ public sealed partial class PdmWorkflowService(
                 Weight = NullIfWhiteSpace(input.Weight),
                 IsWearPart = input.IsWearPart,
                 ImpactStage = impactStage,
-                InventoryReplacementMaterialCode = kind is BomKind.Standard or BomKind.Electrical
-                    && string.Equals(input.DrawingNumber?.Trim(), NullIfWhiteSpace(input.InventoryReplacementMaterialCode) ?? previous?.InventoryReplacementMaterialCode, StringComparison.OrdinalIgnoreCase)
-                        ? NullIfWhiteSpace(input.DrawingNumber) : null,
                 SourceDocumentId = previous?.SourceDocumentId ?? input.SourceDocumentId,
                 SourceConfiguration = previous?.SourceConfiguration ?? NullIfWhiteSpace(input.SourceConfiguration),
                 SourceInstancePath = previous?.SourceInstancePath ?? NullIfWhiteSpace(input.SourceInstancePath),
@@ -3557,7 +3575,8 @@ public sealed partial class PdmWorkflowService(
                 ReconciliationUpdatedAt = previous?.ReconciliationUpdatedAt ?? (previous is null ? timeProvider.GetUtcNow() : null),
                 PropertyWritebackStatus = previous?.PropertyWritebackStatus
             };
-            return candidate with { IsComplete = HasRequiredBomValues(candidate, kind, validationRules) };
+            var replaced = WithInventoryReplacement(candidate, input, previous, existingById);
+            return replaced with { IsComplete = HasRequiredBomValues(replaced, kind, validationRules) };
         }).ToArray();
 
         var savedIds = items.Select(item => item.Id).ToHashSet();
@@ -5275,6 +5294,7 @@ public sealed partial class PdmWorkflowService(
         var normalizedDescription = package.ChangeReasonSelections.Count > 0
             ? new NormalizedReleaseDescription(package.ChangeReason ?? string.Empty, package.ChangeReasonSelections)
             : NormalizeScopedReleaseDescription(package.ChangeReason ?? "兼容既有发布流程创建的设变", package.Scope, settings.ReleaseChangeReasonTypes, settings.ReleaseChangeReasonLabels);
+        if (IsSupplementScope(package.Scope)) RequireSeparatePlannedOutsideReason(normalizedDescription.Selections);
         var changeReason = normalizedDescription.Text;
         FormalSupplementPolicy? formalSupplementPolicy = package.FormalSupplementPolicySnapshotted
             ? new FormalSupplementPolicy(package.FormalSupplementMaximumCount, package.FormalSupplementValidDays)
@@ -5309,10 +5329,8 @@ public sealed partial class PdmWorkflowService(
             var standard = (await ReadCurrentBomAsync(package.ProjectId, BomKind.Standard, cancellationToken)).Where(IsPublishableBomItem).ToArray();
             var nonStandard = (await repository.GetBomAsync(package.ProjectId, BomKind.NonStandard, cancellationToken)).Where(IsPublishableBomItem).ToArray();
             var electrical = (await ReadCurrentBomAsync(package.ProjectId, BomKind.Electrical, cancellationToken)).Where(IsPublishableBomItem).ToArray();
-            var unclassified = await repository.GetBomAsync(package.ProjectId, BomKind.Unclassified, cancellationToken);
             await EnsureStandardMaterialMasterReadyAsync(standard, cancellationToken);
-            if (unclassified.Any(item => !item.IsManuallyExcluded)
-                || !BomReady(BomKind.Standard, standard, validationRules)
+            if (!BomReady(BomKind.Standard, standard, validationRules)
                 || !BomReady(BomKind.NonStandard, nonStandard, validationRules)
                 || !BomReady(BomKind.Electrical, electrical, validationRules))
             {
@@ -5562,6 +5580,7 @@ public sealed partial class PdmWorkflowService(
         }
         if (decision == ApprovalDecision.Approved)
         {
+            if (IsSupplementScope(pendingPackage.Scope)) RequireSeparatePlannedOutsideReason(pendingPackage.ChangeReasonSelections);
             ReleaseDrawingReviewService.RequireComplete(pendingPackage, activeNode, actor);
             if (pendingPackage.DrawingReview is not null
                 && await CurrentNonStandardReleaseItemsAsync(pendingPackage, cancellationToken) is {} currentNonStandard
@@ -6294,7 +6313,7 @@ public sealed partial class PdmWorkflowService(
                     ? item with
                     {
                         ReconciliationStatus = "SourceMatched",
-                        ReconciliationNote = "BOM维护值已与最新图档源数据及料品主档一致。",
+                        ReconciliationNote = "BOM维护值与可用对账数据一致。",
                         ReconciliationUpdatedBy = actor,
                         ReconciliationUpdatedAt = reconciliationTime
                     }
@@ -7874,11 +7893,36 @@ public sealed partial class PdmWorkflowService(
         return $"{prefix}-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)))[..8]}";
     }
 
-    private static string? NullIfWhiteSpace(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private static BomItem WithInventoryReplacement(BomItem item, BomItemInput input, BomItem? previous,
+        IReadOnlyDictionary<Guid, BomItem> existing)
+    {
+        if (!BomInventoryReplacement.Supports(item.Kind) || item.DrawingNumber.Length == 0) return item;
+        var selected = BomInventoryReplacement.MatchesCode(item.DrawingNumber, input.InventoryReplacementMaterialCode);
+        BomItem[] sources = input.IsSummaryQuantity && input.ConsolidatedSourceIds is { Count: > 1 } ids
+            ? ids.Select(id => existing[id]).ToArray() : previous is null ? [] : [previous];
+        if (!selected && !sources.Any(source => BomInventoryReplacement.IsActive(source)
+            && BomInventoryReplacement.MatchesCode(item.DrawingNumber, source.InventoryReplacementMaterialCode)))
+            return item;
 
-    private static bool IsPlatformManagedRole(string roleCode) =>
-        string.Equals(roleCode, "platform_admin", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(roleCode, "developer", StringComparison.OrdinalIgnoreCase);
+        IEnumerable<string?> OriginalCodes(BomItem source)
+        {
+            var original = BomInventoryReplacement.ReadOriginals(source);
+            if (original.Count > 0) return original;
+            return selected && !BomInventoryReplacement.MatchesCode(item.DrawingNumber, source.DrawingNumber) ? [source.DrawingNumber] : [];
+        }
+
+        var originals = sources.SelectMany(OriginalCodes);
+        if (selected && (previous is null || string.IsNullOrWhiteSpace(previous.DrawingNumber))
+            && NullIfWhiteSpace(input.InventoryReplacementOriginalMaterialCode) is { } unsavedCode)
+        {
+            if (DocumentMetadataLimits.GetIssue(unsavedCode, null) is { } issue)
+                throw new PdmRuleException($"库存替换的原料号超长。{issue}");
+            originals = originals.Append(unsavedCode);
+        }
+        return BomInventoryReplacement.WithOriginals(item with { InventoryReplacementMaterialCode = item.DrawingNumber }, originals);
+    }
+
+    private static string? NullIfWhiteSpace(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static string NormalizeUsername(string? value)
     {
@@ -7906,12 +7950,9 @@ public sealed partial class PdmWorkflowService(
         && directory.Memberships.Any(membership => string.Equals(membership.Username, username, StringComparison.OrdinalIgnoreCase)
             && directory.Units.Any(unit => unit.Id == membership.UnitId && unit.IsActive && unit.OrganizationId == organizationId));
 
-    private bool IsActiveTechnicalMemberOfOrganization(OrganizationDirectory directory, string username, Guid organizationId)
-    {
-        if (!IsActiveMemberOfOrganization(directory, username, organizationId)) return false;
-        var user = directory.Users.First(item => string.Equals(item.Username, username, StringComparison.OrdinalIgnoreCase));
-        return repository.HasUserPermissionAsync(username, user.Role, AuthorizationActions.TechnicalCandidate, default).GetAwaiter().GetResult();
-    }
+    private static bool IsActiveAccountInCompany(OrganizationDirectory directory, string username, Guid? companyId) =>
+        companyId is not null && directory.Users.Any(user => user.IsActive && user.CompanyId == companyId
+            && string.Equals(user.Username, username, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsTechnicalUnitName(string name) =>
         new[] { "机械", "电气", "硬件", "标准化", "技术", "设计", "研发" }.Any(keyword => name.Contains(keyword, StringComparison.OrdinalIgnoreCase));

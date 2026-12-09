@@ -77,13 +77,13 @@ internal static partial class Program
   {try{IdleMaintenanceScenario(args[2]).GetAwaiter().GetResult();}catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}return;}
   if(args.Length>1&&args[1]=="--controlled-download-retry-regression")
   {try{ControlledDownloadRetryScenario(args[2]).GetAwaiter().GetResult();ControlledDownloadConcurrencyScenario().GetAwaiter().GetResult();}catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}return;}
-  if (args.Length > 1 && args[1] == "--property-window-regression")
+  if (args.Length > 1 && (args[1] == "--property-window-regression" || args[1] == "--property-startup-timing"))
   {
    using (var host = new Form { Opacity = 0, ShowInTaskbar = false })
    {
-    host.Shown += (_, __) =>
+    host.Shown += async (_, __) =>
     {
-     try { PropertyWindowScenario(host); }
+     try { if (args[1] == "--property-window-regression") PropertyWindowScenario(host); else await PropertyStartupTimingScenario(host, args[2]); }
      catch (Exception error) { Console.WriteLine("FAIL: " + error); Environment.ExitCode = 1; }
      finally { host.Close(); }
     };
@@ -390,6 +390,12 @@ internal static partial class Program
    catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}
    return;
   }
+  if(args.Length>1&&args[1]=="--archive-registration-sources-regression")
+  {
+   try{OperationRuleScenario(verifyEarlySameNameConflicts:true);}
+   catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}
+   return;
+  }
   if(args.Length>1&&args[1]=="--controlled-source-search-regression")
   {
    try{ControlledSourceSearchScenario(args[2]);}
@@ -418,6 +424,7 @@ internal static partial class Program
   }
   if(args.Length>1&&args[1]=="--archive-unchecked-filter-regression")
   {
+   Application.EnableVisualStyles();
    using(var uncheckedHost=new Form{Opacity=0,ShowInTaskbar=false})
    {
     uncheckedHost.Shown+=async(_,__)=>{try{await ArchiveUncheckedFilterScenario(uncheckedHost,args[2]);}
@@ -847,11 +854,11 @@ internal static partial class Program
    }
    return;
   }
-  if(args.Length>1&&args[1]=="--design-tree-columns-regression")
+  if(args.Length>1&&(args[1]=="--design-tree-columns-regression"||args[1]=="--design-tree-bulk-selection"||args[1]=="--design-tree-bulk-baseline"))
   {
    using(var columnsHost=new Form{Opacity=0,ShowInTaskbar=false})
    {
-    columnsHost.Shown+=async(_,__)=>{try{await DesignTreeColumnsScenario(columnsHost,args[2]);}
+    columnsHost.Shown+=async(_,__)=>{try{if(args[1]=="--design-tree-columns-regression")await DesignTreeColumnsScenario(columnsHost,args[2]);else await DesignTreeBulkSelectionScenario(columnsHost,args[2],args[1]=="--design-tree-bulk-baseline");}
      catch(Exception error){Console.WriteLine("FAIL: "+error);Environment.ExitCode=1;}finally{columnsHost.Close();}};
     Application.Run(columnsHost);
    }
@@ -1454,7 +1461,7 @@ internal static partial class Program
    if(mode=="loaded-correct"||mode=="loaded-wrong")
    {
     var app=new Proxy(Type("PdmAddin").GetField("application",Flags).FieldType,call=>call.MethodName=="GetType"?Type("PdmAddin").GetField("application",Flags).FieldType:throw new Exception("Unexpected application access "+call.MethodName)).GetTransparentProxy();
-    var scanner=New("SolidWorksReferenceTreeScanner",app);var resolved=(string)Type("SolidWorksReferenceTreeScanner").GetMethod("ResolveComponentPath",Flags).Invoke(scanner,new[]{component});
+    var scanner=New("SolidWorksReferenceTreeScanner",app);var resolved=(string)Type("SolidWorksReferenceTreeScanner").GetMethod("ResolveComponentPath",Flags).Invoke(scanner,new object[]{component,old,null,null});
     if(resolved!=(mode=="loaded-correct"?path:old))throw new Exception("Scanner ignored actual loaded model path");
    }
    Console.WriteLine("PASS: Controlled reference validation "+mode+" F20-disabled="+pathsDisabled);
@@ -1581,7 +1588,7 @@ internal static partial class Program
    foreach(var sameProject in new[]{true,false})
    {
     identity.GetMethod("TryWriteControlledVersion",Flags).Invoke(null,new object[]{partPath,Guid.NewGuid(),sameProject?project:Guid.NewGuid(),Guid.NewGuid(),"W1","hash",4L});
-    var actual=(string)Type("SolidWorksReferenceTreeScanner").GetMethod("ResolveComponentPath",Flags).Invoke(scanner,new[]{component});
+    var actual=(string)Type("SolidWorksReferenceTreeScanner").GetMethod("ResolveComponentPath",Flags).Invoke(scanner,new object[]{component,old,null,null});
     if(actual!=(sameProject?partPath:old))throw new Exception("Unloaded controlled reference binding mismatch");
     Console.WriteLine("PASS: Scanner trusts bound same-project copy only; sameProject="+sameProject);
    }

@@ -5,11 +5,24 @@ using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Api;
 
+public sealed record MaterialValidationLinkRequest(IReadOnlyList<Guid>? ExpectedItemIds, IReadOnlyList<Guid>? ItemIds);
+
 public static class MaterialEndpointExtensions
 {
     public static void MapPdmMaterialEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api").RequireAuthorization();
+        api.MapGet("/materials/{materialId:guid}/validation-links", async (Guid materialId, HttpContext context, MaterialValidationLinkService service, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.ReadAsync(materialId, actor, role, ct));
+        });
+        api.MapPut("/materials/{materialId:guid}/validation-links", async (Guid materialId, MaterialValidationLinkRequest request, HttpContext context, MaterialValidationLinkService service, CancellationToken ct) =>
+        {
+            if (request.ExpectedItemIds is null || request.ItemIds is null) throw new PdmRuleException("请提供原关联及本次选择的验证内容。");
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.SaveAsync(materialId, request.ExpectedItemIds, request.ItemIds, actor, role, ct));
+        });
         api.MapGet("/materials/notification-permission", async (HttpContext context, IPdmRepository repository, CancellationToken ct) =>
         {
             var (actor, role) = CurrentUser(context.User);

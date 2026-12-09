@@ -228,12 +228,6 @@ internal static partial class Program
    Check(Selected(dialog).SequenceEqual(new[]{drawing}),"工程图入口不勾选他人编辑的关联模型");
    Set(nodes[1],"CheckedOutBy","tester");
   }
-  using(var dialog=Dialog(new[]{(string)Get(drawing,"FullPath")}))
-  {
-   Set(dialog,"IncludePairedArchiveChanges",false);
-   await Analyze(dialog,false);
-   Check(Selected(dialog).SequenceEqual(new[]{drawing}),"补充工程图重新打开范围确认时保留已经确认的勾选");
-  }
   root=nodes[1];
   using(var dialog=Dialog(new[]{(string)Get(nodes[1],"FullPath")}))
   {

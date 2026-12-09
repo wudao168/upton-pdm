@@ -21,3 +21,4 @@
 @media(max-width:850px){.report-filters input[type=search]{flex:1}.report-filters select{min-width:90px;max-width:135px}}
 @media(max-width:580px){.report-page{padding:10px}.report-chart-grid{grid-template-columns:1fr}.report-panel{grid-column:span 1;border-right:0!important;padding:9px 0!important}.report-actions button{font-size:10px;padding:4px 7px}.report-filters select{flex:1;min-width:calc(50% - 4px);max-width:none}.report-filters label{flex:1}.report-filters input[type=search]{width:95px;min-width:80px}.report-page .report-dialog{width:calc(100vw - 16px);max-height:90vh}.report-table-tools{width:100%}.report-panel h2{font-size:13px}}
 @media(prefers-reduced-motion:reduce){.report-page *{transition:none!important;scroll-behavior:auto!important}}
+.report-snapshot-status { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 10px; color: var(--report-muted); font-size: 12px; }

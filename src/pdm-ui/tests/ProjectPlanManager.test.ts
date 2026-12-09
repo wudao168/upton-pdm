@@ -670,13 +670,15 @@ describe('项目计划审批和配置', () => {
     expect(countdown.classes()).not.toContain('is-overdue')
   })
 
-  it('完成日期仅生效计划的责任人或管理人员可填报，未填报时显示“完成”按钮', async () => {
+  it('完成日期按生效计划的实际项目权限填报，单纯被分配为责任人仍须具备授权', async () => {
     api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), approvalStatus: 'Approved', tasks: draft.tasks.map(task => ({...task, assignee: 'worker'})) })
     const wrapper = render()
     await wrapper.setProps({ canEdit: false, currentUsername: 'outsider', currentRole: 'Engineer' })
     await flushPromises()
     expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(false)
     await wrapper.setProps({ currentUsername: 'worker' })
+    expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(false)
+    await wrapper.setProps({ canEdit: true })
     expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(true)
     // 已填写过完成日期后，“完成”入口变成可编辑的日期入口。
     api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), approvalStatus: 'Approved', tasks: draft.tasks.map(task => ({...task, assignee: 'worker', actualFinish: '2026-09-14'})) })

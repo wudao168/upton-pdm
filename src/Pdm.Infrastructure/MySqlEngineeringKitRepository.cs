@@ -210,6 +210,20 @@ public sealed class MySqlEngineeringKitRepository : IEngineeringKitRepository
         return row is null ? null : MapAttachment(row);
     }
 
+    public async Task<IReadOnlyList<MaterialAttachment>> FindLibraryAttachmentsByIdsAsync(IReadOnlyList<Guid> attachmentIds, CancellationToken cancellationToken)
+    {
+        if (attachmentIds.Count == 0) return [];
+        await using var connection = await OpenAsync(cancellationToken);
+        var result = new List<MaterialAttachment>(attachmentIds.Count);
+        foreach (var ids in attachmentIds.Distinct().Chunk(500))
+        {
+            var rows = await connection.QueryAsync<AttachmentRow>(new CommandDefinition(
+                AttachmentSelect + " WHERE id IN @Ids", new { Ids = ids }, cancellationToken: cancellationToken));
+            result.AddRange(rows.Select(MapAttachment));
+        }
+        return result;
+    }
+
     public async Task<MaterialAttachment> CreateLibraryAttachmentAsync(MaterialAttachment attachment, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);

@@ -1,4 +1,5 @@
 import { footerNavigationEntries, mainNavigationGroups } from './mainNavigation'
+import { designToolsPermission } from './navigationAccess'
 import type { PermissionDefinition } from './types'
 
 const otherEntry = { key: 'other', label: '其他' }
@@ -18,11 +19,11 @@ const sections: Record<string, readonly [label: string, modules: string[], codes
   ],
   'project-center': [
     ['概览', [], ['project.tab.overview.view', 'project.risk.']],
-    ['信息', ['项目分工', '项目铭牌'], ['project.tab.information.view', 'project.contact.edit', 'project.nameplate.', 'nameplate.template.manage', 'project.child.create']],
+    ['信息', ['项目分工', '项目铭牌', '项目信息'], ['project.tab.information.view', 'project.contact.edit', 'project.nameplate.', 'nameplate.template.manage', 'project.child.create']],
     ['文件', ['项目文件', '目录默认权限'], ['project.tab.files.view']],
     ['计划', ['项目计划'], ['project.tab.project-plan.view']],
     ['预算', ['项目预算', '财务数据范围', '费用申请', '项目奖金'], ['project.tab.budget.view']],
-    ['质量', ['质量资料'], ['project.tab.validation-plan.view', 'validation-plan.edit', 'validation-catalog.manage']],
+    ['质量', ['质量资料'], ['project.tab.validation-plan.view', 'validation-plan.edit', 'validation-plan.export', 'validation-catalog.manage']],
     ['OPL', ['项目OPL'], ['project.tab.opl.view']],
     ['质量闭环', [], ['project.quality.']],
     ['项目总结', [], ['project.summary.', 'quality.summary.review']],
@@ -30,17 +31,19 @@ const sections: Record<string, readonly [label: string, modules: string[], codes
     ['BOM', ['标准件／非标件BOM', '电气件BOM'], ['project.tab.bom.view', 'bom.']],
     ['发布', ['审批发布'], ['project.tab.release.view']],
     ['备料', [], ['project.tab.procurement.view']],
+    ['图库', [], ['project.tab.gallery.view', 'project.gallery.pin']],
     ['记录', [], ['project.tab.records.view', 'project.record.manage']],
     ['通用操作', ['项目内容', '项目中心操作']],
   ],
   'work-hours': [['', ['工时管理']]],
   tasks: [['', ['消息中心'], ['approval.']]],
   'production-drawings': [
-    ['发布跟踪', ['生产跟踪']],
-    ['自制追溯', [], ['production.schedule']],
-    ['产能分析', [], ['production.capacity.manage']],
+    ['发布跟踪', ['生产跟踪', '发布跟踪']],
+    ['外协追溯', ['外协追溯']],
+    ['自制追溯', ['自制追溯'], ['production.schedule']],
+    ['产能分析', ['产能分析'], ['production.capacity.manage']],
     ['生产执行', ['生产执行'], ['production.execute', 'production.inspect', 'production.issue']],
-    ['图纸资料', [], ['production.drawing.manage']],
+    ['图纸资料', ['图纸资料'], ['production.drawing.manage']],
     ['供应商库', ['供应商库']],
   ],
   'spare-parts': [['', ['备品备件']]],
@@ -51,7 +54,8 @@ const sections: Record<string, readonly [label: string, modules: string[], codes
   'program-templates': [['', ['程序模板']]],
   materials: [['', ['料品管理']]],
   'purchase-analysis': [['', ['采购分析']]],
-  'ai-assistant': [['', [], ['ai.chat.use', 'ai.business.read', 'ai.cloud.use']]],
+  'ai-assistant': [['', ['AI助手'], ['ai.chat.use', 'ai.business.read', 'ai.cloud.use']]],
+  'design-tools': [['', ['设计工具'], [designToolsPermission]]],
   'quality-review': [
     ['公司问题汇总', [], ['quality.review.']],
     ['持续改善', [], ['quality.improvement.']],
@@ -60,8 +64,9 @@ const sections: Record<string, readonly [label: string, modules: string[], codes
   admin: [
     ['系统接口', ['常备件设置'], ['settings.customer.manage', 'stock.settings.manage']],
     ['AI服务', [], ['ai.settings.manage']],
-    ['用户设置', ['权限中心'], ['settings.organization.manage', 'system.project-permission.view', 'system.platform.manage']],
+    ['用户设置', ['权限中心', '人员管理'], ['settings.organization.manage', 'settings.organization.delete', 'system.project-permission.view', 'system.platform.manage']],
     ['编号与存储', ['系统设置'], ['settings.storage.manage', 'settings.folder.manage']],
+    ['工时设置', [], ['work-hours.settings.manage']],
     ['生产扫码设置', [], ['production.scan.manage']],
     ['全局审计', ['系统审计']],
     ['客户端日志', [], ['system.client-logs.view']],
@@ -76,6 +81,22 @@ const rules = entries.flatMap((entry, entryOrder) => (sections[entry.key] ?? [])
   entry, label, modules, codes: codes ?? [], entryOrder, sectionOrder,
 })))
 const unclassifiedEntry = entries[entries.length - 1]!
+
+const workbenchViewDescriptions = new Map<string, string>([
+  ['workbench.all', '可切换全部岗位视角，项目仍按读取权限和本项适用关系显示。'],
+  ['workbench.view.division', '选择「事业部经理」，查看管理范围内的项目。'],
+  ['workbench.view.manager', '选择「项目经理」，查看本人负责或协同负责的项目。'],
+  ['workbench.view.engineer', '选择「工程师」，查看本人参与设计、负责阶段、承接计划任务或负责售前的项目。'],
+  ['workbench.view.procurement', '选择「采购」，查看本项适用关系内可读取的项目。'],
+  ['workbench.view.production', '选择「生产」，查看本项适用关系内可读取的项目。'],
+  ['workbench.view.sales', '选择「销售」，查看项目销售分工中与本人关联的项目。'],
+  ['workbench.view.quality', '选择「质量」，查看本项适用关系内可读取的项目。'],
+])
+
+export function workbenchViewPermissionDescription(code: string) {
+  const description = workbenchViewDescriptions.get(code)
+  return description ? `项目总览 → 项目明细 → 左侧工作台视角。${description}` : undefined
+}
 
 export function permissionNavigationLocation(permission: Pick<PermissionDefinition, 'code' | 'module'>) {
   const rule = rules.find(rule => rule.codes.includes(permission.code))

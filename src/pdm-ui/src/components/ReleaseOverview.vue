@@ -6,7 +6,10 @@ import { userErrorMessage } from '../userErrorMessage'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 import { canRetryReleasePreview, requiresReleasePreview, releasePreviewNeedsAttention, releasePreviewStateLabel, releasePreviewStateTag } from '../releasePreviewState'
 import { releaseFailureMessage, releasePublishingMessage } from '../releaseFailureMessage'
-import type { BomVersion, ManufacturingBomBaseline, ReleasePackageSummary, ReleasePreviewItemResult, ReleaseScope } from '../types'
+import { frozenBomChanges, frozenSummaryKey, previousReleaseBaseline, releaseInstanceIds } from '../frozenBomChanges'
+import type { BomItem, BomVersion, ManufacturingBomBaseline, ReleasePackageSummary, ReleasePreviewItemResult, ReleaseScope } from '../types'
+
+type ReleaseBomKind = 'Standard' | 'NonStandard' | 'Electrical'
 
 const props = defineProps<{
   releasePackages: ReleasePackageSummary[]
@@ -32,11 +35,112 @@ function requestConversionRetry(releasePackageId: string) {
   emit('retryPreview', releasePackageId)
 }
 
-const streams = [
-  { kind: 'Standard', label: '标准件BOM', scopes: ['StandardLongLead', 'StandardFormal', 'StandardSupplement'] as ReleaseScope[] },
-  { kind: 'NonStandard', label: '非标件BOM + 图纸', scopes: ['NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement', 'Nameplate'] as ReleaseScope[] },
-  { kind: 'Electrical', label: '电气件BOM', scopes: ['ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement'] as ReleaseScope[] },
-].map(stream => computed(() => {
+const releasePercent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
+
+function releaseSnapshot(release: ReleasePackageSummary, kind: ReleaseBomKind) {
+  if (kind === 'Standard') return release.standardBomSnapshot
+  if (kind === 'NonStandard') return release.nonStandardBomSnapshot
+  return release.electricalBomSnapshot
+}
+
+function releaseRowKeys(snapshot: BomItem[], itemIds: string[]) {
+  const selected = new Set(itemIds)
+  const unmatched = new Set(selected)
+  const rows = new Set<string>()
+  for (const item of snapshot) {
+    if (item.manuallyExcluded || item.releaseExcluded || item.pendingRemoval || item.releaseConfirmation) continue
+    if (selected.size) {
+      const ids = item.id ? [item.id, ...releaseInstanceIds(item)] : releaseInstanceIds(item)
+      if (!ids.some(id => selected.has(id))) continue
+      for (const id of ids) unmatched.delete(id)
+    }
+    rows.add(frozenSummaryKey(item))
+  }
+  return unmatched.size ? null : rows
+}
+
+function materialReleaseRows(kind: ReleaseBomKind, release: ReleasePackageSummary, history: ReleasePackageSummary[]) {
+  const snapshot = releaseSnapshot(release, kind)
+  const selected = release.selectedBomItemIds ?? []
+  if (release.scope !== `${kind}Supplement`) return releaseRowKeys(snapshot, selected)?.size ?? null
+
+  const removed = release.confirmedRemovedBomItemIds ?? []
+  // Modern packages record the selected changes. The frozen snapshot also contains carried-over rows.
+  if (selected.length && !removed.length) return releaseRowKeys(snapshot, selected)?.size ?? null
+
+  const publishedAt = release.publishedAt || release.createdAt
+  const previous = publishedAt ? previousReleaseBaseline(kind, { ...release, publishedAt }, history) : undefined
+  if (!previous) return null
+  return frozenBomChanges(release, snapshot, releaseSnapshot(previous, kind), previous.wholeSetMultiplier ?? 1).length
+}
+
+function drawingReleaseRows(release: ReleasePackageSummary) {
+  if (release.scope === 'NonStandardLongLead') return { total: release.drawingDocumentCount ?? 0, changed: 0 }
+  if (release.scope !== 'NonStandardWithDrawing' && release.scope !== 'NonStandardSupplement') return { total: 0, changed: 0 }
+
+  const published = new Set<string>()
+  const changed = new Set<string>()
+  let uncertain = false
+  for (const binding of release.versionBindings ?? []) {
+    if (!binding.publish || !binding.documentId) continue
+    published.add(binding.documentId)
+    if (binding.requiresPromotion || (binding.requiresPromotion == null && binding.previousReleasedRevision && binding.targetRevision
+      && binding.previousReleasedRevision !== binding.targetRevision)) changed.add(binding.documentId)
+    else if (binding.requiresPromotion == null && (!binding.previousReleasedRevision || !binding.targetRevision)) uncertain = true
+  }
+  const total = Math.max(published.size, release.drawingDocumentCount ?? 0)
+  return { total, changed: uncertain || total > published.size ? null : changed.size }
+}
+
+function releaseStreamMetrics(kind: ReleaseBomKind, published: ReleasePackageSummary[]) {
+  const bomPackages = published.filter(item => item.scope !== 'Nameplate')
+  let supplements = 0
+  let supplementRows = 0
+  let publishedRows = 0
+  let drawingRows = 0
+  let assessedMaterialRows = 0
+  let assessedDrawingRows = 0
+  let incompleteHistory = false
+  let incompleteAssessment = false
+  for (const release of bomPackages) {
+    const supplement = release.scope === `${kind}Supplement`
+    const assess = supplement && release.includedInAssessment
+    const rows = materialReleaseRows(kind, release, bomPackages)
+    const drawings = drawingReleaseRows(release)
+    if (supplement) supplements++
+    drawingRows += drawings.total
+    if (rows == null) incompleteHistory = true
+    else {
+      publishedRows += rows
+      if (supplement) supplementRows += rows
+      if (assess) assessedMaterialRows += rows
+    }
+    if (assess) {
+      if (drawings.changed == null) incompleteAssessment = true
+      else assessedDrawingRows += drawings.changed
+    }
+  }
+  const hasRatio = !incompleteHistory && publishedRows > 0
+  const assessmentTotal = publishedRows + drawingRows
+  const assessedTotal = assessedMaterialRows + assessedDrawingRows
+  const hasAssessmentRatio = !incompleteHistory && !incompleteAssessment && assessmentTotal > 0
+  return {
+    published: bomPackages.length,
+    supplements,
+    ratio: hasRatio ? releasePercent.format(supplementRows / publishedRows) : '—',
+    ratioTitle: incompleteHistory ? '部分历史发布缺少可核对的明细，暂无法计算。' : '增补变更条数 ÷ 各次实际发布的总条数，按发布批次累计。',
+    assessmentRatio: hasAssessmentRatio ? releasePercent.format(assessedTotal / assessmentTotal) : '—',
+    assessmentTitle: incompleteHistory || incompleteAssessment ? '部分历史发布缺少可核对的物料或图档明细。'
+      : `考核变更 ${assessedMaterialRows} 条物料和 ${assessedDrawingRows} 份图档 ÷ 已发布 ${publishedRows} 条物料和 ${drawingRows} 份图档。`,
+  }
+}
+
+const releaseStreams: { kind: ReleaseBomKind; label: string; scopes: ReleaseScope[] }[] = [
+  { kind: 'Standard', label: '标准件BOM', scopes: ['StandardLongLead', 'StandardFormal', 'StandardSupplement'] },
+  { kind: 'NonStandard', label: '非标件BOM + 图纸', scopes: ['NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement', 'Nameplate'] },
+  { kind: 'Electrical', label: '电气件BOM', scopes: ['ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement'] },
+]
+const streams = releaseStreams.map(stream => computed(() => {
   const packages = props.releasePackages.filter(item => stream.scopes.includes(item.scope))
     .sort((left, right) => (right.createdAt ?? '').localeCompare(left.createdAt ?? ''))
   const publishedPackages = packages.filter(item => item.state === '已发布')
@@ -44,6 +148,7 @@ const streams = [
   const versions = props.versions.filter(item => item.kind === stream.kind).sort((left, right) => right.versionNumber - left.versionNumber)
   return {
     ...stream,
+    metrics: releaseStreamMetrics(stream.kind, publishedPackages),
     packages,
     active: packages.filter(item => item.state !== '已发布'),
     // 铭牌原来展示全部历史；合并后仍保留，不挤占最近五项BOM记录。
@@ -177,7 +282,16 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
     <p v-if="previewAttentionCount" class="pdm-release-preview-attention" role="alert">有 {{ previewAttentionCount }} 个非标件发布包的图纸转换未完成，请在对应发布包旁处理或重试。</p>
     <div class="pdm-release-overview-grid">
       <article v-for="streamRef in streams" :key="streamRef.value.kind" class="pdm-panel pdm-release-stream-card">
-        <header class="pdm-release-overview-heading"><div class="pdm-release-heading-text"><h3>{{ streamRef.value.label }}</h3><small>当前正式版 {{ streamRef.value.version?.label || '—' }}</small></div><span :class="streamRef.value.active.length ? 'is-active' : 'is-clear'">{{ streamRef.value.active.length ? `在途 ${streamRef.value.active.length}` : '无在途' }}</span></header>
+        <header class="pdm-release-overview-heading pdm-release-stream-heading">
+          <div class="pdm-release-heading-text"><h3>{{ streamRef.value.label }}</h3><small>当前正式版 {{ streamRef.value.version?.label || '—' }}</small></div>
+          <dl class="pdm-release-stream-metrics" aria-label="发布统计">
+            <div><dt>发布次数</dt><dd>{{ streamRef.value.metrics.published }} 次</dd></div>
+            <div><dt>增补次数</dt><dd>{{ streamRef.value.metrics.supplements }} 次</dd></div>
+            <div :title="streamRef.value.metrics.ratioTitle"><dt>增补占比</dt><dd>{{ streamRef.value.metrics.ratio }}</dd></div>
+            <div :title="streamRef.value.metrics.assessmentTitle"><dt>修改率</dt><dd>{{ streamRef.value.metrics.assessmentRatio }}</dd></div>
+          </dl>
+          <span :class="streamRef.value.active.length ? 'is-active' : 'is-clear'">{{ streamRef.value.active.length ? `在途 ${streamRef.value.active.length}` : '无在途' }}</span>
+        </header>
         <div v-if="streamRef.value.active.length" class="pdm-release-overview-active">
           <strong>待处理</strong>
           <div v-for="release in streamRef.value.active" :key="release.id">
@@ -306,6 +420,21 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
 .pdm-release-heading-text h3 { margin: 0; }
 .pdm-release-heading-text small { display: block; color: var(--pdm-muted); }
 .pdm-release-heading-text :is(h3, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pdm-release-stream-card { container: release-stream / inline-size; }
+.pdm-release-overview-heading.pdm-release-stream-heading {
+  grid-template-columns: minmax(0, 1fr) auto minmax(54px, 1fr);
+}
+.pdm-release-stream-heading > span { justify-self: end; white-space: nowrap; }
+.pdm-release-stream-metrics { display: flex; margin: 0; text-align: center; white-space: nowrap; }
+.pdm-release-stream-metrics > div { padding-inline: clamp(8px, 0.8vw, 12px); }
+.pdm-release-stream-metrics > div + div { border-inline-start: 1px solid var(--pdm-container-border, var(--pdm-border)); }
+.pdm-release-stream-metrics dt { color: var(--pdm-muted); font-size: 11px; }
+.pdm-release-stream-metrics dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+@container release-stream (max-width: 480px) {
+  .pdm-release-overview-heading.pdm-release-stream-heading { height: auto; min-height: 60px; grid-template-columns: minmax(0, 1fr) auto; padding-block: 8px; }
+  .pdm-release-stream-metrics { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: repeat(2, auto); justify-self: center; row-gap: 5px; }
+  .pdm-release-stream-metrics > div:nth-child(odd) { border-inline-start: 0; }
+}
 .pdm-release-preview-actions { display: grid; grid-auto-flow: column; align-items: center; gap: 6px; }
 .pdm-release-preview-actions button{box-sizing:border-box;width:auto;min-width:80px;height:var(--pdm-button-default);padding:2px 3px;overflow:hidden;border:1px solid var(--pdm-border);border-radius:999px;background:var(--pdm-surface);color:var(--pdm-text);font-size:11px;white-space:nowrap;text-overflow:ellipsis}
 .pdm-release-preview-actions button:disabled{opacity:.55}

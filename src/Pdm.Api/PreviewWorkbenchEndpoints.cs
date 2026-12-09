@@ -44,7 +44,7 @@ internal static class PreviewWorkbenchEndpoints
                         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                         timeout.CancelAfter(TimeSpan.FromSeconds(3));
                         using var request = new HttpRequestMessage(HttpMethod.Get, host.AgentUrl.TrimEnd('/') + "/health");
-                        request.Headers.Add("X-Pdm-Agent-Token",host.AgentToken);
+                        PreviewAgentProtocol.AddToken(request, host.AgentToken);
                         request.Headers.Add("X-UPLM-Workbench","1");
                         using var response = await client.SendAsync(request,timeout.Token);
                         response.EnsureSuccessStatusCode();

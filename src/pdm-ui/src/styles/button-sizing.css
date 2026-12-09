@@ -138,7 +138,7 @@
     margin: 0 !important;
     gap: var(--pdm-control-gap) !important;
   }
-  :root body .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) button[data-pdm-button-size] {
+  :root body .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) button[data-pdm-button-size]:not(.pdm-bom-publish-actions > [data-pdm-primary]) {
     width: auto !important;
     min-width: 60px !important;
     flex: 0 1 auto !important;

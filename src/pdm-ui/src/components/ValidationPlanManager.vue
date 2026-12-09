@@ -1,22 +1,28 @@
 <script setup lang="ts">
+import { compareProjectChildren } from '../projectOrder'
+import ProjectGageRecords from './ProjectGageRecords.vue'
 import PersonName from './PersonName.vue'
 import ApprovalNoteEditor from './ApprovalNoteEditor.vue'
 import { canSignNode } from '../approvalParticipants'
 import SearchField from './SearchField.vue'
+import ValidationCatalogNavigation from './ValidationCatalogNavigation.vue'
+import { deleteValidationCheckGroup, saveValidationCheckGroup } from '../validationCatalogGroupApi'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, download: projectDownload, export: projectExport } = useProjectCenterAccess()
 import SquareLoader from './SquareLoader.vue'
 import { getValidationEmergencyCapability, emergencyDecideValidationPlan } from '../api'
 import { ArrowLeft, CalendarDays, CheckCircle2, Download, FileUp, GripVertical, LibraryBig, ListChecks, Paperclip, Plus, RotateCcw, Save, Send, Trash2, XCircle } from '@lucide/vue'
 import { ElMessageBox } from 'element-plus'
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { appendProjectValidationPlanItems, confirmValidationPlanExecution, createProjectValidationPlanRevision, decideValidationPlanApproval, deleteValidationCheckCategory, deleteValidationCheckItem, downloadValidationPlanAttachment, exportProjectValidationPlan, readProjectValidationPlan, readValidationCheckCatalog, readValidationPlanExecutionRecords, recognizeValidationPlanAttachment, saveProjectValidationPlan, saveValidationCheckCategory, saveValidationCheckItem, submitProjectValidationPlan, transferValidationPlanApproval, updateProjectValidationPlanStandards, uploadValidationPlanAttachment, withdrawProjectValidationPlan } from '../api'
+import { computed, onBeforeUnmount, reactive, ref, useId, watch } from 'vue'
+import { appendProjectValidationPlanItems, confirmValidationPlanExecution, createProjectValidationPlanRevision, decideValidationPlanApproval, deleteValidationCheckCategory, deleteValidationCheckItem, downloadValidationPlanAttachment, exportProjectValidationPlan, readProjectValidationPlan, readProjectValidationPlanSummaries, readValidationCheckCatalog, readValidationPlanExecutionRecords, recognizeValidationPlanAttachment, saveProjectValidationPlan, saveValidationCheckCategory, saveValidationCheckItem, submitProjectValidationPlan, transferValidationPlanApproval, updateProjectValidationPlanStandards, uploadValidationPlanAttachment, validationPlanSummaryBatchSize, withdrawProjectValidationPlan } from '../api'
 import { createClientId } from '../clientId'
 import { ElMessage } from '../statusMessage'
-import type { ProjectSummary, ProjectValidationPlan, ProjectValidationPlanItem, ValidationCheckCatalog, ValidationCheckCategory, ValidationCheckItem, ValidationPlanAttachment, ValidationPlanExecutionRecord, ValidationPlanRecognitionCandidate, ValidationPlanRecognitionDraft } from '../types'
+import type { ProjectSummary, ProjectValidationPlan, ProjectValidationPlanItem, ProjectValidationPlanSummary, ValidationCheckCatalog, ValidationCheckCategory, ValidationCheckGroup, ValidationCheckItem, ValidationPlanAttachment, ValidationPlanExecutionRecord, ValidationPlanRecognitionCandidate, ValidationPlanRecognitionDraft } from '../types'
 import { useUserDisplayName } from '../userDisplay'
 import { userErrorMessage } from '../userErrorMessage'
 import { recordClientDiagnostic } from '../clientDiagnostics'
+import { requestJson } from '../api'
+import { validationPlanPrintHtml, type ValidationPlanPrintData } from '../validationPlanPrint'
 
 const props = defineProps<{
   qualityAcceptance?: boolean
@@ -36,20 +42,40 @@ const emit = defineEmits<{ requestHandled: []; viewChanged: [view: string] }>()
 
 const displayUserName = useUserDisplayName()
 const planScope = (): [] | [string] => props.qualityAcceptance ? ['/quality'] : []
-const readCatalog = () => props.qualityAcceptance ? readValidationCheckCatalog(props.token, false, '/quality') : readValidationCheckCatalog(props.token)
+const catalogTextOrder = new Intl.Collator('zh-CN-u-co-pinyin', { numeric: true, sensitivity: 'base' })
+
+async function readCatalog(includeInactive = false): Promise<ValidationCheckCatalog> {
+  const result = includeInactive || props.qualityAcceptance
+    ? await readValidationCheckCatalog(props.token, includeInactive, ...planScope())
+    : await readValidationCheckCatalog(props.token)
+  return {
+    groups: [...(result.groups ?? [])].sort((left, right) => catalogTextOrder.compare(left.name, right.name)),
+    categories: [...result.categories].sort((left, right) => catalogTextOrder.compare(left.name, right.name)),
+    items: [...result.items].sort((left, right) => catalogTextOrder.compare(left.content, right.content)),
+  }
+}
 
 const informationSources = ['技术协议', '技术方案', '内部评审', '客户评审']
 const customCategoryName = '自定义'
-const emptyCatalog = (): ValidationCheckCatalog => ({ categories: [], items: [] })
+const emptyCatalog = (): ValidationCheckCatalog => ({ groups: [], categories: [], items: [] })
 const loading = ref(false)
+const detailError = ref('')
 const view = ref<'summary' | 'detail'>('summary')
 watch(view, value => emit('viewChanged', value))
 const detailProject = ref<ProjectSummary | null>(null)
-const summaryPlans = ref<Record<string, ProjectValidationPlan | null>>({})
-const summaryErrors = ref<Record<string, boolean>>({})
+const summaryPlans = ref<Record<string, ProjectValidationPlanSummary | null>>({})
+const summaryErrors = ref<Record<string, string>>({})
+const summaryDeniedIds = ref(new Set<string>())
+const summaryPendingIds = ref(new Set<string>())
 const summaryActingId = ref('')
 let summaryContext = 0
-onBeforeUnmount(() => { summaryContext++ })
+let detailContext = 0
+let summaryRequest: AbortController | undefined
+onBeforeUnmount(() => {
+  summaryContext++
+  detailContext++
+  summaryRequest?.abort()
+})
 const saving = ref(false)
 const exporting = ref(false)
 const uploading = ref(false)
@@ -58,6 +84,7 @@ const catalog = ref<ValidationCheckCatalog>(emptyCatalog())
 const plan = ref<ProjectValidationPlan | null>(null)
 const preparedBy = ref('')
 const planDate = ref('')
+const executionError = ref('')
 const rows = ref<ProjectValidationPlanItem[]>([])
 const persistedItemIds = ref<Set<string>>(new Set())
 const persistedStandards = ref<Record<string, string | null>>({})
@@ -93,31 +120,36 @@ const familyProjects = computed(() => {
     }
   }
   return props.projects.filter(item => included.has(item.id)).sort((left, right) => {
-    if (left.id === rootId) return -1
-    if (right.id === rootId) return 1
-    return left.code.localeCompare(right.code, undefined, { numeric: true })
+    return Number(left.id !== rootId) - Number(right.id !== rootId) || compareProjectChildren(left, right)
   })
 })
 const rootProject = computed(() => familyProjects.value.find(item => !item.parentProjectId) ?? familyProjects.value[0])
 const activeDetailProject = computed(() => detailProject.value ?? familyProjects.value.find(item => item.id === props.projectId) ?? null)
-function normalizedPlanState(valuePlan: ProjectValidationPlan | null | undefined) {
+const canOutputPlan = computed(() => props.qualityAcceptance ? projectExport.value
+  : activeDetailProject.value?.effectiveProjectPermissions?.includes('validation-plan.export') === true)
+const readableProjectIds = computed(() => familyProjects.value.filter(project => project.canReadContent).map(project => project.id))
+type PlanState = Pick<ProjectValidationPlan, 'state' | 'approvalTasks'>
+
+function normalizedPlanState(valuePlan: PlanState | null | undefined) {
   const value = valuePlan?.state
   return typeof value === 'number' ? ['Draft', 'PendingApproval', 'Effective', 'Rejected', 'Superseded'][value] : value
 }
 const normalizedState = computed(() => normalizedPlanState(plan.value))
-function approvalTaskFor(value: ProjectValidationPlan | null | undefined) {
+function approvalTaskFor(value: PlanState | null | undefined) {
   return normalizedPlanState(value) === 'PendingApproval' ? value?.approvalTasks?.slice().sort((a, b) => a.stepOrder - b.stepOrder).find(item => item.decision == null) ?? null : null
 }
-function canSubmitSummary(value: ProjectValidationPlan | null | undefined) {
+function canSubmitSummary(value: PlanState | null | undefined) {
   return Boolean(projectWritable.value && props.canEdit && value && ['Draft', 'Rejected'].includes(normalizedPlanState(value) ?? ''))
 }
-function canDecideSummary(value: ProjectValidationPlan | null | undefined) {
+function canDecideSummary(value: PlanState | null | undefined) {
   const task = approvalTaskFor(value)
   return Boolean(projectWritable.value && props.canDecideApproval && task && canSignNode(task, props.currentUsername))
 }
-const editable = computed(() => projectWritable.value && props.canEdit && (!plan.value || normalizedState.value === 'Draft' || normalizedState.value === 'Rejected'))
-const canAppend = computed(() => projectWritable.value && props.canEdit && normalizedState.value === 'Effective')
-const canMaintainStandards = computed(() => projectWritable.value && props.canEdit && normalizedState.value === 'Effective')
+const canSubmitState = computed(() => !plan.value || normalizedState.value === 'Draft' || normalizedState.value === 'Rejected')
+const editable = computed(() => !loading.value && !detailError.value && projectWritable.value && props.canEdit && (canSubmitState.value
+  || !props.qualityAcceptance && (normalizedState.value === 'PendingApproval' || normalizedState.value === 'Effective')))
+const canAppend = computed(() => !loading.value && !detailError.value && props.qualityAcceptance && projectWritable.value && props.canEdit && normalizedState.value === 'Effective')
+const canMaintainStandards = canAppend
 const canAdd = computed(() => editable.value || canAppend.value)
 const appendedRows = computed(() => rows.value.filter(item => !persistedItemIds.value.has(item.id)))
 const standardChanges = computed(() => canMaintainStandards.value
@@ -177,19 +209,35 @@ const catalogOpen = ref(false)
 const catalogLoading = ref(false)
 const catalogAll = ref<ValidationCheckCatalog>(emptyCatalog())
 const catalogCategoryId = ref('')
+const catalogCategoryQuery = ref('')
 const catalogQuery = ref('')
+const groupEditorOpen = ref(false)
+const groupEditorFormId = useId()
+const groupSaving = ref(false)
+const groupForm = reactive({ id: '', name: '', categoryCount: 0, rowVersion: 0 })
 const categoryEditorOpen = ref(false)
+const categorySaving = ref(false)
 const itemEditorOpen = ref(false)
-const categoryForm = reactive({ id: '', name: '', sortOrder: 10, isActive: true, note: '', rowVersion: 0 })
-const itemForm = reactive({ id: '', categoryId: '', content: '', defaultInformationSource: '内部评审', sortOrder: 10, isActive: true, note: '', rowVersion: 0 })
+const categoryForm = reactive({ id: '', name: '', groupId: '', isActive: true, note: '', rowVersion: 0 })
+const itemForm = reactive({ id: '', categoryId: '', content: '', defaultInformationSource: '内部评审', isActive: true, note: '', rowVersion: 0 })
 
 const activeCategories = computed(() => catalog.value.categories.filter(item => item.isActive))
 const existingCatalogItemIds = computed(() => new Set(rows.value.map(item => item.catalogItemId).filter(Boolean)))
+const selectionCategoryCounts = computed(() => {
+  const active = new Map<string, number>()
+  const available = new Map<string, number>()
+  for (const item of catalog.value.items) {
+    if (!item.isActive) continue
+    active.set(item.categoryId, (active.get(item.categoryId) ?? 0) + 1)
+    if (!existingCatalogItemIds.value.has(item.id)) available.set(item.categoryId, (available.get(item.categoryId) ?? 0) + 1)
+  }
+  return { active, available }
+})
 function availableItemCount(categoryId: string) {
-  return catalog.value.items.filter(item => item.categoryId === categoryId && item.isActive && !existingCatalogItemIds.value.has(item.id)).length
+  return selectionCategoryCounts.value.available.get(categoryId) ?? 0
 }
 function activeItemCount(categoryId: string) {
-  return catalog.value.items.filter(item => item.categoryId === categoryId && item.isActive).length
+  return selectionCategoryCounts.value.active.get(categoryId) ?? 0
 }
 const selectableItems = computed(() => {
   const query = selectionQuery.value.trim().toLocaleLowerCase()
@@ -209,8 +257,26 @@ watch([preparedBy, planDate, rows], () => {
   if (!hydrating.value) dirty.value = true
 }, { deep: true, flush: 'sync' })
 
-watch([() => props.projectId, () => props.projects.map(item => `${item.id}:${item.parentProjectId ?? ''}`).join('|')], () => {
+const projectReadScope = computed(() => JSON.stringify([props.currentUsername, props.projectId, Boolean(props.qualityAcceptance), readableProjectIds.value]))
+
+watch([projectReadScope, () => props.token], ([scope, token], [previousScope]) => {
   summaryContext++
+  if (scope === previousScope && token && view.value === 'detail' && detailProject.value) {
+    summaryRequest?.abort()
+    if (dirty.value) {
+      const context = ++detailContext
+      executionRecords.value = []
+      if (plan.value) void loadExecutionRecords(plan.value.id, context)
+    } else {
+      void loadDetail(detailProject.value.id)
+    }
+    return
+  }
+  detailContext++
+  summaryPlans.value = {}
+  summaryErrors.value = {}
+  summaryDeniedIds.value = new Set()
+  attachmentDialogOpen.value = false
   view.value = 'summary'
   detailProject.value = null
   void loadSummary()
@@ -223,29 +289,57 @@ watch(() => props.requestedProjectId, async id => {
   emit('requestHandled')
 })
 
-async function loadSummary() {
-  loading.value = true
-  const plans: Record<string, ProjectValidationPlan | null> = {}
-  const errors: Record<string, boolean> = {}
-  await Promise.all(familyProjects.value.map(async project => {
-    if (!project.canReadContent) {
-      plans[project.id] = null
-      return
-    }
+type SummaryBatch = Awaited<ReturnType<typeof readProjectValidationPlanSummaries>>
+function applySummaryBatch(projectIds: string[], result: SummaryBatch) {
+  const plans = new Map(result.plans.map(plan => [plan.projectId, plan]))
+  const denied = new Set(result.deniedProjectIds)
+  for (const id of projectIds) {
+    if (denied.has(id)) summaryDeniedIds.value.add(id)
+    else summaryDeniedIds.value.delete(id)
+    summaryPlans.value[id] = denied.has(id) ? null : plans.get(id) ?? null
+    delete summaryErrors.value[id]
+  }
+}
+
+async function loadSummary(projectIds: string[] = readableProjectIds.value) {
+  summaryRequest?.abort()
+  const request = new AbortController()
+  summaryRequest = request
+  const token = props.token
+  if (!token) {
+    summaryRequest = undefined
+    summaryPendingIds.value.clear()
+    return
+  }
+  const scope = planScope()[0] ?? ''
+  summaryPendingIds.value = new Set(projectIds)
+  for (let index = 0; index < projectIds.length; index += validationPlanSummaryBatchSize) {
+    const batch = projectIds.slice(index, index + validationPlanSummaryBatchSize)
     try {
-      plans[project.id] = await readProjectValidationPlan(project.id, props.token, ...planScope())
-    } catch {
-      plans[project.id] = null
-      errors[project.id] = true
+      const result = await readProjectValidationPlanSummaries(batch, token, scope, request.signal)
+      if (request.signal.aborted) return
+      applySummaryBatch(batch, result)
+    } catch (error) {
+      if (request.signal.aborted) return
+      if (error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403)) {
+        applySummaryBatch(batch, { plans: [], deniedProjectIds: batch })
+      } else {
+        const message = userErrorMessage(errorMessage(error))
+        recordClientDiagnostic('error', '计划列表读取失败', error)
+        for (const id of batch) summaryErrors.value[id] = message
+      }
     }
-  }))
-  summaryPlans.value = plans
-  summaryErrors.value = errors
-  loading.value = false
+    for (const id of batch) summaryPendingIds.value.delete(id)
+  }
+  if (summaryRequest === request) summaryRequest = undefined
+}
+
+function canOpenSummary(project: ProjectSummary) {
+  return project.canReadContent && !summaryDeniedIds.value.has(project.id)
 }
 
 async function openProjectPlan(project: ProjectSummary) {
-  if (!project.canReadContent) return
+  if (!canOpenSummary(project)) return
   detailProject.value = project
   view.value = 'detail'
   await loadDetail(project.id)
@@ -258,30 +352,57 @@ async function backToSummary() {
     } catch { return }
   }
   view.value = 'summary'
+  detailContext++
   detailProject.value = null
   dirty.value = false
   await loadSummary()
 }
 
 async function loadDetail(projectId: string) {
+  const context = ++detailContext
   loading.value = true
+  detailError.value = ''
+  executionError.value = ''
   hydrating.value = true
+  hydratePlan(null)
+  executionRecords.value = []
   try {
-    const [nextCatalog, nextPlan] = await Promise.all([
-      readCatalog(),
-      readProjectValidationPlan(projectId, props.token, ...planScope()),
-    ])
-    catalog.value = nextCatalog
+    const nextPlan = await readProjectValidationPlan(projectId, props.token, ...planScope())
+    if (context !== detailContext) return
     hydratePlan(nextPlan)
-    executionRecords.value = nextPlan ? (await readValidationPlanExecutionRecords(nextPlan.id, props.token, ...planScope()) ?? []) : []
     dirty.value = false
+    if (nextPlan) void loadExecutionRecords(nextPlan.id, context)
   } catch (error) {
-    ElMessage.error(errorMessage(error))
+    if (context === detailContext) {
+      detailError.value = userErrorMessage(errorMessage(error))
+      recordClientDiagnostic('error', '验证计划详情读取失败', error)
+    }
   } finally {
-    hydrating.value = false
-    loading.value = false
+    if (context === detailContext) {
+      hydrating.value = false
+      loading.value = false
+    }
   }
 }
+
+async function loadExecutionRecords(planId: string, context = detailContext) {
+  executionError.value = ''
+  try {
+    const records = await readValidationPlanExecutionRecords(planId, props.token, ...planScope())
+    if (context === detailContext && plan.value?.id === planId) executionRecords.value = records ?? []
+  } catch (error) {
+    if (context === detailContext && plan.value?.id === planId) {
+      executionError.value = userErrorMessage(errorMessage(error))
+      recordClientDiagnostic('error', '验证执行记录读取失败', error)
+    }
+  }
+}
+
+const bomRequirements = computed(() => new Map(plan.value?.bomRequirements?.map(r => [r.catalogItemId, r])))
+const pendingBom = computed(() => {
+  const present = new Set(rows.value.map(row => row.catalogItemId))
+  return [...bomRequirements.value.values()].filter(r => r.materials.length && !present.has(r.catalogItemId))
+})
 
 function hydratePlan(nextPlan: ProjectValidationPlan | null) {
   plan.value = nextPlan
@@ -444,11 +565,12 @@ function isStandardEditable(row: ProjectValidationPlanItem) {
 }
 
 function canRemoveRow(row: ProjectValidationPlanItem) {
-  return editable.value || canAppend.value && !persistedItemIds.value.has(row.id)
+  return !row.sourceAdoptionId && !(persistedItemIds.value.has(row.id) && bomRequirements.value.get(row.catalogItemId ?? '')?.materials.length) && isRowEditable(row)
 }
 
 function serializePlanItem(item: ProjectValidationPlanItem, index: number) {
   return {
+    id: persistedItemIds.value.has(item.id) ? item.id : null,
     catalogItemId: item.catalogItemId,
     validationContent: item.catalogItemId ? null : item.validationContent,
     validationStandard: item.validationStandard || null,
@@ -518,17 +640,31 @@ async function saveValidationStandards() {
   }
 }
 
-async function exportPlan() {
-  if (!activeDetailProject.value) return
+async function exportPlan(format: 'excel' | 'print' = 'excel') {
+  if (!activeDetailProject.value || !plan.value || !canOutputPlan.value || exporting.value) return
   if (dirty.value) {
-    ElMessage.warning('请先保存当前修改，再导出Excel。')
+    ElMessage.warning('请先保存当前修改，再导出或打印。')
     return
   }
+  const popup = format === 'print' ? window.open('', '_blank') : null
+  if (format === 'print' && !popup) {
+    ElMessage.warning('无法打开打印窗口，请允许弹出窗口后重试。')
+    return
+  }
+  if (popup) popup.opener = null
   exporting.value = true
   try {
-    await exportProjectValidationPlan(activeDetailProject.value.id, activeDetailProject.value.code, props.token, ...planScope())
-    ElMessage.success('验证计划Excel已导出')
+    const project = activeDetailProject.value
+    if (popup) {
+      const data = await requestJson<ValidationPlanPrintData>(`/api/projects/${project.id}/validation-plan/export?format=print`, {}, props.token)
+      popup.document.write(validationPlanPrintHtml(data))
+      popup.document.close()
+    } else {
+      await exportProjectValidationPlan(project.id, project.code, props.token, ...planScope())
+    }
+    ElMessage.success(popup ? '已打开打印窗口，可选择打印机或另存为 PDF。' : '验证计划Excel已导出')
   } catch (error) {
+    popup?.close()
     ElMessage.error(errorMessage(error))
   } finally {
     exporting.value = false
@@ -568,14 +704,14 @@ async function submitForApproval() {
 }
 
 async function actFromSummary(project: ProjectSummary, action: 'submit' | 'Approved' | 'Rejected') {
-  if (summaryActingId.value || !project.canReadContent || !projectWritable.value) return
+  if (summaryActingId.value || summaryPendingIds.value.has(project.id) || !canOpenSummary(project) || !projectWritable.value) return
   const context = summaryContext
   summaryActingId.value = project.id
   try {
-    const latest = await readProjectValidationPlan(project.id, props.token, ...planScope())
+    const latestBatch = await readProjectValidationPlanSummaries([project.id], props.token, planScope()[0] ?? '')
     if (context !== summaryContext) return
-    summaryPlans.value[project.id] = latest
-    summaryErrors.value[project.id] = false
+    applySummaryBatch([project.id], latestBatch)
+    const latest = summaryPlans.value[project.id]
     if (!latest || !(action === 'submit' ? canSubmitSummary(latest) : canDecideSummary(latest))) {
       ElMessage.warning('计划状态或审批权限已变化，列表已更新，请重新查看。')
       return
@@ -595,7 +731,7 @@ async function actFromSummary(project: ProjectSummary, action: 'submit' | 'Appro
       result = await decideValidationPlanApproval(task.id, action, value, props.token, ...planScope())
     }
     if (context !== summaryContext) return
-    summaryPlans.value[project.id] = result
+    summaryPlans.value[project.id] = { ...result, itemCount: result.items.length }
     ElMessage.success(action === 'submit' ? '计划已提交审批' : action === 'Approved' ? '审批已流转' : '计划已退回')
   } catch (error) {
     if (context === summaryContext && error !== 'cancel' && error !== 'close') {
@@ -742,6 +878,7 @@ async function downloadAttachment(id: string, fileName: string) {
 }
 
 async function openCatalogManager() {
+  catalogCategoryQuery.value = ''
   catalogOpen.value = true
   await reloadCatalogManager()
 }
@@ -749,7 +886,7 @@ async function openCatalogManager() {
 async function reloadCatalogManager(preferredCategoryId = catalogCategoryId.value) {
   catalogLoading.value = true
   try {
-    catalogAll.value = await readValidationCheckCatalog(props.token, true, ...planScope())
+    catalogAll.value = await readCatalog(true)
     catalogCategoryId.value = catalogAll.value.categories.some(item => item.id === preferredCategoryId)
       ? preferredCategoryId
       : catalogAll.value.categories[0]?.id ?? ''
@@ -760,33 +897,85 @@ async function reloadCatalogManager(preferredCategoryId = catalogCategoryId.valu
   }
 }
 
+function editGroup(group?: ValidationCheckGroup) {
+  Object.assign(groupForm, group ?? { id: '', name: '', categoryCount: 0, rowVersion: 0 })
+  groupEditorOpen.value = true
+}
+
+async function submitGroup() {
+  if (groupSaving.value) return
+  const name = groupForm.name.trim()
+  if (!name) return ElMessage.warning('请输入一级分类名称。')
+  const id = groupForm.id || undefined
+  groupSaving.value = true
+  try {
+    await saveValidationCheckGroup(id, name, id ? groupForm.rowVersion : null, props.token, ...planScope())
+    groupEditorOpen.value = false
+    await reloadCatalogManager()
+    ElMessage.success(id ? '一级分类已更新' : '一级分类已新增')
+  } catch (error) {
+    ElMessage.error(errorMessage(error))
+  } finally {
+    groupSaving.value = false
+  }
+}
+
+async function removeGroup() {
+  if (groupSaving.value || !groupForm.id || groupForm.categoryCount) return
+  const { id, name, rowVersion } = groupForm
+  groupSaving.value = true
+  try {
+    await ElMessageBox.confirm(`确定删除一级分类“${name}”？`, '删除一级分类', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+    await deleteValidationCheckGroup(id, rowVersion, props.token, ...planScope())
+    groupEditorOpen.value = false
+    await reloadCatalogManager()
+    ElMessage.success('一级分类已删除')
+  } catch (error) {
+    if (error instanceof Error) ElMessage.error(errorMessage(error))
+  } finally {
+    groupSaving.value = false
+  }
+}
+
 function editCategory(category?: ValidationCheckCategory) {
   Object.assign(categoryForm, category ? {
-    id: category.id, name: category.name, sortOrder: category.sortOrder, isActive: category.isActive,
+    id: category.id, name: category.name, groupId: category.groupId ?? '', isActive: category.isActive,
     note: category.note ?? '', rowVersion: category.rowVersion,
   } : {
-    id: '', name: '', sortOrder: (catalogAll.value.categories.slice(-1)[0]?.sortOrder ?? 0) + 10,
-    isActive: true, note: '', rowVersion: 0,
+    id: '', name: '', groupId: '', isActive: true, note: '', rowVersion: 0,
   })
   categoryEditorOpen.value = true
 }
 
+// 保留供项目归档和既有调用方使用的技术顺序，新记录按原规则追加。
+function catalogStorageOrder(records: ReadonlyArray<{ id: string; sortOrder: number }>, id: string) {
+  const current = records.find(record => record.id === id)
+  return current?.sortOrder ?? records.reduce((max, record) => Math.max(max, record.sortOrder), 0) + 10
+}
+
 async function submitCategory() {
+  if (categorySaving.value) return
   if (!categoryForm.name.trim()) return ElMessage.warning('请输入分类名称。')
+  categorySaving.value = true
   try {
     const saved = await saveValidationCheckCategory(categoryForm.id || null, {
       name: categoryForm.name,
-      sortOrder: categoryForm.sortOrder,
+      groupId: categoryForm.groupId || null,
+      sortOrder: catalogStorageOrder(catalogAll.value.categories, categoryForm.id),
       isActive: categoryForm.isActive,
       note: categoryForm.note || null,
       expectedRowVersion: categoryForm.id ? categoryForm.rowVersion : null,
     }, props.token, ...planScope())
     categoryEditorOpen.value = false
     await reloadCatalogManager(saved.id)
-    catalog.value = await readCatalog()
+    const query = catalogCategoryQuery.value.trim().toLocaleLowerCase()
+    const groupName = catalogAll.value.groups.find(group => group.id === saved.groupId)?.name ?? '未归类'
+    if (query && !saved.name.toLocaleLowerCase().includes(query) && !groupName.toLocaleLowerCase().includes(query)) catalogCategoryQuery.value = ''
     ElMessage.success(categoryForm.id ? '验证分类已更新' : '验证分类已新增')
   } catch (error) {
     ElMessage.error(errorMessage(error))
+  } finally {
+    categorySaving.value = false
   }
 }
 
@@ -806,30 +995,30 @@ function editItem(item?: ValidationCheckItem) {
   const categoryId = item?.categoryId ?? catalogCategoryId.value
   Object.assign(itemForm, item ? {
     id: item.id, categoryId: item.categoryId, content: item.content,
-    defaultInformationSource: item.defaultInformationSource, sortOrder: item.sortOrder,
+    defaultInformationSource: item.defaultInformationSource,
     isActive: item.isActive, note: item.note ?? '', rowVersion: item.rowVersion,
   } : {
     id: '', categoryId, content: '', defaultInformationSource: '内部评审',
-    sortOrder: (managedItems.value.slice(-1)[0]?.sortOrder ?? 0) + 10, isActive: true, note: '', rowVersion: 0,
+    isActive: true, note: '', rowVersion: 0,
   })
   itemEditorOpen.value = true
 }
 
 async function submitItem() {
   if (!itemForm.categoryId || !itemForm.content.trim()) return ElMessage.warning('请选择分类并填写检查项内容。')
+  const orderSource = itemForm.id ? catalogAll.value.items : catalogAll.value.items.filter(item => item.categoryId === itemForm.categoryId)
   try {
     const saved = await saveValidationCheckItem(itemForm.id || null, {
       categoryId: itemForm.categoryId,
       content: itemForm.content,
       defaultInformationSource: itemForm.defaultInformationSource,
-      sortOrder: itemForm.sortOrder,
+      sortOrder: catalogStorageOrder(orderSource, itemForm.id),
       isActive: itemForm.isActive,
       note: itemForm.note || null,
       expectedRowVersion: itemForm.id ? itemForm.rowVersion : null,
     }, props.token, ...planScope())
     itemEditorOpen.value = false
     await reloadCatalogManager(saved.categoryId)
-    catalog.value = await readCatalog()
     ElMessage.success(itemForm.id ? '检查项已更新' : '检查项已新增')
   } catch (error) {
     ElMessage.error(errorMessage(error))
@@ -842,7 +1031,6 @@ async function removeCatalogItem(item: ValidationCheckItem) {
     await ElMessageBox.confirm('确定从全局库删除该检查项？', '删除检查项', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
     await deleteValidationCheckItem(item.id, item.rowVersion, props.token, ...planScope())
     await reloadCatalogManager(item.categoryId)
-    catalog.value = await readCatalog()
     ElMessage.success('检查项已删除')
   } catch (error) {
     if (error instanceof Error) ElMessage.error(errorMessage(error))
@@ -854,9 +1042,10 @@ function errorMessage(error: unknown) {
 }
 
 function summaryStatus(project: ProjectSummary) {
-  if (!project.canReadContent) return '无访问权限'
-  if (summaryErrors.value[project.id]) return '加载失败'
+  if (!canOpenSummary(project)) return '无访问权限'
   const projectPlan = summaryPlans.value[project.id]
+  if (summaryPendingIds.value.has(project.id) && projectPlan === undefined) return '正在加载'
+  if (summaryErrors.value[project.id] && projectPlan === undefined) return '加载失败'
   if (!projectPlan) return '未建立'
   const state = typeof projectPlan.state === 'number' ? ['Draft', 'PendingApproval', 'Effective', 'Rejected', 'Superseded'][projectPlan.state] : projectPlan.state
   return ({ Draft: '草稿', PendingApproval: '审批中', Effective: '已生效', Rejected: '已退回', Superseded: '已替代' } as Record<string, string>)[state] ?? '草稿'
@@ -867,11 +1056,12 @@ function attachmentKind(file: ValidationPlanAttachment): 'PlanDocument' | 'Evide
 }
 
 function summaryAttachmentCount(projectId: string, kind: 'PlanDocument' | 'Evidence') {
+  if (summaryPlans.value[projectId] === undefined || summaryDeniedIds.value.has(projectId)) return '—'
   return (summaryPlans.value[projectId]?.attachments ?? []).filter(file => attachmentKind(file) === kind).length
 }
 
 function openSummaryAttachments(project: ProjectSummary, kind: 'PlanDocument' | 'Evidence') {
-  if (!project.canReadContent) return
+  if (!canOpenSummary(project) || summaryPlans.value[project.id] === undefined) return
   attachmentDialogProject.value = project
   attachmentDialogKind.value = kind
   attachmentDialogOpen.value = true
@@ -911,29 +1101,29 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
     </header>
 
     <template v-if="view === 'summary'">
-      <div v-if="loading" class="validation-plan__empty pdm-loading-page"><SquareLoader label="正在加载项目验证计划列表…" /><span class="pdm-loading-copy">正在加载项目验证计划列表…</span></div>
-      <div v-else class="validation-plan__table-scroll">
+      <div class="validation-plan__table-scroll" :aria-busy="summaryPendingIds.size > 0">
         <table class="validation-plan-summary__table" data-pdm-min-width="1240">
           <thead><tr><th>项目代号</th><th>项目名称</th><th>项目类型</th><th>{{ qualityAcceptance ? '验收项数' : '验证项数' }}</th><th>编制人</th><th>编制日期</th><th>最近保存</th><th>状态</th><th>{{ qualityAcceptance ? '质量验收' : '验证计划' }}</th><th>附件</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="project in familyProjects" :key="project.id" :class="{ 'is-disabled': !project.canReadContent }" :tabindex="project.canReadContent ? 0 : -1" @click="openProjectPlan(project)" @keydown.enter.self.prevent="openProjectPlan(project)" @keydown.space.self.prevent="openProjectPlan(project)">
+            <tr v-for="project in familyProjects" :key="project.id" :class="{ 'is-disabled': !canOpenSummary(project) }" :tabindex="canOpenSummary(project) ? 0 : -1" @click="openProjectPlan(project)" @keydown.enter.self.prevent="openProjectPlan(project)" @keydown.space.self.prevent="openProjectPlan(project)">
               <td><strong>{{ project.code }}</strong></td>
               <td>{{ project.name }}</td>
               <td>{{ project.parentProjectId ? '子项目' : '主项目' }}</td>
-              <td>{{ summaryPlans[project.id]?.items.length ?? 0 }}</td>
+              <td>{{ summaryPlans[project.id]?.itemCount ?? (summaryPlans[project.id] === null && canOpenSummary(project) ? 0 : '—') }}</td>
               <td>{{ summaryPlans[project.id]?.preparedBy ? displayUserName(summaryPlans[project.id]?.preparedBy, summaryPlans[project.id]?.preparedBy ?? undefined) : '—' }}</td>
               <td>{{ summaryPlans[project.id]?.validationDate || '—' }}</td>
               <td>{{ formatDateTime(summaryPlans[project.id]?.updatedAt) }}</td>
-              <td><span class="validation-plan-summary__status" :class="`is-${summaryStatus(project)}`">{{ summaryStatus(project) }}</span></td>
-              <td><button type="button" class="validation-plan-summary__file-link" :aria-label="`查看 ${project.code} 的验证计划文件`" @click.stop="openSummaryAttachments(project, 'PlanDocument')">{{ summaryAttachmentCount(project.id, 'PlanDocument') }}</button></td>
-              <td><button type="button" class="validation-plan-summary__file-link" :aria-label="`查看 ${project.code} 的附件`" @click.stop="openSummaryAttachments(project, 'Evidence')">{{ summaryAttachmentCount(project.id, 'Evidence') }}</button></td>
+              <td><span class="validation-plan-summary__status" :class="`is-${summaryStatus(project)}`" :title="summaryErrors[project.id]">{{ summaryStatus(project) }}</span></td>
+              <td><button type="button" class="validation-plan-summary__file-link" :disabled="!canOpenSummary(project) || summaryPlans[project.id] === undefined" :aria-label="`查看 ${project.code} 的验证计划文件`" @click.stop="openSummaryAttachments(project, 'PlanDocument')">{{ summaryAttachmentCount(project.id, 'PlanDocument') }}</button></td>
+              <td><button type="button" class="validation-plan-summary__file-link" :disabled="!canOpenSummary(project) || summaryPlans[project.id] === undefined" :aria-label="`查看 ${project.code} 的附件`" @click.stop="openSummaryAttachments(project, 'Evidence')">{{ summaryAttachmentCount(project.id, 'Evidence') }}</button></td>
               <td class="validation-plan-summary__actions" @click.stop @keydown.stop>
                 <div class="validation-plan-summary__action-buttons">
-                <button type="button" class="pdm-text-action" :aria-label="`查看计划 ${project.code}`" :disabled="!project.canReadContent || Boolean(summaryActingId)" @click="openProjectPlan(project)">查看</button>
-                <button v-if="project.canReadContent && canSubmitSummary(summaryPlans[project.id])" type="button" class="pdm-primary-action" :aria-label="`提交计划审批 ${project.code}`" :disabled="Boolean(summaryActingId) || loading" @click="actFromSummary(project, 'submit')">提交审批</button>
-                <template v-if="project.canReadContent && canDecideSummary(summaryPlans[project.id])">
-                  <button type="button" class="pdm-primary-action" :aria-label="`批准计划 ${project.code}`" :disabled="Boolean(summaryActingId) || loading" @click="actFromSummary(project, 'Approved')">批准</button>
-                  <button type="button" class="pdm-secondary-action" :aria-label="`退回计划 ${project.code}`" :disabled="Boolean(summaryActingId) || loading" @click="actFromSummary(project, 'Rejected')">退回</button>
+                <button type="button" class="pdm-text-action" :aria-label="`查看计划 ${project.code}`" :disabled="!canOpenSummary(project) || Boolean(summaryActingId)" @click="openProjectPlan(project)">查看</button>
+                <button v-if="summaryErrors[project.id]" type="button" class="pdm-text-action" :aria-label="`重试读取计划 ${project.code}`" :title="summaryErrors[project.id]" :disabled="summaryPendingIds.size > 0" @click="loadSummary([project.id])">重试</button>
+                <button v-else-if="canOpenSummary(project) && canSubmitSummary(summaryPlans[project.id])" type="button" class="pdm-primary-action" :aria-label="`提交计划审批 ${project.code}`" :disabled="Boolean(summaryActingId) || summaryPendingIds.has(project.id)" @click="actFromSummary(project, 'submit')">提交审批</button>
+                <template v-if="!summaryErrors[project.id] && canOpenSummary(project) && canDecideSummary(summaryPlans[project.id])">
+                  <button type="button" class="pdm-primary-action" :aria-label="`批准计划 ${project.code}`" :disabled="Boolean(summaryActingId) || summaryPendingIds.has(project.id)" @click="actFromSummary(project, 'Approved')">批准</button>
+                  <button type="button" class="pdm-secondary-action" :aria-label="`退回计划 ${project.code}`" :disabled="Boolean(summaryActingId) || summaryPendingIds.has(project.id)" @click="actFromSummary(project, 'Rejected')">退回</button>
                 </template>
                 </div>
               </td>
@@ -941,6 +1131,7 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
           </tbody>
         </table>
       </div>
+      <ProjectGageRecords v-if="qualityAcceptance" :key="projectId" :project-id="projectId" :token="token"/>
       <footer class="validation-plan__footer"><span>共 {{ familyProjects.length }} 个项目</span><span>范围：{{ rootProject?.code || projectCode }} 主项目及其子项目</span></footer>
     </template>
 
@@ -969,11 +1160,20 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
         <button type="button" class="pdm-file-picker-button pdm-secondary-action validation-plan__upload-action" :disabled="!plan || normalizedState !== 'Effective' || uploading" title="验证计划审批完成并生效后可上传" @click="evidenceFileInput?.click()"><Paperclip :size="14" />上传附件</button>
         <button type="button" class="pdm-secondary-action" :disabled="!canAdd" @click="openSelection"><Plus :size="14" />选取内容</button>
         <button type="button" class="pdm-secondary-action" :disabled="!canAdd" aria-label="添加自定义项" @click="addCustomRow"><Plus :size="14" />添加自定义</button>
-        <button type="button" class="pdm-secondary-action" :disabled="!plan || dirty || exporting" v-if="projectExport" @click="exportPlan"><Download :size="14" />{{ exporting ? '导出中…' : '导出Excel' }}</button>
+        <button v-if="qualityAcceptance && canOutputPlan" type="button" class="pdm-secondary-action" :disabled="!plan || dirty || exporting" @click="exportPlan()"><Download :size="14" />{{ exporting ? '导出中…' : '导出Excel' }}</button>
+        <el-dropdown v-else-if="canOutputPlan" trigger="click" :disabled="!plan || dirty || exporting">
+          <button type="button" class="pdm-secondary-action" :disabled="!plan || dirty || exporting"><Download :size="14" />{{ exporting ? '处理中…' : '导出 / 打印' }}</button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item @click="exportPlan('excel')">导出Excel</el-dropdown-item>
+              <el-dropdown-item @click="exportPlan('print')">打印 / 另存为 PDF</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <button v-if="normalizedState === 'Effective'" type="button" class="pdm-secondary-action" :disabled="!canEdit" @click="createRevision"><RotateCcw :size="14" />创建新版本</button>
         <button v-if="editable || canAppend" type="button" class="pdm-primary-action" :disabled="saving || loading || (canAppend && !appendedRows.length)" @click="savePlan"><Save :size="14" />{{ saving ? '保存中…' : canAppend ? '保存新增' : '保存' }}</button>
         <button v-if="canMaintainStandards" type="button" class="pdm-primary-action" :disabled="saving || loading || !standardChanges.length || Boolean(appendedRows.length)" :title="appendedRows.length ? '请先保存新增验证内容，再保存验证标准' : '保存已生效验证计划的验证标准'" @click="saveValidationStandards"><Save :size="14" />{{ saving ? '保存中…' : '保存标准' }}</button>
-        <button v-if="plan && editable" type="button" class="pdm-primary-action" :disabled="dirty || submitting" @click="submitForApproval"><Send :size="14" />提交审批</button>
+        <button v-if="plan && editable && canSubmitState" type="button" class="pdm-primary-action" :disabled="dirty || submitting" @click="submitForApproval"><Send :size="14" />提交审批</button>
         <button v-if="canWithdraw" type="button" class="pdm-secondary-action" :disabled="submitting" @click="withdrawCurrent">撤回申请</button>
         <button v-if="canTransferCurrent" type="button" class="pdm-secondary-action" :disabled="submitting" @click="transferCurrent">转交</button>
         <ApprovalNoteEditor v-if="plan" v-model="approvalNote" label="计划备注" :identity="plan.id + (currentApprovalTask?.id ?? '')" :nodes="plan.approvalTasks.map(step => step.participants)" :editable="!!(canDecideCurrent && currentApprovalTask?.participants?.policy?.editBusinessNote)" />
@@ -995,16 +1195,30 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
     </div>
 
     <div v-if="loading" class="validation-plan__empty pdm-loading-page"><SquareLoader label="正在加载验证计划…" /><span class="pdm-loading-copy">正在加载验证计划…</span></div>
-    <div v-else-if="rows.length" class="validation-plan__table-scroll">
+    <div v-else-if="detailError && activeDetailProject" class="validation-plan__empty" role="alert">
+      <span>{{ detailError }}</span><button type="button" class="pdm-secondary-action" @click="activeDetailProject && loadDetail(activeDetailProject.id)">重试</button>
+    </div>
+    <p v-else-if="plan?.bomSyncPending || plan?.archivePending" class="validation-plan__pending-bom" role="status">
+      {{ plan.bomSyncPending && plan.archivePending ? 'BOM 同步和归档暂未完成，已显示已保存的验证计划。'
+        : plan.bomSyncPending ? 'BOM 同步暂未完成，已显示已保存的验证计划。' : '归档暂未完成，已显示已保存的验证计划。' }}
+    </p>
+    <section v-if="!loading && pendingBom.length" class="validation-plan__pending-bom">
+      <details><summary>验证计划已达容量上限，尚有 {{ pendingBom.length }} 项 BOM 验证内容待补入</summary>
+        <p v-for="r in pendingBom" :key="r.catalogItemId">{{ r.content }} · {{ r.materials.map(m => m.materialCode + ' ' + m.name).join('、') }}</p>
+      </details>
+    </section>
+    <div v-if="!loading && !detailError && rows.length" class="validation-plan__table-scroll">
       <table class="validation-plan__table pdm-fit-columns" data-pdm-min-width="1440">
         <thead><tr><th>序号</th><th>分类</th><th>{{ qualityAcceptance ? '验收内容' : '验证内容' }}</th><th>{{ qualityAcceptance ? '验收标准' : '验证标准' }}</th><th>信息来源</th><th>{{ qualityAcceptance ? '验收日期' : '验证日期' }}</th><th>责任人</th><th>结果</th><th>审核人</th><th>备注</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="(row, index) in rows" :key="row.id" :data-row-index="index" :class="{ 'is-row-dragging': draggedRowIndex === index, 'is-drag-over-before': dragOverRowIndex === index && dragOverPosition === 'before', 'is-drag-over-after': dragOverRowIndex === index && dragOverPosition === 'after' }">
             <td class="is-sequence">{{ index + 1 }}</td>
             <td><span class="validation-plan__category">{{ row.categoryName }}</span></td>
-            <td class="is-content"><input v-if="!row.catalogItemId" v-model="row.validationContent" :disabled="!isRowEditable(row)" maxlength="1500" placeholder="请输入验证内容"><span v-else :title="row.validationContent">{{ row.validationContent }}</span></td>
+            <td class="is-content"><input v-if="!row.catalogItemId" v-model="row.validationContent" :disabled="!isRowEditable(row)" maxlength="1500" placeholder="请输入验证内容"><span v-else :title="row.validationContent">{{ row.validationContent }}</span>
+              <details v-if="row.catalogItemId && bomRequirements.get(row.catalogItemId)?.materials.length"><summary>来源料品（{{ bomRequirements.get(row.catalogItemId)?.materials.length }}）</summary><div v-for="m in bomRequirements.get(row.catalogItemId)?.materials" :key="m.materialId">{{ m.materialCode }} · {{ m.name }}</div></details>
+              <small v-else-if="row.catalogItemId && bomRequirements.has(row.catalogItemId)">BOM 已无对应料品</small></td>
             <td class="is-standard"><input v-model="row.validationStandard" :disabled="!isStandardEditable(row)" maxlength="1000" placeholder="填写验证标准" :aria-label="`第 ${index + 1} 行验证标准`" :title="row.validationStandard || ''"></td>
-            <td><select v-model="row.informationSource" :disabled="!isRowEditable(row)"><option value="">—</option><option v-for="source in informationSources" :key="source" :value="source">{{ source }}</option></select></td>
+            <td><span v-if="row.sourceAdoptionId">经验采用</span><select v-else v-model="row.informationSource" :disabled="!isRowEditable(row)"><option value="">—</option><option v-for="source in informationSources" :key="source" :value="source">{{ source }}</option></select></td>
             <td class="validation-plan__date-cell"><input v-model="row.validationDate" :disabled="!isRowEditable(row)" type="date" tabindex="-1" aria-hidden="true"><button type="button" :disabled="!isRowEditable(row)" title="选择验证日期" aria-label="选择验证日期" @click="openDatePicker($event)"><CalendarDays :size="14" /></button></td>
             <td><input v-model="row.responsiblePerson" :disabled="!isRowEditable(row)" maxlength="100" placeholder="责任人"></td>
             <td><input v-model="row.result" :disabled="!isRowEditable(row)" maxlength="1500" placeholder="填写结果"></td>
@@ -1015,8 +1229,9 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
         </tbody>
       </table>
     </div>
-    <div v-else class="validation-plan__empty"><ListChecks :size="42" /><h3>当前项目还没有{{ qualityAcceptance ? '质量验收' : '验证' }}检查项</h3><p>按分类从全局检查项库选取，或直接添加自定义项。</p><div v-if="canAdd" class="validation-plan__actions"><button type="button" class="pdm-primary-action" @click="openSelection">选取内容</button><button type="button" class="pdm-secondary-action" aria-label="添加自定义项" @click="addCustomRow"><Plus :size="14" />添加自定义</button></div></div>
-    <section v-if="plan?.approvalTasks?.length || plan?.attachments?.length || executionRecords.length" class="validation-plan__records">
+    <div v-else-if="!loading && !detailError" class="validation-plan__empty"><ListChecks :size="42" /><h3>当前项目还没有{{ qualityAcceptance ? '质量验收' : '验证' }}检查项</h3><p>按分类从全局检查项库选取，或直接添加自定义项。</p><div v-if="canAdd" class="validation-plan__actions"><button type="button" class="pdm-primary-action" @click="openSelection">选取内容</button><button type="button" class="pdm-secondary-action" aria-label="添加自定义项" @click="addCustomRow"><Plus :size="14" />添加自定义</button></div></div>
+    <section v-if="plan?.approvalTasks?.length || plan?.attachments?.length || executionRecords.length || executionError" class="validation-plan__records">
+      <p v-if="executionError && plan" role="alert">验证执行记录读取失败。{{ executionError }} <button type="button" class="pdm-text-action" @click="plan && loadExecutionRecords(plan.id)">重试</button></p>
       <div v-if="plan?.approvalTasks?.length"><strong>审批记录</strong><span v-for="task in plan.approvalTasks" :key="task.id">{{ task.stepOrder }}. {{ task.stepName }} · <PersonName :name="displayUserName(task.assignee, task.assignee)" /> · {{ approvalTaskStatus(task) }}</span></div>
       <div v-if="plan?.attachments?.length"><strong>归档文件（验收资料 / 验证计划）</strong><div v-for="file in plan.attachments" :key="file.id" class="validation-plan__attachment-row"><button type="button" class="validation-plan__attachment" :title="`SHA-256 ${file.sha256}`" v-if="projectDownload" @click="downloadAttachment(file.id, file.originalFileName)">{{ file.kind === 'PlanDocument' || file.kind === 0 ? '验证计划' : '佐证附件' }} · {{ file.originalFileName }} · V{{ file.fileVersion }} · {{ fileSize(file.fileLength) }} · <PersonName :name="displayUserName(file.uploadedBy, file.uploadedBy)" /></button><button v-if="normalizedState === 'Effective' && isRecognizableAttachment(file)" type="button" class="pdm-text-action" :disabled="recognizing" @click="recognizeAttachment(file)">{{ recognizing ? '识别中…' : '识别结果' }}</button></div></div>
       <div v-if="executionRecords.length"><strong>验证执行记录</strong><article v-for="record in executionRecords" :key="record.id" class="validation-plan__execution-record"><span>{{ record.sourceFileName }} · <PersonName :name="displayUserName(record.confirmedBy, record.confirmedBy)" /> · {{ formatDateTime(record.confirmedAt) }}</span><small v-for="item in record.items" :key="item.id" :title="item.sourceText">{{ planItemLabel(item.planItemId) }}：{{ item.result || '未填写结果' }}<template v-if="item.responsiblePerson"> · <PersonName :name="item.responsiblePerson" /></template><template v-if="item.validationDate"> · {{ item.validationDate }}</template></small></article></div>
@@ -1035,33 +1250,69 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
       <template #footer><span>已选择 {{ selectedRecognitionCount }} 项</span><button type="button" class="pdm-secondary-action" @click="recognitionOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="!selectedRecognitionCount || confirmingRecognition" @click="confirmRecognition">{{ confirmingRecognition ? '确认中…' : '确认写入执行记录' }}</button></template>
     </el-dialog>
 
-    <el-dialog v-model="selectionOpen" class="validation-plan-selector-dialog" :title="qualityAcceptance ? '选择质量验收检查项' : '选择验证检查项'" width="920px" append-to-body destroy-on-close>
+    <el-dialog v-model="selectionOpen" class="validation-plan-selector-dialog" :title="qualityAcceptance ? '选择质量验收检查项' : '选择验证检查项'" width="min(920px, calc(100% - 24px))" append-to-body destroy-on-close>
       <div class="validation-selector">
-        <aside><strong>检查分类</strong><button v-for="category in activeCategories" :key="category.id" type="button" :class="{ 'is-active': selectionCategoryId === category.id, 'is-complete': availableItemCount(category.id) === 0 }" @click="selectionCategoryId = category.id"><span>{{ category.name }}</span><small>{{ availableItemCount(category.id) }}</small></button></aside>
+        <aside>
+          <strong>检查分类</strong>
+          <ValidationCatalogNavigation :groups="catalog.groups" :categories="activeCategories" :selected-id="selectionCategoryId"
+            :available-counts="selectionCategoryCounts.available" @select="selectionCategoryId = $event" />
+        </aside>
         <section><div class="validation-selector__filter"><label class="validation-selector__select-all"><input type="checkbox" :checked="allSelectableItemsSelected" :disabled="!selectableItems.length" @change="toggleSelectableItems(($event.target as HTMLInputElement).checked)">全选</label><SearchField><input v-model="selectionQuery" type="search" placeholder="搜索检查项内容" aria-label="搜索验证检查项"></SearchField></div><div class="validation-selector__items"><label v-for="item in selectableItems" :key="item.id"><input v-model="selectedItemIds" type="checkbox" :value="item.id"><span>{{ item.content }}</span><small>{{ item.defaultInformationSource }}</small></label><p v-if="!selectableItems.length">{{ availableItemCount(selectionCategoryId) === 0 && activeItemCount(selectionCategoryId) > 0 ? `该分类的 ${activeItemCount(selectionCategoryId)} 项已全部加入当前计划，请选择其他分类。` : selectionQuery.trim() ? '没有符合搜索条件的检查项。' : '当前分类没有可加入的检查项。' }}</p></div></section>
       </div>
       <template #footer><span>跨分类已选 {{ selectedItemIds.length }} 项</span><button type="button" class="pdm-secondary-action" @click="selectionOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="!selectedItemIds.length" @click="appendSelectedItems">加入计划（{{ selectedItemIds.length }}）</button></template>
     </el-dialog>
 
-    <el-dialog v-model="catalogOpen" :title="qualityAcceptance ? '全局质量验收检查项库' : '全局验证检查项库'" width="1100px" append-to-body destroy-on-close>
+    <el-dialog v-model="catalogOpen" :title="qualityAcceptance ? '全局质量验收检查项库' : '全局验证检查项库'" width="min(1100px, calc(100% - 24px))" append-to-body destroy-on-close>
       <div v-loading="catalogLoading" class="validation-catalog">
-        <aside><header><strong>分类</strong><button type="button" class="pdm-text-action" @click="editCategory()">+ 新增</button></header><button v-for="category in catalogAll.categories" :key="category.id" type="button" :class="{ 'is-active': catalogCategoryId === category.id, 'is-disabled': !category.isActive }" @click="catalogCategoryId = category.id"><span>{{ category.name }}</span><small>{{ category.itemCount }}项</small></button></aside>
+        <aside>
+          <header>
+            <strong>分类</strong>
+            <div class="validation-catalog__category-actions">
+              <button type="button" class="pdm-text-action" data-pdm-primary title="新增一级分类" :disabled="catalogLoading" @click="editGroup()">+新增分类</button>
+              <button type="button" class="pdm-text-action" :disabled="catalogLoading" @click="editCategory()">+ 新增</button>
+            </div>
+          </header>
+          <SearchField class="validation-catalog__category-filter" :show-action="false">
+            <input v-model="catalogCategoryQuery" type="search" placeholder="搜索分类" aria-label="搜索分类">
+          </SearchField>
+          <ValidationCatalogNavigation :groups="catalogAll.groups" :categories="catalogAll.categories" :selected-id="catalogCategoryId"
+            :query="catalogCategoryQuery" :loading="catalogLoading" manage @select="catalogCategoryId = $event" @edit-group="editGroup" />
+        </aside>
         <section>
-          <header><div><strong>{{ selectedCatalogCategory?.name || '请选择分类' }}</strong><small v-if="selectedCatalogCategory">{{ selectedCatalogCategory.isActive ? '启用中' : '已停用' }} · 引用 {{ selectedCatalogCategory.referenceCount }} 次</small></div><div><button v-if="selectedCatalogCategory" type="button" class="pdm-secondary-action" @click="editCategory(selectedCatalogCategory)">编辑分类</button><button v-if="selectedCatalogCategory" type="button" class="pdm-secondary-action" :disabled="Boolean(selectedCatalogCategory.itemCount || selectedCatalogCategory.referenceCount)" @click="removeCategory(selectedCatalogCategory)">删除分类</button><button type="button" class="pdm-primary-action" :disabled="!selectedCatalogCategory" @click="editItem()">新增检查项</button></div></header>
+          <header><div><strong>{{ selectedCatalogCategory?.name || '请选择分类' }}</strong><small v-if="selectedCatalogCategory">{{ selectedCatalogCategory.isActive ? '启用中' : '已停用' }} · 引用 {{ selectedCatalogCategory.referenceCount }} 次</small></div><div><button v-if="selectedCatalogCategory" type="button" class="pdm-secondary-action" @click="editCategory(selectedCatalogCategory)">编辑分类</button><button v-if="selectedCatalogCategory" type="button" class="pdm-text-action is-danger validation-catalog__delete" :disabled="Boolean(selectedCatalogCategory.itemCount || selectedCatalogCategory.referenceCount)" @click="removeCategory(selectedCatalogCategory)">删除分类</button><button type="button" class="pdm-primary-action" :disabled="!selectedCatalogCategory" @click="editItem()">新增检查项</button></div></header>
           <SearchField><input v-model="catalogQuery" type="search" placeholder="搜索当前分类检查项" aria-label="搜索全局检查项"></SearchField>
-          <div class="validation-catalog__items"><article v-for="item in managedItems" :key="item.id" :class="{ 'is-disabled': !item.isActive }"><div><span>{{ item.content }}</span><small>{{ item.defaultInformationSource }} · 排序 {{ item.sortOrder }} · {{ item.isActive ? '启用' : '停用' }}<template v-if="item.referenceCount"> · 已引用 {{ item.referenceCount }} 次</template></small></div><button type="button" class="pdm-text-action" @click="editItem(item)">编辑</button><button type="button" class="pdm-text-action is-danger" :disabled="Boolean(item.referenceCount)" @click="removeCatalogItem(item)">删除</button></article><p v-if="!managedItems.length">当前分类没有检查项。</p></div>
+          <div class="validation-catalog__items"><article v-for="item in managedItems" :key="item.id" :class="{ 'is-disabled': !item.isActive }"><div><span>{{ item.content }}</span><small>{{ item.defaultInformationSource }} · {{ item.isActive ? '启用' : '停用' }}<template v-if="item.referenceCount"> · 已引用 {{ item.referenceCount }} 次</template></small></div><button type="button" class="pdm-text-action" @click="editItem(item)">编辑</button><button type="button" class="pdm-text-action is-danger validation-catalog__delete" :disabled="Boolean(item.referenceCount)" @click="removeCatalogItem(item)">删除</button></article><p v-if="!managedItems.length">当前分类没有检查项。</p></div>
         </section>
       </div>
       <template #footer><small>已引用的检查项和分类不可删除，可在编辑中停用；已保存项目仍保留原内容快照。</small><button type="button" class="pdm-primary-action" @click="catalogOpen = false">完成</button></template>
     </el-dialog>
 
-    <el-dialog v-model="categoryEditorOpen" :title="categoryForm.id ? '编辑验证分类' : '新增验证分类'" width="520px" append-to-body>
-      <div class="validation-editor"><label>分类名称<input v-model="categoryForm.name" maxlength="150"></label><label>排序<input v-model.number="categoryForm.sortOrder" type="number" min="0"></label><label class="is-check"><input v-model="categoryForm.isActive" type="checkbox">启用该分类</label><label>备注<textarea v-model="categoryForm.note" maxlength="500" rows="3"></textarea></label></div>
-      <template #footer><button type="button" class="pdm-secondary-action" @click="categoryEditorOpen = false">取消</button><button type="button" class="pdm-primary-action" @click="submitCategory">保存</button></template>
+    <el-dialog v-model="groupEditorOpen" class="validation-catalog-group-editor" :title="groupForm.id ? '编辑一级分类' : '新增一级分类'"
+      width="min(520px, calc(100% - 24px))" append-to-body :close-on-click-modal="!groupSaving" :close-on-press-escape="!groupSaving" :show-close="!groupSaving">
+      <form :id="groupEditorFormId" class="validation-editor" @submit.prevent="submitGroup">
+        <label>一级分类名称<input v-model="groupForm.name" maxlength="150" :disabled="groupSaving"></label>
+        <p v-if="groupForm.categoryCount" class="validation-catalog-group-editor__hint">关联 {{ groupForm.categoryCount }} 个分类。移除这些归属后可删除本一级分类。</p>
+      </form>
+      <template #footer>
+        <button v-if="groupForm.id" type="button" class="pdm-text-action is-danger validation-catalog__delete"
+          :disabled="groupSaving || Boolean(groupForm.categoryCount)" @click="removeGroup">删除一级分类</button>
+        <button type="button" class="pdm-secondary-action" :disabled="groupSaving" @click="groupEditorOpen = false">取消</button>
+        <button type="submit" :form="groupEditorFormId" class="pdm-primary-action" :disabled="groupSaving">保存</button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="categoryEditorOpen" :title="categoryForm.id ? '编辑验证分类' : '新增验证分类'" width="min(520px, calc(100% - 24px))" append-to-body>
+      <div class="validation-editor">
+        <label>分类名称<input v-model="categoryForm.name" maxlength="150"></label>
+        <label>所属一级分类<select v-model="categoryForm.groupId"><option value="">未归类</option><option v-for="group in catalogAll.groups" :key="group.id" :value="group.id">{{ group.name }}</option></select></label>
+        <label class="is-check"><input v-model="categoryForm.isActive" type="checkbox">启用该分类</label>
+        <label>备注<textarea v-model="categoryForm.note" maxlength="500" rows="3"></textarea></label>
+      </div>
+      <template #footer><button type="button" class="pdm-secondary-action" :disabled="categorySaving" @click="categoryEditorOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="categorySaving" @click="submitCategory">保存</button></template>
     </el-dialog>
 
     <el-dialog v-model="itemEditorOpen" :title="itemForm.id ? '编辑验证检查项' : '新增验证检查项'" width="640px" append-to-body>
-      <div class="validation-editor"><label>所属分类<select v-model="itemForm.categoryId"><option v-for="category in catalogAll.categories" :key="category.id" :value="category.id">{{ category.name }}{{ category.isActive ? '' : '（已停用）' }}</option></select></label><label>检查项内容<textarea v-model="itemForm.content" maxlength="1500" rows="5"></textarea></label><label>默认信息来源<select v-model="itemForm.defaultInformationSource"><option v-for="source in informationSources" :key="source" :value="source">{{ source }}</option></select></label><label>排序<input v-model.number="itemForm.sortOrder" type="number" min="0"></label><label class="is-check"><input v-model="itemForm.isActive" type="checkbox">启用该检查项</label><label>备注<textarea v-model="itemForm.note" maxlength="500" rows="2"></textarea></label></div>
+      <div class="validation-editor"><label>所属分类<select v-model="itemForm.categoryId"><option v-for="category in catalogAll.categories" :key="category.id" :value="category.id">{{ category.name }}{{ category.isActive ? '' : '（已停用）' }}</option></select></label><label>检查项内容<textarea v-model="itemForm.content" maxlength="1500" rows="5"></textarea></label><label>默认信息来源<select v-model="itemForm.defaultInformationSource"><option v-for="source in informationSources" :key="source" :value="source">{{ source }}</option></select></label><label class="is-check"><input v-model="itemForm.isActive" type="checkbox">启用该检查项</label><label>备注<textarea v-model="itemForm.note" maxlength="500" rows="2"></textarea></label></div>
       <template #footer><button type="button" class="pdm-secondary-action" @click="itemEditorOpen = false">取消</button><button type="button" class="pdm-primary-action" @click="submitItem">保存</button></template>
     </el-dialog>
   </section>
@@ -1132,15 +1383,30 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
 .validation-plan-attachment-list th:nth-child(2) { width:55px; }.validation-plan-attachment-list th:nth-child(3) { width:85px; }.validation-plan-attachment-list th:nth-child(4) { width:145px; }.validation-plan-attachment-list th:nth-child(5) { width:75px; }.validation-plan-attachment-list th:last-child { width:55px; }
 .validation-plan-attachment-list td.is-sha { overflow:hidden; font-family:var(--pdm-font-mono); text-align:left; text-overflow:ellipsis; white-space:nowrap; }
 .validation-plan-attachment-list__empty { display:grid; place-items:center; min-height:180px; color:var(--pdm-muted); }
-.validation-selector { display:grid; grid-template-columns:220px 1fr; height:100%; min-height:0; border:1px solid var(--pdm-border); border-radius:7px; overflow:hidden; }
+.validation-selector { display:grid; grid-template-columns:220px minmax(0, 1fr); height:100%; min-height:0; border:1px solid var(--pdm-border); border-radius:7px; overflow:hidden; }
 .validation-selector aside,.validation-catalog aside { display:flex; flex-direction:column; min-height:0; overflow:auto; padding:10px; background:var(--pdm-soft); border-right:1px solid var(--pdm-border); }
-.validation-selector aside>strong { padding:5px 7px 10px; }.validation-selector aside>button,.validation-catalog aside>button { display:flex; justify-content:space-between; gap:8px; width:100%; padding:8px; border:0; border-radius:5px; background:transparent; color:var(--pdm-text); text-align:left; }.validation-selector aside>button.is-active,.validation-catalog aside>button.is-active { background:var(--pdm-theme-accent-soft); color:var(--pdm-text); }
-.validation-selector aside>button.is-complete:not(.is-active) { color:var(--pdm-muted); opacity:.68; }
+.validation-selector aside>strong { padding:5px 7px 10px; }
 .validation-selector section { display:flex; flex-direction:column; min-height:0; padding:12px; }.validation-selector__filter { display:flex; flex:0 0 auto; align-items:center; gap:12px; }.validation-selector__filter>input,.validation-catalog section>input { height:34px; padding:0 10px; border:1px solid var(--pdm-border); border-radius:5px; }.validation-selector__filter>input { min-width:0; flex:1 1 auto; }
 .validation-selector__select-all { display:flex; flex:0 0 auto; align-items:center; gap:6px; color:var(--pdm-text); font-size:12px; white-space:nowrap; }.validation-selector__items { min-height:0; flex:1 1 auto; margin-top:10px; overflow:auto; }.validation-selector__items label { display:grid; grid-template-columns:22px 1fr 90px; align-items:start; gap:6px; padding:9px 6px; border-bottom:1px solid var(--pdm-border); }.validation-selector__items small { color:var(--pdm-muted); text-align:right; }
-.validation-catalog { display:grid; grid-template-columns:240px 1fr; height:600px; min-height:0; border:1px solid var(--pdm-border); border-radius:7px; overflow:hidden; }.validation-catalog aside header,.validation-catalog section>header { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 4px 10px; }.validation-catalog aside>button.is-disabled,.validation-catalog__items article.is-disabled { opacity:.55; }
+.validation-catalog { display:grid; grid-template-columns:240px minmax(0, 1fr); height:600px; min-height:0; border:1px solid var(--pdm-border); border-radius:7px; overflow:hidden; }.validation-catalog aside header,.validation-catalog section>header { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 4px 10px; }.validation-catalog__items article.is-disabled { opacity:.55; }
+.validation-catalog aside header>strong { white-space:nowrap; }
+.validation-catalog__category-actions { display:flex; gap:4px; }
+.validation-catalog__category-filter { flex:0 0 auto; margin-bottom:8px; }
+.validation-catalog button.validation-catalog__delete.is-danger,.validation-catalog-group-editor button.validation-catalog__delete.is-danger {
+  --pdm-button-fill: transparent;
+  --pdm-button-hover: transparent;
+  color:var(--pdm-danger) !important;
+  box-shadow:none !important;
+}
+.validation-catalog__delete::before,.validation-catalog__delete::after { display:none !important; }
+.validation-catalog-group-editor__hint { margin:0; color:var(--pdm-muted); }
 .validation-catalog section { display:flex; flex-direction:column; min-width:0; min-height:0; padding:12px; }.validation-catalog section>header>div { display:flex; align-items:center; gap:8px; }.validation-catalog section>header small { color:var(--pdm-muted); }.validation-catalog__items { min-height:0; margin-top:10px; overflow:auto; }.validation-catalog__items article { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:10px; padding:9px 6px; border-bottom:1px solid var(--pdm-border); }.validation-catalog__items article>div { display:grid; gap:4px; }.validation-catalog__items article small { color:var(--pdm-muted); }
 .validation-editor { display:grid; gap:13px; }.validation-editor label { display:grid; gap:5px; color:var(--pdm-muted); font-size:12px; }.validation-editor input,.validation-editor select,.validation-editor textarea { width:100%; padding:8px 9px; border:1px solid var(--pdm-border); border-radius:5px; background:var(--pdm-surface); color:var(--pdm-text); box-sizing:border-box; }.validation-editor label.is-check { display:flex; flex-direction:row; align-items:center; color:var(--pdm-text); }.validation-editor label.is-check input { width:auto; }
 .pdm-text-action.is-danger { color:var(--pdm-danger); }
 @media (max-width: 1100px) { .validation-plan__toolbar { align-items:flex-start; }.validation-plan__meta { flex-wrap:wrap; } }
+@media (max-width: 680px) {
+  .validation-catalog,.validation-selector { grid-template-columns:minmax(0, 1fr); grid-template-rows:minmax(0, 2fr) minmax(0, 3fr); }
+  .validation-catalog aside,.validation-selector aside { border-right:0; border-bottom:1px solid var(--pdm-border); }
+  .validation-catalog section>header,.validation-catalog section>header>div { flex-wrap:wrap; }
+}
 </style>

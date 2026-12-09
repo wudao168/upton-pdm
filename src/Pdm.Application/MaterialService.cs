@@ -458,12 +458,15 @@ public sealed class MaterialService(
 
     internal static IReadOnlyList<string> StandardBomMaterialMasterDifferenceFields(BomItem item, PdmMaterial? material)
     {
+        if (string.IsNullOrWhiteSpace(item.DrawingNumber)) return [];
+        if (material is null) return ["物料编码"];
+
         var fields = new List<string>();
-        if (material is null || material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved)
+        if (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved)
             fields.Add("物料编码");
-        if (material is null || !SameRequiredValue(item.Specification, material.Specification))
+        if (!SameRequiredValue(item.Specification, material.Specification))
             fields.Add("型号");
-        if (material is null || !SameRequiredValue(item.Brand, material.Brand))
+        if (!SameRequiredValue(item.Brand, material.Brand))
             fields.Add("品牌");
         return fields;
 

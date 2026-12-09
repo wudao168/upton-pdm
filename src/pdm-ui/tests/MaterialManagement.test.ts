@@ -1619,7 +1619,7 @@ describe('MaterialManagement', () => {
     expect(wrapper.get('.material-editor-dialog').text()).toContain('计量单位个')
     expect(wrapper.text()).not.toContain('PLM直接保存并使用U9C计量单位编码')
     expect(wrapper.get('.material-editor-dialog').text()).not.toContain('供给方式')
-    expect(wrapper.getComponent({ name: 'ElDialog' }).props('width')).toBe('688px')
+    expect(wrapper.getComponent({ name: 'ElDialog' }).props('width')).toBe('min(688px,96vw)')
     expect(wrapper.text()).toContain('料品采购链接')
     expect(wrapper.get('.material-editor-grid').findAll('.el-form-item')).toHaveLength(15)
     expect(wrapper.text()).toContain('选型建议')

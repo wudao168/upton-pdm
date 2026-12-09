@@ -8,7 +8,10 @@ public sealed record BudgetAssessmentGroup(Guid Id, string Name, string Category
     IReadOnlyList<BudgetAssessmentItem> Items, Guid? DepartmentId = null);
 public sealed record SaveBudgetAssessmentCommand(IReadOnlyList<BudgetAssessmentGroup> Groups, long ExpectedRowVersion);
 public sealed record BudgetAssessmentSheet(Guid ProjectId, string ProjectCode, string ProjectName, string? DesignLead,
-    bool CanEdit, long RowVersion, IReadOnlyList<BudgetAssessmentGroup> Groups, decimal? Total, string? UpdatedBy, DateTimeOffset? UpdatedAt, IReadOnlyList<ProjectBudgetNote>? Notes = null);
+    bool CanEdit, long RowVersion, IReadOnlyList<BudgetAssessmentGroup> Groups, decimal? Total, string? UpdatedBy, DateTimeOffset? UpdatedAt, IReadOnlyList<ProjectBudgetNote>? Notes = null)
+{
+    public bool CanAddNote { get; init; }
+}
 public sealed record BudgetAssessmentDirectory(IReadOnlyList<BudgetAssessmentSheet> Sheets, IReadOnlyDictionary<string, decimal?> Amounts,
     Guid RatesProjectId, long RatesRowVersion, bool CanEditLaborRates, IReadOnlyDictionary<string, decimal?> LaborRates,
     IReadOnlyList<ProjectBudgetDepartment>? Departments = null);
@@ -25,8 +28,8 @@ public sealed class BudgetAssessmentService(IPdmRepository repository, IProjectB
         var ratesSettings = await budgets.FindLaborRatesAsync(ct);
         var rates = ratesSettings?.Rates ?? new Dictionary<string, decimal?>();
         var projects = await repository.ListProjectHeadersAsync(ct);
-        var selected = projects.Where(item => item.Id == projectId || project.ParentProjectId is null && (item.RootProjectId == projectId || item.ParentProjectId == projectId))
-            .OrderBy(item => item.Id == projectId ? 0 : 1).ThenBy(item => item.Code).ToArray();
+        var selected = ProjectListOrder.Sort(projects.Where(item => item.Id == projectId
+            || project.ParentProjectId is null && (item.RootProjectId == projectId || item.ParentProjectId == projectId)).ToArray());
         var sheets = new List<BudgetAssessmentSheet>();
         foreach (var item in selected)
         {
@@ -43,12 +46,13 @@ public sealed class BudgetAssessmentService(IPdmRepository repository, IProjectB
             var leads = item.DesignLeads.Count > 0 ? item.DesignLeads : !string.IsNullOrWhiteSpace(item.DesignLead) ? new[] { item.DesignLead! }
                 : root?.DesignLeads.Count > 0 ? root.DesignLeads : new[] { root?.DesignLead ?? "" };
             sheets.Add(new(item.Id, item.Code, item.Name, string.Join("、", leads.Where(value => !string.IsNullOrEmpty(value))),
-                itemAccess.CanMaintainAssessment, stored?.RowVersion ?? 0, groups, Sum(groups.Select(GroupTotal)), stored?.AssessmentUpdatedBy, stored?.AssessmentUpdatedAt, itemAccess.Budget && itemAccess.Actual ? (stored?.Notes ?? []).Where(note => note.Category == "Assessment").ToArray() : []));
+                itemAccess.CanMaintainAssessment, stored?.RowVersion ?? 0, groups, Sum(groups.Select(GroupTotal)), stored?.AssessmentUpdatedBy, stored?.AssessmentUpdatedAt, itemAccess.Budget && itemAccess.Actual ? (stored?.Notes ?? []).Where(note => note.Category == "Assessment").ToArray() : [])
+                { CanAddNote = itemAccess.CanAddNote });
         }
         var amounts = new Dictionary<string, decimal?>();
         foreach (var category in new[] { "Standard", "Nonstandard", "Equipment" }.Concat(ProjectBudgetCategories.Labor))
             amounts[category] = Sum(sheets.SelectMany(sheet => sheet.Groups).SelectMany(group => group.Items.Where(line => (group.Category == "Labor" ? line.LaborCategory : group.Category) == category)).Select(ItemTotal));
-        return new(sheets, amounts, ratesProjectId, ratesSettings?.RowVersion ?? 0, access.CanMaintainBudget && await AuthorizationPolicy.CanAsync(repository, projectId, actor, AuthorizationActions.LaborRatesManage, ct), access.Budget ? rates : new Dictionary<string, decimal?>(),
+        return new(sheets, amounts, ratesProjectId, ratesSettings?.RowVersion ?? 0, access.CanEditLaborRates, access.Budget ? rates : new Dictionary<string, decimal?>(),
             access.Budget ? financialContext.Directory.Units.Where(unit => unit.IsActive && unit.Kind == OrganizationUnitKind.Department && unit.OrganizationId == project.OrganizationId)
                 .OrderBy(unit => unit.SortOrder).Select(unit => new ProjectBudgetDepartment(unit.Id, unit.Name)).ToArray() : []);
     }

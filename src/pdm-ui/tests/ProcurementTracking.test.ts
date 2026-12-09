@@ -115,7 +115,7 @@ describe('ProcurementTracking', () => {
     expect(dialog.text()).not.toContain('未发布新版.pdf')
     expect(dialog.find('input[type=file]').exists()).toBe(false)
     expect(dialog.findAll('button').some(button => ['移除','采用当前启用版本及资料'].includes(button.text()))).toBe(false)
-    expect(window.localStorage.getItem('upton-pdm:procurement-columns:buyer')).toContain('files')
+    expect(window.localStorage.getItem('upton-plm:procurement-columns:buyer')).toContain('files')
     wrapper.unmount()
     wrapper = mount(ProcurementTracking, options); await flushPromises()
     expect(wrapper.findAll('.el-table__header-wrapper th').map(th => th.text())).toContain('图纸附件')
@@ -216,14 +216,15 @@ describe('ProcurementTracking', () => {
     expect(cards[0].text()).toContain('齐套率')
     // 第二行虽已买齐2件，但需求为4件，两行都未齐套。
     expect(cards[0].text()).toContain('0%')
-    expect(cards[0].text()).toContain('0/2')
+    expect(cards[0].attributes('data-metric')).toBe('ready')
+    expect(cards[0].classes()).toContain('is-warning')
     expect(cards[1].text()).toContain('超期物料')
     expect(cards[1].text()).toContain('2')
     expect(cards[2].text()).toContain('交期不符')
     expect(cards[2].text()).toContain('2')
     expect(cards[3].text()).toContain('缺料风险')
     expect(cards[4].text()).toContain('关键物料')
-    expect(cards[4].text()).toContain('0%')
+    expect(cards[4].classes()).toContain('is-warning')
     expect(cards[5].text()).toContain('待落实物料')
     expect(cards[5].text()).toContain('1')
     wrapper.unmount()
@@ -243,7 +244,7 @@ describe('ProcurementTracking', () => {
     const names = ['齐套率', '超期物料', '交期不符', '缺料风险', '关键物料', '待落实物料']
     expect(labels()).toEqual(names)
     expect(values()).toEqual(['33.3%', '1', '2', '1', '3', '2'])
-    expect(wrapper.findAll('.procurement-stats-card')[4]!.text()).toContain('齐套率 33.3%')
+    expect(wrapper.get('[data-metric="critical"]').classes()).toContain('is-warning')
     // 未接收且未分配只计一行；交检数、采购快照999均不算制造齐套。
     await wrapper.get('select[aria-label="筛选物料分类"]').setValue('非标件')
     expect(labels()).toEqual(names)
@@ -347,6 +348,7 @@ describe('ProcurementTracking', () => {
     await setMultiFilter('请购状态', ['已核准', '开立'])
     await setMultiFilter('采购状态', ['执行中', '未采购'])
     await setMultiFilter('采购员', ['张永珊', '孙云启'])
+    expect(wrapper.get('[aria-label="筛选采购员"]').text()).toBe('张永珊、孙云启')
     expect(rows()).toHaveLength(2)
     await wrapper.findAll('button').find(button => button.text() === '重置筛选')!.trigger('click')
     expect(rows()).toHaveLength(2)
@@ -760,7 +762,7 @@ describe('ProcurementTracking', () => {
     await wrapper.findAll('button').find(button => button.text().trim() === '保存')!.trigger('click')
     await flushPromises()
     for (const label of optionalLabels) expect(headerText()).toContain(label)
-    const savedColumns = JSON.parse(window.localStorage.getItem('upton-pdm:procurement-columns:engineer')!)
+    const savedColumns = JSON.parse(window.localStorage.getItem('upton-plm:procurement-columns:engineer')!)
     expect(savedColumns.visible).toEqual(expect.arrayContaining(['projectCode', 'subprojectCode', 'purchaseRequisitionNumbers']))
     expect(savedColumns).toEqual(expect.objectContaining({ version: 5 }))
     expect(savedColumns.order.slice(0, 2)).toEqual(['projectCode', 'sequence'])
@@ -799,6 +801,9 @@ describe('ProcurementTracking', () => {
       global: { plugins: [ElementPlus] },
     })
     await flushPromises()
+    const readiness = wrapper.get('[data-metric="ready"]')
+    expect(readiness.classes()).toContain('is-success')
+    expect(readiness.get('.procurement-stats-card__value').text()).toBe('—')
     expect(wrapper.findAll('.procurement-tracking__empty-tip')).toHaveLength(1)
     expect(wrapper.find('.el-table__empty-block').text()).toBe(hasPublishedBom
       ? '暂无采购跟踪数据'
