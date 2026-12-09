@@ -117,7 +117,3 @@ export function readScheme(input: unknown, author: string) {
   }
   return { config, draft: raw.version === SCHEME_FORMAT_VERSION && raw.draft === true }
 }
-
-export function safeFilename(filename: string) {
-  return filename.replace(/[<>:"/\\|?*]/g, '_').slice(0, 120) || '生产节拍方案'
-}

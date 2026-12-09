@@ -6,8 +6,8 @@ import CycleTimeProcessEditor from './CycleTimeProcessEditor.vue'
 import CycleTimeResults from './CycleTimeResults.vue'
 import type { PdmCustomer, ProjectSummary } from '../types'
 import { maxCycleTimeJobs, maxCycleTimeStations, savedSyncGroups, type CycleTimeGanttRowOrder } from '../designTools/cycleTimeEngine'
-import { cycleTimeReportTitle, preparePrint } from '../designTools/cycleTimeChart'
-import { safeFilename, stepModuleNames } from '../designTools/cycleTimeScheme'
+import { preparePrint } from '../designTools/cycleTimeChart'
+import { stepModuleNames } from '../designTools/cycleTimeScheme'
 import { useCycleTimeScheme } from '../designTools/useCycleTimeScheme'
 import { cycleTimeHistoryLabel, type CycleTimeSchemeIdentity } from '../designTools/cycleTimeHistory'
 import { matchingReferences, type ReferenceSuggestion } from '../designTools/referenceSuggestions'
@@ -21,6 +21,7 @@ const props = defineProps<{
   active: boolean
   token: string
   canSave: boolean
+  schemeTitle: string
   initialScheme?: unknown
   initialRecord?: CycleTimeSchemeIdentity
   idSuffix?: string
@@ -176,6 +177,10 @@ async function clearSync(name: string, steps: (typeof config.value.steps)[number
   else root.value?.querySelector<HTMLElement>('.editor-host .cte-input, .editor-host .cte-empty-add')?.focus()
 }
 
+function confirmClearScheme() {
+  if (window.confirm('确定清空当前节拍方案？')) clearScheme()
+}
+
 function onKeyDown(event: KeyboardEvent) {
   if (!props.active) return
   if (event.key === 'Escape' && sharedOpen.value) {
@@ -212,10 +217,14 @@ async function printReport() {
   exportingPdf.value = true
   notice.value = ''
   updateDate()
-  const title = safeFilename([config.value.project.number, config.value.project.name, cycleTimeReportTitle, date.value].filter(Boolean).join('_'))
   try {
     preparePrint(target, config.value, result.value, { date: date.value, companyName: props.companyName })
-    const task = showCalculatorPrintReport(target, title, 'cycle-time', props.token)
+    const task = showCalculatorPrintReport(target, 'cycle-time', props.token, {
+      project: config.value.project.number,
+      product: config.value.project.productName,
+      detail: props.schemeTitle,
+      date: date.value,
+    })
     target.replaceChildren()
     await task
   } catch {
@@ -272,7 +281,7 @@ onBeforeUnmount(() => {
         <div class="toptools">
           <span class="date-chip">日期 / Date <time :datetime="date">{{ date }}</time></span>
           <button type="button" class="btn-print" :disabled="!result || exportingPdf" @click="printReport">{{ exportingPdf ? '正在准备打印…' : '导出' }}</button>
-          <button type="button" class="pdm-danger-action" :disabled="saving" @click="clearScheme">清空</button>
+          <button type="button" class="pdm-danger-action" :disabled="saving" @click="confirmClearScheme">清空</button>
           <button
             type="button" class="btn-primary" data-pdm-primary :disabled="!canSaveRecord || saving"
             :title="canSave && !canSaveRecord ? '仅方案保存者可以更新原记录，可复制为新方案。' : `Ctrl+S 保存至${cycleTimeHistoryLabel}`"

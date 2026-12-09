@@ -26,7 +26,6 @@ const indices=computed(()=>[
 const filled=computed(()=>data.value.values.filter(v=>v.trim()).length)
 const params=computed(()=>data.value.params.filter(p=>Object.values(p).some(s=>s.trim())))
 const rows=computed(()=>Math.ceil(data.value.values.length/5))
-const title=computed(()=>[data.value.product,data.value.item,'量具能力分析'].filter(Boolean).join(' · '))
 watch(()=>[props.companyName,props.author] as const,([company,author])=>{
   if(!saved.value){data.value.company=company||'';data.value.tester=author.trim()||'姓名待补充'}
 })
@@ -187,12 +186,14 @@ function print(){
   if(!props.active||error.value||busy.value)return
   void perform(async()=>{
     const token=props.token
-    const reportTitle=[data.value.project,title.value,data.value.date].join('_').replace(/[\\/:*?"<>|]/g,'-').slice(0,120)
+    const {project,product,item,device,date}=data.value
     printing.value=true
     try{
       await nextTick()
       if(!props.active||token!==props.token||!printRoot.value)return
-      const task=showCalculatorPrintReport(printRoot.value,reportTitle,'gage',token)
+      const task=showCalculatorPrintReport(printRoot.value,'gage',token,{
+        project,product,detail:item?.trim()||device,date,
+      })
       printing.value=false
       await task
     }catch{

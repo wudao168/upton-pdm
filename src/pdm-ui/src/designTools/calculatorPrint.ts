@@ -2,6 +2,7 @@ import themeCss from '../styles/tokens.css?raw'
 import cycleCss from './cycleTime.css?raw'
 import gageCss from '../components/gageStudy.css?raw'
 import { fetchCalculatorReportPdf, PdmApiError } from '../api'
+import { calculatorPdfTitle, type CalculatorPdfFields } from './calculatorPdfTitle'
 
 const dialogCss = `
   .calculator-print-dialog {
@@ -95,8 +96,9 @@ function previewButton(label: string, action: () => void) {
   return button
 }
 
-export async function showCalculatorPrintReport(report: HTMLElement, title: string, type: 'cycle-time' | 'gage', token: string) {
+export async function showCalculatorPrintReport(report: HTMLElement, type: 'cycle-time' | 'gage', token: string, fields: CalculatorPdfFields) {
   if (document.querySelector('.calculator-print-dialog[open]')) return
+  const title = calculatorPdfTitle(type, fields)
   const snapshot = report.cloneNode(true) as HTMLElement
   const dialog = document.createElement('dialog')
   dialog.className = 'calculator-print-dialog'

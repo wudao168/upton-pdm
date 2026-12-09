@@ -397,6 +397,7 @@ onBeforeUnmount(() => {
               :ref="value => setCalculatorHandle(tab.id, value)"
               :token="token" :scope="calculatorScope(tab.id)" :author="author" :projects="projects" :customers="customers"
               :company-name="companyName"
+              :scheme-title="calculatorTitle(tab)"
               can-save :initial-scheme="tab.initialScheme" :initial-record="tab.initialRecord" :id-suffix="tab.id === calculatorHome ? '' : tab.id"
               :active="active && selectedTab === 'cycle-time' && activePane === tab.id"
               @saved="historyRevision++" @title-change="title => updateCalculatorTitle(tab.id, title)"
