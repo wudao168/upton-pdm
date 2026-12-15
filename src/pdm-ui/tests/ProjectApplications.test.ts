@@ -11,10 +11,11 @@ import QuantityInputNumber from '../src/components/QuantityInputNumber.vue'
 
 vi.mock('../src/api', () => ({
   PdmApiError: class extends Error {}, readProjectApplications: vi.fn(), readProjectApplication: vi.fn(),
-  saveProjectApplication: vi.fn(), actProjectApplication: vi.fn(), approveProjectApplication: vi.fn(),
+  saveProjectApplication: vi.fn(), actProjectApplication: vi.fn(), approveProjectApplication: vi.fn(), supplementProjectApplicationContract: vi.fn(),
+  uploadProjectApplicationPresalesFile: vi.fn(), cancelProjectApplicationPresalesUpload: vi.fn(),
 }))
 
-const app: ProjectApplication = { id: 'app-1', number: 'LX20261019-001', companyId: 'company', applicant: 'assistant', applicantName: '销售助理甲', status: '待审批', revision: 1,
+const app: ProjectApplication = { id: 'app-1', number: 'LX20261019-001', companyId: 'company', applicant: 'assistant', applicantName: '销售助理甲', status: '待审批', revision: 1, canApprove: true,
   data: { canViewBudget: true, canEditBudget: true, requiresBudget: true, input: { customerId: null, customerName: '新客户', projectName: '提前启动设备', orderDate: null, deliveryDate: '2026-12-30', salesUsername: 'sales', presalesUsernames: ['pre1', 'pre2'], remarks: '合同待签', isSpecial: true,
     budgetAmounts: Object.fromEntries(budgetCategories.map(category => [category.key, 0])) },
     salesName: '销售甲', presalesPeople: [{ username: 'pre1', displayName: '售前甲' }, { username: 'pre2', displayName: '售前乙' }] },
@@ -25,7 +26,7 @@ const view: ProjectApplicationView = { canViewBudget: true, canEditBudget: true,
 const detail: ProjectApplicationDetail = { application: app, canEdit: true, canWithdraw: true, canApprove: true,
   history: [{ id: 'event-1', revision: 1, action: '提交申请', actor: 'assistant', actorName: '销售助理甲', at: app.createdAt, data: app.data, comment: null, approval: null, projectId: null, projectCode: null }] }
 const wrappers: ReturnType<typeof mount>[] = []
-function render() { const wrapper = mount(ProjectApplications, { props: { token: 'token', active: true }, attachTo: document.body, global: { plugins: [ElementPlus], stubs: { ElDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot /><slot name="footer" /></div>' } } } }); wrappers.push(wrapper); return wrapper }
+function render(currentUsername = 'planner') { const wrapper = mount(ProjectApplications, { props: { token: 'token', active: true, currentUsername }, attachTo: document.body, global: { plugins: [ElementPlus], stubs: { ElDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot /><slot name="footer" /></div>' } } } }); wrappers.push(wrapper); return wrapper }
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -36,6 +37,191 @@ beforeEach(() => {
 afterEach(() => { wrappers.forEach(x => x.unmount()); wrappers.length = 0; document.body.innerHTML = '' })
 
 describe('立项申请', () => {
+  it('兼有发起和审批资格也不能批准或退回自己的申请，仍可撤回', async () => {
+    const wrapper = render('ASSISTANT')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('引用并审批')
+    await wrapper.findAll('button').find(button => button.text() === '查看详情')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('本人提交的申请不能自行批准或退回')
+    expect(wrapper.text()).not.toContain('引用申请')
+    expect(wrapper.text()).not.toContain('退回修改')
+    expect(wrapper.find('[aria-label="退回原因"]').exists()).toBe(false)
+    vi.mocked(api.actProjectApplication).mockResolvedValue({ ...app, status: '已撤回' })
+    await wrapper.findAll('button').find(button => button.text() === '撤回申请')!.trigger('click')
+    await flushPromises()
+    expect(api.actProjectApplication).toHaveBeenCalledWith(app.id, 'withdraw', expect.objectContaining({ expectedRowVersion: app.rowVersion }), 'token')
+    expect(api.approveProjectApplication).not.toHaveBeenCalled()
+  })
+  it('列表逐单核验，撤销审批权后的详情不再允许操作', async () => {
+    vi.mocked(api.readProjectApplications).mockResolvedValue({ ...view, applications: [app, { ...app, id: 'other', canApprove: false }] })
+    vi.mocked(api.readProjectApplication).mockResolvedValue({ ...detail, canApprove: false })
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.findAll('.application-table tbody tr').map(row => row.findAll('button').at(-1)?.text())).toEqual(['引用并审批', '查看详情'])
+    await wrapper.findAll('button').find(button => button.text() === '引用并审批')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('引用申请')
+    expect(wrapper.text()).not.toContain('退回修改')
+  })
+  it('只获发起权限的申请人可以新建并提交，预算字段完全省略', async () => {
+    const redacted = { ...view, applications: [], canApprove: false, canViewBudget: false, canEditBudget: false, requiresBudget: false }
+    vi.mocked(api.readProjectApplications).mockResolvedValue(redacted)
+    const wrapper = render('assistant')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '新建申请')!.trigger('click')
+    await flushPromises()
+    const selects = wrapper.findAllComponents({ name: 'ElSelect' })
+    selects[0]!.vm.$emit('update:modelValue', '新客户')
+    selects[1]!.vm.$emit('update:modelValue', 'sales')
+    selects[2]!.vm.$emit('update:modelValue', ['pre1'])
+    wrapper.getComponent({ name: 'ElRadioGroup' }).vm.$emit('update:modelValue', true)
+    await wrapper.get('[aria-label="项目名称"]').setValue('无需预算即可提交')
+    await wrapper.get('[aria-label="交货日期"]').setValue('2027-01-20')
+    expect(wrapper.findComponent(ProjectApplicationBudget).exists()).toBe(false)
+    await wrapper.findAll('button').find(button => button.text() === '提交申请')!.trigger('click')
+    await flushPromises()
+    expect(api.saveProjectApplication).toHaveBeenCalledWith(undefined, expect.objectContaining({ submit: true }), 'token')
+    expect(vi.mocked(api.saveProjectApplication).mock.calls[0]![1].data).not.toHaveProperty('budgetAmounts')
+  })
+  it.each([
+    ['assistant', true, true], ['planner', true, false], ['assistant', false, false],
+  ] as const)('待补合同仅向仍有发起权的原申请人开放，账号 %s，发起权限 %s', async (account, canApply, allowed) => {
+    const contract = { number: 'HT-1', details: '完整的在途合同' }
+    const pending = { ...structuredClone(app), contract, status: '待补合同', canApprove: false, projectId: 'project-1' }
+    Object.assign(pending.data, { canViewBudget: false, canEditBudget: false, requiresBudget: false })
+    pending.data.input.budgetAmounts = null
+    vi.mocked(api.readProjectApplications).mockResolvedValue({ ...view, applications: [pending], canApply, canViewBudget: false, canEditBudget: false })
+    vi.mocked(api.readProjectApplication).mockResolvedValue({
+      application: pending, canSupplementContract: true, canApprove: false, canEdit: false, canWithdraw: false,
+      history: [{ ...detail.history[0]!, data: pending.data, approvedData: pending.data }],
+    })
+    vi.mocked(api.supplementProjectApplicationContract).mockResolvedValue({ ...pending, status: '已批准' })
+    const wrapper = render(account)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '查看详情')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(ProjectApplicationBudget).exists()).toBe(false)
+    const form = wrapper.find('[aria-label="待补合同资料"] form')
+    expect(form.exists()).toBe(allowed)
+    if (allowed) {
+      await form.trigger('submit')
+      await flushPromises()
+      expect(api.supplementProjectApplicationContract).toHaveBeenCalledWith(app.id, {
+        expectedRowVersion: 1, contract: { ...contract, groups: null },
+      }, 'token')
+    } else expect(api.supplementProjectApplicationContract).not.toHaveBeenCalled()
+    expect(api.saveProjectApplication).not.toHaveBeenCalled()
+  })
+  it('选择售前资料即上传，移除后仅保存保留的资料', async () => {
+    const keep = new File(['测试资料'], '售前资料.txt', { type: 'text/plain' })
+    const remove = new File(['临时资料'], '临时资料.txt', { type: 'text/plain' })
+    vi.mocked(api.uploadProjectApplicationPresalesFile)
+      .mockResolvedValueOnce({ id: 'keep', fileName: keep.name, length: keep.size })
+      .mockResolvedValueOnce({ id: 'remove', fileName: remove.name, length: remove.size })
+    vi.mocked(api.cancelProjectApplicationPresalesUpload).mockResolvedValue(undefined)
+
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '新建申请')!.trigger('click')
+    const picker = wrapper.get<HTMLInputElement>('input[aria-label="上传售前资料"]')
+    const openPicker = vi.spyOn(picker.element, 'click')
+    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('立项信息')
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '售前资料')!.trigger('click')
+    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('售前资料')
+    await wrapper.findAll('button').find(button => button.text() === '上传文件')!.trigger('click')
+    expect(openPicker).toHaveBeenCalledOnce()
+    Object.defineProperty(picker.element, 'files', { value: [keep, remove] })
+    await picker.trigger('change')
+    await flushPromises()
+    expect(api.uploadProjectApplicationPresalesFile).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[aria-label="售前资料文件"]').text()).toContain(keep.name)
+    expect(wrapper.get('[aria-label="售前资料文件"]').text()).toContain(remove.name)
+    expect(api.saveProjectApplication).not.toHaveBeenCalled()
+
+    await wrapper.get(`[aria-label="移除 ${remove.name}"]`).trigger('click')
+    await flushPromises()
+    expect(api.cancelProjectApplicationPresalesUpload).toHaveBeenCalledWith('remove', 'token')
+    expect(wrapper.get('[aria-label="售前资料文件"]').text()).not.toContain(remove.name)
+    await wrapper.findAll('button').find(button => button.text() === '保存草稿')!.trigger('click')
+    await flushPromises()
+    expect(api.saveProjectApplication).toHaveBeenCalledWith(undefined, expect.objectContaining({
+      submit: false, presalesFileIds: ['keep'],
+    }), 'token')
+    expect(api.cancelProjectApplicationPresalesUpload).toHaveBeenCalledTimes(1)
+  })
+
+  it('切换页签保留输入，校验失败时返回待填写的页签', async () => {
+    const wrapper = render()
+    await flushPromises()
+    const tab = (label: string) => wrapper.findAll('[role="tab"]').find(item => item.text() === label)!
+    await wrapper.findAll('button').find(button => button.text() === '新建申请')!.trigger('click')
+    expect(wrapper.findAll('[role="tab"]').map(item => item.text())).toEqual(['立项信息', '结算预算', '售前资料'])
+    await wrapper.get('[aria-label="项目名称"]').setValue('待立项项目')
+    await tab('结算预算').trigger('click')
+    expect(wrapper.findComponent(ProjectApplicationSettlement).isVisible()).toBe(true)
+    expect(wrapper.get('.application-create-form').isVisible()).toBe(false)
+    await tab('售前资料').trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '提交申请')!.trigger('click')
+    expect(tab('立项信息').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get<HTMLInputElement>('[aria-label="项目名称"]').element.value).toBe('待立项项目')
+    expect(api.saveProjectApplication).not.toHaveBeenCalled()
+  })
+
+  it('详情分页展示原申请、最终建项预算和售前资料，重新打开回到立项信息', async () => {
+    const approved = structuredClone(detail)
+    approved.application.status = '已批准'
+    approved.application.presalesFiles = [{ id: 'part', fileName: '横梁3.SLDPRT', length: 1024 }]
+    approved.history[0]!.approvedData = structuredClone(approved.application.data)
+    approved.canApprove = false
+    vi.mocked(api.readProjectApplication).mockResolvedValue(approved)
+    const wrapper = render()
+    await flushPromises()
+    const open = () => wrapper.findAll('button').find(button => button.text() === '引用并审批')!.trigger('click')
+    await open()
+    await flushPromises()
+    const tabs = () => wrapper.get('.application-detail-tabs')
+    expect(tabs().findAll('[role="tab"]').map(tab => tab.text())).toEqual(['立项信息', '结算预算', '售前资料'])
+    expect(tabs().get('#pane-detail-info').isVisible()).toBe(true)
+    expect(tabs().get('.application-history').isVisible()).toBe(true)
+    expect(tabs().get('[aria-label="最终建项资料"]').find('.application-budget').exists()).toBe(false)
+    await tabs().get('#tab-detail-budget').trigger('click')
+    expect(tabs().get('[aria-label="原申请结算预算"]').isVisible()).toBe(true)
+    expect(tabs().get('[aria-label="最终建项结算预算"]').isVisible()).toBe(true)
+    await tabs().get('#tab-detail-presales').trigger('click')
+    expect(tabs().get('[aria-label="申请售前资料文件"]').text()).toContain('横梁3.SLDPRT')
+    expect(tabs().get('#pane-detail-budget').isVisible()).toBe(false)
+    await wrapper.findAll('button').find(button => button.text() === '关闭')!.trigger('click')
+    await open()
+    await flushPromises()
+    expect(tabs().get('#tab-detail-info').attributes('aria-selected')).toBe('true')
+  })
+
+  it('取消售前上传时中止余下文件，保留已完成的资料', async () => {
+    const first = new File(['资料'], '完成.txt')
+    const second = new File(['资料'], '取消.txt')
+    vi.mocked(api.uploadProjectApplicationPresalesFile)
+      .mockResolvedValueOnce({ id: 'first', fileName: first.name, length: first.size })
+      .mockImplementationOnce((_file, _token, progress, signal) => new Promise((_, reject) => {
+        progress?.(48)
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }))
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '新建申请')!.trigger('click')
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '售前资料')!.trigger('click')
+    const picker = wrapper.get<HTMLInputElement>('input[aria-label="上传售前资料"]')
+    Object.defineProperty(picker.element, 'files', { value: [first, second, new File(['资料'], '待传.txt')] })
+    await picker.trigger('change')
+    await flushPromises()
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('48')
+    await wrapper.get('[aria-label="取消上传"]').trigger('click')
+    await flushPromises()
+    expect(api.uploadProjectApplicationPresalesFile).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    expect(wrapper.get('[aria-label="售前资料文件"]').text()).toContain(first.name)
+  })
+
   it('无预算权限时隐藏录入及历史金额，仍可提交完整业务资料', async () => {
     const redacted = structuredClone(app)
     redacted.data.canViewBudget = false
@@ -82,12 +268,12 @@ describe('立项申请', () => {
     vi.mocked(api.approveProjectApplication).mockResolvedValue({ ...visible, status: '已批准' })
     const wrapper = render(); await flushPromises()
     await wrapper.findAll('button').find(x => x.text() === '引用并审批')!.trigger('click'); await flushPromises()
-    await wrapper.findAll('button').find(x => x.text() === '引用申请并编辑建项资料')!.trigger('click'); await flushPromises()
-    const budget = wrapper.findAllComponents(ProjectApplicationBudget).find(x => x.element.closest('.application-form'))!
+    await wrapper.findAll('button').find(x => x.text() === '引用申请')!.trigger('click'); await flushPromises()
+    const budget = wrapper.findAllComponents(ProjectApplicationBudget).find(x => x.element.closest('[aria-label="审批结算预算"]'))!
     expect(budget.props('readonly')).toBe(true)
     expect(budget.get('.application-budget__total').text()).toContain('198.25')
     wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'customer-1')
-    await wrapper.findAll('button').find(x => x.text() === '批准并创建主项目')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '批准创建')!.trigger('click'); await flushPromises()
     expect(api.approveProjectApplication).toHaveBeenCalledWith('app-1', expect.objectContaining({ customerId: 'customer-1' }), 'token')
     expect(vi.mocked(api.approveProjectApplication).mock.calls[0]![1].projectData).not.toHaveProperty('budgetAmounts')
   })
@@ -152,7 +338,7 @@ describe('立项申请', () => {
     await flushPromises()
     inputs[6]!.vm.$emit('update:modelValue', 200.5)
     await flushPromises()
-    expect(wrapper.get('.application-create-form .application-budget__total').text()).toContain('300.75')
+    expect(wrapper.get('.application-tab-budget .application-budget__total').text()).toContain('300.75')
     await wrapper.findAll('button').find(x => x.text() === '保存修改并重新提交')!.trigger('click'); await flushPromises()
     expect(api.saveProjectApplication).toHaveBeenCalledWith('app-1', expect.objectContaining({ data: expect.objectContaining({ budgetAmounts: expect.objectContaining({ Standard: 100.25, MechanicalDesign: 200.5 }) }) }), 'token')
     expect(app.data.input.budgetAmounts!.Standard).toBe(0)
@@ -187,12 +373,21 @@ describe('立项申请', () => {
     const wrapper = render(); await flushPromises()
     await wrapper.findAll('button').find(x => x.text() === '引用并审批')!.trigger('click'); await flushPromises()
     expect(wrapper.text()).toContain('售前甲、售前乙')
-    await wrapper.findAll('button').find(x => x.text() === '引用申请并编辑建项资料')!.trigger('click'); await flushPromises()
-    await wrapper.findAll('button').find(x => x.text() === '批准并创建主项目')!.trigger('click')
+    await wrapper.get('#tab-detail-presales').trigger('click')
+    const reference = wrapper.findAll('button').find(x => x.text() === '引用申请')!
+    expect(reference.attributes('data-pdm-primary')).toBeDefined()
+    expect(reference.element.nextElementSibling?.textContent).toBe('关闭')
+    expect(reference.element.nextElementSibling?.classList.contains('pdm-danger-action')).toBe(true)
+    await reference.trigger('click'); await flushPromises()
+    expect(wrapper.get('#tab-detail-info').attributes('aria-selected')).toBe('true')
+    expect(wrapper.get('[aria-label="审批项目名称"]').isVisible()).toBe(true)
+    await wrapper.get('#tab-detail-presales').trigger('click')
+    await wrapper.findAll('button').find(x => x.text() === '批准创建')!.trigger('click')
     expect(api.approveProjectApplication).not.toHaveBeenCalled()
+    expect(wrapper.get('#tab-detail-info').attributes('aria-selected')).toBe('true')
     wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'customer-1')
     vi.mocked(api.approveProjectApplication).mockResolvedValue({ ...app, status: '已批准', projectId: 'project-1', projectCode: 'P700001' })
-    await wrapper.findAll('button').find(x => x.text() === '批准并创建主项目')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '批准创建')!.trigger('click'); await flushPromises()
     expect(api.approveProjectApplication).toHaveBeenCalledWith('app-1', expect.objectContaining({ expectedRowVersion: 1, customerId: 'customer-1' }), 'token')
   })
   it('退回必须填写原因，历史内容保持展示', async () => {
@@ -221,7 +416,7 @@ describe('立项申请', () => {
   it('引用后可修改项目、日期、人员、备注及立项方式，并单独显示最终快照', async () => {
     const wrapper = render(); await flushPromises()
     await wrapper.findAll('button').find(x => x.text() === '引用并审批')!.trigger('click'); await flushPromises()
-    await wrapper.findAll('button').find(x => x.text() === '引用申请并编辑建项资料')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '引用申请')!.trigger('click'); await flushPromises()
     await wrapper.get('[aria-label="审批项目名称"]').setValue('审批确认的项目')
     await wrapper.get('[aria-label="审批订单日期"]').setValue('2026-11-01')
     await wrapper.get('[aria-label="审批交货日期"]').setValue('2027-01-20')
@@ -231,7 +426,7 @@ describe('立项申请', () => {
     selects[1]!.vm.$emit('update:modelValue', 'sales2')
     selects[2]!.vm.$emit('update:modelValue', ['pre3'])
     wrapper.getComponent({ name: 'ElRadioGroup' }).vm.$emit('update:modelValue', false)
-    await wrapper.findAll('button').find(x => x.text() === '批准并创建主项目')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '批准创建')!.trigger('click'); await flushPromises()
     expect(api.approveProjectApplication).not.toHaveBeenCalled()
     const contract = { number: 'HT-2026-01', details: '',
       groups: [{ main: { name: '合同项目', specification: '设备一套', quantity: 1, remarks: '' }, children: [] }] }
@@ -244,7 +439,7 @@ describe('立项申请', () => {
     vi.mocked(api.approveProjectApplication).mockResolvedValue({ ...app, status: '已批准', projectId: 'project-1', projectCode: 'P700001' })
     vi.mocked(api.readProjectApplication).mockResolvedValue({ ...detail, application: { ...app, status: '已批准' }, canEdit: false, canApprove: false, canWithdraw: false,
       history: [...detail.history, { ...detail.history[0]!, id: 'approval-event', action: '批准并创建主项目', approvedData: finalData }] })
-    await wrapper.findAll('button').find(x => x.text() === '批准并创建主项目')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(x => x.text() === '批准创建')!.trigger('click'); await flushPromises()
     expect(api.approveProjectApplication).toHaveBeenCalledWith('app-1', expect.objectContaining({ expectedRowVersion: 1, projectData: expect.objectContaining({ projectName: '审批确认的项目',
       orderDate: '2026-11-01', deliveryDate: '2027-01-20', salesUsername: 'sales2', presalesUsernames: ['pre3'], remarks: '审批调整后的备注', isSpecial: false, contract }) }), 'token')
     expect(wrapper.get('[aria-label="最终建项资料"]').text()).toContain('审批确认的项目')

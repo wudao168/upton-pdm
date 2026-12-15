@@ -298,8 +298,8 @@ public sealed class ProgramTemplateService(
         if (string.IsNullOrWhiteSpace(reviewer)) throw new PdmRuleException("上传人所属组织尚未配置主负责人，无法提交审核。");
         var reviewerAccount = await pdmRepository.FindUserAsync(reviewer, cancellationToken)
             ?? throw new PdmRuleException("组织主负责人账号不存在。");
-        if (!reviewerAccount.IsActive || !await HasPermissionAsync(reviewerAccount.Username, reviewerAccount.Role, PermissionCodes.ProgramTemplateReview, cancellationToken))
-            throw new PdmRuleException("组织主负责人尚无程序模板审核权限。");
+        if (!reviewerAccount.IsActive || reviewerAccount.CompanyId != (await pdmRepository.FindUserAsync(actor, cancellationToken))?.CompanyId)
+            throw new PdmRuleException("组织主负责人已停用或不属于提交人公司。");
 
         var eligibleApprovers = new List<UserAccount>();
         foreach (var user in await pdmRepository.ListUsersAsync(cancellationToken))
@@ -384,9 +384,10 @@ public sealed class ProgramTemplateService(
             ?? throw new PdmNotFoundException("程序模板不存在。");
         if (task.Decision is not null) throw new PdmConflictException("程序模板审批任务已经处理。");
 
+        if (task.Assignee is not null && !await IsAssignedAsync(task, revision, actor, cancellationToken))
+            throw new UnauthorizedAccessException("该审批任务已不属于本人或已结束。");
         if (task.Stage == ProgramTemplateApprovalStage.Review)
         {
-            await RequirePermissionAsync(actor, role, PermissionCodes.ProgramTemplateReview, cancellationToken);
             if (!string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase)) throw new UnauthorizedAccessException("该审核任务未分配给当前用户。");
             if (command.Decision == ProgramTemplateApprovalDecision.Approved)
             {
@@ -397,7 +398,7 @@ public sealed class ProgramTemplateService(
         }
         else
         {
-            await RequirePermissionAsync(actor, role, PermissionCodes.ProgramTemplateApprove, cancellationToken);
+            if (task.Assignee is null) await RequirePermissionAsync(actor, role, PermissionCodes.ProgramTemplateApprove, cancellationToken);
             if (task.Assignee is not null && !string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("该批准任务已转交给其他用户。");
             var review = (await templates.ListRevisionTasksAsync(revision.Id, cancellationToken)).FirstOrDefault(item => item.Stage == ProgramTemplateApprovalStage.Review);
@@ -409,6 +410,17 @@ public sealed class ProgramTemplateService(
         var result = await templates.DecideAsync(task.Id, actor, command.Decision, Optional(command.Comment, 1000), command.ChecklistItems, command.ExpectedRowVersion, cancellationToken);
         await AuditAsync(actor, "program-template.decision", nameof(ProgramTemplateApprovalTask), task.Id, $"{task.Stage} {command.Decision} {result.Revision.VersionLabel}", cancellationToken);
         return result;
+    }
+
+    public async Task<bool> IsAssignedAsync(ProgramTemplateApprovalTask task, ProgramTemplateRevision revision, string actor, CancellationToken ct)
+    {
+        if (task.RevisionId != revision.Id || task.Decision is not null || !string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase)
+            || revision.State != (task.Stage == ProgramTemplateApprovalStage.Review
+                ? ProgramTemplateRevisionState.PendingReview : ProgramTemplateRevisionState.PendingApproval)) return false;
+        var user = await pdmRepository.FindUserAsync(actor, ct);
+        var creator = await pdmRepository.FindUserAsync(revision.CreatedBy, ct);
+        return user is { IsActive: true } && creator is not null && user.CompanyId == creator.CompanyId
+            && (TenantContext.CompanyId is null || user.CompanyId == TenantContext.CompanyId);
     }
 
     private static IReadOnlyList<string> CurrentRoleCodes(UserRole fallbackRole) =>

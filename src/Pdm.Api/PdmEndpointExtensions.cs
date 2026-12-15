@@ -150,6 +150,8 @@ public static class PdmEndpointExtensions
         }).AllowAnonymous();
 
         var api = app.MapGroup("/api").RequireAuthorization();
+        api.MapElectricalApprovals();
+        api.MapAssignedApprovals();
         api.MapGet("/system-connections", async (SystemConnectionStatus status, CancellationToken cancellationToken) =>
             Results.Ok(await status.ReadAsync(cancellationToken)));
 
@@ -237,7 +239,7 @@ public static class PdmEndpointExtensions
         {
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await repository.ListProjectsForUserAsync(actor, role, cancellationToken));
-        });
+        }).AddEndpointFilter<DatabaseReadFilter>();
 
         api.MapGet("/project-numbering/options", async (IPdmRepository repository, CancellationToken cancellationToken) =>
         {
@@ -1052,11 +1054,13 @@ public static class PdmEndpointExtensions
             return Results.File(stream, contentType, enableRangeProcessing: true);
         });
 
-        api.MapGet("/production-drawings", async (bool includeHistory, Guid? projectId, bool? indexOnly, HttpContext context, ProductionDrawingService drawings, CancellationToken cancellationToken) =>
+        api.MapGet("/production-drawings", async (bool includeHistory, Guid? projectId, bool? indexOnly, bool? compact, HttpContext context, ProductionDrawingService drawings, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(indexOnly == true ? await drawings.ListIndexAsync(actor, role, includeHistory, cancellationToken)
-                : await drawings.ListAsync(actor, role, includeHistory, projectId, cancellationToken));
+            if (indexOnly == true) return Results.Ok(await drawings.ListIndexAsync(actor, role, includeHistory, cancellationToken));
+            var items = await drawings.ListAsync(actor, role, includeHistory, projectId, cancellationToken);
+            if (compact == true) return Results.Ok(items.Select(item => item.ForTable()));
+            return Results.Ok(items);
         });
 
         api.MapGet("/production-drawings/{versionId:guid}", async (Guid versionId, Guid? releasePackageId, HttpContext context, ProductionDrawingService drawings, CancellationToken cancellationToken) =>
@@ -1145,7 +1149,7 @@ public static class PdmEndpointExtensions
             }
             foreach (var item in items)
                 await drawings.EnsureProductionUseAllowedAsync(item.DocumentId, item.VersionId, cancellationToken);
-            var archiveEntries = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
+            var archiveEntries = new ProductionArchiveEntries();
             if (request.Format == "Pdf" && items.Any(item => !item.PdfReady))
                 return Results.BadRequest(new { detail = "所选图纸中有 PDF 待转换，不能用旧版替代。" });
             if (request.Format == "Step" && items.Any(item => item.ModelFiles.Count == 0
@@ -1194,13 +1198,9 @@ public static class PdmEndpointExtensions
                                 throw new PdmRuleException("所选图纸中有 PDF 待转换，不能用旧版替代。");
                             await workflow.AuditVersionReadAsync(item.DocumentId, item.VersionId, actor, role, "document.production.download", cancellationToken);
                             await storage.VerifyPreviewFileAsync(project, preview, cancellationToken);
-                            var entryName = $"{SafeArchiveSegment(item.ReleasePackageNumber)}/{SafeArchiveSegment(item.DrawingNumber)}.pdf";
-                            if (archiveEntries.TryGetValue(entryName, out var existingVersion))
-                            {
-                                if (existingVersion == item.VersionId) continue;
-                                throw new PdmConflictException("所选文件包含同一图号的不同版本，请按发布包分别下载。");
-                            }
-                            archiveEntries[entryName] = item.VersionId;
+                            var entryName = archiveEntries.Add(item.ReleasePackageId, item.DocumentId, item.VersionId,
+                                $"{SafeArchiveSegment(item.ReleasePackageNumber)}/{SafeArchiveSegment(item.DrawingNumber)}", ".pdf");
+                            if (entryName is null) continue;
                             var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
                             await using var target = entry.Open();
                             await using var source = await storage.OpenReadAsync(StorageLocationPolicy.ResolveUnder(project.VaultLocation, preview.StorageRelativePath), cancellationToken);
@@ -1224,13 +1224,9 @@ public static class PdmEndpointExtensions
 
                             await workflow.AuditVersionReadAsync(model.DocumentId, model.VersionId!.Value, actor, role, "document.production.download", cancellationToken);
                             await storage.VerifyPreviewFileAsync(project, preview, cancellationToken);
-                            var entryName = $"{SafeArchiveSegment(item.ReleasePackageNumber)}/{SafeArchiveSegment(model.DrawingNumber)}.step";
-                            if (archiveEntries.TryGetValue(entryName, out var existingModelVersion))
-                            {
-                                if (existingModelVersion == model.VersionId.Value) continue;
-                                throw new PdmConflictException("所选文件包含同一图号的不同版本，请按发布包分别下载。");
-                            }
-                            archiveEntries[entryName] = model.VersionId.Value;
+                            var entryName = archiveEntries.Add(item.ReleasePackageId, model.DocumentId, model.VersionId.Value,
+                                $"{SafeArchiveSegment(item.ReleasePackageNumber)}/{SafeArchiveSegment(model.DrawingNumber)}", ".step");
+                            if (entryName is null) continue;
                             var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
                             await using var target = entry.Open();
                             await using var source = await storage.OpenReadAsync(StorageLocationPolicy.ResolveUnder(project.VaultLocation, preview.StorageRelativePath), cancellationToken);
@@ -1379,7 +1375,8 @@ public static class PdmEndpointExtensions
             var supplements = await repository.ListPublishedSupplementChangesAsync([projectId], cancellationToken);
             if (!supplements.Any(PlannedOutsideReleaseProjection.IsPlannedOutside)) return Results.Ok(Array.Empty<PlannedOutsideBomItem>());
 
-            var kinds = new[] { BomKind.Standard, BomKind.NonStandard, BomKind.Electrical };
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
+            var kinds = new[] { BomKind.Standard, BomKind.NonStandard, BomKind.Electrical }.Where(access.CanView);
             var readHistory = repository.ListReleasePackagesAsync(projectId, cancellationToken);
             var boms = await Task.WhenAll(kinds.Select(kind => repository.GetBomAsync(projectId, kind, cancellationToken)));
             var items = boms.SelectMany(rows => rows).Where(item => item.DeletedAt is null).ToArray();
@@ -1387,7 +1384,7 @@ public static class PdmEndpointExtensions
                 .Select(item => new { item.BomItemId, item.Releases }).ToArray());
         });
 
-        api.MapGet("/projects/{projectId:guid}/boms/{kind}", async (Guid projectId, string kind, bool? summary, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        api.MapGet("/projects/{projectId:guid}/boms/{kind}", async (Guid projectId, string kind, bool? summary, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             if (!Enum.TryParse<BomKind>(kind, true, out var bomKind))
@@ -1395,6 +1392,8 @@ public static class PdmEndpointExtensions
                 return Results.BadRequest(new { message = "BOM类型必须是Standard、NonStandard、Unclassified或Electrical。" });
             }
 
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
+            if (!access.CanView(bomKind)) return Results.Forbid();
             var items = await workflow.GetBomAsync(projectId, bomKind, actor, role, cancellationToken);
             return Results.Ok(summary == true && bomKind is (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical) ? BomSummaryProjection.Group(items) : items);
         });
@@ -1487,11 +1486,12 @@ public static class PdmEndpointExtensions
         api.MapPost("/projects/{projectId:guid}/boms/{kind}/import", async (Guid projectId, string kind, bool? summary, IFormFile file, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             if (!Enum.TryParse<BomKind>(kind, true, out var bomKind) || bomKind is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical)) return Results.BadRequest(new { message = "BOM类型必须是Standard、NonStandard或Electrical。" });
+            var (actor, role) = CurrentUser(context.User);
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
+            access.Require(bomKind, "import");
             if (!string.Equals(Path.GetExtension(file.FileName), ".xlsx", StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { message = "只支持标准XLSX格式的BOM文件。" });
             await using var input = file.OpenReadStream();
             var items = BomWorkbook.Read(input);
-            var (actor, role) = CurrentUser(context.User);
-            if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
             var saved = await workflow.ReplaceBomAsync(projectId, bomKind, items, actor, role, cancellationToken);
             if (summary == true) saved = await BomDrawingRevision.CurrentAsync(repository, saved, cancellationToken);
             return Results.Ok(summary == true ? BomSummaryProjection.Group(saved) : saved);
@@ -1552,9 +1552,10 @@ public static class PdmEndpointExtensions
 
         api.MapGet("/projects/{projectId:guid}/boms/{kind}/export", async (Guid projectId, string kind, string? mode, HttpContext context, IPdmRepository repository, StockedMaterialQueryService stockedMaterials, CancellationToken cancellationToken) =>
         {
-            var (actor, role) = CurrentUser(context.User);
-            if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
+            var (actor, _) = CurrentUser(context.User);
             if (!Enum.TryParse<BomKind>(kind, true, out var bomKind) || bomKind is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical)) return Results.BadRequest(new { message = "BOM类型必须是Standard、NonStandard或Electrical。" });
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
+            access.Require(bomKind, "export");
             if (!Enum.TryParse<BomWorkbookExportMode>(mode ?? nameof(BomWorkbookExportMode.Summary), true, out var exportMode)) return Results.BadRequest(new { message = "导出方式必须是Summary或Structure。" });
             var project = await repository.FindProjectAsync(projectId, cancellationToken);
             if (project is null) return Results.NotFound();
@@ -1771,9 +1772,9 @@ public static class PdmEndpointExtensions
 
         api.MapGet("/projects/{projectId:guid}/boms/empty-declarations", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
         {
-            var (actor, role) = CurrentUser(context.User);
-            if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
-            return Results.Ok(await repository.GetBomEmptyDeclarationsAsync(projectId, cancellationToken));
+            var (actor, _) = CurrentUser(context.User);
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
+            return Results.Ok((await repository.GetBomEmptyDeclarationsAsync(projectId, cancellationToken)).Where(item => access.CanView(item.Kind)));
         });
 
         api.MapPut("/projects/{projectId:guid}/boms/{kind}/empty-declaration", async (Guid projectId, string kind, SetBomEmptyDeclarationRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
@@ -1785,10 +1786,11 @@ public static class PdmEndpointExtensions
 
         api.MapGet("/projects/{projectId:guid}/release-packages", async (Guid projectId, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
-            var (actor, role) = CurrentUser(context.User);
-            return !await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)
-                ? Results.Forbid()
-                : Results.Ok(await workflow.IncludeReleaseAssessmentAsync(await repository.ListReleasePackagesAsync(projectId, cancellationToken), cancellationToken));
+            var (actor, _) = CurrentUser(context.User);
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
+            var visible = (await repository.ListReleasePackagesAsync(projectId, cancellationToken)).Where(access.CanReadRelease).ToArray();
+            var packages = await workflow.IncludeReleaseAssessmentAsync(visible, cancellationToken);
+            return Results.Ok(packages.Select(access.VisibleSnapshot));
         });
 
         api.MapPut("/projects/{projectId:guid}/boms/{kind}/multiplier", async (Guid projectId, string kind, UpdateBomMultiplierRequest request,
@@ -1801,16 +1803,18 @@ public static class PdmEndpointExtensions
 
         api.MapGet("/projects/{projectId:guid}/bom-versions", async (Guid projectId, string? kind, bool? summary, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
         {
-            var (actor, role) = CurrentUser(context.User);
-            if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
+            var (actor, _) = CurrentUser(context.User);
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
             BomKind? bomKind = null;
             if (!string.IsNullOrWhiteSpace(kind))
             {
                 if (!Enum.TryParse<BomKind>(kind, true, out var parsed) || parsed is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
                     return Results.BadRequest(new { message = "BOM类型必须是Standard、NonStandard或Electrical。" });
+                if (!access.CanView(parsed)) return Results.Forbid();
                 bomKind = parsed;
             }
-            var versions = await repository.ListBomVersionsAsync(projectId, bomKind, cancellationToken);
+            var versions = (await repository.ListBomVersionsAsync(projectId, bomKind, cancellationToken))
+                .Where(version => access.CanView(version.Kind));
             return Results.Ok(summary == true ? versions.Select(version => version with { Items = BomSummaryProjection.Group(version.Items) }) : versions);
         });
 
@@ -2042,14 +2046,15 @@ public static class PdmEndpointExtensions
                 return Results.BadRequest(new { detail = "新发布必须选择标准件、非标件或电气件，并明确勾选本次范围；历史发布包仍可继续查看和处理。" });
             if (request.Scope is (ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement) && request.DrawingRequiredOn is null)
                 return Results.BadRequest(new { detail = "图纸发布必须填写生产需求日期。" });
-            return Results.Ok(await workflow.CreateScopedReleasePackageAsync(
+            var result = await workflow.CreateScopedReleasePackageAsync(
                     request.ProjectId, request.ReferenceSnapshotId, string.Empty,
                     string.Empty,
                     request.ChangeReason ?? string.Empty,
                     "未指定", null,
                     request.Scope, request.SelectedBomItemIds,
                     actor, role, cancellationToken, request.SelectedBomItemQuantities, request.WholeSetMultiplier,
-                    request.DrawingPriority, request.DrawingRequiredOn, request.DrawingDeliveryOverrides, request.BomItemDeliveryOverrides, request.RootDocumentId, request.ConfirmedRemovedBomItemIds, request.RelatedOplIssueIds));
+                    request.DrawingPriority, request.DrawingRequiredOn, request.DrawingDeliveryOverrides, request.BomItemDeliveryOverrides, request.RootDocumentId, request.ConfirmedRemovedBomItemIds, request.RelatedOplIssueIds);
+            return await ProjectBomAccess.ReleaseResultAsync(repository, actor, result, cancellationToken);
         });
 
         api.MapPut("/release-packages/{releasePackageId:guid}/draft", async (Guid releasePackageId, UpdateReleasePackageDraftRequest request, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
@@ -2060,7 +2065,7 @@ public static class PdmEndpointExtensions
             if (package.Scope is (ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement)
                 && (request.DrawingRequiredOn ?? package.DrawingRequiredOn) is null)
                 return Results.BadRequest(new { detail = "图纸发布必须填写生产需求日期。" });
-            return Results.Ok(await workflow.UpdateReleasePackageDraftAsync(
+            var result = await workflow.UpdateReleasePackageDraftAsync(
                 releasePackageId,
                 request.ChangeReason,
                 request.SelectedBomItemIds,
@@ -2074,7 +2079,8 @@ public static class PdmEndpointExtensions
                 request.DrawingDeliveryOverrides,
                 request.BomItemDeliveryOverrides,
                 request.ConfirmedRemovedBomItemIds,
-                request.RelatedOplIssueIds));
+                request.RelatedOplIssueIds);
+            return await ProjectBomAccess.ReleaseResultAsync(repository, actor, result, cancellationToken);
         });
 
         api.MapDelete("/release-packages/{releasePackageId:guid}/draft", async (Guid releasePackageId, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
@@ -2138,26 +2144,20 @@ public static class PdmEndpointExtensions
             return Results.File(stream, item.Format == DocumentPreviewFormat.Pdf ? "application/pdf" : "model/step", enableRangeProcessing: true);
         });
 
-        api.MapPost("/release-packages/{releasePackageId:guid}/preview-items/{documentId:guid}/retry", async (Guid releasePackageId, Guid documentId, HttpContext context, IPdmRepository repository, ReleasePreviewService previewService, CancellationToken cancellationToken) =>
+        api.MapPost("/release-packages/{releasePackageId:guid}/preview-items/{documentId:guid}/retry", async (Guid releasePackageId, Guid documentId, HttpContext context, PdmWorkflowService workflow, ReleasePreviewService previewService, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken);
-            if (package is null) return Results.NotFound();
-            if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, actor, role, cancellationToken)) return Results.Forbid();
-            if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken)) return Results.Forbid();
+            await workflow.RequireReleasePreviewRetryAccessAsync(releasePackageId, actor, role, cancellationToken);
             var item = await previewService.RetryItemAsync(releasePackageId, documentId, actor, cancellationToken);
             return Results.Ok(new ReleasePreviewItemRetryResult(item.Succeeded, MapReleasePreviewItem(item),
                 item.Succeeded ? "已重新转出该图档。" : "该图档转出失败，请查看该项说明；其他已成功图档不受影响。"));
         });
 
         // 批量重试：多个图档合成一次转换请求（引用树只下发一次），比逐条重试快得多。
-        api.MapPost("/release-packages/{releasePackageId:guid}/preview-items/retry", async (Guid releasePackageId, ReleasePreviewRetryRequest request, HttpContext context, IPdmRepository repository, ReleasePreviewService previewService, CancellationToken cancellationToken) =>
+        api.MapPost("/release-packages/{releasePackageId:guid}/preview-items/retry", async (Guid releasePackageId, ReleasePreviewRetryRequest request, HttpContext context, PdmWorkflowService workflow, ReleasePreviewService previewService, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken);
-            if (package is null) return Results.NotFound();
-            if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, actor, role, cancellationToken)) return Results.Forbid();
-            if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken)) return Results.Forbid();
+            await workflow.RequireReleasePreviewRetryAccessAsync(releasePackageId, actor, role, cancellationToken);
             var documentIds = request.DocumentIds?.Where(id => id != Guid.Empty).Distinct().ToArray() ?? [];
             if (documentIds.Length == 0) return Results.BadRequest(new { detail = "请先选择要重试的图档。" });
             var items = await previewService.RetryItemsAsync(releasePackageId, documentIds, actor, cancellationToken, request.StampOnly);
@@ -2208,24 +2208,27 @@ public static class PdmEndpointExtensions
             return Results.Stream(stream, "application/zip", $"图纸转出-{timeProvider.GetLocalNow():yyyyMMdd-HHmmss}.zip");
         });
 
-        api.MapPost("/release-packages/{releasePackageId:guid}/submit", async (Guid releasePackageId, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        api.MapPost("/release-packages/{releasePackageId:guid}/submit", async (Guid releasePackageId, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await workflow.SubmitReleasePackageAsync(releasePackageId, actor, role, cancellationToken));
+            var result = await workflow.SubmitReleasePackageAsync(releasePackageId, actor, role, cancellationToken);
+            return await ProjectBomAccess.ReleaseResultAsync(repository, actor, result, cancellationToken);
         });
 
-        api.MapPost("/release-packages/{releasePackageId:guid}/withdraw", async (Guid releasePackageId, LifecycleActionRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        api.MapPost("/release-packages/{releasePackageId:guid}/withdraw", async (Guid releasePackageId, LifecycleActionRequest request, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await workflow.WithdrawReleasePackageAsync(releasePackageId, actor, role, request.Comment, cancellationToken));
+            var result = await workflow.WithdrawReleasePackageAsync(releasePackageId, actor, role, request.Comment, cancellationToken);
+            return await ProjectBomAccess.ReleaseResultAsync(repository, actor, result, cancellationToken);
         });
 
         api.MapGet("/projects/{projectId:guid}/release-drawing-reviews", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken ct) =>
         {
             var (actor, role) = CurrentUser(context.User);
             await ProjectPermissionPolicy.RequireAsync(repository,projectId,actor,role,"release.view",ct);
-            if (!await repository.HasProjectContentReadAccessAsync(projectId,actor,role,ct)) return Results.Forbid();
-            return Results.Ok((await repository.ListReleasePackagesAsync(projectId,ct)).Where(p=>p.DrawingReview is not null));
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, ct);
+            return Results.Ok((await repository.ListReleasePackagesAsync(projectId, ct))
+                .Where(p => p.DrawingReview is not null).Select(access.VisibleSnapshot));
         });
         api.MapPost("/release-packages/{releasePackageId:guid}/drawing-review", async (Guid releasePackageId, ReleaseDrawingReviewDecision request, HttpContext context, ReleaseDrawingReviewService service, PdmWorkflowService workflow, ReleasePublishingCoordinator publishingCoordinator, CancellationToken ct) =>
         {
@@ -2293,7 +2296,6 @@ public static class PdmEndpointExtensions
         api.MapPost("/approval-tasks/{taskId:guid}/decision", async (Guid taskId, ApprovalRequest request, HttpContext context, PdmWorkflowService workflow, ReleasePublishingCoordinator publishingCoordinator, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            await workflow.EnsureApprovalTaskActorAsync(taskId, actor, cancellationToken);
             var decided = await workflow.DecideAsync(taskId, actor, role, request.Decision, request.Comment, cancellationToken, publishImmediately: false, businessNote: request.BusinessNote);
             if (decided.State == ReleasePackageState.Publishing) publishingCoordinator.TryStart("FinalApproval");
             return Results.Ok(decided);
@@ -2329,23 +2331,40 @@ public static class PdmEndpointExtensions
         api.MapGet("/approval-tasks/mine", async (HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            if (TenantContext.Current?.HasPermission(AuthorizationActions.BusinessNotifications) != true) return Results.Ok(Array.Empty<MyApprovalTaskResponse>());
-            var projects = await repository.ListProjectNavigationForUserAsync(actor, role, cancellationToken);
+            var user = await repository.FindUserAsync(actor, cancellationToken);
+            if (user is not { IsActive: true }) return Results.Ok(Array.Empty<MyApprovalTaskResponse>());
+            var projects = (await repository.ListProjectHeadersAsync(cancellationToken))
+                .Where(p => WorkflowApprovalPolicy.Eligible(user, p)).ToArray();
+            var pending = await repository.ListPendingApprovalTasksByProjectAsync(projects.Select(p => p.Id).ToArray(), cancellationToken);
             var results = new List<MyApprovalTaskResponse>();
+            await ElectricalApprovalEndpoints.AppendPendingAsync(repository, actor, projects, pending, results, cancellationToken);
+            await AssignedApprovalEndpoints.AppendAsync(context.RequestServices, repository, user, projects, results, cancellationToken);
+            var notifications = TenantContext.Current?.HasPermission(AuthorizationActions.BusinessNotifications) == true;
+            var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository,
+                pending.Where(group => group.Any(t => !t.ElectricalApproval)).Select(group => group.Key).ToArray(), projects, actor, cancellationToken);
             foreach (var project in projects)
             {
-                var tasks = await repository.ListPendingApprovalTasksAsync(project.Id, cancellationToken);
-                foreach (var task in tasks)
+                grants.TryGetValue(project.Id, out var grant);
+                var regular = notifications && grant is not null && grant.Allows(PermissionCodes.ProjectView)
+                    && grant.Allows(PermissionCodes.ProjectContentView) && grant.Allows(ProjectCenterPermissions.Write)
+                    && grant.Allows(ProjectCenterPermissions.Tab("release"));
+                foreach (var task in pending[project.Id])
                 {
-                    if (!(task.Participants?.CanSign(actor) ?? string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase))
-                        && !await workflow.CanEmergencyDecideAsync(task.Id, actor, role, cancellationToken, businessInbox: true)) continue;
+                    if (task.ElectricalApproval) continue;
+                    var canDecide = task.Participants?.CanSign(actor) ?? string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase);
+                    if (!canDecide && (!regular || !grant!.Allows(PermissionCodes.ApprovalEmergencySubstitute)
+                        || !await workflow.CanEmergencyDecideAsync(task.Id, actor, role, cancellationToken, businessInbox: true))) continue;
                     results.Add(new MyApprovalTaskResponse(
                         task.Id, project.Id, project.Code, project.Name, task.ReleasePackageId, task.ReleasePackageNumber,
-                        task.Stage, task.PackageState, task.CreatedAt));
+                        task.Stage, task.PackageState, task.CreatedAt, canDecide)
+                    {
+                        AssignedKind = canDecide && (!regular || !WorkflowApprovalPolicy.Allows(grant!.Permissions, PermissionCodes.ReleaseNodeApprove))
+                            ? "release" : null
+                    });
                 }
             }
             return Results.Ok(results.OrderBy(item => item.CreatedAt));
-        });
+        }).AddEndpointFilter<DatabaseReadFilter>();
 
         api.MapGet("/project-activities/mine", async (HttpContext context, IPdmRepository repository, TimeProvider clock, CancellationToken ct) =>
         {

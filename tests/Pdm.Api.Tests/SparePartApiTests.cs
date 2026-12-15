@@ -16,6 +16,60 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class SparePartApiTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(ReleaseScope.StandardFormal, BomKind.Standard)]
+    [InlineData(ReleaseScope.NonStandardWithDrawing, BomKind.NonStandard)]
+    [InlineData(ReleaseScope.ElectricalFormal, BomKind.Electrical)]
+    [InlineData(ReleaseScope.LegacyCombined, BomKind.Standard)]
+    public async Task PublishedWearPartsUseFrozenRowsAndRetainPricing(ReleaseScope scope, BomKind kind)
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repo = factory.Services.GetRequiredService<IPdmRepository>();
+        var store = (ISparePartStore)repo;
+        var company = (await repo.GetOrganizationDirectoryAsync(default)).Organizations.First().Id;
+        var customer = (await repo.ListCustomersAsync(true, default)).First().Id;
+        var storage = Path.Combine(AppContext.BaseDirectory, ".data", "wear", Guid.NewGuid().ToString("N"));
+        var project = await repo.CreateNumberedProjectAsync(new(company, "P", 2, customer, "易损件同步", null,
+            null, 1, "admin", storage, Path.Combine(storage, "release")), default);
+        var item = new BomItem(Guid.NewGuid(), project.Id, kind, 1, "QA1", "滚轮", 2, "件", null, null, "A", true) { IsWearPart = true };
+        var ordinary = item with { Id = Guid.NewGuid(), DrawingNumber = "QA2", IsWearPart = false };
+        var unselected = item with { Id = Guid.NewGuid(), DrawingNumber = "QA3" };
+        var now = DateTimeOffset.UtcNow;
+        async Task Publish(ReleaseScope mode, BomItem row)
+        {
+            BomItem[] items = [row, ordinary, unselected];
+            var package = new ReleasePackage(Guid.NewGuid(), project.Id, Guid.NewGuid().ToString("N"),
+                ReleasePackageState.Publishing, null, "M1", "E1", [], now, null, null)
+            {
+                Scope = mode, StandardBomVersionId = Guid.NewGuid(), NonStandardBomVersionId = Guid.NewGuid(),
+                ElectricalBomVersionId = Guid.NewGuid(), SelectedBomItemIds = [row.Id, ordinary.Id],
+                StandardBomSnapshot = kind == BomKind.Standard ? items : [],
+                NonStandardBomSnapshot = kind == BomKind.NonStandard ? items : [],
+                ElectricalBomSnapshot = kind == BomKind.Electrical ? items : []
+            };
+            await repo.CreateReleasePackageAsync(package, default);
+            if (mode == ReleaseScope.LegacyCombined)
+                await repo.MarkPublishedWithBomBaselineAsync(package, storage, now, "admin", default);
+            else await repo.MarkPublishedAsync(package.Id, storage, now, default);
+        }
+        await Publish(ReleaseScope.StandardLongLead, item);
+        await Publish(ReleaseScope.StandardSupplement, item);
+        Assert.Empty(await store.ListAsync(company, [project.Id], default));
+        await Publish(scope, item);
+        var part = Assert.Single(await store.ListAsync(company, [project.Id], default));
+        Assert.Equal("Wear", part.Category);
+        Assert.Equal(2m, part.QuantityPerSet);
+        await store.SaveAsync(company, part with { ManualPrice = 23m, Note = "保留备注" }, default);
+        await Publish(scope, item with { Quantity = 5, Revision = "B" });
+        var updated = Assert.Single(await store.ListAsync(company, [project.Id], default));
+        Assert.Equal(part.Id, updated.Id);
+        Assert.Equal(23m, updated.ManualPrice);
+        Assert.Equal("保留备注", updated.Note);
+        Assert.Equal(5m, updated.QuantityPerSet);
+        Assert.Empty(await store.ListAsync(Guid.NewGuid(), [project.Id], default));
+    }
+
     [Fact]
     public async Task CompanyPricingAndProjectRelationsRespectDirectApiGrantsAndRevocation()
     {
@@ -53,10 +107,11 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix + "/categories")).StatusCode);
 
-        var allowed = common.Concat(permissions.Select(item => item.Code)).Concat([PermissionCodes.RoleSettingsEdit,
+        var allowed = common.Where(code => code != PermissionCodes.RoleSettingsView).Concat(permissions.Select(item => item.Code)).Concat([
             ProjectCenterPermissions.Tab("bom"), "bom.mechanical.row.view", "bom.electrical.row.view", "document.view",
             ProjectCenterPermissions.Download]).ToArray();
         settings = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [template with { Grants = Grants(allowed) }] }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/role-permissions")).StatusCode);
         var categoryPath = prefix + "/categories";
         var defaults = (await client.GetFromJsonAsync<SpareCategorySettings>(categoryPath))!;
         Assert.Equal(["易损件", "耗材", "备件", "其他"], defaults.Categories.Select(item => item.Name));
@@ -108,6 +163,8 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
         }
         var page = await List();
         Assert.True(page.CanViewPrice);
+        Assert.True(page.CanPrice);
+        Assert.True(page.CanManageCategories);
         Assert.Equal(4, page.Total);
         Assert.All(page.Items.Where(item => item.Part.SourceKind is not null), item => Assert.Equal(2, item.Part.QuantityPerSet));
 
@@ -135,6 +192,27 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
             using var reader = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml")!.Open());
             Assert.Contains("保养件", await reader.ReadToEndAsync());
         }
+
+        var blank = manual with { Name = "待编码备件", MaterialCode = "" };
+        await Success(await client.PostAsJsonAsync(prefix + "/manual", blank));
+        var pending = (await List()).Items.Single(x => x.Part.Name == blank.Name);
+        Assert.True(pending.CanFillMaterialCode);
+        var resource = prefix + "/" + pending.Part.Id;
+        var fill = new SpareDetailsInput(pending.Part.RowVersion, " QA-100 ", custom.Id, 1, "待补");
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(resource + "/details", fill)).StatusCode);
+        Assert.Equal(pending.Part.RowVersion, (await store.FindAsync(company, pending.Part.Id, default))!.RowVersion);
+        await Success(await client.PutAsJsonAsync(resource + "/price", new SparePriceInput(fill.RowVersion, 0m)));
+        pending = (await List()).Items.Single(x => x.Part.Id == pending.Part.Id);
+        Assert.False(pending.CanFillMaterialCode);
+        fill = fill with { MaterialCode = "QA-101", RowVersion = pending.Part.RowVersion };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(resource + "/details", fill)).StatusCode);
+        Assert.Empty((await store.FindAsync(company, pending.Part.Id, default))!.MaterialCode);
+        await Success(await client.PutAsJsonAsync(resource + "/price", new SparePriceInput(fill.RowVersion, null)));
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(resource + "/details", fill)).StatusCode);
+        await Success(await client.PutAsJsonAsync(resource + "/details", fill with { RowVersion = fill.RowVersion + 1 }));
+        await Success(await client.PostAsJsonAsync(prefix + "/manual", manual with { MaterialCode = "qa-101" }));
+        Assert.Equal(pending.Part.Id, Assert.Single((await List()).Items, x =>
+            x.Part.MaterialCode.Equals("QA-101", StringComparison.OrdinalIgnoreCase)).Part.Id);
 
         settings = await repository.SaveAuthorizationSettingsAsync(settings with
         {
@@ -169,6 +247,7 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
         Assert.Null(row.PurchaseDocument);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix + "/export?quotation=true&" + selection)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix + "/pricing")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(prefix + "/synchronize", null)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(prefix + "/" + row.Part.Id + "/price", new SparePriceInput(row.Part.RowVersion, 1))).StatusCode);
         using (var zip = new ZipArchive(new MemoryStream(await client.GetByteArrayAsync(prefix + "/export?" + selection))))
         {

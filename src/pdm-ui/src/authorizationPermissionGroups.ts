@@ -1,3 +1,5 @@
+import { processInspectionPermissions } from './authorizationNavigation'
+
 interface PermissionForDisplay {
   code: string
   module: string
@@ -30,7 +32,6 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
   ['客户工厂档案', ['project.customer-factory.manage']],
   ['项目群绑定', ['project.dingtalk.binding.manage']],
   ['项目铭牌', ['project.nameplate.', 'nameplate.template.']],
-  ['项目风险', ['project.risk.']],
   ['项目记录', ['project.record.']],
   ['项目计划', ['project.plan.']],
   ['计划基线与变更', ['project.plan.baseline', 'project.plan.change', 'project.plan.change-complete', 'project.plan.change-abandon']],
@@ -38,6 +39,7 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
   ['验证计划', ['validation-plan.']],
   ['验证检查项库', ['validation-catalog.']],
   ['质量检验资料', ['quality.incoming.', 'quality.assembly.', 'quality.inspection.']],
+  ['过程检验', processInspectionPermissions],
   ['项目验收资料', ['quality.pre-acceptance.', 'quality.final-acceptance.']],
   ['图档与版本', ['document.']],
   ['图档编辑权限', ['document.checkout', 'document.lock.']],
@@ -45,9 +47,12 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
   ['标准件／非标件BOM', ['bom.mechanical.']],
   ['电气件BOM', ['bom.electrical.']],
   ['BOM公共维护', ['bom.edit', 'bom.entry-options.']],
-  ['发布包', ['release.create', 'release.edit', 'release.delete', 'release.submit', 'release.withdraw', 'release.view']],
+  ['发布包', ['release.create', 'release.edit', 'release.delete', 'release.submit', 'release.withdraw', 'release.view', 'release.node.approve']],
   ['BOM发布', ['release.mechanical', 'release.electrical']],
+  ['电气 BOM 待办审批', ['release.electrical.approve.']],
+  ['电气件 BOM 发布', ['release.electrical.']],
   ['业务审批', ['approval.']],
+  ['场地操作', ['workshop.assign', 'workshop.manage']],
   ['生产状态与流程', ['production.status.', 'production.flow.']],
   ['自制与外协分配', ['production.assign']],
   ['自制排产', ['production.schedule']],
@@ -57,13 +62,12 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
   ['生产质检', ['production.inspect']],
   ['项目领料', ['production.issue']],
   ['生产执行 App', ['production.mobile.']],
-  ['包装标签', ['production.labels.', 'production.printers.dispatch']],
-  ['包装打印机', ['production.printers.manage']],
+  ['包装标签', ['production.labels.', 'production.printers.']],
   ['备件资料', ['spare-parts.maintain', 'spare-parts.categories.', 'spare-parts.export']],
   ['备件价格与成本', ['spare-parts.price.', 'spare-parts.cost.', 'spare-parts.pricing.']],
   ['备件图纸', ['spare-parts.drawing.']],
   ['料品主档', ['material.manage']],
-  ['料号申请', ['material.apply', 'material.application.', 'material.notify']],
+  ['料号申请', ['material.apply', 'material.application.', 'material.notify', 'material.code.approve']],
   ['关联物料', ['material-relation.']],
   ['料品验证关联', ['material.validation-links.']],
   ['料品套件', ['engineering-kit.']],
@@ -95,32 +99,41 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
 
 const pageAccessCodes = new Set([
   'reporting.project.view', 'project.view', 'project.quality.view', 'project.summary.view',
+  'workshop.view',
   'production.tracking.view', 'production.external.view', 'production.self.view',
   'production.capacity.view', 'production.execution.view', 'production.drawing.view', 'production.supplier.view',
   'spare-parts.view', 'standard-library.view', 'stock.view', 'program-template.view',
   'material.view', 'purchase-analysis.view', 'quality.review.view', 'audit.view', 'system.client-logs.view',
 ])
 
-const groupByCode = new Map<string, { label: string; order: number }>()
-const groupsByPrefix: [string, { label: string; order: number }][] = []
-businessGroups.forEach(([label, codes], order) => {
-  const group = { label, order }
-  for (const code of codes) {
-    if (code.endsWith('.')) groupsByPrefix.push([code, group])
-    else groupByCode.set(code, group)
-  }
-})
-groupsByPrefix.sort(([a], [b]) => b.length - a.length)
+const nameplateOperations = ['project.nameplate.edit', 'project.nameplate.execution.edit', 'project.nameplate.hardware.edit', 'nameplate.template.manage']
+
+const permissionBusinessGroups = (() => {
+  const byCode = new Map<string, { label: string; order: number }>()
+  const byPrefix: [string, { label: string; order: number }][] = []
+  businessGroups.forEach(([label, codes], order) => {
+    const group = { label, order }
+    for (const code of codes) {
+      if (code.endsWith('.')) byPrefix.push([code, group])
+      else byCode.set(code, group)
+    }
+  })
+  byPrefix.sort(([a], [b]) => b.length - a.length)
+  return { byCode, byPrefix }
+})()
 
 function permissionBusinessGroup(permission: PermissionForDisplay) {
   if (/^project\.tab\.[^.]+\.view$/.test(permission.code) || pageAccessCodes.has(permission.code)) {
     return { label: '', order: -1 }
   }
-  return groupByCode.get(permission.code) ?? groupsByPrefix.find(([prefix]) => permission.code.startsWith(prefix))?.[1]
+  return permissionBusinessGroups.byCode.get(permission.code)
+    ?? permissionBusinessGroups.byPrefix.find(([prefix]) => permission.code.startsWith(prefix))?.[1]
     ?? { label: permission.module || '其他权限', order: businessGroups.length }
 }
 
 function permissionOperationOrder({ code, action, isReadOnly }: PermissionForDisplay) {
+  const nameplateOrder = nameplateOperations.indexOf(code)
+  if (nameplateOrder >= 0) return nameplateOrder
   const operation = code.slice(code.lastIndexOf('.') + 1)
   if (operation === 'archive') return 4
   if (/^(download|export|print|reprint)$/.test(action ?? '') || /^(download|export|print|reprint)$/.test(operation)) return 1
@@ -161,7 +174,11 @@ export function displayPermissionGroups<T extends { location: PermissionLocation
     const key = `${sectionKey}/${label}`
     const previous = groups[groups.length - 1]
     if (previous?.key === key) previous.rows.push(row)
-    else groups.push({ key, label: label && sectionKey !== category ? `${path} · ${label}` : label, rows: [row] })
+    else groups.push({
+      key,
+      label: sectionKey === category ? label : label && label !== path ? `${path} · ${label}` : path,
+      rows: [row],
+    })
   }
   return groups
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using Upton.Pdm.Application;
@@ -8,6 +9,8 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class U9OpenApiClient
 {
+    private static readonly TimeSpan[] ProcurementPageRetryDelays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(1)];
+
     private sealed record ProcurementEntity(string Entity, string Kind, string Header, string Subproject,
         string Item, string Quantity, string? Date = null, string? Unit = null);
 
@@ -148,17 +151,18 @@ public sealed partial class U9OpenApiClient
         var ids = new HashSet<string>();
         for (var page = 1; ; page++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, BuildEndpoint(baseUrl, "/webapi/CommonEntity/Query")) {
-                Content = new StringContent(JsonSerializer.Serialize(new { EntityFullName = entity, ReturnFields = fields,
-                    PageIndex = page, PageSize = pageSize, Filters = filters }), Encoding.UTF8, "application/json") };
-            request.Headers.TryAddWithoutValidation("token", Required(token, "U9C Token"));
-            using var response = await SendAsync(request, "U9C采购实体查询", cancellationToken);
+            var payload = JsonSerializer.Serialize(new { EntityFullName = entity, ReturnFields = fields,
+                PageIndex = page, PageSize = pageSize, Filters = filters });
+            using var response = await ReadProcurementPageAsync(baseUrl, token, payload, cancellationToken);
             if (!response.IsSuccessStatusCode) throw new PdmRuleException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。");
             using var document = ParseJson(await response.Content.ReadAsStringAsync(cancellationToken), "U9C采购实体查询响应不是有效JSON。");
             var root = document.RootElement;
             var code = ReadInt(root, "ResCode");
             if (code != 0 || ReadBool(root, "Success") == false)
                 throw new PdmRuleException($"U9C采购实体查询失败（{entity}, ResCode={code}）：{ReadMessage(root)}。");
+            if (!TryGet(root, "Data", out var data) || data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+                || data.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(data.GetString()))
+                throw new PdmRuleException("U9C采购实体查询未返回明细集合，无法确认是否为空。");
             var rows = ReadDataRows(root);
             foreach (var row in rows)
             {
@@ -167,6 +171,38 @@ public sealed partial class U9OpenApiClient
                 result.Add(row.Clone());
             }
             if (rows.Count < pageSize) return result;
+        }
+    }
+
+    // 仅固定的实体读取允许重发当前页。登录、自定义接口、业务错误和快照写入不能跟随重发。
+    private async Task<HttpResponseMessage> ReadProcurementPageAsync(
+        string baseUrl, string token, string payload, CancellationToken cancellationToken)
+    {
+        var endpoint = BuildEndpoint(baseUrl, "/webapi/CommonEntity/Query");
+        for (var attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+            request.Headers.TryAddWithoutValidation("token", Required(token, "U9C Token"));
+            var canRetry = attempt < ProcurementPageRetryDelays.Length;
+            try
+            {
+                var response = await httpClient.SendAsync(request, cancellationToken);
+                if (!canRetry || response.Headers.RetryAfter is not null
+                    || response.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.BadGateway
+                        or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout))
+                    return response;
+                response.Dispose();
+            }
+            catch (HttpRequestException exception) when (canRetry && exception.HttpRequestError is
+                HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError or HttpRequestError.ResponseEnded)
+            {
+                // HttpClient 已缓冲响应，尚未消费或追加本页的任何行。
+            }
+            await Task.Delay(ProcurementPageRetryDelays[attempt], cancellationToken);
         }
     }
 

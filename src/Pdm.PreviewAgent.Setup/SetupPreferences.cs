@@ -17,8 +17,7 @@ internal static class SetupPreferences
         try
         {
             var options = new JavaScriptSerializer().Deserialize<SetupOptions>(File.ReadAllText(FilePath)) ?? new SetupOptions();
-            options.Password = Decrypt(options.Password);
-            options.Token = Decrypt(options.Token);
+            options.Token = string.Empty;
             return options;
         }
         catch (Exception exception) when (exception is IOException || exception is ArgumentException || exception is CryptographicException || exception is FormatException)
@@ -30,8 +29,8 @@ internal static class SetupPreferences
     public static void Save(SetupOptions options)
     {
         var saved = new SetupOptions {
-            Name = options.Name, ServerUrl = options.ServerUrl, Username = options.Username, Password = Encrypt(options.Password),
-            Token = Encrypt(options.Token), Port = options.Port, TimeoutMinutes = options.TimeoutMinutes,
+            Name = options.Name, ServerUrl = options.ServerUrl,
+            Port = options.Port, TimeoutMinutes = options.TimeoutMinutes,
             InstallDirectory = options.InstallDirectory, WorkerPath = options.WorkerPath, WorkRoot = options.WorkRoot,
             DedicatedConversionHost = options.DedicatedConversionHost
         };
@@ -42,8 +41,5 @@ internal static class SetupPreferences
         else File.Move(temporary, FilePath);
     }
 
-    private static string Encrypt(string value) => string.IsNullOrEmpty(value) ? string.Empty
-        : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(value), null, DataProtectionScope.CurrentUser));
-    private static string Decrypt(string value) => string.IsNullOrEmpty(value) ? string.Empty
-        : Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(value), null, DataProtectionScope.CurrentUser));
+
 }

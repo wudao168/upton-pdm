@@ -94,7 +94,7 @@ public sealed class InMemoryProjectFileRepository(TimeProvider timeProvider, IPd
         var visible = folders.ToHashSet();
         var formats = extensions.ToHashSet(StringComparer.OrdinalIgnoreCase);
         return files.Values.Where(file => file.RootProjectId == root && visible.Contains(file.FolderId) && file.DeletedAt is null
-            && file.CurrentVersion is { } version && formats.Contains(ProjectGalleryMedia.Extension(file.FileName))
+            && file.CurrentVersion is { DownloadOnly: false } version && formats.Contains(ProjectGalleryMedia.Extension(file.FileName))
             && (asOf is null || file.CreatedAt <= asOf && file.UpdatedAt <= asOf && version.UploadedAt <= asOf));
     }
 
@@ -121,8 +121,20 @@ public sealed class InMemoryProjectFileRepository(TimeProvider timeProvider, IPd
 
     public Task<ProjectFile?> FindGalleryMediaAsync(Guid rootProjectId, Guid fileId, CancellationToken cancellationToken) =>
         Task.FromResult(files.GetValueOrDefault(fileId) is { DeletedAt: null } file && file.RootProjectId == rootProjectId ? file : null);
-    public Task<IReadOnlyList<ProjectFileVersion>> ListVersionsAsync(Guid fileId, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<ProjectFileVersion>>(versions.Values.Where(item => item.ProjectFileId == fileId).OrderByDescending(item => item.VersionNumber).ToArray());
-    public Task<ProjectFileVersion?> FindVersionAsync(Guid fileId, Guid versionId, CancellationToken cancellationToken) => Task.FromResult(versions.TryGetValue(versionId, out var version) && version.ProjectFileId == fileId ? version : null);
+    public Task<IReadOnlyList<ProjectFileVersion>> ListVersionsAsync(Guid fileId, CancellationToken cancellationToken)
+    {
+        var downloadOnly = files.GetValueOrDefault(fileId)?.CurrentVersion?.DownloadOnly == true;
+        return Task.FromResult<IReadOnlyList<ProjectFileVersion>>(versions.Values.Where(item => item.ProjectFileId == fileId)
+            .OrderByDescending(item => item.VersionNumber).Select(item => downloadOnly ? item with { DownloadOnly = true } : item).ToArray());
+    }
+
+    public Task<ProjectFileVersion?> FindVersionAsync(Guid fileId, Guid versionId, CancellationToken cancellationToken)
+    {
+        if (!versions.TryGetValue(versionId, out var version) || version.ProjectFileId != fileId)
+            return Task.FromResult<ProjectFileVersion?>(null);
+        var downloadOnly = files.GetValueOrDefault(fileId)?.CurrentVersion?.DownloadOnly == true;
+        return Task.FromResult<ProjectFileVersion?>(downloadOnly ? version with { DownloadOnly = true } : version);
+    }
     public Task<ProjectFile> AddVersionAsync(StoredProjectFileUpload upload, string actor, string? comment, CancellationToken cancellationToken) =>
         Task.FromResult(AddVersion(upload, actor, comment));
 
@@ -182,7 +194,8 @@ public sealed class InMemoryProjectFileRepository(TimeProvider timeProvider, IPd
     {
         var now = timeProvider.GetUtcNow();
         file ??= new ProjectFile(Guid.NewGuid(), rootId, upload.FolderId, upload.FileName, actor, now, actor, now, null, null);
-        var version = new ProjectFileVersion(upload.VersionId, file.Id, NextVersion(file), upload.FileName, upload.StorageRoot, upload.RelativePath, upload.Length, upload.Sha256, actor, upload.StoredAt, comment);
+        var version = new ProjectFileVersion(upload.VersionId, file.Id, NextVersion(file), upload.FileName, upload.StorageRoot, upload.RelativePath, upload.Length, upload.Sha256, actor, upload.StoredAt, comment)
+        { DownloadOnly = upload.DownloadOnly || file.CurrentVersion?.DownloadOnly == true };
         versions[version.Id] = version;
         file = file with { UpdatedBy = actor, UpdatedAt = now, CurrentVersion = version };
         files[file.Id] = file;

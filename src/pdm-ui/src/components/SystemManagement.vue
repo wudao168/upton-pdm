@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { rememberedTab } from '../pagePreference'
-import { systemManagementTabs, type SystemTab } from '../navigationAccess'
+import { productionSettingsLabel, systemManagementTabs, type SystemTab } from '../navigationAccess'
 import AuditLog from './AuditLog.vue'
 import ClientLogManagement from './ClientLogManagement.vue'
 import LoginSecuritySettings from './LoginSecuritySettings.vue'
@@ -87,7 +87,7 @@ defineExpose({ canLeave })
       <button v-if="availableTabs.includes('settings')" type="button" :class="{ 'is-active': activeTab === 'settings' }" @click="selectTab('settings')">编号与存储</button>
       <button v-if="availableTabs.includes('approval')" type="button" :class="{ 'is-active': activeTab === 'approval' }" @click="selectTab('approval')">审批流程</button>
       <button v-if="availableTabs.includes('work-hours')" type="button" :class="{ 'is-active': activeTab === 'work-hours' }" @click="selectTab('work-hours')">工时设置</button>
-      <button v-if="availableTabs.includes('production-scan')" type="button" :class="{ 'is-active': activeTab === 'production-scan' }" @click="selectTab('production-scan')">生产扫码设置</button>
+      <button v-if="availableTabs.includes('production-scan')" type="button" :class="{ 'is-active': activeTab === 'production-scan' }" @click="selectTab('production-scan')">{{ productionSettingsLabel }}</button>
       <button v-if="availableTabs.includes('audit')" type="button" :class="{ 'is-active': activeTab === 'audit' }" @click="selectTab('audit')">全局审计</button>
       <button v-if="availableTabs.includes('client-logs')" type="button" :class="{ 'is-active': activeTab === 'client-logs' }" @click="selectTab('client-logs')">客户端日志</button>
       <button v-if="availableTabs.includes('login-security')" type="button" :class="{ 'is-active': activeTab === 'login-security' }" @click="selectTab('login-security')">登录安全</button>

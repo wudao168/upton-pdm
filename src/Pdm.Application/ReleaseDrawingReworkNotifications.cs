@@ -78,7 +78,7 @@ public static class ReleaseDrawingReworkNotifications
             .Where(decision => decision.Allowed).Select(decision => decision.Permission).ToHashSet(StringComparer.Ordinal);
         return permissions.Contains(PermissionCodes.ProjectContentView) && permissions.Contains("release.view")
             && permissions.Contains("project.tab.documents.view")
-            && (!requireApproval || permissions.Contains(PermissionCodes.ApprovalDecide));
+            && (!requireApproval || WorkflowApprovalPolicy.Allows(permissions, PermissionCodes.ReleaseNodeApprove));
     }
 
     public static bool IsPending(UserNotification notice, ReleasePackage? package)

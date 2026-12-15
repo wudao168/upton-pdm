@@ -33,37 +33,32 @@ public static class SparePartEndpoints
             await service.SaveDetailsAsync(id, input, actor, role, ct);
             return Results.NoContent();
         });
-        api.MapGet("/categories", async (HttpContext context, IPdmRepository repository, SparePartService service, CancellationToken ct) =>
+        // FunctionPermissionMiddleware enforces the category and pricing routes declared in SparePartPermissions.
+        api.MapGet("/categories", async (SparePartService service, CancellationToken ct) =>
+            Results.Ok(await service.CategoriesAsync(ct)));
+        api.MapPut("/categories", async (SpareCategorySettings input, HttpContext context, SparePartService service, CancellationToken ct) =>
         {
-            await RequireAdministratorAsync(context, repository, ct);
-            return Results.Ok(await service.CategoriesAsync(ct));
-        });
-        api.MapPut("/categories", async (SpareCategorySettings input, HttpContext context, IPdmRepository repository, SparePartService service, CancellationToken ct) =>
-        {
-            var (actor, _) = await RequireAdministratorAsync(context, repository, ct);
+            var (actor, _) = User(context);
             await service.SaveCategoriesAsync(input, actor, ct);
             return Results.NoContent();
         });
-        api.MapGet("/pricing", async (HttpContext context, IPdmRepository repository, SparePartService service, CancellationToken ct) =>
+        api.MapGet("/pricing", async (SparePartService service, CancellationToken ct) =>
+            Results.Ok(await service.PricingAsync(ct)));
+        api.MapPut("/pricing", async (SparePricing input, HttpContext context, SparePartService service, CancellationToken ct) =>
         {
-            await RequireAdministratorAsync(context, repository, ct);
-            return Results.Ok(await service.PricingAsync(ct));
-        });
-        api.MapPut("/pricing", async (SparePricing input, HttpContext context, IPdmRepository repository, SparePartService service, CancellationToken ct) =>
-        {
-            var (actor, _) = await RequireAdministratorAsync(context, repository, ct);
+            var (actor, _) = User(context);
             await service.SavePricingAsync(input, actor, ct);
             return Results.NoContent();
         });
-        api.MapPut("/{id:guid}/price", async (Guid id, SparePriceInput input, HttpContext context, IPdmRepository repository, SparePartService service, CancellationToken ct) =>
+        api.MapPut("/{id:guid}/price", async (Guid id, SparePriceInput input, HttpContext context, SparePartService service, CancellationToken ct) =>
         {
-            var (actor, role) = await RequireAdministratorAsync(context, repository, ct);
+            var (actor, role) = User(context);
             await service.SavePriceAsync(id, input, actor, role, ct);
             return Results.NoContent();
         });
-        api.MapPost("/synchronize", async (HttpContext context, IPdmRepository repository, SparePartService service, ILogger<SparePartService> logger, CancellationToken ct) =>
+        api.MapPost("/synchronize", async (HttpContext context, SparePartService service, ILogger<SparePartService> logger, CancellationToken ct) =>
         {
-            var (actor, role) = await RequireAdministratorAsync(context, repository, ct);
+            var (actor, role) = User(context);
             try { return Results.Ok(new { matched = await service.SynchronizeAsync(actor, role, ct) }); }
             catch (Exception ex) when (ex is not OperationCanceledException and not UnauthorizedAccessException)
             {
@@ -130,14 +125,6 @@ public static class SparePartEndpoints
             await storage.VerifyPreviewFileAsync(project, version.Preview!, ct);
         var stream = await storage.OpenReadAsync(StorageLocationPolicy.ResolveUnder(project.VaultLocation, relative), ct);
         return Results.File(stream, download ? "application/octet-stream" : "application/pdf", download ? drawing.Name : null, enableRangeProcessing: true);
-    }
-
-    private static async Task<(string Actor, UserRole Role)> RequireAdministratorAsync(HttpContext context, IPdmRepository repository, CancellationToken ct)
-    {
-        var user = User(context);
-        if (!await repository.HasUserPermissionAsync(user.Actor, user.Role, PermissionCodes.RoleSettingsEdit, ct))
-            throw new UnauthorizedAccessException("仅获授权的管理员可维护备件设置。");
-        return user;
     }
 
     private static (string Actor, UserRole Role) User(HttpContext context) =>

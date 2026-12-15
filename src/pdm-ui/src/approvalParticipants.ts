@@ -5,6 +5,7 @@ export interface ApprovalNodePolicy {
 }
 export interface ApprovalNoteRevision { actor: string; text: string; at: string }
 export interface ApprovalParticipants {
+  electricalApproval?: { submitter: string; selfReviewRoleCodes: string[]; peerReview: boolean } | null
   departments?: { unitId: string; name: string; members: string[]; requireAll: boolean; complete: boolean; signatures: { actor: string; comment?: string | null; signedAt: string }[]; rejectedBy?: string | null; rejection?: string | null }[]
   policy?: ApprovalNodePolicy | null
   noteHistory?: ApprovalNoteRevision[]

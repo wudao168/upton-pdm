@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { canAccessBomRows, canReadGeneralReleases, projectCenterPermissions } from '../projectCenterAccess'
 import { compareProjectChildren } from '../projectOrder'
 import { computed, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from '../statusMessage'
@@ -197,7 +198,8 @@ function headerCategoryLabel(project: ProjectSummary, kind: BomHeaderKind) {
 const overviewRows = computed(() => orderedProjects.value.flatMap(({ project, depth }) => {
   const detail = detailCache.value[project.id]
   const masterHeader = detail?.headers.find(header => header.kind === 'Master')
-  const categoryRows = categoryOrder.map(kind => {
+  const permissions = projectCenterPermissions(project, [])
+  const categoryRows = categoryOrder.filter(kind => canAccessBomRows(permissions, kind)).map(kind => {
     const summary = detail?.categories?.find(item => item.kind === kind)
     const released = latestReleased(detail, kind)
     const longLeadPublished = publishedLongLeadPackages(detail, kind).length > 0
@@ -439,18 +441,20 @@ function headerCodeTitle(header?: ProjectBomHeader) {
   return `${applicant}${requestedAt}；系统自动分配、同步并回查成功后显示U9C正式料号`
 }
 
-async function fetchProjectDetail(projectId: string): Promise<ProjectDetail> {
+async function fetchProjectDetail(project: ProjectSummary): Promise<ProjectDetail> {
+  const projectId = project.id
+  const permissions = projectCenterPermissions(project, [])
   async function fromModule<T>(module: string, request: Promise<T>): Promise<T> {
     try { return await request }
     catch (reason) { throw new Error(`${module}：${reason instanceof Error ? reason.message : '读取失败'}`) }
   }
   const [standard, nonStandard, electrical, versions, headers, releases] = await Promise.all([
-    fromModule('标准件BOM', listBom(projectId, 'Standard', props.token)),
-    fromModule('非标件BOM', listBom(projectId, 'NonStandard', props.token)),
-    fromModule('电气件BOM', listBom(projectId, 'Electrical', props.token)),
+    canAccessBomRows(permissions, 'Standard') ? fromModule('标准件BOM', listBom(projectId, 'Standard', props.token)) : [],
+    canAccessBomRows(permissions, 'NonStandard') ? fromModule('非标件BOM', listBom(projectId, 'NonStandard', props.token)) : [],
+    canAccessBomRows(permissions, 'Electrical') ? fromModule('电气件BOM', listBom(projectId, 'Electrical', props.token)) : [],
     fromModule('BOM版本', listBomVersions(projectId, props.token)),
     fromModule('BOM表头', listProjectBomHeaders(projectId, props.token)),
-    fromModule('发布记录', listReleasePackages(projectId, props.token)),
+    canReadGeneralReleases(permissions) ? fromModule('发布记录', listReleasePackages(projectId, props.token)) : [],
   ])
   return { current: { Standard: standard, NonStandard: nonStandard, Electrical: electrical }, versions, headers, releases }
 }
@@ -477,7 +481,7 @@ async function loadOverview(force = false) {
     } catch (cause) {
       if (!(cause instanceof PdmApiError && cause.status === 404)) throw cause
       legacy = true
-      loaded = await Promise.allSettled(projectsToLoad.map(project => fetchProjectDetail(project.id)))
+      loaded = await Promise.allSettled(projectsToLoad.map(project => fetchProjectDetail(project)))
     }
     if (generation !== overviewLoadGeneration) return
     const nextDetails = { ...detailCache.value }

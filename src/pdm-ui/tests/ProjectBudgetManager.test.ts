@@ -17,7 +17,33 @@ const response = (editable = true) => ({ projectId: 'p1', rows: budgetCategories
   orders: [], canViewSettlement: true, canEdit: editable, canViewReserve: false, rowVersion: 1, updatedAt: null, updatedBy: null })
 beforeEach(() => { vi.clearAllMocks(); api.getBudgetAssessments.mockResolvedValue({ sheets: [], amounts: { Standard: 250, MechanicalDesign: 800 } }); api.getProjectBudget.mockResolvedValue(response()); api.saveProjectBudget.mockResolvedValue(response()) })
 
+const budgetProject = (id: string) => ({ id, effectiveProjectPermissions: ['project.budget.view'] })
 describe('project budget', () => {
+  it('仅有费用申请授权时直接进入申请列表，不预取预算与评估，并响应权限撤销', async () => {
+    const project = { id: 'p1', effectiveProjectPermissions: ['project.tab.budget.view', 'project.expense.view', 'project.expense.approve'] }
+    const wrapper = mount(ProjectBudgetManager, { props: { project, token: 'token' },
+      global: { plugins: [ElementPlus], stubs: { ExpenseRequests: true } } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('费用申请')
+      expect(wrapper.find('expense-requests-stub').exists()).toBe(true)
+      expect(wrapper.text()).not.toContain('预算汇总')
+      expect(wrapper.text()).not.toContain('预算评估')
+      expect(api.getProjectBudget).not.toHaveBeenCalled()
+      expect(api.getBudgetAssessments).not.toHaveBeenCalled()
+      await wrapper.setProps({ project: budgetProject('p1') })
+      await flushPromises()
+      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('预算汇总')
+      expect(wrapper.find('expense-requests-stub').exists()).toBe(false)
+      await wrapper.setProps({ project })
+      await flushPromises()
+      expect(wrapper.find('.pdm-budget__summary').exists()).toBe(false)
+      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('费用申请')
+      expect(api.getProjectBudget).toHaveBeenCalledTimes(1)
+      expect(api.getBudgetAssessments).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
   it('shows authorized original application amounts read-only and removes them after a revoked refresh', async () => {
     const original = { Standard: 1250.25, Nonstandard: 0, MechanicalDesign: 650.75 } as Record<string, number>
     const base = response()
@@ -25,7 +51,7 @@ describe('project budget', () => {
       rows: base.rows.map(row => ({ ...row, originalBudgetAmount: original[row.input.category] ?? null })) }
     api.getProjectBudget.mockResolvedValue(approved)
     api.saveProjectBudget.mockResolvedValue(approved)
-    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises()
       const [material, labor] = wrapper.findAll('.pdm-budget__costs table')
@@ -44,7 +70,7 @@ describe('project budget', () => {
       expect(save?.lines.some((line: BudgetLine) => 'originalBudgetAmount' in line)).toBe(false)
       expect(material!.get('tbody .pdm-budget__original-amount').text()).toBe('¥ 1,250.25')
       api.getProjectBudget.mockResolvedValue({ ...approved, projectId: 'p2', originalBudgetSourceProjectCode: 'P700016' })
-      await wrapper.setProps({ project: { id: 'p2' } })
+      await wrapper.setProps({ project: budgetProject('p2') })
       await flushPromises()
       const inheritedHeader = wrapper.get('th.pdm-budget__original-amount')
       expect(inheritedHeader.text()).toBe('主项目立项金额')
@@ -67,7 +93,7 @@ describe('project budget', () => {
     const expectedOrder = ['P1', ...Array.from({ length: 14 }, (_, index) => `P1-${index + 1}`)]
     api.getBudgetAssessments.mockResolvedValue({ sheets: [...others, child, root], amounts: { Standard: 200 }, departments: [{ id: 'old-department', name: '原部门' }] })
     api.saveBudgetAssessment.mockImplementation(async (id, input) => ({ sheets: [{ ...root, projectId: id, groups: JSON.parse(JSON.stringify(input.groups)), rowVersion: input.expectedRowVersion + 1 }], amounts: { Standard: 100 } }))
-    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises()
       await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '预算评估')!.trigger('click')
@@ -96,11 +122,11 @@ describe('project budget', () => {
   })
 
   it('keeps summary edits when the same project refreshes and the login token renews', async () => {
-    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises()
       await wrapper.get('input[aria-label="预算金额"]').setValue('1500')
-      await wrapper.setProps({ project: { id: 'p1' } })
+      await wrapper.setProps({ project: budgetProject('p1') })
       await flushPromises()
       await wrapper.setProps({ token: 'renewed-token' })
       await flushPromises()
@@ -116,13 +142,13 @@ describe('project budget', () => {
   it('keeps the assessment tab, selected sheet and edits during background project updates', async () => {
     api.getBudgetAssessments.mockResolvedValue({ sheets: [{ projectId: 'p1', projectCode: 'P700016-2', projectName: '评估测试', designLead: 'engineer', canEdit: true, rowVersion: 1, total: 100,
       updatedBy: 'engineer', updatedAt: null, groups: [{ id: 'g1', name: '原分组', category: 'Standard', laborCategory: null, items: [] }] }], amounts: {} })
-    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises()
       await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '预算评估')!.trigger('click')
       await wrapper.findAll('button').find(button => button.text() === '编辑评估')!.trigger('click')
       await wrapper.get('input[aria-label="分组名称"]').setValue('尚未保存的评估分组')
-      await wrapper.setProps({ project: { id: 'p1' } })
+      await wrapper.setProps({ project: budgetProject('p1') })
       await flushPromises()
       await wrapper.setProps({ token: 'renewed-token' })
       await flushPromises()
@@ -132,7 +158,7 @@ describe('project budget', () => {
       expect(api.getBudgetAssessments).toHaveBeenCalledTimes(1)
       expect(wrapper.findAll('button').find(button => button.text() === '保存评估')!.attributes('disabled')).toBeUndefined()
       api.getProjectBudget.mockResolvedValue({ ...response(), projectId: 'p2' })
-      await wrapper.setProps({ project: { id: 'p2' } })
+      await wrapper.setProps({ project: budgetProject('p2') })
       await flushPromises()
       expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('预算汇总')
       expect(api.getProjectBudget).toHaveBeenLastCalledWith('p2', 'renewed-token')
@@ -144,7 +170,7 @@ describe('project budget', () => {
     const newNote = { id: 'n2', category: 'Standard', content: '新备注', createdBy: 'viewer', createdAt: '2026-10-02T01:00:00Z' }
     api.getProjectBudget.mockResolvedValue({ ...response(false), canAddNote: true, notes: [oldNote] })
     api.addProjectBudgetNote.mockResolvedValue({ ...response(false), canAddNote: true, notes: [oldNote, newNote], rowVersion: 2 })
-    const wrapper = mount(ProjectBudgetManager, { attachTo: document.body, props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { attachTo: document.body, props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(wrapper.find('button[aria-label="标准件备注"]').text()).toBe('原备注')
     await wrapper.find('button[aria-label="标准件备注"]').trigger('click')
@@ -171,7 +197,7 @@ describe('project budget', () => {
     api.getProjectBudget.mockResolvedValue({ ...response(false), canAddNote: false, notes: [oldNote] })
     api.getBudgetAssessments.mockResolvedValue({ sheets: [{ projectId: 'p1', projectCode: 'P1', projectName: '名称', canEdit: false,
       canAddNote: false, rowVersion: 1, groups: [], notes: [{ ...oldNote, category: 'Assessment', content: '评估历史备注' }] }], amounts: {}, canEditLaborRates: false })
-    const wrapper = mount(ProjectBudgetManager, { attachTo: document.body, props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { attachTo: document.body, props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises()
       expect(wrapper.find('button[aria-label="非标件备注"]').exists()).toBe(false)
@@ -222,7 +248,7 @@ describe('project budget', () => {
     const storedDepartments: Record<string, string> = { Standard: 'material-department', MechanicalDesign: 'labor-department' }
     result.rows = result.rows.map(row => ({ ...row, input: { ...row.input, departmentId: storedDepartments[row.input.category] } }))
     api.getProjectBudget.mockResolvedValue(result)
-    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(wrapper.findAll('.pdm-budget__cards article')).toHaveLength(6)
     expect(wrapper.text()).not.toContain('风险预留')
@@ -265,7 +291,7 @@ describe('project budget', () => {
     const result = response()
     result.rows = result.rows.map(row => calculateBudgetRow({ ...row.input, budgetAmount: row.input.category === 'Standard' ? 1000 : null, actualAmount: row.input.category === 'Standard' ? 900 : null }, null))
     api.getProjectBudget.mockResolvedValue(result)
-    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(wrapper.findAll('tfoot')[0]!.text()).toContain('¥ 1,000.00')
     expect(wrapper.findAll('tfoot')[0]!.text()).toContain('¥ 900.00')
@@ -276,7 +302,7 @@ describe('project budget', () => {
   })
   it('lets finance enter actual hours and amounts without editing budgets', async () => {
     api.getProjectBudget.mockResolvedValue({ ...response(), canEditBudget: false, canEditActual: true })
-    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(wrapper.find('input[aria-label="预算金额"]').attributes('disabled')).toBeDefined()
     const input = wrapper.get('input[aria-label="实际工时费用"]')
@@ -302,7 +328,7 @@ describe('project budget', () => {
     const view = { ...response(), ...permissions, canEditBudget: false, canEditActual: false, [permission]: true }
     api.getProjectBudget.mockResolvedValue(view)
     api.saveProjectBudget.mockResolvedValue(view)
-    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     const allowed = wrapper.findAll('input:not([disabled])')
     expect(allowed).toHaveLength(5)
@@ -325,12 +351,12 @@ describe('project budget', () => {
   })
   it('renders a read only view for viewers and reports denied access', async () => {
     api.getProjectBudget.mockResolvedValue(response(false))
-    const wrapper = mount(ProjectBudgetManager, { props: { project: { id: 'p1' }, token: 'token' }, global: { plugins: [ElementPlus] } })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     expect(wrapper.text()).not.toContain('保存预算')
     expect(wrapper.findAll('input').every(input => input.attributes('disabled') !== undefined)).toBe(true)
     api.getProjectBudget.mockRejectedValue(new Error('没有预算查看权限'))
-    await wrapper.setProps({ project: { id: 'p2' } })
+    await wrapper.setProps({ project: budgetProject('p2') })
     await flushPromises()
     expect(wrapper.text()).toContain('没有预算查看权限')
     expect(wrapper.findAll('.pdm-budget__cards article')).toHaveLength(0)

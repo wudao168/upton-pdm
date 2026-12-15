@@ -64,6 +64,11 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
         await fixture.Repository.CreateReleasePackageAsync(second, default);
         var list = (await fixture.Client.GetFromJsonAsync<ProductionDrawingItem[]>($"/api/production-drawings?includeHistory=true&projectId={fixture.Project.Id}"))!;
         Assert.Equal(2, list.Length);
+        var table = (await fixture.Client.GetFromJsonAsync<System.Text.Json.JsonElement[]>(
+            $"/api/production-drawings?includeHistory=true&projectId={fixture.Project.Id}&compact=true"))!;
+        Assert.Equal(list.Select(row => (row.ReleasePackageId, row.VersionId, row.IsCurrent)),
+            table.Select(row => (row.GetProperty("releasePackageId").GetGuid(), row.GetProperty("versionId").GetGuid(),
+                row.GetProperty("isCurrent").GetBoolean())));
         Assert.Single(list, drawing => drawing.ReleasePackageId == first.Id && !drawing.IsCurrent);
         Assert.Single(list, drawing => drawing.ReleasePackageId == second.Id && drawing.IsCurrent);
         using var original = await fixture.Client.GetAsync(fixture.PreviewUrl(false) + $"?releasePackageId={first.Id}");

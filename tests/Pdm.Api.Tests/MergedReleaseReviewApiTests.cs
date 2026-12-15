@@ -58,10 +58,13 @@ public sealed class MergedReleaseReviewApiTests
         var unknown=await client.PostAsJsonAsync(url,new {approvalTaskId=taskId,roundId=Guid.Empty,documentId=Guid.NewGuid(),token="token",status="Issue",comment="不能操作别的图纸"});
         Assert.Equal(HttpStatusCode.NotFound,unknown.StatusCode);
         var settings=await repo.GetAuthorizationSettingsAsync(default);
-        var revoked=settings with {Templates=settings.Templates.Select(t=>t.RoleCode=="Administrator" ? t with {Grants=t.Grants.Where(g=>g.Permission!=PermissionCodes.ApprovalDecide).ToArray()} : t).ToArray()};
+        var revoked=settings with {Templates=settings.Templates.Select(t=>t.RoleCode=="Administrator" ? t with {Grants=t.Grants.Where(g=>g.Permission is not (PermissionCodes.ApprovalDecide or PermissionCodes.ReleaseNodeApprove)).ToArray()} : t).ToArray()};
         await repo.SaveAuthorizationSettingsAsync(revoked,settings.Revision,default);
         Assert.Equal(HttpStatusCode.Forbidden,(await client.PostAsJsonAsync(url,body)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.PostAsJsonAsync($"/api/approval-tasks/{taskId}/decision",new {decision=1,comment="撤权后不能退回"})).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden,(await client.PostAsJsonAsync(nodeUrl,new {approvalTaskId=taskId,roundId=Guid.Empty,decision=1,comment="撤权后不能退回"})).StatusCode);
+        await ApiTestAuthorization.GrantRoleAsync(repo, "Administrator", PermissionCodes.ReleaseNodeApprove);
+        Assert.Equal(HttpStatusCode.Conflict,(await client.PostAsJsonAsync(nodeUrl,new {approvalTaskId=taskId,roundId=Guid.NewGuid(),decision=1,comment="旧轮次"})).StatusCode);
         Assert.False((await repo.GetUserPermissionsAsync("admin",UserRole.Administrator,default)).Contains(PermissionCodes.ApprovalDecide));
         await repo.SaveAuthorizationSettingsAsync(settings,(await repo.GetAuthorizationSettingsAsync(default)).Revision,default);
         client.DefaultRequestHeaders.Add("X-Company-Id",Guid.NewGuid().ToString());

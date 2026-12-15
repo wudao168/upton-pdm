@@ -44,6 +44,12 @@ public sealed class FullWorkflowAcceptanceTests
         await workflow.UpdateRolePermissionsAsync("BusinessUnitManager",
             [.. RolePermissionCatalog.InitialPermissions("BusinessUnitManager", UserRole.Approver), PermissionCodes.DrawingReviewAnnotate, PermissionCodes.DrawingReviewDecide],
             "admin", UserRole.Administrator, default);
+        await PermissionTestUsers.Grant(repository, "MechanicalManager", PermissionCodes.ProjectChildManagerAssign);
+        await PermissionTestUsers.Grant(repository, "ProjectManager", PermissionCodes.ProjectChildManagerAssign,
+            ProjectPlanPermissions.View, ProjectPlanPermissions.Create, ProjectPlanPermissions.Submit,
+            ProjectPlanPermissions.Baseline, ProjectPlanPermissions.Progress);
+        await PermissionTestUsers.Grant(repository, "BusinessUnitManager", ProjectCenterPermissions.Tab("project-plan"),
+            ProjectPlanPermissions.View, ProjectCenterPermissions.Write);
 
         var root = await workflow.CreateNumberedProjectAsync(new(
             organizationId, projectType, equipmentType, customer.Id, "QA全流程主项目", "隔离验收",
@@ -57,7 +63,7 @@ public sealed class FullWorkflowAcceptanceTests
         child = await workflow.SetChildProjectManagerAsync(child.Id, "qa_pm", "qa_lead", UserRole.Approver, default);
         child = await workflow.SetChildProjectDesignersAsync(child.Id, ["qa_engineer", "qa_electrical"], "qa_lead", UserRole.Approver, default);
         sibling = await workflow.SetChildProjectManagerAsync(sibling.Id, "qa_pm", "qa_pm", UserRole.Engineer, default);
-        sibling = await workflow.SetChildProjectDesignersAsync(sibling.Id, ["qa_engineer"], "qa_pm", UserRole.Engineer, default);
+        sibling = await workflow.SetChildProjectDesignersAsync(sibling.Id, ["qa_engineer"], "qa_lead", UserRole.Approver, default);
 
         Assert.Equal(division.Id, root.ExecutionUnitId);
         Assert.Equal("qa_pm", child.PrimaryProjectManager);
@@ -164,6 +170,7 @@ public sealed class FullWorkflowAcceptanceTests
             child.Id, BomKind.Electrical, [], "qa_viewer", UserRole.ProductionViewer, default));
 
         await PermissionTestUsers.Scope(repository, "ProjectManager", "release.mechanical", "project-manager");
+        await PermissionTestUsers.Scope(repository, "ProjectManager", "bom.electrical.row.update", "project-manager");
         var release = await workflow.CreateReleasePackageAsync(child.Id, null, $"RP-QA-{Guid.NewGuid():N}",
             "qa_reviewer", "qa_approver", "qa_pm", UserRole.Engineer, default);
         release = await workflow.SubmitReleasePackageAsync(release.Id, "qa_pm", UserRole.Engineer, default);

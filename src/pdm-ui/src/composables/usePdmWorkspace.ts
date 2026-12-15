@@ -8,12 +8,12 @@ import { releasePreviewUnfinished } from '../releasePreviewState'
 import { emergencyReleaseEditLock as emergencyReleaseEditLockRequest } from '../api'
 import { heartbeatSession, logoutSession } from '../api'
 import { deactivateUser as deactivateUserRequest, deleteUser as deleteUserRequest } from '../api'
-import { readMaterialNotificationPermission } from '../api'
+import { inboxRefreshNotice, readInboxList, readMaterialNotificationPermission } from '../api'
 import { deleteOrganizationUnit as deleteOrganizationUnitRequest } from '../organizationUnitDeletionApi'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { batchDeleteBomItems as batchDeleteBomItemsRequest, batchRestoreBomItems as batchRestoreBomItemsRequest, permanentlyDeleteManualBomItems as permanentlyDeleteManualBomItemsRequest, restoreBomItemsFromSource as restoreBomItemsFromSourceRequest, setBomReleaseExclusion as setBomReleaseExclusionRequest } from '../api'
 import { loadBomSummary } from '../api'
-import { canViewProjectTab, projectCenterPermissions } from '../projectCenterAccess'
+import { canAccessBomRows, canReadGeneralReleases, canViewProjectTab, projectCenterPermissions } from '../projectCenterAccess'
 import { copyProjectContent as copyProjectContentRequest, previewProjectCopy as previewProjectCopyRequest } from '../api'
 import { transferApproval } from '../api'
 import { listUserNotifications, markAllUserNotificationsRead as markAllUserNotificationsReadRequest, markUserNotificationRead as markUserNotificationReadRequest } from '../api'
@@ -334,7 +334,10 @@ export function usePdmWorkspace() {
   let projectSummaryTimer: number | undefined
   let releaseStatusTimer: number | undefined
   let approvalInboxTimer: number | undefined
-  let approvalInboxLoading = false
+  let inboxRead: { token: string; company: string } | undefined
+  const inboxFailures = ref<string[]>([])
+  const extraInboxFailures = ref<string[]>([])
+  const approvalInboxNotice = computed(() => inboxRefreshNotice([...inboxFailures.value, ...extraInboxFailures.value]))
   let releaseStatusLoading = false
   let releaseStatusLastCheckAt = 0
   let projectDocumentTimer: number | undefined
@@ -451,7 +454,7 @@ export function usePdmWorkspace() {
 
   function clearProjectWorkspace() {
     sourceDataRequestedProjectId.value = ''
-    sourceDataLoadingProjectId = ''
+    leaveBomSourceData()
     moduleErrors.value = []
     project.value = emptyProject
     projectFolders.value = []
@@ -623,20 +626,56 @@ export function usePdmWorkspace() {
   }
 
   const sourceDataRequestedProjectId = ref('')
-  let sourceDataLoadingProjectId = ''
+  const bomSourceDataError = ref('')
+  let sourceRead: object | undefined
+  const bomAccess = computed(() => projectCenterPermissions(project.value, currentPermissions.value))
+  const canReadSource = computed(() => project.value.canReadContent && canAccessBomRows(bomAccess.value, 'Standard'))
+  function leaveBomSourceData() {
+    sourceRead = undefined
+    bomSourceDataError.value = ''
+  }
+  watch([() => project.value.id, currentUsername, activeCompanyId, canReadSource], () => {
+    leaveBomSourceData()
+    sourceDataRequestedProjectId.value = ''
+    bomSourceData.value = []
+  }, { flush: 'sync' })
+
+  function sourceReadFailure(status?: number, message = '') {
+    if (status === 401 || status === 403) return '当前账号无法查看该项目的图档源数据，请重新登录或联系管理员核对权限。'
+    if (status === 400 && /^(?:图档“[^\r\n]+”|来源图档)（修订 [^\r\n]+）的计量单位(?:“\d{1,16}”)?待核实，已保留原工作 BOM。/.test(message)
+        && !/[\r\n]/.test(message)) return message
+    return '图档源数据读取失败，请检查网络后重新读取。'
+  }
+
+  // 工作区刷新也会批量读取来源。来源读取失败不应隐藏其余已核对的工作 BOM。
+  function acceptWorkspaceSource(data: ProjectWorkspaceData, requested: boolean) {
+    if (!requested) return
+    const failure = data.moduleErrors.find(error => error.tab === 'bom' && error.module === 'BOM源数据')
+    if (failure) data.moduleErrors = data.moduleErrors.filter(error => error !== failure)
+    if (!canReadSource.value || data.project.id !== project.value.id || !data.project.canReadContent
+        || !canAccessBomRows(projectCenterPermissions(data.project, currentPermissions.value), 'Standard')) return
+    sourceRead = undefined
+    bomSourceData.value = failure ? [] : data.bomSourceData
+    sourceDataRequestedProjectId.value = failure ? '' : data.project.id
+    bomSourceDataError.value = failure ? sourceReadFailure(failure.status, failure.message) : ''
+  }
+
   async function ensureBomSourceData() {
     const requestedId = project.value.id
-    if (!requestedId || sourceDataRequestedProjectId.value === requestedId || sourceDataLoadingProjectId === requestedId) return
-    sourceDataLoadingProjectId = requestedId
+    if (!requestedId || !accessToken || !canReadSource.value || sourceDataRequestedProjectId.value === requestedId || sourceRead) return
+    const request = sourceRead = {}
+    const token = accessToken
+    bomSourceDataError.value = ''
     try {
-      const items = await loadBomSourceData(requestedId, accessToken)
-      if (project.value.id !== requestedId) return
-      bomSourceData.value = items
+      const items = await loadBomSourceData(requestedId, token)
+      if (sourceRead !== request || accessToken !== token) return
+      bomSourceData.value = canAccessBomRows(bomAccess.value, 'Electrical') ? items : items.filter(item => item.kind !== 'Electrical')
       sourceDataRequestedProjectId.value = requestedId
     } catch (error) {
-      operationError.value = error instanceof Error ? error.message : '源数据结构读取失败，请重试'
+      if (sourceRead !== request || accessToken !== token) return
+      bomSourceDataError.value = error instanceof PdmApiError ? sourceReadFailure(error.status, error.message) : sourceReadFailure()
     } finally {
-      if (sourceDataLoadingProjectId === requestedId) sourceDataLoadingProjectId = ''
+      if (sourceRead === request) sourceRead = undefined
     }
   }
 
@@ -670,7 +709,11 @@ export function usePdmWorkspace() {
         bomVersions.value = [draft, ...bomVersions.value.filter(version => version.id !== draft.id)]
       }
       if (result.relatedQuantitiesChanged) {
-        const all = await Promise.all((['Standard','NonStandard','Electrical'] as const).map(category => loadBomSummary(project.value.id, category, accessToken)))
+        const projectId = project.value.id
+        const token = accessToken
+        const all = await Promise.all((['Standard', 'NonStandard', 'Electrical'] as const).map(category =>
+          canAccessBomRows(bomAccess.value, category) ? loadBomSummary(projectId, category, token) : Promise.resolve([])))
+        if (project.value.id !== projectId || token !== accessToken) return
         ;[standardBom.value, nonStandardBom.value, electricalBom.value] = all
         await refreshBomVersionData()
       }
@@ -700,6 +743,7 @@ export function usePdmWorkspace() {
   }
 
   async function exportBomFile(kind: BomKind, mode: BomExportMode) {
+    if (!canAccessBomRows(bomAccess.value, kind, 'export')) return
     const { blob, fileName } = await exportBom(project.value.id, kind, mode, accessToken)
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
@@ -910,9 +954,9 @@ export function usePdmWorkspace() {
     if (!project.value.id) return
     const [loadedVersions, loadedBaselines] = await Promise.all([
       listBomVersions(project.value.id, accessToken),
-      listBomBaselines(project.value.id, accessToken),
+      canReadGeneralReleases(bomAccess.value) ? listBomBaselines(project.value.id, accessToken) : Promise.resolve([]),
     ])
-    bomVersions.value = loadedVersions
+    bomVersions.value = loadedVersions.filter(version => canAccessBomRows(bomAccess.value, version.kind))
     bomBaselines.value = loadedBaselines
   }
 
@@ -1125,6 +1169,7 @@ export function usePdmWorkspace() {
 
   /** 发布前提醒：列出发布后无法自动同步到U9C的BOM子件（不拦截发布）。 */
   async function listU9SyncBlockers() {
+    if (!canReadGeneralReleases(bomAccess.value)) return []
     return listU9SyncBlockersRequest(project.value.id, accessToken)
   }
 
@@ -1132,7 +1177,7 @@ export function usePdmWorkspace() {
   async function refreshReleaseStatus() {
     if (!projectPageActive || document.hidden) return
     const projectId = project.value?.id
-    if (!projectId || !accessToken || operationPending.value || releaseStatusLoading) return
+    if (!projectId || !accessToken || operationPending.value || releaseStatusLoading || !canViewProjectTab(bomAccess.value, 'release')) return
     const active = releasePackages.value.some(item => item.state === '发布中' || ['Pending', 'WaitingForServer', 'Running'].includes(item.previewState ?? ''))
     // 暂停任务低频静默核对，其他人员重试成功后也能停止闪烁；不刷新整页或重置表格。
     if (!active && (!releasePackages.value.some(releasePreviewUnfinished) || Date.now() - releaseStatusLastCheckAt < 60000)) return
@@ -1140,8 +1185,10 @@ export function usePdmWorkspace() {
     releaseStatusLastCheckAt = Date.now()
     try {
       const previous = releasePackages.value
-      const packages = await listReleasePackages(projectId, accessToken)
-      if (releasePackages.value === previous && project.value?.id === projectId && JSON.stringify(releasePackages.value) !== JSON.stringify(packages)) releasePackages.value = packages
+      const permissions = bomAccess.value
+      const packages = await listReleasePackages(projectId, accessToken, permissions)
+      if (releasePackages.value === previous && project.value?.id === projectId && permissions === bomAccess.value
+          && JSON.stringify(releasePackages.value) !== JSON.stringify(packages)) releasePackages.value = packages
     } catch {
       // 保留已有状态，下轮继续读取，避免临时网络失败挡住项目页面。
     } finally { releaseStatusLoading = false }
@@ -1221,24 +1268,6 @@ export function usePdmWorkspace() {
     auditEntries.value = await listAudit(accessToken)
   }
 
-  async function requestMyApprovalTasks() {
-    try {
-      return await listMyApprovalTasks(accessToken)
-    } catch (error) {
-      if (error instanceof PdmApiError && error.status === 404) return []
-      throw error
-    }
-  }
-
-  async function requestUserNotifications() {
-    try {
-      return await listUserNotifications(accessToken)
-    } catch (error) {
-      if (error instanceof PdmApiError && error.status === 404) return []
-      throw error
-    }
-  }
-
   async function markNotificationRead(notificationId: string) {
     await markUserNotificationReadRequest(notificationId, accessToken)
     notifications.value = notifications.value.map(item => item.id === notificationId
@@ -1261,60 +1290,93 @@ export function usePdmWorkspace() {
     }
   }
 
-  async function loadMyApprovalTasks() {
-    [myApprovalTasks.value, notifications.value, materialCodeApprovalTasks.value, materialSyncTasks.value, programTemplateTasks.value, editLocks.value, passwordResetTasks.value] = await Promise.all([
-      requestMyApprovalTasks(), requestUserNotifications(), requestMaterialCodeApprovalTasks(), requestMaterialSyncTasks(), requestProgramTemplateTasks(), requestEditLocks(), requestPasswordResetTasks(),
-    ])
+  function resetApprovalInbox() {
+    inboxRead = undefined
+    inboxFailures.value = []
+    extraInboxFailures.value = []
+    myApprovalTasks.value = []
+    notifications.value = []
+    materialCodeApprovalTasks.value = []
+    materialSyncTasks.value = []
+    canReceiveMaterialNotifications.value = false
+    programTemplateTasks.value = []
+    editLocks.value = []
+    passwordResetTasks.value = []
   }
 
-  async function refreshApprovalInbox() {
-    if (!authenticated.value || !accessToken || approvalInboxLoading) return
-    const token = accessToken
-    const company = activeCompanyId.value
-    approvalInboxLoading = true
+  function loadMyApprovalTasks() { return readApprovalInbox(true) }
+  function refreshApprovalInbox() { return readApprovalInbox(false) }
+
+  async function readApprovalInbox(full: boolean) {
+    if (!authenticated.value || !accessToken) return false
+    const scope = { token: accessToken, company: activeCompanyId.value }
+    if (!full && inboxRead?.token === scope.token && inboxRead.company === scope.company) return false
+    inboxRead = scope
+    const current = () => inboxRead === scope && authenticated.value && accessToken === scope.token && activeCompanyId.value === scope.company
+    const failures: string[] = [], extraFailures: string[] = []
+    const unavailable = (label: string) => failures.push(label)
+    async function update<T>(target: { value: T[] }, request: Promise<T[]>) {
+      const rows = await request
+      if (current()) target.value = rows
+    }
+    function read<T>(target: { value: T[] }, label: string, request: Promise<T[]>, errors = failures) {
+      return update(target, readInboxList(label, request, target.value, name => errors.push(name)))
+    }
     try {
-      const [tasks, messages, materialCodes, materialSync] = await Promise.all([
-        requestMyApprovalTasks(), requestUserNotifications(), requestMaterialCodeApprovalTasks(), requestMaterialSyncTasks(),
+      const eligibility = requestMaterialNotificationEligibility(scope.token, current, unavailable)
+      await Promise.all([
+        update(myApprovalTasks, listMyApprovalTasks(scope.token, myApprovalTasks.value, unavailable)),
+        read(notifications, '系统消息', listUserNotifications(scope.token)),
+        read(materialCodeApprovalTasks, '料号审批待办', requestMaterialCodeApprovalTasks(eligibility, scope.token)),
+        read(materialSyncTasks, '料品同步任务', eligibility.then(enabled => enabled ? listMaterialSyncTasks(scope.token, true) : [])),
+        ...(full ? [
+          read(programTemplateTasks, '程序模板待办', listProgramTemplateTasks(scope.token), extraFailures),
+          read(editLocks, '编辑锁', listEditLocks(scope.token), extraFailures),
+          read(passwordResetTasks, '密码重置待办', requestPasswordResetTasks(), extraFailures),
+        ] : []),
       ])
-      if (authenticated.value && accessToken === token && activeCompanyId.value === company) {
-        myApprovalTasks.value = tasks
-        notifications.value = messages
-        materialCodeApprovalTasks.value = canReceiveMaterialNotifications.value ? materialCodes : []
-        materialSyncTasks.value = canReceiveMaterialNotifications.value ? materialSync : []
-      }
-    } catch {
-      // 临时连接失败时保留已有消息，下一轮继续刷新。
-    } finally { approvalInboxLoading = false }
-  }
-
-  async function requestProgramTemplateTasks() {
-    try {
-      return await listProgramTemplateTasks(accessToken)
+      if (!current()) return false
+      inboxFailures.value = failures
+      if (full) extraInboxFailures.value = extraFailures
+      return true
     } catch (error) {
-      if (error instanceof PdmApiError && error.status === 404) return []
-      throw error
+      if (current() && error instanceof PdmApiError && error.status === 401) resetApprovalInbox()
+      else if (current()) inboxFailures.value = ['审批待办']
+      return false
+    } finally {
+      if (inboxRead === scope) inboxRead = undefined
     }
   }
 
-  async function requestMaterialCodeApprovalTasks() {
-    if (!hasPermission('project.view') || !await requestMaterialNotificationEligibility()) return []
-    const applications = await listMaterialCodeApplications(accessToken, undefined, 'Pending')
+  const approvalInboxIntervalMs = 30_000
+  function scheduleApprovalInboxPolling() {
+    if (approvalInboxTimer !== undefined) window.clearInterval(approvalInboxTimer)
+    approvalInboxTimer = document.hidden ? undefined : window.setInterval(() => {
+      if (!document.hidden) void refreshApprovalInbox()
+    }, approvalInboxIntervalMs)
+  }
+  function approvalInboxVisibilityChanged() {
+    scheduleApprovalInboxPolling()
+    if (!document.hidden) void refreshApprovalInbox()
+  }
+
+  async function requestMaterialCodeApprovalTasks(eligibility: Promise<boolean>, token: string) {
+    if (!hasPermission('project.view') || !await eligibility) return []
+    const applications = await listMaterialCodeApplications(token, undefined, 'Pending')
     return applications.filter(application => application.canDecide === true || application.canEmergencyDecide
       || application.canDecide == null && hasPermission('approval.decide'))
   }
 
-  async function requestMaterialSyncTasks() {
-    return await requestMaterialNotificationEligibility() ? listMaterialSyncTasks(accessToken, true) : []
-  }
-
-  async function requestMaterialNotificationEligibility() {
-    const token = accessToken, company = activeCompanyId.value
+  async function requestMaterialNotificationEligibility(token: string, current: () => boolean, unavailable: (label: string) => void) {
     let enabled = false
     if (hasPermission('material.view')) {
       try { enabled = (await readMaterialNotificationPermission(token)).enabled }
-      catch (error) { if (!(error instanceof PdmApiError && [403, 404].includes(error.status))) throw error }
+      catch (error) {
+        if (error instanceof PdmApiError && error.status === 401) throw error
+        if (!(error instanceof PdmApiError && [403, 404].includes(error.status))) unavailable('料品消息权限')
+      }
     }
-    if (token !== accessToken || company !== activeCompanyId.value) return false
+    if (!current()) return false
     canReceiveMaterialNotifications.value = enabled
     if (!enabled) { materialCodeApprovalTasks.value = []; materialSyncTasks.value = [] }
     return enabled
@@ -1424,7 +1486,10 @@ export function usePdmWorkspace() {
   }
 
   async function applySession(session: AuthSession) {
-    if (currentUsername.value !== session.username || activeCompanyId.value !== (session.activeCompanyId ?? session.primaryCompanyId ?? '')) authenticated.value = false
+    if (currentUsername.value !== session.username || activeCompanyId.value !== (session.activeCompanyId ?? session.primaryCompanyId ?? '')) {
+      authenticated.value = false
+      resetApprovalInbox()
+    } else if (JSON.stringify(currentPermissions.value) !== JSON.stringify(session.permissions ?? [])) resetApprovalInbox()
     persistentSession = session
     accessToken = session.accessToken
     postDesktopMessage('session-ready', { accessToken: session.accessToken, activeCompanyId: session.activeCompanyId })
@@ -1482,14 +1547,7 @@ export function usePdmWorkspace() {
     equipmentTypes.value = []
     folderTemplate.value = []
     clearProjectWorkspace()
-    myApprovalTasks.value = []
-    notifications.value = []
-    materialCodeApprovalTasks.value = []
-    materialSyncTasks.value = []
-    canReceiveMaterialNotifications.value = false
-    programTemplateTasks.value = []
-    editLocks.value = []
-    passwordResetTasks.value = []
+    resetApprovalInbox()
     persistentSession = null
     if (sessionRenewTimer !== undefined) window.clearTimeout(sessionRenewTimer)
     sessionRenewTimer = undefined
@@ -1541,6 +1599,7 @@ export function usePdmWorkspace() {
   function switchCompany(companyId: string) {
     const company = accessibleCompanies.value.find(item => item.id === companyId)
     if (!company || companyId === activeCompanyId.value) return
+    resetApprovalInbox()
     activeCompanyId.value = companyId
     activeCompanyName.value = company.name
     if (persistentSession) {
@@ -1590,40 +1649,27 @@ export function usePdmWorkspace() {
         }
       }
       if (refreshGlobal) {
-        const [loadedProjects, loadedOptions, loadedCustomers, loadedTasks, loadedNotifications, loadedMaterialCodeTasks, loadedMaterialSyncTasks, loadedProgramTemplateTasks, loadedEditLocks, loadedDirectory, loadedProfile, loadedPasswordResetTasks, loadedValidationRules, loadedSettingsResult, loadedEquipmentTypes] = await Promise.all([
+        const [loadedProjects, loadedOptions, loadedCustomers, loadedDirectory, loadedProfile, loadedValidationRules, loadedSettingsResult, loadedEquipmentTypes] = await Promise.all([
           withLoadContext('项目列表', listProjects(accessToken)),
           optional('项目编号选项', getProjectNumberingOptions(accessToken), projectNumberingOptions.value),
           optional('客户列表', listCustomers(accessToken), customers.value),
-          optional('审批待办', requestMyApprovalTasks(), myApprovalTasks.value),
-          optional('系统消息', requestUserNotifications(), notifications.value),
-          optional('料号审批待办', requestMaterialCodeApprovalTasks(), materialCodeApprovalTasks.value),
-          optional('料品同步任务', requestMaterialSyncTasks(), materialSyncTasks.value),
-          optional('程序模板待办', requestProgramTemplateTasks(), programTemplateTasks.value),
-          optional('编辑锁', requestEditLocks(), editLocks.value),
           optional('组织目录', getOrganizationDirectory(accessToken), organizationDirectory.value),
           optional('个人资料', getMyProfile(accessToken), currentProfile.value),
-          optional('密码重置待办', requestPasswordResetTasks(), passwordResetTasks.value),
           optional('BOM校验规则', getBomValidationRules(accessToken).catch(error => {
             if (error instanceof PdmApiError && error.status !== 404) throw error
             return defaultSystemSettings.validationRules
           }), systemSettings.value.validationRules),
           hasPermission('settings.storage.manage') ? optional('系统设置', getSystemSettings(accessToken), null) : Promise.resolve(null),
           hasPermission('settings.storage.manage') ? optional('设备类型', listEquipmentTypes(accessToken), equipmentTypes.value) : Promise.resolve([]),
+          loadMyApprovalTasks(),
         ])
         if (requestSequence !== reloadRequestSequence) return
         projects.value = loadedProjects
         projectNumberingOptions.value = loadedOptions
         customers.value = loadedCustomers
-        myApprovalTasks.value = loadedTasks
-        notifications.value = loadedNotifications
-        materialCodeApprovalTasks.value = loadedMaterialCodeTasks
-        materialSyncTasks.value = loadedMaterialSyncTasks
-        programTemplateTasks.value = loadedProgramTemplateTasks
-        editLocks.value = loadedEditLocks
         organizationDirectory.value = loadedDirectory
         users.value = loadedDirectory.users
         if (!profileWasSaving && profileSavesPending === 0 && profileRevision === profileSaveRevision) currentProfile.value = loadedProfile
-        passwordResetTasks.value = loadedPasswordResetTasks
         systemSettings.value = { ...systemSettings.value, validationRules: loadedValidationRules }
         if (hasPermission('settings.storage.manage')) {
           const loadedSettings = loadedSettingsResult ?? systemSettings.value
@@ -1649,7 +1695,8 @@ export function usePdmWorkspace() {
       }
 
       const keepSelection = selectedProject.id === project.value.id
-      const data = await loadProjectWorkspace(selectedProject.id, accessToken, sourceDataRequestedProjectId.value === selectedProject.id, currentPermissions.value, tabs)
+      const readSource = sourceDataRequestedProjectId.value === selectedProject.id && (!tabs || tabs.includes('bom'))
+      const data = await loadProjectWorkspace(selectedProject.id, accessToken, readSource, currentPermissions.value, tabs)
       if (requestSequence !== reloadRequestSequence) return
       const previousSelectedId = keepSelection ? selectedId.value : ''
       if (!keepSelection || !data.project.canReadContent) {
@@ -1662,6 +1709,7 @@ export function usePdmWorkspace() {
       }
       const keepCurrentBom = keepSelection && bomDeleteSequence !== confirmedBomDeleteSequence && data.project.canReadContent
         && canViewProjectTab(projectCenterPermissions(data.project, currentPermissions.value), 'bom')
+      if (!keepCurrentBom) acceptWorkspaceSource(data, readSource)
       moduleErrors.value = keepCurrentBom ? [...moduleErrors.value.filter(error => error.tab === 'bom'), ...data.moduleErrors.filter(error => error.tab !== 'bom')] : data.moduleErrors
       for (const tab of tabs ?? ['documents', 'files', 'bom', 'release']) if (!(keepCurrentBom && tab === 'bom') && !data.moduleErrors.some(error => error.tab === tab)) { loadedProjectTabs.add(tab); projectTabLoadedAt.set(tab, Date.now()) }
       project.value = data.project
@@ -1676,7 +1724,6 @@ export function usePdmWorkspace() {
         nonStandardBom.value = data.nonStandardBom
         unclassifiedBom.value = data.unclassifiedBom
         electricalBom.value = data.electricalBom
-        bomSourceData.value = data.bomSourceData
         bomEmptyDeclarations.value = data.bomEmptyDeclarations
         bomVersions.value = data.bomVersions
       }
@@ -1986,7 +2033,6 @@ export function usePdmWorkspace() {
     try {
       const saved = await updateMainProjectStaffingRequest(projectId, input, accessToken)
       await reload(project.value.id)
-      await loadMyApprovalTasks()
       return saved
     } finally { operationPending.value = false }
   }
@@ -2077,12 +2123,13 @@ export function usePdmWorkspace() {
     try {
       rolePermissionDirectory.value = await updateRolePermissionsRequest(role, permissions, accessToken)
       if (hasRole(role)) {
+        resetApprovalInbox()
         currentPermissions.value = [...new Set(rolePermissionDirectory.value.roles
           .filter(item => hasRole(item.role))
           .flatMap(item => item.permissions))]
         const stored = restoreSession()
         if (stored) await applySession({ ...stored, permissions: currentPermissions.value })
-        await refreshApprovalInbox()
+        await loadMyApprovalTasks()
       }
       return rolePermissionDirectory.value
     } finally { operationPending.value = false }
@@ -2129,12 +2176,14 @@ export function usePdmWorkspace() {
     const version = (projectTabReadVersions.get(key) ?? 0) + 1
     projectTabReadVersions.set(key, version)
     const pending = (async () => {
-      const data = await loadProjectWorkspace(id, token, sourceDataRequestedProjectId.value === id, currentPermissions.value, modules, refresh ? undefined : project.value)
+      const readSource = sourceDataRequestedProjectId.value === id && modules.includes('bom')
+      const data = await loadProjectWorkspace(id, token, readSource, currentPermissions.value, modules, refresh ? undefined : project.value)
       if (token !== accessToken || generation !== reloadRequestSequence || project.value.id !== id || projectTabReadVersions.get(key) !== version) return false
       if (modules.includes('bom') && bomDeleteSequence !== confirmedBomDeleteSequence && data.project.canReadContent
         && canViewProjectTab(projectCenterPermissions(data.project, currentPermissions.value), 'bom')) return false
       if (refresh) { project.value = data.project; projects.value = projects.value.map(item => item.id === id ? { ...item, ...data.project } : item) }
       if (!data.project.canReadContent) { loadedProjectTabs.clear(); modules.splice(0, modules.length, 'documents', 'files', 'bom', 'release') }
+      acceptWorkspaceSource(data, readSource)
       const bomErrors = preserveBomOnReadFailure ? data.moduleErrors.filter(error => error.tab === 'bom' || error.tab === 'release') : []
       const retained = new Set<string>()
       for (const module of ['bom', 'release']) {
@@ -2145,7 +2194,7 @@ export function usePdmWorkspace() {
       moduleErrors.value = [...moduleErrors.value.filter(error => !modules.includes(error.tab)), ...data.moduleErrors.filter(error => !retained.has(error.tab))]
       if (modules.includes('documents')) { managedDocuments.value = data.documents; documentRelations.value = data.documentRelations; root.value = data.root; hasDocuments.value = data.hasDocuments; drawingReviews.value = data.drawingReviews; if (!findNode(data.root, selectedId.value) && !data.documents.some(document => `document-${document.id}` === selectedId.value)) selectedId.value = documentFilter.value === 'drawing' ? '' : data.root.id }
       if (modules.includes('files')) projectFolders.value = data.folders
-      if (modules.includes('bom') && !retained.has('bom')) { standardBom.value = data.standardBom; nonStandardBom.value = data.nonStandardBom; unclassifiedBom.value = data.unclassifiedBom; electricalBom.value = data.electricalBom; bomEmptyDeclarations.value = data.bomEmptyDeclarations; bomVersions.value = data.bomVersions; bomSourceData.value = data.bomSourceData }
+      if (modules.includes('bom') && !retained.has('bom')) { standardBom.value = data.standardBom; nonStandardBom.value = data.nonStandardBom; unclassifiedBom.value = data.unclassifiedBom; electricalBom.value = data.electricalBom; bomEmptyDeclarations.value = data.bomEmptyDeclarations; bomVersions.value = data.bomVersions }
       if (modules.includes('release') && !retained.has('release')) { bomBaselines.value = data.bomBaselines; materialCodeApplications.value = data.materialCodeApplications; releasePackages.value = data.releasePackages }
       for (const item of modules) {
         if (data.moduleErrors.some(error => error.tab === item)) {
@@ -2258,7 +2307,10 @@ export function usePdmWorkspace() {
     if (session && session.accessToken !== accessToken) await applySession(session)
   }
 
-  const refreshAuthorization = () => { void renewPersistentSession().then(() => reload()) }
+  const refreshAuthorization = () => {
+    resetApprovalInbox()
+    void renewPersistentSession().then(() => reload())
+  }
   onMounted(async () => {
     window.addEventListener('pdm-authorization-changed', refreshAuthorization)
     window.addEventListener('storage', syncBrowserSession)
@@ -2266,8 +2318,8 @@ export function usePdmWorkspace() {
     window.addEventListener(sessionExpiredEvent, handleSessionExpired)
     window.addEventListener('focus', refreshOpenProjectOnFocus)
     releaseStatusTimer = window.setInterval(() => void refreshReleaseStatus(), 5000)
-    approvalInboxTimer = window.setInterval(() => void refreshApprovalInbox(), 15_000)
-    window.addEventListener('focus', refreshApprovalInbox)
+    scheduleApprovalInboxPolling()
+    document.addEventListener('visibilitychange', approvalInboxVisibilityChanged)
     projectSummaryTimer = window.setInterval(() => void refreshProjectSummaries(), 60_000)
     projectDocumentTimer = window.setInterval(() => void refreshOpenProjectDocuments(), 300_000)
 
@@ -2300,6 +2352,7 @@ export function usePdmWorkspace() {
   })
 
   onBeforeUnmount(() => {
+    inboxRead = undefined
     closeVersionComparison()
     window.removeEventListener('pdm-authorization-changed', refreshAuthorization)
     window.removeEventListener('storage', syncBrowserSession)
@@ -2308,7 +2361,7 @@ export function usePdmWorkspace() {
     window.removeEventListener('focus', refreshOpenProjectOnFocus)
     if (releaseStatusTimer !== undefined) window.clearInterval(releaseStatusTimer)
     if (approvalInboxTimer !== undefined) window.clearInterval(approvalInboxTimer)
-    window.removeEventListener('focus', refreshApprovalInbox)
+    document.removeEventListener('visibilitychange', approvalInboxVisibilityChanged)
     if (projectSummaryTimer !== undefined) window.clearInterval(projectSummaryTimer)
     if (projectDocumentTimer !== undefined) window.clearInterval(projectDocumentTimer)
     if (sessionRenewTimer !== undefined) window.clearTimeout(sessionRenewTimer)
@@ -2409,6 +2462,7 @@ export function usePdmWorkspace() {
     materialCodeApprovalTasks,
     materialSyncTasks,
     canReceiveMaterialNotifications,
+    approvalInboxNotice,
     programTemplateTasks,
     editLocks,
     passwordResetTasks,
@@ -2464,6 +2518,8 @@ export function usePdmWorkspace() {
     saveBomItems,
     updateBomMultiplier,
     ensureBomSourceData,
+    leaveBomSourceData,
+    bomSourceDataError,
     bomSourceDataLoaded: computed(() => sourceDataRequestedProjectId.value === project.value.id),
     importBomFile,
     exportBomFile,

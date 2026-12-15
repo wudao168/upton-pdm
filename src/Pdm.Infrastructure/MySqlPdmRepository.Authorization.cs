@@ -49,9 +49,18 @@ public sealed partial class MySqlPdmRepository
             && stored.ProductionFlowControlDefaultsApplied
             && stored.ProductionStatusViewDefaultsApplied
             && stored.ProductionCenterViewDefaultsApplied
+            && stored.WorkshopDefaultsApplied
+            && stored.ElectricalReleaseDefaultsApplied
+            && stored.ElectricalApprovalDefaultsApplied
             && stored.SparePartPriceViewDefaultsApplied
             && stored.ProjectApplicationBudgetDefaultsApplied
             && stored.ProjectReportingDefaultsApplied
+            && stored.GrrPermissionRetired
+            && stored.ProjectRiskPermissionsRetired
+            && stored.ProductionLabelPermissionsUnified
+            && stored.ProcessInspectionDefaultsApplied
+            && stored.ApprovalNodePermissionsApplied
+            && stored.IndependentStaffingApplied
                 && stored.WorkHoursSettingsDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableHistoricalProjectImportDefaults(
@@ -64,6 +73,9 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableGalleryAssistantDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableOrganizationDeleteDefaults(upgraded);
             upgraded = AuthorizationMigration.UnifyDesignTools(upgraded);
+            upgraded = AuthorizationMigration.EnableProcessInspectionDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableApprovalNodePermissions(upgraded);
+            upgraded = AuthorizationMigration.EnableIndependentStaffingDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableValidationPlanExportDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectDingTalkBindingDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(upgraded);
@@ -72,9 +84,15 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProductionFlowControlDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionStatusViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionCenterViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableWorkshopDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableElectricalReleaseDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableElectricalApprovalDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableSparePartPriceViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectApplicationBudgetDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectReportingDefaults(upgraded);
+            upgraded = AuthorizationMigration.RetireGrrPermission(upgraded);
+            upgraded = AuthorizationMigration.RetireProjectRiskPermissions(upgraded);
+            upgraded = AuthorizationMigration.UnifyProductionLabelPermissions(upgraded);
         var addedRoles = upgraded.Templates.Select(role => role.RoleCode).OfType<string>()
             .Except(stored.Templates.Select(role => role.RoleCode).OfType<string>(), StringComparer.OrdinalIgnoreCase).Any();
             try { return await CommitAuthorizationSettingsAsync(upgraded, stored.Revision, !stored.RolesUnified || addedRoles, ct); }
@@ -128,6 +146,9 @@ public sealed partial class MySqlPdmRepository
             OrganizationDeleteDefaultsApplied = previous.OrganizationDeleteDefaultsApplied || settings.OrganizationDeleteDefaultsApplied,
             GageDefaultsApplied = previous.GageDefaultsApplied || settings.GageDefaultsApplied,
             DesignToolsUnifiedApplied = previous.DesignToolsUnifiedApplied || settings.DesignToolsUnifiedApplied,
+            ProcessInspectionDefaultsApplied = previous.ProcessInspectionDefaultsApplied || settings.ProcessInspectionDefaultsApplied,
+            ApprovalNodePermissionsApplied = previous.ApprovalNodePermissionsApplied || settings.ApprovalNodePermissionsApplied,
+            IndependentStaffingApplied = previous.IndependentStaffingApplied || settings.IndependentStaffingApplied,
             ValidationPlanExportDefaultsApplied = previous.ValidationPlanExportDefaultsApplied || settings.ValidationPlanExportDefaultsApplied,
             ProjectDingTalkBindingDefaultsApplied = previous.ProjectDingTalkBindingDefaultsApplied || settings.ProjectDingTalkBindingDefaultsApplied,
             ProjectDingTalkBindingAdministratorDefaultsApplied = previous.ProjectDingTalkBindingAdministratorDefaultsApplied || settings.ProjectDingTalkBindingAdministratorDefaultsApplied,
@@ -136,9 +157,15 @@ public sealed partial class MySqlPdmRepository
             ProductionFlowControlDefaultsApplied = previous.ProductionFlowControlDefaultsApplied || settings.ProductionFlowControlDefaultsApplied,
             ProductionStatusViewDefaultsApplied = previous.ProductionStatusViewDefaultsApplied || settings.ProductionStatusViewDefaultsApplied,
             ProductionCenterViewDefaultsApplied = previous.ProductionCenterViewDefaultsApplied || settings.ProductionCenterViewDefaultsApplied,
+            WorkshopDefaultsApplied = previous.WorkshopDefaultsApplied || settings.WorkshopDefaultsApplied,
+            ElectricalReleaseDefaultsApplied = previous.ElectricalReleaseDefaultsApplied || settings.ElectricalReleaseDefaultsApplied,
+            ElectricalApprovalDefaultsApplied = previous.ElectricalApprovalDefaultsApplied || settings.ElectricalApprovalDefaultsApplied,
             SparePartPriceViewDefaultsApplied = previous.SparePartPriceViewDefaultsApplied || settings.SparePartPriceViewDefaultsApplied,
             ProjectApplicationBudgetDefaultsApplied = previous.ProjectApplicationBudgetDefaultsApplied || settings.ProjectApplicationBudgetDefaultsApplied,
-            ProjectReportingDefaultsApplied = previous.ProjectReportingDefaultsApplied || settings.ProjectReportingDefaultsApplied
+            ProjectReportingDefaultsApplied = previous.ProjectReportingDefaultsApplied || settings.ProjectReportingDefaultsApplied,
+            GrrPermissionRetired = previous.GrrPermissionRetired || settings.GrrPermissionRetired,
+            ProjectRiskPermissionsRetired = previous.ProjectRiskPermissionsRetired || settings.ProjectRiskPermissionsRetired,
+            ProductionLabelPermissionsUnified = previous.ProductionLabelPermissionsUnified || settings.ProductionLabelPermissionsUnified
         };
         if (updateRoles) await SyncAuthorizationRolesAsync(connection, transaction, previous, saved, ct);
         await connection.ExecuteAsync(new CommandDefinition(

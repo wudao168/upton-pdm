@@ -6,40 +6,41 @@ public sealed class ExpenseRequestService(IPdmRepository repository, IExpenseReq
 {
     public async Task<ExpenseDirectory> GetAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
-        var project = await RequireProjectAsync(projectId, actor, role, ct);
+        var grant = await RequireProjectAsync(projectId, actor, ct);
+        var project = grant.Resource.Project;
         var settings = (await repository.GetSystemSettingsAsync(ct)).ApprovalWorkflows;
-        var canCreate = await CanCreateAsync(project.Id, actor, ct);
-        var canApprove = await CanApproveAsync(project.Id, actor, ct);
+        var canCreate = grant.Allows(PermissionCodes.ProjectExpenseSubmit);
         var requests = await store.ListAsync(projectId, ct);
-        var context = await ProjectFinancialAccessPolicy.CreateContextAsync(repository, actor, ct);
-        var access = await ProjectFinancialAccessPolicy.ReadAsync(repository, project, actor, role, ct, context);
-        bool VisibleAmount(ExpenseRequest request) => access.ActualFor(ExpenseDepartment(request, project, context.Directory));
+        var access = ProjectFinancialAccessPolicy.Read(grant);
+        bool VisibleAmount(ExpenseRequest request) => access.ActualFor(ExpenseDepartment(request, project, grant.Resource.Directory));
         return new(projectId, project.Code, project.Name, canCreate,
             requests.Where(request => VisibleAmount(request) || request.Applicant.Equals(actor, StringComparison.OrdinalIgnoreCase)
                 || request.Steps.Any(step => step.Participants.Members.Contains(actor, StringComparer.OrdinalIgnoreCase)
                     || step.Participants.CopyOnApproval?.Recipients.Contains(actor, StringComparer.OrdinalIgnoreCase) == true))
-                .Select(request => View(request, actor, canCreate, canApprove, VisibleAmount(request))).ToArray(),
+                .Select(request => View(request, actor, canCreate, CanSign(request, grant), VisibleAmount(request))).ToArray(),
             [new("Procurement", "采购部", settings.Expense is not null || settings.ExpenseProcurement is not null),
              new("SupplyChain", "供应链", settings.Expense is not null || settings.ExpenseSupplyChain is not null)]);
     }
 
     public async Task<ExpenseRoutePreview> PreviewAsync(Guid projectId, SaveExpenseRequest input, string actor, UserRole role, CancellationToken ct)
     {
-        var project = await RequireProjectAsync(projectId, actor, role, ct);
-        if (!await CanCreateAsync(project.Id, actor, ct)) throw new UnauthorizedAccessException("当前账号没有本项目的费用申请发起权限。");
+        var grant = await RequireProjectAsync(projectId, actor, ct);
+        if (!grant.Allows(PermissionCodes.ProjectExpenseSubmit)) throw new UnauthorizedAccessException("当前账号没有本项目的费用申请发起权限。");
         var lines = NormalizeLines(input.Lines, true);
         var amount = lines.Sum(line => line.Amount!.Value);
         var workflow = await WorkflowAsync(input.Department, ct);
-        var steps = await BuildStepsAsync(workflow, project, actor, input with { Lines = lines }, amount, ct);
         var users = await repository.ListUsersAsync(ct);
-        return new(steps.Select(step => $"{step.Name}（{string.Join("、", step.Participants.Members.Select(member => users.First(user => user.Username.Equals(member, StringComparison.OrdinalIgnoreCase)).DisplayName))}）").ToArray(), amount);
+        var steps = await BuildStepsAsync(workflow, grant.Resource, users, input with { Lines = lines }, amount, ct);
+        var names = users.ToDictionary(user => user.Username, user => string.IsNullOrWhiteSpace(user.DisplayName) ? "姓名待补充" : user.DisplayName, StringComparer.OrdinalIgnoreCase);
+        return new(steps.Select(step => $"{step.Name}（{string.Join("、", step.Participants.Members.Select(member => names[member]))}）").ToArray(), amount);
     }
 
     public async Task<ExpenseRequestView> SaveAsync(Guid projectId, Guid id, SaveExpenseRequest input, string actor, UserRole role, CancellationToken ct)
     {
         if (id == Guid.Empty) throw new PdmRuleException("申请标识无效，请重新打开申请单。");
-        var project = await RequireProjectAsync(projectId, actor, role, ct);
-        var canCreate = await CanCreateAsync(project.Id, actor, ct);
+        var grant = await RequireProjectAsync(projectId, actor, ct);
+        var project = grant.Resource.Project;
+        var canCreate = grant.Allows(PermissionCodes.ProjectExpenseSubmit);
         if (!canCreate) throw new UnauthorizedAccessException("当前账号没有本项目的费用申请发起权限。");
         var current = await store.FindAsync(id, ct);
         if (current is not null && (current.ProjectId != projectId || !current.Applicant.Equals(actor, StringComparison.OrdinalIgnoreCase)))
@@ -56,18 +57,16 @@ public sealed class ExpenseRequestService(IPdmRepository repository, IExpenseReq
         if (input.Submit)
         {
             workflow = await WorkflowAsync(input.Department, ct);
-            steps = await BuildStepsAsync(workflow, project, actor, input with { Lines = lines }, lines.Sum(line => line.Amount!.Value), ct);
+            steps = await BuildStepsAsync(workflow, grant.Resource, await repository.ListUsersAsync(ct), input with { Lines = lines }, lines.Sum(line => line.Amount!.Value), ct);
         }
         var request = new ExpenseRequest(id, projectId, project.Code, project.Name, actor, input.Purpose,
             input.Department, input.RequiredOn, reason, lines, input.Submit ? "Pending" : "Draft",
             workflow, steps, input.ExpectedRowVersion, timeProvider.GetUtcNow());
-        var directory = await repository.GetOrganizationDirectoryAsync(ct);
-        var workflows = (await repository.GetSystemSettingsAsync(ct)).ApprovalWorkflows;
-        var departmentWorkflow = workflow ?? ExpenseWorkflowDefaults.Unified(workflows);
+        var directory = grant.Resource.Directory;
+        var departmentWorkflow = workflow ?? ExpenseWorkflowDefaults.Unified((await repository.GetSystemSettingsAsync(ct)).ApprovalWorkflows);
         request = request with { DepartmentId = ExpenseDepartment(request with { Workflow = departmentWorkflow }, project, directory) };
         if (input.Submit && request.DepartmentId is null) {
-            var actorUser = (await repository.ListUsersAsync(ct)).FirstOrDefault(user => user.Username.Equals(actor, StringComparison.OrdinalIgnoreCase));
-            var route = ResolveRoute(workflow!, project, actor, actorUser, directory, input with { Lines = lines }, lines.Sum(line => line.Amount!.Value));
+            var route = ResolveRoute(workflow!, project, actor, grant.Resource.User, directory, input with { Lines = lines }, lines.Sum(line => line.Amount!.Value));
             request = request with { DepartmentId = ExpenseDepartment(request with { Workflow = route with { ExpenseDepartmentIds = null } }, project, directory) };
         }
         var saved = await store.SaveAsync(request, input.ExpectedRowVersion, await NotificationsAsync(request, null, ct), ct);
@@ -77,10 +76,10 @@ public sealed class ExpenseRequestService(IPdmRepository repository, IExpenseReq
 
     public async Task<ExpenseRequestView> WithdrawAsync(Guid projectId, Guid id, WithdrawExpenseRequest input, string actor, UserRole role, CancellationToken ct)
     {
-        var project = await RequireProjectAsync(projectId, actor, role, ct);
+        var grant = await RequireProjectAsync(projectId, actor, ct);
         var current = await store.FindAsync(id, ct) ?? throw new PdmNotFoundException("费用申请不存在。");
         if (current.ProjectId != projectId) throw new PdmNotFoundException("当前项目中没有这份费用申请。");
-        if (!current.Applicant.Equals(actor, StringComparison.OrdinalIgnoreCase) || !await CanCreateAsync(project.Id, actor, ct))
+        if (!current.Applicant.Equals(actor, StringComparison.OrdinalIgnoreCase) || !grant.Allows(PermissionCodes.ProjectExpenseSubmit))
             throw new UnauthorizedAccessException("撤回费用申请需要本人提交记录及本项目的发起权限。");
         if (current.Status != "Pending") throw new PdmConflictException("仅审批中的费用申请可以撤回，请刷新后查看最新状态。");
         var changed = current with { Status = "Withdrawn", UpdatedAt = timeProvider.GetUtcNow() };
@@ -90,12 +89,13 @@ public sealed class ExpenseRequestService(IPdmRepository repository, IExpenseReq
 
     public async Task<ExpenseRequestView> DecideAsync(Guid projectId, Guid id, DecideExpenseRequest input, string actor, UserRole role, CancellationToken ct)
     {
-        var project = await RequireProjectAsync(projectId, actor, role, ct);
+        var grant = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, ct)
+            ?? throw new UnauthorizedAccessException("当前账号无法办理该审批。");
         var current = await store.FindAsync(id, ct) ?? throw new PdmNotFoundException("费用申请不存在。");
         if (current.ProjectId != projectId) throw new PdmNotFoundException("当前项目中没有这份费用申请。");
-        var canApprove = await CanApproveAsync(project.Id, actor, ct);
         var step = current.CurrentStep ?? throw new PdmConflictException("该申请当前没有待处理的审批节点，请刷新。");
-        if (!canApprove || !step.Participants.CanSign(actor)) throw new UnauthorizedAccessException("您不是当前节点的待审批人员。");
+        if (!CanSign(current, grant))
+            throw new UnauthorizedAccessException("当前账号无权审批此单，请核对当前节点人员及执行事业部负责人。");
         var comment = Text(input.Comment, 1000, "审批意见", !input.Approve);
         if (input.BusinessNote is not null) Text(input.BusinessNote, 500, "申请原因", true);
         var now = timeProvider.GetUtcNow();
@@ -109,10 +109,9 @@ public sealed class ExpenseRequestService(IPdmRepository repository, IExpenseReq
             Status = !input.Approve ? "Rejected" : steps.All(item => item.Decision == "Approved") ? "Approved" : "Pending" };
         var saved = await store.SaveAsync(changed, input.ExpectedRowVersion,
             await NotificationsAsync(changed, decided.Decision == "Approved" ? decided : null, ct), ct);
-        var context = await ProjectFinancialAccessPolicy.CreateContextAsync(repository, actor, ct);
-        var access = await ProjectFinancialAccessPolicy.ReadAsync(repository, project, actor, role, ct, context);
-        return View(saved, actor, await CanCreateAsync(project.Id, actor, ct), canApprove,
-            access.ActualFor(ExpenseDepartment(saved, project, context.Directory)));
+        var access = ProjectFinancialAccessPolicy.Read(grant);
+        return View(saved, actor, grant.Allows(PermissionCodes.ProjectExpenseSubmit), CanSign(saved, grant),
+            access.ActualFor(ExpenseDepartment(saved, grant.Resource.Project, grant.Resource.Directory)));
     }
 
     private async Task<ApprovalWorkflowTemplate> WorkflowAsync(string department, CancellationToken ct)
@@ -123,40 +122,40 @@ public sealed class ExpenseRequestService(IPdmRepository repository, IExpenseReq
             ?? throw new PdmRuleException("尚未配置费用审批流程，请联系管理员在统一审批设置中配置部门分支及审批人员。");
     }
 
-    private async Task<IReadOnlyList<ExpenseApprovalStep>> BuildStepsAsync(ApprovalWorkflowTemplate workflow, Project project,
-        string actor, SaveExpenseRequest input, decimal amount, CancellationToken ct)
+    private async Task<IReadOnlyList<ExpenseApprovalStep>> BuildStepsAsync(ApprovalWorkflowTemplate workflow, AuthorizationPolicy.Context context,
+        IReadOnlyList<UserAccount> users, SaveExpenseRequest input, decimal amount, CancellationToken ct)
     {
-        var users = await repository.ListUsersAsync(ct);
-        var directory = await repository.GetOrganizationDirectoryAsync(ct);
-        var route = ResolveRoute(workflow, project, actor, users.FirstOrDefault(user => user.Username.Equals(actor, StringComparison.OrdinalIgnoreCase)), directory, input, amount);
+        var project = context.Project;
+        var actor = context.User.Username;
+        var directory = context.Directory;
+        var route = ResolveRoute(workflow, project, actor, context.User, directory, input, amount);
         var primaryId = directory.Memberships.FirstOrDefault(item => item.IsPrimary && item.Username.Equals(actor, StringComparison.OrdinalIgnoreCase))?.UnitId;
         var primary = directory.Units.FirstOrDefault(unit => unit.Id == primaryId && unit.IsActive && (project.OrganizationId is null || unit.OrganizationId == project.OrganizationId));
         var result = new List<ExpenseApprovalStep>();
         foreach (var step in route.Steps.Skip(1))
         {
-            var group = await ApprovalNodeRules.ResolveGroupAsync(repository, step, project, users, ct, workflow.Code);
+            var executionManager = step.AssigneeSource == ApprovalAssigneeSource.ProjectExecutionUnitManager;
+            var group = await ApprovalNodeRules.ResolveGroupAsync(repository, step, project, users, ct, approvalPermission: PermissionCodes.ProjectExpenseApprove);
             if (group is null)
             {
                 var unitId = step.AssigneeSource switch { ApprovalAssigneeSource.FixedUnitManager => step.FixedUnitId,
                     ApprovalAssigneeSource.PrimaryUnitManager => primary?.Id, ApprovalAssigneeSource.ParentUnitManager => primary?.ParentUnitId, _ => null };
                 var organizational = step.AssigneeSource is ApprovalAssigneeSource.FixedUnitManager or ApprovalAssigneeSource.PrimaryUnitManager or ApprovalAssigneeSource.ParentUnitManager;
-                var assignee = organizational ? directory.Managers.FirstOrDefault(manager => manager.UnitId == unitId)?.PrimaryManager
+                var assignee = executionManager ? ExecutionManager(context)
+                    ?? throw new PdmRuleException($"“{step.Name}”未找到项目执行事业部主负责人，请检查主项目所属公司、执行事业部和主负责人的启用状态。")
+                    : organizational ? directory.Managers.FirstOrDefault(manager => manager.UnitId == unitId)?.PrimaryManager
                     : step.AssigneeSource == ApprovalAssigneeSource.ProjectDesignLead ? project.DesignLead : step.FixedAssignee;
                 if (organizational
                     && !directory.Units.Any(unit => unit.Id == unitId && unit.IsActive && (project.OrganizationId is null || unit.OrganizationId == project.OrganizationId)))
                     throw new PdmRuleException($"“{step.Name}”的部门已失效，请联系管理员检查审批设置。");
                 var user = users.FirstOrDefault(user => user.IsActive && user.Username.Equals(assignee, StringComparison.OrdinalIgnoreCase));
-                if (user is null || project.OrganizationId is not null && user.CompanyId is not null && user.CompanyId != project.OrganizationId
-                    || !await CanApproveAsync(project.Id, user.Username, ct))
-                    throw new PdmRuleException($"“{step.Name}”尚未配置可审批本项目的有效人员，请联系管理员检查指定人员及权限。");
+                if (user is null || !WorkflowApprovalPolicy.Eligible(user, project))
+                    throw new PdmRuleException($"“{step.Name}”缺少本公司有效审批人，请检查流程人员及组织设置。");
                 group = new([user.Username], false, []);
             }
-            else
-                foreach (var member in group.Members)
-                    if (!await CanApproveAsync(project.Id, member, ct))
-                        throw new PdmRuleException($"“{step.Name}”有人员缺少本项目的费用申请查看或审批权限，请检查审批设置和权限中心。");
             var copy = await ApprovalNodeCopies.ResolveAsync(repository, step, project, actor, users, ct);
-            result.Add(new(Guid.NewGuid(), step.Name, ApprovalNodeRules.Freeze(group, group.Members[0], step.Policy, copy)!));
+            result.Add(new(Guid.NewGuid(), step.Name, ApprovalNodeRules.Freeze(group, group.Members[0], step.Policy, copy)!)
+                { ExecutionUnitId = executionManager ? context.Root.ExecutionUnitId : null });
         }
         return result;
     }
@@ -180,10 +179,10 @@ public sealed class ExpenseRequestService(IPdmRepository repository, IExpenseReq
         return await NotificationRecipientPolicy.FilterAsync(repository, result, ct);
     }
 
-    private static ExpenseRequestView View(ExpenseRequest request, string actor, bool canCreate, bool canApprove, bool canViewAmount = true) => new(
-        canViewAmount ? request : request with { Lines = request.Lines.Select(line => line with { UnitPrice = null }).ToArray() },
+    private static ExpenseRequestView View(ExpenseRequest request, string actor, bool canCreate, bool canSign, bool canViewAmount = true) => new(
+        canSign || canViewAmount ? request : request with { Lines = request.Lines.Select(line => line with { UnitPrice = null }).ToArray() },
         canCreate && request.Applicant.Equals(actor, StringComparison.OrdinalIgnoreCase) && request.Status is "Draft" or "Rejected" or "Withdrawn",
-        canApprove && request.CurrentStep?.Participants.CanSign(actor) == true, canViewAmount,
+        canSign, canSign || canViewAmount,
         canCreate && request.Applicant.Equals(actor, StringComparison.OrdinalIgnoreCase) && request.Status == "Pending");
 
     private static Guid? ExpenseDepartment(ExpenseRequest request, Project project, OrganizationDirectory directory)
@@ -209,19 +208,38 @@ public sealed class ExpenseRequestService(IPdmRepository repository, IExpenseReq
                 ["Reason"] = input.Reason, ["LineCount"] = input.Lines.Count, ["ItemKind"] = input.Lines.Select(line => line.Kind).Distinct().ToArray()
             }));
 
-    private async Task<Project> RequireProjectAsync(Guid id, string actor, UserRole role, CancellationToken ct)
+    private async Task<AuthorizationPolicy.ProjectGrantSnapshot> RequireProjectAsync(Guid id, string actor, CancellationToken ct)
     {
-        var project = await repository.FindProjectAsync(id, ct) ?? throw new PdmNotFoundException("项目不存在。");
-        if (!await AuthorizationPolicy.CanAsync(repository, id, actor, PermissionCodes.ProjectExpenseView, ct))
+        var grant = await AuthorizationPolicy.ReadProjectGrantAsync(repository, id, actor, ct);
+        if (grant is null || !grant.Allows(PermissionCodes.ProjectExpenseView))
             throw new UnauthorizedAccessException("当前账号没有本项目的费用申请查看权限。");
-        return project;
+        return grant;
     }
 
-    private Task<bool> CanCreateAsync(Guid projectId, string actor, CancellationToken ct) =>
-        AuthorizationPolicy.CanAsync(repository, projectId, actor, PermissionCodes.ProjectExpenseSubmit, ct);
+    private static bool CanSign(ExpenseRequest request, AuthorizationPolicy.ProjectGrantSnapshot grant)
+        => CanSign(request, grant.Resource);
 
-    private Task<bool> CanApproveAsync(Guid projectId, string actor, CancellationToken ct) =>
-        AuthorizationPolicy.CanAsync(repository, projectId, actor, PermissionCodes.ProjectExpenseApprove, ct);
+    public static bool CanSign(ExpenseRequest request, AuthorizationPolicy.Context resource)
+    {
+        var actor = resource.User.Username;
+        if (request.ProjectId != resource.Project.Id || !WorkflowApprovalPolicy.Eligible(resource.User, resource.Project)
+            || request.CurrentStep is not { } step || !step.Participants.CanSign(actor)) return false;
+        return step.ExecutionUnitId is null || (step.ExecutionUnitId == resource.Root.ExecutionUnitId
+            && actor.Equals(ExecutionManager(resource), StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string? ExecutionManager(AuthorizationPolicy.Context context)
+    {
+        var directory = context.Directory;
+        if (context.Project.OrganizationId is not Guid company || context.Root.OrganizationId != company
+            || context.Root.ExecutionUnitId is not Guid unitId
+            || !directory.Organizations.Any(org => org.Id == company && org.IsActive)
+            || !directory.Units.Any(unit => unit.Id == unitId && unit.OrganizationId == company && unit.IsActive
+                && unit.Kind == OrganizationUnitKind.BusinessDivision)) return null;
+        var manager = directory.Managers.FirstOrDefault(item => item.UnitId == unitId)?.PrimaryManager;
+        return directory.Users.FirstOrDefault(user => user.IsActive && user.CompanyId == company
+            && user.Username.Equals(manager, StringComparison.OrdinalIgnoreCase))?.Username;
+    }
 
     internal static IReadOnlyList<ExpenseLine> NormalizeLines(IReadOnlyList<ExpenseLine> input, bool submit)
     {

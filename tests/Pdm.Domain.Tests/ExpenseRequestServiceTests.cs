@@ -8,6 +8,74 @@ namespace Upton.Pdm.Domain.Tests;
 public sealed class ExpenseRequestServiceTests
 {
     [Fact]
+    public async Task AssignedStepGrantsAccessUntilCompletionWithoutRoleGrant()
+    {
+        var (service, repository, project) = await Setup();
+        await PermissionTestUsers.Revoke(repository, "Approver", PermissionCodes.ApprovalDecide);
+        await PermissionTestUsers.Revoke(repository, "Approver", ProjectCenterPermissions.Write);
+        var saved = await service.SaveAsync(project.Id, Guid.NewGuid(), Input(100), "manager", UserRole.Administrator, default);
+        Assert.Contains("buyer", saved.Request.CurrentStep!.Participants.Members);
+        async Task<ExpenseRequestView> Read() => Assert.Single((await service.GetAsync(project.Id, "buyer", UserRole.Approver, default)).Requests);
+        Assert.Equal(100m, (await Read()).Request.TotalAmount);
+        Assert.True((await Read()).CanApprove);
+        var decision = new DecideExpenseRequest(saved.Request.RowVersion, true, "同意");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.DecideAsync(project.Id, saved.Request.Id, decision, "supply", UserRole.Approver, default));
+        await PermissionTestUsers.Revoke(repository, "Approver", PermissionCodes.ProjectExpenseApprove);
+        var own = await Read();
+        Assert.True(own.CanApprove);
+        Assert.Equal(100m, own.Request.TotalAmount);
+        Assert.Equal(100m, Assert.Single(own.Request.Lines).Amount);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.DecideAsync(project.Id, saved.Request.Id, decision, "supply", UserRole.Approver, default));
+        var signed = await service.DecideAsync(project.Id, saved.Request.Id, decision, "buyer", UserRole.Approver, default);
+        Assert.Equal("Approved", signed.Request.Status);
+        Assert.Null(signed.Request.TotalAmount);
+        Assert.False((await Read()).CanViewAmount);
+    }
+
+    [Fact]
+    public async Task ExecutionManagerMustRemainActivePrimaryWithoutApprovalRole()
+    {
+        var (service, repository, project) = await Setup();
+        await PermissionTestUsers.Revoke(repository, "Approver", AuthorizationActions.FinancialActualRead);
+        await PermissionTestUsers.Revoke(repository, "Approver", AuthorizationActions.FinancialDepartmentRead);
+        var settings = await repository.GetSystemSettingsAsync(default);
+        var flow = settings.ApprovalWorkflows.ExpenseProcurement!;
+        var step = flow.Steps[1] with { AssigneeSource = ApprovalAssigneeSource.ProjectExecutionUnitManager, FixedUnitId = null };
+        await repository.UpdateSystemSettingsAsync(settings with { ApprovalWorkflows = settings.ApprovalWorkflows with {
+            ExpenseProcurement = flow with { Steps = [flow.Steps[0], step], ExpenseDepartmentId = flow.Steps[1].FixedUnitId }
+        } }, default);
+        Task<ExpenseRoutePreview> Preview() => service.PreviewAsync(project.Id, Input(210), "manager", UserRole.Administrator, default);
+        Assert.Contains("执行事业部", (await Assert.ThrowsAsync<PdmRuleException>(Preview)).Message);
+        var division = await repository.SaveOrganizationUnitAsync(new(null, project.OrganizationId!.Value, null, "EXP", "执行事业部",
+            OrganizationUnitKind.BusinessDivision, true, 1, true), default);
+        await repository.SetProjectExecutionUnitAsync(project.Id, division.Id, "admin", default);
+        await repository.SetMainProjectStaffingAsync(project.Id, new("manager", [], []), "manager", default);
+        await repository.SetOrganizationUnitManagersAsync(division.Id, "extra", ["buyer"], default);
+        Assert.Contains("extra", Assert.Single((await Preview()).Steps));
+        Assert.False(await AuthorizationPolicy.CanAsync(repository, project.Id, "extra", AuthorizationActions.FinancialActualRead, default));
+        var saved = await service.SaveAsync(project.Id, Guid.NewGuid(), Input(210), "manager", UserRole.Administrator, default);
+        Assert.Equal("extra", Assert.Single(saved.Request.CurrentStep!.Participants.Members));
+        Assert.Equal(division.Id, saved.Request.CurrentStep.ExecutionUnitId);
+        var decision = new DecideExpenseRequest(saved.Request.RowVersion, true, "同意");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.DecideAsync(project.Id, saved.Request.Id, decision, "buyer", UserRole.Approver, default));
+        await repository.SetOrganizationUnitManagersAsync(division.Id, "buyer", ["extra"], default);
+        var previous = Assert.Single((await service.GetAsync(project.Id, "extra", UserRole.Approver, default)).Requests);
+        Assert.False(previous.CanApprove);
+        Assert.Null(previous.Request.TotalAmount);
+        foreach (var actor in new[] { "extra", "buyer" })
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                service.DecideAsync(project.Id, saved.Request.Id, decision, actor, UserRole.Approver, default));
+        await PermissionTestUsers.Revoke(repository, "Approver", PermissionCodes.ProjectExpenseApprove);
+        Assert.NotEmpty((await Preview()).Steps);
+        await repository.SetOrganizationUnitManagersAsync(division.Id, "extra", [], default);
+        var signed = await service.DecideAsync(project.Id, saved.Request.Id, decision, "extra", UserRole.Approver, default);
+        Assert.Equal("Approved", signed.Request.Status);
+    }
+
+    [Fact]
     public async Task CompletionCopyWaitsForAllApprovalsAndDoesNotSendAfterWithdrawal()
     {
         var (_,repository,project)=await Setup();

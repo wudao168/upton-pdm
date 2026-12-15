@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { clear, cyclePieceRange, cycleReference, render } from '../designTools/cycleTimeChart'
+import { clear, cyclePieceRange, cycleReference, render, type CycleTimeChartView } from '../designTools/cycleTimeChart'
 import type { CycleTimeConfig, CycleTimeGanttRowOrder, CycleTimeResult } from '../designTools/cycleTimeEngine'
 import { formatSeconds as fmt } from '../designTools/cycleTimeScheme'
 
@@ -12,6 +12,11 @@ const legendMount = ref<HTMLElement>()
 const view = ref<'resource' | 'step'>('resource')
 const selectedCycle = ref(0)
 const zoom = ref(1)
+const expanded = new Set<string>()
+function getPrintChart(): CycleTimeChartView {
+  return { view: view.value, cycle: selectedCycle.value, zoom: zoom.value, expanded: new Set(expanded) }
+}
+defineExpose({ getPrintChart })
 const extraCycles = ref<number[]>([])
 const detailsOpen = ref(false)
 const conflictsOpen = ref(false)
@@ -116,6 +121,7 @@ watch(() => props.result, data => {
 watch(() => props.revision, () => {
   zoom.value = 1
   selectedCycle.value = 0
+  expanded.clear()
 })
 watch([() => props.result, selectedCycle, zoom, view, () => props.mode], () => { conflictPage.value = 0 })
 watch([mount, legendMount, () => props.active, () => props.mode, () => props.result, selectedCycle, zoom, view], () => {
@@ -126,7 +132,7 @@ watch([mount, legendMount, () => props.active, () => props.mode, () => props.res
   }
   // Theme changes repaint chart colors. Scheme data already corresponds to the current result.
   render(mount.value, props.config, props.result, {
-    cycle: selectedCycle.value, zoom: zoom.value, view: view.value, legendMount: legendMount.value,
+    cycle: selectedCycle.value, zoom: zoom.value, view: view.value, expanded, legendMount: legendMount.value,
     rowOrder: props.rowOrder, onRowOrderChange: order => emit('rowOrderChange', order),
   })
 }, { flush: 'post' })

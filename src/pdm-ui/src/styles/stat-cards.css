@@ -299,7 +299,7 @@
   :root body .mobile-metrics > button > span { min-height: 48px; font-size: 16px; line-height: 22px; }
 }
 
-/* Work-hours summary keeps five compact, aligned metric cards. */
-:root body .wh-report-summary > .pdm-stat-card { height:100px; min-height:100px; padding:12px 16px !important; gap:4px; }
-:root body .wh-report-summary > .pdm-stat-card > span { min-height:24px; line-height:24px; }
-:root body .wh-report-summary > .pdm-stat-card > strong { margin:0; font-size:28px; line-height:36px; }
+/* Shared 100px metric cards for report and workshop summaries. */
+:root body :is(.wh-report-summary, .pdm-stat-row--100) > .pdm-stat-card { height:100px; min-height:100px; padding:12px 16px !important; gap:4px; }
+:root body :is(.wh-report-summary, .pdm-stat-row--100) > .pdm-stat-card > span { min-height:24px; line-height:24px; }
+:root body :is(.wh-report-summary, .pdm-stat-row--100) > .pdm-stat-card > strong { margin:0; font-size:28px; line-height:36px; }

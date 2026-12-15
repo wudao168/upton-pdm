@@ -207,6 +207,10 @@ public static class ProductionTrackingRules
     public static decimal Issued(ProductionTrackingState state, Guid lineId) =>
         state.Lots.Where(lot => lot.LineId == lineId).Sum(lot => Total(state, lot.Id, "Issue"));
 
+    // 自制、外协投影的需求仅包含该路线已分配的批次。来源剩余量只用于提示整包待分配需求。
+    private static bool NeedsAllocation(ProductionTrackingState state, ProductionLine line) =>
+        !line.SourceUnassignedQuantity.HasValue && Unassigned(state, line) > 0;
+
     public static decimal EffectiveDemand(ProductionTrackingState state, ProductionLine line) =>
         Math.Max(0, line.RequiredQuantity - state.Lots.Where(lot => lot.LineId == line.Id)
             .Sum(lot => Total(state, lot.Id, "Cancelled") + Total(state, lot.Id, "Transferred"))
@@ -236,7 +240,7 @@ public static class ProductionTrackingRules
         if (state.FlowMode == "DepartmentHandover")
         {
             if (state.Lots.Count == 0) return "待分配";
-            if (state.Lines.Any(line => state.Lots.Where(lot => lot.LineId == line.Id).Sum(lot => lot.Quantity) < line.RequiredQuantity)) return "部分分配";
+            if (state.Lines.Any(line => NeedsAllocation(state, line))) return "部分分配";
             var stages = state.Lots.Select(lot => ProductionFlowRules.Stage(state, lot)).Distinct().ToArray();
             return stages.Length == 1 ? stages[0] : "分批流转";
         }
@@ -246,7 +250,7 @@ public static class ProductionTrackingRules
         if (state.Lines.Count > 0 && IssuedLines(state) == state.Lines.Count) return "已完结";
         if (state.Lines.Count > 0 && QualifiedLines(state) == state.Lines.Count) return "已齐套待领用";
         if (state.Lots.Count == 0) return "待分配";
-        if (state.Lines.Any(line => state.Lots.Where(lot => lot.LineId == line.Id).Sum(lot => lot.Quantity) < line.RequiredQuantity)) return "部分分配";
+        if (state.Lines.Any(line => NeedsAllocation(state, line))) return "部分分配";
         if (state.Movements.Any(item => item.Kind is "Start" or "MachiningCompleted" or "Packed" or "ExternalDelivered" or "QualityReceived" or "Pass" or "Issue")) return "执行中";
         if (state.Lots.Any(lot => lot.Route == "Self" && lot.Schedule.Count == 0 && ProductionFlowRules.Received(state, lot) <= 0)) return "待生产签收";
         if (state.Lots.Any(lot => lot.Route == "Self" && lot.Schedule.Count == 0)) return "待排产";
@@ -263,17 +267,13 @@ public static class ProductionTrackingRules
     public static ProductionTrackingSummary Summary(ProductionTrackingState state)
     {
         var remaining = state.Lines.Where(line => Issued(state, line.Id) < EffectiveDemand(state, line)).ToArray();
-        var scheduled = state.Lots.Where(lot => remaining.Any(line => line.Id == lot.LineId)).ToArray();
-        var unplanned = remaining.Count(line => state.Lots.Where(lot => lot.LineId == line.Id)
-            .Sum(lot => lot.Quantity) < line.RequiredQuantity ||
-            state.Lots.Any(lot => lot.LineId == line.Id && !lot.PromisedOn.HasValue));
-        var atRisk = remaining.Count(line => line.RequiredOn.HasValue && state.Lots
-            .Where(lot => lot.LineId == line.Id && lot.PromisedOn.HasValue)
-            .Any(lot => lot.PromisedOn > line.RequiredOn));
-        var forecast = remaining.Length > 0 && remaining.All(line =>
-            state.Lots.Where(lot => lot.LineId == line.Id).Sum(lot => lot.Quantity) >= line.RequiredQuantity)
-            && scheduled.All(lot => lot.PromisedOn.HasValue)
-            ? scheduled.Max(lot => lot.PromisedOn) : null;
+        var lotsByLine = state.Lots.ToLookup(lot => lot.LineId);
+        var unplanned = remaining.Count(line => NeedsAllocation(state, line)
+            || lotsByLine[line.Id].Any(lot => !lot.PromisedOn.HasValue));
+        var atRisk = remaining.Count(line => line.RequiredOn.HasValue &&
+            lotsByLine[line.Id].Any(lot => lot.PromisedOn > line.RequiredOn));
+        var forecast = unplanned == 0
+            ? remaining.SelectMany(line => lotsByLine[line.Id]).Max(lot => lot.PromisedOn) : null;
         return new(state.ReleasePackageId, state.ProjectId, state.ProjectCode, state.ProjectName,
             state.PackageNumber, state.Scope, state.PublishedAt, Status(state), state.Lines.Count,
             QualifiedLines(state), IssuedLines(state),
@@ -288,7 +288,7 @@ public static class ProductionTrackingRules
     }
 }
 
-public sealed class ProductionTrackingService(IPdmRepository repository, IProductionTrackingStore store,
+public sealed partial class ProductionTrackingService(IPdmRepository repository, IProductionTrackingStore store,
     TimeProvider clock, ProductionDrawingService drawings, ProductionSupplierService? suppliers = null,
     ProductionScanService? scan = null) : IProductionTrackingObserver
 {
@@ -315,6 +315,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
                 return state;
             }
             var line = state.Lines.FirstOrDefault(item => item.Id == input.LineId) ?? throw new PdmNotFoundException("生产物料不存在。");
+            U9UnitCatalog.RequireWholeQuantity(input.Quantity, line.Unit, "取消未分配数量");
             if (input.Quantity > ProductionTrackingRules.Unassigned(state, line))
                 throw new PdmRuleException("取消数量超过未分配需求；已分配数量请在对应批次按实际环节处理。");
             return state with { DemandCancellations = state.DemandCancellations.Append(new(input.RequestId, input.LineId,
@@ -531,6 +532,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
                 ?? throw new PdmRuleException("期初批次对应的物料不在本次发布包中。");
             if (opening.Quantity <= 0 || opening.Route is not ("Self" or "External"))
                 throw new PdmRuleException("期初批次必须填写正数数量及自制或外协方式。");
+            U9UnitCatalog.RequireWholeQuantity(opening.Quantity, line.Unit, "期初批次数量");
             if (opening.Route == "External" && string.IsNullOrWhiteSpace(opening.Supplier))
                 throw new PdmRuleException("外协期初批次必须核对供应商。");
             var stages = opening.Route == "Self"
@@ -758,6 +760,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
             if (state.ReceivedAt is null) throw new PdmRuleException("请先接收发布包，再分配自制或外协。");
             var line = state.Lines.FirstOrDefault(item => item.Id == input.LineId)
                 ?? throw new PdmNotFoundException("生产物料不存在，请刷新发布包明细。");
+            U9UnitCatalog.RequireWholeQuantity(input.Quantity, line.Unit, "分配数量");
             if (input.Quantity > ProductionTrackingRules.Unassigned(state, line))
                 throw new PdmRuleException("本次分配数量超过尚未分配的需求数量。");
             var lot = new ProductionLot(Guid.NewGuid(), line.Id, input.Route, input.Quantity,
@@ -786,6 +789,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
         if (ProductionTrackingRules.AllocationChangeBlockReason(state, lot) is string blocked)
             throw new PdmConflictException(blocked);
         var line = state.Lines.First(item => item.Id == lot.LineId);
+        U9UnitCatalog.RequireWholeQuantity(input.Quantity, line.Unit, "修改后的分配数量");
         var otherAssigned = state.Lots.Where(item => item.LineId == line.Id && item.Id != lot.Id)
             .Sum(item => item.Quantity - ProductionTrackingRules.Total(state, item.Id, "TaskCancelled"));
         var scrapped = state.Lots.Where(item => item.LineId == line.Id)
@@ -850,6 +854,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
             {
                 if (ProductionTrackingRules.AllocationChangeBlockReason(state, lot) is string blocked)
                     throw new PdmConflictException($"{line.DrawingNumber}：{blocked}请取消勾选后重试。");
+                U9UnitCatalog.RequireWholeQuantity(lot.Quantity, line.Unit, $"{line.DrawingNumber} 的原批次数量");
                 var changed = ReallocateLot(lot, input.Route, lot.Quantity, input.Supplier, input.SupplierId,
                     string.IsNullOrWhiteSpace(input.Assignee) ? lot.Assignee : input.Assignee,
                     input.PromisedOn ?? lot.PromisedOn);
@@ -859,6 +864,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
             }
             var remaining = ProductionTrackingRules.Unassigned(state, line);
             if (remaining <= 0) continue;
+            U9UnitCatalog.RequireWholeQuantity(remaining, line.Unit, $"{line.DrawingNumber} 的待分配数量");
             var added = new ProductionLot(Guid.NewGuid(), lineId, input.Route, remaining,
                 input.Route == "External" ? input.Supplier?.Trim() : null, input.Assignee?.Trim(), input.PromisedOn,
                 null, null, 0) { SupplierId = input.Route == "External" ? input.SupplierId : null };
@@ -985,6 +991,8 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
             var dispositionQuantity = input.Action == "CancelRemaining" ? input.Quantity ?? 0 : remaining;
             if (input.Action == "CancelRemaining" && (dispositionQuantity <= 0 || dispositionQuantity > remaining))
                 throw new PdmRuleException("请填写大于零且不超过剩余数量的本次取消数量。");
+            if (input.Action != "ContinueOld")
+                U9UnitCatalog.RequireWholeQuantity(dispositionQuantity, oldLine.Unit, "变更处置数量");
             var now = clock.GetUtcNow();
             var decision = new ProductionRevisionDecision(input.RequestId, lot.Id, changedPackage.Id,
                 input.Action, input.Action == "ContinueOld" ? 0 : dispositionQuantity,
@@ -1020,6 +1028,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
                 var key = BomReleaseAggregation.MaterialKey(item);
                 var existing = current.State.Lines.FirstOrDefault(line => line.MaterialKey == key
                     && line.Revision == item.Revision);
+                U9UnitCatalog.RequireWholeQuantity(remaining, existing?.Unit ?? item.Unit, "转新版数量");
                 var transferred = existing is null
                     ? new ProductionLine(Guid.NewGuid(), key, [item.Id], item.Specification?.Trim() ?? string.Empty, item.Name,
                         item.Revision, item.Unit, remaining,
@@ -1075,7 +1084,7 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
             : string.Empty;
         if (input.LabelPrinterId.HasValue)
         {
-            if (!await AuthorizationPolicy.CanAsync(repository, current.State.ProjectId, actor, ProductionMobilePermissions.Print, ct))
+            if (!await ProductionLabelService.CanManageProjectAsync(repository, current.State.ProjectId, actor, ct))
                 throw new UnauthorizedAccessException("没有打印该项目包装标签的权限。");
             if (labelCatalog!.Printers.All(item => item.Id != input.LabelPrinterId || !item.IsActive))
                 throw new PdmRuleException("请选择已启用的包装打印机。");
@@ -1096,6 +1105,9 @@ public sealed class ProductionTrackingService(IPdmRepository repository, IProduc
                 throw new PdmConflictException("本次操作编号已用于其他内容，请刷新后重新确认。");
         }
         if (current.State.Movements.FirstOrDefault(item => item.RequestId == input.RequestId) is { } replay) { CheckReplay(replay); return current; }
+        if (input.Kind is "Pass" or "Rework" or "Scrap" && store is IProcessInspectionStore inspections
+            && (await inspections.CatalogAsync(current.State.ProjectId, ct)).Templates.Any(x => x.Kind == "incoming"))
+            throw new PdmRuleException("本项目已有来料检验模板，请在手机端「来料检验」中填写检查结果。");
         if ((originalLot.Frozen || originalLot.Paused) && !control) throw new PdmConflictException("该生产批次已暂停或因图纸变更冻结，请先处理后再操作。");
         if (ProductionTrackingRules.Total(current.State, originalLot.Id, "Transferred") + ProductionTrackingRules.Total(current.State, originalLot.Id, "Cancelled")
             + ProductionTrackingRules.Total(current.State, originalLot.Id, "TaskCancelled") >= originalLot.Quantity)

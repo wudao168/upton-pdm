@@ -36,6 +36,22 @@ public sealed record ProductionDrawingItem(
     bool LegacyUnverified,
     DateTimeOffset? SupersededAt)
 {
+    // Export and download endpoints retain the full, freshly authorized frozen BOM.
+    public object ForTable() => new
+    {
+        ProjectId, ProjectCode, ProjectName, DocumentId, VersionId, ReleasePackageId, ReleasePackageNumber,
+        DrawingNumber, Model, Name, Revision, PublishedAt, Priority, RequiredOn, IsCurrent, PdfReady,
+        LegacyUnverified, SupersededAt, BomQuantities, ModelFiles, PublishedBy, QrContent, Division, ProjectManager,
+        BomItems = BomItems.Select(item => new
+        {
+            item.Id, item.Kind, item.Sequence, item.DrawingNumber, item.Name, item.Quantity, item.Unit,
+            item.ParentDrawingNumber, item.Specification, item.Revision, item.Remark, item.Brand, item.Material,
+            item.SurfaceTreatment, item.HeatTreatment, item.Weight, item.IsWearPart, item.ImpactStage,
+            Complete = item.IsComplete, ManualUnmatched = item.IsManualUnmatched,
+            PendingRemoval = item.IsPendingRemoval, ReleaseExcluded = item.IsReleaseExcluded
+        })
+    };
+
     public IReadOnlyList<BomItem> BomItems { get; init; } = [];
     public IReadOnlyList<ProductionDrawingBomQuantity> BomQuantities { get; init; } = [];
     public IReadOnlyList<ProductionDrawingModelFile> ModelFiles { get; init; } = [];
@@ -60,7 +76,7 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
     public async Task<IReadOnlyList<ProductionDrawingItem>> ListAsync(
         string actor, UserRole role, bool includeHistory, Guid? projectId, CancellationToken cancellationToken)
     {
-        var projects = await repository.ListProductionDrawingProjectsAsync(actor, role, cancellationToken);
+        var projects = await repository.ListProductionDrawingProjectsAsync(actor, role, projectId, cancellationToken);
         var results = new List<ProductionDrawingItem>();
         foreach (var project in projects.Where(item => !projectId.HasValue || item.Id == projectId.Value))
         {
@@ -70,7 +86,7 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                     && document.State != DocumentLifecycleState.Obsolete)
                 .ToDictionary(document => document.Id);
             if (documents.Count == 0) continue;
-            var packageHistory = await repository.ListReleasePackagesAsync(project.Id, cancellationToken);
+            var packageHistory = await repository.ListProductionDrawingPackagesAsync(project.Id, cancellationToken);
             var packages = packageHistory
                 .Where(package => package.State == ReleasePackageState.Published
                     && package.Scope is (ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement or ReleaseScope.LegacyCombined))
@@ -84,7 +100,10 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                 .Where(item => item.SourceDocumentId.HasValue)
                 .GroupBy(item => item.SourceDocumentId!.Value)
                 .ToDictionary(group => group.Key, group => group.OrderBy(item => item.Sequence).ToArray()));
-            var allVersions = await repository.ListProductionDrawingVersionsAsync(project.Id, cancellationToken);
+            var frozenVersionIds = packages.Values.SelectMany(package => package.VersionBindings ?? [])
+                .Where(binding => !binding.Publish && !documents.ContainsKey(binding.DocumentId))
+                .Select(binding => binding.VersionId).Distinct().ToArray();
+            var allVersions = await repository.ListProductionDrawingVersionsAsync(project.Id, frozenVersionIds, cancellationToken);
             var versionsById = allVersions.ToDictionary(version => version.Id);
             var uses = allVersions
                 .Where(version => version.Status == DocumentVersionStatus.Released
@@ -108,8 +127,8 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
             {
                 if (!allDocuments.TryGetValue(binding.DocumentId, out var model)
                     || model.Kind is not (DocumentKind.Part or DocumentKind.Assembly)) continue;
-                var frozen = await repository.FindDocumentVersionAsync(binding.DocumentId, binding.VersionId, cancellationToken);
-                if (frozen?.Sha256 == binding.Sha256)
+                if (versionsById.TryGetValue(binding.VersionId, out var frozen)
+                    && frozen.DocumentId == binding.DocumentId && frozen.Sha256 == binding.Sha256)
                     modelVersionsByPackage[(package.Id, model.Id)] = frozen with
                     { Preview = package.ModelDeliveryArtifacts.GetValueOrDefault(model.Id) };
             }
@@ -135,18 +154,16 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                     // established by the source-version link, not by rewriting CAD files.
                     var legacy = source is null;
                     var pairedModelId = package.VersionBindings?.SingleOrDefault(binding => binding.DocumentId == document.Id)?.DrawingModelDocumentId;
-                    var bomItems = relatedModels.TryGetValue(document.Id, out var modelIds)
-                        ? modelIds.Where(modelId => !pairedModelId.HasValue || modelId == pairedModelId.Value)
-                            .SelectMany(modelId => packageBomItems[package.Id].GetValueOrDefault(modelId, [])).ToArray()
-                        : [];
+                    // A later change to the live relation must not rewrite an earlier delivery.
+                    IEnumerable<Guid> modelIds = pairedModelId is Guid paired ? [paired]
+                        : relatedModels.GetValueOrDefault(document.Id) ?? [];
+                    var bomItems = modelIds.SelectMany(id => packageBomItems[package.Id].GetValueOrDefault(id, [])).ToArray();
                     if (bomItems.Length == 0)
                         bomItems = frozenBomItems[package.Id]
                             .Where(item => string.Equals(item.DrawingNumber, document.DrawingNumber, StringComparison.OrdinalIgnoreCase))
                             .OrderBy(item => item.Sequence).ToArray();
-                    var modelFiles = relatedModels.TryGetValue(document.Id, out modelIds)
-                        ? modelIds
+                    var modelFiles = modelIds
                             .Where(modelId => packageBomItems[package.Id].ContainsKey(modelId)
-                                && (!pairedModelId.HasValue || modelId == pairedModelId.Value)
                                 && allDocuments.TryGetValue(modelId, out var modelDocument)
                                 && modelDocument.Kind is DocumentKind.Assembly or DocumentKind.Part)
                             .OrderBy(modelId => allDocuments[modelId].DrawingNumber, StringComparer.OrdinalIgnoreCase)
@@ -159,8 +176,7 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                                     && string.Equals(preview.SourceSha256, modelVersion.Sha256, StringComparison.OrdinalIgnoreCase);
                                 return new ProductionDrawingModelFile(modelId, modelVersion?.Id,
                                     modelDocument.DrawingNumber, modelDocument.Name, modelVersion?.Revision.Display ?? "—", stepReady);
-                            }).ToArray()
-                        : [];
+                            }).ToArray();
                     var qrSource = source ?? version;
                     var qrModels = ReleaseBoundSourceReader.ModelDocumentIds(package, document.Id, qrSource.ReferenceSnapshot).ToHashSet();
                     if (qrModels.Count == 0 && relatedModels.TryGetValue(document.Id, out var qrRelatedModels)) qrModels.UnionWith(qrRelatedModels);

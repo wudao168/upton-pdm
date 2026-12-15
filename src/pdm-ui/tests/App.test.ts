@@ -1930,20 +1930,46 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
+  it('仅允许查看装配场地时可从生产首位直接进入，无需打开项目或制造中心', async () => {
+    installApiMock([], ['Engineer'], ['workshop.view'])
+    const wrapper = mount(App, { attachTo: document.body, global: {
+      plugins: [ElementPlus], stubs: { WorkshopLayout: { props: ['token'], template: '<section class="qa-workshop">{{ token }}</section>' } },
+    } })
+    try {
+      await signIn(wrapper)
+      expect(wrapper.get('.pdm-nav-group[aria-label="生产"]').findAll('button').map(button => button.text())).toEqual(['装配场地'])
+      await navigateTo(wrapper, '装配场地')
+      expect(wrapper.get('[data-navigation-page="workshop-layout"] .qa-workshop').text()).toBe('test-token')
+      await navigateTo(wrapper, '我的待办')
+      expect(wrapper.find('[data-navigation-page="workshop-layout"]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('shows the project report only when its independent permission is granted', async () => {
     installApiMock([], ['PlanningManager'], ['project.view', 'reporting.project.view'])
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper)
-    await wrapper.get('.pdm-sidebar').findAll('button').find(button => button.text().trim() === '项目总览')!.trigger('click')
-    await flushPromises()
-    expect(wrapper.get('#tab-project-reports').text()).toBe('项目报表')
+    await navigateTo(wrapper, '项目报表')
+    expect(wrapper.get('.pdm-nav-group[aria-label="统计"] [aria-current="page"]').text()).toBe('项目报表')
+    expect(wrapper.find('.pdm-navigation-tabs').exists()).toBe(false)
     expect(wrapper.get('[data-navigation-page="project-reports"]').isVisible()).toBe(true)
+    await buttonByText(wrapper, '项目总览').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.pdm-navigation-tabs [aria-selected="true"]').text()).toBe('项目明细')
+    expect(wrapper.find('#tab-project-reports').exists()).toBe(false)
+    await navigateTo(wrapper, '项目日历')
+    await navigateTo(wrapper, '项目报表')
+    await buttonByText(wrapper, '项目总览').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.pdm-navigation-tabs [aria-selected="true"]').text()).toBe('项目日历')
+    wrapper.unmount()
   })
 
   it('orders grouped tabs and restores the last page when returning to each group', async () => {
     installApiMock([], ['Engineer'], ['project.view', 'project.content.view', 'standard-library.view', 'program-template.view', 'stock.view'])
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     await login(wrapper)
+    expect(wrapper.get('.pdm-sidebar').text()).not.toContain('项目报表')
     await navigateTo(wrapper, '项目日历')
     const tabs = () => wrapper.get('.pdm-navigation-tabs').findAll('[role="tab"]').map(tab => tab.text())
     expect(tabs()).toEqual(['项目明细', '项目日历', '立项信息'])

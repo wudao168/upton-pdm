@@ -109,4 +109,72 @@ public sealed partial class Phase1ReleaseWorkflowTests
         await Assert.ThrowsAsync<PdmRuleException>(()=>workflow.DecideAsync(first.Id,members[0],UserRole.Approver,ApprovalDecision.Approved,"旧记录不能代替本轮",default,false));
         Assert.Equal(2,package.DrawingReview.Items[0].Notes.Count);
     }
+
+    [Theory]
+    [InlineData(ReleaseScope.NonStandardLongLead)]
+    [InlineData(ReleaseScope.NonStandardWithDrawing)]
+    public async Task MultiDrawingReleaseKeepsAllFilesAndOneQuantity(ReleaseScope scope)
+    {
+        var repository = BusinessTestRepository.Create(TimeProvider.System);
+        await ConfigureApprovalWorkflowsAsync(repository);
+        var publisher = new RecordingPublisher();
+        var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), publisher, TimeProvider.System);
+        await PrepareApprovedNonStandardDrawingReviewAsync(repository, workflow, independentReview: false);
+        var part = await repository.RegisterDocumentAsync(new(ProjectId, "QA001", "零件", "QA001.SLDPRT",
+            DocumentKind.Part), "designer", default);
+        await CheckInAsync(repository, part.Id, "designer", new Dictionary<string, string?>(), 'A');
+        var source = (await repository.ListDocumentVersionsAsync(part.Id, default)).First();
+        var root = (await repository.GetLatestReferenceSnapshotAsync(ProjectId, default))!;
+        await CheckInAsync(repository, root.RootDocumentId, "designer", new Dictionary<string, string?>(), 'E',
+            isProjectRoot: true, children: [source.ReferenceSnapshot with { Revision = source.Revision }]);
+        var row = new BomItem(Guid.NewGuid(), ProjectId, BomKind.NonStandard, 1, "QA001", "零件", 2, "件", "Q235B", null, "W1", true)
+            { SourceDocumentId = part.Id, SourceConfiguration = "默认", Source = "Auto" };
+        await repository.ReplaceBomAsync(ProjectId, BomKind.NonStandard, [row], default);
+        var model = (await repository.ListDocumentVersionsAsync(row.SourceDocumentId!.Value, default)).First();
+        async Task AddSheet(string name, char hash)
+        {
+            var sheet = await repository.RegisterDocumentAsync(new(ProjectId, name, name, name + ".SLDDRW",
+                DocumentKind.Drawing, RelatedModelDocumentId: row.SourceDocumentId), "designer", default);
+            await CheckInAsync(repository, sheet.Id, "designer", new Dictionary<string, string?>(), hash,
+                children: [model.ReferenceSnapshot with { Revision = model.Revision }]);
+        }
+        async Task Publish(ReleaseScope kind, int count)
+        {
+            var candidates = await workflow.ListDrawingReviewCandidatesAsync(ProjectId, "admin", UserRole.Administrator, default);
+            Assert.Equal(count, candidates.Select(c => c.CandidateId).Distinct().Count());
+            if (kind == ReleaseScope.NonStandardSupplement) Assert.Contains(candidates, c => c.HasUnreleasedDrawingChanges);
+            var draft = await workflow.CreateScopedReleasePackageAsync(ProjectId, null, "", "", kind == ReleaseScope.NonStandardSupplement ? "设计问题 / 设计变更" : "", "未指定", null,
+                kind, CurrentIds(repository, BomKind.NonStandard), "admin", UserRole.Administrator, default);
+            Assert.Equal(count, draft.DrawingDocumentCount);
+            var incomplete = draft with { VersionBindings = draft.VersionBindings!.Where(b =>
+                b.DocumentId != candidates.Last().DrawingDocumentId).ToArray() };
+            await Assert.ThrowsAsync<PdmConflictException>(() => ReleaseDrawingReviewService.CaptureAsync(repository, incomplete, default));
+            var result = await PublishThroughAllStepsAsync(workflow, draft, repository);
+            if (result.State == ReleasePackageState.Publishing) result = await workflow.ResumePublishAsync(result.Id, default);
+            Assert.Equal(ReleasePackageState.Published, result.State);
+            Assert.Equal(count, result.DrawingReview!.Items.Select(i => i.DocumentId).Distinct().Count());
+            Assert.Equal(row.Quantity, Assert.Single(result.NonStandardBomSnapshot).Quantity);
+            Assert.Equal(count, publisher.PreviewSources.Where(s => s.Kind == DocumentKind.Drawing).Select(s => s.DocumentId).Distinct().Count());
+            Assert.Single(publisher.PreviewSources, s => s.Kind != DocumentKind.Drawing);
+            if (kind == ReleaseScope.NonStandardLongLead) return;
+            var rows = await new ProductionDrawingService(repository).ListAsync("admin", UserRole.Administrator, false, ProjectId, default);
+            Assert.Equal(count, rows.Select(r => r.DocumentId).Distinct().Count());
+            Assert.All(rows, r => Assert.True(Assert.Single(r.ModelFiles).StepReady));
+            Assert.All(rows, r => Assert.Equal(row.Quantity, Assert.Single(r.BomQuantities).TotalQuantity));
+            var archive = new ProductionArchiveEntries();
+            var names = rows.Select(r => archive.Add(r.ReleasePackageId, r.DocumentId, r.VersionId, "包/同图号", ".pdf")).ToArray();
+            Assert.Equal(count, names.Distinct().Count());
+            Assert.Contains("包/同图号 (2).pdf", names);
+            Assert.Single(rows.SelectMany(r => r.ModelFiles).Select(m =>
+                archive.Add(result.Id, m.DocumentId, m.VersionId!.Value, "包/零件", ".step")).OfType<string>());
+        }
+        await AddSheet("QA001-1", 'B');
+        await AddSheet("QA001-2", 'C');
+        await Publish(scope, 2);
+        if (scope == ReleaseScope.NonStandardWithDrawing)
+        {
+            await AddSheet("QA001-3", 'D');
+            await Publish(ReleaseScope.NonStandardSupplement, 3);
+        }
+    }
 }

@@ -19,7 +19,7 @@ export function isFoldButton(button: HTMLButtonElement) {
 // 导航、树节点、日历格和图片入口属于业务内容，不作为操作按钮装饰。
 export const buttonNavigationSelector = 'nav, .pdm-sidebar, .pdm-tabs, [role="tablist"], .el-tree, [role="tree"], .el-pagination, .el-picker-panel, .el-dropdown-menu, .pdm-tree-context-menu'
 export const buttonContentSelector = [
-  '.review-drawing-list button',
+  '.review-drawing-list button', '.project-report-cell button',
   '.bonus-phase', '.bonus-role-option',
   '.pdm-stat-card', '.report-page .report-heat-cell', '.report-segment button',
   '.pdm-search-field__action > button', '.pdm-search-submit',
@@ -29,7 +29,7 @@ export const buttonContentSelector = [
   '.pdm-release-package-row', '.pdm-titlebar__sidebar-toggle',
   '.wr-next', '.pdm-plan-summary-action', '.bom-overview__link',
   '.drawing-review-candidate',
-  '.authorization-pick', '.authorization-result-options button',
+  '.authorization-pick', '.authorization-result-options button', '.authorization-scope-trigger',
   '[aria-label^="选择项目号"]', '.pdm-project-switcher__option',
   '.pdm-tree-row', '.pdm-tree-toggle', '.pdm-bom-cell-edit', '.pdm-gantt-cell-edit', '.pdm-gantt-resize-handle',
   '.pdm-bom-issue-button', '.pdm-bom-files-link',
@@ -41,7 +41,7 @@ export const buttonContentSelector = [
   '.pdm-bom-release-history > button',
   '.production-workbench__all-categories', '.pdm-overview-timeline button', '.wh-department-options button', '.wh-day-hours-segment',
   '.production-scan-settings__node', '.el-tag__close',
-  '.wr-project', '.wh-day', '.wh-bar-column', '.pc-day', '.all-category', '.all-categories', '.standard-library__all', '.material-category-all', '.material-category-nav__toggle',
+  '.wr-project', '.ws-project', '.wh-day', '.wh-bar-column', '.pc-day', '.all-category', '.all-categories', '.standard-library__all', '.material-category-all', '.material-category-nav__toggle',
   '.cover-button', '.cover-preview-button', '.material-image-add', '.material-image-card__preview',
   '.el-dialog__headerbtn', '.el-drawer__close-btn', '.el-message-box__headerbtn',
 ].join(', ')

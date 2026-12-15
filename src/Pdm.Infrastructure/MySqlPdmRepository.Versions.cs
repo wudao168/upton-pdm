@@ -53,11 +53,12 @@ public sealed partial class MySqlPdmRepository
         var results = new List<BomSourceVersionProperties>();
         foreach (var batch in documentIds.Chunk(200))
         {
-            var rows = await connection.QueryAsync<(Guid DocumentId, string RevisionLabel, string PropertySnapshotJson, DateTime CreatedAt)>(new CommandDefinition(
-                "SELECT document_id,revision_label,property_snapshot_json,created_at FROM document_version WHERE document_id IN @DocumentIds",
+            var rows = await connection.QueryAsync<(Guid DocumentId, string RevisionLabel, string PropertySnapshotJson, DateTime CreatedAt, Guid Id, string Sha256)>(new CommandDefinition(
+                "SELECT document_id,revision_label,property_snapshot_json,created_at,id,sha256 FROM document_version WHERE document_id IN @DocumentIds",
                 new { DocumentIds = batch }, cancellationToken: ct));
             results.AddRange(rows.OrderByDescending(row => row.CreatedAt).Select(row => new BomSourceVersionProperties(row.DocumentId, RevisionLabel.Parse(row.RevisionLabel),
-                JsonSerializer.Deserialize<Dictionary<string, string?>>(row.PropertySnapshotJson, jsonOptions) ?? [])));
+                JsonSerializer.Deserialize<Dictionary<string, string?>>(row.PropertySnapshotJson, jsonOptions) ?? [])
+                { VersionId = row.Id, Sha256 = row.Sha256 }));
         }
         return results;
     }
@@ -72,27 +73,37 @@ public sealed partial class MySqlPdmRepository
         return rows.Select(MapDocumentVersion).ToArray();
     }
 
-    public async Task<IReadOnlyList<DocumentVersion>> ListProductionDrawingVersionsAsync(Guid projectId, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<DocumentVersion>> ListProductionDrawingVersionsAsync(Guid projectId, IReadOnlyCollection<Guid> frozenVersionIds, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
         // Production uses the package's frozen BOM; version BOM snapshots and unissued model history are unnecessary.
         // Keep drawing source versions and their reference trees for the frozen QR model and preview provenance.
-        var select = VersionSelect.Replace(",mechanical_bom_snapshot_json,electrical_bom_snapshot_json", string.Empty);
+        const string select = """
+            SELECT id,document_id,drawing_version_number,revision_label,version_status,change_kind,storage_relative_path,
+                   file_length,sha256,comment,property_snapshot_json,reference_snapshot_json,source_version_id,source_description,
+                   approval_task_id,release_package_id,preview_format,preview_storage_relative_path,preview_file_length,
+                   preview_sha256,preview_source_sha256,created_by,created_at
+            FROM document_version
+            WHERE document_id IN (SELECT id FROM document WHERE project_id=@ProjectId)
+              AND (version_status='Released' OR id IN @FrozenIds OR id IN (
+                  SELECT v.source_version_id FROM document_version v JOIN document d ON d.id=v.document_id
+                  WHERE d.project_id=@ProjectId AND d.kind='Drawing' AND v.version_status='Released'
+                    AND v.source_version_id IS NOT NULL))
+            """;
         var rows = await connection.QueryAsync<DocumentVersionRow>(new CommandDefinition(
-            select + " WHERE document_id IN (SELECT id FROM document WHERE project_id=@ProjectId)"
-                + " AND (version_status='Released' OR document_id IN (SELECT id FROM document WHERE project_id=@ProjectId AND kind='Drawing'))",
-            new { ProjectId = projectId }, cancellationToken: cancellationToken));
+            select, new { ProjectId = projectId, FrozenIds = frozenVersionIds }, cancellationToken: cancellationToken));
         return rows.Select(MapDocumentVersion).ToArray();
     }
 
-    public async Task<IReadOnlyList<ProductionDrawingProject>> ListProductionDrawingProjectsAsync(string actor, UserRole role, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ProductionDrawingProject>> ListProductionDrawingProjectsAsync(string actor, UserRole role, CancellationToken cancellationToken)
+        => ListProductionDrawingProjectsAsync(actor, role, null, cancellationToken);
+
+    public async Task<IReadOnlyList<ProductionDrawingProject>> ListProductionDrawingProjectsAsync(string actor, UserRole role, Guid? projectId, CancellationToken cancellationToken)
     {
-        var projectIds = (await ListProjectNavigationForUserAsync(actor, role, cancellationToken))
-            .Where(project => ProductionCenterPermissions.CanViewDrawings(project.EffectiveProjectPermissions))
-            .Select(project => project.Id).ToArray();
-        if (projectIds.Length == 0) return [];
-        await using var connection = await OpenAsync(cancellationToken);
-        var projects = await connection.QueryAsync<ProductionDrawingProjectRow>(new CommandDefinition(
+        if (!await HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, cancellationToken)) return [];
+        IEnumerable<ProductionDrawingProjectRow> projects;
+        await using (var connection = await OpenAsync(cancellationToken))
+            projects = await connection.QueryAsync<ProductionDrawingProjectRow>(new CommandDefinition(
             """
             SELECT project.id,project.code,project.name,
                    unit.name AS Division,
@@ -106,7 +117,7 @@ public sealed partial class MySqlPdmRepository
             LEFT JOIN project root ON root.id=COALESCE(project.root_project_id,project.id)
             LEFT JOIN organization_unit unit ON unit.id=COALESCE(project.execution_unit_id,root.execution_unit_id)
             WHERE (@CompanyId IS NULL OR project.organization_id=@CompanyId)
-              AND project.id IN @ProjectIds
+              AND (@ProjectId IS NULL OR project.id=@ProjectId)
               AND EXISTS (
                 SELECT 1 FROM document d
                 JOIN document_version v ON v.document_id=d.id
@@ -116,8 +127,14 @@ public sealed partial class MySqlPdmRepository
                   AND v.version_status='Released' AND p.state='Published'
                   AND p.release_scope IN ('NonStandardWithDrawing','NonStandardSupplement','LegacyCombined'))
             """,
-            new { CompanyId = TenantContext.CompanyId, ProjectIds = projectIds }, cancellationToken: cancellationToken));
-        return projects.Select(project => new ProductionDrawingProject(project.Id, project.Code, project.Name)
+            new { CompanyId = TenantContext.CompanyId, ProjectId = projectId }, cancellationToken: cancellationToken));
+        var ids = projects.Select(project => project.Id).ToArray();
+        if (ids.Length == 0) return [];
+        var resources = await FindProjectsAsync(ids, cancellationToken);
+        var permitted = (await ApplyCapabilitiesAsync(resources, actor, cancellationToken))
+            .Where(project => ProductionCenterPermissions.CanViewDrawings(project.EffectiveProjectPermissions))
+            .Select(project => project.Id).ToHashSet();
+        return projects.Where(project => permitted.Contains(project.Id)).Select(project => new ProductionDrawingProject(project.Id, project.Code, project.Name)
         { Division = project.Division, ProjectManager = project.ProjectManager }).ToArray();
     }
 
@@ -725,11 +742,17 @@ public sealed partial class MySqlPdmRepository
     }
 
     /// <summary>列出需要继续转图的已发布包（待处理，或失败但未超过重试上限）。</summary>
+    private const string PreviewRetryDueSql = """
+        preview_attempts=0 OR preview_updated_at IS NULL
+        OR TIMESTAMPDIFF(SECOND, preview_updated_at, UTC_TIMESTAMP(6)) >=
+           CASE preview_attempts WHEN 1 THEN 15 WHEN 2 THEN 60 ELSE 180 END
+        """;
+
     public async Task<IReadOnlyList<ReleasePackage>> ListReleasePackagesAwaitingPreviewAsync(int maxAttempts, int limit, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
         var ids = await connection.QueryAsync<Guid>(new CommandDefinition(
-            """
+            $"""
             SELECT id FROM release_package
             WHERE state='Published'
               AND (release_scope IN ('NonStandardLongLead','NonStandardWithDrawing','NonStandardSupplement')
@@ -739,6 +762,7 @@ public sealed partial class MySqlPdmRepository
                   AND JSON_LENGTH(version_bindings_json)>0 AND JSON_LENGTH(drawing_review_json,'$.items')>0))
               AND NOT (preview_state='Failed' AND COALESCE(preview_error,'') LIKE '逐项转图结果：%')
               AND preview_attempts < @MaxAttempts
+              AND (preview_state='WaitingForServer' OR {PreviewRetryDueSql})
             ORDER BY preview_updated_at IS NULL DESC, preview_updated_at, created_at
             LIMIT @Limit
             """,
@@ -762,12 +786,17 @@ public sealed partial class MySqlPdmRepository
     }
 
     /// <summary>服务重启/崩溃后恢复：把停留在"转换中"的转图任务重新排队（转图本身可重入）。</summary>
-    public async Task<int> RecoverInterruptedPreviewRunsAsync(string reason, CancellationToken cancellationToken)
+    public async Task<int> RecoverInterruptedPreviewRunsAsync(string reason, DateTimeOffset startedBefore, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        // 与 preview_updated_at 的 DATETIME(6) 对齐，边界上的任务保留。旧版本未记录启动时间时按中断处理。
+        var before = startedBefore.UtcDateTime.AddTicks(-(startedBefore.UtcTicks % TimeSpan.TicksPerMicrosecond));
         return await connection.ExecuteAsync(new CommandDefinition(
-            "UPDATE release_package SET preview_state='Pending',preview_error=@Reason,preview_updated_at=@UpdatedAt,row_version=row_version+1 WHERE state='Published' AND preview_state='Running'",
-            new { Reason = reason, UpdatedAt = timeProvider.GetUtcNow().UtcDateTime }, cancellationToken: cancellationToken));
+            """
+            UPDATE release_package SET preview_state='Pending',preview_error=@Reason,preview_updated_at=@UpdatedAt,row_version=row_version+1
+            WHERE state='Published' AND preview_state='Running' AND (preview_updated_at IS NULL OR preview_updated_at<@BeforeUtc)
+            """,
+            new { Reason = reason, UpdatedAt = timeProvider.GetUtcNow().UtcDateTime, BeforeUtc = before }, cancellationToken: cancellationToken));
     }
 
     /// <summary>列出最近发布的发布包（服务重启后用于补登记发布成品归档）。</summary>
@@ -775,7 +804,7 @@ public sealed partial class MySqlPdmRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         return (await connection.QueryAsync<Guid>(new CommandDefinition(
-            """
+            $"""
             SELECT id FROM release_package
             WHERE state='Published' AND published_path IS NOT NULL
             ORDER BY COALESCE(published_at, created_at) DESC
@@ -790,7 +819,12 @@ public sealed partial class MySqlPdmRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         return (await connection.QueryAsync<Guid>(new CommandDefinition(
-            "SELECT id FROM release_package WHERE state='Publishing' AND (preview_state<>'Failed' OR (release_scope NOT IN ('NonStandardLongLead','NonStandardWithDrawing','NonStandardSupplement') AND (release_scope<>'LegacyCombined' OR locks_documents=0))) ORDER BY created_at LIMIT @Limit",
+            $"""
+            SELECT id FROM release_package WHERE state='Publishing'
+              AND (preview_state<>'Failed' OR (release_scope NOT IN ('NonStandardLongLead','NonStandardWithDrawing','NonStandardSupplement') AND (release_scope<>'LegacyCombined' OR locks_documents=0)))
+              AND (preview_state<>'Pending' OR {PreviewRetryDueSql})
+            ORDER BY preview_updated_at IS NULL DESC, preview_updated_at, created_at LIMIT @Limit
+            """,
             new { Limit = limit }, cancellationToken: cancellationToken))).ToArray();
     }
 

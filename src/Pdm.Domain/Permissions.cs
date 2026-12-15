@@ -59,6 +59,8 @@ public static class PermissionCodes
     public const string ProjectExecutionAssign = "project.execution.assign";
     public const string ProjectStaffingManage = "project.staffing.manage";
     public const string ProjectDesignerAssign = "project.designer.assign";
+    public const string ProjectChildManagerAssign = "project.staffing.child.assign";
+    public const string ProjectCustomPositionAssign = "project.staffing.custom.assign";
     public const string ProjectContentView = "project.content.view";
     public const string ProjectContentReset = "project.content.reset";
     public const string DocumentEdit = "document.edit";
@@ -94,6 +96,8 @@ public static class PermissionCodes
     public const string ProductionCapacityManage = "production.capacity.manage";
     public const string ProductionScanManage = "production.scan.manage";
     public const string ApprovalDecide = "approval.decide";
+    public const string MaterialCodeApprove = "material.code.approve";
+    public const string ReleaseNodeApprove = "release.node.approve";
     public const string ApprovalEmergencySubstitute = "approval.emergency-substitute";
     public const string ProgramTemplateView = "program-template.view";
     public const string ProgramTemplateSubmit = "program-template.submit";
@@ -141,7 +145,7 @@ public static class RolePermissionCatalog
         new(PermissionCodes.ProjectOriginalBudgetView, "查看立项申请金额", "项目预算", "按授权项目和财务数据范围查看立项申请时填写的各项金额。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetReserve, "查看及维护风险预留", "项目预算", Sensitive: true) { ReadOnlyOverride = false },
         new(PermissionCodes.ProjectBudgetSettlementView, "查看项目结算", "项目预算"),
-        new(PermissionCodes.ProjectBudgetSettlementEdit, "维护项目结算", "项目预算", Sensitive: true),
+        new(PermissionCodes.ProjectBudgetSettlementEdit, "历史项目结算写入（已停用）", "系统内部", Sensitive: true) { Hidden = true },
         new(PermissionCodes.ProjectBudgetBonusRateEdit, "维护奖金比例", "项目预算", Sensitive: true),
         new(PermissionCodes.ProjectPlanEdit, "维护项目计划", "项目计划", Sensitive: true),
         new(PermissionCodes.ProjectPlanTemplateManage, "维护系统计划模板", "项目计划", Sensitive: true),
@@ -155,19 +159,23 @@ public static class RolePermissionCatalog
         new(PermissionCodes.QualityFinalAcceptanceUpload, "上传终验收资料", "质量资料", Sensitive: true),
         new(PermissionCodes.ProjectView, "查看项目清单", "项目管理", "查看当前公司项目元数据；项目图档与业务内容仍按内容权限和项目分工控制。"),
         new(PermissionCodes.ProjectCreate, "创建主项目", "项目管理"),
-        new(PermissionCodes.ProjectApplicationSubmit, "发起立项申请", "立项申请", "填写、提交及撤回本人立项申请，补齐本人特殊立项的合同资料。")
+        new(PermissionCodes.ProjectApplicationSubmit, "发起立项申请", "立项申请", "填写、提交及撤回本人立项申请，上传售前资料并补齐本人特殊立项的合同资料。查看或修改立项预算需单独授权。")
         {
+            Scope = "company",
             Routes = [new("PUT", "/api/project-applications/{id}/contract")]
         },
-        new(PermissionCodes.ProjectApplicationApprove, "审批立项申请", "立项申请", "查看本公司申请，批准建项或退回修改。", Sensitive: true),
+        new(PermissionCodes.ProjectApplicationApprove, "审批立项申请", "立项申请", "查看本公司申请，批准他人申请并创建主项目，或退回修改。本人发起的申请不得自行批准或退回。", Sensitive: true)
+            { Scope = "company" },
         new(PermissionCodes.ProjectApplicationBudgetView, "查看立项预算", "立项申请", "在有权访问的立项申请及历史记录中查看预算。", Sensitive: true),
         new(PermissionCodes.ProjectApplicationBudgetEdit, "维护立项预算", "立项申请", "在申请可填写或可审批时维护预算金额。", Sensitive: true),
         new(PermissionCodes.ProjectEdit, "编辑项目基本信息", "项目管理", "可修改创建项目时填写的业务信息；涉及编号字段时由系统校验并重新生成。"),
         new(PermissionCodes.ProjectChildCreate, "创建子项目", "项目管理"),
         new(PermissionCodes.ProjectDelete, "删除空项目", "项目管理", "仅可删除无子项目、图档、BOM、结构快照及审批发布包的项目；成功删除后释放系统编号。", Sensitive: true),
         new(PermissionCodes.ProjectExecutionAssign, "分配执行事业部", "项目分工", "仅可分配本人所属公司的项目。"),
-        new(PermissionCodes.ProjectStaffingManage, "配置项目经理与设计负责人", "项目分工", "管理员、所属公司计划管理、项目经理或执行事业部负责人可维护，普通项目经理不能修改自己的分配。"),
-        new(PermissionCodes.ProjectDesignerAssign, "分配设计人员", "项目分工", "事业部负责人、机械主管、当前项目经理或主设计可在本人负责范围内配置。"),
+        new(PermissionCodes.ProjectStaffingManage, "配置项目经理与设计负责人", "项目分工", "在授权范围内维护主项目的项目经理、协同经理及主设计。转让本人职务须另获转让权限，协同经理不能仅凭协同身份更换主经理。", Sensitive: true),
+        new(PermissionCodes.ProjectChildManagerAssign, "分配子项目负责人", "项目分工", "仅调整获授权子项目的负责人，不含主项目经理和设计人员。", Sensitive: true) { Scope = "project" },
+        new(PermissionCodes.ProjectCustomPositionAssign, "分配自定义岗位", "项目分工", "在项目信息页维护已指定执行单位的项目自定义岗位人员，不含设计人员和阶段负责人。", Sensitive: true) { Scope = "project" },
+        new(PermissionCodes.ProjectDesignerAssign, "分配设计人员", "项目分工", "仅当前项目或所属主项目的主设计可在获准的项目范围内分配设计人员。"),
         new(PermissionCodes.ProjectContentView, "查看项目图档与业务内容", "项目内容", "拥有此权限的角色可查看所属公司内项目的图档、BOM、发布和版本内容。"),
         new(PermissionCodes.ProjectContentReset, "重置项目内容", "项目内容", "仅管理员可在项目从未发布且未同步外部系统时，将项目内容整体重置并保留30天恢复快照。", Sensitive: true),
         new(PermissionCodes.DocumentEdit, "登记、签出和存档图档", "项目内容", Sensitive: true),
@@ -185,7 +193,7 @@ public static class RolePermissionCatalog
         new(PermissionCodes.MaterialNotify, "接收料品管理消息提示", "料品管理", "接收料品管理和料号审批的待处理角标、审批及同步待办提示；系统管理角色按兼任业务角色的消息权限接收。"),
         new(PermissionCodes.MaterialApply, "申请新增料品", "料品管理", "新建或批量导入待标准化审批的料品草稿；不包含批准、停用、删除或U9C同步。"),
         new(PermissionCodes.MaterialManage, "维护料品主档", "料品管理", "新增、修改、批准、停用或删除料品，并执行U9C料品同步。", Sensitive: true),
-        new(PermissionCodes.DrawingReviewSubmit, "发起图纸审核", "图纸审核", "按当前非标件BOM冻结唯一关联的2D工程图版本。", Sensitive: true),
+        new(PermissionCodes.DrawingReviewSubmit, "发起图纸审核", "图纸审核", "按当前非标件BOM冻结关联的2D工程图版本。", Sensitive: true),
         new(PermissionCodes.DrawingReviewAnnotate, "添加和处理图纸批注", "图纸审核"),
         new(PermissionCodes.DrawingReviewDecide, "审核2D图纸", "图纸审核", "设计者不能审核自己生成的2D图纸版本。", Sensitive: true),
         new(PermissionCodes.ReleaseManage, "创建并提交发布包", "审批发布", Sensitive: true),
@@ -256,7 +264,7 @@ public static class RolePermissionCatalog
             [UserRole.ProductionViewer] = Set(PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProgramTemplateView),
             [UserRole.BusinessUnitManager] = Set(PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ValidationPlanEdit, PermissionCodes.DrawingReviewAnnotate, PermissionCodes.DrawingReviewDecide, PermissionCodes.ApprovalDecide, PermissionCodes.ApprovalEmergencySubstitute, PermissionCodes.ProgramTemplateView, PermissionCodes.ProgramTemplateReview),
             [UserRole.Administrator] = Set(Permissions.Select(permission => permission.Code)
-                .Where(code => !FunctionPermissionCatalog.RequiresExplicitGrant(code)).ToArray()),
+                .Where(code => code != PermissionCodes.ProjectBudgetSettlementEdit && !FunctionPermissionCatalog.RequiresExplicitGrant(code)).ToArray()),
             [UserRole.PlatformAdministrator] = Set(
                 PermissionCodes.ProjectPlanTemplateManage,
                 PermissionCodes.CustomerSettingsManage,
@@ -369,8 +377,8 @@ public static class RolePermissionCatalog
             if (roleCode is "QualityManager" or "QualityInspector") permissions.Add(PermissionCodes.QualityInspectionUpload);
             if (roleCode is "TechnicalAssistant" or "ProjectManager" or "QualityManager" or "QualityInspector") { permissions.Add(PermissionCodes.QualityPreAcceptanceUpload); permissions.Add(PermissionCodes.QualityFinalAcceptanceUpload); }
         }
-        if (roleCode is "PlanningManager") { permissions.Add(PermissionCodes.ProjectBudgetReserve); permissions.Add(PermissionCodes.ProjectBudgetSettlementEdit); permissions.Add(PermissionCodes.ProjectBudgetBonusRateEdit); }
-        if (roleCode is "SalesAssistant") { permissions.Add(PermissionCodes.ProjectBudgetSettlementEdit); permissions.Add(PermissionCodes.ProjectApplicationSubmit); }
+        if (roleCode is "PlanningManager") { permissions.Add(PermissionCodes.ProjectBudgetReserve); permissions.Add(PermissionCodes.ProjectBudgetBonusRateEdit); }
+        if (roleCode is "SalesAssistant") permissions.Add(PermissionCodes.ProjectApplicationSubmit);
         if (roleCode is "PlanningManager") { permissions.Add(PermissionCodes.ProjectApplicationApprove); permissions.Add(PermissionCodes.ProjectStaffingManage); }
         if (roleCode is "SupplyChain" or "ProcurementManager") permissions.Add(PermissionCodes.ProductionAssign);
         if (roleCode is "ProductionManager" or "ProductionAssistant" or "MachiningSupervisor" or "MachiningOperator") permissions.Add(PermissionCodes.ProductionExecute);

@@ -9,14 +9,15 @@ public static class StockedMaterialEndpoints
     public static void MapStockedMaterialEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/stocked-materials").RequireAuthorization();
-        api.MapGet("/", async (Guid? categoryId, string? query, string? brand, int? page, int? pageSize,
+        api.MapGet("/", async (Guid? categoryId, string? query, string? brand, int? page, int? pageSize, string? cycle,
             HttpContext context, StockedMaterialService service, CancellationToken ct) =>
         {
             var (actor, role) = User(context);
             var scope = await service.RequireScopeAsync(actor, role, false, ct);
-            var result = await service.ListAsync(scope, categoryId, query, brand, page ?? 1, pageSize ?? 50, ct);
+            var result = await service.ListAsync(scope, categoryId, query, brand, page ?? 1, pageSize ?? 50, ct, actor, cycle);
             return Results.Ok(new { items = result.Items.Select(item => new { material = MaterialEndpointExtensions.MapMaterial(item.Material),
-                item.Categories, item.Snapshot, item.ManagementOnly, coverImage = item.CoverImage is null ? null : MaterialEndpointExtensions.MapAttachment(item.CoverImage) }),
+                item.Categories, item.Snapshot, item.ManagementOnly, item.Cycle, coverImage = item.CoverImage is null ? null : MaterialEndpointExtensions.MapAttachment(item.CoverImage) }),
+                result.Cycles,
                 result.Total, result.LowStockCount, result.FormalCount, result.DraftCount, result.ManagementOnlyCount,
                 result.Page, result.PageSize, result.Scope, result.LastSuccessAt, result.LastError,
                 canSynchronize = TenantContext.Current?.HasPermission(AuthorizationActions.StockSynchronize) == true,

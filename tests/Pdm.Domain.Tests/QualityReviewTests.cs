@@ -9,6 +9,103 @@ namespace Upton.Pdm.Domain.Tests;
 public sealed class QualityReviewTests
 {
     [Fact]
+    public async Task InspectionFailureCreatesOneQualityIssueEvenAcrossConcurrentRetriesAndNeverVerifiesIt()
+    {
+        var f = await Fixture.Create();
+        var child = await f.Repository.CreateSubprojectAsync(new(f.Project.Id, "装配工站", null, 1), default);
+        f.Act();
+        try
+        {
+            await f.GrantScope(Fixture.Actor, child.Id, ProcessInspectionPermissions.ReportIssue);
+            var inspection = Guid.NewGuid();
+            const string description = "装配自检 · 移载工站 · 转盘跳动 0.061 mm，超差返工";
+            Task<Guid> Report() => f.Service.EnsureInspectionIssueAsync(child.Id, inspection, description, Fixture.Actor, default);
+            await f.Service.RequireInspectionIssueAsync(child.Id, Fixture.Actor, default);
+            var ids = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(Report)));
+            var id = Assert.Single(ids.Distinct());
+            var issue = Assert.Single(await f.Issues.ListAsync(f.Project.Id, default));
+            Assert.Equal(id, issue.Id);
+            Assert.Equal(inspection.ToString("D"), issue.ExternalId);
+            Assert.Equal(child.Id, issue.RelatedProjectId);
+            Assert.Equal(Fixture.Actor, issue.CreatedBy);
+            Assert.Equal(description, issue.Description);
+            Assert.Equal("待处理", issue.Status);
+            var catalog = await f.Store.ReadAsync(f.Company, default);
+            Assert.Equal(1L, catalog.RowVersion);
+            var profile = Assert.Single(catalog.Profiles);
+            Assert.Equal(id, profile.IssueId);
+            Assert.Equal("质量", profile.Domain);
+            Assert.Equal("未验证", profile.VerificationResult);
+            Assert.Null(profile.VerifiedBy);
+            Assert.False(await AuthorizationPolicy.CanAsync(f.Repository, child.Id, Fixture.Actor, "project.opl.create", default));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                f.Service.IssueAsync(child.Id, id, Fixture.Actor, UserRole.Administrator, default));
+
+            await f.GrantAll(Fixture.Reviewer);
+            f.Act(Fixture.Reviewer);
+            var view = await f.Service.IssueAsync(child.Id, id, Fixture.Reviewer, UserRole.Engineer, default);
+            Assert.Equal("质量", view.Row.Profile!.Domain);
+            await Assert.ThrowsAsync<PdmRuleException>(() =>
+                f.Service.RequireTransitionAsync(issue, "已完成", Fixture.Reviewer, default));
+            var updated = await f.Issues.SaveAsync(issue with { Status = "处理中", Solution = "已返工，等待复检" }, 1, default);
+            f.Act();
+            Assert.Equal(id, await Report());
+            Assert.Equal(updated, Assert.Single(await f.Issues.ListAsync(f.Project.Id, default)));
+            Assert.Equal(catalog.RowVersion, (await f.Store.ReadAsync(f.Company, default)).RowVersion);
+        }
+        finally { TenantContext.Clear(); }
+    }
+
+    [Fact]
+    public async Task InspectionIssueEnforcesActorCompanyProjectAndRevocationForFirstSubmitAndRetry()
+    {
+        var f = await Fixture.Create();
+        var child = await f.Repository.CreateSubprojectAsync(new(f.Project.Id, "未授权工站", null, 1), default);
+        f.Act();
+        try
+        {
+            var inspection = Guid.NewGuid();
+            Task<Guid> Report(Guid projectId) => f.Service.EnsureInspectionIssueAsync(
+                projectId, inspection, "来料检验 · 外协件漏加工，报废 1 件", Fixture.Actor, default);
+            await f.GrantAll(Fixture.Actor);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Report(f.Project.Id));
+            await f.GrantScope(Fixture.Actor, f.Project.Id, ProcessInspectionPermissions.ReportIssue);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Report(child.Id));
+            f.Act(Fixture.Reviewer);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Report(f.Project.Id));
+            f.Act(company: Guid.NewGuid());
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Report(f.Project.Id));
+            f.Act();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => f.Service.EnsureInspectionIssueAsync(
+                f.Project.Id, inspection, "返工", Fixture.Actor, new CancellationToken(true)));
+            Assert.Empty(await f.Issues.ListAsync(f.Project.Id, default));
+            Assert.Empty((await f.Store.ReadAsync(f.Company, default)).Profiles);
+            await Report(f.Project.Id);
+            await f.Grant(Fixture.Actor);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Report(f.Project.Id));
+            Assert.Single(await f.Issues.ListAsync(f.Project.Id, default));
+            Assert.Single((await f.Store.ReadAsync(f.Company, default)).Profiles);
+        }
+        finally { TenantContext.Clear(); }
+    }
+
+    [Fact]
+    public async Task InspectionIssueConflictDoesNotLeaveOrphanCatalogEntryOrOverwriteOpl()
+    {
+        var f = await Fixture.Create();
+        var issue = await f.Issue();
+        var catalog = await f.Store.ReadAsync(f.Company, default);
+        var changed = catalog with { Profiles = [Profile(issue.Id, null, f.Today)] };
+        await Assert.ThrowsAsync<PdmConflictException>(() =>
+            f.Store.SaveWithInspectionIssueAsync(changed, f.Issues, issue with { Description = "错误关联" }, default));
+        Assert.Equal(issue, Assert.Single(await f.Issues.ListAsync(f.Project.Id, default)));
+        Assert.Empty((await f.Store.ReadAsync(f.Company, default)).Profiles);
+        Assert.True(await f.Store.SaveAsync(catalog, 0, default));
+        Assert.False(await f.Store.SaveWithInspectionIssueAsync(changed, f.Issues, issue with { Id = Guid.NewGuid() }, default));
+        Assert.Single(await f.Issues.ListAsync(f.Project.Id, default));
+    }
+
+    [Fact]
     public async Task StoreIsCompanyIsolatedOptimisticAndSnapshotsAreCopied()
     {
         var store = new InMemoryQualityReviewStore();
@@ -553,15 +650,16 @@ public sealed class QualityReviewTests
             return await Repository.CreateNumberedProjectAsync(new(company, "P", 0, customer.Id, "质量闭环验证项目", null, null, 1, "admin", "D:/test", "D:/release"), default);
         }
         public Task GrantAll(string actor) => Grant(actor, QualityReviewPermissions.Definitions().Select(p => p.Code).ToArray());
-        public async Task Grant(string actor, params string[] permissions)
+        public Task Grant(string actor, params string[] permissions) => GrantScope(actor, null, permissions);
+        public async Task GrantScope(string actor, Guid? projectId, params string[] permissions)
         {
             var codes = permissions.ToHashSet();
             var queue = new Queue<string>(codes);
             while (queue.TryDequeue(out var code)) foreach (var dep in RolePermissionCatalog.Permissions.Single(p => p.Code == code).Dependencies) if (codes.Add(dep)) queue.Enqueue(dep);
             var settings = await Repository.GetAuthorizationSettingsAsync(default);
-            var template = new AuthorizationTemplate("quality-test-" + actor, "测试明确授权", "", codes.Select(c => new AuthorizationGrant(c, ["company"])).ToArray());
+            var template = new AuthorizationTemplate("quality-test-" + actor, "测试明确授权", "", codes.Select(c => new AuthorizationGrant(c, ["company"])).ToArray(), ProjectAssignable: projectId.HasValue);
             await Repository.SaveAuthorizationSettingsAsync(settings with { Templates = settings.Templates.Where(t => t.Key != template.Key).Append(template).ToArray(),
-                Assignments = settings.Assignments.Where(a => a.Username != actor).Append(new(Guid.NewGuid(), actor, template.Key, Company, "company")).ToArray() }, settings.Revision, default);
+                Assignments = settings.Assignments.Where(a => a.Username != actor).Append(new(Guid.NewGuid(), actor, template.Key, Company, projectId.HasValue ? "project" : "company", projectId)).ToArray() }, settings.Revision, default);
         }
         public Task<OplIssue> Issue() => Issues.SaveAsync(new(Guid.NewGuid(), Project.Id, 0, "紧固失效", "高", "处理中", Actor, null, "补充扭矩检查", Actor, Clock.GetUtcNow(), null, Actor, Clock.GetUtcNow(), 0, []), 0, default);
         public Task<QualityReviewCatalog> Transition(Guid id, QualityReviewCatalog c, string action, string note = "") => Service.TransitionImprovementAsync(id, new(c.RowVersion, action, note), Actor, UserRole.Engineer, default);

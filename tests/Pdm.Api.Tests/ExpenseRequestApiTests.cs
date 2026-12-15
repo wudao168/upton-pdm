@@ -25,6 +25,14 @@ public sealed class ExpenseRequestApiTests
         project = await repository.SetMainProjectStaffingAsync(project.Id, new("admin", [], []), "admin", default);
         await ApiTestAuthorization.GrantRoleAsync(repository, "Administrator", PermissionCodes.ProjectExpenseSubmit);
         await ApiTestAuthorization.GrantRoleAsync(repository, "Approver", PermissionCodes.ProjectExpenseApprove);
+        var authorization = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(authorization with
+        {
+            Templates = authorization.Templates.Select(template => template.RoleCode == "Approver"
+                ? template with { Grants = template.Grants.Where(grant => grant.Permission != PermissionCodes.ApprovalDecide
+                    && grant.Permission != ProjectCenterPermissions.Write).ToArray() }
+                : template).ToArray()
+        }, authorization.Revision, default);
         foreach (var name in new[] { "expense-buyer", "expense-extra" })
             await repository.CreateUserAsync(new(Guid.NewGuid(), name, name, "unused", UserRole.Approver, true, CompanyId: project.OrganizationId), default);
         var company = project.OrganizationId!.Value;
@@ -69,10 +77,18 @@ public sealed class ExpenseRequestApiTests
         var departmentNode = combined.Layout![1]; var supplyBranch = departmentNode.Branches![1];
         combined = combined with { Steps = combined.Steps.Concat(additional).ToArray(), Layout = [combined.Layout[0], departmentNode with {
             Branches = [departmentNode.Branches[0], supplyBranch with { Nodes = supplyBranch.Nodes.Concat(additional.Select(step => new ApprovalFlowNode(step.Stage.ToString(),"Approval",step.Name,step.Stage))).ToArray() }] }] };
+        combined = combined with { Steps = combined.Steps.Select(step => step.Stage == ApprovalStage.ExpenseReview7
+            ? step with { AssigneeSource = ApprovalAssigneeSource.ProjectExecutionUnitManager, FixedAssignee = null } : step).ToArray() };
         var mergedSave = await client.PutAsJsonAsync("/api/system-settings",mergeSettings with { ApprovalWorkflows = mergeSettings.ApprovalWorkflows with { Expense = combined } });
         Assert.True(mergedSave.IsSuccessStatusCode,await mergedSave.Content.ReadAsStringAsync());
         var mergedRead = (await client.GetFromJsonAsync<PdmSystemSettings>("/api/system-settings"))!.ApprovalWorkflows.Expense!;
         Assert.Equal("费用审批",mergedRead.Name); Assert.Equal(8,mergedRead.Steps.Count);
+        Assert.Equal(ApprovalAssigneeSource.ProjectExecutionUnitManager, mergedRead.Steps[^1].AssigneeSource);
+        var electrical = mergeSettings.ApprovalWorkflows.Electrical;
+        var invalidSource = electrical with { Steps = electrical.Steps.Select((step, index) => index == 1
+            ? step with { AssigneeSource = ApprovalAssigneeSource.ProjectExecutionUnitManager } : step).ToArray() };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/api/system-settings", mergeSettings with
+            { ApprovalWorkflows = mergeSettings.ApprovalWorkflows with { Electrical = invalidSource, Expense = mergedRead } })).StatusCode);
         Assert.Equal("Department",mergedRead.Layout![1].Branches![0].Conditions!.Rules[0].Field);
         var path = $"/api/projects/{project.Id}/expense-requests";
         var id = Guid.NewGuid();
@@ -103,9 +119,16 @@ public sealed class ExpenseRequestApiTests
         Assert.True(resumed.IsSuccessStatusCode, await resumed.Content.ReadAsStringAsync());
         saved = (await resumed.Content.ReadFromJsonAsync<ExpenseRequestView>())!;
         Login(client, "expense-extra", "Approver");
+        var future = Assert.Single((await client.GetFromJsonAsync<ExpenseDirectory>(path))!.Requests);
+        Assert.False(future.CanApprove);
+        Assert.Null(future.Request.TotalAmount);
         var premature = await client.PostAsJsonAsync($"{path}/{id}/decision", new DecideExpenseRequest(saved.Request.RowVersion, true, "同意"));
         Assert.Equal(HttpStatusCode.Forbidden, premature.StatusCode);
         Login(client, "expense-buyer", "Approver");
+        var pending = Assert.Single((await client.GetFromJsonAsync<ExpenseDirectory>(path))!.Requests);
+        Assert.True(pending.CanApprove);
+        Assert.Equal(3000.01m, pending.Request.TotalAmount);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"{path}/preview", input)).StatusCode);
         var decision = await client.PostAsJsonAsync($"{path}/{id}/decision", new DecideExpenseRequest(saved.Request.RowVersion, true, "部门同意"));
         Assert.True(decision.IsSuccessStatusCode, await decision.Content.ReadAsStringAsync());
         saved = (await decision.Content.ReadFromJsonAsync<ExpenseRequestView>())!;

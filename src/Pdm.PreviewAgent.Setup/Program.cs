@@ -12,11 +12,18 @@ internal static class Program
     private static int Main(string[] args)
     {
         var options = SetupOptions.Parse(args);
+        if (options.Uninstall && options.Repair) return 2;
         if (options.StartInTray)
         {
             var agent = Path.Combine(options.InstallDirectory, "Upton.Pdm.PreviewAgent.exe");
             if (File.Exists(agent)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(agent) { UseShellExecute = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Normal });
             return 0;
+        }
+        using var setupLock = new System.Threading.Mutex(true, @"Global\UPLM.PreviewAgent.Setup", out var acquired);
+        if (!acquired)
+        {
+            if (!options.Silent) MessageBox.Show("另一项安装或维护正在进行，请完成后再试。", WindowsIntegration.Product);
+            return 3;
         }
         if (options.Silent)
         {
@@ -39,15 +46,16 @@ internal static class Program
         }
         try
         {
-            Log(options.Uninstall ? "开始卸载转图代理…" : "开始安装转图代理…");
+            Log(options.Uninstall ? "开始卸载转图代理…" : options.Repair ? "开始修复转图代理…" : "开始安装转图代理…");
             var runner = new SetupRunner(options, Log);
-            var ok = options.Uninstall ? await runner.UninstallAsync() : await runner.InstallAsync();
+            var ok = options.Uninstall ? await runner.UninstallAsync() : options.Repair ? await runner.RepairAsync() : await runner.InstallAsync();
             Log(ok ? "完成。" : "失败，请查看以上日志。");
             return ok ? 0 : 1;
         }
         catch (Exception exception)
         {
-            Log($"失败：{exception.Message}");
+            SetupRunner.RecordDiagnostic(exception.ToString());
+            Log($"失败：{SetupRunner.Describe(exception)}");
             return 1;
         }
         finally

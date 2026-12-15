@@ -25,10 +25,22 @@ public sealed class InMemoryProjectOplRepository(IPdmRepository? projects = null
         {
             var current = records.GetValueOrDefault(issue.Id);
             if ((current?.RowVersion ?? 0) != expectedVersion) throw new PdmConflictException("问题已被其他人修改，请关闭抽屉并刷新后重试。");
-            var saved = issue with { Number = current?.Number ?? records.Values.Where(x => x.ProjectId == issue.ProjectId).Select(x => x.Number).DefaultIfEmpty().Max() + 1, RowVersion = expectedVersion + 1 };
+            var saved = issue with { Number = current?.Number ?? NextNumber(issue.ProjectId), RowVersion = expectedVersion + 1 };
             records[saved.Id] = saved;
             if (projects is InMemoryPdmRepository memory) memory.SyncOplAssignment(saved, assignment);
             return Task.FromResult(saved);
+        }
+    }
+    private int NextNumber(Guid projectId) => records.Values.Where(x => x.ProjectId == projectId)
+        .Select(x => x.Number).DefaultIfEmpty().Max() + 1;
+
+    internal void AddInspectionIssue(OplIssue issue, Action commitProfile)
+    {
+        lock (gate)
+        {
+            if (records.ContainsKey(issue.Id)) throw new PdmConflictException("检验问题已存在，请刷新记录后重试。");
+            records.Add(issue.Id, issue with { Number = NextNumber(issue.ProjectId), RowVersion = 1 });
+            commitProfile();
         }
     }
 }
@@ -56,12 +68,7 @@ public sealed class MySqlProjectOplRepository(IOptions<PdmDatabaseOptions> optio
         await using var connection = new MySqlConnection(options.Value.ConnectionString);
         await connection.OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
-        await connection.ExecuteScalarAsync<long>(new CommandDefinition("SELECT row_version FROM project WHERE id=@ProjectId FOR UPDATE", new { issue.ProjectId }, transaction, cancellationToken: ct));
-        var version = await connection.ExecuteScalarAsync<long?>(new CommandDefinition("SELECT row_version FROM project_opl_issue WHERE id=@Id AND project_id=@ProjectId FOR UPDATE", new { issue.Id, issue.ProjectId }, transaction, cancellationToken: ct));
-        if ((version ?? 0) != expectedVersion) throw new PdmConflictException("问题已被其他人修改，请关闭抽屉并刷新后重试。");
-        var number = version is null ? await connection.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COALESCE(MAX(issue_number),0)+1 FROM project_opl_issue WHERE project_id=@ProjectId", new { issue.ProjectId }, transaction, cancellationToken: ct)) : issue.Number;
-        var saved = issue with { Number = number, RowVersion = expectedVersion + 1 };
-        await connection.ExecuteAsync(new CommandDefinition("INSERT INTO project_opl_issue(id,project_id,issue_number,row_version,payload_json) VALUES(@Id,@ProjectId,@Number,@RowVersion,@Payload) ON DUPLICATE KEY UPDATE row_version=@RowVersion,payload_json=@Payload", new { saved.Id, saved.ProjectId, saved.Number, saved.RowVersion, Payload = JsonSerializer.Serialize(saved, JsonOptions) }, transaction, cancellationToken: ct));
+        var saved = await WriteIssueAsync(connection, transaction, issue, expectedVersion, ct);
         await connection.ExecuteAsync(new CommandDefinition("""
             UPDATE user_notification SET resolved_at=@Now,read_at=COALESCE(read_at,@Now)
             WHERE source_key=@SourceKey AND resolved_at IS NULL AND (@Recipient IS NULL OR recipient_username<>@Recipient)
@@ -69,6 +76,21 @@ public sealed class MySqlProjectOplRepository(IOptions<PdmDatabaseOptions> optio
         if (assignment is not null)
             await MySqlPdmRepository.UpsertNotificationsAsync(connection, [assignment with { Title = $"OPL #{saved.Number} 待回填" }], transaction, ct);
         await transaction.CommitAsync(ct);
+        return saved;
+    }
+
+    internal static async Task<OplIssue> WriteIssueAsync(MySqlConnection connection, MySqlTransaction transaction,
+        OplIssue issue, long expectedVersion, CancellationToken ct)
+    {
+        await connection.ExecuteScalarAsync<long>(new CommandDefinition("SELECT row_version FROM project WHERE id=@ProjectId FOR UPDATE", new { issue.ProjectId }, transaction, cancellationToken: ct));
+        var version = await connection.ExecuteScalarAsync<long?>(new CommandDefinition("SELECT row_version FROM project_opl_issue WHERE id=@Id AND project_id=@ProjectId FOR UPDATE", new { issue.Id, issue.ProjectId }, transaction, cancellationToken: ct));
+        if ((version ?? 0) != expectedVersion) throw new PdmConflictException("问题已被其他人修改，请关闭抽屉并刷新后重试。");
+        var number = version is null ? await connection.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COALESCE(MAX(issue_number),0)+1 FROM project_opl_issue WHERE project_id=@ProjectId", new { issue.ProjectId }, transaction, cancellationToken: ct)) : issue.Number;
+        var saved = issue with { Number = number, RowVersion = expectedVersion + 1 };
+        await connection.ExecuteAsync(new CommandDefinition(version is null
+            ? "INSERT INTO project_opl_issue(id,project_id,issue_number,row_version,payload_json) VALUES(@Id,@ProjectId,@Number,@RowVersion,@Payload)"
+            : "UPDATE project_opl_issue SET row_version=@RowVersion,payload_json=@Payload WHERE id=@Id AND project_id=@ProjectId",
+            new { saved.Id, saved.ProjectId, saved.Number, saved.RowVersion, Payload = JsonSerializer.Serialize(saved, JsonOptions) }, transaction, cancellationToken: ct));
         return saved;
     }
 }

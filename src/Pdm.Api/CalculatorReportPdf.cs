@@ -64,6 +64,7 @@ internal sealed class CalculatorPdfRenderer(IConfiguration configuration, ILogge
     private static readonly Regex ColumnWidth = new(@"\A(?:100|[0-9]{1,2}(?:\.[0-9]{1,3})?)%\s*(?:!important)?\z", RegexOptions.NonBacktracking);
     private static readonly Regex AxisGutter = new(@"\A[0-9]{1,2}ch\z", RegexOptions.NonBacktracking);
     private readonly SemaphoreSlim capacity = new(Math.Clamp(configuration.GetValue("CalculatorReportPdf:MaxConcurrentExports", 2), 1, 4));
+    private string? preferredExecutable;
 
     public async Task<byte[]> RenderAsync(string markup, CancellationToken cancellationToken)
     {
@@ -79,65 +80,51 @@ internal sealed class CalculatorPdfRenderer(IConfiguration configuration, ILogge
             cancellationToken.ThrowIfCancellationRequested();
             var html = BuildDocument(markup);
             var preparedMs = total.ElapsedMilliseconds;
-            var executable = ResolveExecutable(configuration["CalculatorReportPdf:ChromiumExecutable"])
-                ?? throw new PdmRuleException("服务器暂未配置 PDF 导出程序，请联系管理员。");
+            var preferred = Volatile.Read(ref preferredExecutable);
+            var executables = ResolveExecutables(configuration["CalculatorReportPdf:ChromiumExecutable"])
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(path => path == preferred)
+                .ToArray();
+            if (executables.Length == 0)
+                throw new PdmRuleException("服务器暂未配置 PDF 导出程序，请联系管理员。");
             directory = Directory.CreateTempSubdirectory("uplm-calculator-pdf-");
             var source = Path.Combine(directory.FullName, "report.html");
-            var output = Path.Combine(directory.FullName, "report.pdf");
             await File.WriteAllTextAsync(source, html, Encoding.UTF8, cancellationToken);
             var renderStart = total.ElapsedMilliseconds;
-            var start = new ProcessStartInfo
-            {
-                FileName = executable,
-                WorkingDirectory = directory.FullName,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            foreach (var argument in new[]
-            {
-                "--headless", "--disable-gpu", "--disable-background-networking", "--disable-component-update",
-                "--disable-extensions", "--disable-sync", "--no-first-run", "--no-default-browser-check",
-                "--host-resolver-rules=MAP * ~NOTFOUND", "--no-pdf-header-footer",
-                "--user-data-dir=" + Path.Combine(directory.FullName, "profile"), "--print-to-pdf=" + output,
-                new Uri(source).AbsoluteUri,
-            })
-                start.ArgumentList.Add(argument);
-
-            using var process = Process.Start(start) ?? throw new InvalidOperationException("PDF 导出进程未启动。");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(configuration.GetValue("CalculatorReportPdf:TimeoutSeconds", 30), 5, 90)));
-            var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-            var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-            try
+            for (var index = 0; index < executables.Length; index++)
             {
-                await Task.WhenAll(process.WaitForExitAsync(timeout.Token), stdout, stderr);
-            }
-            catch (OperationCanceledException)
-            {
-                Stop(process);
-                cancellationToken.ThrowIfCancellationRequested();
-                throw new PdmRuleException("报告 PDF 生成超时，请减少报告数据后重试。");
-            }
+                var executable = executables[index];
+                byte[]? bytes;
+                try
+                {
+                    bytes = await RenderWithBrowserAsync(executable, directory.FullName, source, index, timeout.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new PdmRuleException("报告 PDF 生成超时，请减少报告数据后重试。");
+                }
+                catch (Win32Exception error)
+                {
+                    logger.LogWarning(error, "无法启动计算报告 PDF 渲染程序 {Browser}。", Path.GetFileName(executable));
+                    continue;
+                }
 
-            var renderMs = total.ElapsedMilliseconds - renderStart;
-            var pdf = new FileInfo(output);
-            if (process.ExitCode != 0 || !pdf.Exists || pdf.Length is < 5 or > MaxPdfLength)
-            {
-                logger.LogWarning("计算报告 PDF 进程未返回有效文件，退出码 {ExitCode}。", process.ExitCode);
-                throw new PdmRuleException(RenderFailure);
+                if (bytes is null) continue;
+                Volatile.Write(ref preferredExecutable, executable);
+                logger.LogInformation(
+                    "计算报告 PDF 导出 {MarkupLength} 字符、{PdfLength} 字节，准备 {PreparedMs} 毫秒，渲染 {RenderMs} 毫秒，总计 {TotalMs} 毫秒，程序 {Browser}，尝试 {Attempts} 次。",
+                    markup.Length, bytes.Length, preparedMs, total.ElapsedMilliseconds - renderStart, total.ElapsedMilliseconds,
+                    Path.GetFileName(executable), index + 1);
+                return bytes;
             }
-            var bytes = await File.ReadAllBytesAsync(output, cancellationToken);
-            if (!bytes.AsSpan().StartsWith("%PDF-"u8)) throw new PdmRuleException(RenderFailure);
-            logger.LogInformation(
-                "计算报告 PDF 导出 {MarkupLength} 字符、{PdfLength} 字节，准备 {PreparedMs} 毫秒，渲染 {RenderMs} 毫秒，总计 {TotalMs} 毫秒。",
-                markup.Length, bytes.Length, preparedMs, renderMs, total.ElapsedMilliseconds);
-            return bytes;
+            throw new PdmRuleException(RenderFailure);
         }
         catch (Exception error) when (error is not (OperationCanceledException or PdmRuleException))
         {
-            logger.LogWarning("计算报告 PDF 导出失败，异常类型 {Type}。", error.GetType().Name);
+            logger.LogWarning(error, "计算报告 PDF 导出失败。");
             throw new PdmRuleException(RenderFailure);
         }
         finally
@@ -147,6 +134,67 @@ internal sealed class CalculatorPdfRenderer(IConfiguration configuration, ILogge
             catch (UnauthorizedAccessException) { logger.LogWarning("未能清理计算报告 PDF 临时目录。"); }
             finally { capacity.Release(); }
         }
+    }
+
+    private async Task<byte[]?> RenderWithBrowserAsync(string executable, string directory, string source, int index, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var output = Path.Combine(directory, $"report-{index}.pdf");
+        var start = new ProcessStartInfo
+        {
+            FileName = executable,
+            WorkingDirectory = directory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var argument in new[]
+        {
+            "--headless", "--disable-gpu", "--disable-background-networking", "--disable-component-update",
+            // Keep the automation process attached when the Windows API runs elevated.
+            "--enable-automation", "--disable-extensions", "--disable-sync", "--no-first-run", "--no-default-browser-check",
+            "--host-resolver-rules=MAP * ~NOTFOUND", "--no-pdf-header-footer",
+            "--user-data-dir=" + Path.Combine(directory, $"profile-{index}"), "--print-to-pdf=" + output,
+            new Uri(source).AbsoluteUri,
+        })
+            start.ArgumentList.Add(argument);
+
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("PDF 导出进程未启动。");
+        var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, cancellationToken);
+        var stderr = ReadBrowserDiagnosticsAsync(process.StandardError, cancellationToken);
+        try
+        {
+            await Task.WhenAll(process.WaitForExitAsync(cancellationToken), stdout, stderr);
+        }
+        catch (OperationCanceledException)
+        {
+            Stop(process);
+            throw;
+        }
+
+        var pdf = new FileInfo(output);
+        if (process.ExitCode != 0 || !pdf.Exists || pdf.Length is < 5 or > MaxPdfLength)
+        {
+            logger.LogWarning("计算报告 PDF 程序 {Browser} 未返回有效文件，退出码 {ExitCode}，文件大小 {Length}，诊断 {Diagnostic}。",
+                Path.GetFileName(executable), process.ExitCode, pdf.Exists ? pdf.Length : null, await stderr);
+            return null;
+        }
+        var bytes = await File.ReadAllBytesAsync(output, cancellationToken);
+        if (bytes.AsSpan().StartsWith("%PDF-"u8)) return bytes;
+        logger.LogWarning("计算报告 PDF 程序 {Browser} 返回了无效文件头。", Path.GetFileName(executable));
+        return null;
+    }
+
+    private static async Task<string> ReadBrowserDiagnosticsAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        const int limit = 2048;
+        var text = new StringBuilder(limit);
+        var buffer = new char[limit];
+        int count;
+        while ((count = await reader.ReadAsync(buffer.AsMemory(), cancellationToken)) > 0)
+            text.Append(buffer, 0, Math.Min(count, limit - text.Length));
+        return text.ToString().Trim();
     }
 
     internal static string BuildDocument(string markup)
@@ -301,13 +349,13 @@ internal sealed class CalculatorPdfRenderer(IConfiguration configuration, ILogge
         return reader.ReadToEnd();
     }
 
-    private static string? ResolveExecutable(string? configured)
+    private static IEnumerable<string> ResolveExecutables(string? configured)
     {
         if (!string.IsNullOrWhiteSpace(configured))
-            return Path.IsPathFullyQualified(configured) && IsSupportedChromium(configured) ? configured : null;
+            return Path.IsPathFullyQualified(configured) && IsSupportedChromium(configured) ? [configured] : [];
 
         if (!OperatingSystem.IsWindows())
-            return new[] { "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/microsoft-edge" }.FirstOrDefault(File.Exists);
+            return new[] { "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/microsoft-edge" }.Where(File.Exists);
 
         var folders = new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 }
             .Select(Environment.GetFolderPath).Where(path => path.Length != 0).Distinct(StringComparer.OrdinalIgnoreCase);
@@ -315,7 +363,7 @@ internal sealed class CalculatorPdfRenderer(IConfiguration configuration, ILogge
         {
             Path.Combine(folder, "Google", "Chrome", "Application", "chrome.exe"),
             Path.Combine(folder, "Microsoft", "Edge", "Application", "msedge.exe"),
-        }).FirstOrDefault(IsSupportedChromium);
+        }).Where(IsSupportedChromium);
     }
 
     private static bool IsSupportedChromium(string executable) =>

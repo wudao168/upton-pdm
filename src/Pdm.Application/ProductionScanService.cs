@@ -215,11 +215,11 @@ public sealed class ProductionScanService(IPdmRepository repository, IProduction
         ActionsAsync(state, actor, role, ct, includeControls: true);
 
     internal async Task<ProductionScanContext> ActionsAsync(ProductionTrackingState state, string actor, UserRole role,
-        CancellationToken ct, bool includeControls)
+        CancellationToken ct, bool includeControls, ProductionScanCatalog? prepared = null, UserAccount? operatorAccount = null, IReadOnlySet<string>? permissions = null)
     {
-        var catalog = await store.ScanCatalogAsync(state.CompanyId, ct);
+        var catalog = prepared ?? await store.ScanCatalogAsync(state.CompanyId, ct);
         state = ProductionDepartmentFlow.ApplyCatalog(state, catalog);
-        var account = await repository.FindUserAsync(actor, ct);
+        var account = operatorAccount ?? await repository.FindUserAsync(actor, ct);
         if (account is not null && !account.IsActive) throw new UnauthorizedAccessException("当前账号已停用。");
         var personal = catalog.Bindings.Where(item => item.SubjectType == "User" && item.Subject.Equals(actor, StringComparison.OrdinalIgnoreCase)).ToArray();
         var roleCodes = account?.EffectiveRoleCodes ?? [role.ToString()];
@@ -230,13 +230,13 @@ public sealed class ProductionScanService(IPdmRepository repository, IProduction
         async Task<bool> AllowedAsync(string permission)
         {
             if (!allowed.TryGetValue(permission, out var permitted))
-                allowed[permission] = permitted = await repository.HasUserPermissionAsync(actor, role, permission, ct);
+                allowed[permission] = permitted = permissions?.Contains(permission) ?? await repository.HasUserPermissionAsync(actor, role, permission, ct);
             return permitted;
         }
         foreach (var lot in state.Lots)
         foreach (var kind in ProductionFlowRules.Labels.Keys.Concat(ProductionDepartmentFlow.Nodes(state, lot)?.Select(node => node.Kind) ?? []).Distinct())
         {
-            if (ProductionDepartmentFlow.IsControl(kind)) continue;
+            if (ProductionDepartmentFlow.IsControl(kind) || prepared != null && kind != "Pass") continue;
             var node = ProductionDepartmentFlow.Node(state, lot, kind);
             var permission = ProductionFlowRules.Permission(state, lot, kind);
             if (!await AllowedAsync(permission)) continue;

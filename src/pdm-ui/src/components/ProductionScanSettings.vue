@@ -3,6 +3,7 @@ import UserSelect from './UserSelect'
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElOption, ElSelect } from 'element-plus'
 import { readProductionScanOptions, readProductionScanSettings, saveProductionScanSettings } from '../api'
+import { productionSettingsLabel } from '../navigationAccess'
 import { productionPosts, productionRequestId, type ProductionFlowNode, type ProductionScanCatalog } from '../productionTracking'
 import { userErrorMessage } from '../userErrorMessage'
 import { defaultProductionFlow, editProductionBindings, initialDepartmentFlow, saveProductionBindings, type ProductionBindingEditor } from '../productionFlowSettings'
@@ -107,7 +108,7 @@ async function save() {
 }
 </script>
 <template>
-  <section class="production-scan-settings pdm-panel" aria-label="生产扫码设置">
+  <section class="production-scan-settings pdm-panel" :aria-label="productionSettingsLabel">
     <header class="production-scan-settings__header"><div><h2>自制生产流程</h2><p>按扫码节点配置办理人和工位</p></div><div><button type="button" class="pdm-secondary-action" :disabled="pending" @click="load">刷新</button><button type="submit" form="production-scan-settings-form" class="pdm-primary-action" :disabled="pending || !catalog">{{ pending ? '正在保存…' : '保存扫码配置' }}</button></div></header>
     <p v-if="error" role="alert" class="production-scan-settings__error">{{ error }}</p><p v-if="notice" role="status">{{ notice }}</p>
     <form v-if="catalog" id="production-scan-settings-form" novalidate @submit.prevent="save">

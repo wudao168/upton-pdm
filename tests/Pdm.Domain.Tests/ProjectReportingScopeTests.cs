@@ -45,21 +45,28 @@ public sealed class ProjectReportingScopeTests
     }
 
     [Fact]
-    public void DivisionMembershipIncludesDescendantsButNeverSiblingsOrOtherCompany()
+    public void DepartmentMembershipIncludesActiveDescendantsButNeverAncestorsOrAnotherCompany()
     {
-        var company=Guid.NewGuid();var other=Guid.NewGuid();var division=Guid.NewGuid();var department=Guid.NewGuid();var sibling=Guid.NewGuid();var foreign=Guid.NewGuid();
-        OrganizationUnit Unit(Guid id,Guid org,Guid? parent,OrganizationUnitKind kind)=>new(id,org,parent,"U","组织",kind,true,0);
-        var directory=new OrganizationDirectory([], [Unit(division,company,null,OrganizationUnitKind.BusinessDivision),Unit(department,company,division,OrganizationUnitKind.Department),Unit(sibling,company,null,OrganizationUnitKind.BusinessDivision),Unit(foreign,other,division,OrganizationUnitKind.Department)], [new(department,"manager",true)], [], []);
-        var result=ProjectReportingService.AllowedUnits(directory,"MANAGER",company);
-        Assert.Contains(division,result);Assert.Contains(department,result);Assert.DoesNotContain(sibling,result);Assert.DoesNotContain(foreign,result);
-        Assert.Empty(ProjectReportingService.AllowedUnits(directory,"outsider",company));
+        var company = Guid.NewGuid(); var other = Guid.NewGuid(); var division = Guid.NewGuid(); var department = Guid.NewGuid();
+        var sibling = Guid.NewGuid(); var foreign = Guid.NewGuid(); var team = Guid.NewGuid(); var disabled = Guid.NewGuid();
+        OrganizationUnit Unit(Guid id, Guid org, Guid? parent, OrganizationUnitKind kind, bool active = true) => new(id, org, parent, "U", "组织", kind, active, 0);
+        var directory = new OrganizationDirectory([], [Unit(division, company, null, OrganizationUnitKind.BusinessDivision),
+            Unit(department, company, division, OrganizationUnitKind.Department), Unit(sibling, company, division, OrganizationUnitKind.Department),
+            Unit(team, company, department, OrganizationUnitKind.Team), Unit(disabled, company, department, OrganizationUnitKind.Team, false),
+            Unit(foreign, other, department, OrganizationUnitKind.Department)], [new(department, "member", true), new(sibling, "member", false)], [], []);
+        Assert.Equal(new[] { department, team }.Order(), ProjectReportingService.AllowedUnits(directory, "MEMBER", company).Order());
+        Assert.Empty(ProjectReportingService.AllowedUnits(directory, "outsider", company));
     }
     [Fact]
-    public void ManagingOneDivisionDoesNotExpandToItsParentOrSibling()
+    public void ManagedDepartmentsTakePrecedenceOverMembershipInAnotherDivision()
     {
-        var company=Guid.NewGuid();var division=Guid.NewGuid();var sibling=Guid.NewGuid();
-        var directory=new OrganizationDirectory([], [new(division,company,null,"D1","事业部一",OrganizationUnitKind.BusinessDivision,true,0),new(sibling,company,null,"D2","事业部二",OrganizationUnitKind.BusinessDivision,true,0)], [], [new(division,"manager",[])], []);
-        Assert.Equal([division],ProjectReportingService.AllowedUnits(directory,"manager",company));
+        var company = Guid.NewGuid(); var division = Guid.NewGuid(); var sibling = Guid.NewGuid(); var team = Guid.NewGuid();
+        var directory = new OrganizationDirectory([], [new(division, company, null, "D1", "事业部一", OrganizationUnitKind.BusinessDivision, true, 0),
+            new(sibling, company, null, "D2", "事业部二", OrganizationUnitKind.BusinessDivision, true, 0),
+            new(team, company, division, "T1", "项目组", OrganizationUnitKind.Team, true, 0)],
+            [new(sibling, "manager", true), new(sibling, "collaborator", true)], [new(division, "manager", ["collaborator"])], []);
+        foreach (var actor in new[] { "manager", "collaborator" })
+            Assert.Equal(new[] { division, team }.Order(), ProjectReportingService.AllowedUnits(directory, actor, company).Order());
     }
 
     [Fact]

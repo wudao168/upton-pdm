@@ -7,7 +7,7 @@
     color:var(--pdm-text) !important; text-align:left !important;
     font-size:11px !important; font-weight:400 !important; line-height:1.4 !important;
   }
-  :root body .production-workbench .production-workbench__tree .production-workbench__package-unscheduled { flex:none; color:var(--pdm-muted); font-size:11px !important; }
+  :root body .production-workbench .production-workbench__tree .production-workbench__package-unscheduled { flex:none; font-size:11px !important; }
   :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package) :is(strong,em,small,span) { font-weight:400 !important; }
   :root body .production-workbench .production-workbench__tree button:is(.production-workbench__project,.production-workbench__package) :is(.production-workbench__project-identity,.production-workbench__package-number) > strong { font-weight:700 !important; }
   :root body .production-workbench .production-workbench__tree .production-workbench__project-identity {

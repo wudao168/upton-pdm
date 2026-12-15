@@ -98,7 +98,11 @@ public static class ProjectFileEndpointExtensions
         {
             var (actor, role) = CurrentUser(context.User);
             var result = await service.OpenDownloadAsync(projectId, fileId, versionId, actor, role, cancellationToken);
-            return Results.File(result.Content, ContentType(result.Version.FileName), download == false ? null : result.File.FileName, enableRangeProcessing: true);
+            var contentType = result.Version.DownloadOnly ? "application/octet-stream" : ContentType(result.Version.FileName);
+            context.Response.Headers.XContentTypeOptions = "nosniff";
+            if (result.Version.DownloadOnly) context.Response.Headers.CacheControl = "private, no-store";
+            var fileName = download == false && contentType != "application/octet-stream" ? null : result.File.FileName;
+            return Results.File(result.Content, contentType, fileName, enableRangeProcessing: true);
         });
         api.MapGet("/projects/{projectId:guid}/files/{fileId:guid}/preview", async (Guid projectId, Guid fileId, HttpContext context, ProjectFileService service, CancellationToken cancellationToken) =>
         {
@@ -136,7 +140,7 @@ public static class ProjectFileEndpointExtensions
     }
 
     private static object MapFile(ProjectFile file) => new { file.Id, file.RootProjectId, file.FolderId, file.FileName, file.Description, file.CreatedBy, file.CreatedAt, file.UpdatedBy, file.UpdatedAt, file.DeletedAt, file.DeletedBy, CurrentVersion = file.CurrentVersion is null ? null : MapVersion(file.CurrentVersion) };
-    private static object MapVersion(ProjectFileVersion version) => new { version.Id, version.ProjectFileId, version.VersionNumber, version.FileName, version.FileLength, version.Sha256, version.UploadedBy, version.UploadedAt, version.Comment };
+    private static object MapVersion(ProjectFileVersion version) => new { version.Id, version.ProjectFileId, version.VersionNumber, version.FileName, version.FileLength, version.Sha256, version.UploadedBy, version.UploadedAt, version.Comment, version.DownloadOnly };
     private static object MapFolder(ProjectFolder folder) => new { folder.Id, folder.RootProjectId, folder.ParentFolderId, folder.TargetProjectId, folder.FolderKey, folder.TemplateKey, folder.Name, Purpose = folder.Purpose.ToString(), folder.SortOrder, folder.IsSystem, folder.InheritPermissions };
     private static string ContentType(string fileName) => Path.GetExtension(fileName).ToLowerInvariant() switch { ".pdf" => "application/pdf", ".png" => "image/png", ".jpg" or ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".webp" => "image/webp", ".txt" or ".csv" or ".md" => "text/plain; charset=utf-8", ".mp4" => "video/mp4", _ => "application/octet-stream" };
     private static (string Actor, UserRole Role) CurrentUser(ClaimsPrincipal principal)

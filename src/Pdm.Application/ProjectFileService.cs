@@ -17,7 +17,11 @@ public sealed class ProjectFileService(
         var rootId = folders.First().RootProjectId;
         var result = await files.ListAsync(rootId, folderId, includeDeleted, cancellationToken);
         var visible = folders.Where(item => Has(item, FolderAccess.View)).Select(item => item.Id).ToHashSet();
-        return result.Where(item => visible.Contains(item.FolderId)).ToArray();
+        var presales = ProjectApplicationPresales.FolderIds(folders);
+        return result.Where(item => visible.Contains(item.FolderId)).Select(item =>
+            presales.Contains(item.FolderId) && item.CurrentVersion is { DownloadOnly: false } version
+                ? item with { CurrentVersion = version with { DownloadOnly = true } }
+                : item).ToArray();
     }
 
     public async Task<ProjectFolder> CreateFolderAsync(Guid projectId, Guid parentFolderId, string name, string actor, UserRole role, CancellationToken cancellationToken)
@@ -67,7 +71,8 @@ public sealed class ProjectFileService(
         RequireBusinessFolder(folders, folderId, FolderAccess.Upload);
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
         var root = string.IsNullOrWhiteSpace(paths?.ProjectFileRoot) ? settings.VaultRoot : paths.ProjectFileRoot;
-        return await storage.StartAsync(projectId, folderId, NormalizeName(fileName, "文件名"), totalLength, sha256, root, actor, cancellationToken);
+        var downloadOnly = ProjectApplicationPresales.FolderIds(folders).Contains(folderId);
+        return await storage.StartAsync(projectId, folderId, NormalizeName(fileName, "文件名"), totalLength, sha256, root, actor, cancellationToken, downloadOnly);
     }
 
     public async Task<ProjectFileUploadSession> WriteChunkAsync(Guid sessionId, int chunkIndex, Stream content, string actor, CancellationToken cancellationToken)
@@ -89,8 +94,9 @@ public sealed class ProjectFileService(
         }
 
         var upload = await storage.StageUploadAsync(sessionId, actor, cancellationToken);
-        await RequireUploadAccessAsync(upload.ProjectId, upload.FolderId, actor, role, cancellationToken);
-        var saved = await files.CommitUploadAsync(upload, actor, comment?.Trim(), cancellationToken);
+        var presales = await RequireUploadAccessAsync(upload.ProjectId, upload.FolderId, actor, role, cancellationToken);
+        if (upload.DownloadOnly && !presales) throw new PdmConflictException("售前资料目录已移动，请在正确目录重新上传。");
+        var saved = await files.CommitUploadAsync(upload with { DownloadOnly = presales }, actor, comment?.Trim(), cancellationToken);
         await RemoveCompletedSessionAsync(sessionId, actor);
         return saved;
     }
@@ -106,11 +112,12 @@ public sealed class ProjectFileService(
         await storage.CancelAsync(sessionId, actor, cancellationToken, discardStagedUpload: true);
     }
 
-    private async Task RequireUploadAccessAsync(Guid projectId, Guid folderId, string actor, UserRole role, CancellationToken ct)
+    private async Task<bool> RequireUploadAccessAsync(Guid projectId, Guid folderId, string actor, UserRole role, CancellationToken ct)
     {
         var folders = await VisibleFoldersAsync(projectId, actor, role, ct);
         await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, "project.file.upload", ct);
         RequireBusinessFolder(folders, folderId, FolderAccess.Upload);
+        return ProjectApplicationPresales.FolderIds(folders).Contains(folderId);
     }
 
     private async Task RemoveCompletedSessionAsync(Guid sessionId, string actor)
@@ -151,18 +158,22 @@ public sealed class ProjectFileService(
 
     public async Task<ProjectFileDownload> OpenDownloadAsync(Guid projectId, Guid fileId, Guid? versionId, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        var file = await RequireFileAsync(projectId, fileId, actor, role, FolderAccess.Download, cancellationToken);
+        var (file, folders) = await RequireFileAccessAsync(projectId, fileId, actor, role, FolderAccess.Download, cancellationToken);
         if (file.DeletedAt is not null) throw new PdmConflictException("回收站文件需恢复后才能下载。");
         var version = versionId is Guid id ? await files.FindVersionAsync(fileId, id, cancellationToken) : file.CurrentVersion;
         if (version is null) throw new PdmNotFoundException("文件版本不存在。");
+        if (!version.DownloadOnly && ProjectApplicationPresales.FolderIds(folders).Contains(file.FolderId))
+            version = version with { DownloadOnly = true };
         return await OpenContentAsync(file, version, actor, preview: false, cancellationToken);
     }
 
     public async Task<(ProjectFileDownload File, string ContentType)> OpenPreviewAsync(Guid projectId, Guid fileId, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        var file = await RequireFileAsync(projectId, fileId, actor, role, FolderAccess.View, cancellationToken);
+        var (file, folders) = await RequireFileAccessAsync(projectId, fileId, actor, role, FolderAccess.View, cancellationToken);
         if (file.DeletedAt is not null) throw new PdmConflictException("回收站文件需恢复后才能预览。");
         var version = file.CurrentVersion ?? throw new PdmNotFoundException("文件版本不存在。");
+        if (version.DownloadOnly || ProjectApplicationPresales.FolderIds(folders).Contains(file.FolderId))
+            throw new PdmRuleException("售前资料只提供原件下载。");
         var contentType = Path.GetExtension(version.FileName).ToLowerInvariant() switch
         {
             ".pdf" => "application/pdf",
@@ -232,13 +243,17 @@ public sealed class ProjectFileService(
         return saved;
     }
 
-    private async Task<ProjectFile> RequireFileAsync(Guid projectId, Guid fileId, string actor, UserRole role, FolderAccess access, CancellationToken cancellationToken)
+    private async Task<ProjectFile> RequireFileAsync(Guid projectId, Guid fileId, string actor, UserRole role, FolderAccess access, CancellationToken cancellationToken) =>
+        (await RequireFileAccessAsync(projectId, fileId, actor, role, access, cancellationToken)).File;
+
+    private async Task<(ProjectFile File, IReadOnlyList<ProjectFolder> Folders)> RequireFileAccessAsync(
+        Guid projectId, Guid fileId, string actor, UserRole role, FolderAccess access, CancellationToken cancellationToken)
     {
         var file = await files.FindAsync(fileId, cancellationToken) ?? throw new PdmNotFoundException("项目文件不存在。");
         var folders = await VisibleFoldersAsync(projectId, actor, role, cancellationToken);
         var folder = RequireFolder(folders, file.FolderId, access);
         if (file.RootProjectId != folder.RootProjectId) throw new PdmNotFoundException("项目文件不存在。");
-        return file;
+        return (file, folders);
     }
 
     private async Task<IReadOnlyList<ProjectFolder>> VisibleFoldersAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
@@ -265,7 +280,7 @@ public sealed class ProjectFileService(
 
     private static bool Has(ProjectFolder folder, FolderAccess access) => (folder.EffectiveAccess & access) == access;
 
-    private static string NormalizeName(string value, string field)
+    internal static string NormalizeName(string value, string field)
     {
         var name = value?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.Length > 255 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Contains('/') || name.Contains('\\'))

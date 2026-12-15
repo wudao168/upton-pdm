@@ -38,7 +38,7 @@ public sealed class U9ProcurementService(
         var plan = await plans.FindPlanAsync(projectId, cancellationToken);
         var assemblyStartDate = StageStartDate(plan, ProjectPlanStage.Assembly);
         var commissioningStartDate = StageStartDate(plan, ProjectPlanStage.Commissioning);
-        var latestRun = hasPurchased ? await procurement.GetLatestRunAsync(cancellationToken) : null;
+        var latestRun = hasPurchased ? await GetLatestRunAsync(cancellationToken) : null;
 
         var output = new List<ProjectProcurementTrackingItem>(published.Count);
         foreach (var line in published.Where(line => line.BomKind != "非标件").OrderBy(item => item.BomKind).ThenBy(item => item.Item.Sequence).ThenBy(item => item.Item.Id))
@@ -160,8 +160,11 @@ public sealed class U9ProcurementService(
         return settings with { QueryPath = ProcurementQueryPath(settings.QueryPath) };
     }
 
-    public Task<U9ProcurementSyncRun?> GetLatestRunAsync(CancellationToken cancellationToken) =>
-        procurement.GetLatestRunAsync(cancellationToken);
+    public async Task<U9ProcurementSyncRun?> GetLatestRunAsync(CancellationToken cancellationToken)
+    {
+        var run = await procurement.GetLatestRunAsync(cancellationToken);
+        return run?.LastError is null ? run : run with { LastError = FailureHint(run.LastError) };
+    }
 
     public async Task<U9ProcurementSyncSettings> UpdateSettingsAsync(
         bool autoSyncEnabled,
@@ -237,15 +240,17 @@ public sealed class U9ProcurementService(
         {
             var configuration = await RequireConfigurationAsync(cancellationToken);
             var settings = await procurement.GetSettingsAsync(cancellationToken);
-            var projectCodes = (await repository.ListProjectsAsync(cancellationToken))
+            // 同步只需要项目号及启用状态，避免在服务启动后触发全公司图档和引用统计。
+            var projectCodes = (await repository.ListProjectHeadersAsync(cancellationToken))
                 .Where(project => project.IsActive && !string.IsNullOrWhiteSpace(project.Code))
                 .Select(project => project.Code.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
+            if (projectCodes.Length == 0 && settings.CurrentSnapshotRunId.HasValue)
+                throw new PdmRuleException(NoProjects);
             var result = await QueryAsync(configuration, settings.QueryPath, projectCodes, cancellationToken);
             EnsureSuccessful(result);
             var refreshedAt = timeProvider.GetUtcNow();
-            await procurement.ReplaceSnapshotAsync(run.Id, result.Rows, refreshedAt, cancellationToken);
             run = run with
             {
                 Status = U9InventorySyncStatus.Succeeded,
@@ -254,35 +259,47 @@ public sealed class U9ProcurementService(
                 ProjectCount = projectCodes.Length,
                 CompletedAt = refreshedAt
             };
-            await procurement.SaveRunAsync(run, cancellationToken);
-            await repository.AppendAuditAsync(new AuditEntry(
-                Guid.NewGuid(), refreshedAt, actor, "u9.procurement.full-sync", nameof(U9ProcurementSyncRun), run.Id.ToString(),
-                $"U9C请购、采购状态全量只读刷新：源明细{run.SourceRowCount}，项目范围{run.ProjectCount}；完整成功后切换快照，未查询价格或财务字段，未执行U9C写入。"), cancellationToken);
-            return run;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            run = run with
-            {
-                Status = U9InventorySyncStatus.Failed,
-                LastError = "刷新被服务停止或超时中断；已保留上一份完整快照。",
-                CompletedAt = timeProvider.GetUtcNow()
-            };
-            await procurement.SaveRunAsync(run, CancellationToken.None);
-            throw;
+            await procurement.ReplaceSnapshotAsync(run.Id, result.Rows, refreshedAt, cancellationToken, run);
         }
         catch (Exception exception)
         {
-            run = run with
+            await procurement.SaveRunAsync(run with
             {
                 Status = U9InventorySyncStatus.Failed,
-                LastError = exception.Message,
+                LastError = exception switch
+                {
+                    OperationCanceledException => Interrupted,
+                    HttpRequestException => Unavailable,
+                    _ => FailureHint(exception.Message)
+                },
                 CompletedAt = timeProvider.GetUtcNow()
-            };
-            await procurement.SaveRunAsync(run, CancellationToken.None);
+            }, CancellationToken.None);
             throw;
         }
+        // 快照和成功状态已经提交。后续审计异常只报诊断，不能将该批次改为失败。
+        await repository.AppendAuditAsync(new AuditEntry(
+            Guid.NewGuid(), run.CompletedAt!.Value, actor, "u9.procurement.full-sync", nameof(U9ProcurementSyncRun), run.Id.ToString(),
+            $"U9C请购、采购状态全量只读刷新：源明细{run.SourceRowCount}，项目范围{run.ProjectCount}；完整成功后切换快照，未执行U9C写入。"), CancellationToken.None);
+        return run;
     }
+
+    private const string Interrupted = "采购刷新已中断或超时。请核对上次同步时间，稍后重新刷新。";
+    private const string Unavailable = "暂时无法连接 U9C 采购服务。请检查网络和服务状态后重新刷新。";
+    private const string NoProjects = "未读取到启用的项目号，已保留上次采购快照。请核对项目范围后重新刷新。";
+    private const string Authentication = "U9C 认证未通过。请联系管理员核对连接配置和账号状态。";
+    private const string InvalidData = "U9C 采购明细读取不完整，未切换快照。请核对接口返回后重新刷新。";
+    private const string SyncFailure = "采购同步未完成。请稍后刷新，若仍失败请联系管理员核对同步日志。";
+
+    // 兼容旧记录。接口返回、原始网络和数据库异常仅供服务端诊断。
+    private static string FailureHint(string detail) => detail switch
+    {
+        Interrupted or Unavailable or NoProjects or Authentication or InvalidData or SyncFailure => detail,
+        _ when detail.Contains("无法连接到已配置的U9C地址", StringComparison.Ordinal) => Unavailable,
+        _ when detail.Contains("请求超时", StringComparison.Ordinal) => Interrupted,
+        _ when detail.StartsWith("U9C认证", StringComparison.Ordinal) || detail.StartsWith("U9C连接尚未", StringComparison.Ordinal) => Authentication,
+        _ when detail.StartsWith("U9C采购", StringComparison.Ordinal) || detail.StartsWith("U9C出入库", StringComparison.Ordinal) => InvalidData,
+        _ => SyncFailure
+    };
 
     private async Task<IReadOnlyList<PublishedBomLine>> ListPublishedBomAsync(Guid projectId, IReadOnlyList<ReleasePackage> releases, CancellationToken cancellationToken)
     {

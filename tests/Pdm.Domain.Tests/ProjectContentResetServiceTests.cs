@@ -7,6 +7,14 @@ namespace Pdm.Domain.Tests;
 public sealed class ProjectContentResetServiceTests
 {
     [Fact]
+    public void ResetRequiresProjectWriteWhenGrantingPermissions()
+    {
+        var definition = RolePermissionCatalog.Permissions.Single(item => item.Code == PermissionCodes.ProjectContentReset);
+        Assert.Contains(ProjectCenterPermissions.Write, definition.Dependencies);
+        Assert.Contains(PermissionCodes.ProjectContentView, definition.Dependencies);
+    }
+
+    [Fact]
     public async Task AdministratorCanResetOnlyAfterServerReadinessAndExactProjectConfirmation()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);

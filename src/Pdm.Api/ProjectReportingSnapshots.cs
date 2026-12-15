@@ -57,7 +57,7 @@ public sealed class ProjectReportingSnapshots(IServiceScopeFactory scopes, TimeP
         if (immediate is not null && (immediate.GeneratedAt.HasValue || pending is null))
         {
             response.Headers["Server-Timing"] = FormattableString.Invariant($"report_auth;dur={authorizationMs:F1}, report_snapshot;desc=\"{(immediate.GeneratedAt.HasValue ? "hit" : "partial")}\"");
-            return authorized.ForReader(immediate, actor);
+            return immediate;
         }
         if (pending is null) return null;
 
@@ -73,7 +73,7 @@ public sealed class ProjectReportingSnapshots(IServiceScopeFactory scopes, TimeP
             throw new UnauthorizedAccessException("项目报表权限已变化，请刷新后查看。");
         response.Headers["Server-Timing"] = FormattableString.Invariant($"report_auth;dur={authorizationMs:F1}, report_generation_wait;dur={waitingMs:F1}");
         lock (gate) immediate = View(entry);
-        return immediate is null ? null : authorized.ForReader(immediate, actor);
+        return immediate;
     }
 
     private static ProjectReportingView? View(Entry entry)

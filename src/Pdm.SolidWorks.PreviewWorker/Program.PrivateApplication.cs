@@ -16,18 +16,6 @@ internal static partial class Program
     {
         private void StartPrivateApplication()
         {
-            if (dedicatedHost)
-                foreach (var existing in Process.GetProcessesByName("SLDWORKS"))
-                    using (existing)
-                    {
-                        if (existing.HasExited) continue;
-                        var started = existing.StartTime.ToUniversalTime().Ticks;
-                        Console.Error.WriteLine("专用转图电脑自动回收残留SolidWorks；进程=" + existing.Id + "；启动标识=" + started);
-                        existing.CloseMainWindow();
-                        if (!existing.WaitForExit(5000) && existing.StartTime.ToUniversalTime().Ticks == started)
-                        { existing.Kill(); existing.WaitForExit(5000); }
-                        if (!existing.HasExited) throw new InvalidOperationException("专用转图电脑的残留SolidWorks未能退出，请检查代理运行权限后重试。");
-                    }
             // Launch explicitly and bind only its PID. COM activation can return an existing user's instance.
             using var classKey = Registry.ClassesRoot.OpenSubKey(@"SldWorks.Application\CLSID");
             using var serverKey = Registry.ClassesRoot.OpenSubKey(@"CLSID\" + classKey?.GetValue(null) + @"\LocalServer32");

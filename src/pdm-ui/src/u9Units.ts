@@ -26,3 +26,7 @@ export function u9UnitName(code: string) {
 export function requiresWholeQuantity(unit?: string) {
   return ['001','002','003','007','008','010','011','EA','PCS','PC','个','件','只','台','双','片','支','组','套'].includes(unit?.trim().toUpperCase() ?? '')
 }
+
+export function isFractionalCount(quantity: number, unit?: string) {
+  return requiresWholeQuantity(unit) && Number.isFinite(quantity) && !Number.isInteger(quantity)
+}

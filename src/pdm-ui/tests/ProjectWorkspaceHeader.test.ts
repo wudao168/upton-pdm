@@ -1,4 +1,4 @@
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCenterAccess'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElMessageBox, ElOption, ElSelect } from 'element-plus'
@@ -568,12 +568,15 @@ describe('ProjectWorkspaceHeader', () => {
 describe('项目中心逐页授权', () => {
   it('装配现场账号只显示八个只读页签，授权变更后立即隐藏对应入口', async () => {
     const tabs = ['overview', 'project-plan', 'opl', 'validation-plan', 'documents', 'bom', 'release', 'procurement']
-    const permissions = computed(() => [projectCenterSchema, ...tabs.map(tab => `project.tab.${tab}.view`)])
+    const permissions = ref([projectCenterSchema, ...tabs.map(tab => `project.tab.${tab}.view`), 'release.view'])
     const wrapper = mount(ProjectWorkspaceHeader, {
       props: { project: rootProject, projects: [rootProject], activeTab: 'overview' },
       global: { provide: { [projectCenterAccessKey as symbol]: permissions } },
     })
     expect(wrapper.findAll('.pdm-project-tabs button').map(button => button.text())).toEqual(['概览', '计划', '质量', 'OPL', '图档', 'BOM', '发布', '备料'])
+    permissions.value = permissions.value.filter(permission => permission !== 'release.view')
+    await flushPromises()
+    expect(wrapper.findAll('.pdm-project-tabs button').map(button => button.text())).toEqual(['概览', '计划', '质量', 'OPL', '图档', 'BOM', '备料'])
     wrapper.unmount()
   })
 })

@@ -1,10 +1,27 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { computed, ref } from 'vue'
+import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCenterAccess'
 import { describe, expect, it, vi } from 'vitest'
 import ReleaseCenter from '../src/components/ReleaseCenter.vue'
 import * as api from '../src/api'
 import type { BomItem, CreateReleasePackageInput, DrawingReviewCandidate, ReleasePackageSummary } from '../src/types'
 
 describe('ReleaseCenter', () => {
+  it('电气专属任务即使兼具通用签批，也只引导到我的待办，不能在旧入口签批、转交或代批', () => {
+    const releasePackage: ReleasePackageSummary = {
+      id: 'electrical-review', number: 'ELE-001', state: '审批中', scope: 'ElectricalFormal', workflowVersion: 1,
+      selectedBomItemIds: [], createsManufacturingBaseline: false, locksDocuments: false,
+      standardBomSnapshot: [], nonStandardBomSnapshot: [], electricalBomSnapshot: [],
+      steps: [{ id:'approval-1',stage:'主管审批',assignee:'engineer',status:'current',detail:'待处理',
+        participants:{ members:['engineer'], requireAll:false, signatures:[],
+          electricalApproval:{submitter:'other',selfReviewRoleCodes:['engineer'],peerReview:true} } }],
+    }
+    const wrapper=mount(ReleaseCenter,{props:{releasePackage, username:'engineer', pending:false, progress:0, error:'', canManage:false, canDecide:true, canEmergencyDecide:true}})
+    expect(wrapper.text()).toContain('我的待办')
+    expect(wrapper.find('.pdm-decision-box').exists()).toBe(false)
+    expect(wrapper.findAll('button').map(b => b.text())).not.toContain('转交')
+    wrapper.unmount()
+  })
   it.each(['NonStandardLongLead', 'NonStandardWithDrawing'] as const)('新建%s按模型配置汇总空料号结构实例', async scope => {
     const base: BomItem = { id:'same-0',kind:'NonStandard',sequence:1,drawingNumber:'',name:'70006186.01.05-01',specification:'70006186.01.05-01',quantity:1,unit:'个',revision:'W1',complete:true,sourceDocumentId:'same-model',sourceConfiguration:'默认' }
     const repeated = Array.from({length:4},(_,index)=>({...base,id:`same-${index}`,sequence:index+1,sourceInstancePath:`root/instance-${index}`}))
@@ -240,6 +257,59 @@ describe('ReleaseCenter', () => {
     electricalBomSnapshot: scope === 'ElectricalSupplement' ? items : [],
   })
   const frozenProps = { username: 'reviewer', pending: false, progress: 0, error: '', canManage: true, canDecide: false }
+  it('C3 发布冻结电气BOM导出需本品类权限，机械权限不可替代', async () => {
+    const base = [projectCenterSchema, 'project.tab.bom.view', 'project.content.export',
+      'bom.mechanical.row.view', 'bom.mechanical.row.export', 'bom.electrical.row.view']
+    const permissions = ref(base)
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps,
+      releasePackage: frozenPackage([{ ...frozenItem('electrical'), kind: 'Electrical' }], 'ElectricalSupplement') },
+      global: { provide: { [projectCenterAccessKey as symbol]: computed(() => permissions.value) } } })
+    const exportVisible = () => wrapper.findAll('button').some(item => item.text() === '导出BOM')
+    try {
+      expect(exportVisible()).toBe(false)
+      permissions.value = [...base, 'bom.electrical.row.export']
+      await flushPromises()
+      expect(exportVisible()).toBe(true)
+      permissions.value = base
+      await flushPromises()
+      expect(exportVisible()).toBe(false)
+      await wrapper.setProps({ releasePackage: frozenPackage([frozenItem('mechanical')]) })
+      expect(exportVisible()).toBe(true)
+    } finally { wrapper.unmount() }
+  })
+  it('电气专属发布五项操作按单项显示，不加载未授权的通用发布功能或项目计划', async () => {
+    const permissions = [projectCenterSchema, 'project.content.view', 'project.content.write', 'project.tab.bom.view',
+      'project.tab.release.view', 'bom.electrical.row.view', 'bom.electrical.row.update', 'release.electrical.view']
+    const releasePackage = frozenPackage([{...frozenItem('e-1'), kind: 'Electrical'}], 'ElectricalSupplement')
+    const plan = vi.spyOn(api, 'readProjectPlan')
+    const comments = vi.spyOn(api, 'listReleaseItemComments')
+    const wrapper = mount(ReleaseCenter, { props: {
+      ...frozenProps, releasePackage, projectId: 'p', token: 'token', canManage: false, canManageAction: action => action === 'edit',
+    }, global: { provide: { [projectCenterAccessKey as symbol]: computed(() => permissions) } } })
+    const button = (name: string) => wrapper.findAll('button').find(item => item.text() === name)
+    try {
+      await flushPromises()
+      expect(button('编辑草稿')).toBeDefined()
+      expect(button('删除草稿')).toBeUndefined()
+      expect(button('提交审批')).toBeUndefined()
+      expect(plan).not.toHaveBeenCalled()
+      expect(comments).not.toHaveBeenCalled()
+      expect(wrapper.text()).not.toMatch(/物料批注|交付状态|重试U9C/)
+      await wrapper.setProps({ canManageAction: action => action === 'submit' })
+      await button('提交审批')!.trigger('click')
+      expect(wrapper.emitted('submit')).toEqual([[releasePackage.id]])
+      await wrapper.setProps({ canManageAction: action => action === 'delete' })
+      expect(button('删除草稿')).toBeDefined()
+      await wrapper.setProps({ releasePackage: { ...releasePackage, state: '审批中' }, canManageAction: action => action === 'withdraw' })
+      await button('撤回审批')!.trigger('click')
+      expect(wrapper.emitted('withdraw')).toEqual([[releasePackage.id]])
+      await wrapper.setProps({ releasePackage: null, allowedScopes: ['ElectricalLongLead', 'ElectricalFormal'],
+        preferredScope: 'ElectricalLongLead', canManageAction: action => action === 'create' })
+      expect(button('创建草稿')).toBeDefined()
+      expect((wrapper.get('[aria-label="发布类型"]').element as HTMLSelectElement).value).toBe('ElectricalLongLead')
+      expect(wrapper.text()).not.toContain('标准件 · 长交期BOM发布')
+    } finally { wrapper.unmount(); plan.mockRestore(); comments.mockRestore() }
+  })
   it('草稿各操作使用单独授权，撤销编辑后关闭编辑表单', async () => {
     const releasePackage = frozenPackage([frozenItem('draft-item')], 'StandardFormal')
     const wrapper = mount(ReleaseCenter, { props: {
@@ -1550,7 +1620,10 @@ describe('ReleaseCenter', () => {
     await wrapper.setProps({ drawingReviews: [review] })
     expect(wrapper.findAll('.release-change-tag')).toHaveLength(0)
     const updatedCandidates = candidates.map((candidate, index) => ({ ...candidate, bomKinds: [...candidate.bomKinds], hasUnreleasedDrawingChanges: [7, 9].includes(index), state: 'Ready' as const }))
-    await wrapper.setProps({ drawingReviewCandidates: updatedCandidates })
+    // 只有第二张图变更，仍只出现一行物料。
+    const firstSheet = { ...updatedCandidates[7]!, candidateId: 'other', drawingDocumentId: 'other', hasUnreleasedDrawingChanges: false }
+    await wrapper.setProps({ drawingReviewCandidates: [firstSheet, ...updatedCandidates] })
+    expect(wrapper.text()).toContain('2 张随发布包审核')
     expect(wrapper.findAll('.release-change-tag').map(tag => tag.text())).toEqual(['修改', '修改'])
     expect(wrapper.findAll('.release-detail-picker tbody tr').every(row => row.text().includes('随发布包审核'))).toBe(true)
     expect(wrapper.findAll('.release-detail-picker tbody tr').some(row => row.text().includes('图纸已批准'))).toBe(false)

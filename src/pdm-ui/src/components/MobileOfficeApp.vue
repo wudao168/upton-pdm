@@ -6,7 +6,7 @@ import PersonName from './PersonName.vue'
 import PlmCubeIcon from './PlmCubeIcon.vue'
 import SearchField from './SearchField.vue'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
-import { heartbeatSession, listMyApprovalTasks, listProjects, listUserNotifications, loginDingTalkOffice, logoutSession, markUserNotificationRead, readDingTalkOfficeBootstrap, readProjectPlan, readWorkHours, readPublishedMobileOfficeLayout } from '../api'
+import { heartbeatSession, inboxRefreshNotice, listMyApprovalTasks, listProjects, listUserNotifications, loginDingTalkOffice, logoutSession, markUserNotificationRead, readDingTalkOfficeBootstrap, readInboxList, readProjectPlan, readWorkHours, readPublishedMobileOfficeLayout } from '../api'
 import type { AuthSession } from '../api'
 import type { MyApprovalTask, ProjectPlan, ProjectSummary, UserNotification } from '../types'
 import { dingTalkOfficeAuthCode } from '../dingtalkOffice'
@@ -16,7 +16,7 @@ import { useDirectoryDisplayName, userDisplayNameKey } from '../userDisplay'
 import { getOrganizationDirectory, requestJson } from '../api'
 import type { OrganizationDirectory } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
-import { isTaskCenterNotification, oplResponseCategory, oplResponseIssueId } from '../taskNotifications'
+import { assignedTaskForNotification, isTaskCenterNotification, oplResponseCategory, oplResponseIssueId } from '../taskNotifications'
 import { chinaToday } from '../projectCalendar'
 import { defaultMobileOfficeLayout, mobileOfficeInitialPage, mobileOfficeNavigation, type MobileOfficePage } from '../mobileOfficeLayout'
 import MobileOfficeHome from './MobileOfficeHome.vue'
@@ -26,6 +26,7 @@ import '../styles/mobile-office-layout.css'
 
 const WorkHoursManager = defineAsyncComponent(() => import('./WorkHoursManager.vue'))
 const ProjectOplManager = defineAsyncComponent(() => import('./ProjectOplManager.vue'))
+const ElectricalApprovalTask = defineAsyncComponent(() => import('./ElectricalApprovalTask.vue'))
 const MobileApproval = defineAsyncComponent(() => import('./MobileApproval.vue'))
 type Page = MobileOfficePage
 type Guard = { canLeave: () => boolean; prefill?: (projectId: string) => void }
@@ -90,16 +91,29 @@ async function refresh() {
   if (!session.value || refreshing.value) return
   refreshing.value = true; error.value = ''
   const current = ++generation, currentToken = token.value
-  const results = await Promise.allSettled([canViewProjects.value ? listProjects(currentToken) : Promise.resolve([]), listMyApprovalTasks(currentToken), listUserNotifications(currentToken)])
+  const unavailable: string[] = []
+  const missing = (label: string) => unavailable.push(label)
+  const results = await Promise.allSettled([
+    canViewProjects.value ? listProjects(currentToken) : Promise.resolve([]),
+    listMyApprovalTasks(currentToken, tasks.value, missing),
+    readInboxList('业务待办', listUserNotifications(currentToken), notifications.value, missing),
+  ])
   if (current !== generation || disposed || currentToken !== token.value) return
   const [projectResult, taskResult, notificationResult] = results
-  const failures: string[] = []
+  const failures: string[] = unavailable.length ? [inboxRefreshNotice(unavailable)] : []
   if (projectResult.status === 'fulfilled') projects.value = projectResult.value.filter(project => project.canReadContent !== false)
   else failures.push(failure(projectResult.reason, '项目读取失败。'))
-  if (taskResult.status === 'fulfilled') tasks.value = taskResult.value
-  else failures.push(failure(taskResult.reason, '审批待办读取失败。'))
+  if (taskResult.status === 'fulfilled') {
+    tasks.value = taskResult.value
+    const current = selectedTask.value
+    if ((current?.electricalApproval || current?.assignedKind) && !tasks.value.some(task => (task.electricalApproval || task.assignedKind) && task.id === current.id)) {
+      selectedTask.value = undefined
+      notice.value = '该电气审批已处理或不再分配给你。'
+    }
+  }
+  else { tasks.value = []; failures.push(failure(taskResult.reason, '审批待办读取失败。')) }
   if (notificationResult.status === 'fulfilled') notifications.value = notificationResult.value
-  else failures.push(failure(notificationResult.reason, '业务待办读取失败。'))
+  else { notifications.value = []; failures.push(failure(notificationResult.reason, '业务待办读取失败。')) }
   error.value = [...new Set(failures)].join('；'); refreshing.value = false
   void refreshHours()
 }
@@ -180,9 +194,16 @@ async function openProject(id: string, section: 'overview' | 'opl' = 'overview')
   }
 }
 function openTask(task: MyApprovalTask) { if (canLeave()) { selectedTask.value = task; page.value = 'tasks'; error.value = '' } }
+async function approvalInvalid() {
+  selectedTask.value = undefined
+  notice.value = '该电气审批已处理或不再分配给你，请查看最新待办。'
+  await refresh()
+}
 async function approvalDone() { selectedTask.value = undefined; notice.value = '审批操作已保存，待办已刷新。'; await refresh() }
 async function openNotification(notification: UserNotification) {
   if (!canLeave()) return
+  const assigned = assignedTaskForNotification(notification, tasks.value)
+  if (assigned) return openTask(assigned)
   try {
     const oplIssueId = oplResponseIssueId(notification)
     if (oplIssueId && notification.projectId) {
@@ -270,7 +291,9 @@ onBeforeUnmount(() => { disposed = true; generation++; projectGeneration++; docu
       <template v-else>
         <MobileOfficeHome v-if="page === 'home'" :layout="layout" :display-name="session.displayName" :today="chinaToday()" :tasks="tasks" :projects="projects" :unread="unread" :today-hours="todayHours" :today-hours-error="todayHoursError" :refreshing="refreshing" :can-view-projects="canViewProjects" @navigate="navigate" @open-task="id => { const task = tasks.find(item => item.id === id); if (task) openTask(task) }" @open-project="openProject" />
         <section v-if="page === 'tasks'" aria-label="我的待办">
-          <MobileApproval v-if="selectedTask" ref="approval" :key="selectedTask.id" :task="selectedTask" :token="token" :username="session.username" :permissions="permissions" @done="approvalDone" @back="navigate('tasks')" />
+          <ElectricalApprovalTask v-if="selectedTask?.electricalApproval || selectedTask?.assignedKind" ref="approval" :key="selectedTask.id" :task="selectedTask" :token="token"
+            @done="approvalDone" @invalid="approvalInvalid" @back="navigate('tasks')" />
+          <MobileApproval v-else-if="selectedTask" ref="approval" :key="selectedTask.id" :task="selectedTask" :token="token" :username="session.username" :permissions="permissions" @done="approvalDone" @back="navigate('tasks')" />
           <template v-else><div class="mobile-tabs"><button :aria-pressed="taskFilter === 'pending'" @click="taskFilter = 'pending'">待处理</button><button :aria-pressed="taskFilter === 'read'" @click="taskFilter = 'read'">已读事项</button></div>
             <template v-if="taskFilter === 'pending'"><h2>待审批（{{ tasks.length }}）</h2><button v-for="task in tasks" :key="task.id" class="mobile-record mobile-record-button" @click="openTask(task)"><strong>{{ task.projectCode }} · {{ task.projectName }}</strong><span>{{ task.releasePackageNumber || '验证 / 验收计划' }} · {{ task.stepName || task.stage }}</span><small>{{ task.createdAt.slice(0, 10) }}</small></button></template>
             <h2>{{ taskFilter === 'read' ? '已读' : '业务' }}事项（{{ visibleNotifications.length }}）</h2>

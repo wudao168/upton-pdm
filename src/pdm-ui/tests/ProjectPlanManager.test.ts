@@ -78,6 +78,65 @@ beforeEach(() => {
 afterEach(() => { wrappers.splice(0).forEach(item => item.unmount()); document.body.innerHTML = ''; vi.restoreAllMocks() })
 
 describe('项目计划审批和配置', () => {
+  function authorized(project: ProjectSummary, ...actions: string[]) {
+    return { ...project, permissionSchemaVersion: 2, effectiveProjectPermissions: [
+      'project.view', 'project.plan.edit', 'project.content.write', 'project.tab.project-plan.view', 'project.plan.view',
+      ...actions.map(action => 'project.plan.' + action),
+    ] }
+  }
+  it('计划总权限不代替创建、更新、提交和删除，重新生成已有草稿须同时具备创建和更新权限', async () => {
+    const wrapper = render(authorized(child, 'create'))
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('重新生成')
+    expect(wrapper.text()).not.toContain('批量调整')
+    expect(wrapper.text()).not.toContain('提交审批')
+    await wrapper.setProps({ project: authorized(child, 'update', 'submit') })
+    expect(wrapper.text()).toContain('提交审批')
+    expect(wrapper.text()).toContain('批量调整')
+    expect(wrapper.text()).not.toContain('重新生成')
+    expect(deleteMenuItem(wrapper).attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ project: authorized(child, 'update', 'create') })
+    expect(wrapper.text()).toContain('重新生成')
+    expect(wrapper.text()).not.toContain('提交审批')
+    await wrapper.setProps({ project: authorized(child, 'delete') })
+    expect(deleteMenuItem(wrapper).attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('批量调整')
+  })
+  it('进度、阶段和变更分别授权，撤销进度后任务弹窗同步只读', async () => {
+    api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), approvalStatus: 'Approved' })
+    const wrapper = render(authorized(child, 'stage'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂停/取消/终止')
+    expect(wrapper.text()).not.toContain('变更计划')
+    expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(false)
+    await wrapper.setProps({ project: authorized(child, 'progress') })
+    expect(wrapper.text()).not.toContain('暂停/取消/终止')
+    expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(true)
+    await wrapper.get('.pdm-gantt-info-row.is-task').trigger('click')
+    await flushPromises()
+    expect(wrapper.getComponent(ElSlider).props('disabled')).toBe(false)
+    await wrapper.setProps({ project: authorized(child, 'change') })
+    expect(wrapper.text()).toContain('变更计划')
+    expect(wrapper.getComponent(ElSlider).props('disabled')).toBe(true)
+    expect(api.updateProjectPlanTaskProgress).not.toHaveBeenCalled()
+  })
+  it('复制计划校验主项目、来源和每个目标的复用权限，新增目标另核创建权限', async () => {
+    const wrapper = render(authorized(root, 'reuse'))
+    await wrapper.setProps({ projects: [root, authorized(child, 'reuse'), authorized(target, 'reuse'), authorized(approvedTarget)] })
+    await flushPromises()
+    await clickText('复制计划')
+    const confirm = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === '确认复制')!
+    expect(confirm().disabled).toBe(true)
+    await wrapper.setProps({ projects: [root, authorized(child, 'reuse'), authorized(target, 'reuse', 'create'), authorized(approvedTarget)] })
+    await flushPromises()
+    const selectAll = document.querySelector<HTMLInputElement>('.pdm-plan-targets__header input')!
+    selectAll.click()
+    await flushPromises()
+    expect(confirm().disabled).toBe(false)
+    await wrapper.setProps({ projects: [root, authorized(child), authorized(target, 'reuse', 'create'), authorized(approvedTarget)] })
+    expect(confirm().disabled).toBe(true)
+    expect(api.reuseProjectPlan).not.toHaveBeenCalled()
+  })
   it('工具栏的阶段和责任人组合筛选保留阶段行，支持待分配且不改变原计划', async () => {
     const task = structuredClone(draft.tasks[0]!)
     const source = { ...structuredClone(draft), tasks: [
@@ -554,12 +613,22 @@ describe('项目计划审批和配置', () => {
       { projectId: 'target', projectCode: 'P1-2', projectName: '设备二', hasPlan: true, plan: independent },
       { projectId: 'approved', projectCode: 'P1-3', projectName: '设备三', hasPlan: true, plan: { ...structuredClone(draft), projectId: 'approved', approvalStatus: 'Approved' } },
     ] })
-    render(root)
+    const wrapper = render(root)
     await flushPromises()
     await clickText('编辑主计划')
     await clickText('删除计划')
     expect(document.body.textContent).toContain('同时删除 1 份跟随主计划的未批准子计划')
     expect(document.body.textContent).toContain('同时删除 1 份独立的未批准子计划')
+    const confirm = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === '确认删除计划')!
+    await wrapper.setProps({ projects: [root, authorized(child), authorized(target, 'delete'), approvedTarget] })
+    expect(document.body.textContent).toContain('部分跟随子计划没有删除授权')
+    expect(confirm().disabled).toBe(true)
+    expect(api.deleteProjectPlan).not.toHaveBeenCalled()
+    await wrapper.setProps({ projects: [root, authorized(child, 'delete'), authorized(target), approvedTarget] })
+    expect(document.body.textContent).toContain('部分独立子计划没有删除授权')
+    expect(confirm().disabled).toBe(false)
+    expect(document.querySelector<HTMLInputElement>('.el-dialog input[type=checkbox]')!.disabled).toBe(true)
+    await wrapper.setProps({ projects: [root, authorized(child, 'delete'), authorized(target, 'delete'), approvedTarget] })
     document.querySelector<HTMLInputElement>('.el-dialog input[type=checkbox]')!.click()
     api.readProjectPlan.mockImplementation((projectId: string) => Promise.resolve(projectId === 'child' ? structuredClone(follower) : null))
     await clickText('确认删除计划')

@@ -117,12 +117,14 @@ public sealed class PdfReleaseStampTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RequirementsStartingLeftOfLogoMoveTogetherOnlyWhenSpaceIsClear(bool crowded)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RequirementsStartingLeftOfLogoMoveTogetherOnlyWhenSpaceIsClear(bool crowded, bool split)
     {
         var code = $"UPLM-DRAWING|OLD-MODEL|A|{Guid.NewGuid():N}";
-        var (service, source, project, package, path) = Fixture(true, 1, legacyCode: code, frozenCode: code, offsetRequirements: true, crowdedRequirements: crowded);
+        var (service, source, project, package, path) = Fixture(true, 1, legacyCode: code, frozenCode: code, offsetRequirements: true, crowdedRequirements: crowded, split: split);
         var before = await File.ReadAllBytesAsync(path);
         if (crowded)
         {
@@ -135,8 +137,8 @@ public sealed class PdfReleaseStampTests : IDisposable
         lock (PdfReleasePageEditor.Gate)
         {
             var texts = PdfReleasePageEditor.Texts(File.ReadAllBytes(path));
-            var original = PdfReleasePageEditor.Texts(before).Where(t => t.Value.Trim().StartsWith("技术要求") || t.Value.StartsWith("1.") || t.Value.StartsWith("2.") || t.Value.StartsWith("3.")).ToArray();
-            Assert.Equal(4, original.Length);
+            var original = PdfReleasePageEditor.Texts(before).Where(t => t.Value.Trim().StartsWith("技术要求") || t.Value.StartsWith("1.") || t.Value.StartsWith("2.") || t.Value.StartsWith("3.") || t.Value.StartsWith("所有尺寸")).ToArray();
+            Assert.Equal(split ? 5 : 4, original.Length);
             foreach (var text in original)
             {
                 var moved = Assert.Single(texts, t => t.Value == text.Value);
@@ -349,7 +351,7 @@ public sealed class PdfReleaseStampTests : IDisposable
     }
 
     private (PdfReleaseStampProcessor Service, ReleasePreviewSource Source, Project Project, ReleasePackage Package, string Path)
-        Fixture(bool legacy, int pages, bool logo = true, bool cadOnly = false, string? legacyCode = null, string? frozenCode = null, bool legacyNote = true, bool offsetRequirements = false, bool crowdedRequirements = false, bool titleBlock = false, bool alreadyReleased = false, IReadOnlyDictionary<string, string>? drawingLabels = null)
+        Fixture(bool legacy, int pages, bool logo = true, bool cadOnly = false, string? legacyCode = null, string? frozenCode = null, bool legacyNote = true, bool offsetRequirements = false, bool crowdedRequirements = false, bool titleBlock = false, bool alreadyReleased = false, IReadOnlyDictionary<string, string>? drawingLabels = null, bool split = false)
     {
         Directory.CreateDirectory(root);
         var drawingId = Guid.NewGuid(); var modelId = Guid.NewGuid(); var sourceId = Guid.NewGuid();
@@ -395,7 +397,14 @@ public sealed class PdfReleaseStampTests : IDisposable
                 }
                 foreach (var (text, y) in new[] { ("技术要求：", 212d), ("1.去毛刺、锐角倒钝；", 197d),
                     ("2.表面不允许有划痕、擦伤等缺陷；", 182d), ("3.所有尺寸除有特殊说明外，均为最终尺寸；", 167d) })
-                    graphics.DrawString(text, font, XBrushes.Black, offsetRequirements ? 873 : 966, h - y);
+                {
+                    if (split && text.StartsWith("3."))
+                    {
+                        graphics.DrawString("3.", font, XBrushes.Black, 873, h - y);
+                        graphics.DrawString(text[2..], font, XBrushes.Black, 882, h - y);
+                    }
+                    else graphics.DrawString(text, font, XBrushes.Black, offsetRequirements ? 873 : 966, h - y);
+                }
                 if (crowdedRequirements) graphics.DrawString("保留的尺寸说明", font, XBrushes.Black, 873, h - 265);
                 if (titleBlock)
                 {

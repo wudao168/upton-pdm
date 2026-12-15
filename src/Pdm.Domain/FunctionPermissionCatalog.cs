@@ -14,6 +14,8 @@ public static class FunctionPermissionCatalog
 {
     public const string SchemaMarker = "system.permission-profile.v2";
     public static bool RequiresExplicitGrant(string code) => code is PermissionCodes.MaterialRelationActivity
+        or PermissionCodes.MaterialCodeApprove or PermissionCodes.ReleaseNodeApprove
+        or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign
         or PermissionCodes.ProductionFlowControl or PermissionCodes.ProductionStatusView or PermissionCodes.BomEntryOptionsManage
         or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or AuthorizationActions.ProjectReporting
         or PermissionCodes.ProjectBudgetExecutionEdit
@@ -30,6 +32,9 @@ public static class FunctionPermissionCatalog
         or AuthorizationActions.ProjectDingTalkBindingManage
         || ProjectFileFormPermissions.RequiresExplicitGrant(code)
         || ProductionCenterPermissions.NewCodes.Contains(code)
+        || WorkshopPermissions.Codes.Contains(code)
+        || ElectricalReleasePermissions.Codes.Contains(code)
+        || ElectricalApprovalPermissions.Codes.Contains(code)
         || ProductionMobilePermissions.RequiresExplicitGrant(code)
         || QualityReviewPermissions.RequiresExplicitGrant(code)
         || code.StartsWith("spare-parts.", StringComparison.Ordinal)
@@ -79,8 +84,8 @@ public static class FunctionPermissionCatalog
                 { Scope = "project", Action = "view", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("budget")] },
             new(PermissionCodes.ProjectExpenseSubmit, "发起费用申请", "费用申请", "预览、保存、提交及撤回本人申请。", Sensitive: true)
                 { Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectExpenseView, ProjectCenterPermissions.Write] },
-            new(PermissionCodes.ProjectExpenseApprove, "审批费用申请", "费用申请", "处理已分配给本人的当前审批节点。", Sensitive: true)
-                { Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectExpenseView, PermissionCodes.ApprovalDecide, ProjectCenterPermissions.Write] },
+            new(PermissionCodes.ProjectExpenseApprove, "审批费用申请", "费用申请", "仅在本人可签的当前节点查看该单金额并审批。其他单据和审批后的金额仍按实际费用查看权限显示。", Sensitive: true)
+                { Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectExpenseView] },
             new(PermissionCodes.ProjectBonusView, "查看项目奖金", "项目奖金", "查看本人分配及所参与的评分、审批和发放事项。", Sensitive: true)
                 { Scope = "project", Action = "view", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("budget")] },
             new(PermissionCodes.ProjectBonusManage, "维护项目奖金分配", "项目奖金", "查看完整分配、发起、撤回及提交项目奖金。", Sensitive: true)
@@ -201,27 +206,48 @@ public static class FunctionPermissionCatalog
             Scope = "project", Action = "view", ProjectAuthorization = "role",
             Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView]
         });
-        // 给通用审批权限声明联合审核入口，不改变其他业务审批原有的权限依赖。
-        foreach (var entry in new[] { (PermissionCodes.ApprovalDecide, "drawing-review"), (PermissionCodes.ApprovalEmergencySubstitute, "drawing-review/emergency") })
+        result.Add(new(PermissionCodes.MaterialCodeApprove, "审批料号申请", "料品管理",
+            "在获授权项目中，批准或退回当前分配给本人的料号申请。", Sensitive: true)
         {
-            var index = result.FindIndex(p => p.Code == entry.Item1);
-            result[index] = result[index] with { Routes = result[index].Routes.Append(Route("POST", "/release-packages/{releasePackageId}/" + entry.Item2)).ToArray() };
-        }
+            Scope = "project", Action = "edit", ProjectAuthorization = "role",
+            Dependencies = [PermissionCodes.ProjectContentView, PermissionCodes.MaterialView]
+        });
+        result.Add(new(PermissionCodes.ReleaseNodeApprove, "审批发布节点及确认图纸", "审批发布",
+            "处理当前分配给本人的发布审批节点。逐图确认和登记问题还须能查看该项目图档页签。", Sensitive: true)
+        {
+            Scope = "project", Action = "edit", ProjectAuthorization = "role",
+            Dependencies = ["release.view", ProjectCenterPermissions.Tab("release"), ProjectCenterPermissions.Write],
+            Routes = [
+                Route("POST", "/release-packages/{releasePackageId}/drawing-review"),
+                Route("POST", "/release-packages/{releasePackageId}/drawing-review/node"),
+                Route("POST", "/approval-tasks/{taskId}/decision"),
+                Route("POST", "/approval-tasks/{taskId}/transfer"),
+                Route("GET", "/approval-tasks/{taskId}/transfer-candidates")
+            ]
+        });
         var releaseViewIndex = result.FindIndex(p=>p.Code=="release.view");
         result[releaseViewIndex] = result[releaseViewIndex] with { Routes=result[releaseViewIndex].Routes.Append(Route("GET","/projects/{projectId}/release-drawing-reviews")).ToArray() };
-        foreach (var entry in new[] { (PermissionCodes.ApprovalDecide, "drawing-review/node"), (PermissionCodes.ApprovalEmergencySubstitute, "drawing-review/node/emergency") })
+        var emergencyIndex = result.FindIndex(p => p.Code == PermissionCodes.ApprovalEmergencySubstitute);
+        result[emergencyIndex] = result[emergencyIndex] with
         {
-            var index = result.FindIndex(p=>p.Code==entry.Item1);
-            result[index] = result[index] with { Routes=result[index].Routes.Append(Route("POST","/release-packages/{releasePackageId}/"+entry.Item2)).ToArray() };
-        }
+            Routes = [
+                .. result[emergencyIndex].Routes,
+                Route("POST", "/release-packages/{releasePackageId}/drawing-review/emergency"),
+                Route("POST", "/release-packages/{releasePackageId}/drawing-review/node/emergency")
+            ]
+        };
         result.AddRange(ProjectFileFormPermissions.Definitions());
         result.AddRange(SparePartPermissions.Definitions());
         result.AddRange(PurchaseAnalysisPermissions.Definitions());
         result.AddRange(AiPermissions.Definitions());
         result.AddRange(ProductionCenterPermissions.Definitions());
+        result.AddRange(WorkshopPermissions.Definitions());
+        result.AddRange(ElectricalReleasePermissions.Definitions());
+        result.AddRange(ElectricalApprovalPermissions.Definitions());
         result.AddRange(ProductionMobilePermissions.Definitions());
         result.Add(DesignToolsPermissions.Definition);
         result.AddRange(QualityReviewPermissions.Definitions());
+        result.AddRange(ProcessInspectionPermissions.Definitions());
         result.Add(new(SchemaMarker, "权限配置格式", "系统内部") { Hidden = true });
         var bundles = result.Where(item => item.LegacyPermission is not null && item.LegacyPermission != PermissionCodes.ProjectContentView).Select(item => item.LegacyPermission!).ToHashSet();
         var keys = result.Select(item => item.Code).ToHashSet(StringComparer.Ordinal);
@@ -231,12 +257,18 @@ public static class FunctionPermissionCatalog
 
     private static PermissionDefinition Describe(PermissionDefinition item)
     {
+        // 立项申请先于项目存在，按当前公司授权。项目清单仍是入口前置，立项预算单独授权。
+        if (item.Code is PermissionCodes.ProjectApplicationSubmit or PermissionCodes.ProjectApplicationApprove)
+            return item with { Dependencies = [PermissionCodes.ProjectView], Action = Action(item.Code, item.Name) };
         var project = !PermissionCodes.IsProjectApplicationBudget(item.Code) &&
             (item.Code.StartsWith("validation-plan.") || item.Code.StartsWith("project.") || item.Code.StartsWith("quality.") || item.Code.StartsWith("document.") || item.Code.StartsWith("bom.") || item.Code.StartsWith("drawing-review.") || item.Code.StartsWith("release.") || item.Code.StartsWith("approval.") || item.Code.StartsWith("production.drawing."));
         var dependencies = new List<string>();
         if (item.Code == PermissionCodes.ProjectApplicationBudgetEdit) dependencies.Add(PermissionCodes.ProjectApplicationBudgetView);
         if (project && item.Code != PermissionCodes.ProjectView) dependencies.Add(PermissionCodes.ProjectView);
         if (project && item.Code != PermissionCodes.ProjectContentView && (item.Module is "项目内容" or "质量资料" or "图纸审核" or "审批发布" || item.Code == PermissionCodes.ProjectBudgetView)) dependencies.Add(PermissionCodes.ProjectContentView);
+        if (item.Code is PermissionCodes.ProjectContentReset or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign)
+            dependencies.Add(ProjectCenterPermissions.Write);
+        if (item.Code == PermissionCodes.ProjectCustomPositionAssign) dependencies.Add(ProjectCenterPermissions.Tab("information"));
         if (item.Code.StartsWith("project.budget.") && item.Code != PermissionCodes.ProjectBudgetView) dependencies.Add(PermissionCodes.ProjectBudgetView);
         if (item.Code is PermissionCodes.ProjectBudgetExecutionEdit or PermissionCodes.ProjectMaterialBudgetAmountEdit
             or PermissionCodes.ProjectMaterialActualAmountEdit or PermissionCodes.ProjectLaborBudgetAmountEdit

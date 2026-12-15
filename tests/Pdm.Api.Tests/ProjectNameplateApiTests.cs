@@ -27,6 +27,13 @@ public sealed class ProjectNameplateApiTests(PdmApiFactory factory) : IClassFixt
         await repository.SetRolePermissionsAsync("HardwareEngineer", [PermissionCodes.ProjectContentView, PermissionCodes.ProjectNameplateEdit], default);
         await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", PermissionCodes.ProjectNameplateEdit, "project.nameplate.execution.edit", ProjectCenterPermissions.Write, ProjectCenterPermissions.Tab("information"));
         await ApiTestAuthorization.GrantRoleAsync(repository, "HardwareEngineer", PermissionCodes.ProjectNameplateEdit, "project.nameplate.hardware.edit", ProjectCenterPermissions.Write, ProjectCenterPermissions.Tab("information"));
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(t => t.RoleCode == "HardwareEngineer"
+                ? t with { Grants = t.Grants.Select(g => g.Permission == "project.nameplate.hardware.edit"
+                    ? g with { Scopes = ["current-hardware"] } : g).ToArray() } : t).ToArray()
+        }, settings.Revision, default);
         await repository.SetProjectPhaseOwnersAsync(project.Id, new Dictionary<string, string> { ["ElectricalHardware"] = "nameplate-hardware" }, "admin", default);
         var url = $"/api/projects/{project.Id}/nameplate";
         Authorize(client, "engineer", "Engineer");
@@ -35,6 +42,14 @@ public sealed class ProjectNameplateApiTests(PdmApiFactory factory) : IClassFixt
         Assert.True(executionSaved.IsSuccessStatusCode, await executionSaved.Content.ReadAsStringAsync());
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(url + "/confirm", new ConfirmProjectNameplateCommand(1))).StatusCode);
         Authorize(client, "nameplate-hardware", "Engineer");
+        var sibling = await repository.CreateSubprojectAsync(new(project.Id, "另行分工", null, 1), default);
+        var siblingUrl = $"/api/projects/{sibling.Id}/nameplate";
+        var siblingView = (await client.GetFromJsonAsync<ProjectNameplateView>(siblingUrl))!;
+        Assert.False(siblingView.CanEditHardware);
+        Assert.False(siblingView.CanConfirm);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(siblingUrl,
+            new SaveProjectNameplateCommand(true, "380V 50Hz / 5A", "", "", "", null, 0))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(siblingUrl + "/confirm", new ConfirmProjectNameplateCommand(0))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(url, command with { Weight = "1 kg", ExpectedRowVersion = 1 })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(url, command with { PowerSupply = "380V 50Hz / 5A", ExpectedRowVersion = 1 })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(url + "/confirm", new ConfirmProjectNameplateCommand(1))).StatusCode);
@@ -43,6 +58,14 @@ public sealed class ProjectNameplateApiTests(PdmApiFactory factory) : IClassFixt
         using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var id = payload.RootElement.GetProperty("nameplate").GetProperty("releasePackageId").GetGuid();
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(url + "/confirm", new ConfirmProjectNameplateCommand(2))).StatusCode);
+        settings = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(t => t.RoleCode == "HardwareEngineer"
+                ? t with { Grants = t.Grants.Where(g => g.Permission != "project.nameplate.hardware.edit").ToArray() } : t).ToArray()
+        }, settings.Revision, default);
+        Assert.True(await AuthorizationPolicy.CanAsync(repository, project.Id, "nameplate-hardware", PermissionCodes.ProjectNameplateEdit, default));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(url + "/confirm", new ConfirmProjectNameplateCommand(2))).StatusCode);
         var package = Assert.Single(await repository.ListReleasePackagesAsync(project.Id, default));
         Assert.Equal(id, package.Id);
         Assert.False(package.LocksDocuments);

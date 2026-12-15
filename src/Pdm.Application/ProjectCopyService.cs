@@ -181,9 +181,20 @@ public sealed class ProjectCopyService(
         var (preview, source, target, sourceBom) = await PrepareAsync(sourceProjectId, targetProjectId, options, actor, role, cancellationToken);
         if (!preview.CanExecute) throw new PdmConflictException(string.Join("；", preview.BlockingReasons));
         if (options.CopyModels || options.CopyDrawings) await RequirePermissionAsync(actor, role, PermissionCodes.DocumentEdit, cancellationToken);
-        if (options.CopyBom) await ProjectPermissionPolicy.RequireAsync(repository, targetProjectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
         if (options.CopyValidationItems) await ProjectPermissionPolicy.RequireAsync(repository, targetProjectId, actor, role, PermissionCodes.ValidationPlanEdit, cancellationToken);
         var designQuantities = ResolveDesignQuantities(preview, options);
+        if (options.CopyBom)
+        {
+            var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, targetProjectId, actor, cancellationToken);
+            if (access is null || !access.Allows(PermissionCodes.BomEdit))
+                throw new UnauthorizedAccessException("当前账号没有目标项目的BOM复制权限。");
+            var copiedKinds = sourceBom.Where(item => !designQuantities.TryGetValue(item.Id, out var quantity) || quantity != 0)
+                .Select(item => item.Kind).ToHashSet();
+            if (copiedKinds.Contains(BomKind.Electrical) && !access.Allows("bom.electrical.row.create"))
+                throw new UnauthorizedAccessException("复制电气件BOM需要目标项目的电气件明细新增权限。");
+            if (copiedKinds.Any(kind => kind != BomKind.Electrical) && !access.Allows("bom.mechanical.row.create"))
+                throw new UnauthorizedAccessException("复制机械BOM需要目标项目的标准件／非标件明细新增权限。");
+        }
 
         var sourceFolders = await repository.ListProjectFoldersAsync(source.Id, actor, role, cancellationToken);
         var targetFolders = (await repository.ListProjectFoldersAsync(target.Id, actor, role, cancellationToken)).ToList();
@@ -422,6 +433,7 @@ public sealed class ProjectCopyService(
         var sourceRootId = source.RootProjectId ?? source.Id;
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
         var copied = new List<ProjectFile>();
+        var presales = ProjectApplicationPresales.FolderIds(sourceFolders);
         foreach (var sourceFolder in eligible.Where(folder => selected.Contains(folder.Id)).OrderBy(folder => FolderDepth(folder, sourceFolders)))
         {
             var targetFolder = await EnsureTargetFolderAsync(sourceFolder, sourceFolders, targetFolders, target, cancellationToken);
@@ -429,8 +441,9 @@ public sealed class ProjectCopyService(
                 throw new UnauthorizedAccessException($"当前用户没有目标目录上传权限：{targetFolder.Name}。");
             foreach (var sourceFile in await projectFiles.ListAsync(sourceRootId, sourceFolder.Id, false, cancellationToken))
             {
-                if (sourceFile.CurrentVersion is null) continue;
-                var upload = await projectFileStorage.CopyVersionAsync(sourceFile.CurrentVersion, target.RootProjectId ?? target.Id,
+                if (sourceFile.CurrentVersion is not { } version) continue;
+                if (!version.DownloadOnly && presales.Contains(sourceFolder.Id)) version = version with { DownloadOnly = true };
+                var upload = await projectFileStorage.CopyVersionAsync(version, target.RootProjectId ?? target.Id,
                     targetFolder.Id, settings.VaultRoot, actor, cancellationToken);
                 try
                 {

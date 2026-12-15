@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { readSparePartFile, requestJson } from '../api'
+import { vQuantity } from '../quantityInput'
 import SearchField from './SearchField.vue'
 
 const PdfDrawingViewer = defineAsyncComponent(() => import('./PdfDrawingViewer.vue'))
@@ -14,6 +15,7 @@ interface Part {
   quantityPerSet?: number | null
 }
 interface Row {
+  canFillMaterialCode?: boolean
   part: Part; project: Project; root: Project; cost?: number; price?: number | null; priceSource: string; costStatus: string
   currency: string; purchasedAt?: string; synchronizedAt?: string; rawCost?: number; purchaseDocument?: string; categoryName: string
 }
@@ -468,7 +470,10 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
         <form v-if="pageData?.canMaintain" class="spare-parts__form spare-parts__section" @submit.prevent="saveDetails">
           <h3>维护备件</h3>
           <div class="spare-parts__fields">
-            <label v-if="!focused.part.materialCode && !focused.part.sourceKind">补充料号<input v-model.trim="detail.materialCode" maxlength="160"></label>
+            <template v-if="!focused.part.materialCode && !focused.part.sourceKind">
+              <label v-if="focused.canFillMaterialCode">补充料号<input v-model.trim="detail.materialCode" maxlength="160"></label>
+              <span v-else>暂不能补充料号，请联系定价人员核对定价状态。</span>
+            </template>
             <label>分类<select v-model="detail.category" required>
               <option v-for="item in categories.filter(item => item.isActive || item.id === focused?.part.category)" :key="item.id" :value="item.id">{{ categoryLabel(item) }}</option>
             </select></label>

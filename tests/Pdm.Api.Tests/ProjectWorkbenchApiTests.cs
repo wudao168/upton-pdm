@@ -126,35 +126,25 @@ public sealed class ProjectWorkbenchApiTests(PdmApiFactory factory) : IClassFixt
     }
 
     [Fact]
-    public async Task RiskLifecycleValidatesInputPersistsAndClosesWithAudit()
+    public async Task RiskWriteRoutesAreRemovedAndHistoricalRiskRemainsReadable()
     {
         using var scope = factory.Services.CreateScope();
         var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
         var directory = await repository.GetOrganizationDirectoryAsync(default);
         var companyId = directory.Organizations[0].Id;
-        var unit = await repository.SaveOrganizationUnitAsync(new(null, companyId, null, "WBTEST", "工作台测试部门", OrganizationUnitKind.Department, true, 0), default);
-        await repository.CreateUserAsync(new(Guid.NewGuid(), "workbench-owner", "风险负责人", "unused", UserRole.Engineer, true, CompanyId: companyId), default);
-        await repository.SetOrganizationMembershipsAsync("workbench-owner", [unit.Id], unit.Id, default);
         var customer = (await repository.ListCustomersAsync(true, default))[0];
         var project = await repository.CreateNumberedProjectAsync(new(companyId, "P", 0, customer.Id, "工作台风险接口测试", null,
             new DateOnly(2026, 10, 5), 1, "admin", @"D:\PDM\Vault", @"D:\PDM\Release"), default);
-        var owner = "workbench-owner";
+        var risk = new ProjectWorkbenchRisk(Guid.NewGuid(), project.Id, "历史风险", "交付", "admin",
+            new DateOnly(2026, 10, 10), "warning", "admin", DateTimeOffset.UtcNow);
+        await scope.ServiceProvider.GetRequiredService<IProjectWorkbenchRiskRepository>().SaveAsync(risk, default);
         using var client = factory.CreateClient();
         Authorize(client, "admin", "Administrator");
         client.DefaultRequestHeaders.Add("X-Company-Id", companyId.ToString());
-        var command = new { title = "工作台接口验收风险", impact = "核对交付节点", owner, dueDate = "2026-10-10", severity = "warning" };
-        var invalid = await client.PostAsJsonAsync($"/api/projects/{project.Id}/risks", command with { title = "" });
-        Assert.False(invalid.IsSuccessStatusCode);
-        var response = await client.PostAsJsonAsync($"/api/projects/{project.Id}/risks", command);
-        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var id = body.RootElement.GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync($"/api/projects/{project.Id}/risks", new { title = "新风险" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync($"/api/workbench/risks/{risk.Id}/close", null)).StatusCode);
         var view = await client.GetFromJsonAsync<ProjectWorkbench>("/api/workbench?view=division");
-        Assert.Contains(view!.Risks, risk => risk.Id == id && risk.CanClose && !risk.Closed);
-        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync($"/api/workbench/risks/{id}/close", null)).StatusCode);
-        var risk = await scope.ServiceProvider.GetRequiredService<IProjectWorkbenchRiskRepository>().FindAsync(id, default);
-        Assert.True(risk!.Closed);
-        Assert.Equal("admin", risk.ClosedBy);
+        Assert.Contains(view!.Risks, item => item.Id == risk.Id && !item.CanClose && !item.Closed);
     }
 
     [Fact]

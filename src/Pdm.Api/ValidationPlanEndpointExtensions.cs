@@ -214,11 +214,15 @@ public static class ValidationPlanEndpointExtensions
         {
             var service = qualityAcceptance ? services.GetRequiredKeyedService<ValidationPlanService>("quality") : services.GetRequiredService<ValidationPlanService>();
             var (actor, role) = CurrentUser(context.User);
-            if (TenantContext.Current?.HasPermission(AuthorizationActions.BusinessNotifications) != true) return Results.Ok(Array.Empty<ValidationPlanApprovalTaskResponse>());
-            var projects = (await repository.ListProjectNavigationForUserAsync(actor, role, cancellationToken)).ToDictionary(item => item.Id);
             var tasks = await service.ListMyApprovalTasksAsync(actor, role, cancellationToken, businessInbox: true);
-            return Results.Ok(tasks.Where(item => projects.ContainsKey(item.ProjectId)).Select(item => new ValidationPlanApprovalTaskResponse(
-                item.Id, item.PlanId, item.ProjectId, projects[item.ProjectId].Code, projects[item.ProjectId].Name, item.RevisionNumber, item.Stage, item.StepName, item.CreatedAt)));
+            if (tasks.Count == 0) return Results.Ok(Array.Empty<ValidationPlanApprovalTaskResponse>());
+            var user = await repository.FindUserAsync(actor, cancellationToken);
+            var projects = (await repository.ListProjectHeadersAsync(cancellationToken)).Where(p => WorkflowApprovalPolicy.Eligible(user, p)).ToDictionary(p => p.Id);
+            var notices = TenantContext.Current?.HasPermission(AuthorizationActions.BusinessNotifications) == true;
+            return Results.Ok(tasks.Where(item => projects.ContainsKey(item.ProjectId) && (item.CanSign(actor) || notices))
+                .Select(item => new ValidationPlanApprovalTaskResponse(item.Id, item.PlanId, item.ProjectId, projects[item.ProjectId].Code,
+                    projects[item.ProjectId].Name, item.RevisionNumber, item.Stage, item.StepName, item.CreatedAt)
+                    { AssignedKind = item.CanSign(actor) ? qualityAcceptance ? "quality" : "validation" : null }));
         });
 
         api.MapPost("/validation-plans/{planId:guid}/attachment-uploads", async (Guid planId, StartValidationPlanAttachmentUploadRequest request, HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
@@ -350,5 +354,8 @@ public sealed record ConfirmValidationPlanExecutionRequest(Guid SourceAttachment
     public ConfirmValidationPlanExecutionCommand ToCommand() => new(SourceAttachmentId, OcrText, Items.Select(item => item.ToCommand()).ToArray());
 }
 
-public sealed record ValidationPlanApprovalTaskResponse(Guid Id, Guid PlanId, Guid ProjectId, string ProjectCode, string ProjectName, int RevisionNumber, ApprovalStage Stage, string StepName, DateTimeOffset CreatedAt);
+public sealed record ValidationPlanApprovalTaskResponse(Guid Id, Guid PlanId, Guid ProjectId, string ProjectCode, string ProjectName, int RevisionNumber, ApprovalStage Stage, string StepName, DateTimeOffset CreatedAt)
+{
+    public string? AssignedKind { get; init; }
+}
 public sealed record ValidationPlanTransferRequest(string NewAssignee);

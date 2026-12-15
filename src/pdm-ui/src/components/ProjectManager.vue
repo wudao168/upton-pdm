@@ -7,6 +7,7 @@ import CustomerSelect from './CustomerSelect.vue'
 import CompanyNameField from './CompanyNameField.vue'
 import PersonName from './PersonName.vue'
 import ProjectStaffingDialog from './ProjectStaffingDialog.vue'
+import { canManageMainProjectStaffing } from '../projectStaffing'
 import ProjectDetailsDialog from './ProjectDetailsDialog.vue'
 import ProjectExecutionUnitDialog from './ProjectExecutionUnitDialog.vue'
 import SearchField from './SearchField.vue'
@@ -477,14 +478,14 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
           <tbody>
             <tr v-for="row in visibleProjectRows" :key="row.project.id" :class="{ 'is-child': row.depth > 0 }">
               <td><div class="pdm-project-code-cell" :class="{ 'is-child-code': row.depth > 0 }" :style="{ transform: `translateX(${row.depth * 2}ch)` }"><button v-if="filteredChildrenByParent.has(row.project.id)" type="button" class="pdm-tree-toggle" :aria-label="`${isEffectivelyExpanded(row.project.id) ? '折叠' : '展开'}${row.project.code}的子项目`" @click="toggle(row.project.id)"><ChevronDown v-if="isEffectivelyExpanded(row.project.id)" :size="15" /><ChevronRight v-else :size="15" /></button><span v-else class="pdm-project-code-spacer"></span><button type="button" class="pdm-project-code-link" :aria-label="`进入项目 ${row.project.code}`" @click="emit('open', row.project.id)">{{ row.project.code }}</button><button v-if="canAppendChildProject(row.project)" type="button" class="pdm-project-add-child" :aria-label="`为${row.project.code}创建子项目`" title="创建子项目" @click.stop="openChildDialog(row.project)"><FolderPlus :size="14" /></button><span v-else class="pdm-project-code-spacer"></span></div></td>
-              <td><span v-if="row.project.isSpecialInitiation" class="pdm-status is-warn" style="margin-right:4px">特殊立项</span>{{ row.project.name }}</td>
+              <td><span v-if="row.project.isSpecialInitiation" class="pdm-status is-remind" style="margin-right:4px">特殊立项</span>{{ row.project.name }}</td>
               <td>{{ row.project.projectAlias || '—' }}</td>
               <td>{{ row.project.deviceModel || '旧项目未编号' }}</td>
               <td class="pdm-project-serials"><span v-for="serial in row.project.serialNumbers" :key="serial" class="pdm-serial-line">{{ serial }}</span><span v-if="row.project.serialNumbers.length === 0">—</span></td>
               <td><CompanyName :name="row.project.customerName || '—'" /></td>
               <td><button v-if="row.depth === 0 && canAssignExecutionUnit(row.project)" type="button" class="pdm-project-assignment-button" :aria-label="`分配事业部 ${row.project.code}`" title="点击分配执行事业部" @click="executionDialog?.configure(row.project)"><DepartmentName :name="row.project.executionUnitName" fallback="待分配" /></button><div v-else class="pdm-project-cell-text" :title="row.project.executionUnitName || '待分配'"><DepartmentName :name="row.project.executionUnitName" fallback="待分配" /></div></td>
-              <td><button v-if="row.project.canManageMainStaffing" class="pdm-text-action" :aria-label="`分配项目经理 ${row.project.code}`" @click="staffingDialog?.configure(row.project)"><PersonName :name="projectManagerText(row.project)" /></button><div v-else class="pdm-project-cell-text" :title="projectManagerText(row.project)"><PersonName :name="projectManagerText(row.project)" /></div></td>
-              <td><button v-if="row.project.canManageMainStaffing" class="pdm-text-action" :aria-label="`分配主设计 ${row.project.code}`" @click="staffingDialog?.configure(row.project)"><PersonName :name="designOwnerText(row.project)" /></button><div v-else class="pdm-project-cell-text" :title="designOwnerText(row.project)"><PersonName :name="designOwnerText(row.project)" /></div></td>
+              <td><button v-if="canManageMainProjectStaffing(row.project)" class="pdm-text-action" :aria-label="`分配项目经理 ${row.project.code}`" @click="staffingDialog?.configure(row.project)"><PersonName :name="projectManagerText(row.project)" /></button><div v-else class="pdm-project-cell-text" :title="projectManagerText(row.project)"><PersonName :name="projectManagerText(row.project)" /></div></td>
+              <td><button v-if="canManageMainProjectStaffing(row.project)" class="pdm-text-action" :aria-label="`分配主设计 ${row.project.code}`" @click="staffingDialog?.configure(row.project)"><PersonName :name="designOwnerText(row.project)" /></button><div v-else class="pdm-project-cell-text" :title="designOwnerText(row.project)"><PersonName :name="designOwnerText(row.project)" /></div></td>
               <td><span class="pdm-status" :class="row.project.stage === '进行中' ? 'is-ok' : 'is-warn'">{{ row.project.stage }}</span></td>
               <td class="pdm-project-order-date">{{ row.project.signedDate || '—' }}</td>
               <td><button type="button" class="pdm-text-action" :disabled="!row.project.canReadContent || !token" :aria-label="`查看铭牌 ${row.project.code}`" @click="nameplateProject = row.project; nameplateOpen = true">查看铭牌</button></td>
@@ -595,7 +596,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
 
     <ProjectNameplateDialog v-if="nameplateProject && token" v-model="nameplateOpen" :project="nameplateProject" :token="token" />
   </section>
-  <ProjectStaffingDialog ref="staffingDialog" :token="token" :directory="organizationDirectory" :current-username="currentUsername" :administrator="administrator" :on-save="onUpdateMainStaffing" />
+  <ProjectStaffingDialog :key="`${activeCompanyId}:${currentUsername}`" ref="staffingDialog" :projects="projects" :token="token" :directory="organizationDirectory" :current-username="currentUsername" :administrator="administrator" :on-save="onUpdateMainStaffing" />
 </template>
 
 <style scoped>

@@ -6,7 +6,7 @@ using Upton.Pdm.Application;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed class InMemoryProductionTrackingStore(DateTimeOffset? activatedAt = null) : IProductionTrackingStore
+public sealed partial class InMemoryProductionTrackingStore(DateTimeOffset? activatedAt = null) : IProductionTrackingStore
 {
     private readonly object gate = new();
     private readonly DateTimeOffset activation = activatedAt ?? DateTimeOffset.UtcNow;
@@ -134,7 +134,7 @@ internal static class ProductionScheduleCapacity
     }
 }
 
-public sealed class MySqlProductionTrackingStore(IOptions<PdmDatabaseOptions> options) : IProductionTrackingStore
+public sealed partial class MySqlProductionTrackingStore(IOptions<PdmDatabaseOptions> options) : IProductionTrackingStore
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private MySqlConnection Connection() => new(options.Value.ConnectionString);

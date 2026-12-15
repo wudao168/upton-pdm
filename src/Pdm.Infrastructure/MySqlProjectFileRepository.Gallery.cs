@@ -10,7 +10,7 @@ public sealed partial class MySqlProjectFileRepository
 {
     private const string GalleryPinsJoin = " LEFT JOIN project_gallery_pin gp ON gp.project_id=@Project AND gp.file_id=f.id";
     private const string GalleryFileScope = """
-         WHERE f.root_project_id=@Root AND f.folder_id IN @Folders AND f.reset_snapshot_id IS NULL AND f.deleted_at IS NULL
+         WHERE f.root_project_id=@Root AND f.folder_id IN @Folders AND f.reset_snapshot_id IS NULL AND f.deleted_at IS NULL AND f.download_only=0
            AND LOCATE('.',f.file_name)>0 AND LOWER(SUBSTRING_INDEX(f.file_name,'.',-1)) IN @Extensions
         """;
     private const string GalleryFiles = GalleryFileScope + " AND v.id IS NOT NULL";

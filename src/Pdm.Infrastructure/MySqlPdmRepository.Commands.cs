@@ -514,7 +514,8 @@ public sealed partial class MySqlPdmRepository
         await transaction.CommitAsync(cancellationToken);
     }
 
-    public async Task<ReleasePackage> SubmitReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken)
+    public async Task<ReleasePackage> SubmitReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken,
+        IReadOnlyList<ApprovalTask>? electricalTasks = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -558,9 +559,26 @@ public sealed partial class MySqlPdmRepository
             if (latest != binding.VersionId) throw new PdmConflictException("发布绑定的源版本已变化，请刷新草稿后重新核对。");
         }
 
-        await connection.ExecuteAsync(new CommandDefinition(
-            "UPDATE approval_task SET decision_by=NULL,decision_value=NULL,decision_comment=NULL,decided_at=NULL,is_emergency_substitute=0,emergency_reason=NULL,participants_json=JSON_SET(participants_json,'$.Signatures',JSON_ARRAY()) WHERE release_package_id=@PackageId",
-            new { PackageId = releasePackageId }, transaction, cancellationToken: cancellationToken));
+        if (electricalTasks is [var self, var supervisor, var final])
+        {
+            // 和审批状态、自检签字同事务提交。保留原任务 ID，任一候选人签字均锁定同一条审批任务。
+            await connection.ExecuteAsync(new CommandDefinition(
+                """
+                UPDATE approval_task SET decision_by=NULL,decision_value=NULL,decision_comment=NULL,decided_at=NULL,
+                    is_emergency_substitute=0,emergency_reason=NULL,
+                    assignee=CASE id WHEN @SelfId THEN @Actor WHEN @SupervisorId THEN @Supervisor ELSE @Final END,
+                    participants_json=CASE id WHEN @SupervisorId THEN @SupervisorJson WHEN @FinalId THEN @FinalJson ELSE NULL END
+                WHERE release_package_id=@PackageId AND id IN (@SelfId,@SupervisorId,@FinalId)
+                """,
+                new { PackageId = releasePackageId, SelfId = self.Id, Actor = actor,
+                    SupervisorId = supervisor.Id, Supervisor = supervisor.Assignee, SupervisorJson = ApprovalGroupJson.Write(supervisor.Participants),
+                    FinalId = final.Id, Final = final.Assignee, FinalJson = ApprovalGroupJson.Write(final.Participants) },
+                transaction, cancellationToken: cancellationToken));
+        }
+        else
+            await connection.ExecuteAsync(new CommandDefinition(
+                "UPDATE approval_task SET decision_by=NULL,decision_value=NULL,decision_comment=NULL,decided_at=NULL,is_emergency_substitute=0,emergency_reason=NULL,participants_json=JSON_SET(participants_json,'$.Signatures',JSON_ARRAY()) WHERE release_package_id=@PackageId",
+                new { PackageId = releasePackageId }, transaction, cancellationToken: cancellationToken));
         if (!string.Equals(packageState.ReleaseScope, ReleaseScope.LegacyCombined.ToString(), StringComparison.Ordinal))
         {
             var selfCheckTaskId = await connection.QuerySingleAsync<Guid>(new CommandDefinition(
@@ -650,6 +668,8 @@ public sealed partial class MySqlPdmRepository
         }
 
         var participants = ApprovalGroupJson.Read(row.ParticipantsJson);
+        if (emergencySubstitute && participants?.ElectricalApproval is not null)
+            throw new UnauthorizedAccessException("电气互审流程不允许代批。");
         if (participants is null && !emergencySubstitute && !string.Equals(row.Assignee, actor, StringComparison.OrdinalIgnoreCase))
         {
             throw new PdmRuleException("只能处理分配给自己的审批任务。 ");
@@ -768,6 +788,7 @@ public sealed partial class MySqlPdmRepository
             new { PackageId = row.ReleasePackageId }, transaction, cancellationToken: cancellationToken));
         if (row.DecisionValue is not null || currentTaskId != taskId || row.PackageState is not ("ProcessReview" or "Approval"))
             throw new PdmConflictException("当前发布包尚未到达该审批节点。 ");
+        if (ApprovalGroupJson.Read(row.ParticipantsJson)?.ElectricalApproval is not null) throw new PdmRuleException("电气互审流程不允许转交。");
         if (!string.Equals(row.Assignee, expectedAssignee, StringComparison.OrdinalIgnoreCase))
             throw new PdmConflictException("审批任务已转交给其他用户，请刷新后重试。 ");
 
@@ -842,6 +863,7 @@ public sealed partial class MySqlPdmRepository
             await connection.ExecuteAsync(new CommandDefinition(
                 "UPDATE bom_version SET state='Released',updated_at=@PublishedAt,released_at=@PublishedAt,row_version=row_version+1 WHERE id IN @VersionIds AND state='InReview'",
                 new { VersionIds = versionIds, PublishedAt = publishedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
+        await SyncPublishedWearPartsAsync(connection, transaction, package, cancellationToken);
         var eventType = package.Scope is ReleaseScope.StandardLongLead or ReleaseScope.NonStandardLongLead or ReleaseScope.ElectricalLongLead ? "LongLeadBomReleased" : "BomStreamReleased";
         await connection.ExecuteAsync(new CommandDefinition(
             """

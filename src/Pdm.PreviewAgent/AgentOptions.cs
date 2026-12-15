@@ -17,7 +17,54 @@ public sealed class AgentOptions
 {
     public int Port { get; set; } = 5199;
     public string Name { get; set; } = Environment.MachineName;
+    public bool RequireApproval { get; set; }
+    public string EnrollmentCompany { get; set; }
+    internal string EnrollmentAddress => ServerUrl + (string.IsNullOrEmpty(EnrollmentCompany) ? "" : "#" + EnrollmentCompany);
+    internal static bool TryEnrollment(string text, out string origin, out string company)
+    {
+        company = null;
+        origin = null;
+        var parts = (text ?? "").Trim().Split('#');
+        if (parts.Length > 2 || !TryAddress(parts[0], out origin)) return false;
+        if (parts.Length == 1) return true;
+        if (!Guid.TryParse(parts[1], out var id) || id == Guid.Empty) return false;
+        company = id.ToString("D");
+        return true;
+    }
     public string ServerUrl { get; set; } = string.Empty;
+    public string AdvertisedIp { get; set; } = string.Empty;
+    public bool FollowPlmUpdates { get; set; } = true;
+    public string UpdateServerUrl { get; set; } = string.Empty;
+    public bool AutomaticUpdates { get; set; } = true;
+    internal string ChannelOrigin => FollowPlmUpdates ? ServerUrl : UpdateServerUrl;
+
+    internal static bool TryAddress(string value, out string normalized)
+    {
+        normalized = null;
+        var text = (value ?? "").Trim();
+        if (text.Length > 500 || text.Any(char.IsControl) || !Uri.TryCreate(text, UriKind.Absolute, out var uri)
+            || (uri.Scheme != "http" && uri.Scheme != "https") || uri.UserInfo.Length != 0
+            || uri.Query.Length != 0 || uri.Fragment.Length != 0 || uri.Port < 1) return false;
+        normalized = uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
+        return true;
+    }
+    public int UpdateCheckMinutes { get; set; } = 15;
+    public int TransferIdleSeconds { get; set; } = 120;
+    public int WorkerIdleMinutes { get; set; } = 30;
+    public int MaxWorkerMemoryMb { get; set; } = 8192;
+    public int OrphanHours { get; set; } = 24;
+    public int FailureDays { get; set; } = 7;
+    public int BackupCount { get; set; } = 2;
+    public int CleanupMinutes { get; set; } = 10;
+    public int CacheLimitGb { get; set; } = 20;
+    public int CleanupFreeSpaceMb { get; set; } = 10240;
+    public bool CustomCachePolicy { get; set; }
+    public int ResultRetentionMinutes { get; set; } = 60;
+    public int WarningFreeSpaceMb { get; set; } = 5120;
+    public int StallWarningMinutes { get; set; } = 10;
+    public int OfflineWarningSeconds { get; set; } = 120;
+    public int FailureWarningCount { get; set; } = 3;
+    public int MinimumFreeSpaceMb { get; set; } = 1024;
     public int HistoryRetentionDays { get; set; } = 30;
     public bool StartWithWindows { get; set; } = true;
     public bool ShowMainWindow { get; set; } = true;
@@ -65,8 +112,21 @@ public sealed class AgentOptions
                 if (!string.IsNullOrWhiteSpace(json.BindAddress)) options.BindAddress = json.BindAddress.Trim();
                 if (json.MaxRequestBytes > 0) options.MaxRequestBytes = json.MaxRequestBytes;
                 if (json.WorkerArguments != null && json.WorkerArguments.Count > 0) options.WorkerArguments = json.WorkerArguments;
+                options.RequireApproval = json.RequireApproval;
                 options.ServerUrl = json.ServerUrl ?? string.Empty;
                 options.HistoryRetentionDays = json.HistoryRetentionDays;
+                options.AdvertisedIp = json.AdvertisedIp;
+                options.FollowPlmUpdates = json.FollowPlmUpdates;
+                options.UpdateServerUrl = json.UpdateServerUrl;
+                options.AutomaticUpdates = json.AutomaticUpdates;
+                options.UpdateCheckMinutes = json.UpdateCheckMinutes;
+                options.TransferIdleSeconds = json.TransferIdleSeconds;
+                options.WorkerIdleMinutes = json.WorkerIdleMinutes;
+                options.MaxWorkerMemoryMb = json.MaxWorkerMemoryMb;
+                options.CopyCachePolicy(json);
+                options.StallWarningMinutes = json.StallWarningMinutes;
+                options.OfflineWarningSeconds = json.OfflineWarningSeconds;
+                options.FailureWarningCount = json.FailureWarningCount;
                 options.StartWithWindows = json.StartWithWindows;
                 options.ShowMainWindow = json.ShowMainWindow;
                 options.CloseToTray = json.CloseToTray;
@@ -76,11 +136,27 @@ public sealed class AgentOptions
         var preferences = Path.Combine(options.DataDirectory, "settings.json");
         if (File.Exists(preferences))
         {
-            var saved = new JavaScriptSerializer().Deserialize<AgentOptions>(File.ReadAllText(preferences, Encoding.UTF8));
+            var raw = File.ReadAllText(preferences, Encoding.UTF8);
+            var serializer = new JavaScriptSerializer();
+            var saved = serializer.Deserialize<AgentOptions>(raw);
             if (saved != null)
             {
                 saved.DataDirectory = options.DataDirectory;
+                saved.RequireApproval |= options.RequireApproval;
                 // The installed worker is upgraded in place; user preferences must not pin an old binary.
+                var fields = serializer.Deserialize<Dictionary<string,object>>(raw);
+                if (!fields.ContainsKey(nameof(AutomaticUpdates))) saved.AutomaticUpdates = options.AutomaticUpdates;
+                if (!fields.ContainsKey(nameof(FollowPlmUpdates))) saved.FollowPlmUpdates = options.FollowPlmUpdates;
+                if (!fields.ContainsKey(nameof(UpdateServerUrl))) saved.UpdateServerUrl = options.UpdateServerUrl;
+                if (!fields.ContainsKey(nameof(AdvertisedIp))) saved.AdvertisedIp = options.AdvertisedIp;
+                saved.UpdateCheckMinutes = options.UpdateCheckMinutes;
+                saved.TransferIdleSeconds = options.TransferIdleSeconds;
+                saved.WorkerIdleMinutes = options.WorkerIdleMinutes;
+                saved.MaxWorkerMemoryMb = options.MaxWorkerMemoryMb;
+                if (!saved.CustomCachePolicy) saved.CopyCachePolicy(options);
+                saved.StallWarningMinutes = options.StallWarningMinutes;
+                saved.OfflineWarningSeconds = options.OfflineWarningSeconds;
+                saved.FailureWarningCount = options.FailureWarningCount;
                 saved.WorkerPath = options.WorkerPath;
                 saved.WorkerArguments = options.WorkerArguments;
                 saved.MaxRequestBytes = options.MaxRequestBytes;
@@ -110,8 +186,41 @@ public sealed class AgentOptions
         if (overrides.ContainsKey("tray")) options.ShowMainWindow = false;
 
         if (string.IsNullOrWhiteSpace(options.BindAddress)) options.BindAddress = "0.0.0.0";
+        options.NormalizeCachePolicy();
         Directory.CreateDirectory(options.WorkRoot);
+        if (options.ServerUrl.Contains("#") && TryEnrollment(options.ServerUrl, out var origin, out var company))
+        {
+            options.ServerUrl = origin;
+            options.EnrollmentCompany = company;
+        }
         return options;
+    }
+
+    private void CopyCachePolicy(AgentOptions source)
+    {
+        OrphanHours = source.OrphanHours;
+        FailureDays = source.FailureDays;
+        ResultRetentionMinutes = source.ResultRetentionMinutes;
+        BackupCount = source.BackupCount;
+        CleanupMinutes = source.CleanupMinutes;
+        CacheLimitGb = source.CacheLimitGb;
+        CleanupFreeSpaceMb = source.CleanupFreeSpaceMb;
+        WarningFreeSpaceMb = source.WarningFreeSpaceMb;
+        MinimumFreeSpaceMb = source.MinimumFreeSpaceMb;
+    }
+
+    private void NormalizeCachePolicy()
+    {
+        OrphanHours = Math.Max(1, Math.Min(8760, OrphanHours));
+        FailureDays = Math.Max(1, Math.Min(3650, FailureDays));
+        ResultRetentionMinutes = Math.Max(1, Math.Min(525600, ResultRetentionMinutes));
+        BackupCount = Math.Max(2, Math.Min(100, BackupCount));
+        CleanupMinutes = Math.Max(1, Math.Min(1440, CleanupMinutes));
+        CacheLimitGb = Math.Max(1, Math.Min(1048576, CacheLimitGb));
+        MinimumFreeSpaceMb = Math.Max(0, MinimumFreeSpaceMb);
+        WarningFreeSpaceMb = Math.Max(MinimumFreeSpaceMb, WarningFreeSpaceMb);
+        CleanupFreeSpaceMb = Math.Max(1, Math.Max(WarningFreeSpaceMb, CleanupFreeSpaceMb));
+        HistoryRetentionDays = Math.Max(1, Math.Min(3650, HistoryRetentionDays));
     }
 
     public AgentOptions Copy()

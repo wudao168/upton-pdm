@@ -43,6 +43,39 @@ public sealed class ProjectApplicationServiceTests
     }
 
     [Fact]
+    public async Task DualGrantCannotDecideOwnRequestOrSmuggleApprovalIntoProjectCreation()
+    {
+        var (repository, service, _) = await Setup();
+        await PermissionTestUsers.Grant(repository, "SalesAssistant", PermissionCodes.ProjectApplicationApprove, AuthorizationActions.BusinessNotifications);
+        var own = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        Assert.False(own.CanApprove);
+        Assert.False(Assert.Single((await service.GetAsync("assistant", UserRole.ProductionViewer, default)).Applications).CanApprove);
+        Assert.True(Assert.Single((await service.GetAsync("planner", UserRole.PlanningManager, default)).Applications).CanApprove);
+        Assert.DoesNotContain(await repository.ListUserNotificationsAsync("assistant", 100, default), item => item.Category == "project-application");
+        var before = await service.DetailAsync(own.Id, "assistant", UserRole.ProductionViewer, default);
+        Assert.True(before.CanWithdraw);
+        Assert.False(before.CanApprove);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ApproveAsync(own.Id, Approval(own), "ASSISTANT", UserRole.Administrator, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ReturnAsync(own.Id, new(own.RowVersion, "退回"), "assistant", UserRole.Administrator, default));
+
+        var command = new CreateNumberedProjectCommand(own.CompanyId, "P", 2, Customer, "不应建项", null, null, 1, "assistant", "", "")
+        {
+            ApplicationApproval = new(own.Id, own.RowVersion, new(Guid.NewGuid(), own.Revision, "批准并创建主项目",
+                "assistant", "申请人", DateTimeOffset.UtcNow, own.Data, Approval: Approval(own)))
+        };
+        var workflow = new PdmWorkflowService(repository, null!, null!, TimeProvider.System);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            workflow.CreateNumberedProjectAsync(command, "assistant", UserRole.ProductionViewer, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => repository.CreateNumberedProjectAsync(command, default));
+        Assert.DoesNotContain(await repository.ListProjectsAsync(default), project => project.SourceApplicationId == own.Id);
+        var unchanged = await service.DetailAsync(own.Id, "assistant", UserRole.ProductionViewer, default);
+        Assert.Equal(own.RowVersion, unchanged.Application.RowVersion);
+        Assert.Single(unchanged.History);
+        var withdrawn = await service.WithdrawAsync(own.Id, new(own.RowVersion), "assistant", UserRole.ProductionViewer, default);
+        Assert.Equal(ProjectApplicationService.Withdrawn, withdrawn.Status);
+    }
+
+    [Fact]
     public async Task BudgetDraftSubmissionApprovalAndHistoryKeepSeparateSnapshots()
     {
         var budgets = new InMemoryProjectBudgetRepository();
@@ -146,7 +179,11 @@ public sealed class ProjectApplicationServiceTests
         submitted = await service.SaveAsync(draft.Id, new(Input(), withdrawn.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
         var approved = await service.ApproveAsync(draft.Id, Approval(submitted), "planner", UserRole.PlanningManager, default);
         Assert.Null(approved.Data.Input.BudgetAmounts);
+        await PermissionTestUsers.Scope(repository, "PlanningManager", AuthorizationActions.FinancialBudgetRead, "company");
+        Assert.True(await AuthorizationPolicy.CanAsync(repository, approved.ProjectId!.Value, "planner", AuthorizationActions.FinancialBudgetRead, default));
         detail = await service.DetailAsync(draft.Id, "planner", UserRole.PlanningManager, default);
+        Assert.False(detail.Application.Data.CanViewBudget);
+        Assert.Null(detail.Application.Data.Input.BudgetAmounts);
         Assert.All(detail.History, entry => {
             Assert.Null(entry.Data.Input.BudgetAmounts);
             Assert.Null(entry.ApprovedData?.Input.BudgetAmounts);
@@ -208,11 +245,16 @@ public sealed class ProjectApplicationServiceTests
         var budgetService = new ProjectBudgetService(repository, budgets, new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));
         var view = await budgetService.GetAsync(saved.ProjectId, "planner", UserRole.PlanningManager, default);
         Assert.Equal(360.75m, view.SettlementAmount);
+        Assert.True(view.SettlementFromApplication);
+        Assert.False(view.CanEditSettlement);
         await budgets.SaveAsync(saved with { SettlementLines = [new("建项后调整", "台", 1, 800m)] }, saved.RowVersion, default);
         await service.ApproveAsync(submitted.Id, command, "planner", UserRole.PlanningManager, default);
         var edited = (await budgets.FindAsync(saved.ProjectId, default))!;
         Assert.Equal(2, edited.RowVersion);
         Assert.Equal(800m, ProjectApplicationSettlements.Total(edited.SettlementLines));
+        var currentView = await budgetService.GetAsync(saved.ProjectId, "planner", UserRole.PlanningManager, default);
+        Assert.Equal(360.75m, currentView.SettlementAmount);
+        Assert.Equal("最终设备款", currentView.SettlementLines![0].Content);
         var history = (await service.DetailAsync(submitted.Id, "assistant", UserRole.ProductionViewer, default)).History;
         Assert.Equal(2, history.Count);
         Assert.All(history, entry => Assert.Equal(246.90m, entry.Data.Input.SettlementAmount));

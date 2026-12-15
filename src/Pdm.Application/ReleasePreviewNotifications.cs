@@ -58,13 +58,15 @@ internal static class ReleasePreviewNotifications
     {
         if (!ReleasePreviewPolicy.RequiresConversion(package) || package.State != ReleasePackageState.Published
             || package.PreviewState is ReleasePreviewState.None or ReleasePreviewState.Succeeded) return;
-        var paused = package.PreviewAttempts >= ReleasePreviewService.MaxAttempts || package.PreviewState == ReleasePreviewState.Failed;
+        var longWait = ReleasePreviewService.LongWait(package, createdAt);
+        var paused = package.PreviewAttempts >= ReleasePreviewService.MaxAttempts ||
+            package.PreviewState == ReleasePreviewState.Failed && ReleasePreviewService.NextPreviewAttempt(package) is null;
         var status = paused ? "自动重试已暂停" : package.PreviewState == ReleasePreviewState.WaitingForServer
-            ? "等待转图服务器恢复或空闲，不消耗失败次数" : "后台正在处理，失败后每3分钟自动重试，最多5次";
+            ? "等待转图服务器恢复或空闲，不消耗失败次数" : $"后台正在处理，可恢复故障按 15 秒、1 分钟、3 分钟退避重试，最多处理 {ReleasePreviewService.MaxAttempts} 次";
         var reason = string.IsNullOrWhiteSpace(package.PreviewError) ? "" : $"；原因：{package.PreviewError}";
-        await NotifyAsync(repository, package, project, paused ? "图纸转换失败，自动重试已暂停" : "图纸转换未完成",
+        await NotifyAsync(repository, package, project, paused ? "图纸转换失败，自动重试已暂停" : longWait ? "转图等待已超过 10 分钟" : "图纸转换未完成",
             $"STEP/PDF 尚未全部生成；{status}{reason}。请到项目发布页查看对应发布包，处理异常后可点击“重试转图”。",
-            paused ? "failed" : "pending", createdAt, ct);
+            paused ? "failed" : longWait ? "delayed" : "pending", createdAt, ct);
     }
 
     internal static string Source(Guid packageId, string phase) => $"release-package:{packageId:N}:preview:{phase}";
@@ -76,6 +78,21 @@ internal static class ReleasePreviewNotifications
         var authorization = await repository.GetAuthorizationSettingsAsync(ct);
         var completed = phase == "completed";
         var recipients = await RecipientsAsync(repository, directory, authorization, package, project, ct, completed);
+        if (phase is "failed" or "completed") ReleasePreviewService.EndWait(package.Id);
+        if (phase is "failed" or "completed" or "delayed")
+        {
+            await repository.ResolveUserNotificationsAsync([Source(package.Id, phase == "delayed" ? "pending" : "delayed")], now, ct);
+            if (phase == "delayed")
+            {
+                var maintenance = directory.Users.Where(user => user.IsActive &&
+                    (project.OrganizationId is null || user.CompanyId == project.OrganizationId) &&
+                    NotificationRecipientPolicy.CanReceive(authorization, user, company: project.OrganizationId) &&
+                    NotificationRecipientPolicy.CanReceive(authorization, user, PermissionCodes.StorageSettingsManage, project.OrganizationId));
+                var permitted = await AuthorizationPolicy.FilterProjectUsersAsync(repository, project, directory, authorization, maintenance,
+                    [PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("release")], ct);
+                recipients = recipients.Union(permitted, StringComparer.OrdinalIgnoreCase).ToArray();
+            }
+        }
         if (phase is "failed" or "completed")
             await repository.ResolveUserNotificationsAsync(phase == "completed" ? [Source(package.Id, "pending"), Source(package.Id, "failed")] : [Source(package.Id, "pending")], now, ct);
         var content = $"{project.Code} · {package.Number} {detail}";
@@ -93,7 +110,7 @@ internal static class ReleasePreviewNotifications
             content = content[..end].TrimEnd() + suffix;
         }
         await repository.UpsertUserNotificationsAsync(recipients.Select(recipient => new UserNotification(Guid.NewGuid(), recipient,
-            phase == "archive" ? "ReleaseDeliveryResult" : phase == "pending" ? "ReleasePreviewPending" : "ReleasePreviewResult",
+            phase == "archive" ? "ReleaseDeliveryResult" : phase is "pending" or "delayed" ? "ReleasePreviewPending" : "ReleasePreviewResult",
             title, content, project.Id, package.Id, Source(package.Id, phase), now, null)).ToArray(), ct);
         await ReleaseManagementNotifications.ReconcileRiskAsync(repository, package.Id, now, ct, phase == "archive", archiveVerified,
             directory, authorization, completed ? null : recipients);

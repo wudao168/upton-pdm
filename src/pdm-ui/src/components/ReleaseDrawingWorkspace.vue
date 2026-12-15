@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { canApproveReleaseNode } from '../projectCenterAccess'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { listReleasePackages, listReleaseDrawingReviews, getApprovalEmergencyCapability } from '../api'
 import { canSignNode } from '../approvalParticipants'
@@ -25,7 +26,7 @@ watch([() => props.projectId, () => props.token, () => props.visible && selected
   }
 }, { immediate: true })
 const current = computed(() => selected.value?.steps.find(s => s.status === 'current' && s.id !== 'production-release'))
-const ownTask = computed(() => !!current.value && canSignNode(current.value, props.username) && props.permissions.includes('approval.decide'))
+const ownTask = computed(() => !!current.value && canSignNode(current.value, props.username) && canApproveReleaseNode(props.permissions))
 const editable = computed(() => write.value && (ownTask.value || emergency.value))
 const drawingId = ref(''), query = ref(''), filter = ref<DocumentFilter>('drawing')
 const previewReady = ref(false)

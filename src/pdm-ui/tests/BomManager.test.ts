@@ -2398,8 +2398,79 @@ describe('BomManager', () => {
     expect(wrapper.findAll('button').some(button => button.text() === '发布')).toBe(true)
   })
 
+  it('C3 电气件只读时不能沿用机械维护、导出或发布权限，撤权后隐藏分类', async () => {
+    const mechanical = ['project.tab.bom.view', 'project.content.write', 'project.content.export', 'release.manage',
+      'release.create', 'bom.mechanical.row.view', 'bom.mechanical.row.update', 'bom.mechanical.row.export']
+    const project = { id: 'project', permissionSchemaVersion: 2,
+      effectiveProjectPermissions: [...mechanical, 'bom.electrical.row.view'] } as ProjectSummary
+    const wrapper = mount(BomManager, { props: {
+      project, standard: [], nonStandard: [], electrical: [], declarations: [], pending: false,
+      editable: true, canManageRelease: true, canManageMechanicalRelease: true,
+    } })
+    const tab = (name: string) => wrapper.findAll('button[role="tab"]').find(item => item.text().startsWith(name))
+    const button = (name: string) => wrapper.findAll('button').some(item => item.text() === name)
+    try {
+      await tab('标准件')!.trigger('click')
+      expect(button('发布')).toBe(true)
+      expect(button('导出')).toBe(true)
+      await tab('电气件')!.trigger('click')
+      expect(button('发布')).toBe(false)
+      expect(button('导出')).toBe(false)
+      expect(button('导入')).toBe(false)
+      await wrapper.setProps({ project: { ...project, effectiveProjectPermissions: [...project.effectiveProjectPermissions!, 'bom.electrical.row.update'] } })
+      expect(button('发布')).toBe(true)
+      expect(button('导出')).toBe(false)
+      await wrapper.setProps({ project: { ...project, effectiveProjectPermissions: mechanical } })
+      expect(tab('电气件')).toBeUndefined()
+      expect(tab('源数据')?.attributes('aria-selected')).toBe('true')
+    } finally { wrapper.unmount() }
+  })
+
+  it('C3 仅当前项目硬件工程师可用电气维护，未获机械、导出、发布授权时不显示相应入口', async () => {
+    const project = { id: 'project', permissionSchemaVersion: 2, effectiveProjectPermissions: [
+      'project.tab.bom.view', 'project.content.write', 'project.content.export', 'bom.electrical.edit',
+      ...['view', 'create', 'update', 'delete', 'restore', 'import'].map(action => 'bom.electrical.row.' + action),
+    ] } as ProjectSummary
+    const wrapper = mount(BomManager, { props: {
+      project, projectId: 'project', standard: [], nonStandard: [], electrical: [], declarations: [], pending: false, editable: true,
+    } })
+    try {
+      const tabs = wrapper.findAll('button[role="tab"]')
+      expect(tabs.map(item => item.text()).join()).not.toMatch(/标准件|非标件|源数据/)
+      expect(tabs.find(item => item.attributes('aria-selected') === 'true')?.text()).toContain('电气件')
+      const buttons = wrapper.findAll('button').map(item => item.text())
+      expect(buttons).toContain('导入')
+      expect(buttons).not.toContain('导出')
+      expect(buttons).not.toContain('发布')
+    } finally { wrapper.unmount() }
+  })
+
+  it('电气专属发布不需要通用发布管理，不可发起机械发布，单项授权和写入前置均单独核验', async () => {
+    const permissions = ['project.content.view', 'project.content.write', 'project.tab.release.view', 'project.tab.bom.view',
+      'bom.electrical.row.view', 'bom.electrical.row.update', 'release.electrical.view', 'release.electrical.create']
+    const project = { id: 'hardware', permissionSchemaVersion: 2,
+      effectiveProjectPermissions: [...permissions, 'bom.mechanical.row.view'] } as ProjectSummary
+    const wrapper = mount(BomManager, { props: {
+      project, projectId: project.id, standard: [], nonStandard: [], electrical: [], declarations: [], pending: false, editable: true,
+    } })
+    const tab = (name: string) => wrapper.findAll('button[role="tab"]').find(item => item.text().startsWith(name))!
+    const publish = () => wrapper.findAll('button').some(item => item.text() === '发布')
+    try {
+      await tab('标准件').trigger('click')
+      expect(publish()).toBe(false)
+      await tab('非标件').trigger('click')
+      expect(publish()).toBe(false)
+      await tab('电气件').trigger('click')
+      expect(publish()).toBe(true)
+      for (const revoked of permissions) {
+        await wrapper.setProps({ project: { ...project, effectiveProjectPermissions: permissions.filter(code => code !== revoked) } })
+        expect(publish(), revoked).toBe(false)
+      }
+    } finally { wrapper.unmount() }
+  })
+
   it('发布入口按当前项目的创建发布包权限显示', async () => {
-    const project = { id: 'project', permissionSchemaVersion: 2, effectiveProjectPermissions: ['release.manage'] } as ProjectSummary
+    const project = { id: 'project', permissionSchemaVersion: 2, effectiveProjectPermissions: ['project.tab.bom.view', 'bom.mechanical.row.view', 'release.manage'] } as ProjectSummary
     const wrapper = mount(BomManager, { props: {
       project, standard: [], nonStandard: [], electrical: [], declarations: [], pending: false,
       canManageRelease: true, canManageMechanicalRelease: true,
@@ -2407,7 +2478,7 @@ describe('BomManager', () => {
     await wrapper.findAll('button[role="tab"]').find(tab => tab.text().startsWith('标准件'))!.trigger('click')
     const publish = () => wrapper.findAll('button').some(button => button.text() === '发布')
     expect(publish()).toBe(false)
-    await wrapper.setProps({ project: { ...project, effectiveProjectPermissions: ['release.manage', 'release.create'] } })
+    await wrapper.setProps({ project: { ...project, effectiveProjectPermissions: [...project.effectiveProjectPermissions!, 'release.create'] } })
     expect(publish()).toBe(true)
     await wrapper.setProps({ project })
     expect(publish()).toBe(false)

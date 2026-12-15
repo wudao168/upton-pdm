@@ -3,8 +3,36 @@ import { mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import CalculatorPrintFrame from '../src/components/CalculatorPrintFrame.vue'
 import { fetchCalculatorReportPdf } from '../src/api'
+import { preparePrint } from '../src/designTools/cycleTimeChart'
+import { run, type CycleTimeConfig } from '../src/designTools/cycleTimeEngine'
 
 const layout = readFileSync('src/designTools/cycleTime.css', 'utf8')
+
+it('exports the selected Gantt grouping, cycle and zoom while keeping the report totals', () => {
+  const config: CycleTimeConfig = {
+    project: { number: 'CT-026', name: '检测线', customer: '', author: '', notes: '' },
+    quantity: 4, feed: 12, feedQuantity: 2, stations: 1, resources: [], sharedResources: [],
+    steps: [
+      { id: 'load', name: '上料', resource: '检测站', resources: ['检测站'], duration: 3, preds: [], sync: '', handoff: 'none', target: '', buffer: '' },
+      { id: 'test', name: '检测', resource: '检测站', resources: ['检测站'], duration: 4, preds: ['load'], sync: '', handoff: 'none', target: '', buffer: '' },
+    ],
+  }
+  const result = run(config)
+  const report = document.createElement('div')
+  preparePrint(report, config, result, { chart: { view: 'step', cycle: 2, zoom: 4 } })
+  const chart = [...report.querySelectorAll('section')].find(section => section.querySelector('h2')?.textContent === '工序甘特图')!
+  expect(chart.querySelector('.ct-paper-section-head')?.textContent).toContain('按步骤 · 第 2 循环 · 第 3–4 件 · 400%')
+  expect(chart.querySelector('.ct-legend')?.textContent).toContain('C2')
+  expect(chart.textContent).not.toContain('C1')
+  expect(chart.querySelector('.ct-paper-caption')?.textContent).toContain('9.5–14.25 s')
+  expect(report.textContent).toContain('第 1 循环 · 第 1–2 件')
+
+  preparePrint(report, config, result, { chart: { view: 'resource', expanded: new Set(['检测站']) } })
+  const expanded = report.querySelector('.ct-paper-chart')!
+  expect([...expanded.querySelectorAll('text title')].map(title => title.textContent)).toEqual(['检测站', '上料', '检测', '成品出线 / Output'])
+  preparePrint(report, config, result)
+  expect([...report.querySelectorAll('.ct-paper-chart text title')].map(title => title.textContent)).toEqual(['检测站', '成品出线 / Output'])
+})
 
 it('keeps the calculator reports within 10 mm and reserves the bottom center for page counts', () => {
   const start = layout.indexOf('@page pdm-cycle-time')

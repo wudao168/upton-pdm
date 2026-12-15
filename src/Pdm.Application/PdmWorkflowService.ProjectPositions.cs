@@ -6,13 +6,14 @@ public sealed partial class PdmWorkflowService
 {
     public async Task<Project> SetCustomProjectPositionsAsync(Guid projectId, IReadOnlyDictionary<string, IReadOnlyList<string>> input, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        var project = (await repository.ListProjectsForUserAsync(actor, role, cancellationToken)).FirstOrDefault(item => item.Id == projectId)
-            ?? throw new UnauthorizedAccessException("无权配置该项目的岗位人员。");
-        if (!(project.CanManageMainStaffing || project.CanAssignDesigners)) throw new UnauthorizedAccessException("仅有项目分工管理权限的人员可以分配自定义岗位。");
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (access is null || !access.Staffing.AssignCustomPositions)
+            throw new UnauthorizedAccessException("无权配置该项目的自定义岗位人员。");
+        var project = access.Resource.Project;
         var settings = await repository.GetProjectPermissionSettingsAsync(cancellationToken);
         var definitions = (settings.CustomPositions ?? []).ToDictionary(item => item.Key);
         if (input is null || input.Keys.Any(key => !definitions.ContainsKey(key))) throw new PdmRuleException("项目岗位已调整，请刷新后重新分配。");
-        var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
+        var directory = access.Resource.Directory;
         var companyUnits = directory.Units.Where(item => item.OrganizationId == project.OrganizationId && item.IsActive).Select(item => item.Id).ToHashSet();
         var allowedUsers = directory.Memberships.Where(item => companyUnits.Contains(item.UnitId)).Select(item => item.Username).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var members = new Dictionary<string, IReadOnlyList<string>>();
@@ -31,6 +32,6 @@ public sealed partial class PdmWorkflowService
         var saved = await repository.SetCustomProjectPositionsAsync(projectId, members, actor, cancellationToken);
         await AuditAsync(actor, "project.positions.assign", nameof(Project), projectId.ToString(), "更新自定义岗位人员分配", cancellationToken);
         await ProjectActivityFeed.StaffingAsync(repository, project, saved, actor, timeProvider.GetUtcNow(), cancellationToken);
-        return (await repository.ListProjectsForUserAsync(actor, role, cancellationToken)).First(item => item.Id == saved.Id);
+        return await repository.FindProjectForUserAsync(saved.Id, actor, role, cancellationToken) ?? saved;
     }
 }

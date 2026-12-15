@@ -26,6 +26,7 @@ let wrapper: ReturnType<typeof mount>
 function setup(allow = true) {
   const root = { id: 'root', code: 'P1', name: '主项目', organizationId: 'org', executionUnitId: 'unit', primaryProjectManager: 'pm', quantity: 1, serialNumbers: [], designers: ['mechanical'], collaborativeProjectManagers: [], canReadContent: true, canAssignDesigners: allow, effectiveProjectPermissions: allow ? ['project.content.write', 'project.phase-owners.manage'] : [], phaseOwners: { ElectricalEngineer: 'electrical', ElectricalHardware: 'hardware', MechanicalAssembly: 'fitter', ElectricalAssembly: 'electrician', Acceptance: 'mechanical' } } as unknown as ProjectSummary
   const child = { ...root, id: 'child', code: 'P1-1', parentProjectId: root.id, designers: [], phaseOwners: {} } as ProjectSummary
+  root.canManagePhaseOwners = child.canManagePhaseOwners = allow
   const projects = [root, child]
   const save = vi.fn(async (id, owners) => ({ ...projects.find(item => item.id === id)!, phaseOwners: Object.fromEntries(Object.entries(owners).filter(([, value]) => value)) }))
   const saveDesigners = vi.fn(async (id, designers) => ({ ...projects.find(item => item.id === id)!, designers }))
@@ -163,7 +164,7 @@ it('selects individual projects, shows mixed selection, and selects only eligibl
   expect(all.element.indeterminate).toBe(false)
   await wrapper.setProps({ project: { ...root }, projects: [{ ...root }, { ...child }] })
   expect(wrapper.text()).toContain('已选 2 项')
-  await wrapper.setProps({ projects: [root, { ...child, canAssignDesigners: false }] })
+  await wrapper.setProps({ projects: [root, { ...child, canAssignDesigners: false, canManagePhaseOwners: false }] })
   expect(wrapper.get('input[aria-label="选择项目 P1-1"]').attributes('disabled')).toBeDefined()
   expect(wrapper.text()).toContain('已选 1 项')
   expect(all.element.checked).toBe(true)
@@ -185,6 +186,21 @@ it('assigns multiple engineers only to checked projects and leaves other positio
   expect(rows()[1]![6]).toBe('机械员、电气员')
   expect(rows()[0]!.slice(7, 11)).toEqual(['电气员', '硬件员', '装配员', '接线员'])
   expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+})
+
+it('keeps batch phase assignment available when none of the selected projects allows designer assignment', async () => {
+  const { root, child, save, saveDesigners } = setup()
+  root.canAssignDesigners = child.canAssignDesigners = false
+  await wrapper.setProps({ project: { ...root }, projects: [{ ...root }, { ...child }] })
+  await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
+  await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
+  const roles = wrapper.get('select[aria-label="批量分配岗位"]')
+  expect(roles.find('option[value="designers"]').exists()).toBe(false)
+  await roles.setValue('MechanicalAssembly')
+  await wrapper.get('select[aria-label="机械装配"]').setValue(['fitter'])
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click'); await flushPromises()
+  expect(save.mock.calls.map(call => call[0])).toEqual(['root', 'child'])
+  expect(saveDesigners).not.toHaveBeenCalled()
 })
 
 it.each([
@@ -223,7 +239,7 @@ it('reports partial completion and retries only the unsaved projects', async () 
 
 it('clears selection when changing project family and limits batch positions to existing permissions', async () => {
   const { root, child, save, saveDesigners } = setup()
-  const designOnlyRoot = { ...root, effectiveProjectPermissions: ['project.content.write'] }
+  const designOnlyRoot = { ...root, canManagePhaseOwners: false, effectiveProjectPermissions: ['project.content.write'] }
   await wrapper.setProps({ project: designOnlyRoot, projects: [designOnlyRoot, child], currentUsername: 'mechanical' })
   await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')

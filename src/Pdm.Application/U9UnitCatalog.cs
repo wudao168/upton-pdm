@@ -38,10 +38,18 @@ public static class U9UnitCatalog
 
     public static string NormalizeBomUnit(string? value)
     {
+        if (TryNormalizeBomUnit(value, out var normalized)) return normalized;
+        if (string.IsNullOrWhiteSpace(value)) throw new PdmRuleException("计量单位不能为空。");
+        throw new PdmRuleException($"BOM计量单位 {value.Trim()} 尚未使用U9C单位编码（001–013）。");
+    }
+
+    // 编码和别名有变化时同步递增，使等待中的来源单位按新规则重新核对。
+    public const int BomUnitRuleVersion = 1;
+
+    public static bool TryNormalizeBomUnit(string? value, out string normalized)
+    {
         var unit = value?.Trim();
-        if (string.IsNullOrWhiteSpace(unit)) throw new PdmRuleException("计量单位不能为空。");
-        if (Codes.Contains(unit)) return unit;
-        return unit.ToUpperInvariant() switch
+        normalized = unit?.ToUpperInvariant() switch
         {
             "EA" or "PCS" or "PC" or "件" or "个" or "只" => "001",
             "台" => "002",
@@ -55,7 +63,8 @@ public static class U9UnitCatalog
             "组" or "套" => "011",
             "箱" => "012",
             "包" => "013",
-            _ => throw new PdmRuleException($"BOM计量单位 {unit} 尚未使用U9C单位编码（001–013）。")
+            _ => unit is not null && Codes.Contains(unit) ? unit : string.Empty
         };
+        return normalized.Length != 0;
     }
 }

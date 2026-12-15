@@ -5,28 +5,54 @@ namespace Upton.Pdm.Application;
 public sealed class ProductionLabelService(IPdmRepository repository, IProductionTrackingStore store,
     ProductionTrackingService tracking, TimeProvider clock)
 {
-    private async Task<Guid> CompanyAsync(string actor, UserRole role, string? permission, CancellationToken ct)
+    private async Task<Guid> CompanyAsync(string actor, CancellationToken ct)
     {
-        if (permission is not null && !await repository.HasUserPermissionAsync(actor, role, permission, ct))
-            throw new UnauthorizedAccessException("没有执行此打印操作的权限。");
         return TenantContext.CompanyId ?? (await repository.FindUserAsync(actor, ct))?.CompanyId
             ?? throw new PdmRuleException("请先选择当前公司。");
     }
 
+    public async Task<bool> CanManageCompanyAsync(string actor, CancellationToken ct) =>
+        (await ManagedCompanyAsync(actor, ct)).HasValue;
+
+    private async Task<Guid?> ManagedCompanyAsync(string actor, CancellationToken ct)
+    {
+        if (TenantContext.Current is { Authorization: { } authorization } tenant
+            && string.Equals(tenant.Username, actor, StringComparison.OrdinalIgnoreCase))
+            return AuthorizationPolicy.GlobalAllows(authorization, tenant.EffectiveRoleCodes, actor,
+                tenant.CompanyId, ProductionMobilePermissions.ManageLabels) ? tenant.CompanyId : null;
+
+        var user = await repository.FindUserAsync(actor, ct);
+        var company = TenantContext.CompanyId ?? user?.CompanyId;
+        return user is not null && company.HasValue && AuthorizationPolicy.GlobalAllows(
+            await repository.GetAuthorizationSettingsAsync(ct), user, company, ProductionMobilePermissions.ManageLabels) ? company : null;
+    }
+
+    private async Task<Guid> RequireCompanyAsync(string actor, CancellationToken ct) =>
+        await ManagedCompanyAsync(actor, ct)
+        ?? throw new UnauthorizedAccessException("当前账号没有本公司范围的包装标签管理权限。");
+
+    public static async Task<bool> CanManageProjectAsync(IPdmRepository repository, Guid project, string actor, CancellationToken ct)
+    {
+        var grant = await AuthorizationPolicy.ReadProjectGrantAsync(repository, project, actor, ct);
+        return grant is not null && grant.Allows(PermissionCodes.ProjectContentView) && grant.Allows(ProductionMobilePermissions.ManageLabels);
+    }
+
     public async Task<object> PrintersAsync(string actor, UserRole role, CancellationToken ct)
     {
-        var company = await CompanyAsync(actor, role, ProductionMobilePermissions.Use, ct);
+        if (!await repository.HasUserPermissionAsync(actor, role, ProductionMobilePermissions.Use, ct))
+            throw new UnauthorizedAccessException("没有使用生产执行 App 的权限。");
+        var company = await CompanyAsync(actor, ct);
         var catalog = await store.ScanCatalogAsync(company, ct);
-        var manage = await repository.HasUserPermissionAsync(actor, role, ProductionMobilePermissions.Printers, ct);
+        var manage = await CanManageCompanyAsync(actor, ct);
         return new { catalog.RowVersion, catalog.LabelWidthMm, catalog.LabelHeightMm, CanManage = manage,
             Printers = catalog.Printers.Where(item => manage || item.IsActive).Select(item => new {
                 item.Id, item.Name, item.IsActive, PrinterName = manage ? item.PrinterName : null,
                 AgentUsername = manage ? item.AgentUsername : null }) };
     }
 
-    public async Task SavePrintersAsync(SaveProductionPrinters input, string actor, UserRole role, CancellationToken ct)
+    public async Task SavePrintersAsync(SaveProductionPrinters input, string actor, CancellationToken ct)
     {
-        var company = await CompanyAsync(actor, role, ProductionMobilePermissions.Printers, ct);
+        var company = await RequireCompanyAsync(actor, ct);
         if (input.Printers.Count > 100 || input.Printers.Select(item => item.Id).Distinct().Count() != input.Printers.Count
             || input.Printers.Any(item => item.Id == Guid.Empty || string.IsNullOrWhiteSpace(item.Name)
                 || item.Name.Length > 80 || string.IsNullOrWhiteSpace(item.PrinterName) || item.PrinterName.Length > 256
@@ -46,10 +72,10 @@ public sealed class ProductionLabelService(IPdmRepository repository, IProductio
             "ProductionScanCatalog", company.ToString(), "维护包装打印机配置"), ct);
     }
 
-    public async Task RequireProjectAsync(ProductionTrackingState state, string actor, string permission, CancellationToken ct)
+    private async Task RequireProjectAsync(ProductionTrackingState state, string actor, CancellationToken ct)
     {
         if (TenantContext.CompanyId is Guid company && company != state.CompanyId
-            || !await AuthorizationPolicy.CanAsync(repository, state.ProjectId, actor, permission, ct))
+            || !await CanManageProjectAsync(repository, state.ProjectId, actor, ct))
             throw new UnauthorizedAccessException("没有操作该项目包装标签的权限。");
     }
 
@@ -61,7 +87,7 @@ public sealed class ProductionLabelService(IPdmRepository repository, IProductio
         for (var attempt = 0; attempt < 8; attempt++)
         {
             var current = await tracking.FindAsync(releaseId, actor, role, ct);
-            await RequireProjectAsync(current.State, actor, ProductionMobilePermissions.Reprint, ct);
+            await RequireProjectAsync(current.State, actor, ct);
             var label = current.State.Movements.Select(item => item.Label).FirstOrDefault(item => item?.Id == labelId)
                 ?? throw new PdmNotFoundException("原包装标签不存在，请刷新记录。");
             await ProductionDocumentGuard.RequireAsync(repository, current.State, label.LineId, ct);
@@ -85,16 +111,16 @@ public sealed class ProductionLabelService(IPdmRepository repository, IProductio
         throw new PdmConflictException("打印任务正在更新，请刷新后重试。");
     }
 
-    public async Task<ClaimedProductionPrint?> ClaimAsync(Guid printerId, string actor, UserRole role, CancellationToken ct)
+    public async Task<ClaimedProductionPrint?> ClaimAsync(Guid printerId, string actor, CancellationToken ct)
     {
-        var company = await CompanyAsync(actor, role, ProductionMobilePermissions.Agent, ct);
+        var company = await RequireCompanyAsync(actor, ct);
         var catalog = await store.ScanCatalogAsync(company, ct);
         var printer = catalog.Printers.SingleOrDefault(item => item.Id == printerId && item.IsActive
             && string.Equals(item.AgentUsername, actor, StringComparison.OrdinalIgnoreCase))
             ?? throw new UnauthorizedAccessException("当前账号未绑定此打印工作站。");
         foreach (var record in (await store.ListCompanyAsync(company, ct)).OrderBy(item => item.State.PublishedAt))
         {
-            if (!await AuthorizationPolicy.CanAsync(repository, record.State.ProjectId, actor, ProductionMobilePermissions.Print, ct)) continue;
+            if (!await CanManageProjectAsync(repository, record.State.ProjectId, actor, ct)) continue;
             var expired = record.State.PrintJobs.Where(item => item.PrinterId == printerId && item.Status == "Sending"
                 && item.ClaimedAt < clock.GetUtcNow().AddMinutes(-3)).Select(item => item.Id).ToHashSet();
             // A missing acknowledgement must never cause an automatic duplicate physical label.
@@ -126,12 +152,12 @@ public sealed class ProductionLabelService(IPdmRepository repository, IProductio
     public async Task CompleteAsync(Guid releaseId, Guid jobId, CompleteProductionPrint input,
         string actor, UserRole role, CancellationToken ct)
     {
-        await CompanyAsync(actor, role, ProductionMobilePermissions.Agent, ct);
+        await RequireCompanyAsync(actor, ct);
         if (input.Status is not ("Submitted" or "Failed" or "Unknown")) throw new PdmRuleException("打印结果无效。");
         for (var attempt = 0; attempt < 8; attempt++)
         {
             var record = await tracking.FindAsync(releaseId, actor, role, ct);
-            await RequireProjectAsync(record.State, actor, ProductionMobilePermissions.Print, ct);
+            await RequireProjectAsync(record.State, actor, ct);
             var job = record.State.PrintJobs.SingleOrDefault(item => item.Id == jobId)
                 ?? throw new PdmNotFoundException("打印任务不存在。");
             if (job.ClaimToken != input.ClaimToken || job.ClaimedBy != actor) throw new UnauthorizedAccessException("打印任务领取信息不匹配。");

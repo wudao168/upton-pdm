@@ -5,16 +5,19 @@ import { addDays } from '../projectWorkbench'
 import type { WorkHoursView } from '../workHours'
 
 type ReminderContext = { token: string; companyId: string; username: string }
+const reminderIntervalMs = 5 * 60_000
 
 /** 仅消费服务端的本人完整性检查；日期与应填名单、部门、假日规则保持一致。 */
 export function useWorkHoursReminder(context: () => ReminderContext) {
   const count = ref(0)
   const key = (value: ReminderContext) => JSON.stringify([value.token, value.companyId, value.username.toLowerCase()])
   let generation = 0, disposed = false, timer: ReturnType<typeof setInterval> | undefined
+  let nextRefreshAt = 0
 
   async function refresh() {
     const current = context(), requestKey = key(current), run = ++generation
     if (disposed || !current.token || !current.companyId || !current.username) { count.value = 0; return }
+    nextRefreshAt = Date.now() + reminderIntervalMs
     const valid = () => !disposed && run === generation && requestKey === key(context())
     const missing = new Set<string>()
     const collect = (view: WorkHoursView) => {
@@ -45,16 +48,16 @@ export function useWorkHoursReminder(context: () => ReminderContext) {
     }
   }
 
-  const refreshOnFocus = () => { void refresh() }
-  watch(() => key(context()), () => { count.value = 0; void refresh() }, { immediate: true })
+  const refreshWhenDue = () => { if (!document.hidden && Date.now() >= nextRefreshAt) void refresh() }
+  watch(() => key(context()), () => { count.value = 0; nextRefreshAt = 0; void refresh() }, { immediate: true })
   onMounted(() => {
-    timer = setInterval(() => { void refresh() }, 60_000)
-    window.addEventListener('focus', refreshOnFocus)
+    timer = setInterval(() => { if (!document.hidden) void refresh() }, reminderIntervalMs)
+    window.addEventListener('focus', refreshWhenDue)
   })
   onBeforeUnmount(() => {
     disposed = true; generation++
     if (timer !== undefined) clearInterval(timer)
-    window.removeEventListener('focus', refreshOnFocus)
+    window.removeEventListener('focus', refreshWhenDue)
   })
   return { count, refresh }
 }

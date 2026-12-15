@@ -4,8 +4,13 @@ $ErrorActionPreference = 'Stop'
 $web = Join-Path $ProjectRoot '.local\api\wwwroot'
 $manifest = Join-Path $web 'client-bootstrap.json'
 $targets = @((Join-Path $ProjectRoot '.local\client\ui'), (Join-Path $ProjectRoot '.local\solidworks-addin\ui'), (Join-Path $env:LOCALAPPDATA 'UPLM\client\ui'), (Join-Path $env:LOCALAPPDATA 'UPLM\solidworks-addin\ui')) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
-$files = @('index.html','review-overlay.html','server-settings.html','favicon.ico')
-foreach ($entry in @('index.html','review-overlay.html','server-settings.html')) {
+$entries = @('index.html','review-overlay.html','server-settings.html')
+# 兼容尚未发布生产看板的旧版界面及回退流程。
+if (Test-Path -LiteralPath (Join-Path $web 'assembly-board.html') -PathType Leaf) {
+    $entries += 'assembly-board.html'
+}
+$files = $entries + 'favicon.ico'
+foreach ($entry in $entries) {
     $html = [IO.File]::ReadAllText((Join-Path $web $entry))
     $files += @([regex]::Matches($html, '(?:src|href)="\./(assets/[^"?]+\.(?:js|css|png|svg|ico))"') | ForEach-Object { $_.Groups[1].Value })
 }

@@ -2,14 +2,19 @@
 import { computed } from 'vue'
 import { fmt, type Analysis } from '../gageStudy'
 
-const props = defineProps<{ a: Analysis; unit: string }>()
+const props = defineProps<{ a: Pick<Analysis, 'values'|'n'|'mean'|'sd'>; unit: string; reference?: number; lower?: number; upper?: number }>()
 const chart = computed(() => {
-  const { values, x, width, n, mean, sd } = props.a
-  const lo = x - width / 2, hi = x + width / 2
-  const min = Math.min(lo, ...values), max = Math.max(hi, ...values)
+  const { values, n, mean, sd } = props.a
+  const center = props.reference ?? mean
+  const min = Math.min(center, props.lower ?? center, props.upper ?? center, ...values)
+  const max = Math.max(center, props.lower ?? center, props.upper ?? center, ...values)
   const y = (value: number) => 100 * (1 - (value - min) / (max - min || sd))
   const points = values.map((v, i) => ({ x: 100 * i / (n - 1), y: y(v), v }))
-  const levels = [hi, x, lo].map(v => ({ text: fmt(v), y: y(v) }))
+  const levels = [
+    ...(props.upper === undefined ? [] : [{ value: props.upper, dashed: true }]),
+    { value: center, dashed: false },
+    ...(props.lower === undefined ? [] : [{ value: props.lower, dashed: true }]),
+  ].map(({ value, dashed }) => ({ text: fmt(value), y: y(value), dashed }))
 
   const bins = Math.ceil(Math.sqrt(n))
   const from = Math.min(...values, mean - 3.5 * sd), to = Math.max(...values, mean + 3.5 * sd)
@@ -28,11 +33,11 @@ const chart = computed(() => {
 <template>
 <div class="gs-charts" :style="{ '--gs-axis-gutter': chart.gutter + 'ch' }">
   <section>
-    <h3>测量运行图 · {{unit}} <small>实线为参考值，虚线为允许偏差界限</small></h3>
+    <h3>测量运行图 · {{unit}} <small>{{ reference === undefined ? '实线为样本均值，虚线为规格限' : '实线为参考值，虚线为允许偏差界限' }}</small></h3>
     <div class="gs-chart-frame gs-run-frame"><div class="gs-plot">
-      <svg class="gs-axes" role="img" aria-label="按测量次序显示读数和允许偏差">
+      <svg class="gs-axes" role="img" :aria-label="reference === undefined ? '按样本顺序显示读数和产品规格' : '按测量次序显示读数和允许偏差'">
         <g v-for="(level,i) in chart.levels" :key="i">
-          <line x1="0" x2="100%" :y1="level.y+'%'" :y2="level.y+'%'" :stroke="i===1?'var(--pdm-action-confirm)':'var(--pdm-orange)'" :stroke-dasharray="i===1?'':'5 4'"/>
+          <line x1="0" x2="100%" :y1="level.y+'%'" :y2="level.y+'%'" :stroke="level.dashed?'var(--pdm-orange)':'var(--pdm-action-confirm)'" :stroke-dasharray="level.dashed?'5 4':''"/>
           <text dx="-5" :y="level.y+'%'" dominant-baseline="central" text-anchor="end">{{level.text}}</text>
         </g>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">

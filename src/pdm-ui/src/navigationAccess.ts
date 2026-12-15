@@ -1,4 +1,4 @@
-export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'design-tools' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'tasks' | 'admin'
+export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'workshop-layout' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'design-tools' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'tasks' | 'admin'
 type PermissionCheck = (permission: string) => boolean
 
 const productionStatusTabs = new Set(['tracking', 'external', 'schedule'])
@@ -9,6 +9,7 @@ const productionOperations = ['production.assign', 'production.schedule', 'produ
 export const userAccountPermissions = { deactivate: 'system.user.deactivate', delete: 'system.user.delete' } as const
 export const workHoursSettingsPermission = 'work-hours.settings.manage'
 export const designToolsPermission = 'design-tools.use'
+export const productionSettingsLabel = '生产设置'
 
 const systemTabs = {
   ai: ['ai.settings.manage'],
@@ -20,7 +21,7 @@ const systemTabs = {
   'production-scan': ['production.scan.manage'],
   audit: ['audit.view'],
   'client-logs': ['system.client-logs.view'],
-  'login-security': ['system.login-policy.manage', 'system.client-logs.view'],
+  'login-security': ['system.login-policy.manage'],
 }
 export type SystemTab = keyof typeof systemTabs | 'system-info'
 
@@ -60,6 +61,7 @@ export function canViewNavigation(key: NavigationKey | 'workspace', can: Permiss
     case 'stocked-materials': return can('stock.view')
     case 'program-templates': return can('program-template.view')
     case 'materials': return can('material.view')
+    case 'workshop-layout': return can('workshop.view')
     case 'production-drawings':
       return ['tracking', 'external', 'schedule', 'capacity', 'drawings', 'execution', 'suppliers'].some(tab => canViewProductionTab(tab, can))
     case 'spare-parts': return can('spare-parts.view')

@@ -206,11 +206,12 @@ public sealed class MergedReleaseDrawingReviewTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Decide("Confirmed","","supervisor"));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Decide("Confirmed","","engineer"));
         await PermissionTestUsers.Revoke(f.Repo,"Administrator",PermissionCodes.ApprovalDecide);
+        await PermissionTestUsers.Revoke(f.Repo,"Administrator",PermissionCodes.ReleaseNodeApprove);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Decide("Confirmed",""));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>new ReleaseDrawingReviewService(f.Repo,TimeProvider.System)
             .ReadAsync(f.Package.Id,f.Drawing.Id,"nonexistent",UserRole.Administrator,default));
         await Assert.ThrowsAsync<PdmConflictException>(()=>ReleaseDrawingReviewService.CaptureAsync(f.Repo,f.Package with {ProjectId=Guid.NewGuid()},default));
-        await PermissionTestUsers.Grant(f.Repo,"Administrator",PermissionCodes.ApprovalDecide);
+        await PermissionTestUsers.Grant(f.Repo,"Administrator",PermissionCodes.ReleaseNodeApprove);
         await f.Decide("Confirmed","");
     }
 

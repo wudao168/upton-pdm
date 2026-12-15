@@ -30,11 +30,11 @@ public sealed class ProductionExceptionFlowTests : IDisposable
         }
     }
 
-    private async Task<ProductionTrackingRecord> Create(string route, string mode, decimal assigned = 10)
+    private async Task<ProductionTrackingRecord> Create(string route, string mode, decimal assigned = 10, string unit = "件")
     {
         await ProductionTestAuthorization.EnableAsync(repository, company);
         var project = await repository.CreateProjectAsync(new("EX-" + Guid.NewGuid().ToString("N"), "制造异常全流程模拟", "admin", "vault", "release"), "admin", default);
-        var item = new BomItem(Guid.NewGuid(), project.Id, BomKind.NonStandard, 1, "EX-001", "模拟件", 10, "件", "钢", "EX-MODEL", "B", true);
+        var item = new BomItem(Guid.NewGuid(), project.Id, BomKind.NonStandard, 1, "EX-001", "模拟件", 10, unit, "钢", "EX-MODEL", "B", true);
         var package = new ReleasePackage(Guid.NewGuid(), project.Id, "EX-RP", ReleasePackageState.Published, null, "B", "B", [], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "release")
             { Scope = ReleaseScope.NonStandardWithDrawing, NonStandardBomSnapshot = [item], SelectedBomItemIds = [item.Id] };
         await repository.CreateReleasePackageAsync(package, default);
@@ -234,16 +234,89 @@ public sealed class ProductionExceptionFlowTests : IDisposable
         CheckConservation(record.State);
     }
 
-    [Fact]
-    public async Task CancellingUnassignedDemandCannotReduceAllocatedWorkAndBatchAllocationUsesReducedDemand()
+    [Theory]
+    [InlineData("DepartmentHandover")]
+    [InlineData("ResourceOperations")]
+    public async Task AllocationAndDemandCancellationRejectFractionalPiecesWithoutChangingHistory(string mode)
     {
-        var record = await Create("Self", "DepartmentHandover", 6);
+        var record = await Create("External", mode, 6);
+        var lineId = record.State.Lines.Single().Id;
+        await Assert.ThrowsAsync<PdmRuleException>(() => Service.AssignAsync(releaseId,
+            new(lineId, "Self", 1.5m, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => Service.UpdateAllocationAsync(releaseId,
+            new(lotId, "Self", 5.5m, null, null, null, null, Guid.NewGuid(), record.RowVersion), "admin", UserRole.Administrator, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => Service.CancelUnassignedDemandAsync(releaseId,
+            new(lineId, .5m, "减量", Guid.NewGuid()), "admin", UserRole.Administrator, default));
+        var unchanged = await Read();
+        Assert.Equal(record.RowVersion, unchanged.RowVersion);
+        Assert.Equal(6, unchanged.State.Lots.Single().Quantity);
+        Assert.Empty(unchanged.State.DemandCancellations);
+        var corrected = await Service.AssignAsync(releaseId,
+            new(lineId, "Self", 4, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, default);
+        Assert.Equal(0, ProductionTrackingRules.Unassigned(corrected.State, corrected.State.Lines.Single()));
+    }
+
+    [Fact]
+    public async Task BatchAllocationDoesNotRoundOrPropagateLegacyFractionalPieces()
+    {
+        var record = await Create("External", "DepartmentHandover", 6);
+        var lineId = record.State.Lines.Single().Id;
+        var legacy = record with { State = record.State with
+        {
+            Lots = [record.State.Lots.Single() with { Quantity = 6.5m }],
+            Movements = record.State.Movements.Select(move => move with { Quantity = 6.5m }).ToArray()
+        }, RowVersion = record.RowVersion + 1 };
+        Assert.True(await store.SaveAsync(legacy, record.RowVersion, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => Service.BatchAllocateAsync(releaseId,
+            new([lineId], "Self", null, null, null, null, Guid.NewGuid(), legacy.RowVersion), "admin", UserRole.Administrator, default));
+        var unchanged = await Read();
+        Assert.Equal(legacy.RowVersion, unchanged.RowVersion);
+        Assert.Equal(6.5m, unchanged.State.Lots.Single().Quantity);
+        var corrected = await Service.UpdateAllocationAsync(releaseId,
+            new(lotId, "Self", 6, null, null, null, "核对批次计件数量", Guid.NewGuid(), unchanged.RowVersion), "admin", UserRole.Administrator, default);
+        Assert.Equal(6, corrected.State.Lots.Single().Quantity);
+        Assert.Equal(6.5m, corrected.State.Movements.Single(move => move.Kind == "Assigned").Quantity);
+    }
+
+    [Fact]
+    public async Task FractionalMaterialCanBeSplitChangedAndReduced()
+    {
+        var record = await Create("External", "DepartmentHandover", 6.5m, "005");
+        var lineId = record.State.Lines.Single().Id;
+        await Service.UpdateAllocationAsync(releaseId,
+            new(lotId, "Self", 5.5m, null, null, null, null, Guid.NewGuid(), record.RowVersion), "admin", UserRole.Administrator, default);
+        await Service.CancelUnassignedDemandAsync(releaseId, new(lineId, .25m, "减量", Guid.NewGuid()), "admin", UserRole.Administrator, default);
+        var updated = await Service.AssignAsync(releaseId,
+            new(lineId, "Self", 4.25m, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, default);
+        Assert.Equal(9.75m, updated.State.Lots.Sum(lot => lot.Quantity));
+        Assert.Equal(0, ProductionTrackingRules.Unassigned(updated.State, updated.State.Lines.Single()));
+    }
+
+    [Theory]
+    [InlineData("DepartmentHandover")]
+    [InlineData("ResourceOperations")]
+    public async Task CancellingUnassignedDemandCannotReduceAllocatedWorkAndBatchAllocationUsesReducedDemand(string mode)
+    {
+        var record = await Create("Self", mode, 6);
         var input = new CancelUnassignedProductionDemand(record.State.Lines[0].Id, 5, "需求减少", Guid.NewGuid());
         await Assert.ThrowsAsync<PdmRuleException>(() => Service.CancelUnassignedDemandAsync(releaseId, input, "admin", UserRole.Administrator, default));
         record = await Service.CancelUnassignedDemandAsync(releaseId, input with { Quantity = 2 }, "admin", UserRole.Administrator, default);
-        record = await Service.BatchAllocateAsync(releaseId, new([record.State.Lines[0].Id], "Self", null, null, null, "补齐减量后需求", Guid.NewGuid(), record.RowVersion), "admin", UserRole.Administrator, default);
+        var partial = ProductionTrackingRules.Summary(record.State);
+        Assert.Equal("部分分配", partial.Status);
+        Assert.Equal(1, partial.UnplannedLines);
+        Assert.Null(partial.ForecastOn);
+        var self = ProductionTrackingRules.Summary(ProductionTrackingRules.SelfProduction(record.State)!);
+        Assert.Equal(0, self.UnplannedLines);
+        Assert.Equal(record.State.Lots.Single().PromisedOn, self.ForecastOn);
+        var promised = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(2);
+        record = await Service.BatchAllocateAsync(releaseId, new([record.State.Lines[0].Id], "Self", null, null, promised, "补齐减量后需求", Guid.NewGuid(), record.RowVersion), "admin", UserRole.Administrator, default);
         Assert.Equal(8, record.State.Lots.Sum(l => l.Quantity));
         Assert.Equal(8, ProductionTrackingRules.EffectiveDemand(record.State, record.State.Lines[0]));
+        var summary = ProductionTrackingRules.Summary(record.State);
+        Assert.NotEqual("部分分配", summary.Status);
+        Assert.Equal(0, summary.UnplannedLines);
+        Assert.Equal(promised, summary.ForecastOn);
+        Assert.Equal(10, record.State.Lines.Single().RequiredQuantity);
         await Assert.ThrowsAsync<PdmRuleException>(() => Service.CancelUnassignedDemandAsync(releaseId, input with { RequestId = Guid.NewGuid(), Quantity = 1 }, "admin", UserRole.Administrator, default));
     }
 

@@ -5,6 +5,39 @@
   var DEVICE_PACKAGING_ENABLED = false;
   var $ = function (id) { return document.getElementById(id); };
   var bridge = window.ProductionNative;
+  var inspection = null;
+  function canInspect(kind) {
+    var grants = state.session && state.session.permissions || [];
+    return grants.indexOf(kind === 'incoming' ? 'production.inspect' : 'project.quality.assembly.self') >= 0;
+  }
+  function opensInspection(action) {
+    return action && canInspect('incoming') && ['Pass', 'Rework', 'Scrap'].indexOf(action.kind) >= 0;
+  }
+  function inspect(kind, action, quantity) {
+    if (!canInspect(kind) || inspection) return;
+    if (localStorage.getItem(pendingKey())) {
+      modal('上次提交待核对', '<p class="body">检验前请先核对上次操作，避免重复计数。</p>', button('返回', 'close') + button('核对并重试', 'retry', 'primary'));
+      return;
+    }
+    var r = state.record, task;
+    if (action) {
+      var lot = r.lots.find(function (x) { return x.id === action.lotId; });
+      task = Object.assign({}, action, { projectId: r.projectId, projectCode: r.projectCode, releasePackageId: r.releasePackageId,
+        drawingNumber: r.line.drawingNumber, partName: r.line.name, revision: r.line.displayRevision || r.line.revision,
+        packageNumber: r.packageNumber, route: lot.route, unit: unitName(r.line.unit), quantity: quantity });
+    }
+    close();
+    inspection = window.ProductionInspection.open({ kind: kind, task: task, api: api, uuid: uuid,
+      onClose: function (saved) {
+        inspection = null;
+        if (saved) {
+          resetBusinessState();
+          state.result = saved.issuePending ? '记录已保存，质量问题待关联，请勿重复提交。' : '检验记录已保存，请继续扫码。';
+          render();
+        }
+      }
+    });
+  }
   var callbacks = {}, sequence = 0;
   window.productionNativeResult = function (id, status, body) {
     var cb = callbacks[id]; if (!cb) return; delete callbacks[id];
@@ -15,7 +48,7 @@
     busy: false, attempt: null, drawings: [], chosen: {}, filter: '', completed: false, result: '', panel: null };
   var server = bridge ? bridge.server() : location.origin;
   function pendingKey() { return 'production.pending.' + (state.session ? state.session.username || 'current' : ''); }
-  function resetBusinessState() { state.record = state.selected = state.action = state.attempt = null; state.quantity = 0; state.drawings = []; state.chosen = {}; state.completed = false; state.result = ''; close(); }
+  function resetBusinessState() { if (inspection) inspection.destroy(); inspection = null; state.record = state.selected = state.action = state.attempt = null; state.quantity = 0; state.drawings = []; state.chosen = {}; state.completed = false; state.result = ''; close(); }
   var clientId = localStorage.getItem('production.client');
   if (!clientId) { clientId = uuid(); localStorage.setItem('production.client', clientId); }
   function uuid() { var a = new Uint8Array(16); window.crypto.getRandomValues(a); a[6] = a[6] & 15 | 64; a[8] = a[8] & 63 | 128;
@@ -40,7 +73,8 @@
     if (status < 200 || status >= 300) {
       if (status === 401) { state.session = state.profile = null; resetBusinessState(); state.page = 'login'; render(); }
       var message = data && (data.message || data.detail || data.title);
-      throw new Error(typeof message === 'string' && /[\u3400-\u9fff]/.test(message) ? message : status === 403 ? '当前账号没有操作权限，请联系管理员。' : '操作未完成，请检查连接并重试；重复提交不会重复计数。');
+      var failure = new Error(typeof message === 'string' && /[\u3400-\u9fff]/.test(message) ? message : status === 403 ? '当前账号没有操作权限，请联系管理员。' : '操作未完成，请检查连接并重试；重复提交不会重复计数。');
+      failure.status = status; throw failure;
     }
     return data;
   }
@@ -49,6 +83,7 @@
   function nav() {
     var a = state.action, choices = availableActions(), canChoose = state.record && !a && choices.length > 1;
     var text = state.completed ? '请继续扫码' : reservedPackaging(a) ? '包装在电脑端办理' : canChoose ? '选择本次工序' : isPack(a) ? '确认并打印' : a ? '确认流转' : '等待扫码';
+    if (!state.completed && opensInspection(a)) text = '填写来料检验';
     $('nav').innerHTML = state.session ? button(text, canChoose ? 'choose-action' : 'submit', 'primary',
       state.completed || reservedPackaging(a) || !canChoose && (!a || state.quantity <= 0 || isPack(a) && !state.record.canPrint)) : '';
   }
@@ -74,6 +109,8 @@
         var hint = state.result || (reservedPackaging(a) ? '无需在 PDA 配置打印机，可继续扫描其他图纸。' : isPack(a) ? state.printer ? '确认后打印一张标签 · ' + printerName() : '请在“更多 → 工作站设置”选择打印机' : a ? '核对后点确认，完成本次工序交接。' : availableActions().length > 1 ? '存在多个可执行任务，请先核对选择。' : r.hint || '当前工序尚不可执行。');
         html += '<div class="feedback' + (state.completed ? ' success' : '') + '" role="status">' + esc(hint) + '</div>';
       } else {
+        if (canInspect('incoming') || canInspect('assembly')) html += '<div class="row">' +
+          (canInspect('incoming') ? button('来料检验', 'incoming') : '') + (canInspect('assembly') ? button('装配自检', 'assembly') : '') + '</div>';
         html += '<div class="scan-welcome grow"><div class="scan-mark">⌗</div><h2>扫码 → 确认</h2><p>自动识别批次和本次工序</p><p>数量默认带出，需要时修改</p></div><div class="feedback" role="status">' + esc(state.result || '请扫描图纸二维码，操作在本页完成。') + '</div>';
       }
     }
@@ -100,6 +137,7 @@
   function more() {
     var r = state.record;
     modal('更多操作', '<p class="muted">' + esc(state.profile.displayName) + ' · 日常操作只需扫码、确认</p><div class="control-grid">' +
+      (canInspect('incoming') ? button('来料检验', 'incoming') : '') + (canInspect('assembly') ? button('装配自检', 'assembly') : '') +
       button('异常处理', 'page:controls', '', !r || !r.actions.some(isException)) +
       (DEVICE_PACKAGING_ENABLED && r && isPack(state.action) ? button('包装补打', 'page:records', '', !r.movements.some(function (m) { return m.label; })) + button('标签预览', 'preview') : '') +
       button('刷新当前', 'refresh', '', !r) + button('工作站设置', 'page:settings') + '</div>');
@@ -157,6 +195,7 @@
     try { await refresh(); } catch (_) { /* Confirmed submission remains locked until a fresh scan, even if refresh fails. */ }
   }
   async function act(key) {
+    if (key === 'incoming' || key === 'assembly') { inspect(key); return; }
     if (key.indexOf('page:') === 0) { showPanel(key.slice(5)); return; }
     if (key === 'more') { more(); return; }
     if (key === 'choose-action') { chooseAction(); return; }
@@ -192,12 +231,27 @@
     if (key === 'printer-new') { modal('新增打印工作站', '<input id="printer-name" placeholder="显示名称，如包装一号机"><input id="printer-queue" placeholder="电脑中安装的打印机名称"><input id="printer-agent" placeholder="工作站登录账号（凭据字段）"><p class="muted">工作站账号需授权发送任务及对应项目标签打印权限。</p>', button('取消', 'close') + button('保存', 'printer-create', 'primary')); return; }
     if (key === 'printer-create') { var printers = state.printerCatalog.printers.slice(); printers.push({ id: uuid(), name: $('printer-name').value.trim(), printerName: $('printer-queue').value.trim(), agentUsername: $('printer-agent').value.trim(), isActive: true }); await api('/api/production-mobile/printers', 'PUT', { printers: printers, expectedRowVersion: state.printerCatalog.rowVersion }); await loadPrinters(); printerDialog(); return; }
     if (key === 'submit') { if (state.completed || !state.action) return; var a = state.action; validateQuantity(state.quantity, a.remainingQuantity);
+      if (opensInspection(a)) { inspect('incoming', a, state.quantity); return; }
       if (a.kind === 'Issue' || a.kind === 'Rework' || a.kind === 'Scrap') { state.pendingAction = a; modal(a.label, '<p class="body">本次数量 ' + state.quantity + '</p><input id="operation-text" placeholder="' + (a.kind === 'Issue' ? '实际领料人姓名' : '请填写原因') + '">', button('返回', 'close') + button('确认', 'submit-extra', 'primary')); return; }
       await submit(a, state.quantity); return;
     }
     if (key === 'submit-extra') { var text = $('operation-text').value.trim(); if (!text) throw new Error('请填写领料人或原因。'); await submit(state.pendingAction, state.quantity, state.pendingAction.kind === 'Issue' ? null : text, state.pendingAction.kind === 'Issue' ? text : null); return; }
     if (key.indexOf('control:') === 0) { var controls = state.record.actions.filter(function (a) { return a.kind === key.slice(8); }); state.controlChoices = controls;
+      if (opensInspection(controls[0])) {
+        var eligible = controls.filter(function (a) { return !state.selected.lotId || state.selected.lotId === a.lotId; });
+        if (eligible.length !== 1) {
+          state.controlChoices = eligible;
+          if (!eligible.length) throw new Error('所选批次暂无可办理的检验任务。');
+          modal('选择检验任务', '<select id="inspect-choice" aria-label="检验任务"><option value="">请选择批次和工位</option>' + eligible.map(function (a, i) { return '<option value="' + i + '">' + esc(actionText(a)) + '</option>'; }).join('') + '</select>', button('返回', 'close') + button('填写检验', 'inspect-choice', 'primary'));
+        } else inspect('incoming', eligible[0], eligible[0].remainingQuantity);
+        return;
+      }
       modal(controls[0].label, '<select id="control-choice" aria-label="异常环节">' + controls.map(function (a, i) { return '<option value="' + i + '">' + esc((a.sourceName || a.label) + ' · 可办 ' + a.remainingQuantity) + '</option>'; }).join('') + '</select><input id="control-quantity" type="number" step="any" inputmode="decimal" aria-label="异常数量" value="' + controls[0].remainingQuantity + '"><textarea id="control-reason" placeholder="原因及实物处理说明（必填）" maxlength="120"></textarea><p class="muted">仅影响选中环节和数量，保留全部追溯记录。</p>', button('返回', 'close') + button('核对操作', 'control-confirm', 'danger')); return; }
+    if (key === 'inspect-choice') {
+      var picked = state.controlChoices[$('inspect-choice').value];
+      if (!picked) throw new Error('请选择批次和工位。');
+      inspect('incoming', picked, picked.remainingQuantity); return;
+    }
     if (key === 'control-confirm') { var a = state.controlChoices[Number($('control-choice').value)], q = Number($('control-quantity').value), reason = $('control-reason').value.trim(); validateQuantity(q, a.remainingQuantity); if (!reason) throw new Error('请填写原因及实物处理说明。'); state.controlInput = { action: a, quantity: q, note: reason }; modal('确认' + a.label, '<p class="body">' + esc(state.record.line.drawingNumber) + '<br>本次数量：' + q + '<br>' + esc(a.sourceName || '') + '</p><p class="body">' + esc(reason) + '</p>', button('返回', 'close') + button('确认执行', 'control-submit', 'danger')); return; }
     if (key === 'control-submit') { var c = state.controlInput; await submit(c.action, c.quantity, c.note); return; }
     if (key.indexOf('reprint:') === 0) { state.reprintId = key.slice(8); var m = state.record.movements.find(function (x) { return x.id === state.reprintId; }); modal('补打原箱／袋标签', '<p class="body">原包装数量 ' + esc(m.label.quantity) + ' ' + esc(unitName(m.label.unit)) + '<br>补打不增加生产数量。</p><input id="reprint-reason" placeholder="补打原因（必填）" maxlength="120"><p class="muted">' + esc(printerName()) + '，请先核对实物，避免重复贴标。</p>', button('返回', 'close') + button('确认补打', 'reprint-submit', 'primary')); return; }
@@ -209,14 +263,14 @@
       state.drawings = state.drawings.filter(function (d) { return done.indexOf(d.documentId) < 0; }); state.chosen = {}; close(); modal('图纸作废结果', '<p class="body">已成功作废 ' + done.length + ' 张。</p><p class="body">' + failures.map(esc).join('<br>') + '</p>'); return;
     }
   }
-  async function run(key) { if (state.busy) return; state.busy = true; disableBusy(); try { await act(key); } catch (e) { notice(e.message || '操作未完成，请重试。'); } finally { state.busy = false; render(); restoreBusy(); } }
+  async function run(key) { if (state.busy || inspection) return; state.busy = true; disableBusy(); try { await act(key); } catch (e) { notice(/[\u3400-\u9fff]/.test(e.message) ? e.message : '操作未完成，请重试。'); } finally { state.busy = false; render(); restoreBusy(); } }
   document.addEventListener('click', function (e) { var target = e.target.closest('[data-act]'); if (target) run(target.getAttribute('data-act')); });
   document.addEventListener('change', function (e) { if (e.target.id === 'action') { state.action = availableActions()[Number(e.target.value)]; state.quantity = state.action.remainingQuantity; state.attempt = null; render(); } if (e.target.hasAttribute('data-document')) { state.chosen[e.target.getAttribute('data-document')] = e.target.checked; showPanel('drawings'); } if (e.target.id === 'control-choice') $('control-quantity').value = state.controlChoices[Number(e.target.value)].remainingQuantity; if (e.target.id === 'record-filter') { state.filter = e.target.value.trim(); showPanel('records'); } });
   var scanTimer, keyBuffer = '';
   document.addEventListener('keydown', function (e) { if (e.target.id === 'scan-code' && e.key === 'Enter') { clearTimeout(scanTimer); scanTimer = setTimeout(function () { run('scan'); }, 120); return; }
     if (state.session && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && $('overlay').hidden) { if (e.key.length === 1) { keyBuffer += e.key; clearTimeout(scanTimer); scanTimer = setTimeout(function () { keyBuffer = ''; }, 800); } else if (e.key === 'Enter' && keyBuffer) { var code = keyBuffer; keyBuffer = ''; window.productionScan(code); } } });
-  window.productionScan = async function (code) { if (state.busy || !$('overlay').hidden) return; state.busy = true; disableBusy(); try { await scan(code); } catch (e) { notice(e.message); } finally { state.busy = false; render(); restoreBusy(); } };
-  window.productionBack = function () { if (!$('overlay').hidden) close(); else { state.page = state.session ? 'scan' : 'login'; render(); } };
+  window.productionScan = async function (code) { if (state.busy || inspection || !$('overlay').hidden) return; state.busy = true; disableBusy(); try { await scan(code); } catch (e) { notice(e.message); } finally { state.busy = false; render(); restoreBusy(); } };
+  window.productionBack = function () { if (inspection) inspection.back(); else if (!$('overlay').hidden) close(); else { state.page = state.session ? 'scan' : 'login'; render(); } };
   setInterval(async function () {
     if (!state.session || state.busy) return;
     try {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConversionDetails from './ConversionDetails.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from '../statusMessage'
 import { listReleasePreviewItems } from '../api'
@@ -22,7 +23,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ open: [releasePackageId: string]; retryPreview: [releasePackageId: string]; previewAttention: [projectId: string, hasIssue: boolean] }>()
 
-const { write: projectWritable } = useProjectCenterAccess()
+const { write: projectWritable, generalReleases } = useProjectCenterAccess()
 const previewItems = ref<ReleasePreviewItemResult[]>([])
 const previewLoading = ref(false)
 const previewPackageFilter = ref('')
@@ -140,7 +141,7 @@ const releaseStreams: { kind: ReleaseBomKind; label: string; scopes: ReleaseScop
   { kind: 'NonStandard', label: '非标件BOM + 图纸', scopes: ['NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement', 'Nameplate'] },
   { kind: 'Electrical', label: '电气件BOM', scopes: ['ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement'] },
 ]
-const streams = releaseStreams.map(stream => computed(() => {
+const allStreams = releaseStreams.map(stream => computed(() => {
   const packages = props.releasePackages.filter(item => stream.scopes.includes(item.scope))
     .sort((left, right) => (right.createdAt ?? '').localeCompare(left.createdAt ?? ''))
   const publishedPackages = packages.filter(item => item.state === '已发布')
@@ -158,11 +159,13 @@ const streams = releaseStreams.map(stream => computed(() => {
   }
 }))
 
+const streams = computed(() => generalReleases.value ? allStreams : allStreams.filter(stream => stream.value.kind === 'Electrical'))
+
 // 按发布包汇总转图结果，进度以实际可用的转出文件计。
 const previewPackages = computed(() => props.releasePackages
   .filter(item => item.state === '已发布' && requiresReleasePreview(item) && item.previewState && item.previewState !== 'None')
   .sort((left, right) => (right.publishedAt ?? right.createdAt ?? '').localeCompare(left.publishedAt ?? left.createdAt ?? '')))
-const previewAttentionCount = computed(() => props.releasePackages.filter(release => release.state === '已发布' && releasePreviewNeedsAttention(release)).length)
+const previewAttentionCount = computed(() => generalReleases.value ? props.releasePackages.filter(release => release.state === '已发布' && releasePreviewNeedsAttention(release)).length : 0)
 const previewRows = computed(() => {
   const itemsByPackage = new Map<string, ReleasePreviewItemResult[]>()
   for (const item of previewItems.value) {
@@ -203,7 +206,7 @@ const previewRows = computed(() => {
             : running ? '转换中'
               : waitingForServer ? releasePreviewStateTag(release)
                 : queued ? '排队中' : releasePreviewStateTag(release) || '待确认'
-      const detail = `成功 ${succeeded}、转换中 ${running}、排队中 ${queued}、失败 ${failed}`
+      const detail = `成功 ${succeeded}、处理中或待回传 ${running}、排队中 ${queued}、失败 ${failed}`
       return { release, total, succeeded, failed, status, detail, problem, canRetry, percent: total ? Math.floor(succeeded * 100 / total) : null }
     })
 })
@@ -237,7 +240,7 @@ async function loadPreviewItems() {
   const requestId = ++previewRequestId
   const projectId = props.projectId
   const token = props.token
-  if (!projectId || !token) { previewItems.value = []; previewLoading.value = false; return }
+  if (!generalReleases.value || !projectId || !token) { previewItems.value = []; previewLoading.value = false; return }
   previewLoading.value = true
   try {
     const items = await listReleasePreviewItems(projectId, undefined, token)
@@ -253,7 +256,7 @@ async function loadPreviewItems() {
   }
 }
 
-watch([() => props.projectId, () => props.token, () => props.releasePackages.map(item => `${item.id}:${item.state}:${item.previewState}:${item.previewUpdatedAt}`).sort().join('|')],
+watch([() => props.projectId, () => props.token, generalReleases, () => props.releasePackages.map(item => `${item.id}:${item.state}:${item.previewState}:${item.previewUpdatedAt}`).sort().join('|')],
   ([projectId, token], [previousProjectId, previousToken]) => {
     if (projectId !== previousProjectId || token !== previousToken) {
       previewItems.value = []
@@ -319,7 +322,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
           <p v-if="!streamRef.value.latest">尚无已发布记录。</p>
         </div>
       </article>
-      <section class="pdm-panel pdm-release-preview-list" aria-label="图纸转出">
+      <section v-if="generalReleases" class="pdm-panel pdm-release-preview-list" aria-label="图纸转出">
         <header class="pdm-release-overview-heading">
           <div class="pdm-release-heading-text">
             <h3>图纸转出</h3>
@@ -346,10 +349,10 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
               <col>
               <col style="width: 48px !important">
             </colgroup>
-            <thead><tr><th>发布包</th><th>转出总数</th><th>转出进度</th><th>状态</th><th>问题</th><th>重试</th></tr></thead>
+            <thead><tr><th>发布包 · 转图详情</th><th>转出总数</th><th>转出进度</th><th>状态</th><th>问题</th><th>重试</th></tr></thead>
             <tbody>
               <tr v-for="row in previewRows" :key="row.release.id">
-                <td :title="row.release.number">{{ row.release.number }}</td>
+                <td :title="row.release.number"><ConversionDetails v-if="projectId && token" :project-id="projectId" :package-id="row.release.id" :token="token" :can-manage="!!canManageRelease && projectWritable" :label="row.release.number" @changed="loadPreviewItems" /><span v-else>{{ row.release.number }}</span></td>
                 <td>{{ row.total }}</td>
                 <td :title="row.detail">
                   <div v-if="row.percent !== null" class="pdm-release-preview-progress">
@@ -381,6 +384,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
 </template>
 
 <style scoped>
+.pdm-release-overview-grid > .pdm-release-stream-card:only-child { grid-area: 1 / 1 / -1 / -1; }
 .pdm-release-preview-attention{flex:0 0 auto;margin:0;padding:10px 12px;border:1px solid var(--pdm-danger);border-radius:6px;background:var(--pdm-danger-soft);color:var(--pdm-danger)}
 .pdm-release-published-package{display:grid;gap:4px;min-width:0}
 .pdm-release-package-retry{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 8px;border-radius:5px;background:var(--pdm-danger-soft);color:var(--pdm-danger);font-size:12px}

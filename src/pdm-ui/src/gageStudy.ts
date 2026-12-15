@@ -49,6 +49,12 @@ export function timing(d:Study){
   const minutes=(s:number)=>Number.isFinite(s)?fmt(s/60,3)+' 分钟':'—'
   return {error,expected:minutes(expected),actual:minutes(actual),delta:minutes(actual-expected),average:actual>0?fmt(actual/d.values.length,3)+' 秒':'—'}
 }
+export function summarizeReadings(values: readonly number[]) {
+  const origin = values[0]
+  const offset = values.reduce((sum, value) => sum + (value - origin), 0) / values.length
+  const sd = Math.sqrt(values.reduce((sum, value) => sum + ((value - origin) - offset) ** 2, 0) / (values.length - 1))
+  return { origin, offset, mean: origin + offset, sd }
+}
 // Two-sided Student t probability using the incomplete-beta recurrence for integer degrees of freedom.
 function biasProbability(t:number,df:number){
   if(!Number.isFinite(t))return 0
@@ -71,9 +77,8 @@ export function analyze(d:Study){
   const gap=values.findIndex(v=>!Number.isFinite(v))
   if(gap>=0)return {error:'请补齐第 '+(gap+1)+' 次读数，或调整计划次数。'}
   // 先减去首个读数，避免小偏差被较大的测量基值淹没。
-  const offset=values.reduce((sum,v)=>sum+(v-values[0]),0)/n
-  const mean=values[0]+offset,bias=values[0]-x+offset
-  const sd=Math.sqrt(values.reduce((sum,v)=>sum+((v-values[0])-offset)**2,0)/(n-1))
+  const {origin,offset,mean,sd}=summarizeReadings(values)
+  const bias=origin-x+offset
   if(!sd)return {error:'读数无变差，无法计算能力指数。请核对量具分辨力和录入数据。'}
   const width=t*k/100,sv=m*sd,cg=width/sv,cgk=(width-2*Math.abs(bias))/sv
   if(![mean,bias,sd,sv,cg,cgk,width,x+width/2,x-width/2].every(Number.isFinite)||!(width>0))return {error:'数值超出计算范围，请更换计量单位。'}

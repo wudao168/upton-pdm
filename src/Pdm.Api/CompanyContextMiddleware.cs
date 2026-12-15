@@ -1,4 +1,3 @@
-using MySqlConnector;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
@@ -6,7 +5,7 @@ using Upton.Pdm.Infrastructure;
 namespace Upton.Pdm.Api;
 
 internal sealed record VerifiedRequestAccount(UserAccount Account);
-internal sealed class CompanyScopeUnavailableException(MySqlException inner)
+internal sealed class CompanyScopeUnavailableException(Exception inner)
     : Exception("暂时无法读取当前公司的权限范围，请稍后重试。", inner);
 
 public sealed class CompanyContextMiddleware(RequestDelegate next)
@@ -38,10 +37,10 @@ public sealed class CompanyContextMiddleware(RequestDelegate next)
                 authorization = await repository.GetAuthorizationSettingsAsync(context.RequestAborted);
                 company = await companySessions.ResolveAsync(account, context.Request.Headers["X-Company-Id"].FirstOrDefault(), context.RequestAborted, authorization);
             }
-            catch (MySqlException error) when (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+            catch (Exception error) when ((HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+                && LoginSecurityStore.IsTransientReadFailure(error))
             {
                 context.RequestAborted.ThrowIfCancellationRequested();
-                if (!LoginSecurityStore.IsTransientReadFailure(error)) throw;
                 throw new CompanyScopeUnavailableException(error);
             }
             var permissions = AuthorizationPolicy.PotentialPermissions(authorization, account, company.ActiveCompanyId);

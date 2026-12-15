@@ -11,7 +11,10 @@ public sealed record ProjectFileVersion(
     string Sha256,
     string UploadedBy,
     DateTimeOffset UploadedAt,
-    string? Comment);
+    string? Comment)
+{
+    public bool DownloadOnly { get; init; }
+}
 
 public sealed record ProjectFile(
     Guid Id,

@@ -52,7 +52,10 @@ public sealed record SparePart(Guid Id, Guid ProjectId, string Identity, string 
     string? Specification, string? Brand, string Unit, decimal Quantity, string Category, bool Machined,
     string? Material, string? SurfaceTreatment, string? Note, string? SourceKind, string? BomVersion,
     string? Configuration, IReadOnlyList<SpareDrawing> Drawings, decimal? ManualPrice = null, long RowVersion = 1,
-    decimal? QuantityPerSet = null);
+    decimal? QuantityPerSet = null)
+{
+    public IReadOnlyList<Guid>? ReleasedSourceIds { get; init; }
+}
 
 public sealed record SpareManualInput(Guid ProjectId, string? MaterialCode, string Name, string? Specification,
     string? Brand, string Unit, decimal Quantity, string Category, bool Machined, string? Material,
@@ -81,7 +84,7 @@ public sealed record SpareProject(Guid Id, Guid? ParentId, Guid RootId, string C
     string? DeviceModel, IReadOnlyList<string> SerialNumbers);
 public sealed record SparePartRow(SparePart Part, SpareProject Project, SpareProject Root, decimal? Cost, decimal? Price,
     string PriceSource, string CostStatus, string Currency, DateTimeOffset? PurchasedAt, DateTimeOffset? SynchronizedAt,
-    decimal? RawCost, string? PurchaseDocument, string CategoryName);
+    decimal? RawCost, string? PurchaseDocument, string CategoryName, bool CanFillMaterialCode = false);
 public sealed record SparePartPage(IReadOnlyList<SparePartRow> Items, IReadOnlyList<SpareProject> Projects, int Total,
     int? MissingPrice, int MissingDrawing, int Page, int PageSize, bool CanViewPrice, bool CanSeeCost, bool CanMaintain, bool CanPrice,
     bool CanPreview, bool CanDownload, bool CanExport, IReadOnlyList<SpareCategory> Categories, bool CanManageCategories);

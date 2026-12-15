@@ -13,7 +13,10 @@ public sealed record ProjectFileUploadSession(
     long ReceivedLength,
     string StorageRoot,
     string Owner,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt)
+{
+    public bool DownloadOnly { get; init; }
+}
 
 public sealed record StoredProjectFileUpload(
     Guid VersionId,
@@ -24,7 +27,10 @@ public sealed record StoredProjectFileUpload(
     string RelativePath,
     long Length,
     string Sha256,
-    DateTimeOffset StoredAt);
+    DateTimeOffset StoredAt)
+{
+    public bool DownloadOnly { get; init; }
+}
 
 public sealed record ProjectFileDownload(ProjectFile File, ProjectFileVersion Version, Stream Content);
 
@@ -75,7 +81,7 @@ public interface IProjectFileStorage
 {
     bool AcceptsUploadExtension(string extension) => false;
     long? MaximumUploadBytes => null;
-    Task<ProjectFileUploadSession> StartAsync(Guid projectId, Guid folderId, string fileName, long totalLength, string sha256, string storageRoot, string actor, CancellationToken cancellationToken);
+    Task<ProjectFileUploadSession> StartAsync(Guid projectId, Guid folderId, string fileName, long totalLength, string sha256, string storageRoot, string actor, CancellationToken cancellationToken, bool downloadOnly = false);
     Task<ProjectFileUploadSession> WriteChunkAsync(Guid sessionId, int chunkIndex, Stream content, string actor, CancellationToken cancellationToken);
     Task<StoredProjectFileUpload> CompleteAsync(Guid sessionId, string actor, CancellationToken cancellationToken);
     Task<IAsyncDisposable> LockUploadAsync(Guid sessionId, CancellationToken cancellationToken);

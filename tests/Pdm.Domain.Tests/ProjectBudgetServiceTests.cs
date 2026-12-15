@@ -191,7 +191,7 @@ public sealed class ProjectBudgetServiceTests
     }
 
     [Fact]
-    public async Task SalesAssistantCanEnterSettlementButCannotChangeBonusOrBudget()
+    public async Task SalesAssistantCanReadSettlementButCannotChangeSettlementBonusOrBudget()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         var project = await CreateCompanyProjectAsync(repository);
@@ -202,9 +202,11 @@ public sealed class ProjectBudgetServiceTests
         TenantContext.Set(new(Guid.NewGuid(), project.OrganizationId!.Value, project.OrganizationId.Value, "sales", "SalesAssistant", false, new HashSet<string>()));
         try
         {
-            var saved = await service.SaveSettlementAsync(project.Id, new([new("设备款", "台", 2, 1000)], 0), "sales", UserRole.ProductionViewer, default);
+            await store.SaveAsync(new(project.Id, [], SettlementLines: [new("设备款", "台", 2, 1000)]), 0, default);
+            var saved = await service.GetAsync(project.Id, "sales", UserRole.ProductionViewer, default);
             Assert.Equal(2000m, saved.SettlementAmount);
-            Assert.True(saved.CanEditSettlement);
+            Assert.False(saved.CanEditSettlement);
+            await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveSettlementAsync(project.Id, new([], saved.RowVersion), "sales", UserRole.ProductionViewer, default));
             Assert.False(saved.CanEditBudget);
             Assert.False(saved.CanEditActual);
             Assert.False(saved.CanEditBonus);
@@ -410,8 +412,9 @@ public sealed class ProjectBudgetServiceTests
     [InlineData(200001, 1000.01)]
     public async Task BonusRequiresSettlementOfAtLeastTwoHundredThousand(decimal amount, decimal expected)
     {
-        var (service, _, projectId) = await Setup();
-        var saved = await service.SaveSettlementAsync(projectId, new([new("结算", "项", 1, amount)], 0), "planner", UserRole.PlanningManager, default);
+        var (service, store, projectId) = await Setup();
+        await store.SaveAsync(new(projectId, [], SettlementLines: [new("结算", "项", 1, amount)]), 0, default);
+        var saved = await service.GetAsync(projectId, "planner", UserRole.PlanningManager, default);
         Assert.Equal(expected, saved.BonusAmount);
     }
 
@@ -424,8 +427,8 @@ public sealed class ProjectBudgetServiceTests
     [InlineData("Engineer", true)]
     public async Task ConfiguredSettlementViewDoesNotDependOnTenantRoleName(string roleCode, bool allowed)
     {
-        var (service, _, projectId) = await Setup();
-        await service.SaveSettlementAsync(projectId, new([new("结算", "项", 1, 10000)], 0), "planner", UserRole.PlanningManager, default);
+        var (service, store, projectId) = await Setup();
+        await store.SaveAsync(new(projectId, [], SettlementLines: [new("结算", "项", 1, 10000)]), 0, default);
         var company = Guid.Parse("70000000-0000-0000-0000-000000000001");
         TenantContext.Set(new(Guid.NewGuid(), company, company, "admin", roleCode, false, new HashSet<string>()));
         try
@@ -446,9 +449,11 @@ public sealed class ProjectBudgetServiceTests
         var initial = await service.GetAsync(projectId, "planner", UserRole.PlanningManager, default);
         Assert.Equal(.005m, initial.BonusRate);
         Assert.Null(initial.SettlementAmount);
-        Assert.True(initial.CanEditSettlement);
+        Assert.False(initial.CanEditSettlement);
         Assert.True(initial.CanEditBonus);
-        var saved = await service.SaveSettlementAsync(projectId, new([new("装配线", "套", 1, 1620000), new("追加工作", "项", 2, 1000), new("")], 0), "planner", UserRole.PlanningManager, default);
+        await store.SaveAsync(new(projectId, ProjectBudgetCategories.All.Select(category => new ProjectBudgetLine(category)).ToArray(),
+            SettlementLines: [new("装配线", "套", 1, 1620000), new("追加工作", "项", 2, 1000)]), 0, default);
+        var saved = await service.GetAsync(projectId, "planner", UserRole.PlanningManager, default);
         Assert.Equal(1622000, saved.SettlementAmount);
         Assert.Equal(8110, saved.BonusAmount);
         Assert.Equal(2, saved.SettlementLines!.Count);
@@ -467,33 +472,36 @@ public sealed class ProjectBudgetServiceTests
         Assert.Equal(saved.SettlementLines, admin.SettlementLines);
         var bonus = await service.SaveBonusRateAsync(projectId, new(.01m, 1), "planner", UserRole.PlanningManager, default);
         Assert.Equal(16220, bonus.BonusAmount);
-        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveSettlementAsync(projectId, new([], 1), "planner", UserRole.PlanningManager, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveSettlementAsync(projectId, new([], 1), "planner", UserRole.PlanningManager, default));
         await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveBonusRateAsync(projectId, new(.010001m, 2), "planner", UserRole.PlanningManager, default));
         await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveBonusRateAsync(projectId, new(-.001m, 2), "planner", UserRole.PlanningManager, default));
         await service.SaveAsync(projectId, new(bonus.Rows.Select(row => row.Input with { BudgetAmount = 1000 }).ToArray(), 2), "planner", UserRole.PlanningManager, default);
         var loaded = await store.FindAsync(projectId, default);
         Assert.Equal(2, loaded!.SettlementLines!.Count);
         Assert.Equal(.01m, loaded.BonusRate);
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveSettlementAsync(projectId, new([new("无数量", UnitPrice: 10)], 3), "planner", UserRole.PlanningManager, default));
-        var cleared = await service.SaveSettlementAsync(projectId, new([], 3), "planner", UserRole.PlanningManager, default);
-        Assert.Null(cleared.SettlementAmount);
-        Assert.Null(cleared.BonusAmount);
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveSettlementAsync(projectId, new([], 3), "planner", UserRole.PlanningManager, default));
+        var unchanged = await service.GetAsync(projectId, "planner", UserRole.PlanningManager, default);
+        Assert.Equal(1622000m, unchanged.SettlementAmount);
+        Assert.Equal(16220m, unchanged.BonusAmount);
     }
 
     [Fact]
-    public async Task SalesAssistantCanSettleButCannotChangeBonusWhileAdministratorHasFullPermissions()
+    public async Task HistoricalSettlementIsReadOnlyForSalesAssistantAndAdministratorCanChangeBonusRate()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         var projectId = Assert.Single(await repository.ListProjectsAsync(default)).Id;
         await FinancialTestActors.ConfigureAsync(repository, projectId, ("engineer", UserRole.Engineer));
         await repository.CreateUserAsync(new(Guid.NewGuid(), "sales", "销售助理", "unused", UserRole.ProductionViewer, true, RoleCode: "SalesAssistant"), default);
-        var service = new ProjectBudgetService(repository, new InMemoryProjectBudgetRepository(), new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));
-        var saved = await service.SaveSettlementAsync(projectId, new([new("销售结算", "套", 2, 1000)], 0), "sales", UserRole.ProductionViewer, default);
-        Assert.True(saved.CanEditSettlement);
+        var store = new InMemoryProjectBudgetRepository();
+        await store.SaveAsync(new(projectId, [], SettlementLines: [new("销售结算", "套", 2, 1000)]), 0, default);
+        var service = new ProjectBudgetService(repository, store, new InMemoryU9ProcurementRepository(), TimeProvider.System, new InMemoryMaterialRepository(TimeProvider.System));
+        var saved = await service.GetAsync(projectId, "sales", UserRole.ProductionViewer, default);
+        Assert.False(saved.CanEditSettlement);
         Assert.False(saved.CanEditBonus);
         Assert.Equal(2000, saved.SettlementAmount);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveBonusRateAsync(projectId, new(.01m, 1), "sales", UserRole.ProductionViewer, default));
         await PermissionTestUsers.Ensure(repository, ("admin", UserRole.Administrator));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveSettlementAsync(projectId, new([], 1), "admin", UserRole.Administrator, default));
         var admin = await service.SaveBonusRateAsync(projectId, new(.01m, 1), "admin", UserRole.Administrator, default);
         Assert.True(admin.CanEditBonus);
     }

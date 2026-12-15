@@ -93,7 +93,7 @@ public sealed class QualityInspectionService(IQualityInspectionRepository record
                 ? saved : throw new PdmConflictException("该上传会话已用于其他验收记录，请重新选择文件上传。");
     }
 
-    private static void ValidateFileName(string fileName)
+    internal static void ValidateFileName(string fileName)
     {
         if (!new[] { ".pdf", ".png", ".jpg", ".jpeg", ".xlsx", ".xls", ".csv", ".zip", ".txt", ".docx" }.Contains(Path.GetExtension(fileName).ToLowerInvariant()))
             throw new PdmRuleException("检验记录支持PDF、图片、Excel、CSV、ZIP、TXT和Word文件。");

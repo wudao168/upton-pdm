@@ -4,8 +4,9 @@ import { sessionExpiredEvent } from '../plmProtocol'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import ProductionOperationPanel from './ProductionOperationPanel.vue'
 import ProductionCameraScanner from './ProductionCameraScanner.vue'
-import { login, readProductionTrackingRelease, resolveProductionScan, listMaterialStockPlans } from '../api'
-import { productionScanQuantityLabel, type ProductionReleaseRecord, type ProductionScanResult } from '../productionTracking'
+import { login, readProductionTrackingRelease, resolveProductionScan, listMaterialStockPlans, requestJson } from '../api'
+import { productionRequestId, productionScanQuantityLabel, type ProductionReleaseRecord, type ProductionScanResult, type ProductionScanAction } from '../productionTracking'
+import { u9UnitName } from '../u9Units'
 import { refreshMaterialStockPlans, setMaterialStockContext } from '../materialStockPlans'
 import { userErrorMessage } from '../userErrorMessage'
 import { canRememberProductionScanCredentials, clearProductionScanCredentials, readProductionScanCredentials, saveProductionScanCredentials } from '../productionScanCredentials'
@@ -17,7 +18,61 @@ const cameraScanner = ref<InstanceType<typeof ProductionCameraScanner>>()
 const candidates = ref<ProductionScanResult[]>([]), selected = ref<ProductionScanResult | null>(null)
 const record = ref<ProductionReleaseRecord | null>(null), pending = ref(false), error = ref('')
 const line = computed(() => record.value?.state.lines.find(item => item.id === selected.value?.lineId))
-function expired() { setMaterialStockContext(''); token.value = ''; selected.value = null; record.value = null; candidates.value = []; scan.value = ''; error.value = '登录已过期，请重新登录。'; void restoreCredentials() }
+const permissions = ref<string[]>([])
+const canInspect = computed(() => permissions.value.includes('production.mobile.use') && permissions.value.includes('production.inspect'))
+const canAssemble = computed(() => permissions.value.includes('production.mobile.use') && permissions.value.includes('project.quality.assembly.self'))
+type InspectionHandle = { destroy(): void }
+type InspectionUI = { open(options: {
+  kind: 'incoming' | 'assembly'; task?: object; api(path: string, method?: string, body?: object): Promise<unknown>;
+  uuid: () => string; onClose(saved?: { issuePending: boolean }): void
+}): InspectionHandle }
+let inspection: InspectionHandle | undefined
+function clearInspection() {
+  inspection?.destroy()
+  inspection = undefined
+  permissions.value = []
+}
+async function inspect(kind: 'incoming' | 'assembly', task?: object) {
+  if (pending.value || inspection || !(kind === 'incoming' ? canInspect.value : canAssemble.value)) return
+  pending.value = true; error.value = ''
+  const session = token.value
+  try {
+    const client = window as Window & { ProductionInspection?: InspectionUI }
+    if (!client.ProductionInspection) {
+      await new Promise<void>((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = './production-app/quality.js'
+        script.onload = () => resolve()
+        script.onerror = () => reject(new Error('无法加载检验表单，请刷新页面后重试。'))
+        document.head.appendChild(script)
+      })
+    }
+    if (session !== token.value) return
+    if (!client.ProductionInspection) throw new Error('检验表单不可用，请刷新后重试。')
+    inspection = client.ProductionInspection.open({
+      kind, task, uuid: productionRequestId,
+      api: (path, method = 'GET', body) => requestJson(path, { method, body: body && JSON.stringify(body) }, session),
+      onClose(saved) {
+        inspection = undefined
+        if (saved) {
+          selected.value = null; record.value = null; candidates.value = []; scan.value = ''
+          void nextTick(() => scanInput.value?.focus())
+        }
+      },
+    })
+  } catch (cause) { error.value = userErrorMessage(cause instanceof Error ? cause.message : '') }
+  finally { pending.value = false }
+}
+function inspectLot(action: ProductionScanAction, quantity: number) {
+  const state = record.value?.state, lot = state?.lots.find(l => l.id === action.lotId)
+  if (!state || !lot || !line.value) return
+  void inspect('incoming', {
+    ...action, quantity, projectId: state.projectId, projectCode: state.projectCode, route: lot.route,
+    releasePackageId: state.releasePackageId, packageNumber: state.packageNumber, drawingNumber: line.value.drawingNumber,
+    revision: line.value.displayRevision || line.value.revision, partName: line.value.name, unit: u9UnitName(line.value.unit)
+  })
+}
+function expired() { clearInspection(); setMaterialStockContext(''); token.value = ''; selected.value = null; record.value = null; candidates.value = []; scan.value = ''; error.value = '登录已过期，请重新登录。'; void restoreCredentials() }
 async function restoreCredentials() {
   credentialsLoading.value = true
   try {
@@ -36,7 +91,7 @@ async function changeRememberCredentials() {
   finally { credentialsLoading.value = false }
 }
 onMounted(() => { window.addEventListener(sessionExpiredEvent, expired); void restoreCredentials() })
-onBeforeUnmount(() => window.removeEventListener(sessionExpiredEvent, expired))
+onBeforeUnmount(() => { clearInspection(); token.value = ''; window.removeEventListener(sessionExpiredEvent, expired) })
 async function signIn() {
   if (pending.value || credentialsLoading.value) return
   pending.value = true; error.value = ''
@@ -47,6 +102,7 @@ async function signIn() {
       else await clearProductionScanCredentials()
     } catch { credentialNotice.value = '已登录，但账号和密码未能保存，请下次手动输入。' }
     token.value = session.accessToken; username.value = session.username; password.value = ''
+    permissions.value = session.permissions || []
     if (session.activeCompanyId) window.localStorage.setItem(activeCompanyKey, session.activeCompanyId)
     setMaterialStockContext(JSON.stringify([session.username, session.activeCompanyId]))
     void refreshMaterialStockPlans(() => listMaterialStockPlans(token.value))
@@ -88,9 +144,13 @@ function cameraDecoded(code: string) { scan.value = code; void lookup() }
       <button type="submit" :disabled="pending || credentialsLoading">登录</button>
     </form>
     <template v-else><form class="production-scan-page__scan" @submit.prevent="lookup"><label for="production-scan-code">扫描图纸／铭牌／批次流转卡</label><div class="production-scan-page__code"><input id="production-scan-code" ref="scanInput" v-model="scan" placeholder="请扫码或输入二维码内容" autocomplete="off"><button type="submit" :disabled="pending">{{ pending ? '定位中…' : '定位' }}</button></div><ProductionCameraScanner ref="cameraScanner" :disabled="pending" @decoded="cameraDecoded" /></form>
+      <div v-if="canInspect || canAssemble" class="production-scan-page__quality">
+        <button v-if="canInspect" type="button" :disabled="pending" @click="inspect('incoming')">来料检验</button>
+        <button v-if="canAssemble" type="button" :disabled="pending" @click="inspect('assembly')">装配自检</button>
+      </div>
       <section v-if="candidates.length > 1" class="production-scan-page__choices"><h2>请选择发布包与批次</h2><button v-for="item in candidates" :key="`${item.releasePackageId}-${item.lineId}-${item.lotId}`" type="button" @click="choose(item)">{{ item.packageNumber }} · {{ item.drawingNumber }} · {{ item.name }} · {{ item.revision }}<span v-if="productionScanQuantityLabel(item)"> · {{ productionScanQuantityLabel(item) }}</span></button></section>
       <section v-if="selected && record && line" class="production-scan-page__task"><h1 v-stocked-material="line.materialCode">{{ line.name }} <small>{{ line.revision }}</small></h1><p>{{ record.state.projectCode }} · {{ record.state.packageNumber }} · {{ line.drawingNumber }}</p>
-        <ProductionOperationPanel compact :token="token" :username="username" :record="record" :line-id="line.id" :preferred-lot-id="selected.lotId || undefined" @updated="record = $event" @select-demand="choose" />
+        <ProductionOperationPanel compact :token="token" :username="username" :record="record" :line-id="line.id" :preferred-lot-id="selected.lotId || undefined" :open-inspection="canInspect ? inspectLot : undefined" @updated="record = $event" @select-demand="choose" />
       </section>
     </template>
   </main>
@@ -106,6 +166,8 @@ function cameraDecoded(code: string) { scan.value = code; void lookup() }
 .production-scan-page{padding:0 10px 10px;font-size:14px}.production-scan-page>header{height:46px;margin:0 -10px 8px;padding:0 12px;gap:8px}.production-scan-page>header strong{font-size:14px;white-space:nowrap;min-width:0}.production-scan-page__header-actions{display:flex;gap:6px;flex:none}.production-scan-page>header button{min-height:32px;padding:4px 7px;font-size:13px}.production-scan-page form,.production-scan-page section{padding:12px;margin:8px auto}.production-scan-page label{gap:4px;margin:4px 0 6px;font-size:13px}.production-scan-page input,.production-scan-page select{height:38px;font-size:16px}.production-scan-page button{min-height:36px;padding:6px 10px;font-size:14px}.production-scan-page__task h1{font-size:18px;margin:0}.production-scan-page__task>p{margin:4px 0 8px;font-size:12px;overflow-wrap:anywhere}.production-scan-page :deep(.production-operation){font-size:13px;padding:0;margin:8px 0 0;border:0;border-radius:0;background:transparent}.production-scan-page :deep(.production-operation p){margin:6px 0}.production-scan-page :deep(.production-operation header button){min-height:28px;padding:4px 7px}.production-scan-page :deep(.production-operation fieldset){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px}.production-scan-page :deep(.production-operation label){margin:4px 0;gap:3px;font-weight:400}.production-scan-page :deep(.production-operation fieldset>p){grid-column:1/-1;margin:3px 0}.production-scan-page :deep(.production-operation input),.production-scan-page :deep(.production-operation select){height:36px;min-height:36px;font-size:16px}.production-scan-page :deep(.production-operation button){min-height:36px}.production-scan-page :deep(.production-operation form>button){width:100%;min-height:40px}.production-scan-page :deep(.production-operation__history),.production-scan-page :deep(.production-operation__controls){margin-top:6px;padding-top:6px}
 .production-scan-page{height:100vh;height:100dvh;min-height:0;overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch}
 .production-scan-page .production-scan-page__remember{display:flex;align-items:center;gap:6px;margin:10px 0;font-weight:400}.production-scan-page .production-scan-page__remember input{width:16px;height:16px;padding:0;flex:none}.production-scan-page__login>small{display:block;color:var(--pdm-text-soft);margin-bottom:8px;font-size:12px}
+.production-scan-page__quality { display: flex; gap: 8px; margin: 8px auto; max-width: 620px; }
+.production-scan-page__quality button { flex: 1; min-height: 44px; }
 .production-scan-page > header,
 .production-scan-page > header button { color: var(--pdm-sidebar-text); }
 

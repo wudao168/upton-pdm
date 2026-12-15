@@ -9,8 +9,19 @@
   :root body :is(.pdm-app-shell, .el-dialog, .el-drawer, .pdm-custom-drawer) .el-table__empty-text {
     text-align: center !important;
   }
-  /* 图档发布审核侧栏的两处冻结BOM明细按用户要求左对齐。 */
-  :root body :is(.pdm-app-shell, .el-dialog, .el-drawer, .pdm-custom-drawer) table.release-review-bom-table :is(th, td) {
+  /* 冻结 BOM 明细左对齐。角色权限表的操作与说明左对齐。 */
+  :root body :is(.pdm-app-shell, .el-dialog, .el-drawer, .pdm-custom-drawer) table.release-review-bom-table :is(th, td),
+  :root body :is(.pdm-app-shell, .el-dialog, .el-drawer, .pdm-custom-drawer) table.authorization-permission-table :is(th, td):is(:first-child, :last-child) {
     text-align: left !important;
+  }
+
+  :root body .authorization-permission-table td > input[type="checkbox"] {
+    margin-inline: 0;
+  }
+
+  :root body .authorization-permission-table .authorization-scope-trigger {
+    padding-inline: 0;
+    justify-content: center;
+    text-align: center;
   }
 }

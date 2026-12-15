@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { compareProjectChildren } from '../projectOrder'
 import ProjectGageRecords from './ProjectGageRecords.vue'
+import { useProjectGageReports } from '../projectGageReports'
 import PersonName from './PersonName.vue'
 import ApprovalNoteEditor from './ApprovalNoteEditor.vue'
 import { canSignNode } from '../approvalParticipants'
@@ -36,11 +37,18 @@ const props = defineProps<{
   canEdit: boolean
   canManageCatalog: boolean
   canDecideApproval?: boolean
+  canGrr?: boolean
   requestedProjectId?: string
 }>()
 const emit = defineEmits<{ requestHandled: []; viewChanged: [view: string] }>()
 
 const displayUserName = useUserDisplayName()
+const reports = useProjectGageReports()
+const reportRevision = ref(0)
+const reportColumns = computed(() => !props.qualityAcceptance ? [] : [
+  { grr: false, title: 'Cg/Cgk 分析报告' },
+  ...(props.canGrr ? [{ grr: true, title: 'GRR 分析报告' }] : []),
+])
 const planScope = (): [] | [string] => props.qualityAcceptance ? ['/quality'] : []
 const catalogTextOrder = new Intl.Collator('zh-CN-u-co-pinyin', { numeric: true, sensitivity: 'base' })
 
@@ -1096,14 +1104,18 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
         <p>{{ rootProject?.code || projectCode }} · 主项目及子项目{{ qualityAcceptance ? '质量验收' : '验证计划' }}</p>
       </div>
       <div class="validation-plan__actions">
+        <button v-if="qualityAcceptance" type="button" class="pdm-secondary-action" aria-label="刷新分析报告" title="刷新分析报告" @click="reportRevision++">刷新</button>
         <button v-if="canManageCatalog" type="button" class="pdm-secondary-action" @click="openCatalogManager"><LibraryBig :size="14" />模板管理</button>
       </div>
     </header>
 
     <template v-if="view === 'summary'">
       <div class="validation-plan__table-scroll" :aria-busy="summaryPendingIds.size > 0">
-        <table class="validation-plan-summary__table" data-pdm-min-width="1240">
-          <thead><tr><th>项目代号</th><th>项目名称</th><th>项目类型</th><th>{{ qualityAcceptance ? '验收项数' : '验证项数' }}</th><th>编制人</th><th>编制日期</th><th>最近保存</th><th>状态</th><th>{{ qualityAcceptance ? '质量验收' : '验证计划' }}</th><th>附件</th><th>操作</th></tr></thead>
+        <table class="validation-plan-summary__table" data-pdm-min-width="1240" :data-pdm-column-layout="qualityAcceptance ? 'custom' : undefined">
+          <thead><tr><th>项目代号</th><th>项目名称</th><th>项目类型</th><th>{{ qualityAcceptance ? '验收项数' : '验证项数' }}</th><th>编制人</th><th>编制日期</th><th>最近保存</th><th>状态</th><th>{{ qualityAcceptance ? '质量验收' : '验证计划' }}</th><th>附件</th>
+            <th v-for="column in reportColumns" :key="column.title" class="validation-plan-summary__report">{{ column.title }}</th>
+            <th>操作</th>
+          </tr></thead>
           <tbody>
             <tr v-for="project in familyProjects" :key="project.id" :class="{ 'is-disabled': !canOpenSummary(project) }" :tabindex="canOpenSummary(project) ? 0 : -1" @click="openProjectPlan(project)" @keydown.enter.self.prevent="openProjectPlan(project)" @keydown.space.self.prevent="openProjectPlan(project)">
               <td><strong>{{ project.code }}</strong></td>
@@ -1116,6 +1128,12 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
               <td><span class="validation-plan-summary__status" :class="`is-${summaryStatus(project)}`" :title="summaryErrors[project.id]">{{ summaryStatus(project) }}</span></td>
               <td><button type="button" class="validation-plan-summary__file-link" :disabled="!canOpenSummary(project) || summaryPlans[project.id] === undefined" :aria-label="`查看 ${project.code} 的验证计划文件`" @click.stop="openSummaryAttachments(project, 'PlanDocument')">{{ summaryAttachmentCount(project.id, 'PlanDocument') }}</button></td>
               <td><button type="button" class="validation-plan-summary__file-link" :disabled="!canOpenSummary(project) || summaryPlans[project.id] === undefined" :aria-label="`查看 ${project.code} 的附件`" @click.stop="openSummaryAttachments(project, 'Evidence')">{{ summaryAttachmentCount(project.id, 'Evidence') }}</button></td>
+              <td v-for="column in reportColumns" :key="column.title" @click.stop @keydown.stop>
+                <ProjectGageRecords v-if="canOpenSummary(project) && summaryPlans[project.id] !== undefined && token"
+                  :project-id="project.id" :project-code="project.code" :token="token" :grr="column.grr" :title="column.title"
+                  :reports="reports" :revision="reportRevision" />
+                <span v-else>—</span>
+              </td>
               <td class="validation-plan-summary__actions" @click.stop @keydown.stop>
                 <div class="validation-plan-summary__action-buttons">
                 <button type="button" class="pdm-text-action" :aria-label="`查看计划 ${project.code}`" :disabled="!canOpenSummary(project) || Boolean(summaryActingId)" @click="openProjectPlan(project)">查看</button>
@@ -1131,7 +1149,6 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
           </tbody>
         </table>
       </div>
-      <ProjectGageRecords v-if="qualityAcceptance" :key="projectId" :project-id="projectId" :token="token"/>
       <footer class="validation-plan__footer"><span>共 {{ familyProjects.length }} 个项目</span><span>范围：{{ rootProject?.code || projectCode }} 主项目及其子项目</span></footer>
     </template>
 
@@ -1339,6 +1356,19 @@ function approvalTaskStatus(task: ProjectValidationPlan['approvalTasks'][number]
 .validation-plan-summary__table th:nth-child(1), .validation-plan-summary__table th:nth-child(2) { box-sizing:border-box; }
 .validation-plan-summary__table th:nth-child(1) { width:8%; }
 .validation-plan-summary__table th:nth-child(2) { width:16%; }
+/* 质量验收把余宽均分给项目名、报告名，手工调宽后沿用表格列设置。 */
+.validation-plan .validation-plan__table-scroll > .validation-plan-summary__table[data-pdm-column-layout="custom"] { min-width:1240px; }
+.validation-plan-summary__table[data-pdm-column-layout="custom"]:not(.pdm-fit-columns) th {
+  box-sizing:border-box; width:auto; white-space:nowrap;
+  &:nth-child(1) { width:100px; }
+  &:nth-child(3), &:nth-child(4), &:nth-child(9) { width:68px; }
+  &:nth-child(5) { width:78px; }
+  &:nth-child(6) { width:92px; }
+  &:nth-child(7) { width:148px; }
+  &:nth-child(8) { width:88px; }
+  &:nth-child(10) { width:48px; }
+  &:last-child { width:92px; }
+}
 .validation-plan-summary__table th:nth-child(7), .validation-plan-summary__table td:nth-child(7) { white-space:nowrap; }
 .validation-plan-summary__table tbody tr { background:var(--pdm-surface); cursor:pointer; }
 .validation-plan-summary__table tbody tr:hover,.validation-plan-summary__table tbody tr:focus { background:var(--pdm-theme-accent-soft); outline:none; }

@@ -12,6 +12,35 @@ function fixture():ReportingData {
 }
 const rows=(data:ReportingData)=>buildReportingRows(data,'2026-11-08','2026-11-01','2026-11-08')
 describe('经营报表真实统计边界',()=>{
+ it('执行部门按标识筛选同名部门，快照缩小后清除失效的部门选择', async () => {
+   const company = fixture()
+   const first = company.workbench.projects[0]!
+   first.project.executionUnitId = 'department-a'
+   const second = structuredClone(first)
+   second.project.id = 'second'
+   second.project.code = 'P002'
+   second.project.executionUnitId = 'department-b'
+   company.workbench.projects.push(second)
+   const restricted = { ...company, canViewCompany: false, scopeLabel: '部门授权项目', workbench: { ...company.workbench, projects: [first] } }
+   const read = vi.spyOn(api, 'readProjectReporting').mockResolvedValueOnce(company).mockResolvedValueOnce(restricted)
+   const page = shallowMount(ProjectReportPage, { props: { token: 'report-test', active: true }, global: { stubs: { DepartmentSelectField: false } } })
+   try {
+     await flushPromises()
+     const selector = page.get<HTMLSelectElement>('[aria-label="执行部门"]')
+     const count = () => page.findAll('.report-kpi').find(button => button.text().includes('项目数'))!.get('strong').text()
+     expect(selector.findAll('option').map(item => (item.element as HTMLOptionElement).value)).toEqual(['', 'department-a', 'department-b'])
+     expect(count()).toBe('2')
+     await selector.setValue('department-b')
+     expect(count()).toBe('1')
+     await page.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+     await flushPromises()
+     expect(selector.element.value).toBe('')
+     expect(selector.text()).toContain('全部授权部门')
+     expect(selector.findAll('option').map(item => (item.element as HTMLOptionElement).value)).toEqual(['', 'department-a'])
+     expect(page.get('.report-snapshot-status').text()).toContain('统计范围 部门授权项目')
+     expect(count()).toBe('1')
+   } finally { page.unmount(); read.mockRestore() }
+ })
  it('更新期间继续展示已授权的快照，失败后保留数据截至时间', async () => {
    const baseline = { ...fixture(), generatedAt: '2026-11-08T00:00:00Z' }
    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

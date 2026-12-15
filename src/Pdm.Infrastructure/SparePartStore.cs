@@ -39,7 +39,7 @@ public sealed partial class MySqlPdmRepository : ISparePartStore
                 INSERT IGNORE INTO spare_part(company_id,id,project_id,identity_hash,row_version,payload_json)
                 VALUES (@Company,@Id,@ProjectId,@Hash,1,@Payload)
                 """, new { Company = company, part.Id, part.ProjectId,
-                    Hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(part.Identity))),
+                    Hash = SparePartPersistence.Hash(part),
                     Payload = JsonSerializer.Serialize(part) }, transaction, cancellationToken: ct));
         }
         await transaction.CommitAsync(ct);
@@ -49,12 +49,19 @@ public sealed partial class MySqlPdmRepository : ISparePartStore
     async Task ISparePartStore.SaveAsync(Guid company, SparePart part, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);
-        var affected = await connection.ExecuteAsync(new CommandDefinition("""
-            UPDATE spare_part SET payload_json=@Payload, row_version=row_version+1
-            WHERE company_id=@Company AND id=@Id AND row_version=@Expected
-            """, new { Company = company, part.Id, Expected = part.RowVersion,
-                Payload = JsonSerializer.Serialize(part with { RowVersion = part.RowVersion + 1 }) }, cancellationToken: ct));
-        if (affected != 1) throw SparePartPersistence.Conflict();
+        try
+        {
+            var affected = await connection.ExecuteAsync(new CommandDefinition("""
+                UPDATE spare_part SET payload_json=@Payload, identity_hash=@Hash, row_version=row_version+1
+                WHERE company_id=@Company AND id=@Id AND row_version=@Expected
+                """, new { Company = company, part.Id, Expected = part.RowVersion, Hash = SparePartPersistence.Hash(part),
+                    Payload = JsonSerializer.Serialize(part with { RowVersion = part.RowVersion + 1 }) }, cancellationToken: ct));
+            if (affected != 1) throw SparePartPersistence.Conflict();
+        }
+        catch (MySqlConnector.MySqlException error) when (error.Number == 1062)
+        {
+            throw SparePartPersistence.Duplicate();
+        }
     }
 
     async Task<SparePricing> ISparePartStore.PricingAsync(Guid company, CancellationToken ct)
@@ -172,6 +179,9 @@ public sealed partial class InMemoryPdmRepository : ISparePartStore
         {
             var key = (company, part.Id);
             if (spareParts.GetValueOrDefault(key)?.RowVersion != part.RowVersion) throw SparePartPersistence.Conflict();
+            if (spareParts[key].Identity != part.Identity && spareParts.Any(item => item.Key.Company == company
+                && item.Value.ProjectId == part.ProjectId && item.Value.Identity == part.Identity))
+                throw SparePartPersistence.Duplicate();
             spareParts[key] = part with { RowVersion = part.RowVersion + 1 };
             return Task.CompletedTask;
         }
@@ -234,6 +244,8 @@ public sealed partial class InMemoryPdmRepository : ISparePartStore
 
 internal static class SparePartPersistence
 {
+    public static string Hash(SparePart part) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(part.Identity)));
+    public static PdmConflictException Duplicate() => new("该项目已有相同料号和规格的备件，请核对后再补充料号。");
     public static T Read<T>(string json) => JsonSerializer.Deserialize<T>(json)!;
     public static PdmConflictException Conflict() => new("备件资料已被更新，请刷新后重新保存。");
 }

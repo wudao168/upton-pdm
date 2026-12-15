@@ -41,9 +41,31 @@ public sealed class ProjectFileStorageTests
         try
         {
             await Assert.ThrowsAsync<PdmRuleException>(() => storage.StartAsync(Guid.NewGuid(), Guid.NewGuid(), "run.exe", 1, new string('A', 64), Path.Combine(root, "vault"), "engineer", default));
+            await Assert.ThrowsAsync<PdmRuleException>(() => storage.StartAsync(Guid.NewGuid(), Guid.NewGuid(), "调试.PS1", 1, new string('A', 64), Path.Combine(root, "vault"), "engineer", default));
+            await Assert.ThrowsAsync<PdmRuleException>(() => storage.StartAsync(Guid.NewGuid(), Guid.NewGuid(), "设计.LNK", 1, new string('A', 64), Path.Combine(root, "vault"), "engineer", default));
             var session = await storage.StartAsync(Guid.NewGuid(), Guid.NewGuid(), "manual.pdf", 1, Convert.ToHexString(SHA256.HashData(new byte[] { 1 })), Path.Combine(root, "vault"), "engineer", default);
             await using var chunk = new MemoryStream(new byte[] { 1 }, writable: false);
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => storage.WriteChunkAsync(session.Id, 0, chunk, "other", default));
+        }
+        finally { DeleteRoot(root); }
+    }
+
+    [Theory]
+    [InlineData("横梁4.SLDPRT")]
+    [InlineData("装配.sldasm")]
+    [InlineData("工程图.SLDDRW")]
+    [InlineData("交换数据.step")]
+    [InlineData("客户交换数据.custom-format")]
+    [InlineData("客户说明")]
+    public async Task Upload_AcceptsBusinessAttachmentsWithoutAFormatAllowlist(string fileName)
+    {
+        var root = NewRoot();
+        var storage = CreateStorage(Path.Combine(root, "uploads"), 8);
+        try
+        {
+            var session = await storage.StartAsync(Guid.NewGuid(), Guid.NewGuid(), fileName, 1, new string('A', 64),
+                Path.Combine(root, "vault"), "engineer", default);
+            Assert.Equal(fileName, session.FileName);
         }
         finally { DeleteRoot(root); }
     }

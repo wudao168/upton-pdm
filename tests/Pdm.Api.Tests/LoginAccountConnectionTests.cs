@@ -63,6 +63,18 @@ public sealed class LoginAccountConnectionTests
         Assert.Equal("PLM暂时无法核对登录会话，请稍后重试。", message.RootElement.GetProperty("title").GetString());
         Assert.DoesNotContain("Connect Timeout", response);
         Assert.False(unavailable.Headers.Contains("X-UPLM-Session-Final"));
+        injection.TransportFailure = () => new SocketException((int)SocketError.ConnectionReset);
+        injection.FailuresRemaining = 1;
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(0, injection.FailuresRemaining);
+        injection.TransportFailure = () => new IOException("read failure", new SocketException((int)SocketError.ConnectionReset));
+        injection.FailuresRemaining = 2;
+        using var disconnected = await client.GetAsync("/api/auth/me");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, disconnected.StatusCode);
+        Assert.Equal(0, injection.FailuresRemaining);
+        using var detail = JsonDocument.Parse(await disconnected.Content.ReadAsStringAsync());
+        Assert.Equal("PLM暂时无法核对登录会话，请稍后重试。", detail.RootElement.GetProperty("title").GetString());
+        Assert.False(disconnected.Headers.Contains("X-UPLM-Session-Final"));
         injection.TimedOutUser = null;
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/me")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/login-security")).StatusCode);
@@ -122,6 +134,14 @@ public sealed class LoginAccountConnectionTests
             Assert.Equal(attempts + 1, injection.ScopeAttempts);
             Assert.Equal(reads, injection.RoleDirectoryReads);
         }
+        injection.TransportFailure = () => new SocketException((int)SocketError.ConnectionReset);
+        using var reset = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, reset.StatusCode);
+        using var detail = JsonDocument.Parse(await reset.Content.ReadAsStringAsync());
+        Assert.Equal("暂时无法读取当前公司的权限范围，请稍后重试。", detail.RootElement.GetProperty("title").GetString());
+        Assert.Equal(reads, injection.RoleDirectoryReads);
+        Assert.False(reset.Headers.Contains("X-UPLM-Session-Final"));
+        injection.TransportFailure = null;
         var beforeWrite = injection.ScopeAttempts;
         var profile = new { nickname = "隔离测试", gender = "unspecified" };
         using var blockedWrite = await client.PutAsJsonAsync("/api/auth/profile", profile);
@@ -178,6 +198,7 @@ public sealed class LoginAccountConnectionTests
         public int RoleDirectoryReads { get; private set; }
         public int ProfileWrites { get; private set; }
         public TaskCompletionSource? ScopeStarted { get; set; }
+        public Func<Exception>? TransportFailure { get; set; }
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
@@ -199,6 +220,7 @@ public sealed class LoginAccountConnectionTests
 
         private async Task<T?> WaitForConnectionTimeoutAsync<T>(CancellationToken ct) where T : class
         {
+            if (TransportFailure is { } failure) throw failure();
             await using var connection = new MySqlConnection($"Server=127.0.0.1;Port={Port};User ID=qa;SslMode=None;Pooling=false;Connection Timeout=1");
             try { await connection.OpenAsync(ct); }
             catch (MySqlException error)

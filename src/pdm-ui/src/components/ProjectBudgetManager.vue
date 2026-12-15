@@ -12,9 +12,11 @@ import ProjectBonusManager from './ProjectBonusManager.vue'
 import { ElMessage } from '../statusMessage'
 
 const props = defineProps<{ project: { id: string; effectiveProjectPermissions?: string[] }; bonusPermissions?: string[]; token?: string }>()
-const subTab = ref<'summary' | 'assessment' | 'expenses' | 'bonus'>('summary')
+const subTab = ref<'summary' | 'assessment' | 'expenses' | 'bonus' | null>(null)
+const canViewBudget = computed(() => props.project.effectiveProjectPermissions?.includes('project.budget.view') === true)
 const canViewExpenses = computed(() => props.project.effectiveProjectPermissions?.includes('project.expense.view') === true)
 const canViewBonus = computed(() => (props.bonusPermissions ?? props.project.effectiveProjectPermissions)?.includes('project.bonus.view') === true)
+const firstTab = () => canViewBudget.value ? 'summary' : canViewExpenses.value ? 'expenses' : canViewBonus.value ? 'bonus' : null
 const bonusDirty = ref(false)
 const expenseDirty = ref(false)
 const assessmentDirty = ref(false)
@@ -122,6 +124,7 @@ async function load() {
   draft.value = []
   assessments.value = { sheets: [], amounts: {} }
   error.value = ''
+  if (!canViewBudget.value) { loading.value = false; return }
   if (!props.token) { error.value = '请登录后查看项目预算。'; return }
   loading.value = true
   try { const [result, evaluation] = await Promise.all([getProjectBudget(props.project.id, props.token), getBudgetAssessments(props.project.id, props.token)]); if (sequence === loadSequence) { accept(result); assessments.value = evaluation; assessmentDirty.value = false } }
@@ -141,26 +144,37 @@ async function save() {
   finally { saving.value = false }
 }
 // 同一项目的后台更新和登录续期不能重置页签或未保存内容。
-watch([() => props.project.id, () => Boolean(props.token)], () => { subTab.value = 'summary'; bonusDirty.value = false; assessmentDirty.value = false; expenseDirty.value = false; noteCategory.value = null; load() }, { immediate: true })
-watch([canViewExpenses, canViewBonus], ([expenses, bonus]) => {
-  if (subTab.value === 'expenses' && !expenses) { expenseDirty.value = false; subTab.value = 'summary' }
-  if (subTab.value === 'bonus' && !bonus) { bonusDirty.value = false; subTab.value = 'summary' }
+watch([() => props.project.id, () => Boolean(props.token)], () => {
+  subTab.value = firstTab()
+  bonusDirty.value = assessmentDirty.value = expenseDirty.value = false
+}, { immediate: true })
+watch([() => props.project.id, () => Boolean(props.token), canViewBudget], () => {
+  noteCategory.value = null
+  assessmentDirty.value = false
+  void load()
+}, { immediate: true })
+watch([canViewBudget, canViewExpenses, canViewBonus], ([summary, expenses, bonus]) => {
+  if (!expenses) expenseDirty.value = false
+  if (!bonus) bonusDirty.value = false
+  if (subTab.value == null || (subTab.value === 'expenses' && !expenses) || (subTab.value === 'bonus' && !bonus)
+    || (!summary && (subTab.value === 'summary' || subTab.value === 'assessment'))) subTab.value = firstTab()
 })
 </script>
 
 <template>
   <section class="pdm-budget" v-loading="loading">
     <nav class="pdm-budget__tabs pdm-project-subtabs pdm-segmented" aria-label="预算页面" role="tablist">
-      <button role="tab" :aria-selected="subTab === 'summary'" :class="{ 'is-active': subTab === 'summary' }" :disabled="assessmentDirty || expenseDirty || bonusDirty" @click="subTab = 'summary'">预算汇总</button>
-      <button role="tab" :aria-selected="subTab === 'assessment'" :class="{ 'is-active': subTab === 'assessment' }" :disabled="changed || expenseDirty || bonusDirty" @click="subTab = 'assessment'">预算评估</button>
+      <button v-if="canViewBudget" role="tab" :aria-selected="subTab === 'summary'" :class="{ 'is-active': subTab === 'summary' }" :disabled="assessmentDirty || expenseDirty || bonusDirty" @click="subTab = 'summary'">预算汇总</button>
+      <button v-if="canViewBudget" role="tab" :aria-selected="subTab === 'assessment'" :class="{ 'is-active': subTab === 'assessment' }" :disabled="changed || expenseDirty || bonusDirty" @click="subTab = 'assessment'">预算评估</button>
       <button v-if="canViewExpenses" role="tab" :aria-selected="subTab === 'expenses'" :class="{ 'is-active': subTab === 'expenses' }" :disabled="changed || assessmentDirty || bonusDirty" @click="subTab = 'expenses'">费用申请</button>
       <button v-if="canViewBonus" role="tab" :aria-selected="subTab === 'bonus'" :class="{ 'is-active': subTab === 'bonus' }" :disabled="changed || assessmentDirty || expenseDirty" @click="subTab = 'bonus'">项目奖金</button>
     </nav>
+    <p v-if="!subTab" class="pdm-inline-info">当前项目暂无可查看的预算、费用申请或奖金内容。</p>
     <ProjectBonusManager v-if="subTab === 'bonus'" :key="project.id" :project-id="project.id" :token="token" @dirty="bonusDirty = $event" />
     <ExpenseRequests v-if="subTab === 'expenses'" :key="project.id" :project-id="project.id" :token="token" @dirty="expenseDirty = $event" />
     <BudgetNotesDialog v-if="budget" :model-value="noteCategory !== null" :project-id="project.id" :category="noteCategory ?? ''" :title="`${noteCategory ? name(noteCategory) : ''}备注`" :notes="budget.notes ?? []" :row-version="budget.rowVersion" :can-add-note="budget.canAddNote" :token="token" :busy="saving" @update:model-value="value => { if (!value) noteCategory = null }" @added="notesAdded" @saving="noteSaving = $event" />
-    <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <template v-if="budget">
+    <el-alert v-if="error && (subTab === 'summary' || subTab === 'assessment')" :title="error" type="error" :closable="false" />
+    <template v-if="budget && (subTab === 'summary' || subTab === 'assessment')">
       <p v-if="budget.isDepartmentScoped" class="pdm-inline-info">仅显示明确归属本部门的预算和实际金额，合计仅包含本部门数据。</p>
 
       <BudgetAssessmentManager v-if="subTab === 'assessment'" :directory="assessments" :token="token" @saved="assessmentsSaved" @note-added="notesAdded" @dirty="assessmentDirty = $event" />

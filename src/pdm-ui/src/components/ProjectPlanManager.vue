@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import PersonName from './PersonName.vue'
 import UserSelect from './UserSelect'
-import { useProjectCenterAccess } from '../projectCenterAccess'
+import { canPerformPlanOperation, canWritePlan, useProjectCenterAccess, type PlanOperation } from '../projectCenterAccess'
 const { write: projectWritable, export: projectExport } = useProjectCenterAccess()
 import SquareLoader from './SquareLoader.vue'
 import { getProjectExportMetadata } from '../api'
@@ -163,10 +163,12 @@ const stagesDialogOpen = ref(false)
 const generateTargetProjectId = ref('')
 const stagesDraft = ref<ProjectPlanStageDefinition[]>([])
 const stageConfigurationPlan = ref<ProjectPlan | null>(null)
-const selectedOwnerPlan = computed(() => timelineRows.value.find(row => row.task?.id === selectedTask.value?.id)?.plan)
+const selectedRow = computed(() => timelineRows.value.find(row => row.task?.id === selectedTask.value?.id))
+const selectedOwnerPlan = computed(() => selectedRow.value?.plan)
+const canReportSelectedProgress = computed(() => !!selectedRow.value && canReportProgress(selectedRow.value))
 const isEffective = (value?: ProjectPlan | null) => value?.approvalStatus === 'Approved'
 const approvalLabel = (value?: ProjectPlan | null) => !value ? '未排程' : ({ Draft: '草稿', Pending: '待审批', Rejected: '已退回', Approved: '已生效' }[value.approvalStatus ?? 'Draft'])
-const canApprove = computed(() => !inheritedParentPlan.value && plan.value?.approvalStatus === 'Pending' && plan.value.approvalAssignee?.toLowerCase() === props.currentUsername.toLowerCase())
+const canApprove = computed(() => projectWritable.value && canWritePlan(props.project) && ownsDisplayedPlan.value && plan.value?.approvalStatus === 'Pending' && plan.value.approvalAssignee?.toLowerCase() === props.currentUsername.toLowerCase())
 
 const rootProject = computed(() => props.project.parentProjectId
   ? props.projects.find(item => item.id === (props.project.rootProjectId ?? props.project.parentProjectId)) ?? props.project
@@ -183,7 +185,7 @@ const assigneeOptions = computed(() => {
   if (inlineEdit.value?.assignee) values.push(inlineEdit.value.assignee)
   return [...new Set(values)].sort((left, right) => displayUserName(left).localeCompare(displayUserName(right), 'zh-CN'))
 })
-const sourceProjectOptions = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.hasPlan))
+const sourceProjectOptions = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.hasPlan && canManageProject(item.projectId, 'reuse')))
 const targetProjectOptions = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.projectId !== reuseForm.sourceProjectId))
 const managedChildPlans = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot))
 const ownsDisplayedPlan = computed(() => Boolean(plan.value && !inheritedParentPlan.value && plan.value.projectId === props.project.id))
@@ -240,18 +242,28 @@ async function saveHolidays() {
   }
 }
 const generateTargetProject = computed(() => props.projects.find(item => item.id === generateTargetProjectId.value))
-function canManageProject(projectId: string, action?: string) {
-  const project = projectId === props.project.id ? props.project : props.projects.find(item => item.id === projectId)
-  if (action && project?.permissionSchemaVersion === 2 && !project.effectiveProjectPermissions?.includes(`project.plan.${action}`)) return false
-  return projectId === props.project.id ? props.canEdit
-    : props.projects.find(item => item.id === projectId)?.effectiveProjectPermissions?.includes('project.plan.edit') === true
+const projectsById = computed(() => new Map(props.projects.map(project => [project.id, project])))
+function canManageProject(projectId: string, action: PlanOperation) {
+  const current = projectId === props.project.id
+  const project = current ? props.project : projectsById.value.get(projectId)
+  if (current && !projectWritable.value) return false
+  return canPerformPlanOperation(project, action, current ? props.canEdit : undefined)
 }
-function canEditSchedule(owner?: ProjectPlan | null, action = 'update') {
+function canEditSchedule(owner?: ProjectPlan | null, action: PlanOperation = 'update') {
   const approvedDraft = isEffective(owner) && owner?.changeDraftSource && owner.changeRequest?.status === 'Approved'
     && owner.changeRequest.submittedBy.toLowerCase() === props.currentUsername.toLowerCase()
   return Boolean(owner && !(inheritedParentPlan.value && owner.id === plan.value?.id)
     && (!isEffective(owner) || approvedDraft) && canManageProject(owner.projectId, action))
 }
+const canManageTemplates = computed(() => props.canManageSystemTemplates || canManageProject(props.project.id, 'create'))
+watch(canManageTemplates, allowed => { if (!allowed) templatesDrawerOpen.value = false })
+const canGeneratePlan = computed(() => canManageProject(props.project.id, 'create')
+  && (plan.value ? ownsDisplayedPlan.value && canEditSchedule(plan.value) : !props.project.parentProjectId))
+const canGenerateTarget = computed(() => generateTargetProjectId.value === props.project.id ? canGeneratePlan.value
+  : !!plan.value && managedChildPlans.value.some(item => item.projectId === generateTargetProjectId.value && !item.plan && canManageProject(item.projectId, 'create')))
+const canSetStage = computed(() => ownsDisplayedPlan.value && isEffective(plan.value) && canManageProject(props.project.id, 'stage'))
+const canSubmitPlan = computed(() => ownsDisplayedPlan.value && !isEffective(plan.value)
+  && plan.value?.approvalStatus !== 'Pending' && canManageProject(props.project.id, 'submit'))
 const showGanttTaskActions = computed(() => Boolean(!portfolioMode.value && plan.value && canEditSchedule(plan.value)))
 watch(showGanttTaskActions, updateTimelineWidth, { flush: 'post' })
 const unapprovedPortfolioPlans = computed(() => portfolioMode.value
@@ -259,7 +271,7 @@ const unapprovedPortfolioPlans = computed(() => portfolioMode.value
   : [])
 const deletablePortfolioPlans = computed(() => unapprovedPortfolioPlans.value.filter(item => canManageProject(item.projectId, 'delete')))
 const toolbarDeleteTarget = computed(() => {
-  if (ownsDisplayedPlan.value && canEditSchedule(plan.value)) return plan.value
+  if (ownsDisplayedPlan.value && canEditSchedule(plan.value, 'delete')) return plan.value
   return deletablePortfolioPlans.value.length === 1 ? deletablePortfolioPlans.value[0]?.plan ?? null : null
 })
 const canDeleteDisplayedPlan = computed(() => Boolean(toolbarDeleteTarget.value || deletablePortfolioPlans.value.length > 1))
@@ -267,11 +279,11 @@ const deleteDisabledReason = computed(() => {
   if (inheritedParentPlan.value || (props.project.parentProjectId && plan.value && plan.value.projectId !== props.project.id)) return '当前子项目没有独立计划，请在主项目处理'
   if (unapprovedPortfolioPlans.value.length && !deletablePortfolioPlans.value.length) return '当前账号没有删除这些未审批计划的权限'
   if (plan.value && ownsDisplayedPlan.value && !canManageProject(plan.value.projectId, 'delete')) return '当前账号没有删除该计划的权限'
-  if (plan.value && ownsDisplayedPlan.value && isEffective(plan.value) && !canEditSchedule(plan.value)) return '已审批生效的计划不可直接删除，请先申请并取得变更权限'
+  if (plan.value && ownsDisplayedPlan.value && isEffective(plan.value) && !canEditSchedule(plan.value, 'delete')) return '已审批生效的计划不可直接删除，请先申请并取得变更权限'
   if (!canDeleteDisplayedPlan.value) return '当前项目及其子项目没有可删除的未审批计划'
   return ''
 })
-const canEditSelectedPlan = computed(() => projectWritable.value && canEditSchedule(selectedOwnerPlan.value))
+const canEditSelectedPlan = computed(() => canEditSchedule(selectedOwnerPlan.value))
 const canDeleteSelectedTask = computed(() => Boolean(selectedTask.value && canEditSelectedPlan.value
   && selectedTask.value.status === 'NotStarted'
   && !selectedTask.value.actualStart && !selectedTask.value.actualFinish && selectedTask.value.completionPercent === 0
@@ -283,17 +295,22 @@ function editChildPlan(projectId: string) {
 }
 
 function openChildGenerate(item: ProjectPlanPortfolioItem) {
-  if (!plan.value || !canManageProject(item.projectId) || item.plan) return
+  if (!plan.value || !canManageProject(item.projectId, 'create') || item.plan) return
   manageDialogOpen.value = false
   openGenerate(null, item.projectId, plan.value)
 }
 
 const deleteTargetProject = computed(() => props.projects.find(item => item.id === deleteTarget.value?.projectId))
-const deletableChildPlans = computed(() => deleteTarget.value?.projectId === rootProject.value.id
+const pendingChildPlans = computed(() => deleteTarget.value?.projectId === rootProject.value.id
   ? (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.plan && !isEffective(item.plan))
   : [])
-const followerChildPlans = computed(() => deletableChildPlans.value.filter(item => item.plan?.followsParentPlan && item.plan.parentPlanId === deleteTarget.value?.id))
-const independentChildPlans = computed(() => deletableChildPlans.value.filter(item => !followerChildPlans.value.includes(item)))
+const followerChildPlans = computed(() => pendingChildPlans.value.filter(item => item.plan?.followsParentPlan && item.plan.parentPlanId === deleteTarget.value?.id))
+const independentChildPlans = computed(() => pendingChildPlans.value.filter(item => !followerChildPlans.value.includes(item)))
+
+const hasProtectedFollower = computed(() => followerChildPlans.value.some(item => !canManageProject(item.projectId, 'delete')))
+const hasProtectedIndependent = computed(() => independentChildPlans.value.some(item => !canManageProject(item.projectId, 'delete')))
+const canConfirmDelete = computed(() => canEditSchedule(deleteTarget.value, 'delete') && !hasProtectedFollower.value
+  && !(deleteIndependentChildren.value && hasProtectedIndependent.value))
 
 async function openDelete(target: ProjectPlan) {
   if (!canManageProject(target.projectId, 'delete') || (isEffective(target) && !canEditSchedule(target, 'delete'))) return
@@ -305,7 +322,8 @@ async function openDelete(target: ProjectPlan) {
       ElMessage.error('计划数据已更新，请重新确认后操作。')
       return
     }
-    if (isEffective(latest) && !canEditSchedule(latest)) {
+    if (latest.projectId !== target.projectId || !canManageProject(latest.projectId, 'delete')) return
+    if (isEffective(latest) && !canEditSchedule(latest, 'delete')) {
       await load()
       ElMessage.error('计划已审批生效，请先申请并取得变更权限')
       return
@@ -331,7 +349,7 @@ function openToolbarDelete() {
 
 async function confirmDelete() {
   const target = deleteTarget.value
-  if (!target || !canManageProject(target.projectId, 'delete') || (isEffective(target) && !canEditSchedule(target, 'delete'))) return
+  if (!target || !canConfirmDelete.value || saving.value) return
   try {
     saving.value = true
     await deleteProjectPlan(target.projectId, target.rowVersion, deleteIndependentChildren.value, props.token)
@@ -433,8 +451,8 @@ function rowDuration(row: TimelineRow) {
 }
 
 function canReportProgress(row: TimelineRow) {
-  return Boolean(projectWritable.value && !inheritedParentPlan.value && row.task && isEffective(row.plan) && canManageProject(row.projectId)
-  )
+  return Boolean(!inheritedParentPlan.value && row.task && isEffective(row.plan) && row.plan?.projectId === row.projectId
+    && canManageProject(row.projectId, 'progress'))
 }
 
 function beginInlineEdit(row: TimelineRow, field: 'assignee' | 'dates' | 'duration' | 'actualFinish') {
@@ -1104,10 +1122,12 @@ async function commitPlanUpdate<T extends ProjectPlan | ProjectPlan[]>(request: 
 }
 
 function saveProjectPlan(projectId: string, input: Parameters<typeof requestPlanSave>[1], token: string) {
+  if (!canManageProject(projectId, 'update')) throw new Error('当前项目的计划编辑权限已变化，请刷新后重试。')
   return commitPlanUpdate(requestPlanSave(projectId, input, token))
 }
 
 function updateProjectPlanTaskProgress(projectId: string, taskId: string, input: Parameters<typeof requestTaskProgress>[2], token: string) {
+  if (!canManageProject(projectId, 'progress')) throw new Error('当前项目的任务进度权限已变化，请刷新后重试。')
   return commitPlanUpdate(requestTaskProgress(projectId, taskId, input, token))
 }
 
@@ -1157,6 +1177,7 @@ async function load() {
 }
 
 function openGenerate(targetPlan: ProjectPlan | null = plan.value, targetProjectId = props.project.id, scheduleSource = targetPlan) {
+  if (!canManageProject(targetProjectId, 'create') || (targetPlan && !canEditSchedule(targetPlan))) return
   generateTargetProjectId.value = targetProjectId
   const targetProject = props.projects.find(item => item.id === targetProjectId)
   generateForm.templateId = templates.value.find(item => item.isActive && (!item.projectTypeCode || item.projectTypeCode === targetProject?.projectTypeCode))?.id ?? templates.value.find(item => item.isActive)?.id ?? ''
@@ -1169,7 +1190,7 @@ function openGenerate(targetPlan: ProjectPlan | null = plan.value, targetProject
 }
 
 async function generate() {
-  if (!canManageProject(generateTargetProjectId.value || props.project.id, 'create')) return
+  if (!canGenerateTarget.value || saving.value) return
   if (!generateForm.templateId) return ElMessage.warning('请选择计划模板')
   if (postDeliveryDateError.value) return ElMessage.warning(postDeliveryDateError.value)
   saving.value = true
@@ -1205,9 +1226,9 @@ function openTask(row: TimelineRow) {
 }
 
 async function saveTask() {
-  if (!projectWritable.value) return
+  if (saving.value || (!canEditSelectedPlan.value && !canReportSelectedProgress.value)) return
   const task = selectedTask.value
-  const ownerPlan = timelineRows.value.find(row => row.task?.id === task?.id)?.plan
+  const ownerPlan = selectedOwnerPlan.value
   if (!task || !ownerPlan) return
   const taskName = taskForm.name.trim()
   if (task.isCustom && !taskName) return ElMessage.warning('请输入任务名称')
@@ -1216,10 +1237,12 @@ async function saveTask() {
   const scheduleChanged = (task.isCustom && task.name !== taskName)
     || (task.assignee ?? '') !== taskForm.assignee.trim()
     || task.plannedStart !== taskForm.plannedStart || task.plannedFinish !== taskForm.plannedFinish || task.isRequired !== taskForm.isRequired
-  if (scheduleChanged && !canEditSelectedPlan.value) return ElMessage.error('仅该项目的主项目经理或开发者可以修改计划安排')
+  const saveSchedule = scheduleChanged || !isEffective(ownerPlan)
+  if (saveSchedule && !canEditSelectedPlan.value) return ElMessage.error('当前项目没有可用的计划编辑权限，请刷新后重试。')
+  if (!saveSchedule && !canReportSelectedProgress.value) return ElMessage.warning('请先修改计划安排。填报实际进度需要当前项目的任务进度权限。')
   saving.value = true
   try {
-    if (scheduleChanged || !isEffective(ownerPlan)) {
+    if (saveSchedule) {
       const tasks = ownerPlan.tasks.map(item => item.id === task.id ? {
         ...item, name: item.isCustom ? taskName : item.name, assignee: taskForm.assignee.trim() || undefined,
         plannedStart: taskForm.plannedStart, plannedFinish: taskForm.plannedFinish, isRequired: taskForm.isRequired,
@@ -1415,7 +1438,7 @@ async function dropTaskRow(event: DragEvent, row: TimelineRow) {
 }
 
 async function shiftPlan() {
-  if (!plan.value || saving.value) return
+  if (!plan.value || !canEditSchedule(plan.value) || saving.value) return
   try {
     const daysInput = await ElMessageBox.prompt('输入正数向后顺延，输入负数向前调整。基线不会移动。', '批量调整计划（自然日）', { confirmButtonText: '下一步', cancelButtonText: '取消', inputPattern: /^-?\d+$/, inputErrorMessage: '请输入整数天数' })
     const days = Number(daysInput.value)
@@ -1467,12 +1490,14 @@ const comparisonRows = computed(() => {
 })
 
 function openStage() {
+  if (!canSetStage.value) return
   stageForm.stage = hasStageException.value ? '' : (plan.value?.manualStage ?? '') as ProjectPlanStage | ''
   stageForm.reason = ''
   stageDialogOpen.value = true
 }
 
 async function saveStage() {
+  if (!canSetStage.value || saving.value) return
   if (!plan.value || !stageForm.reason.trim()) return ElMessage.warning('请填写阶段调整原因')
   saving.value = true
   try {
@@ -1487,19 +1512,29 @@ async function saveStage() {
 }
 
 
+const canReusePlan = computed(() => portfolioMode.value && canManageProject(rootProject.value.id, 'reuse'))
+function canReceivePlan(item: ProjectPlanPortfolioItem) {
+  return canManageProject(item.projectId, 'reuse') && canManageProject(item.projectId, item.hasPlan ? 'update' : 'create')
+}
 function openReuse() {
+  if (!canReusePlan.value || !sourceProjectOptions.value.length) return
   reuseForm.sourceProjectId = sourceProjectOptions.value[0]?.projectId ?? ''
-  reuseForm.targetProjectIds = targetProjectOptions.value.filter(item => !item.hasPlan).map(item => item.projectId)
   reuseForm.replaceExisting = false
+  reuseForm.targetProjectIds = selectableTargets.value.map(item => item.projectId)
   reuseForm.changeReason = '同批设备复用标准计划时间'
   reuseDialogOpen.value = true
 }
 
 function targetSelectable(item: NonNullable<ProjectPlanPortfolio['projects']>[number]) {
-  return !isEffective(item.plan) && (!item.hasPlan || reuseForm.replaceExisting)
+  return canReceivePlan(item) && !isEffective(item.plan) && (!item.hasPlan || reuseForm.replaceExisting)
 }
 
 const selectableTargets = computed(() => targetProjectOptions.value.filter(targetSelectable))
+const canConfirmReuse = computed(() => {
+  if (!canReusePlan.value || !sourceProjectOptions.value.some(item => item.projectId === reuseForm.sourceProjectId)) return false
+  const allowed = new Set(selectableTargets.value.map(item => item.projectId))
+  return reuseForm.targetProjectIds.length > 0 && reuseForm.targetProjectIds.every(id => allowed.has(id))
+})
 const allTargetsSelected = computed(() => selectableTargets.value.length > 0 && selectableTargets.value.every(item => reuseForm.targetProjectIds.includes(item.projectId)))
 function selectAllTargets(checked: boolean) {
   reuseForm.targetProjectIds = checked ? selectableTargets.value.map(item => item.projectId) : []
@@ -1509,11 +1544,13 @@ watch(() => reuseForm.replaceExisting, () => {
 })
 
 async function submitApproval() {
-  if (!plan.value) return
+  if (!plan.value || !canSubmitPlan.value || saving.value) return
+  const target = plan.value
   saving.value = true
   try {
     await ElMessageBox.confirm('提交给项目执行事业部总经理审批。审批人处理前仍可修改；修改会自动撤回本次审批并回到草稿。', '提交首版计划审批', { confirmButtonText: '提交审批', cancelButtonText: '取消' })
-    await commitPlanUpdate(submitProjectPlan(props.project.id, plan.value.rowVersion, props.token))
+    if (plan.value !== target || !canSubmitPlan.value) return
+    await commitPlanUpdate(submitProjectPlan(target.projectId, target.rowVersion, props.token))
     ElMessage.success('已提交事业部总经理审批')
   } catch (reason) { if (reason !== 'cancel' && reason !== 'close') ElMessage.error(reason instanceof Error ? reason.message : '提交失败') }
   finally { saving.value = false }
@@ -1526,9 +1563,13 @@ const changeSubmitError = ref<{ type: string; message: string } | null>(null)
 const changeVersion = ref(0)
 const pendingChange = computed(() => plan.value?.changeRequest?.status === 'Pending' ? plan.value.changeRequest : null)
 const editingChangeDraft = computed(() => Boolean(plan.value?.changeDraftSource && plan.value.changeRequest?.status === 'Approved'))
-const canApproveChange = computed(() => pendingChange.value?.approvalAssignee.toLowerCase() === props.currentUsername.toLowerCase())
+const canStartChange = computed(() => ownsDisplayedPlan.value && isEffective(plan.value) && !pendingChange.value
+  && !editingChangeDraft.value && canManageProject(props.project.id, 'change'))
+const canCompleteChange = computed(() => ownsDisplayedPlan.value && editingChangeDraft.value && canEditSchedule(plan.value, 'change-complete'))
+const canAbandonChange = computed(() => ownsDisplayedPlan.value && editingChangeDraft.value && canEditSchedule(plan.value, 'change-abandon'))
+const canApproveChange = computed(() => ownsDisplayedPlan.value && projectWritable.value && canWritePlan(props.project) && pendingChange.value?.approvalAssignee.toLowerCase() === props.currentUsername.toLowerCase())
 function openChangeRequest() {
-  if (!plan.value || !isEffective(plan.value) || !props.canEdit || pendingChange.value || editingChangeDraft.value) return
+  if (!plan.value || !canStartChange.value) return
   changeVersion.value = plan.value.rowVersion
   changeReason.value = ''
   changeSubmitError.value = null
@@ -1536,7 +1577,7 @@ function openChangeRequest() {
 }
 async function submitChangeRequest() {
   changeSubmitError.value = null
-  if (!plan.value) return
+  if (!plan.value || !canStartChange.value || saving.value) return
   if (!changeReason.value.trim()) {
     changeSubmitError.value = { type: '表单校验失败', message: '请填写变更原因' }
     return
@@ -1564,29 +1605,33 @@ async function decideChange(approve: boolean) {
 }
 
 async function completeChangeDraft() {
-  if (!plan.value || !editingChangeDraft.value) return
+  if (!plan.value || !canCompleteChange.value || saving.value) return
+  const target = plan.value
   try {
     await ElMessageBox.confirm('完成后，本草稿将替换当前生效计划；跟随主计划的未审批子项目同步更新，独立或已生效子项目保留并列出差异。', '完成变更并生效', { confirmButtonText: '完成并生效', cancelButtonText: '取消' })
     saving.value = true
-    const activated = await commitPlanUpdate(completeProjectPlanChange(props.project.id, plan.value.rowVersion, props.token))
+    if (plan.value !== target || !canCompleteChange.value) return
+    const activated = await commitPlanUpdate(completeProjectPlanChange(target.projectId, target.rowVersion, props.token))
     ElMessage.success(`变更已完成并生效，已自动形成基线V${activated.baselineVersion}，并已通知各阶段负责人`)
   } catch (reason) { if (reason !== 'cancel' && reason !== 'close') ElMessage.error(reason instanceof Error ? reason.message : '完成变更失败') }
   finally { saving.value = false }
 }
 
 async function abandonChangeDraft() {
-  if (!plan.value || !editingChangeDraft.value) return
+  if (!plan.value || !canAbandonChange.value || saving.value) return
+  const target = plan.value
   try {
     await ElMessageBox.confirm('放弃后删除本次变更草稿并恢复现行计划；已发生的实际进度不会丢失。', '放弃本次变更', { confirmButtonText: '确认放弃', cancelButtonText: '继续编辑', type: 'warning' })
     saving.value = true
-    await commitPlanUpdate(abandonProjectPlanChange(props.project.id, plan.value.rowVersion, props.token))
+    if (plan.value !== target || !canAbandonChange.value) return
+    await commitPlanUpdate(abandonProjectPlanChange(target.projectId, target.rowVersion, props.token))
     ElMessage.success('变更草稿已放弃，原计划继续生效')
   } catch (reason) { if (reason !== 'cancel' && reason !== 'close') ElMessage.error(reason instanceof Error ? reason.message : '放弃变更失败') }
   finally { saving.value = false }
 }
 
 async function decideApproval(approve: boolean) {
-  if (!plan.value) return
+  if (!plan.value || !canApprove.value) return
   saving.value = true
   try {
     const result = await ElMessageBox.prompt(approve ? '批准后首版计划正式生效，并自动冻结基线V1。' : '请填写退回原因，项目经理可修改后重新提交。', approve ? '批准首版计划' : '退回首版计划', { confirmButtonText: approve ? '批准生效' : '退回', cancelButtonText: '取消', ...(approve ? {} : { inputPattern: /\S+/, inputErrorMessage: '请输入退回原因' }) })
@@ -1611,14 +1656,14 @@ function removeStage(stages: ProjectPlanStageDefinition[], index: number, tasks:
   stages.splice(index, 1)
 }
 function openStageConfiguration() {
-  if (!plan.value) return
+  if (!plan.value || !canEditSchedule(plan.value)) return
   stageConfigurationPlan.value = plan.value
   stagesDraft.value = JSON.parse(JSON.stringify(plan.value.stages ?? defaultStages))
   stagesDialogOpen.value = true
 }
 async function saveStageConfiguration() {
   const owner = stageConfigurationPlan.value
-  if (!owner) return
+  if (!owner || !canEditSchedule(owner)) return
   saving.value = true
   try {
     const reason = isEffective(owner) ? '保存变更草稿阶段配置' : ''
@@ -1632,6 +1677,7 @@ async function saveStageConfiguration() {
 async function reusePlan() {
   if (!reuseForm.sourceProjectId) return ElMessage.warning('请选择来源子项目')
   if (!reuseForm.targetProjectIds.length) return ElMessage.warning('请至少选择一个目标子项目')
+  if (saving.value || !canConfirmReuse.value) return ElMessage.warning('项目复用权限或目标计划已变化，请重新选择。')
   if (!reuseForm.changeReason.trim()) return ElMessage.warning('请填写复制原因')
   saving.value = true
   try {
@@ -1646,7 +1692,7 @@ async function reusePlan() {
 }
 
 async function syncChildren() {
-  if (!plan.value || !props.canEdit || !isMasterWithChildren.value) return
+  if (!plan.value || !canEditSchedule(plan.value) || !isMasterWithChildren.value) return
   saving.value = true
   try {
     await saveProjectPlan(plan.value.projectId, { tasks: plan.value.tasks, changeReason: '同步主项目计划到跟随子项目', expectedRowVersion: plan.value.rowVersion, createMissingFollowers: true }, props.token)
@@ -1762,20 +1808,20 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
           </div>
           <div class="pdm-plan-toolbar__actions">
             <template v-if="canApprove"><button type="button" class="pdm-primary-action" :disabled="saving" @click="decideApproval(true)">批准生效</button><button type="button" class="pdm-secondary-action" :disabled="saving" @click="decideApproval(false)">退回</button></template>
-            <button v-if="!portfolioMode && ownsDisplayedPlan && isEffective(plan) && canEdit && !pendingChange && !editingChangeDraft" type="button" class="pdm-secondary-action pdm-danger-action" :disabled="saving" @click="openChangeRequest">变更计划</button>
+            <button v-if="!portfolioMode && canStartChange" type="button" class="pdm-secondary-action pdm-danger-action" :disabled="saving" @click="openChangeRequest">变更计划</button>
             <button v-if="!portfolioMode && ownsDisplayedPlan && plan?.changeRequest" type="button" class="pdm-secondary-action" @click="changeReviewOpen = true">{{ pendingChange ? '权限待审批' : '变更申请记录' }}</button>
-            <button v-if="!portfolioMode && ownsDisplayedPlan && editingChangeDraft && canEditSchedule(plan)" type="button" class="pdm-primary-action" :disabled="saving" @click="completeChangeDraft">完成变更并生效</button>
-            <button v-if="!portfolioMode && ownsDisplayedPlan && editingChangeDraft && canEditSchedule(plan)" type="button" class="pdm-secondary-action" :disabled="saving" @click="abandonChangeDraft">放弃变更</button>
-            <button v-if="!portfolioMode && ownsDisplayedPlan && plan && canManageProject(project.id, 'submit') && !isEffective(plan) && plan.approvalStatus !== 'Pending'" type="button" class="pdm-primary-action" :disabled="saving" @click="submitApproval">提交审批</button>
+            <button v-if="!portfolioMode && canCompleteChange" type="button" class="pdm-primary-action" :disabled="saving" @click="completeChangeDraft">完成变更并生效</button>
+            <button v-if="!portfolioMode && canAbandonChange" type="button" class="pdm-secondary-action" :disabled="saving" @click="abandonChangeDraft">放弃变更</button>
+            <button v-if="!portfolioMode && canSubmitPlan" type="button" class="pdm-primary-action" :disabled="saving" @click="submitApproval">提交审批</button>
             <button v-if="portfolioMode && isMasterWithChildren" type="button" class="pdm-primary-action" @click="masterPlanMode = true">编辑主计划</button>
             <button v-if="portfolioMode && (managedChildPlans.length || plan?.childSyncResults?.length || canEditSchedule(plan))" type="button" class="pdm-secondary-action" @click="manageDialogOpen = true">编辑子计划</button>
             <ElDropdown trigger="click">
               <button type="button" class="pdm-secondary-action">更多操作</button>
               <template #dropdown>
                 <ElDropdownMenu>
-                  <ElDropdownItem :disabled="saving || !canDeleteDisplayedPlan || !canManageProject(project.id, 'delete')" :title="deleteDisabledReason || (isEffective(plan) ? '删除现行计划和变更草稿' : '删除未审批计划')" @click="openToolbarDelete">删除计划</ElDropdownItem>
-                  <ElDropdownItem v-if="portfolioMode && canEdit" :disabled="sourceProjectOptions.length === 0" @click="openReuse">复制计划</ElDropdownItem>
-                  <ElDropdownItem v-if="canEdit || canManageSystemTemplates" @click="templatesDrawerOpen = true"><Settings :size="14" />计划模板</ElDropdownItem>
+                  <ElDropdownItem :disabled="saving || !canDeleteDisplayedPlan" :title="deleteDisabledReason || (isEffective(plan) ? '删除现行计划和变更草稿' : '删除未审批计划')" @click="openToolbarDelete">删除计划</ElDropdownItem>
+                  <ElDropdownItem v-if="canReusePlan" :disabled="sourceProjectOptions.length === 0" @click="openReuse">复制计划</ElDropdownItem>
+                  <ElDropdownItem v-if="canManageTemplates" @click="templatesDrawerOpen = true"><Settings :size="14" />计划模板</ElDropdownItem>
                   <ElDropdownItem :disabled="!rootExportPlan && !childExportOptions.length" v-if="projectExport" @click="openExportDialog"><Download :size="14" />导出计划</ElDropdownItem>
                   <ElDropdownItem @click="openHolidays">假期</ElDropdownItem>
                 </ElDropdownMenu>
@@ -1783,14 +1829,14 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
             </ElDropdown>
             <button type="button" class="pdm-secondary-action" :disabled="loading || saving || savingHolidays" @click="load"><RefreshCw :size="14" />刷新</button>
             <button v-if="!portfolioMode && isMasterWithChildren" type="button" class="pdm-secondary-action" @click="masterPlanMode = false">查看子项目汇总</button>
-            <button v-if="!portfolioMode && canEdit && ((!plan && !project.parentProjectId) || (ownsDisplayedPlan && canEditSchedule(plan)))" type="button" class="pdm-primary-action" @click="openGenerate()"><Calendar :size="14" />{{ plan ? '重新生成' : '生成初始计划' }}</button>
+            <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" @click="openGenerate()"><Calendar :size="14" />{{ plan ? '重新生成' : '生成初始计划' }}</button>
             <label v-if="hasVisibleBaseline" class="pdm-plan-switch"><input v-model="showBaseline" type="checkbox">显示基线</label>
             <label class="pdm-plan-switch"><input v-model="showNonWorkingDays" aria-label="显示假期" type="checkbox">显示假期</label>
             <div class="pdm-plan-zoom pdm-tabs" aria-label="甘特图缩放"><button v-for="item in ([['month','月'],['week','周'],['day','日']] as const)" :key="item[0]" :class="{ 'is-active': zoom === item[0] }" @click="zoom = item[0]">{{ item[1] }}</button></div>
             <button v-if="!portfolioMode && canEditSchedule(plan)" type="button" class="pdm-secondary-action" @click="shiftPlan">批量调整</button>
             <button v-if="!portfolioMode && plan && canEditSchedule(plan) && !hasStageAllocation(plan.stages)" type="button" class="pdm-secondary-action" @click="openStageConfiguration">阶段配置</button>
             <button v-if="!portfolioMode && ownsDisplayedPlan" type="button" class="pdm-secondary-action" @click="openVersions"><History :size="14" />版本对比</button>
-            <button v-if="!portfolioMode && ownsDisplayedPlan && isEffective(plan) && canEdit" type="button" class="pdm-secondary-action" @click="openStage">{{ hasStageException ? '恢复正常阶段' : '暂停/取消/终止' }}</button>
+            <button v-if="!portfolioMode && canSetStage" type="button" class="pdm-secondary-action" @click="openStage">{{ hasStageException ? '恢复正常阶段' : '暂停/取消/终止' }}</button>
           </div>
         </header>
 
@@ -1893,7 +1939,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
           <Calendar :size="42" />
           <h2>{{ project.parentProjectId ? '主项目尚未建立计划' : portfolioMode ? '各子项目尚未建立计划' : '尚未建立项目计划' }}</h2>
           <p>{{ project.parentProjectId ? '子项目不单独创建初始计划，请返回主项目建立计划；建立后本页默认只读使用主项目计划。' : portfolioMode ? '请先编辑并建立主项目计划；子项目默认跟随主计划，特殊子项目可在“子项目计划”中单独设置。' : '按模板比例和前置关系生成初始计划，之后可持续调整并保留版本。' }}</p>
-          <button v-if="!portfolioMode && !project.parentProjectId && canEdit" type="button" class="pdm-primary-action" @click="openGenerate()">生成初始计划</button>
+          <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" @click="openGenerate()">生成初始计划</button>
         </div>
         <footer class="pdm-plan-legend"><span><i class="is-plan" />当前计划</span><span><i class="is-baseline" />冻结基线</span><span><i class="is-progress" />实际完成</span><span><i class="is-today" />今天</span><span><i class="is-shipping" />发货日</span><small>工期按自然日计算；初始阶段连续，后续调整允许阶段交叉，仅显式前置关系联动。</small></footer>
       </section>
@@ -1951,7 +1997,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         <p v-if="postDeliveryDateError" role="alert">{{ postDeliveryDateError }}</p>
         <p>客户端调试、验收推进仅在首次生成时按顺序连续排期，不计入交付工期和交付进度。暂不建立前一阶段时，后续阶段也一并暂缓；恢复后续阶段时，前序阶段同时恢复。生成后可独立调整，阶段内无前置的子任务仍可并行。草稿需经事业部总经理审批后生效。</p>
       </div>
-      <template #footer><button type="button" class="pdm-secondary-action" @click="generateDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving || !generateForm.startDate || !generateForm.totalDurationDays || !hasStageAllocation(generationTemplate?.stages) || Boolean(postDeliveryDateError)" @click="generate">生成计划</button></template>
+      <template #footer><button type="button" class="pdm-secondary-action" @click="generateDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving || !canGenerateTarget || !generateForm.startDate || !generateForm.totalDurationDays || !hasStageAllocation(generationTemplate?.stages) || Boolean(postDeliveryDateError)" @click="generate">生成计划</button></template>
     </el-dialog>
 
     <el-dialog v-model="stageProgressDialogOpen" title="阶段进度详情" width="620px" destroy-on-close>
@@ -1974,7 +2020,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         <label><span>变更原因<span class="pdm-plan-required" aria-hidden="true">*</span></span><el-input v-model="changeReason" aria-label="计划变更原因" type="textarea" :maxlength="300" @input="changeSubmitError = null" /></label>
         <div v-if="changeSubmitError" class="pdm-plan-dialog-error" role="alert"><strong>{{ changeSubmitError.type }}</strong><span>{{ changeSubmitError.message }}</span></div>
       </div>
-      <template #footer><button type="button" class="pdm-secondary-action" :disabled="saving" @click="changeDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving" @click="submitChangeRequest">提交并取得变更权限</button></template>
+      <template #footer><button type="button" class="pdm-secondary-action" :disabled="saving" @click="changeDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving || !canStartChange" @click="submitChangeRequest">提交并取得变更权限</button></template>
     </el-dialog>
 
     <el-dialog v-model="changeReviewOpen" title="计划变更申请与差异" width="760px" destroy-on-close>
@@ -2000,16 +2046,16 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         <div class="pdm-plan-form__grid"><label>阶段<el-input :model-value="stageLabel(taskForm.stage, selectedOwnerPlan)" aria-label="阶段" readonly /></label><label>责任人<UserSelect v-model="taskForm.assignee" :disabled="!canEditSelectedPlan" filterable clearable placeholder="选择责任人"><el-option v-for="username in assigneeOptions" :key="username" :label="displayUserName(username)" :value="username" /></UserSelect></label></div>
         <label>计划日期<el-date-picker v-model="taskDateRange" class="pdm-plan-date-range" aria-label="计划日期区间" value-format="YYYY-MM-DD" type="daterange" range-separator="-" start-placeholder="开始日期" end-placeholder="完成日期" :clearable="false" :disabled="!canEditSelectedPlan" /></label>
         <p v-if="!isEffective(selectedOwnerPlan)">当前为{{ approvalLabel(selectedOwnerPlan) }}，可修改安排并保存草稿；批准生效后才可填报实际进度。</p>
-        <label class="pdm-progress-ruler">实际完成比例 <strong>{{ taskForm.completionPercent }}%</strong><el-slider v-model="taskForm.completionPercent" aria-label="实际完成比例" :min="0" :max="100" :step="10" show-stops :marks="completionMarks" :format-tooltip="(value: number) => `${value}%`" :disabled="!projectWritable || !isEffective(selectedOwnerPlan)" /></label>
-        <div class="pdm-plan-form__grid"><label>实际开始<el-date-picker v-model="taskForm.actualStart" aria-label="实际开始" :disabled-date="futureActualDate" value-format="YYYY-MM-DD" type="date" clearable :disabled="!projectWritable || !isEffective(selectedOwnerPlan)" /></label><label>实际完成<el-date-picker v-model="taskForm.actualFinish" aria-label="实际完成" :disabled-date="futureActualDate" value-format="YYYY-MM-DD" type="date" clearable :disabled="!projectWritable || !isEffective(selectedOwnerPlan)" /></label></div>
+        <label class="pdm-progress-ruler">实际完成比例 <strong>{{ taskForm.completionPercent }}%</strong><el-slider v-model="taskForm.completionPercent" aria-label="实际完成比例" :min="0" :max="100" :step="10" show-stops :marks="completionMarks" :format-tooltip="(value: number) => `${value}%`" :disabled="!canReportSelectedProgress" /></label>
+        <div class="pdm-plan-form__grid"><label>实际开始<el-date-picker v-model="taskForm.actualStart" aria-label="实际开始" :disabled-date="futureActualDate" value-format="YYYY-MM-DD" type="date" clearable :disabled="!canReportSelectedProgress" /></label><label>实际完成<el-date-picker v-model="taskForm.actualFinish" aria-label="实际完成" :disabled-date="futureActualDate" value-format="YYYY-MM-DD" type="date" clearable :disabled="!canReportSelectedProgress" /></label></div>
         <div class="pdm-plan-form__grid"><label>进度权重<el-input :model-value="String(taskForm.weight)" aria-label="进度权重" readonly /></label><label v-if="canEditSelectedPlan" class="pdm-plan-checkbox"><el-checkbox v-model="taskForm.isRequired">作为阶段门必需任务</el-checkbox></label></div>
         <p>{{ selectedTask?.isCustom ? '自定义任务名称、责任人和日期可在计划编辑态调整；未开始时也可删除。' : '任务名称、阶段和权重沿用生成计划时的模板配置；编辑态可删除未开始任务，权重由系统自动换算占比。' }}</p>
       </div>
-      <template #footer><button v-if="canEditSelectedPlan" type="button" class="pdm-plan-delete-task" :disabled="saving || !canDeleteSelectedTask" :title="selectedTask?.status !== 'NotStarted' ? '已有进度的任务不能删除' : ''" @click="deleteSelectedTask">删除任务</button><span class="pdm-plan-dialog-spacer" /><button type="button" class="pdm-secondary-action" @click="taskDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving || (!canEditSelectedPlan && !isEffective(selectedOwnerPlan))" v-if="projectWritable" @click="saveTask">保存</button></template>
+      <template #footer><button v-if="canEditSelectedPlan" type="button" class="pdm-plan-delete-task" :disabled="saving || !canDeleteSelectedTask" :title="selectedTask?.status !== 'NotStarted' ? '已有进度的任务不能删除' : ''" @click="deleteSelectedTask">删除任务</button><span class="pdm-plan-dialog-spacer" /><button type="button" class="pdm-secondary-action" @click="taskDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving" v-if="canEditSelectedPlan || canReportSelectedProgress" @click="saveTask">保存</button></template>
     </el-dialog>
 
     <el-drawer v-model="templatesDrawerOpen" title="项目计划模板" size="min(1520px, 96vw)" destroy-on-close @closed="load">
-      <ProjectPlanTemplateSettings :token="token" :current-username="currentUsername" :project-id="project.id" :can-manage-system="canManageSystemTemplates" />
+      <ProjectPlanTemplateSettings v-if="canManageTemplates" :token="token" :current-username="currentUsername" :project-id="project.id" :can-manage-system="canManageSystemTemplates" />
     </el-drawer>
 
     <el-dialog v-model="exportDialogOpen" title="导出项目计划" width="640px" destroy-on-close>
@@ -2029,7 +2075,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         <template v-if="hasStageException"><p>当前处于“{{ stageLabel(plan?.manualStage, plan) }}”状态。恢复后，系统将按第一个未完成的必需任务自动判断正常阶段。</p><label>恢复原因<el-input v-model="stageForm.reason" aria-label="恢复正常阶段原因" type="textarea" :rows="3" /></label></template>
         <template v-else><p>将当前项目阶段标记为暂停、取消或终止，并记录调整原因。</p><label>阶段状态<el-select v-model="stageForm.stage" placeholder="请选择阶段状态"><el-option label="暂停" value="Paused" /><el-option label="取消" value="Cancelled" /><el-option label="终止" value="Terminated" /></el-select></label><label>原因<el-input v-model="stageForm.reason" aria-label="阶段状态调整原因" type="textarea" :rows="3" /></label><p>设计、备料、装配、调试等正常阶段由必需任务的完成条件自动判断，不能人工跳过。</p></template>
       </div>
-      <template #footer><button type="button" class="pdm-secondary-action" @click="stageDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving" @click="saveStage">{{ hasStageException ? '确认恢复' : '保存' }}</button></template>
+      <template #footer><button type="button" class="pdm-secondary-action" @click="stageDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving || !canSetStage" @click="saveStage">{{ hasStageException ? '确认恢复' : '保存' }}</button></template>
     </el-dialog>
 
     <el-dialog v-model="manageDialogOpen" title="子项目计划" width="620px" destroy-on-close>
@@ -2038,9 +2084,9 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         <div class="pdm-plan-management-list">
           <article v-for="item in managedChildPlans" :key="item.projectId">
             <div><strong>{{ item.projectCode }} · {{ item.projectName }}</strong><small v-if="item.plan">{{ item.plan.followsParentPlan ? '跟随主项目计划' : approvalLabel(item.plan) }} · {{ item.plan.tasks.length }} 项任务</small><small v-else>{{ plan ? '默认跟随主项目计划 · 未单独建立' : '等待主项目建立计划' }}</small></div>
-            <button v-if="item.plan" type="button" class="pdm-secondary-action" @click="editChildPlan(item.projectId)">{{ canManageProject(item.projectId) ? (item.plan.followsParentPlan ? '单独调整' : '修改计划') : '查看计划' }}</button>
-            <button v-else-if="plan && canManageProject(item.projectId)" type="button" class="pdm-primary-action" :disabled="saving" @click="openChildGenerate(item)">单独设置计划</button>
-            <button v-if="item.plan && canManageProject(item.projectId) && !isEffective(item.plan)" type="button" class="pdm-secondary-action" :disabled="saving" @click="openDelete(item.plan)">删除计划</button>
+            <button v-if="item.plan" type="button" class="pdm-secondary-action" @click="editChildPlan(item.projectId)">{{ canEditSchedule(item.plan) ? (item.plan.followsParentPlan ? '单独调整' : '修改计划') : '查看计划' }}</button>
+            <button v-else-if="plan && canManageProject(item.projectId, 'create')" type="button" class="pdm-primary-action" :disabled="saving" @click="openChildGenerate(item)">单独设置计划</button>
+            <button v-if="item.plan && canManageProject(item.projectId, 'delete') && !isEffective(item.plan)" type="button" class="pdm-secondary-action" :disabled="saving" @click="openDelete(item.plan)">删除计划</button>
           </article>
           <p v-if="!managedChildPlans.length">当前主项目没有子项目。</p>
         </div>
@@ -2073,13 +2119,15 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         <p v-if="isEffective(deleteTarget)">确认删除 <strong>{{ deleteTargetProject?.code }} · {{ deleteTargetProject?.name }}</strong> 的现行计划和变更草稿？计划任务、实际进度、审批记录和历史版本将永久移除，仅保留删除审计；删除后可重新生成计划并再次提交审批。</p>
         <p v-else>确认删除 <strong>{{ deleteTargetProject?.code }} · {{ deleteTargetProject?.name }}</strong> 的整份未批准计划？计划任务和审批待办将直接移除，不保留计划内容；项目、模板及已生效计划不受影响。</p>
         <template v-if="deleteTarget.projectId === rootProject.id">
-          <p>同时删除 {{ followerChildPlans.length }} 份跟随主计划的未批准子计划。</p>
-          <el-checkbox v-if="independentChildPlans.length && !isEffective(deleteTarget)" v-model="deleteIndependentChildren">同时删除 {{ independentChildPlans.length }} 份独立的未批准子计划</el-checkbox>
+          <p v-if="hasProtectedFollower" role="alert">部分跟随子计划没有删除授权，本次不能删除主计划或其子计划。</p>
+          <p v-else-if="hasProtectedIndependent && !isEffective(deleteTarget)">部分独立子计划没有删除授权，本次不能同时删除独立子计划。</p>
+          <p v-if="!hasProtectedFollower">同时删除 {{ followerChildPlans.length }} 份跟随主计划的未批准子计划。</p>
+          <el-checkbox v-if="independentChildPlans.length && !isEffective(deleteTarget)" v-model="deleteIndependentChildren" :disabled="hasProtectedIndependent && !deleteIndependentChildren">同时删除 {{ independentChildPlans.length }} 份独立的未批准子计划</el-checkbox>
           <small v-if="independentChildPlans.length && (isEffective(deleteTarget) || !deleteIndependentChildren)">独立子计划{{ isEffective(deleteTarget) ? '不随已生效主计划联动删除' : '默认保留' }}：{{ independentChildPlans.map(item => item.projectCode).join('、') }}</small>
         </template>
         <p>删除后可重新生成计划；本操作仅保留操作人、时间和项目号的审计记录。</p>
       </div>
-      <template #footer><button type="button" class="pdm-secondary-action" :disabled="saving" @click="deleteDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving" @click="confirmDelete">确认删除计划</button></template>
+      <template #footer><button type="button" class="pdm-secondary-action" :disabled="saving" @click="deleteDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving || !canConfirmDelete" @click="confirmDelete">确认删除计划</button></template>
     </el-dialog>
 
     <el-dialog v-model="syncResultsDialogOpen" title="主项目同步结果与差异" width="760px" destroy-on-close>
@@ -2096,14 +2144,14 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         <div class="pdm-plan-targets">
           <div class="pdm-plan-targets__header"><strong>目标子项目</strong><span>已选 {{ reuseForm.targetProjectIds.length }} / {{ targetProjectOptions.length }}</span><el-checkbox :model-value="allTargetsSelected" :indeterminate="reuseForm.targetProjectIds.length > 0 && !allTargetsSelected" @change="selectAllTargets(Boolean($event))">全选可选项</el-checkbox></div>
           <el-checkbox-group v-model="reuseForm.targetProjectIds" class="pdm-plan-targets__list">
-            <el-checkbox v-for="item in targetProjectOptions" :key="item.projectId" :value="item.projectId" :disabled="!targetSelectable(item)"><span>{{ item.projectCode }} · {{ item.projectName }}</span><small>{{ isEffective(item.plan) ? '已生效，不可覆盖' : item.hasPlan ? approvalLabel(item.plan) : plan ? '默认跟随主计划（复制后转独立）' : '等待主计划' }}</small></el-checkbox>
+            <el-checkbox v-for="item in targetProjectOptions" :key="item.projectId" :value="item.projectId" :disabled="!targetSelectable(item)"><span>{{ item.projectCode }} · {{ item.projectName }}</span><small>{{ isEffective(item.plan) ? '已生效，不可覆盖' : !canReceivePlan(item) ? '缺少复用或目标写入权限' : item.hasPlan ? approvalLabel(item.plan) : plan ? '默认跟随主计划（复制后转独立）' : '等待主计划' }}</small></el-checkbox>
           </el-checkbox-group>
         </div>
         <label>复制原因<el-input v-model="reuseForm.changeReason" type="textarea" :rows="3" /></label>
         <el-checkbox v-model="reuseForm.replaceExisting">允许覆盖目标子项目已有的未生效计划</el-checkbox>
         <p>复制阶段、任务结构和相同计划日期；责任人按目标项目人员匹配。复制结果为独立草稿，需各自提交审批；实际进度、日期和基线不会复制。</p>
       </div>
-      <template #footer><button type="button" class="pdm-secondary-action" @click="reuseDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving" @click="reusePlan">确认复制</button></template>
+      <template #footer><button type="button" class="pdm-secondary-action" @click="reuseDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving || !canConfirmReuse" @click="reusePlan">确认复制</button></template>
     </el-dialog>
 
     <el-dialog v-model="stagesDialogOpen" title="项目阶段配置" width="620px" destroy-on-close>
@@ -2111,7 +2159,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         <div class="pdm-plan-stage-list"><div v-for="(stage, index) in stagesDraft" :key="stage.code" class="pdm-plan-stage-editor"><span>{{ index + 1 }}</span><el-input v-model="stage.name" :maxlength="60" aria-label="阶段名称" /><button :disabled="index === 0" @click="moveStage(stagesDraft, index, -1)">上移</button><button :disabled="index === stagesDraft.length - 1" @click="moveStage(stagesDraft, index, 1)">下移</button><button @click="removeStage(stagesDraft, index, stageConfigurationPlan?.tasks ?? [])">删除</button></div></div>
         <button type="button" class="pdm-secondary-action" @click="addStage(stagesDraft)">增加阶段</button>
       </div>
-      <template #footer><button class="pdm-secondary-action" @click="stagesDialogOpen = false">取消</button><button class="pdm-primary-action" :disabled="saving" @click="saveStageConfiguration">保存阶段</button></template>
+      <template #footer><button class="pdm-secondary-action" @click="stagesDialogOpen = false">取消</button><button class="pdm-primary-action" :disabled="saving || !canEditSchedule(stageConfigurationPlan)" @click="saveStageConfiguration">保存阶段</button></template>
     </el-dialog>
 
     <el-dialog v-model="versionsDialogOpen" title="计划版本对比" width="980px" destroy-on-close>

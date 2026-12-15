@@ -10,7 +10,11 @@ public sealed record ExpenseLine(string Kind, string? MaterialCode, string Name,
 }
 
 public sealed record ExpenseApprovalStep(Guid Id, string Name, ApprovalGroup Participants,
-    string? Decision = null, string? Actor = null, string? Comment = null, DateTimeOffset? DecidedAt = null);
+    string? Decision = null, string? Actor = null, string? Comment = null, DateTimeOffset? DecidedAt = null)
+{
+    // 只有按项目执行事业部取主负责人的节点记录该快照，旧单仍沿用其原有人员分配。
+    public Guid? ExecutionUnitId { get; init; }
+}
 
 public sealed record ExpenseRequest(Guid Id, Guid ProjectId, string ProjectCode, string ProjectName,
     string Applicant, string Purpose, string Department, DateOnly? RequiredOn, string Reason,
@@ -34,6 +38,7 @@ public sealed record ExpenseRoutePreview(IReadOnlyList<string> Steps, decimal To
 
 public interface IExpenseRequestRepository
 {
+    Task<IReadOnlyList<ExpenseRequest>> PendingApprovalsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct);
     Task<ExpenseRequest?> FindAsync(Guid id, CancellationToken ct);
     Task<IReadOnlyList<ExpenseRequest>> ListAsync(Guid projectId, CancellationToken ct);
     Task<ExpenseRequest> SaveAsync(ExpenseRequest request, long expectedRowVersion,

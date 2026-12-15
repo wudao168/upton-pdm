@@ -13,6 +13,12 @@ public sealed class PdmDatabaseOptions
     public bool RetryTransientAuditWrites { get; set; } = true;
 
     public int ArchiveAuditCommandTimeoutSeconds { get; set; } = 120;
+    public int ProjectCountSnapshotParallelism { get; set; } = 2;
+    public int ReadRetryDelayMilliseconds { get; set; } = 200;
+    public int ReadRetryWindowMilliseconds { get; set; } = 3000;
+    public int StartupConnectionRetryCount { get; set; } = 2;
+    public int StartupConnectionRetryDelayMilliseconds { get; set; } = 500;
+    public string ProjectCountCacheDirectory { get; set; } = Path.Combine(AppContext.BaseDirectory, "data", "project-counts");
     public string? MigrationHistoryTable { get; internal set; }
 }
 

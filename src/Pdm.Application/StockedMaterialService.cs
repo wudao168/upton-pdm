@@ -7,7 +7,7 @@ namespace Upton.Pdm.Application;
 public sealed class StockedMaterialService(IStockedMaterialStore store, StockedMaterialGate gate,
     IMaterialRepository materials, IStandardLibraryRepository categories, IPdmRepository repository,
     IU9OpenApiClient client, IU9InventoryClient inventoryClient, IU9InventoryRepository inventory,
-    IU9SecretProtector secrets, TimeProvider clock, StandardLibraryImportService materialImport)
+    IU9SecretProtector secrets, TimeProvider clock, StandardLibraryImportService materialImport, IPurchaseAnalysisStore? purchaseStore = null)
 {
     public async Task<StockedMaterialScope> RequireScopeAsync(string actor, UserRole role, bool manage, CancellationToken ct)
     {
@@ -18,10 +18,36 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
         return new(company, config.EnterpriseCode, config.OrganizationCode);
     }
 
+    private async Task<StockPurchaseCycles?> PurchaseCyclesAsync(StockedMaterialCatalog catalog, string? actor, CancellationToken ct)
+    {
+        var scope = catalog.Scope;
+        if (actor is null || purchaseStore is null || scope.CompanyId != TenantContext.CompanyId) return null;
+        // 库存参数面向整个组织，不能用仅限个别项目的采购明细推算全库需求。
+        var user = await repository.FindUserAsync(actor, ct);
+        if (user == null || !AuthorizationPolicy.GlobalAllows(await repository.GetAuthorizationSettingsAsync(ct),
+                user, scope.CompanyId, PurchaseAnalysisPermissions.View)) return null;
+        var settings = await purchaseStore.SettingsAsync(scope.CompanyId, ct);
+        var now = clock.GetUtcNow();
+        var today = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).Date);
+        var options = catalog.Settings.Cycle ?? new();
+        if (!settings.Organizations.Contains(scope.OrganizationCode, StringComparer.OrdinalIgnoreCase))
+            return new(options, today, scope.OrganizationCode, new(new(), []), "当前组织不在采购分析采集范围，请先配置并同步。");
+        var snapshot = await purchaseStore.ReadAsync(scope.CompanyId, ct);
+        var stale = snapshot.Status.Through < today.AddDays(-1) ||
+            snapshot.Status.LastSuccess < now.AddMinutes(-Math.Max(1440, settings.IntervalMinutes * 2));
+        return new(options, today, scope.OrganizationCode, snapshot, stale: stale);
+    }
+
     public async Task<StockedMaterialPage> ListAsync(StockedMaterialScope scope, Guid? categoryId, string? query,
-        string? brand, int page, int pageSize, CancellationToken ct)
+        string? brand, int page, int pageSize, CancellationToken ct, string? actor = null, string? cycleFilter = null)
     {
         var catalog = await store.ReadAsync(scope, ct);
+        var cycles = await PurchaseCyclesAsync(catalog, actor, ct);
+        if (!string.IsNullOrEmpty(cycleFilter) && cycles == null)
+            throw new UnauthorizedAccessException("查看常备件采购周期需要当前公司范围的采购分析查看权限。");
+        if (!string.IsNullOrEmpty(cycleFilter) && !cycles!.Summary.Counts.ContainsKey(cycleFilter))
+            throw new PdmRuleException("采购周期筛选条件无效，请重新选择。");
+        var metrics = new Dictionary<Guid, StockPurchaseCycle>();
         var allCategories = await categories.ListCategoriesAsync(true, ct);
         var categoryScope = categoryId is null ? null : Descendants(allCategories, categoryId.Value);
         var memberships = catalog.Memberships.GroupBy(item => item.MaterialId)
@@ -49,6 +75,10 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
                 && material.Specification?.Contains(search, StringComparison.OrdinalIgnoreCase) != true
                 && material.Brand?.Contains(search, StringComparison.OrdinalIgnoreCase) != true) continue;
             var snapshot = snapshots.GetValueOrDefault(group.Key) ?? new(group.Key);
+            if (cycles != null && snapshot.IsFormal)
+                metrics[group.Key] = cycles.Evaluate(material.MaterialCode, string.IsNullOrWhiteSpace(snapshot.Plan!.UnitCode)
+                    ? material.UnitCode : snapshot.Plan.UnitCode);
+            if (!string.IsNullOrEmpty(cycleFilter) && cycleFilter != "all" && metrics.GetValueOrDefault(group.Key)?.Matches(cycleFilter) != true) continue;
             var managedOnly = management is not null || StockedMaterialPolicy.ManagementOnlyCategory(material.CategoryCode);
             rows.Add((material, group, snapshot, managedOnly));
             if (snapshot.IsLowStock) lowStock++;
@@ -69,10 +99,10 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
             var cover = item.Material.CoverImageAttachmentId is Guid id
                 && covers.GetValueOrDefault(id) is { IsRemoved: false, Kind: MaterialAttachmentKind.CoverImage } attachment
                 && attachment.MaterialId == item.Material.Id ? attachment : null;
-            return new StockedMaterialRow(item.Material, matchingCategories, item.Snapshot, cover, item.ManagementOnly);
+            return new StockedMaterialRow(item.Material, matchingCategories, item.Snapshot, cover, item.ManagementOnly, metrics.GetValueOrDefault(item.Material.Id));
         }).ToArray();
         return new(items, rows.Count, lowStock, page, pageSize, scope, catalog.LastSuccessAt, catalog.LastError,
-            formal, rows.Count - formal, managementOnly);
+            formal, rows.Count - formal, managementOnly, cycles?.Summary);
     }
 
     public async Task AddAsync(StockedMaterialScope scope, AddStandardLibraryMaterialsCommand input, string actor, CancellationToken ct)
@@ -148,7 +178,7 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
     {
         var catalog = await store.ReadAsync(scope, ct);
         var users = await RecipientOptionsAsync(scope.CompanyId, ct);
-        return new(catalog.Settings with { Recipients = catalog.Settings.Recipients ?? [] }, catalog.RowVersion, users, ResolveRecipients(catalog.Settings, users), scope, catalog.LastSuccessAt, catalog.LastError);
+        return new(catalog.Settings with { Recipients = catalog.Settings.Recipients ?? [], Cycle = catalog.Settings.Cycle ?? new() }, catalog.RowVersion, users, ResolveRecipients(catalog.Settings, users), scope, catalog.LastSuccessAt, catalog.LastError);
     }
 
     public async Task<StockedMaterialSettingsView> SaveSettingsAsync(StockedMaterialScope scope, StockedMaterialSettings settings,
@@ -157,6 +187,7 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
         if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StockSettingsManage, ct))
             throw new UnauthorizedAccessException("当前角色无权维护常备件同步与提醒设置。");
         if (settings.SyncIntervalMinutes is < 15 or > 1440) throw new PdmRuleException("回读间隔必须在15分钟至24小时之间。");
+        settings.Cycle?.Validate();
         var recipients = (settings.Recipients ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var options = await RecipientOptionsAsync(scope.CompanyId, ct);
         if (recipients.Length > 100) throw new PdmRuleException("最多可选择100名接收人员。");
@@ -170,6 +201,7 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
             var added = recipients.Except(catalog.Settings.Recipients ?? [], StringComparer.OrdinalIgnoreCase);
             if (added.Any(name => !options.Any(user => user.Username.Equals(name, StringComparison.OrdinalIgnoreCase))))
                 throw new PdmRuleException("新增接收人员须获得当前公司的低库存提醒权限。");
+            settings = settings with { Cycle = settings.Cycle ?? catalog.Settings.Cycle ?? new() };
             await SaveAsync(catalog with { Settings = settings with { Recipients = recipients } }, ct);
             await AuditAsync(actor, "stocked-material.settings", scope, $"回读间隔{settings.SyncIntervalMinutes}分钟；低库存提醒{(settings.NotifyLowStock ? "启用" : "关闭")}。", ct);
         }
@@ -382,6 +414,9 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
             var material = await ResolveManagedMaterialAsync(catalog, materialId, ct);
             var before = catalog.Snapshots.FirstOrDefault(item => item.MaterialId == materialId) ?? new(materialId);
             if (before.Plan is null) throw new PdmRuleException("请先刷新回读U9C库存规划，再维护库存参数。");
+            var unit = string.IsNullOrWhiteSpace(before.Plan.UnitCode) ? material.UnitCode : before.Plan.UnitCode;
+            U9UnitCatalog.RequireWholeQuantity(input.SafetyStockQuantity, unit, "安全库存量");
+            U9UnitCatalog.RequireWholeQuantity(input.ReorderQuantity, unit, "再订货量");
             if (before.Plan?.SyncedAt != input.ExpectedSyncedAt) throw new PdmConflictException("库存规划已更新，请刷新后重新维护。");
             var config = await ConfigurationAsync(scope, true, ct);
             var token = await TokenAsync(config, ct);

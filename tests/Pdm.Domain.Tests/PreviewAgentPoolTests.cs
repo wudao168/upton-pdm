@@ -51,6 +51,32 @@ public sealed class PreviewAgentPoolTests
         Assert.EndsWith("-idle", lease.Settings.AgentUrl);
     }
 
+    [Fact]
+    public async Task RotatesNewPackagesAndWakesWaitersOnRelease()
+    {
+        var prefix = Guid.NewGuid().ToString("N");
+        using var client = new HttpClient(new HealthHandler());
+        var settings = new PreviewConversionSettings { Servers = Enumerable.Range(0, 3)
+            .Select(i => new PreviewAgentServer($"主机{i}", $"http://{prefix}-{i}", "")).ToArray() };
+        var hosts = new List<string>();
+        for (int i = 0; i < 12; i++)
+        {
+            using var slot = await PreviewAgentPool.AcquireAsync(settings, "独立包", client, default);
+            hosts.Add(slot.Name);
+        }
+        Assert.Equal(3, hosts.Distinct().Count());
+        Assert.All(hosts.GroupBy(x=>x), g => Assert.Equal(4, g.Count()));
+        using var a = await PreviewAgentPool.AcquireAsync(settings, "A", client, default);
+        using var b = await PreviewAgentPool.AcquireAsync(settings, "B", client, default);
+        using var c = await PreviewAgentPool.AcquireAsync(settings, "C", client, default);
+        Assert.Equal(3, new[]{a.Name,b.Name,c.Name}.Distinct().Count());
+        var waiter = PreviewAgentPool.AcquireAsync(settings, "等待", client, default);
+        Assert.False(waiter.IsCompleted);
+        b.Dispose();
+        using var next = await waiter.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(b.Name, next.Name);
+    }
+
     private sealed class HealthHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

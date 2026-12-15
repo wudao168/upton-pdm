@@ -100,7 +100,7 @@ public sealed partial class InMemoryPdmRepository
                     foreach (var item in archiveUploads.Values.Where(item => item.Session.ArchiveContext!.DocumentId == result.Document.Id
                         && string.Equals(item.Session.TargetRelativePath!.Replace('\\','/'), result.Version!.StorageRelativePath.Replace('\\','/'), StringComparison.OrdinalIgnoreCase)).ToArray())
                         archiveUploads[item.Session.Id] = (item.Session, "Adopted");
-                archiveBatchFollowups[batchId] = (new(receipt, previousDocuments), timeProvider.GetUtcNow());
+                archiveBatchFollowups[batchId] = (ArchiveBatchFollowup.Create(receipt, previousDocuments), timeProvider.GetUtcNow());
                 foreach (var file in ordered)
                     audits.Enqueue(new(Guid.NewGuid(), timeProvider.GetUtcNow(), actor,
                         file.RestoreHistoricalVersion ? "document.version.restore" : "document.checkin.batch", "PdmDocument", file.DocumentId.ToString(), "整批存档：" + batchId));
@@ -126,9 +126,67 @@ public sealed partial class InMemoryPdmRepository
     {
         lock (gate)
         {
-            var pending = archiveBatchFollowups.Values.Where(item => item.NextAttempt <= timeProvider.GetUtcNow()).Take(Math.Clamp(limit, 1, 20)).Select(item => item.Work).ToArray();
-            foreach (var work in pending) archiveBatchFollowups[work.Receipt.BatchId] = (work, timeProvider.GetUtcNow().AddMinutes(5));
+            cancellationToken.ThrowIfCancellationRequested();
+            var blocked = packages.Values.Where(p => BomReleaseLock.ActiveStates.Contains(p.State))
+                .Select(BomReleaseLock.From).Where(PdmWorkflowService.BlocksMechanicalBom).Select(p => p.ProjectId).ToHashSet();
+            var now = timeProvider.GetUtcNow();
+            var claimedUntil = now.AddMinutes(5);
+            var pending = archiveBatchFollowups.Values.Where(item => (item.NextAttempt <= now
+                || item.NextAttempt == DateTimeOffset.MaxValue && !SameUnitInputs(item.Work))
+                && (!item.Work.HandoffsComplete || !blocked.Contains(item.Work.Receipt.ProjectId)
+                    || !referenceSnapshots.ContainsKey(item.Work.Receipt.ProjectId)))
+                .OrderBy(item => item.NextAttempt).Take(Math.Clamp(limit, 1, 20))
+                .Select(item => item.Work with { ClaimedUntil = claimedUntil }).ToArray();
+            foreach (var work in pending) archiveBatchFollowups[work.Receipt.BatchId] = (work, claimedUntil);
             return Task.FromResult<IReadOnlyList<ArchiveBatchFollowup>>(pending);
+        }
+    }
+
+    private bool SameUnitInputs(ArchiveBatchFollowup work) =>
+        work.UnitWait is { } wait && referenceSnapshots.TryGetValue(work.Receipt.ProjectId, out var snapshot)
+        && documents.TryGetValue(wait.SourceDocumentId, out var document) && document.ProjectId == work.Receipt.ProjectId
+        && versions.TryGetValue(wait.SourceVersionId, out var version) && version.DocumentId == document.Id
+        && wait.Matches(snapshot.SnapshotId, snapshot.Sha256, systemSettings.BomUnitProperty,
+            version.Id, version.Revision.Display, version.Sha256, document.Revision.Display);
+
+    public Task<ArchiveBomUnitWait?> FindArchiveBomUnitWaitAsync(Guid projectId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (gate)
+            return Task.FromResult(archiveBatchFollowups.Values.Where(x => x.Work.Receipt.ProjectId == projectId)
+                .Select(x => x.Work.UnitWait).FirstOrDefault(wait => wait is not null));
+    }
+
+    public Task FinishArchiveBomFollowupsAsync(IReadOnlyList<ArchiveBatchFollowup> work, ArchiveBomUnitWait? wait, CancellationToken ct)
+    {
+        lock (gate)
+        {
+            ct.ThrowIfCancellationRequested();
+            var active = work.Where(item => archiveBatchFollowups.TryGetValue(item.Receipt.BatchId, out var stored)
+                && (item.ClaimedUntil is null || item.ClaimedUntil == stored.NextAttempt)).ToArray();
+            if (active.Any(item => !archiveBatchReceipts.ContainsKey(item.Receipt.BatchId)))
+                throw new PdmConflictException("存档回执待核对，已保留后续任务。");
+            foreach (var item in active)
+            {
+                var id = item.Receipt.BatchId;
+                var receipt = archiveBatchReceipts[id] with { FollowupPending = wait is not null, BomUpdateError = wait?.Message };
+                archiveBatchReceipts[id] = receipt;
+                if (wait is null) archiveBatchFollowups.Remove(id);
+                else archiveBatchFollowups[id] = (archiveBatchFollowups[id].Work with
+                    { UnitWait = wait, Receipt = receipt, ClaimedUntil = null }, DateTimeOffset.MaxValue);
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task MarkArchiveHandoffsCompleteAsync(Guid batchId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            if (archiveBatchFollowups.TryGetValue(batchId, out var item))
+                archiveBatchFollowups[batchId] = (item.Work with { HandoffsComplete = true }, item.NextAttempt);
+            return Task.CompletedTask;
         }
     }
 
@@ -137,7 +195,7 @@ public sealed partial class InMemoryPdmRepository
         lock (gate)
         {
             archiveBatchFollowups.Remove(batchId);
-            if (archiveBatchReceipts.TryGetValue(batchId, out var receipt)) archiveBatchReceipts[batchId] = receipt with { FollowupPending = false };
+            if (archiveBatchReceipts.TryGetValue(batchId, out var receipt)) archiveBatchReceipts[batchId] = receipt with { FollowupPending = false, BomUpdateError = null };
             return Task.CompletedTask;
         }
     }

@@ -4,9 +4,13 @@ import { computed, ref, watch } from 'vue'
 import { listMaterialStockPlans, readStockedMaterialSettings, refreshStockedMaterials, saveStockedMaterialSettings } from '../api'
 import { refreshMaterialStockPlans } from '../materialStockPlans'
 import { ElMessage } from '../statusMessage'
-import { stockTime, type StockedMaterialSettingsView } from '../stockedMaterials'
+import { stockTime, type StockCycleSettings, type StockedMaterialSettingsView } from '../stockedMaterials'
 import { userErrorMessage } from '../userErrorMessage'
 
+const parameters: [keyof StockCycleSettings, string, number][] = [
+  ['minDays', '周期下限（天）', 365], ['maxDays', '周期上限（天）', 730], ['targetMonths', '目标周期（月）', 24],
+  ['usageMonths', '用量统计（月）', 60], ['historyMonths', '采购历史（月）', 120], ['idleDays', '长期未采购（天）', 3600],
+]
 const props = defineProps<{ token: string; canSynchronize?: boolean }>()
 const value = ref<StockedMaterialSettingsView | null>(null), loading = ref(false), saving = ref(false), error = ref('')
 const synchronizing = ref(false)
@@ -58,6 +62,15 @@ watch(() => props.token, () => void load(), { immediate: true })
     <el-form v-if="value" label-position="top" :disabled="synchronizing" @submit.prevent="save">
       <el-form-item label="U9C自动回读间隔（小时）"><el-input-number v-model="hours" aria-label="U9C自动回读间隔（小时）" :min="0.25" :max="24" :step="0.25" :precision="2" /></el-form-item>
       <p class="field-help">默认每4小时从当前公司对应的U9C企业与组织发现全部常备件，补齐PLM料品主档并收录标准库、常备库，同时回读安全库存量、再订货量、现存量及近3个月请购采购信息。判定条件：料品有效且安全库存量大于0；已有料号及人工分类保留，新增目录按U9C原分类名称和层级收录。工具刀具、包装材料、非金属仅用于常备件管理；标准机加件按标准件管理。</p>
+      <template v-if="value.settings.cycle">
+        <strong>采购周期与库存建议</strong>
+        <div class="cycle-options">
+          <el-form-item v-for="[key, label, max] in parameters" :key="key" :label="label">
+            <el-input-number v-model="value.settings.cycle[key]" :min="1" :max="max" :precision="0" :aria-label="label" />
+          </el-form-item>
+        </div>
+        <p class="field-help">目标月数按每月 30 天折算。按同一料号的采购日期统计，少于 3 次时回看更长历史。数据来自采购分析，实际范围以已同步订单为准。保存设置不会修改 U9C 库存参数。</p>
+      </template>
       <el-form-item label="低库存提醒"><el-switch v-model="value.settings.notifyLowStock" aria-label="启用低库存提醒" active-text="启用站内消息" /></el-form-item>
       <el-form-item label="提醒接收人">
         <el-radio-group v-model="value.settings.useStandardAssistant"><el-radio :value="true">所有获授权人员</el-radio><el-radio :value="false">从获授权人员中指定</el-radio></el-radio-group>
@@ -73,5 +86,8 @@ watch(() => props.token, () => void load(), { immediate: true })
 </template>
 
 <style scoped>
+.cycle-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
+.cycle-options :deep(.el-form-item){margin:8px 0 0}
+.cycle-options :deep(.el-input-number){width:100%}
 .stocked-settings{padding:20px;max-width:900px;overflow:auto}.stocked-settings header{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}.stocked-settings__actions{display:flex;gap:8px;align-items:center}.stocked-settings__actions :deep(.el-button+.el-button){margin-left:0}.stocked-settings .el-form{max-width:700px}.stocked-settings .el-form-item{margin-top:20px}.stocked-settings :deep(.el-form-item__content){display:block}.stocked-settings .el-select{width:100%;margin-top:10px}.field-help{color:var(--pdm-muted);font-size:12px;line-height:1.7;margin:8px 0 16px}.stocked-settings__error{color:var(--el-color-danger)}
 </style>

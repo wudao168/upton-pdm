@@ -5,6 +5,47 @@ namespace Upton.Pdm.Application;
 /// <summary>仅首次迁移使用旧角色规则，运行时不调用此处决定权限。</summary>
 public static class AuthorizationMigration
 {
+    public static AuthorizationSettings UnifyProductionLabelPermissions(AuthorizationSettings settings)
+    {
+        if (settings.ProductionLabelPermissionsUnified) return settings;
+        var templates = settings.Templates.Select(role =>
+        {
+            var scopes = role.Grants.Where(grant => grant.Permission == ProductionMobilePermissions.ManageLabels
+                    || ProductionMobilePermissions.LegacyLabelCodes.Contains(grant.Permission))
+                .SelectMany(grant => grant.Scopes).Distinct(StringComparer.Ordinal).ToArray();
+            if (role.RoleCode == nameof(UserRole.Administrator) || scopes.Contains("company"))
+                scopes = ["company"];
+            var grants = role.Grants.Where(grant => grant.Permission != ProductionMobilePermissions.ManageLabels
+                && !ProductionMobilePermissions.LegacyLabelCodes.Contains(grant.Permission));
+            return role with { Grants = scopes.Length == 0 ? grants.ToArray() : [.. grants, new(ProductionMobilePermissions.ManageLabels, scopes)] };
+        }).ToArray();
+        return settings with
+        {
+            ProductionLabelPermissionsUnified = true,
+            Templates = templates
+        };
+    }
+
+    public static AuthorizationSettings RetireProjectRiskPermissions(AuthorizationSettings settings) =>
+        settings.ProjectRiskPermissionsRetired ? settings : settings with
+        {
+            ProjectRiskPermissionsRetired = true,
+            Templates = settings.Templates.Select(role => role with
+            {
+                Grants = role.Grants.Where(grant => grant.Permission is not ("project.risk.manage" or "project.risk.close-others")).ToArray()
+            }).ToArray()
+        };
+
+    public static AuthorizationSettings RetireGrrPermission(AuthorizationSettings settings) =>
+        settings.GrrPermissionRetired ? settings : settings with
+        {
+            GrrPermissionRetired = true,
+            Templates = settings.Templates.Select(role => role with
+            {
+                Grants = role.Grants.Where(grant => grant.Permission != "design-tools.grr.use").ToArray()
+            }).ToArray()
+        };
+
     public static AuthorizationSettings EnableWorkHoursSettingsDefaults(AuthorizationSettings settings) =>
         settings.WorkHoursSettingsDefaultsApplied ? settings : settings with
         {
@@ -58,6 +99,27 @@ public static class AuthorizationMigration
         {
             GalleryViewDefaultsApplied = true,
             Templates = GrantAdministratorDefaults(settings, ProjectCenterPermissions.GalleryView)
+        };
+
+    public static AuthorizationSettings EnableIndependentStaffingDefaults(AuthorizationSettings settings) =>
+        settings.IndependentStaffingApplied ? settings : settings with
+        {
+            IndependentStaffingApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectChildManagerAssign, PermissionCodes.ProjectCustomPositionAssign)
+        };
+
+    public static AuthorizationSettings EnableApprovalNodePermissions(AuthorizationSettings settings) =>
+        settings.ApprovalNodePermissionsApplied ? settings : settings with
+        {
+            ApprovalNodePermissionsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.MaterialCodeApprove, PermissionCodes.ReleaseNodeApprove)
+        };
+
+    public static AuthorizationSettings EnableProcessInspectionDefaults(AuthorizationSettings settings) =>
+        settings.ProcessInspectionDefaultsApplied ? settings : settings with
+        {
+            ProcessInspectionDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, ProcessInspectionPermissions.Codes)
         };
 
     public static AuthorizationSettings EnableGalleryPinDefaults(AuthorizationSettings settings) =>
@@ -185,6 +247,27 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, SparePartPermissions.PriceView)
         };
 
+    public static AuthorizationSettings EnableElectricalApprovalDefaults(AuthorizationSettings settings) =>
+        settings.ElectricalApprovalDefaultsApplied ? settings : settings with
+        {
+            ElectricalApprovalDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, ElectricalApprovalPermissions.Codes)
+        };
+
+    public static AuthorizationSettings EnableElectricalReleaseDefaults(AuthorizationSettings settings) =>
+        settings.ElectricalReleaseDefaultsApplied ? settings : settings with
+        {
+            ElectricalReleaseDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, ElectricalReleasePermissions.Codes)
+        };
+
+    public static AuthorizationSettings EnableWorkshopDefaults(AuthorizationSettings settings) =>
+        settings.WorkshopDefaultsApplied ? settings : settings with
+        {
+            WorkshopDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, WorkshopPermissions.Codes)
+        };
+
     public static AuthorizationSettings EnableProductionCenterViewDefaults(AuthorizationSettings settings) =>
         settings.ProductionCenterViewDefaultsApplied ? settings : settings with
         {
@@ -301,6 +384,7 @@ public static class AuthorizationMigration
     {
         positions = positions.Normalize();
         var added = AuthorizationActions.Definitions.Select(p => p.Code).Concat(UserManagementPermissions)
+            .Concat([PermissionCodes.ProjectChildManagerAssign, PermissionCodes.ProjectCustomPositionAssign])
             .Concat([PermissionCodes.ProjectOriginalBudgetView, ProjectCenterPermissions.GalleryView, PermissionCodes.ProjectGalleryPin, PermissionCodes.OrganizationDelete])
             .Concat(BudgetSummaryAmountEditPermissions).Concat([PermissionCodes.ValidationPlanExport, PermissionCodes.ProjectBudgetExecutionEdit]).Concat([PermissionCodes.ProjectApplicationBudgetView, PermissionCodes.ProjectApplicationBudgetEdit]).ToHashSet();
         var templates = new List<AuthorizationTemplate>();
@@ -320,6 +404,8 @@ public static class AuthorizationMigration
             if (role.Role != "Administrator") Add(AuthorizationActions.BusinessNotifications, "company");
             var commercial = role.Role is "SalesManager" or "PresalesEngineer";
             var companyScope = role.Role == "SalesManager" ? "sales-contact" : role.Role == "PresalesEngineer" ? "presales-contact" : "company";
+            foreach (var legacy in ProductionMobilePermissions.LegacyLabelCodes.Where(codes.Contains))
+                Add(legacy, legacy.StartsWith("production.labels.", StringComparison.Ordinal) ? companyScope : "company");
             foreach (var permission in RolePermissionCatalog.Permissions.Where(p => !p.Hidden && !added.Contains(p.Code)))
             {
                 if (!codes.Contains(permission.Code) && !(permission.Code == PermissionCodes.ProjectBudgetView && codes.Contains(PermissionCodes.ProjectContentView))) continue;
@@ -331,7 +417,17 @@ public static class AuthorizationMigration
             }
             // 旧代码中的额外限制转换为模板范围，不再在业务服务重复检查角色。
             if (!admin && codes.Contains(PermissionCodes.ProjectStaffingManage))
-                grants[PermissionCodes.ProjectStaffingManage] = role.Role == "PlanningManager" ? ["company"] : ["primary-project-manager", "division-manager"];
+                grants[PermissionCodes.ProjectStaffingManage] = role.Role switch
+                {
+                    "PlanningManager" => ["company"],
+                    "BusinessUnitManager" => ["division-manager"],
+                    "ProjectManager" => ["project-manager"],
+                    _ => ["primary-project-manager", "division-manager"]
+                };
+            if (role.Role == "ProjectManager")
+                foreach (var operation in new[] { ProjectPlanPermissions.Create, ProjectPlanPermissions.Update, ProjectPlanPermissions.Progress,
+                    ProjectPlanPermissions.Stage, ProjectPlanPermissions.Reuse, ProjectPlanPermissions.Schedule })
+                    if (grants.ContainsKey(operation)) grants[operation] = [AuthorizationRoleProjectScope.AssignedProjects];
             if (!admin && codes.Contains(PermissionCodes.ProjectDesignerAssign))
             {
                 Add(PermissionCodes.ProjectDesignerAssign, "project-manager", "MainDesigner", "division-manager");
@@ -380,8 +476,6 @@ public static class AuthorizationMigration
                 Add("project.record.manage", admin ? ["company"] : ["MainManager", "ChildManager"]);
                 Add("project.templates.assign", admin ? ["company"] : ["MainManager", "ChildManager", "division-manager"]);
                 Add("project.opl.manage", admin ? ["company"] : ["MainManager"]);
-                Add("project.risk.manage", admin ? ["company"] : ["MainManager", "ChildManager", "MainDesigner", "Engineer", "division-manager", "sales-contact", "presales-contact"]);
-                Add("project.risk.close-others", admin ? ["company"] : ["MainManager", "division-manager"]);
                 if (codes.Contains(PermissionCodes.ProjectNameplateEdit))
                 {
                     Add("project.nameplate.execution.edit", admin ? ["company"] : ["current-designer"]);

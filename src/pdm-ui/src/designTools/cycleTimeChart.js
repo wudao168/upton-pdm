@@ -376,7 +376,7 @@ function plot(model, {w,h,left,t0,t1,top=0,offset=0,printing=false,sortable=fals
 export function render(mount,config,result,options={}) {
   clear(mount);
   if(!result) return;
-  const expanded=new Set();
+  const expanded=options.expanded??new Set();
   const view=options.view||'resource', selectedCycle=Number(options.cycle)||0;
   const sortable=typeof options.onRowOrderChange==='function';
   let rowOrder=options.rowOrder??config.ganttRowOrder;
@@ -596,7 +596,7 @@ function reportHeader(fields, date) {
   header.append(heading, meta);
   return header;
 }
-export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
+export function preparePrint(mount,config,result,{date='',companyName='',chart:chartView={}}={}) {
   mount.replaceChildren();
   if(!result) return;
   const project=config.project, stationCount=Number(config.stations)||1, parallel=stationCount>1;
@@ -657,21 +657,32 @@ export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
   }
 
   reportMetrics(paperSection(paper,'计算结果'),config,result);
-  const model=build(config,result,'resource',0);
+  const view=chartView.view??'resource';
+  const selected=result.cycles.find(cycle=>cycle.cycle===chartView.cycle);
+  const selectedCycle=selected?.cycle??0;
+  const zoom=Math.min(8,Math.max(1,Number(chartView.zoom)||1));
+  const model=build(config,result,view,selectedCycle,chartView.expanded);
   const full=Math.max(1,model.end);
-  const distinctWork=new Set();
-  let elapsed=0;
-  for(const event of result.events) {
-    if(event.kind!=='work'||event.end<=event.start) continue;
-    const key=activityKey(event);
-    if(distinctWork.has(key)) continue;
-    distinctWork.add(key);
-    elapsed+=event.end-event.start;
+  let baseWindow=full;
+  if(!selected&&cycleCount>2) {
+    const distinctWork=new Set();
+    let elapsed=0;
+    for(const event of result.events) {
+      if(event.kind!=='work'||event.end<=event.start) continue;
+      const key=activityKey(event);
+      if(distinctWork.has(key)) continue;
+      distinctWork.add(key);
+      elapsed+=event.end-event.start;
+    }
+    const averageWork=distinctWork.size?elapsed/distinctWork.size:full;
+    baseWindow=interval(Math.max(averageWork*24,full/64));
   }
-  const averageWork=distinctWork.size?elapsed/distinctWork.size:full;
-  const targetWindow=cycleCount<=2?full:interval(Math.max(averageWork*24,full/64));
+  const targetWindow=Math.max(full/64,Math.min(full,baseWindow/zoom));
   const windowCount=Math.max(1,Math.ceil(full/targetWindow)), rowsPerPage=9;
-  const chart=paperSection(paper,'工序甘特图','按模块或设备');
+  const scope=selected
+    ? batched ? '第 '+selectedCycle+' 循环 · 第 '+cyclePieceRange(selected)+' 件' : '第 '+cyclePieceRange(selected)+' 件'
+    : batched?'全部循环':'全部工件';
+  const chart=paperSection(paper,'工序甘特图',[view==='step'?'按步骤':'按模块或设备',scope,Math.round(zoom*100)+'%'].join(' · '));
   let firstChart=true;
   for(let win=0;win<windowCount;win++) {
     const t0=win*targetWindow,t1=Math.min(full,(win+1)*targetWindow);
@@ -687,7 +698,7 @@ export function preparePrint(mount,config,result,{date='',companyName=''}={}) {
       const graphic=plot(model,{w:1040,h:axisSize+count*rowSize,left:parallel?218:126,t0,t1,top,printing:true,rowSize,axisSize},visibleKinds);
       graphic.classList.add('ct-paper-chart');
       if(showSlice) slice.appendChild(el('p','ct-paper-caption','工序甘特图　'+number(t0)+'–'+number(t1)+' s　·　第 '+(top+1)+'–'+(top+count)+' 行'));
-      if(showSlice||firstChart) slice.appendChild(legend(cycleCount,0,batched,visibleKinds));
+      if(showSlice||firstChart) slice.appendChild(legend(cycleCount,selectedCycle,batched,visibleKinds));
       slice.appendChild(graphic);
       chart.appendChild(slice);
       firstChart=false;

@@ -63,6 +63,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
     public InMemoryPdmRepository(TimeProvider timeProvider, IProjectContactInformationRepository? projectContacts = null, IProductionTrackingStore? productionTracking = null, IProjectBudgetRepository? projectBudgets = null)
     {
         this.timeProvider = timeProvider;
+        ProjectFiles = new(timeProvider, this);
         this.projectContacts = projectContacts;
         this.projectBudgets = projectBudgets;
         this.productionTracking = productionTracking;
@@ -740,14 +741,16 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             var customerKey = (organization.Id, customer.Code.ToUpperInvariant());
             var projectId = Guid.NewGuid();
             var hasChildren = command.Children.Count > 0;
+            var hasPresalesFiles = application?.PresalesFiles.Count > 0;
+            var trackNumbering = hasChildren || hasPresalesFiles;
             if (hasChildren && (authorizeChildren is null || command.ApplicationApproval is not null))
                 throw new UnauthorizedAccessException("当前建项操作没有创建子项目的权限。");
             var childSequences = hasChildren ? ProjectChildCreation.AllocateSequences([], command.Children.Count) : [];
-            var rollbackProject = hasChildren
+            var rollbackProject = trackNumbering
                 ? CaptureNumberingState(projectCounters, releasedProjectNumbers, (organization.Id, command.ProjectTypeCode.ToUpperInvariant()))
                 : null;
-            var rollbackCustomer = hasChildren ? CaptureNumberingState(customerCounters, releasedCustomerNumbers, customerKey) : null;
-            var rollbackSerials = hasChildren ? CaptureNumberingState(serialCounters, releasedSerialNumbers, organization.Id) : null;
+            var rollbackCustomer = trackNumbering ? CaptureNumberingState(customerCounters, releasedCustomerNumbers, customerKey) : null;
+            var rollbackSerials = trackNumbering ? CaptureNumberingState(serialCounters, releasedSerialNumbers, organization.Id) : null;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -793,11 +796,16 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             }
             catch
             {
-                if (hasChildren)
+                if (trackNumbering)
                 {
                     rollbackProject!();
                     rollbackCustomer!();
                     rollbackSerials!();
+                    if (hasPresalesFiles)
+                    {
+                        projects.TryRemove(projectId, out _);
+                        projectResponsibles.TryRemove(projectId, out _);
+                    }
                     foreach (var folder in projectFolders.Values.Where(item => item.RootProjectId == projectId))
                         projectFolders.TryRemove(folder.Id, out _);
                 }
@@ -1576,16 +1584,46 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
-    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null)
+    private IEnumerable<BomItem> ArchiveBomItems(Guid projectId) => bomItems
+        .Where(item => item.ProjectId == projectId && ArchiveBomSource.Kinds.Contains(item.Kind))
+        .OrderBy(item => item.Kind).ThenBy(item => item.Sequence);
+
+    public Task<ArchiveBomSource> ReadArchiveBomSourceAsync(Guid projectId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (gate) return Task.FromResult(new ArchiveBomSource(ArchiveBomItems(projectId).ToArray()));
+    }
+
+    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null)
     {
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
         lock (gate)
         {
+            if (archive is not null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var active = packages.Values.Where(p => p.ProjectId == projectId && BomReleaseLock.ActiveStates.Contains(p.State))
+                    .Select(BomReleaseLock.From);
+                archive.Check(referenceSnapshots.GetValueOrDefault(projectId)?.SnapshotId, active,
+                    ArchiveBomItems(projectId).SequenceEqual(archive.Source.Items));
+                electricalItems = [];
+            }
             BomBatchApplyCount++;
             ValidationWork[projectId] = 0;
-            bomItems.RemoveAll(item => item.ProjectId == projectId && item.Kind is BomKind.Standard or BomKind.NonStandard or BomKind.Unclassified or BomKind.Electrical or BomKind.Virtual or BomKind.ComponentDrawing);
+            bool Affected(BomItem item) => archive is not null ? ArchiveBomSource.Kinds.Contains(item.Kind)
+                : affectedKinds?.Contains(item.Kind) ?? (ArchiveBomSource.Kinds.Contains(item.Kind) || item.Kind == BomKind.Electrical);
+            bomItems.RemoveAll(item => item.ProjectId == projectId && Affected(item));
             bomItems.AddRange(standardItems.Concat(nonStandardItems).Concat(unclassifiedItems).Concat(electricalItems)
-                .Concat(virtualItems).Concat(componentDrawingItems).Select(BomInventoryReplacement.Normalize));
+                .Concat(virtualItems).Concat(componentDrawingItems).Where(Affected).Select(BomInventoryReplacement.Normalize));
+            if (archive is not null)
+            {
+                foreach (var draft in archive.Drafts)
+                {
+                    SaveBomDraftAsync(projectId, draft.Kind, draft.Items, archive.Actor, cancellationToken).GetAwaiter().GetResult();
+                    if (draft.ClearEmptyDeclaration)
+                        SetBomEmptyDeclarationAsync(projectId, draft.Kind, false, archive.Actor, cancellationToken).GetAwaiter().GetResult();
+                }
+            }
             foreach (var request in writebacks)
             {
                 foreach (var existing in cadPropertyWritebacks.Values
@@ -1862,14 +1900,26 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
     public Task<IReadOnlyList<ReleasePackage>> ListReleasePackagesAsync(Guid projectId, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<ReleasePackage>>(packages.Values.Where(package => package.ProjectId == projectId).OrderByDescending(package => package.CreatedAt).ToArray());
 
-    public Task<IReadOnlyList<PendingApprovalTask>> ListPendingApprovalTasksAsync(Guid projectId, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<PendingApprovalTask>>(packages.Values
-            .Where(package => package.ProjectId == projectId && package.State is ReleasePackageState.ProcessReview or ReleasePackageState.Approval)
+    public async Task<IReadOnlyList<PendingApprovalTask>> ListPendingApprovalTasksAsync(Guid projectId, CancellationToken cancellationToken) =>
+        (await ListPendingApprovalTasksByProjectAsync([projectId], cancellationToken))[projectId].ToArray();
+
+    public Task<ILookup<Guid, PendingApprovalTask>> ListPendingApprovalTasksByProjectAsync(
+        IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var ids = projectIds.ToHashSet();
+        ids.RemoveWhere(id => !projects.TryGetValue(id, out var project) || !IsInActiveCompany(project));
+        return Task.FromResult(packages.Values
+            .Where(package => ids.Contains(package.ProjectId) && package.State is ReleasePackageState.ProcessReview or ReleasePackageState.Approval)
             .Select(package => (Package: package, Task: package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault(task => task.Decision is null)))
             .Where(item => item.Task is not null)
-            .Select(item => new PendingApprovalTask(item.Task!.Id, item.Package.Id, item.Package.Number, item.Task.Stage, item.Package.State, item.Task.Assignee, item.Package.CreatedAt) { Participants = item.Task.Participants })
-            .OrderBy(item => item.CreatedAt)
-            .ToArray());
+            .OrderBy(item => item.Package.CreatedAt)
+            .ToLookup(item => item.Package.ProjectId, item => new PendingApprovalTask(item.Task!.Id, item.Package.Id, item.Package.Number,
+                item.Task.Stage, item.Package.State, item.Task.Assignee, item.Package.CreatedAt)
+            {
+                Participants = item.Task.Participants, ElectricalApproval = item.Task.Participants?.ElectricalApproval is not null
+            }));
+    }
 
     public Task<ReleasePackage?> FindReleasePackageAsync(Guid releasePackageId, CancellationToken cancellationToken)
     {
@@ -2401,12 +2451,12 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
 
     public Task<ReleasePackage> CreateReleasePackageAsync(ReleasePackage package, CancellationToken cancellationToken)
     {
-        if (!packages.TryAdd(package.Id, package))
+        lock (gate)
         {
-            throw new PdmConflictException("发布包编号已经存在。 ");
+            if (!packages.TryAdd(package.Id, package))
+                throw new PdmConflictException("发布包编号已经存在。 ");
+            return Task.FromResult(package);
         }
-
-        return Task.FromResult(package);
     }
 
     public Task<ReleasePackage> UpdatePublishedDrawingDeliveryAsync(
@@ -2501,7 +2551,8 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         package.VersionBindings is null ? EnumerateDocumentIds(ReferenceTree(package.ProjectId))
             : package.VersionBindings.Where(item => item.Publish && item.RequiresPromotion).Select(item => item.DocumentId);
 
-    public Task<ReleasePackage> SubmitReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken)
+    public Task<ReleasePackage> SubmitReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken,
+        IReadOnlyList<ApprovalTask>? electricalTasks = null)
     {
         lock (gate)
         {
@@ -2526,7 +2577,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                         documents[documentId] = document with { State = DocumentLifecycleState.InReview, UpdatedAt = now };
                 }
             }
-            var resetTasks = package.ApprovalTasks.OrderBy(task => task.StepOrder).Select(task => task with
+            var resetTasks = (electricalTasks ?? package.ApprovalTasks).OrderBy(task => task.StepOrder).Select(task => task with
             {
                 DecisionBy = null, Decision = null, Comment = null, DecidedAt = null,
                 IsEmergencySubstitute = false, EmergencyReason = null,
@@ -2587,6 +2638,8 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 throw new PdmConflictException("审批任务已经处理。 ");
             }
 
+            if (emergencySubstitute && task.Participants?.ElectricalApproval is not null)
+                throw new UnauthorizedAccessException("电气互审流程不允许代批。");
             if (task.Participants is null && !emergencySubstitute && !string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase))
             {
                 throw new PdmRuleException("只能处理分配给自己的审批任务。 ");
@@ -2651,6 +2704,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             var currentTask = package.ApprovalTasks.OrderBy(item => item.StepOrder).FirstOrDefault(item => item.Decision is null);
             if (task.Decision is not null || currentTask?.Id != taskId || package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval))
                 throw new PdmConflictException("当前发布包尚未到达该审批节点。 ");
+            if (task.Participants?.ElectricalApproval is not null) throw new PdmRuleException("电气互审流程不允许转交。");
             if (!string.Equals(task.Assignee, expectedAssignee, StringComparison.OrdinalIgnoreCase))
                 throw new PdmConflictException("审批任务已转交给其他用户，请刷新后重试。 ");
 
@@ -2713,12 +2767,14 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
     }
 
     /// <summary>服务重启/崩溃后恢复：把停留在"转换中"的转图任务重新排队。</summary>
-    public Task<int> RecoverInterruptedPreviewRunsAsync(string reason, CancellationToken cancellationToken)
+    public Task<int> RecoverInterruptedPreviewRunsAsync(string reason, DateTimeOffset startedBefore, CancellationToken cancellationToken)
     {
         lock (gate)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var stuck = packages.Values
-                .Where(package => package.State == ReleasePackageState.Published && package.PreviewState == ReleasePreviewState.Running)
+                .Where(package => package.State == ReleasePackageState.Published && package.PreviewState == ReleasePreviewState.Running
+                    && (package.PreviewUpdatedAt is null || package.PreviewUpdatedAt < startedBefore))
                 .ToArray();
             foreach (var package in stuck)
                 packages[package.Id] = package with { PreviewState = ReleasePreviewState.Pending, PreviewError = reason, PreviewUpdatedAt = timeProvider.GetUtcNow() };
@@ -2819,6 +2875,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 throw new PdmNotFoundException("发布包不存在。 ");
             }
 
+            SyncPublishedWearParts(package);
             packages[releasePackageId] = package with
             {
                 State = ReleasePackageState.Published,
@@ -2849,6 +2906,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             var baseline = new ManufacturingBomBaseline(Guid.NewGuid(), current.ProjectId, sequence, $"BL-{ProjectNumberPolicy.BusinessCode(project)}-{sequence:D3}", versionIds[0], versionIds[1], versionIds[2],
                 current.ChangeNumber ?? current.Number, current.ChangeReason ?? "兼容既有发布流程创建的设变", current.EffectiveSerialFrom ?? "未指定", current.EffectiveSerialTo,
                 current.Id, actor, publishedAt);
+            SyncPublishedWearParts(current);
             manufacturingBomBaselines[baseline.Id] = baseline;
             packages[current.Id] = current with { State = ReleasePackageState.Published, PublishedPath = publishedPath, PublishedAt = publishedAt, PublishError = null };
             return Task.FromResult(baseline);

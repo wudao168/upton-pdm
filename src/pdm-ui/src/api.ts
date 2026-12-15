@@ -1,5 +1,6 @@
-import { canViewProjectTab, projectCenterPermissions } from './projectCenterAccess'
+import { canAccessBomRows, canReadGeneralReleases, canViewProjectTab, projectCenterPermissions, visibleReleasePackages } from './projectCenterAccess'
 import { classifyVersionAlignment } from './drawingRevision'
+import type { CalculatorReportType } from './designTools/calculatorPdfTitle'
 import { documentViewHeader, folderIdHeader, nameplateViewHeader, plmHeader, requestIdHeader, sessionExpiredEvent, setPlmHeader } from './plmProtocol'
 import { activeCompanyKey, legacyPlmKey, readPlmStorage } from './plmStorage'
 import type { BonusView, BonusSettings, BonusSettingsView, BonusPerson, BonusEvidence, BonusScore, BonusBook } from './projectBonus'
@@ -99,7 +100,7 @@ export const readReleaseExecution = (id: string, token: string) => requestJson<R
 export const acknowledgeReleaseDepartment = (id: string, receiptId: string, executed: boolean, note: string, token: string) => requestJson(`/api/release-packages/${id}/department-acknowledgements`, { method: 'POST', body: JSON.stringify({ receiptId, executed, note }) }, token)
 export const retryReleaseNotification = (id: string, deliveryId: string, confirmUnknownOutcome: boolean, token: string) => requestJson(`/api/release-packages/${id}/notification-retries`, { method: 'POST', body: JSON.stringify({ deliveryId, confirmUnknownOutcome }) }, token)
 export function getProjectExportMetadata(projectId: string, token: string, releasePackageId?: string): Promise<ProjectExportMetadata> { return requestJson(`/api/projects/${projectId}/export-metadata${releasePackageId ? `?releasePackageId=${encodeURIComponent(releasePackageId)}` : ''}`, {}, token) }
-import type { ProjectBudget, BudgetLine, SettlementLine } from './projectBudget'
+import type { ProjectBudget, BudgetLine } from './projectBudget'
 import { diagnosticRequestId, recordClientDiagnostic } from './clientDiagnostics'
 
 export interface DocumentOperationRuleSettings { revision: number; disabledRuleIds: string[] }
@@ -118,7 +119,7 @@ export async function downloadClientLogs(query: URLSearchParams, token: string) 
   try { response = await fetch(`${apiBase}/api/client-logs/download?${query}`, { headers: authenticatedHeaders(token), cache: 'no-store' }) }
   catch { throw new Error('无法连接日志服务器，请检查网络后重试。') }
   if (!response.ok) {
-    if (response.status === 403) throw new Error('只有管理员可以下载客户端日志。')
+    if (response.status === 403) throw new Error('当前账号无权下载客户端日志，请联系管理员核对客户端诊断日志查看权限。')
     if (response.status === 401) throw new Error('登录已过期，请重新登录。')
     if (response.status === 404) throw new Error('没有符合条件的日志，请调整筛选条件。')
     if (response.status === 400) throw new Error('日志包过大或筛选条件无效，请选择一台计算机并缩小时间范围。')
@@ -183,12 +184,12 @@ import type { AppendProjectValidationPlanItemsInput, ConfirmValidationPlanExecut
 import { sha256Hex } from './fileHash'
 import type { NameplateTemplate, ProjectNameplate, ProjectNameplateView } from './projectNameplate'
 import type { ProjectContactInformation, ProjectContactInformationView } from './projectContactInformation'
-import type { ProjectApplication, ProjectApplicationInput, ProjectApplicationDetail, ProjectApplicationView, ProjectApplicationApprovalInput, ProjectApplicationContract } from './projectApplications'
+import type { ProjectApplication, ProjectApplicationInput, ProjectApplicationDetail, ProjectApplicationView, ProjectApplicationApprovalInput, ProjectApplicationContract, ProjectApplicationPresalesFile } from './projectApplications'
 
 export const readProjectApplications = (token: string) => requestJson<ProjectApplicationView>('/api/project-applications', {}, token)
 export const saveApplicationProjectOrderDate = (id: string, input: { orderDate: string | null; expectedOrderDate: string | null }, token: string) => requestJson<{ id: string; signedDate: string | null }>(`/api/project-applications/projects/${id}/order-date`, { method: 'PUT', body: JSON.stringify(input) }, token)
 export const readProjectApplication = (id: string, token: string) => requestJson<ProjectApplicationDetail>(`/api/project-applications/${id}`, {}, token)
-export const saveProjectApplication = (id: string | undefined, input: { data: ProjectApplicationInput; expectedRowVersion: number; submit: boolean }, token: string) => requestJson<ProjectApplication>(`/api/project-applications${id ? `/${id}` : ''}`, { method: id ? 'PUT' : 'POST', body: JSON.stringify(input) }, token)
+export const saveProjectApplication = (id: string | undefined, input: { data: ProjectApplicationInput; expectedRowVersion: number; submit: boolean; presalesFileIds?: string[] }, token: string) => requestJson<ProjectApplication>(`/api/project-applications${id ? `/${id}` : ''}`, { method: id ? 'PUT' : 'POST', body: JSON.stringify(input) }, token)
 export const supplementProjectApplicationContract = (id: string, input: { expectedRowVersion: number; contract: ProjectApplicationContract }, token: string) => requestJson<ProjectApplication>(`/api/project-applications/${id}/contract`, { method: 'PUT', body: JSON.stringify(input) }, token)
 export const actProjectApplication = (id: string, action: 'withdraw' | 'return', input: { expectedRowVersion: number; comment?: string }, token: string) => requestJson<ProjectApplication>(`/api/project-applications/${id}/${action}`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const approveProjectApplication = (id: string, input: ProjectApplicationApprovalInput, token: string) => requestJson<ProjectApplication>(`/api/project-applications/${id}/approve`, { method: 'POST', body: JSON.stringify(input) }, token)
@@ -474,7 +475,11 @@ interface ApiProject {
   rootDocumentCheckedOutBy?: string | null
   canAssignExecutionUnit?: boolean
   canManageMainStaffing?: boolean
+  canReassignPrimaryManager?: boolean
   canAssignDesigners?: boolean
+  canManagePhaseOwners?: boolean
+  canAssignChildProjectManager?: boolean
+  canAssignCustomProjectPositions?: boolean
   canReadContent?: boolean
   effectiveProjectPermissions?: string[]
 }
@@ -1641,7 +1646,7 @@ export async function downloadGeneratedFile(blob: Blob, fileName: string): Promi
 }
 
 export async function fetchCalculatorReportPdf(
-  report: 'cycle-time' | 'gage',
+  report: CalculatorReportType,
   root: HTMLElement,
   token: string,
   signal: AbortSignal,
@@ -2052,6 +2057,16 @@ export function updateSystemSettings(settings: PdmSystemSettings, token: string)
 
 const previewServersPath = '/api/system-settings/preview-servers'
 
+export interface PreviewEnrollment { id: string; name: string; agentUrl: string; agentId: string; seen: string }
+
+export function listPreviewEnrollments(token: string, signal: AbortSignal): Promise<{ company: string; requests: PreviewEnrollment[] }> {
+  return requestJson(previewServersPath + '/requests', { signal }, token)
+}
+
+export function decidePreviewEnrollment(token: string, id: string, approve: boolean) {
+  return requestJson(previewServersPath + '/requests/' + encodeURIComponent(id) + '?approve=' + approve, { method: 'POST' }, token)
+}
+
 export function listPreviewServers(token: string): Promise<PreviewServer[]> {
   return requestJson(previewServersPath, {}, token)
 }
@@ -2399,12 +2414,13 @@ export function readReleaseChangeOverview(projectId: string, token: string, sign
   return requestJson<import('./types').ReleaseChangeOverviewGroup[]>('/api/projects/' + projectId + '/release-packages/change-overview', { signal }, token)
 }
 
-export async function listReleasePackages(projectId: string, token: string): Promise<ReleasePackageSummary[]> {
-  return (await requestJson<ApiReleasePackage[]>(`/api/projects/${projectId}/release-packages`, {}, token)).map(mapReleasePackage)
+export async function listReleasePackages(projectId: string, token: string, permissions: readonly string[] = []): Promise<ReleasePackageSummary[]> {
+  const records = await requestJson<ApiReleasePackage[]>(`/api/projects/${projectId}/release-packages`, {}, token)
+  return visibleReleasePackages(records.map(mapReleasePackage), permissions)
 }
 
-export function listProductionDrawings(token: string, includeHistory = false, projectId?: string, indexOnly = false): Promise<ProductionDrawingItem[]> {
-  return requestJson(`/api/production-drawings?includeHistory=${includeHistory}&indexOnly=${indexOnly}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}`, {}, token)
+export function listProductionDrawings(token: string, includeHistory = false, projectId?: string, indexOnly = false, compact = false): Promise<ProductionDrawingItem[]> {
+  return requestJson(`/api/production-drawings?includeHistory=${includeHistory}&indexOnly=${indexOnly}${compact ? '&compact=true' : ''}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}`, {}, token)
 }
 
 export async function downloadProductionDrawingArchive(projectId: string, versionIds: string[], format: 'Pdf' | 'Step', token: string, releasePackageNumber = '生产图纸', progress?: DownloadProgress, drawings?: ProductionDrawingItem[]): Promise<void> {
@@ -2488,9 +2504,14 @@ export function retryReleasePreview(releasePackageId: string, token: string): Pr
 }
 
 /** 图纸转出明细：可按发布包筛选（不传则返回该项目所有有转图记录的发布包明细）。 */
-export function listReleasePreviewItems(projectId: string, releasePackageId: string | undefined, token: string): Promise<ReleasePreviewItemResult[]> {
+export function readConversionProgress(projectId: string, packageId: string, token: string, signal: AbortSignal) {
+  return requestJson<import('./conversionProgress').ConversionProgress>(
+    `/api/projects/${projectId}/release-preview-items/${packageId}/progress`, { cache: 'no-store', signal }, token)
+}
+
+export function listReleasePreviewItems(projectId: string, releasePackageId: string | undefined, token: string, signal?: AbortSignal): Promise<ReleasePreviewItemResult[]> {
   const query = releasePackageId ? `?releasePackageId=${encodeURIComponent(releasePackageId)}` : ''
-  return requestJson<ReleasePreviewItemResult[]>(`/api/projects/${projectId}/release-preview-items${query}`, {}, token)
+  return requestJson<ReleasePreviewItemResult[]>(`/api/projects/${projectId}/release-preview-items${query}`, signal ? { signal } : {}, token)
 }
 
 export async function readReleasePreviewFile(projectId: string, item: ReleasePreviewItemResult, token: string): Promise<Blob> {
@@ -2557,6 +2578,16 @@ export function obsoleteDocument(documentId: string, comment: string, token: str
   return requestJson(`/api/documents/${documentId}/obsolete`, { method: 'POST', body: JSON.stringify({ comment }) }, token)
 }
 
+export function readElectricalApproval(taskId: string, token: string) {
+  return requestJson<import('./types').ElectricalApprovalDetail>(`/api/electrical-approval-tasks/${encodeURIComponent(taskId)}`, { cache: 'no-store' }, token)
+}
+
+export function decideElectricalApproval(taskId: string, decision: 'Approved' | 'Rejected', comment: string, token: string) {
+  return requestJson<void>(`/api/electrical-approval-tasks/${encodeURIComponent(taskId)}/decision`, {
+    method: 'POST', body: JSON.stringify({ decision, comment }),
+  }, token)
+}
+
 export function decideApproval(taskId: string, decision: 'Approved' | 'Rejected', comment: string, token: string, businessNote?: string): Promise<ApiReleasePackage> {
   return requestJson(`/api/approval-tasks/${taskId}/decision`, { method: 'POST', body: JSON.stringify({ decision: decision === 'Approved' ? 0 : 1, comment, businessNote }) }, token)
 }
@@ -2593,16 +2624,32 @@ export function listAudit(token: string): Promise<AuditEntry[]> {
   return requestJson('/api/audit?take=200', {}, token)
 }
 
-export function listMyApprovalTasks(token: string): Promise<MyApprovalTask[]> {
-  return Promise.all([
-    requestJson<MyApprovalTask[]>('/api/approval-tasks/mine', {}, token),
-    Promise.all([listMyValidationPlanApprovalTasks(token), listMyValidationPlanApprovalTasks(token, '/quality').then(tasks => tasks.map(task => ({ ...task, qualityAcceptance: true })))]).then(tasks => tasks.flat()),
-  ]).then(([releaseTasks, validationTasks]) => [
-    ...releaseTasks.map(task => ({ ...task, kind: 'release' as const })),
-    ...validationTasks.map(task => ({
+// 每类待办独立处理。登录失效仍由统一会话处理，拒绝访问时不沿用历史数据。
+export async function readInboxList<T>(label: string, request: Promise<T[]>, previous: readonly T[], unavailable: (label: string) => void): Promise<T[]> {
+  try {
+    const rows = await request
+    if (Array.isArray(rows)) return rows
+  } catch (error) {
+    if (error instanceof PdmApiError) {
+      if (error.status === 401) throw error
+      if (error.status === 403 || error.status === 404) return []
+    }
+  }
+  unavailable(label)
+  return [...previous]
+}
+
+export function inboxRefreshNotice(unavailable: readonly string[]) {
+  return unavailable.length ? `${unavailable.join('、')}暂未更新，现有结果可能不完整，请稍后刷新。` : ''
+}
+
+export async function listMyApprovalTasks(token: string, previous: readonly MyApprovalTask[] = [], unavailable: (label: string) => void = () => {}): Promise<MyApprovalTask[]> {
+  const validation = (quality: boolean) => listMyValidationPlanApprovalTasks(token, quality ? '/quality' : '').then(tasks =>
+    tasks.map(task => ({
       id: task.id,
       kind: 'validationPlan' as const,
-      qualityAcceptance: task.qualityAcceptance,
+      assignedKind: task.assignedKind,
+      qualityAcceptance: quality || task.qualityAcceptance,
       projectId: task.projectId,
       projectCode: task.projectCode,
       projectName: task.projectName,
@@ -2612,8 +2659,14 @@ export function listMyApprovalTasks(token: string): Promise<MyApprovalTask[]> {
       stepName: task.stepName,
       packageState: 'PendingApproval',
       createdAt: task.createdAt,
-    })),
+    })))
+  const groups = await Promise.all([
+    readInboxList<MyApprovalTask>('发布审批', requestJson<MyApprovalTask[]>('/api/approval-tasks/mine', {}, token)
+      .then(tasks => tasks.map(task => ({ ...task, kind: 'release' as const }))), previous.filter(task => task.kind !== 'validationPlan'), unavailable),
+    readInboxList<MyApprovalTask>('验证计划审批', validation(false), previous.filter(task => task.kind === 'validationPlan' && !task.qualityAcceptance), unavailable),
+    readInboxList<MyApprovalTask>('质量验收审批', validation(true), previous.filter(task => task.kind === 'validationPlan' && task.qualityAcceptance), unavailable),
   ])
+  return groups.flat()
 }
 
 export function listUserNotifications(token: string): Promise<UserNotification[]> {
@@ -2670,14 +2723,6 @@ export async function readProjectCalendar(token: string, signal?: AbortSignal): 
   type Data = import('./projectWorkbench').WorkbenchData
   const data = await requestJson<Omit<Data, 'projects'> & { projects: Array<Omit<Data['projects'][number], 'project'> & { project: ApiProject }> }>('/api/project-calendar', { signal }, token)
   return { ...data, projects: data.projects.map(item => ({ ...item, project: mapProject(item.project) })) }
-}
-
-export function registerWorkbenchRisk(projectId: string, input: { title: string; impact: string; owner: string; dueDate: string; severity: string }, token: string): Promise<import('./projectWorkbench').WorkbenchRisk> {
-  return requestJson(`/api/projects/${projectId}/risks`, { method: 'POST', body: JSON.stringify(input) }, token)
-}
-
-export function closeWorkbenchRisk(id: string, token: string): Promise<void> {
-  return requestJson(`/api/workbench/risks/${id}/close`, { method: 'POST' }, token)
 }
 
 export function listProjectPlanVersions(projectId: string, token: string): Promise<import('./types').ProjectPlanVersion[]> {
@@ -2913,31 +2958,52 @@ export class ProjectFileUploadReceiptUnknownError extends PdmApiError {
 }
 
 export async function uploadProjectFile(projectId: string, folderId: string, file: File, token: string, comment = '', onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<ProjectFile> {
+  return uploadChunkedProjectFile<ProjectFile>(file, token, `/api/projects/${projectId}/folders/${folderId}/file-uploads`,
+    '/api/project-file-uploads', comment, onProgress, signal)
+}
+
+const presalesUploadsPath = '/api/project-applications/presales-uploads'
+
+export async function uploadProjectApplicationPresalesFile(file: File, token: string, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<ProjectApplicationPresalesFile> {
+  try {
+    return await uploadChunkedProjectFile<ProjectApplicationPresalesFile>(file, token, presalesUploadsPath, presalesUploadsPath, '', onProgress, signal)
+  } catch (error) {
+    if (error instanceof ProjectFileUploadReceiptUnknownError)
+      throw new PdmApiError('暂未收到售前资料上传结果，请恢复网络后重新选择该文件。', 0)
+    throw error
+  }
+}
+
+export const cancelProjectApplicationPresalesUpload = (id: string, token: string) =>
+  requestJson<void>(`${presalesUploadsPath}/${id}`, { method: 'DELETE' }, token)
+
+async function uploadChunkedProjectFile<T extends { id: string }>(file: File, token: string, startPath: string,
+  uploadPath: string, comment: string, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<T> {
   onProgress?.(0)
   const sha256 = await sha256Hex(await file.arrayBuffer())
-  const session = await requestJson<{ id: string; chunkSize: number }>(`/api/projects/${projectId}/folders/${folderId}/file-uploads`, {
+  const session = await requestJson<{ id: string; chunkSize: number }>(startPath, {
     method: 'POST', body: JSON.stringify({ fileName: file.name, totalLength: file.size, sha256 }), signal,
   }, token)
   let submitting = false
   try {
     const chunks = Math.ceil(file.size / session.chunkSize)
     for (let index = 0; index < chunks; index++) {
-      const response = await fetch(`${apiBase}/api/project-file-uploads/${session.id}/chunks/${index}`, {
+      const response = await fetch(`${apiBase}${uploadPath}/${session.id}/chunks/${index}`, {
         method: 'PUT', headers: authenticatedHeaders(token), body: file.slice(index * session.chunkSize, Math.min(file.size, (index + 1) * session.chunkSize)), signal,
       })
       if (!response.ok) throw new PdmApiError(`文件分块${index + 1}上传失败（${response.status}）`, response.status)
       onProgress?.(Math.round(((index + 1) / chunks) * 95))
     }
-    const completion = `/api/project-file-uploads/${session.id}/complete`
+    const completion = `${uploadPath}/${session.id}/complete`
     const complete = async () => {
-      const receipt = await requestJson<ProjectFile>(completion, { method: 'POST', body: JSON.stringify({ comment }), signal }, token)
+      const receipt = await requestJson<T>(completion, { method: 'POST', body: JSON.stringify({ comment }), signal }, token)
       if (!receipt?.id) throw new PdmApiError('项目文件提交结果不完整。', 0)
       return receipt
     }
     const resultUncertain = (error: unknown) => !signal?.aborted && (error instanceof TypeError || error instanceof SyntaxError ||
       error instanceof PdmApiError && (error.status === 0 || error.status >= 500))
     submitting = true
-    let saved: ProjectFile
+    let saved: T
     try {
       saved = await complete()
     } catch (error) {
@@ -2953,7 +3019,7 @@ export async function uploadProjectFile(projectId: string, folderId: string, fil
     onProgress?.(100)
     return saved
   } catch (error) {
-    if (!submitting) await requestJson<void>(`/api/project-file-uploads/${session.id}`, { method: 'DELETE' }, token).catch(() => undefined)
+    if (!submitting) await requestJson<void>(`${uploadPath}/${session.id}`, { method: 'DELETE' }, token).catch(() => undefined)
     throw error
   }
 }
@@ -3051,6 +3117,10 @@ export async function loadProjectWorkspace(projectId: string, token: string, inc
     return { project: mappedProject, moduleErrors: [], root: emptyProjectRoot(project), hasDocuments: false, documents: [], documentRelations: [], folders: [], standardBom: [], nonStandardBom: [], unclassifiedBom: [], electricalBom: [], bomSourceData: [], bomEmptyDeclarations: [], bomVersions: [], bomBaselines: [], drawingReviews: [], materialCodeApplications: [], releasePackages: [], releasePackage: null }
   }
 
+  const mechanical = canView('bom') && canAccessBomRows(resourcePermissions, 'Standard')
+  const electricalAllowed = canView('bom') && canAccessBomRows(resourcePermissions, 'Electrical')
+  const anyBom = mechanical || electricalAllowed
+  const generalReleases = canView('release') && canReadGeneralReleases(resourcePermissions)
   const moduleErrors: ProjectWorkspaceData['moduleErrors'] = []
   async function recover<T>(module: string, tab: ProjectWorkspaceData['moduleErrors'][number]['tab'], request: Promise<T>, fallback: T): Promise<T> {
     try {
@@ -3064,17 +3134,17 @@ export async function loadProjectWorkspace(projectId: string, token: string, inc
   const [documentWorkspace, folders, standard, nonStandard, unclassified, electrical, sourceData, bomEmptyDeclarations, bomVersions, bomBaselines, drawingReviews, materialCodeApplications, releasePackages] = await Promise.all([
     canView('documents') ? recover('图档工作区', 'documents', withApiContext('图档工作区', loadProjectDocumentWorkspace(project.id, token)), { root: emptyProjectRoot(project), hasDocuments: false, documents: [], documentRelations: [] } as ProjectDocumentWorkspaceData) : Promise.resolve({ root: emptyProjectRoot(project), hasDocuments: false, documents: [], documentRelations: [] } as ProjectDocumentWorkspaceData),
     canView('files') ? recover('项目文件夹', 'files', listProjectFolders(project.id, token), [] as ProjectFolder[]) : Promise.resolve([]),
-    canView('bom') ? recover('标准件BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/Standard?summary=true`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
-    canView('bom') ? recover('非标件BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/NonStandard?summary=true`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
-    canView('bom') ? recover('待分类BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/Unclassified`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
-    canView('bom') ? recover('电气件BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/Electrical?summary=true`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
-    includeSourceData && canView('bom') ? recover('BOM源数据', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/bom-source-data`, {}, token), [] as ApiBomItem[]) : Promise.resolve([] as ApiBomItem[]),
-    canView('bom') ? recover('空BOM声明', 'bom', requestJson<BomEmptyDeclaration[]>(`/api/projects/${project.id}/boms/empty-declarations`, {}, token), [] as BomEmptyDeclaration[]) : Promise.resolve([]),
-    canView('bom') ? recover('BOM版本', 'bom', listBomVersions(project.id, token), [] as BomVersion[]) : Promise.resolve([]),
-    canView('release') ? recover('制造基线', 'release', listBomBaselines(project.id, token), [] as ManufacturingBomBaseline[]) : Promise.resolve([]),
+    mechanical ? recover('标准件BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/Standard?summary=true`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
+    mechanical ? recover('非标件BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/NonStandard?summary=true`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
+    mechanical ? recover('待分类BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/Unclassified`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
+    electricalAllowed ? recover('电气件BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/Electrical?summary=true`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
+    includeSourceData && mechanical ? recover('BOM源数据', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/bom-source-data`, {}, token), [] as ApiBomItem[]) : Promise.resolve([] as ApiBomItem[]),
+    anyBom ? recover('空BOM声明', 'bom', requestJson<BomEmptyDeclaration[]>(`/api/projects/${project.id}/boms/empty-declarations`, {}, token), [] as BomEmptyDeclaration[]) : Promise.resolve([]),
+    anyBom ? recover('BOM版本', 'bom', listBomVersions(project.id, token), [] as BomVersion[]) : Promise.resolve([]),
+    generalReleases ? recover('制造基线', 'release', listBomBaselines(project.id, token), [] as ManufacturingBomBaseline[]) : Promise.resolve([]),
     canView('documents') ? recover('图纸审核', 'documents', listDrawingReviews(project.id, token), [] as DrawingReviewPackage[]) : Promise.resolve([]),
-    canView('release') ? recover('料号申请', 'release', listMaterialCodeApplications(token, project.id), [] as MaterialCodeApplication[]) : Promise.resolve([]),
-    canView('release') ? recover('发布记录', 'release', requestJson<ApiReleasePackage[]>(`/api/projects/${project.id}/release-packages`, {}, token), [] as ApiReleasePackage[]) : Promise.resolve([]),
+    generalReleases ? recover('料号申请', 'release', listMaterialCodeApplications(token, project.id), [] as MaterialCodeApplication[]) : Promise.resolve([]),
+    canView('release') ? recover('发布记录', 'release', listReleasePackages(project.id, token, resourcePermissions), [] as ReleasePackageSummary[]) : Promise.resolve([]),
   ])
 
   return {
@@ -3086,14 +3156,14 @@ export async function loadProjectWorkspace(projectId: string, token: string, inc
     nonStandardBom: nonStandard.map(mapBomItem),
     unclassifiedBom: unclassified.map(mapBomItem),
     electricalBom: electrical.map(mapBomItem),
-    bomSourceData: sourceData.map(mapBomItem),
-    bomEmptyDeclarations,
-    bomVersions,
+    bomSourceData: sourceData.map(mapBomItem).filter(item => electricalAllowed || item.kind !== 'Electrical'),
+    bomEmptyDeclarations: bomEmptyDeclarations.filter(item => item.kind === 'Electrical' ? electricalAllowed : mechanical),
+    bomVersions: bomVersions.filter(item => item.kind === 'Electrical' ? electricalAllowed : mechanical),
     bomBaselines,
     drawingReviews,
     materialCodeApplications,
-    releasePackages: releasePackages.map(mapReleasePackage),
-    releasePackage: releasePackages.length > 0 ? mapReleasePackage(releasePackages[0]) : null,
+    releasePackages,
+    releasePackage: releasePackages[0] ?? null,
   }
 }
 
@@ -3242,7 +3312,11 @@ function mapProject(project: ApiProject): ProjectSummary {
     rootDocumentCheckedOutBy: project.rootDocumentCheckedOutBy ?? undefined,
     canAssignExecutionUnit: project.canAssignExecutionUnit ?? false,
     canManageMainStaffing: project.canManageMainStaffing ?? false,
+    canReassignPrimaryManager: project.canReassignPrimaryManager ?? false,
     canAssignDesigners: project.canAssignDesigners ?? false,
+    canManagePhaseOwners: project.canManagePhaseOwners ?? false,
+    canAssignChildProjectManager: project.canAssignChildProjectManager ?? false,
+    canAssignCustomProjectPositions: project.canAssignCustomProjectPositions ?? false,
     canReadContent: project.canReadContent ?? true,
   }
 }
@@ -3681,9 +3755,6 @@ export function postDesktopMessage(type: string, payload?: unknown): void {
   window.chrome?.webview?.postMessage({ type, payload })
 }
 
-export function saveProjectSettlement(projectId: string, input: { lines: SettlementLine[]; expectedRowVersion: number }, token: string): Promise<ProjectBudget> {
-  return requestJson<ProjectBudget>(`/api/projects/${projectId}/budget/settlement`, { method: 'PUT', body: JSON.stringify(input) }, token)
-}
 export function saveProjectBonusRate(projectId: string, input: { rate: number; expectedRowVersion: number }, token: string): Promise<ProjectBudget> {
   return requestJson<ProjectBudget>(`/api/projects/${projectId}/budget/bonus-rate`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }
@@ -3753,7 +3824,7 @@ export async function createUserTodo(input: { content: string; dueDate?: string;
   return requestJson('/api/todos', { method: 'POST', body: JSON.stringify(input) }, token)
 }
 
-export const listStockedMaterials = (input: { categoryId?: string; query?: string; brand?: string; page: number; pageSize: number }, token: string) =>
+export const listStockedMaterials = (input: { cycle?: string; categoryId?: string; query?: string; brand?: string; page: number; pageSize: number }, token: string) =>
   requestJson<import('./stockedMaterials').StockedMaterialPage>(`/api/stocked-materials/?${new URLSearchParams(Object.entries(input).filter(([, value]) => value !== '' && value !== undefined).map(([key, value]) => [key, String(value)]))}`, {}, token)
 export const addStockedMaterials = (categoryIds: string[], materialIds: string[], token: string) =>
   requestJson<void>('/api/stocked-materials/memberships', { method: 'POST', body: JSON.stringify({ categoryIds, materialIds }) }, token)

@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
 import { expect, it, vi } from 'vitest'
 import { requestJson } from '../src/api'
 import SparePartWorkbench from '../src/components/SparePartWorkbench.vue'
@@ -10,12 +11,34 @@ const part = { id: 'part', projectId: project.id, materialCode: 'SP001', name: '
   quantityPerSet: 10, quantity: 3, category: 'Spare', machined: false, drawings: [], rowVersion: 1 }
 const item = { part, project, root: project, categoryName: '备件', currency: 'CNY', priceSource: '待定价', costStatus: '待同步' }
 
+function mountWorkbench() {
+  return mount(SparePartWorkbench, {
+    props: { token: 'token' },
+    global: { plugins: [ElementPlus], stubs: { teleport: true } },
+  })
+}
+
+it.each([true, false])('无料号手工备件按服务端返回的可补录状态展示，不依赖售价字段 %s', async canFillMaterialCode => {
+  vi.mocked(requestJson).mockResolvedValueOnce({
+    items: [{ ...item, part: { ...part, materialCode: '' }, canFillMaterialCode }],
+    projects: [project], total: 1, page: 1, pageSize: 50, categories: [], canMaintain: true,
+  })
+  const wrapper = mountWorkbench()
+  try {
+    await flushPromises()
+    await wrapper.get('tbody tr button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('label').some(label => label.text() === '补充料号')).toBe(canFillMaterialCode)
+    expect(wrapper.text().includes('暂不能补充料号')).toBe(!canFillMaterialCode)
+  } finally { wrapper.unmount() }
+})
+
 it('备件表格与详情的数量去掉单位编码，保留零与空值显示', async () => {
   vi.mocked(requestJson).mockResolvedValueOnce({
     items: [item, { ...item, part: { ...part, id: 'part-2', quantityPerSet: null, quantity: 0 } }],
     projects: [project], total: 2, missingPrice: 2, missingDrawing: 0, page: 1, pageSize: 50, categories: [],
   })
-  const wrapper = mount(SparePartWorkbench, { props: { token: 'token' } })
+  const wrapper = mountWorkbench()
   try {
     await flushPromises()
 
@@ -28,6 +51,7 @@ it('备件表格与详情的数量去掉单位编码，保留零与空值显示'
     ])
 
     await rows[0]!.get('button').trigger('click')
+    await flushPromises()
     const detail = wrapper.get('.spare-parts__info')
     const detailHeadings = detail.findAll('dt').map(cell => cell.text())
     expect(['单套数量', '最小起订量'].map(heading => detail.findAll('dd')[detailHeadings.indexOf(heading)]?.text())).toEqual(['10', '3'])
@@ -46,7 +70,7 @@ it.each([
     projects: [project], total: 1, missingPrice: 0, missingDrawing: 0, page: 1, pageSize: 50, categories: [],
     canViewPrice, canSeeCost, canExport: true,
   })
-  const wrapper = mount(SparePartWorkbench, { props: { token: 'token' } })
+  const wrapper = mountWorkbench()
   try {
     await flushPromises()
 
@@ -64,6 +88,7 @@ it.each([
     expect(row.text().includes('19.25')).toBe(canSeeCost)
 
     await row.get('button').trigger('click')
+    await flushPromises()
     const detail = wrapper.get('.spare-parts__info')
     expect(detail.text().includes('未税售价')).toBe(canViewPrice)
     expect(detail.text().includes('76.50')).toBe(canViewPrice)

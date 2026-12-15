@@ -203,17 +203,30 @@ public sealed partial class MaterialRelationService(
 
     public async Task<MaterialRelationCompleteness> GetCompletenessAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken, Guid? releasePackageId = null)
     {
-        await RequireAsync(actor, role, releasePackageId.HasValue ? PermissionCodes.ReleaseManage : PermissionCodes.MaterialRelationView, cancellationToken);
-        if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
+        if (!releasePackageId.HasValue)
+        {
+            await RequireAsync(actor, role, PermissionCodes.MaterialRelationView, cancellationToken);
+            if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
+                throw new UnauthorizedAccessException("当前用户没有该项目的查看权限。");
+            return await CalculateCompletenessAsync(projectId, cancellationToken);
+        }
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (access is null || !access.Allows(PermissionCodes.ProjectContentView))
             throw new UnauthorizedAccessException("当前用户没有该项目的查看权限。");
-        if (!releasePackageId.HasValue) return await CalculateCompletenessAsync(projectId, cancellationToken);
+        var general = access.Allows(PermissionCodes.ReleaseManage);
+        if (!general && !(access.Allows(ElectricalReleasePermissions.Submit) && access.Allows("bom.electrical.row.update")))
+            throw new UnauthorizedAccessException("当前用户没有该项目的发布核对权限。");
         var package = await repository.FindReleasePackageAsync(releasePackageId.Value, cancellationToken) ?? throw new PdmNotFoundException("发布包不存在。");
-        if (package.ProjectId != projectId) throw new UnauthorizedAccessException("无权查看该发布包的关联核对结果。");
-        return await CalculateCompletenessAsync(projectId, cancellationToken, ReleaseItemIds(package));
+        if (package.ProjectId != projectId || !general && !ElectricalReleasePermissions.IsElectrical(package.Scope))
+            throw new UnauthorizedAccessException("无权查看该发布包的关联核对结果。");
+        var result = await CalculateCompletenessAsync(projectId, cancellationToken, ReleaseItemIds(package));
+        // 核对完整性必须覆盖跨专业的关联主料。电气提交授权只返回核对结论，避免暴露其他专业物料及选配详情。
+        return general ? result : result with { MainMaterials = [] };
     }
 
     internal static IReadOnlyCollection<Guid> ReleaseItemIds(ReleasePackage package) => package.SelectedBomItemIds.Count > 0 || package.ConfirmedRemovedBomItemIds.Count > 0
         ? package.SelectedBomItemIds.Concat(package.ConfirmedRemovedBomItemIds).Distinct().ToArray()
+        : ElectricalReleasePermissions.IsElectrical(package.Scope) ? package.ElectricalBomSnapshot.Select(item => item.Id).Distinct().ToArray()
         : package.StandardBomSnapshot.Concat(package.NonStandardBomSnapshot).Concat(package.ElectricalBomSnapshot).Concat(package.MechanicalBomSnapshot)
             .Select(item => item.Id).Distinct().ToArray();
 
@@ -321,7 +334,7 @@ public sealed partial class MaterialRelationService(
         foreach (var kind in affectedKinds)
         {
             await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role,
-                kind == BomKind.Electrical ? PermissionCodes.BomElectricalEdit : PermissionCodes.BomMechanicalEdit, cancellationToken);
+                kind == BomKind.Electrical ? "bom.electrical.row.update" : PermissionCodes.BomMechanicalEdit, cancellationToken);
             byKind[kind] = Resequence(byKind[kind]);
         }
         var finalItems = byKind.Values.SelectMany(items => items).Where(IsActive).ToDictionary(item => item.Id);
@@ -336,7 +349,7 @@ public sealed partial class MaterialRelationService(
             reviewsToSave[entry.Key] = entry.Value.Select(review => review with { BomFingerprint = fingerprint }).ToArray();
         }
         var audit = new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "material-relation.apply", nameof(BomItem), projectId.ToString(), $"主物料{commands.Count}项");
-        await repository.ApplyBomBatchAsync(projectId, byKind[BomKind.Standard], byKind[BomKind.NonStandard], byKind[BomKind.Unclassified], byKind[BomKind.Electrical], byKind[BomKind.Virtual], byKind[BomKind.ComponentDrawing], [], [audit], cancellationToken);
+        await repository.ApplyBomBatchAsync(projectId, byKind[BomKind.Standard], byKind[BomKind.NonStandard], byKind[BomKind.Unclassified], byKind[BomKind.Electrical], byKind[BomKind.Virtual], byKind[BomKind.ComponentDrawing], [], [audit], cancellationToken, affectedKinds: affectedKinds);
         foreach (var entry in selectionsToSave)
             await relations.ReplaceSelectionsAsync(projectId, entry.Key, entry.Value, cancellationToken);
         foreach (var entry in reviewsToSave)

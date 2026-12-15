@@ -9,6 +9,13 @@ public sealed record ProjectContactInformationView(ProjectContactInformation Inf
 public interface IProjectContactInformationRepository
 {
     Task<ProjectContactInformation?> FindAsync(Guid projectId, CancellationToken ct);
+    async Task<IReadOnlyDictionary<Guid, ProjectContactInformation>> FindManyAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        var result = new Dictionary<Guid, ProjectContactInformation>();
+        foreach (var id in projectIds)
+            if (await FindAsync(id, ct) is { } item) result[id] = item;
+        return result;
+    }
     Task<ProjectContactInformation> SaveAsync(ProjectContactInformation value, long expectedRowVersion, CancellationToken ct);
 }
 

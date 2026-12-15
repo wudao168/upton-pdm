@@ -16,11 +16,20 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
         return await ReadBudgetAsync(permission, access, ct, originalBudget, includeSummaryAmountAccess: true);
     }
 
-    internal async Task<ProjectBudgetView?> ReadReportBudgetAsync(AuthorizationPolicy.ProjectGrantSnapshot? grants, CancellationToken ct)
+    internal Task<ProjectBudgetView> ReadWorkbenchBudgetAsync(AuthorizationPolicy.ProjectGrantSnapshot grants, CancellationToken ct)
+    {
+        var permission = RequireBudgetRead(grants);
+        if (!permission.Allows(ProjectCenterPermissions.Tab("budget")))
+            throw new UnauthorizedAccessException("当前账号没有该项目预算页的查看权限。");
+        return ReadBudgetAsync(permission, ProjectFinancialAccessPolicy.Read(permission), ct);
+    }
+
+    internal async Task<ProjectBudgetView?> ReadReportBudgetAsync(AuthorizationPolicy.ProjectGrantSnapshot? grants,
+        IReadOnlyDictionary<Guid, IReadOnlyList<ProjectSettlementLine>> settlements, CancellationToken ct)
     {
         var permission = RequireBudgetRead(grants);
         var access = ProjectFinancialAccessPolicy.Read(permission);
-        return access.IsDepartmentScoped ? null : await ReadBudgetAsync(permission, access, ct);
+        return access.IsDepartmentScoped ? null : await ReadBudgetAsync(permission, access, ct, approvedSettlements: settlements);
     }
 
     private static AuthorizationPolicy.ProjectGrantSnapshot RequireBudgetRead(AuthorizationPolicy.ProjectGrantSnapshot? grants)
@@ -31,7 +40,8 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
     }
 
     private async Task<ProjectBudgetView> ReadBudgetAsync(AuthorizationPolicy.ProjectGrantSnapshot grants, ProjectFinancialAccess access,
-        CancellationToken ct, OriginalBudget? originalBudget = null, bool includeSummaryAmountAccess = false)
+        CancellationToken ct, OriginalBudget? originalBudget = null, bool includeSummaryAmountAccess = false,
+        IReadOnlyDictionary<Guid, IReadOnlyList<ProjectSettlementLine>>? approvedSettlements = null)
     {
         var project = grants.Resource.Project;
         var projectId = project.Id;
@@ -78,16 +88,23 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
                 OriginalBudgetAmount = originalBudget?.Amounts?.GetValueOrDefault(line.Category)
             };
         }).ToArray();
-        var settlementAmount = SettlementTotal(budget.SettlementLines ?? []);
         var canViewSettlement = grants.Allows(PermissionCodes.ProjectBudgetSettlementView);
-        var canEditSettlement = canWrite && grants.Allows(PermissionCodes.ProjectBudgetSettlementEdit);
+        IReadOnlyList<ProjectSettlementLine> settlementLines = [];
+        if (canViewSettlement)
+        {
+            approvedSettlements ??= await ProjectApplicationSettlements.ReadApprovedAsync(repository, [project], ct);
+            settlementLines = ProjectApplicationSettlements.ProjectLines(project, budget, approvedSettlements);
+        }
+        var settlementAmount = ProjectApplicationSettlements.Total(settlementLines);
         var canViewBonusRate = grants.Allows(PermissionCodes.ProjectBudgetBonusRateEdit);
         var canEditBonusRate = canWrite && canViewBonusRate;
         var result = new ProjectBudgetView(projectId, rows, Total(rows.Select(row => row.BudgetAmount)), Total(rows.Select(row => row.ActualAmount)),
             Total(rows.Select(row => row.EstimatedAmount)), Overrun(rows), canEdit || canEditActual, reserve,
-            budget.RowVersion, budget.UpdatedBy, budget.UpdatedAt, orders, canEdit && access.Budget, canEditActual, ReadNotes(budget).Where(note => reserve || note.Category != ProjectBudgetCategories.Reserve).ToArray(), canViewSettlement ? budget.SettlementLines ?? [] : [], canViewSettlement ? settlementAmount : null, canViewBonusRate ? budget.BonusRate : null, canViewSettlement && settlementAmount.HasValue ? settlementAmount.Value < 200000m ? 0m : decimal.Round(settlementAmount.Value * budget.BonusRate, 2, MidpointRounding.AwayFromZero) : null, canEditSettlement, canEditBonusRate, canViewSettlement)
+            budget.RowVersion, budget.UpdatedBy, budget.UpdatedAt, orders, canEdit && access.Budget, canEditActual, ReadNotes(budget).Where(note => reserve || note.Category != ProjectBudgetCategories.Reserve).ToArray(), settlementLines, settlementAmount, canViewBonusRate ? budget.BonusRate : null,
+            ProjectApplicationSettlements.BonusAmount(settlementAmount, budget.BonusRate), CanEditBonus: canEditBonusRate, CanViewSettlement: canViewSettlement)
         {
             CanAddNote = access.CanAddNote,
+            SettlementFromApplication = canViewSettlement && approvedSettlements?.ContainsKey(projectId) == true,
             CanViewOriginalBudget = originalBudget is not null,
             OriginalBudgetSourceProjectCode = originalBudget?.SourceProjectCode
         };
@@ -288,17 +305,7 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
     public async Task<ProjectBudgetView> SaveSettlementAsync(Guid projectId, SaveProjectSettlementCommand command, string actor, UserRole role, CancellationToken ct)
     {
         await RequireReadAsync(projectId, actor, role, ct);
-        if (!await AuthorizationPolicy.CanAsync(repository, projectId, actor, PermissionCodes.ProjectBudgetSettlementEdit, ct)) throw new UnauthorizedAccessException("当前账号没有结算金额维护权限。");
-        if (command.Lines is null || command.Lines.Count > 100) throw new PdmRuleException("结算明细最多100条。");
-        var lines = command.Lines.Where(line => !string.IsNullOrWhiteSpace(line.Content) || !string.IsNullOrWhiteSpace(line.Unit) || !string.IsNullOrWhiteSpace(line.Note) || line.Quantity.HasValue || line.UnitPrice.HasValue)
-            .Select(line => line with { Content = line.Content?.Trim() ?? "", Unit = line.Unit?.Trim(), Note = line.Note?.Trim() }).ToArray();
-        if (lines.Any(line => string.IsNullOrEmpty(line.Content) || line.Content.Length > 200 || line.Unit?.Length > 20 || line.Note?.Length > 500
-            || line.Quantity is null or < 0 or > 1_000_000m || line.UnitPrice is null or < 0 or > 1_000_000_000m))
-            throw new PdmRuleException("请填写工作内容、数量和单价；数量应为0至100万，单价应为0至10亿元。");
-        if (SettlementTotal(lines) > 1_000_000_000m) throw new PdmRuleException("结算总金额不能超过10亿元。");
-        var current = await budgets.FindAsync(projectId, ct) ?? new(projectId, ProjectBudgetCategories.All.Select(category => new ProjectBudgetLine(category)).ToArray(), ManualActualAmounts: true);
-        await budgets.SaveAsync(current with { SettlementLines = lines, UpdatedBy = actor, UpdatedAt = timeProvider.GetUtcNow() }, command.ExpectedRowVersion, ct);
-        return await GetAsync(projectId, actor, role, ct);
+        throw new PdmRuleException("结算明细在立项时确认，预算页仅供查看。");
     }
 
     public async Task<ProjectBudgetView> SaveBonusRateAsync(Guid projectId, SaveProjectBonusRateCommand command, string actor, UserRole role, CancellationToken ct)
@@ -310,9 +317,6 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
         await budgets.SaveAsync(current with { BonusRate = command.Rate, UpdatedBy = actor, UpdatedAt = timeProvider.GetUtcNow() }, command.ExpectedRowVersion, ct);
         return await GetAsync(projectId, actor, role, ct);
     }
-
-    private static decimal? SettlementTotal(IReadOnlyList<ProjectSettlementLine> lines) => lines.Count == 0 ? null
-        : lines.Sum(line => decimal.Round((line.Quantity ?? 0) * (line.UnitPrice ?? 0), 2, MidpointRounding.AwayFromZero));
 
     internal async Task<Project> RequireReadAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {

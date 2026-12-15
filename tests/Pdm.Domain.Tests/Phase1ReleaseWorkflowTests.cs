@@ -739,31 +739,42 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     }
 
     /// <summary>服务重启后要把停在"转换中"的转图任务重新排队，避免永久卡住。</summary>
-    [Fact]
-    public async Task RestartRecovery_RequeuesPreviewRunsStuckInRunning()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RestartRecovery_RequeuesPreviewRunsStuckInRunning(bool legacy)
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        var cutoff = TimeProvider.System.GetUtcNow();
         var stuck = new ReleasePackage(Guid.NewGuid(), ProjectId, $"RP-{Guid.NewGuid():N}", ReleasePackageState.Published,
             null, string.Empty, string.Empty, [], TimeProvider.System.GetUtcNow(), TimeProvider.System.GetUtcNow(), null)
         {
             Scope = ReleaseScope.NonStandardWithDrawing,
             PreviewState = ReleasePreviewState.Running,
+            PreviewUpdatedAt = legacy ? null : cutoff.AddSeconds(-1),
             PreviewError = "调用转图服务器超过60分钟，已终止本次发布转换。",
             PreviewAttempts = 4,
         };
         await repository.CreateReleasePackageAsync(stuck, default);
 
-        Assert.Equal(1, await repository.RecoverInterruptedPreviewRunsAsync("转图处理被服务重启打断，已重新排队。", default));
+        Assert.Equal(1, await repository.RecoverInterruptedPreviewRunsAsync("转图处理被服务重启打断，已重新排队。", cutoff, default));
+        Assert.Equal(0, await repository.RecoverInterruptedPreviewRunsAsync("重复检查", cutoff, default));
         var recovered = await repository.FindReleasePackageAsync(stuck.Id, default);
         Assert.Equal(ReleasePreviewState.Pending, recovered!.PreviewState);
         Assert.Equal("转图处理被服务重启打断，已重新排队。", recovered.PreviewError);
         Assert.Equal(4, recovered.PreviewAttempts);
         Assert.Contains(await repository.ListReleasePackagesAwaitingPreviewAsync(ReleasePreviewService.MaxAttempts, 10, default),
             item => item.Id == stuck.Id);
+
+        // 首次更新已提交但回执丢失时，重试也不能把本进程刚接手的同一个发布包再次排队。
+        var active = await repository.MarkReleasePreviewStateAsync(stuck.Id, ReleasePreviewState.Running,
+            null, recovered.PreviewAttempts, legacy ? cutoff : cutoff.AddSeconds(1), default);
+        Assert.Equal(0, await repository.RecoverInterruptedPreviewRunsAsync("再次重试", cutoff, default));
+        Assert.Equal(active, await repository.FindReleasePackageAsync(stuck.Id, default));
     }
 
     [Fact]
-    public async Task CurrentApprovalAssignee_CanRejectWithoutApprovalRolePermission()
+    public async Task CurrentApprovalAssignee_RequiresProjectApprovalAndCanRejectWithReleaseOnly()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         await PermissionTestUsers.Ensure(repository, ("designer", UserRole.Engineer));
@@ -778,6 +789,12 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             packageId, ProjectId, "RP-ASSIGNEE", ReleasePackageState.ProcessReview, Guid.NewGuid(), "W1", "W1",
             [task], DateTimeOffset.UtcNow, null, null), default);
 
+        await PermissionTestUsers.Revoke(repository, "Engineer", PermissionCodes.ApprovalDecide);
+        await PermissionTestUsers.Revoke(repository, "Engineer", PermissionCodes.ReleaseNodeApprove);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            workflow.DecideAsync(task.Id, "designer", UserRole.Engineer, ApprovalDecision.Rejected, "退回修改", default));
+        await PermissionTestUsers.Grant(repository, "Engineer", PermissionCodes.ReleaseNodeApprove);
+        Assert.False(await WorkflowApprovalPolicy.CanAsync(repository, ProjectId, "designer", PermissionCodes.MaterialCodeApprove, default));
         await Assert.ThrowsAsync<PdmRuleException>(() =>
             workflow.DecideAsync(task.Id, "designer", UserRole.Engineer, ApprovalDecision.Rejected, null, default));
         var rejected = await workflow.DecideAsync(task.Id, "designer", UserRole.Engineer, ApprovalDecision.Rejected, "退回修改", default);
@@ -794,6 +811,9 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     public async Task CurrentApprovalAssignee_CanTransferToEligibleProjectApprover()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        await PermissionTestUsers.Ensure(repository, ("designer", UserRole.Engineer));
+        await PermissionTestUsers.Grant(repository, "Engineer", PermissionCodes.ReleaseNodeApprove);
+        await PermissionTestUsers.Grant(repository, "Approver", PermissionCodes.ReleaseNodeApprove);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         await repository.CreateUserAsync(new UserAccount(
             Guid.NewGuid(), "transfer-approver", "转交审批人", "unused", UserRole.Approver, true), default);

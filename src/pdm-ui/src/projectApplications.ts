@@ -55,10 +55,14 @@ interface ProjectApplicationBudgetAccess {
   requiresBudget?: boolean
 }
 export interface ProjectApplicationData extends ProjectApplicationBudgetAccess { input: ProjectApplicationInput; salesName: string; presalesPeople: ProjectApplicationPerson[] }
+export interface ProjectApplicationPresalesFile { id: string; fileName: string; length: number }
+export const maxProjectApplicationPresalesFiles = 20
 export interface ProjectApplication {
   id: string; number: string; companyId: string; applicant: string; applicantName: string; status: string; revision: number
+  canApprove?: boolean
   data: ProjectApplicationData; rowVersion: number; createdAt: string; updatedAt: string; projectId: string | null; projectCode: string | null
   contract?: ProjectApplicationContract | null
+  presalesFiles?: ProjectApplicationPresalesFile[]
 }
 export interface ProjectApplicationApprovalInput {
   expectedRowVersion: number; customerId: string; projectTypeCode: string; equipmentTypeCode: number; quantity: number

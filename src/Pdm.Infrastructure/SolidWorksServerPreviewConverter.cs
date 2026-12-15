@@ -108,6 +108,7 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
             ? PreviewConversionSettings.Default
             : (await repository.GetSystemSettingsAsync(cancellationToken)).PreviewConversion ?? PreviewConversionSettings.Default;
         conversionSettings = SelectPreviewServers(conversionSettings, project.OrganizationId);
+        conversionSettings = await LimitToOwnerAsync(project, package.Id, conversionSettings, cancellationToken);
         var remote = conversionSettings.Mode == PreviewConversionMode.Remote;
         if (!remote && !OperatingSystem.IsWindows())
             throw new PdmRuleException("本机SolidWorks转换只能在Windows服务器运行；如需在其他电脑转图，请在系统设置中选择远程转图服务器。");
@@ -157,7 +158,7 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
             // 转图结果缓存：同一套源文件（含引用树）指纹相同则直接复用上次生成的 STEP/PDF，
             // 重新发布同一套BOM、或对已转好的图档再点一次重试时不再调用转图电脑。
             var cacheRoot = ResolvePreviewCacheRoot(vaultRoot);
-            var cacheFingerprint = ComputeConversionFingerprint(conversionJobs);
+            var cacheFingerprint = package.Id.ToString("N") + "_" + ComputeConversionFingerprint(conversionJobs);
             var pendingJobs = new List<PreviewJob>();
             foreach (var job in jobs)
             {
@@ -172,9 +173,11 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
             if (pendingJobs.Count > 0)
             {
                 var runJobs = pendingJobs.Concat(referenceJobs).ToArray();
+                if (!remote) await HostAsync(project, package.Id, new(project.Id, project.OrganizationId,
+                    PreviewPackageHost.Local, null, Environment.MachineName, null), cancellationToken);
                 errors = remote
                     ? await RunRemoteAgentAsync(conversionSettings, runJobs, workRoot, outputRoot, cancellationToken, package.State == ReleasePackageState.Publishing ? package.Id : null,
-                        new PreviewAgentContext(null, project.Code, "PLM发布转图", runJobs.FirstOrDefault(job => job.DocumentId == package.RootDocumentId)?.FileName, package.Number, package.Id), waitForServer: false)
+                        new PreviewAgentContext(null, project.Code, "PLM发布转图", runJobs.FirstOrDefault(job => job.DocumentId == package.RootDocumentId)?.FileName, package.Number, package.Id), waitForServer: false, project: project)
                     : await RunLocalWorkerAsync(conversionSettings, runJobs, sourceRoot, workRoot, outputRoot, cancellationToken);
                 foreach (var job in pendingJobs.Where(job => !errors.ContainsKey(job.DocumentId))) await StoreToCacheAsync(cacheRoot, cacheFingerprint, job, cancellationToken);
                 PrunePreviewCache(cacheRoot);
@@ -300,12 +303,12 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
         IReadOnlyList<PreviewJob> jobs,
         string workRoot,
         string outputRoot,
-        CancellationToken cancellationToken, Guid? publishingPackageId = null, PreviewAgentContext? context = null, bool waitForServer = true)
+        CancellationToken cancellationToken, Guid? publishingPackageId = null, PreviewAgentContext? context = null, bool waitForServer = true, Project? project = null)
     {
         var tried = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var remaining = jobs.Where(job => job.Convert).Select(job => job.DocumentId).ToHashSet();
         var failures = new Dictionary<Guid, string>();
-        var multi = conversion.Servers.Select(server => server.AgentUrl.TrimEnd('/')).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
+        var multi = context?.PackageId is null && conversion.Servers.Select(server => server.AgentUrl.TrimEnd('/')).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
         IReadOnlyDictionary<Guid, string> AwaitStandby()
         {
             if (remaining.Count == jobs.Count(job => job.Convert))
@@ -332,19 +335,25 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
                 var settings = lease.Settings;
                 var url = settings.NormalizedAgentUrl;
                 var serverName = lease.Name;
+                if (context?.PackageId is Guid boundId)
+                {
+                    if (project == null) throw new PdmConflictException("无法确认发布包所属项目。");
+                    await HostAsync(project, boundId, new(project.Id, project.OrganizationId, url, lease.AgentId,
+                        lease.Machine, lease.WorkerVersion), cancellationToken);
+                }
                 var attempt = Guid.NewGuid();
                 var attemptRoot = Directory.CreateDirectory(Path.Combine(workRoot, attempt.ToString("N"))).FullName;
                 var attemptJobs = jobs.Select(job => job with { Convert = remaining.Contains(job.DocumentId) }).ToArray();
-                var attemptContext = context is null ? null : context with { DispatchId = attempt.ToString("N") };
+                var attemptContext = context is null ? null : context with { DispatchId = attempt.ToString("N"), AgentId = lease.AgentId };
                 tried.Add(url);
                 using var completed = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 using var lost = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                var monitor = multi ? MonitorHostAsync(url, lost, completed.Token) : Task.CompletedTask;
+                var monitor = MonitorHostAsync(url, lost, completed.Token);
                 var trace = context?.PackageId is Guid packageId ? PreviewDispatchHistory.Start(storage.ConversionWorkRoot, packageId,
                     attempt, serverName, remaining.ToArray()) : null;
                 try
                 {
-                    var result = await SendAttemptAsync(settings, attemptJobs, attemptRoot, serverName, publishingPackageId, attemptContext, waitForServer, lost.Token);
+                    var result = await SendOrRecoverAsync(settings, attemptJobs, attemptRoot, serverName, publishingPackageId, attemptContext, waitForServer, lost.Token, trace);
                     lost.Token.ThrowIfCancellationRequested();
                     trace?.Finish(result);
                     foreach (var id in remaining.ToArray())
@@ -353,7 +362,11 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
                         else { failures[id] = reason; if (!HostStartupFailure(reason)) remaining.Remove(id); }
                     }
                     if (remaining.Count == 0) return failures;
-                    if (!multi) return failures;
+                    if (!multi)
+                    {
+                        PreviewAgentPool.ReportFault(url, 15);
+                        return failures;
+                    }
                     PreviewAgentPool.ReportFault(url);
                     if (tried.Count >= conversion.Servers.Count) return AwaitStandby();
                 }
@@ -364,6 +377,10 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
                     trace?.End(reason);
                     if (!multi)
                     {
+                        if (error is PreviewServerUnavailableException) throw;
+                        PreviewAgentPool.ReportFault(url, 15);
+                        if (lost.IsCancellationRequested)
+                            throw new PreviewServerUnavailableException("原转图主机心跳中断，等待原机恢复后继续。", error);
                         if (error is AgentTransportException) throw new PdmRuleException(error.Message);
                         throw;
                     }
@@ -408,11 +425,48 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
-    private sealed class AgentTransportException(string message) : PdmRuleException(message);
+    private sealed class AgentTransportException(string message, bool allowReplay = true) : PdmRuleException(message)
+    {
+        internal bool AllowReplay => allowReplay;
+    }
+
+    private async Task<IReadOnlyDictionary<Guid, string>> SendOrRecoverAsync(PreviewConversionSettings conversion,
+        IReadOnlyList<PreviewJob> jobs, string workRoot, string serverName, Guid? publishingPackageId,
+        PreviewAgentContext? context, bool waitForServer, CancellationToken ct, PreviewDispatchHistory? trace)
+    {
+        try { return await SendAttemptAsync(conversion, jobs, workRoot, serverName, publishingPackageId, context, waitForServer, ct, trace); }
+        catch (Exception error) when (!ct.IsCancellationRequested && context?.AgentId != null && context.DispatchId != null &&
+            !string.IsNullOrWhiteSpace(conversion.AgentToken) &&
+            error is HttpRequestException or HttpIOException or AgentTransportException { AllowReplay: true }
+                or PreviewServerUnavailableException { InnerException: HttpRequestException })
+        {
+            trace?.Step("回传中断，正在原机取回结果");
+            // 派单回执可能已落盘。只向同一主机查询一次，未取到时保留原故障的重试语义。
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{conversion.NormalizedAgentUrl}/result/{context.DispatchId}");
+            request.Headers.Add("X-UPLM-Preview-Agent", context.AgentId);
+            PreviewAgentProtocol.AddToken(request, conversion.AgentToken);
+            var path = Path.Combine(workRoot, "recovered.zip");
+            try
+            {
+                using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                if (response.IsSuccessStatusCode)
+                {
+                    await using (var file = File.Create(path))
+                        await response.Content.CopyToAsync(file, timeout.Token);
+                    return await MaterializeAgentResponseAsync(path, jobs, context.DispatchId, true, trace);
+                }
+            }
+            catch (Exception recovery) when (!ct.IsCancellationRequested &&
+                recovery is HttpRequestException or HttpIOException or OperationCanceledException) { }
+            throw;
+        }
+    }
 
     private async Task<IReadOnlyDictionary<Guid, string>> SendAttemptAsync(PreviewConversionSettings conversion,
         IReadOnlyList<PreviewJob> jobs, string workRoot, string serverName, Guid? publishingPackageId,
-        PreviewAgentContext? context, bool waitForServer, CancellationToken cancellationToken)
+        PreviewAgentContext? context, bool waitForServer, CancellationToken cancellationToken, PreviewDispatchHistory? trace)
     {
         if (publishingPackageId is Guid assignedId) ReleasePublishingProgress.Set(assignedId, $"已分配 {serverName}，准备发送转图文件");
         var requestPath = Path.Combine(workRoot, "request.zip");
@@ -442,6 +496,8 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
         if (!string.IsNullOrWhiteSpace(conversion.AgentToken)) PreviewAgentProtocol.AddToken(request, conversion.AgentToken);
 
+        if (context?.AgentId != null) request.Headers.Add("X-UPLM-Preview-Agent", context.AgentId);
+
         // 只有本方法自己的计时器到点才算“超过N分钟”；HttpClient 自身超时、连接中断等取消按真实耗时和原因反馈，
         // 否则 15 秒的连接超时或 HttpClient 默认 100 秒超时都会被误报成“超过60分钟”。
         var stopwatch = Stopwatch.StartNew();
@@ -449,6 +505,7 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
         try
         {
             if (publishingPackageId is Guid runningId) ReleasePublishingProgress.Set(runningId, $"向 {serverName} 发送文件并等待转换结果");
+            trace?.Step("传输至转图主机");
             response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -477,18 +534,18 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
                 {
                     var detail = await response.Content.ReadAsStringAsync(timeout.Token);
                     if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
-                        throw new AgentTransportException($"转图服务器{serverName}拒绝了转换请求，请核对该服务器的访问令牌。");
+                        throw new AgentTransportException($"转图服务器{serverName}拒绝了转换请求，请核对该服务器的访问令牌。", false);
                     if (!waitForServer && response.StatusCode is System.Net.HttpStatusCode.ServiceUnavailable or System.Net.HttpStatusCode.TooManyRequests)
                         throw new PreviewServerUnavailableException("转图服务器暂时无法接收任务，等待恢复后自动重试。");
                     if ((int)response.StatusCode is 502 or 503 or 504 || HostStartupFailure(PreviewAgentProtocol.DescribeError(detail)))
-                        throw new AgentTransportException($"转图主机无法执行本次任务：{PreviewAgentProtocol.DescribeError(detail)}");
+                        throw new AgentTransportException($"转图主机无法执行本次任务：{PreviewAgentProtocol.DescribeError(detail)}", false);
                     throw new PdmRuleException($"转图服务器返回错误({(int)response.StatusCode})：{PreviewAgentProtocol.DescribeError(detail)}");
                 }
                 var responsePath = Path.Combine(workRoot, "response.zip");
                 await using (var content = await response.Content.ReadAsStreamAsync(timeout.Token))
                 await using (var file = File.Create(responsePath))
                     await content.CopyToAsync(file, timeout.Token);
-                return await MaterializeAgentResponseAsync(responsePath, jobs, context?.DispatchId);
+                return await MaterializeAgentResponseAsync(responsePath, jobs, context?.DispatchId, context?.AgentId != null, trace);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -540,8 +597,9 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
     }
 
     /// <summary>解析转图代理返回的压缩包：校验 result.json 并把每个图档的 STEP/PDF 落到输出路径。</summary>
-    private static async Task<IReadOnlyDictionary<Guid, string>> MaterializeAgentResponseAsync(string responsePath, IReadOnlyList<PreviewJob> jobs, string? dispatchId)
+    private static async Task<IReadOnlyDictionary<Guid, string>> MaterializeAgentResponseAsync(string responsePath, IReadOnlyList<PreviewJob> jobs, string? dispatchId, bool requireDispatch = false, PreviewDispatchHistory? trace = null)
     {
+        trace?.Step("已回传，校验转换结果");
         using (var archive = ZipFile.OpenRead(responsePath))
         {
             var resultEntry = archive.GetEntry("result.json") ?? throw new PdmRuleException("转图服务器没有返回结果文件。");
@@ -551,7 +609,8 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
                 result = await JsonSerializer.DeserializeAsync<PreviewWorkerResult>(stream, JsonOptions)
                     ?? throw new PdmRuleException("转图服务器结果文件无效。");
             }
-            if (result.DispatchId is not null && result.DispatchId != dispatchId)
+            trace?.Durations(result.DurationMs);
+            if ((requireDispatch || result.DispatchId is not null) && result.DispatchId != dispatchId)
                 throw new PdmConflictException("返回结果不属于当前派单，已拒绝写入。");
             var errors = ValidateWorkerResult(result, jobs);
             foreach (var job in jobs)
@@ -600,7 +659,8 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
         {
             builder.Append(job.DocumentId.ToString("N")).Append('|')
                 .Append(job.FileName).Append('|')
-                .Append(job.SourceSha256).Append('\n');
+                .Append(job.SourceSha256).Append('|').Append(job.Configuration).Append('|')
+                .Append(job.ReleaseRevision).Append('|').Append(job.QrContent).Append('\n');
         }
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString()))).ToLowerInvariant();
     }
@@ -743,11 +803,11 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
 
     private sealed record PreviewWorkerManifest(IReadOnlyList<PreviewWorkerJob> Jobs);
     private sealed record PreviewWorkerJob(Guid DocumentId, string SourcePath, string OutputPath, string Kind, bool Convert = true, string? ReleaseRevision = null, string? QrContent = null, bool AssemblyPreview = false, string? Configuration = null);
-    private sealed record PreviewWorkerResult(bool Success, string? Error, IReadOnlyList<PreviewWorkerItem>? Items = null, int AssemblyPreviewVersion = 0, string? DispatchId = null);
+    private sealed record PreviewWorkerResult(bool Success, string? Error, IReadOnlyList<PreviewWorkerItem>? Items = null, int AssemblyPreviewVersion = 0, string? DispatchId = null, IReadOnlyDictionary<Guid,long>? DurationMs = null);
     private sealed record PreviewWorkerItem(Guid DocumentId, bool Success, string? Error, string? FailureKind = null);
 
     private sealed record PreviewJob(Guid DocumentId, DocumentKind Kind, string FileName, string SourcePath, string OutputPath, string SourceSha256, bool Convert = true, string? ReleaseRevision = null, string? QrContent = null, bool AssemblyPreview = false, string? Configuration = null);
-    private sealed record PreviewAgentContext(string? Initiator, string ProjectCode, string Source, string? RootFileName, string RequestId, Guid? PackageId = null, string? DispatchId = null);
+    private sealed record PreviewAgentContext(string? Initiator, string ProjectCode, string Source, string? RootFileName, string RequestId, Guid? PackageId = null, string? DispatchId = null, string? AgentId = null);
     private sealed record PreviewAgentManifest(IReadOnlyList<PreviewAgentJob> Jobs, PreviewAgentContext? Context = null);
     private sealed record PreviewAgentJob(Guid DocumentId, string Kind, string FileName, string OutputName, bool Convert = true, string? ReleaseRevision = null, string? QrContent = null, bool AssemblyPreview = false, string? Configuration = null);
 }

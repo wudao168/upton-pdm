@@ -10,8 +10,14 @@ internal sealed class PdmQuantityProgressBar : Control
     private int completed;
     private int total;
 
-    public PdmQuantityProgressBar()
+    private readonly bool compact;
+    internal int Maximum => total;
+
+    public PdmQuantityProgressBar() : this(false) { }
+
+    internal PdmQuantityProgressBar(bool compact)
     {
+        this.compact = compact;
         SetStyle(
             ControlStyles.AllPaintingInWmPaint |
             ControlStyles.OptimizedDoubleBuffer |
@@ -19,9 +25,9 @@ internal sealed class PdmQuantityProgressBar : Control
             ControlStyles.UserPaint,
             true);
 
-        BackColor = Color.Black;
-        ForeColor = Color.FromArgb(237, 125, 49);
-        Font = new Font(SystemFonts.MessageBoxFont, FontStyle.Bold);
+        BackColor = compact ? SystemColors.ControlLight : Color.Black;
+        ForeColor = compact ? SystemColors.ControlText : Color.FromArgb(237, 125, 49);
+        if (!compact) Font = new Font(SystemFonts.MessageBoxFont, FontStyle.Bold);
         AccessibleRole = AccessibleRole.ProgressBar;
         AccessibleName = "文件处理进度";
     }
@@ -48,7 +54,8 @@ internal sealed class PdmQuantityProgressBar : Control
             return;
         }
 
-        eventArgs.Graphics.Clear(Color.Black);
+        eventArgs.Graphics.Clear(BackColor);
+        if (!compact)
         using (var borderPen = new Pen(Color.White, BorderThickness))
         {
             int offset = BorderThickness / 2;
@@ -60,7 +67,7 @@ internal sealed class PdmQuantityProgressBar : Control
                 Math.Max(0, bounds.Height - BorderThickness));
         }
 
-        var contentBounds = new Rectangle(
+        var contentBounds = compact ? bounds : new Rectangle(
             BorderThickness,
             BorderThickness,
             Math.Max(0, bounds.Width - (BorderThickness * 2)),
@@ -69,22 +76,23 @@ internal sealed class PdmQuantityProgressBar : Control
             ? (int)Math.Round(contentBounds.Width * (double)completed / total)
             : 0;
         var filledBounds = new Rectangle(contentBounds.X, contentBounds.Y, filledWidth, contentBounds.Height);
-        using (var fillBrush = new SolidBrush(Color.White))
+        using (var fillBrush = new SolidBrush(compact ? Color.SeaGreen : Color.White))
         {
             eventArgs.Graphics.FillRectangle(fillBrush, filledBounds);
         }
 
-        string progressText = FormatProgressText();
+        if (compact && total == 0) return;
+        string progressText = compact ? AccessibleDescription : FormatProgressText();
         TextFormatFlags textFlags = TextFormatFlags.HorizontalCenter |
                                     TextFormatFlags.VerticalCenter |
                                     TextFormatFlags.SingleLine |
-                                    TextFormatFlags.NoPadding;
+                                    TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping;
         using (Region previousClip = eventArgs.Graphics.Clip)
         {
             if (filledWidth > 0)
             {
                 eventArgs.Graphics.SetClip(filledBounds);
-                TextRenderer.DrawText(eventArgs.Graphics, progressText, Font, bounds, ForeColor, textFlags);
+                TextRenderer.DrawText(eventArgs.Graphics, progressText, Font, bounds, compact ? Color.White : ForeColor, textFlags);
             }
 
             int remainingWidth = Math.Max(0, contentBounds.Width - filledWidth);
@@ -106,7 +114,7 @@ internal sealed class PdmQuantityProgressBar : Control
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !compact)
         {
             Font.Dispose();
         }

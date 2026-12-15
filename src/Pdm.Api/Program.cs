@@ -147,6 +147,7 @@ if (string.Equals(databaseOptions.Provider, "MySql", StringComparison.OrdinalIgn
     builder.Services.AddScoped<IReleaseDeliveryStore, MySqlReleaseDeliveryStore>();
     builder.Services.AddScoped<IProductionTrackingStore, MySqlProductionTrackingStore>();
     builder.Services.AddScoped<IProductionSupplierStore, MySqlProductionSupplierStore>();
+    builder.Services.AddScoped<IWorkshopStore, MySqlWorkshopStore>();
     builder.Services.AddScoped<IQualityInspectionRepository, MySqlQualityInspectionRepository>();
     builder.Services.AddScoped<IProjectWorkbenchRiskRepository, MySqlProjectWorkbenchRiskRepository>();
     builder.Services.AddScoped<IProjectPlanningRepository, MySqlProjectPlanningRepository>();
@@ -155,7 +156,7 @@ if (string.Equals(databaseOptions.Provider, "MySql", StringComparison.OrdinalIgn
 else
 {
     builder.Services.AddSingleton<IPdmRepository, InMemoryPdmRepository>();
-    builder.Services.AddSingleton<InMemoryProjectFileRepository>();
+    builder.Services.AddSingleton(provider => ((InMemoryPdmRepository)provider.GetRequiredService<IPdmRepository>()).ProjectFiles);
     builder.Services.AddSingleton<IProjectFileRepository>(provider => provider.GetRequiredService<InMemoryProjectFileRepository>());
     builder.Services.AddSingleton<IProjectFileFormRepository, InMemoryProjectFileFormRepository>();
     builder.Services.AddSingleton<IMaterialRepository, InMemoryMaterialRepository>();
@@ -185,6 +186,7 @@ else
     builder.Services.AddSingleton<IReleaseDeliveryStore, InMemoryReleaseDeliveryStore>();
     builder.Services.AddSingleton<IProductionTrackingStore, InMemoryProductionTrackingStore>();
     builder.Services.AddSingleton<IProductionSupplierStore, InMemoryProductionSupplierStore>();
+    builder.Services.AddSingleton<IWorkshopStore, InMemoryWorkshopStore>();
     builder.Services.AddSingleton<IQualityInspectionRepository, InMemoryQualityInspectionRepository>();
     builder.Services.AddSingleton<IProjectWorkbenchRiskRepository, InMemoryProjectWorkbenchRiskRepository>();
     builder.Services.AddSingleton<IProjectPlanningRepository, InMemoryProjectPlanningRepository>();
@@ -192,6 +194,8 @@ else
 }
 
 builder.Services.AddScoped<MySqlMigrationRunner>();
+// 主机按注册顺序启动服务。数据库迁移、目录与权限初始化完成后，后台服务才可以读库。
+builder.Services.AddHostedService<PdmBootstrapHostedService>();
 builder.Services.AddSingleton<IPasswordService, Pbkdf2PasswordService>();
 builder.Services.AddSingleton<ITokenIssuer, JwtTokenIssuer>();
 builder.Services.AddSingleton<IPersistentSessionTokenService, PersistentSessionTokenService>();
@@ -276,7 +280,7 @@ builder.Services.AddKeyedScoped<ValidationPlanService>("quality", (provider, _) 
 builder.Services.AddScoped<ProjectPlanningService>();
 builder.Services.AddScoped<ProjectWorkbenchService>(provider => new ProjectWorkbenchService(
     provider.GetRequiredService<IPdmRepository>(), provider.GetRequiredService<IProjectPlanningRepository>(),
-    provider.GetRequiredService<IProjectContactInformationRepository>(), provider.GetRequiredService<ProjectBudgetService>(),
+    provider.GetRequiredService<ProjectBudgetService>(),
     provider.GetRequiredService<U9ProcurementService>(), provider.GetRequiredKeyedService<IValidationPlanRepository>("quality"),
     provider.GetRequiredService<IQualityInspectionRepository>(), provider.GetRequiredService<IProjectWorkbenchRiskRepository>(), provider.GetRequiredService<TimeProvider>(), provider.GetRequiredService<IProjectOplRepository>()));
 builder.Services.AddScoped<ProjectBudgetService>();
@@ -289,6 +293,7 @@ builder.Services.AddScoped<ProjectNameplateService>();
 builder.Services.AddScoped<ProjectContactInformationService>();
 builder.Services.AddScoped<IProjectApplicationRepository>(provider => (IProjectApplicationRepository)provider.GetRequiredService<IPdmRepository>());
 builder.Services.AddScoped<ProjectApplicationService>();
+builder.Services.AddScoped<ProjectApplicationPresalesService>();
 builder.Services.AddScoped<WorkHoursService>();
 builder.Services.AddSingleton<IWorkHoursCalendar, WorkHoursCalendar>();
 builder.Services.AddHostedService<WorkHoursReminderHostedService>();
@@ -310,6 +315,13 @@ builder.Services.AddRateLimiter(options => options.AddPolicy("dingtalk-pairing",
         {
             PermitLimit = 20, Window = TimeSpan.FromMinutes(1), QueueLimit = 0
         })));
+builder.Services.AddSingleton<PreviewEnrollment>();
+builder.Services.AddRateLimiter(options => options.AddPolicy("preview-enrollment", context =>
+    System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new()
+        {
+            PermitLimit = 240, Window = TimeSpan.FromMinutes(1), QueueLimit = 0
+        })));
 builder.Services.AddSingleton<DingTalkStreamStatusCache>();
 builder.Services.AddHttpClient("dingtalk-stream", client => client.Timeout = TimeSpan.FromSeconds(20)).RemoveAllLoggers();
 builder.Services.AddHostedService<DingTalkStreamService>();
@@ -318,6 +330,7 @@ builder.Services.AddHttpClient<DingTalkOplIntegration>(client => client.Timeout 
 builder.Services.AddScoped<IProjectOplStorage, LocalProjectOplStorage>();
 builder.Services.AddScoped<BudgetAssessmentService>();
 builder.Services.AddScoped<QualityInspectionService>();
+builder.Services.AddScoped<ProcessInspectionService>();
 builder.Services.AddScoped<U9MaterialIntegrationService>();
 builder.Services.AddSingleton<SystemConnectionStatusCache>();
 builder.Services.AddScoped<SystemConnectionStatus>();
@@ -332,6 +345,7 @@ builder.Services.AddScoped<ProductionTrackingService>();
 builder.Services.AddScoped<ProductionScanService>();
 builder.Services.AddScoped<ProductionLabelService>();
 builder.Services.AddScoped<ProductionSupplierService>();
+builder.Services.AddScoped<WorkshopLayoutService>();
 builder.Services.AddScoped<IProductionTrackingObserver>(provider => provider.GetRequiredService<ProductionTrackingService>());
 builder.Services.AddScoped<ReleaseDeliveryArchiveService>();
 builder.Services.AddScoped<ReleaseNotificationSettingsService>();
@@ -352,7 +366,6 @@ builder.Services.AddScoped<ProjectBomU9SyncService>();
 builder.Services.AddScoped<ApprovalU9AutomationService>();
 builder.Services.AddScoped<MaterialCodeSynchronizationService>();
 builder.Services.AddScoped<MaterialSyncBatchService>();
-builder.Services.AddHostedService<PdmBootstrapHostedService>();
 builder.Services.AddHostedService<MaterialValidationWorker>();
 builder.Services.AddHostedService<CrmCustomerSyncHostedService>();
 builder.Services.AddHostedService<MaterialU9SyncHostedService>();
@@ -365,6 +378,7 @@ builder.Services.AddHostedService<BomU9AutomationRetryHostedService>();
 // 按全量保留历史文件的约定，不再自动清除项目文件回收站的版本记录及实体。
 builder.Services.AddHostedService<ControlledDocumentRecycleCleanupService>();
 builder.Services.AddHostedService<ReleasePreviewRetryHostedService>();
+builder.Services.AddHostedService<PreviewAlerts>();
 builder.Services.AddHostedService<ReleasePublishingRetryHostedService>();
 builder.Services.AddHostedService<PublishRecoveryHostedService>();
 builder.Services.AddHostedService<ProjectContentResetCleanupService>();
@@ -591,9 +605,11 @@ app.MapReleaseDeliveryEndpoints();
 app.MapProductionTrackingEndpoints();
 app.MapProductionMobileEndpoints();
 app.MapProductionSupplierEndpoints();
+app.MapWorkshopLayoutEndpoints();
 app.MapValidationPlanEndpoints();
 app.MapWorkflowNotificationEndpoints();
 app.MapQualityInspectionEndpoints();
+app.MapProcessInspectionEndpoints();
 app.MapProjectPlanningEndpoints();
 app.MapProjectWorkbenchEndpoints();
 app.MapCalendarTodos();
@@ -610,18 +626,19 @@ app.MapDingTalkOfficeEndpoints();
 app.MapMobileOfficeLayoutEndpoints();
 if (Directory.Exists(deployedWebRoot))
 {
-    app.MapGet("/{**path}", async context =>
+    app.MapGet("/production-app", () => Results.Redirect("/production-app/index.html"));
+    // A catch-all GET route makes ASP.NET return 405 for unknown API writes, even for retired routes.
+    // Only serve the SPA when routing found neither a real endpoint nor a method mismatch.
+    app.Use(async (context, next) =>
     {
+        if (context.GetEndpoint() is not null || !HttpMethods.IsGet(context.Request.Method))
+        {
+            await next(context);
+            return;
+        }
         if (context.Request.Path.StartsWithSegments("/api") || context.Request.Path.StartsWithSegments("/health"))
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
-            return;
-        }
-
-        // The catch-all endpoint is selected before DefaultFiles runs; keep the mobile entry out of the desktop SPA fallback.
-        if (string.Equals(context.Request.Path.Value?.TrimEnd('/'), "/production-app", StringComparison.OrdinalIgnoreCase))
-        {
-            context.Response.Redirect("/production-app/index.html");
             return;
         }
 

@@ -17,7 +17,22 @@ export interface StockedMaterialSnapshot {
   requisitionDate?: string | null
   expectedArrivalDate?: string | null
 }
+export interface StockCycleSettings {
+  minDays: number; maxDays: number; targetMonths: number; usageMonths: number; historyMonths: number; idleDays: number
+}
+export interface StockCycleSummary {
+  settings: StockCycleSettings; today: string; from: string | null; through: string | null
+  notice: string | null; counts: Record<string, number>
+}
+export interface StockPurchaseDay { date: string; quantity: number; orders: number; excludedQuantity: number }
+export interface StockPurchaseCycle {
+  rating: 'veryFrequent' | 'frequent' | 'normal' | 'long' | 'veryLong' | 'insufficient'
+  idle: boolean; daysSince: number | null; lastInterval: number | null; averageDays: number | null
+  annualCount: number | null; sampleCount: number; sampleMonths: number; monthlyEstimate: number | null
+  suggestedQuantity: number | null; differentUnitLines: number; history: StockPurchaseDay[]
+}
 export interface StockedMaterialRow {
+  cycle?: StockPurchaseCycle | null
   material: PdmMaterial
   categories: StandardLibraryCategory[]
   snapshot: StockedMaterialSnapshot
@@ -26,12 +41,14 @@ export interface StockedMaterialRow {
 }
 export interface StockedMaterialScope { companyId: string; enterpriseCode: string; organizationCode: string }
 export interface StockedMaterialPage {
+  cycles?: StockCycleSummary | null
   items: StockedMaterialRow[]; total: number; lowStockCount: number; page: number; pageSize: number
   scope: StockedMaterialScope; lastSuccessAt: string | null; lastError: string | null
   canSynchronize: boolean; canManageSettings: boolean
   formalCount?: number; draftCount?: number; managementOnlyCount?: number
 }
 export interface StockedMaterialSettings {
+  cycle?: StockCycleSettings
   syncIntervalMinutes: number; notifyLowStock: boolean; useStandardAssistant: boolean; recipients: string[]
 }
 export interface StockedMaterialSettingsView {

@@ -36,6 +36,17 @@ public sealed class ReleaseDrawingReviewService(IPdmRepository repository, TimeP
         var covered=drawings.SelectMany(d=>d.BomItemIds).ToHashSet();
         var missing=items.Where(i=>!covered.Contains(i.Id)).Select(i=>i.Specification ?? i.DrawingNumber ?? i.Name).ToArray();
         if (missing.Length>0) throw new PdmRuleException($"以下非标件缺少可审核的冻结图纸：{string.Join("、",missing.Take(12))}。请关联并存档对应图纸后重新保存发布草稿，无需单独发起2D审核。");
+        // Check every primary relation, including drawings added after the draft was saved.
+        var selectedModels = items.Select(i => i.SourceDocumentId).OfType<Guid>().ToHashSet();
+        var pairs = await DrawingModelPairing.ReadAsync(repository, package.ProjectId, ct);
+        var required = pairs.Where(p => p.ModelDocumentId is Guid model && selectedModels.Contains(model))
+            .ToDictionary(p => p.DrawingDocumentId, p => p.ModelDocumentId);
+        var frozen = (package.VersionBindings ?? []).Where(b => b.DrawingModelDocumentId.HasValue)
+            .ToDictionary(b => b.DocumentId, b => b.DrawingModelDocumentId);
+        if (required.Keys.Except(drawings.Select(d => d.DocumentId)).Any()
+            || drawings.Any(d => frozen.TryGetValue(d.DocumentId, out var model)
+                && model != required.GetValueOrDefault(d.DocumentId)))
+            throw new PdmConflictException("关联工程图已变化，请重新保存草稿并核对全部图纸后再提交。");
         return new((package.DrawingReview?.Revision ?? 0)+1,drawings) {
             RoundId = Guid.NewGuid(), NodeDriven = true,
             ArchivedItems = (package.DrawingReview?.ArchivedItems ?? []).Concat(package.DrawingReview?.Items ?? [])
@@ -54,7 +65,8 @@ public sealed class ReleaseDrawingReviewService(IPdmRepository repository, TimeP
             if (!await ApprovalEmergencyPolicy.CanAsync(repository,package.ProjectId,package.EmergencyRoleCodes,actor,role,ct))
                 throw new UnauthorizedAccessException("当前账号没有该发布流程的紧急代批权限。");
         }
-        else await ProjectPermissionPolicy.RequireAsync(repository,package.ProjectId,actor,role,PermissionCodes.ApprovalDecide,ct);
+        else if (!await WorkflowApprovalPolicy.CanAsync(repository, package.ProjectId, actor, PermissionCodes.ReleaseNodeApprove, ct))
+            throw new UnauthorizedAccessException("当前账号没有该项目的发布节点审批权限。");
         if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId,actor,role,ct))
             throw new UnauthorizedAccessException("当前账号没有该项目审批资料的读取权限。");
         if (package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval))

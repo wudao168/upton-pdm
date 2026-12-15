@@ -2,6 +2,7 @@ namespace Upton.Pdm.Domain;
 
 public sealed record ApprovalGroup(IReadOnlyList<string> Members, bool RequireAll, IReadOnlyList<ApprovalSignature> Signatures)
 {
+    public ElectricalApprovalSnapshot? ElectricalApproval { get; init; }
     public IReadOnlyList<ApprovalDepartmentBranch> Departments { get; init; } = [];
     public ApprovalNodePolicy? Policy { get; init; }
     public ApprovalCopyDelivery? CopyOnApproval { get; init; }
@@ -12,6 +13,11 @@ public sealed record ApprovalGroup(IReadOnlyList<string> Members, bool RequireAl
 }
 
 public sealed record ApprovalDepartmentTemplate(Guid UnitId, bool RequireAll = false);
+public sealed record ElectricalApprovalSnapshot(string Submitter, IReadOnlyList<string> SelfReviewRoleCodes, bool PeerReview)
+{
+    // 仅用于部门互审和指定人终审。重提按原配置和本次实际提交人生成候选人。
+    public ApprovalWorkflowStepTemplate? Assignment { get; init; }
+}
 public sealed record ApprovalDepartmentBranch(Guid UnitId, string Name, IReadOnlyList<string> Members,
     bool RequireAll, IReadOnlyList<ApprovalSignature> Signatures, string? RejectedBy = null, string? Rejection = null, DateTimeOffset? RejectedAt = null)
 {

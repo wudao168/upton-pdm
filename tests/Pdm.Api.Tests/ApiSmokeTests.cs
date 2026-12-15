@@ -1784,6 +1784,16 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
     [Fact]
     public async Task ProjectWorkspaceFeeds_ReturnOnlyAccessibleProjectDataAndAssignedTasks()
     {
+        // 仅在当前内存宿主为样例审批人建立独立授权，不借用其他测试修改过的账号或权限。
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var name = $"待办验收-{Guid.NewGuid():N}";
+        var roles = await ApiTestAuthorization.CreateRoleAsync(repository, name, "隔离待办测试", "developer", default);
+        var code = roles.Roles.Single(role => role.Name == name).Role;
+        await ApiTestAuthorization.GrantRoleAsync(repository, code, AuthorizationActions.BusinessNotifications,
+            PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Write,
+            ProjectCenterPermissions.Tab("release"), ProjectCenterPermissions.Tab("records"), PermissionCodes.ReleaseNodeApprove);
+        await ApiTestAuthorization.CreateUserAsync(repository, new UserAccount(Guid.NewGuid(), "赵经理", "赵经理", "unused",
+            UserRole.Engineer, true, RoleCode: code), default);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("赵经理", "Engineer"));
 
         var taskResponse = await client.GetAsync("/api/approval-tasks/mine");
@@ -1802,6 +1812,14 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         var auditResponse = await client.GetAsync("/api/projects/11111111-1111-1111-1111-111111111111/audit?take=20");
         Assert.Equal(HttpStatusCode.OK, auditResponse.StatusCode);
         Assert.NotNull(await auditResponse.Content.ReadFromJsonAsync<List<AuditResponse>>());
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(template => template.RoleCode == code
+                ? template with { Grants = template.Grants.Where(grant => grant.Permission != AuthorizationActions.BusinessNotifications).ToArray() }
+                : template).ToArray()
+        }, settings.Revision, default);
+        Assert.Empty((await client.GetFromJsonAsync<List<MyApprovalTaskResponse>>("/api/approval-tasks/mine"))!);
     }
 
     [Fact]
@@ -1902,7 +1920,7 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         administratorProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
         administratorMain = Assert.Single(administratorProjects!, item => item.Id == project.Id);
         Assert.True(administratorMain.CanManageMainStaffing);
-        Assert.True(administratorMain.CanAssignDesigners);
+        Assert.False(administratorMain.CanAssignDesigners);
 
         var administratorStaffingResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/staffing", new
         {
@@ -1950,22 +1968,23 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         Assert.Equal(new[] { "design-lead", "design-lead-2" }, staffingProject!.DesignLeads);
 
         var divisionManagerProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
-        Assert.True(Assert.Single(divisionManagerProjects!, item => item.Id == project.Id).CanAssignDesigners);
-        Assert.True(Assert.Single(divisionManagerProjects!, item => item.Id == child.Id).CanAssignDesigners);
+        Assert.False(Assert.Single(divisionManagerProjects!, item => item.Id == project.Id).CanAssignDesigners);
+        Assert.False(Assert.Single(divisionManagerProjects!, item => item.Id == child.Id).CanAssignDesigners);
         var divisionManagerMainDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/designers", new { designers = new[] { "designer-own" } });
-        Assert.Equal(HttpStatusCode.OK, divisionManagerMainDesignersResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, divisionManagerMainDesignersResponse.StatusCode);
         var divisionManagerDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "designer-own" } });
-        Assert.Equal(HttpStatusCode.OK, divisionManagerDesignersResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, divisionManagerDesignersResponse.StatusCode);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("project-manager", "Engineer"));
         var projectManagerProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
-        Assert.True(Assert.Single(projectManagerProjects!, item => item.Id == project.Id).CanAssignDesigners);
-        Assert.True(Assert.Single(projectManagerProjects!, item => item.Id == child.Id).CanAssignDesigners);
-        var projectManagerMainDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/designers", new { designers = new[] { "staffing-no-membership" } });
-        Assert.Equal(HttpStatusCode.OK, projectManagerMainDesignersResponse.StatusCode);
-        Assert.Equal(new[] { "staffing-no-membership" }, (await projectManagerMainDesignersResponse.Content.ReadFromJsonAsync<Project>())!.Designers);
+        Assert.False(Assert.Single(projectManagerProjects!, item => item.Id == project.Id).CanAssignDesigners);
+        Assert.False(Assert.Single(projectManagerProjects!, item => item.Id == child.Id).CanAssignDesigners);
         var projectManagerDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "designer-own" } });
-        Assert.Equal(HttpStatusCode.OK, projectManagerDesignersResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, projectManagerDesignersResponse.StatusCode);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("design-lead", "Engineer"));
+        var mainDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/designers", new { designers = new[] { "staffing-no-membership" } });
+        Assert.Equal(HttpStatusCode.OK, mainDesignersResponse.StatusCode);
+        Assert.Equal(new[] { "staffing-no-membership" }, (await mainDesignersResponse.Content.ReadFromJsonAsync<Project>())!.Designers);
         var companyDesigners = new[] { "production-user", "legacy-procurement", "staffing-no-membership" };
         var companyDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = companyDesigners });
         Assert.Equal(HttpStatusCode.OK, companyDesignersResponse.StatusCode);
@@ -1976,6 +1995,7 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
             Assert.Equal(HttpStatusCode.BadRequest, invalidDesigners.StatusCode);
             Assert.Equal(companyDesigners, (await repository.FindProjectAsync(child.Id, default))!.Designers);
         }
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("project-manager", "Engineer"));
         var childManagerResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/manager", new { projectManager = "project-manager-2" });
         Assert.Equal(HttpStatusCode.OK, childManagerResponse.StatusCode);
         Assert.Equal("project-manager-2", (await childManagerResponse.Content.ReadFromJsonAsync<Project>())!.PrimaryProjectManager);
@@ -1993,9 +2013,9 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("mechanical-supervisor", "Approver"));
         var mechanicalSupervisorProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
-        Assert.True(Assert.Single(mechanicalSupervisorProjects!, item => item.Id == project.Id).CanAssignDesigners);
+        Assert.False(Assert.Single(mechanicalSupervisorProjects!, item => item.Id == project.Id).CanAssignDesigners);
         var mechanicalSupervisorResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/designers", new { designers = new[] { "designer-own" } });
-        Assert.Equal(HttpStatusCode.OK, mechanicalSupervisorResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, mechanicalSupervisorResponse.StatusCode);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("designer-own", "Engineer"));
         var unrelatedEngineerProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");

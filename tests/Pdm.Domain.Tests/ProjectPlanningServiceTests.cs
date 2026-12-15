@@ -7,6 +7,110 @@ namespace Upton.Pdm.Domain.Tests;
 public sealed class ProjectPlanningServiceTests
 {
     [Fact]
+    public async Task Plan_edit_alone_cannot_authorize_other_operations_or_forge_progress()
+    {
+        var pdm = BusinessTestRepository.Create(TimeProvider.System);
+        var project = await CreatePlanningRoot(pdm);
+        var plans = new InMemoryProjectPlanningRepository();
+        var service = new ProjectPlanningService(plans, pdm, TimeProvider.System);
+        var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
+        var start = new DateOnly(2026, 9, 10);
+        var draft = await service.GenerateAsync(project.Id, new(template.Id, start, 60, false, null), "admin", UserRole.Administrator, default);
+        const string actor = "engineer";
+        const UserRole role = UserRole.Engineer;
+        var settings = await pdm.GetAuthorizationSettingsAsync(default);
+        string[] codes = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("project-plan"),
+            ProjectCenterPermissions.Write, ProjectPlanPermissions.View, ProjectPlanPermissions.Update];
+        await pdm.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(t => t.RoleCode == "Engineer"
+                ? t with { Grants = codes.Select(code => new AuthorizationGrant(code, ["company"])).ToArray() } : t).ToArray()
+        }, settings.Revision, default);
+        var id = project.Id;
+        Assert.True(await AuthorizationPolicy.CanAsync(pdm, id, actor, PermissionCodes.ProjectPlanEdit, default));
+        var saved = await service.SaveAsync(id, new(draft.Tasks, "", draft.RowVersion), actor, role, default);
+        var version = saved.RowVersion;
+        var tasks = saved.Tasks.Select((task, i) => i == 0 ? task with { CompletionPercent = 100, Status = ProjectPlanTaskStatus.Completed } : task).ToArray();
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(id, new(tasks, "", version), actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GenerateAsync(id, new(template.Id, start, 60, true, "覆盖"), actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.UpdateProgressAsync(id, tasks[0].Id, new(10, start, null, version), actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SetStageAsync(id, new(ProjectPlanStage.Paused, "暂停", version), actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ReuseAsync(id, new(Guid.NewGuid(), [], false, "复用"), actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SupplementStageScheduleAsync(id, start, 60, version, actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SubmitApprovalAsync(id, version, actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SetBaselineAsync(id, version, actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.DeleteDraftAsync(id, version, actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SubmitChangeAsync(id, new([], "变更", version), actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.CompleteChangeAsync(id, version, actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.AbandonChangeAsync(id, version, actor, role, default));
+        await PermissionTestUsers.Revoke(pdm, "Engineer", ProjectPlanPermissions.Update);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(id, new(saved.Tasks, "", version), actor, role, default));
+        Assert.Equal(saved, await plans.FindPlanAsync(id, default));
+    }
+
+    [Fact]
+    public async Task Portfolio_followers_deletion_and_reuse_respect_each_project_and_revocation()
+    {
+        var pdm = BusinessTestRepository.Create(TimeProvider.System);
+        var root = await CreatePlanningRoot(pdm);
+        var first = await pdm.CreateSubprojectAsync(new(root.Id, "子项目甲", null, 1), default);
+        var second = await pdm.CreateSubprojectAsync(new(root.Id, "子项目乙", null, 1), default);
+        var plans = new InMemoryProjectPlanningRepository();
+        var service = new ProjectPlanningService(plans, pdm, TimeProvider.System);
+        var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
+        var settings = await pdm.GetAuthorizationSettingsAsync(default);
+        string[] codes = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("project-plan"),
+            ProjectCenterPermissions.Write, ProjectPlanPermissions.View, ProjectPlanPermissions.Create, ProjectPlanPermissions.Update,
+            ProjectPlanPermissions.Reuse, ProjectPlanPermissions.Delete];
+        const string actor = "engineer";
+        const UserRole role = UserRole.Engineer;
+        async Task GrantProjects(params Guid[] projects)
+        {
+            var grants = codes.Select(code => new AuthorizationGrant(code, ["company"])).ToArray();
+            var scoped = new AuthorizationTemplate("plan-tests", "项目计划分配测试", "", grants) { ProjectAssignable = true };
+            settings = await pdm.SaveAuthorizationSettingsAsync(settings with
+            {
+                Templates = settings.Templates.Where(t => t.Key != scoped.Key)
+                    .Select(t => t.RoleCode == "Engineer" ? t with { Grants = [] } : t).Append(scoped).ToArray(),
+                Assignments = projects.Select(id => new AuthorizationAssignment(Guid.NewGuid(), actor, scoped.Key, root.OrganizationId!.Value, "project", id)).ToArray()
+            }, settings.Revision, default);
+        }
+        await GrantProjects(root.Id, first.Id);
+        var generate = new GenerateProjectPlanCommand(template.Id, new DateOnly(2026, 9, 10), 60, false, null);
+        var draft = await service.GenerateAsync(root.Id, generate, actor, role, default);
+        var follower = (await plans.FindPlanAsync(first.Id, default))!;
+        Assert.True(follower.FollowsParentPlan);
+        Assert.Null(await plans.FindPlanAsync(second.Id, default));
+        Assert.DoesNotContain((await service.GetPortfolioAsync(root.Id, actor, role, default)).Projects, item => item.ProjectId == second.Id);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GenerateAsync(second.Id, generate, actor, role, default));
+        await GrantProjects(root.Id);
+        Assert.NotEmpty(draft.ChildSyncResults);
+        Assert.Empty((await service.GetPlanAsync(root.Id, actor, role, default))!.ChildSyncResults);
+        Assert.Empty(Assert.Single((await service.GetPortfolioAsync(root.Id, actor, role, default)).Projects).Plan!.ChildSyncResults);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.DeleteDraftAsync(root.Id, draft.RowVersion, actor, role, default));
+        Assert.Equal(draft.RowVersion, (await plans.FindPlanAsync(root.Id, default))!.RowVersion);
+        var snapshot = new ProjectPlanVersion(Guid.NewGuid(), draft.Id, 1, "历史同步记录", draft, "admin", DateTimeOffset.UtcNow);
+        draft = await plans.SavePlanAsync(draft, draft.RowVersion, snapshot, default);
+        Assert.Empty(Assert.Single(await service.ListVersionsAsync(root.Id, actor, role, default)).Snapshot.ChildSyncResults);
+        Assert.NotEmpty(Assert.Single(await plans.ListVersionsAsync(draft.Id, default)).Snapshot.ChildSyncResults);
+        await GrantProjects(root.Id, first.Id, second.Id);
+        Assert.NotEmpty(Assert.Single(await service.ListVersionsAsync(root.Id, actor, role, default)).Snapshot.ChildSyncResults);
+        var updated = await service.SaveAsync(root.Id, new(draft.Tasks, "", draft.RowVersion, CreateMissingFollowers: true), actor, role, default);
+        Assert.NotNull(await plans.FindPlanAsync(second.Id, default));
+        await GrantProjects(root.Id, first.Id);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ReuseAsync(root.Id, new(first.Id, [second.Id], true, "目标越权"), actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ReuseAsync(root.Id, new(second.Id, [first.Id], true, "来源越权"), actor, role, default));
+        var untouched = (await plans.FindPlanAsync(second.Id, default))!;
+        await service.SaveAsync(root.Id, new(updated.Tasks, "", updated.RowVersion), actor, role, default);
+        Assert.Equal(untouched, await plans.FindPlanAsync(second.Id, default));
+        codes = codes.Where(code => code != ProjectPlanPermissions.Update).ToArray();
+        await GrantProjects(root.Id, first.Id, second.Id);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ReuseAsync(root.Id, new(first.Id, [second.Id], true, "不能覆盖"), actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GenerateAsync(root.Id, generate with { ReplaceExisting = true }, actor, role, default));
+        Assert.Equal(untouched, await plans.FindPlanAsync(second.Id, default));
+    }
+
+    [Fact]
     public async Task Template_roles_resolve_phase_custom_and_commercial_owners_without_manager_fallback()
     {
         var contacts = new InMemoryProjectContactInformationRepository();
@@ -131,7 +235,7 @@ public sealed class ProjectPlanningServiceTests
         var pdm = BusinessTestRepository.Create(clock);
         var plans = new InMemoryProjectPlanningRepository();
         var service = new ProjectPlanningService(plans, pdm, clock);
-        var project = await AssignProjectManager(pdm, Assert.Single(await pdm.ListProjectsAsync(default)));
+        var project = await CreatePlanningRoot(pdm);
         var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
         var initial = await service.GenerateAsync(project.Id, new(template.Id, new DateOnly(2026, 9, 10), 60, false, null), "admin", UserRole.Administrator, default);
         await ConfigureApprover(pdm, project.Id);
@@ -188,7 +292,7 @@ public sealed class ProjectPlanningServiceTests
         var clock = new FixedTimeProvider(new DateTimeOffset(2026, 9, 10, 1, 0, 0, TimeSpan.Zero));
         var pdm = BusinessTestRepository.Create(clock);
         var service = new ProjectPlanningService(new InMemoryProjectPlanningRepository(), pdm, clock);
-        var project = await AssignProjectManager(pdm, Assert.Single(await pdm.ListProjectsAsync(default)));
+        var project = await CreatePlanningRoot(pdm);
         ProjectPlanTemplateTask[] templateTasks = [
             new(Guid.NewGuid(), "任务A", "design", .1m, [], "ProjectManager", 1, false, true, 10) { FixedDurationDays = 3 },
             new(Guid.NewGuid(), "任务B", "design", .1m, [10], "ProjectManager", 1, false, true, 20) { FixedDurationDays = 2 },
@@ -249,7 +353,7 @@ public sealed class ProjectPlanningServiceTests
         await PermissionTestUsers.Ensure(pdm, ("admin", UserRole.Administrator));
         var plans = new InMemoryProjectPlanningRepository();
         var service = new ProjectPlanningService(plans, pdm, clock);
-        var project = await AssignProjectManager(pdm, Assert.Single(await pdm.ListProjectsAsync(default)));
+        var project = await CreatePlanningRoot(pdm);
         var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
         var initial = await service.GenerateAsync(project.Id, new(template.Id, new DateOnly(2026, 9, 10), 60, false, null), "admin", UserRole.Administrator, default);
         await ConfigureApprover(pdm, project.Id);
@@ -866,7 +970,7 @@ public sealed class ProjectPlanningServiceTests
         var pdm = BusinessTestRepository.Create(clock);
         var planning = new InMemoryProjectPlanningRepository();
         var service = new ProjectPlanningService(planning, pdm, clock);
-        var project = await AssignProjectManager(pdm, Assert.Single(await pdm.ListProjectsAsync(default)));
+        var project = await CreatePlanningRoot(pdm);
         var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
 
         var generated = await service.GenerateAsync(project.Id, new(template.Id, new DateOnly(2026, 9, 10), 100, false, null), "admin", UserRole.Administrator, default);
@@ -898,7 +1002,7 @@ public sealed class ProjectPlanningServiceTests
         var pdm = BusinessTestRepository.Create(clock);
         var planning = new InMemoryProjectPlanningRepository();
         var service = new ProjectPlanningService(planning, pdm, clock);
-        var project = await AssignProjectManager(pdm, Assert.Single(await pdm.ListProjectsAsync(default)));
+        var project = await CreatePlanningRoot(pdm);
         var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
         var generated = await service.GenerateAsync(project.Id, new(template.Id, new DateOnly(2026, 9, 3), 10, false, null), "admin", UserRole.Administrator, default);
         await ConfigureApprover(pdm, project.Id);
@@ -1062,9 +1166,12 @@ public sealed class ProjectPlanningServiceTests
 
     private static async Task ConfigureApprover(InMemoryPdmRepository pdm, Guid rootId)
     {
-        var company = (await pdm.GetOrganizationDirectoryAsync(default)).Organizations[0];
+        var root = (await pdm.FindProjectAsync(rootId, default))!;
+        var company = (await pdm.GetOrganizationDirectoryAsync(default)).Organizations.Single(item => item.Id == root.OrganizationId);
         var unit = await pdm.SaveOrganizationUnitAsync(new(null, company.Id, null, "PLAN", "计划事业部", OrganizationUnitKind.BusinessDivision, true, 1, true), default);
-        await pdm.CreateUserAsync(new(Guid.NewGuid(), "division-gm", "事业部总经理", "unused", UserRole.BusinessUnitManager, true), default);
+        await pdm.CreateUserAsync(new(Guid.NewGuid(), "division-gm", "事业部总经理", "unused", UserRole.BusinessUnitManager, true, CompanyId: company.Id), default);
+        await PermissionTestUsers.Grant(pdm, "BusinessUnitManager", PermissionCodes.ProjectView, PermissionCodes.ProjectContentView,
+            ProjectCenterPermissions.Write, ProjectCenterPermissions.Tab("project-plan"), ProjectPlanPermissions.View);
         await pdm.SetOrganizationUnitManagersAsync(unit.Id, "division-gm", [], default);
         await pdm.SetProjectExecutionUnitAsync(rootId, unit.Id, "admin", default);
         await AssignProjectManager(pdm, (await pdm.FindProjectAsync(rootId, default))!);
@@ -1133,7 +1240,7 @@ public sealed class ProjectPlanningServiceTests
         var pdm = BusinessTestRepository.Create(TimeProvider.System);
         var planning = new InMemoryProjectPlanningRepository();
         var service = new ProjectPlanningService(planning, pdm, TimeProvider.System);
-        var project = await AssignProjectManager(pdm, Assert.Single(await pdm.ListProjectsAsync(default)));
+        var project = await CreatePlanningRoot(pdm);
         await ConfigureApprover(pdm, project.Id);
         var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
         var draft = await service.GenerateAsync(project.Id, new(template.Id, new DateOnly(2026, 9, 10), 10, false, null), "admin", UserRole.Administrator, default);
@@ -1163,7 +1270,7 @@ public sealed class ProjectPlanningServiceTests
         var pdm = BusinessTestRepository.Create(TimeProvider.System);
         var planning = new InMemoryProjectPlanningRepository();
         var service = new ProjectPlanningService(planning, pdm, TimeProvider.System);
-        var project = await AssignProjectManager(pdm, Assert.Single(await pdm.ListProjectsAsync(default)));
+        var project = await CreatePlanningRoot(pdm);
         await ConfigureApprover(pdm, project.Id);
         ProjectPlanStageDefinition[] stages = [new("custom-check", "方案确认") { ParticipatesInDelivery = true, DurationRatio = .5m, ProgressRatio = .5m }, new("custom-deliver", "交付") { ParticipatesInDelivery = true, DurationRatio = .5m, ProgressRatio = .5m }];
         ProjectPlanTemplateTask[] tasks = [new(Guid.NewGuid(), "任务一", "custom-check", .5m, [], "DesignLead", 1, false, true, 10), new(Guid.NewGuid(), "任务二", "custom-deliver", .5m, [10], "ProjectManager", 1, false, true, 20)];

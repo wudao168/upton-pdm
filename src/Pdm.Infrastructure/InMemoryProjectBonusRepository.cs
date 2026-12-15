@@ -20,6 +20,14 @@ public sealed class InMemoryProjectBonusRepository(IPdmRepository repository) : 
             var saved = value with { Version = expectedVersion + 1 }; settings[companyId] = Clone(saved); return Clone(saved);
         } finally { gate.Release(); }
     }
+    public async Task<IReadOnlyList<ProjectBonusBook>> PendingApprovalsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        var ids = projectIds.ToHashSet();
+        await gate.WaitAsync(ct);
+        try { return books.Values.Where(x => ids.Contains(x.ProjectId) && x.Applications.Any(a => a.Status == "Pending")).ToArray(); }
+        finally { gate.Release(); }
+    }
+
     public async Task<ProjectBonusBook?> FindAsync(Guid projectId, CancellationToken ct)
     { await gate.WaitAsync(ct); try { return Clone(books.GetValueOrDefault(projectId)); } finally { gate.Release(); } }
     public async Task<IReadOnlyList<ProjectBonusBook>> HistoryAsync(Guid projectId, CancellationToken ct)

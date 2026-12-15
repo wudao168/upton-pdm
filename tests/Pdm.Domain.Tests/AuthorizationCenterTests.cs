@@ -15,6 +15,122 @@ public sealed class AuthorizationCenterTests
     private static AuthorizationSettings Settings(params AuthorizationTemplate[] templates) => new(1, templates, [], ProjectPermissionPositions.BuiltIn, DateTimeOffset.UtcNow);
 
     [Fact]
+    public async Task IndependentStaffingDefaultsOnlyOnceForBuiltInAdministrator()
+    {
+        var repo = new InMemoryPdmRepository(TimeProvider.System);
+        var initial = await repo.GetAuthorizationSettingsAsync(default);
+        string[] actions = [PermissionCodes.ProjectChildManagerAssign, PermissionCodes.ProjectCustomPositionAssign];
+        Assert.True(initial.IndependentStaffingApplied);
+        foreach (var action in actions)
+        {
+            Assert.Equal("Administrator", Assert.Single(initial.Templates, t => t.Grants.Any(g => g.Permission == action)).RoleCode);
+            Assert.True(FunctionPermissionCatalog.RequiresExplicitGrant(action));
+            Assert.DoesNotContain(action, RolePermissionCatalog.InitialPermissions("developer", UserRole.Administrator));
+            var definition = Assert.Single(RolePermissionCatalog.Permissions, p => p.Code == action);
+            Assert.True(definition.Sensitive);
+            Assert.Equal("project", definition.Scope);
+            Assert.Contains(ProjectCenterPermissions.Write, definition.Dependencies);
+        }
+        var revoked = await repo.SaveAuthorizationSettingsAsync(initial with
+        {
+            IndependentStaffingApplied = false,
+            Templates = initial.Templates.Select(t => t with { Grants = t.Grants.Where(g => !actions.Contains(g.Permission)).ToArray() }).ToArray()
+        }, initial.Revision, default);
+        Assert.True(revoked.IndependentStaffingApplied);
+        Assert.Same(revoked, AuthorizationMigration.EnableIndependentStaffingDefaults(revoked));
+        Assert.DoesNotContain((await repo.GetAuthorizationSettingsAsync(default)).Templates.SelectMany(t => t.Grants), g => actions.Contains(g.Permission));
+    }
+
+    [Fact]
+    public void StaffingOperationsAreIndependentAndCheckTheActualResource()
+    {
+        var actor = User();
+        var root = Project() with { ExecutionUnitId = Guid.NewGuid(), DesignLead = actor.Username };
+        var child = Project(root.Id);
+        var template = Template("access", PermissionCodes.ProjectView, PermissionCodes.ProjectContentView,
+            ProjectCenterPermissions.Write, ProjectCenterPermissions.Tab("information")) with { RoleCode = "custom-designer" };
+        Project Access(Project project, string permission, string scope = "company") =>
+            AuthorizationPolicy.ApplyCapabilities(Settings(template with { Grants = [..template.Grants, new(permission, [scope])] }),
+                new(actor, project, root, Directory));
+        var lead = Access(child, PermissionCodes.ProjectDesignerAssign);
+        Assert.True(lead.CanAssignDesigners);
+        Assert.False(lead.CanAssignChildProjectManager);
+        Assert.False(lead.CanAssignCustomProjectPositions);
+        Assert.False(lead.CanManagePhaseOwners);
+        Assert.True(Access(child, AuthorizationActions.ProjectPhaseOwnersManage).CanManagePhaseOwners);
+        var sub = Access(child, PermissionCodes.ProjectChildManagerAssign);
+        Assert.True(sub.CanAssignChildProjectManager);
+        Assert.False(sub.CanAssignDesigners);
+        Assert.False(sub.CanAssignCustomProjectPositions);
+        Assert.False(Access(root, PermissionCodes.ProjectChildManagerAssign).CanAssignChildProjectManager);
+        Assert.False(Access(child, PermissionCodes.ProjectChildManagerAssign, "primary-project-manager").CanAssignChildProjectManager);
+        Assert.True(Access(child, PermissionCodes.ProjectCustomPositionAssign).CanAssignCustomProjectPositions);
+        Assert.False(Access(child, PermissionCodes.ProjectCustomPositionAssign, "division-manager").CanAssignCustomProjectPositions);
+    }
+
+    [Fact]
+    public void CollaboratorMayEditTeamButMayNotTransferAnotherManagersPosition()
+    {
+        var actor = User();
+        var root = Project() with { ExecutionUnitId = Guid.NewGuid(), PrimaryProjectManager = "owner", CollaborativeProjectManagers = [actor.Username] };
+        var template = Template("staff", PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Write)
+            with { RoleCode = "custom-designer" };
+        Project Access(Project project, string scope, bool transfer)
+        {
+            AuthorizationGrant[] extra = transfer ? [new("project.staffing.replace-self", ["company"])] : [];
+            return AuthorizationPolicy.ApplyCapabilities(Settings(template with { Grants = [..template.Grants,
+                new(PermissionCodes.ProjectStaffingManage, [scope]), ..extra] }), new(actor, project, project, Directory));
+        }
+        Assert.True(Access(root, "project-manager", true).CanManageMainStaffing);
+        Assert.False(Access(root, "project-manager", true).CanReassignPrimaryManager);
+        Assert.True(Access(root, "company", false).CanReassignPrimaryManager);
+        Assert.False(Access(root with { CollaborativeProjectManagers = [] }, "project-manager", true).CanManageMainStaffing);
+        var own = root with { PrimaryProjectManager = actor.Username, CollaborativeProjectManagers = [] };
+        Assert.False(Access(own, "company", false).CanReassignPrimaryManager);
+        Assert.True(Access(own, "project-manager", true).CanReassignPrimaryManager);
+    }
+
+    [Fact]
+    public async Task ApprovalNodeDefaultsStayRevocable()
+    {
+        var repo = new InMemoryPdmRepository(TimeProvider.System);
+        var initial = await repo.GetAuthorizationSettingsAsync(default);
+        string[] nodes = [PermissionCodes.MaterialCodeApprove, PermissionCodes.ReleaseNodeApprove];
+        Assert.True(initial.ApprovalNodePermissionsApplied);
+        foreach (var code in nodes)
+            Assert.Equal("Administrator", Assert.Single(initial.Templates, t => t.Grants.Any(g => g.Permission == code)).RoleCode);
+        var revoked = await repo.SaveAuthorizationSettingsAsync(initial with
+        {
+            ApprovalNodePermissionsApplied = false,
+            Templates = initial.Templates.Select(t => t with { Grants = t.Grants.Where(g => !nodes.Contains(g.Permission)).ToArray() }).ToArray()
+        }, initial.Revision, default);
+        Assert.True(revoked.ApprovalNodePermissionsApplied);
+        Assert.Same(revoked, AuthorizationMigration.EnableApprovalNodePermissions(revoked));
+        Assert.DoesNotContain((await repo.GetAuthorizationSettingsAsync(default)).Templates.SelectMany(t => t.Grants), g => nodes.Contains(g.Permission));
+    }
+
+    [Fact]
+    public void ManagedProjectFinanceRequiresActiveUnitsInSameCompany()
+    {
+        var account = User();
+        var owner = new OrganizationUnit(Guid.NewGuid(), Company, null, "A", "事业部", OrganizationUnitKind.BusinessDivision, true, 0);
+        var team = new OrganizationUnit(Guid.NewGuid(), Company, owner.Id, "B", "部门", OrganizationUnitKind.Department, true, 0);
+        var project = Project() with { ExecutionUnitId = team.Id };
+        var template = Template("finance", PermissionCodes.ProjectView, PermissionCodes.ProjectContentView) with { RoleCode = "custom-designer" };
+        var settings = Settings(template with { Grants = [.. template.Grants, new(AuthorizationActions.FinancialBudgetRead, ["division-manager"])] });
+        bool Read(OrganizationUnit unit, string primary, params string[] co)
+        {
+            var org = new OrganizationDirectory([], [unit, team], [], [new(unit.Id, primary, co)], []);
+            return AuthorizationPolicy.Decide(settings, new(account, project, project, org), AuthorizationActions.FinancialBudgetRead).Allowed;
+        }
+        Assert.True(Read(owner, account.Username));
+        Assert.True(Read(owner, "other", account.Username));
+        Assert.False(Read(owner, "other"));
+        Assert.False(Read(owner with { IsActive = false }, account.Username));
+        Assert.False(Read(owner with { OrganizationId = Guid.NewGuid() }, account.Username));
+    }
+
+    [Fact]
     public async Task OrganizationDeleteDefaultsToTheBuiltInAdministratorAndKeepsRevocation()
     {
         const string permission = PermissionCodes.OrganizationDelete;
@@ -312,6 +428,50 @@ public sealed class AuthorizationCenterTests
         settings = settings with { Assignments = [settings.Assignments[0]] };
         Assert.False(Allowed(child, AuthorizationActions.FinancialBudgetRead));
         Assert.False(Allowed(child with { OrganizationId = Guid.NewGuid() }, PermissionCodes.ProjectBudgetView));
+    }
+
+    [Theory]
+    [InlineData("MainDesigner", true)]
+    [InlineData("current-designer", false)]
+    [InlineData(AuthorizationRoleProjectScope.AssignedProjects, true)]
+    public void ArchivePositionConditionsOnlyCoverTheIntendedProjects(string scope, bool coversChildren)
+    {
+        var user = User();
+        var staffed = Project() with { DesignLead = user.Username, Designers = [user.Username] };
+        var child = Project(staffed.Id);
+        var other = Project();
+        var role = Template("design", PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, "document.view") with { RoleCode = user.RoleCode };
+        var settings = Settings(role with { Grants = [..role.Grants,
+            new("document.archive", [scope]), new(AuthorizationActions.ArchiveSubmit, [scope])] });
+
+        bool CanArchive(Project project, Project root) => new[] { "document.archive", AuthorizationActions.ArchiveSubmit }
+            .All(code => AuthorizationPolicy.Decide(settings, new(user, project, root, Directory), code).Allowed);
+
+        Assert.True(CanArchive(staffed, staffed));
+        Assert.Equal(coversChildren, CanArchive(child, staffed));
+        Assert.False(CanArchive(other, other));
+        Assert.True(CanArchive(Project(other.Id) with { DesignLead = user.Username, Designers = [user.Username] }, other));
+    }
+
+    [Fact]
+    public void IndependentStaffingScopeChecksProjectAssignmentsWithoutRolePositionKeys()
+    {
+        var user = User();
+        var root = Project();
+        var child = Project(root.Id);
+        var role = Template("assigned", PermissionCodes.ProjectView, PermissionCodes.ProjectContentView);
+        var action = ProjectCenterPermissions.Tab("budget");
+        role = role with { Grants = [..role.Grants, new(action, [AuthorizationRoleProjectScope.AssignedProjects])] };
+        var settings = Settings(role) with { Assignments = [new(Guid.NewGuid(), user.Username, role.Key, Company, "subtree", root.Id)] };
+        bool Allowed(Project project, Project main) => AuthorizationPolicy.Decide(settings, new(user, project, main, Directory), action).Allowed;
+
+        Assert.False(Allowed(child, root));
+        Assert.True(Allowed(child with { PhaseOwners = new Dictionary<string, string> { ["MechanicalAssembly"] = user.Username } }, root));
+        Assert.True(Allowed(child, root with { PrimaryProjectManager = user.Username }));
+        Assert.False(Allowed(child, root with { Designers = [user.Username] }));
+        Assert.False(Allowed(child with { OrganizationId = Guid.NewGuid(), Designers = [user.Username] }, root));
+        var elsewhere = Project();
+        Assert.False(Allowed(elsewhere with { Designers = [user.Username] }, elsewhere));
     }
 
     [Fact]

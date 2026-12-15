@@ -28,9 +28,18 @@ export function divisionStaffingUsers(directory: OrganizationDirectory, division
 }
 
 export function canChangeProjectManager(currentUsername: string, project: ProjectSummary | null) {
-  return !project?.primaryProjectManager
-    || currentUsername.toLowerCase() !== project.primaryProjectManager.toLowerCase()
+  if (!project || !currentUsername.trim() || !canManageMainProjectStaffing(project) || project.canReassignPrimaryManager !== true) return false
+  return currentUsername.trim().toLowerCase() !== project.primaryProjectManager?.trim().toLowerCase()
     || project.effectiveProjectPermissions?.includes('project.staffing.replace-self') === true
+}
+
+export function staffingChangeError(currentUsername: string, project: ProjectSummary | null, primaryManager: string) {
+  if (!project || !canManageMainProjectStaffing(project)) return '该项目的人员配置权限已变化，请刷新后重新确认。'
+  if (primaryManager.trim().toLowerCase() === project.primaryProjectManager?.trim().toLowerCase()
+    || canChangeProjectManager(currentUsername, project)) return ''
+  return currentUsername.trim().toLowerCase() === project.primaryProjectManager?.trim().toLowerCase()
+    ? '转交本人职责需要该项目的「转让项目经理权限」。'
+    : '更换主项目经理需要公司或所管理执行单位范围内的人员配置权限。'
 }
 
 function canWriteProject(project: ProjectSummary) {
@@ -38,7 +47,7 @@ function canWriteProject(project: ProjectSummary) {
 }
 
 export function canManageMainProjectStaffing(project: ProjectSummary) {
-  return project.canManageMainStaffing && canWriteProject(project)
+  return !project.parentProjectId && project.canManageMainStaffing && canWriteProject(project)
 }
 
 export function canAssignProjectDesigners(project: ProjectSummary) {
@@ -46,10 +55,9 @@ export function canAssignProjectDesigners(project: ProjectSummary) {
 }
 
 export function canManageProjectPhaseOwners(project: ProjectSummary) {
-  return canAssignProjectDesigners(project) && project.effectiveProjectPermissions?.includes('project.phase-owners.manage') === true
+  return project.canManagePhaseOwners === true
 }
 
 export function canEditCustomProjectPositions(project: ProjectSummary) {
-  return (canManageMainProjectStaffing(project) || canAssignProjectDesigners(project))
-    && project.effectiveProjectPermissions?.includes('project.tab.information.view') === true
+  return project.canAssignCustomProjectPositions === true
 }

@@ -2,6 +2,7 @@ namespace Upton.Pdm.Domain;
 
 public static class AuthorizationRoleProjectScope
 {
+    public const string AssignedProjects = "role-project.assigned";
     public const string MainAndChildren = "role-project.main-and-children";
     public const string DirectProjects = "role-project.direct";
     public const string ProjectManager = "project-manager";

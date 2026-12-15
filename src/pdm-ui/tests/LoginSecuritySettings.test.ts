@@ -35,11 +35,13 @@ it('管理员可以确认电脑绑定和强制下线，并刷新服务器记录'
   expect(wrapper.text()).toContain('自动登录凭证同时失效')
   wrapper.unmount()
 })
-it('公司管理员不能修改全系统开关，加载失败不显示虚假的默认关闭状态', async () => {
+it('无管理权限时禁用策略、设备和下线操作，加载失败不显示虚假的默认关闭状态', async () => {
   directory.canEditPolicy = false
   const wrapper = mount(LoginSecuritySettings, { props: { token: 'company-admin' } })
   await flushPromises()
   expect(wrapper.findAll('input[role=switch]').every(item => item.attributes('disabled') !== undefined)).toBe(true)
+  expect(wrapper.findAll('button').find(item => item.text() === '确认绑定')!.attributes('disabled')).toBeDefined()
+  expect(wrapper.findAll('button').find(item => item.text() === '强制下线')!.attributes('disabled')).toBeDefined()
   wrapper.unmount()
   api.getLoginSecurity.mockRejectedValue(new Error('database password=secret'))
   const failure = mount(LoginSecuritySettings, { props: { token: 'admin' } })

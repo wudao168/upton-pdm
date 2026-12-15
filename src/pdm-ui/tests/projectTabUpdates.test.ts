@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { defineComponent, nextTick, reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import { useProjectTabUpdates, projectTabSnapshot, hasProjectTabUpdate, projectUpdateTabs } from '../src/projectTabUpdates'
+import { useProjectTabUpdates, projectTabSnapshot, hasProjectTabUpdate, projectUpdateTabs, projectTabUpdateIntervalMs } from '../src/projectTabUpdates'
 import type { ProjectSummary } from '../src/types'
 
 const project = { id: 'p1', canReadContent: true } as ProjectSummary
@@ -24,9 +24,31 @@ function setup(clear = true) {
   }))
   wrapper = mount(defineComponent({ setup() { state = useProjectTabUpdates(context); return () => null } }))
 }
-async function refresh() { await vi.advanceTimersByTimeAsync(60000); await flushPromises() }
+async function refresh() { await vi.advanceTimersByTimeAsync(projectTabUpdateIntervalMs); await flushPromises() }
 function viewed(tab = 'opl') { window.dispatchEvent(new CustomEvent('pdm-tab-content-viewed', { detail: { projectId: context.project.id, tab } })) }
 afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.unstubAllGlobals(); issues = [{ issue: { id: '1', status: '待处理', description: '原问题' } }]; fail = false; context.currentUsername = 'user1'; context.activeTab = 'information'; context.project = project; context.active = true; context.readingActiveTab = false })
+
+it.each([
+  { label: '旧版', version: 1, views: [], expected: ['Standard', 'NonStandard', 'Electrical', 'Unclassified'] },
+  { label: '仅电气', version: 2, views: ['bom.electrical.row.view'], expected: ['Electrical'] },
+  { label: '仅机械', version: 2, views: ['bom.mechanical.row.view'], expected: ['Standard', 'NonStandard', 'Unclassified'] },
+  { label: '无分工', version: 2, views: [], expected: [] },
+])('C3 更新提醒前台、后台只请求有权查看的 BOM 分类（$label）', async ({ version, views, expected }) => {
+  context.project = { ...project, permissionSchemaVersion: version, effectiveProjectPermissions: ['project.tab.bom.view', ...views] }
+  setup()
+  await flushPromises()
+  const requested = () => vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+    .filter(url => url.includes('/boms/')).map(url => url.split('/').at(-1))
+  expect(requested()).toEqual(expected)
+  vi.mocked(fetch).mockClear()
+  await state.markSeen('bom')
+  expect(requested()).toEqual(expected)
+  vi.mocked(fetch).mockClear()
+  context.project = { ...project, permissionSchemaVersion: 2, effectiveProjectPermissions: ['project.tab.bom.view'] }
+  await flushPromises()
+  await state.markSeen('bom')
+  expect(requested()).toEqual([])
+})
 
 it('相同上下文对象更新不重启全量核对，隐藏期间暂停并在恢复后更新', async () => {
   setup(); await flushPromises()
@@ -35,7 +57,7 @@ it('相同上下文对象更新不重启全量核对，隐藏期间暂停并在�
   await flushPromises()
   expect(fetch).not.toHaveBeenCalled()
   context.active = false
-  await vi.advanceTimersByTimeAsync(60001); await flushPromises()
+  await vi.advanceTimersByTimeAsync(projectTabUpdateIntervalMs + 1); await flushPromises()
   expect(fetch).not.toHaveBeenCalled()
   context.active = true
   await flushPromises()
@@ -54,11 +76,14 @@ it('前台加载时挂起红点轮询，丢弃取消回包并在就绪后重新�
     }
     return original(url)
   })
-  window.dispatchEvent(new Event('focus')); await flushPromises()
+  await refresh()
   expect(finish).toBeDefined()
   context.readingActiveTab = true; await flushPromises()
   expect(staleSignal?.aborted).toBe(true)
   vi.mocked(fetch).mockClear()
+  context.readingActiveTab = false; await flushPromises()
+  expect(fetch).not.toHaveBeenCalled()
+  context.readingActiveTab = true; await flushPromises()
   finish!(new Response(JSON.stringify({ rows: [{ issue: { id: 'old' } }] })))
   await refresh()
   expect(fetch).not.toHaveBeenCalled()
@@ -91,6 +116,28 @@ it('页面就绪时前台已读和后台核对共用同一次文件读取，后�
     ? new Response(JSON.stringify([{ id: 'new', currentVersion: { id: 'V2' } }])) : previous(url, init))
   await refresh()
   expect(fileReads()).toHaveLength(2)
+  expect(state.pending.value.files).toBeDefined()
+})
+
+it('复用文件页已加载的清单，聚焦去重，三分钟后仍核对外部上传', async () => {
+  context.activeTab = 'files'
+  setup(); await flushPromises()
+  const mock = vi.mocked(fetch)
+  const initialReads = mock.mock.calls.length
+  const fileReads = () => mock.mock.calls.filter(([url]) => String(url).includes('/files?'))
+  window.dispatchEvent(new CustomEvent('pdm-tab-content-viewed', { detail: {
+    projectId: project.id, tab: 'files', token: context.token, companyId: '', files: [{ id: 'file', currentVersion: { id: 'V1' } }],
+  } }))
+  window.dispatchEvent(new Event('focus')); await flushPromises()
+  expect(mock).toHaveBeenCalledTimes(initialReads)
+  expect(fileReads()).toHaveLength(0)
+  const previous = mock.getMockImplementation()!
+  mock.mockImplementation((url, options) => String(url).includes('/files?')
+    ? Promise.resolve(new Response('[{"id":"file","currentVersion":{"id":"V2"}}]')) : previous(url, options))
+  await vi.advanceTimersByTimeAsync(projectTabUpdateIntervalMs - 1)
+  expect(fileReads()).toHaveLength(0)
+  await vi.advanceTimersByTimeAsync(1); await flushPromises()
+  expect(fileReads().map(([url]) => url)).toEqual(['/api/projects/p1/files?includeDeleted=false'])
   expect(state.pending.value.files).toBeDefined()
 })
 

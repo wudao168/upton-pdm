@@ -66,7 +66,9 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
             || HttpMethods.IsPost(context.Request.Method) && resource.TrimEnd('/') is "dingtalk/binding-command" or "dingtalk/entry";
         if (!read && !readPost && !archive && !useProductionFlowGrant && !projectDingTalkBinding)
         {
-            if (HttpMethods.IsPost(context.Request.Method) && resource.TrimEnd('/') is "gallery/pin" or "gallery/unpin")
+            if (HttpMethods.IsPost(context.Request.Method) && Regex.IsMatch(resource, @"^expense-requests/[0-9a-f-]{36}/decision/?$"))
+                Require(PermissionCodes.ProjectExpenseApprove, "当前账号没有该项目的费用审批权限。");
+            else if (HttpMethods.IsPost(context.Request.Method) && resource.TrimEnd('/') is "gallery/pin" or "gallery/unpin")
                 Require(PermissionCodes.ProjectGalleryPin, "当前账号没有该项目的图库置顶权限。");
             else
                 Require(ProjectCenterPermissions.Write, "当前账号仅允许查看项目资料，不能执行编辑或业务处理操作。");
@@ -122,7 +124,6 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         if (path.StartsWith("/api/validation-plan") || path.StartsWith("/api/quality-inspections/") || path.StartsWith("/api/quality-acceptance")) return "validation-plan";
         if (path.StartsWith("/api/production-tracking/releases/")) return "procurement";
         if (path.StartsWith("/api/browser-archives/")) return "documents";
-        if (path.StartsWith("/api/workbench/risks/")) return "overview";
         return null;
     }
 

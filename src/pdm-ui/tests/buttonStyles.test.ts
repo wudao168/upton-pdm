@@ -12,6 +12,20 @@ function install(html: string) {
 }
 afterEach(() => { app?.unmount(); document.body.innerHTML = '' })
 
+it('质量验收的报告名和更多保留文字，不改变其他操作列的图标', () => {
+  install('<table><tbody><tr><td><div class="project-report-cell"><button>删除间隙后复测</button><button>更多</button></div></td><td><button>更多</button></td></tr></tbody></table>')
+  const buttons = [...document.querySelectorAll('button')]
+  expect(buttons.map(button => button.dataset.pdmActionIcon)).toEqual([undefined, undefined, 'more'])
+  expect(buttons[0]?.dataset.pdmButtonKind).toBeUndefined()
+})
+
+it('适用关系保留文字，权限名称的编辑或删除前缀不触发行内图标', () => {
+  install('<table><tbody><tr><td><button class="authorization-scope-trigger" aria-label="编辑图档适用关系">不限项目分工</button><button class="authorization-scope-trigger" aria-label="删除图档适用关系">不限项目分工</button><button>编辑</button><button>删除</button></td></tr></tbody></table>')
+  const buttons = [...document.querySelectorAll('button')]
+  expect(buttons.map(button => button.dataset.pdmActionIcon)).toEqual([undefined, undefined, 'edit', 'delete'])
+  expect(buttons.slice(0, 2).map(button => button.textContent)).toEqual(['不限项目分工', '不限项目分工'])
+})
+
 it('recognizes operation types without styling navigation, content rows or unrelated links', () => {
   install('<button>新增物料</button><button>确认保存</button><button>删除</button><button>刷新</button><button class="is-link">查看资料</button><nav><button>新增记录</button></nav><button role="treeitem">添加组件</button><button class="production-workbench__project">项目一</button><aside class="pdm-bom-release-history"><button>RP-P700016-1-20261027-0001<small>ECN-P700016-1-20261027-93679717</small><em>已发布</em></button></aside>')
   const buttons = [...document.querySelectorAll('button')]

@@ -41,4 +41,27 @@ public static class ProjectApplicationSettlements
         if (lines is null || lines.Count == 0 || lines.Any(line => line is null || !line.Quantity.HasValue || !line.UnitPrice.HasValue)) return null;
         return lines.Sum(line => decimal.Round(line.Quantity!.Value * line.UnitPrice!.Value, 2, MidpointRounding.AwayFromZero));
     }
+
+    public static IReadOnlyList<ProjectSettlementLine> ApprovedLines(ProjectApplication application, ProjectApplicationEvent? approval) =>
+        (approval?.ApprovedData?.Input ?? approval?.Approval?.ProjectData ?? application.Data.Input).SettlementLines ?? [];
+
+    internal static Task<IReadOnlyDictionary<Guid, IReadOnlyList<ProjectSettlementLine>>> ReadApprovedAsync(
+        IPdmRepository repository, IEnumerable<Project> projects, CancellationToken ct)
+    {
+        var linked = projects.Where(project => project.ParentProjectId is null && project.SourceApplicationId.HasValue && project.OrganizationId.HasValue).ToArray();
+        return linked.Length != 0 && repository is IProjectApplicationRepository applications
+            ? applications.ReadApprovedSettlementsAsync(linked, ct)
+            : Task.FromResult<IReadOnlyDictionary<Guid, IReadOnlyList<ProjectSettlementLine>>>(new Dictionary<Guid, IReadOnlyList<ProjectSettlementLine>>());
+    }
+
+    internal static IReadOnlyList<ProjectSettlementLine> ProjectLines(Project project, ProjectBudget? budget,
+        IReadOnlyDictionary<Guid, IReadOnlyList<ProjectSettlementLine>> approved) =>
+        project.SourceApplicationId.HasValue ? approved.GetValueOrDefault(project.Id, []) : budget?.SettlementLines ?? [];
+
+    internal static decimal? BonusAmount(decimal? settlement, decimal rate) => settlement switch
+    {
+        null => null,
+        < 200_000m => 0m,
+        _ => decimal.Round(settlement.Value * rate, 2, MidpointRounding.AwayFromZero)
+    };
 }

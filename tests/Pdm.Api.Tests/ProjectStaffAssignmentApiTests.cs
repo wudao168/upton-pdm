@@ -24,9 +24,18 @@ public sealed class ProjectStaffAssignmentApiTests
             await repository.SetOrganizationMembershipsAsync(username, [unit.Id], unit.Id, default);
         }
         await repository.SetProjectExecutionUnitAsync(root.Id, unit.Id, "admin", default);
-        await repository.SetMainProjectStaffingAsync(root.Id, new("staff-pm", [], ["staff-pm"]), "admin", default);
+        await repository.SetMainProjectStaffingAsync(root.Id, new("staff-pm", [], ["staff-worker"]), "admin", default);
         await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectDesignerAssign], default);
-        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", ProjectCenterPermissions.Write, "project.phase-owners.manage");
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", ProjectCenterPermissions.Write, ProjectCenterPermissions.Tab("information"), AuthorizationActions.ProjectPhaseOwnersManage);
+        const string customPosition = "custom-" + "22222222" + "22222222" + "22222222" + "22222222";
+        var positionSettings = await repository.GetProjectPermissionSettingsAsync(default);
+        var positionRules = positionSettings.Rules.ToDictionary(pair => pair.Key, pair => pair.Value);
+        positionRules[customPosition] = [];
+        await repository.UpdateProjectPermissionSettingsAsync(positionSettings with
+        {
+            Rules = positionRules,
+            CustomPositions = [new(customPosition, "项目协调员", "测试岗位")]
+        }, default);
         var authorization = await repository.GetAuthorizationSettingsAsync(default);
         await repository.SaveAuthorizationSettingsAsync(authorization with { Templates = authorization.Templates.Select(t => t.RoleCode == "Engineer"
             ? t with { Grants = t.Grants.Select(g => g.Permission == "project.phase-owners.manage" ? g with { Scopes = ["root-primary-manager"] } : g).ToArray() } : t).ToArray() }, authorization.Revision, default);
@@ -59,10 +68,69 @@ public sealed class ProjectStaffAssignmentApiTests
 
         await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", PermissionCodes.ProjectExecutionAssign, PermissionCodes.ProjectStaffingManage);
         Authenticate("staff-pm");
+        var independent = (await client.GetFromJsonAsync<Project>($"/api/projects/{child.Id}"))!;
+        Assert.False(independent.CanAssignChildProjectManager);
+        Assert.False(independent.CanAssignCustomProjectPositions);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/manager", new { projectManager = "staff-pm" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/position-members",
+            new { members = new Dictionary<string, string[]> { [customPosition] = ["staff-outsider"] } })).StatusCode);
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", PermissionCodes.ProjectChildManagerAssign, PermissionCodes.ProjectCustomPositionAssign);
         var accessible = (await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!;
         Assert.True(accessible.CanAssignExecutionUnit);
         Assert.True(accessible.CanManageMainStaffing);
-        Assert.True(accessible.CanAssignDesigners);
+        Assert.False(accessible.CanReassignPrimaryManager);
+        Assert.False(accessible.CanAssignDesigners);
+        Assert.True(accessible.CanManagePhaseOwners);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "staff-outsider" } })).StatusCode);
+        var nonLeadChild = (await client.GetFromJsonAsync<Project>($"/api/projects/{child.Id}"))!;
+        Assert.True(nonLeadChild.CanAssignChildProjectManager);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/manager", new { projectManager = "staff-pm" })).StatusCode);
+        Assert.True(nonLeadChild.CanAssignCustomProjectPositions);
+        var assignedPositions = new Dictionary<string, string[]> { [customPosition] = ["staff-outsider"] };
+        var positionReply = await client.PutAsJsonAsync($"/api/projects/{child.Id}/position-members", new { members = assignedPositions });
+        Assert.Equal(HttpStatusCode.OK, positionReply.StatusCode);
+        Assert.Equal("staff-outsider", Assert.Single((await positionReply.Content.ReadFromJsonAsync<Project>())!.CustomPositionMembers[customPosition]));
+
+        Authenticate("staff-worker");
+        var leadChild = (await client.GetFromJsonAsync<Project>($"/api/projects/{child.Id}"))!;
+        Assert.True(leadChild.CanAssignDesigners);
+        Assert.False(leadChild.CanManagePhaseOwners);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "staff-outsider" } })).StatusCode);
+        Authenticate("staff-outsider");
+        Assert.False((await client.GetFromJsonAsync<Project>($"/api/projects/{child.Id}"))!.CanAssignDesigners);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = Array.Empty<string>() })).StatusCode);
+
+        // 协同经理可配置主设计，但即使有转让权限，也不能经同一个请求替换现任主经理。
+        await repository.SetMainProjectStaffingAsync(root.Id, new("staff-pm", ["staff-worker"], ["staff-worker"]), "admin", default);
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", "project.staffing.replace-self");
+        authorization = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(authorization with
+        {
+            Templates = authorization.Templates.Select(t => t.RoleCode == "Engineer"
+                ? t with { Grants = t.Grants.Select(g => g.Permission == PermissionCodes.ProjectStaffingManage
+                    ? g with { Scopes = ["project-manager"] } : g).ToArray() } : t).ToArray()
+        }, authorization.Revision, default);
+        var staffing = $"/api/projects/{root.Id}/staffing";
+        var transfer = new { primaryProjectManager = "staff-worker", collaborativeProjectManagers = new[] { "staff-pm" }, designLeads = new[] { "staff-outsider" } };
+        Authenticate("staff-worker");
+        var collaborator = (await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!;
+        Assert.True(collaborator.CanManageMainStaffing);
+        Assert.False(collaborator.CanReassignPrimaryManager);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(staffing, transfer)).StatusCode);
+        var unchanged = (await repository.FindProjectAsync(root.Id, default))!;
+        Assert.Equal("staff-pm", unchanged.PrimaryProjectManager);
+        Assert.Equal("staff-worker", Assert.Single(unchanged.DesignLeads));
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(staffing, new
+        {
+            primaryProjectManager = "staff-pm", collaborativeProjectManagers = new[] { "staff-worker" },
+            designLeads = new[] { "staff-worker", "staff-outsider" }
+        })).StatusCode);
+        Authenticate("staff-pm");
+        Assert.True((await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!.CanReassignPrimaryManager);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(staffing, transfer)).StatusCode);
+        Assert.Equal("staff-worker", (await repository.FindProjectAsync(root.Id, default))!.PrimaryProjectManager);
+        Assert.False((await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!.CanReassignPrimaryManager);
+
         authorization = await repository.GetAuthorizationSettingsAsync(default);
         await repository.SaveAuthorizationSettingsAsync(authorization with
         {
@@ -70,11 +138,15 @@ public sealed class ProjectStaffAssignmentApiTests
                 ? template with { Grants = template.Grants.Where(grant => grant.Permission != ProjectCenterPermissions.Write).ToArray() }
                 : template).ToArray()
         }, authorization.Revision, default);
+        Authenticate("staff-worker");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = Array.Empty<string>() })).StatusCode);
+        Authenticate("staff-pm");
         var readOnly = (await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!;
         Assert.False(readOnly.CanAssignExecutionUnit);
         Assert.False(readOnly.CanManageMainStaffing);
         Assert.False(readOnly.CanAssignDesigners);
         Assert.False((await client.GetFromJsonAsync<Project>($"/api/projects/{child.Id}"))!.CanAssignDesigners);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{root.Id}/phase-owners", new { phaseOwners = childOwners })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/position-members", new { members = assignedPositions })).StatusCode);
     }
 }

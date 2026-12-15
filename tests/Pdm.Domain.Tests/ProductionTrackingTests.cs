@@ -583,6 +583,10 @@ public sealed class ProductionTrackingTests
         var line = Assert.Single(preview.Lines);
         await Assert.ThrowsAsync<PdmRuleException>(() => service.IncludeExistingAsync(fixture.Package.Id,
             new(DateTimeOffset.UtcNow, true, [line.MaterialKey],
+                [new(line.MaterialKey, "Self", 1.5m, "Unstarted")], "核对期初计件数量"),
+            "admin", UserRole.Administrator, Ct));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.IncludeExistingAsync(fixture.Package.Id,
+            new(DateTimeOffset.UtcNow, true, [line.MaterialKey],
                 [new(line.MaterialKey, "External", 3, "Issued", "外协厂A")], "现场核对"),
             "admin", UserRole.Administrator, Ct));
         var included = await service.IncludeExistingAsync(fixture.Package.Id,
@@ -619,6 +623,9 @@ public sealed class ProductionTrackingTests
         await service.ListAsync("admin", UserRole.Administrator, Ct);
         Assert.True(Assert.Single((await service.FindAsync(fixture.Package.Id, "admin",
             UserRole.Administrator, Ct)).State.Lots).Frozen);
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.ResolveRevisionAsync(fixture.Package.Id,
+            new(lot.Id, supplement.Id, "CancelRemaining", "核对计件减量", Guid.NewGuid(), 1.5m),
+            "admin", UserRole.Administrator, Ct));
         await service.ResolveRevisionAsync(fixture.Package.Id,
             new(lot.Id, supplement.Id, "CancelRemaining", "设计减量2件", Guid.NewGuid(), 2),
             "admin", UserRole.Administrator, Ct);

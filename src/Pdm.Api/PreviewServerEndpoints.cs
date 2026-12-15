@@ -1,4 +1,7 @@
 using System.Text.Json;
+using System.Net;
+using System.Security.Cryptography;
+using Upton.Pdm.Protocol;
 using Microsoft.Extensions.Caching.Memory;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
@@ -15,6 +18,37 @@ internal static class PreviewServerEndpoints
     internal static void MapPreviewServerSettings(this RouteGroupBuilder api, ILogger logger)
     {
         var servers = api.MapGroup("/system-settings/preview-servers");
+        servers.MapEnrollment();
+        servers.MapPost("/sync", async (SyncAgent request, HttpContext context, IPdmRepository repository,
+            PdmWorkflowService workflow, IHttpClientFactory clients, CancellationToken ct) =>
+        {
+            if (!await CanManageAsync(context, repository, ct)) return Results.Forbid();
+            var (actor, role) = PdmEndpointExtensions.CurrentUser(context.User);
+            var address = PdmWorkflowService.NormalizePreviewServerAddress(request.AgentUrl);
+            var uri = new Uri(address);
+            var token = PdmWorkflowService.NormalizePreviewServerToken(request.AgentToken);
+            if (!Guid.TryParseExact(request.AgentId, "N", out var id) || id == Guid.Empty ||
+                uri.Scheme != "http" || uri.AbsolutePath != "/" ||
+                !IPAddress.TryParse(uri.Host, out var ip) || !PlmHttpContract.IsPreviewLanAddress(ip) || uri.Port < 1)
+                throw new PdmRuleException("请核对本机局域网 IPv4 地址、端口、主机标识和独立访问令牌。");
+
+            if (request.Automatic)
+            {
+                // 后台同步不接受客户端指定的新凭据。只读取本公司已登记的令牌，提交时再核对。
+                var conversion = (await repository.GetSystemSettingsAsync(ct)).PreviewConversion;
+                var visible = VisibleServers(conversion);
+                var existing = visible.FirstOrDefault(s => s.AgentId == id.ToString("N")) ??
+                    visible.FirstOrDefault(s => PdmWorkflowService.PreviewServerAddressMatches(s.AgentUrl, request.PreviousUrl ?? address));
+                if (existing == null)
+                    throw new PdmNotFoundException("没有可同步的本机登记，请核对所属公司并手动重新登记。");
+                token = existing.AgentToken;
+            }
+            if (string.IsNullOrEmpty(token)) throw new PdmRuleException("请配置本机独立访问令牌。");
+            await VerifyIdentityAsync(clients, address, token, id.ToString("N"), ct);
+            var server = await workflow.SyncVerifiedPreviewServerAsync(id.ToString("N"), request.PreviousUrl, request.Name,
+                address, token, request.TimeoutMinutes, request.Automatic, actor, role, ct);
+            return Results.Ok(ToView(server));
+        });
         servers.MapGet("", async (HttpContext context, IPdmRepository repository, CancellationToken ct) =>
         {
             if (!await CanManageAsync(context, repository, ct)) return Results.Forbid();
@@ -98,10 +132,39 @@ internal static class PreviewServerEndpoints
         };
     }
 
+    internal static async Task VerifyIdentityAsync(IHttpClientFactory clients, string address, string token, string id, CancellationToken ct)
+    {
+        // 回连时不向候选地址发送令牌。原机用一次性随机数和实际接收地址证明身份。
+        using var client = clients.CreateClient("preview-workbench");
+        client.MaxResponseContentBufferSize = 4096;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var nonce = Guid.NewGuid().ToString("N");
+        using var message = new HttpRequestMessage(HttpMethod.Get, address + "/identity");
+        message.Headers.Add(PlmHttpContract.AgentChallenge, nonce);
+        try
+        {
+            using var response = await client.SendAsync(message, timeout.Token);
+            response.EnsureSuccessStatusCode();
+            var proof = await response.Content.ReadAsStringAsync(timeout.Token);
+            var expected = PlmHttpContract.PreviewProof(token, nonce, id, address);
+            if (!CryptographicOperations.FixedTimeEquals(System.Text.Encoding.ASCII.GetBytes(proof),
+                System.Text.Encoding.ASCII.GetBytes(expected)))
+                throw new PdmConflictException("回连主机身份或令牌不匹配，原登记未修改。");
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested && error is HttpRequestException or OperationCanceledException or IOException)
+        {
+            throw new PdmRuleException("PLM 无法回连本机，请检查本机 IP、端口、代理版本及网络，原登记未修改。");
+        }
+    }
+
+    private sealed record SyncAgent(string AgentId, string Name, string AgentUrl, string? AgentToken,
+        int TimeoutMinutes, string? PreviousUrl, bool Automatic);
+
     private static PreviewAgentServer[] VisibleServers(PreviewConversionSettings settings) =>
         settings.GetConfiguredServers().Where(server => server.IsAvailableForCompany(TenantContext.CompanyId)).ToArray();
 
-    private static async Task<bool> CanManageAsync(HttpContext context, IPdmRepository repository, CancellationToken ct)
+    internal static async Task<bool> CanManageAsync(HttpContext context, IPdmRepository repository, CancellationToken ct)
     {
         var (actor, role) = PdmEndpointExtensions.CurrentUser(context.User);
         return await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, ct);

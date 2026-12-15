@@ -55,7 +55,7 @@ public sealed partial class InMemoryPdmRepository
         lock (gate)
         {
             var documentIds = package.Items
-                .Select(item => item.DrawingDocumentId ?? throw new PdmRuleException("非标件缺少唯一关联的2D工程图。"))
+                .Select(item => item.DrawingDocumentId ?? throw new PdmRuleException("非标件缺少关联的2D工程图。"))
                 .Distinct()
                 .ToArray();
             if (documentIds.Any(documentId => !documents.TryGetValue(documentId, out var document) || !string.IsNullOrWhiteSpace(document.CheckedOutBy)))

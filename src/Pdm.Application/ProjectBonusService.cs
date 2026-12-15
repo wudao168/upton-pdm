@@ -55,10 +55,9 @@ public sealed class ProjectBonusService(IPdmRepository repository, IProjectBonus
     private async Task<decimal?> Pool(Project project, CancellationToken ct)
     {
         var budget = await budgets.FindAsync(project.Id, ct);
-        var lines = budget?.SettlementLines;
-        if (lines is null || lines.Count == 0 || lines.Any(l => !l.Quantity.HasValue || !l.UnitPrice.HasValue)) return null;
-        var settlement = lines.Sum(l => decimal.Round(l.Quantity!.Value * l.UnitPrice!.Value, 2, MidpointRounding.AwayFromZero));
-        return settlement < 200000 ? 0 : decimal.Round(settlement * budget!.BonusRate, 2, MidpointRounding.AwayFromZero);
+        var approved = await ProjectApplicationSettlements.ReadApprovedAsync(repository, [project], ct);
+        var settlement = ProjectApplicationSettlements.Total(ProjectApplicationSettlements.ProjectLines(project, budget, approved));
+        return ProjectApplicationSettlements.BonusAmount(settlement, budget?.BonusRate ?? .005m);
     }
     private static bool PaymentMember(BonusApplication app, string actor) => app.Template?.Departments
         .FirstOrDefault(d => d.Key == app.Template.PaymentDepartmentKey)?.Reviewers?.Any(u => Same(u, actor)) == true;
@@ -69,7 +68,7 @@ public sealed class ProjectBonusService(IPdmRepository repository, IProjectBonus
         var project = await ProjectAsync(id, actor, role, ct);
         var book = await store.FindAsync(project.Id, ct) ?? new(project.Id, 0, null, []);
         var canManage = await AllowsAsync(project, actor, PermissionCodes.ProjectBonusManage, ct);
-        var canApprove = await AllowsAsync(project, actor, PermissionCodes.ProjectBonusApprove, ct);
+        var canApprove = WorkflowApprovalPolicy.Eligible(await repository.FindUserAsync(actor, ct), project);
         var canScore = await AllowsAsync(project, actor, PermissionCodes.ProjectBonusScore, ct);
         var canPay = await AllowsAsync(project, actor, PermissionCodes.ProjectBonusPay, ct);
         var canViewHistory = await AllowsAsync(project, actor, PermissionCodes.ProjectBonusHistoryView, ct);
@@ -187,7 +186,7 @@ public sealed class ProjectBonusService(IPdmRepository repository, IProjectBonus
         {
             var user = directory.Users.FirstOrDefault(u => u.IsActive && Same(u.Username, name) && (u.CompanyId is null || u.CompanyId == project.OrganizationId));
             if (user is not null && directory.Memberships.Any(m => m.UnitId == department.UnitId && Same(m.Username, name))
-                && await AllowsAsync(project, name, permission, ct)) names.Add(name);
+                && (permission == PermissionCodes.ProjectBonusApprove ? user.CompanyId == project.OrganizationId : await AllowsAsync(project, name, permission, ct))) names.Add(name);
         }
         if (names.Count == 0) throw new PdmRuleException($"“{department.Name}”没有可处理本项目的有效人员，请检查部门配置和项目权限。");
         return names.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -223,6 +222,29 @@ public sealed class ProjectBonusService(IPdmRepository repository, IProjectBonus
         await SaveBook(book, app, input.ExpectedRowVersion, ct);
         return await GetAsync(project.Id, actor, role, ct);
     }
+    public async Task DecideAssignedAsync(Guid projectId, string phase, Guid stepId, bool approve, BonusAction input, string actor, CancellationToken ct)
+    {
+        if (!await WorkflowApprovalPolicy.EligibleAsync(repository, projectId, actor, ct)) throw new UnauthorizedAccessException("当前账号无法处理该奖金申请。");
+        var (book,app) = await Current(projectId, phase, ct);
+        if (app.Steps.FirstOrDefault(s => s.Decision is null)?.Id != stepId) throw new PdmConflictException("审批节点已变化，请刷新待办。");
+        var comment = ProjectBonusRules.Text(input.Comment, "处理意见", 2000, true);
+        var now = clock.GetUtcNow();
+        app = Decide(app, actor, approve, comment, now);
+        await SaveBook(book, app, input.ExpectedRowVersion, ct);
+    }
+
+    private static BonusApplication Decide(BonusApplication app, string actor, bool approve, string comment, DateTimeOffset now)
+    {
+        var step = app.Status == "Pending" ? app.Steps.FirstOrDefault(s => s.Decision is null) : null;
+        if (step is null || !step.Participants.CanSign(actor)) throw new UnauthorizedAccessException("仅当前待办人可以审核该奖金申请。");
+        var group = ApprovalNodeRules.Sign(step.Participants, actor, approve ? ApprovalDecision.Approved : ApprovalDecision.Rejected, comment, now, false, out var waiting)!;
+        var changed = step with { Participants = group, Decision = waiting ? null : approve ? "Approved" : "Rejected", Actor = actor, Comment = comment, DecidedAt = now };
+        var steps = app.Steps.Select(item => item.Id == step.Id ? changed : item).ToArray();
+        var name = (approve ? "同意 · " : "退回 · ") + step.Name;
+        return app with { Steps = steps, Status = !approve ? "Rejected" : steps.All(s => s.Decision == "Approved") ? "Approved" : "Pending",
+            Audit = [.. app.Audit, new(actor, name, comment, now)] };
+    }
+
     public async Task<ProjectBonusView> ActAsync(Guid id, string phase, string action, BonusAction input, string actor, UserRole role, CancellationToken ct)
     {
         var project = await ProjectAsync(id, actor, role, ct);
@@ -245,16 +267,9 @@ public sealed class ProjectBonusService(IPdmRepository repository, IProjectBonus
         }
         else if (action is "approve" or "reject")
         {
-            var step = app.Status == "Pending" ? app.Steps.FirstOrDefault(s => s.Decision is null) : null;
-            if (step is null) throw new PdmConflictException("当前没有待处理的审批节点。");
-            if (!await AllowsAsync(project, actor, PermissionCodes.ProjectBonusApprove, ct) || !step.Participants.CanSign(actor))
-                throw new UnauthorizedAccessException("审批奖金需要本项目的审批权限及当前节点的审批职责。");
-            var approve = action == "approve";
-            var group = ApprovalNodeRules.Sign(step.Participants, actor, approve ? ApprovalDecision.Approved : ApprovalDecision.Rejected, comment, now, false, out var waiting)!;
-            var changed = step with { Participants = group, Decision = waiting ? null : approve ? "Approved" : "Rejected", Actor = actor, Comment = comment, DecidedAt = now };
-            var steps = app.Steps.Select(s => s.Id == step.Id ? changed : s).ToArray();
-            name = (approve ? "同意 · " : "退回 · ") + step.Name;
-            app = app with { Steps = steps, Status = !approve ? "Rejected" : steps.All(s => s.Decision == "Approved") ? "Approved" : "Pending" };
+            app = Decide(app, actor, action == "approve", comment, now);
+            await SaveBook(book, app, input.ExpectedRowVersion, ct);
+            return await GetAsync(project.Id, actor, role, ct);
         }
         else throw new PdmRuleException("不支持的奖金操作。");
         app = app with { Audit = [.. app.Audit, new(actor, name, comment, now)] };

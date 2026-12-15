@@ -22,7 +22,11 @@ public static class ClientDiagnostics
     private static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UPLM", "Diagnostics");
     private static readonly string Session = Guid.NewGuid().ToString("N");
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 10 * 1024 * 1024 };
+#if UPLM_PREVIEW_AGENT
+    private static readonly HttpClient Http = new HttpClient(Upton.Pdm.PreviewAgent.PlmTransport.Create(false)) { Timeout = TimeSpan.FromSeconds(20) };
+#else
     private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+#endif
     private static readonly Dictionary<string, string> OpenFiles = new Dictionary<string, string>();
     private static string component = "desktop", version = "", uiVersion = "", device = "", scope = "", server = "", token = "", company = "";
     private static string operationId = Session;

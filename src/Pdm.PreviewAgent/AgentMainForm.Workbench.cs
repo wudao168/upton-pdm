@@ -19,20 +19,26 @@ internal sealed partial class AgentMainForm
     private readonly Label packageTitle = TextLabel("发布包内容", 13, true);
     private readonly TextBox attemptLog = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
     private readonly Button signIn = ActionButton("登录 PLM"), retry = ActionButton("重试选中"), retryAll = ActionButton("重试失败项");
-    private readonly Button stamp = ActionButton("重试标识"), settingsToggle = ActionButton("本机设置");
-    private readonly HttpClient workHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromHours(2) };
+    private readonly Button stamp = ActionButton("重试标识");
+    private readonly HttpClient workHttp = new HttpClient(PlmTransport.Create()) { Timeout = TimeSpan.FromHours(2) };
     private readonly JavaScriptSerializer wire = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
-    private Panel settingsPane;
+    private readonly Panel settingsPane = new Panel { Dock = DockStyle.Fill, Visible = false };
     private string access, signedServer, selectedNumber, packageStamp, fileStamp, fileOwner, feedback;
-    private bool reading, retrying, painting, canRetry;
+    private bool reading, retrying, painting, canRetry, canManageServers;
     private DateTime nextRead, nextDetail;
-    private string detailState;
+    private string detailState, lastRefreshError;
     private Header[] headers = Array.Empty<Header>();
     private FileItem[] remoteFiles = Array.Empty<FileItem>();
     private Attempt[] attempts = Array.Empty<Attempt>();
     private sealed class Session { public string AccessToken { get; set; } }
-    private sealed class Hub { public Header[] Packages { get; set; } public Server[] Servers { get; set; } public bool CanRetry { get; set; } }
-    private sealed class Server { public string Name { get; set; } public string State { get; set; } }
+    private sealed class Hub { public Header[] Packages { get; set; } public Server[] Servers { get; set; } public bool CanRetry { get; set; } public bool CanManageServers { get; set; } }
+    private sealed class Server
+    {
+        public string Name { get; set; }
+        public string State { get; set; }
+        public string Key { get; set; }
+        public Upton.Pdm.Protocol.PreviewHostMetrics Monitor { get; set; }
+    }
     private sealed class Header
     {
         public string Id { get; set; }
@@ -41,6 +47,7 @@ internal sealed partial class AgentMainForm
         public string ProjectCode { get; set; }
         public string PreviewState { get; set; }
         public string State { get; set; }
+        public string CreatedAt { get; set; }
         public int DrawingCount { get; set; }
     }
     private sealed class FileItem
@@ -51,11 +58,16 @@ internal sealed partial class AgentMainForm
         public bool Succeeded { get; set; }
         public string Error { get; set; }
     }
+    private sealed class Milestone { public string At { get; set; } public string Stage { get; set; } }
     private sealed class Attempt
     {
         public string Id { get; set; }
         public string Server { get; set; }
         public string Started { get; set; }
+        public string SubmitterName { get; set; }
+        public string Stage { get; set; }
+        public Milestone[] Events { get; set; }
+        public Dictionary<string,long> DurationMs { get; set; }
         public string Finished { get; set; }
         public Guid[] Documents { get; set; }
         public string Message { get; set; }
@@ -72,9 +84,12 @@ internal sealed partial class AgentMainForm
         var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true };
         machine.AutoSize = runStatus.AutoSize = true; machine.Margin = runStatus.Margin = new Padding(6, 10, 8, 5);
         var refresh = ActionButton("刷新"); var probe = ActionButton("启动自检");
-        foreach (var button in new[] { signIn, refresh, pause, probe, settingsToggle, trayButton }) { button.AutoSize = true; button.Height = 32; }
-        top.Controls.AddRange(new Control[] { machine, runStatus, signIn, refresh, pause, probe, settingsToggle, trayButton });
-        serversLabel.Dock = DockStyle.Top; serversLabel.Height = 36; serversLabel.AutoEllipsis = true;
+        foreach (var button in new[] { signIn, refresh, pause, probe, trayButton }) { button.AutoSize = true; button.Height = 32; }
+        top.Controls.AddRange(new Control[] { machine, runStatus, signIn, refresh, pause, probe, trayButton });
+        var strip = new Panel { Dock = DockStyle.Top, Height = 36 };
+        serversLabel.Dock = DockStyle.Fill; serversLabel.AutoEllipsis = true;
+        serversLabel.TextAlign = ContentAlignment.MiddleRight;
+        strip.Controls.Add(serversLabel); strip.Controls.Add(navigation);
         var split = new SplitContainer { Dock = DockStyle.Fill, Width = 1120, SplitterDistance = 330, SplitterWidth = 6 };
         const int headingHeight = 40;
         var left = TextLabel("发布包", 13, true); left.Dock = DockStyle.Top; left.Height = headingHeight;
@@ -116,16 +131,26 @@ internal sealed partial class AgentMainForm
         var logTitle = TextLabel("所选图纸 · 处理记录", 11, true); logTitle.Dock = DockStyle.Top; logTitle.Height = 28;
         logs.Controls.Add(attemptLog); logs.Controls.Add(logTitle);
         notice.Dock = DockStyle.Bottom; notice.Height = 28; notice.AutoEllipsis = true;
-        settingsPane = BuildSettings(); settingsPane.Dock = DockStyle.Bottom; settingsPane.Height = 265; settingsPane.Visible = false;
-        page.Controls.Add(split); page.Controls.Add(logs); page.Controls.Add(settingsPane); page.Controls.Add(notice); page.Controls.Add(serversLabel); page.Controls.Add(top);
-        settingsToggle.Click += (_, __) => { settingsPane.Visible = !settingsPane.Visible; settingsToggle.Text = settingsPane.Visible ? "收起设置" : "本机设置"; };
+        var packages = new Panel();
+        packages.Controls.Add(split);
+        packages.Controls.Add(logs);
+        packages.Controls.Add(BuildDashboard());
+        AddPage("发布包", packages);
+        BuildMonitor();
+        monitorTab = AddPage("主机监控", monitorPane);
+        workspace.Controls.Add(settingsPane);
+        BuildSettings();
+        page.Controls.Add(workspace);
+        page.Controls.Add(notice);
+        page.Controls.Add(strip);
+        page.Controls.Add(top);
         refresh.Click += async (_, __) => { nextRead = nextDetail = DateTime.MinValue; await ReadDashboardAsync(); RenderWorkbench(); };
         signIn.Click += async (_, __) => { if (access != null) ClearLogin(); else await LoginAsync(); RenderWorkbench(); };
         probe.Click += async (_, __) =>
         {
             probe.Enabled = false; feedback = "正在启动专用 SolidWorks 自检…"; RenderWorkbench();
             var result = await Program.ProbeSolidWorksAsync(); if (IsDisposed) return; probe.Enabled = true; startupCheckResult = result;
-            startupCheckedUtc = DateTime.UtcNow; feedback = result; RenderWorkbench();
+            startupCheckedUtc = DateTime.UtcNow; feedback = result; UpdateMonitor(); RenderWorkbench();
         };
         packagesGrid.SelectionChanged += (_, __) => { if (!painting && packagesGrid.CurrentRow?.Tag is string number) Choose(number); };
         documentsGrid.SelectionChanged += (_, __) => { if (!painting) RenderLog(); };
@@ -143,7 +168,9 @@ internal sealed partial class AgentMainForm
 
     private void ClearLogin()
     {
-        access = signedServer = null; headers = Array.Empty<Header>(); canRetry = false; signIn.Text = "登录 PLM";
+        access = signedServer = null; canManageServers = false; register.Enabled = true;
+        SetFleet(null);
+        headers = Array.Empty<Header>(); canRetry = false; signIn.Text = "登录 PLM";
         serversLabel.Text = "本机记录 · 登录 PLM 可查看中央队列"; feedback = null; Choose(null);
     }
     private void Choose(string number)
@@ -156,7 +183,7 @@ internal sealed partial class AgentMainForm
     private async Task LoginAsync()
     {
         var server = Program.Options.ServerUrl?.TrimEnd('/');
-        if (!Uri.TryCreate(server, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https")) { feedback = "请先在本机设置中填写 PLM 地址。"; return; }
+        if (!Uri.TryCreate(server, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https")) { feedback = "请先在顶部「连接与登记」填写本公司接入地址。"; return; }
         using var dialog = new Form { Text = "登录 PLM 转图工作台", ClientSize = new Size(380, 182), Font = Font, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog };
         var user = new TextBox { Left = 95, Top = 44, Width = 260 }; var password = new TextBox { Left = 95, Top = 83, Width = 260, UseSystemPasswordChar = true };
         var ok = ActionButton("登录", true); ok.SetBounds(248, 127, 105, 32); ok.DialogResult = DialogResult.OK;
@@ -177,13 +204,13 @@ internal sealed partial class AgentMainForm
         catch (Exception ex) { Program.Journal.Diagnostic(ex.ToString()); feedback = "无法登录，请检查 PLM 地址及网络。"; }
         finally { if (!IsDisposed) signIn.Enabled = true; }
     }
-    private async Task<T> FetchAsync<T>(string path, object body = null)
+    private async Task<T> FetchAsync<T>(string path, object body = null, Action<bool> onPermission = null, int? seconds = null)
     {
         var token = access;
         using var request = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, signedServer + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body != null) request.Content = new StringContent(wire.Serialize(body), Encoding.UTF8, "application/json");
-        using var timeout = new System.Threading.CancellationTokenSource(body == null ? TimeSpan.FromSeconds(45) : TimeSpan.FromHours(2));
+        using var timeout = new System.Threading.CancellationTokenSource(seconds.HasValue ? TimeSpan.FromSeconds(seconds.Value) : body == null ? TimeSpan.FromSeconds(45) : TimeSpan.FromHours(2));
         using var response = await workHttp.SendAsync(request, timeout.Token);
         if (response.StatusCode == HttpStatusCode.Unauthorized && token == access) { ClearLogin(); throw new InvalidOperationException("登录已过期，请重新登录。"); }
         if (!response.IsSuccessStatusCode)
@@ -199,16 +226,24 @@ internal sealed partial class AgentMainForm
             catch (ArgumentException) { }
             throw new InvalidOperationException(AgentText.Safe(reason, fallback));
         }
+        onPermission?.Invoke(response.Headers.TryGetValues("X-UPLM-Preview-Retry", out var flags) && flags.SingleOrDefault() == "1");
         return wire.Deserialize<T>(await response.Content.ReadAsStringAsync());
     }
     private async Task ReadDashboardAsync()
     {
         if (reading || access == null || DateTime.UtcNow < nextRead) return;
+        var fetchedFleet = false;
         reading = true; var token = access; var number = selectedNumber; nextRead = DateTime.UtcNow.AddSeconds(headers.Any(p => p.PreviewState == "Running") ? 5 : 20);
         try
         {
             var hub = await FetchAsync<Hub>("/api/preview-workbench"); if (token != access || IsDisposed) return;
-            headers = hub.Packages ?? Array.Empty<Header>(); canRetry = hub.CanRetry;
+            if (signedServer != Program.Options.ServerUrl?.TrimEnd('/')) { ClearLogin(); return; }
+            hub.Servers ??= Array.Empty<Server>();
+            canManageServers = hub.CanManageServers;
+            SetFleet(hub);
+            fetchedFleet = true;
+            if (feedback == lastRefreshError) feedback = null;
+            headers = hub.Packages ?? Array.Empty<Header>(); canRetry = canRetry && hub.CanRetry && fileOwner == number;
             serversLabel.Text = "转图服务器　" + string.Join("      ", hub.Servers.Select(s => s.Name + " · " + s.State));
             RenderWorkbench();
             if (number != selectedNumber && number != null) return;
@@ -217,29 +252,48 @@ internal sealed partial class AgentMainForm
             if (fileOwner == number && detailState == pkg.PreviewState && DateTime.UtcNow < nextDetail) return;
             var files = await FetchAsync<FileItem[]>("/api/projects/" + pkg.ProjectId + "/release-preview-items?releasePackageId=" + pkg.Id);
             if (token != access || number != selectedNumber || IsDisposed) return;
-            var history = await FetchAsync<Attempt[]>("/api/preview-workbench/" + pkg.Id + "/history");
+            var permitted = false;
+            var history = await FetchAsync<Attempt[]>("/api/preview-workbench/" + pkg.Id + "/history", onPermission: value => permitted = value);
             if (token != access || number != selectedNumber || IsDisposed) return;
+            canRetry = permitted && hub.CanRetry;
             remoteFiles = files; attempts = history; fileOwner = number; detailState = pkg.PreviewState; connected = true;
             nextDetail = DateTime.UtcNow.AddSeconds(pkg.PreviewState == "Running" ? 5 : 60); RenderWorkbench();
         }
-        catch (Exception ex) { Program.Journal.Diagnostic(ex.ToString()); feedback = AgentText.Safe(ex.Message, "中央队列刷新失败，请检查连接后重试。"); }
+        catch (Exception ex)
+        {
+            Program.Journal.Diagnostic(ex.ToString());
+            if (token != access || IsDisposed) return;
+            if (!fetchedFleet)
+            {
+                SetFleet(null);
+                serversLabel.Text = "中央队列暂时无法刷新，正在重试";
+            }
+            if (fetchedFleet && number == selectedNumber)
+            {
+                remoteFiles = Array.Empty<FileItem>(); attempts = Array.Empty<Attempt>(); checkedFiles.Clear();
+                fileOwner = fileStamp = null; canRetry = false; RenderWorkbench();
+            }
+            feedback = lastRefreshError = AgentText.Safe(ex.Message, "中央队列刷新失败，请检查连接后重试。");
+        }
         finally { reading = false; }
     }
     private static string Phase(string value)
     {
-        switch (value) { case "Pending": return "排队中"; case "WaitingForServer": return "等空闲机"; case "Running": return "转换中"; case "Failed": return "待处理"; case "Succeeded": return "已完成"; default: return "准备中"; }
+        switch (value) { case "Pending": return "排队中"; case "WaitingForServer": return "等空闲机"; case "Running": return "转换中"; case "Failed": return "失败"; case "Succeeded": return "已完成"; default: return "准备中"; }
     }
     private void RenderWorkbench()
     {
         if (IsDisposed) return;
         if (access != null && signedServer != Program.Options.ServerUrl?.TrimEnd('/')) { ClearLogin(); return; }
         var groups = snapshot.GroupBy(GroupKey).ToDictionary(g => g.Key, g => g.ToList());
+        var byNumber = headers.GroupBy(item => item.Number).ToDictionary(g => g.Key, g => g.First());
         var nums = headers.OrderBy(p => p.PreviewState == "Running" ? 0 : p.PreviewState == "Failed" ? 1 : p.PreviewState == "Succeeded" ? 3 : 2)
-            .Select(p => p.Number).Concat(groups.OrderBy(g => g.Value.Any(b => b.Status == "处理中") ? 0 : g.Value.Any(b => !b.FinishedUtc.HasValue) ? 1 : 2).Select(g => g.Key)).Distinct().ToList();
-        if (selectedNumber == null || !nums.Contains(selectedNumber)) { selectedNumber = nums.FirstOrDefault(); nextRead = DateTime.MinValue; checkedFiles.Clear(); fileOwner = null; fileStamp = null; }
+            .Select(p => p.Number).Concat(groups.OrderBy(g => g.Value.Any(b => b.Status == "处理中") ? 0 : g.Value.Any(b => !b.FinishedUtc.HasValue) ? 1 : 2).Select(g => g.Key)).Distinct()
+            .Where(n => IncludesPackage(n, byNumber.TryGetValue(n, out var header) ? header : null, groups.TryGetValue(n, out var group) ? group[0] : null)).ToList();
+        if (selectedNumber == null ? nums.Count != 0 : !nums.Contains(selectedNumber)) { selectedNumber = nums.FirstOrDefault(); nextRead = DateTime.MinValue; checkedFiles.Clear(); fileOwner = null; fileStamp = null; attempts = Array.Empty<Attempt>(); remoteFiles = Array.Empty<FileItem>(); }
         var labels = nums.Select(number =>
         {
-            var header = headers.FirstOrDefault(item => item.Number == number);
+            byNumber.TryGetValue(number, out var header);
             if (header == null) return groups[number][0].Status;
             if (fileOwner == number) return remoteFiles.Count(file => file.Succeeded) + "/" + remoteFiles.Length + " 已交付";
             return Phase(header.PreviewState) + " " + header.DrawingCount;
@@ -265,24 +319,28 @@ internal sealed partial class AgentMainForm
             var files = central ? remoteFiles : local.Values.Select(x => new FileItem { DocumentId = x.File.DocumentId, FileName = x.File.FileName, Error = x.File.Message }).ToArray();
             var h = headers.FirstOrDefault(p => p.Number == selectedNumber);
             packageTitle.Text = (selectedNumber ?? "暂无发布包") + (central ? "　" + files.Count(f => f.Succeeded) + "/" + files.Length + " 已交付" : "　仅本机记录");
-            var rows = files.Select(f =>
+            DescribeActivity(h, batches.FirstOrDefault(), files, central ? attempts.FirstOrDefault() : null);
+            var perDocument = attempts.SelectMany(entry => entry.Documents.Select(id => new { id, entry })).GroupBy(x => x.id).ToDictionary(g => g.Key, g => g.First().entry);
+            var rows = files.Where(f => Matches(f.FileName, queryFile)).Select(f =>
             {
                 local.TryGetValue(f.DocumentId, out var l);
-                var a = attempts.FirstOrDefault(x => x.Documents.Contains(f.DocumentId));
+                perDocument.TryGetValue(f.DocumentId, out var a);
                 var live = a?.Progress != null && a.Progress.TryGetValue(f.DocumentId.ToString(), out var step) ? step : null;
                 var localActive = l != null && !l.Batch.FinishedUtc.HasValue;
                 var state = central ? f.Succeeded ? "已交付" : IsStamp(f) ? "标识待处理" : live != null ? (live == "成功" ? "等待回传" : live) : localActive ? l.File.Status : h?.PreviewState == "Running" ? "处理中" : h?.PreviewState == "Failed" || !string.IsNullOrEmpty(f.Error) && h?.PreviewState == "Pending" && f.Error != "尚未生成预览。" ? "失败" : Phase(h?.PreviewState) : l?.File.Status;
                 return new { f.DocumentId, f.FileName, f.Format, State = state, Host = a?.Server ?? (l != null ? Program.Options.Name : "—"), Detail = central ? f.Error : l?.File.Message };
             }).ToArray();
-            var content = wire.Serialize(rows);
+            var retryable = new HashSet<Guid>(central && canRetry && access != null && !retrying
+                ? FailedFiles().Select(f => f.DocumentId) : Enumerable.Empty<Guid>());
+            var content = wire.Serialize(new { rows, retryable });
             if (content != fileStamp)
             {
                 fileStamp = content; var focused = documentsGrid.CurrentRow?.Tag; documentsGrid.Rows.Clear();
                 foreach (var r in rows.OrderBy(x => x.State == "已交付" ? 1 : 0))
                 {
-                    bool eligible = central && (r.State == "失败" || r.State == "标识待处理" || r.State == "待处理");
+                    bool eligible = retryable.Contains(r.DocumentId) && (r.State == "失败" || r.State == "标识待处理" || r.State == "待处理");
                     if (!eligible) checkedFiles.Remove(r.DocumentId);
-                    var row = documentsGrid.Rows[documentsGrid.Rows.Add(checkedFiles.Contains(r.DocumentId), r.FileName, r.Format?.ToUpperInvariant() ?? "—", r.State, r.Host, r.Detail, eligible && canRetry ? (r.State == "标识待处理" ? "重试标识" : "重试") : "")];
+                    var row = documentsGrid.Rows[documentsGrid.Rows.Add(checkedFiles.Contains(r.DocumentId), r.FileName, r.Format?.ToUpperInvariant() ?? "—", r.State, r.Host, r.Detail, eligible ? (r.State == "标识待处理" ? "重试标识" : "重试") : "")];
                     row.Tag = r.DocumentId; row.Cells[0].ReadOnly = !eligible;
                     if (!eligible) { row.Cells[0] = new DataGridViewTextBoxCell { Value = "" }; row.Cells[6] = new DataGridViewTextBoxCell { Value = "—" }; }
                     row.Cells[0].ReadOnly = !eligible; row.Cells[6].ReadOnly = true;
@@ -292,11 +350,18 @@ internal sealed partial class AgentMainForm
             }
         }
         finally { painting = false; }
+        RefreshNotice();
+        SetButtons(); RenderLog();
+        if (access != null && !reading && DateTime.UtcNow >= nextRead) _ = ReadDashboardAsync();
+    }
+
+    private void RefreshNotice()
+    {
+        UpdateCounts();
         var latest = snapshot.FirstOrDefault(b => b.FinishedUtc.HasValue);
         var problem = latest != null && latest.Status != "成功" ? latest.Error ?? latest.Files.FirstOrDefault(f => f.Status == "失败")?.Message : null;
-        notice.Text = Program.Journal.StorageError ?? Program.RuntimeError ?? feedback ?? (startupCheckedUtc > latest?.FinishedUtc ? startupCheckResult : null) ?? problem ?? "";
-        pause.Text = Program.Paused ? "恢复接单" : "暂停接单"; pause.Enabled = !Program.ExitRequested; SetButtons(); RenderLog();
-        if (access != null && !reading && DateTime.UtcNow >= nextRead) _ = ReadDashboardAsync();
+        notice.Text = Program.Journal.StorageError ?? Program.RuntimeError ?? monitorWarning ?? feedback ?? (startupCheckedUtc > latest?.FinishedUtc ? startupCheckResult : null) ?? problem ?? "";
+        pause.Text = Program.Paused ? "恢复接单" : "暂停接单"; pause.Enabled = !Program.ExitRequested;
     }
     private static bool IsStamp(FileItem file) => file.Error?.Contains("标识待") == true;
     private void RenderLog()
@@ -304,13 +369,18 @@ internal sealed partial class AgentMainForm
         Guid? id = documentsGrid.CurrentRow?.Tag as Guid?; var lines = new List<string>();
         var file = remoteFiles.FirstOrDefault(f => f.DocumentId == id);
         if (!string.IsNullOrWhiteSpace(file?.Error)) lines.Add(file.FileName + "　" + file.Error);
-        foreach (var a in attempts.Where(a => !id.HasValue || a.Documents.Contains(id.Value)))
+        var records = attempts.Where(a => !id.HasValue || a.Documents.Contains(id.Value)).ToArray();
+        if (records.Length > 1) lines.Add("最近记录中共派单 " + records.Length + " 次，重派 " + (records.Length - 1) + " 次。");
+        foreach (var a in records)
         {
             var detail = a.Message;
             if (id.HasValue && a.Errors != null) detail = a.Errors.TryGetValue(id.Value.ToString(), out var e) ? e : "该图纸已完成转换并回传 PLM。";
             else if (id.HasValue && a.Progress != null && a.Progress.TryGetValue(id.Value.ToString(), out var live)) detail = live;
             var when = DateTimeOffset.TryParse(a.Started, out var date) ? date.ToLocalTime().ToString("MM-dd HH:mm:ss") : a.Started;
-            lines.Add(when + "　" + a.Server + "　" + detail + "　派单 " + a.Id);
+            var elapsed = id.HasValue && a.DurationMs != null && a.DurationMs.TryGetValue(id.Value.ToString(), out var time) ? "　单件耗时 " + Elapsed(TimeSpan.FromMilliseconds(time)) : "";
+            lines.Add(when + "　" + a.Server + "　" + detail + elapsed);
+            foreach (var step in a.Events ?? Array.Empty<Milestone>())
+                lines.Add("　" + (DateTimeOffset.TryParse(step.At, out var at) ? at.ToLocalTime().ToString("HH:mm:ss") : "") + "　" + step.Stage);
         }
         foreach (var b in snapshot.Where(b => GroupKey(b) == selectedNumber))
         {

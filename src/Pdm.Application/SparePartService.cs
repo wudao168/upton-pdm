@@ -55,7 +55,7 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
             throw new UnauthorizedAccessException("部分选中记录已不可导出，请刷新列表后重新勾选。");
 
         var canCost = !quotation && Has(SparePartPermissions.Cost);
-        var canPrice = !export && canViewPrice && Has(SparePartPermissions.Pricing) && Has(PermissionCodes.RoleSettingsEdit);
+        var canPrice = !export && canViewPrice && canCost && Has(SparePartPermissions.Pricing);
         var canDraw = !quotation && Has(SparePartPermissions.Drawing);
         var categorySettings = await store.CategoriesAsync(company, ct);
         var categoryNames = categorySettings.Categories.ToDictionary(item => item.Id, item => item.Name);
@@ -87,14 +87,15 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
                 !canViewPrice ? "" : part.ManualPrice.HasValue ? "手动定价" : sale.HasValue ? "倍率定价" : "待定价",
                 canCost ? status : "", pricing?.Currency ?? "", canCost ? price?.PurchasedAt : null,
                 canCost ? price?.SynchronizedAt : null, canPrice ? price?.UnitPrice : null,
-                canPrice ? price?.DocumentNumber : null, categoryNames.GetValueOrDefault(part.Category, "未分类"));
+                canPrice ? price?.DocumentNumber : null, categoryNames.GetValueOrDefault(part.Category, "未分类"),
+                !export && Has(SparePartPermissions.Maintain) && CanFillMaterialCode(part));
         }).ToArray();
         pageSize = Math.Clamp(pageSize, 1, 200);
         page = Math.Clamp(page, 1, Math.Max(1, (all.Length + pageSize - 1) / pageSize));
         return new(export ? all : all.Skip((page - 1) * pageSize).Take(pageSize).ToArray(), projects, all.Length,
             canViewPrice ? all.Count(row => row.Price is null) : null, canDraw ? filtered.Count(part => part.Machined && part.Drawings.Count == 0) : 0,
             page, pageSize, canViewPrice, canCost, Has(SparePartPermissions.Maintain), canPrice, canDraw, Has(SparePartPermissions.Download),
-            Has(SparePartPermissions.Export), categorySettings.Categories, Has(SparePartPermissions.ManageCategories) && Has(PermissionCodes.RoleSettingsEdit));
+            Has(SparePartPermissions.Export), categorySettings.Categories, Has(SparePartPermissions.ManageCategories));
     }
 
     private static bool Contains(string? value, string term) => value?.Contains(term, StringComparison.OrdinalIgnoreCase) == true;
@@ -112,7 +113,7 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
         var name = Required(input.Name, 200, "物料名称");
         var unit = Required(input.Unit, 32, "单位");
         var categories = await CategoriesAsync(ct);
-        var part = new SparePart(Guid.NewGuid(), project.Id, Identity("manual", code.Length > 0 ? code : name, Text(input.Specification, 200)),
+        var part = new SparePart(Guid.NewGuid(), project.Id, ManualIdentity(code, name, Text(input.Specification, 200)),
             code, name, Text(input.Specification, 200), Text(input.Brand, 100), unit, Quantity(input.Quantity, unit), categories.RequireActive(input.Category),
             input.Machined, Text(input.Material, 100), Text(input.SurfaceTreatment, 100), Text(input.Note, 500), null, null, null, [],
             QuantityPerSet: ValidatePerSet(input.QuantityPerSet, unit));
@@ -152,10 +153,7 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
             var material = await materials.FindMaterialBySourceBomItemAsync(item.Id, ct);
             var code = Text(material?.U9ItemCode ?? material?.MaterialCode ?? item.DrawingNumber, 160);
             var label = version?.Label ?? "当前BOM";
-            var drawings = new List<SpareDrawing>();
-            foreach (var attachment in item.Files ?? [])
-                drawings.Add(new(attachment.FileName, $"V{attachment.VersionNumber}", null, null, attachment,
-                    Path.GetExtension(attachment.FileName).ToLowerInvariant() is ".pdf" or ".png" or ".jpg" or ".jpeg"));
+            var drawings = Attachments(item);
             foreach (var document in documents.Where(doc => doc.Kind == DocumentKind.Drawing
                 && (doc.Id == item.SourceDocumentId || Codes.Equals(doc.DrawingNumber, item.DrawingNumber))))
             {
@@ -167,13 +165,8 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
                     drawings.Add(new(document.FileName, drawingVersion.Revision.Display, document.Id, drawingVersion.Id, null,
                         drawingVersion.Preview?.Format == DocumentPreviewFormat.Pdf));
             }
-            var identity = Identity("bom", input.Kind.ToString(), code, item.SourceConfiguration ?? "", item.Revision,
-                item.Specification ?? "", item.RelationOptionId?.ToString() ?? "", item.EngineeringKitRevisionId?.ToString() ?? "",
-                string.Join(",", drawings.Select(drawing => drawing.VersionId ?? drawing.BomFile?.Id).Order()));
-            parts.Add(new(Guid.NewGuid(), project.Id, identity, code, item.Name, item.Specification, item.Brand, item.Unit,
-                item.Quantity, explicitCategory ?? (item.IsWearPart ? wearCategory : spareCategory), item.Kind == BomKind.NonStandard,
-                item.Material, item.SurfaceTreatment, item.Remark, item.Kind.ToString(), label, item.SourceConfiguration, drawings,
-                QuantityPerSet: item.Quantity));
+            parts.Add(FromBom(project.Id, input.Kind, item, code, label, drawings,
+                explicitCategory ?? (item.IsWearPart ? wearCategory : spareCategory)));
         }
         var grouped = parts.GroupBy(part => part.Identity, StringComparer.Ordinal)
             .Select(group => group.First() with { Quantity = group.Sum(part => part.Quantity), QuantityPerSet = group.Sum(part => part.QuantityPerSet) }).ToArray();
@@ -189,14 +182,47 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
         return part;
     }
 
+    public static List<SpareDrawing> Attachments(BomItem item)
+    {
+        var drawings = new List<SpareDrawing>();
+        foreach (var attachment in item.Files ?? [])
+            drawings.Add(new(attachment.FileName, $"V{attachment.VersionNumber}", null, null, attachment,
+                Path.GetExtension(attachment.FileName).ToLowerInvariant() is ".pdf" or ".png" or ".jpg" or ".jpeg"));
+        return drawings;
+    }
+
+    public static SparePart FromBom(Guid projectId, BomKind kind, BomItem item, string code, string label,
+        IReadOnlyList<SpareDrawing> drawings, string category)
+    {
+        var identity = Identity("bom", kind.ToString(), code, item.SourceConfiguration ?? "", item.Revision,
+            item.Specification ?? "", item.RelationOptionId?.ToString() ?? "", item.EngineeringKitRevisionId?.ToString() ?? "",
+            string.Join(",", drawings.Select(drawing => drawing.VersionId ?? drawing.BomFile?.Id).Order()));
+        return new SparePart(Guid.NewGuid(), projectId, identity, code, item.Name, item.Specification, item.Brand, item.Unit,
+            item.Quantity, category, item.Kind == BomKind.NonStandard,
+            item.Material, item.SurfaceTreatment, item.Remark, item.Kind.ToString(), label, item.SourceConfiguration, drawings,
+            QuantityPerSet: item.Quantity);
+    }
+
+    private static bool CanFillMaterialCode(SparePart part) =>
+        part.MaterialCode.Length == 0 && part.SourceKind is null && part.ManualPrice is null;
+
+    private static string ManualIdentity(string code, string name, string? specification) =>
+        Identity("manual", code.Length > 0 ? code : name, specification ?? "");
+
     public async Task SaveDetailsAsync(Guid id, SpareDetailsInput input, string actor, UserRole role, CancellationToken ct)
     {
         var part = await FindAsync(id, actor, role, ct);
-        var code = part.MaterialCode.Length == 0 && part.SourceKind is null && part.ManualPrice is null ? Text(input.MaterialCode, 160) : part.MaterialCode;
+        var code = Text(input.MaterialCode, 160);
+        var filling = code.Length > 0 && code != part.MaterialCode;
+        if (filling && !CanFillMaterialCode(part))
+            throw new PdmRuleException(part.MaterialCode.Length == 0 && part.SourceKind is null
+                ? "当前定价状态不允许补充料号，请联系定价人员核对后再保存。"
+                : "仅可为暂无料号的手工备件补充料号，请刷新后核对。");
         var category = input.Category == part.Category ? part.Category : (await CategoriesAsync(ct)).RequireActive(input.Category);
         var quantityPerSet = input.ClearQuantityPerSet ? null : input.QuantityPerSet.HasValue
             ? ValidatePerSet(input.QuantityPerSet, part.Unit) : part.QuantityPerSet;
-        await store.SaveAsync(Company(), part with { RowVersion = input.RowVersion, MaterialCode = code,
+        await store.SaveAsync(Company(), part with { RowVersion = input.RowVersion, MaterialCode = filling ? code : part.MaterialCode,
+            Identity = filling ? ManualIdentity(code, part.Name, part.Specification) : part.Identity,
             Category = category, Quantity = Quantity(input.Quantity, part.Unit), QuantityPerSet = quantityPerSet, Note = Text(input.Note, 500) }, ct);
         await AuditAsync(actor, "spare-parts.details", id, "更新备件资料。", ct);
     }

@@ -70,6 +70,56 @@ public sealed class StockedMaterialApiTests
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         Assert.Contains("回读间隔", await invalid.Content.ReadAsStringAsync());
     }
+    [Fact]
+    public async Task CyclesRequireCompanyPurchaseAccessAndExcludeOtherScopesAndCosts()
+    {
+        using var factory = new PdmApiFactory(); using var client = factory.CreateClient();
+        var repo = factory.Services.GetRequiredService<IPdmRepository>();
+        var company = (await repo.GetOrganizationDirectoryAsync(default)).Organizations.First(x => x.IsActive).Id;
+        const string actor = "stock-cycle-test";
+        await repo.CreateUserAsync(new(Guid.NewGuid(), actor, "统计测试", "unused", UserRole.Engineer, true, CompanyId:company), default);
+        await repo.SetUserCompanyScopeAsync(actor, company, false, [], "admin", default);
+        await ApiTestAuthorization.GrantRoleAsync(repo, "Engineer", PermissionCodes.StockView, PurchaseAnalysisPermissions.View);
+        var config = await factory.Services.GetRequiredService<IMaterialRepository>().GetIntegrationConfigurationAsync(default);
+        var scope = new StockedMaterialScope(company,config.EnterpriseCode,config.OrganizationCode);
+        var store = factory.Services.GetRequiredService<IStockedMaterialStore>();
+        using var serviceScope = factory.Services.CreateScope();
+        var purchases = serviceScope.ServiceProvider.GetRequiredService<IPurchaseAnalysisStore>();
+        var now = DateTimeOffset.UtcNow;
+        var day = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).Date);
+        var items = Enumerable.Range(1,607).Select(i=>new StockedManagementMaterial(Guid.NewGuid(),"010402"+i,"周期测试",null,null,"001","010402","工具",null)).ToArray();
+        Assert.True(await store.SaveAsync(new(scope,0,new(),
+            items.Select(m=>new StandardLibraryMembership(StandardLibraryDefaults.UncategorizedId,m.Id,actor,now)).ToArray(),
+            items.Select(m=>new StockedMaterialSnapshot(m.Id,new(scope.EnterpriseCode,scope.OrganizationCode,m.MaterialCode,15,50,true,"001","个",now), StockQuantity:10)).ToArray(),
+            ManagementMaterials:items),0,default));
+        await purchases.SaveSettingsAsync(company,new(0,[scope.OrganizationCode, "another"]),default);
+        var lines = items.SelectMany(m=>Enumerable.Range(0,24).Select(i=>new PurchaseAnalysisLine(Guid.NewGuid().ToString(),
+            scope.OrganizationCode, i.ToString(),"PO",1,day.AddDays(-30*i),"PO","采购",m.MaterialCode,"材料","","","","","","保密供应商",
+            "","姓名待补充","","","001","个",10,"CNY",99999))).ToArray();
+        await purchases.ReplaceAsync(company,1,new(new(now,now,day.AddYears(-2),day),[..lines,lines[0] with {Organization="another",Quantity=1000}]),default);
+        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        Authenticate(client,actor,"Engineer");
+        const string route = "/api/stocked-materials/?cycle=frequent&page=2&pageSize=50";
+        var response = await client.GetAsync(route);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode,text[..Math.Min(text.Length,300)]);
+        var page = JsonDocument.Parse(text).RootElement;
+        Assert.Equal(607,page.GetProperty("total").GetInt32());
+        Assert.Equal(607,page.GetProperty("cycles").GetProperty("counts").GetProperty("frequent").GetInt32());
+        Assert.Equal(50,page.GetProperty("items").GetArrayLength());
+        var item = page.GetProperty("items")[0].GetProperty("cycle");
+        Assert.Equal(10,item.GetProperty("history")[0].GetProperty("quantity").GetInt32());
+        Assert.DoesNotContain("netAmount",text); Assert.DoesNotContain("保密供应商",text);
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.PutAsJsonAsync($"/api/stocked-materials/{items[0].Id}/plan",new SaveStockedPlan(20,60,now))).StatusCode);
+        var settings = await repo.GetAuthorizationSettingsAsync(default);
+        await repo.SaveAuthorizationSettingsAsync(settings with {Templates = settings.Templates.Select(t => t.RoleCode != "Engineer" ? t :
+            t with { Grants = t.Grants.Where(g => g.Permission != PurchaseAnalysisPermissions.View).ToArray() }).ToArray()},settings.Revision,default);
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(route)).StatusCode);
+        var hidden = await client.GetFromJsonAsync<JsonElement>("/api/stocked-materials/");
+        Assert.True(!hidden.TryGetProperty("cycles",out var metrics) || metrics.ValueKind == JsonValueKind.Null);
+        Assert.DoesNotContain("monthlyEstimate",hidden.GetRawText());
+    }
+
     private static void Authenticate(HttpClient client, string actor, string role)
     {
         var token = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("upton-pdm", "upton-pdm-clients",

@@ -52,10 +52,12 @@ async function save() {
   })
 }
 async function deviceAction(username: string, id: string, approved: boolean) {
+  if (!data.value?.canEditPolicy) return
   if (!window.confirm(approved ? `确认将此电脑绑定给账号“${username}”？每个账号只能绑定一台电脑。` : `确认解除“${username}”的电脑绑定？该电脑上的客户端和插件会话将失效，业务编辑锁保留。`)) return
   await run(async () => { await approveLoginDevice(username, id, approved, props.token); await load(); notice.value = approved ? '电脑已绑定，用户可以重新登录。' : '电脑已解绑，相关登录会话已下线。' })
 }
 async function revoke(username: string, id: string) {
+  if (!data.value?.canEditPolicy) return
   if (!window.confirm(`确认将“${username}”的此登录会话下线？本地文件和业务编辑锁保留。`)) return
   await run(async () => { await revokeLoginSession(username, id, props.token); await load(); notice.value = '该登录会话已下线，自动登录凭证同时失效。' })
 }
@@ -72,18 +74,18 @@ onMounted(() => void run(load))
       <label class="policy"><input v-model="singleSessionEnabled" type="checkbox" role="switch" :disabled="pending || !data.canEditPolicy" /><span><strong>启用同端登录限制</strong><small>每个账号允许桌面客户端、SolidWorks插件、网页端各登录一次；重复登录拒绝新会话。同一浏览器多标签共用登录。</small></span></label>
       <label class="policy"><input v-model="deviceBindingEnabled" type="checkbox" role="switch" :disabled="pending || !data.canEditPolicy" /><span><strong>启用电脑绑定</strong><small>客户端与插件共用一台经管理员批准的电脑；网页端只限制登录会话，不限制电脑。设备凭证用于验证身份，MAC辅助核对。</small></span></label>
       <p class="hint">开启任一限制后，所有旧登录均需重新登录。关闭开关保留绑定资料；异常退出约5分钟后释放登录名额，业务编辑锁不自动解除。</p>
-      <div class="actions"><button type="submit" :disabled="pending || !dirty || !data.canEditPolicy">保存设置</button><span v-if="!data.canEditPolicy">全系统开关仅平台管理员可修改；公司管理员可管理本公司电脑和登录。</span></div>
+      <div class="actions"><button type="submit" :disabled="pending || !dirty || !data.canEditPolicy">保存设置</button><span v-if="!data.canEditPolicy">当前账号没有登录安全管理权限。</span></div>
     </form>
     <div class="actions search"><label>搜索账号或电脑 <SearchField @search="sessionPage = 1"><input v-model="query" type="search" aria-label="搜索账号或电脑" /></SearchField></label><button type="button" :disabled="pending" @click="run(load)">刷新</button></div>
     <h3>电脑绑定与待确认申请</h3>
     <p class="hint">目标电脑登录一次后会出现在此处。更换电脑需先解绑；重装系统或更换Windows用户后可能需要重新确认电脑凭证。</p>
     <div class="table-wrap"><table><thead><tr><th>姓名</th><th>电脑名称 / MAC</th><th>状态</th><th>登记 / 批准时间</th><th>最近使用</th><th>操作</th></tr></thead><tbody>
-      <tr v-for="device in devices" :key="device.username + device.id"><td><PersonName :name="displayUserName(device.username)" /></td><td>{{ device.machine }}<small>{{ device.mac || '未读取到物理网卡地址' }}</small></td><td>{{ device.approved ? '已绑定' : '待确认' }}</td><td>{{ time(device.requestedAt) }}<small>{{ time(device.approvedAt) }}</small></td><td>{{ time(device.lastSeenAt) }}</td><td><button :disabled="pending" @click="deviceAction(device.username, device.id, !device.approved)">{{ device.approved ? '解除绑定' : '确认绑定' }}</button></td></tr>
+      <tr v-for="device in devices" :key="device.username + device.id"><td><PersonName :name="displayUserName(device.username)" /></td><td>{{ device.machine }}<small>{{ device.mac || '未读取到物理网卡地址' }}</small></td><td>{{ device.approved ? '已绑定' : '待确认' }}</td><td>{{ time(device.requestedAt) }}<small>{{ time(device.approvedAt) }}</small></td><td>{{ time(device.lastSeenAt) }}</td><td><button :disabled="!data?.canEditPolicy || pending" @click="deviceAction(device.username, device.id, !device.approved)">{{ device.approved ? '解除绑定' : '确认绑定' }}</button></td></tr>
       <tr v-if="data && !devices.length"><td colspan="6">暂无电脑记录；请先在目标电脑使用新版客户端或插件登录。</td></tr>
     </tbody></table></div>
     <h3>登录会话</h3>
     <div class="table-wrap"><table><thead><tr><th>姓名</th><th>终端</th><th>电脑</th><th>状态</th><th>登录时间</th><th>最近活动</th><th>操作</th></tr></thead><tbody>
-      <tr v-for="session in visibleSessions" :key="session.id"><td><PersonName :name="displayUserName(session.username)" /></td><td>{{ typeName(session.type) }}</td><td>{{ session.machine }}</td><td>{{ status(session) }}</td><td>{{ time(session.createdAt) }}</td><td>{{ time(session.lastSeenAt) }}</td><td><button :disabled="pending || session.revoked" @click="revoke(session.username, session.id)">强制下线</button></td></tr>
+      <tr v-for="session in visibleSessions" :key="session.id"><td><PersonName :name="displayUserName(session.username)" /></td><td>{{ typeName(session.type) }}</td><td>{{ session.machine }}</td><td>{{ status(session) }}</td><td>{{ time(session.createdAt) }}</td><td>{{ time(session.lastSeenAt) }}</td><td><button :disabled="!data?.canEditPolicy || pending || session.revoked" @click="revoke(session.username, session.id)">强制下线</button></td></tr>
       <tr v-if="data && !sessions.length"><td colspan="7">暂无登录会话。</td></tr>
     </tbody></table></div>
     <el-pagination v-model:current-page="sessionPage" class="session-pages" aria-label="登录会话分页" :page-size="sessionPageSize" :total="sessions.length" :pager-count="5" layout="total, prev, pager, next" hide-on-single-page />

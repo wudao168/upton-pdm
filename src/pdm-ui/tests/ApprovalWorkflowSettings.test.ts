@@ -4,6 +4,49 @@ import ApprovalWorkflowSettings from '../src/components/ApprovalWorkflowSettings
 import type { OrganizationDirectory, PdmSystemSettings } from '../src/types'
 
 describe('ApprovalWorkflowSettings', () => {
+  it('仅电气主管可选同岗审核，保存后不泄漏到其他流程或残留于更换来源的节点', async () => {
+    const onSave = vi.fn().mockImplementation(async settings => settings)
+    const wrapper = mount(ApprovalWorkflowSettings, { props: { settings: {} as PdmSystemSettings, pending: false, onSave } })
+    const flow = wrapper.get('[aria-label="电气发布审批"]')
+    expect(wrapper.get('[aria-label="标准件BOM审批"]').text()).not.toContain('互审岗位')
+    const checkbox = flow.get('details.workflow-role-choices input[value="Engineer"]')
+    await checkbox.setValue(true)
+    expect(flow.text()).toContain('工程师中任一人审核')
+    expect(flow.find('[aria-label="电气发布审批紧急代批角色"]').exists()).toBe(false)
+    await flow.get('.workflow-card-title button').trigger('click')
+    await flushPromises()
+    const first = onSave.mock.calls[0]![0] as PdmSystemSettings
+    expect(first.approvalWorkflows?.electrical.steps[1]?.selfReviewRoleCodes).toEqual(['Engineer'])
+    await flow.get('select[aria-label="审批人来源"]').setValue('ParentUnitManager')
+    expect(flow.text()).not.toContain('互审岗位')
+    expect(flow.find('[aria-label="电气发布审批紧急代批角色"]').exists()).toBe(true)
+    await flow.get('.workflow-card-title button').trigger('click')
+    await flushPromises()
+    expect(onSave.mock.calls[1]![0].approvalWorkflows.electrical.steps[1].selfReviewRoleCodes).toBeUndefined()
+    wrapper.unmount()
+  })
+  it('仅费用审批可选项目执行事业部主负责人，保存后清除指定人员和部门', async () => {
+    const onSave = vi.fn().mockImplementation(async settings => settings)
+    const wrapper = mount(ApprovalWorkflowSettings, { props: { settings: {} as PdmSystemSettings, pending: false, onSave } })
+    const expense = wrapper.get('[aria-label="费用审批"]')
+    expect(wrapper.get('[aria-label="标准件BOM审批"]').find('option[value="ProjectExecutionUnitManager"]').exists()).toBe(false)
+    for (const select of expense.findAll('select[aria-label="审批人来源"]')) {
+      expect(select.get('option[value="ProjectExecutionUnitManager"]').text()).toBe('项目执行事业部主负责人')
+      await select.setValue('ProjectExecutionUnitManager')
+    }
+    await expense.get('.workflow-card-title button').trigger('click')
+    await flushPromises()
+    const saved = onSave.mock.calls[0]![0] as PdmSystemSettings
+    const steps = saved.approvalWorkflows!.expense!.steps.slice(1)
+    expect(steps.length).toBeGreaterThan(0)
+    for (const step of steps) {
+      expect(step.assigneeSource).toBe('ProjectExecutionUnitManager')
+      expect(step.fixedUnitId).toBeUndefined()
+      expect(step.fixedAssignee).toBeUndefined()
+    }
+    expect(expense.get('.flow-canvas').text()).toContain('项目执行事业部主负责人')
+    wrapper.unmount()
+  })
   it('edits the active canvas node and round-trips routing, signature, note and copy settings', async () => {
     const onSave = vi.fn().mockImplementation(async settings => settings)
     const wrapper = mount(ApprovalWorkflowSettings, { props: { settings: {} as PdmSystemSettings, pending: false, onSave } })

@@ -21,6 +21,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\Pdm.SolidWorks.Addin\DrawingTool\DrawingToolProtocol.cs" Link="DrawingToolProtocol.cs" />
+    <Compile Include="..\..\src\Pdm.SolidWorks.Addin\DrawingTool\DrawingAnnotationRules*.cs" Link="%(Filename)%(Extension)" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\EditDraftJournal.cs" Link="EditDraftJournal.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\ManagedCadPaths.cs" Link="ManagedCadPaths.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\CheckInUploadHashes.cs" Link="CheckInUploadHashes.cs" />

@@ -5,24 +5,43 @@ import { requestJson } from '../api'
 import { createClientUuid } from '../clientId'
 import { matchingReferences, type ReferenceSuggestion } from '../designTools/referenceSuggestions'
 import { showCalculatorPrintReport } from '../designTools/calculatorPrint'
+import { analyzeMachine, freshMachine, machineSpecifications, readSavedMachine, type MachineOptions } from '../designTools/machineCapability'
 import type { ProjectSummary } from '../types'
 import { analyze, fields, fmt, fresh, keys, maxSamples, parameter, pasted, timing, readSavedGage, gageProjectSavedEvent, type SavedGage, type GageSummary as Summary, type Study } from '../gageStudy'
 import CalculatorPrintFrame from './CalculatorPrintFrame.vue'
 import GageCharts from './GageCharts.vue'
 import GageHistory from './GageHistory.vue'
+import GageStudyDate from './GageStudyDate.vue'
 import './gageStudy.css'
 
-const props=defineProps<{scope?:string;token:string;author:string;companyName?:string;projects?:readonly ProjectSummary[];active:boolean;projectReport?:{study:Study;summary:Summary}}>()
-const api='/api/design-tools/gage'
+const props=defineProps<{scope?:string;token:string;author:string;companyName?:string;projects?:readonly ProjectSummary[];active:boolean;machine?:boolean;projectReport?:{study:Study;summary:Summary}}>()
+const reportType = props.machine ? 'machine' : 'gage'
+const api = '/api/design-tools/' + reportType
+const reportPrefix = props.machine ? 'CM' : 'CG'
+const studyName = props.machine ? '机器能力分析' : '量具分析'
+const reportTitle = props.machine ? 'Cm / Cmk 机器能力分析报告' : 'Cg / Cgk 量具能力分析报告'
+const createStudy = () => (props.machine ? freshMachine : fresh)(props.author, props.companyName)
 
-const data=ref<Study>(props.projectReport?.study??fresh(props.author,props.companyName)),saved=ref<Summary|undefined>(props.projectReport?.summary),tab=ref(props.projectReport?'report':'input'),message=ref(''),busy=ref(false),ready=ref(false)
+const data=ref<Study & {machine?:MachineOptions}>(props.projectReport?.study??createStudy()),saved=ref<Summary|undefined>(props.projectReport?.summary),tab=ref(props.projectReport?'report':'input'),message=ref(''),busy=ref(false),ready=ref(false)
 const printing=ref(false),dirty=ref(false)
 const printRoot=ref<HTMLElement>()
-const analysis=computed(()=>analyze(data.value)),a=computed(()=>analysis.value.result),time=computed(()=>timing(data.value))
-const indices=computed(()=>[
-  {name:'Cg',value:a.value?.cg,pass:a.value?.passG,minimum:data.value.cgMin},
-  {name:'Cgk',value:a.value?.cgk,pass:a.value?.passK,minimum:data.value.cgkMin},
-])
+const analysis=computed(()=>props.machine?analyzeMachine(data.value):analyze(data.value)),a=computed(()=>analysis.value.result),time=computed(()=>timing(data.value))
+const indices = computed(() => {
+  const result = a.value
+  const machine = data.value.machine
+  if (props.machine && machine) {
+    const capability = result && 'cmk' in result ? result : undefined
+    return [
+      { name: 'Cm', value: capability?.cm, pass: capability?.passCm, minimum: machine.cmMin, unavailable: machine.specification !== 'both' },
+      { name: 'Cmk', value: capability?.cmk, pass: capability?.passCmk, minimum: machine.cmkMin, unavailable: false },
+    ]
+  }
+  const gage = result && 'cgk' in result ? result : undefined
+  return [
+    { name: 'Cg', value: gage?.cg, pass: gage?.passG, minimum: data.value.cgMin, unavailable: false },
+    { name: 'Cgk', value: gage?.cgk, pass: gage?.passK, minimum: data.value.cgkMin, unavailable: false },
+  ]
+})
 const filled=computed(()=>data.value.values.filter(v=>v.trim()).length)
 const params=computed(()=>data.value.params.filter(p=>Object.values(p).some(s=>s.trim())))
 const rows=computed(()=>Math.ceil(data.value.values.length/5))
@@ -31,9 +50,9 @@ watch(()=>[props.companyName,props.author] as const,([company,author])=>{
 })
 const selected=computed(()=>data.value.projectId)
 const detailKeys=keys.filter(key=>key!=='project')
-const reportNo=computed(()=>saved.value?'CG-'+saved.value.id.toUpperCase():'未保存')
+const reportNo=computed(()=>saved.value?reportPrefix+'-'+saved.value.id.toUpperCase():'未保存')
 const controls=[['percent','公差占比 (%)'],['sigma','研究变差 (σ)'],['cgMin','Cg 下限'],['cgkMin','Cgk 下限']] as const
-const templateKey=()=>props.scope?'pdm.gage.params.v1.'+props.scope:''
+const templateKey=()=>props.scope?'pdm.'+reportType+'.params.v1.'+props.scope:''
 const templateLabel=ref(''),templateOpen=ref(false)
 type ParameterSet=ReturnType<typeof parameter>[]
 const presets=ref<Record<string,ParameterSet>>({})
@@ -53,7 +72,7 @@ function loadPreset(name:string){
 }
 watch(()=>props.scope,refreshPresets,{immediate:true})
 const paramKeys=['name','value','unit','note'] as const
-const error=computed(()=>analysis.value.error||
+const error=computed(()=>!data.value.date?'请选择测试日期。':analysis.value.error||
   (params.value.some(p=>!p.name.trim()||!p.value.trim())?'请补全测试参数名称和参数值。':''))
 const info=computed(()=>[
   ...keys.map(k=>[fields[k],data.value[k]]),
@@ -65,7 +84,10 @@ const info=computed(()=>[
     ['单次节拍',data.value.seconds?data.value.seconds+' 秒':''],['预计工时',time.value.expected],
     ['实际用时',time.value.actual],['工时差',time.value.delta],['平均节拍',time.value.average]
   ]:[]),
-  ...(data.value.limits?[['规格下限',data.value.lower],['规格上限',data.value.upper]]:[])
+  ...(props.machine && data.value.machine ? [
+    ...(data.value.machine.specification !== 'upper' ? [['规格下限', data.value.lower]] : []),
+    ...(data.value.machine.specification !== 'lower' ? [['规格上限', data.value.upper]] : []),
+  ] : data.value.limits ? [['规格下限',data.value.lower],['规格上限',data.value.upper]] : [])
 ])
 async function perform(fn:()=>Promise<void>){
   if(busy.value)return
@@ -77,11 +99,13 @@ watch(()=>props.token,async token=>{
   if(props.projectReport){ready.value=true;return}
   ready.value=false
   try{await requestJson(api,{cache:'no-store'},token); if(token===props.token)ready.value=true}
-  catch{message.value='无法加载量具分析，请检查网络及使用权限。'}
+  catch{message.value='无法加载'+studyName+'，请检查网络及使用权限。'}
 },{immediate:true})
-function changed(){
+function changed(preserveLegacyFields=false){
   if(saved.value){
-    for(const field of ['item','unit','start','end','seconds'] as const)delete data.value[field]
+    if(!props.machine&&!preserveLegacyFields){
+      for(const field of ['item','unit','start','end','seconds'] as const)delete data.value[field]
+    }
     data.value.id=createClientUuid()
     saved.value=undefined
     data.value.company=props.companyName||''
@@ -89,7 +113,7 @@ function changed(){
   }
   dirty.value=true;message.value=''
 }
-function inputChanged(){changed();data.value.decision='';data.value.note=''}
+function inputChanged(preserveLegacyFields=false){changed(preserveLegacyFields);data.value.decision='';data.value.note=''}
 function suggestProjects(query: string, accept: (items: ReferenceSuggestion[]) => void) {
   const keyword = selected.value && query === data.value.project ? '' : query
   accept(matchingReferences(props.projects, keyword, 'code'))
@@ -161,7 +185,7 @@ function enter(e:Event,next:number){
 }
 function reset(confirmMessage = '当前修改尚未保存，确定新建分析？'){
   if(dirty.value&&!window.confirm(confirmMessage))return
-  data.value=fresh(props.author,props.companyName);saved.value=undefined;dirty.value=false;message.value='';tab.value='input'
+  data.value=createStudy();saved.value=undefined;dirty.value=false;message.value='';tab.value='input'
   pasteBox.value=false;buffer.value=''
 }
 function save(){
@@ -169,7 +193,7 @@ function save(){
   const snapshot=JSON.stringify(data.value)
   void perform(async()=>{
     const summary=await requestJson<Summary>(api+'/records?id='+data.value.id,{method:'POST',headers:{'Content-Type':'application/json'},body:snapshot},props.token)
-    if(summary.projectId)window.dispatchEvent(new CustomEvent(gageProjectSavedEvent,{detail:summary.projectId}))
+    if(!props.machine&&summary.projectId)window.dispatchEvent(new CustomEvent(gageProjectSavedEvent,{detail:summary.projectId}))
     if(JSON.stringify(data.value)===snapshot){saved.value=summary;dirty.value=false}
   })
 }
@@ -178,7 +202,7 @@ function openRecord(id:string){
   void perform(async()=>{
     const record=await requestJson<SavedGage>(api+'/records/'+id,{cache:'no-store'},props.token)
     if(record.summary.id!==id)throw Error()
-    const parsed=readSavedGage(record)
+    const parsed=props.machine?readSavedMachine(record):readSavedGage(record)
     data.value=parsed;saved.value=record.summary;dirty.value=false;tab.value='report'
   })
 }
@@ -191,37 +215,37 @@ function print(){
     try{
       await nextTick()
       if(!props.active||token!==props.token||!printRoot.value)return
-      const task=showCalculatorPrintReport(printRoot.value,'gage',token,{
+      const task=showCalculatorPrintReport(printRoot.value,reportType,token,{
         project,product,detail:item?.trim()||device,date,
       })
       printing.value=false
       await task
     }catch{
-      message.value='无法打开量具能力分析报告的打印预览，请重试。'
+      message.value='无法打开'+studyName+'报告的打印预览，请重试。'
     }finally{printing.value=false}
   })
 }
 </script>
 <template>
-<div v-if="!ready" class="design-tools__status">{{message||'正在加载量具分析…'}}</div>
+<div v-if="!ready" class="design-tools__status">{{message||'正在加载'+studyName+'…'}}</div>
 <div v-else class="gs-root">
-  <el-tabs v-if="!projectReport" v-model="tab" class="gs-tabs" aria-label="量具分析页签" :inert="busy">
+  <el-tabs v-if="!projectReport" v-model="tab" class="gs-tabs" :aria-label="studyName+'页签'" :inert="busy">
     <el-tab-pane label="记录查询" name="history"/>
     <el-tab-pane label="数据录入" name="input"/>
     <el-tab-pane label="分析报告" name="report"/>
   </el-tabs>
   <header v-if="!projectReport && tab!=='history'" class="gs-toolbar">
-    <div class="gs-actions" role="group" aria-label="量具分析操作">
-      <span class="date-chip">日期 / Date <time :datetime="data.date">{{ data.date }}</time></span>
+    <div class="gs-actions" role="group" :aria-label="studyName+'操作'">
+      <GageStudyDate v-model="data.date" :disabled="busy" @change="inputChanged(true)"/>
       <button type="button" class="btn-print pdm-secondary-action" :disabled="!!error||busy" @click="print">导出</button>
       <button type="button" class="pdm-danger-action" :disabled="busy" @click="reset('当前修改尚未保存，确定清空分析？')">清空</button>
       <button type="button" data-pdm-primary :disabled="busy||!!error||!!saved" @click="save">{{saved?'已保存':'保存'}}</button>
     </div>
   </header>
   <div v-if="message" role="status" class="gs-msg">{{message}}</div>
-  <GageHistory v-if="tab==='history' && !projectReport" :token="token" :active="active" :inert="busy" @create="reset" @open="openRecord"/>
+  <GageHistory v-if="tab==='history' && !projectReport" :route="api" :record-prefix="reportPrefix" :study-name="studyName" :token="token" :active="active" :inert="busy" @create="reset" @open="openRecord"/>
   <div v-else class="gs-body" :inert="busy&&!printing">
-  <div v-if="tab==='input'" class="gs-stack gs-entry" @input="inputChanged">
+  <div v-if="tab==='input'" class="gs-stack gs-entry" @input="inputChanged()">
     <section class="gs-panel">
       <h3>产品及设备信息</h3>
       <div class="gs-fields">
@@ -244,6 +268,10 @@ function print(){
           </ElAutocomplete>
         </label>
         <label v-for="key in detailKeys" :key="key">{{ fields[key] }}<input v-model="data[key]" :readonly="key==='company'||key==='tester'||!!selected&&['projectName','customer'].includes(key)" maxlength="100"/></label>
+        <template v-if="machine">
+          <label>测量项目<input v-model="data.item" maxlength="100"/></label>
+          <label>测量单位<input v-model="data.unit" maxlength="40"/></label>
+        </template>
       </div>
     </section>
     <div class="gs-layout">
@@ -257,8 +285,18 @@ function print(){
           <tr v-if="!data.params.length"><td colspan="5">暂无自定义参数</td></tr></tbody></table>
         </section>
         <section class="gs-panel">
-          <div class="gs-line"><h3>计算参数</h3><label><input type="checkbox" v-model="data.limits"/> 规格上下限</label><label><input type="checkbox" v-model="data.strict"/> 严格大于</label></div>
-          <div class="gs-fields">
+          <div class="gs-line"><h3>计算参数</h3><label v-if="!machine"><input type="checkbox" v-model="data.limits"/> 规格上下限</label><label><input type="checkbox" v-model="data.strict"/> 严格大于</label></div>
+          <div v-if="machine && data.machine" class="gs-fields">
+            <label>规格方式<el-select v-model="data.machine.specification" aria-label="规格方式" @change="inputChanged()">
+              <el-option v-for="(label,key) in machineSpecifications" :key="key" :value="key" :label="label"/>
+            </el-select></label>
+            <label v-if="data.machine.specification !== 'upper'">规格下限<input v-model="data.lower" inputmode="decimal"/></label>
+            <label v-if="data.machine.specification !== 'lower'">规格上限<input v-model="data.upper" inputmode="decimal"/></label>
+            <label>研究变差 (σ)<input v-model="data.sigma" inputmode="decimal"/></label>
+            <label v-if="data.machine.specification === 'both'">Cm 下限<input v-model="data.machine.cmMin" inputmode="decimal"/></label>
+            <label>Cmk 下限<input v-model="data.machine.cmkMin" inputmode="decimal"/></label>
+          </div>
+          <div v-else class="gs-fields">
             <label>参考值<input v-model="data.reference"/></label>
             <template v-if="data.limits"><label>规格下限<input v-model="data.lower"/></label><label>规格上限<input v-model="data.upper"/></label></template>
             <label v-else>总公差<input v-model="data.tolerance"/></label>
@@ -269,24 +307,25 @@ function print(){
       <div class="gs-stack">
         <div class="gs-metrics">
           <article v-for="metric in indices" :key="metric.name" class="pdm-stat-card" :class="{'is-danger':metric.pass===false}">
-            <span>{{metric.name}}</span><strong :data-gage-pass="metric.pass">{{metric.value?.toFixed(3)??'待计算'}}</strong>
-            <small>{{data.strict?'＞':'≥'}} {{metric.minimum}}</small>
+            <span>{{metric.name}}</span><strong :data-gage-pass="metric.pass">{{metric.unavailable?'不适用':metric.value?.toFixed(3)??'待计算'}}</strong>
+            <small v-if="!metric.unavailable">{{data.strict?'＞':'≥'}} {{metric.minimum}}</small>
           </article>
           <article class="pdm-stat-card" :class="{'is-danger':a && !a.pass}">
             <span>综合判定</span><strong :data-gage-pass="a?.pass">{{a?(a.pass?'合格':'不合格'):'待计算'}}</strong>
-            <small>{{filled}} / {{data.values.length}} 次</small>
+            <small>{{filled}} / {{data.values.length}} {{machine?'件':'次'}}</small>
           </article>
         </div>
         <section class="gs-panel gs-measurements"><div class="gs-line"><h3>测量数据 {{filled}} / {{data.values.length}}</h3>
-          <label>次数 <input type="number" min="10" :max="maxSamples" step="1" :value="data.values.length" @change="countChange"/></label>
+          <label>{{machine?'样本数':'次数'}} <input type="number" min="10" :max="maxSamples" step="1" :value="data.values.length" @change="countChange"/></label>
           <button class="pdm-secondary-action" @click="pasteBox=!pasteBox">粘贴数据</button>
           <button class="pdm-danger-action" @click="data.values.fill('');inputChanged()">清空</button></div>
+          <p v-if="machine">按生产顺序录入，同一台设备连续生产的每件样本填一个测量值。</p>
           <div v-if="pasteBox" class="gs-line"><textarea v-model="buffer" @input.stop @paste.prevent="pasteToBuffer" placeholder="从 Excel 粘贴，按列依次读取"/><button data-pdm-primary @click="fillBuffer">填入</button></div>
           <div class="gs-scroll"><table class="gs-readings"><thead><tr><template v-for="i in 5" :key="i"><th>序号</th><th>测量值</th></template></tr></thead>
           <tbody><tr v-for="r in rows" :key="r"><template v-for="idx in [0,1,2,3,4].map(c=>c*rows+r-1)" :key="idx">
             <td>{{idx<data.values.length?idx+1:''}}</td><td><input v-if="idx<data.values.length" v-model="data.values[idx]" :data-reading="idx" :aria-label="'第'+(idx+1)+'次测量'" @keydown.enter.prevent="enter($event,idx+1)" @paste.prevent="paste($event.clipboardData?.getData('text')||'',idx)"/></td>
           </template></tr></tbody></table></div>
-          <div v-if="a" class="gs-line">均值 {{fmt(a.mean)}}　标准差 {{fmt(a.sd)}}　偏倚 {{fmt(a.bias)}}</div>
+          <div v-if="a" class="gs-line">均值 {{fmt(a.mean)}}　标准差 {{fmt(a.sd)}}<template v-if="'bias' in a">　偏倚 {{fmt(a.bias)}}</template></div>
           <p v-if="error" role="alert">{{error}}</p><p v-else>{{a?.conclusion}}</p>
         </section>
       </div>
@@ -295,27 +334,28 @@ function print(){
   <div v-if="tab==='report'&&!a" class="gs-panel">{{error}}</div>
   <Teleport v-if="(tab==='report'||printing)&&a" to="body" :disabled="!printing">
     <div ref="printRoot" :class="{'cycle-time-print print-root':printing}" class="gs-report">
-    <CalculatorPrintFrame :printing="printing" :company="data.company||companyName" title="Cg / Cgk 量具能力分析报告" :meta="[data.project,data.product,data.item||data.device]" :document-number="reportNo"><article class="ct-paper">
+    <CalculatorPrintFrame :printing="printing" :company="data.company||companyName" :title="reportTitle" :meta="[data.project,data.product,data.item||data.device]" :document-number="reportNo"><article class="ct-paper">
       <section class="gs-panel"><h3>项目信息</h3>
         <div class="gs-info"><div v-for="[label,value] in info" :key="label">{{label}}　<b>{{value||'—'}}</b></div></div>
         <div v-if="params.length" class="gs-info"><div v-for="(p,i) in params" :key="i">{{p.name}}　{{p.value}} {{p.unit}} {{p.note}}</div></div>
       </section>
       <div class="gs-layout gs-results">
-        <GageCharts :a="a" :unit="data.unit||'读数'"/>
+        <GageCharts :a="a" :reference="'x' in a?a.x:undefined" :lower="'x' in a?a.x-a.width/2:a.lower"
+          :upper="'x' in a?a.x+a.width/2:a.upper" :unit="data.unit||'读数'"/>
         <div class="gs-stack">
           <div class="gs-index-pair">
             <section v-for="metric in indices" :key="metric.name" class="pdm-stat-card gs-index" :class="{'is-danger':metric.pass===false}">
-              <span>{{metric.name}}</span><strong :data-gage-pass="metric.pass">{{metric.value?.toFixed(3)}}</strong>
-              <div><strong :data-gage-pass="metric.pass">{{metric.pass?'合格':'不合格'}}</strong>　{{a.sign}} {{metric.minimum}}</div>
+              <span>{{metric.name}}</span><strong :data-gage-pass="metric.pass">{{metric.unavailable?'不适用':metric.value?.toFixed(3)}}</strong>
+              <div v-if="!metric.unavailable"><strong :data-gage-pass="metric.pass">{{metric.pass?'合格':'不合格'}}</strong>　{{a.sign}} {{metric.minimum}}</div>
             </section>
           </div>
           <section class="gs-panel"><h3>统计结果</h3><table><tbody><tr v-for="r in a.stats.length/2" :key="r"><template v-for="i in [r*2-2,r*2-1]" :key="i"><th>{{a.stats[i][0]}}</th><td>{{a.stats[i][1]}}</td></template></tr></tbody></table></section>
           <section class="gs-panel gs-conclusion"><div><b>分析结论　</b>{{a.conclusion}}</div>
-            <div v-if="!printing&&!projectReport" class="gs-line"><b>结果确认</b><label v-for="v in ['同意','不同意','']" :key="v"><input v-model="data.decision" type="radio" :value="v" @change="changed"/>{{v||'待确认'}}</label><input v-model="data.note" placeholder="确认意见" maxlength="500" @input="changed"/></div>
+            <div v-if="!printing&&!projectReport" class="gs-line"><b>结果确认</b><label v-for="v in ['同意','不同意','']" :key="v"><input v-model="data.decision" type="radio" :value="v" @change="changed()"/>{{v||'待确认'}}</label><input v-model="data.note" placeholder="确认意见" maxlength="500" @input="changed()"/></div>
             <div>确认结果　{{data.decision||'待确认'}}　{{data.note}}　确认人　{{data.decision&&saved?saved.author:'________'}}　{{data.decision&&saved?saved.saved.slice(0,10):''}}</div>
             <p v-if="error">{{error}}</p>
           </section>
-          <section class="gs-panel"><h3>计算过程</h3><p>偏倚 = 均值 − 参考值　Sg 为样本标准差</p><p v-for="f in a.formulas" :key="f">{{f}}</p></section>
+          <section class="gs-panel"><h3>计算过程</h3><p>{{machine?'m 为研究变差倍数，s 为样本标准差。':'偏倚 = 均值 − 参考值　Sg 为样本标准差'}}</p><p v-for="f in a.formulas" :key="f">{{f}}</p></section>
         </div>
       </div>
       <section v-if="printing||projectReport" class="gs-original"><h3>原始测量数据 · <span class="ct-paper-document-number">{{ reportNo }}</span></h3><table><thead><tr><template v-for="i in 5" :key="i"><th>序号</th><th>测量值</th></template></tr></thead><tbody>

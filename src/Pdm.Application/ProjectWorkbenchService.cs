@@ -25,7 +25,6 @@ public sealed record ProjectWorkbench(IReadOnlyList<WorkbenchView> Views, string
     IReadOnlyList<WorkbenchProject> Projects, IReadOnlyList<ProjectWorkbenchRisk> Risks, IReadOnlyList<string>? Scopes = null);
 public sealed record ProjectWorkbenchRisk(Guid Id, Guid ProjectId, string Title, string Impact, string Owner, DateOnly DueDate,
     string Severity, string CreatedBy, DateTimeOffset CreatedAt, bool Closed = false, string? ClosedBy = null, DateTimeOffset? ClosedAt = null, bool CanClose = false);
-public sealed record RegisterWorkbenchRisk(string Title, string Impact, string Owner, DateOnly DueDate, string Severity);
 public interface IProjectWorkbenchRiskRepository
 {
     Task<IReadOnlyList<ProjectWorkbenchRisk>> ListAsync(IReadOnlyList<Guid> projectIds, CancellationToken ct);
@@ -43,26 +42,17 @@ public static class WorkbenchScope
     public static bool Engineer(Project project, string actor) => Same(project.DesignLead, actor) || project.DesignLeads.Concat(project.Designers).Any(user => Same(user, actor));
     public static HashSet<Guid> ManagedUnits(OrganizationDirectory directory, string actor)
     {
-        var ids = directory.Managers.Where(item => Same(item.PrimaryManager, actor) || item.CollaborativeManagers.Any(user => Same(user, actor))).Select(item => item.UnitId).ToHashSet();
+        var units = directory.Units.Where(unit => unit.IsActive && (TenantContext.CompanyId == null || unit.OrganizationId == TenantContext.CompanyId)).ToArray();
+        var active = units.Select(unit => unit.Id).ToHashSet();
+        var ids = directory.Managers.Where(item => active.Contains(item.UnitId)
+            && (Same(item.PrimaryManager, actor) || item.CollaborativeManagers.Any(user => Same(user, actor)))).Select(item => item.UnitId).ToHashSet();
         bool changed;
-        do { changed = false; foreach (var unit in directory.Units) if (unit.ParentUnitId is Guid parent && ids.Contains(parent)) changed |= ids.Add(unit.Id); } while (changed);
+        do { changed = false; foreach (var unit in units) if (unit.ParentUnitId is Guid parent && ids.Contains(parent)) changed |= ids.Add(unit.Id); } while (changed);
         return ids;
     }
-    public static IReadOnlyList<WorkbenchView> Available(IReadOnlyList<string> roles, bool administrator, bool managesUnits, bool managesProjects, bool assignedTasks)
-    {
-        bool Has(params string[] codes) => roles.Any(role => codes.Contains(role, StringComparer.OrdinalIgnoreCase));
-        return Views.Where(view => administrator || view.Key switch
-        {
-            "division" => managesUnits || Has("BusinessUnitManager"),
-            "manager" => managesProjects || Has("ProjectManager"),
-            "engineer" => assignedTasks || Has("Engineer", "HardwareEngineer", "ElectricalEngineer", "CommissioningEngineer", "MechanicalManager", "TechnicalAssistant", "PresalesEngineer"),
-            "procurement" => Has("SupplyChain", "ProcurementManager", "ProcurementSpecialist"),
-            "production" => Has("ProductionManager", "ProductionAssistant", "ProductionViewer", "MachiningSupervisor", "AssemblySupervisor", "AssemblyFitter", "AssemblyElectrician", "ElectricalSupervisor"),
-            "sales" => Has("SalesManager", "SalesAssistant"),
-            "quality" => Has("QualityManager", "QualityInspector"),
-            _ => false
-        }).ToArray();
-    }
+    public static WorkbenchView[] Available(IReadOnlyCollection<string> permissions)
+        => Views.Where(view => permissions.Contains("workbench.all") || permissions.Contains("workbench.view." + view.Key)).ToArray();
+
     public static bool Matches(string view, Project root, IReadOnlyList<Project> family, string actor, bool administrator,
         IReadOnlySet<Guid> managedUnits, IReadOnlyDictionary<Guid, ProjectPlan> plans, ProjectContactInformation? contacts)
     {
@@ -80,7 +70,7 @@ public static class WorkbenchScope
 }
 
 public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectPlanningRepository planning,
-    IProjectContactInformationRepository contacts, ProjectBudgetService budgets, U9ProcurementService procurement,
+    ProjectBudgetService budgets, U9ProcurementService procurement,
     IValidationPlanRepository quality, IQualityInspectionRepository inspections, IProjectWorkbenchRiskRepository risks, TimeProvider clock, IProjectOplRepository? opl = null)
 {
     internal const string OplCountUnavailable = "开口问题数量暂时无法读取";
@@ -103,9 +93,10 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
         WorkbenchView[] Views, OrganizationDirectory Directory, bool CanViewAll);
 
     internal async Task<ReadAccess> ReadAccessAsync(string actor, UserRole role, CancellationToken ct,
-        Guid? projectId = null, OrganizationDirectory? directory = null, bool headersOnly = false)
+        Guid? projectId = null, OrganizationDirectory? directory = null, IReadOnlyList<Project>? scopedHeaders = null)
     {
-        var resources = headersOnly ? await repository.ListProjectHeadersAsync(ct) : await repository.ListProjectsForUserAsync(actor, role, ct);
+        var headersOnly = scopedHeaders is not null;
+        var resources = scopedHeaders ?? await repository.ListProjectsForUserAsync(actor, role, ct);
         var projects = resources.Where(project => project.IsActive && (headersOnly || project.CanReadContent)).ToArray();
         if (projectId is Guid requestedId)
         {
@@ -120,12 +111,13 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
             projects = projects.Select(project => AuthorizationPolicy.ApplyCapabilities(authorization[project.Id])).ToArray();
         var viewPermissions = await repository.GetUserPermissionsAsync(actor, role, ct);
         var administrator = viewPermissions.Contains(AllViewsPermission);
-        var views = WorkbenchScope.Views.Where(v => administrator || viewPermissions.Contains(ViewPermission(v.Key))).ToArray();
+        var views = WorkbenchScope.Available(viewPermissions);
         return new(projects, authorization, views, directory, administrator);
     }
 
     internal async Task<ProjectWorkbench> BuildAsync(ReadAccess access, string? requestedView, string actor, UserRole role, CancellationToken ct,
-        string? scope = null, bool summaryOnly = false, Guid? projectId = null, bool calendarOnly = false)
+        string? scope = null, bool summaryOnly = false, Guid? projectId = null, bool calendarOnly = false,
+        bool reporting = false)
     {
         var views = access.Views;
         var explicitView = !string.IsNullOrWhiteSpace(requestedView);
@@ -152,7 +144,9 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
             .Where(plan => plan.ApprovalStatus == ProjectPlanApprovalStatus.Approved).SelectMany(plan => plan.Tasks)
             .Where(task => task.SourceTaskId.HasValue).Select(task => task.SourceTaskId!.Value).ToHashSet() : [];
         var result = new List<WorkbenchProject>();
-        var allowsAllViewOverride = roleOnly || scope == "division";
+        // A company filter must not bypass the user's authorized workbench views.
+        // A report already passed its own live organization and project checks.
+        var checkViews = !reporting && !calendarOnly && !roleOnly && views.Length > 0;
         var projectsById = projects.ToDictionary(project => project.Id);
         foreach (var group in projects.GroupBy(project => (project.RootProjectId ?? project.ParentProjectId) is Guid rootId
             && projectsById.ContainsKey(rootId) ? rootId : project.Id))
@@ -160,6 +154,10 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
             var root = projectsById[group.Key];
             var family = group.ToArray();
             var commercial = access.Grants[root.Id].Resource.Contacts;
+            var eligibleViews = checkViews
+                ? views.Where(view => (!explicitView || view.Key == selected)
+                    && WorkbenchScope.Matches(view.Key, root, family, actor, false, managedUnits, plans, commercial))
+                    .Select(view => ViewPermission(view.Key)).ToArray() : [];
             var included = scope switch
             {
                 "company" => true, // projects already passed repository and content-read authorization.
@@ -173,11 +171,16 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
             };
             foreach (var project in family)
             {
-                if (!included && !(allowsAllViewOverride && CanViewAll(project))) continue;
+                var unrestricted = CanViewAll(project);
+                if (!included && !(roleOnly && unrestricted)) continue;
+                // The ordinary project list may still show readable rows without a view grant.
+                // Never attach the selected view's details to those rows.
+                if (checkViews && !unrestricted && eligibleViews.Length == 0) continue;
                 plans.TryGetValue(project.Id, out var plan);
                 var effective = plan?.ChangeDraftSource ?? plan;
                 var needsDeliveryDetails = !calendarOnly || NeedsCalendarDeliveryDetails(effective, propagatedTasks);
-                var canReadViewDetails = !summaryOnly && CanUseView(project);
+                var canReadViewDetails = !summaryOnly && CanUseView(project)
+                    && (!checkViews || unrestricted || eligibleViews.Contains(viewPermission));
                 var warnings = new List<string>();
                 WorkbenchBudget? budget = null;
                 WorkbenchProcurement? purchasing = null;
@@ -186,7 +189,7 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
                 {
                     try
                     {
-                        var value = await budgets.GetAsync(project.Id, actor, role, ct);
+                        var value = await budgets.ReadWorkbenchBudgetAsync(access.Grants[project.Id], ct);
                         budget = new(value.BudgetAmount, value.ActualAmount, value.Orders.Count > 0 && value.Orders.All(order => order.Amount.HasValue) ? value.Orders.Sum(order => order.Amount!.Value) : null, value.EstimatedAmount, value.EstimatedAmount - value.BudgetAmount);
                     }
                     catch (UnauthorizedAccessException) { warnings.Add("预算无查看权限"); }
@@ -214,8 +217,7 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException) { warnings.Add("验收情况暂时无法读取"); }
                 }
-                var canRegister = project.EffectiveProjectPermissions.Contains("project.risk.manage");
-                result.Add(new(project, calendarOnly && effective is not null && plan is not null ? effective with { RowVersion = plan.RowVersion } : effective, plan?.ApprovalStatus.ToString() ?? "Missing", budget, purchasing, acceptance, warnings, canRegister,
+                result.Add(new(project, calendarOnly && effective is not null && plan is not null ? effective with { RowVersion = plan.RowVersion } : effective, plan?.ApprovalStatus.ToString() ?? "Missing", budget, purchasing, acceptance, warnings, false,
                     effective?.ApprovalStatus == ProjectPlanApprovalStatus.Approved && effective.Tasks.Count > 0 ? ProjectPlanningService.CompletionPercent(effective.Tasks, effective.Stages) : null,
                     project.EffectiveProjectPermissions.Contains("project.record.manage")));
             }
@@ -236,16 +238,8 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
             }
         }
         var visibleRisks = await risks.ListAsync(result.Select(item => item.Project.Id).ToArray(), ct);
-        return new(views, selected, clock.GetUtcNow(), result, visibleRisks.Select(risk =>
-        {
-            var project = projects.First(item => item.Id == risk.ProjectId);
-            return AuthorizeRisk(risk, project, actor);
-        }).ToArray(), scopes);
+        return new(views, selected, clock.GetUtcNow(), result, visibleRisks, scopes);
     }
-
-    internal static ProjectWorkbenchRisk AuthorizeRisk(ProjectWorkbenchRisk risk, Project project, string actor)
-        => risk with { CanClose = WorkbenchScope.Same(risk.Owner, actor) || WorkbenchScope.Same(risk.CreatedBy, actor)
-            || project.EffectiveProjectPermissions.Contains("project.risk.close-others") };
 
     public async Task<IReadOnlyList<ProjectRiskOverviewProject>> GetRiskOverviewAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
@@ -355,47 +349,4 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
 
     private static bool IsFailedResult(string? value) => new[] { "NG", "不合格", "不通过", "未通过", "Fail", "Failed", "失败" }.Contains(value?.Trim(), StringComparer.OrdinalIgnoreCase);
     private static bool IsPassedResult(string? value) => new[] { "OK", "合格", "通过", "Pass", "Passed", "成功" }.Contains(value?.Trim(), StringComparer.OrdinalIgnoreCase);
-
-    public async Task<ProjectWorkbenchRisk> RegisterRiskAsync(Guid projectId, RegisterWorkbenchRisk command, string actor, UserRole role, CancellationToken ct)
-    {
-        await RequireRiskAccessAsync(projectId, actor, role, ct);
-        var title = command.Title?.Trim() ?? "";
-        var impact = command.Impact?.Trim() ?? "";
-        if (title.Length is < 1 or > 150 || impact.Length is < 1 or > 1000 || command.DueDate == default || command.Severity is not ("warning" or "danger")) throw new PdmRuleException("请填写风险、影响、截止日期及严重程度。");
-        var owner = await repository.FindUserAsync(command.Owner, ct);
-        var project = await repository.FindProjectAsync(projectId, ct) ?? throw new PdmNotFoundException("项目不存在。");
-        var directory = await repository.GetOrganizationDirectoryAsync(ct);
-        var companyUnits = directory.Units.Where(unit => unit.OrganizationId == project.OrganizationId).Select(unit => unit.Id).ToHashSet();
-        if (owner is null || !owner.IsActive || !directory.Memberships.Any(member => WorkbenchScope.Same(member.Username, owner.Username) && companyUnits.Contains(member.UnitId)))
-            throw new PdmRuleException("负责人必须是项目公司内的启用人员。");
-        var risk = new ProjectWorkbenchRisk(Guid.NewGuid(), projectId, title, impact, owner.Username, command.DueDate, command.Severity, actor, clock.GetUtcNow());
-        await risks.SaveAsync(risk, ct);
-        await repository.AppendAuditAsync(new(Guid.NewGuid(), clock.GetUtcNow(), actor, "project.risk.register", nameof(Project), projectId.ToString(), title), ct);
-        return risk;
-    }
-
-    public async Task CloseRiskAsync(Guid id, string actor, UserRole role, CancellationToken ct)
-    {
-        var risk = await risks.FindAsync(id, ct) ?? throw new PdmNotFoundException("风险不存在。");
-        if (!await repository.HasProjectContentReadAccessAsync(risk.ProjectId, actor, role, ct)) throw new UnauthorizedAccessException("无权访问该项目。");
-        var project = await repository.FindProjectAsync(risk.ProjectId, ct) ?? throw new PdmNotFoundException("项目不存在。");
-        var root = project.ParentProjectId is null ? project : await repository.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, ct) ?? project;
-        var units = WorkbenchScope.ManagedUnits(await repository.GetOrganizationDirectoryAsync(ct), actor);
-        if (!WorkbenchScope.Same(risk.Owner, actor) && !WorkbenchScope.Same(risk.CreatedBy, actor) && !await AuthorizationPolicy.CanAsync(repository, risk.ProjectId, actor, "project.risk.close-others", ct))
-            throw new UnauthorizedAccessException("当前账号没有关闭他人风险的权限。");
-        if (risk.Closed) return;
-        await risks.SaveAsync(risk with { Closed = true, ClosedBy = actor, ClosedAt = clock.GetUtcNow() }, ct);
-        await repository.AppendAuditAsync(new(Guid.NewGuid(), clock.GetUtcNow(), actor, "project.risk.close", nameof(Project), risk.ProjectId.ToString(), risk.Title), ct);
-    }
-
-    private async Task RequireRiskAccessAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
-    {
-        if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, ct)) throw new UnauthorizedAccessException("无权访问该项目。");
-        var project = await repository.FindProjectAsync(projectId, ct) ?? throw new PdmNotFoundException("项目不存在。");
-        var root = project.ParentProjectId is null ? project : await repository.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, ct) ?? project;
-        var units = WorkbenchScope.ManagedUnits(await repository.GetOrganizationDirectoryAsync(ct), actor);
-        var staff = await contacts.FindAsync(root.Id, ct);
-        var plan = await planning.FindPlanAsync(projectId, ct);
-        if (!await AuthorizationPolicy.CanAsync(repository, projectId, actor, "project.risk.manage", ct)) throw new UnauthorizedAccessException("当前账号没有维护此项目风险的权限。");
-    }
 }

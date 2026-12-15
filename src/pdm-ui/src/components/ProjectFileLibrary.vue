@@ -5,6 +5,7 @@ import SearchField from './SearchField.vue'
 import UserSelect from './UserSelect'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from '../statusMessage'
+import { userErrorMessage } from '../userErrorMessage'
 import { ElMessageBox } from 'element-plus'
 import { Download, Eye, File, Folder, FolderCog, FolderPlus, History, Pencil, RotateCcw, ShieldCheck, Trash2, Upload, X } from '@lucide/vue'
 import type { ControlledDocumentRecycleReadiness, FolderPermissionRule, ManagedDocument, PdmUser, ProjectFile, ProjectFileVersion, ProjectFolder, RolePermissionSettings } from '../types'
@@ -61,7 +62,10 @@ const mediaPreviewUrl = ref('')
 const mediaPreviewLoading = ref(false)
 const previewText = ref('')
 let previewGeneration = 0
-let uploadController: AbortController | null = null
+type UploadTarget = { projectId: string; companyId?: string; token: string; folderId: string; folderName: string }
+let pickerTarget: UploadTarget | null | undefined
+const activeUpload = shallowRef<(UploadTarget & { controller: AbortController }) | null>(null)
+let versionRequest = 0
 const permissionOpen = ref(false)
 const permissionRows = ref<FolderPermissionRule[]>([])
 const versionOpen = ref(false)
@@ -186,7 +190,33 @@ function clearReadScope() {
   filesRequest++; countsRequest++; documentCounts.value = null; legacyCatalog = undefined; countsRead = undefined
   fileIndexReady = false; projectFiles.value = []; catalogDocuments.value = []; recycledDocuments.value = []; loadingFiles.value = false
 }
-window.addEventListener('pdm-authorization-changed', clearReadScope)
+function clearVersions() {
+  versionRequest++
+  versionOpen.value = false
+  versionFile.value = null
+  versions.value = []
+}
+function resetUpload() {
+  activeUpload.value = null
+  uploadingName.value = ''
+  uploadProgress.value = 0
+}
+function invalidateUpload() {
+  activeUpload.value?.controller.abort()
+  resetUpload()
+  if (pickerTarget) pickerTarget = null
+}
+function authorizationChanged() {
+  clearReadScope()
+  clearVersions()
+  invalidateUpload()
+}
+window.addEventListener('pdm-authorization-changed', authorizationChanged)
+watch([() => props.projectId, () => props.companyId, () => props.token, selectedFolderId, canReadProjectFiles,
+  () => hasAccess(selectedFolder.value, 1)], clearVersions)
+watch(() => !activeUpload.value || validUploadTarget(activeUpload.value), valid => {
+  if (!valid) invalidateUpload()
+})
 watch([readScope, selectedFolderId], ([scope], [previous]) => {
   const sameScope = scope === previous
   if (!sameScope) clearReadScope()
@@ -194,7 +224,7 @@ watch([readScope, selectedFolderId], ([scope], [previous]) => {
   void loadFiles(sameScope && documentFolder.value && fileIndexReady)
 }, { immediate: true })
 watch([selectedFolderId, includeDeleted, kindFilter, query], () => { selectedDocumentIds.value = []; selectedFileIds.value = [] })
-onBeforeUnmount(() => { window.removeEventListener('pdm-authorization-changed', clearReadScope); filesRequest++; countsRequest++; uploadController?.abort(); rejectMoveTarget?.('cancel'); clearMediaPreview() })
+onBeforeUnmount(() => { window.removeEventListener('pdm-authorization-changed', authorizationChanged); filesRequest++; countsRequest++; invalidateUpload(); clearVersions(); rejectMoveTarget?.('cancel'); clearMediaPreview() })
 watch([() => props.requestedArchive, visibleFolders], ([archive, folders]) => {
   if (!archive || archive.projectId !== props.projectId || !folders.some(folder => folder.id === archive.folderId)) return
   emit('archiveLocated')
@@ -202,10 +232,10 @@ watch([() => props.requestedArchive, visibleFolders], ([archive, folders]) => {
 }, { immediate: true, flush: 'post' })
 
 function hasAccess(folder: ProjectFolder | undefined, mask: number) { return Boolean(folder && (folder.effectiveAccess & mask) === mask) }
-function canOperateFiles(action: keyof typeof fileOperationAccess) {
+function canOperateFiles(action: keyof typeof fileOperationAccess, folder = selectedFolder.value) {
   const permissions = props.projectPermissions
   const generalAction = action === 'download' ? 'download' : 'write'
-  return hasAccess(selectedFolder.value, fileOperationAccess[action]) && (permissions
+  return hasAccess(folder, fileOperationAccess[action]) && (permissions
     ? permissions.includes(`project.content.${generalAction}`) && permissions.includes(`project.file.${action}`)
     : projectAccess[generalAction].value)
 }
@@ -234,7 +264,7 @@ function stateLabel(state: string | number) { return state === 'Released' || sta
 function formatSize(bytes = 0) { if (bytes < 1024) return `${bytes} B`; if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`; if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`; return `${(bytes / 1024 ** 3).toFixed(2)} GB` }
 function mediaKind(file: ProjectFile) { return /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.fileName) ? 'image' : /\.(mp4|webm|ogv|mov)$/i.test(file.fileName) ? 'video' : null }
 function canPreview(file: ProjectFile) {
-  return !file.deletedAt && hasAccess(selectedFolder.value, 1) && (Boolean(mediaKind(file)) || /\.(pdf|txt|csv|md)$/i.test(file.fileName))
+  return !file.deletedAt && !file.currentVersion?.downloadOnly && hasAccess(selectedFolder.value, 1) && (Boolean(mediaKind(file)) || /\.(pdf|txt|csv|md)$/i.test(file.fileName))
 }
 function clearMediaPreview() {
   previewGeneration++
@@ -260,21 +290,23 @@ async function openMediaPreview(file: ProjectFile) {
   finally { if (current === previewGeneration) mediaPreviewLoading.value = false }
 }
 
-async function loadFiles(reuseFileIndex = false) {
+async function loadFiles(reuseFileIndex = false, onError: (message: string) => void = ElMessage.error) {
   const run = ++filesRequest, projectId = props.projectId, token = props.token, folderId = selectedFolderId.value
+  const companyId = props.companyId, readFileIndex = !reuseFileIndex && canReadProjectFiles.value
   if (!projectId || !folderId) { loadingFiles.value = false; fileIndexReady = false; projectFiles.value = []; catalogDocuments.value = []; recycledDocuments.value = []; return }
   if (!reuseFileIndex) fileIndexReady = false
   loadingFiles.value = true
   try {
     const [files, documents, recycled] = await Promise.all([
-      reuseFileIndex ? projectFiles.value : canReadProjectFiles.value ? listProjectFiles(projectId, undefined, includeDeleted.value, token) : [],
+      reuseFileIndex ? projectFiles.value : readFileIndex ? listProjectFiles(projectId, undefined, includeDeleted.value, token) : [],
       loadFolderDocuments(projectId, folderId, token),
       documentFolder.value && props.canRecycleDocuments && includeDeleted.value ? listControlledDocumentRecycleBin(projectId, token) : [],
     ])
-    if (run !== filesRequest || projectId !== props.projectId || token !== props.token) return
+    if (run !== filesRequest || projectId !== props.projectId || token !== props.token || companyId !== props.companyId) return
     projectFiles.value = files; fileIndexReady = true; catalogDocuments.value = documents; recycledDocuments.value = recycled
+    if (readFileIndex) window.dispatchEvent(new CustomEvent('pdm-tab-content-viewed', { detail: { projectId, tab: 'files', files, token, companyId } }))
   }
-  catch (error) { if (run === filesRequest) ElMessage.error(error instanceof Error ? error.message : '项目文件加载失败') }
+  catch (error) { if (run === filesRequest) onError(error instanceof Error ? userErrorMessage(error.message) : '项目文件加载失败，请刷新重试。') }
   finally { if (run === filesRequest) loadingFiles.value = false }
 }
 
@@ -295,39 +327,80 @@ async function loadFolderDocuments(projectId: string, folderId: string, token: s
   return legacyCatalog ?? readFolderDocuments(projectId, folderId, token)
 }
 
-function chooseFiles() { if (canOperateFiles('upload')) uploadInput.value?.click() }
+function uploadTarget(): UploadTarget | undefined {
+  const folder = selectedFolder.value
+  if (!folder || !businessFolder.value || !canOperateFiles('upload')) return
+  return { projectId: props.projectId, companyId: props.companyId, token: props.token, folderId: folder.id, folderName: folder.name }
+}
+function validUploadTarget(target: UploadTarget) {
+  const folder = visibleFolders.value.find(item => item.id === target.folderId)
+  return target.projectId === props.projectId && target.companyId === props.companyId && target.token === props.token
+    && folder?.purpose === 'Standard' && canOperateFiles('upload', folder)
+}
+function chooseFiles() {
+  if (activeUpload.value) return
+  pickerTarget = uploadTarget()
+  if (pickerTarget) uploadInput.value?.click()
+}
 async function handleFiles(event: Event) {
   const input = event.target as HTMLInputElement
   const selected = [...(input.files ?? [])]
   input.value = ''
-  if (!canOperateFiles('upload')) return
+  const target = pickerTarget === undefined ? uploadTarget() : pickerTarget
+  pickerTarget = undefined
+  if (!selected.length || activeUpload.value || !target || !validUploadTarget(target)) return
+  const batch = { ...target, controller: new AbortController() }
+  activeUpload.value = batch
+  const current = () => activeUpload.value === batch && validUploadTarget(batch)
+  const { signal } = batch.controller
   const usedNames = new Set(projectFiles.value
-    .filter(item => !item.deletedAt && item.folderId === selectedFolderId.value)
+    .filter(item => !item.deletedAt && item.folderId === batch.folderId)
     .map(item => normalizedFileName(item.fileName)))
-  for (const originalFile of selected) {
-    let file = originalFile
-    if (usedNames.has(normalizedFileName(file.name))) {
-      const renamedFile = fileWithDateSuffix(file, usedNames)
-      try { await ElMessageBox.confirm(`“${file.name}”已存在，将保存为“${renamedFile.name}”，原文件不会被覆盖。`, '检测到同名文件', { confirmButtonText: '按新名称上传', cancelButtonText: '跳过' }) }
-      catch { continue }
-      file = renamedFile
+  let attempted = false, uploaded = 0
+  const failures: string[] = []
+  try {
+    for (const [index, originalFile] of selected.entries()) {
+      if (!current() || signal.aborted) break
+      let file = originalFile
+      if (usedNames.has(normalizedFileName(file.name))) {
+        const renamedFile = fileWithDateSuffix(file, usedNames)
+        try { await ElMessageBox.confirm(`“${batch.folderName}”中已存在“${file.name}”，将保存为“${renamedFile.name}”，原文件不会被覆盖。`, '检测到同名文件', { confirmButtonText: '按新名称上传', cancelButtonText: '跳过' }) }
+        catch { continue }
+        if (!current() || signal.aborted) break
+        file = renamedFile
+      }
+      attempted = true
+      uploadingName.value = `${index + 1}/${selected.length} · ${batch.folderName} · ${file.name}`
+      uploadProgress.value = 0
+      try {
+        await uploadProjectFile(batch.projectId, batch.folderId, file, batch.token, '', value => {
+          if (activeUpload.value === batch && !signal.aborted) uploadProgress.value = value
+        }, signal)
+        uploaded++
+        usedNames.add(normalizedFileName(file.name))
+      } catch (error) {
+        if (signal.aborted) break
+        const reason = error instanceof Error ? userErrorMessage(error.message) : '请检查文件后重试。'
+        failures.push(`${file.name} · ${reason}`)
+        if (error && typeof error === 'object' && 'status' in error && (error.status === 401 || error.status === 403)) break
+      }
     }
-    const reservedName = normalizedFileName(file.name)
-    usedNames.add(reservedName)
-    uploadController = new AbortController(); uploadingName.value = file.name; uploadProgress.value = 0
-    let uploaded = false
-    try {
-      await uploadProjectFile(props.projectId, selectedFolderId.value, file, props.token, '', value => { uploadProgress.value = value }, uploadController.signal)
-      uploaded = true
-      ElMessage.success(`${file.name} 已上传`); await loadFiles()
-    } catch (error) { if ((error as Error).name !== 'AbortError') ElMessage.error(error instanceof Error ? error.message : '文件上传失败') }
-    finally {
-      if (!uploaded) usedNames.delete(reservedName)
-      uploadController = null; uploadingName.value = ''; uploadProgress.value = 0
-    }
+    // 一个批次仅核对一次正式清单，包括提交回执丢失和部分成功后取消的情形。
+    if (!current() || !attempted) return
+    let refreshError = ''
+    await loadFiles(false, message => { refreshError = message })
+    if (!current()) return
+    const summary = `${signal.aborted ? '已停止本批上传。' : ''}已上传 ${uploaded}/${selected.length} 个文件至“${batch.folderName}”。`
+    const failureDetails = failures.length ? `以下文件未确认成功：${failures.join('；')}。` : ''
+    if (refreshError) ElMessage.warning(`${summary}${failureDetails}文件清单刷新失败，请重新进入原目录核对后再上传。${refreshError}`)
+    else if (failures.length) ElMessage.error(summary + failureDetails)
+    else if (signal.aborted) ElMessage.info(`${summary}请在原目录核对结果。`)
+    else ElMessage.success(summary)
+  } finally {
+    if (activeUpload.value === batch) resetUpload()
   }
 }
-function cancelUpload() { uploadController?.abort(); ElMessage.info('正在取消上传') }
+function cancelUpload() { activeUpload.value?.controller.abort(); ElMessage.info('正在取消本批上传') }
 
 async function newFolder() {
   if (!selectedFolder.value) return
@@ -527,7 +600,18 @@ async function confirmBatchRecycle() {
   finally { recycleLoading.value = false }
 }
 async function download(file: ProjectFile, versionId?: string, preview = false) { if (!canOperateFiles('download')) return; try { await downloadProjectFile(props.projectId, file, props.token, versionId, preview) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '文件读取失败') } }
-async function openVersions(file: ProjectFile) { try { versionFile.value = file; versions.value = await listProjectFileVersions(props.projectId, file.id, props.token); versionOpen.value = true } catch (error) { ElMessage.error(error instanceof Error ? error.message : '版本历史加载失败') } }
+async function openVersions(file: ProjectFile) {
+  const request = ++versionRequest
+  try {
+    const rows = await listProjectFileVersions(props.projectId, file.id, props.token)
+    if (request !== versionRequest || file.folderId !== selectedFolderId.value) return
+    versionFile.value = file
+    versions.value = rows
+    versionOpen.value = true
+  } catch (error) {
+    if (request === versionRequest) ElMessage.error(error instanceof Error ? error.message : '版本历史加载失败，请刷新重试。')
+  }
+}
 
 function openPermissions() { if (!selectedFolder.value) return; permissionRows.value = selectedFolder.value.permissions.map(item => ({ ...item })); permissionOpen.value = true }
 function addPermission() { permissionRows.value.push({ principalType: 'Role', principalKey: props.roles[0]?.role ?? '', access: 3 }) }
@@ -550,14 +634,14 @@ async function savePermissions() { if (!selectedFolder.value) return; try { awai
           <ProjectFileForms v-if="formPermissions?.length" :project-id="projectId" :token="token" :permissions="formPermissions" @archived="locateArchivedForm" />
           <button v-if="documentFolder && canRecycleDocuments" type="button" class="pdm-secondary-action" :disabled="pending || recycleLoading" @click="archiveRecycleOpen = true">按存档批次回收 / 恢复</button>
           <button v-if="documentFolder && canRecycleDocuments" type="button" class="pdm-danger-action" :disabled="recycleLoading || selectedDocumentIds.length === 0" @click="openBatchRecycle"><Trash2 :size="15" />批量移入回收站（{{ selectedDocumentIds.length }}）</button>
-          <button v-if="businessFolder && canOperateFiles('upload')" type="button" class="pdm-primary-action" :disabled="Boolean(uploadingName)" @click="chooseFiles"><Upload :size="15" />上传文件</button>
+          <button v-if="businessFolder && canOperateFiles('upload')" type="button" class="pdm-primary-action" :disabled="Boolean(activeUpload)" @click="chooseFiles"><Upload :size="15" />上传文件</button>
           <button v-if="businessFolder && canOperateFiles('create')" type="button" class="pdm-secondary-action" @click="newFolder"><FolderPlus :size="15" />新建文件夹</button>
           <el-dropdown v-if="businessFolder && !selectedFolder.isSystem && (canOperateFiles('edit') || canOperateFiles('move') || canOperateFiles('delete'))"><button type="button" class="pdm-secondary-action">文件夹操作</button><template #dropdown><el-dropdown-menu><el-dropdown-item v-if="canOperateFiles('edit')" @click="renameFolderEntry">重命名</el-dropdown-item><el-dropdown-item v-if="canOperateFiles('move')" @click="moveFolderEntry">移动</el-dropdown-item><el-dropdown-item v-if="canOperateFiles('delete')" divided @click="removeFolder">删除空文件夹</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
           <button v-if="administrator" type="button" class="pdm-secondary-action" @click="openPermissions"><ShieldCheck :size="15" />目录权限</button>
           <input ref="uploadInput" type="file" multiple hidden @change="handleFiles">
         </div>
       </header>
-      <div v-if="uploadingName" class="pdm-upload-strip"><span>正在上传 {{ uploadingName }}</span><el-progress :percentage="uploadProgress" /><button type="button" class="pdm-icon-action" aria-label="取消上传" @click="cancelUpload"><X :size="15" /></button></div>
+      <div v-if="uploadingName" class="pdm-upload-strip"><span :title="uploadingName">正在上传 {{ uploadingName }}</span><el-progress :percentage="uploadProgress" /><button type="button" class="pdm-icon-action" aria-label="取消上传" title="取消本批上传" @click="cancelUpload"><X :size="15" /></button></div>
       <div class="pdm-file-filters">
         <div v-if="documentFolder" class="pdm-document-filters" role="tablist" aria-label="项目图档类型筛选"><button type="button" role="tab" :aria-selected="kindFilter === 'all'" @click="kindFilter = 'all'">全部<small>{{ folderDocuments.length }}</small></button><button type="button" role="tab" :aria-selected="kindFilter === 'model'" @click="kindFilter = 'model'">3D结构<small>{{ modelDocumentCount }}</small></button><button type="button" role="tab" :aria-selected="kindFilter === 'drawing'" @click="kindFilter = 'drawing'">2D图纸<small>{{ drawingDocumentCount }}</small></button></div>
         <div v-if="fileFolder && selectedFiles.length" class="pdm-file-batch-actions"><span>已选 {{ selectedFiles.length }} 项</span><button v-if="canOperateFiles('download')" type="button" class="pdm-secondary-action" :disabled="fileBatchLoading" @click="downloadSelectedFiles"><Download :size="15" />批量下载</button><button v-if="businessFolder && canOperateFiles('relocate')" type="button" class="pdm-secondary-action" :disabled="fileBatchLoading" @click="moveSelectedFiles"><Folder :size="15" />批量移动</button><button v-if="businessFolder && canOperateFiles('recycle')" type="button" class="pdm-danger-action" :disabled="fileBatchLoading" @click="removeSelectedFiles"><Trash2 :size="15" />批量删除</button></div>

@@ -199,7 +199,7 @@ public sealed partial class MySqlPdmRepository
         trace.Enter("登记存档后续任务");
         await connection.ExecuteAsync(new CommandDefinition(
             "INSERT INTO archive_batch_followup(batch_id,project_id,followup_json,next_attempt_at) VALUES(@BatchId,@ProjectId,@Json,@Now)",
-            new { BatchId = batchId, ProjectId = projectId, Json = JsonSerializer.Serialize(new ArchiveBatchFollowup(receipt, previousDocuments), jsonOptions),
+            new { BatchId = batchId, ProjectId = projectId, Json = JsonSerializer.Serialize(ArchiveBatchFollowup.Create(receipt, previousDocuments), jsonOptions),
                 Now = timeProvider.GetUtcNow().UtcDateTime }, transaction, cancellationToken: cancellationToken));
         trace.Enter("保存存档提交回执");
         await connection.ExecuteAsync(new CommandDefinition("UPDATE archive_batch_receipt SET result_json=@Json,committed_at=@Now WHERE batch_id=@BatchId",

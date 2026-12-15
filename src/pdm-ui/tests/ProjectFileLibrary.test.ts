@@ -66,6 +66,20 @@ describe('ProjectFileLibrary', () => {
   })
   beforeEach(() => { vi.clearAllMocks(); api.listProjectFiles.mockResolvedValue([file]); api.listControlledDocumentRecycleBin.mockResolvedValue([]); api.readProjectFileContent.mockResolvedValue(new Blob(['media'])) })
 
+  it('仅供下载的文件保留下载入口并隐藏在线预览', async () => {
+    api.listProjectFiles.mockResolvedValue([{ ...file, currentVersion: { ...file.currentVersion, downloadOnly: true } }])
+    const wrapper = mountLibrary()
+    await wrapper.setProps({ projectPermissions: ['project.file.view', 'project.file.download', 'project.content.download'] })
+    await flushPromises()
+    expect(wrapper.find('button[title="预览"]').exists()).toBe(false)
+    expect(wrapper.find('button.pdm-file-name--preview').exists()).toBe(false)
+    expect(wrapper.get('.pdm-file-name').text()).toBe(file.fileName)
+    await wrapper.get('button[title="下载"]').trigger('click')
+    expect(api.downloadProjectFile).toHaveBeenCalled()
+    expect(api.readProjectFileContent).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('文件按钮同时校验操作授权和实际目录权限，撤销后隐藏对应入口', async () => {
     const wrapper = mountLibrary()
     const readOnly = ['project.file.view', 'project.content.write']

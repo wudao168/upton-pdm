@@ -1,4 +1,4 @@
-import { Bot, Boxes, ClipboardCheck, Clock, FileCode, FileText, FolderKanban, LayoutDashboard, Library, Settings } from './solidMenuIcons'
+import { Bot, Boxes, ClipboardCheck, Clock, FileCode, FileText, FolderKanban, LayoutDashboard, Library, Settings, Warehouse } from './solidMenuIcons'
 import type { NavigationKey } from './navigationAccess'
 
 export const footerNavigationEntries = [
@@ -14,6 +14,7 @@ export const mainNavigationGroups = [
     { key: 'tasks', label: '我的待办', icon: ClipboardCheck, iconColor: '#8e4ec6' },
   ] },
   { key: 'production', label: '生产', items: [
+    { key: 'workshop-layout', label: '装配场地', icon: Warehouse, iconColor: '#3e63dd' },
     { key: 'production-drawings', label: '制造中心', icon: FileText, iconColor: '#f76b15' },
     { key: 'spare-parts', label: '备品备件', icon: Boxes, iconColor: '#0d9469' },
   ] },
@@ -23,7 +24,8 @@ export const mainNavigationGroups = [
     { key: 'materials', label: '料品管理', icon: Boxes, iconColor: '#d6409f' },
     { key: 'design-tools', label: '设计工具', icon: Clock, iconColor: '#009688' },
   ] },
-  { key: 'purchase', label: '总结', items: [
+  { key: 'purchase', label: '统计', items: [
+    { key: 'project-reports', label: '项目报表', icon: FileText, iconColor: '#3e63dd' },
     { key: 'purchase-analysis', label: '采购分析', icon: LayoutDashboard, iconColor: '#009688' },
     { key: 'quality-review', label: '经验总结', icon: ClipboardCheck, iconColor: '#009688' },
   ] },

@@ -435,6 +435,34 @@ describe('三栏自制排程', () => {
     expect(wrapper.find('[aria-label="图纸变更处置"] form').exists()).toBe(true)
     wrapper.unmount()
   })
+  it('发布跟踪按减量后需求显示交期，计件新分配拦截小数', async () => {
+    const source = records.one.state
+    source.lots[1].promisedOn = '2026-11-06'
+    source.demandCancellations = [{ requestId: 'cancel', lineId: 'line-1', quantity: 8, reason: '需求减少', actor: 'operator', occurredAt: '' }]
+    const assign = vi.spyOn(api, 'assignProductionLot').mockResolvedValue(records.one)
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'production.assign'] } })
+    await flushPromises()
+    const rows = wrapper.get('[aria-label="发布包物料明细"]').findAll('tbody tr')
+    const reduced = rows.find(row => row.text().includes('D-002'))!
+    expect(reduced.findAll('td')[7].text()).toBe('0 / 2')
+    expect(reduced.text()).toContain('2026-11-06')
+    expect(source.lines[1].requiredQuantity).toBe(10)
+    const partial = rows.find(row => row.text().includes('D-003'))!
+    expect(partial.findAll('td')[11].text()).toBe('待确认')
+    await partial.trigger('click')
+    const panel = wrapper.findAll('details').find(item => item.text().includes('新增分配自制／外协'))!
+    const quantity = panel.get('input[type=number]')
+    expect(quantity.attributes('step')).toBe('1')
+    await quantity.setValue(1.5)
+    await panel.get('button').trigger('click')
+    expect(assign).not.toHaveBeenCalled()
+    expect(ElMessage.warning).toHaveBeenCalledWith('计件物料的分配数量必须填写整数。')
+    await quantity.setValue(2)
+    await panel.get('button').trigger('click')
+    await flushPromises()
+    expect(assign).toHaveBeenCalledWith('one', expect.objectContaining({ lineId: 'line-2', quantity: 2 }), 'token')
+    wrapper.unmount()
+  })
   it('发布跟踪包含自制及供应商类型，组合条件匹配同一批次且保留完整BOM需求和剩余分配数量', async () => {
     const source = records.one.state
     source.flowMode = 'DepartmentHandover'

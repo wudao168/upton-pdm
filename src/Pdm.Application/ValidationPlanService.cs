@@ -458,11 +458,10 @@ public sealed partial class ValidationPlanService(
 
     public async Task<ProjectValidationPlan> DecideAsync(Guid taskId, ApprovalDecision decision, string? comment, string actor, UserRole role, CancellationToken cancellationToken, string? businessNote = null)
     {
-        if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ApprovalDecide, cancellationToken)
-            && !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ValidationPlanEdit, cancellationToken))
-            throw new UnauthorizedAccessException("当前角色无权处理验证计划审批。");
         var task = (await validationPlans.ListPendingApprovalTasksAsync(actor, false, cancellationToken)).FirstOrDefault(item => item.Id == taskId)
             ?? throw new PdmRuleException("只能处理当前分配给自己的验证计划审批任务。");
+        if (!task.CanSign(actor) || !await WorkflowApprovalPolicy.EligibleAsync(repository, task.ProjectId, actor, cancellationToken))
+            throw new UnauthorizedAccessException("只能处理本公司当前分配给自己的验证计划审批任务。");
         if (decision == ApprovalDecision.Rejected && string.IsNullOrWhiteSpace(comment)) throw new PdmRuleException("退回验证计划时请填写原因。");
         var saved = await validationPlans.DecideAsync(taskId, actor, decision, Optional(comment, 500, "审批意见"), timeProvider.GetUtcNow(), cancellationToken, businessNote: businessNote);
         await NotifyDecisionAsync(saved, taskId, cancellationToken);
@@ -818,7 +817,7 @@ public sealed partial class ValidationPlanService(
                 _ => null
             };
             if (string.IsNullOrWhiteSpace(assignee)) throw new PdmRuleException($"审批模板“{workflow.Name}”的“{step.Name}”尚未配置审批人。");
-            if (!users.Any(user => user.IsActive && string.Equals(user.Username, assignee, StringComparison.OrdinalIgnoreCase))) throw new PdmRuleException($"审批节点“{step.Name}”的账号{assignee}不存在或已停用。");
+            if (!users.Any(user => WorkflowApprovalPolicy.Eligible(user, project) && string.Equals(user.Username, assignee, StringComparison.OrdinalIgnoreCase))) throw new PdmRuleException($"审批节点“{step.Name}”缺少本公司有效的审批人。");
             var autoApproved = step.AssigneeSource == ApprovalAssigneeSource.Submitter
                 || step.Policy is null && step.CopyOnApproval is null && step.AssigneeSource == ApprovalAssigneeSource.ProjectDesignLead
                     && string.Equals(assignee, actor, StringComparison.OrdinalIgnoreCase);

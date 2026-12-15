@@ -31,6 +31,16 @@ public sealed class MySqlProjectBonusRepository(IOptions<PdmDatabaseOptions> opt
             """, new { companyId, saved.Version, Payload = JsonSerializer.Serialize(saved, Json) }, tx, cancellationToken: ct));
         await tx.CommitAsync(ct); return saved;
     }
+    public async Task<IReadOnlyList<ProjectBonusBook>> PendingApprovalsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        if (projectIds.Count == 0) return [];
+        await using var db = new MySqlConnection(options.Value.ConnectionString);
+        var rows = await db.QueryAsync<string>(new CommandDefinition(
+            "SELECT payload_json FROM project_bonus_book WHERE project_id IN @projectIds AND JSON_CONTAINS(JSON_EXTRACT(payload_json,'$.applications[*].status'),JSON_QUOTE('Pending'))",
+            new { projectIds }, cancellationToken: ct));
+        return rows.Select(s => JsonSerializer.Deserialize<ProjectBonusBook>(s, Json)!).ToArray();
+    }
+
     public async Task<ProjectBonusBook?> FindAsync(Guid projectId, CancellationToken ct)
     {
         await using var db = new MySqlConnection(options.Value.ConnectionString);

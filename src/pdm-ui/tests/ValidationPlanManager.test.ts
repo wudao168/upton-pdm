@@ -2,9 +2,12 @@ import ElementPlus, { ElMessageBox } from 'element-plus'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ValidationPlanManager from '../src/components/ValidationPlanManager.vue'
+import { fresh, gageProjectSavedEvent } from '../src/gageStudy'
+import { grrProjectSavedEvent, newGrrStudy } from '../src/designTools/grrStudy'
 import { userDisplayNameKey } from '../src/userDisplay'
 
 const api = vi.hoisted(() => ({
+  requestJson: vi.fn(),
   readValidationCheckCatalog: vi.fn(),
   readProjectValidationPlan: vi.fn(),
   readProjectValidationPlanSummaries: vi.fn(),
@@ -47,7 +50,157 @@ const childPlan = {
 describe('ValidationPlanManager', () => {
   const mountSummary = (extra: Record<string, unknown> = {}) => mount(ValidationPlanManager, {
     props: { projectId:childProject.id, projectCode:childProject.code, projectName:childProject.name, projects:[rootProject, childProject], token:'token', currentUsername:'engineer', currentDisplayName:'工程师', canEdit:true, canManageCatalog:false, ...extra },
-    global: { plugins:[ElementPlus] },
+    global: { plugins:[ElementPlus], stubs: {
+      GageStudy: { props: ['projectReport'], template: '<div data-gage-report>{{ projectReport.summary.title }}</div>' },
+      GrrStudyReport: { props: ['study'], template: '<div data-grr-report>{{ study.item }}</div>' },
+    } },
+  })
+  describe('质量验收报告列', () => {
+    const cg = 'Cg/Cgk 分析报告'
+    const grr = 'GRR 分析报告'
+    const reports = (project: typeof rootProject, kind = cg) =>
+      `/api/projects/${project.id}/quality-acceptance/${kind === cg ? 'gage' : 'grr'}-records`
+    const page = (project: typeof rootProject, kind = cg, offset = 0) => `${reports(project, kind)}?offset=${offset}`
+    const summary = (project: typeof rootProject, title: string, id = 'report-id') =>
+      ({ projectId: project.id, id, title, author: '张工', ownerId: 'owner-id', saved: '2026-12-14T09:00:00Z' })
+    const urls = () => api.requestJson.mock.calls.map(([url]) => url)
+    function cell(wrapper: ReturnType<typeof mountSummary>, project: typeof rootProject, column: string) {
+      const table = wrapper.get('.validation-plan-summary__table')
+      const index = table.findAll('thead th').findIndex(th => th.text() === column)
+      expect(index).toBeGreaterThan(-1)
+      const row = table.findAll('tbody tr').find(tr => tr.get('td').text() === project.code)!
+      return row.findAll('td')[index]!
+    }
+    beforeEach(() => {
+      // 默认测试环境的观察器不报告交叉，模拟验收列表中的可见行。
+      vi.stubGlobal('IntersectionObserver', class {
+        constructor(private callback: IntersectionObserverCallback) {}
+        observe(target: Element) {
+          queueMicrotask(() => this.callback([{ target, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry], this as unknown as IntersectionObserver))
+        }
+        unobserve() {}
+        disconnect() {}
+      })
+    })
+    it('验证计划列表不展示或读取任何项目报告', async () => {
+      const wrapper = mountSummary({ canGrr: true })
+      try {
+        await flushPromises()
+        expect(wrapper.get('thead').text()).not.toContain(cg)
+        expect(wrapper.get('thead').text()).not.toContain(grr)
+        expect(api.requestJson).not.toHaveBeenCalled()
+      } finally { wrapper.unmount() }
+    })
+    it('汇总授权返回前不读取报告，跳过不可读项目和被拒绝的子项目，未授权 GRR 时不显示该列', async () => {
+      const noRead = { ...childProject, id: 'unreadable', code: 'P700005-4', canReadContent: false }
+      const denied = { ...childProject, id: 'denied', code: 'P700005-5' }
+      let finish!: (value: unknown) => void
+      api.readProjectValidationPlanSummaries.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      api.requestJson.mockImplementation(async url => ({ items: url === page(childProject) ? [summary(childProject, '子项目量具')] : [], more: false }))
+      const wrapper = mountSummary({ qualityAcceptance: true, canGrr: false, projects: [rootProject, childProject, noRead, denied] })
+      try {
+        await flushPromises()
+        expect(api.requestJson).not.toHaveBeenCalled()
+        finish({ plans: [], deniedProjectIds: [denied.id] })
+        await flushPromises()
+        expect(urls().sort()).toEqual([page(rootProject), page(childProject)].sort())
+        expect(wrapper.get('thead').text()).not.toContain(grr)
+        expect(cell(wrapper, rootProject, cg).text()).toBe('—')
+        expect(cell(wrapper, childProject, cg).text()).toBe('子项目量具')
+        expect(cell(wrapper, denied, cg).find('button').exists()).toBe(false)
+        expect(cell(wrapper, noRead, cg).find('button').exists()).toBe(false)
+        expect(wrapper.find('.gs-project-records').exists()).toBe(false)
+      } finally { wrapper.unmount() }
+    })
+    it.each([[cg, childProject], [grr, rootProject]] as const)('%s 单击最新名称按本行项目与保存人打开报告，保持验收列表', async (kind, project) => {
+      const row = summary(project, project.code + ' 报告')
+      const detail = `${reports(project, kind)}/${row.ownerId}/${row.id}`
+      const study = newGrrStudy()
+      study.operators = ['a', 'b', 'c']
+      study.parts.forEach((part, i) => {
+        part.values = [-0.01, 0, 0.01].map(bias => [-0.002, 0, 0.002].map(delta => (10 + i + bias + delta).toFixed(3)))
+      })
+      const data = kind === cg
+        ? { ...fresh('张工'), tolerance: '1', reference: '10', values: Array.from({ length: 10 }, (_, i) => String(10 + i / 1000)) }
+        : { ...study, item: row.title }
+      api.requestJson.mockImplementation(async url => url === detail
+        ? { summary: row, content: JSON.stringify({ ...data, projectId: project.id, id: row.id }) }
+        : { items: url === page(project, kind) ? [row] : [], more: false })
+      const wrapper = mountSummary({ qualityAcceptance: true, canGrr: true })
+      try {
+        await flushPromises()
+        const target = cell(wrapper, project, kind)
+        expect(target.text()).toBe(row.title)
+        expect(cell(wrapper, project === rootProject ? childProject : rootProject, kind).text()).toBe('—')
+        await target.get('button').trigger('click')
+        await flushPromises()
+        expect(api.requestJson).toHaveBeenLastCalledWith(detail, expect.objectContaining({ signal: expect.any(AbortSignal) }), 'token')
+        expect(document.querySelector(kind === cg ? '[data-gage-report]' : '[data-grr-report]')?.textContent).toBe(row.title)
+        expect(api.readProjectValidationPlan).not.toHaveBeenCalled()
+        expect(wrapper.find('.validation-plan-summary__table').exists()).toBe(true)
+      } finally { wrapper.unmount() }
+    })
+    it('更多只展示当前项目的报告，支持前后翻页及查看历史记录', async () => {
+      const first = Array.from({ length: 15 }, (_, i) => summary(rootProject, `主项目报告 ${i + 1}`, String(i + 1)))
+      const older = summary(rootProject, '主项目历史报告', 'older')
+      api.requestJson.mockImplementation(async url => {
+        if (url === page(rootProject)) return { items: first, more: true }
+        if (url === page(rootProject, cg, 15)) return { items: [older], more: false }
+        if (url === page(childProject)) return { items: [summary(childProject, '子项目报告')], more: false }
+        return { summary: older, content: '{}' }
+      })
+      const wrapper = mountSummary({ qualityAcceptance: true })
+      const dialogAction = async (name: string) => {
+        const button = [...document.querySelectorAll<HTMLButtonElement>('.el-dialog button')].find(b => b.textContent?.trim() === name)
+        expect(button?.disabled).toBe(false)
+        button!.click()
+        await flushPromises()
+      }
+      try {
+        await flushPromises()
+        const target = cell(wrapper, rootProject, cg)
+        expect(target.text()).toContain('主项目报告 1')
+        expect(target.text()).not.toContain('主项目报告 2')
+        await target.findAll('button').find(button => button.text() === '更多')!.trigger('click')
+        await flushPromises()
+        expect(document.body.textContent).toContain('主项目报告 15')
+        expect(document.body.textContent).not.toContain('子项目报告')
+        await dialogAction('下一页')
+        expect(document.body.textContent).toContain(older.title)
+        await dialogAction('上一页')
+        expect(document.body.textContent).toContain('主项目报告 15')
+        expect(urls().filter(url => url === page(rootProject))).toHaveLength(1)
+        await dialogAction('下一页')
+        await dialogAction('查看报告')
+        expect(urls().at(-1)).toBe(`${reports(rootProject)}/${older.ownerId}/${older.id}`)
+        expect(api.readProjectValidationPlan).not.toHaveBeenCalled()
+      } finally { wrapper.unmount() }
+    })
+    it('保存事件仅更新对应项目和报告列，工具栏刷新重新获取全部可见报告', async () => {
+      const wrapper = mountSummary({ qualityAcceptance: true, canGrr: true })
+      try {
+        await flushPromises()
+        const all = [page(rootProject), page(childProject), page(rootProject, grr), page(childProject, grr)].sort()
+        expect(urls().sort()).toEqual(all)
+        api.requestJson.mockClear()
+        window.dispatchEvent(new CustomEvent(gageProjectSavedEvent, { detail: 'other-project' }))
+        await flushPromises()
+        expect(api.requestJson).not.toHaveBeenCalled()
+        for (const [event, project, kind] of [[gageProjectSavedEvent, childProject, cg], [grrProjectSavedEvent, rootProject, grr]] as const) {
+          api.requestJson.mockResolvedValueOnce({ items: [summary(project, '已更新 ' + kind)], more: false })
+          window.dispatchEvent(new CustomEvent(event, { detail: project.id }))
+          await flushPromises()
+          expect(urls()).toEqual([page(project, kind)])
+          expect(cell(wrapper, project, kind).text()).toBe('已更新 ' + kind)
+          api.requestJson.mockClear()
+        }
+        await wrapper.findAll('.validation-plan__toolbar button').find(button => button.text() === '刷新')!.trigger('click')
+        await flushPromises()
+        expect(urls().sort()).toEqual(all)
+        expect(cell(wrapper, childProject, cg).text()).toBe('—')
+        expect(cell(wrapper, rootProject, grr).text()).toBe('—')
+      } finally { wrapper.unmount() }
+    })
   })
   it.each([false, true])('列表提交审批保持列表视图，并使用最新版本与正确接口范围（质量验收=%s）', async qualityAcceptance => {
     api.readProjectValidationPlan.mockResolvedValue(childPlan)
@@ -199,6 +352,7 @@ describe('ValidationPlanManager', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    api.requestJson.mockReset().mockResolvedValue({ items: [], more: false })
     api.readValidationCheckCatalog.mockResolvedValue({ categories: [category], items: [item] })
     api.readProjectValidationPlan.mockResolvedValue(null)
     api.readProjectValidationPlanSummaries.mockImplementation(async (projectIds: string[], ...args: unknown[]) => {

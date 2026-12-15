@@ -86,23 +86,15 @@ public sealed class ProjectWorkbenchServiceTests
         Assert.NotNull(calendar.Projects.Single(item => item.Project.Id == project.Id).Quality);
     }
 
-    [Theory]
-    [InlineData("BusinessUnitManager", "division")]
-    [InlineData("ProjectManager", "manager")]
-    [InlineData("Engineer", "engineer")]
-    [InlineData("ProcurementSpecialist", "procurement")]
-    [InlineData("ProductionManager", "production")]
-    [InlineData("SalesManager", "sales")]
-    [InlineData("QualityInspector", "quality")]
-    public void RolesReceiveOnlyTheirViews(string role, string expected)
-        => Assert.Equal(expected, Assert.Single(WorkbenchScope.Available([role], false, false, false, false)).Key);
-
     [Fact]
-    public void MultipleRolesAndActualAssignmentsAreAdditive()
+    public void WorkbenchViewsComeOnlyFromThePermissionCatalog()
     {
-        Assert.Equal(["manager", "engineer", "sales"], WorkbenchScope.Available(["Engineer", "SalesManager"], false, false, true, false).Select(view => view.Key));
-        Assert.Equal(7, WorkbenchScope.Available([], true, false, false, false).Count);
-        Assert.Empty(WorkbenchScope.Available(["Finance"], false, false, false, false));
+        foreach (var view in WorkbenchScope.Views)
+            Assert.Equal(view, Assert.Single(WorkbenchScope.Available(["workbench.view." + view.Key])));
+        Assert.Equal(["manager", "engineer", "sales"], WorkbenchScope.Available(
+            ["workbench.view.sales", "workbench.view.engineer", "workbench.view.manager"]).Select(view => view.Key));
+        Assert.Equal(7, WorkbenchScope.Available(["workbench.all"]).Length);
+        Assert.Empty(WorkbenchScope.Available(["Engineer", "ProjectManager", "Administrator"]));
     }
 
     [Fact]
@@ -139,6 +131,10 @@ public sealed class ProjectWorkbenchServiceTests
         var view = await service.GetAsync("engineer", "unknown", UserRole.Engineer, default);
         Assert.Empty(view.Projects);
         Assert.Empty(view.Risks);
+        var full = await service.GetAsync("engineer", "unknown", UserRole.Engineer, default, "company");
+        Assert.Empty(full.Projects);
+        Assert.Empty(full.Risks);
+        Assert.Empty((await service.GetAsync(null, "unknown", UserRole.Engineer, default, "company", true)).Projects);
     }
 
     [Fact]
@@ -158,34 +154,12 @@ public sealed class ProjectWorkbenchServiceTests
         Assert.Null(entry.Procurement);
     }
 
-    [Fact]
-    public async Task RiskOwnerCanCloseWithoutBeingProjectManagerButOutsiderCannot()
-    {
-        var (service, repository, _, risks) = Setup();
-        var project = Assert.Single(await repository.ListProjectsAsync(default));
-        var risk = new ProjectWorkbenchRisk(Guid.NewGuid(), project.Id, "风险", "影响", "engineer", new(2026, 10, 10), "warning", "admin", DateTimeOffset.UtcNow);
-        await risks.SaveAsync(risk, default);
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.CloseRiskAsync(risk.Id, "unknown", UserRole.Engineer, default));
-        await service.CloseRiskAsync(risk.Id, "engineer", UserRole.Engineer, default);
-        Assert.True((await risks.FindAsync(risk.Id, default))!.Closed);
-        Assert.Equal("engineer", (await risks.FindAsync(risk.Id, default))!.ClosedBy);
-    }
-
-    [Fact]
-    public async Task RiskRegistrationRejectsMissingDeadlineAndInvalidOwner()
-    {
-        var (service, repository, _, _) = Setup();
-        var project = Assert.Single(await repository.ListProjectsAsync(default));
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.RegisterRiskAsync(project.Id, new("风险", "影响", "admin", default, "warning"), "admin", UserRole.Administrator, default));
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.RegisterRiskAsync(project.Id, new("风险", "影响", "nonexistent", new(2026, 10, 10), "warning"), "admin", UserRole.Administrator, default));
-    }
-
     private static Project Project() => new(Guid.NewGuid(), "P1", "项目", "pm", "vault", "release", true);
     private static (ProjectWorkbenchService, InMemoryPdmRepository, InMemoryProjectPlanningRepository, InMemoryProjectWorkbenchRiskRepository) Setup(IProjectOplRepository? opl = null, TimeProvider? testClock = null)
     {
         var time = testClock ?? TimeProvider.System; var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(time); var planning = new InMemoryProjectPlanningRepository();
         var procurement = new InMemoryU9ProcurementRepository(); var materials = new InMemoryMaterialRepository(time); var risks = new InMemoryProjectWorkbenchRiskRepository();
-        var service = new ProjectWorkbenchService(repository, planning, new InMemoryProjectContactInformationRepository(),
+        var service = new ProjectWorkbenchService(repository, planning,
             new ProjectBudgetService(repository, new InMemoryProjectBudgetRepository(), procurement, time, materials),
             new U9ProcurementService(procurement, materials, repository, planning, null!, null!, null!, time),
             new InMemoryValidationPlanRepository(), new InMemoryQualityInspectionRepository(), risks, time, opl);

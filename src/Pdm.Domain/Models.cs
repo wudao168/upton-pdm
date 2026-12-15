@@ -85,8 +85,12 @@ public sealed record Project(
     public bool CanAssignExecutionUnit { get; init; }
 
     public bool CanManageMainStaffing { get; init; }
+    public bool CanReassignPrimaryManager { get; init; }
 
     public bool CanAssignDesigners { get; init; }
+    public bool CanManagePhaseOwners { get; init; }
+    public bool CanAssignChildProjectManager { get; init; }
+    public bool CanAssignCustomProjectPositions { get; init; }
 
     public bool CanReadContent { get; init; }
 
@@ -178,6 +182,7 @@ public sealed record PreviewConversionSettings
 public sealed record PreviewAgentServer(string Name, string AgentUrl, string AgentToken, int TimeoutMinutes = 30, Guid? CompanyId = null)
 {
     public bool Disabled { get; init; }
+    public string? AgentId { get; init; }
 
     public bool IsAvailableForCompany(Guid? companyId) => !CompanyId.HasValue || CompanyId == companyId;
 }
@@ -314,6 +319,7 @@ public sealed record ApprovalWorkflowStepTemplate(
     IReadOnlyList<string>? RoleCodes = null)
 {
     public bool RequireAllApprovers { get; init; }
+    public IReadOnlyList<string>? SelfReviewRoleCodes { get; init; }
     public IReadOnlyList<ApprovalDepartmentTemplate>? ParallelDepartments { get; init; }
     public string? ConditionRole { get; init; }
     public string? EmptyFallbackUser { get; init; }
@@ -905,6 +911,7 @@ public sealed record PendingApprovalTask(
     DateTimeOffset CreatedAt)
 {
     public ApprovalGroup? Participants { get; init; }
+    public bool ElectricalApproval { get; init; }
 }
 
 /// <summary>发布预览（转图）状态：转图是发布之后的独立事项，失败不影响发布结果。</summary>

@@ -93,6 +93,30 @@ public sealed class ProjectGalleryBatchMySqlTests(ITestOutputHelper output)
             await db.ExecuteAsync("UPDATE project_folder SET parent_folder_id=@outside WHERE id=@restricted", new { outside, restricted });
             var staleDirectory = batch with { ActionFolders = [restricted], FileIds = [blocked], OperationId = null };
             Assert.Equal(new(0, 0, 1), await repository.ApplyGalleryBatchAsync(staleDirectory, "qa", UserRole.Administrator, default));
+
+            var legacyVersion = (await repository.FindAsync(first, default))!.CurrentVersion!;
+            await db.ExecuteAsync("""
+                INSERT INTO project_application_presales_upload(id,company_id,applicant,uploaded_at,payload_json)
+                VALUES(@id,@project,'qa',UTC_TIMESTAMP(6),JSON_OBJECT())
+                """, new { legacyVersion.Id, project });
+            // Simulate an existing application archive at the point this migration is first applied.
+            const string downloadOnlyMigration = "251_project_file_download_only";
+            await db.ExecuteAsync("ALTER TABLE project_file DROP COLUMN download_only");
+            await db.ExecuteAsync($"DELETE FROM {history} WHERE version=@downloadOnlyMigration", new { downloadOnlyMigration });
+            await migrations.RunAsync(default);
+            Assert.True((await repository.FindVersionAsync(first, legacyVersion.Id, default))!.DownloadOnly);
+            Assert.True((await repository.FindAsync(first, default))!.CurrentVersion!.DownloadOnly);
+            var archived = await repository.AddVersionAsync(new(Guid.NewGuid(), project, gallery, "presales-fixture.png", "C:/fixture", "presales/content.bin",
+                1, new string('A', 64), DateTimeOffset.UtcNow) { DownloadOnly = true }, "qa", null, default);
+            Assert.True(archived.CurrentVersion!.DownloadOnly);
+            var next = await repository.AddVersionAsync(new(Guid.NewGuid(), project, gallery, archived.FileName, "C:/fixture", "presales/later.bin",
+                1, new string('B', 64), DateTimeOffset.UtcNow), "qa", null, default);
+            Assert.True(next.CurrentVersion!.DownloadOnly);
+            var downloadable = await repository.ListGalleryMediaAsync(project, project, [gallery], ProjectGalleryMedia.Extensions(null), 0, 24, DateTimeOffset.UtcNow, default);
+            Assert.Equal(196, downloadable.Total);
+            Assert.DoesNotContain(downloadable.Files, file => file.Id == archived.Id || file.Id == first);
+            var excluded = batch with { FileIds = [first, archived.Id], OperationId = null };
+            Assert.Equal(new(0, 0, 2), await repository.ApplyGalleryBatchAsync(excluded, "qa", UserRole.Administrator, default));
         }
         finally { await server.ExecuteAsync($"DROP DATABASE `{schema}`"); }
     }

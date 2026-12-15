@@ -96,6 +96,19 @@ internal static partial class PdfReleasePageEditor
                         ? items.Where(item => !removed.Contains(item.Handle) && item.Type == 1
                             && Math.Abs(item.Bounds.Left - headings[0].Bounds.Left) < 5
                             && item.Bounds.Bottom >= top && item.Bounds.Top <= headings[0].Bounds.Top + .1).ToArray() : [];
+                    // SolidWorks may emit the list number and the rest of the line as separate text objects.
+                    // Only join a unique adjacent run on the same baseline. Other graphics still block placement.
+                    foreach (var number in requirements.Where(item => Regex.IsMatch(item.Value.Trim(), @"^\d{1,3}[.、．]$")))
+                    {
+                        var next = items.Where(item => item.Type == 1 && !removed.Contains(item.Handle)
+                            && !string.IsNullOrWhiteSpace(item.Value)
+                            && item.Bounds.Left - number.Bounds.Right is >= -0.5 and <= 5
+                            && item.Bounds.Right <= right && item.Bounds.Bottom >= top
+                            && Math.Abs(item.Bounds.Bottom + item.Bounds.Top - number.Bounds.Bottom - number.Bounds.Top) <= 5)
+                            .Take(2).ToArray();
+                        if (next.Length == 1 && !requirements.Contains(next[0]))
+                            requirements = [.. requirements, next[0]];
+                    }
                     var moving = requirements.Any(item => item.Bounds.Overlaps(frame));
                     var moved = moving ? requirements.Select(item => item.Handle).ToHashSet() : [];
                     if (moving)

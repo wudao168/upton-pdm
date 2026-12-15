@@ -4,6 +4,7 @@ import type { WorkbenchData, WorkbenchProject } from '../projectWorkbench'
 import type { ReleasePackageSummary } from '../types'
 import { chinaToday } from '../projectCalendar'
 import { projectAttentionDetails } from '../projectAttention'
+import { canReadGeneralReleases, projectCenterPermissions } from '../projectCenterAccess'
 
 const families = new Map<string, { until: number; pending: Promise<WorkbenchData> }>()
 const releaseCache = new Map<string, { until: number; pending: Promise<ReleasePackageSummary[]> }>()
@@ -54,7 +55,8 @@ export function useProjectAttention(token: () => string | undefined, ids: () => 
         const family = await readProjectAttentionFamily(id, currentToken)
         if (run !== generation) return
         for (const item of family.projects) entries.value[item.project.id] = item
-        await Promise.all(family.projects.filter(item => item.project.hasReleaseAttention).map(async item => {
+        await Promise.all(family.projects.filter(item => item.project.hasReleaseAttention
+          && canReadGeneralReleases(projectCenterPermissions(item.project, []))).map(async item => {
           const packages = await readReleases(item.project.id, currentToken)
           if (run === generation) releases.value[item.project.id] = packages
         }))

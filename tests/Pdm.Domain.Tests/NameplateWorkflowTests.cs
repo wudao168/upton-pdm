@@ -9,6 +9,74 @@ public sealed class NameplateWorkflowTests
     private static readonly CancellationToken Ct = default;
 
     [Fact]
+    public async Task Both_confirmation_and_retry_follow_current_project_grants_and_legacy_company_scope()
+    {
+        var f = await FixtureAsync();
+        var id = f.Project.Id;
+        var draft = (await SaveCompleteAsync(f)).Nameplate;
+        var command = new ConfirmProjectNameplateCommand(draft.RowVersion);
+        Task<ProjectNameplateView> Confirm() => f.Service.ConfirmAsync(id, command, "hardware", UserRole.Engineer, Ct);
+        await f.Repository.SetProjectPhaseOwnersAsync(id, new Dictionary<string, string>(), "admin", Ct);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(Confirm);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SaveAsync(id, Command(draft), "hardware", UserRole.Engineer, Ct));
+        Assert.Empty(await f.Repository.ListReleasePackagesAsync(id, Ct));
+        await PermissionTestUsers.Scope(f.Repository, "HardwareEngineer", "project.nameplate.hardware.edit", "company");
+        var confirmed = await Confirm();
+        Assert.False(confirmed.CanEditHardware);
+        Assert.False(confirmed.CanConfirm);
+        Assert.Equal(confirmed.Nameplate.ReleasePackageId, (await Confirm()).Nameplate.ReleasePackageId);
+        await PermissionTestUsers.Scope(f.Repository, "HardwareEngineer", "project.nameplate.hardware.edit", "current-hardware");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(Confirm);
+        await f.Repository.SetProjectPhaseOwnersAsync(id, new Dictionary<string, string> { ["ElectricalHardware"] = "hardware" }, "admin", Ct);
+        Assert.Equal(confirmed.Nameplate.ReleasePackageId, (await Confirm()).Nameplate.ReleasePackageId);
+        await PermissionTestUsers.Revoke(f.Repository, "HardwareEngineer", "project.nameplate.hardware.edit");
+        Assert.True(await AuthorizationPolicy.CanAsync(f.Repository, id, "hardware", PermissionCodes.ProjectNameplateEdit, Ct));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(Confirm);
+        Assert.Single(await f.Repository.ListReleasePackagesAsync(id, Ct));
+    }
+
+    [Fact]
+    public async Task Hardware_assignment_is_project_specific_and_cannot_cross_company_or_update_mechanical_values()
+    {
+        var f = await FixtureAsync();
+        var child = await f.Repository.CreateSubprojectAsync(new(f.Project.Id, "另行负责", null, 1), Ct);
+        var draft = (await SaveCompleteAsync(f)).Nameplate;
+        var childView = await f.Service.GetAsync(child.Id, "hardware", UserRole.Engineer, Ct);
+        Assert.False(childView.CanEditHardware);
+        Assert.False(childView.CanConfirm);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.ConfirmAsync(child.Id, new(0), "hardware", UserRole.Engineer, Ct));
+        foreach (var changed in new[]
+        {
+            Command(draft) with { Dimensions = "1 × 2" }, Command(draft) with { AirPressure = "1 MPa" },
+            Command(draft) with { Weight = "10 kg" }, Command(draft) with { FactoryDate = null }
+        })
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.SaveAsync(f.Project.Id,
+                changed with { PowerSupply = "220V 50Hz / 3A" }, "hardware", UserRole.Engineer, Ct));
+        Assert.Equal(draft, (await f.Service.GetAsync(f.Project.Id, "hardware", UserRole.Engineer, Ct)).Nameplate);
+        try
+        {
+            var company = Guid.NewGuid();
+            TenantContext.Set(new(Guid.NewGuid(), company, company, "hardware", "HardwareEngineer", false, new HashSet<string>()));
+            await Assert.ThrowsAsync<PdmNotFoundException>(() => f.Service.ConfirmAsync(f.Project.Id, new(draft.RowVersion), "hardware", UserRole.Engineer, Ct));
+        }
+        finally { TenantContext.Clear(); }
+        Assert.Empty(await f.Repository.ListReleasePackagesAsync(f.Project.Id, Ct));
+    }
+
+    [Fact]
+    public async Task Changing_only_electrical_values_with_both_grants_preserves_mechanical_attribution()
+    {
+        var f = await FixtureAsync();
+        var draft = (await SaveCompleteAsync(f)).Nameplate;
+        await PermissionTestUsers.Scope(f.Repository, "HardwareEngineer", "project.nameplate.execution.edit", "company");
+        var updated = await f.Service.SaveAsync(f.Project.Id, Command(draft) with { PowerSupply = "220V 50Hz / 3A" }, "hardware", UserRole.Engineer, Ct);
+        Assert.True(updated.CanEditExecution);
+        Assert.Equal(draft.ExecutionSavedBy, updated.Nameplate.ExecutionSavedBy);
+        Assert.Equal(draft.ExecutionSavedAt, updated.Nameplate.ExecutionSavedAt);
+        Assert.Equal("hardware", updated.Nameplate.HardwareSavedBy);
+    }
+
+    [Fact]
     public async Task EachPositionCanOnlySaveItsOwnFieldsAndHardwareCanConfirmItsOwnEntry()
     {
         var f = await FixtureAsync();

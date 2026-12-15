@@ -7,6 +7,14 @@ public sealed class InMemoryExpenseRequestRepository(IPdmRepository repository) 
 {
     private readonly Dictionary<Guid, ExpenseRequest> requests = new();
     private readonly SemaphoreSlim gate = new(1, 1);
+    public async Task<IReadOnlyList<ExpenseRequest>> PendingApprovalsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        var ids = projectIds.ToHashSet();
+        await gate.WaitAsync(ct);
+        try { return requests.Values.Where(x => ids.Contains(x.ProjectId) && x.Status == "Pending").ToArray(); }
+        finally { gate.Release(); }
+    }
+
     public async Task<ExpenseRequest?> FindAsync(Guid id, CancellationToken ct)
     {
         await gate.WaitAsync(ct);

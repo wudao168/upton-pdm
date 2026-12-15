@@ -44,6 +44,16 @@ public sealed partial class MySqlPdmRepository
             ?? throw new PdmNotFoundException("项目不存在。");
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var versionId = await SaveBomDraftCoreAsync(connection, transaction, project, kind, items, actor, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return await FindBomVersionAsync(projectId, versionId, cancellationToken)
+            ?? throw new PdmNotFoundException("BOM工作版本不存在。");
+    }
+
+    private async Task<Guid> SaveBomDraftCoreAsync(DbConnection connection, DbTransaction transaction, Project project,
+        BomKind kind, IReadOnlyList<BomItem> items, string actor, CancellationToken cancellationToken)
+    {
+        var projectId = project.Id;
         var now = timeProvider.GetUtcNow();
         var existing = await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition(
             "SELECT id FROM bom_version WHERE project_id=@ProjectId AND bom_kind=@Kind AND state='Draft' ORDER BY version_number DESC LIMIT 1 FOR UPDATE",
@@ -76,9 +86,7 @@ public sealed partial class MySqlPdmRepository
                     WholeSetMultiplier = latest?.IsMultiplierOverridden == true ? latest.WholeSetMultiplier : project.Quantity, IsMultiplierOverridden = latest?.IsMultiplierOverridden ?? false },
                 transaction, cancellationToken: cancellationToken));
         }
-        await transaction.CommitAsync(cancellationToken);
-        return await FindBomVersionAsync(projectId, versionId, cancellationToken)
-            ?? throw new PdmNotFoundException("BOM工作版本不存在。");
+        return versionId;
     }
 
     public async Task<BomVersion> UpdateBomVersionMultiplierAsync(Guid versionId, int multiplier, int expectedMultiplier, string actor, CancellationToken cancellationToken)
@@ -246,6 +254,7 @@ public sealed partial class MySqlPdmRepository
                 OccurredAt = publishedAt.UtcDateTime
             }, transaction, cancellationToken: cancellationToken));
         await EnqueueU9BomReleaseReadyAsync(connection, transaction, package, publishedAt, baseline.Id, cancellationToken);
+        await SyncPublishedWearPartsAsync(connection, transaction, package, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return baseline;
     }

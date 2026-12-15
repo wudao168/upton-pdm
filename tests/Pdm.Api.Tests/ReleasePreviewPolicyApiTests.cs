@@ -30,7 +30,7 @@ public sealed class ReleasePreviewPolicyApiTests
         var project = await repository.CreateNumberedProjectAsync(new(company, "P", 2, customer,
             "无转图发布测试", null, null, 1, actor, Path.GetTempPath(), Path.GetTempPath()), default);
         var settings = await repository.GetAuthorizationSettingsAsync(default);
-        var manager = new AuthorizationTemplate(actor, actor, "", ManagerGrants()) { ProjectAssignable = true, RoleCode = actor };
+        var manager = new AuthorizationTemplate(actor, actor, "", ManagerGrants(scope)) { ProjectAssignable = true, RoleCode = actor };
         await repository.SaveAuthorizationSettingsAsync(settings with
         {
             Templates = settings.Templates.Append(manager).ToArray(),
@@ -91,13 +91,15 @@ public sealed class ReleasePreviewPolicyApiTests
                     .Select(code => new AuthorizationGrant(code, ["company"])).ToArray()) { ProjectAssignable = true };
             var editor = viewer with { Key = "preview-editor", Name = "项目编辑",
                 Grants = viewer.Grants.Append(new(ProjectCenterPermissions.Write, ["company"])).ToArray() };
-            var manager = viewer with { Key = "preview-manager", Name = "发布管理", Grants = ManagerGrants() };
+            var manager = viewer with { Key = "preview-manager", Name = "发布管理", Grants = ManagerGrants(scope) };
+            var unscoped = manager with { Key = "preview-unscoped", Name = "缺少类别权限",
+                Grants = manager.Grants.Where(grant => grant.Permission != "release.mechanical").ToArray() };
             var roleTemplate = new AuthorizationTemplate(actor, actor, "", []) { RoleCode = actor };
             var assignment = new AuthorizationAssignment(Guid.NewGuid(), actor, viewer.Key, company, "project", assigned.ProjectId);
             var settings = await repository.GetAuthorizationSettingsAsync(default);
             settings = await repository.SaveAuthorizationSettingsAsync(settings with
             {
-                Templates = settings.Templates.Concat([roleTemplate, viewer, editor, manager]).ToArray(),
+                Templates = settings.Templates.Concat([roleTemplate, viewer, editor, unscoped, manager]).ToArray(),
                 Assignments = settings.Assignments.Append(assignment).ToArray()
             }, settings.Revision, default);
             Login(client, actor, company);
@@ -111,11 +113,52 @@ public sealed class ReleasePreviewPolicyApiTests
                     Assignments = settings.Assignments.Select(item => item.Id == assignment.Id ? item with { TemplateKey = template } : item).ToArray()
                 }, settings.Revision, default);
             }
+            async Task CheckItemRetryAccess(ReleasePackage target, bool allowed)
+            {
+                var item = Guid.NewGuid();
+                using var history = await client.GetAsync($"/api/preview-workbench/{target.Id}/history");
+                var route = $"/api/projects/{target.ProjectId}/release-preview-items";
+                using var progress = await client.GetAsync($"{route}/{target.Id}/progress");
+                if (target.Id == assigned.Id)
+                {
+                    Assert.Equal(HttpStatusCode.OK, progress.StatusCode);
+                    var detail = await progress.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+                    Assert.Equal(target.Id, detail.GetProperty("id").GetGuid());
+                    Assert.Equal(target.ProjectId, detail.GetProperty("projectId").GetGuid());
+                    Assert.Equal(allowed, detail.GetProperty("canRetry").GetBoolean());
+                    Assert.Equal(System.Text.Json.JsonValueKind.String, detail.GetProperty("previewState").ValueKind);
+                    Assert.True(progress.Headers.CacheControl?.NoStore);
+                    using var mixed = await client.GetAsync($"{route}/{other.Id}/progress");
+                    Assert.Equal(HttpStatusCode.NotFound, mixed.StatusCode);
+                }
+                else Assert.Equal(HttpStatusCode.Forbidden, progress.StatusCode);
+                if (target.Id == assigned.Id)
+                {
+                    Assert.Equal(HttpStatusCode.OK, history.StatusCode);
+                    Assert.Equal(allowed ? "1" : "0", history.Headers.GetValues("X-UPLM-Preview-Retry").Single());
+                }
+                else Assert.Equal(HttpStatusCode.Forbidden, history.StatusCode);
+                var url = $"/api/release-packages/{target.Id}/preview-items";
+                using var single = await client.PostAsync($"{url}/{item}/retry", null);
+                using var batch = await client.PostAsJsonAsync($"{url}/retry", new { documentIds = new[] { item } });
+                foreach (var res in new[] {single, batch})
+                    if (allowed) Assert.True(res.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound or HttpStatusCode.Conflict,
+                        $"应进入图档校验，实际状态 {(int)res.StatusCode}");
+                    else Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+            }
+            await CheckItemRetryAccess(assigned, false);
+            await AssignAsync(unscoped.Key);
+            await CheckItemRetryAccess(assigned, false);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(Retry(assigned), null)).StatusCode);
+            Assert.Equal(5, (await repository.FindReleasePackageAsync(assigned.Id, default))!.PreviewAttempts);
             await AssignAsync(manager.Key);
+            await CheckItemRetryAccess(assigned, true);
+            await CheckItemRetryAccess(other, false);
             using var response = await client.PostAsync(Retry(assigned), null);
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(Retry(other), null)).StatusCode);
             await AssignAsync(editor.Key);
+            await CheckItemRetryAccess(assigned, false);
             Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(Retry(assigned), null)).StatusCode);
         }
         finally
@@ -124,10 +167,15 @@ public sealed class ReleasePreviewPolicyApiTests
         }
     }
 
-    private static AuthorizationGrant[] ManagerGrants() =>
-        new[] { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("release"),
-            ProjectCenterPermissions.Write, PermissionCodes.ReleaseManage }
+    private static AuthorizationGrant[] ManagerGrants(ReleaseScope scope)
+    {
+        string[] category = ElectricalReleasePermissions.IsElectrical(scope)
+            ? [ProjectCenterPermissions.Tab("bom"), "bom.electrical.row.view", "bom.electrical.row.update"]
+            : ["release.mechanical"];
+        return new[] { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("release"),
+            ProjectCenterPermissions.Write, PermissionCodes.ReleaseManage }.Concat(category)
             .Select(code => new AuthorizationGrant(code, ["company"])).ToArray();
+    }
 
     private static void Login(HttpClient client, string actor, Guid company)
     {

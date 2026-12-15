@@ -1,4 +1,4 @@
-import type { ProjectPositionDefinition } from './types'
+import type { PermissionDefinition, ProjectPositionDefinition } from './types'
 
 export interface RelationOption {
   key: string
@@ -13,9 +13,43 @@ interface RelationGroup {
   options: RelationOption[]
 }
 
+export const assignedProjectScope = 'role-project.assigned'
+
+const projectStaffingRecommendations = new Set([
+  // 图档、BOM 与发布包
+  'document.register', 'document.checkout', 'document.archive', 'document.archive.submit', 'document.restore',
+  'document.recycle', 'document.obsolete', 'drawing-review.submit', 'bom.edit',
+  'bom.mechanical.row.create', 'bom.mechanical.row.update', 'bom.mechanical.row.delete', 'bom.mechanical.row.restore', 'bom.mechanical.row.import',
+  'bom.electrical.row.create', 'bom.electrical.row.update', 'bom.electrical.row.delete', 'bom.electrical.row.restore', 'bom.electrical.row.import',
+  'release.create', 'release.edit', 'release.delete', 'release.submit', 'release.withdraw', 'release.mechanical',
+  'release.electrical.view', 'release.electrical.create', 'release.electrical.edit', 'release.electrical.submit',
+  'release.electrical.withdraw', 'release.electrical.delete',
+  // 项目计划、分工与信息
+  'project.delete', 'project.plan.create', 'project.plan.update', 'project.plan.progress',
+  'project.plan.stage', 'project.plan.reuse', 'project.plan.schedule',
+  'project.plan.delete', 'project.plan.baseline', 'project.plan.submit',
+  'project.plan.change', 'project.plan.change-complete', 'project.plan.change-abandon',
+  'project.phase-owners.manage', 'project.contact.edit', 'project.record.manage', 'project.opl.manage',
+  'project.nameplate.edit', 'project.nameplate.execution.edit', 'project.nameplate.hardware.edit',
+  // 项目文件和业务单据
+  'folder.upload', 'folder.edit', 'project.file.move', 'project.file.delete', 'project.file.relocate', 'project.file.recycle', 'project.file.restore',
+  'project.file.sample-demand.edit', 'project.file.sample-demand.archive', 'project.file.customer-change.edit', 'project.file.customer-change.archive',
+  'project.file.pre-acceptance.edit', 'project.file.pre-acceptance.archive', 'project.file.final-acceptance.edit', 'project.file.final-acceptance.archive',
+  // 项目质量资料、问题处置与总结编制
+  'quality.incoming.upload', 'quality.assembly.upload', 'quality.inspection.upload', 'quality.pre-acceptance.upload', 'quality.final-acceptance.upload',
+  'project.quality.manage', 'project.quality.close', 'project.quality.reopen', 'project.quality.void', 'project.summary.manage',
+  // 项目执行预算、预算评估与费用提交
+  'project.budget.edit', 'project.budget.execution.edit', 'project.budget.assessment.edit', 'financial.budget.maintain',
+  'project.budget.summary.material.budget.edit', 'project.budget.summary.labor.budget.edit', 'project.expense.submit',
+])
+
+export function recommendsProjectStaffingRestriction(permission: Pick<PermissionDefinition, 'code' | 'scope'>) {
+  return permission.scope === 'project' && projectStaffingRecommendations.has(permission.code)
+}
+
 export const authorizationProjectRelationModes = [
-  { key: 'unrestricted', label: '不限项目分工', description: '仅在角色已获授权的公司和项目范围内生效。' },
-  { key: 'restricted', label: '按项目分工限制', description: '至少选择一项适用条件，满足任一项即可匹配。' },
+  { key: 'unrestricted', scope: 'company', label: '不限项目分工', description: '仅在角色已获授权的公司和项目范围内生效。' },
+  { key: 'restricted', scope: assignedProjectScope, label: '按项目分工限制', description: '仅适用于本人实际承担分工的项目。项目经理、设计、阶段岗位、业务联系人等任一有效分工均可匹配。' },
 ] as const
 
 export type ProjectRelationMode = typeof authorizationProjectRelationModes[number]['key']
@@ -52,22 +86,43 @@ export function resolveRoleScopeSelection(selection: readonly string[], previous
 interface RelationDraft {
   scopes: string[]
   mode: ProjectRelationMode
-  restrictedScopes: string[]
 }
 
 export function createRelationDraft(scopes: readonly string[]): RelationDraft {
   return {
     scopes: [...scopes],
-    mode: scopes.includes('company') ? 'unrestricted' : 'restricted',
-    restrictedScopes: scopes.filter(key => key !== 'company' && !isNamedCompanyScope(key)),
+    mode: projectRelationMode(scopes),
   }
 }
 
 export function applyProjectRelationMode(draft: RelationDraft, mode: ProjectRelationMode) {
-  if (draft.mode === mode) return
-  if (draft.mode === 'restricted') draft.restrictedScopes = [...draft.scopes]
   draft.mode = mode
-  draft.scopes = mode === 'unrestricted' ? ['company'] : [...draft.restrictedScopes]
+  draft.scopes = [mode === 'unrestricted' ? 'company' : assignedProjectScope]
+}
+
+function projectRelationMode(scopes: readonly string[]): ProjectRelationMode {
+  return scopes.includes('company') ? 'unrestricted' : 'restricted'
+}
+
+export function projectRelationDisplayScopes(scopes: readonly string[]) {
+  if (!scopes.length || scopes.some(isNamedCompanyScope)) return [...scopes]
+  return [projectRelationMode(scopes) === 'unrestricted' ? 'company' : assignedProjectScope]
+}
+
+export function historicalScopeDescription(
+  scopes: readonly string[], positions: readonly string[], labels: Record<string, string>,
+) {
+  if (scopes.some(scope => scope === 'company' || scope === assignedProjectScope || isNamedCompanyScope(scope))) return ''
+  return scopes.map(scope => {
+    if (scope === 'project-manager') return '本人担任项目经理或协同项目经理的当前项目'
+    if (scope === 'division-manager') return '本人主管或协管的执行单位及其下级单位负责的项目'
+    if (scope === 'MainDesigner') return '主设计负责的项目（含主项目下的子项目）'
+    if (scope === 'current-designer') return '本人被分配为设计人员的项目'
+    if (scope === 'current-hardware') return '本人实际担任硬件工程师的项目（主项目分工不自动覆盖子项目）'
+    if (scope === 'role-project.main-and-children') return `在主项目担任${positions.join('或') || '原角色分工'}时，覆盖主项目及其子项目`
+    if (scope === 'role-project.direct') return `仅本人直接担任${positions.join('或') || '原角色分工'}的项目`
+    return authorizationRelationLabel(scope, 'project', labels)
+  }).join('或')
 }
 
 const managedProjectScopes = ['MainManager', 'ChildManager']
@@ -132,6 +187,7 @@ export const isNamedCompanyScope = (key: string) => key.startsWith('company:')
 
 export function authorizationRelationLabel(key: string, permissionScope: string | undefined, available: Record<string, string>) {
   if (key === 'company') return permissionScope === 'project' ? authorizationProjectRelationModes[0].label : '授权公司内'
+  if (key === assignedProjectScope) return authorizationProjectRelationModes[1].label
   return authorizationRoleProjectScopes.find(scope => scope.key === key)?.label ?? labels.get(key) ?? available[key] ?? key
 }
 
@@ -196,7 +252,7 @@ export function authorizationRelationGroups(permission: { code: string; scope?: 
       })),
     })
   }
-  const known = new Set(['company', companyDivisionManagerScope, ...labels.keys(), ...authorizationRoleProjectScopes.map(scope => scope.key),
+  const known = new Set(['company', companyDivisionManagerScope, assignedProjectScope, ...labels.keys(), ...authorizationRoleProjectScopes.map(scope => scope.key),
     ...custom.map(position => position.key)])
   const additional = Object.entries(available).filter(([key]) => !known.has(key) && !isNamedCompanyScope(key))
   if (additional.length) {

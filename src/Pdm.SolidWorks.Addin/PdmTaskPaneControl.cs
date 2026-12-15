@@ -77,7 +77,7 @@ internal sealed class PdmTaskPaneControl : UserControl
     private readonly Label checkoutAccessStatus = new Label();
     private readonly Button checkinButton = new Button();
     private readonly Button propertyEditButton = new Button();
-    private readonly Button settingsButton = new Button();
+    private readonly Button drawingToolButton = new Button();
     private readonly Panel workspaceOperationPanel = new Panel();
     private readonly Label workspaceOperationStatus = new Label();
     private readonly PdmQuantityProgressBar workspaceOperationProgress = new PdmQuantityProgressBar { Visible = false };
@@ -91,8 +91,14 @@ internal sealed class PdmTaskPaneControl : UserControl
     private readonly ProjectDocumentsControl projectDocuments = new ProjectDocumentsControl();
     private TabPage structureTab;
     private TabPage versionsTab;
+    private readonly Panel structureContent = new Panel { Dock = DockStyle.Fill };
+    private readonly Panel drawingToolPanel = new Panel { Dock = DockStyle.Fill, Visible = false };
+    private bool showingDrawingTool;
+    private readonly Label drawingsStatus = new Label
+    {
+        Dock = DockStyle.Top, Height = 56, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(5)
+    };
     private TabPage diagnosticsTab;
-    private bool suppressVersionTabRequest;
     private readonly ListView versionList = new ListView();
     private readonly Button openCurrentButton = new Button();
     private readonly Button openHistoryButton = new Button();
@@ -186,7 +192,7 @@ internal sealed class PdmTaskPaneControl : UserControl
         tabsHost.Padding = new Padding(TaskPaneSideInset, 0, TaskPaneSideInset, 0);
         tabsHost.BackColor = Color.FromArgb(244, 247, 251);
         tabsHost.Controls.Add(tabs);
-        tabsHost.Layout += (_, _) => ResizeTabHeaders();
+        tabsHost.Layout += (_, _) => UpdateDrawingToolButtonSize();
         Controls.Add(tabsHost);
         Controls.Add(workspaceOperationPanel);
         Controls.Add(checkoutReminder);
@@ -210,6 +216,7 @@ internal sealed class PdmTaskPaneControl : UserControl
             emphasizedNodeFont?.Dispose();
             structureImages?.Dispose();
             headerLogoImage?.Dispose();
+            if (versionsTab?.Parent == null) versionsTab?.Dispose();
         }
 
         base.Dispose(disposing);
@@ -247,7 +254,7 @@ internal sealed class PdmTaskPaneControl : UserControl
     public event EventHandler RefreshRequested;
     public event EventHandler StructureViewRequested;
     public event EventHandler<CadTreeNodeEventArgs> StructureNodeRequested;
-    public bool IsStructureTabVisible => tabs.SelectedTab == structureTab;
+    public bool IsStructureTabVisible => tabs.SelectedTab == structureTab && !showingDrawingTool;
     public event EventHandler<CadTreeNodeEventArgs> NodeSelected;
     public event EventHandler<CadTreeNodeEventArgs> OpenRequested;
 
@@ -263,6 +270,7 @@ internal sealed class PdmTaskPaneControl : UserControl
     public event EventHandler<CadTreeNodeEventArgs> BatchPropertyEditRequested;
     public event EventHandler<CadTreeNodeEventArgs> BatchPropertyCardRequested;
     public event EventHandler SettingsRequested;
+    public event EventHandler DrawingToolRequested;
     public event EventHandler<CadTreeNodeEventArgs> RelatedDrawingOpenRequested;
     public event EventHandler<CadTreeNodeEventArgs> VersionsRequested;
     public event EventHandler<DocumentVersionEventArgs> OpenHistoryRequested;
@@ -352,7 +360,8 @@ internal sealed class PdmTaskPaneControl : UserControl
 
     public void ShowStructureTab() => RunOnUiThread(() =>
     {
-        if (structureTab != null) tabs.SelectedTab = structureTab;
+        if (tabs.SelectedTab == structureTab) ReturnToDesignTree();
+        else tabs.SelectedTab = structureTab;
     });
 
     public void SetWorkspaceOperationState(bool active, string message)
@@ -447,15 +456,12 @@ internal sealed class PdmTaskPaneControl : UserControl
                 versionList.Items.Add(item);
             }
             versionList.EndUpdate();
-            suppressVersionTabRequest = true;
-            try
+            if (!tabs.TabPages.Contains(versionsTab))
             {
-                tabs.SelectedTab = versionsTab;
+                tabs.TabPages.Add(versionsTab);
+                UpdateDrawingToolButtonSize();
             }
-            finally
-            {
-                suppressVersionTabRequest = false;
-            }
+            tabs.SelectedTab = versionsTab;
             UpdateVersionActions();
         });
     }
@@ -921,22 +927,35 @@ internal sealed class PdmTaskPaneControl : UserControl
         tabs.Padding = new Point(0, 6);
         tabs.SizeMode = TabSizeMode.Fixed;
         tabs.ShowToolTips = true;
-        tabs.FontChanged += (_, _) => ResizeTabHeaders();
-        tabs.SizeChanged += (_, _) => ResizeTabHeaders();
+        tabs.FontChanged += (_, _) => UpdateDrawingToolButtonSize();
+        tabs.SizeChanged += (_, _) => UpdateDrawingToolButtonSize();
         structureTab = BuildStructureTab();
         tabs.TabPages.Add(structureTab);
         var projectTab = new TabPage("工作区") { BackColor = Color.FromArgb(244, 247, 251), Padding = new Padding(0, 0, 0, 8) };
         projectDocuments.OpenRequested += (_, args) =>
         {
-            tabs.SelectedTab = structureTab;
+            ShowStructureTab();
             ControlledOpenRequested?.Invoke(this, args);
         };
         projectDocuments.ProjectSelected += (_, args) => ProjectBrowseRequested?.Invoke(this, args);
         projectDocuments.ProjectBrowserOpened += (_, args) => WorkspaceProjectBrowserOpened?.Invoke(this, args);
         projectTab.Controls.Add(projectDocuments);
         tabs.TabPages.Add(projectTab);
+        var settingsTab = new TabPage("设置");
+        tabs.TabPages.Add(settingsTab);
+        tabs.Selecting += (_, args) =>
+        {
+            if (args.TabPage != settingsTab) return;
+            args.Cancel = true;
+            if (settingsTab.Enabled)
+                tabs.BeginInvoke((Action)(() => SettingsRequested?.Invoke(this, EventArgs.Empty)));
+        };
+        tabs.SelectedHeaderClicked += (_, _) =>
+        {
+            if (tabs.SelectedTab == structureTab) ReturnToDesignTree();
+        };
         versionsTab = BuildVersionsTab();
-        tabs.TabPages.Add(versionsTab);
+        versionsTab.ToolTipText = versionsTab.Text;
         diagnosticsTab = new TabPage("日志") { BackColor = Color.White, Padding = new Padding(0, 0, 0, 8) };
         diagnosticsTab.Controls.Add(new DiagnosticLogControl(installedPluginVersion));
         tabs.TabPages.Add(diagnosticsTab);
@@ -945,19 +964,59 @@ internal sealed class PdmTaskPaneControl : UserControl
         PluginDiagnosticLog.Record("启动", "插件已加载，版本：" + installedPluginVersion);
         tabs.SelectedIndexChanged += (_, _) =>
         {
-            if (tabs.SelectedTab == structureTab) StructureViewRequested?.Invoke(this, EventArgs.Empty);
-            if (!suppressVersionTabRequest && tabs.SelectedTab == versionsTab)
+            if (tabs.SelectedTab != structureTab) return;
+            DisplayStructureContent(showDrawingTool: false);
+            StructureViewRequested?.Invoke(this, EventArgs.Empty);
+        };
+        tabs.Deselected += (_, args) =>
+        {
+            if (args.TabPage != versionsTab || !tabs.IsHandleCreated || tabs.Disposing) return;
+            tabs.BeginInvoke((Action)(() =>
             {
-                RaiseVersionsRequested();
-            }
+                if (tabs.IsDisposed || tabs.SelectedTab == versionsTab || !tabs.TabPages.Contains(versionsTab)) return;
+                tabs.TabPages.Remove(versionsTab);
+                UpdateDrawingToolButtonSize();
+            }));
         };
     }
 
-    private void ResizeTabHeaders()
+    private void DisplayStructureContent(bool showDrawingTool)
     {
-        if (tabs.TabCount == 0 || tabs.ClientSize.Width <= 4) return;
-        var itemSize = new Size(Math.Max(1, (tabs.ClientSize.Width - 4) / tabs.TabCount), Math.Max(27, tabs.Font.Height + 12));
-        if (tabs.ItemSize != itemSize) tabs.ItemSize = itemSize;
+        if (showingDrawingTool == showDrawingTool) return;
+        showingDrawingTool = showDrawingTool;
+        structureContent.Visible = !showDrawingTool;
+        drawingToolPanel.Visible = showDrawingTool;
+    }
+
+    private void ReturnToDesignTree()
+    {
+        if (!showingDrawingTool) return;
+        DisplayStructureContent(showDrawingTool: false);
+        StructureViewRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void RestoreDesignTreeAfterDocumentChange() => RunOnUiThread(() =>
+        DisplayStructureContent(showDrawingTool: false));
+
+    internal void SetDrawingToolStatus(string message)
+    {
+        drawingsStatus.Text = message;
+        drawingsStatus.Visible = true;
+    }
+
+    internal void ShowDrawingTool(Control content)
+    {
+        content.Dock = DockStyle.Fill;
+        if (content.Parent != drawingToolPanel) drawingToolPanel.Controls.Add(content);
+        drawingsStatus.Hide();
+        DisplayStructureContent(showDrawingTool: true);
+        UpdateDrawingToolButtonSize();
+    }
+
+    private void UpdateDrawingToolButtonSize()
+    {
+        var view = drawingToolPanel.Controls.OfType<Drawing.DrawingToolView>().FirstOrDefault();
+        if (view != null) view.SetActionButtonSize(tabs.GetSegmentBounds(0).Size);
     }
 
     public void ApplyTheme(string theme)
@@ -975,24 +1034,27 @@ internal sealed class PdmTaskPaneControl : UserControl
         ConfigureCompactActionButton(checkoutButton, "获取", CheckoutAvailableColor);
         ConfigureCompactActionButton(checkinButton, "存档", SubmitAvailableColor);
         ConfigureCompactActionButton(propertyEditButton, "属性", SecondaryActionAvailableColor);
-        ConfigureCompactActionButton(settingsButton, "设置", SecondaryActionAvailableColor);
+        ConfigureCompactActionButton(drawingToolButton, "工程图", SecondaryActionAvailableColor);
         actionToolTip.SetToolTip(checkoutButton, "获取编辑权限");
         actionToolTip.SetToolTip(checkinButton, "选择存档范围，统一检查后整批提交；未勾选时自动选择整套变更项");
         actionToolTip.SetToolTip(propertyEditButton, "批量编辑图档属性，或在属性窗口内设置SolidWorks原生属性卡");
-        actionToolTip.SetToolTip(settingsButton, "设置服务器连接，查看插件版本与更新状态");
+        actionToolTip.SetToolTip(drawingToolButton, "选择图档、生成草稿和检查工程图");
         checkoutButton.Click += (_, _) => RaiseCheckoutToggle();
         checkinButton.Click += (_, _) => RaiseCheckInRequested();
         propertyEditButton.Click += (_, _) => RaiseBatchPropertyRequested();
-        settingsButton.Click += (_, _) => SettingsRequested?.Invoke(this, EventArgs.Empty);
+        drawingToolButton.Click += (_, _) =>
+        {
+            DisplayStructureContent(showDrawingTool: true);
+            DrawingToolRequested?.Invoke(this, EventArgs.Empty);
+        };
         checkoutButton.Enabled = false;
         checkinButton.Enabled = false;
         propertyEditButton.Enabled = false;
-        settingsButton.Enabled = true;
         ApplyStructureActionButtonAppearances();
         actions.Controls.Add(checkoutButton, 0, 0);
         actions.Controls.Add(checkinButton, 2, 0);
         actions.Controls.Add(propertyEditButton, 4, 0);
-        actions.Controls.Add(settingsButton, 6, 0);
+        actions.Controls.Add(drawingToolButton, 6, 0);
         tabs.AlignWith(actions, workHoursButton);
 
         // Disabled WinForms buttons do not receive hover messages. Keep the
@@ -1036,8 +1098,7 @@ internal sealed class PdmTaskPaneControl : UserControl
 
         var searchToolbar = new TableLayoutPanel { Dock = DockStyle.Top, Height = 35, ColumnCount = 1, RowCount = 1, Margin = Padding.Empty };
         searchToolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        searchBox.AutoSize = false;
-        searchBox.Dock = DockStyle.Fill;
+        ConfigureTaskPaneTextField(searchBox);
         searchBox.Margin = new Padding(0, 0, 0, 5);
         searchBox.AccessibleName = "搜索图号、名称或文件名";
         searchBox.TextChanged += (_, _) => { if (!restoringTreeViewState) RebuildTree(searchBox.Text); };
@@ -1189,10 +1250,13 @@ internal sealed class PdmTaskPaneControl : UserControl
             }
         };
 
-        tab.Controls.Add(structureTreeSurface);
-        tab.Controls.Add(treeHealth);
-        tab.Controls.Add(searchToolbar);
-        tab.Controls.Add(checkoutAccessStatus);
+        structureContent.Controls.Add(structureTreeSurface);
+        structureContent.Controls.Add(treeHealth);
+        structureContent.Controls.Add(searchToolbar);
+        structureContent.Controls.Add(checkoutAccessStatus);
+        drawingToolPanel.Controls.Add(drawingsStatus);
+        tab.Controls.Add(structureContent);
+        tab.Controls.Add(drawingToolPanel);
         tab.Controls.Add(actions);
         return tab;
     }
@@ -3111,7 +3175,6 @@ internal sealed class PdmTaskPaneControl : UserControl
             propertyEditButton.Enabled = rootNode is object
                 && rootNode.IsReadOnlyPreview == false
                 && workspaceOperationActive == false;
-            settingsButton.Enabled = true;
             ApplyStructureActionButtonAppearances();
             SetCheckoutAccessStatus("请在设计树中选择需要获取的图档。");
             return;
@@ -3151,7 +3214,6 @@ internal sealed class PdmTaskPaneControl : UserControl
         checkinButton.Enabled = CanOpenArchiveDialog;
         propertyEditButton.Enabled = rootNode != null && !rootNode.IsReadOnlyPreview
             && (!rootNode.DocumentId.HasValue || rootNode.OperationAccess?.CanArchive == true);
-        settingsButton.Enabled = true;
         if (workspaceOperationActive)
         {
             checkoutButton.Enabled = false;
@@ -3773,37 +3835,6 @@ internal sealed class PdmTaskPaneControl : UserControl
         }
     }
 
-    private void RaiseVersionsRequested()
-    {
-        var node = SelectedNode;
-        if (node == null)
-        {
-            ClearDisplayedVersions();
-            return;
-        }
-        if (!node.DocumentId.HasValue)
-        {
-            ClearDisplayedVersions();
-            MessageBox.Show(this, "该图档尚未入库，暂无版本记录", "UPLM", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-        if (string.IsNullOrWhiteSpace(authenticatedUsername))
-        {
-            ClearDisplayedVersions();
-            MessageBox.Show(this, "请先登录PLM。", "UPLM", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-        VersionsRequested?.Invoke(this, new CadTreeNodeEventArgs(node));
-    }
-
-    private void ClearDisplayedVersions()
-    {
-        displayedVersionDocumentId = null;
-        displayedVersionFileName = string.Empty;
-        versionList.Items.Clear();
-        UpdateVersionActions();
-    }
-
     private static Button StructureToolbarButton(string text)
     {
         var button = new Button { Text = text };
@@ -3811,7 +3842,7 @@ internal sealed class PdmTaskPaneControl : UserControl
         return button;
     }
 
-    private static void ConfigureStructureToolbarButton(Button button)
+    internal static void ConfigureStructureToolbarButton(Button button)
     {
         button.Dock = DockStyle.Fill;
         button.Margin = Padding.Empty;
@@ -3822,6 +3853,23 @@ internal sealed class PdmTaskPaneControl : UserControl
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderColor = InputBorderColor;
         button.FlatAppearance.BorderSize = 1;
+    }
+
+    internal static void ConfigureTaskPaneTextField(TextBox field)
+    {
+        field.AutoSize = false;
+        field.Dock = DockStyle.Fill;
+    }
+
+    internal static void ConfigurePrimaryToolbarButton(Button button)
+    {
+        var margin = button.Margin;
+        ConfigureCompactActionButton(button, button.Text, SubmitAvailableColor);
+        button.Dock = DockStyle.None;
+        button.AutoSize = true;
+        button.Margin = margin;
+        button.EnabledChanged += (_, _) => ApplyActionButtonAppearance(button, SubmitAvailableColor);
+        ApplyActionButtonAppearance(button, SubmitAvailableColor);
     }
 
     private static void ConfigureCompactActionButton(Button button, string text, Color availableColor)
@@ -3857,7 +3905,7 @@ internal sealed class PdmTaskPaneControl : UserControl
             string.Equals(checkoutButton.Text, "放弃", StringComparison.Ordinal) ? DiscardCheckoutAvailableColor : CheckoutAvailableColor);
         ApplyActionButtonAppearance(checkinButton, SubmitAvailableColor);
         ApplyActionButtonAppearance(propertyEditButton, SecondaryActionAvailableColor);
-        ApplyActionButtonAppearance(settingsButton, SecondaryActionAvailableColor);
+        ApplyActionButtonAppearance(drawingToolButton, SecondaryActionAvailableColor);
     }
 
     private static void ApplyActionButtonAppearance(Button button, Color availableColor)
@@ -3871,7 +3919,7 @@ internal sealed class PdmTaskPaneControl : UserControl
         button.Invalidate();
     }
 
-    private static void ConfigureStructureActionColumns(TableLayoutPanel actions, int buttons = 4, float gap = 6)
+    internal static void ConfigureStructureActionColumns(TableLayoutPanel actions, int buttons = 4, float gap = 6)
     {
         actions.ColumnStyles.Clear();
         for (var column = 0; column < buttons * 2 - 1; column++)

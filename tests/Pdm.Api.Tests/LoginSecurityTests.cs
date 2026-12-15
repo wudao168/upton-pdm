@@ -369,8 +369,9 @@ public sealed class LoginSecurityTests
         Assert.True(response.GetProperty("canEditPolicy").GetBoolean());
         var settings = await repository.GetAuthorizationSettingsAsync(ct);
         await repository.SaveAuthorizationSettingsAsync(settings with { Templates = settings.Templates.Select(t => t with { Grants = t.Grants.Where(g => g.Permission != "system.login-policy.manage").ToArray() }).ToArray() }, settings.Revision, ct);
-        response = await client.GetFromJsonAsync<JsonElement>("/api/login-security");
-        Assert.False(response.GetProperty("canEditPolicy").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/login-security")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/login-security/users/admin/devices/demo", new { approved = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.DeleteAsync("/api/login-security/users/admin/sessions/demo")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/login-security/policy", new SaveLoginSecurityPolicy(true, false))).StatusCode);
         client.DefaultRequestHeaders.Authorization = new("Bearer", issuer.Issue(admin, TimeSpan.FromHours(1)));
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/login-security/policy", new SaveLoginSecurityPolicy(true, false))).StatusCode);

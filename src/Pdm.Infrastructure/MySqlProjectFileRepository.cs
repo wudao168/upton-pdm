@@ -52,7 +52,7 @@ public sealed partial class MySqlProjectFileRepository : IProjectFileRepository
     public async Task<ProjectFileVersion?> FindVersionAsync(Guid fileId, Guid versionId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        return MapVersion(await connection.QuerySingleOrDefaultAsync<ProjectFileVersionRow>(new CommandDefinition(VersionSelect + " WHERE project_file_id=@FileId AND id=@VersionId", new { FileId = fileId, VersionId = versionId }, cancellationToken: cancellationToken)));
+        return MapVersion(await connection.QuerySingleOrDefaultAsync<ProjectFileVersionRow>(new CommandDefinition(VersionSelect + " WHERE v.project_file_id=@FileId AND v.id=@VersionId", new { FileId = fileId, VersionId = versionId }, cancellationToken: cancellationToken)));
     }
 
     public async Task<ProjectFile> AddVersionAsync(StoredProjectFileUpload upload, string actor, string? comment, CancellationToken cancellationToken)
@@ -127,8 +127,8 @@ public sealed partial class MySqlProjectFileRepository : IProjectFileRepository
             new { Id = upload.VersionId, FileId = fileId, VersionNumber = versionNumber, upload.FileName, upload.StorageRoot, upload.RelativePath, upload.Length, upload.Sha256, Actor = actor, StoredAt = upload.StoredAt.UtcDateTime, Comment = comment,
                 UploadProjectId = recordUploadReceipt ? upload.ProjectId : (Guid?)null }, transaction, cancellationToken: cancellationToken));
         await connection.ExecuteAsync(new CommandDefinition(
-            "UPDATE project_file SET updated_by=@Actor,updated_at=@Now WHERE id=@FileId",
-            new { Actor = actor, Now = now, FileId = fileId }, transaction, cancellationToken: cancellationToken));
+            "UPDATE project_file SET updated_by=@Actor,updated_at=@Now,download_only=download_only OR @DownloadOnly WHERE id=@FileId",
+            new { Actor = actor, Now = now, FileId = fileId, upload.DownloadOnly }, transaction, cancellationToken: cancellationToken));
         return (fileId.Value, versionNumber);
     }
 
@@ -263,19 +263,24 @@ public sealed partial class MySqlProjectFileRepository : IProjectFileRepository
     {
         Description = row.Description,
         CurrentVersion = row.VersionId is null ? null : new ProjectFileVersion(row.VersionId.Value, row.Id, row.VersionNumber!.Value, row.VersionFileName!, row.StorageRoot!, row.StorageRelativePath!, row.FileLength!.Value, row.Sha256!, row.UploadedBy!, new DateTimeOffset(row.UploadedAt!.Value, TimeSpan.Zero), row.Comment)
+        { DownloadOnly = row.DownloadOnly }
     };
 
-    private static ProjectFileVersion? MapVersion(ProjectFileVersionRow? row) => row is null ? null : new(row.Id, row.ProjectFileId, row.VersionNumber, row.FileName, row.StorageRoot, row.StorageRelativePath, row.FileLength, row.Sha256, row.UploadedBy, new DateTimeOffset(row.UploadedAt, TimeSpan.Zero), row.Comment);
+    private static ProjectFileVersion? MapVersion(ProjectFileVersionRow? row) => row is null ? null : new(row.Id, row.ProjectFileId, row.VersionNumber, row.FileName, row.StorageRoot, row.StorageRelativePath, row.FileLength, row.Sha256, row.UploadedBy, new DateTimeOffset(row.UploadedAt, TimeSpan.Zero), row.Comment)
+    { DownloadOnly = row.DownloadOnly };
 
     private const string RecycleFileUpdate = "UPDATE project_file SET deleted_at=@Now,deleted_by=@Actor,updated_by=@Actor,updated_at=@Now";
     private const string FileVersionColumns = """
-        f.id,f.root_project_id,f.folder_id,f.file_name,f.description,f.created_by,f.created_at,f.updated_by,f.updated_at,f.deleted_at,f.deleted_by,
+        f.id,f.root_project_id,f.folder_id,f.file_name,f.description,f.created_by,f.created_at,f.updated_by,f.updated_at,f.deleted_at,f.deleted_by,f.download_only,
                v.id version_id,v.version_number,v.file_name version_file_name,v.storage_root,v.storage_relative_path,v.file_length,v.sha256,v.uploaded_by,v.uploaded_at,v.comment,v.upload_project_id
         """;
     private const string FileVersionProjection = "SELECT " + FileVersionColumns + " FROM project_file f";
     private const string CurrentVersionJoin = " LEFT JOIN project_file_version v ON v.id=(SELECT v2.id FROM project_file_version v2 WHERE v2.project_file_id=f.id ORDER BY v2.uploaded_at DESC,v2.version_number DESC LIMIT 1)";
     private const string Select = FileVersionProjection + CurrentVersionJoin;
-    private const string VersionSelect = "SELECT id,project_file_id,version_number,file_name,storage_root,storage_relative_path,file_length,sha256,uploaded_by,uploaded_at,comment FROM project_file_version";
-    private class ProjectFileRow { public Guid Id { get; init; } public Guid RootProjectId { get; init; } public Guid FolderId { get; init; } public string FileName { get; init; } = string.Empty; public string? Description { get; init; } public string CreatedBy { get; init; } = string.Empty; public DateTime CreatedAt { get; init; } public string UpdatedBy { get; init; } = string.Empty; public DateTime UpdatedAt { get; init; } public DateTime? DeletedAt { get; init; } public string? DeletedBy { get; init; } public Guid? VersionId { get; init; } public int? VersionNumber { get; init; } public string? VersionFileName { get; init; } public string? StorageRoot { get; init; } public string? StorageRelativePath { get; init; } public long? FileLength { get; init; } public string? Sha256 { get; init; } public string? UploadedBy { get; init; } public DateTime? UploadedAt { get; init; } public string? Comment { get; init; } public Guid? UploadProjectId { get; init; } }
-    private sealed class ProjectFileVersionRow { public Guid Id { get; init; } public Guid ProjectFileId { get; init; } public int VersionNumber { get; init; } public string FileName { get; init; } = string.Empty; public string StorageRoot { get; init; } = string.Empty; public string StorageRelativePath { get; init; } = string.Empty; public long FileLength { get; init; } public string Sha256 { get; init; } = string.Empty; public string UploadedBy { get; init; } = string.Empty; public DateTime UploadedAt { get; init; } public string? Comment { get; init; } }
+    private const string VersionSelect = """
+        SELECT v.id,v.project_file_id,v.version_number,v.file_name,v.storage_root,v.storage_relative_path,v.file_length,v.sha256,v.uploaded_by,v.uploaded_at,v.comment,f.download_only
+        FROM project_file_version v INNER JOIN project_file f ON f.id=v.project_file_id
+        """;
+    private class ProjectFileRow { public Guid Id { get; init; } public Guid RootProjectId { get; init; } public Guid FolderId { get; init; } public string FileName { get; init; } = string.Empty; public string? Description { get; init; } public string CreatedBy { get; init; } = string.Empty; public DateTime CreatedAt { get; init; } public string UpdatedBy { get; init; } = string.Empty; public DateTime UpdatedAt { get; init; } public DateTime? DeletedAt { get; init; } public string? DeletedBy { get; init; } public Guid? VersionId { get; init; } public int? VersionNumber { get; init; } public string? VersionFileName { get; init; } public string? StorageRoot { get; init; } public string? StorageRelativePath { get; init; } public long? FileLength { get; init; } public string? Sha256 { get; init; } public string? UploadedBy { get; init; } public DateTime? UploadedAt { get; init; } public string? Comment { get; init; } public Guid? UploadProjectId { get; init; } public bool DownloadOnly { get; init; } }
+    private sealed class ProjectFileVersionRow { public Guid Id { get; init; } public Guid ProjectFileId { get; init; } public int VersionNumber { get; init; } public string FileName { get; init; } = string.Empty; public string StorageRoot { get; init; } = string.Empty; public string StorageRelativePath { get; init; } = string.Empty; public long FileLength { get; init; } public string Sha256 { get; init; } = string.Empty; public string UploadedBy { get; init; } = string.Empty; public DateTime UploadedAt { get; init; } public string? Comment { get; init; } public bool DownloadOnly { get; init; } }
 }

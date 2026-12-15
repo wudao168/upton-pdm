@@ -11,8 +11,6 @@ internal sealed class SetupOptions
 
     public string ServerUrl { get; set; } = string.Empty;
     public string Name { get; set; } = Environment.MachineName;
-    public string Username { get; set; } = string.Empty;
-    public string Password { get; set; } = string.Empty;
     public int Port { get; set; } = 5199;
     public int TimeoutMinutes { get; set; } = 30;
     public string Token { get; set; } = string.Empty;
@@ -22,12 +20,17 @@ internal sealed class SetupOptions
     public string WorkRoot { get; set; } = string.Empty;
     public bool Silent { get; set; }
     public bool Uninstall { get; set; }
+    public bool Repair { get; set; }
+    public bool LocalOnly { get; set; }
     public bool StartInTray { get; set; }
     public bool DedicatedConversionHost { get; set; } = true;
 
     public static SetupOptions Parse(string[] args)
     {
         var options = SetupPreferences.Load();
+        var location = new WindowsIntegration(options.InstallDirectory).RegisteredDirectory;
+        if (!string.IsNullOrWhiteSpace(location)) options.InstallDirectory = location;
+        options.Token = string.Empty;
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < (args?.Length ?? 0); index++)
         {
@@ -41,16 +44,15 @@ internal sealed class SetupOptions
         }
         if (map.TryGetValue("server", out var server)) options.ServerUrl = server.Trim();
         if (map.TryGetValue("name", out var serverName)) options.Name = serverName.Trim();
-        if (map.TryGetValue("user", out var user)) options.Username = user.Trim();
-        if (map.TryGetValue("password", out var password)) options.Password = password;
         if (map.TryGetValue("port", out var portText) && int.TryParse(portText, out var port) && port > 0) options.Port = port;
         if (map.TryGetValue("timeout", out var timeoutText) && int.TryParse(timeoutText, out var timeout) && timeout > 0) options.TimeoutMinutes = timeout;
-        if (map.TryGetValue("token", out var token)) options.Token = token.Trim();
         if (map.TryGetValue("dir", out var directory) && !string.IsNullOrWhiteSpace(directory)) options.InstallDirectory = directory.Trim();
         if (map.TryGetValue("worker", out var worker)) options.WorkerPath = worker.Trim();
         if (map.TryGetValue("workroot", out var workRoot)) options.WorkRoot = workRoot.Trim();
         options.Silent = map.ContainsKey("silent");
         options.Uninstall = map.ContainsKey("uninstall");
+        options.Repair = map.ContainsKey("repair");
+        options.LocalOnly = map.ContainsKey("local");
         options.StartInTray = map.ContainsKey("tray");
         return options;
     }

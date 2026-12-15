@@ -11,7 +11,7 @@ const budgetPresentation = new Map<string, BudgetPermissionPresentation>([
   }],
   ['project.budget.view', {
     name: '查看项目预算汇总',
-    description: '查看预算汇总。初始预算、执行预算、预计金额、实际金额和剩余金额按各自的数据权限显示。',
+    description: '可读取获准项目的预算汇总。执行预算、实际成本、初始预算与立项结算分别授权，其他工作台也会使用汇总数据。',
   }],
   ['project.budget.original.view', {
     name: '查看初始预算与初始工时费用',
@@ -38,8 +38,8 @@ const budgetPresentation = new Map<string, BudgetPermissionPresentation>([
     description: '调整执行预算、费用归属和采购订单分类。汇总中的剩余金额和剩余工时费用由系统按执行预算减去实际金额计算。',
   }],
   ['project.budget.execution.edit', {
-    name: '执行预算维护（前置权限）',
-    description: '授权维护执行预算汇总、物料执行预算或执行工时预算时，系统会补选此项。',
+    name: '允许调整执行预算（前置）',
+    description: '用于编辑物料预算、人工预算和预算汇总。只勾选此项不能直接修改金额。',
   }],
   ['project.budget.actual.edit', {
     name: '维护实际金额与实际工时',
@@ -50,24 +50,20 @@ const budgetPresentation = new Map<string, BudgetPermissionPresentation>([
     description: '填写设计评估明细。物料按数量和单价计算预计金额，人工按预计工时和工时单价计费。',
   }],
   ['project.budget.settlement.view', {
-    name: '查看结算明细与结算金额',
-    description: '查看委托工作明细及其按数量和单价汇总的结算金额。结算金额用于计算项目奖金。',
-  }],
-  ['project.budget.settlement.edit', {
-    name: '维护委托工作结算明细',
-    description: '录入委托工作内容、数量和单价，由系统汇总结算金额。',
+    name: '查看立项结算明细及奖金估算',
+    description: '查看批准立项中的工作内容、数量、单价、合计和按比例估算的奖金。历史项目可有旧记录，预算页只读。',
   }],
   ['financial.budget.read', {
-    name: '查看执行预算与设计评估',
-    description: '查看执行预算、执行工时预算，以及设计评估的预计金额和预计工时。',
+    name: '查看项目执行预算和设计评估数据',
+    description: '可查看所授权项目的执行预算、预计金额及工时。与所属部门查看同时授予时，范围按较宽的授权生效。',
   }],
   ['financial.actual.read', {
-    name: '查看实际金额与实际工时数据',
-    description: '查看实际金额和实际工时数据。预算汇总中的剩余金额和剩余工时费用为计算结果，单位为元。',
+    name: '查看项目实际金额与工时明细',
+    description: '可读取获授权项目的实际成本及工时，可能涉及采购金额。与部门查看同时授予时按较宽范围生效。剩余工时费用按执行预算减实际费用计算。',
   }],
   ['financial.department.read', {
-    name: '查看所属部门预算与实际明细',
-    description: '按费用归属部门查看本人所属部门的预算、评估和实际明细。',
+    name: '按费用归属部门读取预算与实际数据',
+    description: '按人员所属部门匹配费用行。它是附加读取权，若同时有项目整体读取权，整体范围仍然有效。',
   }],
   ['financial.budget.maintain', {
     name: '设计评估维护（前置权限）',
@@ -78,8 +74,8 @@ const budgetPresentation = new Map<string, BudgetPermissionPresentation>([
     description: '配合「维护实际金额与实际工时」，按授权范围维护实际数据。',
   }],
   ['financial.labor-rates.manage', {
-    name: '维护工时评估单价',
-    description: '设置设计评估中用于将预计工时折算为预计人工费用的单价。',
+    name: '维护共用的预算评估工时单价',
+    description: '维护用于折算预计人工费用的工时单价。多个项目共用同一份单价设置，调整会影响其他项目的评估。',
   }],
 ])
 

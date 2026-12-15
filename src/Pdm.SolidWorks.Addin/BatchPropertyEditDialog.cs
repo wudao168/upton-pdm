@@ -697,10 +697,8 @@ internal sealed class BatchPropertyEditDialog : Form
         this.initialOperation = initialOperation;
         Text = initialOperation == PropertyOperationMode.PropertyWriteback ? "属性回写确认" : "属性";
         Icon = PlmTitleBarIcon.Small;
-        MinimumSize = new Size(1100, 560);
         TopMost = false;
-        DialogWindowSizing.FitToOwner(this, solidWorksWindowHandle, 0.95, 24);
-        DialogWindowSizing.CenterOnOwnerScreen(this);
+        DialogWindowSizing.FitPropertyDialog(this, solidWorksWindowHandle, 1100);
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
         MinimizeBox = initialOperation != PropertyOperationMode.PropertyWriteback;

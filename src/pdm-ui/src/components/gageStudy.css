@@ -36,6 +36,7 @@
 .gs-readings th{position:sticky;top:0}
 .gs-root .gs-readings td{padding:2px 0}
 .gs-report .gs-line{overflow-wrap:anywhere}
+.gs-report .gs-grr-warning{color:var(--pdm-orange)}
 .gs-root .gs-metrics small{color:var(--pdm-text-soft)}
 @container(max-width:1050px){.gs-layout{grid-template-columns:minmax(0,1fr)}}
 @container(max-width:720px){.gs-info{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -61,6 +62,9 @@
 .gs-report:where(.cycle-time-print) .gs-charts small{font-size:8pt}
 
 @media screen {
+  .gs-entry .gs-metrics > .pdm-stat-card { height:120px; min-height:120px; padding:12px 16px!important; gap:3px }
+  .gs-entry .gs-metrics > .pdm-stat-card > span { font-size:16px; line-height:20px }
+  .gs-entry .gs-metrics > .pdm-stat-card > strong { margin:0; font-size:32px; line-height:1.1 }
   .gs-root :is(.gs-panel,.gs-original,.gs-charts) { font-size:var(--pdm-font-size-body) }
   .gs-root h3 { font-size:var(--pdm-font-size-heading) }
   .gs-root .gs-charts svg { font-size:var(--pdm-font-size-body) }
@@ -92,6 +96,7 @@
 :root body .gs-report .gs-index > strong { font-size:24px; line-height:1.1; order:1 }
 .gs-report .gs-index > span { grid-column:1/-1 }
 .gs-report .gs-index > div { order:2; text-align:right; white-space:nowrap }
+.gs-report .gs-index > .gs-grr-value { grid-column:1/-1; display:flex; align-items:baseline; justify-content:space-between; gap:4px; text-align:start }
 @container (max-width:480px) { .gs-index-pair { grid-template-columns:minmax(0,1fr) } }
 :root body :is(.gs-root,.gs-report) [data-gage-pass="true"] { color:var(--pdm-green)!important }
 :root body :is(.gs-root,.gs-report) [data-gage-pass="false"] { color:var(--pdm-danger)!important }
@@ -117,11 +122,15 @@
 }
 .gs-report:where(.cycle-time-print) .gs-index > span { grid-column:auto }
 .gs-report:where(.cycle-time-print) .gs-index > span::before { display:none }
-.gs-project-records { margin:8px 0; min-width:0 }
-.gs-project-records h3 { flex:1; margin:0; color:var(--pdm-text); font-size:15px }
-.gs-project-records p { margin:6px 0; color:var(--pdm-text-soft) }
-.gs-project-records .validation-plan__table-scroll { margin-top:6px }
-.gs-project-records table { width:100%; text-align:center; border-collapse:collapse }
+.gs-project-records { min-width:0; font-size:var(--pdm-font-size-body) }
+.gs-project-records p { margin:6px 0; color:var(--pdm-danger) }
+.gs-project-records .validation-plan__table-scroll { overflow:auto; max-height:60vh }
+.gs-project-records table { width:100%; min-width:530px; text-align:center; border-collapse:collapse }
+.gs-project-records :is(td,th) { padding:6px; text-align:center; vertical-align:middle; border-bottom:1px solid var(--pdm-border-soft) }
+.gs-project-records th { position:sticky; top:0; background:var(--pdm-table-header); font-size:var(--pdm-font-size-heading) }
+.gs-project-records td:first-child { overflow-wrap:anywhere }
+.gs-project-records td:not(:first-child) { white-space:nowrap }
+.gs-project-records .gs-line { justify-content:center; margin-top:8px }
 
 .gs-report { --gs-report-column-gap:12px }
 .gs-report:where(.cycle-time-print) { --gs-report-column-gap:3mm }

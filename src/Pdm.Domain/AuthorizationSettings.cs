@@ -45,6 +45,9 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool OrganizationDeleteDefaultsApplied { get; init; }
     public bool GageDefaultsApplied { get; init; }
     public bool DesignToolsUnifiedApplied { get; init; }
+    public bool ProcessInspectionDefaultsApplied { get; init; }
+    public bool ApprovalNodePermissionsApplied { get; init; }
+    public bool IndependentStaffingApplied { get; init; }
     public bool ValidationPlanExportDefaultsApplied { get; init; }
     public bool ProjectDingTalkBindingDefaultsApplied { get; init; }
     public bool ProjectDingTalkBindingAdministratorDefaultsApplied { get; init; }
@@ -53,9 +56,15 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool ProductionFlowControlDefaultsApplied { get; init; }
     public bool ProductionStatusViewDefaultsApplied { get; init; }
     public bool ProductionCenterViewDefaultsApplied { get; init; }
+    public bool WorkshopDefaultsApplied { get; init; }
+    public bool ElectricalReleaseDefaultsApplied { get; init; }
+    public bool ElectricalApprovalDefaultsApplied { get; init; }
     public bool SparePartPriceViewDefaultsApplied { get; init; }
     public bool ProjectApplicationBudgetDefaultsApplied { get; init; }
     public bool ProjectReportingDefaultsApplied { get; init; }
+    public bool GrrPermissionRetired { get; init; }
+    public bool ProjectRiskPermissionsRetired { get; init; }
+    public bool ProductionLabelPermissionsUnified { get; init; }
 }
 
 public static class AuthorizationActions
@@ -88,6 +97,7 @@ public static class AuthorizationActions
     public const string ClientLogs = "system.client-logs.view";
     public const string PlatformManage = "system.platform.manage";
     public const string ProjectDingTalkBindingManage = "project.dingtalk.binding.manage";
+    public const string ProjectPhaseOwnersManage = "project.phase-owners.manage";
     public const string TechnicalCandidate = "project.staffing.candidate";
     public const string ArchiveSubmit = "document.archive.submit";
     public const string FolderView = "folder.view";
@@ -101,8 +111,6 @@ public static class AuthorizationActions
         new PermissionDefinition("project.templates.assign", "分配已批准的项目岗位模板", "项目分工", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("project.record.manage", "维护项目记录", "项目管理", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("project.opl.manage", "管理项目全部OPL", "项目OPL", Sensitive: true) { Scope = "project" },
-        new PermissionDefinition("project.risk.manage", "维护项目风险", "项目管理", Sensitive: true) { Scope = "project" },
-        new PermissionDefinition("project.risk.close-others", "关闭他人风险", "项目管理", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("project.nameplate.execution.edit", "维护铭牌机械信息", "项目铭牌", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("project.nameplate.hardware.edit", "维护和确认铭牌电气信息", "项目铭牌", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("drawing-review.task.override", "接管未分配给本人的审图任务", "图纸审核", Sensitive: true) { Scope = "project" },
@@ -118,8 +126,9 @@ public static class AuthorizationActions
         new PermissionDefinition("workbench.view.production", "使用生产工作台视角", "项目工作台", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("workbench.view.sales", "使用销售工作台视角", "项目工作台", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("workbench.view.quality", "使用质量工作台视角", "项目工作台", Sensitive: true) { Scope = "project" },
-        new PermissionDefinition("project.staffing.replace-self", "变更本人的项目经理分配", "项目分工", Sensitive: true) { Scope = "project" },
-        new PermissionDefinition("project.phase-owners.manage", "配置项目阶段负责人", "项目分工", Sensitive: true) { Scope = "project" },
+        new PermissionDefinition("project.staffing.replace-self", "转让项目经理权限", "项目分工",
+            "允许当前主项目经理将主负责人转让给符合条件的人员，仍须具备配置项目经理与设计负责人权限。", Sensitive: true) { Scope = "project" },
+        new PermissionDefinition(ProjectPhaseOwnersManage, "配置项目阶段负责人", "项目分工", "在获授权项目维护阶段负责人，须已指定执行单位并有项目写入权限，无需分配设计人员权限。", Sensitive: true) { Scope = "project" },
         new PermissionDefinition("release.mechanical", "发布标准件／非标件", "审批发布", Sensitive: true) { Scope = "project" },
         new PermissionDefinition(FinancialBudgetRead, "查看项目预算金额", "财务数据范围"),
         new PermissionDefinition(FinancialActualRead, "查看项目实际成本", "财务数据范围"),
@@ -129,13 +138,13 @@ public static class AuthorizationActions
         new PermissionDefinition(LaborRatesManage, "维护工时单价", "财务数据范围", Sensitive: true),
         new PermissionDefinition(StockSynchronize, "立即同步常备物料", "常备物料", Sensitive: true) { Dependencies = [PermissionCodes.StockView] },
         new PermissionDefinition(ProjectReporting, "查看项目报表", "项目报表",
-            "打开项目报表并查看已授权的项目。全公司项目、预算和其他业务数据仍按相应权限计算。", Sensitive: true)
+            "打开项目报表，按本人管理的部门或主要所属部门查看已授权项目。预算等数据仍须具备相应查看权限。", Sensitive: true)
         {
             Dependencies = [PermissionCodes.ProjectView],
             Routes = [new("GET", "/api/project-report")]
         },
         new PermissionDefinition(CompanyReporting, "查看公司项目报表", "项目报表",
-            "在项目报表中按全公司数据范围查询。打开报表仍需查看项目报表权限。"),
+            "将项目报表的部门范围扩大到当前公司。仍须获授查看项目报表及对应项目的查看权限。"),
         new PermissionDefinition(SelfReview, "审核本人图纸", "图纸审核", "独立授权；未授权时禁止审核本人图纸。", true),
         new PermissionDefinition(ReviewManage, "管理他人图纸审核任务", "图纸审核", Sensitive: true),
         new PermissionDefinition(BusinessNotifications, "接收业务消息和待办", "消息中心"),
@@ -156,6 +165,7 @@ public static class AuthorizationActions
     public static IReadOnlyDictionary<string, string> Scopes { get; } = new Dictionary<string, string>
     {
         ["company"] = "授权公司／项目范围内全部", ["MainManager"] = "本人担任主项目经理（含子项目）",
+        [AuthorizationRoleProjectScope.AssignedProjects] = "按项目分工限制",
         [AuthorizationRoleProjectScope.MainAndChildren] = "负责的主项目及其子项目",
         [AuthorizationRoleProjectScope.DirectProjects] = "仅直接分工的项目",
         ["ChildManager"] = "本人担任子项目负责人", ["MainDesigner"] = "本人担任主设计（含子项目）",

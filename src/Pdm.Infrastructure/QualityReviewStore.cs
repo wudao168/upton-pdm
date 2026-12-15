@@ -41,6 +41,21 @@ public sealed class InMemoryQualityReviewStore(IValidationPlanRepository? plans 
             return Task.FromResult(true);
         }
     }
+
+    public Task<bool> SaveWithInspectionIssueAsync(QualityReviewCatalog catalog, IProjectOplRepository issues,
+        OplIssue issue, CancellationToken ct)
+    {
+        var memory = issues as InMemoryProjectOplRepository ?? throw new PdmRuleException("检验问题存储暂不可用。");
+        lock (gate)
+        {
+            ct.ThrowIfCancellationRequested();
+            if ((data.GetValueOrDefault(catalog.CompanyId)?.RowVersion ?? 0) != catalog.RowVersion)
+                return Task.FromResult(false);
+            var saved = Copy(catalog with { RowVersion = catalog.RowVersion + 1 });
+            memory.AddInspectionIssue(issue, () => data[catalog.CompanyId] = saved);
+            return Task.FromResult(true);
+        }
+    }
 }
 
 public sealed class MySqlQualityReviewStore(IOptions<PdmDatabaseOptions> options, IValidationPlanRepository plans) : IQualityReviewStore
@@ -59,6 +74,26 @@ public sealed class MySqlQualityReviewStore(IOptions<PdmDatabaseOptions> options
     {
         await using var db = new MySqlConnection(options.Value.ConnectionString);
         return await WriteCatalogAsync(db, null, catalog, expectedVersion, ct);
+    }
+
+    public async Task<bool> SaveWithInspectionIssueAsync(QualityReviewCatalog catalog, IProjectOplRepository issues,
+        OplIssue issue, CancellationToken ct)
+    {
+        if (issues is not MySqlProjectOplRepository) throw new PdmRuleException("检验问题存储暂不可用。");
+        await using var db = new MySqlConnection(options.Value.ConnectionString);
+        await db.OpenAsync(ct);
+        await using var transaction = await db.BeginTransactionAsync(ct);
+        try
+        {
+            if (!await WriteCatalogAsync(db, transaction, catalog, catalog.RowVersion, ct)) return false;
+            await MySqlProjectOplRepository.WriteIssueAsync(db, transaction, issue, 0, ct);
+            await transaction.CommitAsync(ct);
+            return true;
+        }
+        catch (MySqlException error) when (error.Number is 1062 or 1213)
+        {
+            throw new PdmConflictException("质检问题已被其他人更新，请刷新后重试。");
+        }
     }
 
     public async Task<bool> SaveWithPlanAsync(QualityReviewCatalog catalog, ProjectValidationPlan? previous,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConversionDetails from './ConversionDetails.vue'
 import { compareProjectsDescending } from '../projectOrder'
 import DepartmentSelectField from './DepartmentSelectField.vue'
 import SearchField from './SearchField.vue'
@@ -152,7 +153,7 @@ async function loadProject(id: string) {
   const generation = requestGeneration
   detailLoading.value = true
   try {
-    const detail = await listProductionDrawings(props.token, history.value, id)
+    const detail = await listProductionDrawings(props.token, history.value, id, false, true)
     if (generation !== requestGeneration || projectId.value !== id) return
     rows.value = [...rows.value.filter(item => item.projectId !== id), ...detail.filter(item => item.projectId === id)]
     loadedProjects.add(id)
@@ -341,6 +342,7 @@ onMounted(() => { restoreColumns(); void refresh() })
               <span v-if="downloadStatus" class="production-drawings__download-status" role="status" aria-live="polite">{{ downloadStatus }}</span>
               <button type="button" class="pdm-secondary-action" @click="columnSettings.openDraft(); columnSettingsOpen = true">列设置</button>
               <button v-if="canDownload" type="button" class="pdm-secondary-action" :disabled="downloading || detailLoading || !drawings.length" title="同时下载本包STEP、PDF和BOM" @click="downloadPackage">下载本包</button>
+              <ConversionDetails :project-id="projectId" :package-id="selectedPackage.id" :token="token" />
             </div>
           </div>
           <div class="pdm-table-scroll"><table class="pdm-edit-table">

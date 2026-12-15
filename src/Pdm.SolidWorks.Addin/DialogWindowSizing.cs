@@ -68,6 +68,15 @@ internal static class DialogWindowSizing
     [DllImport("user32.dll")]
     private static extern IntPtr GetWindow(IntPtr window, uint command);
 
+    // 属性工具与工程图选择框共用可用高度、最小高度、宿主边距和居中策略。
+    internal static void FitPropertyDialog(Form dialog, IntPtr owner, int minimumWidth, int? preferredWidth = null)
+    {
+        dialog.MinimumSize = new Size(minimumWidth, 560);
+        FitToOwner(dialog, owner, 0.95, 24);
+        if (preferredWidth.HasValue) dialog.Width = Math.Min(dialog.Width, preferredWidth.Value);
+        CenterOnOwnerScreen(dialog);
+    }
+
     public static void FitToOwner(Form dialog, IntPtr ownerWindowHandle, double fillRatio, int margin)
     {
         if (dialog == null)

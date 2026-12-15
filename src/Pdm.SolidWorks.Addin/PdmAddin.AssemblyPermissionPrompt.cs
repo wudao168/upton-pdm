@@ -39,6 +39,7 @@ public sealed partial class PdmAddin
 
     private int OnAssemblyCommandOpening(int command, int userCommand)
     {
+        if (drawingToolNativeCall) return 1;
         // A queued Ctrl+S is canceled here and does not start a native command.
         // Let the pending save wait for already-observed draft references.
         try { if (TryQueueManagedSave(command)) return 1; }

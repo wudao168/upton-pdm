@@ -27,6 +27,16 @@ public sealed class InMemoryProjectContactInformationRepository : IProjectContac
 public sealed class MySqlProjectContactInformationRepository(IOptions<PdmDatabaseOptions> options) : IProjectContactInformationRepository
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    public async Task<IReadOnlyDictionary<Guid, ProjectContactInformation>> FindManyAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        if (projectIds.Count == 0) return new Dictionary<Guid, ProjectContactInformation>();
+        await using var connection = new MySqlConnection(options.Value.ConnectionString);
+        var rows = await connection.QueryAsync<(Guid ProjectId, string Payload)>(new CommandDefinition(
+            "SELECT project_id, payload_json FROM project_contact_information WHERE project_id IN @projectIds",
+            new { projectIds }, cancellationToken: ct));
+        return rows.ToDictionary(row => row.ProjectId, row => JsonSerializer.Deserialize<ProjectContactInformation>(row.Payload, JsonOptions)!);
+    }
+
     public async Task<ProjectContactInformation?> FindAsync(Guid projectId, CancellationToken ct)
     {
         await using var connection = new MySqlConnection(options.Value.ConnectionString);

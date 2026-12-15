@@ -16,7 +16,6 @@ internal static class ProductionTestAuthorization
             PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProductionAssign,
             PermissionCodes.ProductionExecute, PermissionCodes.ProductionInspect, PermissionCodes.ProductionIssue,
             PermissionCodes.ProductionSchedule, PermissionCodes.ProductionScanManage, PermissionCodes.ProductionCapacityManage,
-            ProductionMobilePermissions.Use, ProductionMobilePermissions.Print, ProductionMobilePermissions.Reprint,
-            ProductionMobilePermissions.Agent }).Distinct().ToArray(), default);
+            ProductionMobilePermissions.Use, ProductionMobilePermissions.ManageLabels }).Distinct().ToArray(), default);
     }
 }

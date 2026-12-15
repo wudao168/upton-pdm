@@ -68,25 +68,40 @@ public sealed class ProjectNameplateService(IPdmRepository repository, IProjectN
         }).ToArray();
     }
 
-    public async Task<ProjectNameplateView> GetAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
+    private async Task<(Project Project, ProjectNameplate Plate, bool Execution, bool Hardware)> ReadAsync(
+        Guid projectId, string actor, CancellationToken ct)
     {
         var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, ct);
         if (access is null && await repository.FindProjectAsync(projectId, ct) is null)
             throw new PdmNotFoundException("项目不存在。");
         if (access is null || !CanReadNameplate(access.Permissions)) throw new UnauthorizedAccessException("无权查看该项目铭牌。");
-        var project = access.Resource.Project;
         var plate = await nameplates.FindAsync(projectId, ct) ?? new(projectId);
-        var released = plate.ReleasePackageId.HasValue ? await repository.FindReleasePackageAsync(plate.ReleasePackageId.Value, ct) : null;
-        var content = released?.NonStandardBomSnapshot.FirstOrDefault()?.NameplateContent;
         var (execution, hardware) = EditAccess(access.Permissions);
+        return (access.Resource.Project, plate, execution, hardware);
+    }
+
+    private async Task<ReleasePackage> ReadPublishedAsync(Guid projectId, Guid packageId, CancellationToken ct)
+    {
+        var package = await repository.FindReleasePackageAsync(packageId, ct);
+        if (package is null || package.ProjectId != projectId || package.Scope != ReleaseScope.Nameplate
+            || package.State != ReleasePackageState.Published || package.NonStandardBomSnapshot.Any(item => item.NameplateContent is null))
+            throw new PdmConflictException("铭牌发布记录与当前项目不一致，请联系管理员核对发布记录。");
+        return package;
+    }
+
+    public async Task<ProjectNameplateView> GetAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
+    {
+        var (project, plate, execution, hardware) = await ReadAsync(projectId, actor, ct);
+        var released = plate.ReleasePackageId is Guid packageId ? await ReadPublishedAsync(projectId, packageId, ct) : null;
+        var content = released?.NonStandardBomSnapshot.FirstOrDefault()?.NameplateContent;
         return new(plate, content?.Name ?? project.Name, content?.Model ?? project.DeviceModel ?? "",
             released is null ? project.SerialNumbers : released.NonStandardBomSnapshot.Select(item => item.NameplateContent!.SerialNumber).ToArray(),
             await nameplates.ReadTemplateAsync(ct) ?? NameplateTemplate.Default,
             (execution || hardware) && plate.ReleasePackageId is null,
             await repository.HasUserPermissionAsync(actor, role, PermissionCodes.NameplateTemplateManage, ct))
         {
-            CanEditExecution = execution,
-            CanEditHardware = hardware,
+            CanEditExecution = execution && plate.ReleasePackageId is null,
+            CanEditHardware = hardware && plate.ReleasePackageId is null,
             CanConfirm = hardware && plate.ReleasePackageId is null
         };
     }
@@ -101,27 +116,30 @@ public sealed class ProjectNameplateService(IPdmRepository repository, IProjectN
 
     public async Task<ProjectNameplateView> SaveAsync(Guid projectId, SaveProjectNameplateCommand command, string actor, UserRole role, CancellationToken ct)
     {
-        var view = await GetAsync(projectId, actor, role, ct);
-        if (view.Nameplate.ReleasePackageId is not null) throw new PdmConflictException("铭牌已确认发布，不能覆盖已发布的生产内容。");
-        if (!view.CanEdit) throw new UnauthorizedAccessException("当前账号没有该项目铭牌的维护权限。");
+        var (_, current, execution, hardware) = await ReadAsync(projectId, actor, ct);
+        if (!execution && !hardware) throw new UnauthorizedAccessException("当前账号没有该项目铭牌的维护权限。");
+        if (current.ReleasePackageId is not null) throw new PdmConflictException("铭牌已确认发布，不能覆盖已发布的生产内容。");
         var values = new[] { command.PowerSupply, command.Dimensions, command.AirPressure, command.Weight };
         if (values.Any(value => value is null || value.Length > 100)) throw new PdmRuleException("铭牌字段最多100个字符。");
-        var current = view.Nameplate;
-        if (!view.CanEditExecution && (command.Dimensions.Trim() != current.Dimensions || command.AirPressure.Trim() != current.AirPressure
-            || command.Weight.Trim() != current.Weight || command.FactoryDate != current.FactoryDate))
-            throw new UnauthorizedAccessException("设备尺寸、重量、气源压力和出厂月份由该项目执行工程师填写。");
-        if (!view.CanEditHardware && command.PowerSupply.Trim() != current.PowerSupply)
-            throw new UnauthorizedAccessException("电压、频率和电流由该项目硬件工程师填写。");
+        var executionChanged = command.Dimensions.Trim() != current.Dimensions || command.AirPressure.Trim() != current.AirPressure
+            || command.Weight.Trim() != current.Weight || command.FactoryDate != current.FactoryDate;
+        var hardwareChanged = command.PowerSupply.Trim() != current.PowerSupply;
+        if (!execution && executionChanged)
+            throw new UnauthorizedAccessException("修改尺寸、重量、气源压力和出厂月份需要该项目的铭牌机械信息维护权限。");
+        if (!hardware && hardwareChanged)
+            throw new UnauthorizedAccessException("修改电压、频率和电流需要该项目的铭牌电气信息维护权限。");
+        var recordExecution = execution && (executionChanged || current.ExecutionSavedAt is null && !hardwareChanged);
+        var recordHardware = hardware && (hardwareChanged || current.HardwareSavedAt is null && !executionChanged);
         var now = timeProvider.GetUtcNow();
         var saved = await nameplates.SaveAsync(current with
         {
             Enabled = command.Enabled, PowerSupply = command.PowerSupply.Trim(), Dimensions = command.Dimensions.Trim(),
             AirPressure = command.AirPressure.Trim(), Weight = command.Weight.Trim(), FactoryDate = command.FactoryDate,
             UpdatedBy = actor, UpdatedAt = now,
-            ExecutionSavedBy = view.CanEditExecution ? actor : current.ExecutionSavedBy,
-            ExecutionSavedAt = view.CanEditExecution ? now : current.ExecutionSavedAt,
-            HardwareSavedBy = view.CanEditHardware ? actor : current.HardwareSavedBy,
-            HardwareSavedAt = view.CanEditHardware ? now : current.HardwareSavedAt
+            ExecutionSavedBy = recordExecution ? actor : current.ExecutionSavedBy,
+            ExecutionSavedAt = recordExecution ? now : current.ExecutionSavedAt,
+            HardwareSavedBy = recordHardware ? actor : current.HardwareSavedBy,
+            HardwareSavedAt = recordHardware ? now : current.HardwareSavedAt
         }, command.ExpectedRowVersion, ct);
         await repository.AppendAuditAsync(new(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "project.nameplate.update", nameof(Project), projectId.ToString(), $"铭牌{(saved.Enabled ? "启用" : "停用")} · 版本 {saved.RowVersion}"), ct);
         return await GetAsync(projectId, actor, role, ct);
@@ -129,14 +147,14 @@ public sealed class ProjectNameplateService(IPdmRepository repository, IProjectN
 
     public async Task<ProjectNameplateView> ConfirmAsync(Guid projectId, ConfirmProjectNameplateCommand command, string actor, UserRole role, CancellationToken ct)
     {
-        var view = await GetAsync(projectId, actor, role, ct);
-        var project = await repository.FindProjectAsync(projectId, ct) ?? throw new PdmNotFoundException("项目不存在。");
-        if (!view.CanConfirm && !(view.Nameplate.ReleasePackageId.HasValue && project.PhaseOwners.GetValueOrDefault("ElectricalHardware", "")
-            .Split('、', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Contains(actor, StringComparer.OrdinalIgnoreCase)
-            && await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectNameplateEdit, ct)))
-            throw new UnauthorizedAccessException("仅该项目指定的硬件工程师可以确认发布铭牌。");
-        var plate = view.Nameplate;
-        if (plate.ReleasePackageId is null)
+        // 首次确认与补发生产通知均要求当前项目的电气信息授权，岗位范围由权限中心判定。
+        var (project, plate, _, hardware) = await ReadAsync(projectId, actor, ct);
+        if (!hardware) throw new UnauthorizedAccessException("当前账号没有该项目的铭牌电气信息填写及确认发布权限。");
+        if (plate.ReleasePackageId is Guid publishedId)
+        {
+            await ReadPublishedAsync(projectId, publishedId, ct);
+        }
+        else
         {
             if (plate.RowVersion != command.ExpectedRowVersion) throw new PdmConflictException("铭牌已被修改，请重新打开并核对后确认。");
             if (!plate.Enabled) throw new PdmRuleException("请先启用铭牌并填写完整内容。");
@@ -153,8 +171,8 @@ public sealed class ProjectNameplateService(IPdmRepository repository, IProjectN
             var voltage = ElectricalValue("V");
             _ = ElectricalValue("Hz");
             var current = ElectricalValue("A");
-            var serials = view.SerialNumbers.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (string.IsNullOrWhiteSpace(view.Name) || string.IsNullOrWhiteSpace(view.Model) || serials.Length != Math.Max(1, project.Quantity))
+            var serials = project.SerialNumbers.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (string.IsNullOrWhiteSpace(project.Name) || string.IsNullOrWhiteSpace(project.DeviceModel) || serials.Length != Math.Max(1, project.Quantity))
                 throw new PdmRuleException("请先完善项目的设备名称、型号及与设备数量一致的序列号。");
             var now = timeProvider.GetUtcNow();
             var id = Guid.NewGuid();
@@ -163,7 +181,7 @@ public sealed class ProjectNameplateService(IPdmRepository repository, IProjectN
                 index + 1, $"MP-{project.Code}-{serial}", "设备铭牌", 1, "001", null, serial, "A", true)
             {
                 Source = "Nameplate",
-                NameplateContent = new(view.Name, view.Model, serial, plate.PowerSupply, decimal.Round(voltage * current / 1000, 3),
+                NameplateContent = new(project.Name, project.DeviceModel, serial, plate.PowerSupply, decimal.Round(voltage * current / 1000, 3),
                     plate.Dimensions, plate.AirPressure, plate.Weight, plate.FactoryDate.Value, actor, now)
             }).ToArray();
             var task = new ApprovalTask(Guid.NewGuid(), id, ApprovalStage.HardwareEngineer, actor, actor,

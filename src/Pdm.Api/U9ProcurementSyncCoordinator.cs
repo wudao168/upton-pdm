@@ -44,7 +44,7 @@ public sealed class U9ProcurementSyncCoordinator(
         }
         catch (Exception exception)
         {
-            logger.LogError(exception, "U9C procurement synchronization failed; the previous complete snapshot remains active.");
+            logger.LogError(exception, "U9C 采购同步或审计发生异常，请按同步记录核对快照状态。");
         }
     }
 }

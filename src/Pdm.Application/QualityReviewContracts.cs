@@ -149,6 +149,8 @@ public interface IQualityReviewStore
 {
     Task<QualityReviewCatalog> ReadAsync(Guid companyId, CancellationToken ct);
     Task<bool> SaveAsync(QualityReviewCatalog catalog, long expectedVersion, CancellationToken ct);
+    Task<bool> SaveWithInspectionIssueAsync(QualityReviewCatalog catalog, IProjectOplRepository issues,
+        OplIssue issue, CancellationToken ct);
     Task<bool> SaveWithPlanAsync(QualityReviewCatalog catalog, ProjectValidationPlan? previous,
         ProjectValidationPlan plan, CancellationToken ct);
 }

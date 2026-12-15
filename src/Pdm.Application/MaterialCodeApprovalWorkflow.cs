@@ -26,12 +26,13 @@ public sealed class MaterialCodeApprovalWorkflow(IPdmRepository repository, Time
                 ApprovalAssigneeSource.ParentUnitManager => Manager(primary?.ParentUnitId),
                 _ => null
             };
-            var group = await ApprovalNodeRules.ResolveGroupAsync(repository, step, project, users, ct, template.Code);
+            var self = index == 0 && step.AssigneeSource == ApprovalAssigneeSource.Submitter;
+            var group = await ApprovalNodeRules.ResolveGroupAsync(repository, step, project, users, ct, approvalPermission: PermissionCodes.MaterialCodeApprove);
             var assignees = group?.Members.ToList() ?? [];
             if (group is null && users.FirstOrDefault(user => user.Username.Equals(person, StringComparison.OrdinalIgnoreCase)) is { } candidate
-                && await repository.HasProjectContentReadAccessAsync(projectId, candidate.Username, candidate.Role, ct)) assignees.Add(candidate.Username);
-            if (assignees.Count == 0) throw new PdmRuleException($"料号申请审批的“{step.Name}”没有可访问此项目的有效审批人，请检查人员、角色和项目权限。");
-            var self = index == 0 && step.AssigneeSource == ApprovalAssigneeSource.Submitter;
+                && WorkflowApprovalPolicy.Eligible(candidate, project))
+                assignees.Add(candidate.Username);
+            if (assignees.Count == 0) throw new PdmRuleException($"料号申请审批的“{step.Name}”没有有效审批人，请检查流程中的人员和部门。");
             nodes.Add(new MaterialCodeApprovalNode(Guid.NewGuid(), index + 1, step.Stage, step.Name, assignees,
                 self ? ApprovalDecision.Approved : null, self ? actor : null, self ? "提交申请即完成申请人自检" : null, self ? timeProvider.GetUtcNow() : null)
                 { Departments = group?.Departments ?? [], RequireAllApprovers = group?.RequireAll ?? step.RequireAllApprovers, Policy = step.Policy, CopyOnApproval = await ApprovalNodeCopies.ResolveAsync(repository, step, project, actor, users, ct) });

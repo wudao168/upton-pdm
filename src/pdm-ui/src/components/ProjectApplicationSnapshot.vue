@@ -5,7 +5,7 @@ import type { ProjectApplicationData } from '../projectApplications'
 import ProjectApplicationBudget from './ProjectApplicationBudget.vue'
 import ProjectApplicationSettlement from './ProjectApplicationSettlement.vue'
 import ProjectApplicationContractFields from './ProjectApplicationContractFields.vue'
-defineProps<{ data: ProjectApplicationData }>()
+defineProps<{ data: ProjectApplicationData; informationOnly?: boolean }>()
 </script>
 
 <template>
@@ -20,8 +20,10 @@ defineProps<{ data: ProjectApplicationData }>()
     <dt>备注</dt><dd>{{ data.input.remarks || '—' }}</dd>
   </dl>
   <ProjectApplicationContractFields :model-value="data.input.contract" readonly />
-  <ProjectApplicationSettlement :model-value="data.input.settlementLines" readonly />
-  <ProjectApplicationBudget v-if="data.canViewBudget === true" :model-value="data.input.budgetAmounts" readonly />
+  <template v-if="!informationOnly">
+    <ProjectApplicationSettlement :model-value="data.input.settlementLines" readonly />
+    <ProjectApplicationBudget v-if="data.canViewBudget === true" :model-value="data.input.budgetAmounts" readonly />
+  </template>
 </template>
 
 <style scoped>

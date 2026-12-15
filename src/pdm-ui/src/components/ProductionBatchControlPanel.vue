@@ -4,7 +4,7 @@ import { PdmApiError, recordProductionBatchControls } from '../api'
 import { productionMovementLabels, productionRequestId } from '../productionTracking'
 import type { ProductionBatchControlInput, ProductionBatchControlKind, ProductionLine, ProductionLot, ProductionReleaseRecord, ProductionScanContext } from '../productionTracking'
 import { vQuantity } from '../quantityInput'
-import { u9UnitName } from '../u9Units'
+import { isFractionalCount, requiresWholeQuantity, u9UnitName } from '../u9Units'
 import { userErrorMessage } from '../userErrorMessage'
 
 const props = defineProps<{
@@ -102,6 +102,10 @@ async function submit() {
         error.value = '处理数量须大于零，且不能超过该环节的可处理数量。'
         return
       }
+      if (isFractionalCount(row.quantity, row.line.unit)) {
+        error.value = `${row.line.drawingNumber || row.line.name} 的处理数量必须填写整数。`
+        return
+      }
       if (row.sourceKind === null && row.quantity !== row.available) {
         error.value = '历史整批暂停需一次恢复该批次的全部可恢复数量。'
         return
@@ -153,7 +157,7 @@ async function submit() {
                 <td :title="row.lot.id">{{ row.lot.route === 'Self' ? '自制' : '外协' }} · {{ row.lot.id.slice(0, 8) }}</td>
                 <td>{{ row.stage }}</td>
                 <td>{{ row.available }} {{ u9UnitName(row.line.unit) }}</td>
-                <td><input v-quantity v-model.number="row.quantity" class="pdm-table-input" type="number" step="any" :max="row.available"
+                <td><input v-quantity="requiresWholeQuantity(row.line.unit)" v-model.number="row.quantity" class="pdm-table-input" type="number" step="any" :max="row.available"
                   :disabled="!row.checked || pending || !!attempt || stale" :readonly="row.sourceKind === null"
                   :aria-label="`处理数量 ${row.line.drawingNumber || row.line.name} ${row.lot.id.slice(0, 8)} ${row.stage}`"></td>
               </tr>

@@ -126,8 +126,16 @@ watch([() => props.active, recordsContext], ([active, context], [, previousConte
 <template>
   <section class="pdm-panel quality-inspection" :aria-label="title">
     <header class="quality-section__toolbar"><div class="quality-section__heading"><h2><ListChecks :size="18" />{{ title }}</h2>
-      <p v-if="kind === 'incoming'" class="quality-inspection__hint">独立检验记录 · 三坐标等数据文件；非标BOM质检列表将在接口对接后展示。</p>
-      <p v-else class="quality-inspection__hint">按项目、子项目归档，可保存多份{{ title }}记录。</p></div><div class="quality-section__actions"><slot name="actions" /><select v-if="kind === 'assembly' && stations.length" v-model="stationFilter" aria-label="筛选工站"><option value="">全部工站</option><option v-for="item in stations" :key="item">{{ item }}</option></select><button v-if="writableProjects.length" class="pdm-secondary-action" @click="openUpload">上传记录</button></div></header>
+      <p v-if="!$slots.onsite" class="quality-inspection__hint">{{ kind === 'incoming' ? '三坐标测量报告等独立检验资料' : '按项目、子项目归档，可保存多份' + title + '记录。' }}</p></div>
+      <div class="quality-section__actions"><slot name="actions" />
+        <template v-if="!$slots.onsite">
+          <select v-if="kind === 'assembly' && stations.length" v-model="stationFilter" aria-label="筛选工站"><option value="">全部工站</option><option v-for="item in stations" :key="item">{{ item }}</option></select>
+          <button v-if="writableProjects.length" class="pdm-secondary-action" @click="openUpload">上传记录</button>
+        </template>
+      </div>
+    </header>
+    <slot v-if="$slots.onsite" name="onsite" />
+    <template v-else>
     <p v-if="error" role="alert">{{ error }} <button @click="load">重试</button></p>
     <div class="quality-inspection__scroll">
       <p v-if="loading">正在加载…</p>
@@ -156,6 +164,7 @@ watch([() => props.active, recordsContext], ([active, context], [, previousConte
         <PanelActions><footer><button type="button" class="pdm-secondary-action" :disabled="saving" @click="dialogOpen = false">取消</button><button type="submit" :form="panelFormId + '-form-1'" class="pdm-primary-action" :disabled="saving || !files.length || !targetProjectId">{{ saving ? '上传中…' : '保存记录' }}</button></footer></PanelActions>
       </form>
     </el-dialog>
+    </template>
   </section>
 </template>
 

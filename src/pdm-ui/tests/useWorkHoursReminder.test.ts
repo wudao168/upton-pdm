@@ -76,14 +76,17 @@ it('保存后主动刷新会采用最新结果，较早返回的数据不会覆�
   finish(view()); await flushPromises(); expect(reminder.count.value).toBe(0)
 })
 
-it('每分钟和回到窗口时刷新，临时失败保留当前公司最后结果', async () => {
+it('每五分钟刷新，短时间重复聚焦不重读，临时失败保留最后结果', async () => {
   const { reminder } = setup(); await flushPromises(); expect(reminder.count.value).toBe(1)
   vi.mocked(api.readWorkHours).mockResolvedValue(view([day('2026-10-26'), day('2026-10-27')]))
-  await vi.advanceTimersByTimeAsync(60_000); expect(reminder.count.value).toBe(2)
+  await vi.advanceTimersByTimeAsync(299_999); expect(reminder.count.value).toBe(1)
+  await vi.advanceTimersByTimeAsync(1); expect(reminder.count.value).toBe(2)
   vi.mocked(api.readWorkHours).mockRejectedValue(new Error('网络暂时中断'))
   window.dispatchEvent(new Event('focus')); await flushPromises(); expect(reminder.count.value).toBe(2)
+  expect(api.readWorkHours).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(300_000); expect(reminder.count.value).toBe(2)
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
   const calls = vi.mocked(api.readWorkHours).mock.calls.length
-  await vi.advanceTimersByTimeAsync(60_000); window.dispatchEvent(new Event('focus')); await flushPromises()
+  await vi.advanceTimersByTimeAsync(300_000); window.dispatchEvent(new Event('focus')); await flushPromises()
   expect(api.readWorkHours).toHaveBeenCalledTimes(calls)
 })

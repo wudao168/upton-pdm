@@ -35,6 +35,7 @@ defineExpose({ getSchemeSnapshot: copyScheme, getRecordId, isSaving: () => savin
 watch(() => config.value.project.name.trim() || config.value.project.number.trim(), title => emit('title-change', title), { immediate: true })
 const root = ref<HTMLElement>()
 const report = ref<HTMLElement>()
+const results = ref<InstanceType<typeof CycleTimeResults>>()
 const sharedButton = ref<HTMLButtonElement>()
 const sharedPopover = ref<HTMLElement>()
 const sharedOpen = ref(false)
@@ -218,7 +219,9 @@ async function printReport() {
   notice.value = ''
   updateDate()
   try {
-    preparePrint(target, config.value, result.value, { date: date.value, companyName: props.companyName })
+    preparePrint(target, config.value, result.value, {
+      date: date.value, companyName: props.companyName, chart: results.value?.getPrintChart(),
+    })
     const task = showCalculatorPrintReport(target, 'cycle-time', props.token, {
       project: config.value.project.number,
       product: config.value.project.productName,
@@ -387,6 +390,7 @@ onBeforeUnmount(() => {
       </section>
 
       <CycleTimeResults
+        ref="results"
         :config="config" :result="result" :message="chartMessage" :revision="revision" :mode="mode" :active="active" :id-suffix="idSuffix"
         :row-order="config.ganttRowOrder" @row-order-change="updateGanttRowOrder"
       />

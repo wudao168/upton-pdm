@@ -38,6 +38,7 @@ const copyInput = reactive<ProjectCopyOptionsInput>({
 })
 const resetReadiness = ref<ProjectContentResetReadiness | null>(null)
 const resetPending = ref(false)
+let resetRequest = 0
 const includeChildren = ref(false)
 const resetReason = ref('')
 const resetConfirmation = ref('')
@@ -68,6 +69,7 @@ function resetCopy() {
 }
 
 function resetDangerForm() {
+  resetRequest++
   resetReadiness.value = null
   resetPending.value = false
   includeChildren.value = false
@@ -180,15 +182,18 @@ async function executeProjectCopy() {
 }
 
 async function refreshResetReadiness() {
+  const request = ++resetRequest
+  resetReadiness.value = null
   resetPending.value = true
   forceReset.value = false
   try {
-    resetReadiness.value = await getProjectContentResetReadiness(props.project.id, includeChildren.value, props.token ?? '')
+    const result = await getProjectContentResetReadiness(props.project.id, includeChildren.value, props.token ?? '')
+    if (request === resetRequest) resetReadiness.value = result
   } catch (error) {
-    resetReadiness.value = null
+    if (request !== resetRequest) return
     ElMessage.error(error instanceof Error ? error.message : '项目内容检查失败')
   } finally {
-    resetPending.value = false
+    if (request === resetRequest) resetPending.value = false
   }
 }
 
@@ -197,6 +202,7 @@ function formatSettingsDate(value: string) {
 }
 
 async function executeProjectReset() {
+  const request = resetRequest
   if (!(resetReadiness.value?.canReset || (resetReadiness.value?.canForceReset && forceReset.value)) || !resetReason.value.trim() || resetConfirmation.value.trim().toLocaleLowerCase() !== props.project.code.toLocaleLowerCase()) return
   try {
     await ElMessageBox.confirm(
@@ -204,6 +210,7 @@ async function executeProjectReset() {
       `确认${forceReset.value ? '强制' : ''}重置项目内容`,
       { type: 'error', confirmButtonText: forceReset.value ? '确认强制重置' : '确认重置', cancelButtonText: '取消' },
     )
+    if (request !== resetRequest || !props.modelValue || !props.canResetContent) return
     resetPending.value = true
     await resetProjectContent(props.project.id, includeChildren.value, resetReason.value.trim(), resetConfirmation.value.trim(), props.token ?? '', forceReset.value)
     await props.onContentResetComplete?.()
@@ -219,10 +226,12 @@ async function executeProjectReset() {
 }
 
 async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSummary) {
+  const request = resetRequest
   try {
     const { value } = await ElMessageBox.prompt(`输入项目号 ${snapshot.projectCode} 以恢复此快照。恢复仅能在项目尚未产生新内容时执行。`, '恢复项目内容快照', {
       type: 'warning', confirmButtonText: '确认恢复', cancelButtonText: '取消', inputPattern: new RegExp(`^${snapshot.projectCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), inputErrorMessage: '项目号不匹配',
     })
+    if (request !== resetRequest || !props.modelValue || !props.canResetContent) return
     resetPending.value = true
     await restoreProjectContent(props.project.id, snapshot.id, value, props.token ?? '')
     await props.onContentResetComplete?.()
@@ -319,8 +328,8 @@ async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSumma
         </div>
       </section>
       <section v-if="canResetContent && activeSettingsTab === 'reset'" class="pdm-project-settings__section pdm-project-settings__danger" aria-labelledby="pdm-project-reset-settings-title">
-        <header><h3 id="pdm-project-reset-settings-title">项目重置</h3><p>仅系统管理员可执行。保留项目基本信息和人员分配，业务内容进入可恢复30天的整项快照。</p></header>
-        <el-alert title="危险操作" type="error" :closable="false" description="普通重置会在存在签出或进行中的任务时被拒绝。管理员可强制中断项目内任务；已发布内容、正在向外部发布和待处理的外部同步仍会阻止重置。项目计划和验证计划会一并进入快照。" />
+        <header><h3 id="pdm-project-reset-settings-title">项目重置</h3><p>重置和恢复须对范围内每个项目拥有查看内容、写入和重置权限。项目基本信息和人员分配保留，业务内容可在30天内整项恢复。</p></header>
+        <el-alert title="危险操作" type="error" :closable="false" description="存在签出或进行中的任务时，普通重置会被拒绝。强制重置会中断项目内任务。已发布内容、正在向外部发布和待处理的外部同步仍会阻止重置。项目计划和验证计划会一并进入快照。" />
         <div class="pdm-reset-scope">
           <el-checkbox v-model="includeChildren" :disabled="resetPending" @change="refreshResetReadiness">同时重置下属子项目</el-checkbox>
           <PanelActions><button type="button" class="pdm-secondary-action" :disabled="resetPending" @click="refreshResetReadiness">{{ resetPending ? '正在检查…' : '重新检查范围' }}</button></PanelActions>
@@ -328,9 +337,9 @@ async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSumma
         <template v-if="resetReadiness">
           <p class="pdm-counter-note">重置范围：{{ resetReadiness.includedProjects.map(item => item.code).join('、') }}</p>
           <div class="pdm-reset-counts"><span v-for="(count, label) in resetReadiness.counts" :key="label"><strong>{{ count }}</strong>{{ label }}</span></div>
-          <el-alert v-if="resetReadiness.blockers.length" :title="resetReadiness.canForceReset ? '普通重置受阻，可选择管理员强制重置' : '当前不能重置'" type="error" :closable="false"><ul><li v-for="blocker in resetReadiness.blockers" :key="blocker">{{ blocker }}</li></ul></el-alert>
+          <el-alert v-if="resetReadiness.blockers.length" :title="resetReadiness.canForceReset ? '普通重置受阻，可选择强制重置' : '当前不能重置'" type="error" :closable="false"><ul><li v-for="blocker in resetReadiness.blockers" :key="blocker">{{ blocker }}</li></ul></el-alert>
           <div v-if="resetReadiness.restorableSnapshots.length" class="pdm-reset-snapshots"><strong>30天内可恢复的快照</strong><div v-for="snapshot in resetReadiness.restorableSnapshots" :key="snapshot.id"><span>{{ formatSettingsDate(snapshot.createdAt) }} · <PersonName :name="displayUserName(snapshot.createdBy)" /> · {{ snapshot.reason }}</span><button type="button" class="pdm-secondary-action" :disabled="resetPending" @click="executeSnapshotRestore(snapshot)">恢复</button></div></div>
-          <el-checkbox v-if="resetReadiness.canForceReset" v-model="forceReset" :disabled="resetPending">管理员强制释放编辑权限并中断项目内任务</el-checkbox>
+          <el-checkbox v-if="resetReadiness.canForceReset" v-model="forceReset" :disabled="resetPending">强制释放编辑权限并中断项目内任务</el-checkbox>
           <p v-if="resetReadiness.canForceReset" class="pdm-counter-note is-warning">未存档的客户端修改不会进入快照；已发布内容、正在向外部发布和待处理的外部同步仍不能强制重置。</p>
           <template v-if="(resetReadiness.canReset || resetReadiness.canForceReset) && Object.values(resetReadiness.counts).some(count => count > 0)">
             <label class="pdm-dialog-field">重置原因 <b>*</b><el-input v-model="resetReason" type="textarea" :rows="3" maxlength="500" show-word-limit placeholder="请填写可审计的重置原因" /></label>

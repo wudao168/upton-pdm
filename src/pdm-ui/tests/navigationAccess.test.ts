@@ -4,6 +4,16 @@ import { permissionNavigationLocation } from '../src/authorizationNavigation'
 
 const can = (...permissions: string[]) => (permission: string) => permissions.includes(permission)
 describe('导航查看权限', () => {
+  it('装配场地按独立查看权限开放，三个权限项均归入生产下的装配场地', () => {
+    expect(canViewNavigation('workshop-layout', can('workshop.view'))).toBe(true)
+    expect(canViewNavigation('production-drawings', can('workshop.view'))).toBe(false)
+    expect(canViewNavigation('workshop-layout', can('production.capacity.view', 'project.view', 'workshop.assign', 'workshop.manage'))).toBe(false)
+    for (const code of ['workshop.view', 'workshop.assign', 'workshop.manage']) {
+      expect(permissionNavigationLocation({ code, module: '装配场地' })).toMatchObject({
+        entryKey: 'workshop-layout', groupLabel: '生产', path: '装配场地',
+      })
+    }
+  })
   it('设计工具用一项授权控制入口，权限中心直接按设计工具展示', () => {
     expect(canViewNavigation('design-tools', can(designToolsPermission))).toBe(true)
     expect(canViewNavigation('design-tools', can('design-tools.cycle-time.use', 'design-tools.gage.use'))).toBe(false)
@@ -24,6 +34,7 @@ describe('导航查看权限', () => {
     expect(canViewNavigation('admin', can('system.role.view'))).toBe(true)
     expect(systemManagementTabs(can('system.role.view'))).toEqual(['users', 'system-info'])
     expect(systemManagementTabs(can('system.login-policy.manage'))).toEqual(['login-security', 'system-info'])
+    expect(systemManagementTabs(can('system.client-logs.view'))).toEqual(['client-logs', 'system-info'])
     expect(systemManagementTabs(can('project.view'))).toEqual([])
   })
   it('新版项目中心配置至少有一个可查看页签才显示入口', () => {

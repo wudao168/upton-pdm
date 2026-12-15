@@ -26,6 +26,9 @@ public sealed partial class InMemoryPdmRepository
             upgraded = AuthorizationMigration.EnableOrganizationDeleteDefaults(upgraded);
             var unified = AuthorizationPolicy.BindRoles(AuthorizationMigration.EnableValidationPlanExportDefaults(upgraded));
             unified = AuthorizationMigration.UnifyDesignTools(unified);
+            unified = AuthorizationMigration.EnableProcessInspectionDefaults(unified);
+            unified = AuthorizationMigration.EnableApprovalNodePermissions(unified);
+            unified = AuthorizationMigration.EnableIndependentStaffingDefaults(unified);
             unified = AuthorizationMigration.EnableProjectDingTalkBindingDefaults(unified);
             unified = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(unified);
             unified = AuthorizationMigration.EnableWorkHoursSettingsDefaults(unified);
@@ -33,9 +36,15 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableProductionFlowControlDefaults(unified);
             unified = AuthorizationMigration.EnableProductionStatusViewDefaults(unified);
             unified = AuthorizationMigration.EnableProductionCenterViewDefaults(unified);
+            unified = AuthorizationMigration.EnableWorkshopDefaults(unified);
+            unified = AuthorizationMigration.EnableElectricalReleaseDefaults(unified);
+            unified = AuthorizationMigration.EnableElectricalApprovalDefaults(unified);
             unified = AuthorizationMigration.EnableSparePartPriceViewDefaults(unified);
             unified = AuthorizationMigration.EnableProjectApplicationBudgetDefaults(unified);
             unified = AuthorizationMigration.EnableProjectReportingDefaults(unified);
+            unified = AuthorizationMigration.RetireGrrPermission(unified);
+            unified = AuthorizationMigration.RetireProjectRiskPermissions(unified);
+            unified = AuthorizationMigration.UnifyProductionLabelPermissions(unified);
             SyncAuthorizationRoles(migrated, unified);
             return authorizationSettings = unified;
         }
@@ -70,15 +79,24 @@ public sealed partial class InMemoryPdmRepository
                 OrganizationDeleteDefaultsApplied = authorizationSettings.OrganizationDeleteDefaultsApplied,
                 GageDefaultsApplied = authorizationSettings.GageDefaultsApplied,
                 DesignToolsUnifiedApplied = authorizationSettings.DesignToolsUnifiedApplied,
+                ProcessInspectionDefaultsApplied = authorizationSettings.ProcessInspectionDefaultsApplied,
+                ApprovalNodePermissionsApplied = authorizationSettings.ApprovalNodePermissionsApplied,
+                IndependentStaffingApplied = authorizationSettings.IndependentStaffingApplied,
                 ValidationPlanExportDefaultsApplied = authorizationSettings.ValidationPlanExportDefaultsApplied,
                 WorkHoursSettingsDefaultsApplied = authorizationSettings.WorkHoursSettingsDefaultsApplied,
                 BomEntryOptionsDefaultsApplied = authorizationSettings.BomEntryOptionsDefaultsApplied,
                 ProductionFlowControlDefaultsApplied = authorizationSettings.ProductionFlowControlDefaultsApplied,
                 ProductionStatusViewDefaultsApplied = authorizationSettings.ProductionStatusViewDefaultsApplied,
                 ProductionCenterViewDefaultsApplied = authorizationSettings.ProductionCenterViewDefaultsApplied,
+                WorkshopDefaultsApplied = authorizationSettings.WorkshopDefaultsApplied,
+                ElectricalReleaseDefaultsApplied = authorizationSettings.ElectricalReleaseDefaultsApplied,
+                ElectricalApprovalDefaultsApplied = authorizationSettings.ElectricalApprovalDefaultsApplied,
                 SparePartPriceViewDefaultsApplied = authorizationSettings.SparePartPriceViewDefaultsApplied,
                 ProjectApplicationBudgetDefaultsApplied = authorizationSettings.ProjectApplicationBudgetDefaultsApplied,
-                ProjectReportingDefaultsApplied = authorizationSettings.ProjectReportingDefaultsApplied
+                ProjectReportingDefaultsApplied = authorizationSettings.ProjectReportingDefaultsApplied,
+                GrrPermissionRetired = authorizationSettings.GrrPermissionRetired,
+                ProjectRiskPermissionsRetired = authorizationSettings.ProjectRiskPermissionsRetired,
+                ProductionLabelPermissionsUnified = authorizationSettings.ProductionLabelPermissionsUnified
             };
             if (updateRoles) SyncAuthorizationRoles(authorizationSettings, next);
             authorizationSettings = next;

@@ -4,6 +4,7 @@ import { batchAllocateProduction, updateProductionLineDelivery } from '../api'
 import { allocationChangeBlockReason, effectiveDemand, productionPriority, productionRequestId,
   type BatchProductionAllocation, type ProductionLine, type ProductionReleaseRecord, type ProductionRoute } from '../productionTracking'
 import { ElMessage } from '../statusMessage'
+import { isFractionalCount } from '../u9Units'
 import ProductionSupplierPicker from './ProductionSupplierPicker.vue'
 import { userErrorMessage } from '../userErrorMessage'
 
@@ -15,6 +16,8 @@ const rows = ref<BatchRow[]>(props.lines.map(line => {
   const assigned = lots.reduce((total, lot) => total + lot.quantity, 0)
   const demand = effectiveDemand(props.record.state, line)
   const blocked = lots.map(lot => allocationChangeBlockReason(props.record.state, lot)).find(Boolean)
+    || (isFractionalCount(demand, line.unit) || lots.some(lot => isFractionalCount(lot.quantity, line.unit))
+      ? '计件物料的需求或原批次数量含小数，请先核对。' : '')
     || (assigned > demand ? '现有分配超过有效需求，请先核对。' : '')
   return { line, assigned, quantity: demand, blocked, status: 'ready', error: '' }
 }))

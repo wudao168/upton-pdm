@@ -2,9 +2,15 @@ using System.Text.Json;
 
 namespace Upton.Pdm.Infrastructure;
 
+public sealed record PreviewMilestone(DateTimeOffset At, string Stage);
+
 public sealed record PreviewDispatchRecord(Guid Id, string Server, DateTimeOffset Started, DateTimeOffset? Finished,
     Guid[] Documents, string Message, IReadOnlyDictionary<Guid,string>? Errors)
 {
+    public string? Stage { get; init; }
+    public string? SubmitterName { get; init; }
+    public IReadOnlyList<PreviewMilestone> Events { get; init; } = [];
+    public IReadOnlyDictionary<Guid,long>? DurationMs { get; init; }
     public IReadOnlyDictionary<Guid,string>? Progress { get; init; }
 }
 
@@ -19,8 +25,22 @@ public sealed class PreviewDispatchHistory
         var folder = Path.Combine(root, "dispatch-history", packageId.ToString("N"));
         var history = new PreviewDispatchHistory(Path.Combine(folder, $"{DateTime.UtcNow.Ticks}-{attempt:N}.json"),
             new(attempt, server, DateTimeOffset.UtcNow, null, documents, "已派发，等待代理返回结果", null));
-        history.Save();
+        history.Step("准备文件");
         return history;
+    }
+
+    public void Step(string stage)
+    {
+        record = record with { Events = [..record.Events, new(DateTimeOffset.UtcNow, stage)] };
+        Save();
+    }
+
+    public void Durations(IReadOnlyDictionary<Guid,long>? times)
+    {
+        if (times is null) return;
+        var allowed = record.Documents.ToHashSet();
+        record = record with { DurationMs = times.Where(p => allowed.Contains(p.Key) && p.Value is >= 0 and <= 86400000)
+            .ToDictionary(p => p.Key, p => p.Value) };
     }
 
     public void Finish(IReadOnlyDictionary<Guid,string> errors)

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { getPreviewServerStatuses, listPreviewServers, removePreviewServer, savePreviewServer, testPreviewServer } from '../api'
+import { copyText } from '../copyText'
+import { apiBase, listPreviewEnrollments, decidePreviewEnrollment, type PreviewEnrollment, getPreviewServerStatuses, listPreviewServers, removePreviewServer, savePreviewServer, testPreviewServer } from '../api'
 import { ElMessage } from '../statusMessage'
 import type { PreviewAgentProbeResult, PreviewServer, PreviewServerInput, PreviewServerStatus } from '../types'
 
@@ -25,6 +26,67 @@ const clearToken = ref(false)
 const draft = reactive({ name: '', agentUrl: '', agentToken: '', timeoutMinutes: 30, disabled: false })
 const busy = computed(() => loading.value || saving.value || Boolean(testing.value))
 const allDisabled = computed(() => servers.value.length > 0 && servers.value.every(server => server.disabled))
+
+const inbox = ref<{ company: string; requests: PreviewEnrollment[] }>()
+const inboxError = ref('')
+const serverOrigin = ref(apiBase || window.location.origin)
+const enrollmentUrl = computed(() => inbox.value ? serverOrigin.value + '#' + inbox.value.company : '')
+const decision = ref<{ row: PreviewEnrollment; approve: boolean }>()
+const decisionOpen = computed({ get: () => !!decision.value, set: open => { if (!open) decision.value = undefined } })
+const inboxRevision = ref(0)
+watch([() => props.active, () => props.token, visible, inboxRevision], ([active, token, shown], _, onCleanup) => {
+  if (!active || !token || !shown) return
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => { controller.abort(); clearTimeout(timer) })
+  async function pollApplications() {
+    try {
+      const data = await listPreviewEnrollments(token, controller.signal)
+      if (controller.signal.aborted) return
+      if (!data.company || !Array.isArray(data.requests)) throw new Error()
+      inbox.value = data
+      inboxError.value = ''
+    } catch {
+      if (!controller.signal.aborted) {
+        inbox.value = undefined
+        decision.value = undefined
+        inboxError.value = '接入申请暂时无法读取，请检查权限和服务版本。'
+      }
+    } finally {
+      if (!controller.signal.aborted) timer = setTimeout(pollApplications, 10000)
+    }
+  }
+  void pollApplications()
+}, { immediate: true })
+
+onMounted(async () => {
+  if (/^https?:$/.test(location.protocol) && !/^(localhost|127\.0\.0\.1|\[::1\]|.*\.local)$/i.test(location.hostname)
+      && !('chrome' in window && (window as any).chrome?.webview)) return
+  try {
+    const config = await (await fetch('./client-bootstrap.json', { cache: 'no-store' })).json()
+    const origin = new URL(config.ApiBaseUrl)
+    if (/^https?:$/.test(origin.protocol)) serverOrigin.value = origin.origin
+  } catch { /* 继续显示当前连接地址 */ }
+})
+
+async function decideHost() {
+  const choice = decision.value
+  if (!choice || busy.value) return
+  const token = props.token
+  saving.value = true
+  actionError.value = ''
+  try {
+    await decidePreviewEnrollment(token, choice.row.id, choice.approve)
+    if (token !== props.token) return
+    decision.value = undefined
+    ElMessage.success(choice.approve ? '已批准接入，主机自动核对后即可接单。' : '已驳回该接入申请。')
+  } catch (error) {
+    if (token === props.token) actionError.value = error instanceof Error ? error.message : '申请处理失败，请刷新后重试。'
+  } finally {
+    saving.value = false
+    void refreshServers()
+  }
+}
 
 function syncVisibility() { visible.value = !document.hidden }
 onMounted(() => document.addEventListener('visibilitychange', syncVisibility))
@@ -65,8 +127,9 @@ const displayedServers = computed(() => servers.value.map(server => {
   return { ...server, connection, description, connectionLabel: connectionLabels[connection] }
 }))
 
-async function refreshServers() {
+async function refreshServers(refreshInbox = true) {
   if (!props.token || busy.value) return
+  if (refreshInbox) inboxRevision.value++
   loading.value = true
   loadError.value = ''
   const token = props.token
@@ -84,6 +147,8 @@ async function refreshServers() {
 }
 
 watch(() => props.token, () => {
+  inbox.value = undefined
+  decision.value = undefined
   servers.value = []
   probes.clear()
   statuses.value.clear()
@@ -91,7 +156,7 @@ watch(() => props.token, () => {
   editOpen.value = false
   deleting.value = undefined
   draft.agentToken = ''
-  void refreshServers()
+  void refreshServers(false)
 }, { immediate: true })
 
 function openEditor(server?: PreviewServer) {
@@ -211,10 +276,47 @@ async function probeServer(server: PreviewServer) {
         <p>正式发布审批通过后，系统调度空闲的已启用服务器转换 PDF / STEP。</p>
       </div>
       <div class="pdm-settings-actions preview-server-tools">
-        <button type="button" class="pdm-secondary-action" :disabled="busy" @click="refreshServers">刷新</button>
+        <button type="button" class="pdm-secondary-action" :disabled="busy" @click="refreshServers()">刷新</button>
         <button type="button" class="pdm-primary-action" :disabled="busy || !!loadError" @click="openEditor()">新增服务器</button>
       </div>
     </header>
+    <p v-if="inboxError" class="pdm-form-error" role="alert">{{ inboxError }}</p>
+    <template v-if="inbox">
+      <div class="preview-enrollment">
+        <strong>待审批 {{ inbox.requests.length }} 台</strong>
+        <span>本公司接入地址</span>
+        <input :value="enrollmentUrl" readonly aria-label="本公司接入地址" @focus="($event.target as HTMLInputElement).select()" />
+        <button class="pdm-secondary-action" type="button" @click="copyText(enrollmentUrl, '接入地址')">复制地址</button>
+      </div>
+      <div v-if="inbox.requests.length" class="pdm-table-scroll preview-server-list enrollment-requests" tabindex="0">
+        <table class="pdm-project-table pdm-fit-columns" aria-label="转图主机接入申请" data-pdm-min-width="620">
+          <thead><tr><th>申请主机</th><th>地址</th><th>主机标识</th><th>最近申请</th><th>审批</th></tr></thead>
+          <tbody><tr v-for="row in inbox.requests" :key="row.id">
+            <td class="preview-server-address">{{ row.name }}</td>
+            <td class="preview-server-address">{{ row.agentUrl }}</td>
+            <td :title="row.agentId">{{ row.agentId.slice(0, 8) }}</td>
+            <td>{{ new Date(row.seen).toLocaleTimeString('zh-CN', { hour12: false }) }}</td>
+            <td><div class="preview-server-actions">
+              <button type="button" class="pdm-text-action" :disabled="busy" @click="actionError = ''; decision = { row, approve: true }">允许接入</button>
+              <button type="button" class="pdm-text-action is-danger" :disabled="busy" @click="actionError = ''; decision = { row, approve: false }">驳回</button>
+            </div></td>
+          </tr></tbody>
+        </table>
+      </div>
+    </template>
+    <el-dialog v-model="decisionOpen" title="审批转图主机" width="min(440px, calc(100vw - 32px))"
+      :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
+      <template v-if="decision">
+        <p class="approval-host">{{ decision.row.name }} · {{ decision.row.agentUrl }}</p>
+        <p class="approval-host">主机标识 {{ decision.row.agentId }}</p>
+        <p>{{ decision.approve ? '请与转图机的主机标识核对。批准后，该主机可以接收本公司的图纸并执行转图。' : '驳回后，该主机需重新提交接入申请。' }}</p>
+        <p v-if="actionError" class="pdm-form-error" role="alert">{{ actionError }}</p>
+      </template>
+      <template #footer>
+        <button class="pdm-secondary-action" type="button" :disabled="saving" @click="decisionOpen = false">取消</button>
+        <button type="button" :class="decision?.approve ? 'pdm-primary-action' : 'pdm-danger-action'" :disabled="busy" @click="decideHost">{{ decision?.approve ? '允许接入' : '确认驳回' }}</button>
+      </template>
+    </el-dialog>
     <p v-if="loadError" class="pdm-form-error" role="alert">{{ loadError }}</p>
     <p v-else-if="allDisabled" class="pdm-inline-info">所有服务器已停用，转图任务将等待可用服务器。</p>
     <div class="pdm-table-scroll preview-server-list" tabindex="0" aria-label="转图服务器列表区域">
@@ -281,6 +383,14 @@ async function probeServer(server: PreviewServer) {
 </template>
 
 <style scoped>
+.preview-enrollment { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px; font-size: var(--pdm-font-size-body); }
+.preview-enrollment input { flex: 1 1 260px; min-width: 0; height: 28px; padding-inline: 12px; border-radius: 999px; border: 1px solid var(--pdm-container-border, var(--pdm-border)); background: var(--pdm-surface); color: inherit; }
+.enrollment-requests { flex: 0 1 auto; max-height: 40%; margin-bottom: 8px; }
+@media (max-width: 720px) {
+  .enrollment-requests tr > :last-child { position: sticky; right: 0; background: var(--pdm-surface); z-index: 1; }
+  .enrollment-requests thead tr > :last-child { z-index: 3; }
+}
+.approval-host { overflow-wrap: anywhere; }
 .preview-server-tools { margin: 0; flex-wrap: wrap; gap: 6px; }
 .preview-server-list { min-width: 0; overflow-x: auto; }
 .preview-server-list table { min-width: 620px; table-layout: fixed; }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ConversionDetails from './ConversionDetails.vue'
+import { drawingsForMaterial } from '../drawingReviewLabels'
 import { changedRows, frozenBomChanges, frozenMaterialKey, frozenNetChange, frozenSummaryKey, itemKey, releaseInstanceIds, releaseQuantity } from '../frozenBomChanges'
 import PersonName from './PersonName.vue'
 import ApprovalNoteEditor from './ApprovalNoteEditor.vue'
@@ -10,7 +12,7 @@ import { u9UnitName } from '../u9Units'
 import { matchesUserSearch } from '../userSearch'
 import { isPlannedOutsideReason, otherReleaseReasonOptions, releaseReasonCategoryLabel } from '../releaseChangeReasons'
 import { useProjectCenterAccess } from '../projectCenterAccess'
-const { write: projectWritable, export: projectExport } = useProjectCenterAccess()
+const { write: projectWritable, export: projectExport, canExportBom, generalReleases, planReadable } = useProjectCenterAccess()
 import NameplateContentPanel from './NameplateContentPanel.vue'
 import { packageRevisionHint, packageRevisionLabel, bomVersionLabel } from '../drawingRevision'
 import { vQuantity } from '../quantityInput'
@@ -131,7 +133,7 @@ const defaultChangeReasonGroups = [
 const changeReasonGroups = computed(() => defaultChangeReasonGroups.map(group => ({ ...group,
   reasons: props.changeReasonTypes == null ? group.reasons : props.changeReasonTypes.filter(key => key === group.category || key.startsWith(group.category + ' / ')).map(value => ({ value, label: props.changeReasonLabels?.[value] || group.reasons.find(item => item.value === value)?.label || value.split(' / ').slice(1).join(' / ') })),
 })))
-const scope = ref<Exclude<ReleaseScope, 'LegacyCombined'>>('StandardLongLead')
+const scope = ref<Exclude<ReleaseScope, 'LegacyCombined'>>(props.preferredScope ?? visibleReleaseTypes.value[0]?.value ?? 'StandardLongLead')
 const drawingPriority = ref<DrawingPriority>('Normal')
 const drawingRequiredOn = ref('')
 const bomItemDeliveryOverrides = ref<Record<string, DrawingDeliveryOverride>>({})
@@ -195,7 +197,7 @@ const selectedSupplementKeys = ref<string[]>([])
 const relatedOplIssueIds = ref<string[]>([])
 const longLeadRequestedQuantities = ref<Record<string, number>>({})
 const editingDraft = ref(false)
-const canManageReleaseAction = (action: ReleasePackageAction) => props.canManage && projectWritable.value && (props.canManageAction?.(action) ?? true)
+const canManageReleaseAction = (action: ReleasePackageAction) => projectWritable.value && (props.canManageAction?.(action) ?? props.canManage)
 const canShowReleaseForm = computed(() => props.releasePackage
   ? editingDraft.value && canManageReleaseAction('edit') : canManageReleaseAction('create'))
 const comment = ref('')
@@ -347,18 +349,21 @@ const releaseItemGroupKey = (item: BomItem, index: number) => {
         item.weight, item.remark, item.revision, item.sourceDocumentId ? '' : item.id || index,
       ].map(value => String(value ?? '').trim().toLocaleLowerCase()).join('|')
 }
-const drawingReviewCandidateFor = (item: BomItem) => props.drawingReviewCandidates.find(candidate => Boolean(candidate.bomItemId) && releaseInstanceIds(item).includes(candidate.bomItemId!))
-  ?? props.drawingReviewCandidates.find(candidate => Boolean(item.sourceDocumentId) && candidate.modelDocumentId === item.sourceDocumentId)
-const itemDrawingReviewReady = (item: BomItem) => item.kind !== 'NonStandard'
-  || Boolean(drawingReviewCandidateFor(item)?.drawingDocumentId)
+const drawingsFor = (item: BomItem) => drawingsForMaterial(props.drawingReviewCandidates, releaseInstanceIds(item), item.sourceDocumentId)
+const itemDrawingReviewReady = (item: BomItem) => {
+  const drawings = drawingsFor(item)
+  return item.kind !== 'NonStandard' || drawings.length > 0 && drawings.every(c => c.drawingDocumentId)
+}
 const releaseRowDrawingReviewReady = (row: { sourceItems: BomItem[] }) => row.sourceItems.length > 0 && row.sourceItems.every(itemDrawingReviewReady)
 const drawingReviewStatusForItem = (item: BomItem) => {
-  const candidate = drawingReviewCandidateFor(item)
-  if (candidate?.drawingDocumentId) return '随发布包审核'
+  if (itemDrawingReviewReady(item)) return drawingsFor(item).length > 1 ? drawingsFor(item).length + ' 张随发布包审核' : '随发布包审核'
   return '缺少关联图纸'
 }
 const releaseRowDrawingReviewStatus = (row: { sourceItems: BomItem[] }) => {
-  if (releaseRowDrawingReviewReady(row)) return '随发布包审核'
+  if (releaseRowDrawingReviewReady(row)) {
+    const count = new Set(row.sourceItems.flatMap(drawingsFor).map(c => c.drawingDocumentId)).size
+    return count > 1 ? count + ' 张随发布包审核' : '随发布包审核'
+  }
   return [...new Set(row.sourceItems.map(drawingReviewStatusForItem))].join('；') || '图纸待发起审核'
 }
 const currentReleaseKeysByTrackingId = computed(() => new Map(
@@ -493,8 +498,8 @@ const supplementRows = computed(() => {
   if (scope.value !== 'NonStandardSupplement') return rows
   for (const item of availableReleaseItems.value) {
     if (rows.some(row => row.item === item)) continue
-    if (drawingReviewCandidateFor(item)?.hasUnreleasedDrawingChanges) {
-      rows.push({ item, change: '修改', details: ['2D图纸较正式版有新存档，纳入本次变更发布'] })
+    if (drawingsFor(item).some(c => c.hasUnreleasedDrawingChanges)) {
+      rows.push({ item, change: '修改', details: ['2D图纸较正式版有新存档或关联变化，纳入本次变更发布'] })
     }
   }
   return rows
@@ -508,7 +513,7 @@ const supplementRowKey = (row: { change: string; item: BomItem }) => `${row.chan
 // 每项变更均由本次选择决定；删除项必须单独明确勾选。
 const supplementRowSelectable = (_row: { change: string }) => true
 const supplementRowReady = (row: { change: string; item: BomItem }) => supplementRowSelectable(row)
-  && (row.change === '删除' || scope.value !== 'NonStandardSupplement' || Boolean(drawingReviewCandidateFor(row.item)?.drawingDocumentId) && itemDrawingReviewReady(row.item))
+  && (row.change === '删除' || scope.value !== 'NonStandardSupplement' || itemDrawingReviewReady(row.item))
 const readySupplementKeys = computed(() => supplementRows.value.filter(row => row.change !== '删除' && supplementRowReady(row)).map(supplementRowKey))
 const allSupplementSelected = computed(() => readySupplementKeys.value.length > 0
   && readySupplementKeys.value.every(key => selectedSupplementKeys.value.includes(key)))
@@ -611,7 +616,8 @@ const createDisabled = computed(() => props.pending
 const requiresDrawingFiles = computed(() => props.releasePackage?.locksDocuments ?? (isNonStandardScope(scope.value) && !isLongLeadScope(scope.value)))
 const isCurrentTaskAssignee = computed(() => Boolean(currentTask.value
   && canSignNode(currentTask.value, props.username)))
-const canHandleCurrentTask = computed(() => projectWritable.value && props.canDecide && isCurrentTaskAssignee.value)
+const electricalInboxApproval = computed(() => !!props.releasePackage?.steps.some(step => step.participants?.electricalApproval))
+const canHandleCurrentTask = computed(() => !electricalInboxApproval.value && projectWritable.value && props.canDecide && isCurrentTaskAssignee.value)
 const filteredTransferCandidates = computed(() => {
   const query = transferQuery.value.trim().toLocaleLowerCase()
   if (!query) return transferCandidates.value
@@ -644,6 +650,8 @@ const frozenSummaryRows = computed<FrozenDisplayRow[]>(() => {
 const isFrozenSupplement = computed(() => Boolean(props.releasePackage && isSupplementScope(props.releasePackage.scope)))
 const isFrozenFormal = computed(() => Boolean(props.releasePackage && ['StandardFormal', 'NonStandardWithDrawing', 'ElectricalFormal'].includes(props.releasePackage.scope)))
 const supportsFrozenExport = computed(() => isFrozenSupplement.value || isFrozenFormal.value || Boolean(props.releasePackage && isLongLeadScope(props.releasePackage.scope)))
+const canExportFrozen = computed(() => projectExport.value && supportsFrozenExport.value
+  && canExportBom(props.releasePackage?.scope.startsWith('Electrical') ? 'Electrical' : 'Standard'))
 const showFrozenChanges = computed(() => isFrozenSupplement.value && !frozenShowFullBom.value)
 // 导出比较实际发布总量，分别使用两次发布的倍率，不读取当前工作区或分页行。
 const frozenExportChanges = computed(() => props.releasePackage
@@ -654,7 +662,7 @@ const frozenExportRowCount = computed(() => isFrozenSupplement.value ? frozenExp
 async function exportFrozenBom() {
   const release = props.releasePackage
   const projectId = props.projectId
-  if (frozenExporting.value || !release || !supportsFrozenExport.value || !frozenExportRowCount.value || !projectId || !props.token) return
+  if (frozenExporting.value || !release || !canExportFrozen.value || !frozenExportRowCount.value || !projectId || !props.token) return
   const materialHeaders = ['序号', '物料编码', '物料名称', '型号', '版本', '品牌', '材质', '表面处理', '热处理', '单位']
   const materialValues = (item: BomItem, index: number) => [index + 1, item.drawingNumber || '', item.name || '', item.specification || '',
     packageRevisionLabel(item, release), item.brand || '', item.material || '', item.surfaceTreatment || '', item.heatTreatment || '', u9UnitName(item.unit || '')]
@@ -673,7 +681,7 @@ async function exportFrozenBom() {
   frozenExportError.value = ''
   try {
     const metadata = await getProjectExportMetadata(projectId, props.token, release.id)
-    if (props.releasePackage?.id !== release.id || props.projectId !== projectId) return
+    if (props.releasePackage?.id !== release.id || props.projectId !== projectId || !canExportFrozen.value) return
     const workbook = createProductionBomWorkbook(
       headers, rows,
       { ...metadata, title: supplement ? '发布BOM变更清单' : '发布BOM清单', versionLabel: '发布包', version: release.number,
@@ -704,14 +712,14 @@ function frozenDeliveryLabel(row: FrozenDisplayRow) {
   if (row.change === '删除') return '—'
   const release = props.releasePackage
   const labels = row.sourceItems.flatMap(item => {
-    const drawingId = props.drawingReviewCandidates.find(candidate => candidate.bomItemId === item.id)?.drawingDocumentId
+    const drawingIds = drawingsFor(item).map(c => c.drawingDocumentId)
     const ids = releaseInstanceIds(item)
-    return (ids.length ? ids : ['']).map(id => {
+    return (ids.length ? ids : ['']).flatMap(id => (drawingIds.length ? drawingIds : [null]).map(drawingId => {
       const override = release?.bomItemDeliveryOverrides?.[id]
         ?? (drawingId ? release?.drawingDeliveryOverrides?.[drawingId] : undefined)
       const priority = override?.priority ?? release?.drawingPriority ?? 'Normal'
       return `${({ Normal: '普通', Priority: '优先', Urgent: '紧急' })[priority]} · ${override?.requiredOn || release?.drawingRequiredOn || '未设置'}`
-    })
+    }))
   })
   return [...new Set(labels)].join('；') || `普通 · ${release?.drawingRequiredOn || '未设置'}`
 }
@@ -740,16 +748,17 @@ const pagedFrozenRows = computed(() => {
 })
 const canEmergencyCurrent = ref(false)
 let emergencyCheck = 0
-watch([() => currentTask.value?.id, () => props.token, () => props.canEmergencyDecide], async ([taskId]) => {
+watch([() => currentTask.value?.id, () => props.token, () => props.canEmergencyDecide, electricalInboxApproval], async ([taskId]) => {
   const check = ++emergencyCheck
   canEmergencyCurrent.value = false
+  if (electricalInboxApproval.value) return
   if (!taskId || !props.token) { canEmergencyCurrent.value = props.canEmergencyDecide; return }
   try {
     const result = await getApprovalEmergencyCapability(taskId as string, props.token)
     if (check === emergencyCheck) canEmergencyCurrent.value = result.canDecide
   } catch { if (check === emergencyCheck) canEmergencyCurrent.value = props.canEmergencyDecide }
 }, { immediate: true })
-const canAddItemComment = computed(() => Boolean(currentTask.value && (canHandleCurrentTask.value || props.canEmergencyDecide)))
+const canAddItemComment = computed(() => !electricalInboxApproval.value && Boolean(currentTask.value && (canHandleCurrentTask.value || props.canEmergencyDecide)))
 const selectedItemComments = computed(() => itemCommentTarget.value
   ? releaseItemComments.value.filter(item => normalizeCommentMaterialKey(item.materialKey) === itemCommentTarget.value!.materialKey)
   : [])
@@ -768,7 +777,7 @@ watch([visibleReleaseTypes, () => props.preferredScope], ([items, preferred]) =>
   else if (items.length && !items.some(item => item.value === scope.value)) scope.value = items[0].value
 }, { immediate: true })
 async function loadProjectPlan() {
-  if (!props.projectId || !props.token) {
+  if (!planReadable.value || !props.projectId || !props.token) {
     projectPlan.value = null
     return
   }
@@ -778,7 +787,7 @@ async function loadProjectPlan() {
     projectPlan.value = null
   }
 }
-watch([() => props.projectId, () => props.token], () => { void loadProjectPlan() }, { immediate: true })
+watch([() => props.projectId, () => props.token, planReadable], () => { void loadProjectPlan() }, { immediate: true })
 watch(() => props.releasePackage?.id, () => {
   relatedOplIssueIds.value = []
   frozenPage.value = 1
@@ -790,7 +799,7 @@ watch(() => props.releasePackage?.id, () => {
   approvalCommentError.value = ''
 })
 watch(showFrozenChanges, () => { frozenPage.value = 1 })
-watch([() => props.releasePackage?.id, () => props.token], () => { void loadReleaseItemComments() }, { immediate: true })
+watch([() => props.releasePackage?.id, () => props.token, generalReleases], () => { void loadReleaseItemComments() }, { immediate: true })
 watch(scope, () => {
   if (!editingDraft.value) relatedOplIssueIds.value = []
   longLeadPage.value = 1
@@ -1089,7 +1098,8 @@ function formatCommentTime(value: string) {
 
 async function loadReleaseItemComments() {
   const packageId = props.releasePackage?.id
-  if (!packageId || !props.token) {
+  if (!generalReleases.value || !packageId || !props.token) {
+    itemCommentOpen.value = false
     releaseItemComments.value = []
     itemCommentsError.value = ''
     itemCommentsLoading.value = false
@@ -1143,11 +1153,12 @@ async function saveItemComment() {
     <div v-if="releasePackage" class="pdm-release-overview-strip">
       <p v-if="releasePackage && requiresReleasePreview(releasePackage) && (releasePackage.state === '发布失败' || releasePackage.previewState && releasePackage.previewState !== 'None')" class="pdm-release-preview-state" :class="{ 'is-attention': releasePreviewNeedsAttention(releasePackage) }" :role="releasePreviewNeedsAttention(releasePackage) ? 'alert' : 'status'">
         <strong>图纸转换（STEP/PDF）：{{ releasePreviewStateLabel(releasePackage) }}</strong>
+        <ConversionDetails v-if="generalReleases && projectId && token" :project-id="projectId" :package-id="releasePackage.id" :token="token" :can-manage="canManage && projectWritable" />
         <span v-if="releasePackage.previewError && releasePackage.previewState !== 'Running'">{{ releaseFailureMessage(releasePackage.previewError) }}</span>
         <button v-if="canManage && canRetryReleasePreview(releasePackage)" type="button" class="pdm-secondary-action" :disabled="pending" @click="emit('retryPreview', releasePackage.id)">重试转图</button>
         <small v-if="releasePreviewNeedsAttention(releasePackage) && !canManage">请联系项目经理处理。</small>
       </p>
-      <ReleaseExecutionPanel v-if="releasePackage && token" :package-id="releasePackage.id" :token="token" :can-manage="canManage" :preview-applicable="requiresReleasePreview(releasePackage)" />
+      <ReleaseExecutionPanel v-if="generalReleases && releasePackage && token" :package-id="releasePackage.id" :token="token" :can-manage="canManage" :preview-applicable="requiresReleasePreview(releasePackage)" />
       <template v-if="!canShowReleaseForm">
         <section class="pdm-release-top-workflow" aria-label="发布审批流程与操作">
           <details :key="releasePackage.id" class="pdm-release-details" aria-label="审批流程">
@@ -1181,6 +1192,7 @@ async function saveItemComment() {
             <progress v-if="pending && progress > 0" :value="progress" max="100">{{ progress }}%</progress>
           </div>
 
+          <p v-if="electricalInboxApproval && currentTask && isCurrentTaskAssignee" class="pdm-inline-info">请在“我的待办”中核对本单电气清单并审批。</p>
           <ApprovalNoteEditor v-if="releasePackage" v-model="businessNote" label="发布备注" :identity="releasePackage.id + (currentTask?.id ?? '')" :nodes="releasePackage.steps.map(step => step.participants)" :editable="!!(!releasePackage.drawingReview && canHandleCurrentTask && currentTask?.participants?.policy?.editBusinessNote)" />
           <div v-if="canHandleCurrentTask && currentTask && !releasePackage.drawingReview" class="pdm-decision-box">
             <label>审批意见<textarea v-model="comment" rows="3" maxlength="1000" placeholder="通过可不填；退回必须填写原因" @input="approvalCommentError = ''" /><small v-if="approvalCommentError" class="pdm-inline-error">{{ approvalCommentError }}</small></label>
@@ -1203,7 +1215,7 @@ async function saveItemComment() {
               <button type="button" class="pdm-primary-action" :disabled="pending || !emergencyReason" @click="emit('emergencyDecide', currentTask.id, 'Approved', emergencyReason)">紧急代批当前节点</button>
             </div></PanelActions>
           </div>
-          <div v-if="canManage && isLongLeadScope(releasePackage.scope) && releasePackage.state === '已发布'" class="pdm-decision-box pdm-long-lead-u9-retry">
+          <div v-if="generalReleases && canManage && isLongLeadScope(releasePackage.scope) && releasePackage.state === '已发布'" class="pdm-decision-box pdm-long-lead-u9-retry">
             <small>自动补建当前及上级BOM料号申请；正式料号齐全后按BOM层级续传U9C。</small>
             <PanelActions><div class="pdm-manager-actions">
               <button type="button" class="pdm-secondary-action" :disabled="pending" @click="emit('retryU9', releasePackage.id)">{{ pending ? '处理中…' : '重试U9C' }}</button>
@@ -1359,7 +1371,7 @@ async function saveItemComment() {
             <div><strong>{{ showFrozenChanges ? '本次变更明细' : '审批固化快照' }}</strong><small>数量来自本发布包冻结BOM，已含倍率，不回读当前工作区；批注独立保存。</small><small v-if="showFrozenChanges">需求净变更＝变更后总量－变更前总量－首次提前抵扣；负数表示减少需求，不代表已退料。删除项目标为0。</small></div>
             <div class="pdm-frozen-view-actions">
               <span>{{ frozenDisplayRows.length }} 项<span v-if="!showFrozenChanges && frozenItems.length !== frozenDisplayRows.length"> · {{ frozenItems.length }} 个实例</span></span>
-              <button v-if="projectExport && supportsFrozenExport" type="button" class="pdm-secondary-action" :disabled="frozenExporting || !frozenExportRowCount || !projectId || !token" :title="isFrozenSupplement ? '导出全部变更；增加为正数，减少和删除为负数' : '导出本发布包的全部冻结BOM，不受分页和显示方式影响'" @click="exportFrozenBom">{{ frozenExporting ? '导出中…' : '导出BOM' }}</button>
+              <button v-if="canExportFrozen" type="button" class="pdm-secondary-action" :disabled="frozenExporting || !frozenExportRowCount || !projectId || !token" :title="isFrozenSupplement ? '导出全部变更；增加为正数，减少和删除为负数' : '导出本发布包的全部冻结BOM，不受分页和显示方式影响'" @click="exportFrozenBom">{{ frozenExporting ? '导出中…' : '导出BOM' }}</button>
               <button v-if="isFrozenSupplement" type="button" class="pdm-secondary-action" @click="frozenShowFullBom = !frozenShowFullBom">{{ showFrozenChanges ? '查看完整BOM' : '仅看本次变更' }}</button>
             </div>
           </header>
@@ -1372,8 +1384,8 @@ async function saveItemComment() {
         <p v-if="itemCommentsError && !itemCommentOpen" class="pdm-inline-error pdm-item-comments-load-error">批注加载失败：{{ itemCommentsError }}</p>
         <div class="pdm-table-scroll">
           <table class="pdm-edit-table pdm-release-frozen-table" data-pdm-min-width="0">
-            <colgroup><col v-for="column in 7" :key="column"><template v-if="showFrozenChanges"><col><col><col></template><col><template v-if="showFormalIssueQuantities"><col><col></template><col><template v-if="showFrozenChanges"><col><col></template><col></colgroup>
-            <thead><tr><th>序号</th><th>物料编码</th><th>物料名称</th><th>型号</th><th>版本</th><th>品牌</th><th>备注</th><template v-if="showFrozenChanges"><th>变更前总量</th><th title="物料首次纳入正式基线时抵扣，后续不重复抵扣">首次提前抵扣</th><th title="变更后总量－变更前总量－首次提前抵扣；负数表示减少需求">需求净变更</th></template><th>{{ showFrozenChanges ? '变更后总量' : isLongLeadScope(releasePackage.scope) ? '本次下发' : 'BOM总量' }}</th><template v-if="showFormalIssueQuantities"><th>前期已发布</th><th>本次新增下发</th></template><th>批注</th><template v-if="showFrozenChanges"><th>变更</th><th title="原值 → 新值">变更明细</th></template><th>紧急程度 / 需求日期</th></tr></thead>
+            <colgroup><col v-for="column in 7" :key="column"><template v-if="showFrozenChanges"><col><col><col></template><col><template v-if="showFormalIssueQuantities"><col><col></template><col v-if="generalReleases"><template v-if="showFrozenChanges"><col><col></template><col></colgroup>
+            <thead><tr><th>序号</th><th>物料编码</th><th>物料名称</th><th>型号</th><th>版本</th><th>品牌</th><th>备注</th><template v-if="showFrozenChanges"><th>变更前总量</th><th title="物料首次纳入正式基线时抵扣，后续不重复抵扣">首次提前抵扣</th><th title="变更后总量－变更前总量－首次提前抵扣；负数表示减少需求">需求净变更</th></template><th>{{ showFrozenChanges ? '变更后总量' : isLongLeadScope(releasePackage.scope) ? '本次下发' : 'BOM总量' }}</th><template v-if="showFormalIssueQuantities"><th>前期已发布</th><th>本次新增下发</th></template><th v-if="generalReleases">批注</th><template v-if="showFrozenChanges"><th>变更</th><th title="原值 → 新值">变更明细</th></template><th>紧急程度 / 需求日期</th></tr></thead>
             <tbody>
               <tr v-for="(row, index) in pagedFrozenRows" :key="row.key">
                 <td class="is-release-centered">{{ (frozenPage - 1) * releasePageSize + index + 1 }}</td>
@@ -1386,7 +1398,7 @@ async function saveItemComment() {
                 <template v-if="showFrozenChanges"><td class="is-release-centered">{{ row.previousQuantity }}</td><td class="is-release-centered">{{ row.earlyCredit }}</td><td class="is-release-centered">{{ (row.quantityDelta ?? 0) > 0 ? '+' : '' }}{{ row.quantityDelta }}</td></template>
                 <td class="is-release-centered">{{ row.item.quantity }}</td>
                 <template v-if="showFormalIssueQuantities"><td class="is-release-centered">{{ priorQuantityForRow(row) }}</td><td class="is-release-centered is-new-issue-quantity">{{ newIssueQuantityForRow(row) }}</td></template>
-                <td class="is-release-centered"><span v-if="row.change === '删除'">—</span><button v-else type="button" class="pdm-item-comment-action" :class="{ 'has-comments': commentsForRow(row).length > 0 }" :aria-label="`查看或添加物料批注 ${row.item.drawingNumber || row.item.name}`" @click="openItemComment(row)">批注<span v-if="commentsForRow(row).length">（{{ commentsForRow(row).length }}）</span></button></td>
+                <td v-if="generalReleases" class="is-release-centered"><span v-if="row.change === '删除'">—</span><button v-else type="button" class="pdm-item-comment-action" :class="{ 'has-comments': commentsForRow(row).length > 0 }" :aria-label="`查看或添加物料批注 ${row.item.drawingNumber || row.item.name}`" @click="openItemComment(row)">批注<span v-if="commentsForRow(row).length">（{{ commentsForRow(row).length }}）</span></button></td>
                 <template v-if="showFrozenChanges"><td class="is-release-centered"><span class="release-change-tag" :class="`is-${row.change}`">{{ row.change }}</span></td><td class="pdm-frozen-change-details" :title="row.details?.join('；')"><span class="pdm-frozen-cell-detail">{{ row.details?.join('；') }}</span></td></template>
                 <td class="is-release-centered pdm-release-delivery">{{ frozenDeliveryLabel(row) }}</td>
               </tr>

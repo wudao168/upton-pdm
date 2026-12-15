@@ -19,6 +19,19 @@ describe('SideNav', () => {
   beforeEach(() => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
   })
+  it('装配场地位于生产分组首位，取消授权后隐藏', async () => {
+    const wrapper = mount(SideNav, { props: { active: 'workshop-layout', visibleKeys: ['spare-parts', 'production-drawings', 'workshop-layout'] } })
+    try {
+      const production = () => wrapper.get('[aria-label="生产"]').findAll('button')
+      expect(production().map(button => button.text())).toEqual(['装配场地', '制造中心', '备品备件'])
+      expect(production()[0]!.attributes('aria-current')).toBe('page')
+      await wrapper.setProps({ collapsed: true })
+      await wrapper.get('button[aria-label="装配场地"]').trigger('click')
+      expect(wrapper.emitted('navigate')?.[0]).toEqual(['workshop-layout', '装配场地'])
+      await wrapper.setProps({ active: 'production-drawings', visibleKeys: ['production-drawings'] })
+      expect(production().map(button => button.text())).toEqual(['制造中心'])
+    } finally { wrapper.unmount() }
+  })
   it('只显示可访问入口并移除空导航分组', async () => {
     const wrapper = mount(SideNav, { props: { active: 'tasks', visibleKeys: ['tasks', 'work-hours'], canViewMaterials: true, canManageSystem: true } })
     expect(wrapper.findAll('.pdm-sidebar__nav .pdm-nav-item').map(item => item.text())).toEqual(['工时管理', '我的待办'])
@@ -168,7 +181,7 @@ describe('SideNav', () => {
     const wrapper = mount(SideNav, { props: {
       active: 'ai-assistant', visibleKeys: ['ai-assistant', 'purchase-analysis', 'admin'], canManageSystem: true,
     } })
-    expect(wrapper.get('.pdm-nav-group').attributes('aria-label')).toBe('总结')
+    expect(wrapper.get('.pdm-nav-group').attributes('aria-label')).toBe('统计')
     expect(wrapper.get('.pdm-sidebar__nav').text()).not.toContain('AI助手')
     const footer = () => wrapper.findAll('.pdm-sidebar__footer button')
     expect(footer().map(button => button.text())).toEqual(['AI助手', '系统设置'])

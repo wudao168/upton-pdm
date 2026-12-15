@@ -152,7 +152,9 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
                     decisions[notice.Id] = new(notice, true, "本轮立项事项已被处理或被新一轮替代");
                 else if (application.Status == ProjectApplicationService.Pending)
                 {
-                    if (user is not null && !await NotificationRecipientPolicy.HasBusinessPermissionAsync(repository, user, PermissionCodes.ProjectApplicationApprove, ct))
+                    if (application.IsApplicant(notice.Recipient))
+                        decisions[notice.Id] = new(notice, false, "申请人不能办理本人的审批任务");
+                    else if (user is not null && !await NotificationRecipientPolicy.HasBusinessPermissionAsync(repository, user, PermissionCodes.ProjectApplicationApprove, ct))
                         decisions[notice.Id] = new(notice, false, "不属于立项审批业务受理岗位");
                 }
                 else if (!application.Applicant.Equals(notice.Recipient, StringComparison.OrdinalIgnoreCase)) decisions[notice.Id] = new(notice, false, "申请结果仅反馈本人");

@@ -46,7 +46,7 @@ describe('变更处置指引', () => {
     expect(wrapper.emitted('resolve')![0][0]).toMatchObject({ action: 'TransferNew', quantity: undefined })
     await wrapper.get('select').setValue('CancelRemaining')
     expect(wrapper.text()).toContain('部分取消时，其余数量保留在旧批次继续办理')
-    for (const value of [0, 8]) {
+    for (const value of [0, 8, 1.5]) {
       await wrapper.get('input[type=number]').setValue(value)
       await wrapper.get('form').trigger('submit'); expect(wrapper.emitted('resolve')).toHaveLength(1)
     }
@@ -64,8 +64,8 @@ describe('变更处置指引', () => {
     expect(wrapper.text()).toContain('请先刷新'); expect(wrapper.find('form').exists()).toBe(false)
     wrapper.unmount()
   })
-  it('取消时默认带出扣除已领用、已取消和已转版后的剩余数量，允许手动修改', async () => {
-    const wrapper = mount(ProductionRevisionDisposition, { props: props() })
+  it('可拆分卷材取消时默认扣除已领用、已取消和已转版数量，允许手动修改为小数', async () => {
+    const wrapper = mount(ProductionRevisionDisposition, { props: { ...props(), unit: '005' } })
     await wrapper.get('select').setValue('CancelRemaining')
     expect(wrapper.get<HTMLInputElement>('input[type=number]').element.value).toBe('7')
     expect(wrapper.get('button').attributes()).toHaveProperty('disabled')

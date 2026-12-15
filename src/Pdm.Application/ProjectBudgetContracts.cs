@@ -77,6 +77,7 @@ public sealed record ProjectBudgetView(Guid ProjectId, IReadOnlyList<ProjectBudg
     public bool CanEditMaterialActualAmount { get; init; }
     public bool CanEditLaborBudgetAmount { get; init; }
     public bool CanEditLaborActualAmount { get; init; }
+    public bool SettlementFromApplication { get; init; }
     public bool CanViewOriginalBudget { get; init; }
     public decimal? OriginalBudgetAmount { get; init; }
     public string? OriginalBudgetSourceProjectCode { get; init; }

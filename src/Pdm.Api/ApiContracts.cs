@@ -453,7 +453,13 @@ public sealed record MyApprovalTaskResponse(
     string ReleasePackageNumber,
     ApprovalStage Stage,
     ReleasePackageState PackageState,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    bool CanDecide)
+{
+    public string? AssignedKind { get; init; }
+    public bool ElectricalApproval { get; init; }
+    public string? StepName { get; init; }
+}
 
 public sealed record ProjectVersionResponse(
     Guid Id,

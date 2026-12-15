@@ -1,13 +1,15 @@
 import { activeCompanyKey, readPlmStorage } from './plmStorage'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import type { ProjectSummary } from './types'
-import { useProjectCenterAccess } from './projectCenterAccess'
+import type { ProjectFile, ProjectSummary } from './types'
+import { canAccessBomRows, projectCenterPermissions, useProjectCenterAccess } from './projectCenterAccess'
 
 type Context = { project: ProjectSummary; currentUsername?: string; companyId?: string; token?: string; activeTab: string; active?: boolean; readingActiveTab?: boolean }
 type Row = Record<string, any>
 type Snapshot = { fingerprint: string; tokens?: string[]; revisions?: Record<string, string>; updatedAt?: string; actor?: string }
 type Update = Snapshot & { unread: boolean }
 export const projectUpdateTabs = ['information', 'files', 'project-plan', 'opl', 'budget', 'validation-plan', 'documents', 'bom', 'release']
+export const projectTabUpdateIntervalMs = 3 * 60_000
+const recentFileReadMs = 30_000
 const pick = (row: Row | null | undefined, fields: string[]) => Object.fromEntries(fields.map(key => [key, row?.[key] ?? null]))
 function canonical(value: any): any {
   if (Array.isArray(value)) return value.map(canonical)
@@ -80,7 +82,8 @@ export function useProjectTabUpdates(context: Context) {
   const latest = ref<Record<string, Update>>({})
   const verified = ref(new Set<string>())
   let generation = 0, serial = 0
-  let lastRefreshAt = 0
+  let nextRefreshAt = 0, nextFileCheckAt = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
   let backgroundRead: AbortController | undefined
   const isActive = () => context.active !== false
   const controllers = new Set<AbortController>(), readOrder: Record<string, number> = {}
@@ -96,17 +99,41 @@ export function useProjectTabUpdates(context: Context) {
   function routes(project: ProjectSummary): Record<string, string[]> {
     if (!project.canReadContent) return {}
     const base = `/api/projects/${project.id}`
+    const permissions = projectCenterPermissions(project, [])
     return {
       information: [base, `${base}/contact-information`, `${base}/nameplate`],
-      files: [`${base}/files?includeDeleted=true`], 'project-plan': [`${base}/plan`], opl: [`${base}/opl?includePeople=false`],
+      files: [`${base}/files?includeDeleted=false`], 'project-plan': [`${base}/plan`], opl: [`${base}/opl?includePeople=false`],
       budget: [`${base}/budget`, `${base}/budget/assessments`], 'validation-plan': [`${base}/validation-plan?snapshot=true`],
-      documents: [`${base}/documents`], bom: ['Standard', 'NonStandard', 'Electrical', 'Unclassified'].map(kind => `${base}/boms/${kind}`),
+      documents: [`${base}/documents`],
+      bom: (['Standard', 'NonStandard', 'Electrical', 'Unclassified'] as const)
+        .filter(kind => canAccessBomRows(permissions, kind === 'Unclassified' ? 'Standard' : kind))
+        .map(kind => `${base}/boms/${kind}`),
       release: [`${base}/release-packages`],
     }
   }
+  function applySnapshot(tab: string, next: Snapshot, order: number, acknowledge: boolean) {
+    const previous = latest.value[tab]
+    if (order < (readOrder[tab] ?? 0)) {
+      if (acknowledge && context.activeTab === tab && previous?.fingerprint === next.fingerprint) { previous.unread = false; persist() }
+      return
+    }
+    readOrder[tab] = order
+    verified.value.add(tab)
+    const changed = Boolean(previous && hasProjectTabUpdate(previous, next))
+    const viewed = acknowledge && context.activeTab === tab
+    latest.value[tab] = {
+      ...next,
+      // 保留已知上传和图档编号，删除后恢复不会被误判成新上传或升版。
+      tokens: next.tokens ? [...new Set([...(previous?.tokens ?? []), ...next.tokens])] : undefined,
+      revisions: next.revisions ? { ...previous?.revisions, ...next.revisions } : undefined,
+      unread: !viewed && Boolean(previous?.unread || changed),
+      ...(!changed && previous?.unread ? { updatedAt: previous.updatedAt, actor: previous.actor } : {}),
+    }
+    persist()
+  }
   async function refreshTab(tab: string, acknowledge = false, backgroundSignal?: AbortSignal) {
     const urls = routes(context.project)[tab]
-    if (!isActive() || !projectAccess.canViewTab(tab) || !urls || !context.token || !context.currentUsername) return
+    if (!isActive() || !projectAccess.canViewTab(tab) || !urls?.length || !context.token || !context.currentUsername) return
     const current = generation, project = context.project, order = ++serial
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 20000)
     const signal = backgroundSignal ? AbortSignal.any([backgroundSignal, controller.signal]) : controller.signal
@@ -128,24 +155,7 @@ export function useProjectTabUpdates(context: Context) {
       const data = await Promise.all(urls.map(read))
       if (tab === 'validation-plan' && data[0]?.id) data.push(await read(`/api/validation-plans/${data[0].id}/execution-records`))
       if (current !== generation || signal.aborted) return
-      const next = projectTabSnapshot(tab, data, project), previous = latest.value[tab]
-      if (order < (readOrder[tab] ?? 0)) {
-        if (acknowledge && context.activeTab === tab && previous?.fingerprint === next.fingerprint) { previous.unread = false; persist() }
-        return
-      }
-      readOrder[tab] = order
-      verified.value.add(tab)
-      const changed = Boolean(previous && hasProjectTabUpdate(previous, next))
-      const viewed = acknowledge && context.activeTab === tab
-      latest.value[tab] = {
-        ...next,
-        // 保留已知上传和图档编号，删除后恢复不会被误判成新上传或升版。
-        tokens: next.tokens ? [...new Set([...(previous?.tokens ?? []), ...next.tokens])] : undefined,
-        revisions: next.revisions ? { ...previous?.revisions, ...next.revisions } : undefined,
-        unread: !viewed && Boolean(previous?.unread || changed),
-        ...(!changed && previous?.unread ? { updatedAt: previous.updatedAt, actor: previous.actor } : {}),
-      }
-      persist()
+      applySnapshot(tab, projectTabSnapshot(tab, data, project), order, acknowledge)
     } catch { /* 读取失败不制造红点，也不清除尚未查看的更新。 */ }
     finally { clearTimeout(timeout); controllers.delete(controller) }
   }
@@ -159,29 +169,32 @@ export function useProjectTabUpdates(context: Context) {
     if (!backgroundRead) return
     backgroundRead.abort()
     backgroundRead = undefined
-    lastRefreshAt = 0
   }
   async function refresh() {
-    if (backgroundRead || context.readingActiveTab || !isActive() || document.visibilityState === 'hidden') return
+    if (backgroundRead || context.readingActiveTab || !isActive() || document.visibilityState === 'hidden' || Date.now() < nextRefreshAt) return
+    const filesLoadingOnEntry = !nextRefreshAt && context.activeTab === 'files'
     const current = generation
     const read = new AbortController()
     backgroundRead = read
+    nextRefreshAt = Date.now() + projectTabUpdateIntervalMs
+    clearTimeout(timer)
+    timer = setTimeout(focus, projectTabUpdateIntervalMs)
     try {
       // 页面以同一轮渲染完成“已查看”登记；先复用它正在读取的结果，再检查其他页签。
       await nextTick()
       const tabs = Object.keys(routes(context.project))
       for (let start = 0; start < tabs.length && current === generation && !read.signal.aborted; start += 3) {
-        await Promise.all(tabs.slice(start, start + 3).map(tab => acknowledgements.get(tab) ?? refreshTab(tab, false, read.signal)))
+        await Promise.all(tabs.slice(start, start + 3).map(tab => {
+          if (tab === 'files' && (filesLoadingOnEntry || Date.now() < nextFileCheckAt)) return
+          return acknowledgements.get(tab) ?? refreshTab(tab, false, read.signal)
+        }))
       }
     } finally {
-      if (backgroundRead === read) {
-        backgroundRead = undefined
-        if (isActive()) lastRefreshAt = Date.now()
-      }
+      if (backgroundRead === read) backgroundRead = undefined
     }
   }
   function resetUpdates(discard: boolean) {
-    lastRefreshAt = 0
+    nextRefreshAt = nextFileCheckAt = 0
     generation++; pauseBackgroundRead(); controllers.forEach(controller => controller.abort()); latest.value = {}; verified.value.clear(); acknowledgements.clear()
     for (const tab of Object.keys(readOrder)) delete readOrder[tab]
     try {
@@ -196,16 +209,21 @@ export function useProjectTabUpdates(context: Context) {
   window.addEventListener('pdm-authorization-changed', authorizationChanged)
   watch([() => context.active, () => context.readingActiveTab], ([active, reading]) => {
     if (active === false || reading) pauseBackgroundRead()
-    else if (!lastRefreshAt || Date.now() - lastRefreshAt > 60000) void refresh()
+    else void refresh()
   })
   function viewed(event: Event) {
-    const detail = (event as CustomEvent<{ projectId: string; tab: string }>).detail
-    if (detail?.projectId === context.project.id && detail.tab === context.activeTab) void markSeen(detail.tab)
+    const detail = (event as CustomEvent<{ projectId: string; tab: string; files?: ProjectFile[]; token?: string; companyId?: string }>).detail
+    if (!isActive() || detail?.projectId !== context.project.id || detail.tab !== context.activeTab) return
+    if (detail.tab === 'files' && detail.files) {
+      if (detail.token !== context.token || detail.companyId !== company() || !context.project.canReadContent || !projectAccess.canViewTab('files')) return
+      nextFileCheckAt = Date.now() + recentFileReadMs
+      applySnapshot('files', projectTabSnapshot('files', [detail.files], context.project), ++serial, true)
+    } else void markSeen(detail.tab)
   }
   function focus() { void refresh() }
   window.addEventListener('pdm-tab-content-viewed', viewed)
   window.addEventListener('focus', focus)
-  const timer = setInterval(focus, 60000)
-  onBeforeUnmount(() => { generation++; pauseBackgroundRead(); controllers.forEach(controller => controller.abort()); clearInterval(timer); window.removeEventListener('pdm-tab-content-viewed', viewed); window.removeEventListener('focus', focus); window.removeEventListener('pdm-authorization-changed', authorizationChanged) })
+  document.addEventListener('visibilitychange', focus)
+  onBeforeUnmount(() => { generation++; pauseBackgroundRead(); controllers.forEach(controller => controller.abort()); clearTimeout(timer); window.removeEventListener('pdm-tab-content-viewed', viewed); window.removeEventListener('focus', focus); document.removeEventListener('visibilitychange', focus); window.removeEventListener('pdm-authorization-changed', authorizationChanged) })
   return { pending, markSeen }
 }

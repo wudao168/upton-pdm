@@ -488,6 +488,10 @@ public sealed partial class ReleaseRecoveryTests
         fixture.Converter.Block = true;
         var running = fixture.Service.ProcessAsync(fixture.Package, default);
         await fixture.Converter.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var active = await fixture.Repository.FindReleasePackageAsync(fixture.Package.Id, default);
+        Assert.Equal(ReleasePreviewState.Running, active!.PreviewState);
+        Assert.Equal(0, await fixture.Service.ReconcileDeliveryAsync(fixture.Package.Id, default).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(active, await fixture.Repository.FindReleasePackageAsync(fixture.Package.Id, default));
         var ids = (await fixture.Repository.ListReleasePreviewSourcesAsync(fixture.Package.Id, default)).Select(item => item.DocumentId).ToArray();
         var retry = fixture.Service.RetryItemsAsync(fixture.Package.Id, ids, "admin", default);
         Assert.False(retry.IsCompleted);

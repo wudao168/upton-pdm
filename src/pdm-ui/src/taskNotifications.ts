@@ -1,5 +1,17 @@
 import type { MyApprovalTask, UserNotification } from './types'
 
+export function assignedTaskForNotification(n: UserNotification, tasks: MyApprovalTask[]) {
+  if (n.resolvedAt || !n.projectId) return
+  const parts = (n.sourceKey ?? '').replaceAll('-', '').toLowerCase().split(':')
+  const sameId = (id?: string) => !!id && parts.includes(id.replaceAll('-', '').toLowerCase())
+  return tasks.find(t => t.assignedKind && t.projectId === n.projectId && (
+    sameId(t.id) || (n.category === 'ExpenseApprovalPending' && t.assignedKind === 'expense' && sameId(t.releasePackageId))
+    || (n.category === 'ProjectBonusPending' && t.assignedKind === 'bonus' && t.stepName?.endsWith(parts.includes('shipment') ? '（发货）' : '（终验收）'))
+    || (t.assignedKind === 'material' && sameId(t.releasePackageId))
+    || (t.kind === 'validationPlan' && sameId(t.validationPlanId))
+  ))
+}
+
 export const releaseDrawingReworkCategory = 'ReleaseDrawingChangesRequested'
 export const releaseDrawingResubmittedCategory = 'ReleaseDrawingResubmitted'
 export function releaseDrawingReworkDocumentId(notification: UserNotification) {

@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS preview_package_host (
+    package_id BINARY(16) NOT NULL PRIMARY KEY,
+    binding_json JSON NOT NULL,
+    bound_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

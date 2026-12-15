@@ -35,10 +35,15 @@ watch([() => Boolean(props.token), () => props.companyId], load, { immediate: tr
 </script>
 <template>
   <section class="project-bonus bonus-settings" v-loading="busy" aria-label="项目奖金规则设置">
-    <header class="bonus-heading"><div><h2>项目奖金规则</h2><p>岗位分阶段考核 · 评分部门独立配置 · 历史申请冻结模板</p></div><button class="pdm-primary-action" :disabled="busy || !draft" @click="save">保存规则</button></header>
+    <div class="bonus-policy">
+      <button type="button" class="pdm-primary-action" :disabled="busy || !draft" @click="save">保存规则</button>
+      <template v-if="draft && view">
+        <span>规则版本 v{{ draft.version }}</span>
+        <label><input v-model="draft.enabled" type="checkbox" />启用奖金申请</label>
+      </template>
+    </div>
     <p v-if="error" role="alert" class="bonus-error">{{ error }}</p>
     <template v-if="draft && view">
-      <div class="bonus-policy"><span>规则版本 v{{ draft.version }}</span><label><input v-model="draft.enabled" type="checkbox" />启用奖金申请</label><span>奖金池沿用项目结算；发货 / 终验收各50%上限，扣减不转分</span></div>
       <p class="bonus-muted">预设参考多维项目评价、质量与证据管理原则，具体分值为可编辑的初始建议。首次启用前，请绑定本公司实际部门及负责人；保存不改变已发起的评分与审批。</p>
       <nav class="pdm-project-subtabs pdm-segmented bonus-tabs" role="tablist" aria-label="奖金规则分类"><button v-for="tab in [{ id: 'roles', name: '岗位考核' }, { id: 'project', name: '节点与预算' }, { id: 'departments', name: '评分部门' }, { id: 'flow', name: '审批与发放' }]" :key="tab.id" role="tab" :aria-selected="section === tab.id" :class="{ 'is-active': section === tab.id }" @click="section = tab.id">{{ tab.name }}</button></nav>
       <fieldset :disabled="busy">

@@ -4,6 +4,7 @@ const { write: projectWritable } = useProjectCenterAccess()
 import { computed, ref, watch } from 'vue'
 import ValidationPlanManager from './ValidationPlanManager.vue'
 import QualityInspectionPanel from './QualityInspectionPanel.vue'
+import ProcessInspections from './ProcessInspections.vue'
 import ProjectFileForms from './ProjectFileForms.vue'
 import ProjectQualityIssues from './ProjectQualityIssues.vue'
 import { readQualityUploadAccess } from '../api'
@@ -11,9 +12,10 @@ import { ElMessage } from '../statusMessage'
 import type { ProjectSummary } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
 
-const props = defineProps<{ projectId: string; projectCode: string; projectName: string; projects: ProjectSummary[]; token: string; currentUsername: string; currentDisplayName: string; canEdit: boolean; canManageCatalog: boolean; canDecideApproval?: boolean; requestedQualityAcceptance?: boolean; requestedProjectId?: string; requestedSection?: string; formPermissions?: readonly string[]; showCompanyReviewEntry?: boolean; companyReviewRevision?: number }>()
+const props = defineProps<{ projectId: string; projectCode: string; projectName: string; projects: ProjectSummary[]; token: string; currentUsername: string; currentDisplayName: string; canEdit: boolean; canManageCatalog: boolean; canDecideApproval?: boolean; requestedQualityAcceptance?: boolean; requestedProjectId?: string; requestedSection?: string; formPermissions?: readonly string[]; showCompanyReviewEntry?: boolean; companyReviewRevision?: number; canGrr?: boolean }>()
 const emit = defineEmits<{ requestHandled: []; locateArchive: [folderId: string, fileId: string]; openIssue: [projectId: string, issueId: string]; openCompanyReview: [] }>()
 const inspectionRevision = ref(0)
+const processFiles = ref(false)
 const activeDetail = ref('')
 const activeTab = ref('quality')
 const visitedTabs = ref(new Set<string>())
@@ -50,7 +52,7 @@ const accessScope = computed(() => JSON.stringify([props.token, readableProjectI
 const requiredAccessIds = computed(() => {
   if (!projectWritable.value || !props.token) return []
   if (activeTab.value === 'quality') return readableProjectIds.value.filter(id => id === props.projectId)
-  return activeTab.value === 'process' || activeTab.value === 'customer' ? readableProjectIds.value : []
+  return (activeTab.value === 'process' && processFiles.value) || activeTab.value === 'customer' ? readableProjectIds.value : []
 })
 watch([accessScope, () => requiredAccessIds.value.join('|')], async ([scope], [previousScope]) => {
   const generation = ++accessGeneration
@@ -78,9 +80,10 @@ function changeView(section: string, view: string) { activeDetail.value = view =
       <ValidationPlanManager v-show="!activeDetail || activeDetail === 'validation'" v-bind="props" :can-edit="canEditValidation" :requested-project-id="requestedQualityAcceptance ? undefined : requestedProjectId" class="quality-manager__plan" @view-changed="changeView('validation', $event)" @request-handled="emit('requestHandled')" />
       <ValidationPlanManager v-show="!activeDetail || activeDetail === 'acceptance'" v-bind="props" :can-edit="canEditQuality" :requested-project-id="requestedQualityAcceptance ? requestedProjectId : undefined" quality-acceptance class="quality-manager__plan" @view-changed="changeView('acceptance', $event)" @request-handled="emit('requestHandled')" />
     </div>
-    <div v-if="visitedTabs.has('process')" v-show="activeTab === 'process'" class="quality-manager__sections">
-      <QualityInspectionPanel v-for="kind in ['incoming', 'assembly'] as const" :key="kind" :kind="kind" :active="activeTab === 'process'" :projects="familyProjects" :project-id="projectId" :token="token" :can-edit="canEdit" :writable-project-ids="writableIds(kind)" :refresh-version="inspectionRevision" @saved="inspectionRevision++" />
-    </div>
+    <ProcessInspections v-if="visitedTabs.has('process')" v-show="activeTab === 'process'" v-model:files="processFiles"
+      :active="activeTab === 'process'" :projects="familyProjects" :project-id="projectId" :token="token"
+      :writable="{ incoming: writableIds('incoming'), assembly: writableIds('assembly') }"
+      :refresh-version="inspectionRevision" @saved="inspectionRevision++" @open-issue="(id, issueId) => emit('openIssue', id, issueId)" />
     <div v-if="visitedTabs.has('customer')" v-show="activeTab === 'customer'" class="quality-manager__sections">
       <QualityInspectionPanel v-for="kind in ['preAcceptance', 'finalAcceptance'] as const" :key="kind" :kind="kind" :active="activeTab === 'customer'" :projects="familyProjects" :project-id="projectId" :token="token" :can-edit="canEdit" :writable-project-ids="writableIds(kind)" :refresh-version="inspectionRevision" @saved="inspectionRevision++">
         <template #actions>

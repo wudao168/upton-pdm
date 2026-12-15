@@ -15,7 +15,7 @@ using System.Windows.Forms;
 using Upton.Pdm.PreviewAgent;
 using AgentProgram = Upton.Pdm.PreviewAgent.Program;
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     private static readonly BindingFlags PrivateStatic = BindingFlags.Static | BindingFlags.NonPublic;
@@ -75,11 +75,11 @@ internal static class Program
         var reopened = new AgentJournal(path, 30);
         Check(reopened.Snapshot().Count == 1 && reopened.Begin("127.0.0.1").Number == 3, "retention does not reset cumulative request numbering");
         Check(AgentText.Safe("System.IO.IOException: raw failure", "请核对源文件后重试。") == "请核对源文件后重试。", "technical English exceptions stay out of user messages");
-        var setupOptions = new Upton.Pdm.PreviewAgent.Setup.SetupOptions { ServerUrl = "http://192.168.2.8:5173", Password = "acceptance-test-password-not-a-real-credential" };
+        var setupOptions = new Upton.Pdm.PreviewAgent.Setup.SetupOptions { ServerUrl = "http://192.168.2.8:5173" };
         var setupRunner = new Upton.Pdm.PreviewAgent.Setup.SetupRunner(setupOptions, null);
         typeof(Upton.Pdm.PreviewAgent.Setup.SetupRunner).GetMethod("WriteAgentConfiguration", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(setupRunner, new object[] { directory });
         var configuration = File.ReadAllText(Path.Combine(directory, "PdmPreviewAgent.json"));
-        Check(configuration.Contains(setupOptions.ServerUrl) && configuration.Contains("ShowMainWindow") && !configuration.Contains(setupOptions.Password), "installation configuration starts the foreground agent without retaining administrator credentials");
+        Check(configuration.Contains(setupOptions.ServerUrl) && configuration.Contains("ShowMainWindow") && configuration.Contains("RequireApproval") && !configuration.Contains("Password") && !configuration.Contains("Username"), "installation configuration starts the foreground agent without retaining administrator credentials");
     }
 
     private static async Task HttpAndWindowChecks(AgentMainForm window, AgentOptions options)
@@ -92,21 +92,24 @@ internal static class Program
                     && AgentProgram.Journal.TotalRequests == 0, "unauthorized requests do not create processing records");
             var first = client.PostAsync("/convert", Request("成功零件.SLDPRT", "失败图纸.SLDDRW"));
             await WaitUntil(() => AgentProgram.Busy);
-            var second = client.PostAsync("/convert", Request("第二批.SLDPRT"));
-            await WaitUntil(() => AgentProgram.Queued == 1);
+            using (var second = await client.PostAsync("/convert", Request("第二批.SLDPRT")))
+                Check(second.StatusCode == HttpStatusCode.ServiceUnavailable && AgentProgram.Queued == 0, "busy host returns immediately without queuing");
             await WaitUntil(() => AgentProgram.Journal.Snapshot().Any(item => item.Status == "处理中" && item.Files.Count == 2));
             await WaitUntil(() => AgentProgram.Journal.Snapshot().Any(item => item.Status == "处理中" && item.SuccessCount == 1));
             Check(AgentProgram.Journal.Snapshot().Single(item => item.Status == "处理中").Completed == 1, "per-file success is visible before the batch finishes");
             typeof(AgentMainForm).GetMethod("RefreshView", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(window, null);
             Capture(window, "page-active");
-            Check(AgentProgram.Journal.TotalRequests == 2, "concurrent requests are two batches instead of file counts");
+            Check(AgentProgram.Journal.TotalRequests == 1, "busy rejection has no duplicate record");
             AgentProgram.TogglePause();
             var refused = await client.PostAsync("/convert", Request("不应接收.SLDPRT"));
-            Check(refused.StatusCode == HttpStatusCode.ServiceUnavailable && AgentProgram.Journal.TotalRequests == 2, "pause rejects new work without discarding accepted work");
+            Check(refused.StatusCode == HttpStatusCode.ServiceUnavailable && AgentProgram.Journal.TotalRequests == 1, "pause rejects new work without discarding accepted work");
             var next = options.Copy(); next.Name = "PC-07-已保存"; next.DedicatedConversionHost = true;
             AgentProgram.QueueSettings(next); await AgentProgram.ApplyPendingSettingsAsync();
             Check(AgentProgram.Options.Name == "PC-07", "settings do not change a running or queued batch");
-            foreach (var task in new[] { first, second }) { using (var response = await task) Check(response.IsSuccessStatusCode, "accepted request returns its conversion response"); }
+            using (var response = await first) Check(response.IsSuccessStatusCode, "accepted request returns its conversion response");
+            AgentProgram.TogglePause();
+            using (var retry = await client.PostAsync("/convert", Request("第二批.SLDPRT")))
+                Check(retry.IsSuccessStatusCode, "busy rejection can be retried once the host is free");
             await WaitUntil(() => !AgentProgram.Busy);
             await AgentProgram.ApplyPendingSettingsAsync();
             await WaitUntil(() => AgentProgram.Options.Name == next.Name);
@@ -135,9 +138,12 @@ internal static class Program
             CheckGridAlignment(packages, files);
             Capture(window, "workbench");
             window.SelectPage(2); await Task.Delay(350);
+            Check(!packages.Visible && !files.Visible, "设置页独立显示，不挤占发布包区域");
             Capture(window, "workbench-settings");
             window.Size = window.MinimumSize; await Task.Delay(300); Capture(window, "page-settings-minimum");
             CheckGridAlignment(packages, files);
+            window.SelectPage(0);
+            Check(packages.Visible && files.Visible && files.Rows.Count == 2, "返回发布包后保留原图纸列表");
             Check(records.All(item => item.Returned), "finished records distinguish returned results from failed delivery");
             AgentProgram.TogglePause();
             using (var invalid = await client.PostAsync("/convert", new StringContent("not a ZIP file")))

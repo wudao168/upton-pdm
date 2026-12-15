@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Text.Json;
 using Dapper;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
@@ -16,14 +17,27 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     private readonly int archiveAuditCommandTimeoutSeconds;
     private readonly TimeProvider timeProvider;
     private readonly ILogger<MySqlPdmRepository>? logger;
+    private readonly IDataProtectionProvider? countProtection;
+    private readonly string countCacheDirectory;
+    private readonly int countParallelism;
     private readonly IProjectContactInformationRepository? projectContacts;
     public Task<ProjectContactInformation?> FindProjectContactInformationAsync(Guid projectId, CancellationToken ct) =>
         projectContacts?.FindAsync(projectId, ct) ?? Task.FromResult<ProjectContactInformation?>(null);
+    public async Task<IReadOnlyDictionary<Guid, ProjectContactInformation>> FindProjectContactsAsync(
+        IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        if (projectContacts is null) return new Dictionary<Guid, ProjectContactInformation>();
+        return await projectContacts.FindManyAsync(projectIds, ct);
+    }
     private readonly JsonSerializerOptions jsonOptions = new(JsonSerializerDefaults.Web);
 
+    private readonly MySqlProjectFileRepository? projectFileRepository;
+
     public MySqlPdmRepository(IOptions<PdmDatabaseOptions> options, TimeProvider timeProvider, IProjectContactInformationRepository? projectContacts = null,
-        ILogger<MySqlPdmRepository>? logger = null)
+        ILogger<MySqlPdmRepository>? logger = null, MySqlProjectFileRepository? projectFileRepository = null,
+        IDataProtectionProvider? countProtection = null)
     {
+        this.projectFileRepository = projectFileRepository;
         connectionString = options.Value.ConnectionString;
         retryTransientAuditWrites = options.Value.RetryTransientAuditWrites;
         archiveAuditCommandTimeoutSeconds = Math.Clamp(options.Value.ArchiveAuditCommandTimeoutSeconds, 1, 600);
@@ -35,6 +49,9 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         this.timeProvider = timeProvider;
         this.projectContacts = projectContacts;
         this.logger = logger;
+        this.countProtection = countProtection;
+        countCacheDirectory = options.Value.ProjectCountCacheDirectory;
+        countParallelism = Math.Clamp(options.Value.ProjectCountSnapshotParallelism, 1, MaxSnapshotReaders);
         DefaultTypeMap.MatchNamesWithUnderscores = true;
     }
 
@@ -71,7 +88,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             """,
             new { ActiveCompanyId = TenantContext.CompanyId, ProjectId = projectId, ProjectIds = projectIds, FamilyRootId = familyRootId },
             cancellationToken: cancellationToken));
-        return await MapProjectsAsync(connection, null, rows, cancellationToken, includeStatistics);
+        return await MapProjectsAsync(connection, null, rows, cancellationToken, includeStatistics, projectId is null && projectIds is null && familyRootId is null);
     }
 
     public Task<IReadOnlyList<Project>> ListProjectsForUserAsync(string actor, UserRole role, CancellationToken cancellationToken) =>
@@ -82,9 +99,17 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
     private async Task<IReadOnlyList<Project>> ReadProjectsForUserAsync(string actor, UserRole role, bool includeStatistics, CancellationToken cancellationToken)
     {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         if (!await HasUserPermissionAsync(actor, role, PermissionCodes.ProjectView, cancellationToken)) return [];
+        var accessMs = timer.ElapsedMilliseconds;
         var projects = await ReadProjectsAsync(null, cancellationToken, includeStatistics);
-        return ProjectListOrder.Sort(await ApplyCapabilitiesAsync(projects, actor, cancellationToken));
+        var dataMs = timer.ElapsedMilliseconds;
+        var visible = ProjectListOrder.Sort(await ApplyCapabilitiesAsync(projects, actor, cancellationToken));
+        var totalMs = timer.ElapsedMilliseconds;
+        if (totalMs >= 1000)
+            logger?.LogWarning("项目列表耗时 {TotalMs}ms，共 {Count} 项，含统计 {Statistics}，入口 {AccessMs}ms，读取 {ReadMs}ms，权限及排序 {GrantMs}ms。",
+                totalMs, projects.Count, includeStatistics, accessMs, dataMs - accessMs, totalMs - dataMs);
+        return visible;
     }
 
     public async Task<Project?> FindProjectAsync(Guid projectId, CancellationToken cancellationToken)
@@ -94,9 +119,9 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return project is not null && TenantContext.CompanyId is Guid companyId && project.OrganizationId != companyId ? null : project;
     }
 
-    public Task<IReadOnlyList<Project>> FindProjectsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken) =>
+    public Task<IReadOnlyList<Project>> FindProjectsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken, bool includeStatistics = false) =>
         projectIds.Count == 0 ? Task.FromResult<IReadOnlyList<Project>>([])
-            : ReadProjectsAsync(null, cancellationToken, includeStatistics: false, projectIds: projectIds);
+            : ReadProjectsAsync(null, cancellationToken, includeStatistics, projectIds: projectIds);
 
     public async Task<Project?> FindProjectForUserAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
@@ -990,8 +1015,21 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     }
 
     private static async Task<BomItem[]> ReadBomItemsAsync(DbConnection connection, Guid projectId, BomKind kind, CancellationToken cancellationToken)
+        => (await ReadBomRowsAsync(connection, projectId, [kind.ToString()], cancellationToken)).Select(MapBomItem).ToArray();
+
+    private static readonly string[] MechanicalKinds = ArchiveBomSource.Kinds.Select(kind => kind.ToString()).ToArray();
+    private static readonly string[] WorkingKinds = [.. MechanicalKinds, nameof(BomKind.Electrical)];
+
+    public async Task<ArchiveBomSource> ReadArchiveBomSourceAsync(Guid projectId, CancellationToken ct)
     {
-        var rows = await connection.QueryAsync<BomRow>(new CommandDefinition(
+        await using var connection = await OpenAsync(ct);
+        var rows = await ReadBomRowsAsync(connection, projectId, MechanicalKinds, ct);
+        return new ArchiveBomSource(rows.Select(MapBomItem).ToArray(), rows.ToDictionary(row => row.Id, row => row.RowVersion));
+    }
+
+    private static Task<IEnumerable<BomRow>> ReadBomRowsAsync(DbConnection connection, Guid projectId,
+        string[] kinds, CancellationToken cancellationToken) =>
+        connection.QueryAsync<BomRow>(new CommandDefinition(
             """
             SELECT id, project_id, bom_kind, sequence_no, drawing_number, name, quantity, unit, material, specification, remark, brand, surface_treatment, heat_treatment, weight, is_wear_part, impact_stage, inventory_replacement_material_code, inventory_replacement_original_material_codes, revision_label, is_complete,
                    source_document_id, source_configuration, source_instance_path, parent_drawing_number,
@@ -1001,15 +1039,13 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                    is_pending_classification, is_manual_unmatched, is_manually_retained, is_manually_excluded, is_release_excluded, release_exclusion_reason,
                    reconciliation_status, reconciliation_note, reconciliation_updated_by, reconciliation_updated_at,
                    deleted_at, deleted_by, delete_reason,
-                   property_writeback_status
+                   property_writeback_status, row_version
             FROM bom_item
-            WHERE project_id = @ProjectId AND bom_kind = @Kind
-            ORDER BY sequence_no
+            WHERE project_id = @ProjectId AND bom_kind IN @Kinds
+            ORDER BY bom_kind, sequence_no
             """,
-            new { ProjectId = projectId, Kind = kind.ToString() },
+            new { ProjectId = projectId, Kinds = kinds },
             cancellationToken: cancellationToken));
-        return rows.Select(MapBomItem).ToArray();
-    }
 
     public async Task<IReadOnlyList<BomItem>> ReplaceBomAsync(Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken)
     {
@@ -1118,7 +1154,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return items.OrderBy(item => item.Sequence).ToArray();
     }
 
-    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null)
+    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null)
     {
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
         await using var connection = await OpenAsync(cancellationToken);
@@ -1128,14 +1164,30 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
         if (exists != 1) throw new PdmNotFoundException("项目不存在或已停用。");
 
+        var kinds = archive is not null ? MechanicalKinds
+            : affectedKinds is null ? WorkingKinds : affectedKinds.Select(kind => kind.ToString()).ToArray();
+        if (archive is not null)
+        {
+            var locks = await ReadBomLocksAsync(connection, [projectId], cancellationToken, transaction);
+            var snapshotId = await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition(
+                "SELECT reference_snapshot_id FROM project_reference_root WHERE project_id=@ProjectId FOR UPDATE",
+                new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
+            var versions = (await connection.QueryAsync<(Guid Id, long Version)>(new CommandDefinition(
+                "SELECT id,row_version FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN @Kinds FOR UPDATE",
+                new { ProjectId = projectId, Kinds = kinds }, transaction, cancellationToken: cancellationToken))).AsList();
+            archive.Check(snapshotId, locks, archive.Source.Versions is { } expected && versions.Count == expected.Count
+                && versions.All(row => expected.TryGetValue(row.Id, out var version) && version == row.Version));
+            electricalItems = [];
+        }
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var allItems = standardItems.Concat(nonStandardItems).Concat(unclassifiedItems).Concat(electricalItems).Concat(virtualItems)
-            .Concat(componentDrawingItems).Select(BomInventoryReplacement.Normalize).ToArray();
+            .Concat(componentDrawingItems).Where(item => archive is not null || affectedKinds is null || affectedKinds.Contains(item.Kind))
+            .Select(BomInventoryReplacement.Normalize).ToArray();
         if (allItems.Select(item => item.Id).Distinct().Count() != allItems.Length)
             throw new PdmConflictException("同一BOM对账批次中存在重复物料标识，已取消更新。");
         await connection.ExecuteAsync(new CommandDefinition(
-            "UPDATE bom_item SET sequence_no=-sequence_no WHERE project_id=@ProjectId AND bom_kind IN ('Standard','NonStandard','Unclassified','Electrical','Virtual','ComponentDrawing')",
-            new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
+            "UPDATE bom_item SET sequence_no=-sequence_no WHERE project_id=@ProjectId AND bom_kind IN @Kinds",
+            new { ProjectId = projectId, Kinds = kinds }, transaction, cancellationToken: cancellationToken));
         foreach (var item in allItems)
         {
             await connection.ExecuteAsync(new CommandDefinition(
@@ -1146,11 +1198,23 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
         var retainedIds = allItems.Select(item => item.Id).ToArray();
         var deleteSql = retainedIds.Length == 0
-            ? "DELETE FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN ('Standard','NonStandard','Unclassified','Electrical','Virtual','ComponentDrawing')"
-            : "DELETE FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN ('Standard','NonStandard','Unclassified','Electrical','Virtual','ComponentDrawing') AND id NOT IN @RetainedIds";
+            ? "DELETE FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN @Kinds"
+            : "DELETE FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN @Kinds AND id NOT IN @RetainedIds";
         await connection.ExecuteAsync(new CommandDefinition(
             deleteSql,
-            new { ProjectId = projectId, RetainedIds = retainedIds }, transaction, cancellationToken: cancellationToken));
+            new { ProjectId = projectId, RetainedIds = retainedIds, Kinds = kinds }, transaction, cancellationToken: cancellationToken));
+
+        if (archive is not null)
+        {
+            var project = await FindProjectAsync(connection, transaction, projectId, cancellationToken)
+                ?? throw new PdmNotFoundException("项目不存在。");
+            foreach (var draft in archive.Drafts)
+            {
+                await SaveBomDraftCoreAsync(connection, transaction, project, draft.Kind, draft.Items, archive.Actor, cancellationToken);
+                if (draft.ClearEmptyDeclaration)
+                    await WriteEmptyDeclarationAsync(connection, transaction, projectId, draft.Kind, false, archive.Actor, cancellationToken);
+            }
+        }
 
         foreach (var request in writebacks)
         {
@@ -1344,15 +1408,21 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
     public async Task<BomEmptyDeclaration> SetBomEmptyDeclarationAsync(Guid projectId, BomKind kind, bool declaredEmpty, string actor, CancellationToken cancellationToken)
     {
-        var now = timeProvider.GetUtcNow();
         await using var connection = await OpenAsync(cancellationToken);
+        return await WriteEmptyDeclarationAsync(connection, null, projectId, kind, declaredEmpty, actor, cancellationToken);
+    }
+
+    private async Task<BomEmptyDeclaration> WriteEmptyDeclarationAsync(DbConnection connection, DbTransaction? transaction,
+        Guid projectId, BomKind kind, bool declaredEmpty, string actor, CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
         await connection.ExecuteAsync(new CommandDefinition(
             """
             INSERT INTO project_bom_empty_declaration(project_id,bom_kind,declared_empty,updated_by,updated_at)
             VALUES(@ProjectId,@Kind,@DeclaredEmpty,@Actor,@Now)
             ON DUPLICATE KEY UPDATE declared_empty=VALUES(declared_empty),updated_by=VALUES(updated_by),updated_at=VALUES(updated_at)
             """,
-            new { ProjectId = projectId, Kind = kind.ToString(), DeclaredEmpty = declaredEmpty, Actor = actor, Now = now.UtcDateTime }, cancellationToken: cancellationToken));
+            new { ProjectId = projectId, Kind = kind.ToString(), DeclaredEmpty = declaredEmpty, Actor = actor, Now = now.UtcDateTime }, transaction, cancellationToken: cancellationToken));
         return new BomEmptyDeclaration(kind, declaredEmpty, actor, now);
     }
 
@@ -1402,6 +1472,36 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     private static IReadOnlyList<ReleaseChangeReasonSelection> ReadChangeReasonSelections(string? value) =>
         string.IsNullOrWhiteSpace(value) ? [] : JsonSerializer.Deserialize<List<ReleaseChangeReasonSelection>>(value, JsonSerializerOptions.Web) ?? [];
 
+    public async Task<IReadOnlyList<ReleasePackage>> ListProductionDrawingPackagesAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        // Keep long-lead credits and the legacy mechanical BOM fallback in the quantity baseline.
+        var rows = (await connection.QueryAsync<ReleasePackageRow>(new CommandDefinition(
+            """
+            SELECT id,project_id,package_number,state,release_scope,whole_set_multiplier,created_at,published_at,
+                   reference_snapshot_id, (SELECT scope_snapshot.root_document_id FROM reference_snapshot scope_snapshot
+                     WHERE scope_snapshot.id=release_package.reference_snapshot_id
+                       AND JSON_TYPE(JSON_EXTRACT(scope_snapshot.root_json, '$.documentId'))='STRING') AS ScopeRootDocumentId,
+                   non_standard_bom_version_id,non_standard_bom_snapshot_json,
+                   CASE WHEN non_standard_bom_version_id IS NULL AND JSON_LENGTH(non_standard_bom_snapshot_json)=0
+                        THEN mechanical_bom_snapshot_json ELSE '[]' END AS mechanical_bom_snapshot_json,
+                   version_bindings_json,pdf_delivery_artifacts_json,model_delivery_artifacts_json,
+                   drawing_priority,drawing_required_on,drawing_delivery_overrides_json
+            FROM release_package
+            WHERE project_id=@ProjectId AND state='Published'
+              AND release_scope IN ('NonStandardWithDrawing','NonStandardSupplement','NonStandardLongLead','LegacyCombined')
+            """, new { ProjectId = projectId }, cancellationToken: cancellationToken))).AsList();
+        if (rows.Count == 0) return [];
+        var approvals = (await connection.QueryAsync<ApprovalTaskRow>(new CommandDefinition(
+            """
+            SELECT id,release_package_id,stage,step_order,step_name,assignee,decision_by,decision_value,decided_at
+            FROM approval_task WHERE release_package_id IN @PackageIds AND decision_value='Approved' ORDER BY step_order
+            """, new { PackageIds = rows.Select(row => row.Id).ToArray() }, cancellationToken: cancellationToken)))
+            .ToLookup(task => task.ReleasePackageId);
+        // Sort references in memory so MySQL never has to sort the large frozen BOM payloads.
+        return rows.OrderByDescending(row => row.CreatedAt).Select(row => MapReleasePackage(row, approvals[row.Id])).ToArray();
+    }
+
     public async Task<IReadOnlyList<ReleasePackage>> ListReleasePackagesAsync(Guid projectId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -1429,15 +1529,23 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     }
 
     public async Task<IReadOnlyList<PendingApprovalTask>> ListPendingApprovalTasksAsync(Guid projectId, CancellationToken cancellationToken)
+        => (await ListPendingApprovalTasksByProjectAsync([projectId], cancellationToken))[projectId].ToArray();
+
+    public async Task<ILookup<Guid, PendingApprovalTask>> ListPendingApprovalTasksByProjectAsync(
+        IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (projectIds.Count == 0) return Array.Empty<PendingApprovalTask>().ToLookup(_ => Guid.Empty);
         await using var connection = await OpenAsync(cancellationToken);
         var rows = await connection.QueryAsync<PendingApprovalTaskRow>(new CommandDefinition(
             """
-            SELECT task.id, task.release_package_id, package.package_number, task.stage,
+            SELECT package.project_id, task.id, task.release_package_id, package.package_number, task.stage,
                    package.state package_state, task.assignee, task.participants_json, package.created_at
             FROM release_package package
+            INNER JOIN project p ON p.id=package.project_id
             INNER JOIN approval_task task ON task.release_package_id=package.id
-            WHERE package.project_id=@ProjectId
+            WHERE package.project_id IN @ProjectIds
+              AND (@CompanyId IS NULL OR p.organization_id=@CompanyId)
               AND package.state IN ('ProcessReview','Approval')
               AND task.decision_value IS NULL
               AND NOT EXISTS (
@@ -1447,15 +1555,14 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                     AND earlier.step_order < task.step_order)
             ORDER BY package.created_at
             """,
-            new { ProjectId = projectId }, cancellationToken: cancellationToken));
-        return rows.Select(row => new PendingApprovalTask(
-            row.Id,
-            row.ReleasePackageId,
-            row.PackageNumber,
-            Enum.Parse<ApprovalStage>(row.Stage),
-            Enum.Parse<ReleasePackageState>(row.PackageState),
-            row.Assignee,
-            AsUtc(row.CreatedAt)) { Participants = ApprovalGroupJson.Read(row.ParticipantsJson) }).ToArray();
+            new { ProjectIds = projectIds.Distinct().ToArray(), CompanyId = TenantContext.CompanyId }, cancellationToken: cancellationToken));
+        return rows.ToLookup(row => row.ProjectId, row =>
+        {
+            var group = ApprovalGroupJson.Read(row.ParticipantsJson);
+            return new PendingApprovalTask(row.Id, row.ReleasePackageId, row.PackageNumber, Enum.Parse<ApprovalStage>(row.Stage),
+                Enum.Parse<ReleasePackageState>(row.PackageState), row.Assignee, AsUtc(row.CreatedAt))
+                { Participants = group, ElectricalApproval = group?.ElectricalApproval is not null };
+        });
     }
 
     public async Task<ReleasePackage?> FindReleasePackageAsync(Guid releasePackageId, CancellationToken cancellationToken)
@@ -1750,8 +1857,16 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     private async Task<MySqlConnection> OpenAsync(CancellationToken cancellationToken)
     {
         var connection = new MySqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-        return connection;
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
     }
 
     private static async Task<Project?> FindProjectAsync(DbConnection connection, DbTransaction? transaction, Guid projectId, CancellationToken cancellationToken)
@@ -1896,7 +2011,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return new(manager, collaborators ?? [], leads ?? []);
     }
 
-    private async Task<IReadOnlyList<Project>> MapProjectsAsync(DbConnection connection, DbTransaction? transaction, IEnumerable<ProjectRow> rows, CancellationToken cancellationToken, bool includeStatistics = true)
+    private async Task<IReadOnlyList<Project>> MapProjectsAsync(DbConnection connection, DbTransaction? transaction, IEnumerable<ProjectRow> rows, CancellationToken cancellationToken, bool includeStatistics = true, bool fullList = false)
     {
         var rowArray = rows.ToArray();
         if (rowArray.Length == 0) return [];
@@ -1946,7 +2061,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             """,
             new { ProjectIds = rowArray.Select(row => row.Id).ToArray() }, transaction, cancellationToken: cancellationToken))).ToArray();
         var activity = activityRows.ToDictionary(item => item.ProjectId);
-        var documentCounts = await LoadReferenceDocumentCountsAsync(connection, transaction, rowArray, cancellationToken, connectionString);
+        var documentCounts = await LoadReferenceDocumentCountsAsync(connection, transaction, rowArray, cancellationToken, fullList);
         return rowArray.Select(row => MapProject(row, serials.GetValueOrDefault(row.Id, []), responsibles.GetValueOrDefault(row.Id),
             assignments, activity.GetValueOrDefault(row.Id)) with
         {
@@ -2296,6 +2411,11 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             new { PackageId = row.Id },
             transaction,
             cancellationToken: cancellationToken));
+        return MapReleasePackage(row, taskRows);
+    }
+
+    private static ReleasePackage MapReleasePackage(ReleasePackageRow row, IEnumerable<ApprovalTaskRow> taskRows)
+    {
         var tasks = taskRows.Select(task => new ApprovalTask(
             task.Id,
             task.ReleasePackageId,
@@ -2537,6 +2657,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
     private sealed class BomRow
     {
+        public long RowVersion { get; init; }
         public Guid Id { get; init; }
         public Guid ProjectId { get; init; }
         public string BomKind { get; init; } = string.Empty;
@@ -2716,6 +2837,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
     private sealed class PendingApprovalTaskRow
     {
+        public Guid ProjectId { get; init; }
         public string? ParticipantsJson { get; init; }
         public Guid Id { get; init; }
         public Guid ReleasePackageId { get; init; }

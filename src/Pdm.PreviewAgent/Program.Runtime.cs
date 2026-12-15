@@ -33,7 +33,8 @@ internal static partial class Program
 
     internal static async Task<string> ProbeSolidWorksAsync()
     {
-        if (!await ConversionGate.WaitAsync(0)) return "转换程序正在处理任务，请在空闲时自检。";
+        lock (RuntimeGate)
+            if (Updating || !ConversionGate.Wait(0)) return "正在升级或处理任务，请在空闲时自检。";
         try
         {
             var timer = Stopwatch.StartNew();
@@ -56,6 +57,7 @@ internal static partial class Program
                 var last = output.Trim().Split('\n');
                 return AgentText.Safe(last[last.Length - 1], "启动自检失败，请查看启动日志并检查许可。");
             });
+            Journal.RecordStartupProbe(message.StartsWith("启动自检成功"));
             var result = message + "（用时 " + (int)timer.Elapsed.TotalSeconds + " 秒）";
             Journal.Log(message.StartsWith("启动自检成功") ? "成功" : "失败", result);
             return result;
@@ -95,8 +97,10 @@ internal static partial class Program
                     Journal.ImportDiagnosticHistory();
                     Console.SetOut(new DiagnosticWriter());
                     Console.SetError(new DiagnosticWriter());
+                    AgentId = LoadAgentId(Options.DataDirectory);
                     using (var window = new AgentMainForm())
                     {
+                        if (Array.IndexOf(args, "--show") >= 0) window.ShowOnLaunch = true;
                         var wait = ThreadPool.RegisterWaitForSingleObject(signal, (_, __) =>
                         {
                             if (!window.IsDisposed && window.IsHandleCreated) window.BeginInvoke(new Action(window.RestoreWindow));
@@ -107,6 +111,8 @@ internal static partial class Program
                             MessageBox.Show(window, "界面操作未完成，请重试；详细原因已保存在代理诊断日志。", "转图代理", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         };
                         StartServer(Options);
+                        RememberUpdate(Options, "本次启动版本 " + InstalledVersion);
+                        _ = Task.Run(MaintainAsync);
                         try { Application.Run(window); }
                         finally
                         {
@@ -124,7 +130,8 @@ internal static partial class Program
         catch (Exception error)
         {
             Journal?.Diagnostic(error.ToString());
-            MessageBox.Show("转图代理无法启动，请检查配置文件、工作目录权限和监听端口后重试。", "转图代理", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (Array.IndexOf(args, "--startup") < 0)
+                MessageBox.Show("转图代理无法启动，请检查配置文件、工作目录权限和监听端口后重试。", "转图代理", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -144,7 +151,20 @@ internal static partial class Program
                 {
                     TcpClient client;
                     try { client = await listener.AcceptTcpClientAsync(); }
-                    catch (Exception error) when (error is SocketException || error is ObjectDisposedException) { break; }
+                    catch (Exception error) when (error is SocketException || error is ObjectDisposedException)
+                    {
+                        lock (RuntimeGate)
+                        {
+                            if (ReferenceEquals(server, listener))
+                            {
+                                server = null;
+                                listener.Stop();
+                                RuntimeError = "代理监听中断，正在自动恢复。";
+                                Journal.Diagnostic(error.ToString());
+                            }
+                        }
+                        break;
+                    }
                     AgentOptions acceptedOptions;
                     lock (RuntimeGate) { Interlocked.Increment(ref activeClients); acceptedOptions = Options; }
                     _ = Task.Run(async () =>
@@ -168,7 +188,7 @@ internal static partial class Program
     {
         lock (RuntimeGate)
         {
-            if (ExitRequested) return;
+            if (ExitRequested || Updating) return;
             Paused = !Paused;
             Journal.Log("信息", Paused ? "已暂停接收新任务，当前及已排队任务继续完成。" : "已恢复接收新任务。");
         }
@@ -190,7 +210,7 @@ internal static partial class Program
     {
         lock (RuntimeGate)
         {
-            if (pendingOptions == null || Busy || Volatile.Read(ref activeClients) != 0) return;
+            if (Updating || inspectingCache || pendingOptions == null || Busy || Volatile.Read(ref activeClients) != 0) return;
             var previous = Options;
             var next = pendingOptions;
             var wasListening = Listening;
@@ -208,9 +228,15 @@ internal static partial class Program
                 next.Save();
                 if (previous.DedicatedConversionHost != next.DedicatedConversionHost) Worker.Close();
                 Options = next;
-                ClientDiagnostics.BindPreviewAgent(next.ServerUrl, next.Token);
-                Journal.Prune(next.HistoryRetentionDays);
-                Journal.Log("成功", "代理设置已保存并生效。");
+                LastCache = null;
+                RuntimeError = null;
+                try
+                {
+                    ClientDiagnostics.BindPreviewAgent(next.ServerUrl, next.Token);
+                    Journal.Prune(next.HistoryRetentionDays);
+                    Journal.Log("成功", "代理设置已保存并生效。");
+                }
+                catch (Exception error) { Journal.Diagnostic(error.ToString()); }
             }
             catch (Exception error)
             {

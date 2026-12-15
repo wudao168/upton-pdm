@@ -38,6 +38,7 @@ public sealed partial class PdmAddin
 
     private int OnNativeDocumentLoaded(string title, string path)
     {
+        if (drawingToolNativeCall) return 0;
         // Unlike FileOpenPostNotify, this event also covers lazily loaded references.
         // Record evidence only; never traverse or resolve CAD in the callback.
         var load = assemblyReferenceLoad;
@@ -50,6 +51,7 @@ public sealed partial class PdmAddin
 
     private int OnActiveModelDocumentChanged()
     {
+        if (drawingToolNativeCall) return 0;
         if (nativeDocumentLoadedEpoch == nativeLoadEpoch)
             nativeActivationCompletedEpoch = nativeLoadEpoch;
         return OnActiveDocumentChanged();
@@ -164,6 +166,7 @@ public sealed partial class PdmAddin
 
     private int OnNativeCommandClosed(int command, int reason)
     {
+        if (drawingToolNativeCall) return 0;
         if (nativeUiCommandId == command) nativeUiCommandId = 0;
         if (command == 2 && reason == -2 && command == nativeFileOpenCommandId && nativeFileOpenInProgress != 0)
             nativeOpenCompletionEpoch = nativeLoadEpoch;

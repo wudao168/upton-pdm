@@ -9,11 +9,13 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options, TimeProvider timeProvider) : IProjectFileStorage
 {
-    private static readonly IReadOnlySet<string> AllowedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    private static readonly IReadOnlySet<string> BlockedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv", ".md",
-        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".mp4", ".mov", ".avi", ".mkv",
-        ".zip", ".rar", ".7z"
+        ".exe", ".com", ".dll", ".scr", ".cpl", ".sys", ".drv", ".ocx", ".pif", ".app", ".jar",
+        ".msi", ".msp", ".msix", ".msixbundle", ".appx", ".appxbundle", ".appinstaller", ".apk", ".pkg",
+        ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".ps1xml", ".js", ".jse", ".mjs", ".cjs",
+        ".vbs", ".vbe", ".wsf", ".wsh", ".wsc", ".hta", ".sh", ".bash", ".zsh", ".fish", ".command",
+        ".py", ".pyw", ".rb", ".pl", ".php", ".reg", ".inf", ".msc", ".lnk", ".url", ".scf", ".desktop"
     };
     private const long MaxFileLength = 2L * 1024 * 1024 * 1024;
     private static readonly MemoryCache VerifiedMedia = new(new MemoryCacheOptions { SizeLimit = 512 });
@@ -27,15 +29,19 @@ public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options,
     private readonly PdmStorageOptions settings = options.Value;
     private readonly JsonSerializerOptions jsonOptions = new(JsonSerializerDefaults.Web);
 
-    public bool AcceptsUploadExtension(string extension) => AllowedExtensions.Contains(extension);
+    public bool AcceptsUploadExtension(string extension) => !BlockedExtensions.Contains(extension);
     public long? MaximumUploadBytes => MaxFileLength;
 
-    public async Task<ProjectFileUploadSession> StartAsync(Guid projectId, Guid folderId, string fileName, long totalLength, string sha256, string storageRoot, string actor, CancellationToken cancellationToken)
+    public async Task<ProjectFileUploadSession> StartAsync(Guid projectId, Guid folderId, string fileName, long totalLength, string sha256, string storageRoot, string actor, CancellationToken cancellationToken, bool downloadOnly = false)
     {
         if (totalLength <= 0 || totalLength > MaxFileLength) throw new PdmRuleException("项目文件必须大于0字节且不能超过2GB。");
-        if (!AcceptsUploadExtension(Path.GetExtension(fileName))) throw new PdmRuleException("不支持该文件类型；可上传常用Office、PDF、图片、文本、视频和压缩包，禁止程序及脚本文件。");
+        if (string.IsNullOrWhiteSpace(fileName) || fileName.Length > 255 || fileName.EndsWith('.') || fileName.EndsWith(' ')
+            || fileName.AsSpan().IndexOfAny("<>:\"/\\|?*") >= 0 || fileName.Any(char.IsControl) || DocumentMetadataLimits.IsWindowsDeviceName(fileName))
+            throw new PdmRuleException("文件名无效或包含非法字符，请修改后重新上传。");
+        if (!downloadOnly && !AcceptsUploadExtension(Path.GetExtension(fileName))) throw new PdmRuleException("项目附件不支持可执行程序、安装包、脚本和快捷方式。");
         if (sha256.Length != 64 || sha256.Any(character => !Uri.IsHexDigit(character))) throw new PdmRuleException("必须提供64位SHA-256。");
-        var session = new ProjectFileUploadSession(Guid.NewGuid(), projectId, folderId, fileName, totalLength, settings.ChunkSizeBytes, sha256.ToUpperInvariant(), 0, StorageLocationPolicy.Normalize(storageRoot), actor, timeProvider.GetUtcNow().AddHours(settings.UploadLifetimeHours));
+        var session = new ProjectFileUploadSession(Guid.NewGuid(), projectId, folderId, fileName, totalLength, settings.ChunkSizeBytes, sha256.ToUpperInvariant(), 0, StorageLocationPolicy.Normalize(storageRoot), actor, timeProvider.GetUtcNow().AddHours(settings.UploadLifetimeHours))
+        { DownloadOnly = downloadOnly };
         Directory.CreateDirectory(SessionDirectory(session.Id));
         await WriteMetadataAsync(session, cancellationToken);
         return session;
@@ -193,7 +199,7 @@ public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options,
 
     private static void RememberUploadedMedia(StoredProjectFileUpload upload, string path)
     {
-        if (ProjectGalleryMedia.ContentType(upload.FileName) is not null)
+        if (!upload.DownloadOnly && ProjectGalleryMedia.ContentType(upload.FileName) is not null)
             RememberVerifiedMedia(GetMediaIdentity(upload.VersionId, path, upload.Sha256, upload.Length));
     }
 
@@ -277,7 +283,7 @@ public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options,
     {
         await VerifyAsync(source, cancellationToken);
         var versionId = Guid.NewGuid();
-        var relative = Path.Combine(".project-files", targetProjectId.ToString("N"), "versions", versionId.ToString("N"), source.FileName);
+        var relative = VersionPath(targetProjectId, versionId, source.FileName, source.DownloadOnly);
         var target = StorageLocationPolicy.ResolveUnder(targetStorageRoot, relative);
         if (File.Exists(target)) throw new PdmConflictException("目标项目文件版本已存在，不能覆盖。");
 
@@ -310,7 +316,7 @@ public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options,
             File.Move(temporary, target);
             File.SetAttributes(target, File.GetAttributes(target) | FileAttributes.ReadOnly);
             return new(versionId, targetProjectId, targetFolderId, source.FileName, StorageLocationPolicy.Normalize(targetStorageRoot), relative,
-                source.FileLength, actual, timeProvider.GetUtcNow());
+                source.FileLength, actual, timeProvider.GetUtcNow()) { DownloadOnly = source.DownloadOnly };
         }
         finally
         {
@@ -318,8 +324,11 @@ public sealed class LocalProjectFileStorage(IOptions<PdmStorageOptions> options,
         }
     }
     private StoredProjectFileUpload StagedUpload(ProjectFileUploadSession session) => new(session.Id, session.ProjectId, session.FolderId,
-        session.FileName, session.StorageRoot, Path.Combine(".project-files", session.ProjectId.ToString("N"), "versions", session.Id.ToString("N"), session.FileName),
-        session.TotalLength, session.ExpectedSha256, timeProvider.GetUtcNow());
+        session.FileName, session.StorageRoot, VersionPath(session.ProjectId, session.Id, session.FileName, session.DownloadOnly),
+        session.TotalLength, session.ExpectedSha256, timeProvider.GetUtcNow()) { DownloadOnly = session.DownloadOnly };
+
+    private static string VersionPath(Guid projectId, Guid versionId, string fileName, bool downloadOnly) =>
+        Path.Combine(".project-files", projectId.ToString("N"), "versions", versionId.ToString("N"), downloadOnly ? "content.bin" : fileName);
 
     private string SessionDirectory(Guid id) => settings.UploadPath(Path.Combine("project-files", id.ToString("N")));
     private static string PreparedMarker(string directory) => Path.Combine(directory, "prepared");

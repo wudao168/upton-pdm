@@ -42,6 +42,7 @@ public interface IProjectBonusRepository
 {
     Task<ProjectBonusSettings?> GetSettingsAsync(Guid companyId, CancellationToken ct);
     Task<ProjectBonusSettings> SaveSettingsAsync(Guid companyId, ProjectBonusSettings settings, long expectedVersion, CancellationToken ct);
+    Task<IReadOnlyList<ProjectBonusBook>> PendingApprovalsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct);
     Task<ProjectBonusBook?> FindAsync(Guid projectId, CancellationToken ct);
     Task<ProjectBonusBook> SaveAsync(ProjectBonusBook book, long expectedVersion, IReadOnlyList<UserNotification> notifications, CancellationToken ct);
     Task<IReadOnlyList<ProjectBonusBook>> HistoryAsync(Guid projectId, CancellationToken ct);

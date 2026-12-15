@@ -139,9 +139,9 @@ public sealed class ProductionQuantityScanTests
         await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.RecordAsync(f.Original.Id, input with { RequestId = Guid.NewGuid(), Quantity = 6 }, "admin", UserRole.Administrator, default));
         await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.RecordAsync(f.Original.Id, input with { RequestId = Guid.NewGuid(), Quantity = 1.5m }, "admin", UserRole.Administrator, default));
         var labels = new ProductionLabelService(f.Repository, f.Store, f.Service, TimeProvider.System);
-        var claimed = await labels.ClaimAsync(printer.Id, "admin", UserRole.Administrator, default);
+        var claimed = await labels.ClaimAsync(printer.Id, "admin", default);
         Assert.NotNull(claimed); Assert.Equal(5, claimed.Label.Quantity);
-        Assert.Null(await labels.ClaimAsync(printer.Id, "admin", UserRole.Administrator, default));
+        Assert.Null(await labels.ClaimAsync(printer.Id, "admin", default));
         await labels.CompleteAsync(f.Original.Id, claimed.Job.Id, new(claimed.Job.ClaimToken!.Value, "Submitted", null), "admin", UserRole.Administrator, default);
         var reprintInput = new ReprintProductionLabel(printer.Id, Guid.NewGuid(), "标签破损");
         var reprinted = await labels.ReprintAsync(f.Original.Id, label.Id, reprintInput, "admin", UserRole.Administrator, default);
@@ -151,7 +151,7 @@ public sealed class ProductionQuantityScanTests
         await f.Repository.ObsoleteDocumentAsync(f.Drawing.Id, "admin", default);
         await Assert.ThrowsAsync<PdmConflictException>(() => f.Service.RecordAsync(f.Original.Id, input with { RequestId = Guid.NewGuid() }, "admin", UserRole.Administrator, default));
         await Assert.ThrowsAsync<PdmConflictException>(() => labels.ReprintAsync(f.Original.Id, label.Id, reprintInput with { RequestId = Guid.NewGuid() }, "admin", UserRole.Administrator, default));
-        Assert.Null(await labels.ClaimAsync(printer.Id, "admin", UserRole.Administrator, default));
+        Assert.Null(await labels.ClaimAsync(printer.Id, "admin", default));
         Assert.Equal("Blocked", (await f.Store.FindAsync(f.Original.Id, default))!.State.PrintJobs.Last().Status);
         }
         finally { TenantContext.Clear(); }

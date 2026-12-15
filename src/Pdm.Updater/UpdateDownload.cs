@@ -48,7 +48,11 @@ internal static class UpdateDownload
             throw new InvalidDataException("更新下载地址无效，请联系管理员核对发布清单。");
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+#if UPLM_PREVIEW_AGENT
+        using var handler = Upton.Pdm.PreviewAgent.PlmTransport.Create();
+#else
         using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+#endif
         using var client = new HttpClient(handler);
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         var offset = File.Exists(partial) ? new FileInfo(partial).Length : 0;

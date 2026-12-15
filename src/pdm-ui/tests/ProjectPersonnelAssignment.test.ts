@@ -45,6 +45,8 @@ function mountAssignment(permissions: string[], owners: ProjectSummary['phaseOwn
   const root = {
     id: 'root', code: 'PROJECT', organizationId: 'company', executionUnitId: 'division', canReadContent: true,
     canAssignDesigners: true, canManageMainStaffing: true, effectiveProjectPermissions: permissions,
+    canManagePhaseOwners: permissions.includes(write) && permissions.includes(phaseOwners),
+    canAssignCustomProjectPositions: permissions.includes(write) && permissions.includes(information),
     primaryProjectManager: 'existing', collaborativeProjectManagers: [], designers: ['existing'], phaseOwners: owners,
   } as unknown as ProjectSummary
   const updateDesigners = vi.fn(async () => root)
@@ -62,6 +64,36 @@ function mountAssignment(permissions: string[], owners: ProjectSummary['phaseOwn
   return { assignment, root, updateDesigners, updateOwners, updateStaffing }
 }
 
+it('主经理本人须有转让权限，协同经理更换他人须有独立授权，原岗位编辑互不影响', async () => {
+  const { assignment, root } = mountAssignment([write, information])
+  const current = { ...root, canReassignPrimaryManager: false, canAssignDesigners: false, canManagePhaseOwners: true }
+  await assignment.setProps({ root: current, currentUsername: 'collaborator' })
+  await assignment.vm.configure()
+  const locked = (label: string) => assignment.get('select[aria-label="' + label + '"]').attributes('disabled') !== undefined
+  expect(locked('项目经理')).toBe(true)
+  expect(locked('协同项目经理')).toBe(false)
+  expect(locked('主设计')).toBe(false)
+  expect(locked('设计人员')).toBe(true)
+  expect(locked('硬件工程师')).toBe(false)
+  expect(locked('自定义岗位自定义协调员')).toBe(false)
+  await assignment.setProps({ root: { ...current, canReassignPrimaryManager: true } })
+  expect(locked('项目经理')).toBe(false)
+  await assignment.setProps({ currentUsername: 'EXISTING' })
+  expect(locked('项目经理')).toBe(true)
+  await assignment.setProps({ root: { ...current, canReassignPrimaryManager: true, effectiveProjectPermissions: [write, information, 'project.staffing.replace-self'] } })
+  expect(locked('项目经理')).toBe(false)
+})
+it('批量分配前重新读取现有授权，任一项目撤权后不能继续原操作', async () => {
+  const { assignment, root, updateDesigners } = mountAssignment([write, information])
+  const child = { ...root, id: 'child', parentProjectId: 'root' }
+  await assignment.setProps({ projects: [root, child] })
+  await assignment.vm.configureMany([root, child])
+  await assignment.get('select[aria-label="设计人员"]').setValue(['quality'])
+  await assignment.setProps({ projects: [root, { ...child, canAssignDesigners: false }] })
+  expect(assignment.text()).toContain('项目人员分配权限已变化')
+  await assignment.get('button[aria-label="保存人员分配"]').trigger('click')
+  expect(updateDesigners).not.toHaveBeenCalled()
+})
 it('设计人员授权不开放阶段负责人，保存设计人员仅提交本次修改', async () => {
   const { assignment, updateDesigners, updateOwners, updateStaffing } = mountAssignment([write, information])
   await assignment.vm.configure()
@@ -103,7 +135,7 @@ it('只读项目可查看岗位且撤销写权限后不能提交自定义岗位�
   await assignment.vm.configure()
   const reopened = assignment.get('select[aria-label="自定义岗位自定义协调员"]')
   await reopened.setValue(['quality'])
-  await assignment.setProps({ root: { ...root, effectiveProjectPermissions: [information] } })
+  await assignment.setProps({ root: { ...root, canAssignCustomProjectPositions: false, effectiveProjectPermissions: [information] } })
   expect(reopened.attributes('disabled')).toBeDefined()
   await assignment.get('button[aria-label="保存人员分配"]').trigger('click')
   await flushPromises()

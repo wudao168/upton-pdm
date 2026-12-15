@@ -60,7 +60,11 @@ export interface ProjectSummary {
   rootDocumentCheckedOutBy?: string
   canAssignExecutionUnit: boolean
   canManageMainStaffing: boolean
+  canReassignPrimaryManager?: boolean
   canAssignDesigners: boolean
+  canManagePhaseOwners?: boolean
+  canAssignChildProjectManager?: boolean
+  canAssignCustomProjectPositions?: boolean
   canReadContent: boolean
   effectiveProjectPermissions?: string[]
 }
@@ -507,8 +511,8 @@ export interface MaterialCodeApprovalSettings { version: number; approverRoleCod
 export interface FormalSupplementPolicy { maximumCount?: number | null; validDays?: number | null }
 export interface FormalSupplementPolicies { standard: FormalSupplementPolicy; electrical: FormalSupplementPolicy }
 export type ApprovalStage = 'ProcessReview' | 'Approval' | 'MechanicalEngineer' | 'MainDesigner' | 'MechanicalSupervisor' | 'HardwareEngineer' | 'HardwareSupervisor' | 'StandardizationSupervisor' | `ExpenseReview${1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20}` | `BonusReview:${string}`
-export type ApprovalAssigneeSource = 'Submitter' | 'ProjectDesignLead' | 'FixedUser' | 'PrimaryUnitManager' | 'ParentUnitManager' | 'FixedUnitManager' | 'Role' | 'DepartmentMembers' | 'ParallelDepartments'
-export interface ApprovalWorkflowStepTemplate { parallelDepartments?: { unitId: string; requireAll: boolean }[]; stage: ApprovalStage; name: string; assigneeSource: ApprovalAssigneeSource; fixedAssignee?: string | null; fixedUnitId?: string | null; roleCodes?: string[] | null; requireAllApprovers?: boolean; emptyFallbackUser?: string | null; conditionRole?: string | null; unlessRole?: boolean; amountGreaterThan?: number | null; conditions?: import('./approvalConditions').ConditionSet | null; copyOnApproval?: ApprovalCopyRule | null; policy?: import('./approvalParticipants').ApprovalNodePolicy | null }
+export type ApprovalAssigneeSource = 'Submitter' | 'ProjectDesignLead' | 'FixedUser' | 'PrimaryUnitManager' | 'ParentUnitManager' | 'FixedUnitManager' | 'Role' | 'DepartmentMembers' | 'ParallelDepartments' | 'ProjectExecutionUnitManager'
+export interface ApprovalWorkflowStepTemplate { parallelDepartments?: { unitId: string; requireAll: boolean }[]; stage: ApprovalStage; name: string; assigneeSource: ApprovalAssigneeSource; selfReviewRoleCodes?: string[] | null; fixedAssignee?: string | null; fixedUnitId?: string | null; roleCodes?: string[] | null; requireAllApprovers?: boolean; emptyFallbackUser?: string | null; conditionRole?: string | null; unlessRole?: boolean; amountGreaterThan?: number | null; conditions?: import('./approvalConditions').ConditionSet | null; copyOnApproval?: ApprovalCopyRule | null; policy?: import('./approvalParticipants').ApprovalNodePolicy | null }
 export interface ApprovalFlowBranch { id: string; name: string; conditions: import('./approvalConditions').ConditionSet | null; nodes: ApprovalFlowNode[] }
 export interface ApprovalFlowNode { id: string; kind: 'Approval' | 'Condition'; name: string; stage?: ApprovalStage | null; branches?: ApprovalFlowBranch[] | null }
 export interface ApprovalWorkflowTemplate { code: string; name: string; version: number; steps: ApprovalWorkflowStepTemplate[]; emergencyRoleCodes?: string[] | null; layout?: ApprovalFlowNode[] | null; expenseDepartmentId?: string | null; expenseDepartmentIds?: Record<string,string> | null }
@@ -558,7 +562,7 @@ export interface PermissionDefinition {
   sensitive: boolean
   isReadOnly?: boolean
   action?: 'view' | 'create' | 'edit' | 'delete' | 'notify' | 'other'
-  scope?: 'system' | 'project'
+  scope?: 'system' | 'project' | 'company'
   projectAuthorization?: 'role' | 'position' | 'budget'
   dependencies?: string[]
   hidden?: boolean
@@ -755,6 +759,7 @@ export interface ProjectContentResetReadiness {
 }
 
 export interface ProjectFileVersion {
+  downloadOnly?: boolean
   id: string
   projectFileId: string
   versionNumber: number
@@ -1493,7 +1498,31 @@ export interface AuditEntry {
   projectId?: string
 }
 
+export interface ElectricalApprovalDetail {
+  taskId: string
+  projectId: string
+  projectCode: string
+  projectName: string
+  packageNumber: string
+  stage: 'HardwareSupervisor' | 'StandardizationSupervisor'
+  stepName: string
+  submitterName?: string
+  createdAt: string
+  scope: Extract<ReleaseScope, `Electrical${string}`>
+  changeReason?: string | null
+  wholeSetMultiplier?: number
+  drawingRequiredOn?: string | null
+  drawingPriority?: string
+  confirmedRemovedBomItemIds?: string[]
+  removedItems?: BomItem[]
+  items: BomItem[]
+  requireOpinion?: boolean
+}
+
 export interface MyApprovalTask {
+  assignedKind?: 'program' | 'expense' | 'bonus' | 'material' | 'release' | 'validation' | 'quality' | null
+  electricalApproval?: boolean
+  canDecide?: boolean
   qualityAcceptance?: boolean
   id: string
   projectId: string
@@ -2941,6 +2970,7 @@ export interface ConfirmValidationPlanExecutionInput {
 }
 
 export interface ValidationPlanApprovalTaskSummary {
+  assignedKind?: 'validation' | 'quality' | null
   qualityAcceptance?: boolean
   id: string
   planId: string

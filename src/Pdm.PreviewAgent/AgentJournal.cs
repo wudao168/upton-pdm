@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
 using Upton.Pdm.ClientShared;
+using Upton.Pdm.Protocol;
 
 namespace Upton.Pdm.PreviewAgent;
 
@@ -53,6 +54,7 @@ internal sealed class AgentBatch
     public int Completed { get; set; }
     public string Error { get; set; }
     public bool Returned { get; set; }
+    public bool StartupIssue { get; set; }
     public int SuccessCount => Files.Count(file => file.Status == "成功");
     public int FailedCount => Files.Count(file => file.Status == "失败");
 }
@@ -122,7 +124,9 @@ internal sealed class AgentJournal
             var batch = batches.Single(item => item.Id == id);
             batch.Stage = AgentText.Safe(stage, "正在处理图档，请稍候。");
             batch.Completed = Math.Min(batch.Files.Count, Math.Max(0, completed));
-            foreach (var file in batch.Files.Where(file => !string.IsNullOrWhiteSpace(file.FileName) && stage?.Contains(file.FileName) == true))
+            foreach (var file in batch.Files.Where(file => !string.IsNullOrWhiteSpace(file.FileName) &&
+                (string.Equals(stage, "转换文件：" + file.FileName, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(stage, "已处理文件：" + file.FileName, StringComparison.OrdinalIgnoreCase))))
             {
                 if (!file.StartedUtc.HasValue) { file.StartedUtc = DateTime.UtcNow; file.Status = "处理中"; }
                 if (stage.StartsWith("已处理文件", StringComparison.Ordinal)) file.FinishedUtc = DateTime.UtcNow;
@@ -171,13 +175,70 @@ internal sealed class AgentJournal
         }
     }
 
+    private long revision;
+    private DateTime metricsAt;
+    private PreviewHostMetrics totals;
+    private DateTime selfTestAt;
+    private bool selfTestFailed;
+
+    public void RecordStartupProbe(bool success)
+    {
+        lock (gate)
+        {
+            selfTestAt = DateTime.UtcNow;
+            selfTestFailed = !success;
+            totals = null;
+        }
+    }
+
+    public PreviewHostMetrics Statistics(DateTime? observedAt = null)
+    {
+        lock (gate)
+        {
+            // 先锁定记录再取时，避免等待期间完成的批次被排除后缓存 30 秒。
+            var utc = observedAt ?? DateTime.UtcNow;
+            if (totals != null && utc >= metricsAt && utc - metricsAt < TimeSpan.FromSeconds(30)) return totals.Copy();
+            var cutoff = utc.AddDays(-1);
+            var recent = batches.Where(b => b.FinishedUtc > cutoff)
+                .OrderByDescending(b => b.FinishedUtc).ThenByDescending(b => b.Number).ToArray();
+            var ended = recent.Length > 0 && recent[0].FinishedUtc > utc ? recent.SkipWhile(b => b.FinishedUtc > utc).ToArray() : recent;
+            var durations = ended.Where(b => b.ReceivedUtc <= b.FinishedUtc)
+                .Select(b => (b.FinishedUtc.Value - b.ReceivedUtc).TotalSeconds).OrderBy(s => s).ToArray();
+            var startup = ended.FirstOrDefault(b => b.FinishedUtc > selfTestAt && (b.StartupIssue || b.SuccessCount > 0));
+            totals = new PreviewHostMetrics
+            {
+                Batches = ended.Length, Succeeded = ended.Sum(b => b.SuccessCount), Failed = ended.Sum(b => b.FailedCount),
+                NotReturned = ended.Count(b => !b.Returned),
+                ConsecutiveFailures = ended.TakeWhile(b => b.Status == "失败" || !b.Returned).Count(),
+                StartupIssue = startup?.StartupIssue ?? (selfTestAt > cutoff && selfTestAt <= utc && selfTestFailed),
+                MeanSeconds = durations.Length == 0 ? 0 : Math.Round(durations.Average(), 1),
+                P95Seconds = durations.Length == 0 ? 0 : Math.Round(durations[(int)Math.Ceiling(durations.Length * .95) - 1], 1)
+            };
+            metricsAt = utc;
+            var copy = totals.Copy();
+            if (recent.Length != ended.Length || selfTestAt > utc) totals = null;
+            return copy;
+        }
+    }
+
+    public bool RefreshSnapshot(ref long observed, ref List<AgentBatch> current)
+    {
+        lock (gate)
+        {
+            if (observed == revision && current != null) return false;
+            current = Snapshot();
+            observed = revision;
+            return true;
+        }
+    }
+
     public List<AgentBatch> Snapshot()
     {
         lock (gate) return batches.OrderByDescending(item => item.Number).Select(item => new AgentBatch
         {
             Id = item.Id, Number = item.Number, ReceivedUtc = item.ReceivedUtc, StartedUtc = item.StartedUtc, FinishedUtc = item.FinishedUtc,
             Status = item.Status, Stage = item.Stage, RemoteAddress = item.RemoteAddress, Context = item.Context, ReferenceFiles = item.ReferenceFiles,
-            Completed = item.Completed, Error = item.Error, Returned = item.Returned,
+            Completed = item.Completed, Error = item.Error, Returned = item.Returned, StartupIssue = item.StartupIssue,
             Files = item.Files.Select(file => new AgentFileRecord { DocumentId = file.DocumentId, FileName = file.FileName, Status = file.Status,
                 Message = file.Message, StartedUtc = file.StartedUtc, FinishedUtc = file.FinishedUtc }).ToList()
         }).ToList();
@@ -219,24 +280,59 @@ internal sealed class AgentJournal
         }
     }
 
-    public void Prune(int days)
+    public void Prune(int days, CacheReport report = null, bool clean = true)
     {
-        lock (gate)
+        if (!AgentCache.SafeDirectory(new DirectoryInfo(directory))) { if (report != null) report.Skipped++; return; }
+        var now = DateTime.UtcNow;
+        var cutoff = now.AddDays(-Math.Max(1, days));
+        var logsBefore = cutoff.Date;
+        Dictionary<string,AgentBatch> expired;
+        lock (gate) expired = batches.Where(b => b.FinishedUtc.HasValue && b.ReceivedUtc < cutoff)
+            .GroupBy(b => b.Id).Where(g => g.Count() == 1)
+            .ToDictionary(g => g.Key.ToString("N"), g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var root = new DirectoryInfo(directory);
+        foreach (var file in root.EnumerateFiles())
         {
-            foreach (var batch in batches.Where(item => item.FinishedUtc.HasValue && item.ReceivedUtc < DateTime.UtcNow.AddDays(-days)).ToArray())
+            try
             {
-                var path = Path.Combine(directory, batch.Id.ToString("N") + ".json");
-                try { if (File.Exists(path)) File.Delete(path); batches.Remove(batch); }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { Diagnostic(error.ToString()); }
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                var name = Path.GetFileNameWithoutExtension(file.Name);
+                AgentBatch batch = null;
+                bool remove;
+                if (file.Extension == ".json" && Guid.TryParseExact(name, "N", out _))
+                    remove = expired.TryGetValue(name, out batch);
+                else if (file.Extension == ".log" && DateTime.TryParseExact(name, "'diagnostics-'yyyy-MM-dd",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date))
+                    remove = date < logsBefore;
+                else continue;
+                var size = file.Length;
+                report?.Count(CacheKind.History, size, remove);
+                if (!remove || !clean) continue;
+                lock (gate)
+                {
+                    if (batch != null && (!batch.FinishedUtc.HasValue || batch.ReceivedUtc >= cutoff)) continue;
+                    file.Refresh();
+                    if (!file.Exists || file.Length != size || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                        !AgentCache.SafeDirectory(root)) continue;
+                    file.Delete();
+                    if (batch != null) { batches.Remove(batch); ++revision; totals = null; }
+                    report?.Deleted(CacheKind.History, size);
+                }
             }
-            foreach (var path in Directory.GetFiles(directory, "diagnostics-*.log"))
-                if (DateTime.TryParseExact(Path.GetFileNameWithoutExtension(path).Substring("diagnostics-".Length), "yyyy-MM-dd",
-                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date) && date < DateTime.UtcNow.Date.AddDays(-days))
-                    try { File.Delete(path); } catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { Diagnostic(error.ToString()); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                if (report != null) report.Skipped++;
+                if (clean) Diagnostic(error.ToString());
+            }
         }
     }
 
-    private void Save(AgentBatch batch) => Write(Path.Combine(directory, batch.Id.ToString("N") + ".json"), json.Serialize(batch));
+    private void Save(AgentBatch batch)
+    {
+        ++revision;
+        if (batch.FinishedUtc.HasValue) totals = null;
+        Write(Path.Combine(directory, batch.Id.ToString("N") + ".json"), json.Serialize(batch));
+    }
 
     private void Write(string path, string text)
     {

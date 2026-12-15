@@ -523,11 +523,13 @@ public sealed class PreviewConversionTests
 
     [Theory]
     [InlineData("断线", 2)]
-    [InlineData("令牌错误", 2)]
-    [InlineData("启动失败", 2)]
+    [InlineData("原机换址", 2)]
+    [InlineData("回传中断", 1)]
+    [InlineData("令牌错误", 1)]
+    [InlineData("启动失败", 1)]
     [InlineData("图纸错误", 1)]
     [InlineData("旧派单", 1)]
-    public async Task MultiHostRetryUsesOnlyUnconfirmedFiles(string fault, int postCount)
+    public async Task PackageRemainsOnItsOriginalHostAcrossFailureAndRetry(string fault, int postCount)
     {
         var root = Path.Combine(Path.GetTempPath(), "dispatch-" + Guid.NewGuid().ToString("N"));
         try
@@ -540,22 +542,51 @@ public sealed class PreviewConversionTests
             var agent = new FailoverHandler(fault);
             var converter = new SolidWorksServerPreviewConverter(Options.Create(new PdmPreviewWorkerOptions()), repository,
                 new HttpClient(agent), storageOptions: Options.Create(new PdmStorageOptions { ConversionWorkRoot = root }));
-            if (fault == "旧派单")
+            if (fault == "回传中断")
+            {
+                Assert.Equal(2, (await converter.GenerateAsync(package,project,sources,stage,default)).Count);
+                Assert.Equal(1, agent.Replays);
+            }
+            else if (fault == "旧派单")
             {
                 var error = await Assert.ThrowsAsync<PdmConflictException>(() => converter.GenerateAsync(package,project,sources,stage,default));
                 Assert.Contains("不属于当前派单", error.Message);
             }
-            else if (fault == "图纸错误")
+            else if (fault is "图纸错误" or "启动失败")
             {
                 var error = await Assert.ThrowsAsync<PartialPreviewConversionException>(() => converter.GenerateAsync(package,project,sources,stage,default));
                 Assert.Single(error.Artifacts); Assert.Single(error.Errors);
             }
-            else Assert.Equal(2,(await converter.GenerateAsync(package,project,sources,stage,default)).Count);
+            else if (fault == "令牌错误")
+                await Assert.ThrowsAsync<PdmRuleException>(() => converter.GenerateAsync(package,project,sources,stage,default));
+            else
+            {
+                await Assert.ThrowsAsync<PreviewServerUnavailableException>(() => converter.GenerateAsync(package,project,sources,stage,default));
+                var config = await repository.GetSystemSettingsAsync(default);
+                var reversed = config.PreviewConversion.Servers.Reverse().ToArray();
+                if (fault == "原机换址")
+                {
+                    reversed[1] = reversed[1] with { AgentId=agent.Identity, AgentUrl="http://moved-" + Guid.NewGuid().ToString("N") };
+                    agent.Impostor = true;
+                    await repository.UpdateSystemSettingsAsync(config with { PreviewConversion = config.PreviewConversion with { Servers = reversed } }, default);
+                    await Assert.ThrowsAsync<PreviewServerUnavailableException>(() => converter.GenerateAsync(package,project,sources,stage,default));
+                    agent.Impostor = false;
+                }
+                await repository.UpdateSystemSettingsAsync(config with { PreviewConversion = config.PreviewConversion with
+                    { Servers = [reversed[0], reversed[1] with { Disabled = true }] } }, default);
+                await Assert.ThrowsAsync<PreviewServerUnavailableException>(() => converter.GenerateAsync(package,project,sources,stage,default));
+                await repository.UpdateSystemSettingsAsync(config with { PreviewConversion = config.PreviewConversion with
+                    { Servers = reversed } }, default);
+                var restarted = new SolidWorksServerPreviewConverter(Options.Create(new PdmPreviewWorkerOptions()), repository,
+                    new HttpClient(agent), storageOptions: Options.Create(new PdmStorageOptions { ConversionWorkRoot = root }));
+                Assert.Equal(2,(await restarted.GenerateAsync(package,project,sources,stage,default)).Count);
+            }
             Assert.Equal(postCount, agent.Targets.Count);
             if (postCount == 2)
             {
-                Assert.Equal(fault is "断线" or "令牌错误" ? 2 : 1, agent.Targets[1].Length);
-                Assert.NotEqual(agent.Hosts[0],agent.Hosts[1]);
+                Assert.Equal(2, agent.Targets[1].Length);
+                if (fault == "原机换址") Assert.StartsWith("moved-",agent.Hosts[1]);
+                else Assert.Equal(agent.Hosts[0],agent.Hosts[1]);
             }
             Assert.Equal(postCount, PreviewDispatchHistory.Read(root,package.Id).Select(a=>a.Id).Distinct().Count());
             Assert.All(PreviewDispatchHistory.Read(root,package.Id), record => Assert.NotNull(record.Finished));
@@ -567,28 +598,57 @@ public sealed class PreviewConversionTests
     {
         public List<Guid[]> Targets { get; } = [];
         public List<string> Hosts { get; } = [];
+        public string Identity => id;
+        public bool Impostor;
+        public int Replays;
+        private byte[]? receipt;
+        private string? dispatch;
+        private readonly string id = Guid.NewGuid().ToString("N");
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.Method == HttpMethod.Get && fault == "原机换址")
+            {
+                if (request.RequestUri!.AbsolutePath != "/health") return new(HttpStatusCode.NotFound);
+                return new(HttpStatusCode.OK) {Content = new StringContent(JsonSerializer.Serialize(new {workerExists=true,
+                    agentId=Impostor ? Guid.NewGuid().ToString("N") : id }))};
+            }
+            if (request.Method == HttpMethod.Get && fault == "回传中断")
+            {
+                if (request.RequestUri!.AbsolutePath == "/health")
+                    return new(HttpStatusCode.OK) {Content = new StringContent(JsonSerializer.Serialize(new { workerExists=true, busy=false, agentId=id }))};
+                Assert.Equal("/result/" + dispatch, request.RequestUri.AbsolutePath);
+                Assert.Equal(Hosts.Single(), request.RequestUri.Host);
+                Assert.Equal(id, request.Headers.GetValues("X-UPLM-Preview-Agent").Single());
+                Assert.Equal("server-a", request.Headers.GetValues(PreviewAgentProtocol.TokenHeader).Single());
+                Replays++;
+                return new(HttpStatusCode.OK) {Content=new ByteArrayContent(receipt!)};
+            }
             if (request.Method == HttpMethod.Get)
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"workerExists\":true,\"busy\":false}") };
             using var input = new ZipArchive(await request.Content!.ReadAsStreamAsync(ct));
             using var manifest = await JsonDocument.ParseAsync(input.GetEntry("manifest.json")!.Open(), cancellationToken:ct);
             var jobs = manifest.RootElement.GetProperty("jobs").EnumerateArray().Where(j=>j.GetProperty("convert").GetBoolean()).ToArray();
             Targets.Add(jobs.Select(j=>j.GetProperty("documentId").GetGuid()).ToArray()); Hosts.Add(request.RequestUri!.Host);
-            var expectedToken = Targets.Count == 1 ? "server-a" : "server-b";
+            var expectedToken = "server-a";
             Assert.Equal(expectedToken, request.Headers.GetValues(PreviewAgentProtocol.TokenHeader).Single());
-            if (Targets.Count == 1 && fault == "断线") throw new HttpRequestException("test connection lost");
+            if (Targets.Count == 1 && fault is "断线" or "原机换址") throw new HttpRequestException("test connection lost");
             if (Targets.Count == 1 && fault == "令牌错误")
                 return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("测试令牌错误") };
             using var data = new MemoryStream();
             using (var zip = new ZipArchive(data,ZipArchiveMode.Create,true))
             {
                 var results = jobs.Select((job,i)=>new {documentId=job.GetProperty("documentId").GetGuid(),
-                    success=Targets.Count!=1||i==0,error= fault=="启动失败"?"本批次SolidWorks启动失败":"图档损坏，请检查图纸。"}).ToArray();
+                    success=fault=="回传中断"||Targets.Count!=1||i==0,error= fault=="启动失败"?"本批次SolidWorks启动失败":"图档损坏，请检查图纸。"}).ToArray();
                 using (var writer=new StreamWriter(zip.CreateEntry("result.json").Open()))
                     writer.Write(JsonSerializer.Serialize(new {success=results.All(r=>r.success),items=results,dispatchId=fault=="旧派单" ? Guid.NewGuid().ToString("N") : manifest.RootElement.GetProperty("context").GetProperty("dispatchId").GetString()}));
                 for(var i=0;i<jobs.Length;i++) if(results[i].success)
                 { using var writer = new StreamWriter(zip.CreateEntry("outputs/"+jobs[i].GetProperty("outputName").GetString()).Open());writer.Write("converted-data"); }
+            }
+            if (fault == "回传中断")
+            {
+                receipt = data.ToArray();
+                dispatch = manifest.RootElement.GetProperty("context").GetProperty("dispatchId").GetString();
+                throw new HttpRequestException("模拟回传中断");
             }
             return new HttpResponseMessage(HttpStatusCode.OK) {Content=new ByteArrayContent(data.ToArray())};
         }

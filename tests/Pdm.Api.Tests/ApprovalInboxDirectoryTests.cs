@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using MySqlConnector;
 using Upton.Pdm.Api;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
@@ -35,6 +37,7 @@ public sealed class ApprovalInboxDirectoryTests
             {
                 services.RemoveAll<IPdmRepository>();
                 services.AddSingleton(proxy);
+                services.AddSingleton(repository.ProjectFiles);
                 services.AddDataProtection().UseEphemeralDataProtectionProvider();
                 services.RemoveAll<IPersistentSessionTokenService>();
                 services.AddSingleton<IPersistentSessionTokenService, TestPersistentSessionTokenService>();
@@ -53,7 +56,7 @@ public sealed class ApprovalInboxDirectoryTests
         var passwordHash = factory.Services.GetRequiredService<IPasswordService>().Hash("Password1");
         await repository.CreateUserAsync(new(Guid.NewGuid(), "qa-inbox", "待办授权验收", passwordHash, UserRole.Engineer, true,
             RoleCode: "developer", CompanyId: company), default);
-        await ApiTestAuthorization.GrantRoleAsync(repository, "developer", PermissionCodes.ProjectView, AuthorizationActions.BusinessNotifications);
+        await ApiTestAuthorization.GrantRoleAsync(repository, "developer", PermissionCodes.ReleaseNodeApprove, AuthorizationActions.BusinessNotifications);
         await repository.CreateUserAsync(new(Guid.NewGuid(), "qa-system", "系统通知验收", passwordHash, UserRole.Administrator, true,
             CompanyId: company), default);
 
@@ -81,8 +84,10 @@ public sealed class ApprovalInboxDirectoryTests
         var inbox = await client.GetFromJsonAsync<JsonElement[]>("/api/approval-tasks/mine")
             ?? throw new InvalidOperationException("未收到待办列表。");
         Assert.Equal(new[] { earlier.Id, later.Id }, inbox.Select(item => item.GetProperty("id").GetGuid()));
+        Assert.All(inbox, item => Assert.True(item.GetProperty("canDecide").GetBoolean()));
         Assert.Equal(new[] { second.Code, first.Code }, inbox.Select(item => item.GetProperty("projectCode").GetString()));
         Assert.Equal(new[] { first.Id, second.Id }.Order(), requests.VisitedProjects.Order());
+        Assert.Equal(1, requests.PendingBatches);
         var validation = "/api/validation-plan-approval-tasks/mine";
         var quality = "/api/quality/validation-plan-approval-tasks/mine";
         Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>(validation))!);
@@ -96,7 +101,43 @@ public sealed class ApprovalInboxDirectoryTests
         Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>(quality))!);
         Assert.Equal(3, requests.DirectoryReads);
         Assert.Equal(0, requests.FullReads);
+        Assert.Equal(1, requests.PendingBatches);
+
+        await Authenticate("qa-inbox");
+        requests.FailFullRead = false;
+        requests.ProjectErrors.Enqueue(new SocketException((int)SocketError.ConnectionReset));
+        var loaded = await client.GetFromJsonAsync<JsonElement[]>("/api/projects");
+        Assert.Equal(new[] { first.Id, second.Id }.Order(), loaded!.Select(project => project.GetProperty("id").GetGuid()).Order());
+        Assert.Equal(2, requests.FullReads);
+        requests.PendingErrors.Enqueue(DatabaseFailure(MySqlErrorCode.UnableToConnectToHost));
+        var recovered = await client.GetFromJsonAsync<JsonElement[]>("/api/approval-tasks/mine");
+        Assert.Equal(new[] { earlier.Id, later.Id }, recovered!.Select(item => item.GetProperty("id").GetGuid()));
+        Assert.Equal(3, requests.PendingBatches);
+        Assert.Equal(5, requests.DirectoryReads);
+        Assert.DoesNotContain(otherCompany.Id, requests.VisitedProjects);
+
+        requests.ProjectErrors.Enqueue(new SocketException((int)SocketError.ConnectionReset));
+        requests.ProjectErrors.Enqueue(DatabaseFailure(MySqlErrorCode.UnableToConnectToHost));
+        using var unavailable = await client.GetAsync("/api/projects");
+        Assert.Equal(System.Net.HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        var problem = await unavailable.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("稍后刷新", problem.GetProperty("detail").GetString());
+        Assert.DoesNotContain("raw-diagnostic", problem.ToString());
+        Assert.Equal(4, requests.FullReads);
+
+        requests.PendingErrors.Enqueue(DatabaseFailure(MySqlErrorCode.CommandTimeoutExpired));
+        using var timeout = await client.GetAsync("/api/approval-tasks/mine");
+        Assert.Equal(System.Net.HttpStatusCode.ServiceUnavailable, timeout.StatusCode);
+        Assert.Equal(4, requests.PendingBatches);
+        requests.PendingErrors.Enqueue(new UnauthorizedAccessException("权限已变化"));
+        using var denied = await client.GetAsync("/api/approval-tasks/mine");
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal(5, requests.PendingBatches);
     }
+
+    private static MySqlException DatabaseFailure(MySqlErrorCode code) => (MySqlException)typeof(MySqlException)
+        .GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, null, [typeof(MySqlErrorCode), typeof(string)], null)!
+        .Invoke([code, "raw-diagnostic"]);
 
     public class DirectoryRepositoryProxy : DispatchProxy
     {
@@ -106,20 +147,27 @@ public sealed class ApprovalInboxDirectoryTests
         public bool FailFullRead { get; set; }
         public int FullReads { get; private set; }
         public int DirectoryReads { get; private set; }
+        public int PendingBatches { get; private set; }
+        public Queue<Exception> ProjectErrors { get; } = new();
+        public Queue<Exception> PendingErrors { get; } = new();
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
             if (method!.Name == nameof(IPdmRepository.ListProjectsForUserAsync))
             {
                 FullReads++;
+                if (ProjectErrors.TryDequeue(out var error)) return Task.FromException<IReadOnlyList<Project>>(error);
                 if (FailFullRead) return Task.FromException<IReadOnlyList<Project>>(new TimeoutException("隔离模拟全项目图档统计超时"));
             }
             if (method.Name == nameof(IPdmRepository.ListProjectNavigationForUserAsync)) DirectoryReads++;
-            if (method.Name == nameof(IPdmRepository.ListPendingApprovalTasksAsync))
+            if (method.Name == nameof(IPdmRepository.ListPendingApprovalTasksByProjectAsync))
             {
-                var id = (Guid)args![0]!;
-                VisitedProjects.Add(id);
-                return Task.FromResult(Tasks.GetValueOrDefault(id, Array.Empty<PendingApprovalTask>()));
+                PendingBatches++;
+                var ids = (IReadOnlyCollection<Guid>)args![0]!;
+                VisitedProjects.AddRange(ids);
+                if (PendingErrors.TryDequeue(out var error)) return Task.FromException<ILookup<Guid, PendingApprovalTask>>(error);
+                return Task.FromResult(ids.SelectMany(id => Tasks.GetValueOrDefault(id, Array.Empty<PendingApprovalTask>()),
+                    (id, task) => (id, task)).ToLookup(x => x.id, x => x.task));
             }
             return method.Invoke(Repository, args);
         }

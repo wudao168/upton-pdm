@@ -163,7 +163,7 @@ internal sealed class PluginSettingsDialog : Form
 
         var versionGroup = new GroupBox { Text = "插件版本", Dock = DockStyle.Fill, Margin = Padding.Empty };
         installedVersion.Text = "当前版本  " + DisplayVersion(loadedVersion);
-        installedVersion.Dock = DockStyle.Fill;
+        installedVersion.Dock = DockStyle.Top;
         installedVersion.TextAlign = ContentAlignment.MiddleLeft;
         installedVersion.Padding = new Padding(10, 0, 0, 0);
         versionGroup.Controls.Add(installedVersion);

@@ -109,9 +109,14 @@ onBeforeUnmount(() => {
 })
 const invalidDates=computed(()=>!from.value||!to.value||from.value>to.value||to.value>day.value)
 const all=computed(()=>data.value&&!invalidDates.value?buildReportingRows(data.value,day.value,from.value,to.value):[])
-const options=(key:'unit'|'customer'|'manager'|'stage')=>computed(()=>[...new Set(all.value.map(r=>r[key]).filter(Boolean))].sort())
-const units=options('unit'),customers=options('customer'),managers=options('manager'),stages=options('stage')
-const rows=computed(()=>all.value.filter(r=>(!unit.value||r.unit===unit.value)&&(!customer.value||r.customer===customer.value)&&(!manager.value||r.manager===manager.value)&&(!stage.value||r.stage===stage.value)&&(!search.value||`${r.code} ${r.name}`.toLowerCase().includes(search.value.toLowerCase()))))
+const options=(key:'customer'|'manager'|'stage')=>computed(()=>[...new Set(all.value.map(r=>r[key]).filter(Boolean))].sort())
+const unitKey = (row: ReportRow) => row.unitId || row.unit
+const units = computed(() => [...new Map(all.value.filter(row => row.unit).map(row => [unitKey(row), row.unit])).entries()]
+  .sort((left, right) => left[1].localeCompare(right[1], 'zh-CN')))
+const selectedUnitName = computed(() => units.value.find(([key]) => key === unit.value)?.[1])
+watch(data, report => { if (report && !invalidDates.value && unit.value && !selectedUnitName.value) unit.value = '' })
+const customers=options('customer'),managers=options('manager'),stages=options('stage')
+const rows=computed(()=>all.value.filter(r=>(!unit.value||unitKey(r)===unit.value)&&(!customer.value||r.customer===customer.value)&&(!manager.value||r.manager===manager.value)&&(!stage.value||r.stage===stage.value)&&(!search.value||`${r.code} ${r.name}`.toLowerCase().includes(search.value.toLowerCase()))))
 const settlement=computed(()=>knownSum(rows.value.map(r=>r.finance?.settlement))),customerCount=computed(()=>new Set(rows.value.map(r=>r.customerKey).filter(Boolean)).size)
 const settlementCount=computed(()=>rows.value.filter(r=>r.finance?.settlement!=null).length)
 const missingDrawingProjects = computed(() => rows.value.filter(row => row.drawings === null).length)
@@ -176,8 +181,9 @@ function selectQuality(value:string,key:string){stage.value=value;focus('quality
 
 <template>
 <section class="report-page" aria-label="项目经营总览" :aria-busy="loading && !data">
- <div class="report-filters"><input v-model="search" type="search" placeholder="搜索项目" aria-label="搜索项目"><DepartmentSelectField :name="unit"><select v-model="unit" aria-label="事业部"><option value="">{{data?.canViewCompany?'公司全部事业部':'所属事业部'}}</option><option v-for="v in units" :key="v">{{v}}</option></select></DepartmentSelectField><CompanyNameField :name="customer"><select v-model="customer" aria-label="客户"><option value="">全部客户</option><option v-for="v in customers" :key="v">{{v}}</option></select></CompanyNameField><select v-model="manager" aria-label="负责人"><option value="">全部负责人</option><option v-for="v in managers" :key="v" :value="v">{{displayUserName(v)}}</option></select><select v-model="stage" aria-label="阶段筛选"><option value="">全部阶段</option><option v-for="v in stages" :key="v">{{v}}</option></select><label><input v-model="from" type="date" aria-label="统计开始日期"><span>—</span><input v-model="to" type="date" aria-label="统计结束日期" :max="day"></label><div class="report-actions"><button @click="methodDialog?.showModal()">统计口径</button><button @click="focus('')" :disabled="!data">项目明细</button><button :disabled="loading || snapshotRefreshing" @click="refresh(true)">刷新</button></div></div>
- <div v-if="data && (snapshotAt || loading || snapshotRefreshing || snapshotRefreshFailed)" class="report-snapshot-status" role="status">
+ <div class="report-filters"><input v-model="search" type="search" placeholder="搜索项目" aria-label="搜索项目"><DepartmentSelectField :name="selectedUnitName"><select v-model="unit" aria-label="执行部门"><option value="">{{data?.canViewCompany?'公司全部事业部':'全部授权部门'}}</option><option v-for="[key, name] in units" :key="key" :value="key">{{name}}</option></select></DepartmentSelectField><CompanyNameField :name="customer"><select v-model="customer" aria-label="客户"><option value="">全部客户</option><option v-for="v in customers" :key="v">{{v}}</option></select></CompanyNameField><select v-model="manager" aria-label="负责人"><option value="">全部负责人</option><option v-for="v in managers" :key="v" :value="v">{{displayUserName(v)}}</option></select><select v-model="stage" aria-label="阶段筛选"><option value="">全部阶段</option><option v-for="v in stages" :key="v">{{v}}</option></select><label><input v-model="from" type="date" aria-label="统计开始日期"><span>—</span><input v-model="to" type="date" aria-label="统计结束日期" :max="day"></label><div class="report-actions"><button @click="methodDialog?.showModal()">统计口径</button><button @click="focus('')" :disabled="!data">项目明细</button><button :disabled="loading || snapshotRefreshing" @click="refresh(true)">刷新</button></div></div>
+ <div v-if="data" class="report-snapshot-status" role="status">
+  <span>统计范围 {{ data.scopeLabel }}</span>
   <span v-if="snapshotAt">数据截至 <time :datetime="snapshotAt">{{ snapshotDateFormat.format(new Date(snapshotAt)) }}</time></span>
   <span v-if="snapshotRefreshing || loading">{{ snapshotAt ? '正在更新，当前显示上次完整数据。' : '正在更新，部分数据暂不可用。' }}</span>
   <span v-else-if="snapshotRefreshFailed">{{ snapshotAt ? '本次更新失败，当前显示上次完整数据，可点击刷新重试。' : '部分数据暂不可用，请点击刷新重试。' }}</span>

@@ -89,6 +89,19 @@ function mountProjectManager(directory = emptyDirectory, sourceProjects = [paren
 }
 
 describe('ProjectManager', () => {
+  it('主项目人员配置只认服务返回的当前项目范围和写入权限，撤销后立即收起操作', async () => {
+    const project = { ...parent, executionUnitId: 'division-1', canManageMainStaffing: true, canReassignPrimaryManager: false }
+    const wrapper = mountProjectManager(emptyDirectory, [project], true)
+    try {
+      await flushPromises()
+      const assignment = () => wrapper.find('[aria-label="分配项目经理 P700001"]')
+      expect(assignment().exists()).toBe(true)
+      await wrapper.setProps({ projects: [{ ...project, effectiveProjectPermissions: ['project.staffing.manage'] }] })
+      expect(assignment().exists()).toBe(false)
+      await wrapper.setProps({ projects: [{ ...project, canManageMainStaffing: false }] })
+      expect(assignment().exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
   it('默认每页50个主项目，可切页和调整条数，筛选后返回首页且子项目随父项目展示', async () => {
     const projects = Array.from({ length: 75 }, (_, index) => ({ ...parent, id: `page-${index}`, rootProjectId: `page-${index}`, code: `P${700000 + index}`, name: `分页项目${index}` }))
     const nested = { ...child, id: 'nested-24', parentProjectId: 'page-24', rootProjectId: 'page-24', code: 'P700024-1', name: '分页子项目' }

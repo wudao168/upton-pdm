@@ -85,6 +85,16 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PutAsJsonAsync($"{url}/holidays", input)).StatusCode);
         Authorize(client, "holiday-editor", "Engineer");
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{outside.Id}/plan/holidays", input)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"{url}/generate",
+            new GenerateProjectPlanCommand(plan.TemplateId, start, 10, true, "覆盖"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"{url}/stage-schedule",
+            new { startDate = start, totalDurationDays = 10, expectedRowVersion = plan.RowVersion })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"{url}/stage",
+            new SetProjectPlanStageCommand(ProjectPlanStage.Paused, "测试", plan.RowVersion))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"{url}/tasks/{Guid.NewGuid()}/progress",
+            new UpdateProjectPlanTaskProgressCommand(50, start, null, plan.RowVersion))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"{url}/reuse",
+            new ReuseProjectPlanCommand(outside.Id, [project.Id], true, "测试"))).StatusCode);
         using var response = await client.PutAsJsonAsync($"{url}/holidays", input);
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var saved = (await client.GetFromJsonAsync<ProjectPlan>(url))!;

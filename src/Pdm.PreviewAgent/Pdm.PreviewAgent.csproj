@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>1.3.0</Version>
+    <Version>1.5.3</Version>
+    <DefineConstants>$(DefineConstants);UPLM_PREVIEW_AGENT</DefineConstants>
     <TargetFramework>net48</TargetFramework>
     <RootNamespace>Upton.Pdm.PreviewAgent</RootNamespace>
     <AssemblyName>Upton.Pdm.PreviewAgent</AssemblyName>
@@ -28,6 +29,13 @@
     <Compile Include="..\Pdm.Client.Shared\ClientDiagnostics.cs" Link="ClientDiagnostics.cs" />
     <Compile Include="..\Pdm.Domain\PlmHttpContract.cs" Link="PlmHttpContract.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientDeviceIdentity.cs" Link="ClientDeviceIdentity.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Pdm.Client.Shared/ClientUpdateState.cs" Link="ClientUpdateState.cs" />
+    <Compile Include="../Pdm.Updater/UpdateDownload.cs" Link="UpdateDownload.cs" />
+    <EmbeddedResource Include="IntranetCA.base64" LogicalName="UPLM.Preview.IntranetCA" />
+    <EmbeddedResource Include="../../deploy/Update-PreviewAgent.ps1" LogicalName="UPLM.Preview.UpdateScript" />
+    <EmbeddedResource Include="$(UplmUpdatePublicKeyFile)" LogicalName="UPLM.Update.PublicKey" Condition="'$(UplmUpdatePublicKeyFile)' != ''" />
   </ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Pdm.PreviewAgentAcceptance" /></ItemGroup>
   <Import Project="..\Pdm.Client.Shared\PlmBrandAssets.targets" />

@@ -15,6 +15,31 @@ function record(): ProductionReleaseRecord {
 }
 const create = (value: ProductionReleaseRecord) => mount(ProductionAllocationDialog, { props: { token: 'token', record: value, lot: value.state.lots[0] }, global: { plugins: [ElementPlus], stubs: { teleport: true } } })
 describe('修改已有生产分配', () => {
+  it.each([['001', '1', false], ['件', '1', false], ['005', 'any', true]] as const)('按单位 %s 校验手输小数及减量后的分配上限', async (unit, step, allowed) => {
+    const value = record()
+    value.state.lines[0].unit = unit
+    value.state.lots[0].quantity = 3
+    value.state.demandCancellations = [{ requestId: 'cut', lineId: 'line', quantity: 2, reason: '减量', actor: 'operator', occurredAt: '' }]
+    const save = vi.spyOn(api, 'updateProductionLotAllocation').mockResolvedValue(value)
+    const wrapper = create(value)
+    await flushPromises()
+    const quantity = wrapper.get('input[aria-label="修改分配数量"]')
+    expect(quantity.attributes('step')).toBe(step)
+    expect(quantity.attributes('max')).toBe('4')
+    await quantity.setValue(5)
+    await wrapper.get('form').trigger('submit')
+    expect(save).not.toHaveBeenCalled()
+    await quantity.setValue(3.5)
+    await wrapper.get('form').trigger('submit')
+    expect(save).toHaveBeenCalledTimes(allowed ? 1 : 0)
+    if (!allowed) {
+      await quantity.setValue(4)
+      await wrapper.get('form').trigger('submit')
+      expect(save).toHaveBeenCalledTimes(1)
+    }
+    await flushPromises()
+    wrapper.unmount()
+  })
   it('需求已分完仍可修改原批次方式，负责人和原因可留空，失败重试保持同一请求', async () => {
     const value = record()
     const save = vi.spyOn(api, 'updateProductionLotAllocation').mockRejectedValueOnce(new Error('保存结果未确认，请重试。')).mockResolvedValue(value)

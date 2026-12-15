@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { vQuantity } from '../quantityInput'
+import { isFractionalCount, requiresWholeQuantity } from '../u9Units'
 import { computed, ref } from 'vue'
 import ProductionSupplierPicker from './ProductionSupplierPicker.vue'
 import { updateProductionLotAllocation } from '../api'
-import { allocationChangeBlockReason, movementTotal, productionRequestId,
+import { allocationChangeBlockReason, unassignedQuantity, productionRequestId,
   type ProductionLot, type ProductionReleaseRecord, type ProductionRoute, type UpdateProductionAllocation } from '../productionTracking'
 import { ElMessage } from '../statusMessage'
 import { userErrorMessage } from '../userErrorMessage'
@@ -16,8 +17,7 @@ const route = ref<ProductionRoute>(initial.route), quantity = ref(initial.quanti
 const supplierId = ref(initial.supplierId || ''), supplier = ref(initial.supplier || '')
 const assignee = ref(initial.assignee || ''), promisedOn = ref(initial.promisedOn || ''), reason = ref('')
 const pending = ref(false), error = ref(''), submitted = ref(false)
-const maximum = line.requiredQuantity + state.lots.filter(item => item.lineId === line.id)
-  .reduce((total, lot) => total + movementTotal(state, lot.id, 'Scrap') - (lot.id === initial.id ? 0 : lot.quantity), 0)
+const maximum = initial.quantity + unassignedQuantity(state, line)
 const clearsSchedule = computed(() => route.value !== initial.route || quantity.value !== initial.quantity)
 let input: UpdateProductionAllocation | undefined
 async function save() {
@@ -25,6 +25,7 @@ async function save() {
   if (!input) {
     const blocked = allocationChangeBlockReason(state, initial)
     if (blocked) { ElMessage.warning(blocked); return }
+    if (isFractionalCount(quantity.value, line.unit)) { ElMessage.warning('计件物料的分配数量必须填写整数。'); return }
     if (!Number.isFinite(quantity.value) || quantity.value <= 0 || quantity.value > maximum) { ElMessage.warning(`分配数量须大于零且不超过 ${maximum}。`); return }
     if (route.value === 'External' && (!supplierId.value || !promisedOn.value)) { ElMessage.warning('外协分配必须选择供应商并填写承诺日期。'); return }
     if (!clearsSchedule.value && initial.schedule.length && (!promisedOn.value || initial.schedule.some(slot => slot.date > promisedOn.value))) {
@@ -46,7 +47,7 @@ async function save() {
   <el-dialog :model-value="true" title="修改批次分配" width="min(680px, calc(100vw - 32px))" :show-close="!pending" :close-on-click-modal="!pending" :close-on-press-escape="!pending" @update:model-value="!$event && !pending && emit('close')">
     <form class="production-allocation" novalidate @submit.prevent="save">
       <p>{{ state.packageNumber }} · {{ line.drawingNumber }} · {{ line.name }}</p><p>修改当前批次，保留批次编号和历史记录。加工、交付或后续流转开始后不能修改。</p>
-      <fieldset :disabled="pending || submitted"><label>分配方式<select v-model="route" aria-label="修改分配方式"><option value="Self">自制</option><option value="External">外协</option></select></label><label>分配数量<input v-quantity v-model.number="quantity" type="number" min="0.001" step="any" :max="maximum" aria-label="修改分配数量"></label>
+      <fieldset :disabled="pending || submitted"><label>分配方式<select v-model="route" aria-label="修改分配方式"><option value="Self">自制</option><option value="External">外协</option></select></label><label>分配数量<input v-quantity="requiresWholeQuantity(line.unit)" v-model.number="quantity" type="number" min="0.001" step="any" :max="maximum" aria-label="修改分配数量"></label>
         <ProductionSupplierPicker v-if="route === 'External'" v-model="supplierId" :token="token" :disabled="pending || submitted" @selected="supplier = $event?.name ?? ''" />
         <label>负责人（选填）<input v-model="assignee" aria-label="修改分配负责人"></label><label>{{ route === 'External' ? '承诺日期' : '预计完成日期' }}<input v-model="promisedOn" type="date" aria-label="修改分配承诺日期"></label><label class="production-allocation__reason">调整原因（选填）<input v-model="reason" placeholder="填写分配调整原因"></label>
       </fieldset>

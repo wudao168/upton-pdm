@@ -5,6 +5,7 @@ import '../styles/project-calendar-cards.css'
 import SearchField from './SearchField.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, RotateCw as RefreshCw, Maximize2, Minimize2 } from '@lucide/vue'
+import { canPerformPlanOperation } from '../projectCenterAccess'
 import { readProjectCalendar, readCalendarTodos, createUserTodo, updateProjectPlanTaskProgress, PdmApiError } from '../api'
 import { ElDialog, ElPopover } from 'element-plus'
 import { ElMessage } from '../statusMessage'
@@ -157,7 +158,7 @@ function completionTarget(event: CalendarEvent) {
   const item = allItems.value.find(row => row.project.id === event.projectId)
   const permissions = item?.project.effectiveProjectPermissions
   const plan = item?.plan
-  if (!permissions?.includes('project.plan.edit') || !permissions.includes('project.content.write') || plan?.approvalStatus !== 'Approved' || plan.projectId !== event.projectId) return
+  if (!permissions?.includes('project.content.write') || !canPerformPlanOperation(item?.project, 'progress') || plan?.approvalStatus !== 'Approved' || plan.projectId !== event.projectId) return
   const task = plan.tasks.find(task => task.id === event.taskId && task.status !== 'Completed')
   if (task) return { plan, task }
 }

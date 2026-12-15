@@ -230,7 +230,8 @@ public enum ApprovalAssigneeSource
     FixedUnitManager,
     Role,
     DepartmentMembers,
-    ParallelDepartments
+    ParallelDepartments,
+    ProjectExecutionUnitManager
 }
 
 public enum ReleaseScope

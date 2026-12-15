@@ -10,6 +10,16 @@ namespace Upton.Pdm.Infrastructure;
 public sealed class MySqlExpenseRequestRepository(IOptions<PdmDatabaseOptions> options) : IExpenseRequestRepository
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    public async Task<IReadOnlyList<ExpenseRequest>> PendingApprovalsAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        if (projectIds.Count == 0) return [];
+        await using var db = new MySqlConnection(options.Value.ConnectionString);
+        var rows = await db.QueryAsync<string>(new CommandDefinition(
+            "SELECT payload_json FROM project_expense_request WHERE project_id IN @projectIds AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.status'))='Pending'",
+            new { projectIds }, cancellationToken: ct));
+        return rows.Select(s => JsonSerializer.Deserialize<ExpenseRequest>(s, JsonOptions)!).ToArray();
+    }
+
     public async Task<ExpenseRequest?> FindAsync(Guid id, CancellationToken ct)
     {
         await using var connection = new MySqlConnection(options.Value.ConnectionString);

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { drawingsForMaterial } from '../drawingReviewLabels'
 import { bomMaterialKey, readBomEntryOptions, saveBomEntryOptions } from '../bomEntryOptions'
 import type { BomEntryOptions, BomTreatmentField } from '../bomEntryOptions'
 import BomEntryOptionsEditor from './BomEntryOptionsEditor.vue'
@@ -12,7 +13,7 @@ import type { BomConfigurationQuantityChange, BomPlannedOutsideRelease, BomQuant
 import SearchField from './SearchField.vue'
 import ObjectInspector from './ObjectInspector.vue'
 import BomFieldIssueTooltip from './BomFieldIssueTooltip.vue'
-import { useProjectCenterAccess } from '../projectCenterAccess'
+import { canAccessBomRows, canPerformElectricalReleaseAction, projectCenterPermissions, useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, download: projectDownload, export: projectExport } = useProjectCenterAccess()
 import { vQuantity } from '../quantityInput'
 import { bomRevisionLabel, packageRevisionLabel, drawingRevisionHint, classifyVersionAlignment, isWorkRevision } from '../drawingRevision'
@@ -87,6 +88,7 @@ const bomColumnDefinitions: BomColumnDefinition[] = [
 const props = withDefaults(defineProps<{
   active?: boolean
   sourceDataLoaded?: boolean
+  sourceDataError?: string
   sourceData?: BomItem[]
   standard: BomItem[]
   nonStandard: BomItem[]
@@ -192,12 +194,34 @@ const emit = defineEmits<{
   dirtyChange: [dirty: boolean]
 }>()
 const kind = ref<BomView>('Source')
+const bomPermissions = computed(() => props.project ? projectCenterPermissions(props.project, []) : [])
+const mechanicalVisible = computed(() => canAccessBomRows(bomPermissions.value, 'Standard'))
+const electricalVisible = computed(() => canAccessBomRows(bomPermissions.value, 'Electrical'))
+function canViewBom(view: BomView) {
+  if (view === 'Overview' || view === 'Release') return true
+  if (view === 'WearPart') return mechanicalVisible.value || electricalVisible.value
+  return view === 'Electrical' ? electricalVisible.value : mechanicalVisible.value
+}
+function canExportKind(view: BomView) {
+  if (!projectExport.value) return false
+  if (view === 'WearPart') return canAccessBomRows(bomPermissions.value, 'Standard', 'export')
+    || canAccessBomRows(bomPermissions.value, 'Electrical', 'export')
+  return (view === 'Standard' || view === 'NonStandard' || view === 'Electrical') && canAccessBomRows(bomPermissions.value, view, 'export')
+}
 const supportsMaterialCodes = computed(() => kind.value === 'Standard' || kind.value === 'Electrical')
-const canManageCurrentRelease = computed(() => projectWritable.value && (kind.value === 'Standard' || kind.value === 'NonStandard'
-  ? props.canManageMechanicalRelease
-  : props.canManageRelease))
-const canManageReleaseAction = (action: ReleasePackageAction) => canManageCurrentRelease.value
-  && (props.project?.permissionSchemaVersion !== 2 || props.project.effectiveProjectPermissions?.includes(`release.${action}`) === true)
+const electricalReleaseTarget = computed(() => releaseDrawerOpen.value && selectedReleasePackage.value
+  ? selectedReleasePackage.value.scope.startsWith('Electrical') : kind.value === 'Electrical')
+const canManageCurrentRelease = computed(() => {
+  if (!projectWritable.value) return false
+  if (electricalReleaseTarget.value) return props.canManageRelease && canAccessBomRows(bomPermissions.value, 'Electrical', 'update')
+  return kind.value === 'Standard' || kind.value === 'NonStandard' ? props.canManageMechanicalRelease : props.canManageRelease
+})
+function canManageReleaseAction(action: ReleasePackageAction) {
+  if (!projectWritable.value) return false
+  if (electricalReleaseTarget.value && canPerformElectricalReleaseAction(bomPermissions.value, action)) return true
+  return canManageCurrentRelease.value
+    && (props.project?.permissionSchemaVersion !== 2 || props.project.effectiveProjectPermissions?.includes(`release.${action}`) === true)
+}
 const currentDrawingReviewCandidates = ref<DrawingReviewCandidate[]>([])
 let drawingReviewRequest = 0
 watch(() => props.drawingReviewCandidates, candidates => { currentDrawingReviewCandidates.value = [...candidates] }, { immediate: true })
@@ -590,6 +614,7 @@ function createBatchDraft() {
 const batchDraft = ref(createBatchDraft())
 
 function openExportDialog(targetKind: BomKind | 'WearPart') {
+  if (!canExportKind(targetKind)) return
   exportKind.value = targetKind
   exportMode.value = 'Summary'
   exportDialogOpen.value = true
@@ -597,12 +622,13 @@ function openExportDialog(targetKind: BomKind | 'WearPart') {
 
 function confirmExport() {
   exportDialogOpen.value = false
+  if (!canExportKind(exportKind.value)) return
   if (exportKind.value === 'WearPart') emit('exportWearParts', exportMode.value)
   else emit('export', exportKind.value, exportMode.value)
 }
 function refreshCurrentBom() { window.dispatchEvent(new Event('pdm-refresh-current-bom')) }
 
-const sourceDataRows = computed(() => props.sourceData)
+const sourceDataRows = computed(() => mechanicalVisible.value ? props.sourceData : [])
 const sourceDisplayRows = computed(() => aggregateSourceRows(sourceDataRows.value, false))
 function distinctMaterialCount(items: BomItem[]) {
   const codedAttributeKeys = buildCodedAttributeKeys(items)
@@ -613,9 +639,9 @@ function distinctMaterialCount(items: BomItem[]) {
   })).size
 }
 const sourceDataTotalCount = computed(() => sourceDisplayRows.value.length)
-const standardRows = computed(() => props.standard.filter(item => !item.manuallyExcluded && !item.pendingClassification))
-const nonStandardRows = computed(() => props.nonStandard.filter(item => !item.manuallyExcluded && !item.pendingClassification))
-const electricalRows = computed(() => props.electrical.filter(item => !item.manuallyExcluded))
+const standardRows = computed(() => (mechanicalVisible.value ? props.standard : []).filter(item => !item.manuallyExcluded && !item.pendingClassification))
+const nonStandardRows = computed(() => (mechanicalVisible.value ? props.nonStandard : []).filter(item => !item.manuallyExcluded && !item.pendingClassification))
+const electricalRows = computed(() => (electricalVisible.value ? props.electrical : []).filter(item => !item.manuallyExcluded))
 const standardSummaryRows = computed(() => aggregateSourceRows(standardRows.value))
 const nonStandardSummaryRows = computed(() => aggregateSourceRows(nonStandardRows.value))
 const electricalSummaryRows = computed(() => aggregateSourceRows(electricalRows.value))
@@ -623,7 +649,7 @@ const wearPartRows = computed(() => [
   ...standardRows.value,
   ...nonStandardRows.value,
   ...electricalRows.value,
-  ...props.unclassified.filter(item => !item.manuallyExcluded),
+  ...(mechanicalVisible.value ? props.unclassified : []).filter(item => !item.manuallyExcluded),
 ].filter(item => item.isWearPart && !item.pendingRemoval))
 const wearPartSummaryRows = computed(() => aggregateSourceRows(wearPartRows.value))
 const wearPartTotalQuantity = computed(() => wearPartRows.value.reduce((total, item) => total + Number(item.quantity || 0), 0))
@@ -769,7 +795,7 @@ const isWearPartView = computed(() => kind.value === 'WearPart')
 const isReleaseView = computed(() => kind.value === 'Release')
 const canClassifySourceView = computed(() => props.editable && isSourceView.value)
 function hasBomOperation(action: string) {
-  if (!props.editable) return false
+  if (!props.editable || !projectWritable.value || !canViewBom(kind.value)) return false
   if (props.project?.permissionSchemaVersion !== 2) return true
   return props.project.effectiveProjectPermissions?.includes(`bom.${kind.value === 'Electrical' ? 'electrical' : 'mechanical'}.row.${action}`) === true
 }
@@ -1322,7 +1348,9 @@ const filteredKitReferenceItems = computed(() => {
 })
 const selectedEngineeringKit = computed(() => kitReferenceItems.value.find(item => item.id === selectedKitId.value))
 const selectedEngineeringKitRevision = computed(() => selectedEngineeringKit.value?.revisions.find(item => item.id === selectedEngineeringKit.value?.currentReleasedRevisionId))
-const recycleBinRows = computed(() => [props.standard, props.nonStandard, props.unclassified, props.electrical]
+const recycleBinRows = computed(() => [
+  mechanicalVisible.value ? props.standard : [], mechanicalVisible.value ? props.nonStandard : [],
+  mechanicalVisible.value ? props.unclassified : [], electricalVisible.value ? props.electrical : []]
   .flatMap((items, index) => isSourceView.value || isOverviewView.value || ['Standard', 'NonStandard', 'Unclassified', 'Electrical'][index] === kind.value
     ? aggregateSourceRows(items.filter(item => item.id && item.manuallyExcluded)) : [])
   .sort((left, right) => (right.deletedAt ?? '').localeCompare(left.deletedAt ?? '') || left.sequence - right.sequence))
@@ -2897,24 +2925,24 @@ function documentIsReleased(document: ManagedDocument) {
   return document.state === 'Released' || document.state === 2
 }
 
-function drawingReviewCandidateFor(row: BomItem) {
-  return currentDrawingReviewCandidates.value.find(candidate => Boolean(candidate.bomItemId) && operationItemIds(row).includes(candidate.bomItemId!))
-    ?? currentDrawingReviewCandidates.value.find(candidate => Boolean(row.sourceDocumentId) && candidate.modelDocumentId === row.sourceDocumentId)
+function drawingsFor(row: BomItem) {
+  return drawingsForMaterial(currentDrawingReviewCandidates.value, operationItemIds(row), row.sourceDocumentId)
 }
 
-function drawingReviewApprovedByPackage(row: BomItem) {
-  const candidate = drawingReviewCandidateFor(row)
-  if (!candidate) return false
-  return props.drawingReviews.some(review =>
-    (review.state === 'Approved' || review.state === 'WritingProperties')
-    && review.items.some(item =>
-      (Boolean(candidate.drawingDocumentId) && item.drawingDocumentId === candidate.drawingDocumentId)
-      || (Boolean(candidate.modelDocumentId) && item.modelDocumentId === candidate.modelDocumentId)))
+function drawingProgress(candidates: DrawingReviewCandidate[]): DrawingApprovalStatus | undefined {
+  if (candidates.length < 2) return
+  const approved = candidates.filter(c => c.state === 'ApprovedCurrent' || c.currentDrawingApproved).length
+  return { label: '已批准 ' + approved + '/' + candidates.length,
+    title: candidates.map(c => c.drawingNumber + ' · ' + (c.reason || (c.currentDrawingApproved ? '已批准' : '待审核'))).join('\n'),
+    tone: candidates.some(c => c.state === 'Unavailable') ? 'danger' : approved === candidates.length ? 'success' : 'warning' }
 }
 
 function drawingApprovalStatus(row: BomItem): DrawingApprovalStatus {
-  const candidate = drawingReviewCandidateFor(row)
-  if (candidate?.state === 'ApprovedCurrent' || drawingReviewApprovedByPackage(row))
+  const candidates = drawingsFor(row)
+  const progress = drawingProgress(candidates)
+  if (progress) return progress
+  const candidate = candidates[0]
+  if (candidate?.state === 'ApprovedCurrent' || candidate?.currentDrawingApproved)
     return { label: '已批准', title: '图纸审批已批准', tone: 'success' }
   if (candidate?.state === 'InReview') return { label: '待审核', title: candidate.reason || '图纸正在审核', tone: 'warning' }
   if (candidate?.state === 'Unavailable') return { label: '不可审核', title: candidate.reason || '图纸当前不可审核', tone: 'danger' }
@@ -2922,7 +2950,10 @@ function drawingApprovalStatus(row: BomItem): DrawingApprovalStatus {
 }
 
 function currentDrawingStatus(row: BomItem): DrawingApprovalStatus {
-  const candidate = drawingReviewCandidateFor(row)
+  const candidates = drawingsFor(row)
+  const progress = drawingProgress(candidates)
+  if (progress) return progress
+  const candidate = candidates[0]
   const hasDrawing = Boolean(candidate?.drawingDocumentId) || drawingSlots(row).some(slot => slot.kind === '2D' && slot.document)
   if (!hasDrawing) return { label: '无2D图纸', title: candidate?.reason || '尚未关联2D工程图', tone: 'danger' }
   if (candidate?.state === 'ApprovedCurrent') return { label: '2D已批准', title: '当前版本2D图纸已审批通过', tone: 'success' }
@@ -2942,13 +2973,13 @@ function drawingSlots(row: BomItem): BomDrawingSlot[] {
   const modelDocumentId = sourceDocument.kind === 'Drawing'
     ? props.documentRelations.find(relation => relation.drawingDocumentId === sourceDocument.id)?.modelDocumentId
     : sourceDocument.id
-  const drawingDocumentId = sourceDocument.kind === 'Drawing'
-    ? sourceDocument.id
-    : props.documentRelations.find(relation => relation.modelDocumentId === sourceDocument.id)?.drawingDocumentId
-  const drawing = props.documents.find(document => document.id === drawingDocumentId && document.kind === 'Drawing')
+  const drawingIds = new Set(sourceDocument.kind === 'Drawing' ? [sourceDocument.id]
+    : props.documentRelations.filter(r => r.modelDocumentId === sourceDocument.id).map(r => r.drawingDocumentId))
+  const drawings = props.documents.filter(d => d.kind === 'Drawing' && drawingIds.has(d.id))
   const model = props.documents.find(document => document.id === modelDocumentId && document.kind !== 'Drawing')
-  return slots.map(slot => {
-    const document = slot.kind === '2D' ? drawing : model
+  if (drawings.length > 1) slots.unshift(...drawings.slice(1).map(() => ({ kind: '2D' as const, title: '尚未发布' })))
+  return slots.map((slot, index) => {
+    const document = slot.kind === '2D' ? drawings[index] : model
     if (!document) return slot
     return documentIsReleased(document) || selectedVersion.value?.state === 'Released'
       ? { ...slot, document, released: true }
@@ -3155,6 +3186,7 @@ function discardStagedEdits() {
 }
 
 async function requestKind(nextKind: BomView) {
+  if (!canViewBom(nextKind)) return
   if (nextKind !== 'Source') displayMode.value = 'Summary'
   if (nextKind === kind.value) {
     if (nextKind === 'Source') emit('kindChange', nextKind)
@@ -3175,6 +3207,7 @@ async function requestKind(nextKind: BomView) {
     saveRequested = false
     refreshRows(false)
   }
+  if (!canViewBom(nextKind)) return
   kind.value = nextKind
   emit('kindChange', nextKind)
 }
@@ -3884,6 +3917,7 @@ async function applySelectedRelations() {
 }
 
 async function submitReleaseWithRelationReminder(releasePackageId: string) {
+  if (!canManageReleaseAction('submit')) return
   let result: MaterialRelationCompleteness | null = null
   if (props.projectId && props.token) {
     try {
@@ -3909,7 +3943,7 @@ async function submitReleaseWithRelationReminder(releasePackageId: string) {
     } catch { /* 关闭提示仍保持发布拦截。 */ }
     return
   }
-  emit('releaseSubmit', releasePackageId)
+  if (canManageReleaseAction('submit')) emit('releaseSubmit', releasePackageId)
 }
 
 function clearFilters() {
@@ -4299,6 +4333,13 @@ watch([() => props.projectId, () => props.projects.length], ([projectId, project
     relationDialogOpen.value = false
     selectedRelationMainId.value = ''
   }
+}, { immediate: true })
+watch([mechanicalVisible, electricalVisible], () => {
+  if (canViewBom(kind.value)) return
+  exportDialogOpen.value = false
+  recycleBinOpen.value = false
+  kind.value = electricalVisible.value ? 'Electrical' : mechanicalVisible.value ? 'Source' : 'Overview'
+  emit('kindChange', kind.value)
 }, { immediate: true })
 watch(() => props.requestedBomKind, targetKind => {
   if (!targetKind) return
@@ -5263,6 +5304,7 @@ async function submitBatchUpdate() {
       <div class="pdm-segmented" role="tablist">
         <button v-if="project && projects.length" type="button" role="tab" class="pdm-bom-overview-tab" :aria-selected="kind === 'Overview'" @click="requestKind('Overview')">多级总览</button>
         <button
+          v-if="mechanicalVisible"
           type="button"
           role="tab"
           class="pdm-source-data-tab"
@@ -5273,14 +5315,14 @@ async function submitBatchUpdate() {
           源数据<span v-if="sourceDataLoaded"> {{ sourceDataTotalCount }}</span>
           <i v-if="unresolvedCount" class="pdm-tab-update-dot" aria-hidden="true" />
         </button>
-        <button type="button" role="tab" :aria-selected="kind === 'Standard'" @click="requestKind('Standard')">标准件 {{ standardSummaryRows.length }}</button>
-        <button type="button" role="tab" :aria-selected="kind === 'NonStandard'" @click="requestKind('NonStandard')">非标件 {{ nonStandardSummaryRows.length }}</button>
-        <button type="button" role="tab" :aria-selected="kind === 'Electrical'" @click="requestKind('Electrical')">电气件 {{ electricalSummaryRows.length }}</button>
-        <button type="button" role="tab" class="pdm-wear-part-tab" :aria-selected="kind === 'WearPart'" @click="requestKind('WearPart')">易损件 {{ wearPartSummaryRows.length }}</button>
+        <button v-if="mechanicalVisible" type="button" role="tab" :aria-selected="kind === 'Standard'" @click="requestKind('Standard')">标准件 {{ standardSummaryRows.length }}</button>
+        <button v-if="mechanicalVisible" type="button" role="tab" :aria-selected="kind === 'NonStandard'" @click="requestKind('NonStandard')">非标件 {{ nonStandardSummaryRows.length }}</button>
+        <button v-if="electricalVisible" type="button" role="tab" :aria-selected="kind === 'Electrical'" @click="requestKind('Electrical')">电气件 {{ electricalSummaryRows.length }}</button>
+        <button v-if="mechanicalVisible || electricalVisible" type="button" role="tab" class="pdm-wear-part-tab" :aria-selected="kind === 'WearPart'" @click="requestKind('WearPart')">易损件 {{ wearPartSummaryRows.length }}</button>
         <span v-if="unresolvedCount" class="pdm-bom-unresolved-count">待处理 {{ unresolvedCount }}</span>
       </div>
       <div v-if="!isOverviewView && !isReleaseView" class="pdm-bom-display-control pdm-tabs" role="group" aria-label="BOM显示方式">
-        <small v-if="isSourceView">实例 {{ rawSourceRows.length }} · 汇总 {{ summaryRowCount }}</small><small v-else>物料种类 {{ summaryRowCount }}</small>
+        <small v-if="isSourceView && sourceDataLoaded">实例 {{ rawSourceRows.length }} · 汇总 {{ summaryRowCount }}</small><small v-else-if="!isSourceView">物料种类 {{ summaryRowCount }}</small>
       </div>
       <div v-if="isSourceView" class="pdm-bom-detail-actions">
         <div class="pdm-manager-actions">
@@ -5304,7 +5346,11 @@ async function submitBatchUpdate() {
         @retry-preview="releasePackageId => emit('releaseRetryPreview', releasePackageId)"
       />
     </section>
-    <template v-if="!isOverviewView && !isReleaseView">
+    <div v-if="isSourceView && sourceDataError" role="alert" class="pdm-reconciliation-error">
+      <div><strong>图档源数据暂不可用</strong><span>{{ sourceDataError }}</span></div>
+      <button type="button" class="pdm-secondary-action" @click="emit('kindChange', 'Source')">重新读取</button>
+    </div>
+    <template v-else-if="!isOverviewView && !isReleaseView">
     <section v-if="isWearPartView" class="pdm-bom-release-strip pdm-wear-part-summary" aria-label="易损件BOM统计说明">
       <div><small>统计物料</small><strong>{{ wearPartSummaryRows.length }} 种</strong></div>
       <div><small>结构实例</small><strong>{{ wearPartRows.length }} 条</strong></div>
@@ -5313,7 +5359,7 @@ async function submitBatchUpdate() {
       <div class="pdm-bom-release-strip-actions">
         <span class="pdm-wear-part-notice">自动汇总 · 不参与审批、版本、发布包及 U9C</span>
 
-      <button type="button" class="pdm-secondary-action" v-if="projectExport" @click="openExportDialog('WearPart')" title="导出XLSX">导出</button></div>
+      <button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="openExportDialog('WearPart')" title="导出XLSX">导出</button></div>
     </section>
     <section v-else-if="!isSourceView" class="pdm-bom-release-strip" aria-label="当前BOM审批发布">
       <div>
@@ -5390,7 +5436,7 @@ async function submitBatchUpdate() {
           <button type="button" class="pdm-secondary-action pdm-bom-no-publish-action" :disabled="pending || !(canSetNoPublish || canRestorePublish)" :title="mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示'" @click="setSelectedReleaseExclusion(!selectedPublishConfirmed)">{{ selectedPublishConfirmed ? '恢复发布' : '暂不发布' }}</button>
           <button v-if="canRestoreLegacyExclusion" type="button" class="pdm-secondary-action" :disabled="pending" @click="restoreLegacyExclusion">恢复旧的不发布设置</button>
           <button v-if="hasSelectedKitRows" type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="removeSelectedKitReferences">移除套件</button>
-          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="restoreSelectedFromSource" aria-label="恢复至源">恢复至源</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" @click="addSelectedSpareParts">加入备件</button><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button type="button" class="pdm-secondary-action" v-if="projectExport" @click="openExportDialog(kind as BomKind)" title="导出XLSX">导出</button>
+          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="restoreSelectedFromSource" aria-label="恢复至源">恢复至源</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" @click="addSelectedSpareParts">加入备件</button><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="openExportDialog(kind as BomKind)" title="导出XLSX">导出</button>
 <button v-if="canEditCurrentView && supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-inventory-action" :disabled="pending || !token || !projectId || !rows.length" title="扫描当前子项目完整BOM的库存相似型号，不受筛选和分页影响" @click="openInventoryRecommendations()">库存推荐</button>
 <button v-if="canEditCurrentView" type="button" class="pdm-secondary-action" :disabled="pending || u9BomReading || !selectedRows.length" @click="previewU9BomDifferences">{{ u9BomReading ? '读取U9…' : '按U9校正' }}</button></MoreActions></div>
         <button v-if="kind === 'NonStandard' && canManageEntryOptions" type="button" class="pdm-secondary-action" :disabled="pending" @click="openEntryOptions">属性候选项</button>
@@ -5645,7 +5691,7 @@ async function submitBatchUpdate() {
                 <span v-if="kind === 'NonStandard' && !shouldShowDrawingApprovalStatus && selectedVersionId === 'current'" class="pdm-bom-drawing-review-status" :class="`is-${currentDrawingStatus(row).tone}`" :title="currentDrawingStatus(row).title">{{ currentDrawingStatus(row).label }}</span>
                 <span v-if="shouldShowDrawingApprovalStatus" class="pdm-bom-drawing-review-status" :class="`is-${drawingApprovalStatus(row).tone}`" :title="drawingApprovalStatus(row).title">{{ drawingApprovalStatus(row).label }}</span>
                 <div v-else class="pdm-bom-drawing-links">
-                  <template v-for="slot in drawingSlots(row)" :key="slot.kind">
+                  <template v-for="slot in drawingSlots(row)" :key="slot.document?.id || slot.kind">
                     <button v-if="slot.document && slot.released && (slot.kind === '2D' || projectDownload)" type="button" class="pdm-bom-drawing-link" :aria-label="`${slot.kind === '2D' ? '预览' : '下载'}${slot.kind}图纸 ${slot.document.drawingNumber}`" :title="`${slot.kind === '2D' ? '预览' : '下载'}${slot.document.drawingNumber}的${slot.kind}发布图纸`" :disabled="downloadingDrawingIds.has(slot.document.id)" @click="downloadDrawing({ kind: slot.kind as '2D' | '3D', document: slot.document }, row)">{{ downloadingDrawingIds.has(slot.document.id) ? '…' : slot.kind }}</button>
                     <span v-else class="pdm-bom-drawing-link is-missing" :aria-label="`${slot.kind}图纸缺失`" :title="slot.title">{{ slot.kind }}</span>
                   </template>
@@ -5690,7 +5736,8 @@ async function submitBatchUpdate() {
           </template>
           </tr>
           </template>
-          <tr v-if="filteredRows.length === 0 && (!canShowQuickEntry || filtersActive)"><td :colspan="3 + visibleBomColumnCount()" class="pdm-empty-info">{{ rows.length ? '没有符合当前筛选条件的物料。' : isWearPartView ? '当前没有标记为易损件的物料。' : isSourceView ? '当前没有图档源数据。' : '当前BOM为空，系统自动按无此类物料处理；可新增物料或导入标准XLSX。' }}</td></tr>
+          <tr v-if="isSourceView && !sourceDataLoaded"><td :colspan="3 + visibleBomColumnCount()" class="pdm-empty-info" role="status">正在读取图档源数据…</td></tr>
+          <tr v-else-if="filteredRows.length === 0 && (!canShowQuickEntry || filtersActive)"><td :colspan="3 + visibleBomColumnCount()" class="pdm-empty-info">{{ rows.length ? '没有符合当前筛选条件的物料。' : isWearPartView ? '当前没有标记为易损件的物料。' : isSourceView ? '当前没有图档源数据。' : '当前BOM为空，系统自动按无此类物料处理；可新增物料或导入标准XLSX。' }}</td></tr>
         </tbody>
       </table>
     </div>

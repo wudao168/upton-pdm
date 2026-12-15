@@ -211,14 +211,20 @@ public sealed class MaterialService(
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.ProjectView, cancellationToken);
         var result = new List<MaterialCodeApplication>();
-        var projectAccess = new Dictionary<Guid, bool>();
-        var legacyRoles = (await repository.GetSystemSettingsAsync(cancellationToken)).MaterialCodeApproval.ApproverRoleCodes;
-        foreach (var application in await materials.ListMaterialCodeApplicationsAsync(projectId, status, cancellationToken))
+        var applications = await materials.ListMaterialCodeApplicationsAsync(projectId, status, cancellationToken);
+        if (applications.Count == 0) return result;
+        var ids = applications.Select(x => x.ProjectId).Distinct().ToArray();
+        var missing = ids.Where(id => !AuthorizationPolicy.TryGetRequestProjectGrant(id, actor, out _)).ToArray();
+        var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, missing,
+            missing.Length == 0 ? [] : await repository.FindProjectsAsync(missing, cancellationToken), actor, cancellationToken);
+        var checks = new ApprovalListChecks();
+        foreach (var application in applications)
         {
-            if (!projectAccess.TryGetValue(application.ProjectId, out var canRead))
-                projectAccess[application.ProjectId] = canRead = await repository.HasProjectContentReadAccessAsync(application.ProjectId, actor, role, cancellationToken);
-            if (!canRead) continue;
-            result.Add(await WithApprovalCapabilitiesAsync(application, actor, role, cancellationToken, legacyRoles, businessInbox));
+            cancellationToken.ThrowIfCancellationRequested();
+            var grant = AuthorizationPolicy.TryGetRequestProjectGrant(application.ProjectId, actor, out var current)
+                ? current : grants.GetValueOrDefault(application.ProjectId);
+            if (grant?.Allows(PermissionCodes.ProjectContentView) != true) continue;
+            result.Add(await WithApprovalCapabilitiesAsync(application, actor, role, cancellationToken, businessInbox, checks, grant));
         }
         return result;
     }
@@ -596,29 +602,57 @@ public sealed class MaterialService(
         _ => null
     };
 
-    private async Task<MaterialCodeApplication> WithApprovalCapabilitiesAsync(MaterialCodeApplication application, string actor, UserRole role, CancellationToken ct, IReadOnlyList<string>? legacyRoles = null, bool businessInbox = false)
+    // 仅供单次列表查询复用。实际办理仍按当前账号、项目和节点重新校验。
+    private sealed class ApprovalListChecks
     {
-        var requiresManualApproval = application.BomHeaderKind is null;
+        public bool? LegacyAssigned { get; set; }
+        public Dictionary<(Guid Project, string Roles), bool> Emergency { get; } = [];
+    }
+
+    private async Task<MaterialCodeApplication> WithApprovalCapabilitiesAsync(MaterialCodeApplication application, string actor,
+        UserRole role, CancellationToken ct, bool businessInbox = false, ApprovalListChecks? checks = null,
+        AuthorizationPolicy.ProjectGrantSnapshot? grant = null)
+    {
+        if (application.BomHeaderKind is not null || application.Status != MaterialCodeApplicationStatus.Pending)
+            return application with { CanDecide = false, CanEmergencyDecide = false };
         var node = application.ApprovalWorkflow?.Nodes.OrderBy(item => item.Order).FirstOrDefault(item => item.Decision is null);
-        legacyRoles ??= application.ApprovalWorkflow is null ? (await repository.GetSystemSettingsAsync(ct)).MaterialCodeApproval.ApproverRoleCodes : [];
-        var inboxRoles = businessInbox ? TenantContext.Current?.EffectiveRoleCodes
-            ?? (await repository.FindUserAsync(actor, ct))?.EffectiveRoleCodes ?? [role.ToString()] : [];
-        var legacyCanDecide = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialManage, ct) && legacyRoles.Intersect((await repository.FindUserAsync(actor, ct))?.EffectiveRoleCodes ?? [], StringComparer.OrdinalIgnoreCase).Any();
+        var assigned = node?.CanSign(actor) == true;
+        if (application.ApprovalWorkflow is null)
+        {
+            if (checks?.LegacyAssigned is bool existing) assigned = existing;
+            else
+            {
+                var legacyRoles = (await repository.GetSystemSettingsAsync(ct)).MaterialCodeApproval.ApproverRoleCodes;
+                assigned = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialManage, ct)
+                    && legacyRoles.Intersect((await repository.FindUserAsync(actor, ct))?.EffectiveRoleCodes ?? [], StringComparer.OrdinalIgnoreCase).Any();
+                if (checks is not null) checks.LegacyAssigned = assigned;
+            }
+        }
+        var emergency = false;
+        if (node is not null)
+        {
+            var roles = application.ApprovalWorkflow!.EmergencyRoleCodes;
+            var key = (application.ProjectId, System.Text.Json.JsonSerializer.Serialize(roles));
+            if (checks is null || !checks.Emergency.TryGetValue(key, out emergency))
+            {
+                emergency = await ApprovalEmergencyPolicy.CanAsync(repository, application.ProjectId, roles, actor, role, ct, businessInbox);
+                if (checks is not null) checks.Emergency[key] = emergency;
+            }
+        }
         return application with {
-            CanDecide = requiresManualApproval && application.Status == MaterialCodeApplicationStatus.Pending
-                && await AuthorizationPolicy.CanAsync(repository, application.ProjectId, actor, PermissionCodes.ApprovalDecide, ct)
-                && (application.ApprovalWorkflow is null
-                ? legacyCanDecide
-                : node?.CanSign(actor) == true),
-            CanEmergencyDecide = requiresManualApproval && application.Status == MaterialCodeApplicationStatus.Pending && node is not null
-                && await ApprovalEmergencyPolicy.CanAsync(repository, application.ProjectId, application.ApprovalWorkflow!.EmergencyRoleCodes, actor, role, ct, businessInbox)
+            CanDecide = assigned && (node is not null
+                ? grant is null ? await WorkflowApprovalPolicy.EligibleAsync(repository, application.ProjectId, actor, ct)
+                    : WorkflowApprovalPolicy.Eligible(grant.Resource.User, grant.Resource.Project)
+                : grant is null ? await WorkflowApprovalPolicy.CanAsync(repository, application.ProjectId, actor, PermissionCodes.MaterialCodeApprove, ct)
+                    : WorkflowApprovalPolicy.Allows(grant.Permissions, PermissionCodes.MaterialCodeApprove)),
+            CanEmergencyDecide = emergency
         };
     }
 
     public async Task<(MaterialCodeApplication Application, PdmMaterial? Material, MaterialSyncTask? Task)> DecideMaterialCodeApplicationAsync(Guid applicationId, long expectedRowVersion, bool approved, string? comment, string actor, UserRole role, CancellationToken cancellationToken, string? categoryCode = null, bool emergencySubstitute = false, string? emergencyReason = null, string? businessNote = null)
     {
         var application = await materials.FindMaterialCodeApplicationAsync(applicationId, cancellationToken) ?? throw new PdmNotFoundException("料号申请不存在。");
-        if (!await repository.HasProjectContentReadAccessAsync(application.ProjectId, actor, role, cancellationToken)) throw new UnauthorizedAccessException("当前用户没有该项目的读取权限。");
+        if ((emergencySubstitute || application.ApprovalWorkflow is null) && !await repository.HasProjectContentReadAccessAsync(application.ProjectId, actor, role, cancellationToken)) throw new UnauthorizedAccessException("当前用户没有该项目的读取权限。");
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(application.ProjectId, cancellationToken);
         application = await materials.FindMaterialCodeApplicationAsync(applicationId, cancellationToken) ?? throw new PdmNotFoundException("料号申请不存在。");
         if (application.BomHeaderKind is not null && application.BomItemId is null) throw new PdmRuleException("BOM表头料号由系统自动审批，不能人工批准或退回。");

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { u9UnitName } from '../u9Units'
+import { isFractionalCount, requiresWholeQuantity, u9UnitName } from '../u9Units'
 import { vQuantity } from '../quantityInput'
 import { computed, nextTick, ref, watch } from 'vue'
 import type { resolveProductionRevision } from '../api'
@@ -10,11 +10,11 @@ type Decision = Parameters<typeof resolveProductionRevision>[1]
 const emit = defineEmits<{ resolve: [input: Decision] }>()
 const heading = ref<HTMLElement>()
 const action = ref<Decision['action'] | ''>(''), reason = ref(''), quantity = ref(0), requestId = ref(productionRequestId())
-const remaining = computed(() => props.lot.quantity - ['Issue', 'Cancelled', 'Transferred']
+const remaining = computed(() => props.lot.quantity - ['Issue', 'Cancelled', 'TaskCancelled', 'Transferred']
   .reduce((sum, kind) => sum + movementTotal(props.state, props.lot.id, kind), 0))
 const valid = computed(() => props.canResolve && props.lot.frozen && !!props.lot.frozenByReleasePackageId
   && remaining.value > 0 && !!action.value && !!reason.value.trim()
-  && (action.value !== 'CancelRemaining' || quantity.value > 0 && quantity.value <= remaining.value))
+  && (action.value !== 'CancelRemaining' || quantity.value > 0 && quantity.value <= remaining.value && !isFractionalCount(quantity.value, props.unit)))
 watch(() => props.lot.id, () => { action.value = ''; reason.value = ''; quantity.value = 0; requestId.value = productionRequestId() })
 watch(action, value => { if (value === 'CancelRemaining') quantity.value = Math.max(0, remaining.value) })
 function submit() {
@@ -40,7 +40,8 @@ defineExpose({ focus: async () => { await nextTick(); heading.value?.focus(); he
         <p v-if="action === 'ContinueOld'">保留旧版批次和已有排程，继续按旧版办理；旧版图档已作废时不可使用。</p>
         <p v-else-if="action === 'TransferNew'">将全部待处置数量转入新版发布包，结束旧批次剩余生产并释放对应排程。须先由供应链接收新版发布包；转入后到“发布跟踪”打开新版包，重新分配批次。</p>
         <p v-else-if="action === 'CancelRemaining'">仅取消本次填写的数量。全部取消时释放旧批次排程；部分取消时，其余数量保留在旧批次继续办理。</p>
-        <label v-if="action === 'CancelRemaining'">本次取消数量<input v-quantity v-model.number="quantity" type="number" min="0.001" :max="remaining" step="any" required></label>
+        <label v-if="action === 'CancelRemaining'">本次取消数量<input v-quantity="requiresWholeQuantity(unit)" v-model.number="quantity" type="number" min="0.001" :max="remaining" step="any" required></label>
+        <p v-if="action === 'CancelRemaining' && isFractionalCount(quantity, unit)" role="alert">计件物料的取消数量必须填写整数。</p>
         <label>处置原因<input v-model="reason" placeholder="填写核对后的变更处置依据" required></label>
         <p>确认后记录操作人、时间、处置方式、数量及原因，请核对后提交。</p>
         <button type="submit" class="pdm-primary-action" :disabled="!valid">确认变更处置</button>

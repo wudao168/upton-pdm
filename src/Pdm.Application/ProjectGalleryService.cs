@@ -171,7 +171,7 @@ public sealed class ProjectGalleryService(IPdmRepository repository, IProjectFil
         var (root, folders, _, _) = await ReadFoldersAsync(projectId, actor, role, ct);
         var file = root is null || folders.Count == 0 ? null
             : await files.FindGalleryMediaAsync(root.RootProjectId, fileId, ct);
-        if (file?.CurrentVersion is not { } version || version.Id != versionId || !folders.ContainsKey(file.FolderId)
+        if (file?.CurrentVersion is not { DownloadOnly: false } version || version.Id != versionId || !folders.ContainsKey(file.FolderId)
             || ProjectGalleryMedia.ContentType(version.FileName) is not { } type)
             throw new PdmNotFoundException("当前图库中没有此文件版本，请刷新后重试。");
         return (version, type);

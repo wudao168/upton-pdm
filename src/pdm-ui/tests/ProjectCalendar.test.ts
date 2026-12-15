@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import * as api from '../src/api'
 import ProjectCalendar from '../src/components/ProjectCalendar.vue'
+import ProjectCalendarEventCard from '../src/components/ProjectCalendarEventCard.vue'
 import { loadGlobalStatusContent } from '../src/globalStatusContent'
 import type { GlobalStatusContentLibrary } from '../src/globalStatusContent'
 import { calendarEvents, monthDays, shiftMonth } from '../src/projectCalendar'
@@ -37,6 +38,23 @@ beforeEach(() => {
 })
 afterEach(() => vi.useRealTimers())
 describe('项目日历', () => {
+  it('完成任务按当前项目的进度单项授权，编辑安排和其他项目授权不能替代', async () => {
+    const projects = ['update', 'progress'].map(action => {
+      const source = item(action, [{ ...task(action, '2026-10-05', '2026-10-06'), isMilestone: true }])
+      source.project.permissionSchemaVersion = 2
+      source.project.effectiveProjectPermissions = ['project.view', 'project.tab.project-plan.view', 'project.plan.view', 'project.plan.edit', 'project.content.write', 'project.plan.' + action]
+      return source
+    })
+    vi.mocked(api.readProjectCalendar).mockResolvedValue(data(projects))
+    const wrapper = mount(ProjectCalendar, { props: { token: 't', companyId: 'c', currentUsername: 'pm', users: [] } })
+    try {
+      await flushPromises()
+      const cards = wrapper.findAllComponents(ProjectCalendarEventCard)
+      const canComplete = (id: string) => cards.find(card => card.props('event').projectId === id && card.props('event').taskId === id)?.props('canComplete')
+      expect(canComplete('update')).toBe(false)
+      expect(canComplete('progress')).toBe(true)
+    } finally { wrapper.unmount() }
+  })
   it('全屏压缩日期格保留全部事项入口，退出后恢复四条摘要', async () => {
     vi.mocked(api.readProjectCalendar).mockResolvedValue(data([item('a'), item('b'), item('c')]))
     const wrapper = mount(ProjectCalendar, { props: { token: 't', companyId: 'c', currentUsername: 'pm', users: [] } })

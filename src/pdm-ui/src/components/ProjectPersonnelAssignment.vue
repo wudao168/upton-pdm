@@ -6,11 +6,12 @@ import { clearGlobalStatus, ElMessage } from '../statusMessage'
 import { getProjectPositionMembers, updateProjectPositionMembers, PdmApiError } from '../api'
 import { useProjectStaffingDirectory } from '../composables/useProjectStaffingDirectory'
 import type { MainProjectStaffingInput, OrganizationDirectory, ProjectPhaseOwners, ProjectPositionDefinition, ProjectSummary } from '../types'
-import { canAssignProjectDesigners, canChangeProjectManager, canEditCustomProjectPositions, canManageMainProjectStaffing, canManageProjectPhaseOwners, companyStaffingUsers, divisionStaffingUsers } from '../projectStaffing'
+import { canAssignProjectDesigners, canChangeProjectManager, canEditCustomProjectPositions, canManageMainProjectStaffing, canManageProjectPhaseOwners, staffingChangeError, companyStaffingUsers, divisionStaffingUsers } from '../projectStaffing'
 
 const props = defineProps<{
   token?: string
   administrator?: boolean
+  projects?: ProjectSummary[]
   currentUsername: string; root: ProjectSummary; directory: OrganizationDirectory; canMaintainTeam: boolean
   commercialStaff: { salesPeople: string; presalesPeople: string }; canEditCommercial: boolean
   onSaveCommercial: (value: { salesPeople: string; presalesPeople: string }) => Promise<boolean | undefined>
@@ -20,12 +21,26 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ positionsUpdated: [project: ProjectSummary]; phaseOwnersUpdated: [project: ProjectSummary] }>()
 const open = ref(false)
-const target = ref<ProjectSummary | null>(null)
+const openedTarget = ref<ProjectSummary | null>(null)
+const currentProjects = computed(() => props.projects && new Map(props.projects.map(project => [project.id, project])))
+const currentProject = (project: ProjectSummary) => currentProjects.value ? currentProjects.value.get(project.id) : project
+const target = computed(() => openedTarget.value ? currentProject(openedTarget.value) : null)
 const position = ref<keyof ProjectPhaseOwners | null>(null)
 const batch = ref(false)
 const batchProjects = ref<ProjectSummary[]>([])
 const batchTotal = ref(0)
-const batchAllowsOwners = ref(false)
+function allowedForBatch(check: (project: ProjectSummary) => boolean) {
+  return batchProjects.value.every(item => {
+    const project = currentProject(item)
+    return !!project && check(project)
+  })
+}
+const batchAllowsOwners = computed(() => allowedForBatch(canManageProjectPhaseOwners))
+const batchAllowsDesigners = computed(() => allowedForBatch(canAssignProjectDesigners))
+const accessChanged = computed(() => batch.value
+  ? !(position.value ? batchAllowsOwners.value : batchAllowsDesigners.value)
+  : openedTarget.value ? !target.value || (position.value ? !canManageProjectPhaseOwners(target.value)
+    : !canAssignProjectDesigners(target.value) && !canEditCustomProjectPositions(target.value)) : !props.canMaintainTeam)
 const batchCompleted = computed(() => batchTotal.value - batchProjects.value.length)
 const saving = ref(false)
 const error = ref('')
@@ -43,6 +58,7 @@ const engineers = ref<string[]>([])
 const originalEngineers = ref('[]')
 const phases = reactive<Partial<Record<keyof ProjectPhaseOwners, string[]>>>({})
 const definitions = projectPhasePersonnelRoles
+const batchPhaseRoles = definitions.filter(item => ['ElectricalEngineer', 'ElectricalHardware', 'MechanicalAssembly', 'ElectricalAssembly'].includes(item.key))
 const allowMainStaffing = computed(() => canManageMainProjectStaffing(props.root))
 const allowRootDesigners = computed(() => canAssignProjectDesigners(props.root))
 const allowRootPhaseOwners = computed(() => canManageProjectPhaseOwners(props.root))
@@ -81,7 +97,7 @@ async function configure(project?: ProjectSummary, phase?: keyof ProjectPhaseOwn
   if (project && (phase ? !canManageProjectPhaseOwners(project) : !canAssignProjectDesigners(project) && !canEditCustomProjectPositions(project))) return
   clearGlobalStatus()
   batch.value = false
-  target.value = project ?? null
+  openedTarget.value = project ?? null
   position.value = phase ?? null
   error.value = ''
   staffing.primaryProjectManager = props.root.primaryProjectManager ?? ''
@@ -118,16 +134,18 @@ async function loadPositions(project: ProjectSummary, generation: number) {
   } catch (cause) { if (generation === positionGeneration) error.value = cause instanceof PdmApiError ? cause.message : '读取项目岗位失败，请关闭后重试。' }
   finally { if (generation === positionGeneration) positionsLoading.value = false }
 }
-async function configureMany(projects: ProjectSummary[], allowsOwners: boolean) {
-  if (saving.value || !projects.length || !projects.every(canAssignProjectDesigners)) return
+async function configureMany(projects: ProjectSummary[]) {
+  if (saving.value || !projects.length) return
+  const assignDesigners = projects.every(canAssignProjectDesigners)
+  const assignOwners = projects.every(canManageProjectPhaseOwners)
+  if (!assignDesigners && !assignOwners) return
   clearGlobalStatus()
   ++positionGeneration
   batch.value = true
   batchProjects.value = [...projects]
   batchTotal.value = projects.length
-  batchAllowsOwners.value = allowsOwners && projects.every(canManageProjectPhaseOwners)
-  target.value = projects[0]!
-  position.value = null
+  openedTarget.value = projects[0]!
+  position.value = assignDesigners ? null : batchPhaseRoles[0]!.key
   engineers.value = []
   for (const phase of definitions) phases[phase.key] = []
   customPositions.value = []
@@ -147,9 +165,14 @@ function changedRootPhaseOwners() {
   return changes.length ? { ...previous, ...Object.fromEntries(changes) } : undefined
 }
 async function save() {
-  if (!directoryReady.value || saving.value || positionsLoading.value || (!target.value && !props.canMaintainTeam)) return
+  if (!directoryReady.value || saving.value || positionsLoading.value || accessChanged.value) return
   if (batch.value && !(position.value ? phases[position.value]?.length : engineers.value.length)) { error.value = '请选择至少一名人员。'; return }
-  const staffingChanged = !target.value && allowMainStaffing.value && JSON.stringify(staffing) !== originalStaffing.value
+  const staffingChanged = !target.value && JSON.stringify(staffing) !== originalStaffing.value
+  const validateStaffing = () => {
+    error.value = staffingChangeError(props.currentUsername, props.root, staffing.primaryProjectManager)
+    return !error.value
+  }
+  if (staffingChanged && !validateStaffing()) return
   if (staffingChanged && !staffing.primaryProjectManager) { error.value = '请选择项目经理，主设计可稍后分配。'; return }
   const customPositionsChanged = !position.value && originalMembers.value !== '' && JSON.stringify(customMembers.value) !== originalMembers.value
   if (customPositionsChanged && !allowCustomPositions.value) { error.value = '当前账号无权修改此项目的自定义岗位人员，请重新核对权限。'; return }
@@ -158,7 +181,11 @@ async function save() {
   try {
     if (batch.value) {
       while (batchProjects.value.length) {
-        const project = batchProjects.value[0]!
+        const project = currentProject(batchProjects.value[0]!)
+        if (!project || (position.value ? !canManageProjectPhaseOwners(project) : !canAssignProjectDesigners(project))) {
+          error.value = '项目分配权限已变化，未继续提交剩余项目。请刷新后重新选择。'
+          return
+        }
         const saved = position.value
           ? await props.onUpdatePhaseOwners(project.id, { ...project.phaseOwners, [position.value]: (phases[position.value] ?? []).join('、') })
           : await props.onUpdateDesigners(project.id, [...engineers.value])
@@ -186,6 +213,7 @@ async function save() {
         if (!await props.onSaveCommercial(value)) { error.value = '销售经理、售前工程师保存失败，请检查客户信息提示。'; return }
       }
       if (staffingChanged) {
+        if (!validateStaffing()) return
         await props.onUpdateMainStaffing(props.root.id, { ...staffing, collaborativeProjectManagers: [...staffing.collaborativeProjectManagers], designLeads: [...staffing.designLeads] })
         originalStaffing.value = JSON.stringify(staffing)
       }
@@ -196,6 +224,10 @@ async function save() {
       }
       const owners = allowRootPhaseOwners.value ? changedRootPhaseOwners() : undefined
       if (owners) emit('phaseOwnersUpdated', await props.onUpdatePhaseOwners(props.root.id, owners))
+    }
+    if (customPositionsChanged && (accessChanged.value || !allowCustomPositions.value)) {
+      error.value = '自定义岗位权限已变化，请刷新后重新确认。'
+      return
     }
     if (customPositionsChanged && props.token)
       emit('positionsUpdated', await updateProjectPositionMembers(target.value?.id ?? props.root.id, customMembers.value, props.token))
@@ -212,8 +244,9 @@ defineExpose({ configure, configureMany })
 </script>
 
 <template>
-  <el-dialog v-model="open" :title="batch ? `批量分配人员 · ${batchTotal} 个项目` : target ? `分配${position ? definitions.find(item => item.key === position)?.label : '设计人员'} · ${target.code}` : '分配项目团队'" width="560px" append-to-body :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
-    <p v-if="directoryLoading" role="status">正在刷新人员名单…</p>
+  <el-dialog v-model="open" :title="batch ? `批量分配人员 · ${batchTotal} 个项目` : target ? `分配${position ? definitions.find(item => item.key === position)?.label : canAssignProjectDesigners(target) ? '设计人员' : '自定义岗位'} · ${target.code}` : '分配项目团队'" width="560px" append-to-body :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
+    <p v-if="accessChanged" role="alert">项目人员分配权限已变化，请关闭并刷新。</p>
+    <p v-else-if="directoryLoading" role="status">正在刷新人员名单…</p>
     <div v-else-if="directoryError">
       <p role="alert">{{ directoryError }}</p>
       <el-button @click="refreshCandidates">重试</el-button>
@@ -221,7 +254,7 @@ defineExpose({ configure, configureMany })
     <div v-else-if="directoryReady" class="personnel-assignment">
       <template v-if="batch">
         <div class="personnel-assignment__batch-summary"><p>将统一设置所选项目的该岗位人员，其他岗位保持不变。</p><p>待分配项目：{{ batchProjects.map(item => item.code).join('、') || '全部已完成' }}</p><p v-if="saving || batchCompleted" role="status">已保存 {{ batchCompleted }} / {{ batchTotal }} 个项目</p></div>
-        <label>分配岗位<el-select :model-value="position || 'designers'" aria-label="批量分配岗位" :disabled="saving || batchCompleted > 0" @update:model-value="position = $event === 'designers' ? null : $event; error = ''"><el-option label="设计人员" value="designers" /><template v-if="batchAllowsOwners"><el-option v-for="phase in definitions.filter(item => ['ElectricalEngineer', 'ElectricalHardware', 'MechanicalAssembly', 'ElectricalAssembly'].includes(item.key))" :key="phase.key" :label="phase.label" :value="phase.key" /></template></el-select></label>
+        <label>分配岗位<el-select :model-value="position || 'designers'" aria-label="批量分配岗位" :disabled="saving || batchCompleted > 0" @update:model-value="position = $event === 'designers' ? null : $event; error = ''"><el-option v-if="batchAllowsDesigners" label="设计人员" value="designers" /><template v-if="batchAllowsOwners"><el-option v-for="phase in batchPhaseRoles" :key="phase.key" :label="phase.label" :value="phase.key" /></template></el-select></label>
       </template>
       <label v-if="position">{{ definitions.find(item => item.key === position)?.label }}<UserSelect v-model="phases[position]" :aria-label="definitions.find(item => item.key === position)?.label" multiple filterable clearable :disabled="saving || (batch && batchCompleted > 0)"><el-option v-for="user in positionCandidates" :key="user.username" :label="user.displayName" :value="user.username" :disabled="!user.isActive" /></UserSelect></label>
       <template v-else-if="!target">
@@ -244,7 +277,7 @@ defineExpose({ configure, configureMany })
       </template>
       <p v-if="error" role="alert">{{ error }}</p>
     </div>
-    <template #footer><el-button aria-label="取消人员分配" :disabled="saving" @click="open = false">取消</el-button><el-button aria-label="保存人员分配" type="primary" :loading="saving" :disabled="!directoryReady || positionsLoading" @click="save">{{ batch && batchCompleted ? '重试未完成项目' : '保存' }}</el-button></template>
+    <template #footer><el-button aria-label="取消人员分配" :disabled="saving" @click="open = false">取消</el-button><el-button aria-label="保存人员分配" type="primary" :loading="saving" :disabled="!directoryReady || positionsLoading || accessChanged" @click="save">{{ batch && batchCompleted ? '重试未完成项目' : '保存' }}</el-button></template>
   </el-dialog>
 </template>
 

@@ -5,6 +5,36 @@ import { displayPermissionGroups, sortPermissionRows } from '../src/authorizatio
 const permission = (code: string, module: string, action = 'edit') => ({ code, module, action })
 
 describe('permission groups in role management', () => {
+  it('过程检验权限归入项目中心的质量页，其他质量闭环权限保持原位', () => {
+    const rows = ['project.quality.inspection.templates', 'project.quality.assembly.self', 'project.quality.inspection.report']
+      .map(code => permission(code, '质量资料'))
+    const sorted = sortPermissionRows(rows, permissionNavigationLocation)
+    expect(displayPermissionGroups(sorted, '').map(g => g.label)).toEqual(['项目中心 → 质量 · 过程检验'])
+    expect(displayPermissionGroups(sorted, 'project-center/质量').map(g => g.label)).toEqual(['过程检验'])
+    expect(permissionNavigationLocation(permission('project.quality.view', '质量资料')).path).toBe('项目中心 → 质量闭环')
+  })
+
+  it('两项报表权限归入统计下的独立项目报表入口', () => {
+    for (const code of ['reporting.project.view', 'reporting.company.view']) {
+      expect(permissionNavigationLocation({ code, module: '项目报表' })).toMatchObject({
+        entryKey: 'project-reports', groupLabel: '统计', path: '项目报表',
+      })
+    }
+  })
+
+  it('全部模块为单层导航的入口权限保留标题，并区分具体业务组', () => {
+    const rows = [
+      permission('purchase-analysis.view', '采购分析', 'view'),
+      permission('purchase-analysis.cost.view', '采购分析', 'view'),
+      permission('purchase-analysis.synchronize', '采购分析'),
+      permission('work-hours.view', '工时管理', 'view'),
+    ]
+    const sorted = sortPermissionRows(rows, permissionNavigationLocation)
+    const groups = displayPermissionGroups(sorted, '')
+    expect(groups.map(group => group.label)).toEqual(['工时管理', '采购分析', '采购分析 · 采购报表', '采购分析 · 采购数据采集'])
+    const withinPurchase = displayPermissionGroups(sorted.filter(row => row.location.entryKey === 'purchase-analysis'), 'purchase-analysis')
+    expect(withinPurchase.map(group => group.label)).toEqual(['', '采购报表', '采购数据采集'])
+  })
   it('places the tab permission first and keeps the four budget functions separate', () => {
     const rows = [
       permission('project.expense.approve', '费用申请'),
@@ -58,7 +88,7 @@ describe('permission groups in role management', () => {
       'production.tracking.view', 'production.status.view', 'production.assign', 'production.self.view', 'production.schedule',
     ])
     expect(groups.map(group => group.label)).toEqual([
-      '', '制造中心 → 发布跟踪 · 生产状态与流程', '制造中心 → 发布跟踪 · 自制与外协分配', '', '制造中心 → 自制追溯 · 自制排产',
+      '制造中心 → 发布跟踪', '制造中心 → 发布跟踪 · 生产状态与流程', '制造中心 → 发布跟踪 · 自制与外协分配', '制造中心 → 自制追溯', '制造中心 → 自制追溯 · 自制排产',
     ])
   })
 })

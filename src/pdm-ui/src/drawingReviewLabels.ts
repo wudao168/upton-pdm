@@ -100,3 +100,9 @@ export function drawingReviewAssignedReviewerLabel(
   if (!usernames.length) return '审核权限人员均可处理'
   return usernames.map((username, index) => names[index] || displayUserName(username)).join('、')
 }
+
+export function drawingsForMaterial(candidates: DrawingReviewCandidate[], ids: string[], modelId?: string | null) {
+  const matches = candidates.filter(c => (c.bomItemId && ids.includes(c.bomItemId))
+    || (modelId && c.modelDocumentId === modelId))
+  return [...new Map(matches.map(c => [c.drawingDocumentId || c.candidateId, c])).values()]
+}

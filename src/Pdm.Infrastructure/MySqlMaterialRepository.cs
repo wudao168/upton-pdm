@@ -238,23 +238,29 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
 
     public async Task<IReadOnlyDictionary<Guid, string>> FindMaterialCodesBySourceBomItemsAsync(IReadOnlyList<Guid> bomItemIds, CancellationToken cancellationToken)
     {
-        var result = new Dictionary<Guid, string>();
-        if (bomItemIds.Count == 0) return result;
+        if (bomItemIds.Count == 0) return new Dictionary<Guid, string>();
         await using var connection = await OpenAsync(cancellationToken);
+        return await ReadBomCodesAsync(connection, null, bomItemIds, cancellationToken);
+    }
+
+    internal static async Task<IReadOnlyDictionary<Guid, string>> ReadBomCodesAsync(System.Data.Common.DbConnection connection,
+        System.Data.Common.DbTransaction? transaction, IReadOnlyList<Guid> bomItemIds, CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<Guid, string>();
         foreach (var ids in bomItemIds.Distinct().Chunk(1000))
         {
             var linked = await connection.QueryAsync<BomMaterialCodeRow>(new CommandDefinition("""
                 SELECT link.bom_item_id AS BomItemId, COALESCE(material.u9_item_code, material.material_code) AS Code
                 FROM bom_material_link link JOIN material_master material ON material.id=link.material_id
                 WHERE link.bom_item_id IN @Ids
-                """, new { Ids = ids }, cancellationToken: cancellationToken));
+                """, new { Ids = ids }, transaction, cancellationToken: cancellationToken));
             foreach (var row in linked) result[row.BomItemId] = row.Code;
             var missing = ids.Where(id => !result.ContainsKey(id)).ToArray();
             if (missing.Length == 0) continue;
             var legacy = await connection.QueryAsync<BomMaterialCodeRow>(new CommandDefinition("""
                 SELECT source_bom_item_id AS BomItemId, COALESCE(u9_item_code, material_code) AS Code
                 FROM material_master WHERE source_bom_item_id IN @Ids ORDER BY created_at,id
-                """, new { Ids = missing }, cancellationToken: cancellationToken));
+                """, new { Ids = missing }, transaction, cancellationToken: cancellationToken));
             foreach (var row in legacy) result.TryAdd(row.BomItemId, row.Code);
         }
         return result;

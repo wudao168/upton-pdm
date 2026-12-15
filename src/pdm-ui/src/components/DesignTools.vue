@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type ComponentPublicInstance } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch, type ComponentPublicInstance } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { requestJson } from '../api'
 import { createClientUuid } from '../clientId'
@@ -10,6 +10,7 @@ import { userErrorMessage } from '../userErrorMessage'
 import GageStudy from './GageStudy.vue'
 import CycleTimeCalculator from './CycleTimeCalculator.vue'
 import CycleTimeSchemeHistory from './CycleTimeSchemeHistory.vue'
+const GrrStudy = defineAsyncComponent(() => import('./GrrStudy.vue'))
 
 const props = defineProps<{
   token: string
@@ -359,7 +360,7 @@ onBeforeUnmount(() => {
 
 <template>
   <el-tabs v-model="selectedTab" class="design-tools" aria-label="设计工具">
-    <el-tab-pane label="节拍计算" name="cycle-time">
+    <el-tab-pane label="节拍分析" name="cycle-time">
       <div v-if="permitted" :key="scope" class="design-tools__workspace">
         <el-tabs
           v-model="activePane"
@@ -421,8 +422,16 @@ onBeforeUnmount(() => {
     <el-tab-pane label="Cg/Cgk 分析" name="gage" lazy>
       <GageStudy :scope="scope" :key="scope" :token="token" :author="author" :active="active && selectedTab === 'gage'" :projects="projects" :company-name="companyName"/>
     </el-tab-pane>
+    <el-tab-pane label="Cm/Cmk 分析" name="machine" lazy>
+      <GageStudy machine :scope="scope" :key="scope" :token="token" :author="author" :active="active && selectedTab === 'machine'" :projects="projects" :company-name="companyName"/>
+    </el-tab-pane>
+    <el-tab-pane label="GR&amp;R分析" name="grr" lazy>
+      <GrrStudy :key="scope" :token="token" :author="author" :active="active && selectedTab === 'grr'" :projects="projects" :company-name="companyName"/>
+    </el-tab-pane>
   </el-tabs>
 </template>
+
+<style src="../designTools/designToolsScreen.css"></style>
 
 <style scoped>
 .design-tools { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }

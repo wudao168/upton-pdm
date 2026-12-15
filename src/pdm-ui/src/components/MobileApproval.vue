@@ -9,7 +9,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 
 import { decideApproval, decideValidationPlanApproval, listReleasePackages, readDocumentPreviewFile, readProjectValidationPlan, downloadValidationPlanAttachment } from '../api'
 import type { MyApprovalTask, ProjectValidationPlan, ReleasePackageSummary } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
-import { useProjectCenterAccess } from '../projectCenterAccess'
+import { canApproveReleaseNode, useProjectCenterAccess } from '../projectCenterAccess'
 const PdfDrawingViewer = defineAsyncComponent(() => import('./PdfDrawingViewer.vue'))
 const props = defineProps<{ task: MyApprovalTask; token: string; username: string; permissions: string[] }>()
 const emit = defineEmits<{ done: []; back: [] }>()
@@ -18,7 +18,9 @@ const history = ref<ReleasePackageSummary[]>([])
 const error = ref(''), comment = ref(''), preview = ref(''), previewName = ref('')
 const scope = props.task.qualityAcceptance ? '/quality' : ''
 const { write: projectWritable } = useProjectCenterAccess()
-const active = computed(() => projectWritable.value && (props.permissions.includes('approval.decide') || props.task.kind === 'validationPlan' && props.permissions.includes('validation-plan.edit')) && (props.task.kind === 'validationPlan'
+const active = computed(() => projectWritable.value && (props.task.kind === 'validationPlan'
+  ? props.permissions.includes('approval.decide') || props.permissions.includes('validation-plan.edit')
+  : props.task.canDecide ?? canApproveReleaseNode(props.permissions)) && (props.task.kind === 'validationPlan'
   ? plan.value?.id === props.task.validationPlanId && plan.value?.approvalTasks.some(task => task.id === props.task.id && canSignNode(task, props.username) && task.decision == null)
   : release.value?.steps.some(step => step.id === props.task.id && step.status === 'current' && canSignNode(step, props.username))))
 const note = ref<string>()

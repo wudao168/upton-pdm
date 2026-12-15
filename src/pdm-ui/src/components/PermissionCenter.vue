@@ -5,17 +5,19 @@ import { computed, ref, watch } from 'vue'
 import { ChevronRight } from '@lucide/vue'
 import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '../statusMessage'
+import { PdmApiError } from '../api'
 import { diagnosticRequestId } from '../clientDiagnostics'
-import { getAuthorization, saveAuthorization, previewAuthorization, type AuthorizationAssignment, type AuthorizationDirectory, type AuthorizationSettings, type AuthorizationDecision, type AuthorizationGrant, type AuthorizationRoleCategory } from '../authorization'
+import { getAuthorization, saveAuthorization, previewAuthorization, previewAuthorizationScope, type AuthorizationScopePreview, type AuthorizationAssignment, type AuthorizationDirectory, type AuthorizationSettings, type AuthorizationDecision, type AuthorizationGrant, type AuthorizationRoleCategory } from '../authorization'
 import { compareRoleNames } from '../roleOrder'
 import {
-  applyProjectRelationMode, authorizationProjectRelationModes, authorizationRelationGroups, authorizationRelationLabel,
-  authorizationRoleProjectScopes, createRelationDraft, isApplicationBudgetPermission, isNamedCompanyScope, isRoleProjectScope, presentedRoleScopes,
-  relationOptionSelection, resolveRoleScopeSelection, scopesForRelationOptions, type ProjectRelationMode,
+  applyProjectRelationMode, assignedProjectScope, authorizationProjectRelationModes, authorizationRelationGroups, authorizationRelationLabel,
+  createRelationDraft, historicalScopeDescription, isApplicationBudgetPermission, isNamedCompanyScope, isRoleProjectScope, projectRelationDisplayScopes,
+  recommendsProjectStaffingRestriction, relationOptionSelection, scopesForRelationOptions, type ProjectRelationMode,
 } from '../authorizationRelations'
-import { authorizationNavigationGroups, permissionNavigationLocation, workbenchViewPermissionDescription } from '../authorizationNavigation'
+import { authorizationNavigationGroups, permissionNavigationLocation } from '../authorizationNavigation'
 import { displayPermissionGroups, sortPermissionRows } from '../authorizationPermissionGroups'
-import { presentBudgetPermission } from '../authorizationBudgetPresentation'
+import { displayPrerequisites, presentAuthorizationPermission } from '../authorizationPermissionPresentation'
+import { isNameplateFieldPermission } from '../authorizationNameplatePresentation'
 import AuthorizationRelationChoices from './AuthorizationRelationChoices.vue'
 import type { PermissionDefinition, RolePermissionSettings } from '../types'
 
@@ -36,6 +38,7 @@ const resultFilters = [
   { key: 'denied', label: '未授权' },
 ] as const
 const projectDownloadPermission = 'project.content.download'
+const assignProjectDesigners = 'project.designer.assign'
 const data = ref<AuthorizationDirectory>()
 const draft = ref<AuthorizationSettings>()
 const loading = ref(false)
@@ -65,6 +68,10 @@ const decisions = ref<AuthorizationDecision[]>([])
 const checking = ref(false)
 const checkError = ref('')
 const relationEdit = ref<{ code: string } & ReturnType<typeof createRelationDraft>>()
+const scopePreview = ref<AuthorizationScopePreview>()
+const scopeLoading = ref(false)
+const scopeError = ref('')
+const readOnlyPreview = ref<ReturnType<typeof buildReadOnlyPreview>>()
 const copyPermissionsOpen = ref(false)
 const copySourceKey = ref('')
 let generation = 0
@@ -131,15 +138,14 @@ const filteredProjects = computed(() => data.value?.projects.filter(p => matches
 const projectById = computed(() => new Map(data.value?.projects.map(project => [project.id, project])))
 const currentProject = computed(() => projectById.value.get(projectId.value))
 const projectContext = computed(() => currentProject.value ? `${currentProject.value.code} · ${currentProject.value.name}` : '公司级操作')
-const permissionDefinitions = computed(() => (data.value?.permissions ?? []).filter(definition => !template.value?.automaticRelationship || isApplicationBudgetPermission(definition.code)).map(definition => {
-  const description = workbenchViewPermissionDescription(definition.code)
-  return description ? { ...definition, description, catalogName: definition.name } : presentBudgetPermission(definition)
-}))
+const permissionDefinitions = computed(() => (data.value?.permissions ?? [])
+  .filter(definition => !template.value?.automaticRelationship || isApplicationBudgetPermission(definition.code))
+  .map(presentAuthorizationPermission))
 const permissionRows = computed(() => sortPermissionRows(permissionDefinitions.value, permissionNavigationLocation))
 const matchingPermissions = computed(() => {
   const terms = permissionSearch.value.split(/[\s/／→>＞]+/).filter(Boolean)
   return permissionRows.value.filter(p => terms.every(term =>
-    matches(term, p.name, p.catalogName, p.catalogName ? p.description ?? undefined : undefined,
+    matches(term, p.name, p.catalogName, p.description ?? undefined,
       p.module, p.code, p.location.groupLabel, p.location.path, p.businessGroup.label)))
 })
 function inCategory(location: ReturnType<typeof permissionNavigationLocation>, key: string) {
@@ -212,37 +218,62 @@ const canAddAssignment = computed(() => Boolean(editable.value && selectedUser.v
 const showInherited = computed(() => assignmentSource.value !== 'direct')
 const showDirect = computed(() => assignmentSource.value !== 'inherited')
 const permissionByCode = computed(() => new Map(permissionDefinitions.value.map(p => [p.code, p])))
+const missingPrerequisites = computed(() => new Map(permissionDefinitions.value
+  .filter(permission => grant(permission.code)?.scopes.some(isEditableScope))
+  .map(permission => [permission.code, displayPrerequisites(permission).filter(code =>
+    permissionByCode.value.has(code) && !grant(code)?.scopes.some(isEditableScope))])))
 const relationPermission = computed(() => relationEdit.value ? permissionByCode.value.get(relationEdit.value.code) : undefined)
 const savedRelationScopes = computed(() => relationEdit.value ? grant(relationEdit.value.code)?.scopes ?? [] : [])
-const supportsRoleProjectScopes = computed(() => Boolean(data.value?.roleProjectPositions))
-const rolePositionKeys = computed(() => {
-  const role = template.value
-  return role?.projectPositionKeys ?? (role && data.value?.suggestedRoleProjectPositions?.[role.key]) ?? []
-})
-const rolePositionOptions = computed(() => {
-  const options = data.value?.roleProjectPositions ?? []
-  return [...options, ...rolePositionKeys.value.filter(key => !options.some(option => option.key === key))
-    .map(key => ({ key, name: '已停用项目分工', isActive: false }))]
-})
-const rolePositionChoices = computed(() => rolePositionOptions.value.map(position => ({
-  key: position.key,
-  label: position.name,
-  description: position.isActive ? '' : '该项目分工已停用。',
-  disabled: !position.isActive && !rolePositionKeys.value.includes(position.key),
-})))
-const activeRolePositions = computed(() => rolePositionOptions.value.filter(option => option.isActive && rolePositionKeys.value.includes(option.key)))
-const rolePositionNames = computed(() => activeRolePositions.value.map(option => option.name).join('、'))
 const chooseProjectRelationMode = computed(() => relationPermission.value?.scope === 'project'
-  && Boolean(scopes.value.company) && !savedRelationScopes.value.some(isNamedCompanyScope))
-const roleScopeEditor = computed(() => supportsRoleProjectScopes.value && chooseProjectRelationMode.value)
-const showRoleScopeOptions = computed(() => roleScopeEditor.value && relationEdit.value?.mode === 'restricted')
-const relationReady = computed(() => !chooseProjectRelationMode.value || Boolean(relationEdit.value?.scopes.length))
-const relationGroups = computed(() => relationPermission.value && (!chooseProjectRelationMode.value || relationEdit.value?.mode === 'restricted')
-  ? authorizationRelationGroups(relationPermission.value, scopes.value, draft.value?.positions ?? [], savedRelationScopes.value,
-    data.value?.editableCompanyScope, roleScopeEditor.value ? rolePositionKeys.value : undefined)
-  : [])
+  && !savedRelationScopes.value.some(isNamedCompanyScope))
+const relationReady = computed(() => !chooseProjectRelationMode.value ||
+  Boolean(relationEdit.value?.scopes.length && !scopeLoading.value && !scopeError.value))
+const relationGroups = computed(() => {
+  if (!relationPermission.value || chooseProjectRelationMode.value) return []
+  return authorizationRelationGroups(relationPermission.value, scopes.value, draft.value?.positions ?? [], savedRelationScopes.value,
+    data.value?.editableCompanyScope)
+})
 const savedGrants = computed(() => data.value?.settings.templates.find(role => role.key === selected.value)?.grants ?? [])
 const savedByPermission = computed(() => new Map(savedGrants.value.map(grant => [grant.permission, grant.scopes])))
+const historicalScopes = computed(() => {
+  const positions = template.value?.projectPositionKeys?.map(key =>
+    data.value?.roleProjectPositions?.find(position => position.key === key)?.name ?? '已停用分工') ?? []
+  const descriptions = new Map<string, string>()
+  for (const current of template.value?.grants ?? []) {
+    if (current.permission === assignProjectDesigners || permissionByCode.value.get(current.permission)?.scope !== 'project') continue
+    const text = historicalScopeDescription(current.scopes, positions, scopes.value)
+    if (text) descriptions.set(current.permission, text)
+  }
+  return descriptions
+})
+const scopeChange = computed(() => {
+  const edit = relationEdit.value
+  const settings = data.value?.settings
+  if (!edit || !settings || !chooseProjectRelationMode.value || !editable.value) return
+  const previous = savedByPermission.value.get(edit.code)
+  if (!previous?.length || previous.join() === edit.scopes.join()) return
+  return { templateKey: selected.value, permission: edit.code, scopes: [...edit.scopes], revision: settings.revision }
+})
+watch(scopeChange, async (change, _, invalidate) => {
+  scopePreview.value = undefined
+  scopeError.value = ''
+  scopeLoading.value = Boolean(change)
+  if (!change) return
+  const controller = new AbortController()
+  const { signal } = controller
+  invalidate(() => controller.abort())
+  try {
+    const result = await previewAuthorizationScope(change, props.token, signal)
+    if (!signal.aborted) scopePreview.value = result
+  } catch (failure) {
+    if (signal.aborted) return
+    scopeError.value = failure instanceof PdmApiError && failure.status === 409
+      ? '授权版本已变化，请取消本次选择，刷新权限中心后重新核对。'
+      : '项目范围预览失败，请检查网络连接和权限后重试。'
+  } finally {
+    if (!signal.aborted) scopeLoading.value = false
+  }
+})
 const projectOnlyRole = computed(() => Boolean(template.value?.projectAssignable || draft.value?.assignments.some(
   assignment => assignment.templateKey === selected.value && assignment.scope !== 'company',
 )))
@@ -303,15 +334,12 @@ const budgetGuide = computed(() => {
 })
 const selectedRelationOptions = computed(() => {
   const chosen = relationEdit.value?.scopes ?? []
-  return relationOptionSelection(roleScopeEditor.value ? presentedRoleScopes(chosen, rolePositionKeys.value) : chosen)
+  return relationOptionSelection(chosen)
 })
-const roleScopeOptions = computed(() => authorizationRoleProjectScopes.map(scope => ({
-  ...scope, disabled: activeRolePositions.value.length === 0 && !selectedRelationOptions.value.includes(scope.key),
-})))
 const previewRows = computed(() => decisions.value
   .filter(d => resultFilter.value === 'all' || d.allowed === (resultFilter.value === 'allowed'))
   .map(d => ({ ...d, definition: permissionByCode.value.get(d.permission) }))
-  .filter(d => matches(resultSearch.value, d.definition?.name, d.definition?.catalogName, d.definition?.module, d.permission)))
+  .filter(d => matches(resultSearch.value, d.definition?.name, d.definition?.catalogName, d.definition?.description ?? undefined, d.definition?.module, d.permission)))
 const canCheck = computed(() => Boolean(selectedUser.value && data.value && !loading.value && !saving.value && !changed.value))
 
 function selectCategory(entry: string, section = entry) {
@@ -329,6 +357,7 @@ function openProjectDownloadPermission() {
 }
 
 function reset() {
+  readOnlyPreview.value = undefined
   relationEdit.value = undefined
   categoryEditor.value = undefined
   copyPermissionsOpen.value = false
@@ -339,6 +368,7 @@ function reset() {
 }
 async function load() {
   const run = ++generation
+  readOnlyPreview.value = undefined
   relationEdit.value = undefined
   categoryEditor.value = undefined
   copyPermissionsOpen.value = false
@@ -365,22 +395,16 @@ function openRelations(code: string) {
   if (current) relationEdit.value = { code, ...createRelationDraft(current.scopes) }
 }
 function editProjectRelationMode(mode: ProjectRelationMode) {
-  if (editable.value && relationEdit.value) applyProjectRelationMode(relationEdit.value, mode)
-}
-function setRoleProjectPositions(keys: string[]) {
-  if (editable.value && template.value) template.value.projectPositionKeys = keys
+  const edit = relationEdit.value
+  if (!editable.value || !edit) return
+  if (!scopeError.value && edit.mode === mode && edit.scopes.length === 1
+    && edit.scopes[0] === (mode === 'restricted' ? assignedProjectScope : 'company')) return
+  applyProjectRelationMode(edit, mode)
 }
 function setRelationScopes(options: string[]) {
   const edit = relationEdit.value
   if (!edit) return
-  const selected = scopesForRelationOptions(options)
-  const next = roleScopeEditor.value ? resolveRoleScopeSelection(selected, edit.scopes, rolePositionKeys.value) : selected
-  const added = next.find(key => !edit.scopes.includes(key))
-  edit.scopes = added ? next.filter(key => isNamedCompanyScope(key) === isNamedCompanyScope(added)) : next
-}
-function updateRelations(next: string[]) {
-  const edit = relationEdit.value
-  if (!edit) return
+  const next = scopesForRelationOptions(options)
   const added = next.find(key => !edit.scopes.includes(key))
   edit.scopes = added ? next.filter(key => isNamedCompanyScope(key) === isNamedCompanyScope(added)) : next
 }
@@ -394,63 +418,72 @@ function finishRelations() {
         ...current.scopes.filter(key => edit.scopes.includes(key)),
         ...edit.scopes.filter(key => !current.scopes.includes(key)),
       ]
-      if (current.scopes.some(isRoleProjectScope) && template.value?.projectPositionKeys == null)
-        setRoleProjectPositions([...rolePositionKeys.value])
-    }
+    } else enablePermissions([edit.code], canGrantInRole, { permission: edit.code, scopes: edit.scopes })
   }
   relationEdit.value = undefined
 }
-function defaultPermissionScope(code: string) {
+function defaultPermissionScopes(code: string): string[] {
   const relationship = template.value?.automaticRelationship
-  if (relationship) return isApplicationBudgetPermission(code) ? relationship : undefined
+  if (relationship) return isApplicationBudgetPermission(code) ? [relationship] : []
   const saved = savedByPermission.value.get(code) ?? []
-  if (!saved.some(isNamedCompanyScope)) return 'company'
-  return saved.find(scope => isNamedCompanyScope(scope) && isEditableScope(scope))
+  if (saved.some(isNamedCompanyScope)) return saved.filter(scope => isNamedCompanyScope(scope) && isEditableScope(scope))
+  const permission = permissionByCode.value.get(code)
+  if (permission && recommendsProjectStaffingRestriction(permission)) return saved.length ? saved : [assignedProjectScope]
+  return ['company']
 }
 
-function enablePermissions(codes: string[], include: (permission: PermissionDefinition) => boolean = () => true) {
-  const target = template.value
+function enablePermissions(codes: string[], include: (permission: PermissionDefinition) => boolean = () => true,
+  explicit?: AuthorizationGrant, target = template.value) {
   if (!target) return 0
+  const currentGrants = new Map(target.grants.map(item => [item.permission, item]))
   const seen = new Set<string>()
   const additions: AuthorizationGrant[] = []
   let activated = 0
-  const add = (code: string) => {
+  const add = (code: string, projectScopes?: string[]) => {
     const permission = permissionByCode.value.get(code)
     if (!permission || !include(permission) || seen.has(code)) return
     seen.add(code)
-    const scope = defaultPermissionScope(code)
-    if (!scope) return
-    const current = grant(code)
-    if (!current) additions.push({ permission: code, scopes: [scope] })
-    else if (!current.scopes.some(isEditableScope)) {
-      current.scopes = [...current.scopes, scope]
-      activated++
+    const current = currentGrants.get(code)
+    let grantedScopes = current?.scopes.filter(isEditableScope) ?? []
+    if (!current?.scopes.some(isEditableScope)) {
+      const usesInheritedScopes = projectScopes && permission.scope === 'project'
+        && !savedByPermission.value.get(code)?.some(isNamedCompanyScope)
+      const selectedScopes = explicit?.permission === code ? explicit.scopes
+        : usesInheritedScopes ? projectScopes : defaultPermissionScopes(code)
+      if (!selectedScopes.length) return
+      if (!current) additions.push({ permission: code, scopes: [...selectedScopes] })
+      else {
+        current.scopes = [...current.scopes, ...selectedScopes]
+        activated++
+      }
+      grantedScopes = selectedScopes.filter(isEditableScope)
     }
-    permission.dependencies?.forEach(add)
+    const dependencyScopes = isNameplateFieldPermission(code) ? grantedScopes : projectScopes
+    permission.dependencies?.forEach(dependency => add(dependency, dependencyScopes))
   }
-  codes.forEach(add)
+  codes.forEach(code => add(code))
   if (additions.length) target.grants.push(...additions)
   return additions.length + activated
 }
 
-function createPermissionCheck(allowNew: boolean) {
+function createPermissionCheck(allowNew: boolean, grants = grantsByCode.value) {
   const checked = new Map<string, boolean>()
   function check(code: string): boolean {
     const previous = checked.get(code)
     if (previous !== undefined) return previous
     checked.set(code, false)
     const permission = permissionByCode.value.get(code)
-    const granted = grant(code)?.scopes.some(isEditableScope)
-    const available = granted || (allowNew && permission && canGrantInRole(permission) && defaultPermissionScope(code))
-    const allowed = Boolean(permission && available && (permission.dependencies ?? []).every(check))
+    const granted = grants.get(code)?.scopes.some(isEditableScope)
+    const available = granted || (allowNew && permission && canGrantInRole(permission) && defaultPermissionScopes(code).length)
+    const dependencies = permission && !allowNew ? displayPrerequisites(permission) : permission?.dependencies
+    const allowed = Boolean(permission && available && (dependencies ?? []).every(check))
     checked.set(code, allowed)
     return allowed
   }
   return check
 }
 
-function removeVisibleGrants(nonReadOnly = false) {
-  const target = template.value
+function removeVisibleGrants(nonReadOnly = false, target = template.value) {
   if (!target) return 0
   const visible = new Set(permissions.value
     .filter(permission => !nonReadOnly || !permission.isReadOnly)
@@ -496,28 +529,53 @@ function selectVisiblePermissions() {
   else ElMessage.info('当前显示范围内没有需要勾选的权限')
 }
 
-function selectVisibleReadOnlyPermissions() {
-  if (!editable.value || !template.value || !data.value) return
-  const removed = removeVisibleGrants(true)
+function buildReadOnlyPreview() {
+  if (!editable.value || !template.value) return
+  const target = { ...template.value, grants: template.value.grants.map(item => ({ ...item, scopes: [...item.scopes] })) }
+  removeVisibleGrants(true, target)
   const readOnly = permissions.value.filter(permission => permission.isReadOnly)
   const selected = readOnly.filter(permission => grant(permission.code)?.scopes.some(isEditableScope)
-    || (canGrantInRole(permission) && defaultPermissionScope(permission.code)))
-  enablePermissions(selected.map(permission => permission.code), permission => !!permission.isReadOnly && canGrantInRole(permission))
-  const check = createPermissionCheck(false)
-  const pending = selected.filter(permission => !check(permission.code)).length
-  const restricted = readOnly.length - selected.length
-  const messages = [`当前范围已勾选 ${selected.length} 项只读权限`]
-  if (removed) messages.push(`已取消 ${removed} 项非只读授权`)
-  if (pending) messages.push(`其中 ${pending} 项需单独授予前置权限后生效`)
-  if (restricted) messages.push(`已跳过 ${restricted} 项适用范围受限的权限`)
-  if (pending || restricted) ElMessage.warning(messages.join('。'))
+    || (canGrantInRole(permission) && defaultPermissionScopes(permission.code).length))
+  enablePermissions(selected.map(permission => permission.code),
+    permission => !!permission.isReadOnly && canGrantInRole(permission), undefined, target)
+  const after = new Map(target.grants.map(item => [item.permission, item]))
+  const check = createPermissionCheck(false, after)
+  const added: string[] = []
+  const removed: string[] = []
+  const sensitive: string[] = []
+  const pending: string[] = []
+  const visible = new Set(selected.map(permission => permission.code))
+  for (const permission of permissionDefinitions.value) {
+    const before = grant(permission.code)?.scopes.some(isEditableScope)
+    const next = after.get(permission.code)?.scopes.some(isEditableScope)
+    if (before && !next) removed.push(permission.name)
+    if (!next || before && !visible.has(permission.code)) continue
+    if (!before) added.push(permission.name)
+    if (permission.sensitive) sensitive.push(permission.name)
+    if (!check(permission.code)) pending.push(permission.name)
+  }
+  return { key: target.key, grants: target.grants, count: selected.length, added, removed, sensitive, pending,
+    restricted: readOnly.length - selected.length }
+}
+
+function applyReadOnlyPreview() {
+  const plan = readOnlyPreview.value
+  if (!plan || !editable.value || template.value?.key !== plan.key) return
+  template.value.grants = plan.grants
+  readOnlyPreview.value = undefined
+  const messages = [`当前范围已勾选 ${plan.count} 项只读权限`]
+  if (plan.removed.length) messages.push(`已取消 ${plan.removed.length} 项非只读授权`)
+  if (plan.pending.length) messages.push(`其中 ${plan.pending.length} 项需单独授予前置权限后生效`)
+  if (plan.restricted) messages.push(`已跳过 ${plan.restricted} 项适用范围受限的权限`)
+  if (plan.pending.length || plan.restricted) ElMessage.warning(messages.join('。'))
   else ElMessage.success(messages.join('。'))
 }
 
-function toggle(code: string, enabled: boolean) {
+function toggle(code: string, input: HTMLInputElement) {
   if (!editable.value || !template.value || !data.value) return
   const target = template.value
-  if (enabled) enablePermissions([code])
+  // 直接选择项目操作时沿用批量勾选的范围约束，避免为项目模板自动补入公司操作。
+  if (input.checked) enablePermissions([code], permission => permission.code === code || canGrantInRole(permission))
   else {
     const removed = new Set([code]); let expanded = true
     while (expanded) { expanded = false; for (const p of data.value.permissions) if (!removed.has(p.code) && p.dependencies?.some(d => removed.has(d))) { removed.add(p.code); expanded = true } }
@@ -597,7 +655,7 @@ function addRole(mode: 'new' | 'copy' | 'project') {
     key, name, description: source?.description ?? '',
     grants: [...presets, ...inherited].map(grant => ({ permission: grant.permission, scopes: [...grant.scopes] })),
     roleCode: null, isActive: true, projectAssignable: projectOnly || Boolean(source?.projectAssignable),
-    projectPositionKeys: source ? [...rolePositionKeys.value] : undefined,
+    projectPositionKeys: source?.projectPositionKeys ? [...source.projectPositionKeys] : undefined,
     categoryId: source?.categoryId ?? (roleCategoryNames.value.has(roleCategoryFilter.value) ? roleCategoryFilter.value : null),
   })
   templateSearch.value = ''
@@ -631,8 +689,7 @@ function scopeLabel(key: string, permissionScope?: string) {
 }
 function displayedScopes(code: string, permissionScope?: string) {
   const chosen = grant(code)?.scopes ?? []
-  return relationOptionSelection(permissionScope === 'project' && supportsRoleProjectScopes.value
-    ? presentedRoleScopes(chosen, rolePositionKeys.value) : chosen)
+  return permissionScope === 'project' ? projectRelationDisplayScopes(chosen) : relationOptionSelection(chosen)
 }
 function relationSummary(code: string, permissionScope?: string) {
   const chosen = displayedScopes(code, permissionScope)
@@ -801,6 +858,23 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
         <el-button type="primary" :disabled="!editable || !permissionCopy" @click="applyPermissionCopy">复制到草稿</el-button>
       </template>
     </el-dialog>
+    <el-dialog v-if="readOnlyPreview" :model-value="true" title="仅保留当前列表的只读权限"
+      width="min(660px, calc(100vw - 24px))" append-to-body @close="readOnlyPreview = undefined">
+      <div class="authorization-impact authorization-bulk-impact">
+        <p>{{ template?.name }} · {{ categoryPath }}<span v-if="permissionSearch.trim()"> · 筛选“{{ permissionSearch.trim() }}”</span></p>
+        <p>将取消当前列表中可修改的非只读授权，勾选只读权限并补选所需的只读前置。保存后才会生效。</p>
+        <p>新增 {{ readOnlyPreview.added.length }} 项 · 取消 {{ readOnlyPreview.removed.length }} 项 · 涉及敏感只读 {{ readOnlyPreview.sensitive.length }} 项</p>
+        <p v-if="readOnlyPreview.added.length"><strong>新增授权</strong> {{ readOnlyPreview.added.join('、') }}</p>
+        <p v-if="readOnlyPreview.removed.length"><strong>取消授权</strong> {{ readOnlyPreview.removed.join('、') }}</p>
+        <p v-if="readOnlyPreview.sensitive.length"><strong>敏感只读</strong> {{ readOnlyPreview.sensitive.join('、') }}</p>
+        <p v-if="readOnlyPreview.pending.length"><strong>缺少前置</strong> {{ readOnlyPreview.pending.join('、') }}</p>
+        <p v-if="readOnlyPreview.restricted">受适用范围限制，跳过 {{ readOnlyPreview.restricted }} 项。</p>
+      </div>
+      <template #footer>
+        <el-button @click="readOnlyPreview = undefined">取消</el-button>
+        <el-button type="primary" data-pdm-primary :disabled="!editable || !readOnlyPreview" @click="applyReadOnlyPreview">应用到草稿</el-button>
+      </template>
+    </el-dialog>
     <el-dialog :model-value="!!relationEdit" :title="relationPermission ? '适用关系 · ' + relationPermission.name : '适用关系'"
       width="min(820px, calc(100vw - 24px))" append-to-body @close="relationEdit = undefined">
       <div v-if="relationEdit" class="authorization-scope-picker">
@@ -809,23 +883,31 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
           <div class="authorization-scope-mode-options">
             <label v-for="mode in authorizationProjectRelationModes" :key="mode.key" class="authorization-scope-mode">
               <input type="radio" name="authorization-project-relation-mode" :checked="relationEdit.mode === mode.key"
-                :disabled="!editable" :aria-label="mode.label" @change="editProjectRelationMode(mode.key)" />
+                :disabled="!editable" :aria-label="mode.label" @click="editProjectRelationMode(mode.key)" @change="editProjectRelationMode(mode.key)" />
               <span><strong>{{ mode.label }}</strong><small>{{ mode.description }}</small></span>
             </label>
           </div>
         </fieldset>
-        <fieldset v-if="showRoleScopeOptions" class="authorization-scope-group">
-          <legend>按本角色的项目分工</legend>
-          <p class="authorization-note">{{ rolePositionNames || '请先在角色设置中选择对应的项目分工。' }}</p>
-          <AuthorizationRelationChoices :model-value="selectedRelationOptions" :options="roleScopeOptions" :disabled="!editable" @update:model-value="setRelationScopes" />
-        </fieldset>
-        <component :is="showRoleScopeOptions ? 'details' : 'div'" v-if="relationGroups.length" class="authorization-advanced-scopes">
-          <summary v-if="showRoleScopeOptions">高级条件</summary>
+        <div v-if="chooseProjectRelationMode && historicalScopes.has(relationEdit.code)" class="authorization-impact">
+          <p>历史规则按{{ historicalScopes.get(relationEdit.code) }}匹配。重新选择范围将替换此规则。</p>
+        </div>
+        <div v-if="scopeChange" class="authorization-impact" aria-live="polite" :aria-busy="scopeLoading">
+          <p>以本公司该角色的在职人员为准，仅比较已保存规则与本次范围。统计已考虑其他授权，同一项目可能有人获得权限、有人失去权限。</p>
+          <p v-if="scopeLoading">正在核对受影响的项目…</p>
+          <p v-else-if="scopeError" role="alert">{{ scopeError }}
+            <button type="button" class="pdm-link-button" @click="editProjectRelationMode(relationEdit.mode)">重试</button>
+          </p>
+          <template v-else-if="scopePreview">
+            <p><strong>新增 {{ scopePreview.added.length }} 个项目</strong> {{ scopePreview.added.map(item => item.code).join('、') }}</p>
+            <p><strong>减少 {{ scopePreview.removed.length }} 个项目</strong> {{ scopePreview.removed.map(item => item.code).join('、') }}</p>
+          </template>
+        </div>
+        <div v-if="relationGroups.length">
           <fieldset v-for="group in relationGroups" :key="group.title" class="authorization-scope-group">
             <legend>{{ group.title }}</legend>
             <AuthorizationRelationChoices :model-value="selectedRelationOptions" :options="group.options" :disabled="!editable" @update:model-value="setRelationScopes" />
           </fieldset>
-        </component>
+        </div>
       </div>
       <template #footer>
         <div class="authorization-scope-footer">
@@ -835,17 +917,8 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
         </div>
       </template>
     </el-dialog>
-    <header class="authorization-intro">
-      <div>
-        <h2>权限中心</h2>
-      </div>
-      <span v-if="draft">配置版本 {{ draft.revision }}</span>
-      <button class="pdm-secondary-action" :disabled="loading || saving || changed" @click="load">刷新</button>
-    </header>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="loading" role="status">正在读取权限配置…</p>
-    <template v-if="draft && data">
-      <nav class="pdm-tabs authorization-tabs" aria-label="权限中心功能">
+    <header class="authorization-toolbar">
+      <nav v-if="draft && data" class="pdm-tabs authorization-tabs" aria-label="权限中心功能">
         <button
           v-for="page in pages"
           :key="page.key"
@@ -856,7 +929,15 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
           @click="tab = page.key"
         >{{ page.label }}</button>
       </nav>
+      <div class="authorization-toolbar-actions">
+        <span v-if="draft">配置版本 {{ draft.revision }}</span>
+        <button type="button" class="pdm-secondary-action" :disabled="loading || saving || changed" @click="load">刷新</button>
+      </div>
+    </header>
+    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="loading" role="status">正在读取权限配置…</p>
 
+    <template v-if="draft && data">
       <div class="authorization-grid" :class="{ 'authorization-grid--templates': tab === 'templates', 'authorization-grid--preview': tab === 'preview' }">
         <section v-if="tab === 'templates'" class="authorization-pane" aria-label="角色列表">
           <div class="authorization-detail-head">
@@ -907,11 +988,10 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
         <section v-if="tab === 'templates'" class="authorization-pane" aria-label="权限模块">
           <h3>按导航分类</h3>
           <input v-model="permissionSearch" type="search" aria-label="搜索权限" placeholder="搜索权限" />
-          <p class="authorization-note">已授权／权限项</p>
+          <button type="button" class="authorization-pick" title="已授权／权限项" :aria-pressed="!activeCategory" @click="selectCategory('')">
+            <span>全部模块</span><small class="authorization-count">{{ permissionNavigation.all.enabled }}/{{ permissionNavigation.all.total }}</small>
+          </button>
           <nav class="authorization-list authorization-categories" aria-label="权限分类">
-            <button type="button" class="authorization-pick" :aria-pressed="!activeCategory" @click="selectCategory('')">
-              <span>全部模块</span><small class="authorization-count">{{ permissionNavigation.all.enabled }}/{{ permissionNavigation.all.total }}</small>
-            </button>
             <div v-for="group in permissionNavigation.groups" :key="group.key" class="authorization-category-group">
               <p v-if="group.label" class="authorization-category-heading">{{ group.label }}</p>
               <div v-for="entry in group.entries" :key="entry.key">
@@ -984,17 +1064,12 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
               </label>
               <label class="authorization-description">说明<input v-model="template.description" :disabled="!editable" maxlength="300" /></label>
             </div>
-            <details v-if="supportsRoleProjectScopes && !template.automaticRelationship" class="authorization-role-positions">
-              <summary>项目分工 <small>{{ rolePositionNames || '未配置' }}</small></summary>
-              <AuthorizationRelationChoices :model-value="rolePositionKeys" :options="rolePositionChoices" :disabled="!editable"
-                @update:model-value="setRoleProjectPositions" />
-            </details>
             <div class="authorization-filters">
               <label class="authorization-check"><input v-model="template.isActive" type="checkbox" :disabled="!editable" />启用</label>
               <button v-if="!template.automaticRelationship" class="pdm-secondary-action" :disabled="!editable || changed" @click="addRole('copy')">复制角色</button>
               <button v-if="!template.automaticRelationship" type="button" class="pdm-secondary-action" :disabled="!editable || !copySources.length" @click="openCopyPermissions">复制权限</button>
               <button type="button" class="pdm-secondary-action" :disabled="!editable || !permissions.length" @click="selectVisiblePermissions">全选</button>
-              <button type="button" class="pdm-secondary-action" :disabled="!editable || !hasVisibleReadOnly" @click="selectVisibleReadOnlyPermissions">只读全选</button>
+              <button type="button" class="pdm-secondary-action" title="仅保留当前列表的只读权限" :disabled="!editable || !hasVisibleReadOnly" @click="readOnlyPreview = buildReadOnlyPreview()">仅保留只读</button>
               <button type="button" class="pdm-secondary-action pdm-danger-action" :disabled="!editable || !hasVisibleEditableGrant" @click="clearVisiblePermissions">清空</button>
               <label v-if="!template.automaticRelationship" class="authorization-check"><input v-model="template.projectAssignable" type="checkbox" :disabled="!editable" />允许项目分配</label>
               <button class="pdm-secondary-action" :disabled="!editable || changed" @click="addRole('project')">项目副本</button>
@@ -1010,39 +1085,44 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
             </div>
             <div class="authorization-table">
               <table class="authorization-permission-table pdm-fit-columns">
-                <colgroup><col class="authorization-operation-col" /><col /><col /><col class="authorization-grant-col" /><col class="authorization-relationship-col" /></colgroup>
-                <thead><tr><th scope="col">操作</th><th scope="col">说明</th><th scope="col">只读</th><th scope="col">授权</th><th scope="col">适用关系</th></tr></thead>
+                <colgroup><col class="authorization-operation-col" /><col class="authorization-grant-col" /><col class="authorization-relationship-col" /><col class="authorization-read-only-col" /><col class="authorization-sensitive-col" /><col /></colgroup>
+                <thead><tr><th scope="col">操作</th><th scope="col">授权</th><th scope="col">适用关系</th><th scope="col">只读</th><th scope="col">敏感操作</th><th scope="col">说明</th></tr></thead>
                 <tbody v-for="group in permissionGroups" :key="group.key">
                   <tr v-if="group.label" class="authorization-permission-group">
-                    <th scope="rowgroup" colspan="5">{{ group.label }}</th>
+                    <th scope="rowgroup" colspan="6">{{ group.label }}</th>
                   </tr>
                   <tr v-for="p in group.rows" :key="p.code">
                     <td data-label="操作" :title="p.description || undefined">{{ p.name }}</td>
-                    <td data-label="说明">
-                      <div>
-                        <small v-if="p.location.sectionKey !== selectedCategory">{{ p.location.path }}</small>
-                        <small v-else-if="p.location.sectionLabel && p.module !== p.location.sectionLabel">{{ p.module }}</small>
-                        <small v-if="p.catalogName">{{ p.description }}</small>
-                        <small v-if="p.sensitive">敏感操作</small>
-                      </div>
-                    </td>
-                    <td data-label="只读"><span v-if="p.isReadOnly" class="authorization-badge">只读</span></td>
                     <td data-label="授权">
-                      <input type="checkbox" :aria-label="`授权${p.name}`" :checked="Boolean(grant(p.code)?.scopes.length)" :disabled="!editable" @change="toggle(p.code, ($event.target as HTMLInputElement).checked)" />
+                      <input type="checkbox" :aria-label="`授权${p.name}`" :checked="Boolean(grant(p.code)?.scopes.length)" :disabled="!editable" @change="toggle(p.code, $event.target as HTMLInputElement)" />
                     </td>
                     <td data-label="适用关系">
                       <span v-if="template.automaticRelationship && grant(p.code)?.scopes.length">{{ scopeLabel(template.automaticRelationship, p.scope) }}</span>
+                      <span v-else-if="p.code === assignProjectDesigners && grant(p.code)?.scopes.length" :title="p.description || undefined">仅主设计</span>
                       <el-button v-else-if="grant(p.code)" link type="primary" aria-haspopup="dialog"
                         :aria-label="p.name + '适用关系'" :title="displayedScopes(p.code, p.scope).map(key => scopeLabel(key, p.scope)).join('、')"
                         class="authorization-scope-trigger" @click="openRelations(p.code)">
                         <span>{{ relationSummary(p.code, p.scope) }}</span>
                       </el-button>
                       <span v-else class="authorization-muted">未授权</span>
+                      <small v-if="historicalScopes.has(p.code)">历史规则 · {{ historicalScopes.get(p.code) }}</small>
+                    </td>
+                    <td data-label="只读"><span v-if="p.isReadOnly" class="authorization-badge">只读</span></td>
+                    <td data-label="敏感操作"><span v-if="p.sensitive" class="authorization-badge">敏感操作</span></td>
+                    <td data-label="说明">
+                      <small v-if="p.description">{{ p.description }}</small>
+                      <div v-if="!grant(p.code) && !savedByPermission.has(p.code) && recommendsProjectStaffingRestriction(p)">
+                        <small>勾选时默认按项目分工限制</small>
+                      </div>
+                      <div v-if="missingPrerequisites.get(p.code)?.length">
+                        <small>本角色缺少：{{ missingPrerequisites.get(p.code)?.map(code => permissionByCode.get(code)?.name).join('、') }}</small>
+                        <button v-if="editable && isNameplateFieldPermission(p.code)" type="button" class="pdm-text-action" @click="enablePermissions([p.code], canGrantInRole)">补齐前置</button>
+                      </div>
                     </td>
                   </tr>
                 </tbody>
                 <tbody v-if="!permissionGroups.length">
-                  <tr><td colspan="5" class="authorization-empty">没有符合条件的权限。</td></tr>
+                  <tr><td colspan="6" class="authorization-empty">没有符合条件的权限。</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1219,12 +1299,21 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
   text-overflow: ellipsis;
 }
 .authorization-scope-picker { display: grid; gap: 10px; }
+.authorization-impact {
+  display: grid;
+  gap: 8px;
+  max-height: 48vh;
+  overflow: auto;
+  font-size: var(--pdm-font-size-body);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.authorization-impact p { margin: 0; }
+.authorization-bulk-impact { max-height: max(160px, calc(100vh - 220px)); }
+.authorization-impact strong { margin-inline-end: 6px; }
 .authorization-advanced-scopes > summary { color: var(--pdm-theme-accent); cursor: pointer; }
 .authorization-advanced-scopes > .authorization-scope-group + .authorization-scope-group,
 .authorization-advanced-scopes > summary + .authorization-scope-group { margin-top: 8px; }
-.authorization-role-positions > summary { cursor: pointer; }
-.authorization-role-positions > summary > small { margin-inline-start: 6px; color: var(--pdm-muted); }
-.authorization-role-positions[open] { padding: 6px 10px; border: 1px solid var(--pdm-border-soft); border-radius: 8px; }
 .authorization-scope-mode-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr)); gap: 4px 12px; }
 .authorization-scope-mode { display: flex; gap: 8px; align-items: flex-start; padding: 6px; border-radius: 6px; cursor: pointer; }
 .authorization-scope-mode:hover { background: var(--pdm-theme-accent-soft); }
@@ -1242,7 +1331,8 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
   gap: 10px;
   overflow: auto;
 }
-.authorization-intro,
+.authorization-toolbar,
+.authorization-toolbar-actions,
 .authorization-detail-head,
 .authorization-filters,
 .authorization-footer {
@@ -1251,15 +1341,13 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
   gap: 8px;
   flex-wrap: wrap;
 }
-.authorization-intro > div,
 .authorization-detail-head > div,
 .authorization-footer > span {
   flex: 1;
   min-width: 0;
 }
-.authorization-intro h2 {
-  margin: 0;
-  font-size: 18px;
+.authorization-toolbar-actions {
+  margin-inline-start: auto;
 }
 .authorization-note,
 .authorization-muted,
@@ -1322,6 +1410,17 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+.authorization-grid--templates > .authorization-pane:not(.authorization-detail) {
+  --pdm-control-gap: 8px;
+}
+.authorization-grid--templates > .authorization-pane:not(.authorization-detail) > :is(h3, .authorization-detail-head, .authorization-role-category-controls, .authorization-pick) {
+  min-height: 28px;
+  flex-shrink: 0;
+}
+.authorization-grid--templates > .authorization-pane > h3 {
+  display: flex;
+  align-items: center;
+}
 .authorization-list {
   min-height: 0;
   display: grid;
@@ -1337,24 +1436,21 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
 }
 .authorization-category-heading {
   margin: 6px 8px 0;
-  color: var(--pdm-muted);
-  font-size: 12px;
-}
-.authorization-role-list .authorization-category-heading {
   color: var(--pdm-text);
+  font-size: var(--pdm-font-size-heading);
   font-weight: 700;
 }
-.authorization-role-list .authorization-pick {
+.authorization-list :is(.authorization-category-group > .authorization-pick, .authorization-category-entry) {
   padding-inline-start: 22px;
 }
 .authorization-category-label {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-weight: 600;
 }
 .authorization-category-entry svg {
-  flex-shrink: 0;
+  position: absolute;
+  inset-inline-start: -16px;
   color: var(--pdm-theme-accent);
 }
 .authorization-category-entry[aria-expanded='true'] svg {
@@ -1468,10 +1564,11 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
   border-spacing: 0;
 }
 .authorization-table .authorization-operation-col { width: clamp(160px, 19cqi, 280px); }
-.authorization-permission-table .authorization-relationship-col { width: clamp(130px, 28%, 320px); }
+.authorization-permission-table .authorization-relationship-col { width: clamp(126px, 17%, 220px); }
 .authorization-result-table .authorization-operation-col { width: clamp(150px, 17cqi, 240px); }
 .authorization-table .authorization-grant-col { width: 56px; }
 .authorization-table .authorization-read-only-col { width: 64px; }
+.authorization-table .authorization-sensitive-col { width: 80px; }
 .authorization-table .authorization-template-col { width: clamp(120px, 12cqi, 180px); }
 .authorization-table .authorization-scope-col { width: 120px; }
 .authorization-table .authorization-action-col { width: 80px; }

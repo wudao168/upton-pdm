@@ -59,7 +59,7 @@ public sealed partial class MySqlPdmRepository
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var documentIds = package.Items
-            .Select(item => item.DrawingDocumentId ?? throw new PdmRuleException("非标件缺少唯一关联的2D工程图。"))
+            .Select(item => item.DrawingDocumentId ?? throw new PdmRuleException("非标件缺少关联的2D工程图。"))
             .Distinct()
             .OrderBy(id => id)
             .ToArray();

@@ -52,6 +52,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: `${projectRoot}index.html`,
+        assemblyBoard: `${projectRoot}assembly-board.html`,
         reviewOverlay: `${projectRoot}review-overlay.html`,
         serverSettings: `${projectRoot}server-settings.html`,
       },

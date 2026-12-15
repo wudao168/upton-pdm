@@ -6,11 +6,12 @@ import { vQuantity } from '../quantityInput'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { PdmApiError, cancelUnassignedProductionDemand, readProductionActions, readProductionTrackingRelease, recordProductionMovement } from '../api'
 import { effectiveDemand, lotStage, unassignedQuantity, productionMovementLabels, productionPosts, productionRequestId, productionScanQuantityLabel, type ProductionMovementKind, type ProductionReleaseRecord, type ProductionScanContext, type ProductionScanResult } from '../productionTracking'
-import { u9UnitName } from '../u9Units'
+import { isFractionalCount, requiresWholeQuantity, u9UnitName } from '../u9Units'
 import { userErrorMessage } from '../userErrorMessage'
 import { openProductionLabel } from '../productionLabel'
 import NameplateContentPanel from './NameplateContentPanel.vue'
-const props = defineProps<{ token: string; username: string; record: ProductionReleaseRecord; lineId: string; preferredLotId?: string; compact?: boolean }>()
+const props = defineProps<{ token: string; username: string; record: ProductionReleaseRecord; lineId: string; preferredLotId?: string; compact?: boolean;
+  openInspection?: (action: ProductionScanContext['actions'][number], quantity: number) => void }>()
 const emit = defineEmits<{ updated: [record: ProductionReleaseRecord]; selectDemand: [demand: ProductionScanResult] }>()
 const context = ref<ProductionScanContext>({ actions: [], hint: '' }), lotId = ref(''), kind = ref<ProductionMovementKind>(), workstationId = ref('')
 const quantity = ref(1), recipient = ref(''), note = ref(''), loading = ref(false), pending = ref(false), error = ref(''), notice = ref('')
@@ -22,6 +23,7 @@ type Input = Parameters<typeof recordProductionMovement>[1]
 const attempt = ref<Input>()
 const storageKey = computed(() => `pdm-production-pending-${props.username}-${props.record.state.releasePackageId}`)
 const line = computed(() => props.record.state.lines.find(item => item.id === props.lineId))
+const wholeQuantity = computed(() => requiresWholeQuantity(line.value?.unit))
 const unassigned = computed(() => {
   return line.value ? unassignedQuantity(props.record.state, line.value) : 0
 })
@@ -36,6 +38,7 @@ const controlAction = computed(() => controls.value.find(item => controlKey(item
 const kinds = computed(() => [...new Map(options.value.map(item => [item.kind, item.label])).entries()])
 const stations = computed(() => options.value.filter(item => item.kind === kind.value))
 const action = computed(() => stations.value.find(item => item.workstationId === workstationId.value))
+const inspection = computed(() => props.openInspection && action.value && ['Pass', 'Rework', 'Scrap'].includes(action.value.kind))
 const history = computed(() => props.record.state.movements.filter(item => item.lotId === lotId.value))
 const pendingDescription = computed(() => {
   const pendingLot = props.record.state.lots.find(item => item.id === attempt.value?.lotId)
@@ -90,6 +93,8 @@ async function save() {
   if (demandAttempt.value) { error.value = '请先核实或重试未分配需求取消操作。'; return }
   if (!attempt.value) {
     if (!action.value || !Number.isFinite(quantity.value) || quantity.value <= 0 || quantity.value > action.value.remainingQuantity) { error.value = '请选择可办理步骤和工位，并填写不超过可办理数量的正数。'; return }
+    if (isFractionalCount(quantity.value, line.value?.unit)) { error.value = '计件物料的本次数量必须填写整数。'; return }
+    if (inspection.value) { props.openInspection?.(action.value, quantity.value); return }
     if ((kind.value === 'Rework' || kind.value === 'Scrap') && !note.value.trim()) { error.value = '返工或报废必须填写原因。'; return }
     if (kind.value === 'Issue' && !recipient.value.trim()) { error.value = '请填写实际领用人。'; return }
     storeAttempt({ lotId: lotId.value, kind: kind.value!, workstationId: workstationId.value, quantity: quantity.value,
@@ -113,6 +118,7 @@ async function manage() {
   if (!control) { error.value = '请选择处理操作及发生环节。'; return }
   if (!controlReason.value.trim()) { error.value = '请填写处理原因及实物去向；暂停或恢复请说明原因。'; return }
   if (!Number.isFinite(controlQuantity.value) || controlQuantity.value <= 0 || controlQuantity.value > control.remainingQuantity) { error.value = '处理数量必须大于零，且不能超过该环节可处理数量。'; return }
+  if (isFractionalCount(controlQuantity.value, line.value?.unit)) { error.value = '计件物料的处理数量必须填写整数。'; return }
   const kind = control.kind
   const effect = kind === 'Cancelled' ? '本次会减少业务需求，请确认该数量确实不再需要。'
     : kind === 'TaskCancelled' ? '原业务需求保留，本次数量需重新分配自制或外协任务。'
@@ -127,6 +133,7 @@ async function cancelDemand() {
     if (!Number.isFinite(demandQuantity.value) || demandQuantity.value <= 0 || demandQuantity.value > unassigned.value || !demandReason.value.trim()) {
       error.value = '请填写不超过未分配需求的正数及需求取消原因。'; return
     }
+    if (isFractionalCount(demandQuantity.value, line.value?.unit)) { error.value = '计件物料的取消数量必须填写整数。'; return }
     if (!window.confirm(`确认取消 ${demandQuantity.value} 的未分配需求？业务需求将减少，已分配和已领用数量保持原记录。`)) return
     storeDemandAttempt({ lineId: props.lineId, quantity: demandQuantity.value, reason: demandReason.value.trim(), requestId: productionRequestId() })
   }
@@ -169,26 +176,26 @@ async function printLabel() {
         <label>本次步骤<select v-model="kind"><option v-for="[value, label] in kinds" :key="value" :value="value">{{ label }}</option></select></label>
         <label>办理工位<select v-model="workstationId"><option value="">请选择工位</option><option v-for="item in stations" :key="item.workstationId" :value="item.workstationId">{{ item.workstationName }}{{ item.resourceGroup ? ` · ${item.resourceGroup}` : '' }}</option></select></label>
         <p v-if="action">本岗位本工位可办理 {{ action.remainingQuantity }}；岗位：{{ productionPosts[action.post] }}</p>
-        <label>确认本次数量<input v-quantity v-model.number="quantity" type="number" min="0.001" step="any" :max="action?.remainingQuantity" required></label>
+    <label>确认本次数量<input v-quantity="wholeQuantity" v-model.number="quantity" type="number" min="0.001" step="any" :max="action?.remainingQuantity" required></label>
         <label v-if="kind === 'Issue'">实际领用人<input v-model="recipient" required></label>
-        <label v-if="kind === 'Rework' || kind === 'Scrap'">处理原因<input v-model="note" required></label>
+        <label v-if="!inspection && (kind === 'Rework' || kind === 'Scrap')">处理原因<input v-model="note" required></label>
         <label v-if="kind === 'Trace'">追溯说明（选填）<input v-model="note"></label>
       </fieldset>
       <p v-if="attempt">待核实上次操作：{{ pendingDescription }}。重试将沿用同一操作编号和数量，避免重复登记。</p>
-      <button type="submit" class="pdm-primary-action" :disabled="pending || loading || !attempt && !action">{{ pending ? '正在确认…' : attempt ? '重试确认结果' : '确认数量并推进' }}</button>
+      <button type="submit" class="pdm-primary-action" :disabled="pending || loading || !attempt && !action">{{ pending ? '正在确认…' : attempt ? '重试确认结果' : inspection ? '填写来料检验' : '确认数量并推进' }}</button>
     </form>
     <button v-if="lot && context.canPrintLabels" type="button" :disabled="pending || printing" @click="printLabel">{{ printing ? '正在准备标签…' : '打印二维码信息标签' }}</button>
     <component :is="compact ? 'details' : 'div'" v-if="controls.length" class="production-operation__controls">
       <summary v-if="compact">流程管理与异常处理</summary><strong v-else>流程管理与异常处理</strong>
       <p>自制、外协均可按环节处理部分数量。取消加工任务和报废保留需求；取消业务需求会减少需求。已暂停数量须先恢复再取消或报废。</p>
       <label>处理操作及发生环节<select v-model="controlSelection" aria-label="处理操作及发生环节" :disabled="pending || Boolean(attempt)"><option value="">请选择操作及环节</option><option v-for="control in controls" :key="controlKey(control)" :value="controlKey(control)">{{ control.label }} · {{ control.sourceName || '历史整批暂停' }} · 可处理 {{ control.remainingQuantity }}</option></select></label>
-      <label>本次处理数量<input v-quantity v-model.number="controlQuantity" aria-label="本次处理数量" type="number" min="0.001" step="any" :max="controlAction?.remainingQuantity" :disabled="pending || Boolean(attempt)"></label>
+      <label>本次处理数量<input v-quantity="wholeQuantity" v-model.number="controlQuantity" aria-label="本次处理数量" type="number" min="0.001" step="any" :max="controlAction?.remainingQuantity" :disabled="pending || Boolean(attempt)"></label>
       <label>处理原因及实物去向<input v-model="controlReason" aria-label="处理原因及实物去向" :disabled="pending || Boolean(attempt)" placeholder="例如：加工损坏2件，已隔离，待补制"></label>
       <button type="button" :disabled="pending || Boolean(attempt)" @click="manage">确认处理</button>
     </component>
     <details v-if="context.canCancelUnassignedDemand && unassigned > 0 || demandAttempt" class="production-operation__controls">
       <summary>取消未分配需求（{{ unassigned }}）</summary><p>用于尚未分配或报废后不再补制的数量；不会取消其他批次正在执行的任务。</p>
-      <label>取消未分配数量<input v-quantity v-model.number="demandQuantity" type="number" min="0.001" step="any" :max="unassigned" :disabled="pending || Boolean(demandAttempt)"></label>
+      <label>取消未分配数量<input v-quantity="wholeQuantity" v-model.number="demandQuantity" type="number" min="0.001" step="any" :max="unassigned" :disabled="pending || Boolean(demandAttempt)"></label>
       <label>需求取消原因<input v-model="demandReason" :disabled="pending || Boolean(demandAttempt)"></label>
       <p v-if="demandAttempt">待核实上次需求取消：{{ demandAttempt.quantity }}。重试沿用同一操作编号，不重复扣减。</p>
       <button type="button" :disabled="pending || Boolean(attempt)" @click="cancelDemand">{{ demandAttempt ? '重试取消未分配需求' : '确认取消未分配需求' }}</button>

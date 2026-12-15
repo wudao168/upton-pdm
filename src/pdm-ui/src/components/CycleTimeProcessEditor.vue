@@ -13,7 +13,13 @@ const emit = defineEmits<{ change: [] }>()
 
 const minimumTableWidth = 900
 const moduleSeparator = '、'
-const modulePresets = new Set(['操作者', '机器人'])
+const modulePresets = new Set([
+  '操作者1', '操作者2',
+  '工装1', '工装2', '工装3',
+  '机器人1', '机器人2', '机器人3',
+  '托盘1', '托盘2',
+  '仪器1', '仪器2',
+])
 const columns = [
   ['操作', 'Actions', '150px'],
   ['序号', 'No.', '5%'],
@@ -40,6 +46,7 @@ const dragOverId = ref('')
 const query = ref('')
 const newModule = ref('')
 const bufferListId = useId()
+const pickerId = useId()
 const moduleDrafts = reactive(new Map<string, string>())
 const openHandoffs = reactive(new Map<string, boolean>())
 const picked = shallowRef<{ step: CycleTimeStep; type: 'predecessors' | 'modules'; anchor: HTMLElement }>()
@@ -250,9 +257,14 @@ function dropStep(event: DragEvent, index: number) {
   moveStep(from, index)
 }
 
+function pickerTriggerArea() {
+  const anchor = picked.value?.anchor
+  return anchor?.closest('.cte-module-entry') ?? anchor
+}
+
 function positionPicker() {
   const popup = picker.value
-  const anchor = picked.value?.anchor
+  const anchor = pickerTriggerArea()
   if (!popup || !anchor) return
   const rect = anchor.getBoundingClientRect()
   popup.style.left = `${Math.max(4, Math.min(rect.left, window.innerWidth - popup.offsetWidth - 5))}px`
@@ -263,7 +275,7 @@ function positionPicker() {
 
 function closeOnOutside(event: Event) {
   const target = event.target as Node
-  if (!picker.value?.contains(target) && !picked.value?.anchor.contains(target)) closePicker()
+  if (!picker.value?.contains(target) && !pickerTriggerArea()?.contains(target)) closePicker()
 }
 
 function closeOnEscape(event: KeyboardEvent) {
@@ -287,9 +299,22 @@ function closePicker(restoreFocus = false) {
   if (restoreFocus) previous.anchor.focus({ preventScroll: true })
 }
 
-async function openPicker(event: MouseEvent, step: CycleTimeStep, type: 'predecessors' | 'modules') {
+function focusPicker(type: 'predecessors' | 'modules') {
+  const initial = type === 'predecessors'
+    ? searchInput.value
+    : picker.value?.querySelector<HTMLInputElement>('input[type="checkbox"]') ?? moduleInput.value
+  initial?.focus({ preventScroll: true })
+}
+
+async function openPicker(event: Event, step: CycleTimeStep, type: 'predecessors' | 'modules') {
   const anchor = event.currentTarget as HTMLElement
-  const wasOpen = picked.value?.anchor === anchor
+  const fromInput = anchor instanceof HTMLInputElement
+  const keepEditing = fromInput && event.type === 'click'
+  const wasOpen = picked.value?.step.id === step.id && picked.value.type === type
+  if (wasOpen && fromInput) {
+    if (!keepEditing) focusPicker(type)
+    return
+  }
   closePicker()
   if (wasOpen) return
   query.value = ''
@@ -311,10 +336,7 @@ async function openPicker(event: MouseEvent, step: CycleTimeStep, type: 'predece
   document.addEventListener('keydown', closeOnEscape)
   document.addEventListener('scroll', positionPicker, true)
   window.addEventListener('resize', positionPicker)
-  const initial = type === 'predecessors'
-    ? searchInput.value
-    : popup.querySelector<HTMLInputElement>('input[type="checkbox"]') ?? moduleInput.value
-  initial?.focus({ preventScroll: true })
+  if (!keepEditing) focusPicker(type)
 }
 
 function setPredecessor(step: CycleTimeStep, id: string, event: Event) {
@@ -368,7 +390,10 @@ function commitModuleEntry(step: CycleTimeStep) {
 
 function moduleKeydown(step: CycleTimeStep, event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') commitModuleEntry(step)
+  if (event.key === 'ArrowDown' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    event.preventDefault()
+    void openPicker(event, step, 'modules')
+  } else if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') commitModuleEntry(step)
 }
 
 function moduleEnter(step: CycleTimeStep, event: KeyboardEvent) {
@@ -463,10 +488,15 @@ onBeforeUnmount(() => closePicker())
                 <input
                   class="cte-input cte-module-input"
                   type="text"
+                  role="combobox"
                   aria-label="模块或设备 / Modules or equipment"
+                  aria-haspopup="dialog"
+                  :aria-expanded="picked?.step.id === step.id && picked.type === 'modules'"
+                  :aria-controls="picked?.step.id === step.id && picked.type === 'modules' ? pickerId : undefined"
                   title="输入模块或设备名称，多个名称可用顿号或逗号分隔"
                   placeholder="输入模块或设备"
                   :value="moduleText(step)"
+                  @click="openPicker($event, step, 'modules')"
                   @input="updateModuleDraft(step, $event)"
                   @change="commitModuleEntry(step)"
                   @blur="commitModuleEntry(step)"
@@ -534,7 +564,7 @@ onBeforeUnmount(() => closePicker())
     </div>
     <datalist :id="bufferListId"><option v-for="buffer in buffers" :key="buffer" :value="buffer" /></datalist>
 
-    <div v-if="picked" ref="picker" class="cte-options" role="dialog" :aria-label="title">
+    <div v-if="picked" :id="pickerId" ref="picker" class="cte-options" :class="{ 'cte-module-options': picked.type === 'modules' }" role="dialog" :aria-label="title">
       <div class="cte-opts-head">
         {{ title }}
         <button type="button" class="cte-close" aria-label="关闭 / Close" title="关闭 / Close" @click="closePicker(true)">×</button>
@@ -550,7 +580,7 @@ onBeforeUnmount(() => closePicker())
         </div>
       </template>
       <template v-else>
-        <div class="cte-option-list">
+        <div class="cte-option-list cte-module-list">
           <label v-for="name in moduleOptions" :key="name">
             <input type="checkbox" :checked="picked.step.resources.includes(name)" @change="setModule(picked.step, name, ($event.target as HTMLInputElement).checked)">
             <span>{{ name }}</span>
@@ -618,11 +648,18 @@ onBeforeUnmount(() => closePicker())
 .cte-option-list label:hover{background:var(--subtle)}
 .cte-option-list input{flex:none;width:14px;height:14px;accent-color:var(--accent);margin:0}
 .cte-option-list p,.cte-empty-table{padding:12px;color:var(--muted);font-size:12px}
+.cte-module-options{width:min(360px,95vw);min-width:0;max-width:none}
+.cte-module-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:2px 4px}
+.cte-module-list label{align-items:flex-start;min-width:0;min-height:28px;box-sizing:border-box;padding:6px;gap:6px;border-radius:4px;line-height:16px}
+.cte-module-list label:has(:checked){background:var(--soft)}
+.cte-module-list input{min-height:0;padding:0;margin-block-start:1px}
+.cte-module-list span{min-width:0}
 .cte-picker-tools{display:flex;gap:5px;padding:6px 8px}
 .cte-picker-tools input{flex:1;width:120px;min-width:0}
 .cte-picker-tools input,.cte-picker-tools button{border:1px solid var(--border);background:var(--panel);color:var(--ink);border-radius:4px;font:inherit;font-size:12px;padding:4px 6px}
 .cte-picker-tools button{color:var(--accent);cursor:pointer}
 .cte-picker-tools button:disabled{opacity:.45;cursor:default}
+@media(max-width:1050px){.cte-module-options{width:min(300px,95vw)}.cte-module-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:1160px){.cte-table thead th:not(.cte-module-heading){white-space:nowrap}}
 @media print{.cte-order,.cte-options{display:none!important}.cte-wrap{overflow:visible}.cte-table{min-width:0}}
 </style>

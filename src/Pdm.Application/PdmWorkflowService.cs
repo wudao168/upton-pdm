@@ -47,6 +47,7 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<Project> CreateNumberedProjectAsync(CreateNumberedProjectCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
+        if (command.ApplicationApproval is not null) throw new UnauthorizedAccessException("请通过立项审批办理建项。");
         var authorizeChildren = await RequireNumberedProjectCreationPermissionAsync(command.OrganizationId, command.Children.Count,
             actor, role, cancellationToken);
         return await CreateNumberedProjectCoreAsync(command, actor, cancellationToken, authorizeChildren);
@@ -99,6 +100,9 @@ public sealed partial class PdmWorkflowService(
     internal async Task<Project> CreateApprovedApplicationProjectAsync(CreateNumberedProjectCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.ProjectApplicationApprove, cancellationToken);
+        if (command.ApplicationApproval is not { } approval || !string.Equals(approval.Event.Actor, actor, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("立项审批记录缺失或审批人与当前账号不一致。");
+        // 仓库在锁定申请后，以实际申请人重新校验回避规则，防止并发建项绕过。
         return await CreateNumberedProjectCoreAsync(command, actor, cancellationToken);
     }
 
@@ -531,7 +535,8 @@ public sealed partial class PdmWorkflowService(
                         throw new PdmRuleException($"{name}第{index + 1}个节点的审批岗位无效。");
                     if (index > 0 && step.AssigneeSource is not (ApprovalAssigneeSource.Role or ApprovalAssigneeSource.DepartmentMembers or ApprovalAssigneeSource.ParallelDepartments or ApprovalAssigneeSource.ProjectDesignLead
                         or ApprovalAssigneeSource.PrimaryUnitManager or ApprovalAssigneeSource.ParentUnitManager
-                        or ApprovalAssigneeSource.FixedUser or ApprovalAssigneeSource.FixedUnitManager))
+                        or ApprovalAssigneeSource.FixedUser or ApprovalAssigneeSource.FixedUnitManager)
+                        && !(code.StartsWith("expense-", StringComparison.Ordinal) && step.AssigneeSource == ApprovalAssigneeSource.ProjectExecutionUnitManager))
                         throw new PdmRuleException($"{name}第{index + 1}个节点的审批人来源无效。");
                     if (step.AssigneeSource == ApprovalAssigneeSource.Role && !(step.RoleCodes?.Any(code => !string.IsNullOrWhiteSpace(code)) ?? false))
                         throw new PdmRuleException($"{name}第{index + 1}个节点请至少选择一个审批角色。");
@@ -545,6 +550,9 @@ public sealed partial class PdmWorkflowService(
                     throw new PdmRuleException($"{name}第{index + 1}个节点的岗位来源不允许修改。");
                 return step with {
                     Name = RequiredComment(step.Name, "节点名称"),
+                    SelfReviewRoleCodes = step.SelfReviewRoleCodes is { Count: > 0 } peers
+                        ? peers.Select(value => !string.IsNullOrWhiteSpace(value) ? value.Trim()
+                            : throw new PdmRuleException("请选择有效的同岗互审角色。")).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : null,
                     ParallelDepartments = configurable && index > 0 && step.AssigneeSource == ApprovalAssigneeSource.ParallelDepartments ? step.ParallelDepartments : null,
                     FixedAssignee = configurable && step.AssigneeSource == ApprovalAssigneeSource.FixedUser ? step.FixedAssignee!.Trim() : null,
                     Policy = configurable && index > 0 ? step.AssigneeSource == ApprovalAssigneeSource.ParallelDepartments ? (step.Policy ?? new()) with { DisableTransfer = true } : step.Policy : null,
@@ -562,6 +570,7 @@ public sealed partial class PdmWorkflowService(
             }).ToArray();
             var emergencyRoles = (template.EmergencyRoleCodes ?? currentTemplate.EmergencyRoleCodes)?.Where(value => !string.IsNullOrWhiteSpace(value)).Select(value => value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var layout = configurable ? ApprovalFlowGraph.Normalize(template with { Steps = steps, Code = code }) : null;
+            ElectricalApprovalPolicy.Validate(template with { Steps = steps, Code = code, Layout = layout });
             var changed = JsonSerializer.Serialize(steps) != JsonSerializer.Serialize(currentTemplate.Steps)
                 || JsonSerializer.Serialize(layout) != JsonSerializer.Serialize(currentTemplate.Layout)
                 || JsonSerializer.Serialize(emergencyRoles) != JsonSerializer.Serialize(currentTemplate.EmergencyRoleCodes);
@@ -629,7 +638,8 @@ public sealed partial class PdmWorkflowService(
         if (flows.Any(flow => ApprovalFlowGraph.Rules(flow.Layout).Any(rule => rule.Field == "SubmitterRole" && rule.Value is not null && !allowedRoles.Contains(rule.Value)))
             || flows.Any(flow => flow.Steps.Any(step => step.ConditionRole is not null && !allowedRoles.Contains(step.ConditionRole)
                 || step.Conditions?.Rules.Any(rule => rule.Field == "SubmitterRole" && rule.Value is not null && !allowedRoles.Contains(rule.Value)) == true)) ||
-            flows.SelectMany(flow => (flow.EmergencyRoleCodes ?? []).Concat(flow.Steps.SelectMany(step => step.RoleCodes ?? []))).Any(code => !allowedRoles.Contains(code)))
+            flows.SelectMany(flow => (flow.EmergencyRoleCodes ?? []).Concat(flow.Steps.SelectMany(step =>
+                (step.RoleCodes ?? []).Concat(step.SelfReviewRoleCodes ?? [])))).Any(code => !allowedRoles.Contains(code)))
             throw new PdmRuleException("审批配置包含不存在的角色，请刷新角色列表后重新选择。");
         var targets = flows
             .SelectMany(flow => flow.Steps.Select(step => (Flow: flow.Name, Step: step)))
@@ -1017,20 +1027,25 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<Project> SetMainProjectStaffingAsync(Guid projectId, SetMainProjectStaffingCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ProjectStaffingManage, cancellationToken);
-        var project = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (access is null || !access.Allows(ProjectCenterPermissions.Write) || !access.Allows(PermissionCodes.ProjectStaffingManage))
+            throw new UnauthorizedAccessException("当前账号没有该主项目的人员配置权限，请核对所管执行单位和项目分工。");
+        var (project, directory) = (access.Resource.Project, access.Resource.Directory);
         if (project.ParentProjectId is not null || project.ExecutionUnitId is null) throw new PdmRuleException("请先为主项目分配执行事业部。");
-        var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
-        await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.ProjectStaffingManage, cancellationToken);
+        if (project.OrganizationId is null || !directory.Units.Any(unit => unit.Id == project.ExecutionUnitId
+            && unit.OrganizationId == project.OrganizationId && unit.IsActive && unit.Kind == OrganizationUnitKind.BusinessDivision))
+            throw new PdmRuleException("执行事业部已停用或不属于该公司，请先重新分配执行事业部。");
         var primary = command.PrimaryProjectManager?.Trim() ?? string.Empty;
-        if (string.Equals(project.PrimaryProjectManager, actor, StringComparison.OrdinalIgnoreCase) && !string.Equals(primary, project.PrimaryProjectManager, StringComparison.OrdinalIgnoreCase)
-            && !await AuthorizationPolicy.CanAsync(repository, projectId, actor, "project.staffing.replace-self", cancellationToken))
-            throw new UnauthorizedAccessException("当前账号没有变更本人项目经理分配的权限。");
+        if (!string.Equals(primary, project.PrimaryProjectManager, StringComparison.OrdinalIgnoreCase)
+            && !access.Staffing.ReassignPrimaryManager)
+            throw new UnauthorizedAccessException(string.Equals(project.PrimaryProjectManager, actor, StringComparison.OrdinalIgnoreCase)
+                ? "当前账号没有转让项目经理权限。"
+                : "当前账号不能更换主项目经理。请由现任主项目经理转让，或由有权管理该执行单位的人员调整。");
         var designLeads = NormalizeUsers(command.DesignLeads);
         var collaborators = NormalizeUsers(command.CollaborativeProjectManagers).Where(username => !string.Equals(username, primary, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (string.IsNullOrWhiteSpace(primary)
-            || !IsActiveMemberOfDivision(directory, primary, project.ExecutionUnitId.Value)
-            || collaborators.Any(username => !IsActiveMemberOfDivision(directory, username, project.ExecutionUnitId.Value)))
+        if (string.IsNullOrWhiteSpace(primary) || collaborators.Append(primary).Any(username =>
+            !IsActiveAccountInCompany(directory, username, project.OrganizationId)
+            || !IsActiveMemberOfDivision(directory, username, project.ExecutionUnitId.Value)))
             throw new PdmRuleException("项目经理和协同项目经理必须是执行事业部内的启用账号。");
         if (designLeads.Any(username => !IsActiveAccountInCompany(directory, username, project.OrganizationId)))
             throw new PdmRuleException("主设计必须是项目所属公司内的启用账号。");
@@ -1043,14 +1058,10 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<Project> SetChildProjectDesignersAsync(Guid projectId, IReadOnlyList<string> designers, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ProjectDesignerAssign, cancellationToken);
-        await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.ProjectDesignerAssign, cancellationToken);
-        var project = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
-        var root = project.ParentProjectId is null
-            ? project
-            : await repository.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, cancellationToken) ?? throw new PdmNotFoundException("主项目不存在。");
-        if (root.ExecutionUnitId is null) throw new PdmRuleException("请先为主项目分配执行事业部。");
-        var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (access is null || !access.Staffing.AssignDesigners)
+            throw new UnauthorizedAccessException("仅有该项目操作权限的主设计可以分配设计人员。请核对项目归属、主设计和执行事业部。");
+        var (project, root, directory) = (access.Resource.Project, access.Resource.Root, access.Resource.Directory);
         var normalized = NormalizeUsers(designers);
         if (root.OrganizationId is null || normalized.Any(username => !IsActiveAccountInCompany(directory, username, root.OrganizationId)))
             throw new PdmRuleException("设计人员必须是项目所属公司内的启用账号。");
@@ -1062,25 +1073,17 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, SetProjectPhaseOwnersCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ProjectDesignerAssign, cancellationToken);
-        await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.ProjectDesignerAssign, cancellationToken);
-        var project = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
-        var root = project.ParentProjectId is null
-            ? project
-            : await repository.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, cancellationToken) ?? throw new PdmNotFoundException("主项目不存在。");
-        if (root.ExecutionUnitId is null || root.OrganizationId is null) throw new PdmRuleException("请先为主项目分配执行事业部。");
-        var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
-        var managesExecutionUnit = directory.Managers.Any(item => item.UnitId == root.ExecutionUnitId
-            && (string.Equals(item.PrimaryManager, actor, StringComparison.OrdinalIgnoreCase) || item.CollaborativeManagers.Contains(actor, StringComparer.OrdinalIgnoreCase)));
-        var isProjectManager = string.Equals(root.PrimaryProjectManager, actor, StringComparison.OrdinalIgnoreCase);
-        await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, "project.phase-owners.manage", cancellationToken);
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (access is null || !access.Staffing.ManagePhaseOwners)
+            throw new UnauthorizedAccessException("当前账号不能配置该项目的阶段负责人，请核对授权及主项目的执行事业部。");
+        var (project, root, directory) = (access.Resource.Project, access.Resource.Root, access.Resource.Directory);
 
         var allowedKeys = new HashSet<string>(["ElectricalEngineer", "ElectricalHardware", "StandardProcurement", "NonStandardProcurement", "NonStandardProduction", "MechanicalAssembly", "ElectricalAssembly", "ElectricalCommissioning", "Acceptance"], StringComparer.OrdinalIgnoreCase);
         var normalized = command.PhaseOwners
             .Where(item => !string.IsNullOrWhiteSpace(item.Value))
             .ToDictionary(item => item.Key.Trim(), item => string.Join('、', NormalizeUsers(item.Value.Split('、'))), StringComparer.OrdinalIgnoreCase);
         if (normalized.Keys.Any(key => !allowedKeys.Contains(key))) throw new PdmRuleException("包含未知的项目阶段。");
-        if (normalized.Values.SelectMany(value => value.Split('、')).Any(username => !IsActiveMemberOfOrganization(directory, username, root.OrganizationId.Value)))
+        if (normalized.Values.SelectMany(value => value.Split('、')).Any(username => !IsActiveMemberOfOrganization(directory, username, root.OrganizationId!.Value)))
             throw new PdmRuleException("阶段负责人必须是项目公司内的启用账号。");
         var saved = await repository.SetProjectPhaseOwnersAsync(projectId, normalized, actor, cancellationToken);
         await AuditAsync(actor, "project.phase-owners.update", nameof(Project), project.Id.ToString(), $"{project.Code} · {string.Join('；', normalized.Select(item => $"{item.Key}:{item.Value}"))}", cancellationToken);
@@ -1090,23 +1093,17 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<Project> SetChildProjectManagerAsync(Guid projectId, string projectManager, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ProjectDesignerAssign, cancellationToken);
-        await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.ProjectDesignerAssign, cancellationToken);
-        var child = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("子项目不存在。");
-        if (child.ParentProjectId is null) throw new PdmRuleException("负责人只能配置到子项目。");
-        var root = await repository.FindProjectAsync(child.RootProjectId ?? child.ParentProjectId.Value, cancellationToken) ?? throw new PdmNotFoundException("主项目不存在。");
-        var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
-        var managesExecutionUnit = root.ExecutionUnitId is Guid executionUnitId && directory.Managers.Any(item => item.UnitId == executionUnitId
-            && (string.Equals(item.PrimaryManager, actor, StringComparison.OrdinalIgnoreCase) || item.CollaborativeManagers.Contains(actor, StringComparer.OrdinalIgnoreCase)));
-        var belongsToProjectStaffing = string.Equals(root.PrimaryProjectManager, actor, StringComparison.OrdinalIgnoreCase)
-            || root.CollaborativeProjectManagers.Contains(actor, StringComparer.OrdinalIgnoreCase)
-            || root.DesignLeads.Contains(actor, StringComparer.OrdinalIgnoreCase)
-            || string.Equals(root.DesignLead, actor, StringComparison.OrdinalIgnoreCase);
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (access is null || !access.Staffing.AssignChildProjectManager)
+            throw new UnauthorizedAccessException("当前账号不能配置该子项目的负责人。");
+        var (child, root) = (access.Resource.Project, access.Resource.Root);
 
         var normalized = projectManager?.Trim() ?? string.Empty;
         var candidates = new[] { root.PrimaryProjectManager }.Concat(root.CollaborativeProjectManagers).Where(item => !string.IsNullOrWhiteSpace(item));
         if (string.IsNullOrWhiteSpace(normalized) || !candidates.Contains(normalized, StringComparer.OrdinalIgnoreCase))
             throw new PdmRuleException("子项目负责人只能选择主项目经理或协同项目经理。");
+        if (!IsActiveAccountInCompany(access.Resource.Directory, normalized, root.OrganizationId))
+            throw new PdmRuleException("子项目负责人必须是项目所属公司内的启用账号。");
         var saved = await repository.SetChildProjectManagerAsync(projectId, normalized, actor, cancellationToken);
         await AuditAsync(actor, "project.manager.update", nameof(Project), child.Id.ToString(), $"{child.Code} · {normalized}", cancellationToken);
         await ProjectActivityFeed.StaffingAsync(repository, child, saved, actor, timeProvider.GetUtcNow(), cancellationToken);
@@ -1701,19 +1698,47 @@ public sealed partial class PdmWorkflowService(
 
     public async Task CompleteArchiveBatchFollowupAsync(ArchiveBatchFollowup followup, CancellationToken cancellationToken)
     {
+        await CompleteArchiveBatchFollowupsAsync([followup], cancellationToken);
+    }
+
+    public async Task<BomReleaseLock?> CompleteArchiveBatchFollowupsAsync(
+        IReadOnlyList<ArchiveBatchFollowup> group, CancellationToken cancellationToken, Action<string>? reportUnitWait = null)
+    {
         cancellationToken.ThrowIfCancellationRequested();
-        foreach (var document in followup.PreviousDocuments)
+        var first = group[0].Receipt;
+        if (group.Any(w => w.Receipt.ProjectId != first.ProjectId || w.Receipt.Actor != first.Actor))
+            throw new PdmRuleException("存档后续任务的项目或操作人员不一致，不能合并。");
+        foreach (var followup in group.Where(item => !item.HandoffsComplete))
         {
-            var result = followup.Receipt.Results.Single(item => item.Document.Id == document.Id);
-            if (result.Document.CheckedOutBy is null) await NotifyEditHandoffAsync(document, result.HandoffTo, cancellationToken);
+            var handoffs = followup.Receipt.Results.Where(item => item.Document.CheckedOutBy is null
+                && !string.IsNullOrWhiteSpace(item.HandoffTo)).ToDictionary(item => item.Document.Id);
+            foreach (var document in followup.PreviousDocuments)
+                if (handoffs.TryGetValue(document.Id, out var result))
+                    await NotifyEditHandoffAsync(document, result.HandoffTo, cancellationToken);
+            await repository.MarkArchiveHandoffsCompleteAsync(followup.Receipt.BatchId, cancellationToken);
         }
-        var snapshot = await repository.GetLatestReferenceSnapshotAsync(followup.Receipt.ProjectId, cancellationToken);
+        // 所有这些任务均以同一项目的最新快照生成工作 BOM，不改变已发布快照或各自的存档回执。
+        var snapshot = await repository.GetLatestReferenceSnapshotAsync(first.ProjectId, cancellationToken);
         if (snapshot is not null)
         {
-            await EnsureBomChangeAllowedAsync(followup.Receipt.ProjectId, cancellationToken, BomKind.Standard, BomKind.NonStandard);
-            await GenerateMechanicalBomFromSnapshotAsync(followup.Receipt.ProjectId, snapshot, followup.Receipt.Actor, cancellationToken, true);
+            var active = (await repository.ListActiveBomLocksAsync(first.ProjectId, cancellationToken)).FirstOrDefault(BlocksMechanicalBom);
+            if (active is not null) return active;
+            try
+            {
+                var source = await repository.ReadArchiveBomSourceAsync(first.ProjectId, cancellationToken);
+                await GenerateMechanicalBomFromSnapshotCoreAsync(first.ProjectId, snapshot, first.Actor, cancellationToken,
+                    apply: true, preserveManualOverrides: true, batchReadSourceProperties: true, archiveSource: source);
+            }
+            catch (ArchiveBomDeferredException deferred) { return deferred.Package; }
+            catch (ArchiveBomUnitException problem)
+            {
+                await repository.FinishArchiveBomFollowupsAsync(group, problem.Wait, cancellationToken);
+                reportUnitWait?.Invoke(problem.Message);
+                return null;
+            }
         }
-        await repository.CompleteArchiveBatchFollowupAsync(followup.Receipt.BatchId, cancellationToken);
+        await repository.FinishArchiveBomFollowupsAsync(group, null, cancellationToken);
+        return null;
     }
 
     public async Task<ArchiveBatchReceipt> GetArchiveBatchAsync(Guid batchId, string actor, UserRole role, CancellationToken cancellationToken)
@@ -2832,8 +2857,7 @@ public sealed partial class PdmWorkflowService(
         CancellationToken cancellationToken)
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken);
-        await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.ReleaseManage, cancellationToken);
-        await RequireMechanicalReleaseAsync(projectId, ReleaseScope.LegacyCombined, actor, cancellationToken);
+        await RequireReleaseScopeAsync(projectId, ReleaseScope.LegacyCombined, actor, "release.create", cancellationToken);
         var project = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。 ");
 
@@ -2874,7 +2898,9 @@ public sealed partial class PdmWorkflowService(
         var legacyMechanical = await repository.GetBomAsync(projectId, BomKind.Mechanical, cancellationToken);
         var mechanical = standard.Concat(nonStandard).Concat(legacyMechanical).Where(IsPublishableBomItem).ToArray();
         var electrical = await ReadCurrentBomAsync(projectId, BomKind.Electrical, cancellationToken);
-        var validationRules = (await repository.GetSystemSettingsAsync(cancellationToken)).ValidationRules;
+        var settings = await repository.GetSystemSettingsAsync(cancellationToken);
+        var validationRules = settings.ValidationRules;
+        await RequireReleaseSourceUnitsAsync(projectId, mechanical, settings, cancellationToken, snapshot);
         var legacyMode = legacyMechanical.Count > 0 && standard.Count == 0 && nonStandard.Count == 0;
         if (!legacyMode) await EnsureStandardMaterialMasterReadyAsync(standard, cancellationToken);
         if ((!legacyMode && !BomReady(BomKind.Standard, standard, validationRules))
@@ -2953,18 +2979,16 @@ public sealed partial class PdmWorkflowService(
         IReadOnlyList<Guid>? confirmedRemovedBomItemIds = null,
         IReadOnlyList<Guid>? relatedOplIssueIds = null)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken);
         if (scope == ReleaseScope.LegacyCombined)
             throw new PdmRuleException("新发布流程必须指定标准件、电气或非标件发布类型。");
         if (scope == ReleaseScope.Nameplate)
             throw new PdmRuleException("铭牌发布包由项目硬件工程师在铭牌中确认后自动生成。");
         if (confirmedRemovedBomItemIds?.Count > 0 && !IsSupplementScope(scope))
             throw new PdmRuleException("只有增补/变更发布可以确认删除正式物料。");
-        await RequireMechanicalReleaseAsync(projectId, scope, actor, cancellationToken);
+        await RequireReleaseScopeAsync(projectId, scope, actor, "release.create", cancellationToken);
         wholeSetMultiplier = NormalizeWholeSetMultiplier(scope, wholeSetMultiplier);
         var project = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。");
-        await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.ReleaseManage, cancellationToken);
         var oplIds = await ValidateRelatedOplIssuesAsync(projectId, scope, relatedOplIssueIds, actor, role, cancellationToken);
         var projectNumber = ProjectNumberPolicy.BusinessCode(project);
         var businessTime = timeProvider.GetUtcNow().ToOffset(TimeSpan.FromHours(8));
@@ -3015,6 +3039,7 @@ public sealed partial class PdmWorkflowService(
         }
         else
             targetItems = await SelectScopedReleaseItemsAsync(projectId, scope, targetKind, targetItems, selectedBomItemIds, confirmedRemovedBomItemIds, wholeSetMultiplier, cancellationToken);
+        await RequireReleaseSourceUnitsAsync(projectId, targetItems, settings, cancellationToken, snapshot);
         if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(targetItems, cancellationToken);
         await EnsureReleaseScopeAvailableAsync(projectId, scope, targetItems,
             currentReleaseItems,
@@ -3129,11 +3154,9 @@ public sealed partial class PdmWorkflowService(
         IReadOnlyList<Guid>? confirmedRemovedBomItemIds = null,
         IReadOnlyList<Guid>? relatedOplIssueIds = null)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken);
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
-        await ProjectPermissionPolicy.RequireAsync(repository, package.ProjectId, actor, role, PermissionCodes.ReleaseManage, cancellationToken);
-        await RequireMechanicalReleaseAsync(package.ProjectId, package.Scope, actor, cancellationToken);
+        await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, "release.edit", cancellationToken);
         if (package.State != ReleasePackageState.Draft)
             throw new PdmConflictException("只有草稿发布包可以编辑，请刷新后重试。");
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
@@ -3178,6 +3201,7 @@ public sealed partial class PdmWorkflowService(
             var capacityMultiplier = await CurrentBomMultiplierAsync(package.ProjectId, targetKind, cancellationToken);
             currentItems = currentItems.Select(item => item with { Quantity = item.Quantity * capacityMultiplier }).ToArray();
             var selectedItems = SelectLongLeadItems(targetKind, currentItems, selectedBomItemIds, selectedBomItemQuantities);
+            await RequireReleaseSourceUnitsAsync(package.ProjectId, selectedItems, settings, cancellationToken, snapshot);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(selectedItems, cancellationToken);
             await EnsureReleaseScopeAvailableAsync(package.ProjectId, package.Scope, selectedItems, currentItems, cancellationToken, package.Id, package.RootDocumentId);
             if (!BomReady(targetKind, selectedItems, settings.ValidationRules))
@@ -3218,6 +3242,7 @@ public sealed partial class PdmWorkflowService(
                 .Where(IsPublishableBomItem).ToArray();
             await RequireCurrentBomMultiplierAsync(package.ProjectId, targetKind, updated.WholeSetMultiplier, cancellationToken);
             var selectedItems = await SelectScopedReleaseItemsAsync(package.ProjectId, package.Scope, targetKind, currentItems, selectedBomItemIds, updated.ConfirmedRemovedBomItemIds, updated.WholeSetMultiplier, cancellationToken);
+            await RequireReleaseSourceUnitsAsync(package.ProjectId, selectedItems, settings, cancellationToken, snapshot);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(selectedItems, cancellationToken);
             await EnsureReleaseScopeAvailableAsync(package.ProjectId, package.Scope, selectedItems, currentItems, cancellationToken, package.Id, package.RootDocumentId, updated.ConfirmedRemovedBomItemIds.Count > 0);
             if (!BomReady(targetKind, selectedItems, settings.ValidationRules))
@@ -3266,11 +3291,9 @@ public sealed partial class PdmWorkflowService(
 
     public async Task DeleteReleasePackageDraftAsync(Guid releasePackageId, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken);
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
-        await ProjectPermissionPolicy.RequireAsync(repository, package.ProjectId, actor, role, PermissionCodes.ReleaseManage, cancellationToken);
-        await RequireMechanicalReleaseAsync(package.ProjectId, package.Scope, actor, cancellationToken);
+        await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, "release.delete", cancellationToken);
         if (package.State != ReleasePackageState.Draft)
             throw new PdmConflictException("只有草稿发布包可以删除，请刷新后重试。");
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
@@ -3298,10 +3321,9 @@ public sealed partial class PdmWorkflowService(
         await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken);
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
-        await RequireMechanicalReleaseAsync(package.ProjectId, package.Scope, actor, cancellationToken);
+        await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, null, cancellationToken);
         if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, actor, role, cancellationToken))
             throw new UnauthorizedAccessException("当前用户没有该项目的操作权限。");
-        await ProjectPermissionPolicy.RequireAsync(repository, package.ProjectId, actor, role, PermissionCodes.ReleaseManage, cancellationToken);
         if (!IsLongLeadScope(package.Scope) || package.State != ReleasePackageState.Published)
             throw new PdmRuleException("只有已发布的长交期发布包可以重试U9C串联。");
         if (bomHeaderService is null || approvalU9Automation is null)
@@ -3333,9 +3355,14 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<IReadOnlyList<BomItem>> GetWearPartBomAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
-            throw new UnauthorizedAccessException("当前用户没有该项目的读取权限。");
-        var kinds = new[] { BomKind.Standard, BomKind.NonStandard, BomKind.Electrical, BomKind.Unclassified };
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (access is null || !access.Allows(PermissionCodes.ProjectContentView) || !access.Allows(ProjectCenterPermissions.Export))
+            throw new UnauthorizedAccessException("当前账号没有该项目的数据导出权限。");
+        var kinds = new List<BomKind>();
+        if (access.Allows("bom.mechanical.row.export"))
+            kinds.AddRange([BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified]);
+        if (access.Allows("bom.electrical.row.export")) kinds.Add(BomKind.Electrical);
+        if (kinds.Count == 0) throw new UnauthorizedAccessException("当前账号没有该项目的BOM明细导出权限。");
         var items = new List<BomItem>();
         foreach (var kind in kinds)
             items.AddRange(await ReadCurrentBomAsync(projectId, kind, cancellationToken));
@@ -3369,7 +3396,8 @@ public sealed partial class PdmWorkflowService(
         await EnsureStandardMaterialIdentityAsync(current, materialCode, allowMissingDrawingIdentity, cancellationToken);
         var item = await repository.UpdateBomMaterialCodeAsync(projectId, itemId, materialCode, cancellationToken);
         item = await RefreshBomItemReconciliationAsync(item, actor, cancellationToken);
-        await RefreshManualSourceDuplicateFlagsAsync(projectId, actor, cancellationToken);
+        if (item.Kind != BomKind.Electrical)
+            await RefreshManualSourceDuplicateFlagsAsync(projectId, actor, cancellationToken);
         item = await repository.FindBomItemAsync(projectId, itemId, cancellationToken) ?? item;
         if (!item.IsManuallyExcluded && item.SourceDocumentId.HasValue && item.Kind != BomKind.Electrical)
         {
@@ -3646,13 +3674,9 @@ public sealed partial class PdmWorkflowService(
             : null;
         if (latestSnapshot is not null)
         {
-            var latestSource = await GenerateMechanicalBomFromSnapshotCoreAsync(projectId, latestSnapshot, actor, cancellationToken,
-                apply: false, preserveManualOverrides: false, batchReadSourceProperties: true);
-            items = MarkManualSourceDuplicates(
-                items,
-                latestSource.StandardItems.Concat(latestSource.NonStandardItems).Concat(latestSource.UnclassifiedItems).ToArray(),
-                actor,
-                timeProvider.GetUtcNow());
+            var source = await repository.ReadArchiveBomSourceAsync(projectId, cancellationToken);
+            var codes = await ReadDuplicateSourceCodesAsync(latestSnapshot, saveSettings, source.Items, cancellationToken);
+            items = MarkManualSourceCodeDuplicates(items, codes, actor, timeProvider.GetUtcNow());
         }
 
         if (items.Any(item => !existingById.ContainsKey(item.Id))) await RequireBomEditPermissionAsync(projectId, actor, role, kind, cancellationToken, "create");
@@ -3886,10 +3910,9 @@ public sealed partial class PdmWorkflowService(
         }
         static BomItem[] Resequence(IEnumerable<BomItem> items) => items.OrderBy(candidate => candidate.DrawingNumber, StringComparer.OrdinalIgnoreCase)
             .Select((candidate, index) => candidate with { Sequence = index + 1 }).ToArray();
-        await repository.ReplaceBomAsync(projectId, BomKind.Standard, Resequence(standard), cancellationToken);
-        await repository.ReplaceBomAsync(projectId, BomKind.NonStandard, Resequence(nonStandard), cancellationToken);
-        await repository.ReplaceBomAsync(projectId, BomKind.Unclassified, Resequence(unclassified), cancellationToken);
-        await repository.ReplaceBomAsync(projectId, BomKind.Electrical, Resequence(electrical), cancellationToken);
+        var affectedKinds = new HashSet<BomKind> { item.Kind, resolved?.Kind ?? item.Kind };
+        await repository.ApplyBomBatchAsync(projectId, Resequence(standard), Resequence(nonStandard), Resequence(unclassified),
+            Resequence(electrical), [], [], [], [], cancellationToken, affectedKinds: affectedKinds);
         foreach (var changedKind in new[] { item.Kind, resolved?.Kind }.Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
             await SyncBomDraftAsync(projectId, changedKind!.Value, actor, cancellationToken);
         var auditDetail = command.Action.Equals("remove", StringComparison.OrdinalIgnoreCase)
@@ -4040,12 +4063,15 @@ public sealed partial class PdmWorkflowService(
         static BomItem[] Resequence(IEnumerable<BomItem> items) => items.OrderBy(item => item.DrawingNumber, StringComparer.OrdinalIgnoreCase)
             .Select((item, index) => item with { Sequence = index + 1 }).ToArray();
         BomItem[] PreserveSequence(IEnumerable<BomItem> source) => source.OrderBy(item => item.Sequence).ToArray();
-        var updatedStandard = affectsRelease ? Resequence(standard) : PreserveSequence(standard);
-        var updatedNonStandard = affectsRelease ? Resequence(nonStandard) : PreserveSequence(nonStandard);
-        var updatedUnclassified = affectsRelease ? Resequence(unclassified) : PreserveSequence(unclassified);
-        var updatedElectrical = affectsRelease ? Resequence(electrical) : PreserveSequence(electrical);
-        var updatedVirtual = affectsRelease ? Resequence(virtualItems) : PreserveSequence(virtualItems);
-        var updatedComponentDrawing = affectsRelease ? Resequence(componentDrawingItems) : PreserveSequence(componentDrawingItems);
+        var affectedKinds = originals.Values.Concat(updatedById.Values).Select(item => item.Kind).ToHashSet();
+        BomItem[] Ordered(BomKind kind, IEnumerable<BomItem> rows) =>
+            affectsRelease && affectedKinds.Contains(kind) ? Resequence(rows) : PreserveSequence(rows);
+        var updatedStandard = Ordered(BomKind.Standard, standard);
+        var updatedNonStandard = Ordered(BomKind.NonStandard, nonStandard);
+        var updatedUnclassified = Ordered(BomKind.Unclassified, unclassified);
+        var updatedElectrical = Ordered(BomKind.Electrical, electrical);
+        var updatedVirtual = Ordered(BomKind.Virtual, virtualItems);
+        var updatedComponentDrawing = Ordered(BomKind.ComponentDrawing, componentDrawingItems);
         if (snapshot is not null)
         {
             updatedStandard = MarkManualSourceDuplicates(updatedStandard, duplicateCheckSourceItems, actor, reconciliationTime);
@@ -4070,7 +4096,8 @@ public sealed partial class PdmWorkflowService(
         var writebackIds = componentWritebacks.Select(request => request.BomItemId).ToHashSet();
         updatedComponentDrawing = updatedComponentDrawing.Select(item => writebackIds.Contains(item.Id)
             ? item with { PropertyWritebackStatus = CadPropertyWritebackStatus.Pending } : item).ToArray();
-        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, updatedVirtual, updatedComponentDrawing, componentWritebacks, audits, cancellationToken);
+        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, updatedVirtual, updatedComponentDrawing, componentWritebacks, audits, cancellationToken,
+            affectedKinds: affectedKinds);
         if (affectsRelease)
         {
             foreach (var changedKind in originals.Values.Select(item => item.Kind).Concat(updatedById.Values.Select(item => item.Kind))
@@ -4159,7 +4186,8 @@ public sealed partial class PdmWorkflowService(
         var updatedUnclassified = unclassified.OrderBy(item => item.Sequence).ToArray();
         var updatedElectrical = electrical.OrderBy(item => item.Sequence).ToArray();
         var audit = new AuditEntry(Guid.NewGuid(), now, actor, "bom.restore-source", nameof(BomItem), projectId.ToString(), $"恢复图档源数据{itemIds.Length}条；保留BOM分类与排序");
-        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken);
+        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
+            affectedKinds: originals.Values.Select(item => item.Kind).ToHashSet());
         foreach (var changedKind in restoredById.Values.Select(item => item.Kind).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         return restoredById.Values.ToArray();
@@ -4184,12 +4212,13 @@ public sealed partial class PdmWorkflowService(
         var updatedStandard = ApplyKind(plan.Standard, BomKind.Standard);
         var updatedNonStandard = ApplyKind(plan.NonStandard, BomKind.NonStandard);
         var updatedUnclassified = ApplyKind(plan.Unclassified, BomKind.Unclassified);
-        var updatedElectrical = ApplyKind(plan.Electrical, BomKind.Electrical);
+        var updatedElectrical = plan.Electrical;
         var updatedVirtual = ApplyKind(plan.VirtualItems, BomKind.Virtual);
         var updatedComponentDrawing = ApplyKind(plan.ComponentDrawingItems, BomKind.ComponentDrawing);
         var now = timeProvider.GetUtcNow();
         var audit = new AuditEntry(Guid.NewGuid(), now, actor, "bom.reclassify-source", nameof(BomItem), projectId.ToString(), $"重新归类并同步源数据{itemIds.Count}条；目标{command.TargetKind}；正式料号保护{plan.Preview.Items.Count(item => item.OfficialMaterialCodeProtected)}条");
-        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, updatedVirtual, updatedComponentDrawing, [], [audit], cancellationToken);
+        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, updatedVirtual, updatedComponentDrawing, [], [audit], cancellationToken,
+            affectedKinds: plan.Originals.Values.Select(item => item.Kind).Append(command.TargetKind).ToHashSet());
         foreach (var changedKind in plan.Originals.Values.Select(item => item.Kind).Append(command.TargetKind)
                      .Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
@@ -4380,7 +4409,8 @@ public sealed partial class PdmWorkflowService(
         var detail = $"{label}{selected.Length}条；物料：{string.Join('、', selected.Select(item => item.DrawingNumber))}"
             + (command.Excluded ? $"；原因：{reason}" : string.Empty);
         var audit = new AuditEntry(Guid.NewGuid(), changedAt, actor, action, nameof(BomItem), projectId.ToString(), detail);
-        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, unclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken);
+        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, unclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
+            affectedKinds: selected.Select(item => item.Kind).ToHashSet());
         foreach (var changedKind in selected.Select(item => item.Kind).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         return updatedStandard.Concat(updatedNonStandard).Concat(updatedElectrical).ToArray();
@@ -4439,7 +4469,8 @@ public sealed partial class PdmWorkflowService(
         var manualCount = selected.Length - sourceCount;
         var removedDetails = string.Join('、', selected.Select(item => item.DrawingNumber));
         var audit = new AuditEntry(Guid.NewGuid(), deletedAt, actor, "bom.batch-delete", nameof(BomItem), projectId.ToString(), $"移入回收站{itemIds.Count}条；有源{sourceCount}条；人工{manualCount}条；原因：{reason}；物料：{removedDetails}");
-        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken, explicitlyRemovedItems: itemIds);
+        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
+            explicitlyRemovedItems: itemIds, affectedKinds: selected.Select(item => item.Kind).ToHashSet());
         foreach (var changedKind in selected.Select(item => item.Kind).Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         return updatedStandard.Concat(updatedNonStandard).Concat(updatedUnclassified).Concat(updatedElectrical).ToArray();
@@ -4521,7 +4552,8 @@ public sealed partial class PdmWorkflowService(
         var updatedUnclassified = Apply(unclassified);
         var updatedElectrical = Apply(electrical);
         var audit = new AuditEntry(Guid.NewGuid(), restoredAt, actor, "bom.batch-restore", nameof(BomItem), projectId.ToString(), $"恢复{itemIds.Count}条；方式：{mode}；物料：{string.Join('、', selected.Select(item => item.DrawingNumber))}");
-        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken);
+        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
+            affectedKinds: selected.Select(item => item.Kind).ToHashSet());
         foreach (var changedKind in selected.Select(item => item.Kind).Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         return updatedStandard.Concat(updatedNonStandard).Concat(updatedUnclassified).Concat(updatedElectrical).ToArray();
@@ -4563,7 +4595,8 @@ public sealed partial class PdmWorkflowService(
         var updatedElectrical = Remove(electrical);
         var deletedAt = timeProvider.GetUtcNow();
         var audit = new AuditEntry(Guid.NewGuid(), deletedAt, actor, "bom.permanent-delete-manual", nameof(BomItem), projectId.ToString(), $"彻底删除人工来源BOM物料{selected.Length}条；物料：{string.Join('、', selected.Select(item => item.DrawingNumber))}");
-        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken);
+        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
+            affectedKinds: selected.Select(item => item.Kind).ToHashSet());
         foreach (var changedKind in selected.Select(item => item.Kind).Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         return updatedStandard.Concat(updatedNonStandard).Concat(updatedUnclassified).Concat(updatedElectrical).ToArray();
@@ -4662,12 +4695,12 @@ public sealed partial class PdmWorkflowService(
         {
             var requested = modelDocumentIds.Distinct().ToArray();
             if (requested.Length == 0) throw new PdmRuleException("请至少选择一张2D工程图进行审核。");
-            var byModel = candidates
-                .Where(candidate => candidate.Candidate.ModelDocumentId.HasValue)
-                .ToDictionary(candidate => candidate.Candidate.ModelDocumentId!.Value);
-            var missing = requested.Where(id => !byModel.ContainsKey(id)).ToArray();
-            if (missing.Length > 0) throw new PdmRuleException("所选图档不在当前项目的可审核范围内，请刷新后重试。");
-            selected = requested.Select(id => byModel[id]).ToArray();
+            // Older clients select a model. A drawing id selects only that sheet file.
+            var requestedIds = requested.ToHashSet();
+            selected = candidates.Where(c => c.Candidate.DrawingDocumentId is Guid drawingId && requestedIds.Contains(drawingId)
+                || c.Candidate.ModelDocumentId is Guid modelId && requestedIds.Contains(modelId)).ToArray();
+            if (requestedIds.Except(selected.SelectMany(c => new[] { c.Candidate.ModelDocumentId, c.Candidate.DrawingDocumentId })
+                .OfType<Guid>()).Any()) throw new PdmRuleException("所选图档不在当前项目的可审核范围内，请刷新后重试。");
             var unavailable = selected.Where(candidate => !candidate.Candidate.Selectable).Select(candidate =>
                 $"{candidate.Candidate.DrawingNumber}：{candidate.Candidate.Reason ?? "当前不可发起"}").ToArray();
             if (unavailable.Length > 0)
@@ -4899,7 +4932,7 @@ public sealed partial class PdmWorkflowService(
                 BomKinds = [BomKind.NonStandard],
                 ModelRevision = "—",
                 State = DrawingReviewCandidateState.Unavailable,
-                Reason = "非标BOM没有来源模型，无法定位唯一2D工程图"
+                Reason = "非标BOM没有来源模型，无法定位2D工程图"
             }, null, null))
             .ToList();
 
@@ -4909,6 +4942,12 @@ public sealed partial class PdmWorkflowService(
         var referenceOnlyModels = DrawingModelPairing.ReferenceOnlyModelIds(drawingPairs);
         var relations = drawingPairs.Where(pair => pair.ModelDocumentId.HasValue)
             .Select(pair => new DocumentModelDrawingRelation(pair.ModelDocumentId!.Value, pair.DrawingDocumentId)).ToArray();
+        var publishedDrawings = (await repository.ListReleasePackagesAsync(projectId, cancellationToken))
+            .Where(p => p.State == ReleasePackageState.Published && IsDrawingBomRelease(p.Scope))
+            .OrderByDescending(p => p.PublishedAt)
+            .SelectMany(p => (p.VersionBindings ?? []).Where(b => b.Publish && b.DrawingModelDocumentId.HasValue)
+                .GroupBy(b => b.DrawingModelDocumentId!.Value))
+            .DistinctBy(g => g.Key).ToDictionary(g => g.Key, g => g.Select(b => b.DocumentId).ToHashSet());
         foreach (var source in sources.OrderBy(source => source.DrawingNumber, StringComparer.OrdinalIgnoreCase))
         {
             if (!documentById.TryGetValue(source.ModelDocumentId, out var model)
@@ -4937,72 +4976,74 @@ public sealed partial class PdmWorkflowService(
                 .Where(id => documentById.TryGetValue(id, out var related) && related.Kind == DocumentKind.Drawing)
                 .Select(id => documentById[id])
                 .ToArray();
-            var drawing = relatedDrawings.Length == 1 ? relatedDrawings[0] : null;
             var modelVersions = (await repository.ListDocumentVersionsAsync(model.Id, cancellationToken)).OrderByDescending(version => version.CreatedAt).ToArray();
-            var drawingVersions = drawing is null
-                ? []
-                : (await repository.ListDocumentVersionsAsync(drawing.Id, cancellationToken)).OrderByDescending(version => version.CreatedAt).ToArray();
-            var modelVersion = modelVersions.FirstOrDefault();
-            var drawingVersion = drawingVersions.FirstOrDefault();
-            var state = DrawingReviewCandidateState.Ready;
-            string? reason = null;
-            if (relatedDrawings.Length != 1)
+            var setChanged = publishedDrawings.TryGetValue(model.Id, out var publishedIds)
+                && !publishedIds.SetEquals(relatedDrawingIds);
+            foreach (var drawing in relatedDrawings.DefaultIfEmpty())
             {
-                state = DrawingReviewCandidateState.Unavailable;
-                reason = drawingPairs.FirstOrDefault(pair => pair.Issue is not null && pair.ReferencedModelIds.Contains(model.Id))?.Issue
-                    ?? (referenceOnlyModels.Contains(model.Id) ? "仅为装配图引用模型，不独立审核或发布；独立发布需有对应工程图。" : relatedDrawings.Length == 0
-                    ? "非标BOM缺少关联2D工程图"
-                    : $"非标BOM关联了{relatedDrawings.Length}张2D工程图，必须保持唯一");
+                var drawingVersions = drawing is null
+                    ? []
+                    : (await repository.ListDocumentVersionsAsync(drawing.Id, cancellationToken)).OrderByDescending(version => version.CreatedAt).ToArray();
+                var modelVersion = modelVersions.FirstOrDefault();
+                var drawingVersion = drawingVersions.FirstOrDefault();
+                var state = DrawingReviewCandidateState.Ready;
+                string? reason = null;
+                if (drawing is null)
+                {
+                    state = DrawingReviewCandidateState.Unavailable;
+                    reason = drawingPairs.FirstOrDefault(pair => pair.Issue is not null && pair.ReferencedModelIds.Contains(model.Id))?.Issue
+                        ?? (referenceOnlyModels.Contains(model.Id) ? "仅为装配图引用模型，不独立审核或发布；独立发布需有对应工程图。" : "非标BOM缺少关联2D工程图");
+                }
+                else if (drawing is not null && activeDocumentIds.Contains(drawing.Id))
+                {
+                    state = DrawingReviewCandidateState.InReview;
+                    reason = "已在其他审核单中";
+                }
+                else if (drawing is not null && !string.IsNullOrWhiteSpace(drawing.CheckedOutBy))
+                {
+                    state = DrawingReviewCandidateState.Unavailable;
+                    reason = "图档仍处于签出编辑状态";
+                }
+                else if (modelVersion is null || drawing is not null && drawingVersion is null)
+                {
+                    state = DrawingReviewCandidateState.Unavailable;
+                    reason = "图档尚无已存档版本";
+                }
+                else if (approvedPackages.Any(package => package.Items.Any(item => item.ModelDocumentId == model.Id
+                             && item.DrawingDocumentId == drawing!.Id
+                             && IsDrawingReviewed(item.DrawingState)
+                             && item.EffectiveDrawingVersionId.HasValue
+                             && MatchesReviewedVersion(drawingVersion!, item.EffectiveDrawingVersionId.Value, drawingVersions)
+                             && MatchesReviewedVersion(modelVersion!, item.EffectiveModelVersionId, modelVersions))))
+                {
+                    state = DrawingReviewCandidateState.ApprovedCurrent;
+                    reason = "当前版本已审核，可选择重新审核";
+                }
+                result.Add(new DrawingReviewCandidateBuild(source.ReviewSourceId, new DrawingReviewCandidate
+                {
+                    CandidateId = relatedDrawings.Length > 1 ? drawing!.Id : source.ReviewSourceId,
+                    BomItemId = source.BomKinds.Count > 0 ? source.ReviewSourceId : null,
+                    ModelDocumentId = model.Id,
+                    DrawingDocumentId = drawing?.Id,
+                    IsReferenceOnly = referenceOnlyModels.Contains(model.Id),
+                    DrawingNumber = drawing?.DrawingNumber ?? model.DrawingNumber,
+                    Name = source.Name,
+                    Configuration = source.Configuration,
+                    BomKinds = source.BomKinds,
+                    ModelRevision = modelVersion?.Revision.Display ?? "—",
+                    DrawingRevision = drawingVersion?.Revision.Display,
+                    CurrentDrawingApproved = state == DrawingReviewCandidateState.ApprovedCurrent
+                        || state == DrawingReviewCandidateState.Ready && drawingVersion is not null && approvedPackages.Any(review => review.Items.Any(item =>
+                            item.ModelDocumentId == model.Id && item.DrawingDocumentId == drawing!.Id && IsDrawingReviewed(item.DrawingState)
+                            && item.EffectiveDrawingVersionId is Guid reviewed && MatchesReviewedVersion(drawingVersion, reviewed, drawingVersions)
+                            && !review.Markups.Any(mark => mark.ItemId == item.Id && mark.Target == DrawingReviewTarget.Drawing2D
+                                && mark.Severity == DrawingReviewMarkupSeverity.Blocking && mark.State == DrawingReviewMarkupState.Open))),
+                    HasUnreleasedDrawingChanges = setChanged || drawingVersion is { Status: DocumentVersionStatus.Work }
+                        && drawingVersions.Any(version => version.Status == DocumentVersionStatus.Released),
+                    State = state,
+                    Reason = reason
+                }, modelVersion, drawingVersion));
             }
-            else if (drawing is not null && activeDocumentIds.Contains(drawing.Id))
-            {
-                state = DrawingReviewCandidateState.InReview;
-                reason = "已在其他审核单中";
-            }
-            else if (drawing is not null && !string.IsNullOrWhiteSpace(drawing.CheckedOutBy))
-            {
-                state = DrawingReviewCandidateState.Unavailable;
-                reason = "图档仍处于签出编辑状态";
-            }
-            else if (modelVersion is null || drawing is not null && drawingVersion is null)
-            {
-                state = DrawingReviewCandidateState.Unavailable;
-                reason = "图档尚无已存档版本";
-            }
-            else if (approvedPackages.Any(package => package.Items.Any(item => item.ModelDocumentId == model.Id
-                         && item.DrawingDocumentId == drawing!.Id
-                         && IsDrawingReviewed(item.DrawingState)
-                         && item.EffectiveDrawingVersionId.HasValue
-                         && MatchesReviewedVersion(drawingVersion!, item.EffectiveDrawingVersionId.Value, drawingVersions)
-                         && MatchesReviewedVersion(modelVersion!, item.EffectiveModelVersionId, modelVersions))))
-            {
-                state = DrawingReviewCandidateState.ApprovedCurrent;
-                reason = "当前版本已审核，可选择重新审核";
-            }
-            result.Add(new DrawingReviewCandidateBuild(source.ReviewSourceId, new DrawingReviewCandidate
-            {
-                CandidateId = source.ReviewSourceId,
-                BomItemId = source.BomKinds.Count > 0 ? source.ReviewSourceId : null,
-                ModelDocumentId = model.Id,
-                DrawingDocumentId = drawing?.Id,
-                IsReferenceOnly = referenceOnlyModels.Contains(model.Id),
-                DrawingNumber = drawing?.DrawingNumber ?? model.DrawingNumber,
-                Name = source.Name,
-                Configuration = source.Configuration,
-                BomKinds = source.BomKinds,
-                ModelRevision = modelVersion?.Revision.Display ?? "—",
-                DrawingRevision = drawingVersion?.Revision.Display,
-                CurrentDrawingApproved = state == DrawingReviewCandidateState.ApprovedCurrent
-                    || state == DrawingReviewCandidateState.Ready && drawingVersion is not null && approvedPackages.Any(review => review.Items.Any(item =>
-                        item.ModelDocumentId == model.Id && item.DrawingDocumentId == drawing!.Id && IsDrawingReviewed(item.DrawingState)
-                        && item.EffectiveDrawingVersionId is Guid reviewed && MatchesReviewedVersion(drawingVersion, reviewed, drawingVersions)
-                        && !review.Markups.Any(mark => mark.ItemId == item.Id && mark.Target == DrawingReviewTarget.Drawing2D
-                            && mark.Severity == DrawingReviewMarkupSeverity.Blocking && mark.State == DrawingReviewMarkupState.Open))),
-                HasUnreleasedDrawingChanges = drawingVersion is { Status: DocumentVersionStatus.Work }
-                    && drawingVersions.Any(version => version.Status == DocumentVersionStatus.Released),
-                State = state,
-                Reason = reason
-            }, modelVersion, drawingVersion));
         }
         return result.OrderBy(candidate => candidate.Candidate.DrawingNumber, StringComparer.OrdinalIgnoreCase).ToArray();
     }
@@ -5028,7 +5069,7 @@ public sealed partial class PdmWorkflowService(
         if (command.Target != DrawingReviewTarget.Drawing2D)
             throw new PdmRuleException("当前流程仅允许在2D工程图上添加批注。");
         if (!item.RequiresDrawingReview)
-            throw new PdmRuleException("该非标件没有唯一关联的2D工程图。");
+            throw new PdmRuleException("该非标件没有关联的2D工程图。");
         var text = RequiredComment(command.Text, "批注内容");
         if (text.Length > 2000) throw new PdmRuleException("批注内容不能超过2000个字符。");
         if (command.NormalizedX is < 0 or > 1 || command.NormalizedY is < 0 or > 1)
@@ -5079,7 +5120,7 @@ public sealed partial class PdmWorkflowService(
         if (command.Target != DrawingReviewTarget.Drawing2D)
             throw new PdmRuleException("当前流程仅审核2D工程图。");
         if (!item.RequiresDrawingReview)
-            throw new PdmRuleException("该非标件没有唯一关联的2D工程图。");
+            throw new PdmRuleException("该非标件没有关联的2D工程图。");
         if (command.Decision == DrawingReviewDecision.Revoke)
             return await RevokeDrawingReviewTargetAsync(package, item, actor, command, cancellationToken);
         // 机械主管节点也可以按图退回：只退回当前这一张，其余已通过的图纸保持通过，
@@ -5326,11 +5367,11 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<ReleasePackage> SubmitReleasePackageAsync(Guid releasePackageId, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken);
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
-        await ProjectPermissionPolicy.RequireAsync(repository, package.ProjectId, actor, role, PermissionCodes.ReleaseManage, cancellationToken);
-        await RequireMechanicalReleaseAsync(package.ProjectId, package.Scope, actor, cancellationToken);
+        var access = await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, "release.submit", cancellationToken);
+        if (package.State is not (ReleasePackageState.Draft or ReleasePackageState.Rejected or ReleasePackageState.PublishFailed))
+            throw new PdmConflictException("只有草稿、已退回或发布失败的发布包可以提交。");
         if (IsLongLeadScope(package.Scope))
         {
             var formalScope = FormalScopeForKind(ReleaseScopeBomKind(package.Scope));
@@ -5340,7 +5381,17 @@ public sealed partial class PdmWorkflowService(
         }
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包对应的项目不存在。");
-        await EnsureReleaseMaterialRelationsAsync(package, cancellationToken);
+        // 草稿创建人可能不是本次实际提交人。保留原审批模板和任务标识，在提交事务中重新冻结办理人。
+        var electricalTasks = ElectricalApprovalPolicy.IsManaged(package)
+            ? await BuildApprovalTasksAsync(package.Id, ElectricalApprovalPolicy.FrozenTemplate(package), project, actor, cancellationToken,
+                frozenTasks: package.ApprovalTasks)
+            : null;
+        try { await EnsureReleaseMaterialRelationsAsync(package, cancellationToken); }
+        catch (PdmRuleException) when (!access.Allows("release.submit"))
+        {
+            // 关联检查可能同时涉及其他专业的主料，不向仅有电气提交授权的账号返回其他专业明细。
+            throw new PdmRuleException("本次发布的关联物料尚未核对完成，请在电气BOM中核对配件，跨专业关联请联系相关负责人。");
+        }
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
         var validationRules = settings.ValidationRules;
         var changeNumber = package.ChangeNumber ?? package.Number;
@@ -5376,12 +5427,14 @@ public sealed partial class PdmWorkflowService(
             package = normalizedPackage;
         var effectiveSerialFrom = package.EffectiveSerialFrom ?? project.SerialNumbers.FirstOrDefault() ?? "未指定";
         var versionsForReview = new List<BomVersion>();
+        IReadOnlySet<Guid>? reviewedSources = null;
 
         if (package.Scope == ReleaseScope.LegacyCombined)
         {
             var standard = (await ReadCurrentBomAsync(package.ProjectId, BomKind.Standard, cancellationToken)).Where(IsPublishableBomItem).ToArray();
             var nonStandard = (await repository.GetBomAsync(package.ProjectId, BomKind.NonStandard, cancellationToken)).Where(IsPublishableBomItem).ToArray();
             var electrical = (await ReadCurrentBomAsync(package.ProjectId, BomKind.Electrical, cancellationToken)).Where(IsPublishableBomItem).ToArray();
+            reviewedSources = await RequireReleaseSourceUnitsAsync(package.ProjectId, standard.Concat(nonStandard), settings, cancellationToken, draft: package);
             await EnsureStandardMaterialMasterReadyAsync(standard, cancellationToken);
             if (!BomReady(BomKind.Standard, standard, validationRules)
                 || !BomReady(BomKind.NonStandard, nonStandard, validationRules)
@@ -5406,6 +5459,7 @@ public sealed partial class PdmWorkflowService(
         {
             var targetKind = ReleaseScopeBomKind(package.Scope);
             var items = PackageBomSnapshot(package, targetKind);
+            await RequireReleaseSourceUnitsAsync(package.ProjectId, items, settings, cancellationToken, draft: package);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(items, cancellationToken);
             if (!BomReady(targetKind, items, validationRules))
                 throw new PdmRuleException($"长交期{BomKindLabel(targetKind)}清单中仍有资料不完整的物料，不能提交审批。");
@@ -5417,6 +5471,7 @@ public sealed partial class PdmWorkflowService(
             await RequireCurrentBomMultiplierAsync(package.ProjectId, targetKind, package.WholeSetMultiplier, cancellationToken);
             targetItems = WithCurrentCompleteness(
                 await SelectScopedReleaseItemsAsync(package.ProjectId, package.Scope, targetKind, targetItems, package.SelectedBomItemIds, package.ConfirmedRemovedBomItemIds, package.WholeSetMultiplier, cancellationToken), targetKind, validationRules);
+            await RequireReleaseSourceUnitsAsync(package.ProjectId, targetItems, settings, cancellationToken, draft: package);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(targetItems, cancellationToken);
             if (!BomReady(targetKind, targetItems, validationRules))
                 throw new PdmRuleException($"{BomName(targetKind)}仍有资料不完整的物料，不能提交审批。");
@@ -5426,7 +5481,7 @@ public sealed partial class PdmWorkflowService(
             var targetVersion = targetVersionId.HasValue
                 ? await repository.FindBomVersionAsync(package.ProjectId, targetVersionId.Value, cancellationToken)
                 : null;
-            if (targetVersion is null) throw new PdmConflictException($"发布包绑定的{BomName(targetKind)}版本不存在。");
+            if (targetVersion is null || targetVersion.Kind != targetKind) throw new PdmConflictException($"发布包绑定的{BomName(targetKind)}版本不存在或类别不符。");
             if (!BomSnapshotsEqual(targetVersion.Items, WithCurrentCompleteness(
                 await SupplementSnapshotItemsAsync(package.ProjectId, package.Scope, targetKind, targetItems, cancellationToken, package.ConfirmedRemovedBomItemIds), targetKind, validationRules)))
                 throw new PdmConflictException($"{BomName(targetKind)}在发布包创建后已变化，请撤销该草稿并重新创建。");
@@ -5448,13 +5503,13 @@ public sealed partial class PdmWorkflowService(
                 cancellationToken,
                 await CurrentNonStandardReleaseItemsAsync(package, cancellationToken),
                 package.Scope == ReleaseScope.NonStandardSupplement ? package.SelectedBomItemIds : null,
-                package.VersionBindings, IsDrawingBomRelease(package.Scope));
+                package.VersionBindings, IsDrawingBomRelease(package.Scope), reviewedSources);
         await ValidateReleaseVersionsAsync(package, cancellationToken);
         var pdfSnapshot = await PdfTitleBlockSnapshotBuilder.BuildAsync(repository, package, project, settings, cancellationToken);
         package = await repository.SaveReleasePdfTitleBlockAsync(package.Id, pdfSnapshot, cancellationToken);
         await publisher.PrepareAsync(package, project, cancellationToken);
         await publisher.ValidateAsync(package, project, cancellationToken);
-        var submitted = await repository.SubmitReleasePackageAsync(releasePackageId, actor, cancellationToken);
+        var submitted = await repository.SubmitReleasePackageAsync(releasePackageId, actor, cancellationToken, electricalTasks);
         var drafts = versionsForReview.Where(version => version.State == BomVersionState.Draft).Select(version => version.Id).Distinct().ToArray();
         await repository.SetBomVersionStateAsync(drafts, BomVersionState.InReview, actor, null, cancellationToken);
         await AuditAsync(actor, package.State == ReleasePackageState.Rejected ? "release-package.resubmit" : "release-package.submit", nameof(ReleasePackage), package.Id.ToString(), $"{package.Number}；{package.Scope}", cancellationToken);
@@ -5465,11 +5520,10 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<ReleasePackage> WithdrawReleasePackageAsync(Guid releasePackageId, string actor, UserRole role, string comment, CancellationToken cancellationToken)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken);
         comment = RequiredComment(comment, "撤回原因");
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
-        await ProjectPermissionPolicy.RequireAsync(repository, package.ProjectId, actor, role, PermissionCodes.ReleaseManage, cancellationToken);
+        await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, "release.withdraw", cancellationToken);
         if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, actor, role, cancellationToken))
             throw new UnauthorizedAccessException("当前用户没有该项目的操作权限。");
         var withdrawn = await repository.WithdrawReleasePackageAsync(releasePackageId, actor, cancellationToken);
@@ -5512,13 +5566,15 @@ public sealed partial class PdmWorkflowService(
         return visible;
     }
 
-    public async Task<ReleasePackage> DecideAsync(Guid taskId, string actor, UserRole role, ApprovalDecision decision, string? comment, CancellationToken cancellationToken, bool publishImmediately = true, string? businessNote = null)
+    public async Task<ReleasePackage> DecideAsync(Guid taskId, string actor, UserRole role, ApprovalDecision decision, string? comment, CancellationToken cancellationToken, bool publishImmediately = true, string? businessNote = null, bool electricalOnly = false, bool assignedDecision = false)
     {
-        await EnsureApprovalTaskActorAsync(taskId, actor, cancellationToken);
-        return await CompleteApprovalDecisionAsync(taskId, actor, decision, comment, false, null, publishImmediately, cancellationToken, businessNote);
+        var package = await EnsureApprovalTaskActorAsync(taskId, actor, cancellationToken, assignedDecision);
+        if (electricalOnly && !ElectricalApprovalPolicy.IsManaged(package))
+            throw new UnauthorizedAccessException("该审批任务不属于电气互审流程。");
+        return await CompleteApprovalDecisionAsync(package, taskId, actor, decision, comment, false, null, publishImmediately, cancellationToken, businessNote);
     }
 
-    public async Task EnsureApprovalTaskActorAsync(Guid taskId, string actor, CancellationToken cancellationToken)
+    public async Task<ReleasePackage> EnsureApprovalTaskActorAsync(Guid taskId, string actor, CancellationToken cancellationToken, bool assignedDecision = false)
     {
         var package = await repository.FindReleasePackageByApprovalTaskAsync(taskId, cancellationToken)
             ?? throw new PdmNotFoundException("审批任务不存在。");
@@ -5527,44 +5583,54 @@ public sealed partial class PdmWorkflowService(
         var currentTask = package.ApprovalTasks.OrderBy(item => item.StepOrder).FirstOrDefault(item => item.Decision is null);
         if (task.Decision is not null || currentTask?.Id != taskId || package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval))
             throw new PdmConflictException("当前发布包尚未到达该审批节点。 ");
+        if (ElectricalApprovalPolicy.IsManaged(package))
+        {
+            if (!await ElectricalApprovalPolicy.CanDecideAsync(repository, package, taskId, actor, cancellationToken))
+                throw new UnauthorizedAccessException("仅当前节点已分配且具备电气签批资格的人员可办理，提交人不能审核本人提交的发布单。");
+            return package;
+        }
         if (!(task.Participants?.CanSign(actor) ?? string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase)))
             throw new PdmRuleException("只能处理分配给自己的审批任务。 ");
+        if (assignedDecision && await WorkflowApprovalPolicy.EligibleAsync(repository, package.ProjectId, actor, cancellationToken)) return package;
+        if (!await WorkflowApprovalPolicy.CanAsync(repository, package.ProjectId, actor, PermissionCodes.ReleaseNodeApprove, cancellationToken))
+            throw new UnauthorizedAccessException("当前账号没有该项目的发布节点审批权限。");
+        return package;
     }
 
     public async Task<IReadOnlyList<ApprovalTransferCandidate>> ListApprovalTransferCandidatesAsync(
         Guid taskId, string actor, CancellationToken cancellationToken)
     {
-        await EnsureApprovalTaskActorAsync(taskId, actor, cancellationToken);
-        var package = await repository.FindReleasePackageByApprovalTaskAsync(taskId, cancellationToken)
-            ?? throw new PdmNotFoundException("审批任务不存在。");
-        var candidates = new List<ApprovalTransferCandidate>();
-        foreach (var user in await repository.ListUsersAsync(cancellationToken))
-        {
-            if (!user.IsActive || string.Equals(user.Username, actor, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!await repository.HasUserPermissionAsync(user.Username, user.Role, PermissionCodes.ApprovalDecide, cancellationToken)) continue;
-            if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, user.Username, user.Role, cancellationToken)) continue;
-            candidates.Add(new ApprovalTransferCandidate(user.Username, user.DisplayName));
-        }
-        return candidates.OrderBy(item => item.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
+        var package = await EnsureApprovalTaskActorAsync(taskId, actor, cancellationToken);
+        if (ElectricalApprovalPolicy.IsManaged(package)) return [];
+        var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
+            ?? throw new PdmNotFoundException("发布包对应的项目不存在。");
+        var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
+        var authorization = await repository.GetAuthorizationSettingsAsync(cancellationToken);
+        var candidates = directory.Users.Where(user => user.IsActive
+            && !string.Equals(user.Username, actor, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var allowed = await AuthorizationPolicy.FilterProjectUsersAsync(repository, project, directory, authorization,
+            candidates, [PermissionCodes.ProjectContentView], cancellationToken,
+            permissions => WorkflowApprovalPolicy.Allows(permissions, PermissionCodes.ReleaseNodeApprove));
+        var names = allowed.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return candidates.Where(user => names.Contains(user.Username))
+            .Select(user => new ApprovalTransferCandidate(user.Username, user.DisplayName))
+            .OrderBy(item => item.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     public async Task<ReleasePackage> TransferApprovalAsync(
         Guid taskId, string actor, string targetUsername, string? comment, CancellationToken cancellationToken)
     {
-        await EnsureApprovalTaskActorAsync(taskId, actor, cancellationToken);
+        var package = await EnsureApprovalTaskActorAsync(taskId, actor, cancellationToken);
+        if (ElectricalApprovalPolicy.IsManaged(package)) throw new PdmRuleException("电气互审流程由当前节点指定人员办理，不允许转交。");
         targetUsername = targetUsername?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(targetUsername)) throw new PdmRuleException("请选择转交人员。");
-        var package = await repository.FindReleasePackageByApprovalTaskAsync(taskId, cancellationToken)
-            ?? throw new PdmNotFoundException("审批任务不存在。");
         var group = package.ApprovalTasks.Single(task => task.Id == taskId).Participants;
         if (group is not null && (group.Members.Count > 1 || group.Policy?.DisableTransfer == true)) throw new PdmRuleException("该节点不允许转交。");
         var target = await repository.FindUserAsync(targetUsername, cancellationToken)
             ?? throw new PdmNotFoundException("转交目标用户不存在。");
         if (!target.IsActive) throw new PdmRuleException("转交目标用户已停用。");
-        if (!await repository.HasUserPermissionAsync(target.Username, target.Role, PermissionCodes.ApprovalDecide, cancellationToken))
-            throw new PdmRuleException("转交目标用户没有审批权限。");
-        if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, target.Username, target.Role, cancellationToken))
-            throw new PdmRuleException("转交目标用户没有该项目的访问权限。");
+        if (!await WorkflowApprovalPolicy.CanAsync(repository, package.ProjectId, target.Username, PermissionCodes.ReleaseNodeApprove, cancellationToken))
+            throw new PdmRuleException("转交目标用户没有该项目的发布节点审批权限。");
 
         var transferred = await repository.TransferApprovalAsync(taskId, actor, target.Username, cancellationToken);
         await AuditAsync(actor, "approval.transfer", nameof(ApprovalTask), taskId.ToString(),
@@ -5576,6 +5642,7 @@ public sealed partial class PdmWorkflowService(
     {
         var package = await repository.FindReleasePackageByApprovalTaskAsync(taskId, cancellationToken);
         return package?.State is ReleasePackageState.ProcessReview or ReleasePackageState.Approval
+            && !ElectricalApprovalPolicy.IsManaged(package)
             && package.ApprovalTasks.Where(task => task.Decision is null).OrderBy(task => task.StepOrder).FirstOrDefault()?.Id == taskId
             && await ApprovalEmergencyPolicy.CanAsync(repository, package.ProjectId, package.EmergencyRoleCodes, actor, role, cancellationToken, businessInbox);
     }
@@ -5583,13 +5650,15 @@ public sealed partial class PdmWorkflowService(
     public async Task<ReleasePackage> EmergencyDecideAsync(Guid taskId, string actor, UserRole role, ApprovalDecision decision, string? reason, CancellationToken cancellationToken, bool publishImmediately = true)
     {
         var package = await repository.FindReleasePackageByApprovalTaskAsync(taskId, cancellationToken) ?? throw new PdmNotFoundException("审批任务不存在。");
+        if (ElectricalApprovalPolicy.IsManaged(package)) throw new UnauthorizedAccessException("电气互审流程不允许代批。");
         if (!await ApprovalEmergencyPolicy.CanAsync(repository, package.ProjectId, package.EmergencyRoleCodes, actor, role, cancellationToken))
             throw new UnauthorizedAccessException("当前用户不属于该审批流配置的紧急代批角色，或无项目访问权限。");
         reason = RequiredComment(reason, "紧急代批原因");
-        return await CompleteApprovalDecisionAsync(taskId, actor, decision, reason, true, reason, publishImmediately, cancellationToken);
+        return await CompleteApprovalDecisionAsync(package, taskId, actor, decision, reason, true, reason, publishImmediately, cancellationToken);
     }
 
     private async Task<ReleasePackage> CompleteApprovalDecisionAsync(
+        ReleasePackage pendingPackage,
         Guid taskId,
         string actor,
         ApprovalDecision decision,
@@ -5603,8 +5672,6 @@ public sealed partial class PdmWorkflowService(
         comment = decision == ApprovalDecision.Rejected
             ? RequiredComment(comment, "退回原因")
             : string.IsNullOrWhiteSpace(comment) ? "同意" : comment.Trim();
-        var pendingPackage = await repository.FindReleasePackageByApprovalTaskAsync(taskId, cancellationToken)
-            ?? throw new PdmNotFoundException("审批任务不存在。");
         var activeNode = pendingPackage.ApprovalTasks.First(task => task.Id == taskId);
         if (decision == ApprovalDecision.Approved && pendingPackage.DrawingReview is null
             && activeNode.Participants?.Policy?.RequireOpinion == true && string.IsNullOrWhiteSpace(originalComment))
@@ -5774,8 +5841,12 @@ public sealed partial class PdmWorkflowService(
             await AuditAsync(actor, "release-package.publish-failed", nameof(ReleasePackage), package.Id.ToString(), exception.Message, cancellationToken);
             throw;
         }
+        // STEP belongs to the frozen model binding even when PDF title-block filling is disabled.
         if (publication.Previews.Count > 0 && (package.PdfTitleBlockSnapshot is { Enabled: true }
-            || ReleasePreviewPolicy.DeliversFrozenDrawings(package)))
+            || ReleasePreviewPolicy.DeliversFrozenDrawings(package)
+            || package.VersionBindings?.Any(binding => !binding.Publish
+                && publication.Previews.TryGetValue(binding.DocumentId, out var artifact)
+                && artifact.Format == DocumentPreviewFormat.Step) == true))
             await repository.AttachReleasePreviewArtifactsAsync(package.Id, publication.Previews, cancellationToken);
         foreach (var version in releasedVersions)
         {
@@ -5987,7 +6058,8 @@ public sealed partial class PdmWorkflowService(
         CancellationToken cancellationToken,
         bool apply,
         bool preserveManualOverrides,
-        bool batchReadSourceProperties)
+        bool batchReadSourceProperties,
+        ArchiveBomSource? archiveSource = null)
     {
         // An incomplete index may add confirmed sources, but cannot prove that an
         // existing material or quantity disappeared. Full reconciliation waits.
@@ -5997,19 +6069,16 @@ public sealed partial class PdmWorkflowService(
         Task<IReadOnlyList<BomItem>> ReadBom(BomKind kind) => batchReadSourceProperties
             ? repository.GetBomItemsForUpdateAsync(projectId, kind, cancellationToken)
             : repository.GetBomAsync(projectId, kind, cancellationToken);
-        var electrical = (await ReadBom(BomKind.Electrical)).ToArray();
-        var existing = (await ReadBom(BomKind.Standard))
+        // 后台仅重算机械清单，不将电气件的旧值带回事务。
+        var electrical = archiveSource is null ? (await ReadBom(BomKind.Electrical)).ToArray() : Array.Empty<BomItem>();
+        var existing = archiveSource?.Items ?? (await ReadBom(BomKind.Standard))
             .Concat(await ReadBom(BomKind.NonStandard))
             .Concat(await ReadBom(BomKind.Unclassified))
             .Concat(await ReadBom(BomKind.Virtual))
             .Concat(await ReadBom(BomKind.ComponentDrawing))
             .ToArray();
-        // The save-time duplicate check only uses frozen version labels and property cards.
         var sourceProperties = batchReadSourceProperties
-            ? (await repository.ListBomSourceVersionPropertiesAsync(FlattenOpenNodes(snapshot.Root)
-                .Where(node => node.DocumentId.HasValue && documents.ContainsKey(node.DocumentId.Value)
-                    && node.Kind != DocumentKind.Drawing && node.Role != ReferenceRole.ExternalFileDependency)
-                .Select(node => node.DocumentId!.Value).Distinct().ToArray(), cancellationToken)).ToLookup(version => version.DocumentId)
+            ? await ReadMechanicalSourcePropertiesAsync(snapshot, documents, cancellationToken)
             : null;
         var sourceCache = new Dictionary<(Guid, string), (PdmDocument Document, BomSourceVersionProperties? Version)>();
         var existingByDocument = existing.ToLookup(item => item.SourceDocumentId);
@@ -6028,11 +6097,7 @@ public sealed partial class PdmWorkflowService(
             IEnumerable<BomSourceVersionProperties> history = sourceProperties is null
                 ? (await repository.ListDocumentVersionsAsync(documentId.Value, cancellationToken)).Select(BomSourceVersionProperties.From)
                 : sourceProperties[documentId.Value];
-            var latest = node.Revision is null ? partialStructure ? null : history.FirstOrDefault()
-                : history.FirstOrDefault(version => version.Revision.Display == node.Revision.Value.Display);
-            // Legacy snapshots can predate the first immutable version. Keep their source
-            // rows visible; new HTTP submissions validate every referenced revision.
-            if (!partialStructure) latest ??= history.FirstOrDefault();
+            var latest = BomSourceVersion(node, history, partialStructure);
             var result = (document, latest);
             sourceCache[key] = result;
             return result;
@@ -6040,10 +6105,8 @@ public sealed partial class PdmWorkflowService(
 
         async Task VisitAsync(DocumentReferenceNode node, decimal parentQuantity, bool isRoot, string? parentDrawingNumber)
         {
-            if (node.Role == ReferenceRole.ExternalFileDependency) return;
-            if (node.IsSuppressed || node.Status == ReferenceNodeStatus.Suppressed || node.Status == ReferenceNodeStatus.Missing) return;
+            if (SkipMechanicalSource(node)) return;
             var quantity = parentQuantity * Math.Max(node.Quantity, 1);
-            if (node.Kind == DocumentKind.Drawing) return;
 
             var source = await SourceAsync(node);
             var properties = source?.Version?.PropertySnapshot;
@@ -6052,14 +6115,9 @@ public sealed partial class PdmWorkflowService(
                 : parentDrawingNumber;
             var classificationProperty = BomPropertyMappingCatalog.SolidWorksProperty(settings, "kind", "物料分类");
             var classification = PropertyValue(properties, node.Configuration, classificationProperty);
-            var isVirtual = node.Status == ReferenceNodeStatus.Virtual || string.Equals(classification, "虚拟件", StringComparison.OrdinalIgnoreCase);
+            var kind = MechanicalSourceKind(node, classification);
+            var isVirtual = kind == BomKind.Virtual;
             if (isVirtual) virtualCount++;
-
-            var kind = isVirtual ? BomKind.Virtual
-                : string.Equals(classification, "标准件", StringComparison.OrdinalIgnoreCase) ? BomKind.Standard
-                : string.Equals(classification, "部件图", StringComparison.OrdinalIgnoreCase) ? BomKind.ComponentDrawing
-            : string.Equals(classification, "非标件", StringComparison.OrdinalIgnoreCase) ? BomKind.NonStandard
-                : (BomKind?)null;
 
             var includeCurrent = !isRoot && source.HasValue && (!partialStructure || source.Value.Version is not null);
             var purchasedAssembly = !isRoot && source.HasValue && node.Kind == DocumentKind.Assembly && kind == BomKind.Standard;
@@ -6098,6 +6156,12 @@ public sealed partial class PdmWorkflowService(
                 var material = PropertyValue(properties, node.Configuration, settings.BomMaterialProperty);
                 var specification = PropertyValue(properties, node.Configuration, settings.BomSpecificationProperty);
                 var unit = PropertyValue(properties, node.Configuration, settings.BomUnitProperty) ?? "个";
+                if (!U9UnitCatalog.TryNormalizeBomUnit(unit, out var unitCode))
+                {
+                    // 校验在生成整批候选时完成，不能删掉异常行后用残缺结果覆盖工作 BOM。
+                    throw new ArchiveBomUnitException(ArchiveBomUnitWait.Create(snapshot, document, version!,
+                        node.Configuration, settings.BomUnitProperty, unit));
+                }
                 var surfaceTreatment = PropertyValue(properties, node.Configuration, settings.BomSurfaceTreatmentProperty);
                 var heatTreatment = PropertyValue(properties, node.Configuration, BomPropertyMappingCatalog.SolidWorksProperty(settings, "heatTreatment", "热处理"));
                 var weight = PropertyValue(properties, node.Configuration, settings.BomWeightProperty);
@@ -6155,7 +6219,7 @@ public sealed partial class PdmWorkflowService(
                     reconciliationUpdatedBy = actor;
                     reconciliationUpdatedAt = reconciliationTime;
                 }
-                var candidate = new BomItem(Guid.NewGuid(), projectId, resolvedKind, 0, drawingNumber.Trim(), name.Trim(), quantity, U9UnitCatalog.NormalizeBomUnit(unit), NullIfWhiteSpace(material), NullIfWhiteSpace(specification), revision, false)
+                var candidate = new BomItem(Guid.NewGuid(), projectId, resolvedKind, 0, drawingNumber.Trim(), name.Trim(), quantity, unitCode, NullIfWhiteSpace(material), NullIfWhiteSpace(specification), revision, false)
                 {
                     Remark = NullIfWhiteSpace(remark),
                     Brand = NullIfWhiteSpace(brand),
@@ -6375,11 +6439,19 @@ public sealed partial class PdmWorkflowService(
         }
         if (apply)
         {
-            await repository.ApplyBomBatchAsync(projectId, standard, nonStandard, unclassified, electrical, virtualItems, componentDrawingItems, [], [], cancellationToken);
-            await repository.SaveBomDraftAsync(projectId, BomKind.Standard, standard.Where(IsPublishableBomItem).ToArray(), actor, cancellationToken);
-            await repository.SaveBomDraftAsync(projectId, BomKind.NonStandard, nonStandard.Where(IsPublishableBomItem).ToArray(), actor, cancellationToken);
-            if (standard.Any(item => !item.IsPendingRemoval && !item.IsManuallyExcluded)) await repository.SetBomEmptyDeclarationAsync(projectId, BomKind.Standard, false, actor, cancellationToken);
-            if (nonStandard.Any(item => !item.IsPendingRemoval && !item.IsManuallyExcluded)) await repository.SetBomEmptyDeclarationAsync(projectId, BomKind.NonStandard, false, actor, cancellationToken);
+            static ArchiveBomDraft Draft(BomKind kind, BomItem[] rows) =>
+                new(kind, rows.Where(IsPublishableBomItem).ToArray(), rows.Any(item => !item.IsPendingRemoval && !item.IsManuallyExcluded));
+            ArchiveBomDraft[] drafts = [Draft(BomKind.Standard, standard), Draft(BomKind.NonStandard, nonStandard)];
+            var archive = archiveSource is null ? null : new ArchiveBomWrite(snapshot.SnapshotId, archiveSource, actor, drafts);
+            await repository.ApplyBomBatchAsync(projectId, standard, nonStandard, unclassified, electrical, virtualItems, componentDrawingItems,
+                [], [], cancellationToken, archive: archive, affectedKinds: archive is null ? ArchiveBomSource.Kinds.ToHashSet() : null);
+            if (archive is null)
+            {
+                foreach (var draft in drafts)
+                    await repository.SaveBomDraftAsync(projectId, draft.Kind, draft.Items, actor, cancellationToken);
+                foreach (var draft in drafts.Where(draft => draft.ClearEmptyDeclaration))
+                    await repository.SetBomEmptyDeclarationAsync(projectId, draft.Kind, false, actor, cancellationToken);
+            }
             await AuditAsync(actor, "bom.generate", nameof(BomItem), projectId.ToString(), $"标准件{standard.Length}；非标件{nonStandard.Length}；电气件BOM独立维护；虚拟件{virtualCount}；部件图{componentDrawingItems.Length}；待分类{unclassifiedCount}；待移除{pendingRemovalCount}；人工待确认{manualUnmatchedCount}", cancellationToken);
         }
         return new BomGenerationResult(standard, nonStandard, electrical, unclassified, virtualItems, componentDrawingItems, virtualCount, unclassifiedCount, pendingRemovalCount, manualUnmatchedCount, apply);
@@ -6390,19 +6462,27 @@ public sealed partial class PdmWorkflowService(
 
     private static string BomMaterialIdentityKey(BomItem item) => item.DrawingNumber.Trim().ToUpperInvariant();
 
+    private static IEnumerable<string> BomSourceCodes(IEnumerable<BomItem> items) =>
+        items.Where(item => item.SourceDocumentId.HasValue
+                && item.Kind is (BomKind.Standard or BomKind.NonStandard or BomKind.Unclassified)
+                && !string.IsNullOrWhiteSpace(item.DrawingNumber))
+            .Select(BomMaterialIdentityKey);
+
     private static BomItem[] MarkManualSourceDuplicates(
         IEnumerable<BomItem> bomItems,
         IEnumerable<BomItem> sourceItems,
         string actor,
+        DateTimeOffset now) => MarkManualSourceCodeDuplicates(bomItems, BomSourceCodes(sourceItems), actor, now);
+
+    private static BomItem[] MarkManualSourceCodeDuplicates(
+        IEnumerable<BomItem> bomItems,
+        IEnumerable<string> sourceCodes,
+        string actor,
         DateTimeOffset now)
     {
         var rows = bomItems.ToArray();
-        var sourceKeys = sourceItems
-            .Concat(rows.Where(item => item.SourceDocumentId.HasValue && !item.IsManuallyExcluded && !item.IsPendingRemoval))
-            .Where(item => item.SourceDocumentId.HasValue
-                && item.Kind is (BomKind.Standard or BomKind.NonStandard or BomKind.Unclassified)
-                && !string.IsNullOrWhiteSpace(item.DrawingNumber))
-            .Select(BomMaterialIdentityKey)
+        var sourceKeys = sourceCodes
+            .Concat(BomSourceCodes(rows.Where(item => !item.IsManuallyExcluded && !item.IsPendingRemoval)))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var manualDuplicates = rows
             .Where(item => item.Source == "Manual" && !item.IsSummaryQuantity
@@ -6495,24 +6575,25 @@ public sealed partial class PdmWorkflowService(
     {
         var snapshot = await repository.GetLatestReferenceSnapshotAsync(projectId, cancellationToken);
         if (snapshot is null) return;
-        var generated = await GenerateMechanicalBomFromSnapshotAsync(projectId, snapshot, actor, cancellationToken, false, false);
-        var sourceItems = generated.StandardItems.Concat(generated.NonStandardItems).Concat(generated.UnclassifiedItems).ToArray();
         var standard = (await repository.GetBomAsync(projectId, BomKind.Standard, cancellationToken)).ToArray();
         var nonStandard = (await repository.GetBomAsync(projectId, BomKind.NonStandard, cancellationToken)).ToArray();
         var unclassified = (await repository.GetBomAsync(projectId, BomKind.Unclassified, cancellationToken)).ToArray();
         var electrical = await repository.GetBomAsync(projectId, BomKind.Electrical, cancellationToken);
         var virtualItems = await repository.GetBomAsync(projectId, BomKind.Virtual, cancellationToken);
         var componentDrawingItems = await repository.GetBomAsync(projectId, BomKind.ComponentDrawing, cancellationToken);
+        var sourceCodes = await ReadDuplicateSourceCodesAsync(snapshot, await repository.GetSystemSettingsAsync(cancellationToken),
+            standard.Concat(nonStandard).Concat(unclassified).Concat(virtualItems).Concat(componentDrawingItems), cancellationToken);
         var now = timeProvider.GetUtcNow();
-        var updatedStandard = MarkManualSourceDuplicates(standard, sourceItems, actor, now);
-        var updatedNonStandard = MarkManualSourceDuplicates(nonStandard, sourceItems, actor, now);
-        var updatedUnclassified = MarkManualSourceDuplicates(unclassified, sourceItems, actor, now);
+        var updatedStandard = MarkManualSourceCodeDuplicates(standard, sourceCodes, actor, now);
+        var updatedNonStandard = MarkManualSourceCodeDuplicates(nonStandard, sourceCodes, actor, now);
+        var updatedUnclassified = MarkManualSourceCodeDuplicates(unclassified, sourceCodes, actor, now);
         var standardChanged = !standard.SequenceEqual(updatedStandard);
         var nonStandardChanged = !nonStandard.SequenceEqual(updatedNonStandard);
         var unclassifiedChanged = !unclassified.SequenceEqual(updatedUnclassified);
         if (!standardChanged && !nonStandardChanged && !unclassifiedChanged) return;
 
-        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, electrical, virtualItems, componentDrawingItems, [], [], cancellationToken);
+        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, electrical, virtualItems, componentDrawingItems, [], [], cancellationToken,
+            affectedKinds: new HashSet<BomKind> { BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified });
         if (standardChanged) await SyncBomDraftAsync(projectId, BomKind.Standard, actor, cancellationToken);
         if (nonStandardChanged) await SyncBomDraftAsync(projectId, BomKind.NonStandard, actor, cancellationToken);
         await AuditAsync(actor, "bom.duplicate-source.detect", nameof(BomItem), projectId.ToString(),
@@ -6619,10 +6700,11 @@ public sealed partial class PdmWorkflowService(
         var updatedStandard = Resequence(standard);
         var updatedNonStandard = Resequence(nonStandard);
         var updatedUnclassified = Resequence(unclassified);
-        var updatedElectrical = Resequence(electrical);
+        var updatedElectrical = electrical;
         var virtualItems = await repository.GetBomAsync(projectId, BomKind.Virtual, cancellationToken);
         var componentDrawingItems = await repository.GetBomAsync(projectId, BomKind.ComponentDrawing, cancellationToken);
-        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [], cancellationToken);
+        await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [], cancellationToken,
+            affectedKinds: new HashSet<BomKind> { BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified });
         await SyncBomDraftAsync(projectId, manualItem.Kind, actor, cancellationToken);
         await AuditAsync(actor, "bom.duplicate-source.merge", nameof(BomItem), manualItem.Id.ToString(),
             $"{manualItem.DrawingNumber}；源实例{sourceItems.Length}；人工备注/影响/易损标记保留，数量以最新源数据为准", cancellationToken);
@@ -6880,15 +6962,39 @@ public sealed partial class PdmWorkflowService(
             null) { ResolvedAt = category == "DrawingReviewApproved" ? createdAt : null }).ToArray(), cancellationToken);
     }
 
+    /// <summary>整包、单项和批量补转共用实际发布类别与项目权限校验，不改变队列状态。</summary>
+    public async Task<ReleasePackage> RequireReleasePreviewRetryAccessAsync(Guid releasePackageId, string actor, UserRole role, CancellationToken cancellationToken)
+    {
+        var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
+            ?? throw new PdmNotFoundException("发布包不存在。");
+        if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, actor, role, cancellationToken))
+            throw new UnauthorizedAccessException("当前用户没有该项目的操作权限。");
+        await RequirePreviewManagementAsync(package, actor, role, cancellationToken);
+        return package;
+    }
+
+    private async Task RequirePreviewManagementAsync(ReleasePackage package, string actor, UserRole role, CancellationToken ct)
+    {
+        await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, ct);
+        await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, null, ct);
+    }
+
+    // 工作台已按本次读取的发布包检查项目内容权限。只对选中行计算补转能力。
+    public async Task<bool> CanRetryVisiblePreviewItemsAsync(ReleasePackage package, string actor, UserRole role, CancellationToken ct)
+    {
+        if (package.State != ReleasePackageState.Published || !ReleasePreviewPolicy.RequiresConversion(package)) return false;
+        try
+        {
+            await RequirePreviewManagementAsync(package, actor, role, ct);
+            return true;
+        }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>重新排队转图，或用冻结资料继续已完成审批的失败发布。</summary>
     public async Task<ReleasePackage> DemandReleasePreviewRetryAsync(Guid releasePackageId, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken);
-        var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
-            ?? throw new PdmNotFoundException("发布包不存在。");
-        await ProjectPermissionPolicy.RequireAsync(repository, package.ProjectId, actor, role, PermissionCodes.ReleaseManage, cancellationToken);
-        if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, actor, role, cancellationToken))
-            throw new UnauthorizedAccessException("当前用户没有该项目的操作权限。");
+        var package = await RequireReleasePreviewRetryAccessAsync(releasePackageId, actor, role, cancellationToken);
         var resumingFailed = package.State == ReleasePackageState.PublishFailed;
         if (!resumingFailed && package.State is not (ReleasePackageState.Published or ReleasePackageState.Publishing))
             throw new PdmRuleException("请先完成发布审批，再重试转图。");
@@ -7260,7 +7366,8 @@ public sealed partial class PdmWorkflowService(
         CancellationToken cancellationToken,
         IReadOnlyList<BomItem>? currentItems = null,
         IReadOnlyList<Guid>? selectedBomItemIds = null,
-        IReadOnlyList<ReleaseVersionBinding>? versionBindings = null, bool drawingBomRelease = false)
+        IReadOnlyList<ReleaseVersionBinding>? versionBindings = null, bool drawingBomRelease = false,
+        IReadOnlySet<Guid>? reviewedSources = null)
     {
         // 发布数量以维护后的BOM为准；设计树只核对来源，草稿仍须与当前BOM一致。
         if (currentItems is not null && !BomSnapshotsEqual(snapshot, currentItems))
@@ -7272,26 +7379,16 @@ public sealed partial class PdmWorkflowService(
         var withoutDrawingSource = effectiveItems.Where(item => !item.SourceDocumentId.HasValue).Select(item => item.DrawingNumber).ToArray();
         if (withoutDrawingSource.Length > 0)
             throw new PdmRuleException($"以下非标件没有来源模型，无法定位2D工程图，不能进入非标件BOM审核发布：{string.Join("、", withoutDrawingSource.Take(12))}。");
-        if (!drawingBomRelease)
+        if (!drawingBomRelease && effectiveItems.Length > 0)
         {
-            var referenceSnapshot = await repository.GetLatestReferenceSnapshotAsync(projectId, cancellationToken)
-                ?? throw new PdmRuleException("项目尚无最新设计树，不能核对非标件BOM来源。");
-            var generated = await GenerateMechanicalBomFromSnapshotAsync(projectId, referenceSnapshot, "release-validation", cancellationToken, false, false);
-            var currentSources = generated.StandardItems
-                .Concat(generated.NonStandardItems)
-                .Concat(generated.UnclassifiedItems)
-                .Where(item => item.SourceDocumentId.HasValue && !item.IsPendingRemoval && !item.IsManualUnmatched && !item.IsManuallyExcluded)
-                .ToArray();
-            var missingSources = new List<string>();
-            foreach (var item in effectiveItems)
+            if (reviewedSources is null)
             {
-                var source = currentSources.FirstOrDefault(candidate => SameBomSource(item, candidate));
-                if (source is null)
-                {
-                    missingSources.Add(item.DrawingNumber);
-                    continue;
-                }
+                var referenceSnapshot = await repository.GetLatestReferenceSnapshotAsync(projectId, cancellationToken)
+                    ?? throw new PdmRuleException("项目尚无最新设计树，不能核对非标件BOM来源。");
+                reviewedSources = await RequireReleaseSourceUnitsAsync(projectId, effectiveItems,
+                    await repository.GetSystemSettingsAsync(cancellationToken), cancellationToken, referenceSnapshot, frozenReview: true);
             }
+            var missingSources = effectiveItems.Where(item => !reviewedSources.Contains(item.Id)).Select(item => item.DrawingNumber).ToList();
             if (missingSources.Count > 0)
                 throw new PdmRuleException($"以下非标件未在最新设计树中找到对应BOM来源，不能发布：{string.Join("、", missingSources.Take(12))}{(missingSources.Count > 12 ? $"等{missingSources.Count}项" : string.Empty)}。");
         }
@@ -7321,42 +7418,38 @@ public sealed partial class PdmWorkflowService(
                 .Select(relation => relation.DrawingDocumentId)
                 .Distinct()
                 .ToArray();
-            if (drawingDocumentIds.Length != 1)
+            if (drawingDocumentIds.Length == 0) missing.Add($"{sourceItem.DrawingNumber}（缺少2D工程图）");
+            foreach (var requiredDrawingDocumentId in drawingDocumentIds)
             {
-                missing.Add(drawingDocumentIds.Length == 0
-                    ? $"{sourceItem.DrawingNumber}（缺少2D工程图）"
-                    : $"{sourceItem.DrawingNumber}（关联{drawingDocumentIds.Length}张2D工程图）");
-                continue;
-            }
-            var requiredDrawingDocumentId = drawingDocumentIds[0];
-            var drawingVersions = await repository.ListDocumentVersionsAsync(requiredDrawingDocumentId, cancellationToken);
-            var boundDrawing = versionBindings?.FirstOrDefault(binding => binding.DocumentId == requiredDrawingDocumentId && binding.Publish);
-            var latestDrawing = boundDrawing is null ? drawingVersions.OrderByDescending(version => version.CreatedAt).FirstOrDefault()
-                : drawingVersions.FirstOrDefault(version => version.Id == boundDrawing.VersionId);
-            var matched = false;
-            if (latestDrawing is not null && (!drawingBomRelease || versionBindings is null || boundDrawing is not null))
-            {
-                foreach (var package in approvedPackages)
+                var drawingVersions = await repository.ListDocumentVersionsAsync(requiredDrawingDocumentId, cancellationToken);
+                var boundDrawing = versionBindings?.FirstOrDefault(binding => binding.DocumentId == requiredDrawingDocumentId && binding.Publish);
+                var latestDrawing = boundDrawing is null ? drawingVersions.OrderByDescending(version => version.CreatedAt).FirstOrDefault()
+                    : drawingVersions.FirstOrDefault(version => version.Id == boundDrawing.VersionId);
+                var matched = false;
+                if (latestDrawing is not null && (!drawingBomRelease || versionBindings is null || boundDrawing is not null))
                 {
-                    foreach (var reviewItem in package.Items.Where(item => item.ModelDocumentId == modelDocumentId
-                                 && item.DrawingDocumentId == requiredDrawingDocumentId
-                                 && IsDrawingReviewed(item.DrawingState)
-                                 && item.EffectiveDrawingVersionId.HasValue
-                                 && MatchesReviewedVersion(latestDrawing, item.EffectiveDrawingVersionId.Value, drawingVersions)
-                                 && (drawingBomRelease || latestModel is not null && MatchesReviewedVersion(latestModel, item.EffectiveModelVersionId, modelVersions))))
+                    foreach (var package in approvedPackages)
                     {
-                        if (package.Markups.Any(markup => markup.ItemId == reviewItem.Id
-                                && markup.Target == DrawingReviewTarget.Drawing2D
-                                && markup.Severity == DrawingReviewMarkupSeverity.Blocking
-                                && markup.State == DrawingReviewMarkupState.Open))
-                            continue;
-                        matched = true;
-                        break;
+                        foreach (var reviewItem in package.Items.Where(item => item.ModelDocumentId == modelDocumentId
+                                     && item.DrawingDocumentId == requiredDrawingDocumentId
+                                     && IsDrawingReviewed(item.DrawingState)
+                                     && item.EffectiveDrawingVersionId.HasValue
+                                     && MatchesReviewedVersion(latestDrawing, item.EffectiveDrawingVersionId.Value, drawingVersions)
+                                     && (drawingBomRelease || latestModel is not null && MatchesReviewedVersion(latestModel, item.EffectiveModelVersionId, modelVersions))))
+                        {
+                            if (package.Markups.Any(markup => markup.ItemId == reviewItem.Id
+                                    && markup.Target == DrawingReviewTarget.Drawing2D
+                                    && markup.Severity == DrawingReviewMarkupSeverity.Blocking
+                                    && markup.State == DrawingReviewMarkupState.Open))
+                                continue;
+                            matched = true;
+                            break;
+                        }
+                        if (matched) break;
                     }
-                    if (matched) break;
                 }
+                if (!matched) missing.Add(sourceItem.DrawingNumber);
             }
-            if (!matched) missing.Add(sourceItem.DrawingNumber);
         }
         if (drawingBomRelease && missing.Count > 0)
             throw new PdmRuleException($"以下非标件未找到对应的已审核2D图纸版本：{string.Join("、", missing.Take(12))}。请核对图纸及其审核记录，刷新发布草稿后重试。");
@@ -7417,11 +7510,27 @@ public sealed partial class PdmWorkflowService(
     private static bool IsNonStandardScope(ReleaseScope scope) =>
         scope is ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardLongLead or ReleaseScope.NonStandardSupplement;
 
-    private async Task RequireMechanicalReleaseAsync(Guid projectId, ReleaseScope scope, string actor, CancellationToken cancellationToken)
+    private async Task<AuthorizationPolicy.ProjectGrantSnapshot> RequireReleaseScopeAsync(Guid projectId, ReleaseScope scope, string actor, string? operation, CancellationToken cancellationToken)
     {
-        if (scope != ReleaseScope.LegacyCombined && ReleaseScopeBomKind(scope) == BomKind.Electrical) return;
-        if (!await AuthorizationPolicy.CanAsync(repository, projectId, actor, "release.mechanical", cancellationToken))
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        // 授权基于发布包所属项目及实际类别。专用权限不能用于旧合并包、重试、铭牌或机械发布。
+        var dedicated = ElectricalReleasePermissions.IsElectrical(scope) ? ElectricalReleasePermissions.ForOperation(operation) : null;
+        if (access is null || !(access.Allows(PermissionCodes.ReleaseManage) && (operation is null || access.Allows(operation))
+            || dedicated is not null && access.Allows(dedicated)))
+            throw new UnauthorizedAccessException("当前账号没有该项目的相应发布操作权限。");
+        if (scope == ReleaseScope.Nameplate)
+        {
+            if (operation is "release.withdraw" or null) return access;
+            throw new PdmRuleException("铭牌发布包不能通过普通BOM发布流程操作，请在项目铭牌中处理。");
+        }
+        // 正式发布包也会引用其他类别的已发布基线，按本次实际操作范围校验。旧版合并包涉及两类。
+        var combined = scope == ReleaseScope.LegacyCombined;
+        var electrical = !combined && ReleaseScopeBomKind(scope) == BomKind.Electrical;
+        if (!electrical && !access.Allows("release.mechanical"))
             throw new UnauthorizedAccessException("当前账号没有标准件／非标件发布权限，请核对权限中心配置。");
+        if ((combined || electrical) && !access.Allows("bom.electrical.row.update"))
+            throw new UnauthorizedAccessException("操作电气件发布包还需要该项目的电气件BOM明细编辑权限。");
+        return access;
     }
 
     private static bool IsPublishableBomItem(BomItem item) =>
@@ -7473,16 +7582,15 @@ public sealed partial class PdmWorkflowService(
         ApprovalWorkflowTemplate workflow,
         Project project,
         string actor,
-        CancellationToken cancellationToken, IReadOnlyDictionary<string, object?>? fields = null)
+        CancellationToken cancellationToken, IReadOnlyDictionary<string, object?>? fields = null,
+        IReadOnlyList<ApprovalTask>? frozenTasks = null)
     {
+        var peerRoles = ElectricalApprovalPolicy.Validate(workflow);
         var users = await repository.ListUsersAsync(cancellationToken);
-        OrganizationDirectory? directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
+        var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
         workflow = ApprovalNodeRules.ResolveRoute(workflow, users.FirstOrDefault(user => user.Username.Equals(actor, StringComparison.OrdinalIgnoreCase)),
             fields: ApprovalConditionRules.Context(project, actor, directory, fields));
         OrganizationUnit? primaryUnit = null;
-        if (workflow.Steps.Any(step => step.AssigneeSource is ApprovalAssigneeSource.PrimaryUnitManager
-            or ApprovalAssigneeSource.ParentUnitManager or ApprovalAssigneeSource.FixedUnitManager))
-            directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
         if (workflow.Steps.Any(step => step.AssigneeSource is ApprovalAssigneeSource.PrimaryUnitManager or ApprovalAssigneeSource.ParentUnitManager))
         {
             var primaryMembership = directory!.Memberships.FirstOrDefault(membership =>
@@ -7521,12 +7629,17 @@ public sealed partial class PdmWorkflowService(
             return manager;
         }
 
+        var assignedElectrical = ElectricalApprovalPolicy.UsesAssignedNodes(workflow);
+        var authorization = peerRoles is not null ? await repository.GetAuthorizationSettingsAsync(cancellationToken) : null;
         var tasks = new List<ApprovalTask>(workflow.Steps.Count);
         for (var index = 0; index < workflow.Steps.Count; index++)
         {
             var step = workflow.Steps[index];
-            var group = await ApprovalNodeRules.ResolveGroupAsync(repository, step, project, users, cancellationToken);
-            var copy = await ApprovalNodeCopies.ResolveAsync(repository, step, project, actor, users, cancellationToken);
+            var group = await ApprovalNodeRules.ResolveGroupAsync(repository, step, project, users, cancellationToken,
+                approvalPermission: PermissionCodes.ReleaseNodeApprove);
+            var frozen = frozenTasks?.Single(task => task.Stage == step.Stage);
+            var copy = frozen is null ? await ApprovalNodeCopies.ResolveAsync(repository, step, project, actor, users, cancellationToken)
+                : frozen.Participants?.CopyOnApproval;
             var assignee = step.AssigneeSource switch
             {
                 ApprovalAssigneeSource.Role or ApprovalAssigneeSource.DepartmentMembers or ApprovalAssigneeSource.ParallelDepartments => group!.Members[0],
@@ -7540,14 +7653,27 @@ public sealed partial class PdmWorkflowService(
             if (assignee is null)
                 throw new PdmRuleException($"审批模板“{workflow.Name}”的“{step.Name}”尚未配置审批人。");
             var assignedUser = users.FirstOrDefault(user => user.IsActive && string.Equals(user.Username, assignee, StringComparison.OrdinalIgnoreCase));
-            if (assignedUser is null)
-                throw new PdmRuleException($"审批节点“{step.Name}”的账号{assignee}不存在或已停用。");
+            if (assignedUser is null || !WorkflowApprovalPolicy.Eligible(assignedUser, project))
+                throw new PdmRuleException($"审批节点“{step.Name}”的处理人不存在、已停用或不属于当前公司。");
             if (step.AssigneeSource == ApprovalAssigneeSource.FixedUser && project.OrganizationId.HasValue
                 && assignedUser.CompanyId.HasValue && assignedUser.CompanyId != project.OrganizationId)
                 throw new PdmRuleException($"审批节点“{step.Name}”的指定人员不属于项目公司，请重新选择。");
-            tasks.Add(new ApprovalTask(Guid.NewGuid(), packageId, step.Stage, assignee, null, null, null, null)
+            if (assignedElectrical && index > 0)
             {
-                Participants = ApprovalNodeRules.Freeze(group, assignee, step.Policy, copy),
+                group = ElectricalApprovalPolicy.AssignedGroup(step, group, assignee, actor)
+                    with { NoteHistory = frozen?.Participants?.NoteHistory ?? [] };
+                assignee = group.Members[0];
+            }
+            else if (peerRoles is not null && index > 0)
+            {
+                group = ElectricalApprovalPolicy.Resolve(step.Stage, assignee, actor, project.OrganizationId, peerRoles, users, authorization!)
+                    with { NoteHistory = frozen?.Participants?.NoteHistory ?? [] };
+                assignee = group.Members[0];
+            }
+            tasks.Add(new ApprovalTask(frozen?.Id ?? Guid.NewGuid(), packageId, step.Stage, assignee, null, null, null, null)
+            {
+                Participants = ApprovalNodeRules.Freeze(group, assignee,
+                    (assignedElectrical || peerRoles is not null) && index > 0 ? (step.Policy ?? new()) with { DisableTransfer = true } : step.Policy, copy),
                 StepOrder = index + 1,
                 StepName = step.Name
             });
@@ -7704,18 +7830,22 @@ public sealed partial class PdmWorkflowService(
         return policy;
     }
 
+    public static bool BlocksMechanicalBom(BomReleaseLock package) =>
+        BlocksBom(package, [BomKind.Standard, BomKind.NonStandard]);
+
+    private static bool BlocksBom(BomReleaseLock package, IReadOnlyCollection<BomKind> kinds) =>
+        package.Scope == ReleaseScope.LegacyCombined ? package.HasAllBomVersions
+            : !IsLongLeadScope(package.Scope) && (kinds.Count == 0 || kinds.Contains(ReleaseScopeBomKind(package.Scope)));
+
     private async Task EnsureBomChangeAllowedAsync(Guid projectId, CancellationToken cancellationToken, params BomKind[] changedKinds)
     {
         var normalizedKinds = changedKinds.Where(kind => kind is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct().ToHashSet();
-        var active = (await repository.ListReleasePackagesAsync(projectId, cancellationToken)).FirstOrDefault(package =>
-            package.State is (ReleasePackageState.ProcessReview or ReleasePackageState.Approval or ReleasePackageState.Publishing)
-            && (package.Scope == ReleaseScope.LegacyCombined && PackageBomVersionIds(package).Length == 3
-                || package.Scope != ReleaseScope.LegacyCombined && !IsLongLeadScope(package.Scope)
-                    && (normalizedKinds.Count == 0 || normalizedKinds.Contains(ReleaseScopeBomKind(package.Scope)))));
+        var active = (await repository.ListActiveBomLocksAsync(projectId, cancellationToken))
+            .FirstOrDefault(package => BlocksBom(package, normalizedKinds));
         if (active is not null)
         {
             var scopeLabel = active.Scope == ReleaseScope.LegacyCombined ? "三个BOM" : $"{BomName(ReleaseScopeBomKind(active.Scope))}";
-            throw new PdmConflictException($"发布包{active.ChangeNumber ?? active.Number}正在审批或发布，{scopeLabel}已锁定；请先完成、退回或撤回。");
+            throw new PdmConflictException($"发布包{active.Number}正在审批或发布，{scopeLabel}已锁定；请先完成、退回或撤回。");
         }
     }
 
@@ -7728,7 +7858,10 @@ public sealed partial class PdmWorkflowService(
         var ids = PackageBomVersionIds(package).ToHashSet();
         if (ids.Count == 0) return [];
         return (await repository.ListBomVersionsAsync(package.ProjectId, null, cancellationToken))
-            .Where(version => ids.Contains(version.Id) && version.State == state).Select(version => version.Id).ToArray();
+            .Where(version => ids.Contains(version.Id) && version.State == state
+                && (!ElectricalReleasePermissions.IsElectrical(package.Scope)
+                    || version.Kind == BomKind.Electrical && version.Id == package.ElectricalBomVersionId))
+            .Select(version => version.Id).ToArray();
     }
 
     private async Task SyncBomDraftAsync(Guid projectId, BomKind kind, string actor, CancellationToken cancellationToken)

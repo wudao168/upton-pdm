@@ -48,15 +48,23 @@ public sealed class ProjectContentResetService(IPdmRepository repository, IProje
 
     public async Task<ProjectContentResetReadiness> GetReadinessAsync(Guid projectId, bool includeChildren, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequireAccessAsync(projectId, actor, role, cancellationToken);
-        var projects = await repository.ListProjectsAsync(cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        var snapshots = (await store.ListSnapshotsAsync(projectId, cancellationToken))
+            .Where(item => item.RestoredAt is null && item.PurgedAt is null && item.ExpiresAt > now).ToArray();
+        var projectIds = snapshots.SelectMany(snapshot => snapshot.IncludedProjectIds).Append(projectId).ToHashSet();
+        var projects = includeChildren
+            ? await repository.ListProjectHeadersAsync(cancellationToken)
+            : await repository.FindProjectsAsync(projectIds, cancellationToken);
         var project = projects.FirstOrDefault(item => item.Id == projectId)
             ?? throw new PdmNotFoundException("项目不存在。");
         var included = CollectProjects(project, projects, includeChildren);
-        var inspection = await store.InspectAsync(included.Select(item => item.Id).ToArray(), cancellationToken);
-        var snapshots = await store.ListSnapshotsAsync(projectId, cancellationToken);
+        var includedIds = included.Select(item => item.Id).ToArray();
+        projectIds.UnionWith(includedIds);
+        var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, projectIds, projects, actor, cancellationToken);
+        if (!CanResetAll(projectId, includedIds, grants)) throw AccessDenied();
+        var inspection = await store.InspectAsync(includedIds, cancellationToken);
         return new(project, includeChildren, included, inspection.Blockers.Count == 0, inspection.Blockers, inspection.Counts,
-            snapshots.Where(item => item.RestoredAt is null && item.PurgedAt is null && item.ExpiresAt > timeProvider.GetUtcNow()).ToArray(),
+            snapshots.Where(snapshot => CanResetAll(projectId, snapshot.IncludedProjectIds, grants)).ToArray(),
             inspection.Blockers.Count > 0 && inspection.Blockers.All(blocker => inspection.ForceableBlockers?.Contains(blocker) == true));
     }
 
@@ -90,10 +98,13 @@ public sealed class ProjectContentResetService(IPdmRepository repository, IProje
 
     public async Task<ProjectContentResetSnapshotSummary> RestoreAsync(Guid projectId, Guid snapshotId, string? confirmation, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequireAccessAsync(projectId, actor, role, cancellationToken);
         var snapshot = await store.FindSnapshotAsync(snapshotId, cancellationToken)
             ?? throw new PdmNotFoundException("项目重置快照不存在。");
         if (snapshot.ProjectId != projectId) throw new PdmNotFoundException("重置快照不属于当前项目。");
+        var ids = snapshot.IncludedProjectIds;
+        var projects = await repository.FindProjectsAsync(ids, cancellationToken);
+        var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, ids, projects, actor, cancellationToken);
+        if (!CanResetAll(projectId, ids, grants)) throw AccessDenied();
         if (snapshot.RestoredAt is not null) throw new PdmRuleException("该重置快照已经恢复。");
         if (snapshot.PurgedAt is not null || snapshot.ExpiresAt <= timeProvider.GetUtcNow()) throw new PdmRuleException("该重置快照已超过30天恢复期限。");
         if (!string.Equals(confirmation?.Trim(), snapshot.ProjectCode, StringComparison.OrdinalIgnoreCase))
@@ -108,20 +119,28 @@ public sealed class ProjectContentResetService(IPdmRepository repository, IProje
         return restored;
     }
 
-    private async Task RequireAccessAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
+    private static UnauthorizedAccessException AccessDenied() =>
+        new("当前账号须对范围内每个项目都拥有查看内容、写入和重置权限。请核对项目和子项目授权。");
+
+    private static bool CanResetAll(Guid projectId, IReadOnlyList<Guid> ids,
+        IReadOnlyDictionary<Guid, AuthorizationPolicy.ProjectGrantSnapshot> grants)
     {
-        if (!await AuthorizationPolicy.CanAsync(repository, projectId, actor, PermissionCodes.ProjectContentReset, cancellationToken))
-            throw new UnauthorizedAccessException("当前账号没有此项目的内容重置权限。");
-        if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
-            throw new UnauthorizedAccessException("当前用户没有该项目内容的访问权限。");
+        if (!ids.Contains(projectId) || !grants.TryGetValue(projectId, out var target)) return false;
+        return ids.All(id => grants.TryGetValue(id, out var grant)
+            && grant.Resource.Project.OrganizationId == target.Resource.Project.OrganizationId
+            && grant.Allows(PermissionCodes.ProjectContentView)
+            && grant.Allows(ProjectCenterPermissions.Write)
+            && grant.Allows(PermissionCodes.ProjectContentReset));
     }
 
     private static Project[] CollectProjects(Project project, IReadOnlyList<Project> projects, bool includeChildren)
     {
         if (!includeChildren) return [project];
+        var children = projects.ToLookup(item => item.ParentProjectId);
+        var visited = new HashSet<Guid> { project.Id };
         var result = new List<Project> { project };
         for (var index = 0; index < result.Count; index++)
-            result.AddRange(projects.Where(item => item.ParentProjectId == result[index].Id && result.All(existing => existing.Id != item.Id)));
+            result.AddRange(children[result[index].Id].Where(child => visited.Add(child.Id)));
         return result.ToArray();
     }
 }

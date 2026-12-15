@@ -1,0 +1,225 @@
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
+using Upton.Pdm.Infrastructure;
+
+namespace Upton.Pdm.Tests;
+
+public sealed partial class U9ProcurementServiceTests
+{
+    [Fact]
+    public async Task ProcurementRetryOnlyReissuesInterruptedPageAndReadsHeadersOnce()
+    {
+        var page = JsonSerializer.Serialize(new { ResCode = 0, Data = Enumerable.Range(1, 200).Select(id => new { ID = id }) });
+        using var fixture = await SyncFixture.CreateAsync((n, _) => n switch
+        {
+            1 => Response(page),
+            2 => throw new HttpRequestException(HttpRequestError.ConnectionError, "test connection reset"),
+            4 => Response(Requisition),
+            _ => Response(Empty)
+        });
+        var run = await fixture.RunAsync();
+        Assert.Equal(U9InventorySyncStatus.Succeeded, run.Status);
+        Assert.Equal(run.Id, (await fixture.Store.GetSettingsAsync(default)).CurrentSnapshotRunId);
+        Assert.Equal(run, await fixture.Service.GetLatestRunAsync(default));
+        Assert.Equal(1, run.StoredRowCount);
+        Assert.Equal(1, run.ProjectCount);
+        Assert.Equal(1, fixture.Projects.Headers);
+        Assert.Equal(1, fixture.Projects.Audits);
+        Assert.Equal(1, fixture.Handler.LoginCount);
+        Assert.Equal(9, fixture.Handler.Pages.Count);
+        Assert.Equal(fixture.Handler.Pages[1], fixture.Handler.Pages[2]);
+        using var retried = JsonDocument.Parse(fixture.Handler.Pages[2]);
+        Assert.Equal(2, retried.RootElement.GetProperty("PageIndex").GetInt32());
+        Assert.Equal("NEW", Assert.Single(await fixture.Store.ListForProjectAsync("P1", null, default)).MaterialCode);
+    }
+
+    [Theory]
+    [InlineData(403, "", 1)]
+    [InlineData(200, """{"ResCode":500,"ResMsg":"SQL: sensitive raw exception"}""", 1)]
+    [InlineData(200, """{"ResCode":0}""", 1)]
+    [InlineData(200, """{"ResCode":0,"Data":null}""", 1)]
+    [InlineData(503, "", 3)]
+    public async Task IncompleteOrDeniedReadKeepsSnapshotAndDoesNotRepeatSuccessfulPages(int status, string body, int attempts)
+    {
+        using var fixture = await SyncFixture.CreateAsync((n, _) => n switch
+        {
+            1 => Response(Empty),
+            2 => Response(Requisition),
+            _ => new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body) }
+        });
+        await Assert.ThrowsAsync<PdmRuleException>(() => fixture.RunAsync());
+        Assert.Equal(1, fixture.Handler.LoginCount);
+        Assert.Equal(2 + attempts, fixture.Handler.Pages.Count);
+        Assert.Single(fixture.Handler.Pages.Skip(2).Distinct());
+        await fixture.AssertUnchangedAsync();
+    }
+
+    [Fact]
+    public async Task AuthenticationFailureDoesNotRetryLoginOrIssueQueries()
+    {
+        using var fixture = await SyncFixture.CreateAsync((_, _) => Response(Empty));
+        fixture.Handler.FailLogin = true;
+        await Assert.ThrowsAsync<PdmRuleException>(() => fixture.RunAsync());
+        Assert.Equal(1, fixture.Handler.LoginCount);
+        Assert.Empty(fixture.Handler.Pages);
+        await fixture.AssertUnchangedAsync();
+    }
+
+    [Fact]
+    public async Task ShutdownDuringQueryStopsRetriesAndRetainsPreviousSnapshot()
+    {
+        using var cancel = new CancellationTokenSource();
+        using var fixture = await SyncFixture.CreateAsync((_, _) =>
+        {
+            cancel.Cancel();
+            throw new HttpRequestException(HttpRequestError.ResponseEnded, "test interruption");
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.RunAsync(cancel.Token));
+        Assert.Single(fixture.Handler.Pages);
+        await fixture.AssertUnchangedAsync();
+    }
+
+    [Fact]
+    public async Task NoProjectScopeCannotClearSnapshotWhileExplicitEmptyCollectionsCan()
+    {
+        using var fixture = await SyncFixture.CreateAsync((_, _) => Response(Empty));
+        fixture.Projects.Enabled = false;
+        await Assert.ThrowsAsync<PdmRuleException>(() => fixture.RunAsync());
+        Assert.Equal(0, fixture.Handler.LoginCount);
+        await fixture.AssertUnchangedAsync();
+        fixture.Projects.Enabled = true;
+        Assert.Equal(0, (await fixture.RunAsync()).StoredRowCount);
+        Assert.Equal(7, fixture.Handler.Pages.Count);
+        Assert.Empty(await fixture.Store.ListForProjectAsync("P1", null, default));
+    }
+
+    [Fact]
+    public async Task AuditFailureDoesNotReclassifyCommittedSnapshotOrRetry()
+    {
+        using var fixture = await SyncFixture.CreateAsync((n, _) => Response(n == 2 ? Requisition : Empty));
+        fixture.Projects.FailAudit = true;
+        await Assert.ThrowsAsync<IOException>(() => fixture.RunAsync());
+        var committed = Assert.IsType<U9ProcurementSyncRun>(await fixture.Service.GetLatestRunAsync(default));
+        Assert.Equal(U9InventorySyncStatus.Succeeded, committed.Status);
+        await fixture.Store.SaveRunAsync(committed with { Status = U9InventorySyncStatus.Failed }, default);
+        Assert.Equal(committed, await fixture.Service.GetLatestRunAsync(default));
+        Assert.Equal(committed.Id, (await fixture.Store.GetSettingsAsync(default)).CurrentSnapshotRunId);
+        Assert.Equal(1, fixture.Projects.Audits);
+        Assert.Equal(1, fixture.Handler.LoginCount);
+    }
+
+    [Fact]
+    public async Task HistoricalDiagnosticIsNotAUserMessage()
+    {
+        using var fixture = await SyncFixture.CreateAsync((_, _) => Response(Empty));
+        var now = DateTimeOffset.UtcNow;
+        await fixture.Store.SaveRunAsync(new(Guid.NewGuid(), "Scheduled", U9InventorySyncStatus.Failed,
+            0, 0, 0, "SQL: sensitive raw exception", now, now), default);
+        var latest = await fixture.Service.GetLatestRunAsync(default);
+        Assert.Contains("请稍后刷新", latest!.LastError);
+        Assert.DoesNotContain("sensitive", latest.LastError);
+    }
+
+    private const string Empty = """{"ResCode":0,"Data":[]}""";
+    private const string Requisition = """{"ResCode":0,"Data":[{"ID":"101","DocLineNo":"1","PR":{"DocNo":"PR1","Org":{"Code":"7"}},"Status":"已核准","ItemInfo":{"ItemCode":"NEW","ItemName":"备件"},"Project":{"Code":"P1"},"ReqQtyReqUOM":"4"}]}""";
+
+    private static HttpResponseMessage Response(string body) =>
+        new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+    private sealed class SyncFixture : IDisposable, IU9SecretProtector
+    {
+        public InMemoryU9ProcurementRepository Store { get; } = new();
+        public SyncHandler Handler { get; }
+        public ProjectReader Projects { get; }
+        public U9ProcurementService Service { get; }
+        private readonly Guid originalId = Guid.NewGuid();
+        private readonly HttpClient http;
+
+        private SyncFixture(SyncHandler handler, InMemoryMaterialRepository materials, ProjectReader reader)
+        {
+            Handler = handler;
+            Projects = reader;
+            http = new HttpClient(handler);
+            var client = new U9OpenApiClient(http);
+            Service = new(Store, materials, (IPdmRepository)reader, new InMemoryProjectPlanningRepository(),
+                this, client, client, TimeProvider.System);
+        }
+
+        public static async Task<SyncFixture> CreateAsync(Func<int, CancellationToken, HttpResponseMessage> onPage)
+        {
+            var materials = new InMemoryMaterialRepository(TimeProvider.System);
+            await materials.SaveIntegrationConfigurationAsync(new("https://fixture.invalid", "test", "7", "test",
+                "test", "test", "", "", false, null, null), default);
+            var reader = (ProjectReader)DispatchProxy.Create<IPdmRepository, ProjectReader>();
+            reader.Project = Assert.Single(await new InMemoryPdmRepository(TimeProvider.System).ListProjectsAsync(default)) with { Code = "P1" };
+            var fixture = new SyncFixture(new SyncHandler(onPage), materials, reader);
+            await fixture.Store.ReplaceSnapshotAsync(fixture.originalId, [new("7", "PR", "1", null, "PR0", 1, 2, false,
+                null, "OLD", "原明细", null, null, "P1", null, null, 1, 1, 0, 0, null, null, null)], DateTimeOffset.UtcNow, default);
+            return fixture;
+        }
+
+        public Task<U9ProcurementSyncRun> RunAsync(CancellationToken token = default) =>
+            Service.SynchronizeAsync("fixture", "Scheduled", token);
+
+        public async Task AssertUnchangedAsync()
+        {
+            Assert.Equal(originalId, (await Store.GetSettingsAsync(default)).CurrentSnapshotRunId);
+            Assert.Equal("OLD", Assert.Single(await Store.ListForProjectAsync("P1", null, default)).MaterialCode);
+            var run = Assert.IsType<U9ProcurementSyncRun>(await Service.GetLatestRunAsync(default));
+            Assert.Equal(U9InventorySyncStatus.Failed, run.Status);
+            Assert.DoesNotContain("sensitive", run.LastError);
+            Assert.Matches("[\\u4e00-\\u9fff]", run.LastError);
+            Assert.Equal(0, Projects.Audits);
+        }
+
+        public string Protect(string secret) => secret;
+        public string Unprotect(string ciphertext) => ciphertext;
+        public void Dispose() => http.Dispose();
+    }
+
+    public class ProjectReader : DispatchProxy
+    {
+        public Project Project { get; set; } = null!;
+        public bool Enabled { get; set; } = true;
+        public bool FailAudit { get; set; }
+        public int Headers { get; private set; }
+        public int Audits { get; private set; }
+        protected override object Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            switch (targetMethod!.Name)
+            {
+                case nameof(IPdmRepository.ListProjectHeadersAsync):
+                    Headers++;
+                    return Task.FromResult<IReadOnlyList<Project>>([Project with { IsActive = Enabled }]);
+                case nameof(IPdmRepository.AppendAuditAsync):
+                    Audits++;
+                    if (FailAudit) throw new IOException("fixture audit interruption");
+                    return Task.CompletedTask;
+                default: throw new InvalidOperationException("不应读取项目统计或重复发起业务请求。");
+            }
+        }
+    }
+
+    private sealed class SyncHandler(Func<int, CancellationToken, HttpResponseMessage> onPage) : HttpMessageHandler
+    {
+        public int LoginCount { get; private set; }
+        public bool FailLogin { get; set; }
+        public List<string> Pages { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri!.AbsolutePath == "/webapi/OAuth2/AuthLogin")
+            {
+                LoginCount++;
+                return FailLogin ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) : Response("""{"ResCode":0,"Data":"test"}""");
+            }
+            Assert.Equal("/webapi/CommonEntity/Query", request.RequestUri.AbsolutePath);
+            Pages.Add(await request.Content!.ReadAsStringAsync(ct));
+            return onPage(Pages.Count, ct);
+        }
+    }
+}

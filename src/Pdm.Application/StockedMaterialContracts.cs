@@ -4,7 +4,7 @@ namespace Upton.Pdm.Application;
 
 public sealed record StockedMaterialScope(Guid CompanyId, string EnterpriseCode, string OrganizationCode);
 public sealed record StockedMaterialSettings(int SyncIntervalMinutes = 240, bool NotifyLowStock = true,
-    bool UseStandardAssistant = true, IReadOnlyList<string>? Recipients = null);
+    bool UseStandardAssistant = true, IReadOnlyList<string>? Recipients = null, StockCycleSettings? Cycle = null);
 public sealed record StockedMaterialSnapshot(Guid MaterialId, MaterialStockPlan? Plan = null,
     decimal? StockQuantity = null, DateTimeOffset? InventorySyncedAt = null, Guid? LowStockEpisode = null,
     IReadOnlyList<string>? NotifiedRecipients = null, string? LastError = null,
@@ -39,10 +39,10 @@ public sealed record StockedMaterialCatalog(StockedMaterialScope Scope, long Row
     DateTimeOffset? LastSuccessAt = null, string? LastError = null, bool SourceDiscoveryAttempted = false,
     IReadOnlyList<StockedManagementMaterial>? ManagementMaterials = null, bool BusinessSnapshotReady = false);
 public sealed record StockedMaterialRow(PdmMaterial Material, IReadOnlyList<StandardLibraryCategory> Categories,
-    StockedMaterialSnapshot Snapshot, MaterialAttachment? CoverImage, bool ManagementOnly = false);
+    StockedMaterialSnapshot Snapshot, MaterialAttachment? CoverImage, bool ManagementOnly = false, StockPurchaseCycle? Cycle = null);
 public sealed record StockedMaterialPage(IReadOnlyList<StockedMaterialRow> Items, int Total, int LowStockCount,
     int Page, int PageSize, StockedMaterialScope Scope, DateTimeOffset? LastSuccessAt, string? LastError,
-    int FormalCount = 0, int DraftCount = 0, int ManagementOnlyCount = 0);
+    int FormalCount = 0, int DraftCount = 0, int ManagementOnlyCount = 0, StockCycleSummary? Cycles = null);
 public sealed record SaveStockedPlan(decimal SafetyStockQuantity, decimal ReorderQuantity, DateTimeOffset? ExpectedSyncedAt);
 public sealed record StockedMaterialRecipient(string Username, string DisplayName, bool IsDefault);
 public sealed record StockedMaterialSettingsView(StockedMaterialSettings Settings, long RowVersion,

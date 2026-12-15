@@ -1,0 +1,87 @@
+@media screen {
+  .design-tools {
+    --design-tool-panel-padding: 16px;
+    --design-tool-panel-gap: 8px;
+    color: var(--pdm-text);
+    font-family: var(--pdm-font-ui);
+    font-size: var(--pdm-font-size-body);
+  }
+
+  .design-tools :is(.gs-root, .cycle-time) {
+    font-family: inherit;
+    font-size: inherit;
+  }
+
+  .design-tools :is(.gs-panel, .gs-root .gs-charts section, .cycle-time .section, .cycle-time .outputs, .cycle-time .metrics:not(.process-fields)) {
+    background: var(--pdm-surface);
+    border: 0;
+    border-radius: var(--pdm-stat-card-radius);
+    box-shadow: var(--pdm-stat-card-shadow);
+  }
+
+  .design-tools .cycle-time {
+    --bg: var(--pdm-bg);
+    --panel: var(--pdm-surface);
+    --subtle: var(--pdm-surface-muted);
+    --border: var(--pdm-container-border, var(--pdm-border));
+    --line: var(--pdm-border-soft, var(--border));
+    --ink: var(--pdm-text);
+    --muted: var(--pdm-text-soft);
+    --accent: var(--pdm-theme-accent);
+    --soft: var(--pdm-theme-accent-soft);
+    --danger: var(--pdm-danger);
+    --header: var(--pdm-table-header);
+  }
+
+  .design-tools .cycle-time .app-shell { padding: 0 3px 8px; }
+  .design-tools .cycle-time .topbar {
+    margin: 0 -3px var(--design-tool-panel-gap);
+    padding-inline: 12px;
+  }
+  .design-tools .cycle-time :is(.section, .outputs) { padding: var(--design-tool-panel-padding); }
+  .design-tools .cycle-time :is(.section-bar, .outputs summary) {
+    min-height: 0;
+    margin-bottom: var(--design-tool-panel-gap);
+    padding: 0;
+    background: transparent;
+  }
+  .design-tools .cycle-time .outputs:not([open]) summary { margin-bottom: 0; }
+  .design-tools .cycle-time :is(.form-grid, .table-wrap, .chart-host) { padding: 0; }
+
+  .design-tools .cycle-time :is(.section-bar h2, .outputs summary, th) {
+    font-size: var(--pdm-font-size-heading);
+    font-weight: 600;
+  }
+  .design-tools .cycle-time :is(.field-label, .metric label, .metric-label) {
+    font-size: var(--pdm-font-size-body);
+    font-weight: 400;
+  }
+  .design-tools .cycle-time :is(.field, .field input, .field .el-autocomplete, .field .el-select, .toptools button, .date-chip, .process-fields .process-number, .process-fields .module-count) {
+    font-size: var(--pdm-font-size-body);
+  }
+  .design-tools .cycle-time .process-fields :is(.process-number, .module-count) {
+    color: var(--pdm-text);
+    font-weight: 400;
+  }
+  .design-tools .cycle-time :is(.editor-host, #editor) :is(.cte-input, .cte-preds, .cte-choice, .cte-index) {
+    font-family: inherit;
+    font-size: var(--pdm-font-size-body);
+  }
+  .design-tools .cycle-time :is(.editor-host, #editor) .cte-table th { font-size: var(--pdm-font-size-heading); }
+  .design-tools .cycle-time :is(.en, .ct-legend, .notice, .station-help, .shared-help, .legacy-sync, .metric-explanation) {
+    color: var(--muted);
+    font-family: inherit;
+    font-size: var(--pdm-font-size-caption);
+    font-weight: 400;
+  }
+  .design-tools .cycle-time .metric :is(output small, .metric-target-status, .process-measure small) { font-size: var(--pdm-font-size-caption); }
+  .design-tools .cycle-time :is(.editor-host, #editor) .cte-table th small { font-size: var(--pdm-font-size-caption); }
+  .design-tools .cycle-time :is(.chart-host, #chart) .ct-viewport text, .cycle-time-chart-tooltip {
+    font-family: var(--pdm-font-ui);
+    font-size: var(--pdm-font-size-caption);
+  }
+  .design-tools .cycle-time .field textarea {
+    min-height: 54px;
+    border-radius: 8px;
+  }
+}

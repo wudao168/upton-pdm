@@ -33,8 +33,9 @@ public sealed class ProjectTeamPermissionTests
         await repository.SetMainProjectStaffingAsync(root.Id, new("pm", ["collaborator"], ["lead"]), "admin", default);
         await repository.SetOrganizationUnitManagersAsync(division.Id, "division-manager", [], default);
         await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectDesignerAssign,
-            PermissionCodes.ProjectStaffingManage, "project.phase-owners.manage", AuthorizationActions.TechnicalCandidate, ProjectCenterPermissions.Write], default);
+            PermissionCodes.ProjectStaffingManage, PermissionCodes.ProjectChildManagerAssign, PermissionCodes.ProjectCustomPositionAssign, "project.phase-owners.manage", AuthorizationActions.TechnicalCandidate, ProjectCenterPermissions.Write], default);
         await PermissionTestUsers.Scope(repository, "Engineer", PermissionCodes.ProjectStaffingManage, "primary-project-manager", "division-manager");
+        await PermissionTestUsers.Scope(repository, "Engineer", AuthorizationActions.ProjectPhaseOwnersManage, "root-primary-manager", "division-manager");
         var workflow = new PdmWorkflowService(repository, null!, null!, TimeProvider.System);
         Assert.True((await repository.ListProjectsForUserAsync("pm", UserRole.Engineer, default)).Single(project => project.Id == root.Id).CanManageMainStaffing);
         var multipleOwners = await workflow.SetProjectPhaseOwnersAsync(root.Id, new(new Dictionary<string, string> { ["Acceptance"] = "lead、collaborator、lead" }), "pm", UserRole.Engineer, default);
@@ -68,13 +69,22 @@ public sealed class ProjectTeamPermissionTests
         }
         var adminOwners = await workflow.SetProjectPhaseOwnersAsync(child.Id, new(new Dictionary<string, string> { ["Acceptance"] = "lead" }), "admin", UserRole.Administrator, default);
         Assert.Equal("lead", adminOwners.PhaseOwners["Acceptance"]);
-        await workflow.SetChildProjectDesignersAsync(child.Id, ["lead"], "admin", UserRole.Administrator, default);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => workflow.SetChildProjectDesignersAsync(child.Id, ["lead"], "admin", UserRole.Administrator, default));
+        await workflow.SetChildProjectDesignersAsync(child.Id, ["lead"], "lead", UserRole.Engineer, default);
         await repository.SetMainProjectStaffingAsync(root.Id, new("admin", [], ["lead"]), "admin", default);
         var reassigned = await workflow.SetMainProjectStaffingAsync(root.Id, new("pm", [], ["lead"]), "admin", UserRole.Administrator, default);
         Assert.Equal("pm", reassigned.PrimaryProjectManager);
         var adminView = await repository.ListProjectsForUserAsync("admin", UserRole.Administrator, default);
         Assert.True(adminView.Single(project => project.Id == root.Id).CanManageMainStaffing);
-        Assert.True(adminView.Single(project => project.Id == child.Id).CanAssignDesigners);
+        Assert.False(adminView.Single(project => project.Id == child.Id).CanAssignDesigners);
+        Assert.True(adminView.Single(project => project.Id == child.Id).CanManagePhaseOwners);
         await Assert.ThrowsAsync<PdmRuleException>(() => workflow.SetProjectPhaseOwnersAsync(root.Id, new(new Dictionary<string, string> { ["Acceptance"] = "missing-user" }), "admin", UserRole.Administrator, default));
+
+        var childContext = (await AuthorizationPolicy.CreateContextAsync(repository, child.Id, "supervisor", default))!;
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var asChildLead = childContext with { Project = childContext.Project with { DesignLead = "supervisor", DesignLeads = ["supervisor"] } };
+        Assert.True(AuthorizationPolicy.ApplyCapabilities(settings, asChildLead).CanAssignDesigners);
+        Assert.False(AuthorizationPolicy.ApplyCapabilities(settings, childContext with { Project = childContext.Root }).CanAssignDesigners);
+        Assert.False(AuthorizationPolicy.ApplyCapabilities(settings, childContext with { Project = childContext.Project with { Id = Guid.NewGuid() } }).CanAssignDesigners);
     }
 }

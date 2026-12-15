@@ -122,15 +122,30 @@ public static class ReleaseManagementNotifications
             var currentPendingIds = group.Where(item => item.Category == "ReleaseApprovalPending")
                 .GroupBy(item => item.Recipient, StringComparer.OrdinalIgnoreCase)
                 .Select(items => items.OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.Id).First().Id).ToHashSet();
+            var current = package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault(task => task.Decision is null);
+            var electrical = ElectricalApprovalPolicy.IsManaged(package);
+            var pending = electrical ? ElectricalApprovalPolicy.Current(package) : null;
+            bool CanHandle(UserNotification notice)
+            {
+                if (current is null || package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval)) return false;
+                if (!electrical) return current.Participants?.CanSign(notice.Recipient)
+                    ?? current.Assignee.Equals(notice.Recipient, StringComparison.OrdinalIgnoreCase);
+                if (pending is null || project.OrganizationId is not Guid companyId
+                    || notice.SourceKey?.Contains($":approval:{pending.Id:N}:", StringComparison.OrdinalIgnoreCase) != true) return false;
+                var user = directory.Users.FirstOrDefault(item => item.Username.Equals(notice.Recipient, StringComparison.OrdinalIgnoreCase));
+                return user is not null && ElectricalApprovalPolicy.CanDecide(pending,
+                    new(Guid.Empty, user.Username, user.DisplayName, "", user.Role, user.IsActive, RoleCode: user.EffectiveRoleCode,
+                        CompanyId: user.CompanyId, RoleCodes: user.EffectiveRoleCodes), authorization, companyId);
+            }
             foreach (var notice in group)
             {
                 var keep = notice.Category == "ReleaseApprovalPending"
-                    ? currentPendingIds.Contains(notice.Id) && package.State is ReleasePackageState.ProcessReview or ReleasePackageState.Approval
-                        && package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault(task => task.Decision is null)?.Assignee.Equals(notice.Recipient, StringComparison.OrdinalIgnoreCase) == true
+                    ? currentPendingIds.Contains(notice.Id) && CanHandle(notice)
                     : notice.Category == "ReleaseApprovalRejected" ? submitters.Contains(notice.Recipient)
                     : notice.Category == "ReleaseManagementRisk" ? managers.Contains(notice.Recipient) && !technical.Contains(notice.Recipient)
                     : IsCompletion(notice) ? completed?.Contains(notice.Recipient) == true : technical.Contains(notice.Recipient);
-                var finished = notice.Category == "ReleaseApprovalPending" && package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval)
+                var finished = notice.Category == "ReleaseApprovalPending" && (package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval)
+                        || electrical && !keep)
                     || notice.Category == "ReleaseApprovalRejected" && package.State != ReleasePackageState.Rejected
                     || notice.Category == "ReleasePreviewPending" && package.PreviewState is ReleasePreviewState.Succeeded or ReleasePreviewState.None
                     || notice.Category == "ReleasePreviewResult" && package.PreviewState == ReleasePreviewState.Succeeded

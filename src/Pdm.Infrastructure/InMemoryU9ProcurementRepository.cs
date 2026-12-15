@@ -32,17 +32,22 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
     {
         lock (gate)
         {
+            if (latestRun?.Id == run.Id && latestRun.Status == U9InventorySyncStatus.Succeeded
+                && run.Status == U9InventorySyncStatus.Failed) return Task.FromResult(latestRun);
             latestRun = run;
             return Task.FromResult(run);
         }
     }
 
-    public Task ReplaceSnapshotAsync(Guid snapshotRunId, IReadOnlyList<U9ProcurementSourceRow> sourceRows, DateTimeOffset refreshedAt, CancellationToken cancellationToken)
+    public Task ReplaceSnapshotAsync(Guid snapshotRunId, IReadOnlyList<U9ProcurementSourceRow> sourceRows, DateTimeOffset refreshedAt,
+        CancellationToken cancellationToken, U9ProcurementSyncRun? completion = null)
     {
         lock (gate)
         {
-            rows.Clear();
-            rows.AddRange(sourceRows.Select(row => new U9ProcurementSnapshotRow(
+            if (completion is not null && (completion.Id != snapshotRunId || completion.Status != U9InventorySyncStatus.Succeeded
+                || latestRun?.Id != snapshotRunId || latestRun.Status != U9InventorySyncStatus.Running))
+                throw new PdmRuleException("采购同步批次已变更，请刷新后核对同步状态。");
+            var next = sourceRows.Select(row => new U9ProcurementSnapshotRow(
                 snapshotRunId, row.OrganizationCode, row.RecordKind, row.LineId, row.SourcePrLineId,
                 row.DocumentNumber, row.LineNumber, row.LineStatus, row.IsCanceled, row.BusinessDate,
                 row.MaterialCode, row.ItemName, row.Specification, row.Brand, row.ProjectCode, row.ProjectName,
@@ -56,8 +61,12 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
                 MovementDate = row.MovementDate,
                 MovementQuantity = row.MovementQuantity,
                 MovementUnit = row.MovementUnit
-            }));
+            }).ToArray();
+            cancellationToken.ThrowIfCancellationRequested();
+            rows.Clear();
+            rows.AddRange(next);
             settings = settings with { CurrentSnapshotRunId = snapshotRunId };
+            if (completion is not null) latestRun = completion;
         }
         return Task.CompletedTask;
     }

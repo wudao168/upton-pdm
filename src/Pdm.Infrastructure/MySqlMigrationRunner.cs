@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Dapper;
@@ -45,21 +46,15 @@ public sealed class MySqlMigrationRunner(IOptions<PdmDatabaseOptions> options, I
             return;
         }
 
-        // A canceled migration must release its server lock when the connection is disposed.
         var connectionString = new MySqlConnectionStringBuilder(settings.ConnectionString) { Pooling = false, AllowUserVariables = true };
-        await using var connection = new MySqlConnection(connectionString.ConnectionString);
-        await connection.OpenAsync(cancellationToken);
-        // Even CREATE IF NOT EXISTS requests an exclusive metadata lock. Existing installations
-        // only need to read this table; avoid blocking startup behind an unrelated open reader.
-        var historyTable = await FindHistoryTableAsync(connection, cancellationToken);
-        if (historyTable is not null)
+        var initial = await ReadStartupStateAsync(
+            ct => OpenAndCheckAsync(connectionString.ConnectionString, ct), cancellationToken);
+        await using var connection = initial.Connection;
+        var historyTable = initial.Table;
+        if (initial.Current)
         {
-            var applied = await ReadAppliedVersionsAsync(connection, historyTable, cancellationToken);
-            if (Migrations.All(migration => applied.Contains(migration.Version)))
-            {
-                settings.MigrationHistoryTable = historyTable;
-                return;
-            }
+            settings.MigrationHistoryTable = historyTable;
+            return;
         }
 
         var databaseHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(connection.Database.ToUpperInvariant())));
@@ -122,6 +117,57 @@ public sealed class MySqlMigrationRunner(IOptions<PdmDatabaseOptions> options, I
             {
                 logger.LogWarning(exception, "无法显式释放数据库迁移锁，将关闭迁移连接。");
             }
+        }
+    }
+
+    // 仅重试取得迁移锁之前的连接和台账读取。锁、迁移 SQL 与事务提交始终只执行一次。
+    internal async Task<T> ReadStartupStateAsync<T>(Func<CancellationToken, Task<T>> read, CancellationToken ct)
+    {
+        var retries = Math.Clamp(options.Value.StartupConnectionRetryCount, 0, 3);
+        var delay = Math.Clamp(options.Value.StartupConnectionRetryDelayMilliseconds, 0, 3000);
+        var started = Stopwatch.GetTimestamp();
+        for (var attempt = 0; ; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                return await read(ct);
+            }
+            catch (Exception error) when (attempt < retries && !ct.IsCancellationRequested &&
+                System.Transactions.Transaction.Current is null && MySqlReadResilience.IsConnectionFailure(error))
+            {
+                logger.LogWarning(error, "数据库启动核对时连接中断，已用 {ElapsedMs}ms，等待 {DelayMs}ms 后第 {Retry} 次重连。",
+                    (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, delay, attempt + 1);
+                await Task.Delay(TimeSpan.FromMilliseconds(delay), timeProvider, ct);
+            }
+        }
+    }
+
+    private async Task<(MySqlConnection Connection, string? Table, bool Current)> OpenAndCheckAsync(
+        string connectionString, CancellationToken ct)
+    {
+        // 独立连接在失败时立即释放。成功时由调用方继续持有，避免为迁移重复握手。
+        var connection = new MySqlConnection(connectionString);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            await connection.OpenAsync(ct);
+            var openedMs = clock.ElapsedMilliseconds;
+            var table = await FindHistoryTableAsync(connection, ct);
+            var current = false;
+            if (table is not null)
+            {
+                var applied = await ReadAppliedVersionsAsync(connection, table, ct);
+                current = Migrations.All(migration => applied.Contains(migration.Version));
+            }
+            logger.LogInformation("数据库启动连接 {OpenMs}ms，迁移台账读取 {LedgerMs}ms，待升级 {Pending}。",
+                openedMs, clock.ElapsedMilliseconds - openedMs, !current);
+            return (connection, table, current);
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
         }
     }
 

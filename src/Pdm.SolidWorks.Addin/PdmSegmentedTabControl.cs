@@ -16,6 +16,8 @@ internal sealed class PdmSegmentedTabControl : TabControl
     private TableLayoutPanel alignedToolbar;
     private Button appearanceReference;
 
+    internal event EventHandler SelectedHeaderClicked;
+
     internal void AlignWith(TableLayoutPanel toolbar, Button referenceButton)
     {
         alignedToolbar = toolbar;
@@ -27,6 +29,8 @@ internal sealed class PdmSegmentedTabControl : TabControl
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         SizeMode = TabSizeMode.Fixed;
+        // The painted headers use GetSegmentBounds. Keep the native tab metrics stable during host resizing.
+        ItemSize = new Size(1, 1);
         tabFont = new Font(Font, FontStyle.Regular);
         ApplyTheme("a");
     }
@@ -40,7 +44,7 @@ internal sealed class PdmSegmentedTabControl : TabControl
     internal Rectangle GetSegmentBounds(int index)
     {
         if (TabCount == 0) return Rectangle.Empty;
-        if (alignedToolbar != null && alignedToolbar.ColumnCount == TabCount * 2 - 1)
+        if (alignedToolbar?.Visible == true && alignedToolbar.ColumnCount == TabCount * 2 - 1)
         {
             // 直接复用实际按钮的屏幕位置，涵盖高 DPI 下原生 TabPage 的边缘偏移。
             var action = alignedToolbar.GetControlFromPosition(index * 2, 0);
@@ -114,8 +118,11 @@ internal sealed class PdmSegmentedTabControl : TabControl
             if (point.Y < HeaderHeight)
             {
                 var index = HitTest(point);
-                if (index >= 0 && TabPages[index].Enabled) SelectedIndex = index;
-                Focus();
+                if (index >= 0 && TabPages[index].Enabled)
+                {
+                    if (index == SelectedIndex) SelectedHeaderClicked?.Invoke(this, EventArgs.Empty);
+                    else SelectedIndex = index;
+                }
                 return;
             }
         }

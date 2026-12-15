@@ -63,6 +63,23 @@ describe('OrganizationSettings', () => {
   beforeEach(() => { localStorage.clear(); readDeletion.mockReset() })
   afterEach(() => { document.body.innerHTML = '' })
 
+  it('组织树、成员和负责人选择使用纯文字，保留公司标识', async () => {
+    const wrapper = mountMembershipPanel()
+    await flushPromises()
+    expect(wrapper.get('.org-tree-panel').text()).toContain('昆山自动化事业部')
+    expect(wrapper.findAll('.org-tree-node .org-root-department').map(label => label.text()))
+      .toEqual(['昆山自动化事业部', '昆山其他部门'])
+    expect(wrapper.get('.org-tree-panel').text()).toContain('昆山设计部')
+    expect(wrapper.get('.org-table-scroll').text()).toContain('昆山设计员')
+    expect(wrapper.find('.pdm-company-name .pdm-person-initial').exists()).toBe(true)
+    expect(wrapper.find('.org-table-scroll .pdm-person-initial, .pdm-department-name').exists()).toBe(false)
+    await buttonByText(wrapper, '设置负责人').trigger('click')
+    await flushPromises()
+    expect(document.querySelector('.el-dialog .pdm-user-select')?.textContent).toContain('昆山设计员')
+    expect(document.querySelector('.pdm-user-select .pdm-person-initial, .el-select-dropdown .pdm-person-initial')).toBeNull()
+    wrapper.unmount()
+  })
+
   it('显示阻止删除的服务端引用和处理办法，不对仍有人员的组织提交删除', async () => {
     readDeletion.mockResolvedValue({ unitId: 'ks-division', unitName: '昆山自动化事业部', canDelete: false, blockers: [
       { code: 'members', label: '人员组织关系', count: 2 }, { code: 'authorization', label: '权限中心部门授权', count: 1 },

@@ -295,7 +295,7 @@ public sealed partial class MaterialRelationService
         foreach (var kind in affectedKinds)
         {
             await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role,
-                kind == BomKind.Electrical ? PermissionCodes.BomElectricalEdit : PermissionCodes.BomMechanicalEdit, ct);
+                kind == BomKind.Electrical ? "bom.electrical.row.update" : PermissionCodes.BomMechanicalEdit, ct);
 
         }
         foreach(var kind in commands.Where(command=>command.Quantity==0).SelectMany(command=>command.Members.Select(member=>mains[member.MainBomItemId].Kind)).Distinct())
@@ -336,7 +336,7 @@ public sealed partial class MaterialRelationService
         {
             var audit = new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "bom.configuration-quantity", nameof(BomItem), projectId.ToString(),
                 System.Text.Json.JsonSerializer.Serialize(differences));
-            await repository.ApplyBomBatchAsync(projectId, byKind[BomKind.Standard], byKind[BomKind.NonStandard], byKind[BomKind.Unclassified], byKind[BomKind.Electrical], byKind[BomKind.Virtual], byKind[BomKind.ComponentDrawing], [], [audit], ct);
+            await repository.ApplyBomBatchAsync(projectId, byKind[BomKind.Standard], byKind[BomKind.NonStandard], byKind[BomKind.Unclassified], byKind[BomKind.Electrical], byKind[BomKind.Virtual], byKind[BomKind.ComponentDrawing], [], [audit], ct, affectedKinds: affectedKinds.ToHashSet());
             foreach (var id in removedOwners) { await relations.ReplaceSelectionsAsync(projectId, id, [], ct); await relations.ReplaceReviewsAsync(projectId, id, [], ct); }
             foreach(var entry in selectionPlans)await relations.ReplaceSelectionsAsync(projectId,entry.Key,entry.Value,ct);
             foreach(var entry in reviewPlans)await relations.ReplaceReviewsAsync(projectId,entry.Key,entry.Value,ct);

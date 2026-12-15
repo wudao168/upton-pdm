@@ -53,8 +53,11 @@ public sealed class ProductionMobileApiTests(PdmApiFactory factory) : IClassFixt
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(path + "?lineId=" + line.Id)).StatusCode);
         var input = new RecordProductionMovement(lot.Id, "PackingStarted", 5, Guid.NewGuid(), WorkstationId: station.Id, LabelPrinterId: printer.Id);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + "/movements", input)).StatusCode);
+        var printerSettings = new SaveProductionPrinters([printer], catalog.RowVersion + 1);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/production-mobile/printers", printerSettings)).StatusCode);
         Assert.Empty((await store.FindAsync(release.Id, default))!.State.PrintJobs);
-        await repository.SetRolePermissionsAsync(role, permissions.Append(ProductionMobilePermissions.Print).ToArray(), default);
+        await repository.SetRolePermissionsAsync(role, permissions.Append(ProductionMobilePermissions.ManageLabels).ToArray(), default);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync("/api/production-mobile/printers", printerSettings)).StatusCode);
         var before = await client.GetStringAsync(path + "?lineId=" + line.Id);
         Assert.True(before.Contains("PackingStarted", StringComparison.Ordinal), before);
         var response = await client.PostAsJsonAsync(path + "/movements", input);
@@ -63,12 +66,13 @@ public sealed class ProductionMobileApiTests(PdmApiFactory factory) : IClassFixt
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var packed = (await store.FindAsync(release.Id, default))!;
         Assert.Single(packed.State.PrintJobs); Assert.Equal(5, Assert.Single(packed.State.Movements, m => m.Label is not null).Quantity);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"/api/production-mobile/printers/{printer.Id}/claim", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"/api/production-mobile/printers/{Guid.NewGuid()}/claim", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/production-mobile/printers/{printer.Id}/claim", new { })).StatusCode);
         await repository.SetRolePermissionsAsync(role, permissions, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + "/movements", input)).StatusCode);
         await repository.SetRolePermissionsAsync(role, [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView], default);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path + "?lineId=" + line.Id)).StatusCode);
-        await repository.SetRolePermissionsAsync(role, permissions.Append(ProductionMobilePermissions.Print).ToArray(), default);
+        await repository.SetRolePermissionsAsync(role, permissions.Append(ProductionMobilePermissions.ManageLabels).ToArray(), default);
         var other = state with { ReleasePackageId = Guid.NewGuid(), CompanyId = Guid.NewGuid() };
         await repository.CreateReleasePackageAsync(release with { Id = other.ReleasePackageId }, default);
         await store.CreateAsync(other, default);

@@ -4,12 +4,24 @@ namespace Upton.Pdm.Application;
 
 public sealed partial class PdmWorkflowService
 {
+    public Task<PreviewAgentServer> ApprovePreviewHostAsync(string id, string name, string address, string token,
+        int minutes, string actor, UserRole role, CancellationToken ct) =>
+        ChangePreviewServerAsync(null, name, address, token, minutes, false, actor, role, true, ct, id, approval: true);
+
+    public async Task RejectPreviewHostAsync(string id, string address, string actor, UserRole role, CancellationToken ct)
+    {
+        await RequirePermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, ct);
+        await AuditAsync(actor, "system.preview-agent.reject", nameof(PdmSystemSettings), "preview-conversion",
+            $"已驳回主机 {id} 的接入申请，地址 {address}", ct);
+    }
+
     public Task<PreviewAgentServer> SavePreviewServerAsync(string? originalUrl, string? name, string? agentUrl,
         string? agentToken, int timeoutMinutes, bool disabled, string actor, UserRole role, CancellationToken ct) =>
         ChangePreviewServerAsync(originalUrl, name, agentUrl, agentToken, timeoutMinutes, disabled, actor, role, false, ct);
 
     private async Task<PreviewAgentServer> ChangePreviewServerAsync(string? originalUrl, string? name, string? agentUrl,
-        string? agentToken, int timeoutMinutes, bool disabled, string actor, UserRole role, bool registering, CancellationToken ct)
+        string? agentToken, int timeoutMinutes, bool disabled, string actor, UserRole role, bool registering, CancellationToken ct,
+        string? verifiedId = null, string? previousAddress = null, bool automatic = false, bool approval = false)
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, ct);
         var url = NormalizePreviewServerAddress(agentUrl);
@@ -27,17 +39,43 @@ public sealed partial class PdmWorkflowService
         {
             var servers = current.GetConfiguredServers().ToList();
             var index = existingUrl is null ? -1 : servers.FindIndex(server => PreviewServerAddressMatches(server.AgentUrl, existingUrl));
+            if (verifiedId != null)
+            {
+                var byId = servers.FindIndex(s => s.AgentId == verifiedId);
+                if (byId >= 0) index = byId;
+                else if (index < 0 && previousAddress != null)
+                    index = servers.FindIndex(s => PreviewServerAddressMatches(s.AgentUrl, previousAddress));
+            }
             var previous = index >= 0 ? servers[index] : null;
+            if (approval && previous != null) throw new PdmConflictException("主机或地址已有登记，请刷新后核对。");
             if (originalUrl is not null && previous is null
                 || previous is not null && !previous.IsAvailableForCompany(companyId))
                 throw new PdmNotFoundException("转图服务器不存在或已变更，请刷新列表。");
+            if (verifiedId != null)
+            {
+                if (previous?.AgentId != null && previous.AgentId != verifiedId)
+                    throw new PdmConflictException("此地址已由其他转图主机登记，请先核对主机身份。");
+                if (automatic && (previous == null || current.Mode != PreviewConversionMode.Remote))
+                    throw new PdmConflictException("未找到可自动同步的原登记，请登录后手动重新登记。");
+                if (previous != null && !PreviewServerAddressMatches(previous.AgentUrl, url) &&
+                    !PreviewServerAddressMatches(previous.AgentUrl, previousAddress))
+                    throw new PdmConflictException("原登记地址已变化，请核对最新设置后再同步。");
+                if (previous != null && (automatic || previous.AgentId == null || !PreviewServerAddressMatches(previous.AgentUrl, url)) &&
+                    (string.IsNullOrEmpty(token) || token != previous.AgentToken))
+                    throw new PdmConflictException("原登记令牌不匹配，请在 PLM 核对本机令牌。");
+                if (previous == null && servers.Any(s => s.AgentToken == token))
+                    throw new PdmConflictException("此令牌已被使用，请核对原登记或为新主机设置独立令牌。");
+            }
             if (servers.Where((_, position) => position != index).Any(server => PreviewServerAddressMatches(server.AgentUrl, url)))
                 throw new PdmConflictException("已配置相同地址的转图服务器。");
             var changed = new PreviewAgentServer(displayName, url, token ?? previous?.AgentToken ?? string.Empty,
                 timeoutMinutes, previous is null ? companyId : previous.CompanyId)
             {
+                AgentId = verifiedId ?? previous?.AgentId,
                 Disabled = registering && previous is not null ? previous.Disabled : disabled
             };
+            if (automatic && previous != null)
+                changed = changed with { Name = previous.Name, TimeoutMinutes = previous.TimeoutMinutes };
             if (index >= 0) servers[index] = changed;
             else servers.Add(changed);
             return SetConfiguredPreviewServers(current, servers);
@@ -48,6 +86,32 @@ public sealed partial class PdmWorkflowService
             $"转图服务器：{result.Name} · {result.AgentUrl}；超时{result.TimeoutMinutes}分钟；{(result.Disabled ? "停用" : "启用")}", ct);
         return result;
     }
+
+    // 只有原登记凭据和目标地址回连均核验成功后才允许迁移，保留公司、禁用状态和管理员设置。
+    public async Task<PreviewAgentServer> MoveVerifiedPreviewHostAsync(PreviewAgentServer original,
+        string id, string address, CancellationToken ct)
+    {
+        var updated = original with { AgentId = id, AgentUrl = address };
+        await repository.UpdatePreviewConversionAsync(current =>
+        {
+            var rows = current.GetConfiguredServers().ToList();
+            var index = rows.IndexOf(original);
+            if (current.Mode != PreviewConversionMode.Remote || index < 0 || string.IsNullOrEmpty(original.AgentToken)
+                || original.AgentId != null && original.AgentId != id ||
+                rows.Where((_, i) => i != index).Any(s => s.AgentId == id || PreviewServerAddressMatches(s.AgentUrl, address)))
+                throw new PdmConflictException("原登记已变更，请重新核对。");
+            rows[index] = updated;
+            return SetConfiguredPreviewServers(current, rows);
+        }, ct);
+        await AuditAsync("preview-agent", "system.preview-agent.move", nameof(PdmSystemSettings), "preview-conversion",
+            $"已核验转图主机 {id}，地址由 {original.AgentUrl} 同步为 {address}", ct);
+        return updated;
+    }
+
+    public Task<PreviewAgentServer> SyncVerifiedPreviewServerAsync(string id, string? previousAddress, string name,
+        string address, string token, int timeout, bool automatic, string actor, UserRole role, CancellationToken ct) =>
+        ChangePreviewServerAsync(null, name, address, token, timeout, false, actor, role, true, ct,
+            id, previousAddress, automatic);
 
     /// <summary>为现有代理安装程序保留按地址登记的入口。</summary>
     public async Task<PdmSystemSettings> RegisterPreviewAgentAsync(string agentUrl, string agentToken, int timeoutMinutes,

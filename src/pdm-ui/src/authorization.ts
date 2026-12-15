@@ -20,6 +20,10 @@ export interface AuthorizationDirectory {
   departments: { id: string; name: string; organizationId: string }[]
 }
 export interface AuthorizationDecision { permission: string; allowed: boolean; reason: string; sources: string[] }
+interface ScopePreviewProject { projectId: string; code: string }
+export interface AuthorizationScopePreview { added: ScopePreviewProject[]; removed: ScopePreviewProject[] }
+export const previewAuthorizationScope = (change: AuthorizationGrant & { templateKey: string; revision: number }, token: string, signal: AbortSignal) =>
+  requestJson<AuthorizationScopePreview>('/api/authorization-center/scope-preview', { method: 'POST', body: JSON.stringify(change), signal }, token)
 export const getAuthorization = (token: string) => requestJson<AuthorizationDirectory>('/api/authorization-center', {}, token)
 export const saveAuthorization = (settings: AuthorizationSettings, token: string) => requestJson<AuthorizationSettings>('/api/authorization-center', { method: 'PUT', body: JSON.stringify(settings) }, token)
 export const previewAuthorization = (username: string, projectId: string, token: string) => requestJson<AuthorizationDecision[]>(`/api/authorization-center/preview?${new URLSearchParams({ username, ...(projectId ? { projectId } : {}) })}`, {}, token)

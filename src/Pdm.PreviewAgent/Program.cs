@@ -29,14 +29,28 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args) => RunApplication(args);
 
+    private static long? Duration(AgentFileRecord file) => file.StartedUtc is DateTime started
+        ? Math.Max(0L, (long)((file.FinishedUtc ?? DateTime.UtcNow) - started).TotalMilliseconds) : (long?)null;
+
     private static async Task HandleClientAsync(TcpClient client, AgentOptions options)
     {
         AgentBatch batch = null;
+        var elapsed = Stopwatch.StartNew();
+        long last = 0;
+        void Measure(string stage)
+        {
+            var now = elapsed.ElapsedMilliseconds;
+            Console.WriteLine($"转图批次 {batch?.Id}，{stage} {now - last} 毫秒，累计 {now} 毫秒");
+            last = now;
+        }
         using (client)
         using (var stream = client.GetStream())
         try
         {
-            var request = await AgentHttpRequest.ReadAsync(stream);
+            stream.ReadTimeout = 15000;
+            AgentHttpRequest request;
+            using (var headerTimer = new Timer(_ => { try { stream.Dispose(); } catch (IOException) { } }, null, 15000, -1))
+                request = await AgentHttpRequest.ReadAsync(stream);
             if (request is null) return;
             var credential = PlmHttpContract.ReadAgentToken(request.Header(PlmHttpContract.AgentTokenHeader),
                 request.Header(PlmHttpContract.LegacyAgentTokenHeader));
@@ -47,17 +61,27 @@ internal static partial class Program
                 var includeProgress = !string.IsNullOrWhiteSpace(options.Token)
                     && string.Equals(credential, options.Token, StringComparison.Ordinal)
                     && request.Header("X-UPLM-Workbench") == "1";
+                var nonce = request.Header(PlmHttpContract.MonitorNonce);
+                var available = ReadSpace(options, out var freeMb);
+                var monitor = PlmHttpContract.MonitorRequestValid(options.Token, AgentId, nonce,
+                    request.Header(PlmHttpContract.MonitorAuth), DateTimeOffset.UtcNow)
+                    ? Serializer.Serialize(HostMetrics(options, available, freeMb)) : null;
                 var running = includeProgress && CurrentBatchId is Guid activeId ? Journal.ReadBatch(activeId) : null;
                 await WriteJsonAsync(stream, 200, new
                 {
                     status = "ok",
+                    monitor,
+                    monitorSignature = monitor == null ? null : PlmHttpContract.MonitorSignature(options.Token, AgentId, nonce, monitor),
                     dispatchId = running?.Context?.DispatchId,
-                    progressFiles = running?.Files.Select(f => new { f.DocumentId, f.Status }).ToArray(),
+                    progressFiles = running?.Files.Select(f => new { f.DocumentId, f.Status, DurationMs = Duration(f) }).ToArray(),
                     machine = Environment.MachineName,
                     name = options.Name,
-                    busy = Paused || ConversionGate.CurrentCount == 0,
+                    busy = Paused || Updating || Busy,
+                    automaticUpdates = SupportsUpdates(options),
                     processing = ConversionGate.CurrentCount == 0,
-                    accepting = !Paused,
+                    agentId = AgentId,
+                    accepting = !Paused && !Updating && CanReceive(options) && !ExitRequested && available,
+                    updating = Updating,
                     windowCreated = WindowCreated,
                     windowVisible = WindowVisible,
                     queued = Volatile.Read(ref waitingRequests),
@@ -74,6 +98,28 @@ internal static partial class Program
                     conversionStage = Worker.Stage, completed = Worker.Completed, total = Worker.Total, progressUpdatedAt = Worker.UpdatedAt,
                     workerSession = Worker.IsRunning ? $"转换工作进程运行中（PID {Worker.ProcessId}）" : "转换工作进程未启动"
                 });
+                return;
+            }
+            if (path.Equals("/identity", StringComparison.OrdinalIgnoreCase))
+            {
+                var nonce = request.Header(PlmHttpContract.AgentChallenge);
+                if (request.Method != "GET" || !Guid.TryParseExact(nonce, "N", out _) ||
+                    string.IsNullOrWhiteSpace(options.Token) || !(client.Client.LocalEndPoint is IPEndPoint local))
+                { await WriteJsonAsync(stream, 401, new { error = "无法确认转图主机身份。" }); return; }
+                var address = new Uri("http://" + local).GetLeftPart(UriPartial.Authority);
+                var proof = PlmHttpContract.PreviewProof(options.Token, nonce, AgentId, address);
+                using var body = new MemoryStream(Encoding.ASCII.GetBytes(proof));
+                await AgentHttpRequest.WriteResponseAsync(stream, 200, "text/plain", body.Length, body);
+                return;
+            }
+            if (path.StartsWith("/result/", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(options.Token) || !string.Equals(credential, options.Token, StringComparison.Ordinal))
+                { await WriteJsonAsync(stream, 401, new { error = "回执身份核验失败。" }); return; }
+                if (request.Method == "GET" && request.Header("X-UPLM-Preview-Agent") == AgentId &&
+                    Guid.TryParseExact(path.Substring(8), "N", out var key) &&
+                    await ReplayAsync(stream, options, key)) return;
+                await WriteJsonAsync(stream, 404, new { error = "回执暂不可用，请稍后重试。" });
                 return;
             }
             if (!string.Equals(path, "/convert", StringComparison.OrdinalIgnoreCase))
@@ -95,7 +141,8 @@ internal static partial class Program
 
             lock (RuntimeGate)
             {
-                if (!Paused)
+                if (!Paused && !Updating && CanReceive(options) && !ExitRequested && !Busy && SpaceAvailable(options)
+                    && (request.Header("X-UPLM-Preview-Agent") == null || request.Header("X-UPLM-Preview-Agent") == AgentId))
                 {
                     batch = Journal.Begin(Convert.ToString(client.Client?.RemoteEndPoint));
                     Interlocked.Increment(ref waitingRequests);
@@ -103,27 +150,32 @@ internal static partial class Program
             }
             if (batch == null)
             {
-                await WriteJsonAsync(stream, 503, new { error = "代理已暂停接收新任务，请稍后重试或在代理首页恢复接收。" });
+                await WriteJsonAsync(stream, 503, new { error = "代理暂时无法接单，请核对主机身份、磁盘空间和运行状态后重试。" });
                 return;
             }
 
-            var jobRoot = Path.Combine(options.WorkRoot, Guid.NewGuid().ToString("N"));
+            var jobRoot = Path.GetFullPath(Path.Combine(options.WorkRoot, batch.Id.ToString("N")));
             var sourceRoot = Path.Combine(jobRoot, "sources");
             var outputRoot = Path.Combine(jobRoot, "outputs");
+            var succeeded = false;
             await ConversionGate.WaitAsync();
             Interlocked.Decrement(ref waitingRequests);
-            CurrentBatchId = batch.Id;
-            Journal.Update(batch.Id, item => { item.Status = "处理中"; item.StartedUtc = DateTime.UtcNow; item.Stage = "正在接收和校验源文件"; });
             try
             {
+                ActiveJob = jobRoot;
+                CurrentBatchId = batch.Id;
+                Journal.Update(batch.Id, item => { item.Status = "处理中"; item.StartedUtc = DateTime.UtcNow; item.Stage = "正在接收和校验源文件"; });
+                Directory.CreateDirectory(jobRoot);
+                File.WriteAllText(Path.Combine(jobRoot, AgentCache.JobMarker), AgentId + "/" + batch.Id.ToString("N"));
                 Directory.CreateDirectory(sourceRoot);
                 Directory.CreateDirectory(outputRoot);
                 var requestPath = Path.Combine(jobRoot, "request.zip");
                 using (var requestFile = File.Create(requestPath))
                 {
-                    await request.CopyBodyToAsync(requestFile, options.MaxRequestBytes);
+                    await request.CopyBodyToAsync(requestFile, options.MaxRequestBytes, options.TransferIdleSeconds);
                 }
 
+                Measure("接收");
                 var manifest = ReadManifest(requestPath, sourceRoot);
                 if (manifest.Jobs.Count == 0) throw new InvalidOperationException("转换请求中没有任务。");
                 var convertJobs = manifest.Jobs.Where(job => job.Convert).ToList();
@@ -139,11 +191,17 @@ internal static partial class Program
                     + "；请求=" + manifest.Context?.RequestId + "；根图档=" + manifest.Context?.RootFileName, batch.Id);
                 currentTask = $"{convertJobs.Count} 项：{string.Join("、", convertJobs.Take(3).Select(job => job.FileName))}";
                 Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] 收到转换任务 {convertJobs.Count} 项（含只作引用的文件共 {manifest.Jobs.Count} 个），来源 {client.Client?.RemoteEndPoint}");
-                RunWorker(options, jobRoot, sourceRoot, outputRoot, manifest);
+                Measure("解包和校验");
+                MarkWorkerProgress();
+                try { RunWorker(options, jobRoot, sourceRoot, outputRoot, manifest); }
+                finally { Interlocked.Exchange(ref workerProgress, 0); }
+                Measure("原生转换");
                 var resultPath = Path.Combine(jobRoot, "worker-result.json");
                 var result = Serializer.Deserialize<WorkerResult>(File.ReadAllText(resultPath, Encoding.UTF8));
+                var durations = new Dictionary<string,long>();
                 Journal.Update(batch.Id, item =>
                 {
+                    item.StartupIssue = result.Items?.Any(outcome => !outcome.Success && outcome.FailureKind == "HostStartup") == true;
                     foreach (var file in item.Files)
                     {
                         var outcome = result.Items?.SingleOrDefault(value => value.DocumentId == file.DocumentId);
@@ -151,6 +209,7 @@ internal static partial class Program
                         file.Status = success ? "成功" : "失败";
                         file.Message = success ? "转换完成" : AgentText.Safe(outcome?.Error, "图档转换失败，请核对源文件及引用后重试，技术详情已记录日志。");
                         if (!file.FinishedUtc.HasValue) file.FinishedUtc = DateTime.UtcNow;
+                        if (Duration(file) is long elapsedMs) durations[file.DocumentId.ToString()] = elapsedMs;
                     }
                 });
                 var successfulJobs = convertJobs.Where(job => result.Items == null || result.Items.Any(item => item.DocumentId == job.DocumentId && item.Success)).ToList();
@@ -169,7 +228,7 @@ internal static partial class Program
                     var resultEntry = archive.CreateEntry("result.json", CompressionLevel.Fastest);
                     using (var resultStream = resultEntry.Open())
                     {
-                        var payload = Encoding.UTF8.GetBytes(Serializer.Serialize(new { result.Success, result.Error, result.Items, result.AssemblyPreviewVersion, DispatchId = manifest.Context?.DispatchId }));
+                        var payload = Encoding.UTF8.GetBytes(Serializer.Serialize(new { result.Success, result.Error, result.Items, result.AssemblyPreviewVersion, DispatchId = manifest.Context?.DispatchId, AgentId, DurationMs = durations }));
                         resultStream.Write(payload, 0, payload.Length);
                     }
                     // 只回传需要转出的结果；引用文件的结果服务端不会使用，回传只是浪费带宽和时间。
@@ -178,21 +237,24 @@ internal static partial class Program
                         archive.CreateEntryFromFile(Path.Combine(outputRoot, job.OutputName), "outputs/" + job.OutputName, CompressionLevel.Fastest);
                     }
                 }
+                if (Guid.TryParseExact(manifest.Context?.DispatchId, "N", out var dispatch))
+                    responsePath = RetainResult(options, dispatch, responsePath);
+                Measure("打包结果");
                 using (var responseFile = File.OpenRead(responsePath))
                 {
-                    await AgentHttpRequest.WriteResponseAsync(stream, 200, "application/zip", responseFile.Length, responseFile);
+                    await AgentHttpRequest.WriteResponseAsync(stream, 200, "application/zip", responseFile.Length, responseFile, options.TransferIdleSeconds);
                 }
                 Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] 转换结束：成功 {successfulJobs.Count} 项，失败 {convertJobs.Count - successfulJobs.Count} 项");
+                Measure("回传");
                 Journal.Complete(batch.Id, true);
+                succeeded = result.Success;
             }
             finally
             {
                 currentTask = string.Empty;
                 CurrentBatchId = null;
+                LastFinished = DateTime.UtcNow;
                 ConversionGate.Release();
-                var resultFile = Path.Combine(jobRoot, "worker-result.json");
-                var succeeded = false;
-                try { succeeded = File.Exists(resultFile) && Serializer.Deserialize<WorkerResult>(File.ReadAllText(resultFile, Encoding.UTF8))?.Success == true; } catch (Exception) { }
                 if (succeeded) TryDeleteDirectory(jobRoot);
                 else
                 {
@@ -203,6 +265,7 @@ internal static partial class Program
                         try { File.Delete(Path.Combine(jobRoot, archiveName)); } catch (Exception) { }
                     Console.Error.WriteLine("失败任务诊断保留在：" + jobRoot);
                 }
+                Interlocked.CompareExchange(ref ActiveJob, null, jobRoot);
             }
         }
         catch (Exception exception)
@@ -213,7 +276,7 @@ internal static partial class Program
             if (exception is InvalidDataException || exception is FileNotFoundException)
                 message = "转图源文件不完整或无法读取，请核对本批文件后重新发起。";
             if (exception is TimeoutException) message = "图档转换等待超时，请检查SolidWorks状态和图档引用后重新发起。";
-            if (batch != null) Journal.Complete(batch.Id, false, message);
+            if (batch != null) { Measure("中断"); Journal.Complete(batch.Id, false, message); }
             else Journal.Log("提醒", message);
             try
             {
@@ -240,7 +303,9 @@ internal static partial class Program
             }
             foreach (var job in manifest.Jobs)
             {
-                if (string.IsNullOrWhiteSpace(job.FileName) || string.IsNullOrWhiteSpace(job.OutputName))
+                if (string.IsNullOrWhiteSpace(job.FileName) || string.IsNullOrWhiteSpace(job.OutputName) ||
+                    job.FileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || job.OutputName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                    job.FileName.TrimEnd(' ', '.').Length == 0 || job.OutputName.TrimEnd(' ', '.').Length == 0)
                     throw new InvalidOperationException("转换请求的 manifest.json 字段不完整。");
                 var entry = archive.GetEntry("sources/" + job.FileName)
                     ?? throw new InvalidOperationException($"转换请求缺少源文件{job.FileName}。");
@@ -298,7 +363,7 @@ internal static partial class Program
         {
             var standardOutput = process.StandardOutput.ReadToEndAsync();
             var standardError = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit((int)TimeSpan.FromMinutes(options.TimeoutMinutes).TotalMilliseconds))
+            if (!process.WaitForExit((int)TimeSpan.FromMinutes(Math.Max(1, Math.Min(120, options.TimeoutMinutes))).TotalMilliseconds))
             {
                 try { process.Kill(); } catch (Exception) { }
                 throw new InvalidOperationException($"SolidWorks转换超过{options.TimeoutMinutes}分钟，已终止。");
@@ -336,9 +401,17 @@ internal static partial class Program
         private StreamWriter input;
         private StreamReader output;
 
-        public bool IsRunning => process != null && !process.HasExited;
+        public bool IsRunning
+        {
+            get
+            {
+                var instance = process;
+                try { return instance != null && !instance.HasExited; }
+                catch (InvalidOperationException) { return false; }
+            }
+        }
 
-        public int ProcessId => process?.Id ?? 0;
+        public int ProcessId { get { try { return process?.Id ?? 0; } catch (InvalidOperationException) { return 0; } } }
         public int SolidWorksPid { get; private set; }
         public bool SolidWorksRunning { get { try { using (var cad = Process.GetProcessById(SolidWorksPid)) return !cad.HasExited; } catch { return false; } } }
         public string Stage { get; private set; } = "尚未执行";
@@ -370,19 +443,21 @@ internal static partial class Program
                             throw new TimeoutException(Stage);
                         }
                         var line = responseTask.Result;
-                        if (string.IsNullOrWhiteSpace(line)) return PersistentOutcome.Unavailable;
+                        if (string.IsNullOrWhiteSpace(line)) { Stop(); return PersistentOutcome.Unavailable; }
                         var payload = Serializer.Deserialize<WorkerResult>(line);
-                        if (payload == null) return PersistentOutcome.Unavailable;
+                        if (payload == null) { Stop(); return PersistentOutcome.Unavailable; }
                         UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
                         if (payload.Progress)
                         {
                             SolidWorksPid = payload.SolidWorksPid; Stage = payload.Stage; Completed = payload.Completed; Total = payload.Total;
+                            MarkWorkerProgress();
                             if (CurrentBatchId.HasValue) Journal.Progress(CurrentBatchId.Value, payload.Stage, payload.Completed);
                             if (CurrentBatchId.HasValue && payload.Item != null)
                             {
                                 Journal.Update(CurrentBatchId.Value, batch =>
                                 {
                                     var file = batch.Files.Single(item => item.DocumentId == payload.Item.DocumentId);
+                                    if (payload.Item.FailureKind == "HostStartup") batch.StartupIssue = true;
                                     file.Status = payload.Item.Success ? "成功" : "失败";
                                     file.Message = payload.Item.Success ? "转换完成" : AgentText.Safe(payload.Item.Error, "图档转换失败，请核对源文件及引用后重试，技术详情已记录日志。");
                                     file.FinishedUtc = DateTime.UtcNow;
@@ -491,13 +566,13 @@ internal static partial class Program
         }
     }
 
-    private sealed class AgentManifest
+    internal sealed class AgentManifest
     {
         public List<AgentJob> Jobs { get; set; } = new List<AgentJob>();
         public AgentBatchContext Context { get; set; }
     }
 
-    private sealed class AgentJob
+    internal sealed class AgentJob
     {
         public Guid DocumentId { get; set; }
         public string Kind { get; set; }
@@ -511,12 +586,12 @@ internal static partial class Program
         public string Configuration { get; set; }
     }
 
-    private sealed class WorkerManifest
+    internal sealed class WorkerManifest
     {
         public List<WorkerJob> Jobs { get; set; }
     }
 
-    private sealed class WorkerJob
+    internal sealed class WorkerJob
     {
         public Guid DocumentId { get; set; }
         public string SourcePath { get; set; }

@@ -4,7 +4,7 @@ namespace Upton.Pdm.Application;
 
 public sealed record AuthorizationDecision(string Permission, bool Allowed, string Reason, IReadOnlyList<string> Sources);
 
-public static class AuthorizationPolicy
+public static partial class AuthorizationPolicy
 {
     public static IReadOnlyList<AuthorizationGrant> NewRoleDefaultGrants { get; } =
         [new(PermissionCodes.DingTalkSelfBind, ["company"])];
@@ -104,7 +104,11 @@ public static class AuthorizationPolicy
             EffectiveProjectPermissions = allowed.ToArray(), CanReadContent = read,
             CanAssignExecutionUnit = write && project.ParentProjectId is null && allowed.Contains(PermissionCodes.ProjectExecutionAssign),
             CanManageMainStaffing = write && project.ParentProjectId is null && project.ExecutionUnitId is not null && allowed.Contains(PermissionCodes.ProjectStaffingManage),
-            CanAssignDesigners = write && (project.ExecutionUnitId ?? context.Root.ExecutionUnitId) is not null && allowed.Contains(PermissionCodes.ProjectDesignerAssign),
+            CanReassignPrimaryManager = grants.Staffing.ReassignPrimaryManager,
+            CanAssignDesigners = grants.Staffing.AssignDesigners,
+            CanManagePhaseOwners = grants.Staffing.ManagePhaseOwners,
+            CanAssignChildProjectManager = grants.Staffing.AssignChildProjectManager,
+            CanAssignCustomProjectPositions = grants.Staffing.AssignCustomPositions,
             CanSubmitArchive = read && allowed.Contains(AuthorizationActions.ArchiveSubmit) && allowed.Contains("document.archive"),
             DocumentCount = read ? project.DocumentCount : null, ModelDocumentCount = read ? project.ModelDocumentCount : null,
             DrawingDocumentCount = read ? project.DrawingDocumentCount : null, BusinessStatus = read ? project.BusinessStatus : null,
@@ -116,11 +120,16 @@ public static class AuthorizationPolicy
 
     public sealed record ProjectGrantSnapshot(Context Resource, IReadOnlySet<string> Permissions)
     {
+        public ProjectStaffingAccess Staffing { get; init; }
         public bool Allows(string permission) => Permissions.Contains(permission);
     }
 
+    public readonly record struct ProjectStaffingAccess(bool AssignDesigners, bool ManagePhaseOwners,
+        bool AssignChildProjectManager, bool AssignCustomPositions, bool ReassignPrimaryManager = false);
+
     private static ProjectGrantSnapshot CreateGrantSnapshot(AuthorizationSettings settings, Context context) =>
-        new(context, Decisions(settings, context).Where(item => item.Allowed).Select(item => item.Permission).ToHashSet());
+        new(context, Decisions(settings, context, out var staffing).Where(item => item.Allowed).Select(item => item.Permission).ToHashSet())
+        { Staffing = staffing };
 
     public static IReadOnlySet<string> PotentialPermissions(AuthorizationSettings settings, UserAccount user, Guid? companyId)
     {
@@ -274,7 +283,7 @@ public static class AuthorizationPolicy
 
     internal static async Task<IReadOnlyList<string>> FilterProjectUsersAsync(IPdmRepository repository, Project project,
         OrganizationDirectory directory, AuthorizationSettings settings, IEnumerable<OrganizationDirectoryUser> candidates,
-        IReadOnlyList<string> permissions, CancellationToken ct)
+        IReadOnlyList<string> permissions, CancellationToken ct, Func<IReadOnlySet<string>, bool>? additionalCheck = null)
     {
         var projects = new Dictionary<Guid, Project?> { [project.Id] = project };
         ProjectContactInformation? contacts = null;
@@ -305,7 +314,7 @@ public static class AuthorizationPolicy
                 id => CanAccessProjectCompanyAsync(repository, account, id, ct), () => Task.FromResult(directory), FindContacts);
             if (context is null) continue;
             var allowed = Decisions(settings, context).Where(decision => decision.Allowed).Select(decision => decision.Permission).ToHashSet();
-            if (permissions.All(allowed.Contains)) result.Add(candidate.Username);
+            if (permissions.All(allowed.Contains) && (additionalCheck is null || additionalCheck(allowed))) result.Add(candidate.Username);
         }
         return result;
     }
@@ -332,6 +341,25 @@ public static class AuthorizationPolicy
         var projects = resources.ToDictionary(project => project.Id, project => (Project?)project);
         var contactInformation = new Dictionary<Guid, ProjectContactInformation?>();
         var companyAccess = new Dictionary<Guid, bool>();
+
+        // 仅在本次授权计算内按主项目复用。未命中的主项目也记录为空，避免逐项回查。
+        var roots = new HashSet<Guid>();
+        foreach (var id in projectIds)
+        {
+            if (projects.GetValueOrDefault(id) is not { } project) continue;
+            var rootId = project.ParentProjectId is null ? id : project.RootProjectId ?? project.ParentProjectId.Value;
+            if (projects.GetValueOrDefault(rootId) is { ParentProjectId: null } root
+                && project.OrganizationId == root.OrganizationId && await CompanyAsync(root.OrganizationId))
+                roots.Add(rootId);
+        }
+        if (roots.Count > 1)
+        {
+            foreach (var batch in roots.Chunk(500))
+            {
+                var contacts = await repository.FindProjectContactsAsync(batch, ct);
+                foreach (var id in batch) contactInformation[id] = contacts.GetValueOrDefault(id);
+            }
+        }
 
         async Task<Project?> ProjectAsync(Guid id)
         {
@@ -400,12 +428,16 @@ public static class AuthorizationPolicy
     }
 
     public static AuthorizationDecision Decide(AuthorizationSettings settings, Context context, string permission) =>
-        Decisions(settings, context).FirstOrDefault(d => d.Permission == permission) ?? new(permission, false, "未注册的权限", []);
+        Decisions(settings, context, out _, permission).FirstOrDefault() ?? new(permission, false, "未注册的权限", []);
 
-    public static IReadOnlyList<AuthorizationDecision> Decisions(AuthorizationSettings settings, Context context)
+    public static IReadOnlyList<AuthorizationDecision> Decisions(AuthorizationSettings settings, Context context) =>
+        Decisions(settings, context, out _);
+
+    private static IReadOnlyList<AuthorizationDecision> Decisions(AuthorizationSettings settings, Context context, out ProjectStaffingAccess staffing, string? onlyPermission = null)
     {
         var sources = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var matchedScopes = new Dictionary<(string? Template, string Scope), bool>();
+        var independentStaffing = false;
         if (context.User.IsActive)
         foreach (var template in settings.Templates.Where(t => t.IsActive))
         {
@@ -425,6 +457,10 @@ public static class AuthorizationPolicy
                             : ScopeMatches(scope, context, settings.Positions);
                     return matches;
                 })) continue;
+                // 协同分工不能转让他人的主经理职务。只有独立匹配的公司或管理单位授权允许代为配置。
+                if (grant.Permission == PermissionCodes.ProjectStaffingManage && !independentStaffing)
+                    independentStaffing = grant.Scopes.Contains("company") || grant.Scopes.Contains("division-manager")
+                        && ScopeMatches("division-manager", context, settings.Positions);
                 if (!sources.TryGetValue(grant.Permission, out var list)) sources[grant.Permission] = list = [];
                 list.Add(template.Name + (automatic ? "（公司岗位）" : "（指定范围授权）"));
             }
@@ -445,9 +481,47 @@ public static class AuthorizationPolicy
             visiting.Remove(code);
             return evaluated[code] = allowed;
         }
-        return definitions.Values.Select(p => {
+        var project = context.Project;
+        var root = context.Root;
+        var canWrite = Allows(ProjectCenterPermissions.Write, []);
+        var canAllocateStaff = canWrite && Allows(PermissionCodes.ProjectDesignerAssign, []);
+        var hasExecutionUnit = (project.ExecutionUnitId ?? root.ExecutionUnitId) is not null;
+        var isLead = canAllocateStaff && ScopeMatches("MainDesigner", context, settings.Positions);
+        var assignDesigners = isLead && root.ExecutionUnitId is not null;
+        var canManageMainStaffing = canWrite && project.ParentProjectId is null && project.ExecutionUnitId is not null
+            && Allows(PermissionCodes.ProjectStaffingManage, []);
+        var primary = Same(project.PrimaryProjectManager, context.User.Username);
+        var access = new ProjectStaffingAccess(assignDesigners,
+            canWrite && root.ExecutionUnitId is not null && root.OrganizationId is not null && Allows(AuthorizationActions.ProjectPhaseOwnersManage, []),
+            canWrite && project.ParentProjectId is not null && Allows(PermissionCodes.ProjectChildManagerAssign, []),
+            canWrite && hasExecutionUnit && Allows(PermissionCodes.ProjectCustomPositionAssign, []) && Allows(ProjectCenterPermissions.Tab("information"), []),
+            canManageMainStaffing && (primary ? Allows("project.staffing.replace-self", []) : independentStaffing));
+        staffing = access;
+
+        return definitions.Values.Where(p => onlyPermission is null || p.Code == onlyPermission).Select(p => {
             var allowed = Allows(p.Code, []);
-            return new AuthorizationDecision(p.Code, allowed, !context.User.IsActive ? "账号已停用" : allowed ? "授权允许；执行时仍须满足目录、锁定及流程状态条件" : sources.ContainsKey(p.Code) ? "缺少当前项目范围内的前置查看或功能权限" : "未在当前项目范围内获得此权限", sources.GetValueOrDefault(p.Code, []).Distinct().ToArray());
+            var reason = !context.User.IsActive ? "账号已停用" : allowed ? "授权允许；执行时仍须满足目录、锁定及流程状态条件" : sources.ContainsKey(p.Code) ? "缺少当前项目范围内的前置查看或功能权限" : "未在当前项目范围内获得此权限";
+            if (p.Code == PermissionCodes.ProjectDesignerAssign && allowed && !assignDesigners)
+            {
+                allowed = false;
+                reason = !canWrite ? "缺少当前项目范围内的业务操作权限。" : !isLead
+                    ? "仅当前项目或所属主项目的主设计可以分配设计人员。"
+                    : "请先为主项目分配执行事业部。";
+            }
+            if (allowed)
+            {
+                var blocked = p.Code switch
+                {
+                    PermissionCodes.ProjectStaffingManage when !canManageMainStaffing => "仅可在已指定执行单位且有写入权限的主项目配置人员。",
+                    "project.staffing.replace-self" when !primary || !access.ReassignPrimaryManager => "仅当前主项目经理可在有人员配置权限的项目转让本人职务。",
+                    PermissionCodes.ProjectChildManagerAssign when !access.AssignChildProjectManager => "仅可在有写入权限的子项目分配负责人。",
+                    PermissionCodes.ProjectCustomPositionAssign when !access.AssignCustomPositions => "分配自定义岗位须有项目信息和写入权限，并先指定执行单位。",
+                    AuthorizationActions.ProjectPhaseOwnersManage when !access.ManagePhaseOwners => "配置阶段负责人须有写入权限，并先指定主项目执行单位。",
+                    _ => null
+                };
+                if (blocked != null) return new AuthorizationDecision(p.Code, false, blocked, sources[p.Code].Distinct().ToArray());
+            }
+            return new AuthorizationDecision(p.Code, allowed, reason, sources.GetValueOrDefault(p.Code, []).Distinct().ToArray());
         }).ToArray();
     }
 
@@ -501,13 +575,42 @@ public static class AuthorizationPolicy
         var actor = c.User.Username;
         bool Manager(Project p) => Same(p.PrimaryProjectManager, actor) || p.CollaborativeProjectManagers.Any(x => Same(x, actor));
         bool Lead(Project p) => Same(p.DesignLead, actor) || p.DesignLeads.Any(x => Same(x, actor));
-        bool Engineer(Project p) => p.Designers.Any(x => Same(x, actor)) || new[] { "ElectricalEngineer", "ElectricalHardware" }.Any(key => Names(p.PhaseOwners.GetValueOrDefault(key, "")).Any(x => Same(x, actor)));
+        bool IncludesActor(string? names) => Names(names ?? "").Any(name => Same(name, actor));
+        bool Electrical(Project p) => IncludesActor(p.PhaseOwners.GetValueOrDefault("ElectricalEngineer")) || IncludesActor(p.PhaseOwners.GetValueOrDefault("ElectricalHardware"));
+        bool Engineer(Project p) => p.Designers.Any(x => Same(x, actor)) || Electrical(p);
         var unit = c.Project.ExecutionUnitId ?? c.Root.ExecutionUnitId;
+        bool ManagesUnit()
+        {
+            if (unit is null || c.Project.OrganizationId is not Guid company || c.Root.OrganizationId != company) return false;
+            var visited = new HashSet<Guid>();
+            var current = unit;
+            while (current is Guid id && visited.Add(id))
+            {
+                var node = c.Directory.Units.FirstOrDefault(item => item.Id == id && item.OrganizationId == company && item.IsActive);
+                if (node is null) return false;
+                if (c.Directory.Managers.Any(m => m.UnitId == id && (Same(m.PrimaryManager, actor)
+                    || m.CollaborativeManagers.Any(x => Same(x, actor))))) return true;
+                current = node.ParentUnitId;
+            }
+            return false;
+        }
         bool Custom(ProjectPositionDefinition p) => p.IsActive && (c.Project.CustomPositionMembers.GetValueOrDefault(p.Key, []).Any(x => Same(x, actor))
             || p.Scope == "subtree" && c.Root.CustomPositionMembers.GetValueOrDefault(p.Key, []).Any(x => Same(x, actor)));
+        bool AssignedContact(string? names) => Names(names ?? "").Any(name =>
+        {
+            if (Same(name, actor)) return true;
+            if (!Same(name, c.User.DisplayName)) return false;
+            var matches = c.Directory.Users.Where(user => user.CompanyId == c.Project.OrganizationId);
+            return !matches.Any(user => Same(user.Username, name))
+                && matches.Where(user => Same(user.DisplayName, name)).Select(user => user.Username).Take(2).SequenceEqual([actor], StringComparer.OrdinalIgnoreCase);
+        });
         return scope switch
         {
             "company" => true,
+            AuthorizationRoleProjectScope.AssignedProjects => Manager(c.Root) || Lead(c.Root) || Manager(c.Project) || Lead(c.Project)
+                || c.Project.Designers.Any(name => Same(name, actor)) || c.Project.PhaseOwners.Values.Any(IncludesActor)
+                || Electrical(c.Root) || positions.Any(position => !position.IsSystem && Custom(position))
+                || AssignedContact(c.Contacts?.SalesPeople) || AssignedContact(c.Contacts?.PresalesPeople),
             "MainManager" => Manager(c.Root),
             "ChildManager" => c.Project.ParentProjectId is not null && Manager(c.Project),
             "MainDesigner" => Lead(c.Root) || Lead(c.Project),
@@ -520,7 +623,7 @@ public static class AuthorizationPolicy
             "current-hardware" => Names(c.Project.PhaseOwners.GetValueOrDefault("ElectricalHardware", "")).Any(x => Same(x, actor)),
             "project-lead" => Lead(c.Project),
             "project-designer" => Lead(c.Project) || c.Project.Designers.Any(x => Same(x, actor)),
-            "division-manager" => c.Directory.Managers.Any(m => (Same(m.PrimaryManager, actor) || m.CollaborativeManagers.Any(x => Same(x, actor))) && Within(unit, m.UnitId, c.Directory)),
+            "division-manager" => ManagesUnit(),
             "division-member" => c.Directory.Memberships.Any(m => Same(m.Username, actor) && Within(m.UnitId, unit, c.Directory)),
             "sales-contact" => Names(c.Contacts?.SalesPeople ?? "").Any(x => Same(x, actor) || Same(x, c.User.DisplayName)),
             "presales-contact" => Names(c.Contacts?.PresalesPeople ?? "").Any(x => Same(x, actor) || Same(x, c.User.DisplayName)),

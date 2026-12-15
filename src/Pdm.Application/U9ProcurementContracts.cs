@@ -126,7 +126,8 @@ public interface IU9ProcurementRepository
     Task<U9ProcurementSyncSettings> SaveSettingsAsync(U9ProcurementSyncSettings settings, CancellationToken cancellationToken);
     Task<U9ProcurementSyncRun?> GetLatestRunAsync(CancellationToken cancellationToken);
     Task<U9ProcurementSyncRun> SaveRunAsync(U9ProcurementSyncRun run, CancellationToken cancellationToken);
-    Task ReplaceSnapshotAsync(Guid snapshotRunId, IReadOnlyList<U9ProcurementSourceRow> rows, DateTimeOffset refreshedAt, CancellationToken cancellationToken);
+    Task ReplaceSnapshotAsync(Guid snapshotRunId, IReadOnlyList<U9ProcurementSourceRow> rows, DateTimeOffset refreshedAt,
+        CancellationToken cancellationToken, U9ProcurementSyncRun? completion = null);
     Task<IReadOnlyList<U9ProcurementSnapshotRow>> ListForProjectAsync(string rootProjectCode, string? subprojectCode, CancellationToken cancellationToken);
 }
 

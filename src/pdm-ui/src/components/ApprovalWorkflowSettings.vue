@@ -38,7 +38,18 @@ function selectedNode(flow: ApprovalWorkflowTemplate) {
   return flow.steps.find(step => step.stage === key)?.stage ?? flow.steps[1]?.stage ?? flow.steps[0]?.stage ?? ''
 }
 
+const selfReviewAvailable = (flow: ApprovalWorkflowTemplate, step: ApprovalWorkflowStepTemplate) =>
+  flow.code === 'electrical-release' && step.stage === 'HardwareSupervisor' && step.assigneeSource === 'PrimaryUnitManager'
+const usesPeerReview = (flow: ApprovalWorkflowTemplate) => flow.code === 'electrical-release'
+  && flow.steps.some(step => selfReviewAvailable(flow, step) && step.selfReviewRoleCodes?.length)
+function setPeerRole(step: ApprovalWorkflowStepTemplate, code: string, checked: boolean) {
+  const next = new Set(step.selfReviewRoleCodes)
+  if (checked) next.add(code)
+  else next.delete(code)
+  step.selfReviewRoleCodes = next.size ? [...next] : null
+}
 function describeStep(step: ApprovalWorkflowStepTemplate) {
+  if (step.selfReviewRoleCodes?.length) return '主部门负责人 · 本人提交时由其他同岗人员任选一人审核'
   if (step.assigneeSource === 'ParallelDepartments') return (step.parallelDepartments ?? []).map(d => activeUnits.value.find(u => u.id === d.unitId)?.name ?? '请选择部门').join(' / ') + ' · 并行全部通过'
   if (step.assigneeSource === 'Role') return step.roleCodes?.map(roleName).join('、') || '请选择角色'
   if (step.assigneeSource === 'FixedUser') return activeUsers.value.find(user => user.username === step.fixedAssignee)?.displayName || '请选择人员'
@@ -169,11 +180,13 @@ const stageByValue: Record<number, ApprovalStage> = {
 }
 const sourceByValue: Record<number, ApprovalAssigneeSource> = {
   0: 'Submitter', 1: 'ProjectDesignLead', 2: 'FixedUser', 3: 'PrimaryUnitManager', 4: 'ParentUnitManager', 5: 'FixedUnitManager', 6: 'Role', 7: 'DepartmentMembers', 8: 'ParallelDepartments',
+  9: 'ProjectExecutionUnitManager',
 }
 function cloneStep(step: ApprovalWorkflowStepTemplate): ApprovalWorkflowStepTemplate {
   const stage = typeof step.stage === 'number' ? stageByValue[step.stage] : step.stage
   const assigneeSource = typeof step.assigneeSource === 'number' ? sourceByValue[step.assigneeSource] : step.assigneeSource
   const copy = { ...step, emptyFallbackUser: step.emptyFallbackUser || null, copyOnApproval: step.copyOnApproval ? { ...step.copyOnApproval } : null, policy: step.policy ? { ...step.policy } : null, stage, assigneeSource, conditionRole: step.conditionRole || null, unlessRole: !!step.unlessRole }
+  if (step.selfReviewRoleCodes?.length) copy.selfReviewRoleCodes = [...step.selfReviewRoleCodes]
   copy.parallelDepartments = step.parallelDepartments?.map(d => ({ ...d }))
   if (copy.copyOnApproval?.recipients) copy.copyOnApproval.recipients=copy.copyOnApproval.recipients.map(row=>({...row}))
   copy.conditions = step.conditions ? { match: step.conditions.match, rules: step.conditions.rules.map(rule => ({ ...rule })) }
@@ -218,6 +231,7 @@ watch(() => props.settings.formalSupplementPolicies, value => {
 const sourceLabel = (source: ApprovalAssigneeSource) => ({
   Submitter: '当前提交人',
   ProjectDesignLead: '项目主设计',
+  ProjectExecutionUnitManager: '项目执行事业部主负责人',
   FixedUser: '指定人员',
   PrimaryUnitManager: '提交人主部门负责人',
   ParentUnitManager: '上级部门负责人',
@@ -245,6 +259,7 @@ function selectedUnitLabel(step: ApprovalWorkflowStepTemplate) {
   return unit && step.assigneeSource === 'FixedUnitManager' ? unitLabel(unit) : undefined
 }
 function changeSource(step: ApprovalWorkflowStepTemplate) {
+  delete step.selfReviewRoleCodes
   step.parallelDepartments = step.assigneeSource === 'ParallelDepartments' ? [] : undefined
   step.requireAllApprovers = false
   step.emptyFallbackUser = null
@@ -258,6 +273,13 @@ async function save(code: string) {
   if (props.pending || saving.value) return
   validationError.value = ''
   for (const flow of flows.value.filter(item => item.code === code)) {
+    if (usesPeerReview(flow) && (flow.steps.length !== 3 || flow.steps[0]?.stage !== 'HardwareEngineer'
+      || flow.steps[0].assigneeSource !== 'Submitter' || flow.steps[1]?.stage !== 'HardwareSupervisor'
+      || flow.steps[2]?.stage !== 'StandardizationSupervisor' || flow.steps[2].assigneeSource !== 'ParentUnitManager'
+      || flow.layout?.some(node => node.kind !== 'Approval'))) {
+      validationError.value = '同岗审核只适用于提交人自检、主部门负责人审核、上级部门负责人终审这三个连续节点，请勿添加条件分支。'
+      return
+    }
     if (flow.steps.length<2) { validationError.value='流程至少需要一个审核节点。'; return }
     for (const node of graphNodes(flow.layout??[])) for (const branch of node.branches??[]) {
       if (branch.conditions && (!branch.conditions.rules.length || branch.conditions.rules.some(rule=>!['Empty','NotEmpty'].includes(rule.operator)&&!String(rule.value??'').trim()))) {
@@ -267,6 +289,7 @@ async function save(code: string) {
     for (const step of flow.steps) {
       if (step.conditions?.rules.some(rule => !['Empty','NotEmpty'].includes(rule.operator) && !String(rule.value ?? '').trim())) validationError.value = '请填写每条流转条件的比较值。'
       if (step.assigneeSource === 'Role' && !step.roleCodes?.length) validationError.value = `${flow.name}的“${step.name}”请至少选择一个审批角色。`
+      if (step.assigneeSource === 'ProjectExecutionUnitManager' && !isExpense(flow)) validationError.value = '只有费用审批可选择项目执行事业部主负责人。'
       if (step.assigneeSource === 'FixedUser' && !activeUsers.value.some(user => user.username === step.fixedAssignee))
         validationError.value = `${flow.name}的“${step.name}”请选择有效的指定人员。`
       if (step.assigneeSource === 'FixedUnitManager' && (!activeUnits.value.some(unit => unit.id === step.fixedUnitId) || !unitManager(step.fixedUnitId!)))
@@ -387,6 +410,7 @@ function reasonCategoryLabel(category: string) {
             <button type="button" class="pdm-secondary-action" @click="step.copyOnApproval = null; selectedNodes[flow.code] = step.stage">移除抄送</button>
           </fieldset>
         </template>
+        <p v-if="flow.steps.some((step, index) => index > 0 && selectedNode(flow) === step.stage)">当前审批人可从“我的待办”直接查看并审批本单。办理完毕、撤回或转交后，本次授权结束。</p>
         <ol class="workflow-steps">
           <li v-for="(step, index) in flow.steps" v-show="selectedNode(flow) === step.stage" :key="step.stage">
             <b>{{ index + 1 }}</b>
@@ -398,6 +422,7 @@ function reasonCategoryLabel(category: string) {
                 <option value="DepartmentMembers">指定部门成员</option>
                 <option value="ParallelDepartments">多部门并行审批</option>
                 <option value="ProjectDesignLead">项目主设计</option>
+                <option v-if="isExpense(flow)" value="ProjectExecutionUnitManager">项目执行事业部主负责人</option>
                 <option value="PrimaryUnitManager">提交人主部门负责人</option>
                 <option value="ParentUnitManager">上级部门负责人</option>
                 <option value="FixedUser">指定人员</option>
@@ -427,6 +452,17 @@ function reasonCategoryLabel(category: string) {
                 <option v-for="unit in activeUnits" :key="unit.id" :value="unit.id" :disabled="step.assigneeSource === 'FixedUnitManager' && !unitManager(unit.id)">{{ step.assigneeSource === 'DepartmentMembers' ? unit.name : unitLabel(unit) }}</option>
               </select></DepartmentSelectField>
             </label>
+            <div v-if="selfReviewAvailable(flow, step)" class="workflow-target">
+              <details class="workflow-role-choices">
+                <summary>主管本人提交时的互审岗位 · {{ step.selfReviewRoleCodes?.map(roleName).join('、') || '未启用' }}</summary>
+                <div><label v-for="role in roleOptions" :key="role.role">
+                  <input type="checkbox" :value="role.role" :disabled="pending || saving" :checked="step.selfReviewRoleCodes?.includes(role.role)"
+                    @change="setPeerRole(step, role.role, ($event.target as HTMLInputElement).checked)">{{ role.name }}
+                </label></div>
+              </details>
+              <small v-if="step.selfReviewRoleCodes?.length">主管本人提交时，由本公司其他在职的{{ step.selfReviewRoleCodes.map(roleName).join('、') }}中任一人审核。提交人不能自审，无合格人员时无法提交。其他人提交仍由主管审核。</small>
+              <small v-else>选择互审岗位后，主管本人提交时由其他同岗人员中任一人审核。不选则沿用原审批流程。</small>
+            </div>
             <details v-if="step.assigneeSource === 'Role'" class="workflow-target workflow-role-choices">
               <summary>审批角色：{{ step.roleCodes?.map(roleName).join('、') || '请选择角色' }}</summary>
               <div><label v-for="role in roleOptions" :key="role.role"><input v-model="step.roleCodes" type="checkbox" :value="role.role" :disabled="pending || saving">{{ role.name }}</label></div>
@@ -441,9 +477,9 @@ function reasonCategoryLabel(category: string) {
               <summary>审批操作与字段权限</summary>
               <label><input type="checkbox" :checked="step.policy?.requireOpinion" :disabled="pending || saving"
                 @change="step.policy = { ...step.policy, requireOpinion: ($event.target as HTMLInputElement).checked }">同意时必须填写意见</label>
-              <label v-if="!isExpense(flow) && flow.code !== 'material-code-application' && !['Role','DepartmentMembers'].includes(step.assigneeSource)"><input type="checkbox" :checked="step.policy?.disableTransfer" :disabled="pending || saving"
+              <label v-if="!usesPeerReview(flow) && !isExpense(flow) && flow.code !== 'material-code-application' && !['Role','DepartmentMembers'].includes(step.assigneeSource)"><input type="checkbox" :checked="step.policy?.disableTransfer" :disabled="pending || saving"
                 @change="step.policy = { ...step.policy, disableTransfer: ($event.target as HTMLInputElement).checked }">禁止转交</label>
-              <label><input type="checkbox" :checked="step.policy?.editBusinessNote" :disabled="pending || saving"
+              <label v-if="!usesPeerReview(flow)"><input type="checkbox" :checked="step.policy?.editBusinessNote" :disabled="pending || saving"
                 @change="step.policy = { ...step.policy, editBusinessNote: ($event.target as HTMLInputElement).checked }">可修改{{ isExpense(flow) ? '申请原因' : flow.code === 'validation-plan' ? '计划备注' : flow.code === 'material-code-application' ? '料号申请说明' : '发布备注' }}</label>
             </details>
             <details v-if="step.assigneeSource === 'Role' || step.assigneeSource === 'DepartmentMembers'" class="workflow-target">
@@ -464,7 +500,8 @@ function reasonCategoryLabel(category: string) {
           </li>
         </ol>
         </section></div>
-        <div v-if="!isExpense(flow)" class="workflow-emergency">
+        <p v-if="usesPeerReview(flow)" class="workflow-emergency">主管审核和终审仅在“我的待办”办理，只能通过或退回，不能转交或紧急代批。</p>
+        <div v-else-if="!isExpense(flow)" class="workflow-emergency">
           <label>紧急代批角色<select :value="emergencyValue(flow)" :aria-label="`${flow.name}紧急代批角色`" :disabled="pending || saving" @change="changeEmergency(flow, ($event.target as HTMLSelectElement).value)">
             <option value="">未启用</option><option v-if="flow.emergencyRoleCodes == null && ['standard-release','nonstandard-release','electrical-release'].includes(flow.code)" value="__legacy__">默认（事业部经理）</option>
             <option v-for="role in roleOptions" :key="role.role" :value="role.role">{{ role.name }}</option>

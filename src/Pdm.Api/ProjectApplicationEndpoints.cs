@@ -22,6 +22,24 @@ public static class ProjectApplicationEndpoints
             Results.Ok(await service.SaveAsync(null, input, Actor(context), Role(context), ct)));
         api.MapPut("/{id:guid}", async (Guid id, SaveProjectApplicationInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
             Results.Ok(await service.SaveAsync(id, input, Actor(context), Role(context), ct)));
+        var uploads = api.MapGroup("/presales-uploads");
+        uploads.MapPost("", async (StartProjectFileUploadRequest input, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
+        {
+            var session = await service.StartAsync(input.FileName, input.TotalLength, input.Sha256, Actor(context), Role(context), ct);
+            return Results.Ok(new { session.Id, session.ChunkSize });
+        });
+        uploads.MapPut("/{id:guid}/chunks/{index:int}", async (Guid id, int index, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
+        {
+            await service.WriteAsync(id, index, context.Request.Body, Actor(context), Role(context), ct);
+            return Results.NoContent();
+        });
+        uploads.MapPost("/{id:guid}/complete", async (Guid id, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
+            Results.Ok(await service.CompleteAsync(id, Actor(context), Role(context), ct)));
+        uploads.MapDelete("/{id:guid}", async (Guid id, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
+        {
+            await service.CancelAsync(id, Actor(context), Role(context), ct);
+            return Results.NoContent();
+        });
         api.MapPut("/{id:guid}/contract", async (Guid id, SupplementProjectApplicationContractInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
             Results.Ok(await service.SupplementContractAsync(id, input, Actor(context), Role(context), ct)));
         api.MapPost("/{id:guid}/withdraw", async (Guid id, ProjectApplicationActionInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>

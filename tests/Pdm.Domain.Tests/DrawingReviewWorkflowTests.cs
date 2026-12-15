@@ -944,7 +944,7 @@ public sealed class DrawingReviewWorkflowTests
     }
 
     [Fact]
-    public async Task FormalReleaseRejectsMultipleDrawingsForOneNonStandardModel()
+    public async Task FormalReleaseRejectsUnreviewedSecondDrawing()
     {
         var (repository, workflow, model, drawing) = await PrepareReviewAsync();
         var alternateDrawing = await repository.RegisterDocumentAsync(
@@ -982,7 +982,7 @@ public sealed class DrawingReviewWorkflowTests
         var blocked = await Assert.ThrowsAsync<PdmRuleException>(() =>
             workflow.SubmitReleasePackageAsync(release.Id, "admin", UserRole.Administrator, default));
 
-        Assert.Contains("关联2张2D工程图", blocked.Message);
+        Assert.Contains("尚未审核通过", blocked.Message);
     }
 
     [Fact]

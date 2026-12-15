@@ -20,37 +20,38 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
 
     public static HashSet<Guid> AllowedUnits(OrganizationDirectory directory, string actor, Guid companyId)
     {
-        var units = directory.Units.Where(u => u.IsActive && u.OrganizationId == companyId).ToDictionary(u => u.Id);
-        var roots = new HashSet<Guid>();
-        var owned = directory.Memberships.Where(m => WorkbenchScope.Same(m.Username, actor)).Select(m => m.UnitId)
-            .Concat(directory.Managers.Where(m => WorkbenchScope.Same(m.PrimaryManager, actor) || m.CollaborativeManagers.Any(n => WorkbenchScope.Same(n, actor))).Select(m => m.UnitId));
-        foreach (var id in owned)
+        var units = directory.Units.Where(unit => unit.IsActive && unit.OrganizationId == companyId).ToDictionary(unit => unit.Id);
+        var roots = directory.Managers.Where(manager => units.ContainsKey(manager.UnitId)
+            && (WorkbenchScope.Same(manager.PrimaryManager, actor) || manager.CollaborativeManagers.Any(user => WorkbenchScope.Same(user, actor))))
+            .Select(manager => manager.UnitId).ToHashSet();
+        if (roots.Count == 0)
+            roots.UnionWith(directory.Memberships.Where(member => member.IsPrimary && units.ContainsKey(member.UnitId)
+                && WorkbenchScope.Same(member.Username, actor)).Select(member => member.UnitId));
+
+        var children = units.Values.ToLookup(unit => unit.ParentUnitId, unit => unit.Id);
+        var pending = new Stack<Guid>(roots);
+        while (pending.TryPop(out var unit))
         {
-            Guid? current = id; var seen = new HashSet<Guid>();
-            while (current is Guid next && seen.Add(next) && units.TryGetValue(next, out var unit))
-            {
-                if (unit.Kind == OrganizationUnitKind.BusinessDivision) { roots.Add(next); break; }
-                current = unit.ParentUnitId;
-            }
+            foreach (var child in children[unit])
+                if (roots.Add(child)) pending.Push(child);
         }
-        bool changed;
-        do { changed = false; foreach (var unit in units.Values) if (unit.ParentUnitId is Guid parent && roots.Contains(parent)) changed |= roots.Add(unit.Id); } while (changed);
         return roots;
+    }
+
+    private static Project[] InScope(IEnumerable<Project> source, Guid company, bool companyAccess, IReadOnlySet<Guid> allowedUnits)
+    {
+        var projects = source.Where(project => project.IsActive && project.OrganizationId == company).ToArray();
+        var roots = projects.Where(project => project.ParentProjectId is null &&
+            (companyAccess || project.ExecutionUnitId is Guid unit && allowedUnits.Contains(unit))).Select(project => project.Id).ToHashSet();
+        return projects.Where(project => roots.Contains(project.ParentProjectId is Guid parent ? project.RootProjectId ?? parent : project.Id)
+            && (companyAccess || project.ExecutionUnitId is null || allowedUnits.Contains(project.ExecutionUnitId.Value))).ToArray();
     }
 
     public async Task<ProjectReportingView> GetAsync(string actor, UserRole role, CancellationToken ct)
         => await GenerateAsync(await ReadScopeAsync(actor, role, ct), actor, role, ct);
 
-    public sealed record ReportScope(ProjectWorkbenchService.ReadAccess Workbench, bool CompanyAccess, string PermissionsKey)
-    {
-        public ProjectReportingView ForReader(ProjectReportingView view, string actor)
-        {
-            if (view.Workbench.Risks.Count == 0) return view;
-            var projects = Workbench.Projects.ToDictionary(p => p.Id);
-            return view with { Workbench = view.Workbench with { Risks = view.Workbench.Risks
-                .Select(risk => ProjectWorkbenchService.AuthorizeRisk(risk, projects[risk.ProjectId], actor)).ToArray() } };
-        }
-    }
+    public sealed record ReportScope(ProjectWorkbenchService.ReadAccess Workbench, Guid CompanyId, bool CompanyAccess,
+        IReadOnlySet<Guid> AllowedUnits, string PermissionsKey);
 
     public async Task<ReportScope> ReadScopeAsync(string actor, UserRole role, CancellationToken ct)
     {
@@ -62,39 +63,41 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
         var directory = await repository.GetOrganizationDirectoryAsync(ct);
         var companyAccess = await repository.HasUserPermissionAsync(actor, role, AuthorizationActions.CompanyReporting, ct);
         var allowed = companyAccess ? [] : AllowedUnits(directory, actor, company);
-        var access = await workbench.ReadAccessAsync(actor, role, ct, directory: directory, headersOnly: true);
-        var rootIds = access.Projects.Where(p => p.ParentProjectId is null && p.OrganizationId == company
-            && (companyAccess || p.ExecutionUnitId is Guid unit && allowed.Contains(unit))).Select(p => p.Id).ToHashSet();
-        var projects = access.Projects.Where(p => p.OrganizationId == company && (rootIds.Contains(p.Id)
-            || rootIds.Contains(p.RootProjectId ?? p.ParentProjectId ?? Guid.Empty))).ToArray();
+        var headers = !companyAccess && allowed.Count == 0 ? []
+            : InScope(await repository.ListProjectHeadersAsync(ct), company, companyAccess, allowed);
+        var access = await workbench.ReadAccessAsync(actor, role, ct, directory: directory, scopedHeaders: headers);
+        var projects = InScope(access.Projects, company, companyAccess, allowed);
         // Compare the live scope before every reuse. Department membership and project assignments can
         // change without writing to the global permission configuration.
         var signature = new
         {
-            Company = company, CompanyAccess = companyAccess, access.Views,
+            Company = company, CompanyAccess = companyAccess, Units = allowed.Order(), access.Views,
             Projects = projects.OrderBy(p => p.Id).Select(p =>
             {
                 var grant = access.Grants[p.Id];
                 var finance = p.ParentProjectId is null && grant.Allows(PermissionCodes.ProjectBudgetView)
                     ? ProjectFinancialAccessPolicy.Read(grant) : null;
                 return new { p.Id, p.ExecutionUnitId, p.ParentProjectId, p.RootProjectId, p.CanSubmitArchive, p.CanAssignExecutionUnit,
-                    p.CanManageMainStaffing, p.CanAssignDesigners, Effective = p.EffectiveProjectPermissions.Order(StringComparer.Ordinal),
+                    p.CanManageMainStaffing, p.CanReassignPrimaryManager, p.CanAssignDesigners, p.CanManagePhaseOwners, p.CanAssignChildProjectManager,
+                    p.CanAssignCustomProjectPositions, Effective = p.EffectiveProjectPermissions.Order(StringComparer.Ordinal),
                     Granted = grant.Permissions.Order(StringComparer.Ordinal), Departments = finance?.Departments.Order() };
             })
         };
         var key = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(signature)));
-        return new(access with { Projects = projects }, companyAccess, key);
+        return new(access with { Projects = projects }, company, companyAccess, allowed, key);
     }
 
     public async Task<ProjectReportingView> GenerateAsync(ReportScope scope, string actor, UserRole role, CancellationToken ct)
     {
-        var idsInScope = scope.Workbench.Projects.Select(p => p.Id).ToHashSet();
-        var projects = idsInScope.Count == 0 ? [] : (await repository.ListProjectsForUserAsync(actor, role, ct))
-            .Where(p => idsInScope.Contains(p.Id) && p.IsActive && p.CanReadContent).ToArray();
-        var visibleRoots = projects.Where(p => p.ParentProjectId is null).Select(p => p.Id).ToHashSet();
-        projects = projects.Where(p => visibleRoots.Contains(p.Id)
-            || visibleRoots.Contains(p.RootProjectId ?? p.ParentProjectId ?? Guid.Empty)).ToArray();
-        var source = await workbench.BuildAsync(scope.Workbench with { Projects = projects }, null, actor, role, ct, scope: "company", summaryOnly: true);
+        var idsInScope = scope.Workbench.Projects.Select(project => project.Id).ToArray();
+        var projects = InScope(await repository.FindProjectsAsync(idsInScope, ct, includeStatistics: true),
+            scope.CompanyId, scope.CompanyAccess, scope.AllowedUnits)
+            .Select(project =>
+            {
+                var grant = scope.Workbench.Grants[project.Id];
+                return AuthorizationPolicy.ApplyCapabilities(grant with { Resource = grant.Resource with { Project = project } });
+            }).ToArray();
+        var source = await workbench.BuildAsync(scope.Workbench with { Projects = projects }, null, actor, role, ct, scope: "company", summaryOnly: true, reporting: true);
         var items = source.Projects;
         var roots = items.Where(p => p.Project.ParentProjectId is null).ToArray();
         var grants = scope.Workbench.Grants;
@@ -105,6 +108,13 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
         catch (Exception ex) when (ex is not OperationCanceledException) { refreshFailed = 1; Console.Error.WriteLine($"报表图纸元数据读取失败: {ex}"); }
         var rootByProject = items.ToDictionary(item => item.Project.Id, item => item.Project.RootProjectId ?? item.Project.ParentProjectId ?? item.Project.Id);
         var drawingsByRoot = drawingHistory?.ToLookup(version => rootByProject[version.ProjectId]);
+        IReadOnlyDictionary<Guid, IReadOnlyList<ProjectSettlementLine>> settlements = new Dictionary<Guid, IReadOnlyList<ProjectSettlementLine>>();
+        try
+        {
+            settlements = await ProjectApplicationSettlements.ReadApprovedAsync(repository, roots.Select(item => item.Project).Where(project =>
+                grants[project.Id].Allows(PermissionCodes.ProjectBudgetView) && grants[project.Id].Allows(PermissionCodes.ProjectBudgetSettlementView)), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { refreshFailed = 1; Console.Error.WriteLine($"报表立项结算明细读取失败: {ex}"); }
         var details = new List<ReportProjectDetail>(roots.Length);
         const int maxConcurrentProjectReads = 4;
         foreach (var batch in roots.Chunk(maxConcurrentProjectReads))
@@ -114,7 +124,7 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
             var warnings = new List<string>(); ReportFinance? finance = null; DateTimeOffset? entered = null;
             try
             {
-                var value = await budgets.ReadReportBudgetAsync(grants.GetValueOrDefault(root.Project.Id), ct);
+                var value = await budgets.ReadReportBudgetAsync(grants.GetValueOrDefault(root.Project.Id), settlements, ct);
                 // 部门局部成本不能伪装为整个项目的成本。
                 if (value is not null)
                     finance = new(value.SettlementAmount, value.BudgetAmount, value.ActualAmount, value.EstimatedAmount,
@@ -148,6 +158,6 @@ public sealed class ProjectReportingService(IPdmRepository repository, ProjectWo
             return new(root.Project.Id, finance, entered, drawings, warnings);
         }
         return new(source with { Scopes = scope.CompanyAccess ? ["company", "division"] : ["division"] },
-            scope.CompanyAccess, scope.CompanyAccess ? "公司授权项目" : "所属事业部授权项目", details, SnapshotRefreshFailed: refreshFailed != 0);
+            scope.CompanyAccess, scope.CompanyAccess ? "公司授权项目" : "部门授权项目", details, SnapshotRefreshFailed: refreshFailed != 0);
     }
 }

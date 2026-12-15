@@ -30,6 +30,33 @@ function publishedRelease(overrides: Partial<ReleasePackageSummary> = {}): Relea
 describe('ReleaseOverview', () => {
   beforeEach(() => { vi.clearAllMocks() })
 
+  it('电气专属发布仅展示电气卡片，不读取机械转图，也不保留上一项目的发布记录', async () => {
+    const permissions = ref([projectCenterSchema, 'project.content.view', 'project.tab.release.view', 'project.tab.bom.view',
+      'bom.electrical.row.view', 'release.electrical.view'])
+    api.listReleasePreviewItems.mockResolvedValue([])
+    const wrapper = mount(ReleaseOverview, {
+      props: { releasePackages: [publishedRelease({ previewState: 'Failed' }), publishedRelease({ id: 'e', number: 'E-001',
+        scope: 'ElectricalFormal', previewState: 'None' })], versions: [], baselines: [], projectId: 'p', token: 't' },
+      global: { provide: { [projectCenterAccessKey as symbol]: permissions } },
+    })
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.pdm-release-stream-card')).toHaveLength(1)
+      expect(wrapper.text()).toContain('E-001')
+      expect(wrapper.text()).not.toMatch(/RP-N-002|图纸转出|非标件发布包/)
+      expect(api.listReleasePreviewItems).not.toHaveBeenCalled()
+      permissions.value = [...permissions.value, 'release.view']
+      await flushPromises()
+      expect(wrapper.findAll('.pdm-release-stream-card')).toHaveLength(3)
+      expect(wrapper.text()).toContain('RP-N-002')
+      expect(api.listReleasePreviewItems).toHaveBeenCalledTimes(1)
+      permissions.value = permissions.value.filter(code => code !== 'release.view')
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('RP-N-002')
+      expect(api.listReleasePreviewItems).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
   it('在各类 BOM 卡片统计已发布次数和按实际条数计算的增补占比', () => {
     const item = (id: string, quantity = 1): BomItem => ({ id, sequence: 1, drawingNumber: id, name: id,
       kind: 'Standard', quantity, unit: '001', revision: 'A', complete: true })
@@ -263,7 +290,7 @@ describe('ReleaseOverview', () => {
   it('为转出不全的发布包显示原因并调用已有的包级重试', async () => {
     const release = publishedRelease()
     api.listReleasePreviewItems.mockResolvedValue([previewItem(), previewItem({ documentId: 'doc-2', succeeded: false, error: '尚未生成预览。' })])
-    const permissions = ref([projectCenterSchema, 'project.content.write'])
+    const permissions = ref([projectCenterSchema, 'project.tab.release.view', 'release.view', 'project.content.write'])
     const wrapper = mount(ReleaseOverview, {
       props: { releasePackages: [release], versions: [], baselines: [], projectId: 'p', token: 't', canManageRelease: true },
       global: { provide: { [projectCenterAccessKey as symbol]: permissions } },
@@ -272,7 +299,8 @@ describe('ReleaseOverview', () => {
     const panel = wrapper.get('.pdm-release-preview-list')
     expect(panel.findAll('tbody td').map(cell => cell.text())).toEqual(['RP-N-002', '2', '1 / 2（50%）', '转出不全', '尚未生成预览。', '重试'])
     expect(panel.get('progress').attributes()).toMatchObject({ value: '1', max: '2' })
-    expect(panel.findAll('button').map(button => button.text())).toEqual(['刷新', '重试'])
+    expect(panel.findAll('button').map(button => button.text())).toEqual(['刷新', release.number, '重试'])
+    expect(panel.get('button[title="查看转图详情 · RP-N-002"]').text()).toBe(release.number)
     expect(panel.findAll('input, a')).toHaveLength(0)
     await panel.get('button[aria-label="重试转图 RP-N-002"]').trigger('click')
     expect(wrapper.emitted('retryPreview')).toEqual([[release.id]])
@@ -281,7 +309,7 @@ describe('ReleaseOverview', () => {
     await wrapper.setProps({ pending: false, canManageRelease: false })
     expect(panel.find('button[aria-label="重试转图 RP-N-002"]').exists()).toBe(false)
     await wrapper.setProps({ canManageRelease: true })
-    permissions.value = [projectCenterSchema]
+    permissions.value = [projectCenterSchema, 'project.tab.release.view', 'release.view']
     await flushPromises()
     expect(panel.find('button[aria-label="重试转图 RP-N-002"]').exists()).toBe(false)
     wrapper.unmount()

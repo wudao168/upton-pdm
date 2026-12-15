@@ -137,7 +137,7 @@ watch(() => props.token, token => { void load(token) }, { immediate: true })
             <tbody v-for="group in visibleGroups" :key="group.name">
               <tr class="pdm-project-permission-group"><th :colspan="positions.length + 1" scope="colgroup">{{ group.name }}</th></tr>
               <tr v-for="permission in group.permissions" :key="permission.code">
-                <th scope="row">{{ permission.name }}<small v-if="permission.code === 'project.budget.view'">角色或岗位任一授权即可</small><small v-else-if="permission.code === 'project.designer.assign'">另受组织管理职责授权</small></th>
+                <th scope="row">{{ permission.name }}<small v-if="permission.code === 'project.budget.view'">角色或岗位任一授权即可</small><small v-else-if="permission.code === 'project.designer.assign'">仅已授权的主设计可操作</small></th>
                 <td v-if="permission.projectAuthorization === 'role'" :colspan="positions.length" class="pdm-project-role-only">由角色权限及业务规则控制，原授权范围保持不变</td>
                 <td v-for="position in permission.projectAuthorization === 'role' ? [] : positions" :key="position.key"><label :class="{ 'is-checked': draft[position.key]?.includes(permission.code) }"><input type="checkbox" :aria-label="`${position.name}：${permission.name}（${permission.module}）`" :checked="draft[position.key]?.includes(permission.code) ?? false" :disabled="!editable || !position.isActive" @change="setPermission(position.key, permission.code, ($event.target as HTMLInputElement).checked)"><span>{{ !position.isActive ? '岗位停用' : draft[position.key]?.includes(permission.code) ? '允许' : '未授予' }}</span></label></td>
               </tr>
@@ -147,7 +147,7 @@ watch(() => props.token, token => { void load(token) }, { immediate: true })
       </section>
       <aside class="pdm-project-permission-notes" aria-label="特殊授权规则">
         <p><strong>财务查看：</strong>角色或项目岗位授权只开放入口。项目经理（含协同）、事业部负责人、主设计可查看所负责项目的预算、评估、实际金额及剩余预算，主项目经理可查看所属子项目。所属公司高管可查看实际成本；采购、供应链仅可查看明确归属本部门的预算和实际金额。金额维护仍按原维护权限控制，管理员身份不自动获得财务金额权限。</p>
-        <p><strong>人员分配：</strong>分配设计人员还按事业部负责人、机械主管等组织职责授权，本表未勾选不代表所有管理人员都无权分配。</p>
+        <p><strong>人员分配：</strong>设计人员由具备该项目授权的主设计分配。阶段负责人、子项目负责人和自定义岗位分配分别校验。</p>
         <p><strong>其他限制：</strong>项目访问仍受公司及内容权限控制；图档存档、目录权限、审批任务和业务状态还需满足各自规则，本表不是全部项目操作的总开关。系统管理员等特权账号沿用现有规则。</p>
       </aside>
     </div>

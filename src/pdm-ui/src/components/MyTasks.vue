@@ -7,7 +7,7 @@ import { ElMessageBox } from 'element-plus'
 import { ClipboardCheck, KeyRound, RotateCw as RefreshCw } from '@lucide/vue'
 import type { EditLockSummary, MaterialCodeApplication, MyApprovalTask, PasswordResetTask, ProgramTemplateTask, UserNotification } from '../types'
 import { useUserDisplayName } from '../userDisplay'
-import { isProjectTodo, isTaskCenterNotification, oplResponseCategory, releaseApprovalTaskForNotification, releaseDrawingResubmittedCategory, releaseDrawingReworkCategory } from '../taskNotifications'
+import { assignedTaskForNotification, isProjectTodo, isTaskCenterNotification, oplResponseCategory, releaseApprovalTaskForNotification, releaseDrawingResubmittedCategory, releaseDrawingReworkCategory } from '../taskNotifications'
 
 const displayUserName = useUserDisplayName()
 function passwordApplicantName(task: PasswordResetTask) {
@@ -36,8 +36,8 @@ const props = withDefaults(defineProps<{
   onMarkAllNotificationsRead: async () => {},
   displayModes: true,
 })
-defineEmits<{ open: [projectId: string, releasePackageId: string]; openValidationPlan: [projectId: string, qualityAcceptance?: boolean]; openNotification: [notification: UserNotification]; openMaterialApprovals: []; openProgramTemplate: [templateId: string]; refresh: [] }>()
-const visibleNotifications = computed(() => props.notifications.filter(isTaskCenterNotification))
+defineEmits<{ assigned: [id: string]; open: [projectId: string, releasePackageId: string]; openValidationPlan: [projectId: string, qualityAcceptance?: boolean]; openNotification: [notification: UserNotification]; openMaterialApprovals: []; openProgramTemplate: [templateId: string]; refresh: [] }>()
+const visibleNotifications = computed(() => props.notifications.filter(isTaskCenterNotification).filter(n => !assignedTaskForNotification(n, props.tasks)))
 const approvalNotifications = computed(() => {
   const notifications = new Map<string, UserNotification>()
   for (const notification of visibleNotifications.value) {
@@ -97,7 +97,9 @@ const lockGroups = computed(() => {
 const materialTaskRows = computed<TaskCenterRow[]>(() => {
   const bomHeaderGroups = new Map<string, MaterialCodeApplication[]>()
   const individualTasks: MaterialCodeApplication[] = []
+  const assigned = new Set(props.tasks.filter(t => t.assignedKind === 'material').map(t => t.releasePackageId))
   for (const task of props.materialCodeTasks) {
+    if (assigned.has(task.id)) continue
     if (task.applicationType !== 'BomHeader') {
       individualTasks.push(task)
       continue
@@ -259,7 +261,7 @@ const rows = computed<TaskCenterRow[]>(() => [
       kind: 'approval',
       status: resubmitted ? '待复审' : '待审批',
       statusClass: 'is-remind',
-      title: resubmitted?.title ?? (task.kind === 'validationPlan' ? `${task.projectCode} ${task.qualityAcceptance ? '质量验收' : '验证计划'}审批` : `${task.projectCode} BOM发布审批`),
+      title: task.assignedKind && task.assignedKind !== 'release' && task.kind !== 'validationPlan' ? `${task.projectCode} ${task.releasePackageNumber}` : resubmitted?.title ?? (task.kind === 'validationPlan' ? `${task.projectCode} ${task.qualityAcceptance ? '质量验收' : '验证计划'}审批` : `${task.projectCode} ${task.electricalApproval ? '电气 BOM 审批' : 'BOM发布审批'}`),
       content: resubmitted?.content ?? (task.kind === 'validationPlan' ? `${task.projectName} · R${task.validationPlanRevision} · ${task.stepName || stageLabel(task.stage)}` : `${task.projectName} · ${task.releasePackageNumber} · ${task.stepName || '审批节点（名称待补充）'}`),
       createdAt: notification?.createdAt ?? task.createdAt,
       approval: task,
@@ -267,7 +269,7 @@ const rows = computed<TaskCenterRow[]>(() => [
     }
   }),
   ...materialTaskRows.value,
-  ...props.programTemplateTasks.map(task => ({
+  ...props.programTemplateTasks.filter(task => !props.tasks.some(a => a.assignedKind === 'program' && a.id === task.id)).map(task => ({
     key: `program-${task.id}`,
     kind: 'program' as const,
     status: task.stage === 'Review' ? '待审核' : '待批准',
@@ -494,14 +496,15 @@ async function resetPassword(task: PasswordResetTask) {
           :data-pdm-column-layout="displayModes && viewMode === 'list' ? 'custom' : undefined">
           <thead v-if="viewMode === 'list'"><tr><th>状态</th><th>标题</th><th>内容</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="row in group.rows" :key="row.key" :class="{ 'opl-board-card': viewMode === 'type', 'is-task-actionable': row.kind === 'todo' || row.kind === 'notification' || row.kind === 'approval' || row.kind === 'material' || row.kind === 'program' }" @click="row.notification ? $emit('openNotification', row.notification) : row.approval?.kind === 'validationPlan' ? $emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance) : row.approval ? $emit('open', row.approval.projectId, row.approval.releasePackageId!) : row.material ? $emit('openMaterialApprovals') : row.program ? $emit('openProgramTemplate', row.program.templateId) : undefined">
+            <tr v-for="row in group.rows" :key="row.key" :class="{ 'opl-board-card': viewMode === 'type', 'is-task-actionable': row.kind === 'todo' || row.kind === 'notification' || row.kind === 'approval' || row.kind === 'material' || row.kind === 'program' }" @click="row.approval?.assignedKind ? $emit('assigned', row.approval.id) : row.notification ? $emit('openNotification', row.notification) : row.approval?.kind === 'validationPlan' ? $emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance) : row.approval ? $emit('open', row.approval.projectId, row.approval.releasePackageId!) : row.material ? $emit('openMaterialApprovals') : row.program ? $emit('openProgramTemplate', row.program.templateId) : undefined">
               <td><span class="pdm-status" :class="row.statusClass">{{ row.status }}</span></td>
               <td :class="{ 'pdm-task-copy-title': isReleaseApprovalCopy(row) }" :title="isReleaseApprovalCopy(row) ? row.title : undefined"><strong>{{ row.title }}</strong></td>
               <td :title="row.content">{{ row.content }}</td>
               <td>{{ formatDateTime(row.createdAt) }}</td>
               <td>
                 <div class="pdm-task-actions">
-                <button v-if="row.notification" type="button" class="pdm-text-action" @click.stop="$emit('openNotification', row.notification)">{{ notificationActionLabel(row.notification) }}</button>
+                <button v-if="row.approval?.assignedKind" type="button" class="pdm-text-action" @click.stop="$emit('assigned', row.approval.id)">查看</button>
+                <button v-else-if="row.notification" type="button" class="pdm-text-action" @click.stop="$emit('openNotification', row.notification)">{{ notificationActionLabel(row.notification) }}</button>
                 <button v-else-if="row.approval?.kind === 'validationPlan'" type="button" class="pdm-text-action" @click.stop="$emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance)">查看</button>
                 <button v-else-if="row.approval" type="button" class="pdm-text-action" @click.stop="$emit('open', row.approval.projectId, row.approval.releasePackageId!)">查看</button>
                 <button v-else-if="row.material" type="button" class="pdm-text-action" @click.stop="$emit('openMaterialApprovals')">查看申请</button>

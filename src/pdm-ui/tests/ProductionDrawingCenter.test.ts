@@ -55,7 +55,7 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     expect(wrapper.text()).not.toContain('保存位置由浏览器选择')
     await wrapper.get('.production-drawings__project').trigger('click')
     await flushPromises()
-    expect(list).toHaveBeenLastCalledWith('token', false, 'project')
+    expect(list).toHaveBeenLastCalledWith('token', false, 'project', false, true)
     expect(wrapper.findAll('tbody tr')).toHaveLength(50)
     expect(wrapper.find('.production-drawings__content > .production-drawings__packages').exists()).toBe(false)
     expect(wrapper.find('.production-drawings__projects .production-drawings__packages').exists()).toBe(true)

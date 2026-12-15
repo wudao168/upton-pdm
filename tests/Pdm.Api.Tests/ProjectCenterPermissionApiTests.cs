@@ -12,6 +12,65 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class ProjectCenterPermissionApiTests
 {
+    [Theory]
+    [InlineData(PermissionCodes.ProjectContentReset)]
+    [InlineData(ProjectCenterPermissions.Write)]
+    [InlineData(PermissionCodes.ProjectContentView)]
+    public async Task ResetAndRestoreRequireCurrentAccessToEveryIncludedProject(string restricted)
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var store = factory.Services.GetRequiredService<IProjectContentResetStore>();
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var otherCompany = (await repository.GetOrganizationDirectoryAsync(default)).Organizations.First(o => o.Id != company).Id;
+        var customer = (await repository.ListCustomersAsync(false, default)).First().Id;
+        Task<Project> CreateProject(Guid companyId) => repository.CreateNumberedProjectAsync(
+            new(companyId, "P", 2, customer, "重置范围测试", null, null, 1, "admin", @"C:\qa-reset", @"C:\qa-release"), default);
+        var root = await CreateProject(company);
+        var child = await repository.CreateSubprojectAsync(new(root.Id, "子项目", null, 1), default);
+        var foreign = await CreateProject(otherCompany);
+        const string actor = "reset-scope";
+        await ApiTestAuthorization.CreateUserAsync(repository, new(Guid.NewGuid(), actor, "重置测试", "unused", UserRole.Engineer, true, CompanyId: company), default);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token(actor, nameof(UserRole.Engineer)));
+        var authorization = await repository.GetAuthorizationSettingsAsync(default);
+        var codes = new[] { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Write, PermissionCodes.ProjectContentReset };
+        var role = new AuthorizationTemplate("Engineer", "工程师", "",
+            codes.Where(code => code != restricted).Select(code => new AuthorizationGrant(code, ["company"])).ToArray(), "Engineer");
+        var scoped = new AuthorizationTemplate("reset-project", "按项目授权", "", [new(restricted, ["company"])], ProjectAssignable: true);
+        async Task SetAccess(params Guid[] ids)
+        {
+            var assignments = ids.Select(id => new AuthorizationAssignment(Guid.NewGuid(), actor, scoped.Key, company, "project", id));
+            authorization = await repository.SaveAuthorizationSettingsAsync(authorization with
+            {
+                Templates = [role, scoped], Assignments = assignments.ToArray()
+            }, authorization.Revision, default);
+        }
+        var snapshot = await store.ResetAsync(root.Id, root.Code, [root.Id, child.Id], "测试快照", actor, DateTimeOffset.UtcNow, false, default);
+        var wrongCompany = await store.ResetAsync(root.Id, root.Code, [root.Id, foreign.Id], "跨公司快照", actor, DateTimeOffset.UtcNow, false, default);
+        var path = $"/api/projects/{root.Id}/content-reset";
+        var readiness = path + "/readiness?includeChildren=true";
+        var restore = path + $"/{snapshot.Id}/restore";
+        var confirm = new { confirmation = root.Code };
+        await SetAccess(root.Id, child.Id);
+        var preview = await client.GetFromJsonAsync<ProjectContentResetReadiness>(readiness);
+        Assert.Equal(2, preview!.IncludedProjects.Count);
+        Assert.Equal(snapshot.Id, Assert.Single(preview.RestorableSnapshots).Id);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + $"/{wrongCompany.Id}/restore", confirm)).StatusCode);
+
+        await SetAccess(root.Id);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(readiness)).StatusCode);
+        var single = await client.GetFromJsonAsync<ProjectContentResetReadiness>(path + "/readiness?includeChildren=false");
+        Assert.Empty(single!.RestorableSnapshots);
+        foreach (var force in new[] { false, true })
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path,
+                new { includeChildren = true, reason = "重置验收", confirmation = root.Code, force })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(restore, confirm)).StatusCode);
+        Assert.Null((await store.FindSnapshotAsync(snapshot.Id, default))!.RestoredAt);
+        await SetAccess(root.Id, child.Id);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(restore, confirm)).StatusCode);
+    }
+
     [Fact]
     public async Task OverviewRecordsMatchTheExistingRecentAuditWindow()
     {
@@ -235,12 +294,12 @@ public sealed class ProjectCenterPermissionApiTests
         view = (await client.GetFromJsonAsync<ProjectBudgetView>(url))!;
         Assert.True(view.CanEditBudget);
         Assert.True(view.CanEditActual);
-        Assert.True(view.CanEditSettlement);
+        Assert.False(view.CanEditSettlement);
         Assert.True(view.CanEditBonus);
         Assert.True(view.CanAddNote);
         var settled = await client.PutAsJsonAsync(url + "/settlement", settlement);
-        Assert.Equal(HttpStatusCode.OK, settled.StatusCode);
-        view = (await settled.Content.ReadFromJsonAsync<ProjectBudgetView>())!;
+        Assert.Equal(HttpStatusCode.BadRequest, settled.StatusCode);
+        Assert.Contains("预算页仅供查看", await settled.Content.ReadAsStringAsync());
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(url + "/notes", note with { ExpectedRowVersion = view.RowVersion })).StatusCode);
         assessment = (await client.GetFromJsonAsync<BudgetAssessmentDirectory>(url + "/assessments"))!;
         Assert.True(assessment.CanEditLaborRates);

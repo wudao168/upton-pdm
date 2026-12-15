@@ -1,5 +1,6 @@
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
+using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Api;
 
@@ -125,57 +126,94 @@ public sealed class ReleasePublishingCoordinator(
     }
 }
 
-/// <summary>
-/// 启动时恢复被打断的发布：服务重启/崩溃会让发布包停在"发布中"、BOM 一直锁定，
-/// 这里统一标记为发布失败，让项目经理可以重新提交发布，避免整单卡死。
-/// </summary>
+/// <summary>后台恢复重启前中断的转图，补登记归档，并由原发布协调器续跑发布。</summary>
 public sealed class PublishRecoveryHostedService(
     IServiceScopeFactory scopeFactory,
     ReleasePublishingCoordinator publishingCoordinator,
-    ILogger<PublishRecoveryHostedService> logger) : IHostedService
+    TimeProvider clock,
+    IConfiguration configuration,
+    ILogger<PublishRecoveryHostedService> logger) : BackgroundService
 {
-    public async Task StartAsync(CancellationToken cancellationToken)
+    // 宿主在启动各后台服务之前构造服务列表。在此固定边界，不能在调度执行或重试时重新取时间。
+    private readonly DateTimeOffset startedBefore = clock.GetUtcNow();
+    private readonly IConfigurationSection settings = PlmConfiguration.GetSection(configuration, "PublishRecovery");
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
         {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var repository = scope.ServiceProvider.GetRequiredService<Upton.Pdm.Application.IPdmRepository>();
-            // 转图与发布解耦后同样需要恢复：重启会打断正在转换的任务，必须重新排队，否则发布面板会一直停在"转换中"。
-            var recoveredPreviews = await repository.RecoverInterruptedPreviewRunsAsync("转图处理被服务重启打断，已重新排队。", cancellationToken);
-            if (recoveredPreviews > 0) logger.LogWarning("服务重启后已重新排队被中断的转图任务 {Count} 项。", recoveredPreviews);
-            // 发布成品归档补登记：老发布包（归档功能上线前发布的）在这里自动补进"机械发布/电气发布"目录，已登记过的会被跳过。
-            try
-            {
-                var previewService = scope.ServiceProvider.GetRequiredService<ReleasePreviewService>();
-                var archivedPackages = 0;
-                foreach (var packageId in await repository.ListRecentPublishedReleasePackageIdsAsync(20, cancellationToken))
-                {
-                    if (await previewService.ReconcileDeliveryAsync(packageId, cancellationToken) > 0) archivedPackages++;
-                }
-                if (archivedPackages > 0) logger.LogInformation("服务启动时补登记发布成品归档 {Count} 个发布包。", archivedPackages);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                // 控制台日志在 Windows 服务方式下看不到，这里同时留审计痕迹，便于排查归档失败。
-                await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), scope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow(),
-                    "system", "release-package.delivery-archive-backfill-failed", nameof(ReleasePackage), Guid.Empty.ToString(),
-                    $"补登记发布成品归档失败：{exception.Message}"), cancellationToken);
-                logger.LogWarning(exception, "补登记发布成品归档失败。");
-            }
-            // 发布动作可重入（发布目录幂等、正式版本为单个事务），重启后直接续跑，不再要求人工重新提交。
-            publishingCoordinator.TryStart("StartupRecovery");
+            await RecoverPreviewsAsync(stoppingToken);
+            stoppingToken.ThrowIfCancellationRequested();
+            await ReconcileDeliveriesAsync(stoppingToken);
         }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            logger.LogError(exception, "恢复被中断的发布包失败，下次启动会再试。");
+            logger.LogError(exception, "服务启动时补登记发布成品归档失败。");
+        }
+        finally
+        {
+            if (!stoppingToken.IsCancellationRequested) publishingCoordinator.TryStart("StartupRecovery");
         }
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    private async Task RecoverPreviewsAsync(CancellationToken cancellationToken)
+    {
+        var retries = Math.Clamp(settings.GetValue("RetryCount", 2), 0, 5);
+        var delay = TimeSpan.FromMilliseconds(Math.Clamp(settings.GetValue("RetryDelayMilliseconds", 1000), 1, 30000));
+        for (var attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
+                // 只有这条带状态及启动时间条件的更新可以重试。即使上次已提交但回执丢失，也不会再次更新。
+                var recovered = await repository.RecoverInterruptedPreviewRunsAsync(
+                    "转图处理被服务重启打断，已重新排队。", startedBefore, cancellationToken);
+                if (recovered > 0 || attempt > 0)
+                    logger.LogInformation("启动转图恢复第 {Attempt} 次检查完成，本次重新排队 {Count} 项。", attempt + 1, recovered);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception error) when (attempt < retries && !cancellationToken.IsCancellationRequested
+                && (MySqlReadResilience.IsConnectionFailure(error) || MySqlReadResilience.IsCommandTimeout(error)))
+            {
+                logger.LogWarning(error, "启动转图恢复暂时无法访问数据库，将在 {DelayMs} 毫秒后第 {Retry} 次重试。",
+                    delay.TotalMilliseconds, attempt + 1);
+                await Task.Delay(delay, clock, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                logger.LogError(error, "启动转图恢复未完成，保留原任务状态。归档补登记和发布续跑独立继续。");
+                return;
+            }
+        }
+    }
+
+    private async Task ReconcileDeliveriesAsync(CancellationToken cancellationToken)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
+        try
+        {
+            var previewService = scope.ServiceProvider.GetRequiredService<ReleasePreviewService>();
+            var archivedPackages = 0;
+            foreach (var packageId in await repository.ListRecentPublishedReleasePackageIdsAsync(20, cancellationToken))
+            {
+                if (await previewService.ReconcileDeliveryAsync(packageId, cancellationToken) > 0) archivedPackages++;
+            }
+            if (archivedPackages > 0) logger.LogInformation("服务启动时补登记发布成品归档 {Count} 个发布包。", archivedPackages);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "补登记发布成品归档失败。");
+            await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), clock.GetUtcNow(),
+                "system", "release-package.delivery-archive-backfill-failed", nameof(ReleasePackage), Guid.Empty.ToString(),
+                "补登记发布成品归档失败，请核对发布目录及数据库连接。"), cancellationToken);
+        }
+    }
 }
 
 /// <summary>后台定时重试转图：发布不受影响，转图成功或最终失败后由服务本身发消息反馈。</summary>
@@ -183,7 +221,7 @@ public sealed class ReleasePreviewRetryHostedService(
     ReleasePreviewCoordinator coordinator,
     ILogger<ReleasePreviewRetryHostedService> logger) : BackgroundService
 {
-    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(15);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

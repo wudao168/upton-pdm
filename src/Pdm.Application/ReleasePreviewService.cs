@@ -30,11 +30,39 @@ public sealed class ReleasePreviewService(
     IPdfReleaseStampProcessor? pdfReleaseStamp = null)
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, SemaphoreSlim> PackageLocks = new();
+    private static SemaphoreSlim PackageGate(Guid id) => PackageLocks.GetOrAdd(id, static _ => new SemaphoreSlim(1, 1));
     public const int MaxAttempts = 5;
+    public static DateTimeOffset? NextPreviewAttempt(ReleasePackage package)
+    {
+        if (package.PreviewAttempts <= 0 || package.PreviewAttempts >= MaxAttempts ||
+            package.PreviewState is not (ReleasePreviewState.Pending or ReleasePreviewState.Failed) ||
+            package.PreviewState == ReleasePreviewState.Failed && package.PreviewError?.StartsWith(ItemErrorPrefix, StringComparison.Ordinal) == true)
+            return null;
+        return package.PreviewUpdatedAt?.AddSeconds(package.PreviewAttempts switch { 1 => 15, 2 => 60, _ => 180 });
+    }
+    // 等待轮询会重写 PreviewUpdatedAt。显示本进程连续观察到的等待下限，避免将发布时间算作排队时间。
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, DateTimeOffset> Waiting = new();
+    public static DateTimeOffset? ObservedWait(ReleasePackage package) =>
+        package.PreviewState == ReleasePreviewState.WaitingForServer && Waiting.TryGetValue(package.Id, out var start) ? start : null;
+    internal static bool LongWait(ReleasePackage package, DateTimeOffset now)
+    {
+        if (package.PreviewState != ReleasePreviewState.WaitingForServer) { EndWait(package.Id); return false; }
+        return now - Waiting.GetOrAdd(package.Id, now) >= TimeSpan.FromMinutes(10);
+    }
+    internal static void EndWait(Guid id) => Waiting.TryRemove(id, out _);
     private const int BatchSize = 5;
 
     /// <summary>启动巡检历史成功状态，发现实际文件缺失或归档未完成时重新排队。</summary>
     public async Task<int> ReconcileDeliveryAsync(Guid packageId, CancellationToken cancellationToken)
+    {
+        // 正在转图的包由转换流程补登记，启动巡检不得拿旧状态覆盖正在执行的重试。
+        var gate = PackageGate(packageId);
+        if (!await gate.WaitAsync(0, cancellationToken)) return 0;
+        try { return await ReconcileDeliveryCoreAsync(packageId, cancellationToken); }
+        finally { gate.Release(); }
+    }
+
+    private async Task<int> ReconcileDeliveryCoreAsync(Guid packageId, CancellationToken cancellationToken)
     {
         var package = await repository.FindReleasePackageAsync(packageId, cancellationToken);
         if (package is null || package.State != ReleasePackageState.Published) return 0;
@@ -104,6 +132,7 @@ public sealed class ReleasePreviewService(
     public async Task<int> ProcessPendingAsync(CancellationToken cancellationToken)
     {
         var pending = await repository.ListReleasePackagesAwaitingPreviewAsync(MaxAttempts, BatchSize, cancellationToken);
+        if (pending.Count == 0) return 0;
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
         var workerCount = settings.PreviewConversion.Mode == PreviewConversionMode.Remote
             ? settings.PreviewConversion.GetConfiguredServers().Count(server => !server.Disabled)
@@ -117,7 +146,7 @@ public sealed class ReleasePreviewService(
     /// <summary>处理单个发布包的转图；返回是否成功（失败会记录原因并按剩余次数继续排队）。</summary>
     public async Task<bool> ProcessAsync(ReleasePackage package, CancellationToken cancellationToken)
     {
-        var gate = PackageLocks.GetOrAdd(package.Id, _ => new SemaphoreSlim(1, 1));
+        var gate = PackageGate(package.Id);
         await gate.WaitAsync(cancellationToken);
         try
         {
@@ -226,6 +255,7 @@ public sealed class ReleasePreviewService(
             if (exception is PartialPreviewConversionException mixed && mixed.Errors.Values.Any(reason => reason.StartsWith(PartialPreviewConversionException.WaitingForHost, StringComparison.Ordinal)))
             {
                 await repository.MarkReleasePreviewStateAsync(package.Id, ReleasePreviewState.WaitingForServer, mixed.Message, package.PreviewAttempts, timeProvider.GetUtcNow(), CancellationToken.None);
+                await NotifyIncompleteAsync(package.Id, cancellationToken);
                 return false;
             }
             var needsRepair = exception is PartialPreviewConversionException perFile && perFile.Errors.Values.All(reason =>
@@ -256,7 +286,13 @@ public sealed class ReleasePreviewService(
     {
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
+        return await ListPackageItemsAsync(package, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<ReleasePreviewItem>> ListPackageItemsAsync(ReleasePackage package, CancellationToken cancellationToken)
+    {
         if (!ReleasePreviewPolicy.RequiresConversion(package)) return [];
+        var releasePackageId = package.Id;
         var sources = await repository.ListReleasePreviewSourcesAsync(releasePackageId, cancellationToken);
         if (sources.Count == 0) return [];
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
@@ -330,13 +366,20 @@ public sealed class ReleasePreviewService(
     /// <summary>按项目列出转图明细，可按发布包筛选（不传则列出该项目所有有转图记录的发布包）。</summary>
     public async Task<IReadOnlyList<ReleasePreviewItem>> ListProjectItemsAsync(Guid projectId, Guid? releasePackageId, CancellationToken cancellationToken)
     {
+        static bool Visible(ReleasePackage package) => package.State == ReleasePackageState.Published &&
+            ReleasePreviewPolicy.RequiresConversion(package) && package.PreviewState != ReleasePreviewState.None;
+        if (releasePackageId is Guid id)
+        {
+            var target = await repository.FindReleasePackageAsync(id, cancellationToken);
+            return target is not null && target.ProjectId == projectId && Visible(target)
+                ? await ListPackageItemsAsync(target, cancellationToken) : [];
+        }
         var packages = (await repository.ListReleasePackagesAsync(projectId, cancellationToken))
-            .Where(package => package.State == ReleasePackageState.Published && ReleasePreviewPolicy.RequiresConversion(package) && package.PreviewState != ReleasePreviewState.None)
-            .Where(package => releasePackageId is null || package.Id == releasePackageId)
+            .Where(Visible)
             .OrderByDescending(package => package.PublishedAt ?? package.CreatedAt)
             .ToArray();
         var items = new List<ReleasePreviewItem>();
-        foreach (var package in packages) items.AddRange(await ListItemsAsync(package.Id, cancellationToken));
+        foreach (var package in packages) items.AddRange(await ListPackageItemsAsync(package, cancellationToken));
         return items;
     }
 
@@ -355,7 +398,7 @@ public sealed class ReleasePreviewService(
     /// </summary>
     public async Task<IReadOnlyList<ReleasePreviewItem>> RetryItemsAsync(Guid releasePackageId, IReadOnlyList<Guid> documentIds, string actor, CancellationToken cancellationToken, bool stampOnly = false)
     {
-        var gate = PackageLocks.GetOrAdd(releasePackageId, _ => new SemaphoreSlim(1, 1));
+        var gate = PackageGate(releasePackageId);
         await gate.WaitAsync(cancellationToken);
         try { return await RetryItemsCoreAsync(releasePackageId, documentIds, actor, cancellationToken, stampOnly); }
         catch (OperationCanceledException)
@@ -417,6 +460,14 @@ public sealed class ReleasePreviewService(
                 pending.Length == 0 ? null : ItemErrorPrefix + string.Join("\n", errors),
                 pending.Length == 0 ? 0 : package.PreviewAttempts,
                 timeProvider.GetUtcNow(), cancellationToken);
+            // 手动补转走相同的完成/失败回执，通知异常不能反写已提交的投放结果。
+            try
+            {
+                if (pending.Length == 0)
+                    await NotifyAsync(package, project, "图纸转换已完成", "补转完成，全部生产资料已投放。", "completed", cancellationToken);
+                else await NotifyIncompleteAsync(package.Id, cancellationToken);
+            }
+            catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("补转通知未送达：{0}", ex); }
             return await ListItemsAsync(package.Id, cancellationToken);
         }
         catch (PreviewServerUnavailableException exception)
@@ -424,12 +475,14 @@ public sealed class ReleasePreviewService(
             await RecordFailureAsync(package.Id, exception, "release-package.preview-waiting");
             await repository.MarkReleasePreviewStateAsync(package.Id, ReleasePreviewState.WaitingForServer,
                 exception.Message, package.PreviewAttempts, timeProvider.GetUtcNow(), CancellationToken.None);
+            await NotifyIncompleteAsync(package.Id, cancellationToken);
             throw new PdmRuleException(exception.Message);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             var error = await RecordFailureAsync(package.Id, exception);
             await repository.MarkReleasePreviewStateAsync(package.Id, ReleasePreviewState.Failed, error, package.PreviewAttempts, timeProvider.GetUtcNow(), CancellationToken.None);
+            await NotifyIncompleteAsync(package.Id, cancellationToken);
             throw new PdmRuleException(error);
         }
         catch (OperationCanceledException)

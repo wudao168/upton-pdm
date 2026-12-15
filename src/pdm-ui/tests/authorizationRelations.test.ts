@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  applyProjectRelationMode, authorizationRelationGroups, authorizationRelationLabel, createRelationDraft,
+  applyProjectRelationMode, assignedProjectScope, authorizationRelationGroups, authorizationRelationLabel, createRelationDraft, projectRelationDisplayScopes,
   relationOptionSelection, scopesForRelationOptions,
   presentedRoleScopes, resolveRoleScopeSelection,
 } from '../src/authorizationRelations'
@@ -31,13 +31,14 @@ describe('指定公司适用关系', () => {
 })
 
 describe('项目适用范围模式', () => {
-  it('切换模式时仅提交相应的范围，并保留本次编辑的分工选择', () => {
+  it('切换模式只保存单一范围，历史细项收起为一个标签', () => {
     const draft = createRelationDraft(['MainDesigner', 'ChildManager'])
     expect(draft.mode).toBe('restricted')
+    expect(projectRelationDisplayScopes(draft.scopes)).toEqual([assignedProjectScope])
     applyProjectRelationMode(draft, 'unrestricted')
     expect(draft.scopes).toEqual(['company'])
     applyProjectRelationMode(draft, 'restricted')
-    expect(draft.scopes).toEqual(['MainDesigner', 'ChildManager'])
+    expect(draft.scopes).toEqual([assignedProjectScope])
   })
 
   it('打开旧的混合授权时保持原有范围，主动切换时才应用单一模式', () => {
@@ -45,7 +46,7 @@ describe('项目适用范围模式', () => {
     expect(draft.mode).toBe('unrestricted')
     expect(draft.scopes).toEqual(['MainDesigner', 'company'])
     applyProjectRelationMode(draft, 'restricted')
-    expect(draft.scopes).toEqual(['MainDesigner'])
+    expect(draft.scopes).toEqual([assignedProjectScope])
     applyProjectRelationMode(draft, 'unrestricted')
     expect(draft.scopes).toEqual(['company'])
   })

@@ -1573,14 +1573,14 @@ test('personnel initials search and bulk assignment keep selected projects, perm
   ].map(user => ({ ...user, roles: [user.role], isActive: true, canBeDesigner: true, companyId: 'org-ks' }))
   const directory = { ...organizationDirectory, users, memberships: users.map(user => ({ username: user.username, unitId: 'ks-department', isPrimary: true })), managers: [] }
   const root = { id: projectId, code: 'P700030', name: '人员搜索回归', owner: 'admin', isActive: true, organizationId: 'org-ks', projectTypeCode: 'P', executionUnitId: 'ks-division',
-    vaultName: 'PDM', vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', primaryProjectManager: 'hardware.01', collaborativeProjectManagers: [],
-    designLead: 'engineer', designLeads: ['engineer'], designers: [] as string[], quantity: 1, serialNumbers: ['70000120'], rootProjectId: projectId,
-    canReadContent: true, canAssignDesigners: true, canManageMainStaffing: true, phaseOwners: { ElectricalHardware: 'hardware.01', ElectricalAssembly: 'engineer.02' },
-    effectiveProjectPermissions: ['project.view', 'project.content.view', 'project.designer.assign', 'project.phase-owners.manage', 'project.edit'] }
+    vaultName: 'PDM', vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', primaryProjectManager: 'hardware.01', collaborativeProjectManagers: ['admin'],
+    designLead: 'admin', designLeads: ['admin'], designers: [] as string[], quantity: 1, serialNumbers: ['70000120'], rootProjectId: projectId,
+    canReadContent: true, canAssignDesigners: true, canReassignPrimaryManager: false, canManagePhaseOwners: true, canManageMainStaffing: true, phaseOwners: { ElectricalHardware: 'hardware.01', ElectricalAssembly: 'engineer.02' },
+    effectiveProjectPermissions: ['project.view', 'project.content.view', 'project.content.write', 'project.staffing.manage', 'project.tab.information.view', 'project.designer.assign', 'project.phase-owners.manage', 'project.edit'] }
   let projects = [root,
     { ...root, id: 'personnel-child-1', code: 'P700030-1', name: '设备一', parentProjectId: root.id, childSequence: 1, phaseOwners: { ...root.phaseOwners, ElectricalHardware: '' } },
     { ...root, id: 'personnel-child-2', code: 'P700030-2', name: '设备二', parentProjectId: root.id, childSequence: 2, phaseOwners: { ...root.phaseOwners, ElectricalHardware: '' } },
-    { ...root, id: 'personnel-readonly', code: 'P700030-3', name: '无分配权限的设备', parentProjectId: root.id, childSequence: 3, canAssignDesigners: false },
+    { ...root, id: 'personnel-readonly', code: 'P700030-3', name: '无分配权限的设备', parentProjectId: root.id, childSequence: 3, canAssignDesigners: false, canManagePhaseOwners: false },
     { ...root, id: 'personnel-other', code: 'P700029', name: '另一经理的项目', rootProjectId: 'personnel-other', primaryProjectManager: 'engineer.02' },
   ]
   await page.route('**/api/users', route => route.fulfill({ json: users }))
@@ -1618,6 +1618,13 @@ test('personnel initials search and bulk assignment keep selected projects, perm
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await page.locator('.pdm-sidebar').getByRole('button', { name: '项目总览', exact: true }).click()
   await page.getByRole('tab', { name: '立项信息', exact: true }).click()
+  await page.getByRole('button', { name: '分配项目经理 P700030', exact: true }).click()
+  const team = page.getByRole('dialog', { name: '分配项目经理与主设计' })
+  await expect(team.getByRole('combobox', { name: '项目经理', exact: true })).toBeDisabled()
+  await expect(team.getByRole('combobox', { name: '协同项目经理', exact: true })).toBeEnabled()
+  await expect(team.getByRole('combobox', { name: '主设计', exact: true })).toBeEnabled()
+  await page.screenshot({ path: testInfo.outputPath('c2-staffing-limited.png') })
+  await team.getByRole('button', { name: '取消', exact: true }).click()
   const manager = page.getByRole('combobox', { name: '项目经理筛选', exact: true })
   await manager.click()
   await manager.fill('CK')
@@ -3097,9 +3104,11 @@ test('special project application keeps null order date and complete submission 
   test.setTimeout(120_000)
   page.setDefaultTimeout(15_000)
   await page.setViewportSize({ width: 2043, height: 964 })
+  let account: 'admin' | 'planner' = 'admin'
   await page.route('**/api/auth/login', route => route.fulfill({ json: {
-    accessToken: 'e2e-token', expiresAt: '2099-01-01T00:00:00Z', username: 'admin', displayName: '系统管理员', role: 'Administrator',
-    permissions: ['project.view', 'project.content.view', 'project.application.submit', 'project.application.approve'],
+    accessToken: 'e2e-' + account, expiresAt: '2099-01-01T00:00:00Z', username: account, displayName: account === 'admin' ? '系统管理员' : '计划管理', role: account === 'admin' ? 'Administrator' : 'PlanningManager',
+    permissions: ['project.view', 'project.content.view', 'project.application.approve', 'project.application.budget.view', 'project.application.budget.edit',
+      ...(account === 'admin' ? ['project.application.submit'] : [])],
     primaryCompanyId: 'org-ks', activeCompanyId: 'org-ks', activeCompanyName: '测试公司', accessibleCompanies: [{ id: 'org-ks', name: '测试公司', code: '7' }],
   } }))
   await page.route('**/api/project-activities/mine', route => route.fulfill({ json: [] }))
@@ -3111,17 +3120,23 @@ test('special project application keeps null order date and complete submission 
   const history: ProjectApplicationEvent[] = []
   const people = [{ username: 'sales', displayName: '销售甲' }, { username: 'sales2', displayName: '销售乙' }, { username: 'pre1', displayName: '售前甲' }, { username: 'pre2', displayName: '售前乙' }, { username: 'pre3', displayName: '售前丙' }]
   const customers = [{ id: 'customer-qa', code: 'C001', name: '立项验收客户', isActive: true, sourceSystem: 'u9c' }]
-  const snapshot = (input: ProjectApplicationInput) => ({ canViewBudget: true, input: structuredClone(input), salesName: people.find(x => x.username === input.salesUsername)!.displayName, presalesPeople: input.presalesUsernames.map(username => people.find(x => x.username === username)!) })
+  const budgetAccess = { canViewBudget: true, canEditBudget: true, requiresBudget: true }
+  const snapshot = (input: ProjectApplicationInput) => ({ ...budgetAccess, input: structuredClone(input), salesName: people.find(x => x.username === input.salesUsername)!.displayName, presalesPeople: input.presalesUsernames.map(username => people.find(x => x.username === username)!) })
   await page.route('**/api/project-applications**', async route => {
     const path = new URL(route.request().url()).pathname
     const method = route.request().method()
-    if (method === 'GET' && path === '/api/project-applications') return route.fulfill({ json: { applications: app ? [app] : [], canViewBudget: true, canApply: true, canApprove: true, people, customers,
+    const own = account === app?.applicant
+    const canApprove = !!app && !own && app.status === '待审批'
+    if (method === 'GET' && path === '/api/project-applications') return route.fulfill({ json: { applications: app ? [{ ...app, canApprove }] : [], ...budgetAccess, canApply: account === 'admin', canApprove: true, people, customers,
       numberingOptions: { organizations: [], projectTypes: [{ code: 'P', name: '标准项目', isActive: true }], equipmentTypes: [{ code: 2, name: '气密设备', isActive: true }] } } })
-    if (method === 'GET') return route.fulfill({ json: { application: app, canViewBudget: true, history, canEdit: app?.status === '已退回' || app?.status === '待审批', canWithdraw: app?.status === '待审批', canApprove: app?.status === '待审批', canSupplementContract: app?.status === '待补合同' } })
+    if (method === 'GET') return route.fulfill({ json: { application: { ...app, canApprove }, canViewBudget: true, history,
+      canEdit: own && (app?.status === '已退回' || app?.status === '待审批'), canWithdraw: own && app?.status === '待审批',
+      canApprove, canSupplementContract: own && app?.status === '待补合同' } })
+    expect(account).toBe(/\/(approve|return)$/.test(path) ? 'planner' : 'admin')
     const input = route.request().postDataJSON()
     if (path.endsWith('/return')) {
       app = { ...app!, status: '已退回', rowVersion: app!.rowVersion + 1 }
-      history.push({ id: `event-${history.length}`, action: '退回修改', revision: app.revision, actor: 'admin', actorName: '计划管理', at: app.updatedAt, data: structuredClone(app.data), comment: input.comment, approval: null, projectId: null, projectCode: null })
+      history.push({ id: `event-${history.length}`, action: '退回修改', revision: app.revision, actor: account, actorName: '计划管理', at: app.updatedAt, data: structuredClone(app.data), comment: input.comment, approval: null, projectId: null, projectCode: null })
     } else if (path.endsWith('/approve')) {
       expect(input.expectedRowVersion).toBe(app!.rowVersion)
       expect(input.projectData.projectName).toBe('审批调整后的项目')
@@ -3138,9 +3153,10 @@ test('special project application keeps null order date and complete submission 
         { main: { name: '合同所列装配设备' }, children: [{ name: '装配配件', quantity: null }] },
       ] })
       app = { ...app!, status: '待补合同', rowVersion: app!.rowVersion + 1, projectId: 'project-qa', projectCode: 'P700099', contract: input.projectData.contract }
-      history.push({ id: `event-${history.length}`, action: '批准并创建主项目', revision: app.revision, actor: 'admin', actorName: '计划管理', at: app.updatedAt, data: structuredClone(app.data), comment: input.comment, approval: input, approvedData: snapshot(input.projectData), projectId: app.projectId, projectCode: app.projectCode })
+      history.push({ id: `event-${history.length}`, action: '批准并创建主项目', revision: app.revision, actor: account, actorName: '计划管理', at: app.updatedAt, data: structuredClone(app.data), comment: input.comment, approval: input, approvedData: snapshot(input.projectData), projectId: app.projectId, projectCode: app.projectCode })
     } else if (path.endsWith('/contract')) {
       expect(input.expectedRowVersion).toBe(app!.rowVersion)
+      expect(Object.keys(input).sort()).toEqual(['contract', 'expectedRowVersion'])
       expect(input.contract).toMatchObject({ number: 'HT-2026-01', groups: [
         { main: { name: '独立检测设备' }, children: [{ name: '检测配件', quantity: 2 }] },
         { main: { name: '合同所列装配设备' }, children: [{ name: '装配配件', quantity: 4, remarks: '交付设备及技术文件' }] },
@@ -3167,12 +3183,22 @@ test('special project application keeps null order date and complete submission 
     return route.fulfill({ json: app })
   })
   await page.goto('/')
-  const login = page.getByLabel('登录PLM')
-  await login.getByRole('textbox', { name: '账号' }).fill('admin')
-  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
-  await login.getByRole('button', { name: '登录', exact: true }).click()
-  await page.locator('.pdm-sidebar').getByRole('button', { name: '项目总览', exact: true }).click()
-  await page.getByRole('tab', { name: '立项申请', exact: true }).click()
+  const enterApplications = async (user: 'planner' | 'admin') => {
+    account = user
+    const login = page.getByLabel('登录PLM')
+    await login.getByRole('textbox', { name: '账号' }).fill(account)
+    await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+    await login.getByRole('button', { name: '登录', exact: true }).click()
+    await page.locator('.pdm-sidebar').getByRole('button', { name: '项目总览', exact: true }).click()
+    await page.getByRole('tab', { name: '立项申请', exact: true }).click()
+  }
+  const reopenAs = async (user: 'planner' | 'admin') => {
+    await page.getByRole('dialog', { name: '立项申请详情', exact: true }).getByRole('button', { name: '关闭', exact: true }).click()
+    await page.getByRole('button', { name: '退出', exact: true }).click()
+    await enterApplications(user)
+    await page.locator('.application-table').getByRole('button', { name: user === 'planner' ? '引用并审批' : '查看详情', exact: true }).click()
+  }
+  await enterApplications('admin')
   await expect(page.getByText('销售助理发起，计划管理审批后自动创建主项目。原申请及历次审批记录长期保留。', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '新建申请', exact: true }).click()
   let dialog = page.getByRole('dialog', { name: '新建立项申请', exact: true })
@@ -3256,6 +3282,7 @@ test('special project application keeps null order date and complete submission 
   await presalesList.getByRole('option', { name: '售前乙', exact: true }).click()
   await dialog.getByRole('textbox', { name: '备注', exact: true }).click()
   await dialog.getByRole('textbox', { name: '备注', exact: true }).fill('合同待签，申请提前启动')
+  await dialog.getByRole('tab', { name: '结算预算', exact: true }).click()
   const settlement = dialog.getByRole('region', { name: '项目结算', exact: true })
   await expect(settlement.locator('.application-settlement__total')).toContainText('—')
   await settlement.getByRole('button', { name: '添加结算明细', exact: true }).click()
@@ -3361,16 +3388,22 @@ test('special project application keeps null order date and complete submission 
   await dialog.getByRole('button', { name: '保存修改并重新提交', exact: true }).click()
   dialog = page.getByRole('dialog', { name: '立项申请详情', exact: true })
   await expect(dialog).toContainText('第 2 次提交')
+  await expect(dialog.getByRole('button', { name: '退回修改' })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: '引用申请' })).toHaveCount(0)
+  await expect(dialog).toContainText('本人提交的申请不能自行批准或退回')
+  await reopenAs('planner')
   await dialog.getByRole('textbox', { name: '退回原因', exact: true }).fill('请确认交货日期')
   await dialog.getByRole('button', { name: '退回修改', exact: true }).click()
   await expect(dialog).toContainText('已退回')
+  await reopenAs('admin')
   await dialog.getByRole('button', { name: '修改申请', exact: true }).click()
   dialog = page.getByRole('dialog', { name: '修改立项申请', exact: true })
   await dialog.getByRole('textbox', { name: '项目名称', exact: true }).fill('确认交期后的设备')
   await dialog.getByRole('button', { name: '提交申请', exact: true }).click()
   dialog = page.getByRole('dialog', { name: '立项申请详情', exact: true })
   await expect(dialog).toContainText('第 3 次提交')
-  await dialog.getByRole('button', { name: '引用申请并编辑建项资料', exact: true }).click()
+  await reopenAs('planner')
+  await dialog.getByRole('button', { name: '引用申请', exact: true }).click()
   await dialog.getByRole('textbox', { name: '审批项目名称', exact: true }).fill('审批调整后的项目')
   await dialog.getByLabel('审批订单日期', { exact: true }).fill('2026-11-02')
   await dialog.getByLabel('审批交货日期', { exact: true }).fill('2027-01-20')
@@ -3382,14 +3415,17 @@ test('special project application keeps null order date and complete submission 
   await page.locator(`[id="${finalPresalesListId}"]`).getByRole('option', { name: '售前丙', exact: true }).click()
   await dialog.getByRole('textbox', { name: '审批备注', exact: true }).fill('审批调整人员和交期')
   await dialog.getByRole('textbox', { name: '审批意见', exact: true }).fill('同意提前立项')
-  const approvalSettlement = dialog.locator('.application-form .application-settlement')
+  await dialog.getByRole('tab', { name: '结算预算', exact: true }).click()
+  const approvalSettlement = dialog.getByRole('region', { name: '审批结算预算', exact: true }).locator('.application-settlement')
   await approvalSettlement.getByRole('spinbutton', { name: '结算第1行单价', exact: true }).fill('150.25')
   await approvalSettlement.getByRole('heading', { name: '项目结算', exact: true }).click()
   await expect(approvalSettlement.locator('.application-settlement__total')).toContainText('300.80')
   await expect(approvalSettlement.locator('.application-settlement__total')).toContainText('人民币叁佰元捌角')
   await page.screenshot({ path: join(tmpdir(), 'pdm-application-edit-approval.png'), fullPage: false })
-  await dialog.getByRole('button', { name: '批准并创建主项目', exact: true }).click()
+  await dialog.getByRole('button', { name: '批准创建', exact: true }).click()
   await expect(dialog.locator('.application-detail-title')).toContainText('待补合同')
+  await expect(dialog.getByRole('button', { name: '保存合同资料' })).toHaveCount(0)
+  await reopenAs('admin')
   const contractForm = dialog.getByRole('region', { name: '待补合同资料', exact: true })
   await expect(contractForm.getByRole('textbox', { name: '合同编号', exact: true })).toHaveValue('HT-2026-01')
   const supplementalQuantity = contractForm.getByRole('spinbutton', { name: '主项目 2 子项目 1数量', exact: true })
@@ -3409,7 +3445,8 @@ test('special project application keeps null order date and complete submission 
   await dialog.locator('.application-history summary').first().click()
   await expect(dialog.locator('.application-history details').first()).toContainText('提前启动设备')
   await expect(dialog.locator('.application-history details').first().locator('.application-settlement__total')).toContainText('200.80')
-  await expect(dialog.getByLabel('最终建项资料', { exact: true }).locator('.application-settlement__total')).toContainText('300.80')
+  await dialog.getByRole('tab', { name: '结算预算', exact: true }).click()
+  await expect(dialog.getByRole('region', { name: '最终建项结算预算', exact: true }).locator('.application-settlement__total')).toContainText('300.80')
   await page.screenshot({ path: join(tmpdir(), 'pdm-application-approved-history.png'), fullPage: false })
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(dialog).toBeHidden()
@@ -4245,24 +4282,25 @@ test('budget viewers append notes and inspect history without editing amounts', 
   expectNoRuntimeErrors(errors)
 })
 
-test('settlement details sum multiple lines and planning sets the bonus percentage', async ({ page }, testInfo) => {
+test('approved settlement details are read-only and planning sets the bonus percentage', async ({ page }, testInfo) => {
   let version = 1
-  let lines: Array<{ content: string; unit: string | null; quantity: number | null; unitPrice: number | null; note: string | null }> = []
+  let lines: Array<{ content: string; unit: string | null; quantity: number | null; unitPrice: number | null; note: string | null }> = [
+    { content: '电磁阀装配线项目', unit: '套', quantity: 1, unitPrice: 1620000, note: '立项审批' },
+    { content: '追加委托工作', unit: '套', quantity: 2, unitPrice: 1000, note: null },
+  ]
   let rate = .005
   let editing = true
   let viewing = true
   const view = () => {
     const settlement = lines.length ? lines.reduce((sum, line) => sum + (line.quantity ?? 0) * (line.unitPrice ?? 0), 0) : null
-    return { projectId, rows: [], notes: [], orders: [], canEdit: false, canViewReserve: false, rowVersion: version, updatedAt: null, updatedBy: null, settlementLines: viewing ? lines : [], settlementAmount: viewing ? settlement : null, bonusRate: editing ? rate : null, bonusAmount: settlement == null ? null : settlement < 200000 ? 0 : Math.round(settlement * rate * 100) / 100, canViewSettlement: viewing, canEditSettlement: editing, canEditBonus: editing }
+    return { projectId, rows: [], notes: [], orders: [], canEdit: false, canViewReserve: false, rowVersion: version, updatedAt: null, updatedBy: null, settlementLines: viewing ? lines : [], settlementAmount: viewing ? settlement : null, bonusRate: editing ? rate : null, bonusAmount: settlement == null ? null : settlement < 200000 ? 0 : Math.round(settlement * rate * 100) / 100, canViewSettlement: viewing, settlementFromApplication: viewing, canEditBonus: editing }
   }
   await page.route(`**/api/projects/${projectId}/budget`, route => route.fulfill({ json: view() }))
   await page.route(`**/api/projects/${projectId}/budget/assessments`, route => route.fulfill({ json: { sheets: [], amounts: {} } }))
+  let settlementWrites = 0
   await page.route(`**/api/projects/${projectId}/budget/settlement`, async route => {
-    const body = route.request().postDataJSON()
-    expect(body.expectedRowVersion).toBe(version++)
-    lines = body.lines.filter((line: { content: string }) => !!line.content)
-    expect(lines).toHaveLength(2)
-    await route.fulfill({ json: view() })
+    settlementWrites++
+    await route.fulfill({ status: 400 })
   })
   await page.route(`**/api/projects/${projectId}/budget/bonus-rate`, async route => {
     const body = route.request().postDataJSON()
@@ -4283,18 +4321,14 @@ test('settlement details sum multiple lines and planning sets the bonus percenta
   await expect(budget.locator('.pdm-budget__cards article').nth(1)).toContainText('0.5%')
   await budget.getByRole('button', { name: '结算金额明细', exact: true }).click()
   const settlementDialog = page.getByRole('dialog', { name: '结算金额明细', exact: true })
-  for (const item of [{ name: '电磁阀装配线项目', quantity: '1', price: '1620000' }, { name: '追加委托工作', quantity: '2', price: '1000' }]) {
-    await settlementDialog.getByRole('button', { name: '添加明细' }).click()
-    await settlementDialog.getByLabel('委托工作内容', { exact: true }).last().fill(item.name)
-    await settlementDialog.getByLabel('结算单位', { exact: true }).last().fill('套')
-    await settlementDialog.getByLabel('结算数量', { exact: true }).last().fill(item.quantity)
-    await settlementDialog.getByLabel('结算单价', { exact: true }).last().fill(item.price)
-    await settlementDialog.getByLabel('结算单价', { exact: true }).last().blur()
-  }
-  await settlementDialog.getByRole('button', { name: '添加明细' }).click()
+  await expect(settlementDialog).toContainText('已批准的立项申请')
+  await expect(settlementDialog.locator('tbody tr')).toHaveCount(2)
+  await expect(settlementDialog.locator('input')).toHaveCount(0)
+  await expect(settlementDialog.getByRole('button', { name: /保存|添加明细|删除/ })).toHaveCount(0)
   await expect(settlementDialog.locator('tfoot')).toContainText('1,622,000.00')
   await page.screenshot({ path: testInfo.outputPath('settlement-details.png'), fullPage: false })
-  await settlementDialog.getByRole('button', { name: '保存', exact: true }).click()
+  await settlementDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  expect(settlementWrites).toBe(0)
   await expect(settlementDialog).toBeHidden()
   await expect(budget.locator('.pdm-budget__cards article').first()).toContainText('1,622,000.00')
   await expect(budget.locator('.pdm-budget__cards article').nth(1)).toContainText('8,110.00')
@@ -4329,7 +4363,8 @@ test('settlement details sum multiple lines and planning sets the bonus percenta
   editing = false
   await budget.getByRole('button', { name: '刷新', exact: true }).click()
   await budget.getByRole('button', { name: '结算金额明细', exact: true }).click()
-  await expect(settlementDialog.getByLabel('委托工作内容', { exact: true }).first()).toBeDisabled()
+  await expect(settlementDialog.getByRole('cell', { name: '电磁阀装配线项目', exact: true })).toBeVisible()
+  await expect(settlementDialog.locator('input')).toHaveCount(0)
   await expect(settlementDialog.getByRole('button', { name: '保存', exact: true })).toHaveCount(0)
   await settlementDialog.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(budget.getByRole('button', { name: '项目奖金比例', exact: true })).toHaveCount(0)
@@ -6126,6 +6161,8 @@ test('project overview renders five-stage progress and shipping countdown', asyn
   await expect(overview.getByRole('button', { name: '分配人员' })).toHaveCount(0)
   await page.setViewportSize({ width: 1537, height: 889 })
   const statusPanel = overview.getByLabel('项目状态与下一步')
+  const statusHeader = statusPanel.locator(':scope > header')
+  const riskHeader = overview.getByLabel('项目待办与风险').locator(':scope > header')
   const statusBounds = async () => {
     const panel = (await statusPanel.boundingBox())!
     const lastAlert = (await overview.getByLabel('项目待办与风险').locator('.pdm-overview-alerts > :last-child').boundingBox())!
@@ -6133,6 +6170,9 @@ test('project overview renders five-stage progress and shipping countdown', asyn
   }
   for (const width of [2043, 1537, 1285]) {
     await page.setViewportSize({ width, height: 889 })
+    await expect(statusHeader).toHaveCSS('display', 'flex')
+    const [statusHeading, riskHeading] = await Promise.all([statusHeader, riskHeader].map(header => header.getByRole('heading').boundingBox()))
+    expect(Math.abs(statusHeading!.y - riskHeading!.y)).toBeLessThanOrEqual(1)
     const { panel, lastAlert } = await statusBounds()
     const alerts = (await overview.getByLabel('项目待办与风险').boundingBox())!
     await expect(releasePanel).toBeVisible()
@@ -7126,6 +7166,34 @@ async function mockPlanCompanionPanels(page: Page) {
   await page.route('**/api/projects/*/budget/assessments', route => route.fulfill({ json: { sheets: [], amounts: {} } }))
 }
 
+test('BOM more actions stay clickable above the table without a selection', async ({ page }) => {
+  await page.setViewportSize({ width: 1787, height: 982 })
+  await page.route('**/api/bom-entry-options/*', route => route.fulfill({ json: { options: { revision: 1, material: [] }, canManage: true } }))
+  await page.route('**/api/projects/*/boms/planned-outside', route => route.fulfill({ json: [] }))
+  await page.route('**/api/projects/*/boms/NonStandard**', route => route.fulfill({ json: [] }))
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('admin')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('button', { name: 'BOM', exact: true }).click()
+  await page.getByRole('tab', { name: /^非标件/ }).click()
+  const menu = page.locator('.pdm-bom-operation-menu')
+  const trigger = menu.locator('summary')
+  await trigger.click()
+  // 仅检查 details.open 无法发现滚动工具栏把菜单裁掉的情况。
+  await menu.getByRole('button', { name: /回收站/ }).click({ timeout: 5000 })
+  await page.getByRole('button', { name: '关闭BOM回收站' }).click()
+  await page.setViewportSize({ width: 850, height: 600 })
+  await page.getByRole('tab', { name: /^标准件/ }).click()
+  await trigger.press('Enter')
+  await menu.getByRole('button', { name: '导出', exact: true }).click({ trial: true, timeout: 5000 })
+  await trigger.press('Escape')
+  await expect(trigger).toBeFocused()
+  await expect(menu.locator('details')).not.toHaveAttribute('open', '')
+})
+
 async function mockBomHierarchySummary(page: Page) {
   await page.route('**/api/projects/*/bom-headers/overview', route => route.fulfill({ json: [{ projectId: new URL(route.request().url()).pathname.split('/')[3], headers: [], categories: ['Standard', 'NonStandard', 'Electrical'].map(kind => ({ kind, itemCount: 0, effectiveCount: 0, unresolvedCount: 0, longLeadPublished: false })) }] }))
 }
@@ -7196,7 +7264,9 @@ test('project plan toolbar filters keep table and gantt rows aligned over LAN HT
   await mockPlanCompanionPanels(page)
   const project = { id: projectId, code: 'PLAN-FILTER', name: '甘特图筛选验收', owner: 'admin', primaryProjectManager: 'admin',
     collaborativeProjectManagers: [], designers: ['engineer'], designLeads: [], quantity: 1, serialNumbers: [], isActive: true,
-    vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', canReadContent: true, effectiveProjectPermissions: ['project.plan.edit'] }
+    vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', canReadContent: true, permissionSchemaVersion: 2,
+    effectiveProjectPermissions: ['project.view', 'project.content.view', 'project.tab.overview.view', 'project.tab.project-plan.view',
+      'project.content.write', 'project.plan.view', 'project.plan.edit', 'project.plan.update'] }
   await page.route('**/api/projects', route => route.fulfill({ json: [project] }))
   await page.route(`**/api/projects/${projectId}`, route => route.fulfill({ json: project }))
   const task = { stage: 'Design', plannedStart: '2026-09-10', plannedFinish: '2026-09-22', durationDays: 13, completionPercent: 0,
@@ -7227,6 +7297,9 @@ test('project plan toolbar filters keep table and gantt rows aligned over LAN HT
   const filters = page.getByLabel('甘特图任务筛选', { exact: true })
   const taskNames = () => page.locator('.pdm-gantt-info-row.is-task .pdm-gantt-name strong')
   await expect(taskNames()).toHaveText(['机械设计', '电气设计', '机械装配', '装配验收'])
+  await expect(page.getByRole('button', { name: '批量调整', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '重新生成', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '提交审批', exact: true })).toHaveCount(0)
   const ticks = (await page.locator('.pdm-gantt-timeline-head').textContent())!
   const choose = async (label: string, option: string) => {
     await filters.locator('.el-select').filter({ has: page.getByRole('combobox', { name: label, exact: true }) }).locator('.el-select__wrapper').click()
@@ -9726,6 +9799,22 @@ test('material master loads and searches without waiting for background approval
   await page.screenshot({ path: testInfo.outputPath('material-responsive-search.png'), fullPage: false })
 })
 
+test('material more actions stay clickable when the toolbar wraps', async ({ page }) => {
+  await page.setViewportSize({ width: 780, height: 495 })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('admin')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await page.locator('.pdm-sidebar').getByRole('button', { name: '料品管理', exact: true }).click()
+  const menu = page.locator('.material-toolbar .pdm-more-actions')
+  await menu.locator('summary').click()
+  // 滚动区域会裁掉按钮左半边，仅判断可见不足以验证能否操作。
+  await menu.getByRole('button', { name: '批量导入' }).click({ position: { x: 12, y: 12 }, timeout: 5000 })
+  await expect(page.getByRole('dialog').first()).toBeVisible()
+  await expect(menu).not.toHaveAttribute('open', '')
+})
+
 test('administrator can select one archived material and open the reactivate confirmation', async ({ page }, testInfo) => {
   const consoleErrors: string[] = []
   const failedResponses: string[] = []
@@ -9936,10 +10025,10 @@ test('retired notification settings stay absent and production flow cards and ta
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByRole('button', { name: '系统设置', exact: true }).click()
-  await expect(page.getByRole('navigation', { name: '系统管理功能' }).getByRole('button')).toHaveText(['生产扫码设置', '系统信息'])
+  await expect(page.getByRole('navigation', { name: '系统管理功能' }).getByRole('button')).toHaveText(['生产设置', '系统信息'])
   await expect(page.getByRole('button', { name: '发布通知', exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: '生产扫码设置', exact: true }).click()
-  const panel = page.getByLabel('生产扫码设置', { exact: true })
+  await page.getByRole('button', { name: '生产设置', exact: true }).click()
+  const panel = page.getByLabel('生产设置', { exact: true })
   await expect(panel.locator('.production-scan-settings__node')).toHaveCount(7)
   const metrics = await panel.locator('.production-scan-settings__node').evaluateAll(nodes => nodes.map(node => ({ width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height, size: (node as HTMLElement).dataset.pdmButtonSize, kind: (node as HTMLElement).dataset.pdmButtonKind })))
   for (const metric of metrics) { expect(metric.width).toBeGreaterThan(180); expect(metric.height).toBeGreaterThanOrEqual(60); expect(metric.size).toBeUndefined(); expect(metric.kind).toBeUndefined() }

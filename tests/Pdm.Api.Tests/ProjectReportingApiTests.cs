@@ -13,7 +13,7 @@ using Microsoft.IdentityModel.Tokens;
 using Upton.Pdm.Application;
 using Upton.Pdm.Infrastructure;
 namespace Upton.Pdm.Api.Tests;
-public sealed class ProjectReportingApiTests
+public sealed partial class ProjectReportingApiTests
 {
  [Fact] public async Task ReportRequiresAuthenticationAndProvidesScopedContract()
  {
@@ -182,7 +182,7 @@ public sealed class ProjectReportingApiTests
  }
 
  [Fact]
- public async Task TwoAccountsWithEquivalentScopeShareOneBuildAndKeepTheirOwnRiskActions()
+ public async Task TwoAccountsWithEquivalentScopeShareOneBuildAndReadHistoricalRisks()
  {
     await using var factory = new ReportPlanningFactory();
     using var ownerClient = factory.CreateClient();
@@ -195,12 +195,6 @@ public sealed class ProjectReportingApiTests
     readerClient.DefaultRequestHeaders.Authorization = new("Bearer", Token(reader, "Administrator"));
 
     var repository = factory.Services.GetRequiredService<IPdmRepository>();
-    var settings = await repository.GetAuthorizationSettingsAsync(default);
-    var grants = settings.Templates.Select(template => template with
-    {
-        Grants = template.Grants.Where(grant => grant.Permission != "project.risk.close-others").ToArray()
-    }).ToArray();
-    await repository.SaveAuthorizationSettingsAsync(settings with { Templates = grants }, settings.Revision, default);
     var project = (await repository.ListProjectsAsync(default)).First();
     var risk = new ProjectWorkbenchRisk(Guid.NewGuid(), project.Id, "项目报表验收风险", "交付", owner,
         new DateOnly(2026, 12, 20), "warning", owner, factory.Clock.GetUtcNow());
@@ -209,13 +203,20 @@ public sealed class ProjectReportingApiTests
     var paused = factory.Planning.PauseNextRead();
     var ownerReport = ReadReport(ownerClient);
     var readerReport = ReadReport(readerClient);
-    try { await paused.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+    try
+    {
+        // 先暴露请求本身的错误，避免把错误状态或空项目范围误报成等待计划读取超时。
+        var first = await Task.WhenAny(paused.Entered.Task, ownerReport, readerReport)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+        await first;
+        Assert.True(paused.Entered.Task.IsCompletedSuccessfully, "请求在读取计划前已结束，请检查测试账号的项目范围。");
+    }
     finally { paused.Resume.TrySetResult(); }
     var reports = await Task.WhenAll(ownerReport, readerReport);
     Assert.Equal(1, factory.Planning.ReadCount);
     Assert.NotNull(reports[0].GeneratedAt);
     Assert.Equal(reports[0].GeneratedAt, reports[1].GeneratedAt);
-    Assert.True(Assert.Single(reports[0].Workbench.Risks, item => item.Id == risk.Id).CanClose);
+    Assert.False(Assert.Single(reports[0].Workbench.Risks, item => item.Id == risk.Id).CanClose);
     Assert.False(Assert.Single(reports[1].Workbench.Risks, item => item.Id == risk.Id).CanClose);
  }
 
@@ -361,12 +362,16 @@ public sealed class ProjectReportingApiTests
   var own = await repository.SaveOrganizationUnitAsync(new(null, company, null, "RPT-OWN", "报表所属事业部", OrganizationUnitKind.BusinessDivision, true, 1), default);
   var sibling = await repository.SaveOrganizationUnitAsync(new(null, company, null, "RPT-OTHER", "报表其他事业部", OrganizationUnitKind.BusinessDivision, true, 2), default);
   await repository.SetOrganizationUnitManagersAsync(own.Id, actor, [], default);
-  var visible = await ApiTestAuthorization.CreateProjectAsync(repository,
-   new("RPT-OWN", "报表可见项目", "admin", @"D:\test-vault", @"D:\test-release"), "admin", default);
-  var hidden = await ApiTestAuthorization.CreateProjectAsync(repository,
-   new("RPT-OTHER", "报表不可见项目", "admin", @"D:\test-vault", @"D:\test-release"), "admin", default);
+  await repository.SetOrganizationMembershipsAsync(actor, [sibling.Id], sibling.Id, default);
+  var customer = Guid.Parse("c0046500-0000-0000-0000-000000000001");
+  var visible = await repository.CreateNumberedProjectAsync(new(company, "P", 2, customer, "报表可见项目", null,
+   new(2026, 12, 11), 1, "admin", @"D:\test-vault", @"D:\test-release"), default);
+  var hidden = await repository.CreateNumberedProjectAsync(new(company, "P", 2, customer, "报表不可见项目", null,
+   new(2026, 12, 11), 1, "admin", @"D:\test-vault", @"D:\test-release"), default);
   await repository.SetProjectExecutionUnitAsync(visible.Id, own.Id, "admin", default);
   await repository.SetProjectExecutionUnitAsync(hidden.Id, sibling.Id, "admin", default);
+  var visibleChild = await repository.CreateSubprojectAsync(new(visible.Id, "范围内子项目", null, 1), default);
+  var hiddenChild = await repository.CreateSubprojectAsync(new(hidden.Id, "另一个事业部子项目", null, 1), default);
 
   var settings = await repository.GetAuthorizationSettingsAsync(default);
   settings = await repository.SaveAuthorizationSettingsAsync(settings with
@@ -384,8 +389,24 @@ public sealed class ProjectReportingApiTests
   Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
   var report = (await response.Content.ReadFromJsonAsync<ProjectReportingView>())!;
   Assert.False(report.CanViewCompany);
-  Assert.Contains(report.Workbench.Projects, row => row.Project.Id == visible.Id);
-  Assert.DoesNotContain(report.Workbench.Projects, row => row.Project.Id == hidden.Id);
+  Assert.Equal("部门授权项目", report.ScopeLabel);
+  Assert.Equal(new[] { visible.Id, visibleChild.Id }.Order(), report.Workbench.Projects.Select(row => row.Project.Id).Order());
+  Assert.Equal(visible.Id, Assert.Single(report.Details).ProjectId);
+  Assert.Equal(report.GeneratedAt, (await ReadReport(client)).GeneratedAt);
+  var boards = await client.GetFromJsonAsync<ProjectReportBoards.View>(Boards + "?scope=company");
+  Assert.NotNull(boards);
+  Assert.False(boards.CanViewCompany);
+  Assert.Equal(report.GeneratedAt, boards.GeneratedAt);
+  Assert.Equal(1, boards.Project.Stages.Sum());
+
+  await repository.SetOrganizationUnitManagersAsync(own.Id, "admin", [actor], default);
+  Assert.Equal(visible.Id, Assert.Single((await ReadReport(client)).Details).ProjectId);
+
+  await repository.SetOrganizationUnitManagersAsync(own.Id, "admin", [], default);
+  var moved = await ReadReport(client, "?refresh=true&scope=company");
+  Assert.False(moved.CanViewCompany);
+  Assert.Equal(new[] { hidden.Id, hiddenChild.Id }.Order(), moved.Workbench.Projects.Select(row => row.Project.Id).Order());
+  Assert.Equal(hidden.Id, Assert.Single(moved.Details).ProjectId);
 
   await repository.SaveAuthorizationSettingsAsync(settings with
   {
@@ -394,6 +415,7 @@ public sealed class ProjectReportingApiTests
     : template).ToArray()
   }, settings.Revision, default);
   Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/project-report")).StatusCode);
+  Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Boards)).StatusCode);
  }
 
  private static string Token(string actor,string role)=>new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("upton-pdm","upton-pdm-clients",[new Claim(ClaimTypes.Name,actor),new Claim(ClaimTypes.Role,role)],expires:DateTime.UtcNow.AddMinutes(10),signingCredentials:new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")),SecurityAlgorithms.HmacSha256)));

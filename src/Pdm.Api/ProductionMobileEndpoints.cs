@@ -13,14 +13,14 @@ public static class ProductionMobileEndpoints
     public static void MapProductionMobileEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/production-mobile").RequireAuthorization();
-        api.MapGet("/session", async (HttpContext context, IPdmRepository repository, CancellationToken ct) =>
+        api.MapGet("/session", async (HttpContext context, IPdmRepository repository, ProductionLabelService labels, CancellationToken ct) =>
         {
             var (actor, role) = User(context);
             if (!await repository.HasUserPermissionAsync(actor, role, ProductionMobilePermissions.Use, ct))
                 throw new UnauthorizedAccessException("尚未授权使用生产执行 App，请联系管理员在权限中心授权。");
             var user = await repository.FindUserAsync(actor, ct);
             return Results.Ok(new { DisplayName = string.IsNullOrWhiteSpace(user?.DisplayName) ? "姓名待补充" : user.DisplayName,
-                CanManagePrinters = await repository.HasUserPermissionAsync(actor, role, ProductionMobilePermissions.Printers, ct),
+                CanManagePrinters = await labels.CanManageCompanyAsync(actor, ct),
                 CanObsolete = await repository.HasUserPermissionAsync(actor, role, ProductionMobilePermissions.Obsolete, ct) });
         });
         api.MapGet("/scan", async (string code, HttpContext context, IPdmRepository repository,
@@ -59,13 +59,14 @@ public static class ProductionMobileEndpoints
             var lots = record.State.Lots.Where(item => item.LineId == lineId).ToArray();
             var lotIds = lots.Select(item => item.Id).ToHashSet();
             var actions = await tracking.ActionsAsync(id, actor, role, ct);
+            var canManageLabels = await ProductionLabelService.CanManageProjectAsync(repository, record.State.ProjectId, actor, ct);
             return Results.Ok(new {
-                record.State.ReleasePackageId, record.State.ProjectCode, record.State.PackageNumber,
+                record.State.ReleasePackageId, record.State.ProjectId, record.State.ProjectCode, record.State.PackageNumber,
                 Line = record.State.Lines.Single(item => item.Id == lineId), Lots = lots,
                 Actions = actions.Actions.Where(item => lotIds.Contains(item.LotId)).Select(item => item with
                     { CreatesPackageLabel = ProductionLabelRules.IsPackaging(record.State, lots.Single(lot => lot.Id == item.LotId), item.Kind) }), actions.Hint,
-                CanPrint = await AuthorizationPolicy.CanAsync(repository, record.State.ProjectId, actor, ProductionMobilePermissions.Print, ct),
-                CanReprint = await AuthorizationPolicy.CanAsync(repository, record.State.ProjectId, actor, ProductionMobilePermissions.Reprint, ct),
+                CanPrint = canManageLabels,
+                CanReprint = canManageLabels,
                 Movements = record.State.Movements.Where(item => lotIds.Contains(item.LotId)).OrderByDescending(item => item.OccurredAt).Take(100),
                 PrintJobs = record.State.PrintJobs.Where(item => record.State.Movements.Any(m => m.Label?.Id == item.LabelId && lotIds.Contains(m.LotId)))
             });
@@ -81,12 +82,12 @@ public static class ProductionMobileEndpoints
         api.MapGet("/printers", async (HttpContext context, ProductionLabelService labels, CancellationToken ct) =>
         { var (actor, role) = User(context); return Results.Ok(await labels.PrintersAsync(actor, role, ct)); });
         api.MapPut("/printers", async (SaveProductionPrinters input, HttpContext context, ProductionLabelService labels, CancellationToken ct) =>
-        { var (actor, role) = User(context); await labels.SavePrintersAsync(input, actor, role, ct); return Results.NoContent(); });
+        { var (actor, _) = User(context); await labels.SavePrintersAsync(input, actor, ct); return Results.NoContent(); });
         api.MapPost("/releases/{id:guid}/labels/{labelId:guid}/reprint", async (Guid id, Guid labelId, ReprintProductionLabel input,
             HttpContext context, ProductionLabelService labels, CancellationToken ct) =>
         { var (actor, role) = User(context); await labels.ReprintAsync(id, labelId, input, actor, role, ct); return Results.NoContent(); });
         api.MapPost("/printers/{printerId:guid}/claim", async (Guid printerId, HttpContext context, ProductionLabelService labels, CancellationToken ct) =>
-        { var (actor, role) = User(context); return Results.Ok(await labels.ClaimAsync(printerId, actor, role, ct)); });
+        { var (actor, _) = User(context); return Results.Ok(await labels.ClaimAsync(printerId, actor, ct)); });
         api.MapPost("/releases/{id:guid}/jobs/{jobId:guid}/result", async (Guid id, Guid jobId, CompleteProductionPrint input,
             HttpContext context, ProductionLabelService labels, CancellationToken ct) =>
         { var (actor, role) = User(context); await labels.CompleteAsync(id, jobId, input, actor, role, ct); return Results.NoContent(); });

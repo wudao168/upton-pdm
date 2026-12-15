@@ -50,6 +50,15 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
     public async Task<U9ProcurementSyncRun> SaveRunAsync(U9ProcurementSyncRun run, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        if (run.Status == U9InventorySyncStatus.Failed)
+        {
+            // 提交回执丢失时，不能将已经成功切换的批次覆盖为失败。
+            await connection.ExecuteAsync(new CommandDefinition("""
+                UPDATE u9_procurement_sync_run SET status='Failed',last_error=@LastError,completed_at=@CompletedAt
+                WHERE id=@Id AND status='Running'
+                """, run, cancellationToken: cancellationToken));
+            return run;
+        }
         await connection.ExecuteAsync(new CommandDefinition("""
             INSERT INTO u9_procurement_sync_run(
                 id,trigger_kind,status,source_row_count,stored_row_count,project_count,last_error,started_at,completed_at)
@@ -76,8 +85,11 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
         Guid snapshotRunId,
         IReadOnlyList<U9ProcurementSourceRow> rows,
         DateTimeOffset refreshedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        U9ProcurementSyncRun? completion = null)
     {
+        if (completion is not null && (completion.Id != snapshotRunId || completion.Status != U9InventorySyncStatus.Succeeded))
+            throw new PdmRuleException("采购同步批次与快照不一致，请刷新后核对同步状态。");
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         try
@@ -145,7 +157,18 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
             await connection.ExecuteAsync(new CommandDefinition(
                 "DELETE FROM u9_procurement_snapshot WHERE snapshot_run_id<>@SnapshotRunId",
                 new { SnapshotRunId = snapshotRunId }, transaction, cancellationToken: cancellationToken));
-            await transaction.CommitAsync(cancellationToken);
+            if (completion is not null)
+            {
+                var completed = await connection.ExecuteAsync(new CommandDefinition("""
+                    UPDATE u9_procurement_sync_run
+                    SET status='Succeeded',source_row_count=@SourceRowCount,stored_row_count=@StoredRowCount,
+                        project_count=@ProjectCount,last_error=NULL,completed_at=@CompletedAt
+                    WHERE id=@Id AND status='Running'
+                    """, completion with { StoredRowCount = values.Length }, transaction, cancellationToken: cancellationToken));
+                if (completed != 1) throw new PdmRuleException("采购同步批次已变更，请刷新后核对同步状态。");
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            await transaction.CommitAsync(CancellationToken.None);
         }
         catch
         {

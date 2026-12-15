@@ -209,6 +209,7 @@ public sealed partial class PdmAddin : ISwAddin
             CancelMetadataRefresh();
             CancelProjectNavigation();
             lifetime?.Cancel();
+            drawingToolView?.Dispose();
             propertyReadProgress?.CloseForHandoff();
             propertyReadProgress = null;
             propertyWindow?.Dispose();
@@ -323,6 +324,7 @@ public sealed partial class PdmAddin : ISwAddin
         taskPaneControl.BatchPropertyEditRequested += OnBatchPropertyEditRequested;
         taskPaneControl.BatchPropertyCardRequested += OnBatchPropertyCardRequested;
         taskPaneControl.SettingsRequested += OnSettingsRequested;
+        taskPaneControl.DrawingToolRequested += OnDrawingToolRequested;
         taskPaneControl.RelatedDrawingOpenRequested += OnRelatedDrawingOpenRequested;
         taskPaneControl.VersionsRequested += OnVersionsRequested;
         taskPaneControl.OpenHistoryRequested += OnOpenHistoryRequested;
@@ -368,6 +370,7 @@ public sealed partial class PdmAddin : ISwAddin
         taskPaneControl.BatchPropertyEditRequested -= OnBatchPropertyEditRequested;
         taskPaneControl.BatchPropertyCardRequested -= OnBatchPropertyCardRequested;
         taskPaneControl.SettingsRequested -= OnSettingsRequested;
+        taskPaneControl.DrawingToolRequested -= OnDrawingToolRequested;
         taskPaneControl.RelatedDrawingOpenRequested -= OnRelatedDrawingOpenRequested;
         taskPaneControl.VersionsRequested -= OnVersionsRequested;
         taskPaneControl.OpenHistoryRequested -= OnOpenHistoryRequested;
@@ -629,6 +632,7 @@ public sealed partial class PdmAddin : ISwAddin
 
     private int OnActiveDocumentChanged()
     {
+        if (drawingToolNativeCall) return 0;
         if (nativeOpenCallDepth != 0 || Volatile.Read(ref nativeFileOpenInProgress) != 0)
         {
             if (savedAssemblyActivation != null) savedAssemblyActivation.ActivationObserved = true;
@@ -665,6 +669,7 @@ public sealed partial class PdmAddin : ISwAddin
     private int OnFileOpening(string fileName)
     {
         if (RejectUncontrolledNativeOpen(fileName)) return 1;
+        if (drawingToolNativeCall) return 0;
         if (Volatile.Read(ref nativeFileOpenInProgress) == 0)
         {
             nativeFileOpenCommandId = nativeUiCommandId;
@@ -681,6 +686,7 @@ public sealed partial class PdmAddin : ISwAddin
 
     private int OnFileOpened(string fileName)
     {
+        if (drawingToolNativeCall) return 0;
         var load = assemblyReferenceLoad;
         if (load?.DraftSnapshot == true && load.Observed.Contains(fileName))
         {
@@ -709,12 +715,14 @@ public sealed partial class PdmAddin : ISwAddin
 
     private int OnFileCreated(object newDocument, int documentType, string templateName)
     {
+        if (drawingToolNativeCall) return 0;
         ScheduleTreeRefresh();
         return 0;
     }
 
     private int OnFileClosed(string fileName, int reason)
     {
+        if (drawingToolNativeCall) return 0;
         if (assemblyEventDocument != null && PathsEqual(fileName, assemblyEventDocumentPath))
             readOnlyAssemblyOpens.Remove(assemblyEventDocument);
         if (Volatile.Read(ref batchDialogInProgress) == 0 && Volatile.Read(ref checkInOperationInProgress) == 0) PruneArchiveMemoryCopies();
@@ -915,7 +923,7 @@ public sealed partial class PdmAddin : ISwAddin
     {
         // Native opens can pump messages after file-open notifications have fired.
         // Wait for the original call to return before running any idle COM work.
-        if (nativeOpenCallDepth != 0) return 0;
+        if (drawingToolNativeCall || nativeOpenCallDepth != 0) return 0;
         // A document passed at process launch can emit idle while native loading is
         // still initializing. Resolving its components in that window is unsafe.
         try { if (application == null || !application.StartupProcessCompleted) return 0; }
@@ -1720,10 +1728,15 @@ public sealed partial class PdmAddin : ISwAddin
     private void OnOpenContainingFolderRequested(object sender, CadTreeNodeEventArgs eventArgs)
     {
         if (string.IsNullOrWhiteSpace(eventArgs.Node.FullPath) || !File.Exists(eventArgs.Node.FullPath)) return;
+        RevealFileInExplorer(eventArgs.Node.FullPath);
+    }
+
+    internal static void RevealFileInExplorer(string path)
+    {
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = "explorer.exe",
-            Arguments = string.Concat("/select,\"", eventArgs.Node.FullPath, "\""),
+            Arguments = string.Concat("/select,\"", path, "\""),
             UseShellExecute = true
         });
     }
@@ -11008,6 +11021,7 @@ public sealed partial class PdmAddin : ISwAddin
                 currentProjectId = null;
                 taskPaneControl.SelectProject(null);
                 currentDocumentIdentity = documentIdentity;
+                OnDrawingToolDocumentChanged();
             }
 
             currentTree = scannedTree;
@@ -11086,6 +11100,7 @@ public sealed partial class PdmAddin : ISwAddin
         Interlocked.Increment(ref projectResolutionGeneration);
         CancelMetadataRefresh();
         InvalidateTreeCacheForPath(currentDocumentIdentity);
+        if (currentTree != null) OnDrawingToolDocumentChanged();
         currentTree = null;
         currentTreeCacheKey = string.Empty;
         currentDocumentIdentity = string.Empty;
@@ -11163,6 +11178,7 @@ public sealed partial class PdmAddin : ISwAddin
 
         var previousTree = currentTree;
         var documentIdentity = DocumentIdentity(entry.Tree);
+        var identityChanged = !string.Equals(currentDocumentIdentity, documentIdentity, StringComparison.OrdinalIgnoreCase);
         var documentChanged = !string.Equals(currentTreeCacheKey, cacheKey, StringComparison.OrdinalIgnoreCase);
         if (documentChanged)
         {
@@ -11173,6 +11189,7 @@ public sealed partial class PdmAddin : ISwAddin
         currentTree = entry.Tree;
         currentTreeCacheKey = cacheKey;
         currentDocumentIdentity = documentIdentity;
+        if (identityChanged) OnDrawingToolDocumentChanged();
         currentProjectId = entry.ProjectId ?? GetExplicitProjectId(currentTree.FullPath);
         taskPaneControl.SetProjectContextAvailable(true);
         taskPaneControl.SelectProject(currentProjectId);
