@@ -4,6 +4,7 @@ type Check = MaterialRelationCompleteness['mainMaterials'][number]
 export type ConfigurationRow = BomItem & {
   _quantityMembers?: BomConfigurationQuantityChange['members']
   _configurationName?: string
+  _configurationPending?: boolean
   _configurationKey?: string
   _configurationChild?: boolean
   _configurationOutside?: boolean
@@ -87,7 +88,9 @@ export function buildBomConfigurationGroups(rows: BomItem[], checks: Check[], ki
       let group = result.get(key)
       if (!group) {
         group = {key,kit:owner.kit,children:[],consumed:new Set(),row:{...owner.main,quantity:0,displayRevision:publication,
-          _quantityMembers:[],_configurationName:name,_configurationKey:key,_kitReferenceIds:[],_configurationKitComponent:!owner.kit && !!owner.main.engineeringKitReferenceId}}
+          _quantityMembers:[],_configurationName:name,
+          _configurationPending:allocation ? allocation.groups.some(group => !group.optionIds.length && !group.confirmNoAccessory) : waiting,
+          _configurationKey:key,_kitReferenceIds:[],_configurationKitComponent:!owner.kit && !!owner.main.engineeringKitReferenceId}}
         result.set(key,group)
       }
       group.row.quantity += quantity

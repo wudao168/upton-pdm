@@ -390,7 +390,7 @@ public sealed record SetMainProjectStaffingCommand(
     IReadOnlyList<string> CollaborativeProjectManagers,
     IReadOnlyList<string> DesignLeads);
 
-public sealed record SetProjectPhaseOwnersCommand(IReadOnlyDictionary<string, string> PhaseOwners);
+public sealed record SetProjectPhaseOwnersCommand(IReadOnlyDictionary<string, string> PhaseOwners, string? Phase = null);
 
 public sealed record BomItemInput(
     int Sequence,
@@ -499,10 +499,6 @@ public sealed record BomSourceReclassificationPreview(
     int ItemCount,
     int ChangedItemCount,
     IReadOnlyList<BomSourceReclassificationItemPreview> Items);
-
-public sealed record CompleteCadPropertyWritebackCommand(Guid ResultVersionId);
-
-public sealed record FailCadPropertyWritebackCommand(string Error, bool Conflict = false);
 
 public sealed record CrmCustomerRecord(string Code, string Name);
 
@@ -629,6 +625,8 @@ public interface IPdmRepository : IGageRecords
     Task<ProjectPermissionSettings> UpdateProjectPermissionSettingsAsync(ProjectPermissionSettings settings, CancellationToken cancellationToken);
     Task<IReadOnlyDictionary<string, int>> GetProjectPositionUsageAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<Project> SetCustomProjectPositionsAsync(Guid projectId, IReadOnlyDictionary<string, IReadOnlyList<string>> members, string actor, CancellationToken cancellationToken) => throw new NotSupportedException();
+    Task<IReadOnlyDictionary<string, string>> ApprovalDisplayNamesAsync(string[] accounts, CancellationToken ct);
+    Task<IReadOnlyDictionary<string, string>> ApprovalSubmittersAsync(string[] recordIds, CancellationToken ct);
     Task<IReadOnlyList<UserAccount>> ListUsersAsync(CancellationToken cancellationToken);
     Task<UserCompanyScope?> GetUserCompanyScopeAsync(string username, CancellationToken cancellationToken);
     Task<UserCompanyScope> SetUserCompanyScopeAsync(string username, Guid companyId, bool crossCompanyView, IReadOnlyList<Guid> accessibleCompanyIds, string actor, CancellationToken cancellationToken);
@@ -657,7 +655,7 @@ public interface IPdmRepository : IGageRecords
     Task<Project> SetMainProjectStaffingAsync(Guid projectId, SetMainProjectStaffingCommand command, string actor, CancellationToken cancellationToken);
     Task<Project> SetChildProjectManagerAsync(Guid projectId, string projectManager, string actor, CancellationToken cancellationToken);
     Task<Project> SetChildProjectDesignersAsync(Guid projectId, IReadOnlyList<string> designers, string actor, CancellationToken cancellationToken);
-    Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken);
+    Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken, string? phase = null);
     Task<Project> CreateNumberedProjectAsync(CreateNumberedProjectCommand command, CancellationToken cancellationToken, Action<Project>? authorizeChildren = null);
     Task<string> PreviewNextProjectCodeAsync(Guid organizationId, string projectTypeCode, CancellationToken cancellationToken);
     Task<IReadOnlyList<int>> ListUsedChildProjectSequencesAsync(Guid parentProjectId, CancellationToken cancellationToken);

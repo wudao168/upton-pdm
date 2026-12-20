@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import '../styles/opl-board.css'
+import { copyText } from '../copyText'
 import PanelActions from './PanelActions.vue'
 import { computed, ref, watch, type FunctionalComponent } from 'vue'
 import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
-import { ClipboardCheck, KeyRound, RotateCw as RefreshCw } from '@lucide/vue'
+import { ArrowRight, CalendarClock, Copy, ClipboardCheck, KeyRound, RotateCw as RefreshCw } from '@lucide/vue'
 import type { EditLockSummary, MaterialCodeApplication, MyApprovalTask, PasswordResetTask, ProgramTemplateTask, UserNotification } from '../types'
 import { useUserDisplayName } from '../userDisplay'
 import { assignedTaskForNotification, isProjectTodo, isTaskCenterNotification, oplResponseCategory, releaseApprovalTaskForNotification, releaseDrawingResubmittedCategory, releaseDrawingReworkCategory } from '../taskNotifications'
@@ -309,6 +310,68 @@ const rows = computed<TaskCenterRow[]>(() => [
   })),
 ].sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()))
 
+const cardTime = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+function cardInfo(row: TaskCenterRow) {
+  const { approval, material, notification, locks } = row
+  const lock = locks?.[0]
+  const project = approval ?? material ?? lock
+  const code = project?.projectCode
+  const name = project?.projectName
+  const due = row.kind === 'todo' ? notification?.dueDate?.slice(0, 10) : undefined
+  let status = row.status
+  let tone = row.statusClass
+  let title = row.title
+  let detail = notification?.content ?? row.content
+  let number = ''
+  let action = '查看详情'
+  if (approval || material) {
+    if (code && title.startsWith(code + ' ')) title = title.slice(code.length).trim()
+    if (approval) {
+      if (approval.kind === 'validationPlan') {
+        detail = [approval.validationPlanRevision != null ? 'R' + approval.validationPlanRevision : '', approval.stepName || stageLabel(approval.stage)].filter(Boolean).join(' · ')
+      } else {
+        if ((!approval.assignedKind || approval.assignedKind === 'release') && approval.releasePackageNumber) {
+          number = approval.releasePackageNumber
+        }
+        detail = notification?.category === releaseDrawingResubmittedCategory ? notification.content
+          : approval.stepName?.includes('名称待补充') ? '' : approval.stepName || ''
+      }
+    } else if (material) {
+      if (material.applicationType === 'BomHeader') detail = row.content.slice(row.content.indexOf(' · ') + 3)
+      else {
+        title = material.applicationName || material.bomItemName || title
+        detail = [material.specification, '申请人 ' + displayUserName(material.requestedBy)].filter(Boolean).join(' · ')
+      }
+    }
+    if ((approval ?? material)?.canDecide !== false) action = '去审批'
+  } else if (lock && locks) {
+    title = locks.length === 1 ? lock.documentName || lock.fileName : locks.length + ' 个图档正在编辑'
+    if (locks.length === 1 && lock.releaseRequestedBy) {
+      detail = ['申请人 ' + displayUserName(lock.releaseRequestedBy), lock.releaseRequestReason].filter(Boolean).join(' · ')
+    }
+  } else if (notification && !notification.isSenderReceipt && !notification.resolvedAt) {
+    if (row.kind === 'todo') {
+      action = '去处理'
+      if (due && !notification.readAt) {
+        const today = new Date()
+        const days = (Date.parse(due) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000
+        status = days < 0 ? '已逾期' : days <= 1 ? '即将到期' : notification.category === oplResponseCategory ? '待回填' : '待处理'
+      }
+    } else if (row.kind === 'approval' && pendingBusinessTask(row)) {
+      status = '待审批'
+      action = '去审批'
+    }
+  }
+  if (status === '已读' || status === '已发送') tone = 'is-muted'
+  else if (['已结束', '已解除', '已完成'].includes(status)) tone = 'is-ok'
+  else if (['待处理', '待回填', '未读'].includes(status)) tone = 'is-info'
+  else if (status === '已逾期') tone = 'is-alert'
+  else if (status === '即将到期') tone = 'is-remind'
+  const time = new Date(row.createdAt)
+  return { title, code, name, detail, number, status, tone, action, due,
+    time: Number.isFinite(time.getTime()) ? cardTime.format(time).replace('/', '-') : '' }
+}
+
 const pendingBusinessTask = (row: TaskCenterRow) => ['ExpenseApprovalPending', 'ProjectBonusPending', oplResponseCategory].includes(row.notification?.category ?? '') && !row.notification?.resolvedAt
 const pendingRows = computed(() => rows.value.filter(row => row.approval || pendingBusinessTask(row) || !row.notification?.readAt))
 const taskGroupForRow = (row: TaskCenterRow) => row.kind === 'password' ? 'notification' : row.kind
@@ -350,7 +413,9 @@ const displayGroups = computed(() => {
 })
 
 function setTaskFilter(value: TaskFilter) {
+  if (taskFilter.value === value) return
   taskFilter.value = value
+  selectedViewMode.value = value === 'all' ? 'type' : 'list'
 }
 
 function setViewMode(mode: 'type' | 'list') {
@@ -489,7 +554,7 @@ async function resetPassword(task: PasswordResetTask) {
           </header>
         <div v-if="!group.rows.length" class="opl-board-empty">
           <button v-if="group.key === 'lock' && group.count" type="button" class="pdm-text-action" @click="setTaskFilter('lock')">查看编辑权限</button>
-          <span v-else>暂无记录</span>
+
         </div>
         <table v-else class="pdm-task-table" :class="viewMode === 'type' ? 'pdm-task-card-table' : ['pdm-project-table', displayModes && 'pdm-task-list-table']"
           :data-pdm-min-width="displayModes && viewMode === 'list' ? 620 : undefined"
@@ -497,11 +562,34 @@ async function resetPassword(task: PasswordResetTask) {
           <thead v-if="viewMode === 'list'"><tr><th>状态</th><th>标题</th><th>内容</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="row in group.rows" :key="row.key" :class="{ 'opl-board-card': viewMode === 'type', 'is-task-actionable': row.kind === 'todo' || row.kind === 'notification' || row.kind === 'approval' || row.kind === 'material' || row.kind === 'program' }" @click="row.approval?.assignedKind ? $emit('assigned', row.approval.id) : row.notification ? $emit('openNotification', row.notification) : row.approval?.kind === 'validationPlan' ? $emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance) : row.approval ? $emit('open', row.approval.projectId, row.approval.releasePackageId!) : row.material ? $emit('openMaterialApprovals') : row.program ? $emit('openProgramTemplate', row.program.templateId) : undefined">
+              <template v-if="viewMode === 'type'">
+                <template v-for="card in [cardInfo(row)]" :key="row.key">
+                  <td class="task-head">
+                    <span class="pdm-status" :class="card.tone">{{ card.status }}</span>
+                    <time :title="formatDateTime(row.createdAt)">{{ card.time }}</time>
+                  </td>
+                  <td class="task-title" :title="card.title"><strong>{{ card.title }}</strong></td>
+                  <td class="task-summary" :title="[card.code, card.name, card.detail].filter(Boolean).join(' · ')">
+                    <div v-if="card.code || card.name" class="task-project"><b>{{ card.code }}</b>{{ card.code && card.name ? ' · ' : '' }}{{ card.name }}</div>
+                    <div v-if="card.due" class="task-due"><CalendarClock :size="13" />截止 {{ card.due }}</div>
+                    <div v-if="card.detail" class="task-detail">{{ card.detail }}</div>
+                    <div v-if="row.approval?.initiatorName" class="task-initiator"><UserRound :size="13" aria-hidden="true" />发起人 · {{ row.approval.initiatorName }}</div>
+                  </td>
+                  <td v-if="card.number" class="task-reference">
+                    <button type="button" class="task-copy" :title="'复制单号 ' + card.number" @click.stop="copyText(card.number, '单号')"><Copy :size="12" /><span>{{ card.number }}</span></button>
+                  </td>
+                  <td v-if="!row.password && !row.locks" class="task-open">
+                    <button type="button" class="pdm-text-action">{{ card.action }}<ArrowRight :size="14" /></button>
+                  </td>
+                </template>
+              </template>
+              <template v-else>
               <td><span class="pdm-status" :class="row.statusClass">{{ row.status }}</span></td>
               <td :class="{ 'pdm-task-copy-title': isReleaseApprovalCopy(row) }" :title="isReleaseApprovalCopy(row) ? row.title : undefined"><strong>{{ row.title }}</strong></td>
               <td :title="row.content">{{ row.content }}</td>
               <td>{{ formatDateTime(row.createdAt) }}</td>
-              <td>
+              </template>
+              <td v-if="viewMode === 'list' || row.password || row.locks">
                 <div class="pdm-task-actions">
                 <button v-if="row.approval?.assignedKind" type="button" class="pdm-text-action" @click.stop="$emit('assigned', row.approval.id)">查看</button>
                 <button v-else-if="row.notification" type="button" class="pdm-text-action" @click.stop="$emit('openNotification', row.notification)">{{ notificationActionLabel(row.notification) }}</button>
@@ -619,48 +707,51 @@ async function resetPassword(task: PasswordResetTask) {
 }
 .pdm-task-card-table .opl-board-card {
   --pdm-board-card-display: grid;
-  --pdm-task-card-height: 148px;
-  --pdm-task-card-content-line-height: 16px;
   box-sizing: border-box;
-  min-block-size: var(--pdm-task-card-height);
-  max-block-size: var(--pdm-task-card-height);
-  grid-template:
-    "status time" 20px
-    "title title" 20px
-    "content content" calc(2 * var(--pdm-task-card-content-line-height))
-    "actions actions" minmax(0, 1fr)
-    / max-content minmax(0, 1fr);
-  align-items: center;
-  gap: 4px 8px;
+  min-height: 148px;
+  grid-template-columns: minmax(0,1fr) auto;
+  grid-template-rows: auto auto 1fr auto;
+  gap: 5px 8px;
 }
-.pdm-task-card-table td {
+.pdm-task-card-table .opl-board-card td {
   display: block;
+  grid-column: 1 / -1;
   min-width: 0;
-  max-width: none;
   height: auto;
-  padding: 2px 0;
+  padding: 0;
   border: 0;
-  text-align: left;
+  white-space: normal;
+  line-height: 17px;
 }
-.pdm-task-card-table td:nth-child(1) { grid-area: status; }
-.pdm-task-card-table td:nth-child(2) {
-  grid-area: title;
-  overflow: hidden;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.pdm-task-card-table .opl-board-card .task-head,
+.pdm-task-card-table .task-due { display:flex; align-items:center; gap:5px; }
+.task-initiator { display:flex; align-items:center; gap:4px; color:var(--pdm-muted); font-size:var(--pdm-font-size-body); }
+.task-head time { margin-left:auto; color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); }
+.task-head .is-info { color:var(--pdm-link, #2563eb); background:color-mix(in srgb,currentColor 10%,transparent); }
+.task-head .is-muted { color:var(--pdm-muted); background:var(--pdm-surface-muted); }
+.pdm-task-card-table .opl-board-card .task-title strong { font-size:14px; font-weight:650; line-height:20px; }
+.task-title strong,.task-detail { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.task-project,.task-reference span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.task-project,.task-due { color:var(--pdm-text); font-size:var(--pdm-font-size-body); }
+.task-detail,.task-reference button { color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); }
+.pdm-task-card-table .opl-board-card .task-reference { grid-area:4 / 1; align-self:center; }
+.task-reference .task-copy { display:flex; align-items:center; gap:4px; max-width:100%; min-width:0; padding:0; border:0; background:transparent; cursor:pointer; }
+.task-reference svg { flex:none; }
+.pdm-task-card-table .opl-board-card .task-open { grid-area:4 / 2; justify-self:end; }
+.pdm-task-card-table .task-open button { color:var(--pdm-theme-accent); font-weight:600; padding:0; }
+.pdm-task-card-table .opl-board-card .pdm-task-actions { justify-content:flex-end; }
+@layer pdm-business {
+  :global(:root body .pdm-task-board table.pdm-task-card-table .opl-board-card td) { text-align:left !important; }
 }
-.pdm-task-card-table td:nth-child(3) {
-  grid-area: content;
-  align-self: start;
-  display: -webkit-box;
-  overflow: hidden;
-  padding-block: 0;
-  line-height: var(--pdm-task-card-content-line-height);
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+@layer pdm-button-sizing {
+  :global(:root body .pdm-task-board .opl-board-card) {
+    border-radius:var(--pdm-stat-card-radius) !important;
+    box-shadow:var(--pdm-stat-card-shadow) !important;
+    transition:transform 160ms, box-shadow 160ms !important;
+  }
+  :global(:root body .pdm-task-board .opl-board-card:hover) { box-shadow:0 5px 14px var(--pdm-shadow-strong) !important; }
 }
-.pdm-task-card-table td:nth-child(4) { grid-area: time; text-align: right; color: var(--pdm-muted); }
-.pdm-task-card-table td:nth-child(5) { grid-area: actions; }
-.pdm-task-table.pdm-task-card-table .pdm-task-actions { justify-content: flex-start; }
+@media (prefers-reduced-motion:no-preference) {
+  .pdm-task-card-table .is-task-actionable:hover { transform:translateY(-2px); }
+}
 </style>

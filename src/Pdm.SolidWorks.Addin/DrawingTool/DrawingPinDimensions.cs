@@ -10,8 +10,13 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 
 internal sealed partial class DrawingDimensioner
 {
+    internal Rules.MainOrientation PinPlan { get; set; }
+
+    private bool PinAxis(double[] axis) => PinPlan?.PinProfile==true && axis?.Length>=6 &&
+        Rules.TrueShape(axis[PinPlan.Shaft+2]);
+
     // 端面留有外圆弧和两个对尖。普通圆柱、两侧削平的直边、偏心孔都不按菱形销处理。
-    private static Anchor? PinTip(ViewGeometry end,double x,double y)
+    private static Anchor? PinTip(ViewGeometry end,double x,double y,bool horizontal=false)
     {
         bool At(double[] p) => Math.Abs(p[0]-x)<=Rules.StationTolerance && Math.Abs(p[1]-y)<=Rules.StationTolerance;
         var visible=end.Vertices.Concat(end.OutlineVertices).FirstOrDefault(v=>
@@ -19,12 +24,67 @@ internal sealed partial class DrawingDimensioner
         if(visible.Entity is IVertex) return visible;
         var rays=end.Lines.Where(e=>e.Dx>EntityTolerance && e.Dy>EntityTolerance &&
             (At(e.Start)||At(e.End))).ToArray();
-        if(!rays.Any(e=>Math.Min(e.Start[0],e.End[0])<x-EntityTolerance) ||
-           !rays.Any(e=>Math.Max(e.Start[0],e.End[0])>x+EntityTolerance)) return null;
+        int i=horizontal?1:0;
+        double mid=horizontal?y:x;
+        if(!rays.Any(e=>Math.Min(e.Start[i],e.End[i])<mid-EntityTolerance) ||
+           !rays.Any(e=>Math.Max(e.Start[i],e.End[i])>mid+EntityTolerance)) return null;
         foreach(var ray in rays)
             if(ray.Entity is IEdge edge && (At(ray.Start)?edge.GetStartVertex():edge.GetEndVertex()) is IVertex v)
                 return new Anchor(v,x,y);
         return null;
+    }
+
+    // 单独的内圆或外接框中心不足以说明同轴。核实削边销两段外圆、模型轴和投影孔心。
+    private static bool PinCenterHole(ViewGeometry end,Anchor hole)
+    {
+        if(hole.Axis==null || end.Arcs.Count<2 || !(end.Scale>0)) return false;
+        var b=end.Bounds.Inset(end.Border);
+        if(!b.Valid) return false;
+        var horizontal=b.Height>b.Width;
+        var diameter=(horizontal?b.Height:b.Width)/end.Scale;
+        if(!Rules.OpposedTips(horizontal?b.Left:b.Bottom,horizontal?b.Right:b.Top,Coordinate(hole,horizontal),
+            horizontal?b.Y:b.X,horizontal?b.Y:b.X,Coordinate(hole,!horizontal),diameter,end.Scale)) return false;
+        var pair=end.Arcs.Where(a=>a.FaceOn && Rules.OverallCylinder(a.Center[horizontal?1:0],2*a.Radius,
+            end.Scale,horizontal?b.Bottom:b.Left,horizontal?b.Top:b.Right) && SameCenter(a.Rim,hole) &&
+            SameAxis(a.Rim.Axis,hole.Axis) && ExteriorCylinderRim(a.Rim)).Take(2).ToArray();
+        if(pair.Length!=2 || ReferenceEquals(pair[0].Edge,pair[1].Edge)) return false;
+        var (low,high)=EndTips(end,b,horizontal);
+        return low is Anchor first && high is Anchor last &&
+            Rules.OpposedTips(Coordinate(first,horizontal),Coordinate(last,horizontal),Coordinate(hole,horizontal),
+                Coordinate(first,!horizontal),Coordinate(last,!horizontal),Coordinate(hole,!horizontal),diameter,end.Scale);
+    }
+
+    private sealed partial class ViewGeometry
+    {
+        internal (Anchor? Low,Anchor? High)? VerifiedTips,VerifiedSideTips;
+    }
+
+    private static (Anchor? Low,Anchor? High) EndTips(ViewGeometry end,DrawingBounds b,bool horizontal=false)
+    {
+        var cached=horizontal?end.VerifiedSideTips:end.VerifiedTips;
+        if(cached.HasValue) return cached.Value;
+        var low=horizontal?PinTip(end,b.Left,b.Y,true):PinTip(end,b.X,b.Bottom);
+        var high=horizontal?PinTip(end,b.Right,b.Y,true):PinTip(end,b.X,b.Top);
+        var i=horizontal?0:1;
+        var min=horizontal?b.Left:b.Bottom;
+        var max=horizontal?b.Right:b.Top;
+        // 轴向棱边在端视图中投影为点，原生可见集合可能只返回相邻曲边。
+        if((!low.HasValue || !high.HasValue) && end.View.ModelToViewTransform?.ArrayData is double[] matrix &&
+            VerifiedPartExtremes(end,matrix,i,min,max) && end.View.ReferencedDocument is IPartDoc part &&
+            part.GetBodies2((int)swBodyType_e.swSolidBody,true) is object[] solids && solids.Length==1 &&
+            solids[0] is IBody2 body && body.GetVertexCount()<=EntityLimit && body.GetVertices() is object[] vertices)
+        {
+            foreach(var vertex in vertices.OfType<IVertex>())
+            {
+                if(vertex.GetPoint() is not double[] raw || Rules.ProjectPoint(raw,matrix) is not double[] q ||
+                    Math.Abs(q[1-i]-(horizontal?b.Y:b.X))>Rules.StationTolerance) continue;
+                if(Math.Abs(q[i]-min)<=Rules.StationTolerance) low??=new Anchor(vertex,q[0],q[1]);
+                if(Math.Abs(q[i]-max)<=Rules.StationTolerance) high??=new Anchor(vertex,q[0],q[1]);
+            }
+        }
+        if(horizontal) end.VerifiedSideTips=(low,high);
+        else end.VerifiedTips=(low,high);
+        return (low,high);
     }
 
     private void PinDimensions(ViewGeometry front,ViewGeometry end,ViewGeometry side,List<string> findings)
@@ -32,40 +92,44 @@ internal sealed partial class DrawingDimensioner
         if(end.Scale<=0 || front.Scale<=0) return;
         var b=end.Bounds.Inset(end.Border);
         var f=front.Bounds.Inset(front.Border);
-        var size=b.Width/end.Scale;
-        if(!Rules.OpposedTips(b.Bottom,b.Top,b.Y,b.X,b.X,b.X,size,end.Scale) ||
-            Math.Abs(f.Width/front.Scale-size)>Rules.StationTolerance) return;
-        var arcs=end.Arcs.Where(a=>a.FaceOn && Rules.OverallCylinder(a.Center[0],2*a.Radius,end.Scale,b.Left,b.Right)
-            && Math.Abs(a.Center[1]-b.Y)<=Rules.StationTolerance).ToArray();
-        if(arcs.Length<2) return;
-        var low=PinTip(end,b.X,b.Bottom);
-        var high=PinTip(end,b.X,b.Top);
-        // 轴向棱边在端视图中投影为点，原生可见集合可能只返回相邻曲边。
-        if((!low.HasValue || !high.HasValue) && end.View.ModelToViewTransform?.ArrayData is double[] matrix &&
-            VerifiedPartExtremes(end,matrix,1,b.Bottom,b.Top) && end.View.ReferencedDocument is IPartDoc part &&
-            part.GetBodies2((int)swBodyType_e.swSolidBody,true) is object[] solids && solids.Length==1 &&
-            solids[0] is IBody2 body && body.GetVertexCount()<=EntityLimit && body.GetVertices() is object[] vertices)
-        {
-            foreach(var vertex in vertices.OfType<IVertex>())
-            {
-                if(vertex.GetPoint() is not double[] raw || Rules.ProjectPoint(raw,matrix) is not double[] q ||
-                    Math.Abs(q[0]-b.X)>Rules.StationTolerance) continue;
-                if(Math.Abs(q[1]-b.Bottom)<=Rules.StationTolerance) low??=new Anchor(vertex,q[0],q[1]);
-                if(Math.Abs(q[1]-b.Top)<=Rules.StationTolerance) high??=new Anchor(vertex,q[0],q[1]);
-            }
-        }
-        if(audit==null) PluginDiagnosticLog.Record("工程图对尖核对","实体极点 "+low.HasValue+"/"+high.HasValue);
+        bool horizontal=b.Height>b.Width;
+        var size=(horizontal?b.Height:b.Width)/end.Scale;
+        var min=horizontal?b.Left:b.Bottom;
+        var max=horizontal?b.Right:b.Top;
+        var mid=horizontal?b.X:b.Y;
+        var cross=horizontal?b.Y:b.X;
+        if(!Rules.OpposedTips(min,max,mid,cross,cross,cross,size,end.Scale)) return;
+        var arcs=end.Arcs.Where(a=>a.FaceOn &&
+            Rules.OverallCylinder(a.Center[horizontal?1:0],2*a.Radius,end.Scale,
+                horizontal?b.Bottom:b.Left,horizontal?b.Top:b.Right) &&
+            Math.Abs(a.Center[horizontal?0:1]-mid)<=Rules.StationTolerance && ExteriorCylinderRim(a.Rim)).ToArray();
+        if(arcs.Length<2 || !arcs.Skip(1).Any(a=>!Equals(a.Edge,arcs[0].Edge) &&
+            SameAxis(a.Rim.Axis,arcs[0].Rim.Axis))) return;
+        var (low,high)=EndTips(end,b,horizontal);
         if(low is not Anchor first || high is not Anchor last ||
-            !Rules.OpposedTips(first.Y,last.Y,arcs[0].Center[1],first.X,last.X,arcs[0].Center[0],size,end.Scale)) return;
-        var axis=(arcs[0].Edge.GetCurve() as ICurve)?.CircleParams as double[];
-        if(axis==null || !AxialProjection(front.View,axis,out var along,out var center) || along ||
-            !Rules.OverallCylinder(center,size,front.Scale,f.Left,f.Right)) return;
-
+           !Rules.OpposedTips(Coordinate(first,horizontal),Coordinate(last,horizontal),mid,
+                Coordinate(first,!horizontal),Coordinate(last,!horizontal),cross,size,end.Scale)) return;
+        var axis=arcs[0].Rim.Axis;
+        if(axis==null || !AxialProjection(front.View,axis,out var along,out var center) ||
+            !Rules.OverallCylinder(center,size,front.Scale,along?f.Bottom:f.Left,along?f.Top:f.Right)) return;
         var spans=ReadLinearSpans(end.View);
-        var tips=spans.Any(s=>!s.Horizontal && Rules.MeasuredExtremes(s.Start,s.End,b.Bottom,b.Top,end.Scale)
-            && !s.Dimension.GetOverride() && s.Annotation.GetAttachedEntityCount3()==2);
-        var offsets=spans.Where(s=>!s.Horizontal && Rules.VirtualTipOffset(s.Start,s.End,b.Bottom,b.Top,b.Y,
+        bool BoundToTips(IAnnotation note) => !note.IsDangling() &&
+            note.GetAttachedEntities3() is object[] refs && refs.Contains(first.Entity) && refs.Contains(last.Entity);
+        var tips=spans.Any(s=>s.Horizontal==horizontal && Rules.MeasuredExtremes(s.Start,s.End,min,max,end.Scale)
+            && !s.Dimension.GetOverride() && BoundToTips(s.Annotation));
+        var offsets=spans.Where(s=>s.Horizontal==horizontal && Rules.VirtualTipOffset(s.Start,s.End,min,max,mid,
             size,end.Scale,Rules.StationTolerance*end.Scale)).ToArray();
+        // 横放销的侧向端视和竖放销的俯视用同一对尖准则，纵向外径仍由轴段规则核对。
+        if(along || horizontal)
+        {
+            if(!tips && audit==null) tips=AddLinear(end,first.Entity,last.Entity,(max-min)/end.Scale,horizontal,
+                -Offset,fromDatum:true,verify:d=>!d.GetOverride() && d.GetAnnotation() is IAnnotation n &&
+                    BoundToTips(n) && EquivalentValue(ReadValue(d),(max-min)/end.Scale));
+            audit?.Coverage.Set(end.View.GetName2()+" · X31 对尖宽度",tips?true:null);
+            if(!tips) findings.Add(end.View.GetName2()+" · X31 请核对端面削边的两个真实尖点及其间距。");
+            if(offsets.Length>0) findings.Add(end.View.GetName2()+" · "+Rules.DetachedWitness);
+            return;
+        }
         bool MatchesRim(IDisplayDimension d)
         {
             if(d.GetOverride() || d.GetAnnotation() is not IAnnotation a || a.IsDangling() ||
@@ -83,10 +147,10 @@ internal sealed partial class DrawingDimensioner
         if(audit==null)
         {
             if(!tips) tips=AddLinear(end,first.Entity,last.Entity,b.Height/end.Scale,false,-Offset,fromDatum:true,
-                verify:d=>!d.GetOverride() && d.GetAnnotation() is IAnnotation a && a.GetAttachedEntityCount3()==2 &&
+                verify:d=>!d.GetOverride() && d.GetAnnotation() is IAnnotation a && BoundToTips(a) &&
                     Math.Abs(ReadValue(d)-b.Height/end.Scale)<=Rules.StationTolerance);
             PluginDiagnosticLog.Record("工程图对尖核对","端面宽度 "+tips);
-            foreach(var offset in offsets.Where(s=>CanReplacePlainDimension(s.Dimension))) HideDimension(offset.Dimension);
+            if(tips) foreach(var offset in offsets.Where(s=>CanReplacePlainDimension(s.Dimension))) HideDimension(offset.Dimension);
             if(tips && side!=null)
             {
                 var s=side.Bounds.Inset(side.Border);
@@ -95,7 +159,7 @@ internal sealed partial class DrawingDimensioner
                         .Where(CanReplacePlainDimension)) HideDimension(old);
             }
             var oldRim=end.Imported.Where(i=>i.Type==swDimensionType_e.swDiameterDimension &&
-                Math.Abs(i.Value-size)<=Rules.StationTolerance).ToArray();
+                Math.Abs(i.Value-size)<=Rules.StationTolerance && RefersToHole(i.Dimension,arcs.Select(a=>a.Rim).ToArray())).ToArray();
             if(oldRim.All(i=>PlainDiameter(i.Dimension)))
             {
                 if(!onFront && oldRim.Length==1)
@@ -147,48 +211,16 @@ internal sealed partial class DrawingDimensioner
         var v=front.View;
         var y=front.Bounds.Top+Offset;
         if(!CanPlace(body.X,y)) return false;
-        var matrix=v.ModelToViewTransform?.ArrayData as double[];
-        if(matrix==null) return false;
-        var lines=new List<ProjectedEdge>();
-        void AddOutline(ISilhouetteEdge edge)
+        var outlines=ProfileOutlines(v);
+        foreach(var rim in front.Rims.Where(r=>SameAxis(axis,r.Axis) && EquivalentValue(r.Diameter,size) &&
+            ExteriorCylinderRim(r) && CylinderRim(r)))
         {
-            if(!OutlineSegment(edge,out var p,out var q)) return;
-            var a=Rules.ProjectPoint(p,matrix);
-            var b=Rules.ProjectPoint(q,matrix);
-            if(a==null || b==null || Math.Abs(a[0]-b[0])>Rules.StationTolerance ||
-                Math.Min(Math.Abs(a[0]-body.Left),Math.Abs(a[0]-body.Right))>Rules.StationTolerance ||
-                edge.GetFace()?.GetSurface() is not ISurface surface || !surface.IsCylinder() ||
-                surface.CylinderParams is not double[] c || !SameAxis(axis,c) ||
-                Math.Abs(2*c[6]-size)>Rules.StationTolerance) return;
-            lines.Add(new ProjectedEdge(new OutlinePick{Edge=edge,X=a[0],Y=(a[1]+b[1])/2},a,b));
-        }
-        foreach(var part in (v.GetVisibleComponents() as object[] ?? Array.Empty<object>()).OfType<Component2>())
-        {
-            var edges=v.GetVisibleEntities2(part,(int)swViewEntityType_e.swViewEntityType_SilhouetteEdge) as object[];
-            if(edges==null || edges.Length>EntityLimit) continue;
-            foreach(var edge in edges.OfType<ISilhouetteEdge>()) AddOutline(edge);
-        }
-        // 正投影轮廓有时只枚举到一侧。在同一高度反查另一侧，并重新核实圆柱面和直径。
-        if(lines.Count>0 && (lines.All(e=>e.Start[0]<body.X) || lines.All(e=>e.Start[0]>body.X)))
-        {
-            var pick=(OutlinePick)lines[0].Entity;
-            document.ClearSelection2(true);
-            try { AddOutline(PickSilhouette(v,2*body.X-pick.X,pick.Y)); }
-            finally { document.ClearSelection2(true); }
-        }
-        PluginDiagnosticLog.Record("工程图对尖核对","主视轮廓 "+lines.Count+" 端圆弧 "+front.EndArcs.Count);
-        foreach(var left in lines.Where(l=>l.Start[0]<body.X))
-        foreach(var right in lines.Where(l=>l.Start[0]>body.X))
-        {
-            var overlap=Math.Min(Math.Max(left.Start[1],left.End[1]),Math.Max(right.Start[1],right.End[1]))-
-                Math.Max(Math.Min(left.Start[1],left.End[1]),Math.Min(right.Start[1],right.End[1]));
-            if(!Rules.CylinderSpan(left.Start[0],right.Start[0],body.X,size,front.Scale,overlap)) continue;
-            if(TryCreate(front,left.Entity,right.Entity,size,swDimensionType_e.swHorLinearDimension,
-                ()=>document.AddHorizontalDimension2(body.X,y,0) as IDisplayDimension,
-                prepare:d=>d.SetText(TextPrefix,"<MOD-DIAM>"),
-                verify:d=>!d.GetOverride() && Rules.DiameterPrefix(d.GetText(TextPrefix)) &&
-                    Math.Abs(ReadValue(d)-size)<=Rules.StationTolerance &&
-                    d.GetAnnotation() is IAnnotation a && a.GetAttachedEntityCount3()==2)) return true;
+            if(!AdjacentFaces(rim.Entity).Any(face=>ProfilePair(outlines,face,false,body.X,size,front.Scale))) continue;
+            if(TryCreate(front,rim.Entity,null,size,swDimensionType_e.swDiameterDimension,
+                ()=>document.AddDiameterDimension2(body.X,y,0) as IDisplayDimension,
+                prepare:d=>d.DisplayAsLinear=true,
+                verify:d=>d.DisplayAsLinear && !d.GetOverride() && d.ShowDimensionValue &&
+                    EquivalentValue(ReadValue(d),size) && RefersToHole(d,new[]{rim}))) return true;
         }
         return false;
     }

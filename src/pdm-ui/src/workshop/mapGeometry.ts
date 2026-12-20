@@ -1,4 +1,4 @@
-import { workshopKey, type WorkshopFacilityType, type WorkshopHall, type WorkshopPlan } from './types'
+import { annotationMaxLength, workshopKey, type WorkshopAnnotation, type WorkshopFacilityType, type WorkshopHall, type WorkshopPlan } from './types'
 
 export const facilityTypes: WorkshopFacilityType[] = [
   { id: 'pass', name: '过道', kind: 'cell', color: '#f7e8c3', appearance: 'solid' },
@@ -17,7 +17,7 @@ export type MapBox = {
   hall: WorkshopHall
   x: number; y: number; w: number; h: number; cols: number; rows: number
 }
-export type MapView = { width: number; height: number; scale: number; sx: number; sy: number; boxes: MapBox[] }
+export type MapView = { labelScale?: number; width: number; height: number; scale: number; sx: number; sy: number; boxes: MapBox[] }
 export const precision = 10000
 export const metres = (value: number) => Math.round(value * precision) / precision
 export const maxCells = 20000
@@ -40,11 +40,18 @@ export function collide(halls: WorkshopHall[], next: WorkshopHall) {
     && h.y < metres(next.y + next.height) && next.y < metres(h.y + h.height))
 }
 
-export function mapView(plan: WorkshopPlan, width: number, height: number, zoom: number, arrange: boolean): MapView {
+// Use the available CSS pixels, so OS scaling and browser zoom are not counted twice.
+export function boardScale(width: number, height: number, fullscreen: boolean) {
+  if (!fullscreen && (width < 2080 || height < 1080)) return 1
+  const fit = Math.min(width / (fullscreen ? 1480 : 1680), height / (fullscreen ? 840 : 940))
+  return Math.max(1, Math.min(2.5, Math.round(fit * 20) / 20))
+}
+
+export function mapView(plan: WorkshopPlan, width: number, height: number, zoom: number, arrange: boolean, labelScale = 1): MapView {
   const minX = Math.min(...plan.halls.map(h => h.x)), minY = Math.min(...plan.halls.map(h => h.y))
   const w = Math.max(...plan.halls.map(h => h.x + h.width)) - minX
   const h = Math.max(...plan.halls.map(h => h.y + h.height)) - minY
-  const fit = Math.min(Math.max(width - 24, 20) / w, Math.max(height - 50, 20) / h)
+  const fit = Math.min(Math.max(width - 24, 20) / w, Math.max(height - 50 * labelScale, 20) / h)
   const scale = fit * zoom * (arrange ? .88 : 1)
   const x0 = (width * zoom - w * scale) / 2, y0 = (height * zoom - h * scale) / 2 + 2
   const boxes = plan.halls.map(hall => ({
@@ -52,7 +59,7 @@ export function mapView(plan: WorkshopPlan, width: number, height: number, zoom:
     x: x0 + (hall.x - minX) * scale, y: y0 + (hall.y - minY) * scale,
     w: hall.width * scale, h: hall.height * scale,
   }))
-  return { width, height, scale, sx: scale * plan.cellWidth, sy: scale * plan.cellHeight, boxes }
+  return { width, height, scale, labelScale, sx: scale * plan.cellWidth, sy: scale * plan.cellHeight, boxes }
 }
 
 export function snappedHall(plan: WorkshopPlan, source: WorkshopHall, dx: number, dy: number, scale: number) {
@@ -173,6 +180,32 @@ export function edgeKeys(plan: WorkshopPlan, existing: ReadonlyMap<string, strin
   return keys
 }
 
+export function annotationCenter(start: GridHit, end: GridHit) {
+  return { hallId: start.id, x: (start.x + end.x + 1) / 2, y: (start.y + end.y + 1) / 2 }
+}
+
+export function annotationError(text: string) {
+  return !text.trim() || text.length > annotationMaxLength || /[\u0000-\u001f\u007f-\u009f]/.test(text)
+    ? '请填写有效的单行文字注释，最多 ' + annotationMaxLength + ' 个字符。' : ''
+}
+
+function validateAnnotations(plan: WorkshopPlan, annotations: WorkshopAnnotation[]) {
+  const bounds = new Map(plan.halls.map(h => [h.id, gridSize(plan, h)]))
+  const used = new Set<string>()
+  for (const note of annotations) {
+    const reason = annotationError(note.text)
+    if (reason) return reason
+    const box = bounds.get(note.hallId)
+    if (!box || note.x <= 0 || note.x >= box.cols || note.y <= 0 || note.y >= box.rows ||
+        !Number.isInteger(note.x * 2) || !Number.isInteger(note.y * 2))
+      return '文字注释「' + note.text + '」超出车间范围，请先移动或删除该注释。'
+    const anchor = note.hallId + ':' + note.x + ',' + note.y
+    if (used.has(anchor)) return '同一位置已有文字注释，请更换位置或编辑原注释。'
+    used.add(anchor)
+  }
+  return ''
+}
+
 export function validatePlan(plan: WorkshopPlan) {
   if (!plan.halls.length) return '请至少保留一间车间。'
   if (![plan.cellWidth, plan.cellHeight].every(validDimension) || plan.halls.some(h => !validDimension(h.width) || !validDimension(h.height)))
@@ -187,6 +220,10 @@ export function validatePlan(plan: WorkshopPlan) {
     if (conflict) return h.name + ' 与 ' + conflict.name + ' 重叠，请调整位置。'
   }
   if (totalCells(plan) > maxCells) return '网格总数不能超过 ' + maxCells + ' 格，请增大单格尺寸或缩小车间。'
+  if (plan.annotations?.length) {
+    const reason = validateAnnotations(plan, plan.annotations)
+    if (reason) return reason
+  }
   if (overlappingEdges(plan))
     return '两间车间的边线设施重叠，请先移除重复的设施。'
   return ''

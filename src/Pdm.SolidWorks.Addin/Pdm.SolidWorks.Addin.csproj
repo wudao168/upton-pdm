@@ -13,6 +13,10 @@
     <SolidWorksInstallDir Condition="'$(SolidWorksInstallDir)' == ''">C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS</SolidWorksInstallDir>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\Pdm.Domain\DrawingDeliveryEvidence.cs" Link="DrawingDeliveryEvidence.cs" />
+    <Compile Include="..\Pdm.SolidWorks.PreviewWorker\DrawingDeliveryNative.cs" Link="DrawingDeliveryNative.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>

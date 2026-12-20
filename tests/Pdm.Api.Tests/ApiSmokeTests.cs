@@ -1035,7 +1035,10 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         var response = await client.GetAsync("/api/materials/matches?field=specification&value=NO-SUCH-MODEL");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Empty((await response.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/materials/matches?field=name&value=INVALID")).StatusCode);
+        var names = await client.GetAsync("/api/materials/matches?field=name&value=NO-SUCH-NAME");
+        Assert.Equal(HttpStatusCode.OK, names.StatusCode);
+        Assert.Empty((await names.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/materials/matches?field=brand&value=INVALID")).StatusCode);
     }
 
     [Fact]
@@ -1819,7 +1822,11 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
                 ? template with { Grants = template.Grants.Where(grant => grant.Permission != AuthorizationActions.BusinessNotifications).ToArray() }
                 : template).ToArray()
         }, settings.Revision, default);
-        Assert.Empty((await client.GetFromJsonAsync<List<MyApprovalTaskResponse>>("/api/approval-tasks/mine"))!);
+        // 撤销业务通知后只保留本人当前签批节点的待办。
+        var assigned = Assert.Single((await client.GetFromJsonAsync<List<MyApprovalTaskResponse>>("/api/approval-tasks/mine"))!);
+        Assert.Equal(task.Id, assigned.Id);
+        Assert.True(assigned.CanDecide);
+        Assert.Equal("release", assigned.AssignedKind);
     }
 
     [Fact]
@@ -1996,9 +2003,23 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
             Assert.Equal(companyDesigners, (await repository.FindProjectAsync(child.Id, default))!.Designers);
         }
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("project-manager", "Engineer"));
-        var childManagerResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/manager", new { projectManager = "project-manager-2" });
-        Assert.Equal(HttpStatusCode.OK, childManagerResponse.StatusCode);
-        Assert.Equal("project-manager-2", (await childManagerResponse.Content.ReadFromJsonAsync<Project>())!.PrimaryProjectManager);
+        var managerUrl = $"/api/projects/{child.Id}/manager";
+        var assignment = new { projectManager = "project-manager-2" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(managerUrl, assignment)).StatusCode);
+        var originalSettings = await repository.GetAuthorizationSettingsAsync(default);
+        try
+        {
+            await ApiTestAuthorization.GrantRoleAsync(repository, "ProjectManager", PermissionCodes.ProjectChildManagerAssign);
+            var childManagerResponse = await client.PutAsJsonAsync(managerUrl, assignment);
+            Assert.Equal(HttpStatusCode.OK, childManagerResponse.StatusCode);
+            Assert.Equal("project-manager-2", (await childManagerResponse.Content.ReadFromJsonAsync<Project>())!.PrimaryProjectManager);
+        }
+        finally
+        {
+            var current = await repository.GetAuthorizationSettingsAsync(default);
+            await repository.SaveAuthorizationSettingsAsync(originalSettings, current.Revision, default);
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(managerUrl, new { projectManager = "project-manager" })).StatusCode);
         var childAfterManagerUpdate = Assert.Single((await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects"))!, item => item.Id == child.Id);
         Assert.Equal("project-manager-2", childAfterManagerUpdate.PrimaryProjectManager);
 
@@ -2521,7 +2542,6 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
     private sealed record RolePermissionDirectoryResponse(IReadOnlyList<PermissionDefinitionResponse> Permissions, IReadOnlyList<RolePermissionSettingsResponse> Roles);
     private sealed record PermissionDefinitionResponse(string Code, string Name, string Module, string? Description, bool Sensitive);
     private sealed record RolePermissionSettingsResponse(string Role, string Name, string Description, string BaseRole, bool IsSystem, bool IsSystemAdministrator, IReadOnlyList<string> Permissions, int UserCount);
-    private sealed record MyApprovalTaskResponse(Guid Id, Guid ProjectId, string ProjectCode, string ProjectName, Guid ReleasePackageId, string ReleasePackageNumber, ApprovalStage Stage, ReleasePackageState PackageState, DateTimeOffset CreatedAt);
     private sealed record ProjectVersionResponse(Guid Id, Guid DocumentId, string DrawingNumber, string DocumentName, string FileName, RevisionLabel Revision, DocumentVersionStatus Status, string CreatedBy, DateTimeOffset CreatedAt, string ChangeNote);
     private sealed record AuditResponse(Guid Id, DateTimeOffset OccurredAt, string Actor, string Action, string EntityType, Guid EntityId, string Detail);
 }

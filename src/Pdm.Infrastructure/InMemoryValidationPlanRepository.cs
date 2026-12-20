@@ -290,7 +290,7 @@ public sealed partial class InMemoryValidationPlanRepository : IValidationPlanRe
             var result = plans.Values.Where(plan => plan.State == ProjectValidationPlanState.PendingApproval)
                 .Select(plan => (Plan: plan, Task: plan.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault(task => task.Decision is null)))
                 .Where(item => item.Task is not null && (includeAll || (item.Task.Participants?.CanSign(actor) ?? string.Equals(item.Task.Assignee, actor, StringComparison.OrdinalIgnoreCase))))
-                .Select(item => new PendingValidationPlanApprovalTask(item.Task!.Id, item.Plan.Id, item.Plan.ProjectId, item.Plan.RevisionNumber, item.Task.Stage, item.Task.StepName, item.Task.Assignee, item.Task.CreatedAt) { Participants = item.Task.Participants })
+                .Select(item => new PendingValidationPlanApprovalTask(item.Task!.Id, item.Plan.Id, item.Plan.ProjectId, item.Plan.RevisionNumber, item.Task.Stage, item.Task.StepName, item.Task.Assignee, item.Task.CreatedAt) { SubmittedBy = item.Plan.SubmittedBy, Participants = item.Task.Participants })
                 .OrderBy(item => item.CreatedAt).ToArray();
             return Task.FromResult<IReadOnlyList<PendingValidationPlanApprovalTask>>(result);
         }

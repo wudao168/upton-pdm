@@ -132,8 +132,7 @@ internal sealed partial class DrawingDimensioner
         {
             var first = scope.First();
             var axial = inspected.Where(g=>scope.Contains(g.View)).ToArray();
-            if (axial.Length>0) PreferWallThickness(axial,findings,inspect:true);
-            var cylinders = axial.Length>=2 && axial.All(g=>g.Circles.Count==0) ? new List<double[]>() : null;
+            var cylinders = axial.Length>=2 ? new List<double[]>() : null;
             // HS12 与 CL04 共用本次模型及配置的面扫描；不在图页或重建之间缓存 COM 引用。
             var openings=axial.Any(g=>g.Circles.Count>0 || g.Lines.Count>0)
                 ? new List<(IFace2 Wall,double[] Axis)>() : null;
@@ -171,28 +170,6 @@ internal sealed partial class DrawingDimensioner
 
     // 自动补投影只需覆盖其它正投影视图尚未表达的孔口。复查时反查相同圆柱壁的另一端，
     // 避免把同心底孔或背面透出的通孔加入这张图的节圆。新视图中也可能有独立加工的同心沉孔。
-    private Anchor[] OpeningStations(ViewGeometry evidence,Anchor center,double[][] attached)
-    {
-        var view=evidence.View;
-        var primary=audit.Views.Where(v=>!Auxiliary(v) && v.GetSection()==null && v.GetDetail()==null &&
-            v.GetReferencedModelName()==view.GetReferencedModelName() && v.ReferencedConfiguration==view.ReferencedConfiguration)
-            .Select(v=>v.ModelToViewTransform?.ArrayData as double[]).ToArray();
-        var result=new List<Anchor>();
-        foreach (var rim in evidence.Circles)
-        {
-            if (SameCenter(rim,center)) continue;
-            var (face,wall)=evidence.OpeningFor(rim);
-            if (wall==null || face==null || face.GetLoopCount()<2 || ShoulderFace(face,rim.Axis)) continue;
-            if (!attached.Any(axis=>DrawingAnnotationRules.SameOpening(axis,rim.Axis)) &&
-                CircleEdges(wall).Any(other=>!DrawingAnnotationRules.SameOpening(other.Circle,rim.Axis) &&
-                    SameAxis(other.Circle,rim.Axis) && AdjacentFaces(other.Edge).Any(end=>!ReferenceEquals(end,wall) &&
-                    end.Normal is double[] normal && end.GetLoopCount()>1 &&
-                    primary.Any(matrix=>DrawingAnnotationRules.FacesOpening(normal,matrix))))) continue;
-            result.Add(rim);
-        }
-        return result.ToArray();
-    }
-
     private bool AuxiliaryHoleLocated(ViewGeometry shape,Anchor[] holes,IDisplayDimension[] dimensions)
     {
         var linear=dimensions.Where(LinearOrOrdinate).ToArray();
@@ -229,13 +206,17 @@ internal sealed partial class DrawingDimensioner
         return false;
     }
 
-    private readonly List<(IModelDoc2 Model,string Config,double[][] Exits)> throughGroups = new();
+    private readonly List<(IModelDoc2 Model,string Config,double[][] Exits,double[][] Entries)> throughGroups = new();
     private readonly List<(IView View,IModelDoc2 Model,string Config,Counterbore Hole)> verifiedRecessMouths=new();
 
     private void RecordRecessMouths(ViewGeometry view)
     {
-        if(view.View.ReferencedDocument is not IModelDoc2 model) return;
-        var specs=RecessDimensions(view).ToArray();
+        if(verifiedRecessMouths.Any(e=>ReferenceEquals(e.View,view.View)) ||
+            view.View.ReferencedDocument is not IModelDoc2 model) return;
+        var native=audit.Dimensions(view.View).Where(d=>audit.Callout(d) && Qualified(view.View,d))
+            .Select(d=>(Text:CheckedText(d),Refs:audit.Attached(audit.Annotation(d)),Native:true))
+            .Where(d=>DrawingAnnotationRules.RecessSymbol(d.Text));
+        var specs=RecessDimensions(view).Select(d=>(d.Text,d.Refs,Native:false)).Concat(native).ToArray();
         if(specs.Length==0) return;
         var holes=VerifiedCounterbores(view);
         if(holes.Length==0) return;
@@ -244,15 +225,24 @@ internal sealed partial class DrawingDimensioner
         {
             var edges=spec.Refs.OfType<IEdge>().Select(edge=>edge.GetCurve()).OfType<ICurve>()
                 .Where(curve=>curve.IsCircle()).Select(curve=>curve.CircleParams as double[]).ToArray();
-            var seeds=holes.Where(hole=>edges.Any(axis=>DrawingAnnotationRules.SameOpening(axis,hole.Mouth.Axis))).ToArray();
+            var seeds=holes.Where(hole=>spec.Refs.Contains(hole.Mouth.Entity) || spec.Refs.Contains(hole.Bore.Entity) ||
+                edges.Any(axis=>DrawingAnnotationRules.SameOpening(axis,hole.Mouth.Axis) ||
+                    DrawingAnnotationRules.SameOpening(axis,hole.Bore.Axis))).Take(2).ToArray();
             if(seeds.Length!=1 || seeds[0].PilotEnd.Length==0) continue;
             var seed=seeds[0];
-            var group=holes.Where(hole=>SameSectionSpec(seed,hole,view.Scale)).ToArray();
-            bool Matches(int count) => new[]{false,true}.Any(uniform=>DrawingAnnotationRules.SameRecessCallout(
-                spec.Text,RecessText(seed,count,false,uniform)));
-            if(group.Length>1 && Matches(group.Length))
-                foreach(var hole in group) verifiedRecessMouths.Add((view.View,model,config,hole));
-            else if(Matches(1)) verifiedRecessMouths.Add((view.View,model,config,seed));
+            var group=holes.Where(hole=>SameSectionSpec(seed,hole,view)).ToArray();
+            bool Matches(int count) => spec.Native
+                ? new DrawingAnnotationRules.NativeHole(count,seed.Bore.Diameter,seed.PilotEnd,
+                    mouth:seed.Mouth.Diameter,recessDepth:seed.Depth).Conflict(spec.Text).Length==0
+                : new[]{false,true}.Any(uniform=>DrawingAnnotationRules.SameRecessCallout(
+                    spec.Text,RecessText(seed,count,false,uniform)));
+            var represented=group.Length>1 && Matches(group.Length) ? group :
+                Matches(1) ? new[]{seed} : Array.Empty<Counterbore>();
+            foreach(var hole in represented)
+            {
+                verifiedRecessMouths.Add((view.View,model,config,hole));
+                if(SharedPilotWall(hole)==null) RecordVerifiedBore(view,hole,model.GetPathName(),config);
+            }
         }
     }
 
@@ -284,7 +274,9 @@ internal sealed partial class DrawingDimensioner
                 DrawingAnnotationRules.SameRecessWalls(e.Hole.Mouth.Axis,e.Hole.Floor,hole.Mouth.Axis,hole.Floor));
             if(holes.All(hole=>Verified(hole.Value)))
                 PluginDiagnosticLog.Record("工程图反面沉孔关联",label+" · 已核实 "+holes.Length+" 个孔的另一侧原生标注");
-            else list.Add(label+" · CL03 核对反面沉孔加工方向、数量与深度。");
+            else list.Add(label+" · CL03 核对反面沉孔加工方向、数量与深度，预期 "+
+                RecessText(seed,holes.Length,true,false)+"，关联内容 "+
+                (linked.Length==0?"未找到":string.Join("、",linked.Distinct()))+"。");
         });
     }
 
@@ -292,14 +284,122 @@ internal sealed partial class DrawingDimensioner
     {
         var holes = InteriorCircles(view,FindMainCircle(view));
         ViewGeometry projected = null;
-        var dimensions = view.OriginalDimensions.Where(d => audit.Annotation(d) is IAnnotation a && !audit.Dangling(a)).ToArray();
+        var dimensions = view.OriginalDimensions.Where(d => audit.Annotation(d) is IAnnotation a &&
+            a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && !audit.Dangling(a)).ToArray();
+        ReviewCombinedControls(view,holes.ToArray(),dimensions,label,findings);
         var notes = audit.Notes(view.View)
             .Where(n => n.GetAnnotation() is IAnnotation a && !a.IsDangling() &&
                 a.Visible != (int)swAnnotationVisibilityState_e.swAnnotationHidden)
             .Select(n => (Text: DrawingAnnotationRules.NoteText(n.GetText()), Attached: ((IAnnotation)n.GetAnnotation()).GetAttachedEntities3()
                 as object[] ?? Array.Empty<object>())).ToArray();
+        var combined=new HashSet<object>();
+        if(view.Circles.Count>1)
+        foreach(var (members,definition,end) in RelatedTapSets(view))
+        {
+            view.TapCenterRows.Add(members);
+            var size=definition.FastenerSize;
+            var native=dimensions.Where(d=>audit.Callout(d) && Qualified(view.View,d) && RefersToHole(d,members) &&
+                DrawingAnnotationRules.CoversThreadGroup(CheckedText(d),size,members.Length) &&
+                DrawingAnnotationRules.VerifiedThreadLabel(CheckedText(d),size,definition.ThreadDepth,end,definition.ThreadClass)).ToArray();
+            if(native.Length==0) continue;
+            foreach(var d in native) CheckGroupLeaders(view,members,d,label,findings);
+            if(native.Length>1) findings.Add(label+" · H72 "+size+" 同面同规格孔组出现重复标注，请核对。");
+            foreach(var member in members) audit.RecordBore(view.View,view.OpeningFor(member).Wall,true);
+            combined.UnionWith(members.Select(h=>h.Entity));
+            audit.Coverage.Set(label+" · DC03 "+size+" "+members.Length+" 孔合并规格及有效深度 "+
+                Millimetres(members[0].X)+" / "+Millimetres(members[0].Y),true);
+        }
+        // H60 按入口面与向导分组，孔心位置或另一端同径螺纹均不能代替本面的规格。
+        foreach(var group in view.Circles.Select(c=>(Rim:c,Opening:view.OpeningFor(c)))
+            .Where(p=>p.Opening.Face!=null && p.Opening.Wall!=null)
+            .GroupBy(p=>(p.Opening.Face,Owner:view.Owner(p.Opening.Wall))))
+        {
+            var owner=group.Key.Owner;
+            if(owner==null || view.WizardKind(owner)?.StartsWith("swTap",StringComparison.Ordinal)!=true ||
+                HoleDefinitions.Get(owner) is not IWizardHoleFeatureData2 spec ||
+                (swWzdHoleTypes_e)spec.Type is not (swWzdHoleTypes_e.swTapBlindCosmeticThread or
+                    swWzdHoleTypes_e.swTapThruThreadThru or swWzdHoleTypes_e.swTapThruCosmeticThread)) continue;
+            var mouths=group.Select(p=>p.Rim).ToArray();
+            if(mouths.Length>1 && CompatibleOpeningControls(view,mouths))
+                CollectMarkGroup(view,mouths,group.Key.Face,spec.FastenerSize);
+            if(mouths.All(h=>combined.Contains(h.Entity))) continue;
+            if(mouths.Length>1)
+                foreach(var d in dimensions.Where(d=>audit.Callout(d) && RefersToHole(d,mouths)))
+                    CheckGroupLeaders(view,mouths,d,label,findings);
+            var limits=group.GroupBy(p=>p.Rim.Entity).ToDictionary(p=>p.Key,p=>TapWall(view,p.First().Rim,spec));
+            var depth=spec.ThreadDepth;
+            var size=spec.FastenerSize;
+            bool Complete(string text,Anchor h)=>DrawingAnnotationRules.VerifiedThreadLabel(text,size,depth,limits[h.Entity],spec.ThreadClass);
+            bool SingleCosmetic(Anchor h)
+            {
+                if(mouths.Length!=1 || DrawingAnnotationRules.HasSpecialHoleScope(owner.Name)) return false;
+                var opening=view.OpeningFor(h);
+                var extent=limits[h.Entity];
+                foreach(var d in dimensions)
+                {
+                    if(audit.Kind(d)!=swDimensionType_e.swDiameterDimension || audit.Callout(d) ||
+                        audit.Overridden(d) || !d.ShowDimensionValue ||
+                        audit.Annotation(d) is not IAnnotation a || !audit.OnPaper(a) || !audit.ViewOnPaper(view.View) ||
+                        !DrawingAnnotationRules.ThreadGradeMatches(CheckedText(d),spec.ThreadClass) ||
+                        !DrawingAnnotationRules.CanUseThreadSection(CheckedText(d),spec.FastenerSize,spec.ThreadDepth,extent) ||
+                        audit.DisplayOwner(view.View,d) is not IFeature thread || thread.GetTypeName2()!="CosmeticThread" ||
+                        thread.GetOwnerFeature() is not IFeature wizard || wizard.Name!=owner.Name ||
+                        wizard.GetID()!=owner.GetID()) continue;
+                    if(VerifiedThreadSection(view.View,opening.Wall,h.Axis,CheckedText(d),spec.FastenerSize,
+                        spec.ThreadDepth,extent)) return true;
+                }
+                return false;
+            }
+            bool Single(string text,Anchor h)=>DrawingAnnotationRules.HoleCountMatches(text,1) && Complete(text,h);
+            bool Covered(Anchor h)=>SingleCosmetic(h) || dimensions.Any(d=>RefersToHole(d,new[]{h}) && Single(CheckedText(d),h)) ||
+                notes.Any(n=>n.Attached.Contains(h.Entity) && Single(n.Text,h));
+            var specification=mouths.All(Covered) || dimensions.Any(d=>RefersToHole(d,mouths) &&
+                DrawingAnnotationRules.CoversThreadGroup(CheckedText(d),spec.FastenerSize,mouths.Length) &&
+                mouths.All(h=>Complete(CheckedText(d),h))) || notes.Any(n=>mouths.Any(h=>n.Attached.Contains(h.Entity)) &&
+                DrawingAnnotationRules.CoversThreadGroup(n.Text,spec.FastenerSize,mouths.Length) &&
+                mouths.All(h=>Complete(n.Text,h)));
+            var threadKey=label+" · DC03 "+owner.Name+" "+mouths.Length+" 孔 "+spec.FastenerSize;
+            var cosmetic=mouths.Length==1 && SingleCosmetic(mouths[0]);
+            var sizeLinked=cosmetic || dimensions.Any(d=>RefersToHole(d,mouths) && Qualified(view.View,d) &&
+                DrawingAnnotationRules.HasThreadSize(CheckedText(d),spec.FastenerSize));
+            var referenceOnly=specification && !sizeLinked;
+            var exactGroup=dimensions.Any(d=>Qualified(view.View,d) && RefersToHole(d,mouths) &&
+                DrawingAnnotationRules.CoversThreadGroup(CheckedText(d),spec.FastenerSize,mouths.Length) &&
+                mouths.All(h=>Complete(CheckedText(d),h)));
+            foreach(var member in group)
+            {
+                var h=member.Rim;
+                if(cosmetic || exactGroup || dimensions.Any(d=>Qualified(view.View,d) &&
+                    RefersToHole(d,new[]{h}) && Single(CheckedText(d),h)))
+                    audit.RecordBore(view.View,member.Opening.Wall,true);
+                else if(sizeLinked || referenceOnly) audit.RecordBore(view.View,member.Opening.Wall,false);
+            }
+            bool noSpec=!sizeLinked && !specification && !view.HasUnverifiedCurves &&
+                !view.View.IsBroken() && !view.View.IsCropped() && !Auxiliary(view.View) &&
+                !string.IsNullOrWhiteSpace(spec.FastenerSize) && mouths.All(h=>h.Entity!=null) &&
+                !DrawingAnnotationRules.HasSpecialHoleScope(owner.Name) &&
+                !notes.Any(n=>DrawingAnnotationRules.HasThreadSize(n.Text,spec.FastenerSize)) &&
+                !dimensions.Any(d=>DrawingAnnotationRules.HasThreadSize(CheckedText(d),spec.FastenerSize)) &&
+                !OtherEvidence(view.View,null,group.SelectMany(p=>new object[]{p.Rim.Entity,p.Opening.Wall}).ToArray()) &&
+                !audit.Views.Any(v=>v.GetSection()!=null || v.GetBreakOutSectionCount()!=0 || v.GetDetail()!=null);
+            audit.Coverage.Set(threadKey+" 螺纹规格",sizeLinked?true:noSpec?false:null);
+            audit.Coverage.Set(threadKey+" 数量及有效深度",specification && sizeLinked?true:null);
+            if(!specification)
+            {
+                PluginDiagnosticLog.Record("H69 螺纹终止",label+" · "+owner.Name+" · "+(swWzdHoleTypes_e)spec.Type+
+                    " · "+(swWzdHoleThreadEndCondition_e)spec.ThreadEndCondition+" · 有效/底孔 "+depth+"/"+spec.TapDrillDepth+
+                    " · "+string.Join("/",limits.Values));
+                findings.Add(label+" · H60 未核实本面 "+owner.Name+" 的螺纹规格、数量及有效深度，请核对入口及剖视。");
+            }
+        }
+        // RV08 仅复用已识别的实体孔口。比较模型坐标，不比较视图移动后的纸面坐标。
+        if(audit!=null && holes.All(h=>h.Axis is { Length:>=7 }))
+            audit.RevisionOpenings[view.View]=holes.Select(h=>string.Join(",",
+                new[]{h.Axis[0],h.Axis[1],h.Axis[2],h.Diameter}.Select(value=>
+                    Math.Round(value/DrawingAnnotationRules.StationTolerance).ToString(System.Globalization.CultureInfo.InvariantCulture)))).ToArray();
         var table=VerifiedTableFor(view,holes,findings);
         var confirmedRows=new List<(Anchor[] Row,bool Horizontal)>();
+        ReviewTapPilots(view,dimensions,findings);
         CheckHoleRows(view,holes,dimensions,label,findings,table);
         if (!view.View.IsFlatPatternView())
         {
@@ -307,56 +407,10 @@ internal sealed partial class DrawingDimensioner
             CheckFeatureGroups(view,label,findings,notes);
         }
         var auxiliary = Auxiliary(view.View);
-        var indexed = audit.AllIndexed.Contains(view.View);
-        var patterns = notes.Where(n => n.Text.Contains("PCD") && n.Text.Contains("每圈")).ToArray();
-        if (auxiliary && patterns.Length > 0 && (!audit.VerifiedPatterns.ContainsKey(view.View) || patterns.Any(p=>p.Text.StartsWith("PCD",StringComparison.Ordinal))))
-        {
-            // 复核实际模型的圆心、各圈孔数、首孔、分度、节圆和注解所附实体。
-            var evidence = holes.Length > 0 ? view : projected = ProjectedEvidence(view);
-            var axis = FindMainCircle(evidence);
-            if (axis.HasValue)
-            {
-                var byNote=patterns.Select(n=>n.Attached.OfType<IEdge>().Select(e=>e.GetCurve()).OfType<ICurve>()
-                    .Where(c=>c.IsCircle()).Select(c=>c.CircleParams as double[]).Where(a=>a?.Length>=7).ToArray()).ToArray();
-                var stations=OpeningStations(evidence,axis.Value,byNote.SelectMany(a=>a).ToArray());
-                var rings = RingGroups(evidence,stations,axis.Value).ToArray();
-                var unmatched = rings.ToList();
-                var covered = new HashSet<object>();
-                for (var pi=0;pi<patterns.Length;pi++)
-                {
-                    var pattern=patterns[pi];
-                    var axes=byNote[pi];
-                    bool Matches((string Text,Anchor Anchor,Anchor[] Group) group)
-                    {
-                        if (pattern.Text==group.Text) return !group.Text.Contains("、");
-                        if (!pattern.Text.StartsWith("PCD",StringComparison.Ordinal) ||
-                            pattern.Text!=group.Text.Substring(group.Text.IndexOf("PCD",StringComparison.Ordinal))) return false;
-                        return BoltRows(evidence,axis.Value,group.Group).All(row=>BoltPattern(evidence,row,out var diameter,out _) &&
-                            dimensions.Any(d=>PcdDimension(d) && !d.GetOverride() && EquivalentValue(ReadValue(d),diameter) &&
-                            audit.Prefix(d).Contains("<MOD-DIAM>") && audit.Annotation(d).GetAttachedEntities3() is object[] pair &&
-                            pair.Length==2 && pair.All(e=>row.Any(r=>ReferenceEquals(e,r.Entity) ||
-                                e is IEdge edge && edge.GetCurve() is ICurve c && c.IsCircle() &&
-                                DrawingAnnotationRules.SameOpening(c.CircleParams as double[],r.Axis)))));
-                    }
-                    var index = unmatched.FindIndex(group => Matches(group) &&
-                        group.Group.Any(r => pattern.Attached.Contains(r.Entity) ||
-                            axes.Any(a => DrawingAnnotationRules.SameOpening(a,r.Axis))));
-                    if (index < 0) continue;
-                    view.Indexed.AddRange(unmatched[index].Group);
-                    foreach (var rim in unmatched[index].Group) covered.Add(rim.Entity);
-                    unmatched.RemoveAt(index);
-                }
-                indexed = rings.Length-unmatched.Count == patterns.Length && stations.All(s=>covered.Contains(s.Entity));
-                PluginDiagnosticLog.Record("工程图节圆复查",label+" · 实际孔口 "+stations.Length+" · 已覆盖 "+covered.Count+
-                    " · 孔组 "+string.Join(" / ",rings.Select(g=>g.Text.Replace("\n"," ")))+" · 注解 "+patterns.Length);
-                if (rings.Length-unmatched.Count != patterns.Length || unmatched.Any(g=>!g.Group.Any(h=>
-                    dimensions.Any(d=>(IsOrdinate(d) || FitsDimensionType(d,swDimensionType_e.swHorLinearDimension) ||
-                        FitsDimensionType(d,swDimensionType_e.swVertLinearDimension)) && HasHoleReference(d,h,evidence)))))
-                    findings.Add(label+" · CL02 请核对各圈节圆直径、首孔与实体引用。");
-            }
-            else findings.Add(label+" · CL02 无法核实节圆中心基准。");
-        }
-        if (auxiliary && !indexed && view.Circles.Count == 0 && view.Arcs.Count == 0 &&
+        // 旧版 PCD/分度文字仅作历史提示，定位统一从原生直径和首孔角度核对。
+        if(auxiliary && notes.Any(n=>n.Text.Contains("PCD") && n.Text.Contains("每圈")))
+            findings.Add(label+" · D116 辅助视图采用了旧版分度说明，请核对实际孔位、关联节圆及首孔方向。");
+        if (auxiliary && view.Circles.Count == 0 && view.Arcs.Count == 0 &&
             !dimensions.Any(d => IsOrdinate(d) || FitsDimensionType(d,swDimensionType_e.swHorLinearDimension) ||
                 FitsDimensionType(d,swDimensionType_e.swVertLinearDimension)))
         {
@@ -367,34 +421,66 @@ internal sealed partial class DrawingDimensioner
         }
         if (Auxiliary(view.View) && view.ObliqueCircles > 0 && holes.Length == 0)
             findings.Add(label + " · CL12 请核对辅助视图方向，避免以缩短的投影代替真实孔距。");
-        if (auxiliary && !indexed && holes.Length > 0)
-        {
-            var anchors = holes.Where(view.InternalCircle).ToArray();
-            if (anchors.Length > 0 && !AuxiliaryHoleLocated(view,anchors,dimensions))
-                findings.Add(label + " · CL12 辅助视图可正对孔口，请核对真形孔位及定位基准。");
-        }
         foreach (var dim in dimensions.Where(d => audit.Prefix(d).IndexOfAny(new[] {'=','＝'}) >= 0))
         {
             var expression = DrawingAnnotationRules.PitchExpression.Match(CheckedText(dim));
-            if (!expression.Success) continue;
-            var ends = holes.Where(h => HasHoleReference(dim,h,view)).ToArray();
-            if (ends.Length != 2)
+            if(!expression.Success || !Qualified(view.View,dim) || ReferenceOnly(dim,audit))
             {
-                if (MatchesMeasuredRow(view,holes,expression,ReadValue(dim))) continue;
-                projected ??= ProjectedEvidence(view);
-                if (!MatchesMeasuredRow(projected,InteriorCircles(projected,null),expression,ReadValue(dim)))
-                    findings.Add(label + " · CL13 首末实体未能逐一匹配，请核对阵列定位和节距。");
+                findings.Add(label+" · LA19 阵列文字、数值或关联不完整，不能抵扣定位。");
                 continue;
             }
-            var horizontal = Math.Abs(ends[0].X-ends[1].X) > Math.Abs(ends[0].Y-ends[1].Y);
-            var min = ends.Min(h => Coordinate(h,horizontal));
-            var max = ends.Max(h => Coordinate(h,horizontal));
-            var row = holes.Where(h => Close(Coordinate(h,!horizontal), Coordinate(ends[0],!horizontal)) &&
-                Coordinate(h,horizontal) >= min && Coordinate(h,horizontal) <= max).OrderBy(h => Coordinate(h,horizontal)).ToArray();
-            if (!ConfirmRow(view,row,horizontal,out var pitch) ||
-                !DrawingAnnotationRules.MatchesExistingRow(expression,row.Length,pitch,ReadValue(dim)))
-                findings.Add(label + " · CL13 逐孔核对未通过，请复核缺位、间隔数和实测节距。");
-            else if(!audit.Overridden(dim)) confirmedRows.Add((row,horizontal));
+            var refs=audit.Attached(audit.Annotation(dim));
+            var ends=holes.Where(p=>refs.Contains(p.Entity)).ToArray();
+            var span=audit.Value(dim);
+            bool MatchRow(int count,double pitch)=>audit.Historical
+                ? DrawingAnnotationRules.MatchesExistingRow(expression,count,pitch,span)
+                : DrawingAnnotationRules.MatchesPitch(expression,count,pitch,span);
+            bool ValidAxis(bool h)=>audit.Kind(dim)==swDimensionType_e.swLinearDimension ||
+                audit.Kind(dim)==(h?swDimensionType_e.swHorLinearDimension:swDimensionType_e.swVertLinearDimension);
+            bool verified=false;
+            if(refs.Length==2 && ends.Length==2)
+            {
+                var dx=ends[0].X-ends[1].X;
+                var dy=ends[0].Y-ends[1].Y;
+                var h=Math.Abs(dx)>Math.Abs(dy);
+                var tol=DrawingAnnotationRules.StationTolerance*view.Scale;
+                var lo=ends.Min(p=>Coordinate(p,h));
+                var hi=ends.Max(p=>Coordinate(p,h));
+                var row=holes.Where(p=>Math.Abs(Coordinate(p,!h)-Coordinate(ends[0],!h))<=tol &&
+                    Coordinate(p,h)>=lo-tol && Coordinate(p,h)<=hi+tol).OrderBy(p=>Coordinate(p,h)).ToArray();
+                if(ValidAxis(h) && row.Length>=2 && refs.Contains(row[0].Entity) && refs.Contains(row[row.Length-1].Entity) &&
+                    ConfirmRow(view,row,h,out var step) && MatchRow(row.Length,step))
+                {
+                    confirmedRows.Add((row,h));
+                    verified=true;
+                }
+                else if(Math.Abs(dx)>tol && Math.Abs(dy)>tol && audit.Kind(dim)==swDimensionType_e.swLinearDimension)
+                {
+                    var inclined=holes.OrderBy(p=>p.X).ToArray();
+                    if(refs.Contains(inclined.First().Entity) && refs.Contains(inclined.Last().Entity) &&
+                        SlopingRow(view,inclined,out var distance) && MatchRow(inclined.Length,distance) &&
+                        RowAngleShown(view,dimensions,inclined.First(),inclined.Last(),Math.Atan2(Math.Abs(dy),Math.Abs(dx))))
+                    {
+                        confirmedRows.Add((inclined,true));
+                        verified=true;
+                    }
+                }
+            }
+            else if(refs.Length==2)
+            {
+                foreach(var item in SlotRows(view))
+                {
+                    var h=Math.Abs(item.Uy)>Math.Abs(item.Ux);
+                    if(!ValidAxis(h) || !DrawingAnnotationRules.TrueShape(h?item.Uy:item.Ux) ||
+                        !refs.Contains(item.Row.First().Entity) || !refs.Contains(item.Row.Last().Entity) ||
+                        !MatchRow(item.Row.Length,item.Pitch)) continue;
+                    confirmedRows.Add((item.Row.OrderBy(p=>Coordinate(p,h)).ToArray(),h));
+                    verified=true;
+                    break;
+                }
+            }
+            audit.Coverage.Set(label+" · LA19 "+audit.SelectionName(dim)+" 首末实体、间隔数与节距",verified?true:null);
+            if(!verified) findings.Add(label+" · LA19 未能按首末实体逐站核实阵列方向、间隔数和真实跨度，请核对逐项定位。");
         }
         foreach (var note in notes)
         foreach (Match expression in DrawingAnnotationRules.PitchExpression.Matches(note.Text))
@@ -406,6 +492,7 @@ internal sealed partial class DrawingDimensioner
             if (!MatchesMeasuredRow(projected,InteriorCircles(projected,null),expression,mm/1000))
                 findings.Add(label + " · CL13 请核对参考跨度与当前阵列的实体、间隔数和节距。");
         }
+        RecordRecessMouths(view);
         if (holes.Length == 0)
         {
             CheckPositionCoverage(view,holes,dimensions,label,findings,table,confirmedRows);
@@ -414,7 +501,7 @@ internal sealed partial class DrawingDimensioner
         var sizes = dimensions.Where(d => audit.Callout(d) ||
             audit.Kind(d) == swDimensionType_e.swDiameterDimension && !PcdDimension(d)).ToArray();
         var groups = HoleGroups(view,holes).ToArray();
-        RecordRecessMouths(view);
+        CollectPlainRows(view,groups);
         foreach (var group in groups)
         {
             var rims = group.Select(p => p.Rim).ToArray();
@@ -430,20 +517,96 @@ internal sealed partial class DrawingDimensioner
                 findings.Add(label + " · HS14 侧壁范围未核实，请检查孔轴所穿壁数及开口面和终止面。");
             else
             {
-                bool Matches(string text) => DrawingAnnotationRules.MatchesScopedEnd(text,profile.End,profile.Depth,profile.Extent);
-                var confirmed=linked.Any(Matches);
-                if (profile.End==DrawingAnnotationRules.HoleEnd.Through && profile.Extent==DrawingAnnotationRules.WallExtent.Through &&
-                    !profile.Diagonal && string.IsNullOrEmpty(profile.Scope) && view.View.ReferencedDocument is IModelDoc2 source)
+                bool Valid(string text,int count) => DrawingAnnotationRules.PlainHoleEvidence(text,count,
+                    profile.Rim.Diameter,profile.End,profile.Depth,profile.Extent);
+                var confirmed=linked.Any(t=>Valid(t,group.Length));
+                // 分孔标注必须对每一处孔口分别给出完整规格，不能用第一处的单孔标注覆盖整组。
+                if(!confirmed && group.Length>1 && linked.Any(t=>Valid(t,1)))
+                    confirmed=rims.All(r=>notes.Any(n=>n.Attached.Contains(r.Entity) && Valid(n.Text,1)) ||
+                        sizes.Any(d=>Valid(CheckedText(d),1) && RefersToHole(d,new[]{r})));
+                var verified=sizes.Where(d=>RefersToHole(d,rims) && Qualified(view.View,d)).ToArray();
+                foreach(var d in verified) CheckGroupLeaders(view,rims,d,label,findings);
+                var nativeProof=verified.Any(d=>Valid(CheckedText(d),group.Length)) ||
+                    rims.All(r=>verified.Any(d=>Valid(CheckedText(d),1) && RefersToHole(d,new[]{r})));
+                var fit=verified.Where(d=>DrawingAnnotationRules.FitEvidence(CheckedText(d))).ToArray();
+                if(DrawingAnnotationRules.FitRequired(profile.Scope) || fit.Length>0)
+                {
+                    bool Integrated(IDisplayDimension d,int count)=>audit.Callout(d) && Valid(CheckedText(d),count) &&
+                        DrawingAnnotationRules.PreservesFit(profile.Scope,CheckedText(d));
+                    bool SplitFit()
+                    {
+                        if(profile.End is not (DrawingAnnotationRules.HoleEnd.Flat or DrawingAnnotationRules.HoleEnd.DrillPoint))
+                            return false;
+                        foreach(var d in fit)
+                        {
+                            var text=CheckedText(d);
+                            if(audit.Callout(d) || !DrawingAnnotationRules.HoleCountMatches(text,group.Length) ||
+                                !DrawingAnnotationRules.PreservesFit(profile.Scope,text) ||
+                                !EquivalentValue(audit.Value(d),profile.Rim.Diameter) ||
+                                !DrawingAnnotationRules.MayAppendEnd(text,"",profile.Termination)) continue;
+                            var member=group.FirstOrDefault(p=>RefersToHole(d,new[]{p.Rim}));
+                            if(member!=null && audit.Views.Where(v=>v.GetSection()!=null || v.GetBreakOutSectionCount()!=0)
+                                .Any(v=>SplitFitDepth(view,member,ReadGeometry(v,true,partCoordinates:true),false))) return true;
+                        }
+                        return false;
+                    }
+                    if(!nativeProof && SplitFit()) nativeProof=confirmed=true;
+                    else if(!fit.Any(d=>Integrated(d,group.Length)) &&
+                        !rims.All(h=>fit.Any(d=>Integrated(d,1) && RefersToHole(d,new[]{h}))))
+                    {
+                        findings.Add(label+" · H78 请核对配合孔的原生配合、偏差和终止，分开表达时须分别保留设计关联。");
+                        if(fit.Length==0 || !fit.Any(d=>DrawingAnnotationRules.PreservesFit(profile.Scope,CheckedText(d))))
+                            nativeProof=false;
+                    }
+                }
+                if(group.Length>1 && confirmed && !linked.Any(t=>Valid(t,group.Length)) &&
+                    !group.Any(p=>p.Independent))
+                    findings.Add(label+" · H72 同面同规格孔已分开标注，请核对能否合并为 "+group.Length+" 孔。");
+                var ordinary=SharedThroughCandidate(group);
+                if (ordinary && view.View.ReferencedDocument is IModelDoc2 source)
                 {
                     var config=view.View.ReferencedConfiguration;
-                    if (!auxiliary && confirmed && (group.Length==1 ||
-                        linked.Any(t=>Matches(t) && Regex.IsMatch(t,@"^\s*"+group.Length+@"\s*[-×xX*]"))))
-                        throughGroups.Add((source,config,group.Select(p=>p.OppositeRim??p.ExitCircle).ToArray()));
-                    else if (auxiliary && linked.Length==0)
-                        confirmed=throughGroups.Any(g=>ReferenceEquals(g.Model,source) && g.Config==config &&
-                            DrawingAnnotationRules.SameThroughOpenings(g.Exits,rims.Select(r=>r.Axis).ToArray()));
+                    var openings=rims.Select(r=>r.Axis).ToArray();
+                    var matched=CoveredThrough(source,config,group);
+                    if(PendingRings.Count>0 && rims.Length>=3)
+                        PluginDiagnosticLog.Record("H30 候选",label+" · "+rims.Length+" · 同组 "+matched+" · 完整 "+confirmed+" · 节圆 "+measuredRings.Count);
+                    if(matched && confirmed)
+                        findings.Add(label+" · H25 同一组通孔在另一视图已有完整规格，请核对独立公差后再决定是否合并。");
+                    if(!auxiliary && nativeProof) RememberThrough(source,config,group);
+                    else if(linked.Length==0 && matched)
+                    {
+                        confirmed=true;
+                        nativeProof=true;
+                        if(PendingRings.Count>0 &&
+                            measuredRings.Any(g=>ReferenceEquals(g.Model,source) && g.Configuration==config &&
+                                DrawingAnnotationRules.SameRingExits(g.Exits,openings)))
+                        {
+                            var name=view.View.GetName2();
+                            var path=source.GetPathName();
+                            var count=PendingRings.RemoveAll(p=>p.View==name && p.Config==config &&
+                                string.Equals(path,p.Source,StringComparison.OrdinalIgnoreCase) &&
+                                DrawingAnnotationRules.SameRingExits(p.Rims,openings));
+                            if(count>0) PluginDiagnosticLog.Record("H30 复核",name+" · 同源配置、孔壁出口、数量及节圆已逐孔核实。");
+                        }
+                    }
                 }
-                if (!confirmed) findings.Add(label + " · CL04 请核对 ⌀" + Millimetres(profile.Rim.Diameter) + " " +
+                var groupId=label+" · DC03 孔组 "+(Array.IndexOf(groups,group)+1)+" · "+group.Length+
+                    " 孔 Ø"+Millimetres(profile.Rim.Diameter)+" "+profile.Termination;
+                var missingDepth=profile.End is DrawingAnnotationRules.HoleEnd.Flat or DrawingAnnotationRules.HoleEnd.DrillPoint &&
+                    profile.Depth>0 && !confirmed && !group.All(p=>view.InCheckedTable(p.Rim)) &&
+                    !OtherEvidence(view.View,null,group.SelectMany(p=>new object[]{p.Rim.Entity,p.Wall,p.Exit}).ToArray()) &&
+                    verified.Length>0 && verified.All(d=>!DrawingAnnotationRules.MatchesEnd(CheckedText(d),profile.End,profile.Depth));
+                foreach(var member in group)
+                {
+                    if(nativeProof || view.InCheckedTable(member.Rim))
+                        audit.RecordBore(view.View,member.Wall,true);
+                    else if(confirmed || verified.Length>0 || linked.Length>0)
+                        audit.RecordBore(view.View,member.Wall,false);
+                }
+                audit.Coverage.Set(groupId,nativeProof?true:missingDepth?false:null);
+                if(!confirmed && linked.Length!=0)
+                    findings.Add(label+" · H24 请核对同一加工面的 "+group.Length+" 个孔，孔数、孔径和通盲说明必须对应实际孔口。");
+                if (!confirmed) findings.Add(label + (profile.End is DrawingAnnotationRules.HoleEnd.Flat or DrawingAnnotationRules.HoleEnd.DrillPoint ? " · H52/CL04 请核对盲孔有效深度及 ⌀" : " · CL04 请核对 ⌀") + Millimetres(profile.Rim.Diameter) + " " +
                     profile.Termination + " 的孔口引用与通盲标注。");
             }
             if (profile.Diagonal ? !linked.Any(DrawingAnnotationRules.StatesDiagonalPair) :
@@ -453,9 +616,17 @@ internal sealed partial class DrawingDimensioner
         }
         foreach (var rims in CounterborePatterns(view))
         {
-            var linked = notes.Where(n => rims.Any(r => n.Attached.Contains(r.Entity))).Select(n => n.Text)
-                .Concat(sizes.Where(d => RefersToHole(d,rims)).Select(DisplayText)).ToArray();
+            var anchors=rims.Concat(view.ShoulderRims.Where(s=>rims.Any(r=>ReferenceEquals(s.Pilot.Entity,r.Entity)))
+                .Select(s=>s.Rim)).ToArray();
+            var linked = notes.Where(n => anchors.Any(r => n.Attached.Contains(r.Entity))).Select(n => n.Text)
+                .Concat(sizes.Where(d => RefersToHole(d,anchors)).Select(DisplayText)).ToArray();
             CheckIndex(view,rims,linked,dimensions,label,findings);
+        }
+        if(auxiliary)
+        {
+            var anchors=holes.Where(h=>view.InternalCircle(h) && !view.Indexed.Any(r=>SameCenter(h,r))).ToArray();
+            if(anchors.Length>0 && !AuxiliaryHoleLocated(view,anchors,dimensions))
+                findings.Add(label+" · CL12 辅助视图可正对孔口，请核对真形孔位及定位基准。");
         }
         CheckPositionCoverage(view,holes,dimensions,label,findings,table,confirmedRows);
     }
@@ -476,13 +647,45 @@ internal sealed partial class DrawingDimensioner
                 findings.Add(label+" · HS17 孔位未形成完整等分圆周，不能分组标均布，请按实际孔心定位。");
             return;
         }
-        var hasPitch=dimensions.Any(d=>!d.GetOverride() && (d.GetText(TextSuffix)??"").Trim()==DrawingAnnotationRules.PitchCircleSuffix &&
-            DrawingAnnotationRules.DiameterPrefix(audit.Prefix(d)) && EquivalentValue(ReadValue(d),diameter) &&
-            audit.Annotation(d)?.GetAttachedEntityCount3()==2 && RefersToHole(d,rims));
-        var phase=linked.Any(t=>DrawingAnnotationRules.ConfirmedPhase(t,rims.Length,start,diameter));
-        var noted=linked.Any(t=>t.Contains("PCD") && DrawingAnnotationRules.MatchesIndex(t,rims.Length,start,diameter));
-        if (DrawingAnnotationRules.RingLocation(true,hasPitch || noted,phase,FindMainCircle(view).HasValue))
+        // 不对整张视图逐个 GetDimension2。SW 2022 复开后可能仍有不可用的模型尺寸代理。
+        PluginDiagnosticLog.Record("工程图节圆检查",label+" · 开始 · 孔数 "+rims.Length);
+        bool distance=false;
+        var hasPitch=dimensions.Any(d=>{
+            var kind=audit.Kind(d);
+            var diameterKind=kind==swDimensionType_e.swDiameterDimension;
+            var linear=kind==swDimensionType_e.swLinearDimension;
+            if((!diameterKind && !linear) ||
+                diameterKind && d.DisplayAsLinear || audit.Annotation(d) is not IAnnotation a || audit.Dangling(a)) return false;
+            if(audit.Callout(d) || audit.Overridden(d)) return false;
+            var count=a.GetAttachedEntityCount3();
+            if(!DrawingAnnotationRules.RingCandidate(diameterKind,linear,audit.Callout(d),audit.Overridden(d),
+                d.ShowDimensionValue,count)) return false;
+            if(diameterKind)
+            {
+                if(!string.IsNullOrWhiteSpace(audit.Suffix(d))) return false;
+                // 连接圆可能只返回引用类型。先由组内全部孔心和箭尖验证，构造圆则核对真实半径及共面投影。
+                return VerifiedRingDimension(d,view,rims,diameter,null) ||
+                    audit.Attached(a) is {Length:1} refs && PitchReference(refs[0],rims,diameter);
+            }
+            if(!DrawingAnnotationRules.DiameterPrefix(audit.Prefix(d)) && RefersToHole(d,rims) &&
+                DrawingAnnotationRules.ReliablePitch(true,audit.ProjectionSpan(d),diameter,false)) distance=true;
+            return false;
+        });
+        if(!hasPitch && distance) findings.Add(label+" · D116 仅核实相对孔心实际间距，请复核节圆。");
+        var descriptions=DrawingAnnotationRules.DistributionCount(linked);
+        if(descriptions>1)
+            findings.Add(label+" · D115 同组圆周均布说明重复，请仅保留孔标注处的说明。");
+        var phase=Math.Abs(start*Math.PI/180)*diameter/2<=DrawingAnnotationRules.StationTolerance ||
+            dimensions.Any(d=>audit.Kind(d)==swDimensionType_e.swAngularDimension &&
+                !audit.Overridden(d) && d.ShowDimensionValue &&
+                audit.Annotation(d) is IAnnotation note && !audit.Dangling(note) &&
+                VerifiedRingDimension(d,view,rims,diameter,start*Math.PI/180));
+        PluginDiagnosticLog.Record("工程图节圆检查",label+" · 完成 · 节圆 "+hasPitch+" · 方向 "+phase);
+        if(linked.Any(t=>t.Contains("分度") || t.Contains("首孔自")))
+            findings.Add(label+" · D117 请使用原生首孔角度尺寸，去掉重复的分度说明。");
+        if (DrawingAnnotationRules.RingLocation(true,hasPitch,phase,FindMainCircle(view).HasValue))
         {
+            if(descriptions==0) findings.Add(label+" · D115 孔组已定位，请核对孔标注中的圆周均布说明。");
             view.Indexed.AddRange(rims);
             var ends=rims.Select(r=>Profile(view,r)).ToArray();
             if (ends.All(p=>p?.End==DrawingAnnotationRules.HoleEnd.Through && !p.Reverse.HasValue) &&
@@ -501,12 +704,8 @@ internal sealed partial class DrawingDimensioner
                 return;
             }
         }
-        if (!linked.Any(text => text.Contains("均布")) ||
-            linked.Any(text => text.Contains("均布") && !DrawingAnnotationRules.MatchesIndex(text,rims.Length,start,diameter)))
-            findings.Add(label + " · CL01 请复核 " + rims.Length + " 孔均布、分度及首孔定位。");
-        if (!dimensions.Any(d => PcdDimension(d) && EquivalentValue(ReadValue(d),diameter)) &&
-            !linked.Any(text => Regex.IsMatch(text, @"PCD|节圆", RegexOptions.IgnoreCase) &&
-                DrawingAnnotationRules.MatchesIndex(text,rims.Length,start,diameter)))
-            findings.Add(label + " · CL02 请核对 ⌀" + Millimetres(diameter) + " PCD 及其独立公差，勿与孔径、外径混用。");
+        if(descriptions==0) findings.Add(label+" · D115 请核对 "+rims.Length+" 孔的圆周均布说明。");
+        if(!phase) findings.Add(label+" · D117 未核实首孔方向，请核对原生角度尺寸及孔位。");
+        if(!hasPitch) findings.Add(label+" · D116 未核实关联节圆 Ø"+Millimetres(diameter)+"，请核对各孔实际定位。");
     }
 }

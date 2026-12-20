@@ -96,10 +96,6 @@ public sealed partial class MySqlPdmRepository
         return await GetRolePermissionDirectoryAsync(cancellationToken);
     }
 
-    private static async Task<IReadOnlySet<string>> ReadPermissionsAsync(System.Data.Common.DbConnection connection, string roleCode, CancellationToken cancellationToken) =>
-        FunctionPermissionCatalog.Effective((await connection.QueryAsync<string>(new CommandDefinition("SELECT permission_code FROM role_permission WHERE role_code=@RoleCode", new { RoleCode = roleCode }, cancellationToken: cancellationToken)))
-        .Where(RolePermissionCatalog.IsKnown));
-
     private static async Task<RoleDefinitionData?> FindRoleDefinitionAsync(System.Data.Common.DbConnection connection, string roleCode, CancellationToken cancellationToken)
     {
         var row = await connection.QuerySingleOrDefaultAsync<RoleDefinitionDataRow>(new CommandDefinition(

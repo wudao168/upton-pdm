@@ -26,7 +26,7 @@ const panelFormId = usePanelFormId()
 import PanelActions from './PanelActions.vue'
 import { releaseFailureMessage, releasePublishingMessage } from '../releaseFailureMessage'
 import { computed, ref, useId, watch } from 'vue'
-import { addReleaseItemComment, downloadGeneratedFile, getBomInstances, getProjectExportMetadata, listApprovalTransferCandidates, listReleaseItemComments, readProjectPlan } from '../api'
+import { addReleaseItemComment, downloadGeneratedFile, getBomInstances, getFormalReleaseIssues, getProjectExportMetadata, listApprovalTransferCandidates, listReleaseItemComments, readProjectPlan } from '../api'
 import { createProductionBomWorkbook } from '../productionBomWorkbook'
 import { canRetryReleasePreview, requiresReleasePreview, releasePreviewNeedsAttention, releasePreviewStateLabel } from '../releasePreviewState'
 import type { ApprovalTransferCandidate, BomItem, CreateReleasePackageInput, DrawingDeliveryOverride, DrawingPriority, DrawingReviewCandidate, DrawingReviewPackage, FormalSupplementPolicies, ProjectPlan, ReleaseItemComment, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
@@ -44,7 +44,6 @@ const props = withDefaults(defineProps<{
   standardItems?: BomItem[]
   releaseItems?: BomItem[]
   initialBomItemIds?: string[]
-  hasSourceDataIssues?: boolean
   username: string
   pending: boolean
   progress: number
@@ -192,7 +191,12 @@ const wholeSetMultiplier = computed(() => isLongLeadScope(scope.value) ? 1
   : editingDraft.value || !props.releasePackage ? props.bomMultiplier ?? props.releasePackage?.wholeSetMultiplier ?? 1 : props.releasePackage.wholeSetMultiplier ?? 1)
 const effectiveRootDocumentId = computed(() => editingDraft.value ? props.releasePackage?.rootDocumentId ?? '' : '')
 const selectedLongLeadKeys = ref<string[]>([])
-const selectedFormalKeys = ref<string[]>([])
+const formalSelectionOverrides = ref<Record<string, boolean>>({})
+const showUnavailableFormalRows = ref(false)
+const formalIssues = ref<Record<string, string[]>>()
+const formalIssuesLoading = ref(false)
+const formalIssuesError = ref('')
+const formalIssuesRetry = ref(0)
 const selectedSupplementKeys = ref<string[]>([])
 const relatedOplIssueIds = ref<string[]>([])
 const longLeadRequestedQuantities = ref<Record<string, number>>({})
@@ -248,7 +252,8 @@ const canPrepare = computed(() => !props.releasePackage || ['草稿', '已退回
   || props.releasePackage.state === '发布失败' && !props.releasePackage.canResumePreviewRetry)
 const isSupplement = computed(() => isSupplementScope(scope.value))
 const releaseColumnWidths = computed(() => {
-  const weights = [1, 1, 2, 2, 2, 1, 1, 1, 1, 1, ...(isSupplement.value ? [2] : []), ...(deliveryScope.value ? [1, 2] : [])]
+  const statusWeight = showUnavailableFormalRows.value ? 2.75 : 1
+  const weights = [1, 1, 2, 2, 2, 1, 1, 1, 1, statusWeight, ...(isSupplement.value ? [2] : []), ...(deliveryScope.value ? [1, 2] : [])]
   const total = weights.reduce((sum, weight) => sum + weight, 0)
   return weights.map(weight => `width: ${weight / total * 100}% !important`)
 })
@@ -309,6 +314,7 @@ const availableReleaseItems = computed(() => (props.releaseItems.length ? props.
     && (!effectiveRootDocumentId.value || row.sourceInstancePath?.startsWith(`roots/${effectiveRootDocumentId.value.replaceAll('-', '').toLowerCase()}/`))
     && (!row.kind || row.kind === (scope.value.startsWith('Electrical') ? 'Electrical' : isNonStandardScope(scope.value) ? 'NonStandard' : 'Standard'))))
 const releasePageSize = 50
+const releaseTableMinWidth = 920
 const longLeadPage = ref(1)
 const formalPage = ref(1)
 const supplementPage = ref(1)
@@ -479,13 +485,31 @@ watch([scope, needsReleaseInstances, () => props.projectId, () => props.token, (
     if (request === releaseInstanceRequest) releaseInstancesLoading.value = false
   }
 }, {immediate:true})
-const selectedFormalBomItemIds = computed(() => [...new Set(formalReleaseRows.value
-  .filter(row => selectedFormalKeys.value.includes(row.key))
-  .flatMap(row => row.sourceItems.flatMap(releaseInstanceIds)))])
-const formalPageCount = computed(() => Math.max(1, Math.ceil(formalReleaseRows.value.length / releasePageSize)))
+const formalRowIssues = computed(() => {
+  const issues = new Map<string, string[]>()
+  if (!isFormalRelease.value || !formalReleaseCheckReady.value) return issues
+  const checks = formalIssues.value
+  for (const row of formalReleaseRows.value) {
+    const ids = row.sourceItems.flatMap(releaseInstanceIds)
+    const reasons = !ids.length ? ['缺少可发布的BOM实例'] : row.sourceItems.flatMap(item => {
+      if (!props.projectId || !props.token) return item.complete ? [] : ['物料资料不完整']
+      return releaseInstanceIds(item).flatMap(id => checks?.[id] ?? ['物料尚未完成发布校验，请刷新后重试'])
+    })
+    if (scope.value === 'NonStandardWithDrawing' && !releaseRowDrawingReviewReady(row)) reasons.push('缺少关联图纸')
+    if (reasons.length) issues.set(row.key, [...new Set(reasons)])
+  }
+  return issues
+})
+const formalReleaseCheckReady = computed(() => !props.projectId || !props.token || Boolean(formalIssues.value))
+const eligibleFormalRows = computed(() => isFormalRelease.value && formalReleaseCheckReady.value
+  ? formalReleaseRows.value.filter(row => !formalRowIssues.value.has(row.key)) : [])
+const visibleFormalRows = computed(() => showUnavailableFormalRows.value && formalReleaseCheckReady.value
+  ? formalReleaseRows.value : eligibleFormalRows.value)
+const unavailableFormalCount = computed(() => formalReleaseCheckReady.value ? formalRowIssues.value.size : 0)
+const formalPageCount = computed(() => Math.max(1, Math.ceil(visibleFormalRows.value.length / releasePageSize)))
 const pagedFormalReleaseRows = computed(() => {
   const start = (formalPage.value - 1) * releasePageSize
-  return formalReleaseRows.value.slice(start, start + releasePageSize)
+  return visibleFormalRows.value.slice(start, start + releasePageSize)
 })
 const retainedSupplementItems = computed(() => (props.releaseItems.length ? props.releaseItems : props.standardItems)
   .filter(item => !item.manuallyExcluded && !item.pendingRemoval && (item.releaseConfirmation || item.releaseExcluded)))
@@ -544,9 +568,41 @@ const selectedScopedBomItemIds = computed<string[] | undefined>(() => isLongLead
   : isFormalRelease.value ? selectedFormalBomItemIds.value : selectedSupplementBomItemIds.value)
 const initialBomItemIds = computed(() => props.releasePackage || !props.initialBomItemIds
   ? undefined : new Set(props.initialBomItemIds))
+const formalDraftIds = computed(() => props.releasePackage && editingDraft.value ? new Set(props.releasePackage.selectedBomItemIds) : undefined)
+const selectedFormalRows = computed(() => eligibleFormalRows.value.filter(row => {
+  const override = formalSelectionOverrides.value[row.key]
+  if (override !== undefined) return override
+  const ids = row.sourceItems.flatMap(releaseInstanceIds)
+  if (formalDraftIds.value) return isFormalRowFullyPublished(row) || ids.every(id => formalDraftIds.value!.has(id))
+  return !initialBomItemIds.value || ids.some(id => initialBomItemIds.value!.has(id))
+}))
+const selectedFormalKeys = computed(() => selectedFormalRows.value.map(row => row.key))
+const selectedFormalBomItemIds = computed(() => [...new Set(selectedFormalRows.value.flatMap(row => row.sourceItems.flatMap(releaseInstanceIds)))])
+const formalIssueDraftId = computed(() => editingDraft.value ? props.releasePackage?.id : undefined)
+const formalItemFingerprint = computed(() => availableReleaseItems.value.map(item => [releaseInstanceIds(item),
+  item.summaryFingerprint, item.revision, item.drawingNumber, item.specification, item.brand, item.quantity, item.complete].join(':')).join('\n'))
+watch([scope, canShowReleaseForm, () => props.projectId, () => props.token, formalIssueDraftId, formalItemFingerprint, formalIssuesRetry],
+  async ([selectedScope, canShow, projectId, token, draftId], _previous, onCleanup) => {
+    formalIssues.value = undefined
+    formalIssuesLoading.value = false
+    formalIssuesError.value = ''
+    if (!isFormalRelease.value || !canShow || !projectId || !token) return
+    let current = true
+    onCleanup(() => { current = false })
+    formalIssuesLoading.value = true
+    try {
+      const kind = selectedScope === 'StandardFormal' ? 'Standard' : selectedScope === 'ElectricalFormal' ? 'Electrical' : 'NonStandard'
+      const result = await getFormalReleaseIssues(projectId, kind, token, draftId)
+      if (current) formalIssues.value = result
+    } catch {
+      if (current) formalIssuesError.value = '未能完成发布条件校验，请重试。'
+    } finally {
+      if (current) formalIssuesLoading.value = false
+    }
+  }, { immediate: true })
 const releaseDetailRowCount = computed(() => {
   if (isLongLeadRelease.value) return longLeadReleaseRows.value.length
-  if (isFormalRelease.value) return formalReleaseRows.value.length
+  if (isFormalRelease.value) return visibleFormalRows.value.length
   return supplementRows.value.length
 })
 const releaseDetailPage = computed(() => {
@@ -561,7 +617,7 @@ const releaseDetailPageCount = computed(() => {
 })
 const releaseDetailLegend = computed(() => {
   if (isLongLeadRelease.value) return `选择长交期${scope.value === 'NonStandardLongLead' ? '非标件' : scope.value === 'ElectricalLongLead' ? '电气件' : '标准件'}（已选 ${selectedLongLeadKeys.value.length} 项）`
-  if (isFormalRelease.value) return `正式发布内容（已选 ${selectedFormalKeys.value.length} / 共 ${formalReleaseRows.value.length} 项${initialBomItemIds.value ? '' : ' · 默认全选'} · 整套倍率 ×${wholeSetMultiplier.value}${fullyPublishedFormalRowCount.value ? ` · ${fullyPublishedFormalRowCount.value} 项已发布不再重复下发` : ''}）`
+  if (isFormalRelease.value) return `正式发布内容（已选 ${selectedFormalKeys.value.length} / 可发布 ${eligibleFormalRows.value.length} 项 · 整套倍率 ×${wholeSetMultiplier.value}${fullyPublishedFormalRowCount.value ? ` · ${fullyPublishedFormalRowCount.value} 项已发布不再重复下发` : ''}）`
   const deferrableCount = supplementRows.value.filter(row => row.change !== '删除' && supplementRowSelectable(row)).length
   return deferrableCount
     ? `增补/变更内容（共 ${supplementRows.value.length} 项变更 · 新增/修改项已选 ${selectedSupplementKeys.value.filter(key => !key.startsWith('删除|')).length} / ${deferrableCount} 项 · 未勾选的新增/修改项顺延到下一次变更 · 删除项须逐项确认 · 整套倍率 ×${wholeSetMultiplier.value}）`
@@ -569,7 +625,7 @@ const releaseDetailLegend = computed(() => {
 })
 const releaseDetailEmptyText = computed(() => {
   if (isLongLeadRelease.value) return `当前没有剩余可发布数量的${scope.value === 'NonStandardLongLead' ? '非标件' : scope.value === 'ElectricalLongLead' ? '电气件' : '标准件'}。`
-  if (isFormalRelease.value) return '当前没有可发布的物料。'
+  if (isFormalRelease.value) return formalIssuesLoading.value ? '正在校验正式发布条件…' : (formalIssuesError.value || '当前没有可发布的物料。')
   return '与上一正式发布版相比，当前没有增补或变更内容。'
 })
 const hasInvalidLongLeadQuantity = computed(() => selectedLongLeadKeys.value.some(key => {
@@ -590,7 +646,7 @@ const hasBlockedNonStandardDrawingReview = computed(() => {
   if (scope.value === 'NonStandardSupplement') {
     return supplementRows.value.some(row => row.change !== '删除' && !isDeferredSupplementRow(row) && !itemDrawingReviewReady(row.item))
   }
-  return formalReleaseRows.value.some(row => selectedFormalKeys.value.includes(row.key) && !releaseRowDrawingReviewReady(row))
+  return false
 })
 const drawingReviewBlockMessage = computed(() => {
   if (!isNonStandardScope(scope.value)) return ''
@@ -816,7 +872,7 @@ watch([scope, defaultDrawingRequiredOn], ([nextScope, nextDefault], [previousSco
     if (isNewScope) bomItemDeliveryOverrides.value = {}
   }
 }, { immediate: true })
-watch([() => availableReleaseItems.value.length, () => supplementRows.value.length], () => {
+watch([() => availableReleaseItems.value.length, () => supplementRows.value.length, formalPageCount], () => {
   if (!isLongLeadRelease.value) longLeadPage.value = 1
   else longLeadPage.value = Math.min(longLeadPage.value, longLeadPageCount.value)
   formalPage.value = Math.min(formalPage.value, formalPageCount.value)
@@ -830,10 +886,11 @@ watch([() => longLeadReleaseRows.value.map(row => row.key).join('\n'), () => pro
   })
   longLeadRequestedQuantities.value = Object.fromEntries(Object.entries(longLeadRequestedQuantities.value).filter(([key]) => availableKeys.has(key)))
 })
-watch([scope, () => formalReleaseRows.value.map(row => row.key).join('\n')], () => {
-  if (initialBomItemIds.value) return
-  selectedFormalKeys.value = isFormalRelease.value ? formalReleaseRows.value.map(row => row.key) : []
-}, { immediate: true, flush: 'sync' })
+watch([scope, formalIssueDraftId, initialBomItemIds], () => {
+  formalSelectionOverrides.value = {}
+  showUnavailableFormalRows.value = false
+  formalPage.value = 1
+}, { flush: 'sync' })
 watch([scope, () => readySupplementKeys.value.join('\n')], () => {
   if (initialBomItemIds.value) return
   selectedSupplementKeys.value = isSupplement.value
@@ -842,14 +899,14 @@ watch([scope, () => readySupplementKeys.value.join('\n')], () => {
 }, { immediate: true, flush: 'sync' })
 
 // 汇总行需等结构实例到齐，再按表格勾选的实例身份初始化一次，保留随后手动调整的选择。
-const awaitingInitialInstances = computed(() => needsReleaseInstances.value && !releaseInstances.value.length)
+const awaitingInitialInstances = computed(() => (needsReleaseInstances.value && !releaseInstances.value.length)
+  || (isFormalRelease.value && !formalReleaseCheckReady.value))
 let initialSelectionApplied = false
 watch([scope, initialBomItemIds, awaitingInitialInstances], ([nextScope, ids, waiting], previous) => {
   if (!ids) {
     if (previous?.[1] && !props.releasePackage) {
       selectedLongLeadKeys.value = []
       longLeadRequestedQuantities.value = {}
-      selectedFormalKeys.value = isFormalRelease.value ? formalReleaseRows.value.map(row => row.key) : []
       selectedSupplementKeys.value = isSupplement.value ? [...readySupplementKeys.value] : []
     }
     return
@@ -859,7 +916,6 @@ watch([scope, initialBomItemIds, awaitingInitialInstances], ([nextScope, ids, wa
     initialSelectionApplied = false
     selectedLongLeadKeys.value = []
     longLeadRequestedQuantities.value = {}
-    selectedFormalKeys.value = []
     selectedSupplementKeys.value = []
   }
   if (waiting || initialSelectionApplied) return
@@ -873,9 +929,8 @@ watch([scope, initialBomItemIds, awaitingInitialInstances], ([nextScope, ids, wa
     longLeadRequestedQuantities.value = Object.fromEntries(selectedRows.map(row => [row.key, Number(row.item.quantity)]))
     longLeadPage.value = pageFor(rows.findIndex(row => row === selectedRows[0]))
   } else if (isFormalRelease.value) {
-    const rows = formalReleaseRows.value
+    const rows = eligibleFormalRows.value
     const selectedRows = rows.filter(row => row.sourceItems.some(matchesItem))
-    selectedFormalKeys.value = selectedRows.map(row => row.key)
     formalPage.value = pageFor(rows.findIndex(row => row === selectedRows[0]))
   } else {
     const rows = supplementRows.value
@@ -938,11 +993,14 @@ function toggleLongLeadSelection(key: string, checked: boolean, maximum: number)
 }
 
 function toggleFormalSelection(key: string, checked: boolean) {
-  const row = formalReleaseRows.value.find(candidate => candidate.key === key)
-  if (row && isFormalRowFullyPublished(row)) return
-  selectedFormalKeys.value = checked
-    ? [...new Set([...selectedFormalKeys.value, key])]
-    : selectedFormalKeys.value.filter(item => item !== key)
+  const row = eligibleFormalRows.value.find(candidate => candidate.key === key)
+  if (!row || props.pending || isFormalRowFullyPublished(row)) return
+  formalSelectionOverrides.value[key] = checked
+}
+
+function toggleUnavailableFormalRows() {
+  showUnavailableFormalRows.value = !showUnavailableFormalRows.value
+  formalPage.value = 1
 }
 
 function toggleSupplementSelection(row: { change: string; item: BomItem }, checked: boolean) {
@@ -1025,11 +1083,6 @@ function startDraftEdit() {
         .filter(row => releaseInstanceIds(row.item).length > 0 && releaseInstanceIds(row.item)
           .every(id => row.change === '删除' ? releasePackage.confirmedRemovedBomItemIds?.includes(id) : selectedIds.has(id)))
         .map(row => supplementRowKey(row))
-    } else {
-      selectedFormalKeys.value = formalReleaseRows.value
-        .filter(row => isFormalRowFullyPublished(row)
-          || row.sourceItems.length > 0 && row.sourceItems.flatMap(releaseInstanceIds).every(id => selectedIds.has(id)))
-        .map(row => row.key)
     }
   }
   editingDraft.value = true
@@ -1149,7 +1202,7 @@ async function saveItemComment() {
 </script>
 
 <template>
-  <section class="pdm-panel pdm-manager-panel release-center" aria-label="审批与生产发包">
+  <section class="release-center" :class="{ 'pdm-panel pdm-manager-panel': !canShowReleaseForm }" aria-label="审批与生产发包">
     <div v-if="releasePackage" class="pdm-release-overview-strip">
       <p v-if="releasePackage && requiresReleasePreview(releasePackage) && (releasePackage.state === '发布失败' || releasePackage.previewState && releasePackage.previewState !== 'None')" class="pdm-release-preview-state" :class="{ 'is-attention': releasePreviewNeedsAttention(releasePackage) }" :role="releasePreviewNeedsAttention(releasePackage) ? 'alert' : 'status'">
         <strong>图纸转换（STEP/PDF）：{{ releasePreviewStateLabel(releasePackage) }}</strong>
@@ -1242,7 +1295,7 @@ async function saveItemComment() {
     </div>
     <p v-if="error" class="pdm-inline-error" role="alert">{{ error }}</p>
     <form v-if="canShowReleaseForm" :id="createFormId" class="pdm-form-grid pdm-release-create-form" @submit.prevent="create">
-      <section class="pdm-release-create-header" :class="{ 'has-drawing-delivery': deliveryScope }" aria-label="发布参数">
+      <div class="pdm-release-create-header pdm-bom-release-pane" role="region" aria-label="发布参数">
         <div class="pdm-release-type-row">
           <label>发布类型
             <select v-model="scope" :disabled="editingDraft" aria-label="发布类型">
@@ -1265,12 +1318,10 @@ async function saveItemComment() {
           <label v-if="isSupplement">变更单号<input value="创建草稿后自动生成" readonly aria-label="变更单号由系统自动生成"></label>
         </div>
         <div class="pdm-release-parameter-slot">
-          <p v-if="hasSourceDataIssues" class="pdm-inline-warning" role="status">源数据中仍有待分类或待核对的物料。可继续发布，请在BOM中核对待处理项。</p>
           <p v-if="releaseInstancesLoading" class="pdm-inline-info" role="status">正在核对BOM结构实例及可发布数量…</p>
           <p v-if="releaseInstancesError" class="pdm-inline-warning" role="status">{{ releaseInstancesError }}</p>
           <p v-if="supplementMultiplierChanged" class="pdm-inline-warning" role="status">BOM整套倍率由 ×{{ previousVersionMultiplier ?? 1 }} 调整为 ×{{ wholeSetMultiplier }}，必须确认全部受影响的变更和删除项，不能将部分变更顺延。</p>
           <p v-if="blockedMultiplierRows.length" class="pdm-inline-warning" role="alert">{{ blockedMultiplierRows.length }} 项已发布物料当前设为不发布或本次无需发布。请先在BOM中恢复发布或撤销确认，再确认倍率变化涉及的全部物料。</p>
-          <p v-if="isLongLeadRelease" class="pdm-inline-info">长交期BOM发布允许在尚无引用树时使用，仅冻结本次BOM清单，不发布图纸或制造结构；正式发布将自动扣除已经发布的数量。</p>
           <p v-if="drawingReviewBlockMessage" class="pdm-inline-warning" role="status">{{ drawingReviewBlockMessage }}</p>
           <label v-if="!isSupplement" class="pdm-release-reason">备注<textarea v-model.trim="releaseNote" rows="3" maxlength="500" placeholder="可填写本次发布备注（选填）"></textarea></label>
           <fieldset v-else class="release-change-reason-picker">
@@ -1293,34 +1344,40 @@ async function saveItemComment() {
           </fieldset>
         </div>
         <ReleaseOplPicker v-if="isSupplement" v-model="relatedOplIssueIds" :project-id="projectId" :token="token" :disabled="pending" />
-      </section>
-      <fieldset class="release-detail-picker">
-        <legend>{{ releaseDetailLegend }}</legend>
-        <p v-if="isSupplement" class="pdm-inline-info">下表为所选变更行，未选变更顺延，已发布未变更项沿用原基线。创建草稿后核对完整目标与需求净变更。</p>
+      </div>
+      <div class="release-detail-picker pdm-bom-release-pane" role="region" :aria-labelledby="createFormId + '-details'">
+        <div class="pdm-release-detail-heading">
+          <h3 :id="createFormId + '-details'" class="pdm-release-detail-title">{{ releaseDetailLegend }}</h3>
+          <button v-if="isFormalRelease && unavailableFormalCount" type="button" class="pdm-secondary-action pdm-formal-unavailable-toggle"
+            :aria-pressed="showUnavailableFormalRows" @click="toggleUnavailableFormalRows">{{ showUnavailableFormalRows ? '隐藏不可发布' : '显示不可发布' }}（{{ unavailableFormalCount }}）</button>
+          <button v-else-if="isFormalRelease && formalIssuesError" type="button" class="pdm-secondary-action"
+            @click="formalIssuesRetry++">重试校验</button>
+        </div>
+        <p v-if="isSupplement" class="pdm-inline-info">未勾选的变更将顺延到下次发布。</p>
         <div class="pdm-table-scroll">
-          <table class="pdm-edit-table" :class="{ 'is-supplement': isSupplement, 'has-delivery': deliveryScope }">
+          <table class="pdm-edit-table" :data-pdm-min-width="releaseTableMinWidth" :style="{ minWidth: releaseTableMinWidth + 'px' }" :class="{ 'is-supplement': isSupplement, 'has-delivery': deliveryScope }">
             <colgroup><col v-for="(width, index) in releaseColumnWidths" :key="index" :style="width"></colgroup>
             <thead><tr><th><input v-if="isSupplement" type="checkbox" aria-label="全选可发布变更" :checked="allSupplementSelected" :indeterminate="!allSupplementSelected && readySupplementKeys.some(key => selectedSupplementKeys.includes(key))" :disabled="pending || !readySupplementKeys.length" @change="toggleAllSupplement(($event.target as HTMLInputElement).checked)">标记</th><th>序号</th><th>物料编码</th><th>名称</th><th>型号</th><th>品牌</th><th :title="isFormalRelease ? 'BOM单套数量乘以整套倍率' : isSupplement ? 'BOM单套数量' : '剩余可发布数量'">{{ isFormalRelease ? 'BOM总量' : isSupplement ? '单套数量' : '可发布' }}</th><th :title="isSupplement ? '本行变更后的目标总量；创建草稿后核对完整基线与需求净变更' : '本次新增下发数量'">{{ isSupplement ? '变更行总量' : '本次下发' }}</th><th>备注</th><th>状态</th><th v-if="isSupplement" title="原值 → 新值">变更明细</th><th v-if="deliveryScope">紧急</th><th v-if="deliveryScope">需求时间</th></tr></thead>
             <tbody>
               <template v-if="isLongLeadRelease">
                 <tr v-for="(row, index) in pagedLongLeadItems" :key="row.key">
                   <td class="is-release-centered"><input :checked="selectedLongLeadKeys.includes(row.key)" type="checkbox" :aria-label="`选择长交期物料 ${row.item.drawingNumber}`" :disabled="scope === 'NonStandardLongLead' && !releaseRowDrawingReviewReady(row)" :title="scope === 'NonStandardLongLead' && !releaseRowDrawingReviewReady(row) ? releaseRowDrawingReviewStatus(row) : undefined" @change="toggleLongLeadSelection(row.key, ($event.target as HTMLInputElement).checked, Number(row.item.quantity))"></td>
-                  <td class="is-release-centered">{{ (longLeadPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ row.item.quantity }}</td><td class="is-release-centered"><input v-quantity v-if="selectedLongLeadKeys.includes(row.key)" v-model.number="longLeadRequestedQuantities[row.key]" class="long-lead-quantity-input" type="number" min="0.000001" :max="row.item.quantity" step="any" :aria-label="`本次发布数量 ${row.item.drawingNumber}`"><span v-else>—</span></td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td><td class="is-release-centered"><span class="release-status-tag" :class="{ 'is-blocked': scope === 'NonStandardLongLead' && !releaseRowDrawingReviewReady(row) }">{{ scope === 'NonStandardLongLead' ? releaseRowDrawingReviewStatus(row) : '剩余可发布' }}</span></td>
+                  <td class="is-release-centered">{{ (longLeadPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ row.item.quantity }}</td><td class="is-release-centered"><input v-quantity v-if="selectedLongLeadKeys.includes(row.key)" v-model.number="longLeadRequestedQuantities[row.key]" class="long-lead-quantity-input" type="number" min="0.000001" :max="row.item.quantity" step="any" :aria-label="`本次发布数量 ${row.item.drawingNumber}`"><span v-else>—</span></td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td><td class="is-release-centered"><span class="release-status-tag" :class="{ 'is-blocked': scope === 'NonStandardLongLead' && !releaseRowDrawingReviewReady(row) }">{{ scope === 'NonStandardLongLead' ? releaseRowDrawingReviewStatus(row) : '剩余可发布' }}</span></td>
                   <td><select :value="itemDeliveryOverride(row.item.id!).priority" :aria-label="`${deliveryItemLabel(row.item)}紧急程度`" @change="setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></td>
                   <td><input type="date" :value="itemDeliveryOverride(row.item.id!).requiredOn" :aria-label="`${deliveryItemLabel(row.item)}需求时间`" @change="setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, ($event.target as HTMLInputElement).value)"></td>
                 </tr>
               </template>
               <template v-else-if="isFormalRelease">
                 <tr v-for="(row, index) in pagedFormalReleaseRows" :key="row.key" :class="{ 'is-release-unselected': !selectedFormalKeys.includes(row.key) }">
-                  <td class="is-release-centered"><input :checked="selectedFormalKeys.includes(row.key)" type="checkbox" :disabled="isFormalRowFullyPublished(row)" :title="isFormalRowFullyPublished(row) ? formalRowPublishTitle(row) : undefined" :aria-label="`本次发布物料 ${row.item.drawingNumber}`" @change="toggleFormalSelection(row.key, ($event.target as HTMLInputElement).checked)"></td><td class="is-release-centered">{{ (formalPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</td><td class="is-release-centered" :class="{ 'is-release-multiplied': Number(wholeSetMultiplier) !== 1 && selectedFormalKeys.includes(row.key) }">{{ selectedFormalKeys.includes(row.key) ? formalRowPublishQuantity(row) : '—' }}</td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td>
-                  <td class="is-release-centered"><span v-if="!selectedFormalKeys.includes(row.key)" class="release-status-tag">本次不发布</span><span v-else-if="scope === 'NonStandardWithDrawing'" class="release-status-tag" :class="{ 'is-blocked': !releaseRowDrawingReviewReady(row) }">{{ releaseRowDrawingReviewStatus(row) }}</span><span v-else-if="row.longLeadPublishedQuantity > 0" class="long-lead-tag" :title="formalRowPublishTitle(row)">已发布 {{ row.longLeadPublishedQuantity }}/{{ releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</span><span v-else class="release-status-tag">本次发布</span></td>
-                  <td><select :value="itemDeliveryOverride(row.item.id!).priority" :aria-label="`${deliveryItemLabel(row.item)}紧急程度`" @change="setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></td>
-                  <td><input type="date" :value="itemDeliveryOverride(row.item.id!).requiredOn" :aria-label="`${deliveryItemLabel(row.item)}需求时间`" @change="setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, ($event.target as HTMLInputElement).value)"></td>
+                  <td class="is-release-centered"><input :checked="selectedFormalKeys.includes(row.key)" type="checkbox" :disabled="pending || formalRowIssues.has(row.key) || isFormalRowFullyPublished(row)" :title="formalRowIssues.get(row.key)?.join('；') ?? (isFormalRowFullyPublished(row) ? formalRowPublishTitle(row) : undefined)" :aria-label="`本次发布物料 ${row.item.drawingNumber || row.item.name}`" @change="toggleFormalSelection(row.key, ($event.target as HTMLInputElement).checked)"></td><td class="is-release-centered">{{ (formalPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</td><td class="is-release-centered" :class="{ 'is-release-multiplied': Number(wholeSetMultiplier) !== 1 && selectedFormalKeys.includes(row.key) }">{{ selectedFormalKeys.includes(row.key) ? formalRowPublishQuantity(row) : '—' }}</td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td>
+                  <td class="is-release-centered" :class="{ 'is-formal-unavailable': formalRowIssues.has(row.key) }"><span v-if="formalRowIssues.has(row.key)" class="release-status-tag is-blocked" :title="formalRowIssues.get(row.key)?.join('；')">{{ formalRowIssues.get(row.key)?.join('；') }}</span><span v-else-if="!selectedFormalKeys.includes(row.key)" class="release-status-tag">本次不发布</span><span v-else-if="scope === 'NonStandardWithDrawing'" class="release-status-tag">{{ releaseRowDrawingReviewStatus(row) }}</span><span v-else-if="row.longLeadPublishedQuantity > 0" class="long-lead-tag" :title="formalRowPublishTitle(row)">已发布 {{ row.longLeadPublishedQuantity }}/{{ releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</span><span v-else class="release-status-tag">本次发布</span></td>
+                  <td><select :disabled="pending || formalRowIssues.has(row.key)" :value="itemDeliveryOverride(row.item.id!).priority" :aria-label="`${deliveryItemLabel(row.item)}紧急程度`" @change="setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></td>
+                  <td><input type="date" :disabled="pending || formalRowIssues.has(row.key)" :value="itemDeliveryOverride(row.item.id!).requiredOn" :aria-label="`${deliveryItemLabel(row.item)}需求时间`" @change="setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, ($event.target as HTMLInputElement).value)"></td>
                 </tr>
               </template>
               <template v-else>
                 <tr v-for="(row, index) in pagedSupplementRows" :key="`${row.change}-${row.item.id}-${index}`" :class="{ 'is-release-unselected': supplementRowSelectable(row) && !selectedSupplementKeys.includes(supplementRowKey(row)) }">
-                  <td class="is-release-centered"><input v-if="supplementRowSelectable(row)" :disabled="pending || !supplementRowReady(row)" :checked="selectedSupplementKeys.includes(supplementRowKey(row))" type="checkbox" :aria-label="`本次纳入 ${row.item.drawingNumber || row.item.name}`" :title="row.change === '删除' ? '明确确认本次删除；未勾选时保留上一正式值' : '取消勾选后顺延到下一次增补/变更'" @change="toggleSupplementSelection(row, ($event.target as HTMLInputElement).checked)"><input v-else type="checkbox" checked disabled :title="row.change === '修改' ? '已发布物料的修改随本次变更单一起发布，不能单独顺延' : '删除项必须明确确认后才生效'"><span :class="`release-change-tag is-${row.change}`">{{ row.change }}</span></td><td class="is-release-centered">{{ (supplementPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ row.item.quantity }}</td><td class="is-release-centered" :class="{ 'is-release-multiplied': row.change !== '删除' && Number(wholeSetMultiplier) !== 1 }">{{ row.change === '删除' || isDeferredSupplementRow(row) ? '—' : releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td><td class="is-release-centered"><span v-if="supplementRowReady(row) && !selectedSupplementKeys.includes(supplementRowKey(row))" class="release-status-tag">本次不发布</span><span v-else class="release-status-tag" :class="{ 'is-blocked': scope === 'NonStandardSupplement' && row.change !== '删除' && !itemDrawingReviewReady(row.item) }">{{ scope === 'NonStandardSupplement' && row.change !== '删除' ? drawingReviewStatusForItem(row.item) : '待纳入变更' }}</span></td>
+                  <td class="is-release-centered"><input v-if="supplementRowSelectable(row)" :disabled="pending || !supplementRowReady(row)" :checked="selectedSupplementKeys.includes(supplementRowKey(row))" type="checkbox" :aria-label="`本次纳入 ${row.item.drawingNumber || row.item.name}`" :title="row.change === '删除' ? '明确确认本次删除；未勾选时保留上一正式值' : '取消勾选后顺延到下一次增补/变更'" @change="toggleSupplementSelection(row, ($event.target as HTMLInputElement).checked)"><input v-else type="checkbox" checked disabled :title="row.change === '修改' ? '已发布物料的修改随本次变更单一起发布，不能单独顺延' : '删除项必须明确确认后才生效'"><span :class="`release-change-tag is-${row.change}`">{{ row.change }}</span></td><td class="is-release-centered">{{ (supplementPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ row.item.quantity }}</td><td class="is-release-centered" :class="{ 'is-release-multiplied': row.change !== '删除' && Number(wholeSetMultiplier) !== 1 }">{{ row.change === '删除' || isDeferredSupplementRow(row) ? '—' : releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td><td class="is-release-centered"><span v-if="supplementRowReady(row) && !selectedSupplementKeys.includes(supplementRowKey(row))" class="release-status-tag">本次不发布</span><span v-else class="release-status-tag" :class="{ 'is-blocked': scope === 'NonStandardSupplement' && row.change !== '删除' && !itemDrawingReviewReady(row.item) }">{{ scope === 'NonStandardSupplement' && row.change !== '删除' ? drawingReviewStatusForItem(row.item) : '待纳入变更' }}</span></td>
                   <td class="release-change-details" :title="row.details?.join('；')"><div v-for="detail in row.details" :key="detail">{{ detail }}</div></td>
                   <td><select :value="itemDeliveryOverride(row.item.id!).priority" :aria-label="`${deliveryItemLabel(row.item)}紧急程度`" @change="setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></td>
                   <td><input type="date" :value="itemDeliveryOverride(row.item.id!).requiredOn" :aria-label="`${deliveryItemLabel(row.item)}需求时间`" @change="setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, ($event.target as HTMLInputElement).value)"></td>
@@ -1336,7 +1393,7 @@ async function saveItemComment() {
           <strong>{{ releaseDetailPage }} / {{ releaseDetailPageCount }}</strong>
           <button type="button" :disabled="releaseDetailPage >= releaseDetailPageCount" aria-label="发布明细下一页" @click="moveReleaseDetailPage(1)">›</button>
         </nav>
-      </fieldset>
+      </div>
     </form>
 
     <template v-else-if="releasePackage">
@@ -1389,7 +1446,7 @@ async function saveItemComment() {
             <tbody>
               <tr v-for="(row, index) in pagedFrozenRows" :key="row.key">
                 <td class="is-release-centered">{{ (frozenPage - 1) * releasePageSize + index + 1 }}</td>
-                <td class="is-release-centered" v-stocked-material="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td>
+                <td class="is-release-centered" v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td>
                 <td class="pdm-frozen-item-name" v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}</td>
                 <td>{{ row.item.specification || '—' }}</td>
                 <td class="is-release-centered" :title="packageRevisionHint(row.item, releasePackage)"><span class="pdm-frozen-cell-detail">{{ packageRevisionLabel(row.item, releasePackage) }}</span></td>
@@ -1475,7 +1532,7 @@ async function saveItemComment() {
 .release-detail-picker table.is-supplement th{white-space:normal;overflow-wrap:anywhere}
 .release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(1){width:5%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(2){width:4%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(3){width:9%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(4){width:10%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(5){width:10%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(6){width:6%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(7){width:7%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(8){width:8%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(9){width:9%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(10){width:9%}.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(11),.release-detail-picker table.has-delivery:not(.is-supplement) col:nth-child(12){width:11.5%}.release-detail-picker table.has-delivery.is-supplement col:nth-child(1){width:4%}.release-detail-picker table.has-delivery.is-supplement col:nth-child(2){width:3%}.release-detail-picker table.has-delivery.is-supplement col:nth-child(3){width:8%}.release-detail-picker table.has-delivery.is-supplement col:nth-child(4),.release-detail-picker table.has-delivery.is-supplement col:nth-child(5){width:8%}.release-detail-picker table.has-delivery.is-supplement col:nth-child(6),.release-detail-picker table.has-delivery.is-supplement col:nth-child(7){width:5%}.release-detail-picker table.has-delivery.is-supplement col:nth-child(8),.release-detail-picker table.has-delivery.is-supplement col:nth-child(10){width:6%}.release-detail-picker table.has-delivery.is-supplement col:nth-child(9){width:7%}.release-detail-picker table.has-delivery.is-supplement col:nth-child(11){width:17%}.release-detail-picker table.has-delivery.is-supplement col:nth-child(12),.release-detail-picker table.has-delivery.is-supplement col:nth-child(13){width:11.5%}.release-detail-picker table.has-delivery td>select,.release-detail-picker table.has-delivery td>input[type="date"]{width:100%;height:26px;box-sizing:border-box;padding:0 5px;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-surface);color:var(--pdm-text)}
 .pdm-release-top-workflow{display:grid;gap:6px;margin-bottom:8px}.pdm-release-top-workflow .pdm-approval-chain,.pdm-release-summary{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.pdm-release-top-workflow .pdm-approval-chain{margin:0}.pdm-release-top-workflow .pdm-approval-chain article,.pdm-release-summary>div{min-width:0;min-height:46px;box-sizing:border-box;align-content:center;gap:2px;padding:6px 8px;border:1px solid var(--pdm-border);border-radius:7px;background:var(--pdm-surface)}.pdm-release-top-workflow .pdm-approval-chain article{align-items:flex-start;gap:6px}.pdm-release-top-workflow .pdm-approval-chain article div{overflow:hidden}.pdm-release-top-workflow .pdm-approval-chain strong,.pdm-release-top-workflow .pdm-approval-chain small,.pdm-release-top-workflow .pdm-approval-chain em{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pdm-release-top-workflow .pdm-release-draft-management{margin:0}.pdm-release-top-workflow .pdm-release-preparation{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;margin:0;padding:6px 8px}.pdm-release-top-workflow .pdm-release-preparation h3,.pdm-release-top-workflow .pdm-release-preparation p{margin:0}.pdm-release-top-workflow .pdm-release-preparation .pdm-manager-actions{flex-wrap:nowrap}.pdm-release-top-workflow .pdm-release-preparation progress{grid-column:1/-1;margin-top:0}.pdm-release-top-workflow .pdm-decision-box{grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px;margin:0;padding:6px 8px}.pdm-release-top-workflow .pdm-decision-box textarea{min-height:30px;height:30px;box-sizing:border-box;resize:vertical}.pdm-release-top-workflow .pdm-withdraw-decision{align-items:center}.pdm-release-summary{grid-auto-rows:minmax(46px,auto);margin-bottom:8px}.pdm-release-summary small{font-size:11px}.pdm-release-summary strong{font-size:11px}@media(max-width:900px){.pdm-release-top-workflow .pdm-approval-chain,.pdm-release-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.pdm-release-top-workflow .pdm-release-preparation,.pdm-release-top-workflow .pdm-decision-box{grid-template-columns:1fr}.pdm-release-top-workflow .pdm-release-preparation .pdm-manager-actions,.pdm-release-top-workflow .pdm-decision-box .pdm-manager-actions{justify-content:flex-end}}@media(max-width:560px){.pdm-release-top-workflow .pdm-approval-chain,.pdm-release-summary{grid-template-columns:1fr}}
-.release-center select{height:34px;border:1px solid var(--pdm-border);border-radius:6px;background:var(--pdm-surface);padding:0 9px;color:var(--pdm-text)}.pdm-release-create-header{grid-column:1/-1;display:grid;grid-template-rows:52px 82px;gap:8px;min-height:162px;padding:10px;box-sizing:border-box;border:1px solid var(--pdm-border);border-radius:7px;background:var(--pdm-surface)}.pdm-release-type-row{display:grid;grid-template-columns:minmax(220px,1fr) minmax(120px,180px) auto minmax(180px,1fr);gap:5px;align-items:end}.pdm-release-type-row label{min-width:0}.pdm-release-type-row select,.pdm-release-type-row input{width:100%;height:34px;box-sizing:border-box}.pdm-release-draft-actions{display:flex;gap:5px}.pdm-release-draft-actions button{height:var(--pdm-button-default);padding:0 10px;white-space:nowrap}.pdm-release-parameter-slot{min-height:82px;overflow:auto}.pdm-release-parameter-slot>.pdm-release-reason{height:auto;box-sizing:border-box}.pdm-release-parameter-slot>.pdm-release-reason textarea{height:60px;box-sizing:border-box;resize:none}.release-detail-picker,.release-change-reason-picker{grid-column:1/-1;margin:0;padding:10px;border:1px solid var(--pdm-border);border-radius:7px}.release-detail-picker legend,.release-change-reason-picker legend{padding:0 5px;font-weight:600}.release-detail-picker .pdm-table-scroll{border:1px solid var(--pdm-border);border-radius:5px}.release-detail-picker table{width:100%;min-width:0;table-layout:fixed}.release-detail-picker col:nth-child(1){width:6%}.release-detail-picker col:nth-child(2){width:5%}.release-detail-picker col:nth-child(3){width:12%}.release-detail-picker col:nth-child(4){width:13%}.release-detail-picker col:nth-child(5){width:15%}.release-detail-picker col:nth-child(6){width:8%}.release-detail-picker col:nth-child(7){width:9%}.release-detail-picker col:nth-child(8){width:10%}.release-detail-picker col:nth-child(9){width:12%}.release-detail-picker col:nth-child(10){width:10%}.release-detail-picker th,.release-detail-picker td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}.release-detail-picker td{height:32px}.release-detail-picker th,.release-detail-picker td.is-release-centered{text-align:center}.release-detail-picker th:nth-child(8),.release-detail-picker td:nth-child(8){background:var(--pdm-orange-soft)}.release-detail-picker td.is-release-multiplied{font-weight:600}.long-lead-quantity-input{width:100%;min-width:0;height:26px;box-sizing:border-box;text-align:center}.pdm-release-draft-management{justify-content:flex-end;margin-bottom:8px}.release-change-reason-picker{display:flex;height:100%;box-sizing:border-box;flex-wrap:wrap;align-content:flex-start;gap:8px 18px}.release-change-reason-picker label{display:flex;align-items:center;gap:5px}.long-lead-tag,.release-change-tag,.release-inclusion-tag,.release-status-tag{display:inline-flex;align-items:center;min-height:20px;padding:0 6px;border-radius:10px}.long-lead-tag,.release-change-tag{background:var(--pdm-orange-soft);color:var(--pdm-orange)}.release-inclusion-tag{background:var(--pdm-theme-accent-soft); color:var(--pdm-text)}.release-status-tag{background:var(--pdm-surface-soft);color:var(--pdm-muted)}.release-change-tag.is-新增{background:var(--pdm-green-soft);color:var(--pdm-green)}.release-change-tag.is-修改{background:var(--pdm-orange-soft);color:var(--pdm-orange)}.release-change-tag.is-删除{background:var(--pdm-danger-soft);color:var(--pdm-danger)}.pdm-release-create-form .pdm-release-reason{grid-column:1/-1}.emergency-decision{border-color:var(--pdm-warning-highlight);background:var(--pdm-orange-soft)}.pdm-release-frozen-snapshot{margin:12px 0;border:1px solid var(--pdm-border);border-radius:7px;overflow:hidden}.pdm-release-frozen-summary>header small{color:var(--pdm-muted)}.pdm-frozen-view-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;white-space:nowrap}.pdm-release-diff-summary small{margin-left:auto;color:var(--pdm-muted)}.pdm-release-diff-summary .is-added{color:var(--pdm-green)}.pdm-release-diff-summary .is-modified{color:var(--pdm-orange)}.pdm-release-diff-summary .is-removed{color:var(--pdm-danger)}.pdm-release-frozen-snapshot .pdm-table-scroll{max-height:230px}.pdm-item-comments-load-error{margin:0;padding:7px 11px}.pdm-item-comment-action{border:0;background:transparent;color:var(--pdm-green);white-space:nowrap}.pdm-frozen-item-name{padding-left:7px}.pdm-release-integration-note{margin:0;padding:8px 11px;color:var(--pdm-green);background:var(--pdm-green-soft);border-top:1px solid var(--pdm-green-border)}.pdm-release-completion-status{margin:0 0 8px;padding:8px 11px;border:1px solid var(--pdm-green-border);border-radius:7px;background:var(--pdm-green-soft);color:var(--pdm-green);font-weight:600}@media(max-width:900px){.pdm-release-type-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.release-center select{height:34px;border:1px solid var(--pdm-border);border-radius:6px;background:var(--pdm-surface);padding:0 9px;color:var(--pdm-text)}.pdm-release-create-header{grid-column:1/-1;display:grid;grid-template-rows:52px 82px;gap:8px;min-height:162px}.pdm-release-type-row{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}.pdm-release-type-row label{min-width:0}.pdm-release-type-row select,.pdm-release-type-row input{width:100%;height:34px;box-sizing:border-box}.pdm-release-draft-actions{display:flex;gap:5px}.pdm-release-draft-actions button{height:var(--pdm-button-default);padding:0 10px;white-space:nowrap}.pdm-release-parameter-slot{min-height:82px;overflow:auto}.pdm-release-parameter-slot>.pdm-release-reason{height:auto;box-sizing:border-box}.pdm-release-parameter-slot>.pdm-release-reason textarea{height:60px;box-sizing:border-box;resize:none}.release-change-reason-picker{grid-column:1/-1;margin:0;padding:10px;border:1px solid var(--pdm-border);border-radius:7px}.release-change-reason-picker legend{padding:0 5px;font-weight:600}.pdm-release-detail-title{margin:0 0 8px;font-size:var(--pdm-font-size-heading);line-height:1.6}.release-detail-picker .pdm-table-scroll{border:1px solid var(--pdm-border);border-radius:5px}.release-detail-picker table{width:100%;min-width:0;table-layout:fixed}.release-detail-picker col:nth-child(1){width:6%}.release-detail-picker col:nth-child(2){width:5%}.release-detail-picker col:nth-child(3){width:12%}.release-detail-picker col:nth-child(4){width:13%}.release-detail-picker col:nth-child(5){width:15%}.release-detail-picker col:nth-child(6){width:8%}.release-detail-picker col:nth-child(7){width:9%}.release-detail-picker col:nth-child(8){width:10%}.release-detail-picker col:nth-child(9){width:12%}.release-detail-picker col:nth-child(10){width:10%}.release-detail-picker th,.release-detail-picker td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}.release-detail-picker td{height:32px}.release-detail-picker th,.release-detail-picker td.is-release-centered{text-align:center}.release-detail-picker th:nth-child(8),.release-detail-picker td:nth-child(8){background:var(--pdm-orange-soft)}.release-detail-picker td.is-release-multiplied{font-weight:600}.long-lead-quantity-input{width:100%;min-width:0;height:26px;box-sizing:border-box;text-align:center}.pdm-release-draft-management{justify-content:flex-end;margin-bottom:8px}.release-change-reason-picker{display:flex;height:100%;box-sizing:border-box;flex-wrap:wrap;align-content:flex-start;gap:8px 18px}.release-change-reason-picker label{display:flex;align-items:center;gap:5px}.long-lead-tag,.release-change-tag,.release-inclusion-tag,.release-status-tag{display:inline-flex;align-items:center;min-height:20px;padding:0 6px;border-radius:10px}.long-lead-tag,.release-change-tag{background:var(--pdm-orange-soft);color:var(--pdm-orange)}.release-inclusion-tag{background:var(--pdm-theme-accent-soft); color:var(--pdm-text)}.release-status-tag{background:var(--pdm-surface-soft);color:var(--pdm-muted)}.release-change-tag.is-新增{background:var(--pdm-green-soft);color:var(--pdm-green)}.release-change-tag.is-修改{background:var(--pdm-orange-soft);color:var(--pdm-orange)}.release-change-tag.is-删除{background:var(--pdm-danger-soft);color:var(--pdm-danger)}.pdm-release-create-form .pdm-release-reason{grid-column:1/-1}.emergency-decision{border-color:var(--pdm-warning-highlight);background:var(--pdm-orange-soft)}.pdm-release-frozen-snapshot{margin:12px 0;border:1px solid var(--pdm-border);border-radius:7px;overflow:hidden}.pdm-release-frozen-summary>header small{color:var(--pdm-muted)}.pdm-frozen-view-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;white-space:nowrap}.pdm-release-diff-summary small{margin-left:auto;color:var(--pdm-muted)}.pdm-release-diff-summary .is-added{color:var(--pdm-green)}.pdm-release-diff-summary .is-modified{color:var(--pdm-orange)}.pdm-release-diff-summary .is-removed{color:var(--pdm-danger)}.pdm-release-frozen-snapshot .pdm-table-scroll{max-height:230px}.pdm-item-comments-load-error{margin:0;padding:7px 11px}.pdm-item-comment-action{border:0;background:transparent;color:var(--pdm-green);white-space:nowrap}.pdm-frozen-item-name{padding-left:7px}.pdm-release-integration-note{margin:0;padding:8px 11px;color:var(--pdm-green);background:var(--pdm-green-soft);border-top:1px solid var(--pdm-green-border)}.pdm-release-completion-status{margin:0 0 8px;padding:8px 11px;border:1px solid var(--pdm-green-border);border-radius:7px;background:var(--pdm-green-soft);color:var(--pdm-green);font-weight:600}
 .release-detail-picker col:nth-child(8){width:11%}.release-detail-picker col:nth-child(9){width:11%}.release-detail-picker th:nth-child(8){white-space:normal;text-overflow:clip}
 .release-detail-picker{display:flex;width:100%;min-width:0;min-height:0;box-sizing:border-box;flex-direction:column}.release-detail-picker .pdm-table-scroll{width:100%;height:clamp(220px,calc(100dvh - 440px),630px);max-width:100%;max-height:none;box-sizing:border-box;overflow-x:hidden;overflow-y:auto}.release-detail-pagination,.release-list-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding-top:8px;color:var(--pdm-muted)}.release-detail-pagination span,.release-list-pagination span{margin-right:auto}.release-detail-pagination button,.release-list-pagination button{width:var(--pdm-symbol-compact);height:var(--pdm-symbol-compact);border:1px solid var(--pdm-border);border-radius:6px;background:var(--pdm-surface);color:var(--pdm-text);cursor:pointer}.release-detail-pagination button:disabled,.release-list-pagination button:disabled{cursor:not-allowed;opacity:.45}.release-detail-pagination strong,.release-list-pagination strong{min-width:54px;text-align:center;color:var(--pdm-text)}
 .pdm-release-frozen-snapshot{display:flex;min-width:0;min-height:0;flex-direction:column}.pdm-release-frozen-snapshot .pdm-table-scroll{width:100%;height:clamp(220px,calc(100dvh - 470px),620px);max-width:100%;max-height:none;box-sizing:border-box;overflow:auto}.pdm-release-frozen-snapshot .release-list-pagination{padding:8px 11px}
@@ -1511,8 +1568,7 @@ async function saveItemComment() {
 @media(max-width:900px){.release-center .pdm-release-frozen-snapshot{min-height:320px}}
 .release-status-tag.is-blocked{background:var(--pdm-orange-soft);color:var(--pdm-orange);font-weight:600}
 .pdm-release-parameter-slot>.pdm-inline-warning{margin:0 0 6px;padding:6px 8px;border-radius:5px;background:var(--pdm-orange-soft);color:var(--pdm-orange)}
-.pdm-release-create-header.has-drawing-delivery{grid-template-rows:auto minmax(82px,auto);min-height:210px}.pdm-release-create-header.has-drawing-delivery .pdm-release-type-row{grid-template-columns:repeat(4,minmax(0,1fr));row-gap:8px}.pdm-release-create-header.has-drawing-delivery .pdm-release-draft-actions{grid-column:1/-1}.pdm-release-assembly-note{margin-left:5px;color:var(--pdm-green);font-size:11px;font-weight:600;line-height:1.2}
-@media(max-width:900px){.pdm-release-create-header.has-drawing-delivery .pdm-release-type-row{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.pdm-release-assembly-note{margin-left:5px;color:var(--pdm-green);font-size:11px;font-weight:600;line-height:1.2}
 .release-detail-picker table.has-delivery td>select{appearance:none;-webkit-appearance:none;background-image:none;padding:0 2px;text-align:center;cursor:pointer}
 .release-center .release-detail-picker :is(th,td),
 .release-center .pdm-release-frozen-table :is(th,td){text-align:center;vertical-align:middle}
@@ -1593,5 +1649,30 @@ async function saveItemComment() {
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 8px;
+}
+.pdm-release-detail-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pdm-control-gap);
+  margin-bottom: 8px;
+}
+.pdm-release-detail-heading .pdm-release-detail-title { margin: 0; }
+.pdm-release-detail-heading .pdm-formal-unavailable-toggle {
+  width: auto;
+  min-width: 110px;
+  max-width: none;
+  padding-inline: 9px;
+  white-space: nowrap;
+}
+.release-detail-picker td.is-formal-unavailable .release-status-tag {
+  display: -webkit-inline-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  padding-block: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 </style>

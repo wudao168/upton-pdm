@@ -28,13 +28,6 @@ export interface ReportResource {
   person: string; taskCount: number; projectCount: number; overlapCount: number
   tasks: Array<{ projectId: string; rootProjectId: string; projectCode: string; taskId: string; title: string; start: string; finish: string }>
 }
-/** 对外展示前的审批候选，只允许输出经过白名单约束的汇总字段。 */
-export interface PublicReportSummaryCandidate {
-  requiresApproval: true
-  projectCount: number; subprojectCount: number; activeProjectCount: number; completedProjectCount: number
-  averageProgress: number | null; progressCoveredProjects: number
-  stages: ReportDistribution[]
-}
 export interface ProjectReport {
   updatedAt: string; today: string
   counts: { projects: number; subprojects: number; projectRecords: number; active: number; completed: number; paused: number; cancelled: number; terminated: number; attention: number; danger: number; customers: number; units: number }
@@ -168,20 +161,4 @@ export function buildProjectReport(data: WorkbenchData, actor: string, today: st
     resources,
     dataQuality: { missingPlanProjects: roots.filter(root => activeIds.has(root.project.id) && !root.plan).length, ineffectivePlanProjects: roots.filter(root => activeIds.has(root.project.id) && root.plan && !isEffective(root)).length, missingProgressProjects: activeRows.length - progressValues.length, missingDeliveryProjects: activeRows.filter(item => !item.deliveryDate).length, unassignedTasks: tasks.filter(({ task }) => !finished(task) && !task.assignee?.trim()).length, undatedTasks: tasks.filter(({ task }) => !finished(task) && (!validDate(task.plannedStart) || !validDate(task.plannedFinish))).length, warningProjects: projects.filter(item => item.warnings.length > 0).length, warnings },
   }
-}
-
-/** 不意味着同意公开；调用方必须先走展示内容确认，再将候选用于展示。 */
-export function buildPublicReportSummaryCandidate(report: ProjectReport): PublicReportSummaryCandidate {
-  const definitions: Array<{ key: string; label: string; source: string[] }> = [
-    { key: 'design', label: '设计', source: ['Design'] },
-    { key: 'preparation', label: '备料', source: ['MaterialPreparation', 'Preparation'] },
-    { key: 'assembly', label: '装配', source: ['Assembly'] },
-    { key: 'commissioning', label: '调试', source: ['Commissioning', 'ClientCommissioning'] },
-    { key: 'acceptance', label: '验收', source: ['Acceptance', 'AcceptanceProgress', 'FinalAcceptance'] },
-    { key: 'completed', label: '已完成', source: ['completed'] },
-  ]
-  const known = new Set(definitions.flatMap(definition => definition.source))
-  const stages = definitions.map(definition => ({ key: definition.key, label: definition.label, count: report.stages.filter(stage => definition.source.includes(stage.key)).reduce((sum, stage) => sum + stage.count, 0) }))
-  stages.push({ key: 'other', label: '其他阶段', count: report.stages.filter(stage => !known.has(stage.key)).reduce((sum, stage) => sum + stage.count, 0) })
-  return { requiresApproval: true, projectCount: report.counts.projects, subprojectCount: report.counts.subprojects, activeProjectCount: report.counts.active, completedProjectCount: report.counts.completed, averageProgress: report.progress.average, progressCoveredProjects: report.progress.coveredProjects, stages }
 }

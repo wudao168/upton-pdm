@@ -1813,7 +1813,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
             <button v-if="!portfolioMode && canCompleteChange" type="button" class="pdm-primary-action" :disabled="saving" @click="completeChangeDraft">完成变更并生效</button>
             <button v-if="!portfolioMode && canAbandonChange" type="button" class="pdm-secondary-action" :disabled="saving" @click="abandonChangeDraft">放弃变更</button>
             <button v-if="!portfolioMode && canSubmitPlan" type="button" class="pdm-primary-action" :disabled="saving" @click="submitApproval">提交审批</button>
-            <button v-if="portfolioMode && isMasterWithChildren" type="button" class="pdm-primary-action" @click="masterPlanMode = true">编辑主计划</button>
+            <button v-if="portfolioMode && isMasterWithChildren" type="button" class="pdm-primary-action" data-pdm-primary @click="masterPlanMode = true">编辑主计划</button>
             <button v-if="portfolioMode && (managedChildPlans.length || plan?.childSyncResults?.length || canEditSchedule(plan))" type="button" class="pdm-secondary-action" @click="manageDialogOpen = true">编辑子计划</button>
             <ElDropdown trigger="click">
               <button type="button" class="pdm-secondary-action">更多操作</button>
@@ -1829,7 +1829,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
             </ElDropdown>
             <button type="button" class="pdm-secondary-action" :disabled="loading || saving || savingHolidays" @click="load"><RefreshCw :size="14" />刷新</button>
             <button v-if="!portfolioMode && isMasterWithChildren" type="button" class="pdm-secondary-action" @click="masterPlanMode = false">查看子项目汇总</button>
-            <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" @click="openGenerate()"><Calendar :size="14" />{{ plan ? '重新生成' : '生成初始计划' }}</button>
+            <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" :data-pdm-primary="plan ? null : true" @click="openGenerate()"><Calendar :size="14" />{{ plan ? '重新生成' : '生成初始计划' }}</button>
             <label v-if="hasVisibleBaseline" class="pdm-plan-switch"><input v-model="showBaseline" type="checkbox">显示基线</label>
             <label class="pdm-plan-switch"><input v-model="showNonWorkingDays" aria-label="显示假期" type="checkbox">显示假期</label>
             <div class="pdm-plan-zoom pdm-tabs" aria-label="甘特图缩放"><button v-for="item in ([['month','月'],['week','周'],['day','日']] as const)" :key="item[0]" :class="{ 'is-active': zoom === item[0] }" @click="zoom = item[0]">{{ item[1] }}</button></div>
@@ -1939,7 +1939,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
           <Calendar :size="42" />
           <h2>{{ project.parentProjectId ? '主项目尚未建立计划' : portfolioMode ? '各子项目尚未建立计划' : '尚未建立项目计划' }}</h2>
           <p>{{ project.parentProjectId ? '子项目不单独创建初始计划，请返回主项目建立计划；建立后本页默认只读使用主项目计划。' : portfolioMode ? '请先编辑并建立主项目计划；子项目默认跟随主计划，特殊子项目可在“子项目计划”中单独设置。' : '按模板比例和前置关系生成初始计划，之后可持续调整并保留版本。' }}</p>
-          <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" @click="openGenerate()">生成初始计划</button>
+          <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" data-pdm-primary @click="openGenerate()">生成初始计划</button>
         </div>
         <footer class="pdm-plan-legend"><span><i class="is-plan" />当前计划</span><span><i class="is-baseline" />冻结基线</span><span><i class="is-progress" />实际完成</span><span><i class="is-today" />今天</span><span><i class="is-shipping" />发货日</span><small>工期按自然日计算；初始阶段连续，后续调整允许阶段交叉，仅显式前置关系联动。</small></footer>
       </section>

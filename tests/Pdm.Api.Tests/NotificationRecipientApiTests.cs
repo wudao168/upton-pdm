@@ -153,6 +153,10 @@ public sealed partial class NotificationRecipientApiTests
 
         var revoked = role with { Grants = role.Grants.Where(grant => grant.Permission != AuthorizationActions.BusinessNotifications).ToArray() };
         await repository.SaveAuthorizationSettingsAsync(settings with { Templates = settings.Templates.Select(template => template.Key == role.Key ? revoked : template).ToArray() }, settings.Revision, default);
-        Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>(taskRoute))!);
+        var retained = Assert.Single((await client.GetFromJsonAsync<JsonElement[]>(taskRoute))!);
+        Assert.Equal(assigned, retained.GetProperty("id").GetGuid());
+        Assert.Equal("validation", retained.GetProperty("assignedKind").GetString());
+        Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>("/api/quality/validation-plan-approval-tasks/mine"))!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{project.Id}/validation-plan")).StatusCode);
     }
 }

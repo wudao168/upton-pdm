@@ -5,6 +5,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
+using PdfSharp.Drawing;
+using PdfSharp.Pdf;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
@@ -13,16 +15,31 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class PreviewConversionTests
 {
+    private static readonly Lazy<byte[]> AgentPdf = new(() =>
+    {
+        using var pdf = new PdfDocument();
+        var page = pdf.AddPage();
+        using (var graphics = XGraphics.FromPdfPage(page))
+            graphics.DrawLine(XPens.Black, 20, 20, 80, 80);
+        using var stream = new MemoryStream();
+        pdf.Save(stream, closeStream: false);
+        return stream.ToArray();
+    });
+
+    private static byte[] AgentOutput(string fileName, string stepContents) =>
+        fileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ? AgentPdf.Value : Encoding.UTF8.GetBytes(stepContents);
+
     [Fact]
     public async Task ReadOnlyTemporaryCopiesAreCleanedWithoutChangingArchivedSources()
     {
         var root = Path.Combine(Path.GetTempPath(), "pdm-preview-readonly", Guid.NewGuid().ToString("N"));
+        string? original = null;
         try
         {
             var (repository, project, sources, package, staging) = await PrepareAsync(root,
                 new PreviewConversionSettings { Mode = PreviewConversionMode.Remote, AgentUrl = "http://agent:5199" });
             var work = Path.Combine(root, "conversion");
-            var original = Path.Combine(project.VaultLocation, sources[0].StorageRelativePath);
+            original = Path.Combine(project.VaultLocation, sources[0].StorageRelativePath);
             File.SetAttributes(original, File.GetAttributes(original) | FileAttributes.ReadOnly);
             var originalHash = await File.ReadAllBytesAsync(original);
             var agent = new StubAgentHandler { DuringRequest = () =>
@@ -38,9 +55,13 @@ public sealed class PreviewConversionTests
             Assert.Empty(Directory.GetDirectories(Path.Combine(work, "release-preview", package.Id.ToString("N"))));
             Assert.Equal(originalHash, await File.ReadAllBytesAsync(original));
             Assert.True(File.GetAttributes(original).HasFlag(FileAttributes.ReadOnly));
-            File.SetAttributes(original, File.GetAttributes(original) & ~FileAttributes.ReadOnly);
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        finally
+        {
+            if (original is not null && File.Exists(original))
+                File.SetAttributes(original, File.GetAttributes(original) & ~FileAttributes.ReadOnly);
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
     }
 
     [Fact]
@@ -84,14 +105,15 @@ public sealed class PreviewConversionTests
             var drawing = Assert.Single(sources, item => item.Kind == DocumentKind.Drawing);
             Assert.Contains("PDF已生成", failure.Errors[drawing.DocumentId]);
             var raw = failure.Artifacts[drawing.DocumentId];
-            Assert.Equal("converted-by-agent", await File.ReadAllTextAsync(Path.Combine(project.VaultLocation, raw.StorageRelativePath)));
+            Assert.Equal(AgentPdf.Value, await File.ReadAllBytesAsync(Path.Combine(project.VaultLocation, raw.StorageRelativePath)));
             stamp.Fail = false;
             var completed = await converter.GenerateAsync(package, project, sources, staging, default);
             var repeated = await converter.GenerateAsync(package, project, sources, staging, default);
             Assert.Equal(1, agent.RequestCount);
             Assert.Equal(3, stamp.Calls);
             Assert.Equal(completed[drawing.DocumentId].Sha256, repeated[drawing.DocumentId].Sha256);
-            Assert.Equal("converted-by-agent|stamp", await File.ReadAllTextAsync(Path.Combine(project.VaultLocation, completed[drawing.DocumentId].StorageRelativePath)));
+            Assert.Contains("% test release stamp", Encoding.ASCII.GetString(await File.ReadAllBytesAsync(
+                Path.Combine(project.VaultLocation, completed[drawing.DocumentId].StorageRelativePath))));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
@@ -193,7 +215,7 @@ public sealed class PreviewConversionTests
             Assert.Contains(agent.OutputNames[0], artifacts[sources[0].DocumentId].StorageRelativePath);
             var vaultPreview = Path.Combine(project.VaultLocation, artifacts[sources[0].DocumentId].StorageRelativePath);
             Assert.True(File.Exists(vaultPreview));
-            Assert.Equal(agent.Payload, Encoding.UTF8.GetString(await File.ReadAllBytesAsync(vaultPreview)));
+            Assert.Equal(AgentPdf.Value, await File.ReadAllBytesAsync(vaultPreview));
             Assert.True(File.Exists(Path.Combine(staging, "previews", artifacts[sources[0].DocumentId].Sha256, Path.GetFileName(vaultPreview))));
         }
         finally
@@ -510,7 +532,7 @@ public sealed class PreviewConversionTests
                     if (ids[OutputNames.IndexOf(name)] == FailDocumentId) continue;
                     var entry = archive.CreateEntry($"outputs/{name}");
                     await using var stream = entry.Open();
-                    var payload = Encoding.UTF8.GetBytes(Payload);
+                    var payload = AgentOutput(name, Payload);
                     await stream.WriteAsync(payload, cancellationToken);
                 }
             }
@@ -641,8 +663,13 @@ public sealed class PreviewConversionTests
                     success=fault=="回传中断"||Targets.Count!=1||i==0,error= fault=="启动失败"?"本批次SolidWorks启动失败":"图档损坏，请检查图纸。"}).ToArray();
                 using (var writer=new StreamWriter(zip.CreateEntry("result.json").Open()))
                     writer.Write(JsonSerializer.Serialize(new {success=results.All(r=>r.success),items=results,dispatchId=fault=="旧派单" ? Guid.NewGuid().ToString("N") : manifest.RootElement.GetProperty("context").GetProperty("dispatchId").GetString()}));
-                for(var i=0;i<jobs.Length;i++) if(results[i].success)
-                { using var writer = new StreamWriter(zip.CreateEntry("outputs/"+jobs[i].GetProperty("outputName").GetString()).Open());writer.Write("converted-data"); }
+                for (var i = 0; i < jobs.Length; i++)
+                {
+                    if (!results[i].success) continue;
+                    var outputName = jobs[i].GetProperty("outputName").GetString()!;
+                    await using var output = zip.CreateEntry("outputs/" + outputName).Open();
+                    await output.WriteAsync(AgentOutput(outputName, "converted-data"), ct);
+                }
             }
             if (fault == "回传中断")
             {
@@ -663,7 +690,13 @@ public sealed class PreviewConversionTests
         {
             Calls++;
             if (Fail) throw new PdmRuleException("标识测试失败");
-            await File.AppendAllTextAsync(path, "|stamp", cancellationToken);
+            var sourcePdf = await File.ReadAllBytesAsync(path, cancellationToken);
+            var footer = sourcePdf.AsSpan().LastIndexOf("%%EOF"u8);
+            Assert.True(footer > 0);
+            await using var output = File.Create(path);
+            await output.WriteAsync(sourcePdf.AsMemory(0, footer), cancellationToken);
+            await output.WriteAsync("% test release stamp\n"u8.ToArray(), cancellationToken);
+            await output.WriteAsync(sourcePdf.AsMemory(footer), cancellationToken);
         }
     }
 }

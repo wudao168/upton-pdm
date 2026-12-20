@@ -5,6 +5,250 @@ namespace Upton.Pdm.Domain.Tests;
 public sealed class DrawingAnnotationRulesTests
 {
     [Fact]
+    public void D56PhysicalStationsUseScaledModelToleranceAndRequireVisibleGeometry()
+    {
+        double[] stations={.01,.05,.07};
+        Assert.False(DrawingAnnotationRules.UnprojectedStation(.0500001,0,.1,.2,stations));
+        Assert.True(DrawingAnnotationRules.UnprojectedStation(.0505,0,.1,.2,stations));
+        Assert.False(DrawingAnnotationRules.UnprojectedStation(.0505,0,.1,.2,Array.Empty<double>()));
+        Assert.False(DrawingAnnotationRules.UnprojectedStation(.12,0,.1,.2,stations));
+    }
+
+    [Fact]
+    public void D56UnresolvedRealOrProtectedMeasurementsAreNotDropped()
+    {
+        Assert.True(DrawingAnnotationRules.SketchOnlyStation(true,true,true,true,false));
+        Assert.False(DrawingAnnotationRules.SketchOnlyStation(true,true,true,false,false));
+        Assert.False(DrawingAnnotationRules.SketchOnlyStation(false,true,true,true,true));
+        Assert.False(DrawingAnnotationRules.SketchOnlyStation(true,false,true,true,true));
+        Assert.False(DrawingAnnotationRules.SketchOnlyStation(true,true,false,true,true));
+    }
+
+    [Fact]
+    public void D55LastRailKeepsOffsetFromRealOutlineOnBothSides()
+    {
+        Assert.Equal(.126,DrawingAnnotationRules.FirstChainRail(.130,-1,.006),8);
+        Assert.Equal(.134,DrawingAnnotationRules.FirstChainRail(.130,1,.006),8);
+    }
+
+    [Fact]
+    public void D53UseTheClosestWallEndOnTheFinalRailSide()
+    {
+        Assert.True(DrawingAnnotationRules.ChainEdgeRank(100,95,true)<DrawingAnnotationRules.ChainEdgeRank(10,90,true));
+        Assert.True(DrawingAnnotationRules.ChainEdgeRank(5,12,false)<DrawingAnnotationRules.ChainEdgeRank(90,10,false));
+    }
+
+    [Fact]
+    public void D41OnlyUniqueStationsOnOneSideTriggerAndTotalsFollow()
+    {
+        var a=Enumerable.Range(1,8).Select(i=>(true,true,0d,(double)i,0d,false)).ToList();
+        a.Add((true,true,0,20,0,true));
+        a.Add((true,true,0,8,0,false));
+        a.Add((true,false,0,9,0,false));
+        a.Add((false,true,0,10,0,false));
+        Assert.False(DrawingAnnotationRules.ViewChainRequired(0,false,a,.001));
+        Assert.True(DrawingAnnotationRules.ViewChainRequired(2,false,a,.001));
+        a.Add((true,true,8,9,0,false));
+        Assert.True(DrawingAnnotationRules.ViewChainRequired(0,false,a,.001));
+    }
+
+    [Fact]
+    public void D45BothSlotWallsAndOppositeStationsMustBeVerified()
+    {
+        Assert.False(DrawingAnnotationRules.ChainSpanCovered(110,390,0,new[]{110d,500d},.001));
+        Assert.True(DrawingAnnotationRules.ChainSpanCovered(110,390,0,new[]{110d,390d},.001));
+        Assert.True(DrawingAnnotationRules.ChainSpanCovered(0,500,0,new[]{500d},.001));
+        Assert.False(DrawingAnnotationRules.ChainSpanCovered(-14,14,0,new[]{14d},.001));
+        Assert.True(DrawingAnnotationRules.CenterWidthReference(-14,14,0,true,.001));
+        Assert.False(DrawingAnnotationRules.CenterWidthReference(-14,14,0,false,.001));
+        Assert.False(DrawingAnnotationRules.CenterWidthReference(0,28,0,true,.001));
+    }
+
+    [Theory]
+    [InlineData("功能_定位",true)]
+    [InlineData("关键尺寸@草图1",true)]
+    [InlineData("CTQ_1",true)]
+    [InlineData("总长@草图1",false)]
+    [InlineData("D1@草图1",false)]
+    public void D50ProtectOnlyDesignatedControls(string name,bool expected) =>
+        Assert.Equal(expected,DrawingAnnotationRules.PreserveChainControl(name));
+
+    [Fact]
+    public void D39TextClearanceIdentifiesThePeerWithoutClaimingInkOverlap()
+    {
+        var warning=DrawingAnnotationRules.TextContactFinding("11-<MOD-DIAM>11 通孔\r\n<HOLE-SPOT>⌀18 <HOLE-DEPTH>11");
+        Assert.Contains("11-⌀11 通孔 ⌴⌀18 深 11",warning);
+        Assert.Contains("净空可能不足",warning);
+        Assert.DoesNotContain("相交",warning);
+        Assert.DoesNotContain("<",warning);
+    }
+
+    [Fact]
+    public void D20ClosedChainRequiresContinuousSegmentsAndOverall()
+    {
+        Assert.True(DrawingAnnotationRules.ClosedSegments(new[]{(.0,.12),(.08,.12),(.02,.08),(.0,.02)},.000001));
+        Assert.False(DrawingAnnotationRules.ClosedSegments(new[]{(.0,.12),(.08,.12),(.021,.08),(.0,.02)},.000001));
+        Assert.False(DrawingAnnotationRules.ClosedSegments(new[]{(.0,.12),(.0,.12),(.0,.02)},.000001));
+        Assert.False(DrawingAnnotationRules.ClosedSegments(new[]{(.0,.12),(.0,.04),(.0,.02)},.000001));
+    }
+
+    [Fact]
+    public void D34ShortAdjacentArrowsNeedAFullFreeRail()
+    {
+        var levels=DrawingAnnotationRules.VisualLayers(new[]{(.008,.034),(.008,.010),(.0,.001)});
+        Assert.Equal(3,levels.Distinct().Count());
+        Assert.False(DrawingAnnotationRules.SeparateShortRails(.0,.001,.010,.020));
+        Assert.False(DrawingAnnotationRules.SeparateShortRails(.0,.010,.010,.020));
+    }
+
+    [Fact]
+    public void BlindThreadDepthIsIndependentOfDrillDepth()
+    {
+        Assert.True(DrawingAnnotationRules.ConflictingTapDepth("M10x1.25深20","M10x1.25",.015));
+        Assert.True(DrawingAnnotationRules.ConflictingTapDepth("4-M4 ↧ 11","M4",.008));
+        Assert.False(DrawingAnnotationRules.ConflictingTapDepth("M10×1.25深15，底孔深26.25","M10x1.25",.015));
+        Assert.False(DrawingAnnotationRules.ConflictingTapDepth("M4 底孔深11","M4",.008));
+        Assert.False(DrawingAnnotationRules.ConflictingTapDepth("M4深0.5IN","M4",.008));
+        Assert.False(DrawingAnnotationRules.ConflictingTapDepth("M4 通孔","M4",.008));
+    }
+
+    [Fact]
+    public void HoleLayerOnlyRestoredOnNewVerifiedVisibleReferences()
+    {
+        bool Match(bool fresh=true,bool attached=true,bool visible=true,bool print=true,string layer="",string expected="孔标注",int overrides=0) =>
+            DrawingAnnotationRules.CanRestoreHoleLayer(fresh,attached,visible,print,layer,expected,overrides);
+        Assert.True(Match());
+        Assert.True(Match(expected:"CUSTOM"));
+        Assert.False(Match(fresh:false));
+        Assert.False(Match(attached:false));
+        Assert.False(Match(visible:false));
+        Assert.False(Match(print:false));
+        Assert.False(Match(expected:""));
+        Assert.False(Match(layer:"用户指定"));
+        Assert.False(Match(overrides:1));
+    }
+
+    [Theory]
+    [InlineData("5 X -3 贯穿",.005,.002,true)]
+    [InlineData("8 × −2 通孔",.008,.006,true)]
+    [InlineData("5 X -3 贯穿",.005,.006,false)]
+    [InlineData("5 X -3 贯穿",.006,.002,false)]
+    [InlineData("5 X 2 贯穿",.005,.002,false)]
+    [InlineData("5 X -3 深10",.005,.002,false)]
+    public void NativeSlotLengthOnlyChangesWithExactBoundGeometry(string text,double width,double pitch,bool match)
+    {
+        const string original="<hw-diam> X <hw-slot-length> <hw-thru>";
+        Assert.Equal(match,DrawingAnnotationRules.SlotWidthOnly(original,text,width,pitch,out var def));
+        Assert.Equal(match?"<hw-diam> <hw-thru>":original,def);
+        Assert.False(DrawingAnnotationRules.SlotWidthOnly("5 X -3 贯穿",text,width,pitch,out _));
+    }
+
+    [Fact]
+    public void CompanyTemplateWinsWithoutResettingOtherDrawingTemplates()
+    {
+        Assert.True(DrawingAnnotationRules.CompanyDrawingTemplate(@"C:\01-SW模板\01-文件模板\工程图.drwdot"));
+        Assert.True(DrawingAnnotationRules.CompanyDrawingTemplate(@"C:\01-SW模板\01-文件模板\工程图-第三角法.drwdot"));
+        Assert.False(DrawingAnnotationRules.CompanyDrawingTemplate(@"C:\工程图.drwdot"));
+        Assert.Equal(.010,DrawingAnnotationRules.FirstDimensionOffset);
+        Assert.Equal(.008,DrawingAnnotationRules.VisualRowStep);
+    }
+
+    [Fact]
+    public void D17ZeroIsNotAReadingAndTheNinthLocationTriggers()
+    {
+        var readings=Enumerable.Range(0,10).Select(i=>i*.005)
+            .Where(v=>DrawingAnnotationRules.EffectiveStation(v,DrawingAnnotationRules.StationTolerance)).ToArray();
+        Assert.Equal(9,readings.Length);
+        Assert.False(DrawingAnnotationRules.EffectiveStation(double.NaN,.000001));
+        Assert.False(DrawingAnnotationRules.LocationGroup(1));
+        Assert.False(DrawingAnnotationRules.LinkPerimeter(readings.Length-1,0));
+        Assert.True(DrawingAnnotationRules.LinkPerimeter(readings.Length,0));
+        Assert.True(DrawingAnnotationRules.LinkPerimeter(2,2));
+    }
+
+    [Fact]
+    public void D129ThreeNearStationsDoNotRequireAnotherCluster()
+    {
+        var small=new[]{(.010,.010),(.011,.010),(.012,.010)};
+        Assert.True(DrawingAnnotationRules.OverfullStations(small.Select(h=>h.Item1).ToArray()));
+        Assert.True(DrawingAnnotationRules.NeedsHoleTable(small));
+        Assert.True(DrawingAnnotationRules.NeedsHoleTable(small.Concat(small.Select(h=>(h.Item1+.04,h.Item2))).ToArray()));
+        Assert.False(DrawingAnnotationRules.NeedsHoleTable(small.Select(h=>(h.Item1*5,h.Item2)).ToArray()));
+        Assert.True(DrawingAnnotationRules.FitsTablePrecision(.02733));
+        Assert.False(DrawingAnnotationRules.FitsTablePrecision(.027331));
+    }
+
+    [Fact]
+    public void D22ToD25KeepThroughAndBlindTerminationAndExplicitSpecialGrades()
+    {
+        Assert.Equal("M6深12",DrawingAnnotationRules.ThreadCallout("M6","6H",false,"12"));
+        Assert.Equal("M6 通孔",DrawingAnnotationRules.ThreadCallout("M6","",true,""));
+        Assert.Equal("M10×1.0-5H深14",DrawingAnnotationRules.ThreadCallout("M10x1.0","5H",false,"14"));
+        Assert.Equal("M10×1.25深15",DrawingAnnotationRules.ThreadCallout("M10X1.25","6H",false,"15"));
+        Assert.Equal("4-M4深8",DrawingAnnotationRules.RepeatedSizePrefix(4)+DrawingAnnotationRules.ThreadCallout("M4","6H",false,"8"));
+        Assert.Equal("深15",DrawingAnnotationRules.EndText(DrawingAnnotationRules.HoleEnd.Flat,.015));
+        Assert.Equal("通孔",DrawingAnnotationRules.EndText(DrawingAnnotationRules.HoleEnd.Through,.015));
+        Assert.True(DrawingAnnotationRules.InlineThrough(" 通孔"));
+        Assert.True(DrawingAnnotationRules.InlinePlainDepth("深8.5"));
+        Assert.False(DrawingAnnotationRules.InlinePlainDepth("深8 反面"));
+        Assert.False(DrawingAnnotationRules.InlinePlainDepth("深度待核实"));
+        Assert.True(DrawingAnnotationRules.SeparateThrough("通孔"));
+        Assert.True(DrawingAnnotationRules.MatchesEnd("⌀8 贯穿",DrawingAnnotationRules.HoleEnd.Through,.015));
+        Assert.False(DrawingAnnotationRules.MatchesEnd("⌀8 通孔",DrawingAnnotationRules.HoleEnd.Flat,.015));
+    }
+    [Fact]
+    public void ProjectedChamferNeedsTheActualLineAtBothRimsAndTheTipOnTheFiniteEdge()
+    {
+        var matrix=new double[]{0,1,0,-1,0,0,0,0,1,.3,.2,0,2};
+        var a=new[]{.29,.2,0};
+        var b=new[]{.289,.201,0};
+        Assert.True(DrawingAnnotationRules.SupportsConeSide(new[]{.001,.006,0,-1,-1,0},matrix,a,b));
+        Assert.False(DrawingAnnotationRules.SupportsConeSide(new[]{.001,.006,.0001,-1,-1,0},matrix,a,b));
+        Assert.False(DrawingAnnotationRules.SupportsConeSide(new[]{0,.005,0,1,-1,0},matrix,a,b));
+        Assert.False(DrawingAnnotationRules.SupportsConeSide(new[]{0,.005,0,0,0,0},matrix,a,b));
+        Assert.False(DrawingAnnotationRules.SupportsConeSide(null,matrix,a,b));
+        int reads=0;
+        bool WrongFeature(){reads++;return false;}
+        Assert.False(DrawingAnnotationRules.ConfirmConeSide(new[]{0,.005,0,1,-1,0},matrix,a,b,WrongFeature));
+        Assert.Equal(0,reads);
+        Assert.False(DrawingAnnotationRules.ConfirmConeSide(new[]{.001,.006,0,-1,-1,0},matrix,a,b,WrongFeature));
+        Assert.Equal(1,reads);
+        Assert.True(DrawingAnnotationRules.ConfirmConeSide(new[]{.001,.006,0,-1,-1,0},matrix,a,b,()=>true));
+        Assert.True(DrawingAnnotationRules.ChamferTipOnEdge(new[]{.28,.2,0,.2895,.2005,0},a,b,2));
+        Assert.False(DrawingAnnotationRules.ChamferTipOnEdge(new[]{.28,.2,0,.288,.202,0},a,b,2));
+        Assert.False(DrawingAnnotationRules.ChamferTipOnEdge(new[]{.28,.2,0,.2895,.2008,0},a,b,2));
+        Assert.False(DrawingAnnotationRules.ChamferTipOnEdge(null,a,b,2));
+    }
+
+    [Theory]
+    [InlineData(.184,.225891,1)]
+    [InlineData(.220,.020,-1)]
+    public void ShortChamferCanMoveEnclosingTotalOnlyOutward(double length,double rail,int sign)
+    {
+        var targets=DrawingAnnotationRules.OuterRailTargets(length-.0005,length,0,length,rail,rail,.04,.21).ToArray();
+        Assert.Equal(2,targets.Length);
+        Assert.Equal(rail+sign*DrawingAnnotationRules.VisualRowStep,targets[0],8);
+        Assert.Empty(DrawingAnnotationRules.OuterRailTargets(length-.0005,length,0,length,rail,rail+.003,.04,.21));
+        Assert.Empty(DrawingAnnotationRules.OuterRailTargets(length-.0005,length,0,length-.0002,rail,rail,.04,.21));
+        Assert.Empty(DrawingAnnotationRules.OuterRailTargets(length-.0005,length,0,length,.12,.12,.04,.21));
+        Assert.Empty(DrawingAnnotationRules.OuterRailTargets(0,length,0,length,rail,rail,.04,.21));
+    }
+
+    [Fact]
+    public void ConcentricDoubleDiametersRetainConflictButDifferentCentersNeedRouting()
+    {
+        var a=(.34248,.20501,.008);
+        Assert.True(DrawingAnnotationRules.CommonDiameterCenter(a,(.34248,.20501,.006)));
+        Assert.False(DrawingAnnotationRules.CommonDiameterCenter(a,(.34248,.20502,.006)));
+        Assert.False(DrawingAnnotationRules.CommonDiameterCenter(a,(.34248,.20501,0)));
+        Assert.False(DrawingAnnotationRules.CommonDiameterCenter(a,a));
+        Assert.True(DrawingAnnotationRules.LeadersCross(-.008,0,.008,0,0,-.006,0,.006));
+        Assert.True(DrawingAnnotationRules.CrossAtCenter(-.008,0,.008,0,0,-.006,0,.006,0,0));
+        Assert.False(DrawingAnnotationRules.CrossAtCenter(-.008,0,.008,0,.001,-.006,.001,.006,0,0));
+        Assert.False(DrawingAnnotationRules.CrossAtCenter(-.008,0,.008,0,0,0,0,.006,0,0));
+    }
+
+    [Fact]
     public void UnchangedSheetScaleDoesNotRequireANativeWrite()
     {
         Assert.True(DrawingAnnotationRules.SameSheetScale(new double[]{12,13,1,2},1,2));
@@ -33,9 +277,9 @@ public sealed class DrawingAnnotationRulesTests
     [Fact]
     public void NestedShortDimensionsStayInsideTheLongDimension()
     {
-        Assert.Equal(new[]{-.006,-.003},DrawingAnnotationRules.ShortRailOffsets(true,false));
-        Assert.Equal(new[]{.006,-.006,.003,-.003},DrawingAnnotationRules.ShortRailOffsets(false,true,commonEnd:true));
-        Assert.Equal(new[]{.006,.003,-.006,-.003},DrawingAnnotationRules.ShortRailOffsets(false,true));
+        Assert.Equal(new[]{-.008,-.016},DrawingAnnotationRules.ShortRailOffsets(true,false));
+        Assert.Equal(new[]{.008,-.008,.016,-.016},DrawingAnnotationRules.ShortRailOffsets(false,true,commonEnd:true));
+        Assert.Equal(new[]{.008,.016,-.008,-.016},DrawingAnnotationRules.ShortRailOffsets(false,true));
         Assert.True(DrawingAnnotationRules.CanTrialShortRail(.004,1));
         Assert.False(DrawingAnnotationRules.CanTrialShortRail(.020,1));
         Assert.False(DrawingAnnotationRules.CanTrialShortRail(.004,DrawingAnnotationRules.ExtraShortRailTrials));
@@ -64,6 +308,82 @@ public sealed class DrawingAnnotationRulesTests
         Assert.False(DrawingAnnotationRules.SlotStationOnPlane(new[]{.012,.030,.13},new[]{.0,.0,.1},new[]{.0,.0,1d}));
     }
 
+    [Fact]
+    public void CurvedEntryShouldersRequireOneMatchingStartPerBore()
+    {
+        var normal=new[]{1d,0d,0d};
+        var first=new[]{.0073,.007,.014};
+        var second=new[]{.0073,.032,.014};
+        var floors=new[]{(first,normal),(second,normal)};
+        var points=new[]{new[]{.020,.032,.014},new[]{.020,.007,.014}};
+        Assert.True(DrawingAnnotationRules.ShoulderStations(2,.0127,points,floors));
+        Assert.Equal("2-⌀5.5 通孔\n⌴ ⌀10 ↧12.7",DrawingAnnotationRules.CounterboreCallout(2,.0055,.010,.0127,"通",false,false));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(1,.0127,points,floors));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(2,.012,points,floors));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(2,.0127,points,new[]{(first,normal),(first,normal)}));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(2,.0127,new[]{points[0],points[0]},floors));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(2,.0127,points,new[]{(first,normal),(second,new[]{-1d,0d,0d})}));
+        points[0][2]+=.0001;
+        Assert.False(DrawingAnnotationRules.ShoulderStations(2,.0127,points,floors));
+    }
+
+    [Fact]
+    public void ConcentricTapRequiresAnIndependentSmallerOpeningBehindTheShoulder()
+    {
+        var pilot=new[]{.0073,.007,.014,1d,0d,0d,.00275};
+        var normal=new[]{1d,0d,0d};
+        var tap=new[]{-.001,.007,.014,-1d,0d,0d,.0021};
+        Assert.True(DrawingAnnotationRules.TapBehindShoulder(pilot,normal,tap));
+        Assert.False(DrawingAnnotationRules.TapBehindShoulder(pilot,normal,pilot));
+        Assert.False(DrawingAnnotationRules.TapBehindShoulder(pilot,new[]{-1d,0d,0d},tap));
+        Assert.False(DrawingAnnotationRules.TapBehindShoulder(pilot,normal,null));
+        tap[6]=pilot[6];
+        Assert.False(DrawingAnnotationRules.TapBehindShoulder(pilot,normal,tap));
+        tap[6]=.0021;
+        tap[2]+=.0002;
+        Assert.False(DrawingAnnotationRules.TapBehindShoulder(pilot,normal,tap));
+    }
+
+    [Fact]
+    public void SingleShoulderCanFaceEitherDirectionButNotAnotherConcentricThread()
+    {
+        var floor=new[]{.00449,.005,.0129};
+        var normal=new[]{0d,0d,-1d};
+        var points=new[]{new[]{.00449,.005,.0083}};
+        Assert.True(DrawingAnnotationRules.ShoulderStations(1,.0046,points,new[]{(floor,normal)}));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(1,.0046,points,new[]{(floor,new[]{0d,0d,1d})}));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(1,.0046,points,new[]{(floor,new[]{0d,0d,0d})}));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(1,.0046,new[]{Array.Empty<double>()},new[]{(floor,normal)}));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(1,double.NaN,points,new[]{(floor,normal)}));
+        Assert.False(DrawingAnnotationRules.ShoulderStations(0,.0046,points,new[]{(floor,normal)}));
+    }
+
+    [Fact]
+    public void PatternSlotCountRequiresCompleteDistinctTwoLevelEvidence()
+    {
+        var slots=new (double X,double Y,bool Seed,bool Verified)[]
+        {
+            (.030,.015,true,true),(.030,.085,true,true),
+            (.120,.015,false,true),(.120,.085,false,true)
+        };
+        var count=DrawingAnnotationRules.VerifiedPatternSlotCount(2,slots);
+        Assert.Equal(4,count);
+        Assert.True(DrawingAnnotationRules.CompleteThroughSlotRecessForModel(
+            "4 x 9 X 15 完全贯穿 <HOLE-SPOT> 15 <HOLE-DEPTH> 50",count,.009,.015,.015,.050));
+        Assert.False(DrawingAnnotationRules.CompleteThroughSlotRecessForModel(
+            "2 x 9 X 15 完全贯穿 <HOLE-SPOT> 15 <HOLE-DEPTH> 50",count,.009,.015,.015,.050));
+        Assert.False(DrawingAnnotationRules.CompleteThroughSlotRecessForModel(
+            "4 x 9 X 15 完全贯穿 <HOLE-SPOT> 15 <HOLE-DEPTH> 5",count,.009,.015,.015,.050));
+        Assert.Equal(0,DrawingAnnotationRules.VerifiedPatternSlotCount(3,slots));
+        Assert.Equal(0,DrawingAnnotationRules.VerifiedPatternSlotCount(0,slots));
+        slots[3].Verified=false;
+        Assert.Equal(0,DrawingAnnotationRules.VerifiedPatternSlotCount(2,slots));
+        slots[3]=(.120,.0150001,false,true);
+        Assert.Equal(0,DrawingAnnotationRules.VerifiedPatternSlotCount(2,slots));
+        slots[3]=(double.NaN,.085,false,true);
+        Assert.Equal(0,DrawingAnnotationRules.VerifiedPatternSlotCount(2,slots));
+    }
+
     [Theory]
     [InlineData(1,1,true)]
     [InlineData(1,0,false)]
@@ -77,15 +397,13 @@ public sealed class DrawingAnnotationRulesTests
     [Fact]
     public void AutoReferenceUsesResidualSpaceAndDoesNotSetPlateScale()
     {
-        Assert.Equal(.1,DrawingAnnotationRules.ReferenceScale(.2,.104,.693,.416,.13,.15));
-        Assert.Equal(.05,DrawingAnnotationRules.ReferenceScale(.2,.104,.693,.416,.05,.15));
-        Assert.Equal(0,DrawingAnnotationRules.ReferenceScale(.2,.104,.693,.416,0,.15));
         Assert.InRange(DrawingAnnotationRules.UpperRailLimit(.294),.260,.263);
         Assert.True(DrawingAnnotationRules.ExcessOutline(0,.070,.009,.061,.1));
         Assert.False(DrawingAnnotationRules.ExcessOutline(0,.052,-.001,.051,.1));
         Assert.False(DrawingAnnotationRules.ExcessOutline(0,.052,0,.052,.1));
         Assert.True(DrawingAnnotationRules.OversizedIsometric(.104,.1386));
         Assert.False(DrawingAnnotationRules.OversizedIsometric(.104,.0693));
+        Assert.False(DrawingAnnotationRules.OversizedIsometric(.104,.052));
     }
 
     [Fact]
@@ -106,10 +424,13 @@ public sealed class DrawingAnnotationRulesTests
     [Fact]
     public void VisualRulesAlignAdjacentSpansAndKeepOverallOutside()
     {
-        Assert.Equal(10, DrawingAnnotationRules.VisualRules.Length);
+        Assert.Equal(52, DrawingAnnotationRules.VisualRules.Length);
+        for(int i=0;i<DrawingAnnotationRules.VisualRules.Length;i++)
+            Assert.StartsWith($"V{i+1:00} ",DrawingAnnotationRules.VisualRules[i]);
         Assert.Equal(new[] {2,0,1,0,0}, DrawingAnnotationRules.VisualLayers(
             new[] {(.01,.09),(.01,.02),(.01,.05),(.02,.05),(.06,.08)}));
-        Assert.False(DrawingAnnotationRules.IrregularGap(.006));
+        Assert.False(DrawingAnnotationRules.IrregularGap(.008));
+        Assert.True(DrawingAnnotationRules.IrregularGap(.006));
         Assert.True(DrawingAnnotationRules.IrregularGap(.003));
         Assert.True(DrawingAnnotationRules.ColumnCandidate(false,true,false,0,.026));
         Assert.False(DrawingAnnotationRules.ColumnCandidate(true,false,false,Math.PI/2,.026));
@@ -141,7 +462,7 @@ public sealed class DrawingAnnotationRulesTests
         Assert.Equal(3,offsets.Length);
         Assert.Equal(.182605-.022,.205522-offsets[0],6);
         Assert.True(.099836-offsets[0]>.294*.08);
-        Assert.Equal(.006,.182605-(.205522-offsets[2]),6);
+        Assert.Equal(.008,.182605-(.205522-offsets[2]),6);
     }
 
     [Fact]
@@ -153,6 +474,30 @@ public sealed class DrawingAnnotationRulesTests
         Assert.All(points,p=>{ Assert.Equal(.391,p.X); Assert.InRange(p.Y,.009,.279); });
         Assert.Empty(DrawingAnnotationRules.InsideFrame(.2,.176,.055,.009,.391,.279));
         Assert.Empty(DrawingAnnotationRules.InsideFrame(.41,.17,.42,.01,.39,.27));
+    }
+
+    [Fact]
+    public void OffSheetBoreLabelsCanRetractTowardsTheOriginalArrow()
+    {
+        const double x=.280345,y=.3069227714621274,ax=.19894991272464682,ay=.22552997836585642;
+        var points=DrawingAnnotationRules.ShorterLeaderPositions(x,y,ax,ay,.055,.011,.391,.279).ToArray();
+        Assert.InRange(points.Length,2,DrawingAnnotationRules.PlacementAttempts);
+        Assert.Equal(.279,points[0].Y,8);
+        Assert.All(points,p=>
+        {
+            Assert.InRange(p.X,ax,x);
+            Assert.InRange(p.Y,ay,.279);
+            Assert.Equal((p.X-ax)*(y-ay),(p.Y-ay)*(x-ax),10);
+        });
+        Assert.True(points.Zip(points.Skip(1),(a,b)=>a.Y>b.Y).All(v=>v));
+        Assert.Empty(DrawingAnnotationRules.ShorterLeaderPositions(ax,ay,ax,ay,.055,.011,.391,.279));
+        Assert.Empty(DrawingAnnotationRules.ShorterLeaderPositions(x,y,ax,ay,.055,.011,.391,.211));
+        Assert.Empty(DrawingAnnotationRules.ShorterLeaderPositions(.23,.25,ax,ay,.055,.011,.391,.279));
+        Assert.All(DrawingAnnotationRules.ShorterLeaderPositions(-.2,.5,ax,ay,.055,.011,.391,.279),p=>
+        {
+            Assert.InRange(p.X,.055,.391);
+            Assert.InRange(p.Y,.011,.279);
+        });
     }
 
     [Fact]
@@ -241,9 +586,9 @@ public sealed class DrawingAnnotationRulesTests
         Assert.True(DrawingAnnotationRules.NeedsSlotLocation(true,false,false,true));
         Assert.False(DrawingAnnotationRules.NeedsSlotLocation(true,true,false,true));
         Assert.True(DrawingAnnotationRules.NeedsSlotLocation(false,true,false,true));
-        Assert.True(DrawingAnnotationRules.RequireBoreSection(false,true,2,false));
-        Assert.True(DrawingAnnotationRules.RequireBoreSection(false,false,1,true));
-        Assert.False(DrawingAnnotationRules.RequireBoreSection(false,false,1,false));
+        Assert.True(DrawingAnnotationRules.RequireBoreSection(false,true,false,false));
+        Assert.True(DrawingAnnotationRules.RequireBoreSection(false,false,false,true));
+        Assert.False(DrawingAnnotationRules.RequireBoreSection(false,true,false,true));
         Assert.Equal(5,DrawingAnnotationRules.ModelDimensionMask(1,4,true));
         Assert.Equal(1,DrawingAnnotationRules.ModelDimensionMask(1,4,false));
         Assert.True(DrawingAnnotationRules.RouteAgain(false,true,true));
@@ -413,7 +758,7 @@ public sealed class DrawingAnnotationRulesTests
         Assert.False(Linked(.101,.101));
         Assert.False(DrawingAnnotationRules.SectionContacts(Array.Empty<double[]>(),false,
             opening,floor,wall,.002,.0001));
-        Assert.Equal("⌀8 反面⌴ ⌀10 ↧2.5",DrawingAnnotationRules.CounterboreCallout(1,.008,.010,.0025,"通",true,false));
+        Assert.Equal("⌀8 通孔\n反面⌴ ⌀10 ↧2.5",DrawingAnnotationRules.CounterboreCallout(1,.008,.010,.0025,"通",true,false));
     }
 
     [Fact]
@@ -465,12 +810,12 @@ public sealed class DrawingAnnotationRulesTests
     public void RecessUsesRealDiameterWithoutUnitText()
     {
         var text=DrawingAnnotationRules.CounterboreCallout(2,.0055,.010,.0057," 通",false,false);
-        Assert.Equal("2-⌀5.5 ⌴ ⌀10 ↧5.7",text);
-        Assert.Equal(("2-<MOD-DIAM>5.5 <HOLE-SPOT> <MOD-DIAM>"," <HOLE-DEPTH>5.7"),
+        Assert.Equal("2-⌀5.5 通孔\n⌴ ⌀10 ↧5.7",text);
+        Assert.Equal(("2-<MOD-DIAM>5.5 通孔\n<HOLE-SPOT> <MOD-DIAM>"," <HOLE-DEPTH>5.7"),
             DrawingAnnotationRules.RecessParts(text,.010,false));
         Assert.Equal(("",""),DrawingAnnotationRules.RecessParts(text,.0055,false));
         var reverse=DrawingAnnotationRules.CounterboreCallout(2,.0055,.010,.0057,"深 16MM",true,false);
-        Assert.Equal(("2-<MOD-DIAM>"," <HOLE-DEPTH>16 反面<HOLE-SPOT> <MOD-DIAM>10 <HOLE-DEPTH>5.7"),
+        Assert.Equal(("2-<MOD-DIAM>"," <HOLE-DEPTH>16\n反面<HOLE-SPOT> <MOD-DIAM>10 <HOLE-DEPTH>5.7"),
             DrawingAnnotationRules.RecessParts(reverse,.0055,true));
         Assert.Equal(("",""),DrawingAnnotationRules.RecessParts(text+" mm",.010,false));
     }
@@ -548,11 +893,11 @@ public sealed class DrawingAnnotationRulesTests
     [Fact]
     public void SingleAndDoubleRecessPreserveBothDepths()
     {
-        Assert.Equal("⌀8 ⌴ ⌀14 ↧8",DrawingAnnotationRules.CounterboreCallout(1,.008,.014,.008,"通",false,false));
+        Assert.Equal("⌀8 通孔\n⌴ ⌀14 ↧8",DrawingAnnotationRules.CounterboreCallout(1,.008,.014,.008,"通",false,false));
         var text=DrawingAnnotationRules.DoubleRecess(.0024,.005,.0052,.0043,.0023);
-        Assert.Equal("⌀2.4 ⌴ ⌀5 ↧5.2 反面⌴ ⌀4.3 ↧2.3",text);
+        Assert.Equal("⌀2.4 通孔\n⌴ ⌀5 ↧5.2\n反面⌴ ⌀4.3 ↧2.3",text);
         Assert.Equal(DrawingAnnotationRules.NoteText(text),DrawingAnnotationRules.NoteText(
-            "<MOD-DIAM>2.4 <HOLE-SPOT> <MOD-DIAM>5 <HOLE-DEPTH>5.2 反面<HOLE-SPOT> <MOD-DIAM>4.3 <HOLE-DEPTH>2.3"));
+            "<MOD-DIAM>2.4 通孔\n<HOLE-SPOT> <MOD-DIAM>5 <HOLE-DEPTH>5.2\n反面<HOLE-SPOT> <MOD-DIAM>4.3 <HOLE-DEPTH>2.3"));
         Assert.Empty(DrawingAnnotationRules.DoubleRecess(.0024,.005,.0052,.0043,0));
         Assert.Empty(DrawingAnnotationRules.DoubleRecess(.0024,.005,.0052,.0024,.0023));
     }
@@ -714,11 +1059,11 @@ public sealed class DrawingAnnotationRulesTests
         Assert.True(DrawingAnnotationRules.SectionAnchorReached(new[]{.110,.081,0},.110,.081));
         Assert.False(DrawingAnnotationRules.SectionAnchorReached(new[]{.110,.081,0},.110,.088));
         Assert.False(DrawingAnnotationRules.SectionAnchorReached(null,.110,.081));
-        var y=DrawingAnnotationRules.SectionTitleY(true,.081,.165,.005,0);
-        Assert.True(DrawingAnnotationRules.SectionBelow(y+.0025,.081));
-        Assert.False(DrawingAnnotationRules.SectionBelow(.082,.081));
-        Assert.True(DrawingAnnotationRules.SectionTitleY(false,.081,.165,.005,0)>.165);
-        Assert.True(DrawingAnnotationRules.SectionTitleY(true,.081,.165,.005,.007)<y);
+        var y=DrawingAnnotationRules.SectionTitleY(.165,.005,0);
+        Assert.True(DrawingAnnotationRules.SectionTitleMatches(.11,y-.0025,.11,.165));
+        Assert.False(DrawingAnnotationRules.SectionTitleMatches(.11,.082,.11,.165));
+        Assert.False(DrawingAnnotationRules.SectionTitleMatches(.14,y-.0025,.11,.165));
+        Assert.True(DrawingAnnotationRules.SectionTitleY(.165,.005,.007)>y);
         Assert.True(DrawingAnnotationRules.DeferAnnotationDisplay(true,true));
         Assert.False(DrawingAnnotationRules.DeferAnnotationDisplay(true,false));
         Assert.False(DrawingAnnotationRules.DeferAnnotationDisplay(false,true));
@@ -889,23 +1234,21 @@ public sealed class DrawingAnnotationRulesTests
     [InlineData("", true)]
     [InlineData("   ", true)]
     [InlineData("企业制图.sldstd", false)]
-    public void NewDraftUsesGbUnlessAnExternalStandardWasChosen(string? file, bool gb)
+    public void NewDraftInheritsTemplateUnlessAnExternalStandardWasChosen(string? file, bool inherit)
     {
-        Assert.Equal(gb, DrawingAnnotationRules.UseDefaultGb(file));
-        Assert.Equal(gb, DrawingAnnotationRules.ApplyGbAnnotationStyle(file, true));
-        Assert.False(DrawingAnnotationRules.ApplyGbAnnotationStyle(file, false));
+        Assert.Equal(inherit,DrawingAnnotationRules.InheritDraftStyle(file));
         Assert.Null(DrawingAnnotationRules.StandardFinding("GB", file));
-        Assert.Equal(gb, DrawingAnnotationRules.StandardFinding("ISO",file) != null);
-        Assert.Equal(gb, DrawingAnnotationRules.StandardFinding(null,file) != null);
+        Assert.Null(DrawingAnnotationRules.StandardFinding("ISO",file));
+        Assert.Equal(inherit, DrawingAnnotationRules.StandardFinding(null,file) != null);
     }
 
     [Fact]
-    public void ExistingDrawingStandardDifferencesAreAdvisory()
+    public void ExistingDrawingRetainsItsStandard()
     {
-        Assert.Contains("ISO", DrawingAnnotationRules.StandardFinding("ISO", null));
-        Assert.Contains("自定义", DrawingAnnotationRules.StandardFinding("自定义", null));
-        Assert.Contains("未能读取", DrawingAnnotationRules.StandardFinding(null, null));
-        Assert.Null(DrawingAnnotationRules.StandardFinding("GB", null));
+        Assert.Null(DrawingAnnotationRules.StandardFinding("ISO",null));
+        Assert.Null(DrawingAnnotationRules.StandardFinding("自定义",null));
+        Assert.Contains("未能读取",DrawingAnnotationRules.StandardFinding(null,null));
+        Assert.Equal("留空沿用当前模板",DrawingAnnotationRules.DefaultStandardHint);
     }
 
     [Theory]
@@ -1038,13 +1381,13 @@ public sealed class DrawingAnnotationRulesTests
     public void StandardCounterboreAndMainDiameterUseActualMeasurements()
     {
         var plain=DrawingAnnotationRules.CounterboreCallout(1,.008,.014,.008," 通",false,false);
-        Assert.Equal("⌀8 ⌴ ⌀14 ↧8",plain);
+        Assert.Equal("⌀8 通孔\n⌴ ⌀14 ↧8",plain);
         var ring=DrawingAnnotationRules.CounterboreCallout(3,.0055,.010,.0057," 通",false,true);
-        Assert.Equal("3-⌀5.5 ⌴ ⌀10 ↧5.7 圆周均布",ring);
-        Assert.Equal("3-<MOD-DIAM>5.5 <HOLE-SPOT> <MOD-DIAM>10 <HOLE-DEPTH>5.7 圆周均布",DrawingAnnotationRules.NativeNote(ring));
+        Assert.Equal("3-⌀5.5 通孔\n⌴ ⌀10 ↧5.7 圆周均布",ring);
+        Assert.Equal("3-<MOD-DIAM>5.5 通孔\n<HOLE-SPOT> <MOD-DIAM>10 <HOLE-DEPTH>5.7 圆周均布",DrawingAnnotationRules.NativeNote(ring));
         Assert.Equal(DrawingAnnotationRules.NoteText(ring),DrawingAnnotationRules.NoteText(DrawingAnnotationRules.NativeNote(ring)));
         Assert.False(DrawingAnnotationRules.MatchesIndex(ring,4,30,.024));
-        Assert.Equal("2-⌀8 ↧16 反面⌴ ⌀14 ↧8",DrawingAnnotationRules.CounterboreCallout(2,.008,.014,.008," 深 16 mm",true,true));
+        Assert.Equal("2-⌀8 ↧16\n反面⌴ ⌀14 ↧8",DrawingAnnotationRules.CounterboreCallout(2,.008,.014,.008," 深 16 mm",true,true));
         Assert.Contains("待核对",DrawingAnnotationRules.CounterboreCallout(1,.008,.014,.008,"",false,false));
         Assert.Empty(DrawingAnnotationRules.CounterboreCallout(1,.014,.008,.008," 通",false,false));
         Assert.True(DrawingAnnotationRules.MainProfileSpan(.112,2,.056));
@@ -1077,6 +1420,61 @@ public sealed class DrawingAnnotationRulesTests
         Assert.Equal(new[]{2,3,0},DrawingAnnotationRules.MainStations(offsets,i=>i==4?1:i==1?.4:0));
         Assert.Empty(DrawingAnnotationRules.MainStations(offsets,i=>double.PositiveInfinity));
         Assert.Equal(new[]{0,1},DrawingAnnotationRules.MainStations(new[]{.01,.03,.05},i=>i==2?double.PositiveInfinity:i));
+    }
+
+    [Fact]
+    public void QuarterTurnOrdinateDirectionsFollowTheSheetAndKeepTheMeasuredRow()
+    {
+        foreach(var degrees in new[]{90,-90,270,-270,450})
+            Assert.True(DrawingAnnotationRules.SwapOrdinateAxes(degrees*Math.PI/180));
+        foreach(var degrees in new[]{0,180,360,45,89.9,90.1})
+            Assert.False(DrawingAnnotationRules.SwapOrdinateAxes(degrees*Math.PI/180));
+        Assert.False(DrawingAnnotationRules.SwapOrdinateAxes(double.NaN));
+        // S0620 的 323 读数与零点箭尖同高，实测距离沿纸面 X。S0302 同样保留 170 和 216。
+        double[] zero={.11172,.256724213054086}, tip={.219386666666666,.256724213054086};
+        Assert.True(DrawingAnnotationRules.StationMatches(tip[0],zero[0],.323,1d/3));
+        Assert.False(DrawingAnnotationRules.StationMatches(tip[1],zero[1],.323,1d/3));
+        bool Same(double x,double y)=>Math.Abs(x-y)<=DrawingAnnotationRules.StationTolerance;
+        Assert.True(DrawingAnnotationRules.OrdinateRowMatches(new[]{0,.170,.216},new[]{.170,.216},Same));
+        Assert.False(DrawingAnnotationRules.OrdinateRowMatches(new[]{0,.170,.216},new[]{.170,.218},Same));
+        Assert.False(DrawingAnnotationRules.OrdinateRowMatches(new[]{.170,.216},new[]{.170,.216},Same));
+    }
+
+    [Fact]
+    public void DenseFiveColumnTableReservesTitleAndMovesOnlyItsMap()
+    {
+        const double top=.27048,header=.0102,title=.076;
+        var limit=DrawingAnnotationRules.CoordinateHeightLimit(top,title+DrawingAnnotationRules.CoordinateGap,header,38);
+        Assert.InRange(limit,DrawingAnnotationRules.CoordinateMinHeight,DrawingAnnotationRules.CoordinateRowHeight);
+        Assert.True(top-header-38*limit>=title+.00199);
+        var center=DrawingAnnotationRules.CoordinateMapCenter(.2947,.411,.28588,.39764);
+        Assert.True(center.HasValue);
+        Assert.True(center.Value-.05588>=.2967 && center.Value+.05588<=.411);
+        Assert.Null(DrawingAnnotationRules.CoordinateMapCenter(.2947,.411,.297,.409));
+        Assert.Null(DrawingAnnotationRules.CoordinateMapCenter(.310,.411,.28588,.39764));
+        Assert.Equal(0d,DrawingAnnotationRules.CoordinateHeightLimit(.270,.150,.010,38));
+        Assert.Equal(0d,DrawingAnnotationRules.CoordinateHeightLimit(.270,.060,.010,0));
+    }
+
+    [Fact]
+    public void ReopenedHoleTableNeedsEveryRowAndEveryVisibleTag()
+    {
+        var tags=Enumerable.Range(1,115).Select(n=>n.ToString()).ToArray();
+        foreach(var (expected,visible) in new[]{(114,92),(115,81)})
+        {
+            var rows=tags.Take(visible).ToHashSet();
+            var shown=tags.Take(expected).Where(t=>DrawingAnnotationRules.CoordinateTag(t,rows)).ToArray();
+            Assert.Equal(expected,shown.Length);
+            Assert.False(DrawingAnnotationRules.CompleteCoordinateInventory(expected,visible+1,visible+1,rows,shown));
+            Assert.False(DrawingAnnotationRules.CompleteCoordinateInventory(expected,visible+1,expected+1,rows,shown));
+            Assert.False(DrawingAnnotationRules.CompleteCoordinateInventory(expected,expected+1,expected+2,shown.ToHashSet(),shown));
+            Assert.True(DrawingAnnotationRules.CompleteCoordinateInventory(expected,expected+1,expected+1,shown.ToHashSet(),shown.Reverse().ToArray()));
+        }
+        var ids=new System.Collections.Generic.HashSet<string>{"A1","A2"};
+        Assert.True(DrawingAnnotationRules.CoordinateTag("A1",ids));
+        Assert.False(DrawingAnnotationRules.CoordinateTag("技术要求",ids));
+        Assert.False(DrawingAnnotationRules.CompleteCoordinateInventory(2,3,3,ids,new[]{"A1","A1"}));
+        Assert.False(DrawingAnnotationRules.CompleteCoordinateInventory(2,3,3,ids,new[]{"A1","A2","3"}));
     }
 
     [Fact]
@@ -1143,7 +1541,7 @@ public sealed class DrawingAnnotationRulesTests
         var native=DrawingAnnotationRules.NativeNote(text);
         Assert.Equal("4-底孔 <MOD-DIAM>6.6 通，沉孔 <MOD-DIAM>11 <HOLE-DEPTH>6.8 mm",native);
         Assert.Equal(text,DrawingAnnotationRules.NoteText(native));
-        Assert.True(DrawingAnnotationRules.TwoDiameterArrows);
+        Assert.Contains(DrawingAnnotationRules.TemplateAnnotationRules,rule=>rule.StartsWith("SW31 "));
     }
 
     [Fact]
@@ -1165,7 +1563,7 @@ public sealed class DrawingAnnotationRulesTests
     {
         Assert.True(DrawingAnnotationRules.NeedsScaleLink(false,false));
         Assert.False(DrawingAnnotationRules.NeedsScaleLink(true,false));
-        Assert.False(DrawingAnnotationRules.NeedsScaleLink(false,true));
+        Assert.False(DrawingAnnotationRules.NeedsScaleLink(detail:false,isometric:true));
         Assert.False(DrawingAnnotationRules.ScaleLinked(false,.1,.1));
         Assert.False(DrawingAnnotationRules.ScaleLinked(true,.1,.2));
         Assert.True(DrawingAnnotationRules.ScaleLinked(true,.2,.2));
@@ -1205,7 +1603,7 @@ public sealed class DrawingAnnotationRulesTests
         Assert.Equal(0,n.X*2+n.Y*2,8);
         Assert.True(n.Y>0 && n.X<0);
         Assert.Equal((0d,0d),DrawingAnnotationRules.ChamferNormal(0,0,1,2));
-        Assert.Equal("2-M8 <HOLE-DEPTH>16",DrawingAnnotationRules.NativeNote("2-M8 螺纹深 16"));
+        Assert.Equal("2-M8深16",DrawingAnnotationRules.NativeNote("2-M8 螺纹深 16"));
         Assert.Equal("M8 贯穿",DrawingAnnotationRules.NativeNote("M8 贯穿"));
     }
 
@@ -1613,6 +2011,23 @@ public sealed class DrawingAnnotationRulesTests
     }
 
 
+    [Theory]
+    [InlineData("6.60 X 13.40 完全贯穿 <HOLE-SINK>  12 X 90°",1,true)]
+    [InlineData("5 × 6,60 x 13,4 贯穿 ⌵ Ø12 × 90°",5,true)]
+    [InlineData("5-6.6 × 13.4 THRU <HOLE-SINK> 12 X 90°",5,true)]
+    [InlineData("6.60 X 13.40 完全贯穿 <HOLE-SINK>  12 X 90°",5,false)]
+    [InlineData("6.60 X 20 贯穿 ⌵ 12 X 90°",1,false)]
+    [InlineData("6.60 X 13.40 贯穿 ⌴ 12 ↧ 90",1,false)]
+    [InlineData("6.60 X 13.40 贯穿 ⌵ 12 X 82°",1,false)]
+    [InlineData("6.60 X 13.40 贯穿 ⌵ 11 X 90°",1,false)]
+    [InlineData("6.60 X 13.40 ⌵ 12 X 90°",1,false)]
+    [InlineData("6.60 X 13.40 贯穿 ⌵ 12 X 90° mm",1,false)]
+    public void ConeSlotCalloutMustMatchPhysicalPitchAndIncludedAngle(string label,int count,bool expected)
+    {
+        Assert.Equal(expected,DrawingAnnotationRules.CompleteThroughConeSlot(label,count,.0066,.0134,.012,Math.PI/2));
+        Assert.False(DrawingAnnotationRules.CompleteThroughSlotRecess(label,count,.0066,.0134,.012,.0027));
+    }
+
     [Fact]
     public void LeaderTrialsCanUseAllFourSidesOfTheView()
     {
@@ -1640,7 +2055,7 @@ public sealed class DrawingAnnotationRulesTests
     public void OuterDimensionStaysOutsideTheShorterDimension()
     {
         Assert.False(DrawingAnnotationRules.DimensionsKeepOrder(0,.05,.005,.021,-.006));
-        Assert.True(DrawingAnnotationRules.DimensionsKeepOrder(0,.05,.005,.021,.006));
+        Assert.True(DrawingAnnotationRules.DimensionsKeepOrder(0,.05,.005,.021,.008));
     }
 
 
@@ -1710,8 +2125,8 @@ public sealed class DrawingAnnotationRulesTests
 
     [Theory]
     [InlineData(null, true)]
-    [InlineData("模板", true)]
-    [InlineData("按模板", true)]
+    [InlineData("模板", false)]
+    [InlineData("按模板", false)]
     [InlineData("自动适配", true)]
     [InlineData("1:1", false)]
     [InlineData("1:2", false)]

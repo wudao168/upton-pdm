@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Upton.Pdm.Application;
@@ -10,6 +11,367 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class GageStudyTests
 {
+    private static JsonObject MotionStudy(Guid id)
+    {
+        static object Part(string kind) => new
+        {
+            kind, brand = "试验品牌", series = "", model = "M1", source = "自定义",
+            @params = new Dictionary<string, double> { ["rpm"] = 3000, ["mass"] = 1.5,
+                [kind switch { "gear" => "ratio", "motor" => "rated", _ => "lead" }] = 5 }
+        };
+        static object Axis(string kind, bool geared) => new
+        {
+            kind, stroke = 200, speed = 100, accel = 1.0, decel = 1.2, mass = 2.5, friction = .01, external = 0,
+            armX = -10, armY = 15, armZ = 0, precision = .02, radial = 5, axial = 12,
+            motor = Part("motor"), gear = geared ? Part("gear") : null, actuator = Part(kind),
+            lockMotor = true, lockGear = false, lockActuator = true
+        };
+        return JsonSerializer.SerializeToNode(new
+        {
+            id, revision = 1, date = "2026-12-18", projectId = "", project = "", projectName = "", customer = "",
+            item = "三轴搬运", product = "工件", tester = "", company = "",
+            mode = "双列 XYZ", drive = "双伺服同步", method = "自动选型", profile = "S 曲线", notes = "",
+            angle = 90, payload = 12, tool = 5, span = 250, offset = -10, safety = 1.5,
+            maxInertia = 5, life = 20000, target = 10, share = 60, syncRpm = 0, syncTorque = 0,
+            axes = new { X = Axis("belt", true), Y = Axis("screw", false), Z = Axis("screw", true) },
+            steps = new[]
+            {
+                new { name = "取件", loaded = false, wait = 1, target = new { X = 0, Y = 0, Z = 80 } },
+                new { name = "搬运", loaded = true, wait = 0, target = new { X = 150, Y = 30, Z = 0 } }
+            }
+        })!.AsObject();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task MotionUsesDesignToolsGrantAndPersonalScopedSnapshots(bool withBrands, bool withSupports)
+    {
+        var id = Guid.NewGuid();
+        var study = MotionStudy(id);
+        if (withBrands)
+            study["autoBrands"] = new JsonObject { ["motor"] = "品牌甲", ["gear"] = "", ["actuator"] = "品牌乙" };
+        if (withSupports)
+        {
+            var y = study["axes"]!["Y"]!["actuator"]!["params"]!;
+            y["shaft"] = 20;
+            y["rootDiameter"] = 16.5;
+            y["supportSpan"] = 650;
+            y["supportType"] = 1;
+            var z = study["axes"]!["Z"]!["actuator"]!["params"]!;
+            z["rootDiameter"] = 12;
+            z["supportSpan"] = 480;
+            z["compressionSpan"] = 360;
+            z["supportType"] = 4;
+        }
+        JsonObject Variant(Action<JsonObject> edit)
+        {
+            var copy = study.DeepClone().AsObject();
+            edit(copy);
+            return copy;
+        }
+        return AssertPersonalSnapshotAsync(DesignToolsPermissions.MotionRoute, "MS-", id, study, "item", "三轴搬运",
+            Variant(p => p["projectId"] = Guid.NewGuid()), Variant(p => p["axes"]!["X"]!["motor"]!["model"] = "M2"),
+            Variant(p => p["revision"] = 2), Variant(p => p["id"] = Guid.NewGuid()), Variant(p => p["mode"] = "无"),
+            Variant(p => p["axes"]!["X"]!["actuator"]!["params"]!["supportSpan"] = 120),
+            Variant(p => p["axes"]!["Y"]!["actuator"]!["params"]!["supportType"] = 2.5),
+            Variant(p => p["autoBrands"] = null),
+            Variant(p => p["autoBrands"] = new JsonObject { ["motor"] = "", ["gear"] = "" }),
+            Variant(p => p["axes"]!["Z"]!["mass"] = -5), Variant(p => p["steps"]![0]!["target"]!["X"] = "0"),
+            Variant(p => p["steps"] = new JsonArray()), Variant(p => p["share"] = 101), Variant(p => p["result"] = "合格"));
+    }
+
+    [Theory]
+    [InlineData("supportSpan")]
+    [InlineData("compressionSpan")]
+    [InlineData("rootDiameter")]
+    [InlineData("supportType")]
+    public void MotionScrewGeometryIsOptionalAndLimitedToScrews(string key)
+    {
+        var id = Guid.NewGuid();
+        var study = MotionStudy(id);
+        var screw = study["axes"]!["Y"]!["actuator"]!["params"]!.AsObject();
+        void Validate() => MotionInput.Validate(JsonSerializer.SerializeToElement(study), id);
+        Validate();
+        foreach (var n in key == "supportType" ? new[] { 1d, 2, 3, 4 } : new[] { .01, 3.75, 1e6 })
+        {
+            screw[key] = n;
+            Validate();
+        }
+        foreach (var n in key == "supportType" ? new[] { -1d, 0, 1.1, 5 } : new[] { -1d, 0, .0099, 1e6 + .01 })
+        {
+            screw[key] = n;
+            Assert.Throws<PdmRuleException>(Validate);
+        }
+        screw[key] = "1";
+        Assert.Throws<PdmRuleException>(Validate);
+        screw[key] = null;
+        Assert.Throws<PdmRuleException>(Validate);
+        screw.Remove(key);
+        foreach (var part in new[] { "actuator", "motor", "gear" })
+        {
+            var parameters = study["axes"]!["X"]![part]!["params"]!.AsObject();
+            parameters[key] = 1;
+            Assert.Throws<PdmRuleException>(Validate);
+            parameters.Remove(key);
+        }
+        Validate();
+    }
+
+    [Fact]
+    public void MotionScrewRootDiameterUsesNominalDiameterWhenAvailableAndNeverInputShaftSize()
+    {
+        var id = Guid.NewGuid();
+        var study = MotionStudy(id);
+        var screw = study["axes"]!["Y"]!["actuator"]!["params"]!.AsObject();
+        void Validate() => MotionInput.Validate(JsonSerializer.SerializeToElement(study), id);
+        screw["inShaft"] = 8;
+        screw["rootDiameter"] = 12;
+        Validate();
+        screw["shaft"] = 12;
+        Validate();
+        screw["shaft"] = 11.999;
+        Assert.Throws<PdmRuleException>(Validate);
+        screw.Remove("rootDiameter");
+        Validate();
+        screw["rootDiameter"] = 12;
+        Assert.Throws<PdmRuleException>(Validate);
+    }
+
+    [Fact]
+    public void MotionBrandPreferencesHaveThreeIndependentOptionalValues()
+    {
+        var id = Guid.NewGuid();
+        var plan = MotionStudy(id);
+        var brands = new JsonObject { ["motor"] = "", ["gear"] = "", ["actuator"] = "" };
+        plan["autoBrands"] = brands;
+        void Validate() => MotionInput.Validate(JsonSerializer.SerializeToElement(plan), id);
+        Validate();
+        foreach (var key in new[] { "motor", "gear", "actuator" })
+        {
+            brands[key] = new string('牌', 100);
+            Validate();
+            brands[key] = new string('牌', 101);
+            Assert.Throws<PdmRuleException>(Validate);
+            brands[key] = 1;
+            Assert.Throws<PdmRuleException>(Validate);
+            brands[key] = null;
+            Assert.Throws<PdmRuleException>(Validate);
+            brands.Remove(key);
+            Assert.Throws<PdmRuleException>(Validate);
+            brands[key] = "";
+        }
+        brands["other"] = "";
+        Assert.Throws<PdmRuleException>(Validate);
+        plan["autoBrands"] = new JsonArray();
+        Assert.Throws<PdmRuleException>(Validate);
+    }
+
+    [Fact]
+    public void MotionChecksEntireSnapshotIncludingStepAndComponentLimits()
+    {
+        var id = Guid.NewGuid();
+        var study = MotionStudy(id);
+        var steps = study["steps"]!.AsArray();
+        while (steps.Count < 60) steps.Add(steps[0]!.DeepClone());
+        MotionInput.Validate(JsonSerializer.SerializeToElement(study), id);
+        void Invalid(Action<JsonObject> edit)
+        {
+            var copy = study.DeepClone().AsObject();
+            edit(copy);
+            Assert.Throws<PdmRuleException>(() => MotionInput.Validate(JsonSerializer.SerializeToElement(copy), id));
+        }
+        Invalid(p => p["steps"]!.AsArray().Add(steps[0]!.DeepClone()));
+        Invalid(p => p["steps"]![59]!["loaded"] = 1);
+        Invalid(p => p["steps"]![59]!["name"] = " ");
+        Invalid(p => p["axes"]!["Y"]!["motor"]!["params"]!["overflow"] = 1);
+        Invalid(p => p["axes"]!["Z"]!["motor"]!["params"]!["rpm"] = "快");
+        Invalid(p => p["axes"]!["Z"]!["motor"]!["params"]!["rpm"] = 0);
+        Invalid(p => p["axes"]!["X"]!["actuator"]!["params"]!["efficiency"] = 1.1);
+        Invalid(p => p["axes"]!["X"]!["actuator"]!["params"]!["无效"] = 5);
+        Invalid(p => p["axes"]!["Y"]!["motor"]!["params"]!["mass"] = -1);
+        Invalid(p => p["axes"]!["X"]!["gear"]!["brand"] = "");
+        Invalid(p => p["axes"]!["Y"]!["motor"]!["kind"] = "gear");
+        Invalid(p => p["axes"]!["X"]!["stroke"] = 0);
+        Invalid(p => p["axes"]!["Z"]!["extra"] = 1);
+        Invalid(p => p["axes"]!["Z"]!["external"] = -.1);
+        Invalid(p => p["axes"]!["Z"]!["actuator"]!["params"]!.AsObject().Remove("lead"));
+        Invalid(p => p["axes"]!["X"]!["gear"]!["params"]!.AsObject().Remove("ratio"));
+        Invalid(p => p["drive"] = "单列驱动");
+        Invalid(p => p["steps"]![0]!["target"]!["Y"] = 200.000001);
+        Invalid(p => p["steps"]![0]!["wait"] = 86400);
+        Invalid(p => p["syncTorque"] = -1);
+        Invalid(p => p["share"] = 49);
+        Invalid(p => p["maxInertia"] = 0);
+        Invalid(p => p["target"] = 1e13);
+        Invalid(p => p.Remove("projectId"));
+        Invalid(p => p["date"] = "2026-02-31");
+    }
+
+    [Fact]
+    public void MotionMovementUsesActiveAxesAbsoluteCoordinatesAndTransmission()
+    {
+        var plan = MotionStudy(Guid.NewGuid());
+        var id = plan["id"]!.GetValue<Guid>();
+        plan["mode"] = "水平单轴";
+        plan["drive"] = "单列驱动";
+        plan["axes"]!["Z"]!["actuator"]!["params"]!.AsObject().Remove("lead");
+        plan["axes"]!["X"]!["stroke"] = .000001;
+        plan["axes"]!["X"]!["actuator"]!["params"] = new JsonObject { ["pitch"] = 5, ["teeth"] = 24 };
+        plan["steps"]![0]!["wait"] = 0;
+        plan["steps"]![1]!["target"]!["X"] = .000001;
+        plan["steps"]![1]!["target"]!["Y"] = 300;
+        void Validate() => MotionInput.Validate(JsonSerializer.SerializeToElement(plan), id);
+        Validate();
+        plan["steps"]![1]!["target"]!["X"] = 0;
+        Assert.Throws<PdmRuleException>(Validate);
+        plan["mode"] = "垂直单轴";
+        plan["axes"]!["Z"]!["actuator"]!["params"]!["lead"] = 10;
+        plan["steps"]!.AsArray().RemoveAt(1);
+        plan["steps"]![0]!["target"]!["Z"] = 200;
+        Assert.Throws<PdmRuleException>(Validate);
+        plan["steps"]![0]!["target"]!["Z"] = 0;
+        Validate();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("分别接箱")]
+    [InlineData("共用主抽阀")]
+    public Task HeliumUsesDesignToolsGrantAndPersonalScopedSnapshots(string? connection)
+    {
+        var id = Guid.NewGuid();
+        var study = new {
+            id, revision = 1, date = "2026-12-17", projectId = "", project = "", projectName = "", customer = "",
+            item = "单箱模拟", product = "壳体", shape = "矩形", length = "500", width = "400", height = "300",
+            occupied = "20", quantity = "1", partVolume = "5", startPressure = "1013.25", targetPressure = "0.1",
+            sv = "SV 300 B", svSpeed = "240", wau = "WAU 1001", wauSpeed = "1000", groups = "1", gasLoad = "0.01",
+            detector = "INFICON LDS3000", mode = "ULTRA 1000 Hz", heSpeed = "5", maxInlet = "0.2", minLeak = "5e-12",
+            backing = "D16C", backingSpeed = "17.01", holding = "无", connection = "箱侧并抽",
+            mainDiameter = "100", testDiameter = "40", foreDiameter = "25", mainLength = "1", testLength = "0.5",
+            foreLength = "1", partTarget = "10", fillPressure = "3", concentration = "100", recovery = "80", measureTime = "30",
+            limit = "5e-6", leak = "1e-6", background = "1e-9", noise = "1e-10", curve = "0.1,730\n1,780"
+        };
+        if (connection is not null)
+        {
+            var plan = JsonSerializer.SerializeToNode(study)!.AsObject();
+            foreach (var field in new[] { "groups", "sv", "wau", "svSpeed", "wauSpeed", "curve" })
+                plan.Remove(field);
+            var shared = connection == "共用主抽阀";
+            plan["revision"] = 2;
+            plan["mainConnection"] = connection;
+            plan["mainPipe"] = "ISO100";
+            plan["mainBends"] = "2";
+            plan["mainExtra"] = "0";
+            if (!shared) plan["mainDiameter"] = "";
+            var group = new
+            {
+                sv = "SV 220 B", wau = "WAU 501", svName = "", wauName = "",
+                svSpeed = "180", svUltimate = "0.08", wauSpeed = "505", maxDelta = "80", curve = study.curve,
+                mainPipe = "ISO63", mainDiameter = "63", mainLength = "1", mainBends = "2", mainExtra = "0"
+            };
+            var second = group with
+            {
+                sv = "SV 300 B", svSpeed = "240", wau = "无", wauSpeed = "", maxDelta = "",
+                mainLength = "0", mainBends = "0", curve = "0.1,123\n5,240"
+            };
+            var pumps = new[] { group, second };
+            plan["pumpGroups"] = JsonSerializer.SerializeToNode(pumps);
+            JsonObject Variant(string key, object value)
+            {
+                var copy = plan.DeepClone().AsObject();
+                copy[key] = JsonSerializer.SerializeToNode(value);
+                return copy;
+            }
+            var maxGroups = Variant("pumpGroups", Enumerable.Repeat(group, 100));
+            HeliumInput.Validate(JsonSerializer.SerializeToElement(maxGroups), id);
+            return AssertPersonalSnapshotAsync(DesignToolsPermissions.HeliumRoute, "HE-", id, plan,
+                "mainConnection", connection, Variant("projectId", Guid.NewGuid()), Variant("pumpGroups", pumps.Reverse()),
+                Variant("pumpGroups", Array.Empty<object>()), Variant("pumpGroups", Enumerable.Repeat(group, 101)),
+                Variant("pumpGroups", new object[] { group, "无" }), Variant("pumpGroups", new[] { group, second with { mainLength = "-1" } }),
+                Variant("pumpGroups", new[] { group, second with { curve = "1,12;1,50" } }),
+                Variant("pumpGroups", new[] { group with { maxDelta = "" } }),
+                Variant("pumpGroups", new[] { group with { svUltimate = "NaN" } }),
+                Variant("mainConnection", "其他"), Variant("groups", "1"), Variant("sv", "SV 300 B"),
+                shared ? Variant("mainBends", "1.5") : Variant("mainConnection", "共用主抽阀"));
+        }
+        return AssertPersonalSnapshotAsync(DesignToolsPermissions.HeliumRoute, "HE-", id, study, "curve", study.curve,
+            study with { projectId = Guid.NewGuid().ToString() }, study with { connection = "前级保压" },
+            study with { occupied = "60" }, study with { concentration = "101" }, study with { id = Guid.NewGuid() },
+            study with { curve = "1,230;1,314" }, study with { partTarget = "1100" },
+            study with { measureTime = "NaN" }, study with { revision = 2 }, study with { item = " " });
+    }
+
+    [Fact]
+    public Task PressFitUsesDesignToolsGrantAndPersonalScopedSnapshots()
+    {
+        var id = Guid.NewGuid();
+        var study = new {
+            id, revision = 1, date = "2026-12-16", projectId = "", project = "", projectName = "", customer = "",
+            item = "轴套试压", product = "导向轴", mode = "iso", fit = "p6", diameter = "20", inner = "0",
+            hub = "40", length = "20", shaftMaterial = "钢", hubMaterial = "钢", shaftE = "210", hubE = "210",
+            shaftNu = "0.30", hubNu = "0.30", shaftYield = "", hubYield = "", friction = "0.12", frictionSpread = "0.02",
+            lube = "轻油润滑", limit = "20"
+        };
+        return AssertPersonalSnapshotAsync(DesignToolsPermissions.PressFitRoute, "PF-", id, study, "fit", study.fit,
+            study with { projectId = Guid.NewGuid().ToString() }, study with { length = "35" },
+            study with { hub = "18" }, study with { friction = "0.02" });
+    }
+
+    private static async Task AssertPersonalSnapshotAsync(string route, string prefix, Guid id, object study,
+        string key, string value, object inaccessibleProject, object changed, params object[] invalid)
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var db = factory.Services.GetRequiredService<IPdmRepository>();
+        var records = route + "/records";
+        var save = records + "?id=" + id;
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(route)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = TestToken("engineer", "Engineer");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(save, study)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(route+"/print", new { markup = "" })).StatusCode);
+        await ApiTestAuthorization.GrantRoleAsync(db, "Engineer", DesignToolsPermissions.Use);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.GetAsync(route)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(route+"/print", new { markup = "" })).StatusCode);
+        foreach (var bad in invalid)
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(save, bad)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(save, inaccessibleProject)).StatusCode);
+        var timer = Stopwatch.StartNew();
+        foreach (var response in await Task.WhenAll(client.PostAsJsonAsync(save, study),client.PostAsJsonAsync(save, study)))
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var saveMs = timer.Elapsed.TotalMilliseconds;
+        var query = records + "?page=1&pageSize=20&q=" + prefix + id;
+        Assert.Equal(1, (await client.GetFromJsonAsync<JsonElement>(query)).GetProperty("total").GetInt32());
+        var queryMs = timer.Elapsed.TotalMilliseconds - saveMs;
+        var content = (await client.GetFromJsonAsync<JsonElement>(records + "/" + id)).GetProperty("content").GetString()!;
+        using var snapshot = JsonDocument.Parse(content);
+        Assert.Equal(value, snapshot.RootElement.GetProperty(key).GetString());
+        if (study is JsonObject plan)
+        {
+            var restored = JsonNode.Parse(content)!.AsObject();
+            foreach (var field in plan.Where(p => p.Key is not ("company" or "tester")))
+                Assert.True(JsonNode.DeepEquals(field.Value, restored[field.Key]), field.Key);
+        }
+        var totalMs = timer.Elapsed.TotalMilliseconds;
+        Console.WriteLine($"{prefix}方案 {System.Text.Encoding.UTF8.GetByteCount(content)} 字节，双请求并发保存 {saveMs:F1} ms，查询 {queryMs:F1} ms，还原 {totalMs-saveMs-queryMs:F1} ms，共 {totalMs:F1} ms");
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(save, changed)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(DesignToolsPermissions.MachineRoute + "/records/" + id)).StatusCode);
+        using var crossCompany = new HttpRequestMessage(HttpMethod.Get, records);
+        crossCompany.Headers.Add("X-Company-Id", Guid.NewGuid().ToString());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(crossCompany)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = TestToken("admin", "Administrator");
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(records + "/" + id)).StatusCode);
+        var settings = await db.GetAuthorizationSettingsAsync(default);
+        await db.SaveAuthorizationSettingsAsync(settings with {Templates=settings.Templates.Select(t=>t.RoleCode=="Engineer"
+            ? t with {Grants=t.Grants.Where(g=>g.Permission!=DesignToolsPermissions.Use).ToArray()}:t).ToArray()},settings.Revision,default);
+        client.DefaultRequestHeaders.Authorization = TestToken("engineer", "Engineer");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(records + "/" + id)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(records)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(save, study)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(route + "/print", new { markup = "" })).StatusCode);
+    }
+
     [Fact]
     public async Task MachineCapabilityUsesExistingPermissionAndKeepsReportKindsIsolated()
     {

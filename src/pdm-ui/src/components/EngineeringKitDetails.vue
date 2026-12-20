@@ -21,7 +21,7 @@ watch(() => props.kit, kit => {
         <el-select v-model="revisionId" aria-label="套件版本"><el-option v-for="item in revisions" :key="item.id" :value="item.id" :label="`V${String(item.versionNumber).padStart(2, '0')} ${item.state === 'Draft' ? '草稿' : '已发布'}`" /></el-select>
       </div>
       <el-table :data="revision?.components ?? []" max-height="480" empty-text="该版本暂无明细">
-        <el-table-column prop="materialCode" label="料号" min-width="135" ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.materialCode }}</span></template></el-table-column>
+        <el-table-column prop="materialCode" label="料号" min-width="135" ><template #default="{ row }"><span v-stocked-material.highlight="row.materialCode">{{ row.materialCode }}</span></template></el-table-column>
         <el-table-column prop="materialName" label="名称" min-width="150" ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.materialName }}</span></template></el-table-column>
         <el-table-column prop="specification" label="型号" min-width="160" />
         <el-table-column prop="brand" label="品牌" min-width="95" />

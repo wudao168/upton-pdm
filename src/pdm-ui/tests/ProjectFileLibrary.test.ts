@@ -108,6 +108,32 @@ describe('ProjectFileLibrary', () => {
     wrapper.unmount()
   })
 
+  it('电气图纸上传使用主项目的授权和专用入口，保留原受控图档', async () => {
+    const electrical = { ...businessFolder, id: 'electrical', purpose: 'ElectricalRoot' as const,
+      rootProjectId: 'main-project', name: '电气图纸', canUploadElectricalDrawings: true }
+    const existing = { ...file, folderId: electrical.id, fileName: '已上传接线图.pdf' }
+    api.listProjectFiles.mockResolvedValue([existing])
+    const wrapper = mountLibrary([electrical], [{ id: 'controlled', folderId: electrical.id, drawingNumber: 'E-01', name: '受控接线图', kind: 'Drawing' }])
+    await wrapper.setProps({ projectPermissions: ['project.file.view'] })
+    await flushPromises()
+
+    expect(wrapper.get('[aria-label="上传的电气图纸"]').text()).toContain(existing.fileName)
+    expect(wrapper.get('[aria-label="受控图档"]').text()).toContain('受控接线图')
+    expect(wrapper.findAll('button').some(button => button.text() === '上传图纸')).toBe(true)
+    expect(wrapper.findAll('button').some(button => button.text() === '新建文件夹')).toBe(false)
+    const input = wrapper.get('input[type=file]')
+    const newDrawing = new File(['线路图'], '电气-02.dwg')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [newDrawing] })
+    await input.trigger('change')
+    await flushPromises()
+    expect(api.uploadProjectFile).toHaveBeenCalledWith('main-project', electrical.id, newDrawing, 'token', '',
+      expect.any(Function), expect.any(AbortSignal), true)
+
+    await wrapper.setProps({ folders: [{ ...electrical, canUploadElectricalDrawings: false }] })
+    expect(wrapper.findAll('button').some(button => button.text() === '上传图纸')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('仅读取当前目录图档，切换目录时复用计数而不加载完整项目树', async () => {
     const wrapper = mountLibrary([businessFolder, controlledFolder])
     await flushPromises()

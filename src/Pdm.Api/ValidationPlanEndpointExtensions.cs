@@ -219,10 +219,12 @@ public static class ValidationPlanEndpointExtensions
             var user = await repository.FindUserAsync(actor, cancellationToken);
             var projects = (await repository.ListProjectHeadersAsync(cancellationToken)).Where(p => WorkflowApprovalPolicy.Eligible(user, p)).ToDictionary(p => p.Id);
             var notices = TenantContext.Current?.HasPermission(AuthorizationActions.BusinessNotifications) == true;
-            return Results.Ok(tasks.Where(item => projects.ContainsKey(item.ProjectId) && (item.CanSign(actor) || notices))
+            var visible = tasks.Where(item => projects.ContainsKey(item.ProjectId) && (item.CanSign(actor) || notices)).ToArray();
+            var name = await AssignedApprovalEndpoints.ResolveNamesAsync(repository, visible.Select(item => item.SubmittedBy), cancellationToken);
+            return Results.Ok(visible
                 .Select(item => new ValidationPlanApprovalTaskResponse(item.Id, item.PlanId, item.ProjectId, projects[item.ProjectId].Code,
                     projects[item.ProjectId].Name, item.RevisionNumber, item.Stage, item.StepName, item.CreatedAt)
-                    { AssignedKind = item.CanSign(actor) ? qualityAcceptance ? "quality" : "validation" : null }));
+                    { InitiatorName = name(item.SubmittedBy), AssignedKind = item.CanSign(actor) ? qualityAcceptance ? "quality" : "validation" : null }));
         });
 
         api.MapPost("/validation-plans/{planId:guid}/attachment-uploads", async (Guid planId, StartValidationPlanAttachmentUploadRequest request, HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
@@ -356,6 +358,7 @@ public sealed record ConfirmValidationPlanExecutionRequest(Guid SourceAttachment
 
 public sealed record ValidationPlanApprovalTaskResponse(Guid Id, Guid PlanId, Guid ProjectId, string ProjectCode, string ProjectName, int RevisionNumber, ApprovalStage Stage, string StepName, DateTimeOffset CreatedAt)
 {
+    public string? InitiatorName { get; init; }
     public string? AssignedKind { get; init; }
 }
 public sealed record ValidationPlanTransferRequest(string NewAssignee);

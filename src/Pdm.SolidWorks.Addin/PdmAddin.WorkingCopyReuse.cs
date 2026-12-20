@@ -660,11 +660,6 @@ public sealed partial class PdmAddin
         && (string.Equals(draft.BaseSha256, binding.Sha256, StringComparison.OrdinalIgnoreCase)
             || string.Equals(draft.BaseSha256, binding.ResolvedReferenceSha256, StringComparison.OrdinalIgnoreCase));
 
-    private static bool WorkingReuseLoadedContextMatches(IModelDoc2 root, string directory,
-        ControlledOpenManifestDto manifest, DocumentReferenceNodeDto snapshot) =>
-        WorkingReuseLoadedContextMatchesCore(root, directory, manifest, snapshot,
-            new Dictionary<Guid, DocumentReferenceNodeDto> { [manifest.RootDocumentId] = snapshot }, null);
-
     private static bool WorkingReuseLoadedContextMatchesCore(IModelDoc2 root, string directory,
         ControlledOpenManifestDto manifest, DocumentReferenceNodeDto snapshot,
         IReadOnlyDictionary<Guid, DocumentReferenceNodeDto> exactSnapshots, ISet<Guid> missingSnapshots)

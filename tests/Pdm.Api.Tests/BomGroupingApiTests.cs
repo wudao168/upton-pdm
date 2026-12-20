@@ -60,5 +60,25 @@ public sealed class BomGroupingApiTests
             new BomSummaryEdit(group.SummaryItemIds!, group.SummaryFingerprint!, ["engineeringKitReference"], values with { EngineeringKitReferenceId = Guid.NewGuid() }) } });
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(2, (await repo.GetBomAsync(project.Id, BomKind.Standard, default)).Single(row => row.Id == main.Id).Quantity);
+
+        var additions = new[] {
+            values with { Sequence = 2, DrawingNumber = "", Name = "中间插入甲", Quantity = 1 },
+            values with { Sequence = 4, DrawingNumber = "", Name = "中间插入乙", Quantity = 1 },
+        };
+        response = await client.PutAsJsonAsync(url, new
+        {
+            items = additions,
+            summaryOrder = new[] { main.Id, first.Id, second.Id },
+            summaryRows = Array.Empty<BomSummaryEdit>()
+        });
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var reopened = (await client.GetFromJsonAsync<BomItem[]>(url, options))!;
+        Assert.Equal(5, reopened.Length);
+        Assert.Equal(main.Id, reopened[0].Id);
+        Assert.Equal("中间插入甲", reopened[1].Name);
+        Assert.Equal(first.Id, reopened[2].Id);
+        Assert.Equal("中间插入乙", reopened[3].Name);
+        Assert.Equal(second.Id, reopened[4].Id);
+        Assert.Equal(new[] { 1, 2, 3, 4, 5 }, reopened.Select(row => row.Sequence));
     }
 }

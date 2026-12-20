@@ -201,7 +201,7 @@ async function refreshDrawingVersions() {
     <el-form label-position="top">
       <div class="material-editor-grid">
         <slot name="fields">
-        <el-form-item :label="kitMode ? '料号' : 'PLM物料编码'"><el-input v-stocked-material="form.materialCode" v-model="form.materialCode" disabled :placeholder="materialCodePlaceholder" /></el-form-item>
+        <el-form-item :label="kitMode ? '料号' : 'PLM物料编码'"><el-input v-stocked-material.highlight="form.materialCode" v-model="form.materialCode" disabled :placeholder="materialCodePlaceholder" /></el-form-item>
         <el-form-item :label="kitMode ? '名称' : '物料名称'" :required="!kitMode"><el-input v-model="form.name" :disabled="kitMode || u9FieldsLocked" /></el-form-item>
         <el-form-item v-if="!kitMode" label="U9C对应分类" required><el-select v-model="form.categoryCode" :disabled="u9FieldsLocked" filterable placeholder="请选择U9C对应分类" @change="emit('categoryChange', String($event))"><el-option v-for="category in categories" :key="category.code" :label="`${category.code} ${category.name}`" :value="category.code" /></el-select></el-form-item>
         <el-form-item v-if="!kitMode" label="PLM业务类型"><el-select v-model="form.kind" disabled><el-option label="电气件" value="Electrical" /><el-option label="机械外购件" value="Standard" /><el-option label="非标机加件" value="NonStandard" /><el-option label="产品/组件" value="Product" /></el-select></el-form-item>

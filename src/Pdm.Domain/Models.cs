@@ -667,6 +667,7 @@ public sealed record ProjectFolder(
     bool InheritPermissions)
 {
     public FolderAccess EffectiveAccess { get; init; }
+    public bool CanUploadElectricalDrawings { get; init; }
 
     public IReadOnlyList<FolderPermissionRule> Permissions { get; init; } = [];
 }
@@ -910,6 +911,8 @@ public sealed record PendingApprovalTask(
     string Assignee,
     DateTimeOffset CreatedAt)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SubmittedBy { get; init; }
     public ApprovalGroup? Participants { get; init; }
     public bool ElectricalApproval { get; init; }
 }

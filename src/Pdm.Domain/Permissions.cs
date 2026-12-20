@@ -71,6 +71,7 @@ public static class PermissionCodes
     public const string BomEdit = "bom.edit";
     public const string BomEntryOptionsManage = "bom.entry-options.manage";
     public const string BomMechanicalEdit = "bom.mechanical.edit";
+    public const string ElectricalDrawingUpload = "project.file.electrical-drawing.upload";
     public const string BomElectricalEdit = "bom.electrical.edit";
     public const string ValidationPlanEdit = "validation-plan.edit";
     public const string ValidationPlanExport = "validation-plan.export";

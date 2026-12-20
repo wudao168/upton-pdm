@@ -1,0 +1,560 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using Rules=Upton.Pdm.SolidWorks.Drawing.DrawingAnnotationRules;
+
+namespace Upton.Pdm.SolidWorks.Drawing;
+
+internal sealed partial class DrawingDimensioner
+{
+    private readonly List<(string View,string Dimension,double Length)> retainedSpans=new();
+
+    // D133～140 仅处理同一零件单实体的正投影总跨度。独立台阶、等值孔距、断裂视图均不能据此删减。
+    // 拉伸深度等导入驱动尺寸可能没有绘图附着对象。只在前面已核实完整实体跨度时取模型特征作为关联证据。
+    private static bool ModelSpanOwner(IDisplayDimension dim,IAnnotation note,DrawingReadback saved)
+    {
+        if(saved!=null) return saved.IsDrivingModelParameter(dim);
+        if(note.IsDangling()) return false;
+        var native=dim.GetDimension2(0);
+        return native!=null && !native.IsReference() && native.GetFeatureOwner() is IFeature owner &&
+            !string.IsNullOrEmpty(owner.Name) && !string.IsNullOrEmpty(native.FullName);
+    }
+
+    // 先核对已有俯视图的模型厚度，避免再创建侧向参考尺寸。仅对同一实体的两个完整实线外轮廓生效。
+    private bool HasProjectedThickness(ViewGeometry side,ViewGeometry top)
+    {
+        if(top.Imported.Length==0 || top.Scale<=0 || side.Scale<=0 ||
+            top.View.ReferencedConfiguration!=side.View.ReferencedConfiguration ||
+            !ReferenceEquals(top.View.ReferencedDocument,side.View.ReferencedDocument) ||
+            top.View.ReferencedDocument is not IPartDoc part ||
+            part.GetBodies2((int)swBodyType_e.swSolidBody,true) is not object[] bodies || bodies.Length!=1) return false;
+        var a=top.Bounds.Inset(viewBorder);
+        var b=side.Bounds.Inset(viewBorder);
+        var tol=Rules.StationTolerance*top.Scale;
+        bool At(ViewGeometry g,int axis,double at)=>g.Lines.Any(l=>l.Aligned(axis==1) &&
+            Math.Abs(l.Start[axis]-at)<=Rules.StationTolerance*g.Scale &&
+            Math.Abs(l.End[axis]-at)<=Rules.StationTolerance*g.Scale);
+        if(!a.Valid || !b.Valid || !At(top,1,a.Bottom) || !At(top,1,a.Top) || !At(side,0,b.Left) || !At(side,0,b.Right) ||
+            !Rules.MatchingOverall(top.View.ModelToViewTransform?.ArrayData as double[],
+                side.View.ModelToViewTransform?.ArrayData as double[],false,true,
+                a.Bottom,a.Top,b.Left,b.Right,Rules.StationTolerance*side.Scale)) return false;
+        foreach(var dim in MatchingLinearDimensions(top,false,a.Bottom,a.Top,tol))
+        {
+            if(!dim.ShowDimensionValue || dim.GetOverride() || dim.IsHoleCallout() ||
+                Math.Abs(ReadValue(dim)*top.Scale-a.Height)>tol || string.IsNullOrEmpty(dim.GetNameForSelection())) continue;
+            var ann=dim.GetAnnotation() as IAnnotation;
+            if(ann==null || ann.GetAttachedEntityCount3()!=2 && !ModelSpanOwner(dim,ann,audit)) continue;
+            retainedSpans.Add((top.View.GetName2(),dim.GetNameForSelection(),a.Height/top.Scale));
+            PluginDiagnosticLog.Record("跨视图去重","D135 已核实俯视图完整厚度，不新增重复尺寸。");
+            return true;
+        }
+        return false;
+    }
+
+    private List<string> overallReview;
+
+    private void ReviewOverallPairs(ViewGeometry front,IView side,IView top,List<string> findings,IView[] active=null)
+    {
+        if(front.View.ReferencedDocument is not IPartDoc part ||
+            part.GetBodies2((int)swBodyType_e.swSolidBody,true) is not object[] bodies || bodies.Length!=1) return;
+        var cache=new Dictionary<IView,(LinearSpan[] Spans,double[] Matrix,int Detail)>();
+        var repairs=new Dictionary<IAnnotation,object[]>();
+        var clarity=new Dictionary<IAnnotation,int>();
+        var localRefs=new HashSet<IAnnotation>();
+        var selected=new HashSet<IAnnotation>();
+        // D104 仅当两条真实引用在另一投影中仍分别可见时，才把局部跨度纳入去重。
+        bool Local(LinearSpan span,ViewGeometry g,double[] transform)
+        {
+            if(span.ChainAnchor!=null || wallDimensions.Contains(span.Dimension) ||
+                span.Annotation.GetAttachedEntityCount3()!=2 || !PlainLinearCandidate(span.Dimension)) return false;
+            var refs=audit?.Attached(span.Annotation)??span.Annotation.GetAttachedEntities3() as object[];
+            if(refs?.Length!=2 || refs[0]==null || refs[1]==null || Equals(refs[0],refs[1])) return false;
+            bool Visible(object r)=>r is IVertex vertex && vertex.GetPoint() is double[] point &&
+                Rules.ProjectPoint(point,transform) is double[] projected &&
+                g.Lines.Any(l=>l.Entity is IEdge && (ProjectedEdge.SamePoint(projected,l.Start) ||
+                    ProjectedEdge.SamePoint(projected,l.End))) ||
+                r is IEdge && g.Lines.Any(l=>Equals(l.Entity,r) && l.Aligned(!span.Horizontal));
+            if(!refs.All(Visible)) return false;
+            localRefs.Add(span.Annotation);
+            repairs[span.Annotation]=refs;
+            return true;
+        }
+        // 原生对象在不同视图可能是不同的 COM 包装。仅用同一单实体上重新读回的两端模型证据。
+        static double[] EndReference(object entity) => entity switch {
+            IVertex vertex=>vertex.GetPoint() as double[],
+            IEdge edge when edge.GetCurve() is ICurve curve && curve.IsCircle()=>curve.CircleParams as double[],
+            _=>null
+        };
+        bool Repaired(LinearSpan span)
+        {
+            if(audit==null)
+            {
+                if(repairedStations.Count<2 || !repairedStations.Contains(span.Dimension.GetNameForSelection())) return false;
+            }
+            else if(audit.SelectionName(span.Dimension)?.StartsWith("RD",StringComparison.OrdinalIgnoreCase)!=true) return false;
+            if(span.Annotation.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                (audit?.Attached(span.Annotation) ?? span.Annotation.GetAttachedEntities3() as object[]) is not object[] refs ||
+                refs.Length!=2 || refs.Any(r=>r is not (IEdge or IVertex)) || Equals(refs[0],refs[1]) ||
+                !PlainLinearCandidate(span.Dimension)) return false;
+            repairs[span.Annotation]=refs;
+            return true;
+        }
+        foreach(var v in new[]{front.View,side,top})
+        {
+            if(v==null || active!=null && !active.Contains(v) || !Equals(v.ReferencedDocument,front.View.ReferencedDocument) ||
+                string.IsNullOrWhiteSpace(v.ReferencedConfiguration) || v.ReferencedConfiguration!=front.View.ReferencedConfiguration ||
+                v.IsBroken() || v.IsCropped()) continue;
+            var g=v==front.View?front:v==side?layoutSide:layoutTop;
+            if(g==null && !witnessGeometry.TryGetValue(v,out g)) continue;
+            var box=DrawingBounds.Read(v).Inset(viewBorder);
+            if(!box.Valid || g.Scale<=0 || g.Lines.Count<2 || v.GetSection()!=null || v.GetDetail()!=null ||
+                v.ModelToViewTransform?.ArrayData is not double[] matrix) continue;
+            var dims=audit?.Dimensions(v) ?? Dimensions(v).ToArray();
+            var tol=Rules.StationTolerance*g.Scale;
+            bool Full(LinearSpan s)
+            {
+                var i=s.Horizontal?0:1;
+                var lo=s.Horizontal?box.Left:box.Bottom;
+                var hi=s.Horizontal?box.Right:box.Top;
+                // 分开投影时视图可能已整体平移。缓存实体边与原边框比较，界线用当前边框。
+                var original=g.Bounds.Inset(g.Border);
+                if(!original.Valid || Math.Abs((s.Horizontal?original.Width:original.Height)-(hi-lo))>tol) return false;
+                var shift=lo-(s.Horizontal?original.Left:original.Bottom);
+                bool EdgeAt(double point)=>g.Lines.Any(e=>e.Aligned(!s.Horizontal) &&
+                    Math.Abs(e.Start[i]+shift-point)<=tol && Math.Abs(e.End[i]+shift-point)<=tol);
+                if(!Rules.SameLinearExtent(lo,hi,s.Start,s.End,tol) ||
+                    Math.Abs(s.CapturedSpan*g.Scale-(hi-lo))>tol || !EdgeAt(lo) || !EdgeAt(hi) ||
+                    !s.Dimension.ShowDimensionValue || s.Dimension.GetOverride() || s.Dimension.IsHoleCallout()) return false;
+                var count=s.Annotation.GetAttachedEntityCount3();
+                if(count!=2) return count==0 && ModelSpanOwner(s.Dimension,s.Annotation,audit);
+                var refs=audit?.Attached(s.Annotation) ?? s.Annotation.GetAttachedEntities3() as object[];
+                if(refs?.Length==2 && refs.All(r=>r is IVertex || r is IEdge e && e.GetCurve() is ICurve c && c.IsLine())) return true;
+                // 导入草图尺寸的附着对象可能是草图点或草图线。仅接受有原生驱动特征、实线两端且全跨的尺寸。
+                return ModelSpanOwner(s.Dimension,s.Annotation,audit);
+            }
+            var spans=ReadLinearSpans(v,dims);
+            var eligible=spans.Where(s=>s.ChainAnchor==null && (Full(s) || Repaired(s) || Local(s,g,matrix))).ToArray();
+            foreach(var item in eligible) clarity[item.Annotation]=item.Annotation.GetAttachedEntityCount3()==2?2:1;
+            cache[v]=(eligible,matrix,g.Lines.Count+g.Circles.Count+g.Arcs.Count);
+            if(audit==null) PluginDiagnosticLog.Record("跨视图核对",v.GetName2()+
+                " · 尺寸/线性/全跨 "+dims.Length+"/"+spans.Length+"/"+cache[v].Spans.Length);
+        }
+        void Compare(IView a,IView b)
+        {
+            if(a==null || b==null || !cache.TryGetValue(a,out var first) || !cache.TryGetValue(b,out var second)) return;
+            foreach(var s in first.Spans)
+            foreach(var t in second.Spans)
+            {
+                if(selected.Contains(s.Annotation) || selected.Contains(t.Annotation) ||
+                    !Rules.MatchingOverall(first.Matrix,second.Matrix,s.Horizontal,t.Horizontal,
+                    s.Start,s.End,t.Start,t.End,Rules.StationTolerance*t.CapturedScale)) continue;
+                var repair=repairs.TryGetValue(s.Annotation,out var firstRefs);
+                if(repair!=repairs.TryGetValue(t.Annotation,out var secondRefs)) continue;
+                if(repair && (!ReferenceEquals(a.ReferencedDocument,b.ReferencedDocument) ||
+                    a.ReferencedConfiguration!=b.ReferencedConfiguration ||
+                    !(firstRefs.All(secondRefs.Contains) && !Equals(firstRefs[0],firstRefs[1])) &&
+                    (localRefs.Contains(s.Annotation) || localRefs.Contains(t.Annotation) ||
+                     !Rules.SameStationReferences(EndReference(firstRefs[0]),EndReference(firstRefs[1]),
+                        EndReference(secondRefs[0]),EndReference(secondRefs[1]))))) continue;
+                if(ReferenceOnly(s.Dimension,audit) || ReferenceOnly(t.Dimension,audit)) continue;
+                var left=!ModelControl(a,s.Dimension) && PlainLinearCandidate(s.Dimension);
+                var right=!ModelControl(b,t.Dimension) && PlainLinearCandidate(t.Dimension);
+                if(!left && !right) continue;
+                var keepFirst=!left || right && Rules.PreferFirstProjection(clarity[s.Annotation],clarity[t.Annotation],
+                    a==front.View,b==front.View,first.Detail,second.Detail,a==top);
+                var keep=keepFirst?s:t;
+                var drop=keepFirst?t:s;
+                // 没有两条附着对象时，须已由模型特征证实。保留项有悬空风险时不调整任一项。
+                if(keep.Annotation.IsDangling() || drop.Annotation.IsDangling()) continue;
+                var keptView=(keepFirst?a:b).GetName2();
+                var key=keep.Dimension.GetNameForSelection();
+                if(string.IsNullOrEmpty(key)) continue;
+                var label=(keepFirst?b:a).GetName2()+(repair?" · D193 同段长度 ":" · D135 总跨度 ")+Millimetres(drop.CapturedSpan)+" 已在"+keptView+"标注。";
+                if(audit!=null){selected.Add(drop.Annotation);findings.Add(label);continue;}
+                if(keep.Annotation.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                    drop.Annotation.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
+                HideDimension(drop.Dimension);
+                if(drop.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                    keep.Annotation.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || keep.Annotation.IsDangling())
+                {
+                    drop.Annotation.Visible=(int)swAnnotationVisibilityState_e.swAnnotationVisible;
+                    findings.Add(label);
+                    continue;
+                }
+                selected.Add(drop.Annotation);
+                retainedSpans.RemoveAll(entry=>entry.View==(keepFirst?b:a).GetName2() &&
+                    entry.Dimension==drop.Dimension.GetNameForSelection());
+                retainedSpans.Add((keptView,key,keep.CapturedSpan));
+                PluginDiagnosticLog.Record("跨视图去重",label);
+            }
+        }
+        Compare(front.View,side);
+        Compare(front.View,top);
+        Compare(top,side); // F04 仅在同等证据、同等细节且无独立公差时优先俯视。
+    }
+
+    internal void VerifyOverallPairs(DrawingReadback saved,List<string> findings)
+    {
+        foreach(var entry in retainedSpans)
+        {
+            var v=saved.Views.FirstOrDefault(t=>t.GetName2()==entry.View);
+            if(v==null || !saved.Dimensions(v).Any(d=>d.GetNameForSelection()==entry.Dimension &&
+                !saved.Overridden(d) && d.ShowDimensionValue && !saved.Callout(d) && Math.Abs(saved.ProjectionSpan(d)-entry.Length)<=Rules.StationTolerance &&
+                saved.Annotation(d) is IAnnotation a && !saved.Dangling(a) &&
+                a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && (a.GetAttachedEntityCount3()==2 || ModelSpanOwner(d,a,saved))))
+                findings.Add(entry.View+" · D140 复开后未核实保留的尺寸跨度 "+Millimetres(entry.Length)+" 及其引用，请复核。");
+        }
+    }
+
+    // D104～D111。只在同零件、同配置的正投影之间试排，剖视、局部视图中的原表达保留。
+    // D175～176 从两条对称铣平线追到同一台肩，端面取实体极值，跳过铣平线上的倒角分段。
+    private IEnumerable<(IEdge End,object Shoulder,double Start,double At,double Gap,double Diameter)> FlatSteps(ViewGeometry g)
+    {
+        var b=g.Bounds.Inset(g.Border);
+        if(!b.Valid || !(g.Scale>0) || g.View.GetSection()!=null || g.View.GetDetail()!=null) yield break;
+        var tol=Rules.StationTolerance*g.Scale;
+        var horizontal=g.Lines.Where(e=>e.Entity is IEdge && e.Aligned(true) && e.Length>EntityTolerance).ToArray();
+        var round=g.Rims.Concat(g.EndArcs).Where(r=>Close(r.Y,b.Y) &&
+            EquivalentValue(r.Diameter,b.Height/g.Scale) && ExteriorCylinderRim(r)).ToArray();
+        if(round.Length==0) yield break;
+        var vertical=g.Lines.Where(e=>e.Entity is IEdge && e.Aligned(false) && e.Length>EntityTolerance).ToArray();
+        foreach(var upper in horizontal.Where(e=>e.Start[1]>b.Y+tol && e.Start[1]<b.Top-tol))
+        {
+            var low=Math.Min(upper.Start[0],upper.End[0]);
+            var high=Math.Max(upper.Start[0],upper.End[0]);
+            var level=upper.Start[1];
+            var lower=horizontal.FirstOrDefault(e=>Close(e.Start[1],2*b.Y-level) &&
+                Rules.SameLinearExtent(Math.Min(e.Start[0],e.End[0]),Math.Max(e.Start[0],e.End[0]),low,high,tol));
+            if(lower.Entity==null) continue;
+            foreach(var left in new[]{true,false})
+            {
+                var start=left?b.Left:b.Right;
+                var at=left?high:low;
+                var outer=left?low:high;
+                if(!Rules.SolidShoulder(start,at,b.Left,b.Right,b.Y,level,lower.Start[1],tol)) continue;
+                var end=vertical.Where(e=>Close(e.Start[0],start) &&
+                    Math.Min(e.Start[1],e.End[1])<b.Y && Math.Max(e.Start[1],e.End[1])>b.Y)
+                    .OrderByDescending(e=>e.Length).FirstOrDefault();
+                var endEdge=end.Entity as IEdge ?? g.EndArcs.Concat(g.Rims).FirstOrDefault(r=>
+                    Close(r.X,start) && Close(r.Y,b.Y) && r.Diameter*g.Scale/2>=level-b.Y-tol &&
+                    (ExteriorCylinderRim(r) || AdjacentFaces(r.Entity).Any(f=>f.GetSurface() is ISurface s && s.IsPlane() &&
+                        f.Normal is double[] n && n.Length>=3 && r.Axis?.Length>=6 &&
+                        Math.Abs(n[0]*r.Axis[3]+n[1]*r.Axis[4]+n[2]*r.Axis[5])>.999999))).Entity as IEdge;
+                if(endEdge==null) continue;
+                // D191 两端被倒角截短时，确认过渡圆弧或直边和铣平交线同站。
+                if(!Close(start,outer) && !vertical.Any(e=>Close(e.Start[0],outer) && e.Touches(upper)) &&
+                    !g.EndArcs.Concat(g.Rims).Any(r=>Close(r.X,outer) && Close(r.Y,b.Y) &&
+                        r.Diameter*g.Scale/2>=level-b.Y-tol) &&
+                    !g.Lines.Any(e=>e.Touches(upper) && (Close(e.Start[0],start)||Close(e.End[0],start)))) continue;
+                // 台肩须伸至更大外圆。平面投影里的内矩形、槽底、孔边不能充当台肩。
+                var rim=round.FirstOrDefault(r=>Close(r.X,at));
+                var shoulder=vertical.FirstOrDefault(e=>Close(e.Start[0],at) && e.Touches(upper) &&
+                    Close(Math.Max(e.Start[1],e.End[1]),b.Top));
+                if(rim.Entity==null && shoulder.Entity==null) continue;
+                if(!vertical.Any(e=>Close(e.Start[0],at) && Math.Min(e.Start[1],e.End[1])<b.Y-tol) &&
+                    rim.Entity==null) continue;
+                yield return (endEdge,shoulder.Entity??rim.Entity,start,at,2*(level-b.Y)/g.Scale,b.Height/g.Scale);
+            }
+        }
+    }
+
+    private readonly Dictionary<IView,(double Gap,double Diameter)> dimensionedFlats=new();
+
+    private void ReviewFlatSteps(ViewGeometry front,ViewGeometry top,List<string> findings)
+    {
+        if(top==null || front==null || !Equals(front.View.ReferencedDocument,top.View.ReferencedDocument) ||
+            front.View.ReferencedConfiguration!=top.View.ReferencedConfiguration) return;
+        if(top.View.IsBroken() || top.View.IsCropped() || top.View.IsFlatPatternView()) return;
+        var steps=FlatSteps(top).GroupBy(t=>(t.Start,t.At,t.Gap)).Select(group=>group.First()).ToArray();
+        if(steps.Length==0)
+        {
+            if(audit==null && top.EndArcs.Count>0 && top.Lines.Count>0)
+            {
+                var box=top.Bounds.Inset(top.Border);
+                string X(double x)=>Millimetres((x-box.Left)/top.Scale);
+                string Y(double y)=>Millimetres((y-box.Y)/top.Scale);
+                PluginDiagnosticLog.Record("D191 轮廓",top.View.GetName2()+" · 端弧 "+
+                    string.Join(" ",top.EndArcs.Take(12).Select(r=>X(r.X)+"/"+Millimetres(r.Diameter)))+" · 实线 "+
+                    string.Join(" ",top.Lines.Take(12).Select(e=>X(e.Start[0])+","+Y(e.Start[1])+"-"+X(e.End[0])+","+Y(e.End[1]))));
+            }
+            return;
+        }
+        PluginDiagnosticLog.Record("D191 台肩",top.View.GetName2()+" · 已核实 "+steps.Length+" 处端面和台肩");
+        var dims=audit?.Dimensions(top.View) ?? Dimensions(top.View).ToArray();
+        var native=new List<LinearSpan>();
+        var spans=ReadLinearSpans(top.View,dims,out _,native);
+        var mainDims=audit?.Dimensions(front.View) ?? Dimensions(front.View).ToArray();
+        var frontSpans=ReadLinearSpans(front.View,mainDims);
+        var b=top.Bounds.Inset(top.Border);
+        var tol=Rules.StationTolerance*top.Scale;
+        bool Valid(LinearSpan s)=>s.Dimension.ShowDimensionValue && !(audit?.Overridden(s.Dimension) ?? s.Dimension.GetOverride()) &&
+            s.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden;
+        var stepEvidence=ProfileEvidence(top,true);
+        foreach(var step in steps)
+        {
+            var lo=Math.Min(step.Start,step.At);
+            var hi=Math.Max(step.Start,step.At);
+            bool Supported(ViewGeometry g,LinearSpan s)=>Valid(s) &&
+                !ModelSketchSource(g.View,s.Dimension,s.Annotation,audit) &&
+                (audit!=null || !UnresolvedSpan(g,s));
+            RequireProfileSpan(top,true,lo,hi);
+            var known=Rules.SameDatumCoverage(lo,hi,CommonStation(top.View,true),stepEvidence,top.Scale) ||
+                spans.Any(s=>s.Horizontal && Rules.SameLinearExtent(s.Start,s.End,lo,hi,tol) && Supported(top,s)) ||
+                frontSpans.Any(s=>Rules.MatchingOverall(Frame(top.View).Matrix,Frame(front.View).Matrix,
+                    true,s.Horizontal,lo,hi,s.Start,s.End,tol) && Supported(front,s));
+            if(!known && audit==null && !dims.Any(d=>IsOrdinate(d) &&
+                d.GetAnnotation() is IAnnotation note && note.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden))
+            {
+                // 端面与台肩即使都是圆边，实际所量仍是两平面间距。先取两处可见实线的同侧顶点。
+                bool Measure(object end,object shoulder)
+                {
+                    if(end==null || shoulder==null || Equals(end,shoulder)) return false;
+                    return AddLinear(top,end,shoulder,(hi-lo)/top.Scale,true,pitch.First,midpoint:(lo+hi)/2,
+                        verify:d=>!d.GetOverride() && d.GetAnnotation() is IAnnotation a && !a.IsDangling() &&
+                            a.GetAttachedEntities3() is object[] refs && refs.Length==2 &&
+                            ((refs.Contains(end) && refs.Contains(shoulder)) ||
+                            refs.All(r=>r is IVertex || r is IEdge) && ReadLinearSpans(top.View,new[]{d}).Any(s=>
+                                s.Horizontal && Rules.SameLinearExtent(s.Start,s.End,lo,hi,tol))));
+                }
+                var end=ProfileStation(top,true,step.Start,true)?.Entity;
+                var shoulder=ProfileStation(top,true,step.At,true)?.Entity;
+                known=Measure(end,shoulder) || Measure(step.End,shoulder) || Measure(step.End,step.Shoulder);
+                if(known)
+                {
+                    // 只替换相同基准站位、两端无法核实的普通尺寸，保留独立公差和控制要求。
+                    foreach(var old in frontSpans.Where(s=>Rules.MatchingOverall(Frame(top.View).Matrix,Frame(front.View).Matrix,
+                        true,s.Horizontal,lo,hi,s.Start,s.End,tol) && Valid(s) && PlainLinearCandidate(s.Dimension) &&
+                        UnresolvedSpan(front,s))) HideDimension(old.Dimension);
+                }
+                PluginDiagnosticLog.Record("D191 台肩",top.View.GetName2()+" · 顶点 "+(end is IVertex)+"/"+
+                    (shoulder is IVertex)+" · 原生定位 "+known);
+            }
+            audit?.Coverage.Set(top.View.GetName2()+" · DC05 铣平台肩轴向长度 "+Millimetres((hi-lo)/top.Scale),
+                known?true:dims.Concat(mainDims).Any(IsOrdinate)?null:false);
+            if(!known)
+                findings.Add(top.View.GetName2()+" · D175 请核对端面至铣平台肩的轴向长度 "+Millimetres((hi-lo)/top.Scale)+"。");
+            if(!known || steps.Length!=1) continue;
+            // F30 孔口须在保留的纵向视图中有可核实的规格和轴向站位。
+            var frontBox=front.Bounds.Inset(front.Border);
+            if(front.Circles.Where(front.InternalCircle).Any(c=>
+                !mainDims.Any(d=>((audit?.Callout(d) ?? d.IsHoleCallout()) ||
+                    (audit?.Kind(d) ?? (swDimensionType_e)d.Type2)==swDimensionType_e.swDiameterDimension) &&
+                    (audit?.Annotation(d) ?? d.GetAnnotation() as IAnnotation) is IAnnotation ann &&
+                    ann.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && !(audit?.Dangling(ann) ?? ann.IsDangling()) &&
+                    RefersToHole(d,new[]{c})) ||
+                !frontSpans.Any(s=>s.Horizontal && Valid(s) && (Close(s.Start,c.X) || Close(s.End,c.X)) &&
+                    HasHoleReference(s.Dimension,c,front)) ||
+                !Close(c.Y,frontBox.Y) && !frontSpans.Any(s=>!s.Horizontal && Valid(s) &&
+                    (Close(s.Start,c.Y) || Close(s.End,c.Y)) && HasHoleReference(s.Dimension,c,front)))) continue;
+            var gap=step.Gap*top.Scale/2;
+            if(spans.Any(s=>!s.Horizontal && Valid(s) && Rules.SameLinearExtent(s.Start,s.End,b.Y-gap,b.Y+gap,tol)) &&
+                native.Concat(spans).Any(s=>!s.Horizontal && Valid(s) && Rules.SameLinearExtent(s.Start,s.End,b.Bottom,b.Top,tol) &&
+                    (native.Contains(s) || Rules.DiameterPrefix(audit?.Prefix(s.Dimension) ?? s.Dimension.GetText(TextPrefix)))))
+                dimensionedFlats[top.View]=(step.Gap,step.Diameter);
+        }
+    }
+
+    private void ReviewLinearViews(ViewGeometry[] views,IView main,List<string> findings)
+    {
+        var front=views.FirstOrDefault(g=>g.View==main);
+        if(front==null || main.ReferencedDocument is not IPartDoc || front.Lines.Count==0) return;
+        var target=main.ModelToViewTransform?.ArrayData as double[];
+        foreach(var source in views.Where(g=>g!=front && !Auxiliary(g.View)))
+        {
+            try
+            {
+                if(!Equals(main.ReferencedDocument,source.View.ReferencedDocument) ||
+                    main.ReferencedConfiguration!=source.View.ReferencedConfiguration) continue;
+                var matrix=source.View.ModelToViewTransform?.ArrayData as double[];
+                var spans=source.OriginalLocationSpans??=ReadLinearSpans(source.View,source.OriginalDimensions);
+                if(source.LinkedLocations || source.OriginalDimensions.Any(IsOrdinate) || front.OriginalDimensions.Any(IsOrdinate)) continue;
+                var sourceBody=source.Bounds.Inset(source.Border);
+                var targetBody=front.Bounds.Inset(front.Border);
+                foreach(var span in spans)
+                {
+                    var d=span.Dimension;
+                    if(span.Annotation.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                        !Rules.ProjectLinearStations(matrix,target,span.Horizontal?0:1,span.Start,span.End,
+                            out var axis,out var lo,out var hi)) continue;
+                    var horizontal=axis==0;
+                    if(sourceBody.Valid && targetBody.Valid && Rules.SameLinearExtent(span.Start,span.End,
+                        span.Horizontal?sourceBody.Left:sourceBody.Bottom,span.Horizontal?sourceBody.Right:sourceBody.Top,
+                        Rules.StationTolerance*source.Scale) && Rules.SameLinearExtent(lo,hi,
+                        horizontal?targetBody.Left:targetBody.Bottom,horizontal?targetBody.Right:targetBody.Top,
+                        Rules.StationTolerance*front.Scale) && PlainLinearCandidate(d) &&
+                        front.Lines.Any(e=>e.Aligned(!horizontal) && Close(e.Start[axis],lo)) &&
+                        front.Lines.Any(e=>e.Aligned(!horizontal) && Close(e.Start[axis],hi)))
+                    {
+                        if(audit!=null && !ReadLinearSpans(main,audit.Dimensions(main)).Any(s=>s.Horizontal==horizontal &&
+                            Rules.SameLinearExtent(s.Start,s.End,lo,hi,Rules.StationTolerance*front.Scale)))
+                            findings.Add(source.View.GetName2()+" · D171 主体总"+(horizontal?"宽":"高")+"宜集中在主视图。");
+                        // 已导入的模型总尺寸先移到主图。非驱动尺寸由后续 AddOverall 和跨图核对处理。
+                        if(audit==null && DisplayFeature(source.View,d)!=null &&
+                            !MatchingLinearDimensions(front,horizontal,lo,hi).Any())
+                            CopyShoulder(front,source.View,span,horizontal,lo,hi,horizontal?1:-1);
+                        continue;
+                    }
+                    if(!OuterDatum(source,span.Horizontal,span.Start,span.End) ||
+                        !OuterDatum(front,horizontal,lo,hi)) continue;
+                    var shoulder=ExposedShoulder(front,axis==0,lo,hi);
+                    if(shoulder==0 || !PlainLinearCandidate(d) || d.IsLinked || d.ShowParenthesis) continue;
+                    if(DisplayFeature(source.View,d)==null && !ModelSpanOwner(d,span.Annotation,audit)) continue;
+                    var exposed=ExposedShoulder(source,span.Horizontal,span.Start,span.End)!=0;
+                    if(!Rules.PreferLinearProjection(true,true,true,true,exposed,true,false,false)) continue;
+                    var name=d.GetNameForSelection();
+                    var message=source.View.GetName2()+" · D111/D172 "+Millimetres(span.Length/source.Scale)+
+                        " 请核对台肩与底面，主视图可更清楚地表达该尺寸。";
+                    if(audit!=null) { findings.Add(message); continue; }
+                    if(!CopyShoulder(front,source.View,span,axis==0,lo,hi,shoulder)) findings.Add(message);
+                    else PluginDiagnosticLog.Record("台肩选图",name+" → "+main.GetName2()+" · "+shoulder);
+                }
+            }
+            catch(COMException ex)
+            {
+                RecordNativeAnnotation("线性尺寸选图",source.View,ex);
+                findings.Add(source.View.GetName2()+" · D111 未能核实台肩关联，请核对原标注。");
+            }
+        }
+    }
+
+    private static bool OuterDatum(ViewGeometry g,bool horizontal,double a,double b)
+    {
+        var box=g.Bounds.Inset(g.Border);
+        return Close(a,horizontal?box.Left:box.Bottom) != Close(b,horizontal?box.Right:box.Top);
+    }
+
+    // 必须能沿外侧实线从基面追到台肩，再沿同高实线追到朝外凸出的立壁。
+    // 两侧均可时先试左侧或下侧，跨缺口、圆角切线及整幅投影横线均不算台肩。
+    private static int ExposedShoulder(ViewGeometry g,bool horizontal,double low,double high)
+    {
+        var box=g.Bounds.Inset(g.Border);
+        int i=horizontal?0:1,j=1-i;
+        var positive=Close(low,horizontal?box.Left:box.Bottom);
+        var level=positive?high:low;
+        var min=horizontal?box.Bottom:box.Left;
+        var max=horizontal?box.Top:box.Right;
+        var tolerance=Rules.StationTolerance*g.Scale;
+        var seats=g.Lines.Where(e=>e.Aligned(!horizontal) && Math.Abs(e.Start[i]-level)<=tolerance &&
+            Math.Abs(e.End[i]-level)<=tolerance).Select(e=>(e.Start[j],e.End[j])).ToArray();
+        // D172 轮廓也可能通过斜边过渡到台阶，台阶处不一定有沿整个台面的直线。
+        foreach(var side in new[]{-1,1})
+        {
+            var limit=side<0?min:max;
+            foreach(var flank in g.Lines.Where(e=>e.Entity is IEdge && e.Aligned(horizontal) && Close(e.Start[j],limit) &&
+                (Close(e.Start[i],level) || Close(e.End[i],level))))
+            {
+                var corner=Close(flank.Start[i],level)?flank.Start:flank.End;
+                var far=ReferenceEquals(corner,flank.Start)?flank.End:flank.Start;
+                if((positive?far[i]-level:level-far[i])<=tolerance) continue;
+                if(g.Lines.Any(e=>e.Entity is IEdge && !e.Aligned(horizontal) && !e.Aligned(!horizontal) &&
+                    (ProjectedEdge.SamePoint(corner,e.Start) && Close(e.End[i],positive?low:high) ||
+                     ProjectedEdge.SamePoint(corner,e.End) && Close(e.Start[i],positive?low:high)))) return side;
+            }
+        }
+        if(seats.Length==0 || Rules.ContinuousShoulder(min,max,tolerance,seats)) return 0;
+        foreach(var side in new[]{-1,1})
+        {
+            var limit=side<0?min:max;
+            if(!g.Lines.Any(e=>e.Aligned(horizontal) && Close(e.Start[j],limit) &&
+                Rules.SameLinearExtent(Math.Min(e.Start[i],e.End[i]),Math.Max(e.Start[i],e.End[i]),low,high,tolerance))) continue;
+            foreach(var wall in g.Lines.Where(e=>e.Aligned(horizontal) &&
+                e.Start[j]>min+tolerance && e.Start[j]<max-tolerance))
+            {
+                var bottom=Math.Min(wall.Start[i],wall.End[i]);
+                var top=Math.Max(wall.Start[i],wall.End[i]);
+                if(Math.Abs((positive?bottom:top)-level)>tolerance || top-bottom<=EntityTolerance) continue;
+                if(Rules.ContinuousShoulder(limit,wall.Start[j],tolerance,seats)) return side;
+            }
+        }
+        return 0;
+    }
+
+    private bool CopyShoulder(ViewGeometry g,IView sourceView,LinearSpan span,bool horizontal,double lo,double hi,int side)
+    {
+        var source=span.Dimension;
+        if(source.GetDimension2(0) is not IDimension model || string.IsNullOrEmpty(model.FullName) ||
+            !EquivalentValue(ReadValue(source),(hi-lo)/g.Scale)) return false;
+        var name=model.FullName;
+        var box=g.Bounds.Inset(g.Border);
+        var rail=horizontal?(side<0?box.Bottom:box.Top):(side<0?box.Left:box.Right);
+        var x=horizontal?(lo+hi)/2:rail+side*pitch.First;
+        var y=horizontal?rail+side*pitch.First:(lo+hi)/2;
+        if(!CanPlace(x,y)) return false;
+        bool Same(IDisplayDimension other)=>other.GetDimension2(0)?.FullName==name;
+        if(Dimensions(g.View).Any(Same)) return false;
+        document.ClearSelection2(true);
+        try
+        {
+            if(!span.Annotation.Select3(false,null)) return false;
+            ((IDrawingDoc)document).DragModelDimension(g.View.GetName2(),1,x,y,0);
+            var copy=Dimensions(g.View).FirstOrDefault(Same);
+            if(copy==null) return false;
+            bool accepted=false;
+            try
+            {
+                if(copy.GetAnnotation() is not IAnnotation a ||
+                    a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || !CanReplacePlainDimension(copy) ||
+                    !EquivalentValue(ReadValue(copy),(hi-lo)/g.Scale)) return false;
+                var endpoints=ReadLinearSpans(g.View,new[]{copy}).Any(s=>s.Horizontal==horizontal &&
+                    Rules.SameLinearExtent(s.Start,s.End,lo,hi,Rules.StationTolerance*g.Scale));
+                if(!Rules.VerifiedShoulderReference(name,copy.GetDimension2(0)?.FullName,a.IsDangling(),
+                    DisplayFeature(g.View,copy)!=null,endpoints)) return false;
+                var copyKey=copy.GetNameForSelection();
+                var oldKey=source.GetNameForSelection();
+                if(string.IsNullOrEmpty(copyKey) || string.IsNullOrEmpty(oldKey) || copyKey==oldKey ||
+                    g.View.ReferencedDocument is not IModelDoc2 referenced) return false;
+                var modelPath=referenced.GetPathName();
+                var config=g.View.ReferencedConfiguration;
+                if(string.IsNullOrEmpty(modelPath) || string.IsNullOrEmpty(config)) return false;
+                span.Annotation.Visible=(int)swAnnotationVisibilityState_e.swAnnotationHidden;
+                accepted=span.Annotation.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden;
+                if(accepted) movedShoulders.Add((copyKey,oldKey,g.View.GetName2(),sourceView.GetName2(),modelPath,config,horizontal,(hi-lo)/g.Scale,lo,hi,
+                    g.View.ModelToViewTransform.ArrayData as double[]));
+                return accepted;
+            }
+            finally { if(!accepted) HideDimension(copy); }
+        }
+        finally { document.ClearSelection2(true); }
+    }
+
+    private readonly List<(string Target,string Source,string TargetView,string SourceView,string Model,string Config,
+        bool Horizontal,double Size,double Low,double High,double[] Matrix)> movedShoulders=new();
+
+    internal void VerifyLinearTransfers(DrawingReadback saved,List<string> findings)
+    {
+        if(movedShoulders.Count==0) return;
+        var keys=new HashSet<string>(movedShoulders.SelectMany(m=>new[]{m.Target,m.Source}));
+        var viewNames=new HashSet<string>(movedShoulders.SelectMany(m=>new[]{m.TargetView,m.SourceView}));
+        var visible=saved.Views.Where(view=>viewNames.Contains(saved.ViewName(view))).SelectMany(view=>saved.Dimensions(view)
+                .Where(d=>saved.Annotation(d) is IAnnotation a && a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden)
+                .Select(d=>(Dim:d,Name:saved.SelectionName(d),View:view))).Where(e=>keys.Contains(e.Name))
+            .ToLookup(e=>e.Name);
+        foreach(var item in movedShoulders)
+        {
+            var shown=visible[item.Target].ToArray();
+            if(shown.Length==1 && !visible[item.Source].Any())
+            {
+                var d=shown[0].Dim;
+                var a=saved.Annotation(d);
+                var i=item.Horizontal?0:1;
+                if(saved.Dangling(a))
+                    throw new DrawingToolException("D111 迁移后的台肩尺寸已失联，本件未提交。");
+                var view=shown[0].View;
+                // 复开只核对本次原生迁移时记录的完整选择名、源模型与配置。只读草稿不再访问模型参数对象。
+                if(view.ReferencedDocument is not IModelDoc2 owner || !DrawingEngine.SamePath(owner.GetPathName(),item.Model) ||
+                    !string.Equals(view.ReferencedConfiguration,item.Config,StringComparison.OrdinalIgnoreCase))
+                    throw new DrawingToolException("D111 迁移后的台肩尺寸指向其他模型参数，本件未提交。");
+                if(Rules.ProjectLinearStations(item.Matrix,view.ModelToViewTransform?.ArrayData as double[],
+                    i,item.Low,item.High,out var axis,out var lo,out var hi) && axis==i && !saved.Overridden(d) &&
+                    EquivalentValue(saved.ProjectionSpan(d),item.Size) && saved.ArrowPairs.TryGetValue(d,out var pair) &&
+                    Close(pair.First[1-i],pair.Last[1-i]) &&
+                    Rules.SameLinearExtent(Math.Min(pair.First[i],pair.Last[i]),
+                        Math.Max(pair.First[i],pair.Last[i]),lo,hi,EntityTolerance)) continue;
+            }
+            findings.Add("D111 复开未能确认台肩尺寸 "+Millimetres(item.Size)+" 的唯一显示、方向及关联，请复核。");
+        }
+    }
+}

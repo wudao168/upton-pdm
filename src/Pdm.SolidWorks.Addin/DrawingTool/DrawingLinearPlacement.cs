@@ -10,9 +10,137 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 internal sealed partial class DrawingDimensioner
 {
     private readonly HashSet<string> incompleteBores = new();
+    private ViewGeometry[] machiningViews=Array.Empty<ViewGeometry>();
+
+    // D58～D62 在视图内部同样核对两界线。普通圆柱剪影可由同一段圆柱两端的圆边证明。
+    private bool SupportedDiameter(IView view,LinearSpan span)
+    {
+        if(!witnessGeometry.TryGetValue(view,out var g)) return false;
+        int i=span.Horizontal?0:1,j=1-i;
+        var gap=WitnessGap();
+        bool Reaches(double at,double start,double end)=>span.WitnessLines.Any(line=>{
+            int k=line.Length-6;
+            return Math.Abs(line[k+i+3]-at)<=EntityTolerance &&
+                DrawingAnnotationRules.WitnessReachesEdge(at,line[k+i],line[k+j],line[k+j+3],start,end,gap);
+        });
+        var pair=audit?.Attached(span.Annotation) ?? span.Annotation.GetAttachedEntities3() as object[] ?? Array.Empty<object>();
+        // D185～D189 SW 的轴向圆边直径也可能返回线性类型。必须同时验证圆边本体和实测两端。
+        if(pair.Length==1 && pair[0] is IEdge edge && !span.Dimension.IsHoleCallout() &&
+            !span.Dimension.GetOverride() && span.Dimension.ShowDimensionValue &&
+            g.Rims.Any(r=>Equals(r.Entity,edge) && EquivalentValue(r.Diameter,span.CapturedSpan) &&
+                AxialProjection(view,r.Axis,out var h,out var center) && h!=span.Horizontal &&
+                DrawingAnnotationRules.MeasuredExtremes(span.Start,span.End,center-r.Diameter*g.Scale/2,
+                    center+r.Diameter*g.Scale/2,g.Scale) && (ShaftRim(r) ||
+                AdjacentFaces(edge).Any(f=>!f.FaceInSurfaceSense() && f.GetSurface() is ISurface s && s.IsCone())))) return true;
+        var edges=g.Lines.Where(e=>e.Aligned(!span.Horizontal) && e.Length>EntityTolerance && pair.Contains(e.Entity)).ToArray();
+        foreach(var a in edges.Where(e=>Math.Abs(e.Start[i]-span.Start)<=EntityTolerance))
+        foreach(var b in edges.Where(e=>Math.Abs(e.Start[i]-span.End)<=EntityTolerance))
+        {
+            var lo=Math.Max(Math.Min(a.Start[j],a.End[j]),Math.Min(b.Start[j],b.End[j]));
+            var hi=Math.Min(Math.Max(a.Start[j],a.End[j]),Math.Max(b.Start[j],b.End[j]));
+            if(DrawingAnnotationRules.SupportsBoreWalls(Reaches(span.Start,lo,hi),Reaches(span.End,lo,hi),hi-lo,EntityTolerance) &&
+                AdjacentFaces(a.Entity).Intersect(AdjacentFaces(b.Entity)).Any(f=>(f.GetSurface() as ISurface)?.IsCylinder()==true)) return true;
+        }
+        var rims=g.Rims.Where(r=>Math.Abs((i==0?r.X:r.Y)-(span.Start+span.End)/2)<=EntityTolerance &&
+            EquivalentValue(r.Diameter,span.CapturedSpan)).ToArray();
+        // D147～154 导入的外径引用常是源草图圆。必须是实际外圆柱的设计来源，且两条界线都起于该段。
+        if(rims.Length>0 && pair.Length>0 && !span.Dimension.IsHoleCallout() && span.Dimension.ShowDimensionValue &&
+            !(audit?.Overridden(span.Dimension)??span.Dimension.GetOverride()))
+        {
+            var sketch=DisplayFeature(view,span.Dimension);
+            bool Starts(double at,double lo,double hi)=>span.WitnessLines.Any(line=>{
+                int k=line.Length-6;
+                return k>=0 && WitnessNear(line[k+i],at) && WitnessNear(line[k+3+i],at) &&
+                    DrawingAnnotationRules.WitnessStartsAt(span.Position[j],line[k+j],line[k+j+3],lo,hi,gap);
+            });
+            foreach(var rim in rims.Where(ExteriorCylinderRim))
+            foreach(var face in AdjacentFaces(rim.Entity))
+            {
+                if(face.FaceInSurfaceSense() || face.GetSurface() is not ISurface surface || !surface.IsCylinder() ||
+                    surface.CylinderParams is not double[] c || !SameAxis(c,rim.Axis) ||
+                    !EquivalentValue(2*c[6],rim.Diameter)) continue;
+                var direct=pair.Contains(rim.Entity) || pair.Contains(face) ||
+                    pair.Any(item=>SketchCircleReference(item) is double[] circle &&
+                        SameAxis(circle,c) && EquivalentValue(2*circle[6],span.CapturedSpan) &&
+                        CircleEdges(face).Any(e=>DrawingAnnotationRules.SameOpening(e.Circle,circle)));
+                if(!direct && (sketch==null || face.GetFeature() is not IFeature owner ||
+                    !(owner.GetParents() as object[] ?? Array.Empty<object>()).OfType<IFeature>().Any(f=>f.Name==sketch.Name))) continue;
+                var matrix=Frame(view).Matrix;
+                if(!ProfileEnds(rims,face,j==0,(span.Start+span.End)/2,span.CapturedSpan,g.Scale,matrix,out var first,out var last)) continue;
+                bool Supported()=>Starts(span.Start,first,last) && Starts(span.End,first,last);
+                if(Supported()) return true;
+                // 原生外径沿未倒角前的母线引出时，须核实紧邻同轴的缩径倒角与真实端面。
+                // 仍取原圆柱直径和两侧箭尖，不以倒角端圆量外径。
+                foreach(var end in CircleEdges(face))
+                foreach(var cone in AdjacentFaces(end.Edge).Where(f=>f.GetSurface() is ISurface sf && sf.IsCone()))
+                foreach(var tip in CircleEdges(cone))
+                {
+                    if(!SameAxis(tip.Circle,c) || tip.Circle[6]>=c[6] ||
+                        !EquivalentValue(AxisDistance(end.Circle,tip.Circle),c[6]-tip.Circle[6]) ||
+                        !AdjacentFaces(tip.Edge).Any(f=>IsPerpendicularPlane(f,c))) continue;
+                    var point=DrawingAnnotationRules.ProjectPoint(tip.Circle,matrix);
+                    if(point==null) continue;
+                    first=Math.Min(first,point[j]);
+                    last=Math.Max(last,point[j]);
+                }
+                if(Supported()) return true;
+                PluginDiagnosticLog.Record("D154 外径界线",view.GetName2()+" · "+Millimetres(span.CapturedSpan)+
+                    " · "+first+" / "+last+" · 间隙 "+gap);
+            }
+        }
+        foreach(var a in rims.Where(r=>pair.Contains(r.Entity)))
+        foreach(var b in rims.Where(r=>!Equals(r.Entity,a.Entity) && SameAxis(r.Axis,a.Axis)))
+        {
+            double lo=j==0?a.X:a.Y,hi=j==0?b.X:b.Y;
+            if(DrawingAnnotationRules.SupportsBoreWalls(Reaches(span.Start,lo,hi),Reaches(span.End,lo,hi),
+                Math.Abs(hi-lo),EntityTolerance) && AdjacentFaces(a.Entity).Intersect(AdjacentFaces(b.Entity))
+                .Any(f=>(f.GetSurface() as ISurface)?.IsCylinder()==true)) return true;
+        }
+        return false;
+    }
+
+    private bool HasRoundReplacement(IView view,LinearSpan span)
+    {
+        var source=span.Dimension;
+        if(!PlainDiameter(source)) return false;
+        var entities=span.Annotation.GetAttachedEntities3() as object[] ?? Array.Empty<object>();
+        var axes=entities.Select(e=>e is IEdge edge && edge.GetCurve() is ICurve curve && curve.IsCircle()
+            ? curve.CircleParams as double[] : SketchCircleReference(e)).Where(a=>a?.Length>=7).ToArray();
+        var sketch=DisplayFeature(view,source);
+        bool DrivenBySketch(IFace2 wall)
+        {
+            if(sketch==null || wall.GetFeature() is not IFeature cut) return false;
+            if(sketch.GetOwnerFeature() is IFeature owner && owner.Name==cut.Name) return true;
+            return (cut.GetParents() as object[]??Array.Empty<object>()).OfType<IFeature>().Any(f=>f.Name==sketch.Name);
+        }
+        // 先查当前几何快照的同径圆，避免为无关视图重复查询模型、配置和孔壁。
+        foreach(var g in machiningViews)
+        {
+            if(g.View==view || !g.Circles.Any(c=>EquivalentValue(c.Diameter,span.CapturedSpan)) ||
+                g.View.ReferencedConfiguration!=view.ReferencedConfiguration ||
+                !Equals(g.View.ReferencedDocument,view.ReferencedDocument)) continue;
+            var rims=g.Circles.Where(c=>EquivalentValue(c.Diameter,span.CapturedSpan) &&
+                (RefersToHole(source,new[]{c}) || axes.Any(axis=>SameAxis(axis,c.Axis) &&
+                EquivalentValue(axis[6]*2,c.Diameter) && g.OpeningFor(c).Wall is IFace2 wall &&
+                (DrivenBySketch(wall) || CircleEdges(wall).Any(e=>DrawingAnnotationRules.SameOpening(e.Circle,axis)))))).ToArray();
+            if(rims.Length==0) continue;
+            if(Dimensions(g.View).Any(d=>d.Type2==(int)swDimensionType_e.swDiameterDimension && !d.DisplayAsLinear &&
+                !d.GetOverride() && d.ShowDimensionValue && d.GetAnnotation() is IAnnotation a && !a.IsDangling() &&
+                a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && RefersToHole(d,rims))) return true;
+            if(rims.Length!=1) continue;
+            var rim=rims[0];
+            double x=rim.X<g.Bounds.X?g.Bounds.Left-Offset:g.Bounds.Right+Offset;
+            double y=rim.Y<g.Bounds.Y?g.Bounds.Bottom-Offset:g.Bounds.Top+Offset;
+            if(CanPlace(x,y) && TryCreate(g,rim.Entity,null,rim.Diameter,swDimensionType_e.swDiameterDimension,
+                ()=>document.AddDiameterDimension2(x,y,0) as IDisplayDimension,
+                verify:d=>!d.DisplayAsLinear && RefersToHole(d,rims))) return true;
+        }
+        return false;
+    }
     private readonly HashSet<string> missingWitnessViews = new();
     internal void ReportHiddenSketchDimensions(List<string> findings)
     {
+        findings.AddRange(unprojectedChainReferences);
         foreach (var name in incompleteBores)
             findings.Add(name + " · " + DrawingAnnotationRules.IncompleteBoreFinding);
         foreach (var name in missingWitnessViews)
@@ -123,11 +251,16 @@ internal sealed partial class DrawingDimensioner
 
     // 界线沿测量方向越出实体，或两根界线均在视图之外停止。仅处理普通正投影，
     // 不把局部裁剪、断裂或相邻视图的界线用作孔壁。原生直径仅参与检查，不送入尺寸链。
+    private readonly Dictionary<IView,LinearSpan[]> displayLinear=new();
     private LinearSpan[] ReadProfileSpans(IView view,DrawingBounds body,out int readings,List<string> findings=null,string sheet=null)
     {
         var diameters=new List<LinearSpan>();
-        var spans=ReadLinearSpans(view,null,out readings,diameters);
+        var tipsOnly=new List<LinearSpan>();
+        var spans=ReadLinearSpans(view,null,out readings,diameters,layoutOnly:tipsOnly);
+        if(diameters.Count+tipsOnly.Count>0) displayLinear[view]=diameters.Concat(tipsOnly).ToArray();
+        else displayLinear.Remove(view);
         if(spans.Length==0 && diameters.Count==0) return spans;
+        if(audit!=null && findings==null) return spans;
         bool? skip=null;
         var removed=new HashSet<LinearSpan>();
         foreach(var s in spans.Concat(diameters))
@@ -135,15 +268,31 @@ internal sealed partial class DrawingDimensioner
             var low=s.Horizontal?body.Left:body.Bottom;
             var high=s.Horizontal?body.Right:body.Top;
             var outside=DrawingAnnotationRules.OutsideProfile(low,high,s.Start,s.End,EntityTolerance);
-            if(!outside && !WitnessOutsideBody(s,body,both:true)) continue;
             var diameter=diameters.Contains(s) || DrawingAnnotationRules.DiameterPrefix(audit?.Prefix(s.Dimension) ??
                 s.Dimension.GetText(TextPrefix));
-            if(!diameter && outside) continue;
+            var inside=!outside && !WitnessOutsideBody(s,body,both:true);
+            if(inside && !diameter) continue;
+            if(!diameter && outside && !DrawingAnnotationRules.BeyondBothEnds(low,high,s.Start,s.End,
+                s.CapturedSpan,s.CapturedScale,EntityTolerance)) continue;
             skip ??= view.GetDetail()!=null || view.GetSection()!=null || Auxiliary(view) || view.IsBroken() || view.IsCropped();
             if(skip.Value) return spans;
+            if(inside && SupportedDiameter(view,s)) continue;
+            if(diameter && findings==null)
+            {
+                var covered=HasRoundReplacement(view,s);
+                PluginDiagnosticLog.Record("直径实体关联",view.GetName2()+" · "+s.Dimension.GetNameForSelection()+
+                    " · 已有同孔真形 "+covered+" · 允许归并 "+PlainDiameter(s.Dimension));
+                if(covered && PlainDiameter(s.Dimension))
+                {
+                    HideDimension(s.Dimension);
+                    removed.Add(s);
+                    continue;
+                }
+                if(inside) { incompleteBores.Add(view.GetName2()); continue; }
+            }
             if(findings!=null)
             {
-                findings.Add(sheet+" · "+view.GetName2()+" · "+Millimetres(s.Length/view.ScaleDecimal)+" · "+
+                findings.Add(sheet+" · "+view.GetName2()+" · "+Millimetres(s.Length/s.CapturedScale)+" · "+
                     (diameter?DrawingAnnotationRules.IncompleteBoreFinding:DrawingAnnotationRules.DetachedWitness));
                 continue;
             }
@@ -189,13 +338,15 @@ internal sealed partial class DrawingDimensioner
         var x=span.Position[0];
         var y=span.Position[1];
         var type=span.Horizontal ? swDimensionType_e.swHorLinearDimension : swDimensionType_e.swVertLinearDimension;
+        IDisplayDimension verified=null;
         bool Replace(object one,object two)=>TryCreate(geometry,one,two,span.Length/geometry.Scale,type,
             () => (span.Horizontal ? document.AddHorizontalDimension2(x,y,0) : document.AddVerticalDimension2(x,y,0)) as IDisplayDimension,
-            accepted: d => ApplyDimensionColor((IAnnotation)d.GetAnnotation()),
+
             verify: d => !d.GetOverride() && ReadLinearSpans(view,new[]{d}).Any(s =>
                 s.Horizontal==span.Horizontal && Math.Abs(s.Start-span.Start)<=EntityTolerance &&
                 Math.Abs(s.End-span.End)<=EntityTolerance && s.Annotation.GetAttachedEntityCount3()==2 &&
-                (overall ? OverallWalls(view,s,out _,out _,out var off) && !off : !DetachedWalls(view,s,out _,out _))));
+                (overall ? OverallWalls(view,s,out _,out _,out var off) && !off : !DetachedWalls(view,s,out _,out _))) &&
+                (verified=d)!=null);
         if(!Replace(first.Entity,last.Entity))
         {
             if(!overall) return false;
@@ -208,6 +359,17 @@ internal sealed partial class DrawingDimensioner
                     ? native.GetStartVertex() : native.GetEndVertex();
             }
             if(Nearest(first) is not IVertex start || Nearest(last) is not IVertex end || !Replace(start,end)) return false;
+        }
+        if(overall && verified!=null && retainedSpans.Count>0)
+        {
+            var previous=span.Dimension.GetNameForSelection();
+            for(var n=0;n<retainedSpans.Count;n++)
+            {
+                var kept=retainedSpans[n];
+                if(kept.View==view.GetName2() && kept.Dimension==previous &&
+                    Math.Abs(kept.Length-span.CapturedSpan)<=DrawingAnnotationRules.StationTolerance)
+                    retainedSpans[n]=(kept.View,verified.GetNameForSelection(),kept.Length);
+            }
         }
         HideDimension(span.Dimension);
         return true;
@@ -305,6 +467,94 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
+    // D165～166、D170 仅改变普通标注的所在侧，后续仍由模板间距和统一排版处理。
+    private void ReviewFeatureSides(IView view,DrawingBounds body,IEnumerable<LinearSpan> ordinary,
+        List<string> findings=null)
+    {
+        if(!witnessGeometry.TryGetValue(view,out var g) || view.GetSection()!=null || view.GetDetail()!=null ||
+            view.IsBroken() || view.IsCropped()) return;
+        var inspect=findings!=null;
+        var label=view.GetName2()+" · ";
+        var rails=ordinary.Where(r=>r.Outside(body)).ToList();
+        var diameters=displayLinear.TryGetValue(view,out var linear)?linear.Where(s=>
+            (audit?.Kind(s.Dimension) ?? (swDimensionType_e)s.Dimension.Type2)==swDimensionType_e.swDiameterDimension &&
+            s.Outside(body) && s.CapturedSpan>0 && s.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden)
+            .ToArray():Array.Empty<LinearSpan>();
+        rails.AddRange(diameters);
+        bool Change(LinearSpan s,bool high)
+        {
+            int j=s.Horizontal?1:0;
+            var edge=high?(s.Horizontal?body.Top:body.Right):(s.Horizontal?body.Bottom:body.Left);
+            var other=rails.Where(r=>r!=s && r.Horizontal==s.Horizontal && r.Side(body)==high &&
+                r.Start<s.End+WitnessTolerance && r.End>s.Start-WitnessTolerance).ToArray();
+            if(other.Any(r=>r.ChainAnchor!=null)) return false;
+            var p=(double[])s.Position.Clone();
+            p[j]=edge+(high?1:-1)*(pitch.First+other.Length*pitch.Step);
+            if(!CanPlace(p[0],p[1])) return false;
+            if(inspect) return true;
+            var old=s.Position;
+            var ok=false;
+            try
+            {
+                if(!s.Annotation.SetPosition2(p[0],p[1],p[2]) || s.Annotation.IsDangling() ||
+                    s.Annotation.GetPosition() is not double[] moved || moved.Length<3 ||
+                    Math.Abs(moved[j]-p[j])>WitnessTolerance) return false;
+                s.Position=moved;
+                ok=true;
+                return true;
+            }
+            finally { if(!ok) s.Annotation.SetPosition2(old[0],old[1],old[2]); }
+        }
+        foreach(var s in ordinary.Where(s=>s.ChainAnchor==null && s.Outside(body)))
+        {
+            var h=s.Horizontal;
+            int i=h?0:1,j=1-i;
+            if(!DrawingAnnotationRules.SameLinearExtent(s.Start,s.End,h?body.Left:body.Bottom,
+                h?body.Right:body.Top,WitnessTolerance) || !PlainLinearCandidate(s.Dimension)) continue;
+            // 仅用跨度两端实际可见的轮廓计算界线长度，不把图框或视图包围盒当作特征。
+            var edges=g.Lines.Where(e=>e.Entity is IEdge && e.Aligned(!h)).ToArray();
+            var original=g.Bounds.Inset(g.Border);
+            var along=h?body.X-original.X:body.Y-original.Y;
+            var cross=h?body.Y-original.Y:body.X-original.X;
+            double Reach(double station,double edge) => edges.Where(e=>WitnessNear(e.Start[i]+along,station))
+                .Select(e=>Math.Min(Math.Abs(e.Start[j]+cross-edge),Math.Abs(e.End[j]+cross-edge)))
+                .DefaultIfEmpty(double.PositiveInfinity).Min();
+            double Cost(double edge)=>Reach(s.Start,edge)+Reach(s.End,edge);
+            var delta=Cost(h?body.Top:body.Right)-Cost(h?body.Bottom:body.Left);
+            if(!(Math.Abs(delta)>pitch.Step) || double.IsInfinity(delta) || s.Side(body)==(delta<0)) continue;
+            if(Change(s,delta<0) && inspect) findings.Add(label+"D170 总尺寸可移至特征近侧，缩短尺寸界线。");
+        }
+        if(diameters.Length<2) return;
+        IFace2 Cylinder(LinearSpan span)
+        {
+            var refs=audit?.Attached(span.Annotation) ?? span.Annotation.GetAttachedEntities3() as object[] ?? Array.Empty<object>();
+            var faces=refs.OfType<IFace2>().Concat(refs.OfType<IEdge>().SelectMany(e=>AdjacentFaces(e)))
+                .Distinct().Where(f=>!f.FaceInSurfaceSense() && f.GetSurface() is ISurface surf && surf.IsCylinder() &&
+                    surf.CylinderParams is double[] c && c.Length>=7 && EquivalentValue(c[6]*2,span.CapturedSpan)).Take(2).ToArray();
+            return faces.Length==1?faces[0]:null;
+        }
+        var kept=new List<(LinearSpan Span,IFace2 Face)>();
+        foreach(var s in diameters)
+        {
+            var equal=kept.Where(p=>p.Span.Horizontal==s.Horizontal &&
+                DrawingAnnotationRules.SameLinearExtent(s.Start,s.End,p.Span.Start,p.Span.End,EntityTolerance) &&
+                EquivalentValue(s.CapturedSpan,p.Span.CapturedSpan)).ToArray();
+            var face=Cylinder(s);
+            if(face!=null && equal.Any(p=>ReferenceEquals(face,p.Face) && !(audit?.Overridden(p.Span.Dimension) ??
+                p.Span.Dimension.GetOverride()) && p.Span.Dimension.ShowDimensionValue))
+            {
+                if(inspect) findings.Add(label+"D165 同一圆柱段有多条同径尺寸，请核对是否有独立公差。");
+                else if(PlainDiameter(s.Dimension)) { HideDimension(s.Dimension); continue; }
+            }
+            else if(equal.Any(p=>p.Span.Side(body)==s.Side(body)) && !equal.Any(p=>p.Span.Side(body)!=s.Side(body)))
+            {
+                if(inspect) findings.Add(label+"D166 同径尺寸集中于同侧，请核对圆柱段及分侧净空。");
+                else if(PlainDiameter(s.Dimension)) Change(s,!s.Side(body));
+            }
+            kept.Add((s,face));
+        }
+    }
+
     private void ArrangeLinearDimensions(IView view, Dictionary<IDisplayDimension,LinearSpan> ranges)
     {
         try
@@ -312,6 +562,8 @@ internal sealed partial class DrawingDimensioner
             var body = projectionBodies.TryGetValue(view,out var measured) ? measured : DrawingBounds.Read(view).Inset(viewBorder);
             if (!body.Valid || view.ScaleDecimal <= 0) return;
             var dimensions = ReadProfileSpans(view,body,out var readings);
+            if(displayLinear.TryGetValue(view,out var linearDiameters))
+                foreach(var s in linearDiameters) ranges[s.Dimension]=s;
             var repaired = false;
             foreach (var span in dimensions) repaired |= RepairWallReferences(view,span);
             if (repaired) dimensions = ReadLinearSpans(view,null,out readings);
@@ -328,96 +580,53 @@ internal sealed partial class DrawingDimensioner
                 dimensions = dimensions.Except(unsupported).ToArray();
                 missingWitnessViews.Add(view.GetName2());
             }
-            var reverse=RedundantHoleOffsets(view,dimensions);
+            var separate=SeparateBodies(view);
+            var reverse=separate?Array.Empty<LinearSpan>():RedundantHoleOffsets(view,dimensions);
             foreach(var span in reverse) HideDimension(span.Dimension);
             if(reverse.Length>0) dimensions=dimensions.Except(reverse).ToArray();
-            var netWidths=ChamferNetDimensions(view,body,dimensions).ToArray();
+            var netWidths=separate?Array.Empty<LinearSpan>():ChamferNetDimensions(view,body,dimensions).ToArray();
             foreach(var span in netWidths) HideDimension(span.Dimension);
             if(netWidths.Length>0) dimensions=dimensions.Except(netWidths).ToArray();
             var repeated = DuplicateLinearDimensions(view,body,dimensions);
             foreach (var redundant in repeated) HideDimension(redundant.Dimension);
-            foreach (var axis in dimensions.Except(repeated).GroupBy(dimension => dimension.Horizontal))
-                HideRedundantOverallSegments(axis.ToList(), body);
-            var visible=new List<LinearSpan>();
-            foreach (var group in dimensions.GroupBy(dimension => (dimension.Horizontal, dimension.Side(body))))
+            var active=dimensions.Where(s=>s.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden).ToArray();
+            var candidates=ViewChainSpans(view,body,active,readings);
+            // 转换前保留全部站位，避免封闭链清理先行删除仍需入链的定位证据。
+            var linked=candidates.Length>0 || DrawingAnnotationRules.LinkPerimeter(0,readings) ||
+                witnessGeometry.TryGetValue(view,out var geometry) && geometry.LinkedLocations;
+            if(linked && !separate) CompleteViewChains(view,body,candidates,active);
+            else if(active.Length>=3 && active.Any(s=>generatedLinear.Contains(s.Dimension)) &&
+                view.GetSection()==null && view.GetDetail()==null && !Auxiliary(view) && !view.IsBroken() &&
+                !view.IsCropped() && view.ReferencedDocument is IPartDoc part &&
+                witnessGeometry.TryGetValue(view,out var scope) &&
+                string.Equals(view.ReferencedConfiguration,((IModelDoc2)part).ConfigurationManager.ActiveConfiguration?.Name,
+                    StringComparison.OrdinalIgnoreCase) &&
+                part.GetBodies2((int)swBodyType_e.swSolidBody,true) is object[] {Length:1} &&
+                view.ModelToViewTransform?.ArrayData is double[] matrix &&
+                !(DesignOrigin(scope) is Anchor invalid && invalid.Entity==null))
             {
-                var spans = group.Where(item => item.Annotation.Visible != (int)swAnnotationVisibilityState_e.swAnnotationHidden)
-                    .OrderBy(item => DistanceFromOutline(item, body)).ToList();
-                for (var i = 0; i < spans.Count; i++)
+                foreach(var axis in active.GroupBy(s=>s.Horizontal).Where(g=>g.Count()>=3))
                 {
-                    for (var j = i + 1; j < spans.Count; j++)
-                    {
-                        if (!DrawingAnnotationRules.StrictlyContainsDimension(spans[i].Start, spans[i].End,
-                            spans[j].Start, spans[j].End, WitnessTolerance) ||
-                            DistanceFromOutline(spans[i], body) >= DistanceFromOutline(spans[j], body) - EntityTolerance ||
-                            !TrySwapOffset(spans[i], spans[j])) continue;
-                        var former = spans[i];
-                        spans[i] = spans[j];
-                        spans[j] = former;
-                    }
-                }
-                // 先把总尺寸置于外层。交换层级会移动首段，必须在此之后统一整链基线。
-                visible.AddRange(spans);
-                // 保存已核实的测量范围。避让结束后按最新显示位置对齐，无须再读一遍尺寸界线。
-                foreach (var span in spans) ranges[span.Dimension]=span;
-            }
-            PlanViewChains(visible,body,readings,checkOnly:false);
-            // V01 同基准多条尺寸叠在一条线上时，先分层，再统一进行引线避让。
-            foreach(var group in visible.Where(s=>s.ChainAnchor==null)
-                .GroupBy(s=>(s.Horizontal,High:s.Side(body))))
-            {
-                var axis=group.Key.Horizontal?1:0;
-                var edge=group.Key.Horizontal ? (group.Key.High?body.Top:body.Bottom) : (group.Key.High?body.Right:body.Left);
-                var sign=group.Key.High?1:-1;
-                var row=group.Where(s=>sign*(s.Position[axis]-edge)>0).ToArray();
-                if(row.Length<2 || !row.Any(s=>row.Any(t=>s!=t &&
-                    DrawingAnnotationRules.LinearRailOverlap(s.Position[axis],s.Start,s.End,t.Position[axis],t.Start,t.End)))) continue;
-                var layers=DrawingAnnotationRules.VisualLayers(row.Select(s=>(s.Start,s.End)).ToArray());
-                var first=Math.Max(Offset,row.Min(s=>Math.Abs(s.Position[axis]-edge)));
-                if(group.Key.Horizontal && group.Key.High &&
-                    edge+first+layers.Max()*DrawingAnnotationRules.VisualRowStep>DrawingAnnotationRules.UpperRailLimit(sheetHeight))
-                {
-                    first=Offset;
-                    var step=DrawingAnnotationRules.VisualRowStep;
-                    var below=projectionBodies.Where(kv=>kv.Key!=view && kv.Value.Top<body.Bottom &&
-                        kv.Value.Left<body.Right && kv.Value.Right>body.Left).Select(kv=>kv.Value.Top).DefaultIfEmpty(page.Bottom).Max();
-                    foreach(var shortSpan in row.OrderBy(s=>s.Length))
-                    {
-                        if(row.Length<2 || edge+first+layers.Max()*step<=DrawingAnnotationRules.UpperRailLimit(sheetHeight)) break;
-                        if(!PlainLinearCandidate(shortSpan.Dimension) || shortSpan.Length>=body.Width-WitnessTolerance) continue;
-                        for(double y=body.Bottom-2*Offset;y>below+step;y-=step)
-                        {
-                            if(!CanPlace(shortSpan.Position[0],y) || visible.Any(o=>o!=shortSpan && o.Horizontal &&
-                                Math.Abs(o.Position[1]-y)<step-DrawingAnnotationRules.AlignmentTolerance &&
-                                !DrawingAnnotationRules.ShareLinearRail(shortSpan.Start,shortSpan.End,o.Start,o.End))) continue;
-                            var target=(double[])shortSpan.Position.Clone();
-                            target[1]=y;
-                            if(!shortSpan.Annotation.SetPosition2(target[0],target[1],target[2])) break;
-                            shortSpan.Position=target;
-                            row=row.Where(s=>s!=shortSpan).ToArray();
-                            layers=DrawingAnnotationRules.VisualLayers(row.Select(s=>(s.Start,s.End)).ToArray());
-                            break;
-                        }
-                    }
-                }
-                for(int i=0;i<row.Length;i++)
-                {
-                    var s=row[i];
-                    var to=edge+sign*(first+layers[i]*DrawingAnnotationRules.VisualRowStep);
-                    if(Math.Abs(to-s.Position[axis])<=DrawingAnnotationRules.AlignmentTolerance) continue;
-                    var p=(double[])s.Position.Clone();
-                    p[axis]=to;
-                    if(!CanPlace(p[0],p[1]) || !s.Annotation.SetPosition2(p[0],p[1],p[2])) continue;
-                    s.Position=p;
+                    var h=axis.Key;
+                    if(SolidExtent(view,matrix,h?0:1,out var low,out var high))
+                        ReviewControlChain(view,h,axis,low,high,matrix,overallReview);
                 }
             }
+            var visible=active.Where(item=>item.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden).ToList();
+            PlanViewChains(visible,body,linked,checkOnly:false);
+            ReviewFeatureSides(view,body,visible);
+            if(linearDiameters!=null)
+                foreach(var d in linearDiameters.Where(d=>d.Annotation.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden))
+                    ranges.Remove(d.Dimension);
+            // D85 等到完整字框已读出再统一安排普通尺寸，避免相邻尺寸交换时临时占用对方的位置。
+            foreach(var span in visible) ranges[span.Dimension]=span;
         }
         catch (COMException error) { RecordNativeAnnotation("尺寸层级", view, error); }
     }
 
-    internal void CheckLinearPlacement(IView view, string sheet, List<string> findings)
+    internal void CheckLinearPlacement(IView view, string sheet, List<string> findings, List<DrawingDimensionLabel> labels,DrawingBounds[] obstacles)
     {
-        try { CheckLinearPlacementCore(view,sheet,findings); }
+        try { CheckLinearPlacementCore(view,sheet,findings,labels,obstacles); }
         catch (COMException error)
         {
             RecordNativeAnnotation("尺寸层级自检",view,error);
@@ -425,31 +634,70 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
-    private void CheckLinearPlacementCore(IView view, string sheet, List<string> findings)
+    private void CheckLinearPlacementCore(IView view, string sheet, List<string> findings, List<DrawingDimensionLabel> labels,DrawingBounds[] obstacles)
     {
         var body = projectionBodies.TryGetValue(view,out var measured) ? measured : DrawingBounds.Read(view).Inset(viewBorder);
         if (!body.Valid) return;
         var nested = false;
         var located=ReadProfileSpans(view,body,out var readings,findings,sheet);
-        var scattered=PlanViewChains(located,body,readings,checkOnly:true);
+        var chainSpans=ViewChainSpans(view,body,located,readings);
+        var linked=chainSpans.Length>0 || DrawingAnnotationRules.LinkPerimeter(0,readings);
+        var scattered=PlanViewChains(located,body,linked,checkOnly:true);
+        ReviewFeatureSides(view,body,located,findings);
         if (witnessGeometry.TryGetValue(view,out var shape) && view.GetBaseView()==null &&
             !Auxiliary(view) && view.GetSection()==null) SeedMainHeight(shape,located);
         var label = sheet + " · " + view.GetName2() + " · ";
+        if (audit!=null && labels!=null)
+            DrawingDimensionLabel.CheckChainAxes(labels,view,body,audit,label,findings);
+        if(audit!=null && witnessGeometry.TryGetValue(view,out var profile))
+            ReviewProfileChain(profile,located,linked,label,findings);
+        foreach(var group in chainSpans.GroupBy(s=>s.Horizontal))
+            findings.Add(label+(group.Key?"X":"Y")+" · "+DrawingAnnotationRules.ViewChainFinding+
+                " 涉及读数 "+string.Join("、",group.Select(s=>Millimetres(s.Length/s.CapturedScale)))+"。");
         var duplicates = DuplicateLinearDimensions(view,body,located).Count > 0;
+        // D259 已在必标清单中按实际端点核对，避免再将投影坐标相近的不同特征视作闭环。
         if (view.GetSection()==null && view.GetDetail()==null)
             foreach (var span in located) ReadLocationOrigin(view,body,span,findings);
-        foreach (var group in located.GroupBy(dimension => (dimension.Horizontal, dimension.Side(body))))
+        var allRails=displayLinear.TryGetValue(view,out var linearDiameters)?located.Concat(linearDiameters):located;
+        DrawingDimensionLabel.ReviewRailSides(view,body,allRails,labels,obstacles,page,title,pitch,findings);
+        foreach (var group in allRails.GroupBy(dimension => (dimension.Horizontal, dimension.Side(body))))
         {
             var spans = group.OrderBy(item => DistanceFromOutline(item, body)).ToArray();
-            var outside=spans.Where(s=>DistanceFromOutline(s,body)>0).ToArray();
-            var levels=DrawingAnnotationRules.VisualLayers(outside.Select(s=>(s.Start,s.End)).ToArray());
-            if(outside.Length>=2 && Enumerable.Range(1,outside.Length-1).Any(i=>
+            var outside=spans.Where(s=>s.ChainAnchor==null && s.Outside(body)).ToArray();
+            var inks=outside.Select(s=>labels.FirstOrDefault(x=>ReferenceEquals(x.Annotation,s.Annotation))).ToArray();
+            var levels=DrawingAnnotationRules.VisualLayers(outside.Select(s=>(s.Start,s.End)).ToArray(),
+                inks.Select(x=>x==null?0:group.Key.Horizontal?x.Bounds.Width:x.Bounds.Height).ToArray(),pitch.Arrow);
+            if(outside.Any(s=>outside.Any(t=>s!=t && DrawingAnnotationRules.LinearRailOverlap(
+                DistanceFromOutline(s,body),s.Start,s.End,DistanceFromOutline(t,body),t.Start,t.End))))
+                findings.Add(label+"Q06 同侧尺寸线重叠，请核对读数和尺寸界线。");
+            var offsets=new Dictionary<int,DrawingAnnotationRules.RailBand>();
+            for(int i=0;i<outside.Length;i++)
             {
-                var gap=DistanceFromOutline(outside[i],body)-DistanceFromOutline(outside[i-1],body);
-                return levels[i]==levels[i-1] ? gap>DrawingAnnotationRules.AlignmentTolerance &&
-                    gap<DrawingAnnotationRules.VisualRowStep : levels[i]==levels[i-1]+1 &&
-                    DrawingAnnotationRules.IrregularGap(gap);
-            })) findings.Add(label+"V01/V02 同侧尺寸未共线或层距不一致，请核对可用净空。");
+                var s=outside[i];
+                var dist=DistanceFromOutline(s,body);
+                var bias=inks[i]?.RailBias(s,pitch.Step)??0;
+                dist+=s.Side(body)?bias:-bias;
+                var level=levels[i];
+                offsets[level]=offsets.TryGetValue(level,out var band)?band.Include(dist):new DrawingAnnotationRules.RailBand(dist);
+                var ink=inks[i];
+                if(ink!=null && DrawingAnnotationRules.OutsideReading(s.Horizontal?ink.Bounds.X:ink.Bounds.Y,s.Start,s.End))
+                {
+                    var other=labels.FirstOrDefault(o=>o!=ink && o.CrossesText(ink.Bounds));
+                    if(other!=null) findings.Add(label+"D84 外置文字「"+ink.Text+"」与「"+other.Text+"」线条净空不足，请核对换端或换层。");
+                }
+                if(audit?.Historical!=true && ink!=null && DrawingDimensionLabel.CanCenterOnRail(s,s.Horizontal?ink.Bounds.Width:ink.Bounds.Height,pitch)
+                    && !DrawingAnnotationRules.CenteredOnSpan(s.Start,s.End,s.Horizontal?ink.Bounds.X:ink.Bounds.Y) &&
+                    !(DrawingAnnotationRules.OutsideReading(s.Horizontal?ink.Bounds.X:ink.Bounds.Y,s.Start,s.End) &&
+                        ink.CenterBlocked(s,labels)))
+                    findings.Add(label+"D87 "+ink.Text+" 文字偏离尺寸中点，请核对居中净空。");
+            }
+            if(audit?.Historical!=true && offsets.Values.Any(band=>!band.Aligned))
+                findings.Add(label+"D87 同层尺寸线未对齐。");
+            if(audit?.Historical!=true && offsets.TryGetValue(0,out var firstBand) && !firstBand.OnFirst(pitch))
+                findings.Add(label+"D87 首层距轮廓偏差超过模板允许值。");
+            if(audit?.Historical!=true && offsets.Any(pair=>pair.Key>0 && offsets.TryGetValue(pair.Key-1,out var inner) &&
+                !pair.Value.Follows(inner,pitch.Step)))
+                findings.Add(label+"D87 相邻层距偏离文档设置。");
             for (var first = 0; first < spans.Length; first++)
                 for (var last = first + 1; last < spans.Length; last++)
                 {
@@ -459,19 +707,22 @@ internal sealed partial class DrawingDimensioner
                 }
         }
         CheckRaisedWidth(view,located,label,findings);
-        if(ChamferNetDimensions(view,body,located).Any())
+        if(!SeparateBodies(view) && ChamferNetDimensions(view,body,located).Any())
             findings.Add(label + DrawingAnnotationRules.ChamferNetFinding);
         foreach(var span in located.Where(s=>OverallWalls(view,s,out _,out _,out var detached) && detached))
             findings.Add(label+Millimetres(span.Length/view.ScaleDecimal)+" · "+DrawingAnnotationRules.OverallWitnessFinding);
         if (located.Any(s => DetachedWalls(view,s,out _,out _) || WitnessOutsideBody(s,body)))
             findings.Add(label + DrawingAnnotationRules.DetachedWitness);
+        if(witnessGeometry.TryGetValue(view,out var evidence))
+            foreach(var d in located.Where(d=>UnresolvedSpan(evidence,d)))
+                findings.Add(label+" · D146 "+Millimetres(d.CapturedSpan)+" 的尺寸界线未能逐端核实可见轮廓，请检查基准与视图。");
         if (located.Any(d => UnsupportedSketchSpan(view,body,d)))
             findings.Add(label + DrawingAnnotationRules.MissingWitness);
-        if (scattered) findings.Add(label+"请收拢同侧相邻尺寸，减少外侧占用。");
+        if (audit?.Historical!=true && scattered) findings.Add(label+"请收拢同侧相邻尺寸，减少外侧占用。");
         if (SerialHoleSpans(view,body,located))
             findings.Add(label+"连续孔请用等距总跨度或同基准坐标，避免逐孔串标。");
         if (duplicates) findings.Add(label + "同一测量范围存在重复尺寸。");
-        if (nested) findings.Add(label + "同侧嵌套尺寸建议短尺寸靠内、长尺寸靠外。");
+        if (audit?.Historical!=true && nested) findings.Add(label + "同侧嵌套尺寸建议短尺寸靠内、长尺寸靠外。");
     }
 
     // 原生孔距的尺寸界线可能只画在圆周以外，不能只从字框反推孔心。核对实际相接的孔中心，
@@ -535,11 +786,42 @@ internal sealed partial class DrawingDimensioner
         return false;
     }
 
-    // 已有设计尺寸只收拢显示位置，不更换量取基准。总尺寸、跨段尺寸留在外层。
-    private bool PlanViewChains(IEnumerable<LinearSpan> dimensions, DrawingBounds body, int readings, bool checkOnly)
+    // D17 同方向同排按非零有效读数计数，生成和复开使用同一判据。
+    private int EffectiveRailSize(ViewGeometry geometry,IEnumerable<IDisplayDimension> dimensions)
     {
-        // 各侧先取证，再统一决策，避免第一侧处理时还没发现末侧的链。
-        var linked=DrawingAnnotationRules.LinkPerimeter(0,readings);
+        var rails=new Dictionary<(int,double),List<double>>();
+        var box=geometry.Bounds.Inset(geometry.Border);
+        int max=0;
+        foreach(var d in dimensions)
+        {
+            var kind=audit?.Kind(d) ?? geometry.SheetKind(d);
+            if(kind is not (swDimensionType_e.swHorOrdinateDimension or swDimensionType_e.swVertOrdinateDimension)) continue;
+            CountRail(d,kind,box,geometry.Scale,rails,ref max);
+        }
+        return max;
+    }
+
+    private void CountRail(IDisplayDimension dimension,swDimensionType_e type,DrawingBounds box,double scale,
+        Dictionary<(int Type,double Rail),List<double>> rails,ref int readings)
+    {
+        var a=audit==null ? dimension.GetAnnotation() as IAnnotation : audit.Annotation(dimension);
+        if(a==null || audit==null && a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+            (audit?.Dangling(a) ?? a.IsDangling()) || (audit?.Overridden(dimension) ?? dimension.GetOverride()) ||
+            !dimension.ShowDimensionValue) return;
+        var horizontal=type==swDimensionType_e.swHorOrdinateDimension;
+        var value=audit?.Value(dimension) ?? ReadValue(dimension);
+        if(!DrawingAnnotationRules.LocationReading(value,horizontal?box.Width:box.Height,scale) ||
+            (audit?.Position(dimension) ?? a.GetPosition() as double[]) is not double[] p || p.Length<2) return;
+        var key=((int)type,Math.Round(p[horizontal?1:0]/EntityTolerance));
+        if(!rails.TryGetValue(key,out var values)) rails[key]=values=new();
+        if(values.Any(v=>Math.Abs(v-value)<=DrawingAnnotationRules.StationTolerance)) return;
+        values.Add(value);
+        readings=Math.Max(readings,values.Count);
+    }
+
+    private bool PlanViewChains(IEnumerable<LinearSpan> dimensions, DrawingBounds body, bool linked, bool checkOnly)
+    {
+        if(!linked) return false;
         var plans=new List<(LinearSpan[] Outside,LinearSpan[] Chain,int Cross)>();
         foreach(var group in dimensions.Where(s=>s.Horizontal ?
             s.Position[1]<body.Bottom || s.Position[1]>body.Top :
@@ -548,7 +830,7 @@ internal sealed partial class DrawingDimensioner
         {
             var cross=group.Key.Horizontal ? 1 : 0;
             var outside=group.ToArray();
-            linked |= DrawingAnnotationRules.PreferChain(outside.Length);
+            // 外形、独立功能尺寸及公差不参与触发。
             if(outside.Length<DrawingAnnotationRules.ChainPair ||
                 !outside.Any(a=>outside.Any(b=>DrawingAnnotationRules.ChainNeighbors(a.Start,a.End,b.Start,b.End,EntityTolerance)))) continue;
             var candidates = outside.Where(s=>!outside.Any(t=>DrawingAnnotationRules.StrictlyContainsDimension(
@@ -567,7 +849,6 @@ internal sealed partial class DrawingDimensioner
         }
         foreach(var (outside,chain,cross) in plans)
         {
-            if(!DrawingAnnotationRules.PreferSideChain(outside.Length,linked)) continue;
             var anchor=chain.OrderBy(s=>DistanceFromOutline(s,body)).First();
             var rail=anchor.Position[cross];
             if (chain.All(s=>Math.Abs(s.Position[cross]-rail)<=EntityTolerance) ||
@@ -579,76 +860,27 @@ internal sealed partial class DrawingDimensioner
         return false;
     }
 
-    private void HideRedundantOverallSegments(List<LinearSpan> spans, DrawingBounds outline)
-    {
-        if (spans.Count < 3) return;
-        var start = spans[0].Horizontal ? outline.Left : outline.Bottom;
-        var end = spans[0].Horizontal ? outline.Right : outline.Top;
-        if (!spans.Any(item => WitnessNear(item.Start, start) && WitnessNear(item.End, end))) return;
-        var details = spans.Where(item => !(WitnessNear(item.Start, start) && WitnessNear(item.End, end))).ToArray();
-        foreach (var inner in details.Where(item => WitnessNear(item.Start, start)))
-        {
-            foreach (var outer in details.Where(item => WitnessNear(item.End, end) && WitnessNear(item.Start, inner.End)))
-            {
-                var smaller = inner.Length < outer.Length ? inner : outer;
-                var larger = inner.Length < outer.Length ? outer : inner;
-                if (smaller.Length >= larger.Length - WitnessTolerance ||
-                    DrawingAnnotationRules.HasSpecialHoleScope(DisplayText(larger.Dimension)) ||
-                    wallDimensions.Contains(smaller.Dimension) || !CanReplacePlainDimension(smaller.Dimension) ||
-                    details.Any(other => !ReferenceEquals(other, smaller) && !ReferenceEquals(other, larger)
-                        && (WitnessNear(other.Start, smaller.Start) && WitnessNear(other.End, smaller.End) ||
-                            other.Start > smaller.Start + WitnessTolerance && other.End < smaller.End - WitnessTolerance)))
-                    continue;
-                HideDimension(smaller.Dimension);
-                return;
-            }
-        }
-    }
-
-    private bool TrySwapOffset(LinearSpan inner, LinearSpan outer)
-    {
-        var index = inner.Horizontal ? 1 : 0;
-        var first = (double[])inner.Position.Clone();
-        var second = (double[])outer.Position.Clone();
-        first[index] = outer.Position[index];
-        second[index] = inner.Position[index];
-        if (!CanPlace(first[0], first[1]) || !CanPlace(second[0], second[1]) ||
-            !inner.Annotation.SetPosition2(first[0], first[1], first[2])) return false;
-        if (!outer.Annotation.SetPosition2(second[0], second[1], second[2]))
-        {
-            inner.Annotation.SetPosition2(inner.Position[0], inner.Position[1], inner.Position[2]);
-            return false;
-        }
-        inner.Position = first;
-        outer.Position = second;
-        return true;
-    }
-
     private LinearSpan[] ReadLinearSpans(IView view,IDisplayDimension[] known=null) =>
         ReadLinearSpans(view,known,out _,trackRails:false);
 
     private LinearSpan[] ReadLinearSpans(IView view,IDisplayDimension[] known,out int readings,
-        List<LinearSpan> displayedDiameters=null,bool trackRails=true)
+        List<LinearSpan> displayedDiameters=null,bool trackRails=true,List<LinearSpan> layoutOnly=null)
     {
         readings=0;
-        var rails=new Dictionary<(int Type,double Rail),int>();
+        var rails=new Dictionary<(int Type,double Rail),List<double>>();
+        var box=trackRails ? (projectionBodies.TryGetValue(view,out var measured)?measured:
+            DrawingBounds.Read(view).Inset(viewBorder)) : default;
         var scale = audit?.Scale(view) ?? view.ScaleDecimal;
         if (scale <= 0) return Array.Empty<LinearSpan>();
         var spans = new List<LinearSpan>();
         foreach (var dimension in (known ?? AuditDimensions(view) ?? Dimensions(view)).Take(240))
         {
-            var type = audit?.Kind(dimension) ?? (swDimensionType_e)dimension.Type2;
+            if(!trackRails && StockDimension(view,dimension)) continue;
+            var type = audit?.Kind(dimension) ?? SheetKind(view,dimension);
             if (type is swDimensionType_e.swHorOrdinateDimension or swDimensionType_e.swVertOrdinateDimension)
             {
                 if(!trackRails) continue;
-                var a=audit==null ? dimension.GetAnnotation() as IAnnotation : audit.Annotation(dimension);
-                if(a!=null && (audit!=null || a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden) &&
-                    !(audit?.Dangling(a) ?? a.IsDangling()) && a.GetPosition() is double[] p && p.Length>=2)
-                {
-                    var key=((int)type,Math.Round(p[type==swDimensionType_e.swHorOrdinateDimension ? 1 : 0]/EntityTolerance));
-                    rails.TryGetValue(key,out int count);
-                    readings=Math.Max(readings,rails[key]=count+1);
-                }
+                CountRail(dimension,type,box,scale,rails,ref readings);
                 continue;
             }
             var nativeDiameter=displayedDiameters!=null && type==swDimensionType_e.swDiameterDimension && dimension.DisplayAsLinear;
@@ -657,18 +889,22 @@ internal sealed partial class DrawingDimensioner
             var annotation = audit != null ? audit.Annotation(dimension) : dimension.GetAnnotation() as IAnnotation;
             if (annotation == null || (audit?.Dangling(annotation) ?? annotation.IsDangling()) ||
                 audit == null && annotation.Visible == (int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
-            var length = (audit == null ? ReadValue(dimension) : audit.Span(dimension))*scale;
+            var captured = audit == null ? ReadValue(dimension) : audit.Span(dimension);
+            var length = captured*scale;
             if (length <= WitnessTolerance || double.IsNaN(length)) continue;
             double[] position;
             double[][] lines;
+            IDisplayData graphic=null;
             if (audit != null && audit.Witnesses.TryGetValue(dimension,out var display))
                 (position,lines) = display;
             else
             {
                 position = annotation.GetPosition() as double[];
                 if (position == null || position.Length < 3 || dimension.GetDisplayData() is not IDisplayData data) continue;
+                graphic=data;
                 lines = DisplaySegments(data);
             }
+            var matched=false;
             foreach (var horizontal in new[] { true, false })
             {
                 if (!nativeDiameter && type != swDimensionType_e.swLinearDimension && type != (horizontal
@@ -676,10 +912,25 @@ internal sealed partial class DrawingDimensioner
                 if (TryReadWitnessRange(lines, horizontal, position, length, out var start, out var end))
                 {
                     (nativeDiameter?displayedDiameters:spans).Add(new LinearSpan(dimension, annotation, horizontal, position, start, end)
-                        { WitnessLines = lines });
+                        { WitnessLines = lines, CapturedSpan = captured, CapturedScale = scale });
+                    matched=true;
                     break;
                 }
             }
+            // 补充排版层，不能作为孔定位、引用修复、去重或隐藏的证据。
+            if(matched || layoutOnly==null || nativeDiameter) continue;
+            double[] a,b;
+            if(audit!=null && audit.ArrowPairs.TryGetValue(dimension,out var pair)) (a,b)=pair;
+            else if(graphic!=null && graphic.GetArrowHeadCount()==2)
+            {
+                a=graphic.GetArrowHeadAtIndex2(0) as double[];
+                b=graphic.GetArrowHeadAtIndex2(1) as double[];
+            }
+            else continue;
+            if(DrawingAnnotationRules.TryArrowRail(a,b,position,length,out var h,out var lo,out var hi) &&
+                (type==swDimensionType_e.swLinearDimension || h==(type==swDimensionType_e.swHorLinearDimension)))
+                layoutOnly.Add(new LinearSpan(dimension,annotation,h,position,lo,hi)
+                    { CapturedSpan=captured, CapturedScale=scale });
         }
         return spans.ToArray();
     }
@@ -729,11 +980,11 @@ internal sealed partial class DrawingDimensioner
             var low=axis.Key ? body.Left : body.Bottom;
             var high=axis.Key ? body.Right : body.Top;
             var halves=spans.Where(s=>DrawingAnnotationRules.RedundantHalfWidth(low,high,s.Start,s.End,EntityTolerance)).ToArray();
-            if(halves.Length>0 && spans.Any(s=>DrawingAnnotationRules.SameLinearExtent(low,high,s.Start,s.End,EntityTolerance) &&
+            if(halves.Length>0 && !SeparateBodies(view) && spans.Any(s=>DrawingAnnotationRules.SameLinearExtent(low,high,s.Start,s.End,EntityTolerance) &&
                 !s.Dimension.GetOverride() && s.Dimension.ShowDimensionValue) &&
                 HasFullAxis(view,!axis.Key,(low+high)/2))
                 foreach(var half in halves)
-                    if(!wallDimensions.Contains(half.Dimension) && PlainLinearCandidate(half.Dimension) &&
+                    if(!wallDimensions.Contains(half.Dimension) && !ModelControl(view,half.Dimension) && PlainLinearCandidate(half.Dimension) &&
                         (ContourReferences(half.Annotation) || half.Annotation.GetAttachedEntityCount3()==0))
                         repeated.Add(half);
             for (var i = 0; i < spans.Length; i++)
@@ -748,7 +999,7 @@ internal sealed partial class DrawingDimensioner
                         !EquivalentValue(audit?.Span(a.Dimension) ?? ReadValue(a.Dimension),
                             audit?.Span(b.Dimension) ?? ReadValue(b.Dimension)) ||
                         !SameLinearFeature(view,body,a,b)) continue;
-                    bool Removable(LinearSpan d) => !wallDimensions.Contains(d.Dimension) &&
+                    bool Removable(LinearSpan d) => !wallDimensions.Contains(d.Dimension) && !ModelControl(view,d.Dimension) &&
                         PlainLinearCandidate(d.Dimension);
                     // 同一范围优先保留真实引用。两个均可替换时，舍去无图纸附着对象的那一个。
                     if (a.Annotation.GetAttachedEntityCount3()==0 && b.Annotation.GetAttachedEntityCount3()>=2 && Removable(a))
@@ -770,7 +1021,8 @@ internal sealed partial class DrawingDimensioner
 
     private bool SameLinearFeature(IView view, DrawingBounds body, LinearSpan a, LinearSpan b)
     {
-        if (a.Dimension.GetOverride() || b.Dimension.GetOverride() || !a.Dimension.ShowDimensionValue ||
+        if (ReferenceOnly(a.Dimension,audit) || ReferenceOnly(b.Dimension,audit) ||
+            a.Dimension.GetOverride() || b.Dimension.GetOverride() || !a.Dimension.ShowDimensionValue ||
             !b.Dimension.ShowDimensionValue || a.Dimension.IsHoleCallout() || b.Dimension.IsHoleCallout()) return false;
         // HS13 即使界线与读数完全相同，限定销孔的尺寸也不能替代普通尺寸（反之亦然）。
         bool Scoped(LinearSpan span) => DrawingAnnotationRules.HasSpecialHoleScope(
@@ -781,6 +1033,7 @@ internal sealed partial class DrawingDimensioner
         var second = b.Annotation.GetAttachedEntities3() as object[] ?? Array.Empty<object>();
         if (first.Any(e => e == null) || second.Any(e => e == null)) return false;
         if (first.Length>0 && first.Length == second.Length && first.All(e => second.Contains(e)) && second.All(e => first.Contains(e))) return true;
+        if(SeparateBodies(view)) return false;
         bool Matches(double left,double right) =>
             DrawingAnnotationRules.SameLinearExtent(a.Start,a.End,left,right,EntityTolerance);
         var overall = a.Horizontal ? Matches(body.Left,body.Right) : Matches(body.Bottom,body.Top);
@@ -817,6 +1070,8 @@ internal sealed partial class DrawingDimensioner
         }
 
         internal IDisplayDimension Dimension { get; }
+        internal double CapturedSpan { get; set; }
+        internal double CapturedScale { get; set; }
         internal double[][] WitnessLines { get; set; } = Array.Empty<double[]>();
         internal IDisplayDimension ChainAnchor { get; set; }
         internal IAnnotation Annotation { get; }
@@ -825,6 +1080,8 @@ internal sealed partial class DrawingDimensioner
         internal double Start { get; }
         internal double End { get; }
         internal double Length => End - Start;
+        internal bool Outside(DrawingBounds body) => Horizontal ? Position[1]<body.Bottom || Position[1]>body.Top :
+            Position[0]<body.Left || Position[0]>body.Right;
         internal bool Side(DrawingBounds body) => Horizontal ? Position[1] >= body.Y : Position[0] >= body.X;
     }
 }

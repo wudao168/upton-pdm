@@ -84,7 +84,6 @@ public sealed partial class PdmAddin : ISwAddin
     private long pendingTreeRefreshScheduledAt;
     private int pendingPropertyWritebackDialog;
     private int openPropertyWritebackTab;
-    private int openPropertyCardTab;
     private Guid? pendingPropertyWritebackProjectId;
     private int checkoutHeartbeatInProgress;
     private int staleCheckoutResolutionInProgress;
@@ -244,7 +243,6 @@ public sealed partial class PdmAddin : ISwAddin
             pendingPropertyWritebackProjectId = null;
             Interlocked.Exchange(ref pendingPropertyWritebackDialog, 0);
             Interlocked.Exchange(ref openPropertyWritebackTab, 0);
-            Interlocked.Exchange(ref openPropertyCardTab, 0);
             Interlocked.Exchange(ref openOperationInProgress, 0);
             Interlocked.Exchange(ref checkInOperationInProgress, 0);
             Interlocked.Exchange(ref workspaceOperationInProgress, 0);
@@ -322,7 +320,6 @@ public sealed partial class PdmAddin : ISwAddin
         taskPaneControl.DiscardCheckoutRequested += OnDiscardCheckoutRequested;
         taskPaneControl.BatchOperationRequested += OnBatchOperationRequested;
         taskPaneControl.BatchPropertyEditRequested += OnBatchPropertyEditRequested;
-        taskPaneControl.BatchPropertyCardRequested += OnBatchPropertyCardRequested;
         taskPaneControl.SettingsRequested += OnSettingsRequested;
         taskPaneControl.DrawingToolRequested += OnDrawingToolRequested;
         taskPaneControl.RelatedDrawingOpenRequested += OnRelatedDrawingOpenRequested;
@@ -368,7 +365,6 @@ public sealed partial class PdmAddin : ISwAddin
         taskPaneControl.DiscardCheckoutRequested -= OnDiscardCheckoutRequested;
         taskPaneControl.BatchOperationRequested -= OnBatchOperationRequested;
         taskPaneControl.BatchPropertyEditRequested -= OnBatchPropertyEditRequested;
-        taskPaneControl.BatchPropertyCardRequested -= OnBatchPropertyCardRequested;
         taskPaneControl.SettingsRequested -= OnSettingsRequested;
         taskPaneControl.DrawingToolRequested -= OnDrawingToolRequested;
         taskPaneControl.RelatedDrawingOpenRequested -= OnRelatedDrawingOpenRequested;
@@ -2713,20 +2709,6 @@ public sealed partial class PdmAddin : ISwAddin
         }
     }
 
-    private static void SaveSolidWorksDocument(IModelDoc2 document)
-    {
-        var errors = 0;
-        var warnings = 0;
-        if (!document.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) || errors != 0)
-        {
-            throw new IOException(string.Concat("SolidWorks保存工程图失败，错误码：", errors, "，警告码：", warnings));
-        }
-    }
-
-    private static bool ReferencesSource(string referencedPath, string sourcePath) =>
-        PathsEqual(referencedPath, sourcePath)
-        || string.Equals(Path.GetFileName(referencedPath), Path.GetFileName(sourcePath), StringComparison.OrdinalIgnoreCase);
-
     private CadTreeNode ResolveActiveDrawingSource(CadTreeNode drawingRoot, CadTreeNode previousTree)
     {
         if (drawingRoot?.Kind != CadDocumentKind.Drawing)
@@ -2886,105 +2868,6 @@ public sealed partial class PdmAddin : ISwAddin
         if (!EnsureServerDocument(node)) return;
         BeginControlledOpen(node, IsCheckedOutByCurrentUser(node) ? ControlledOpenMode.LatestEdit : ControlledOpenMode.LatestReadOnly);
     }
-    private void OnUpdateAllLatestRequested(object sender, EventArgs eventArgs)
-    {
-        if (!EnsureServerDocument(currentTree)) return;
-        BeginControlledOpen(currentTree, IsCheckedOutByCurrentUser(currentTree) ? ControlledOpenMode.LatestEdit : ControlledOpenMode.LatestReadOnly);
-    }
-    private async Task<LatestWorkspacePreparation> PrepareLatestWorkspaceUpdateAsync(
-        CadTreeNode node,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var versions = await apiClient.GetVersionsAsync(node.DocumentId.Value, cancellationToken);
-            var latest = versions.FirstOrDefault();
-            if (latest == null)
-            {
-                return new LatestWorkspacePreparation(node, null, string.Empty, false, "PLM中尚无可获取的存档版本。");
-            }
-
-            if (File.Exists(node.FullPath))
-            {
-                var localSha256 = await Task.Run(() => ComputeFileHash(node.FullPath), cancellationToken);
-                if (VersionMatchesLocalFile(latest, node.FullPath, localSha256))
-                {
-                    return new LatestWorkspacePreparation(node, latest, string.Empty, true, string.Empty);
-                }
-                if (!versions.Any(version => VersionMatchesLocalFile(version, node.FullPath, localSha256)))
-                {
-                    return new LatestWorkspacePreparation(node, latest, string.Empty, false, "本地内容无法对应任何PLM历史版本，可能存在待提交修改。");
-                }
-            }
-
-            var stagedPath = await apiClient.DownloadVersionToWorkspaceStageAsync(
-                node.DocumentId.Value,
-                latest.Id,
-                node.FileName,
-                latest.Sha256,
-                cancellationToken);
-            return new LatestWorkspacePreparation(node, latest, stagedPath, false, string.Empty);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            return new LatestWorkspacePreparation(node, null, string.Empty, false, exception.Message);
-        }
-    }
-
-    private static bool IsVersionOutdatedForWorkspaceUpdate(CadTreeNode node) =>
-        node != null
-        && node.DocumentId.HasValue
-        && !string.IsNullOrWhiteSpace(node.LatestRevision)
-        && !string.IsNullOrWhiteSpace(node.CurrentRevision)
-        && !string.Equals(node.CurrentRevision.TrimEnd('*'), node.LatestRevision, StringComparison.OrdinalIgnoreCase);
-
-    private void ValidateUpdateLatestNode(CadTreeNode node)
-    {
-        if (!string.IsNullOrWhiteSpace(node.CheckedOutBy))
-        {
-            throw new InvalidOperationException(string.Equals(node.CheckedOutBy, authenticatedUsername, StringComparison.OrdinalIgnoreCase)
-                ? "当前用户正在编辑该图档，请先提交存档或放弃编辑。"
-                : string.Concat("该图档正在由", ResolveUserDisplayName(node.CheckedOutBy), "编辑，不能更新工作区。"));
-        }
-        if (node.IsModifiedInSolidWorks
-            || node.WorkState == CadWorkState.ModifiedUnsaved
-            || node.WorkState == CadWorkState.PendingCheckIn)
-        {
-            throw new InvalidOperationException("该图档存在未保存修改或待提交内容，不能用PLM版本覆盖。");
-        }
-        if (string.IsNullOrWhiteSpace(node.FullPath)
-            || ToSolidWorksDocumentType(node.Kind) == (int)swDocumentTypes_e.swDocNONE)
-        {
-            throw new InvalidOperationException("该文件类型或工作路径不支持更新。");
-        }
-        var loaded = FindLoadedDocument(node.FullPath);
-        if (loaded?.GetSaveFlag() == true)
-        {
-            throw new InvalidOperationException("该图档存在未保存修改，请先保存或放弃修改。");
-        }
-    }
-
-    private void ApplyUpdatedWorkingVersion(CadTreeNode source, DocumentVersionDto latest)
-    {
-        var revision = latest?.Revision?.Display ?? string.Empty;
-        foreach (var node in EnumerateCadNodes(currentTree).Where(candidate => PathsEqual(candidate.FullPath, source.FullPath)))
-        {
-            ApplyLatestVersion(node, latest);
-            node.Revision = revision;
-            node.CurrentRevision = revision;
-            node.WorkState = CadWorkState.None;
-            node.IsModifiedInSolidWorks = false;
-            if (node.Status == CadReferenceStatus.Missing && File.Exists(node.FullPath))
-            {
-                node.Status = CadReferenceStatus.Normal;
-            }
-        }
-    }
-
     private async void OnControlledOpenRequested(object sender, ControlledOpenEventArgs eventArgs)
     {
         if (eventArgs.Mode == ControlledOpenMode.Versions)
@@ -3931,21 +3814,12 @@ public sealed partial class PdmAddin : ISwAddin
         OpenBatchOperationDialog(null, BatchOperationKind.CheckIn);
     }
 
-    private void OnBatchPropertyCardRequested(object sender, CadTreeNodeEventArgs eventArgs)
-    {
-        Interlocked.Exchange(ref openPropertyCardTab, 1);
-        OnBatchPropertyEditRequested(this, eventArgs ?? new CadTreeNodeEventArgs(currentTree));
-    }
-
     private void OnBatchPropertyEditRequested(object sender, CadTreeNodeEventArgs eventArgs)
     {
         var elapsed = Stopwatch.StartNew();
-        var openPropertyCard = Interlocked.Exchange(ref openPropertyCardTab, 0) != 0;
-        var initialOperation = openPropertyCard
-            ? PropertyOperationMode.PropertyCardAssignment
-            : Interlocked.Exchange(ref openPropertyWritebackTab, 0) != 0
-                ? PropertyOperationMode.PropertyWriteback
-                : PropertyOperationMode.BatchEdit;
+        var initialOperation = Interlocked.Exchange(ref openPropertyWritebackTab, 0) != 0
+            ? PropertyOperationMode.PropertyWriteback
+            : PropertyOperationMode.BatchEdit;
         if (initialOperation != PropertyOperationMode.PropertyWriteback && propertyReadProgress != null)
         {
             propertyReadProgress.Activate();
@@ -3993,7 +3867,8 @@ public sealed partial class PdmAddin : ISwAddin
             window.FormClosed += (_, _) => { if (ReferenceEquals(propertyWindow, window)) propertyWindow = null; };
             var cadOwner = DialogWindowSizing.ResolveNativeOwner(taskPaneControl.Handle);
             var bounds = DialogWindowSizing.CenteredBounds(Screen.FromHandle(cadOwner).WorkingArea, window.Size);
-            var progress = propertyReadProgress = PropertyReadProgressSession.Start(cadOwner, bounds);
+            var progress = propertyReadProgress = CadOperationProgressSession.Start(cadOwner, bounds,
+                "属性", "正在准备读取图档属性…", allowPause: true);
             GetTaskPaneSynchronizationContext().Post(ignored =>
             {
                 _ = PrepareBatchPropertyWindowAsync(initialOperation, window, progress,
@@ -4012,7 +3887,7 @@ public sealed partial class PdmAddin : ISwAddin
     }
 
     private async Task PrepareBatchPropertyWindowAsync(PropertyOperationMode initialOperation, BatchPropertyEditDialog loadingWindow,
-        PropertyReadProgressSession readProgress, IModelDoc2 requestedDocument, string requestedPath, string requestedConfiguration, Stopwatch elapsed)
+        CadOperationProgressSession readProgress, IModelDoc2 requestedDocument, string requestedPath, string requestedConfiguration, Stopwatch elapsed)
     {
         var propertyReadOperationStarted = false;
         var ready = false;
@@ -4023,7 +3898,7 @@ public sealed partial class PdmAddin : ISwAddin
         var initialAccount = authenticatedUsername;
         void CheckReadSession()
         {
-            if (disconnecting || lifetime?.IsCancellationRequested == true || readProgress.Closed.IsCompleted
+            if (disconnecting || lifetime?.IsCancellationRequested == true || readProgress.IsStopping || readProgress.Closed.IsCompleted
                 || !ReferenceEquals(propertyReadProgress, readProgress))
                 throw new OperationCanceledException();
             if (!ReferenceEquals(apiClient, initialClient)
@@ -4033,13 +3908,31 @@ public sealed partial class PdmAddin : ISwAddin
                 throw new InvalidOperationException("读取期间，当前登录会话已切换，请重新打开属性。");
         }
 
+        async Task CheckReadControlAsync()
+        {
+            CheckReadSession();
+            if (!readProgress.IsPaused) return;
+            var updateStamp = requestedDocument.GetUpdateStamp();
+            ownerInput?.Dispose();
+            ownerInput = null;
+            await readProgress.WaitForResumeAsync();
+            CheckReadSession();
+            if (IsSolidWorksCommandActive())
+                throw new InvalidOperationException("SOLIDWORKS 正在执行其他操作，请完成后重新打开属性。");
+            EnsurePropertyOpenTarget(requestedDocument, requestedPath, requestedConfiguration);
+            if (requestedDocument.GetUpdateStamp() != updateStamp)
+                throw new InvalidOperationException("暂停期间当前图档已修改，请重新打开属性以读取最新值。");
+            if (propertyReadOperationStarted)
+                ownerInput = DialogWindowSizing.BlockOwnerInput(taskPaneControl.Handle);
+        }
+
         try
         {
             if (readProgress != null)
             {
-                if (!await readProgress.Ready || disconnecting || !await readProgress.BeginReadAsync()) return;
+                if (!await readProgress.Ready || disconnecting) return;
                 if (loadingWindow.IsDisposed) return;
-                CheckReadSession();
+                await CheckReadControlAsync();
                 LogOperation("属性窗口首屏已显示；耗时=" + elapsed.ElapsedMilliseconds + "毫秒");
                 readProgress.Report("正在核对实际图档结构…");
             }
@@ -4079,6 +3972,7 @@ public sealed partial class PdmAddin : ISwAddin
             var operationItems = Array.Empty<BatchOperationItem>();
             if (readProgress != null)
             {
+                await CheckReadControlAsync();
                 LogOperation("属性窗口核对实际结构；耗时=" + phase.ElapsedMilliseconds + "毫秒");
                 phase.Restart();
                 readProgress.Report("正在核对可读取的图档…");
@@ -4112,6 +4006,7 @@ public sealed partial class PdmAddin : ISwAddin
             }
             phase.Restart();
             readProgress?.Report("正在读取属性模板…", 0, operationItems.Length);
+            if (readProgress != null) await CheckReadControlAsync();
             var nativePropertyCards = DiscoverNativePropertyCards();
             void CheckReadContext()
             {
@@ -4121,10 +4016,11 @@ public sealed partial class PdmAddin : ISwAddin
                     throw new InvalidOperationException("读取期间，当前图档或项目已切换，请重新打开属性。");
             }
             var editItems = readProgress != null
-                ? await ReadPropertyWindowItemsAsync(operationItems, nativePropertyCards, readProgress, CheckReadContext)
+                ? await ReadPropertyWindowItemsAsync(operationItems, nativePropertyCards, readProgress, CheckReadControlAsync, CheckReadContext)
                  : Array.Empty<BatchPropertyEditItem>();
             if (readProgress != null)
             {
+                await CheckReadControlAsync();
                 CheckReadContext();
                 LogOperation("属性窗口读取模板及属性；已处理=" + operationItems.Length + "；成功=" + editItems.Count
                     + "；耗时=" + phase.ElapsedMilliseconds + "毫秒");
@@ -4165,7 +4061,9 @@ public sealed partial class PdmAddin : ISwAddin
                 item.RequestedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")))
                 .ToArray();
             phase.Restart();
+            if (readProgress != null) await CheckReadControlAsync();
             var dialog = loadingWindow ?? new BatchPropertyEditDialog(initialOperation, taskPaneControl.Handle);
+            dialog.RefreshPropertyCardSources = DiscoverNativePropertyCards;
             dialog.InitializeContents(
                 editItems,
                 writebackPreviews,
@@ -4177,7 +4075,7 @@ public sealed partial class PdmAddin : ISwAddin
                         {
                             EnsurePropertyWindowContext(propertyDocument, propertyRoot, projectId, selectedItems);
                             using (DialogWindowSizing.BlockOwnerInput(taskPaneControl.Handle))
-                                return ReadCurrentBatchPropertyCardValues(selectedItems, nativePropertyCards, reportProgress);
+                                return ReadCurrentBatchPropertyCardValues(selectedItems, dialog.CurrentPropertyCardSources, reportProgress);
                         })
                     : null,
                 initialOperation == PropertyOperationMode.BatchEdit && projectId.HasValue
@@ -4209,6 +4107,7 @@ public sealed partial class PdmAddin : ISwAddin
             if (readProgress != null)
             {
                 var bounds = await readProgress.HandoffBoundsAsync();
+                await CheckReadControlAsync();
                 CheckReadContext();
                 if ((currentProjectId ?? GetExplicitProjectId(propertyRoot.FullPath)) != projectId)
                     throw new InvalidOperationException("读取期间，当前图档归属项目已切换，请重新打开属性。");
@@ -4245,8 +4144,12 @@ public sealed partial class PdmAddin : ISwAddin
             }
         }
         catch (OperationCanceledException) when (disconnecting || lifetime?.IsCancellationRequested == true
-            || (readProgress != null && (readProgress.Closed.IsCompleted || !ReferenceEquals(propertyReadProgress, readProgress))))
+            || (readProgress != null && (readProgress.IsStopping || readProgress.Closed.IsCompleted || !ReferenceEquals(propertyReadProgress, readProgress))))
         {
+            if (readProgress?.IsStopping == true && !disconnecting)
+            {
+                LogOperation("属性读取由用户停止；总耗时=" + elapsed.ElapsedMilliseconds + "毫秒");
+            }
         }
         catch (Exception exception)
         {
@@ -4381,12 +4284,8 @@ public sealed partial class PdmAddin : ISwAddin
         try
         {
             taskPaneControl.UseWaitCursor = true;
-            if (settingPropertyCards)
-            {
-                var assignable = changedItems.Where(item => !item.HasUnreadProperties && item.PropertyCardFields.Count > 0).ToArray();
-                if (assignable.Length > 0) ConfigureNativePropertyCardFolders(assignable);
-            }
-
+            var cards = DiscoverNativePropertyCards();
+            using var reads = new BatchPropertyReadContext(this, "属性写入前检查");
             var failures = new List<string>();
             var skipped = new List<string>();
             var processed = 0;
@@ -4404,7 +4303,7 @@ public sealed partial class PdmAddin : ISwAddin
                 {
                     if (settingPropertyCards)
                     {
-                        if (!ApplyNativePropertyCardAssignment(item))
+                        if (!ApplyNativePropertyCardAssignment(item, cards))
                         {
                             skipped.Add(item.FileName + "：" + (item.HasUnreadProperties
                                 ? "部分属性未读取，已保留原属性卡及字段值。"
@@ -4414,7 +4313,7 @@ public sealed partial class PdmAddin : ISwAddin
                     }
                     else
                     {
-                        ApplyBatchPropertyEdit(item);
+                        ApplyBatchPropertyEdit(item, cards, reads.LoadTemplate);
                     }
                     if (settingPropertyCards) item.AcceptPropertyCardAssignment();
                     else item.AcceptPropertyValues();
@@ -4645,16 +4544,15 @@ public sealed partial class PdmAddin : ISwAddin
         {
             var configuredFolders = application?.GetUserPreferenceStringValue(
                 (int)swUserPreferenceStringValue_e.swFileLocationsCustomPropertyFile) ?? string.Empty;
-            var folders = configuredFolders
-                .Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(folder => folder.Trim())
-                .Concat(new[] { @"D:\SW模板" })
-                .Where(Directory.Exists)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            result[CadDocumentKind.Assembly] = FindNativePropertyCards(folders, "*.asmprp");
-            result[CadDocumentKind.Part] = FindNativePropertyCards(folders, "*.prtprp");
-            result[CadDocumentKind.Drawing] = FindNativePropertyCards(folders, "*.drwprp");
+            var files = NativePropertyCardCatalog.Discover(configuredFolders,
+                error => LogDiagnostic("DiscoverNativePropertyCards.Folder", error));
+            foreach (var kind in new[] { CadDocumentKind.Assembly, CadDocumentKind.Part, CadDocumentKind.Drawing })
+            {
+                var extension = kind == CadDocumentKind.Assembly ? ".asmprp" :
+                    kind == CadDocumentKind.Part ? ".prtprp" : ".drwprp";
+                result[kind] = files.Where(path => string.Equals(Path.GetExtension(path), extension,
+                    StringComparison.OrdinalIgnoreCase)).ToArray();
+            }
         }
         catch (Exception exception)
         {
@@ -4663,66 +4561,19 @@ public sealed partial class PdmAddin : ISwAddin
         return result;
     }
 
-    private static IReadOnlyList<string> FindNativePropertyCards(IEnumerable<string> folders, string searchPattern)
-    {
-        return (folders ?? Array.Empty<string>())
-            .SelectMany(folder => Directory.EnumerateFiles(folder, searchPattern, SearchOption.TopDirectoryOnly))
-            .Select(Path.GetFullPath)
-            .Where(filePath => !string.IsNullOrWhiteSpace(filePath))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(filePath => Path.GetFileName(filePath), StringComparer.CurrentCultureIgnoreCase)
-            .ToArray();
-    }
-
-    private void ConfigureNativePropertyCardFolders(IEnumerable<BatchPropertyEditItem> selectedItems)
-    {
-        var folders = (selectedItems ?? Array.Empty<BatchPropertyEditItem>())
-            .Select(item => item?.PropertyCardPath)
-            .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
-            .Select(Path.GetDirectoryName)
-            .Where(folder => !string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
-            .Select(Path.GetFullPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (folders.Length == 0)
-        {
-            throw new InvalidOperationException("未找到所选属性卡所在的文件夹。");
-        }
-
-        var configuredValue = string.Join(";", folders);
-        application.SetUserPreferenceStringValue(
-            (int)swUserPreferenceStringValue_e.swFileLocationsCustomPropertyFile,
-            configuredValue);
-        var appliedValue = application.GetUserPreferenceStringValue(
-            (int)swUserPreferenceStringValue_e.swFileLocationsCustomPropertyFile) ?? string.Empty;
-        var appliedFolders = appliedValue
-            .Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(folder => folder.Trim())
-            .Where(folder => !string.IsNullOrWhiteSpace(folder))
-            .Select(Path.GetFullPath)
-            .ToArray();
-        var missing = folders.FirstOrDefault(folder => !appliedFolders.Contains(folder, StringComparer.OrdinalIgnoreCase));
-        if (!string.IsNullOrWhiteSpace(missing))
-        {
-            throw new InvalidOperationException(string.Concat("SolidWorks未接受属性卡文件位置：", missing));
-        }
-        LogOperation(string.Concat("Native property card folders configured=", configuredValue));
-    }
-
-    private bool ApplyNativePropertyCardAssignment(BatchPropertyEditItem item)
+    private bool ApplyNativePropertyCardAssignment(BatchPropertyEditItem item,
+        IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> cards)
     {
         var node = item?.OperationItem?.Node
             ?? throw new ArgumentNullException(nameof(item));
-        if (item.HasUnreadProperties || item.PropertyCardFields.Count == 0)
-        {
-            PluginDiagnosticLog.Record("属性卡", "已跳过属性卡设置，保留原属性卡及字段值：" + node.FileName
-                + (item.HasUnreadProperties ? "；部分属性尚未读取。" : "；未选择可用的属性卡。"));
-            return false;
-        }
-        if (string.IsNullOrWhiteSpace(item.PropertyCardPath) || !File.Exists(item.PropertyCardPath))
-        {
-            throw new FileNotFoundException(string.Concat(node.FileName, "对应的原生属性卡不存在。"), item.PropertyCardPath);
-        }
+        var selected = item.PendingPropertyCard;
+        if (item.HasUnreadProperties || selected == null || !selected.IsAvailable) return false;
+        if (cards.TryGetValue(node.Kind, out var paths) &&
+            NativePropertyCardCatalog.Conflict(paths, selected.FilePath) is string conflict)
+            throw new InvalidOperationException(conflict);
+        if (paths == null || NativePropertyCardCatalog.Resolve(paths, selected.FilePath) == null
+            || !File.Exists(selected.FilePath))
+            throw new InvalidOperationException("当前属性卡位置已变化，请重新打开属性窗口选择模板。");
         EnsureBatchPropertyWriteAccess(node);
 
         IModelDoc2 document = null;
@@ -4744,87 +4595,8 @@ public sealed partial class PdmAddin : ISwAddin
             }
 
             EnsureDocumentEditable(document, node.FullPath);
-            var templateFileName = Path.GetFileName(item.PropertyCardPath);
-            var previousTemplateReference = document.Extension.CustomPropertyBuilderTemplate[false] ?? string.Empty;
-            var previousTemplatePath = ResolveNativePropertyCardPath(previousTemplateReference, item.PropertyCardPath);
-            NativePropertyCardTemplate previousTemplate = null;
-            if (!string.IsNullOrWhiteSpace(previousTemplatePath))
-            {
-                previousTemplate = NativePropertyCardTemplate.Load(previousTemplatePath);
-            }
-            else if (!string.IsNullOrWhiteSpace(previousTemplateReference))
-            {
-                LogOperation(string.Concat(
-                    "Previous native property card not found; obsolete fields preserved path=",
-                    node.FullPath,
-                    " template=",
-                    previousTemplateReference));
-            }
-            if (node.Kind == CadDocumentKind.Assembly
-                || node.Kind == CadDocumentKind.Part
-                || node.Kind == CadDocumentKind.Drawing)
-            {
-                document.Extension.CustomPropertyBuilderTemplate[false] = templateFileName;
-                var appliedTemplate = document.Extension.CustomPropertyBuilderTemplate[false] ?? string.Empty;
-                if (!string.Equals(Path.GetFileName(appliedTemplate), templateFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException(string.Concat(node.FileName, "未能保存所选属性卡：", templateFileName));
-                }
-            }
-            RemoveObsoletePropertyCardFields(
-                document,
-                node,
-                item.ConfigurationName,
-                previousTemplate?.Fields ?? Array.Empty<NativePropertyCardField>(),
-                item.PropertyCardFields);
-            RemoveKnownLegacyPropertyCardFields(
-                document,
-                node,
-                item.ConfigurationName,
-                item.PropertyCardFields);
-            foreach (var field in item.PropertyCardFields)
-            {
-                var configurationName = field.ConfigurationSpecific && node.Kind != CadDocumentKind.Drawing
-                    ? item.ConfigurationName
-                    : string.Empty;
-                EnsureBatchCustomProperty(document.Extension.CustomPropertyManager[configurationName], field.PropertyName);
-                RemoveWrongScopePropertyCardField(document, node, item.ConfigurationName, field);
-            }
-
-            var saveErrors = 0;
-            var saveWarnings = 0;
-            var saved = document.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref saveErrors, ref saveWarnings);
-            if (!saved || saveErrors != 0)
-            {
-                throw new IOException(string.Concat(node.FileName, "保存属性卡失败，错误码：", saveErrors, "，警告码：", saveWarnings));
-            }
-            if (node.Kind == CadDocumentKind.Assembly
-                || node.Kind == CadDocumentKind.Part
-                || node.Kind == CadDocumentKind.Drawing)
-            {
-                var savedTemplate = document.Extension.CustomPropertyBuilderTemplate[false] ?? string.Empty;
-                if (!string.Equals(Path.GetFileName(savedTemplate), templateFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException(string.Concat(node.FileName, "保存后未能重新读取所选属性卡：", templateFileName));
-                }
-            }
-            foreach (var field in item.PropertyCardFields)
-            {
-                var configurationName = field.ConfigurationSpecific && node.Kind != CadDocumentKind.Drawing
-                    ? item.ConfigurationName
-                    : string.Empty;
-                var names = document.Extension.CustomPropertyManager[configurationName]?.GetNames() as string[]
-                    ?? Array.Empty<string>();
-                if (!names.Any(name => string.Equals(name, field.PropertyName, StringComparison.OrdinalIgnoreCase)))
-                {
-                    throw new InvalidOperationException(string.Concat(node.FileName, "保存后未能重新读取属性卡字段：", field.PropertyName));
-                }
-            }
-            LogOperation(string.Concat(
-                "Native property card assigned path=",
-                node.FullPath,
-                " template=",
-                templateFileName));
+            NativePropertyCardAssignment.Apply(document, selected.FilePath);
+            LogOperation("Native property card assigned path=" + node.FullPath + " template=" + selected.FilePath);
             return true;
         }
         finally
@@ -4833,197 +4605,6 @@ public sealed partial class PdmAddin : ISwAddin
             {
                 CloseBatchOpenedDocument(document);
             }
-        }
-    }
-
-    private string ResolveNativePropertyCardPath(string templateReference, string selectedTemplatePath)
-    {
-        if (string.IsNullOrWhiteSpace(templateReference))
-        {
-            return string.Empty;
-        }
-
-        var normalizedReference = templateReference.Trim();
-        if (File.Exists(normalizedReference))
-        {
-            return Path.GetFullPath(normalizedReference);
-        }
-
-        var templateFileName = Path.GetFileName(normalizedReference);
-        if (string.IsNullOrWhiteSpace(templateFileName))
-        {
-            return string.Empty;
-        }
-
-        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var selectedFolder = Path.GetDirectoryName(selectedTemplatePath);
-        if (!string.IsNullOrWhiteSpace(selectedFolder) && Directory.Exists(selectedFolder))
-        {
-            folders.Add(Path.GetFullPath(selectedFolder));
-        }
-
-        var configuredFolders = application.GetUserPreferenceStringValue(
-            (int)swUserPreferenceStringValue_e.swFileLocationsCustomPropertyFile) ?? string.Empty;
-        foreach (var folder in configuredFolders.Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var normalizedFolder = folder.Trim();
-            if (!string.IsNullOrWhiteSpace(normalizedFolder) && Directory.Exists(normalizedFolder))
-            {
-                folders.Add(Path.GetFullPath(normalizedFolder));
-            }
-        }
-
-        return folders
-            .Select(folder => Path.Combine(folder, templateFileName))
-            .FirstOrDefault(File.Exists) ?? string.Empty;
-    }
-
-    private static void RemoveObsoletePropertyCardFields(
-        IModelDoc2 document,
-        CadTreeNode node,
-        string configurationName,
-        IReadOnlyList<NativePropertyCardField> previousFields,
-        IReadOnlyList<NativePropertyCardField> selectedFields)
-    {
-        if (previousFields == null || previousFields.Count == 0)
-        {
-            return;
-        }
-
-        var selectedKeys = new HashSet<string>(
-            (selectedFields ?? Array.Empty<NativePropertyCardField>())
-                .Select(field => PropertyCardFieldKey(field, node.Kind)),
-            StringComparer.OrdinalIgnoreCase);
-        var obsoleteFields = previousFields
-            .Where(field => !selectedKeys.Contains(PropertyCardFieldKey(field, node.Kind)))
-            .GroupBy(field => PropertyCardFieldKey(field, node.Kind), StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First())
-            .ToArray();
-        if (obsoleteFields.Length == 0)
-        {
-            return;
-        }
-
-        var removed = new List<string>();
-        foreach (var field in obsoleteFields)
-        {
-            var configurationSpecific = field.ConfigurationSpecific && node.Kind != CadDocumentKind.Drawing;
-            var manager = document.Extension.CustomPropertyManager[
-                configurationSpecific ? configurationName ?? string.Empty : string.Empty];
-            var names = manager?.GetNames() as string[] ?? Array.Empty<string>();
-            var existingName = names.FirstOrDefault(name =>
-                string.Equals(name, field.PropertyName, StringComparison.OrdinalIgnoreCase));
-            if (string.IsNullOrWhiteSpace(existingName))
-            {
-                continue;
-            }
-
-            manager.Delete2(existingName);
-            names = manager.GetNames() as string[] ?? Array.Empty<string>();
-            if (names.Any(name => string.Equals(name, existingName, StringComparison.OrdinalIgnoreCase)))
-            {
-                throw new InvalidOperationException(string.Concat("旧属性卡字段“", existingName, "”删除失败。"));
-            }
-            removed.Add(string.Concat(configurationSpecific ? "配置/" : "全局/", existingName));
-        }
-
-        if (removed.Count > 0)
-        {
-            LogOperation(string.Concat(
-                "Obsolete native property card fields removed path=",
-                node.FullPath,
-                " fields=",
-                string.Join(",", removed)));
-        }
-    }
-
-    private static string PropertyCardFieldKey(NativePropertyCardField field, CadDocumentKind kind) =>
-        string.Concat(
-            field.ConfigurationSpecific && kind != CadDocumentKind.Drawing ? "配置|" : "全局|",
-            field.PropertyName?.Trim() ?? string.Empty);
-
-    private static void RemoveKnownLegacyPropertyCardFields(
-        IModelDoc2 document,
-        CadTreeNode node,
-        string configurationName,
-        IReadOnlyList<NativePropertyCardField> selectedFields)
-    {
-        var legacyFieldNames = new HashSet<string>(new[]
-        {
-            "图号",
-            "名称",
-            "材料",
-            "规格",
-            "零件名称",
-            "分类",
-            "属性",
-            "文档名称",
-            "物料编码",
-            "NT",
-            "BOMINFO",
-            "TNR",
-            "表面处理",
-            "重量",
-            "标签编号",
-            "SUPPLIER",
-            "种类",
-            "单位",
-            "版本"
-        }, StringComparer.OrdinalIgnoreCase);
-        var selectedKeys = new HashSet<string>(
-            (selectedFields ?? Array.Empty<NativePropertyCardField>())
-                .Select(field => PropertyCardFieldKey(field, node.Kind)),
-            StringComparer.OrdinalIgnoreCase);
-        var removed = new List<string>();
-        RemoveKnownLegacyPropertyCardFields(
-            document.Extension.CustomPropertyManager[string.Empty],
-            "全局|",
-            "全局/",
-            legacyFieldNames,
-            selectedKeys,
-            removed);
-        if (node.Kind != CadDocumentKind.Drawing && !string.IsNullOrWhiteSpace(configurationName))
-        {
-            RemoveKnownLegacyPropertyCardFields(
-                document.Extension.CustomPropertyManager[configurationName],
-                "配置|",
-                string.Concat("配置:", configurationName, "/"),
-                legacyFieldNames,
-                selectedKeys,
-                removed);
-        }
-
-        if (removed.Count > 0)
-        {
-            LogOperation(string.Concat(
-                "Known legacy native property card fields removed path=",
-                node.FullPath,
-                " fields=",
-                string.Join(",", removed)));
-        }
-    }
-
-    private static void RemoveKnownLegacyPropertyCardFields(
-        CustomPropertyManager manager,
-        string scopeKey,
-        string scopeDisplay,
-        ISet<string> legacyFieldNames,
-        ISet<string> selectedKeys,
-        ICollection<string> removed)
-    {
-        var names = manager?.GetNames() as string[] ?? Array.Empty<string>();
-        foreach (var existingName in names
-            .Where(name => legacyFieldNames.Contains(name))
-            .Where(name => !selectedKeys.Contains(string.Concat(scopeKey, name)))
-            .ToArray())
-        {
-            manager.Delete2(existingName);
-            var remainingNames = manager.GetNames() as string[] ?? Array.Empty<string>();
-            if (remainingNames.Any(name => string.Equals(name, existingName, StringComparison.OrdinalIgnoreCase)))
-            {
-                throw new InvalidOperationException(string.Concat("旧属性卡字段“", existingName, "”删除失败。"));
-            }
-            removed.Add(string.Concat(scopeDisplay, existingName));
         }
     }
 
@@ -5071,14 +4652,14 @@ public sealed partial class PdmAddin : ISwAddin
                     node.Kind,
                     values,
                     scopes,
-                    null);
-                values["图号"] = string.IsNullOrWhiteSpace(values["图号"])
-                    ? Path.GetFileNameWithoutExtension(node.FileName)
-                    : values["图号"];
-                values["名称"] = string.IsNullOrWhiteSpace(values["名称"])
-                    ? node.DisplayName ?? Path.GetFileNameWithoutExtension(node.FileName)
-                    : values["名称"];
-                if (string.IsNullOrWhiteSpace(values["零件名称"]))
+                    propertyNames);
+                bool CardDefines(string name) => activePropertyCard?.Fields.Any(field =>
+                    string.Equals(field.EditorPropertyName, name, StringComparison.OrdinalIgnoreCase)) == true;
+                if (string.IsNullOrWhiteSpace(values["图号"]) && !CardDefines("图号"))
+                    values["图号"] = Path.GetFileNameWithoutExtension(node.FileName);
+                if (string.IsNullOrWhiteSpace(values["名称"]) && !CardDefines("名称"))
+                    values["名称"] = node.DisplayName ?? Path.GetFileNameWithoutExtension(node.FileName);
+                if (string.IsNullOrWhiteSpace(values["零件名称"]) && !CardDefines("零件名称"))
                 {
                     values["零件名称"] = values["名称"];
                 }
@@ -5135,46 +4716,11 @@ public sealed partial class PdmAddin : ISwAddin
         catch (Exception exception)
         {
             LogDiagnostic(string.Concat("ResolveActiveNativePropertyCard.", node.FileName), exception);
+            return null;
         }
 
-        string selectedPath = null;
-        if (!string.IsNullOrWhiteSpace(templateReference))
-        {
-            var templateFileName = Path.GetFileName(templateReference.Trim());
-            selectedPath = candidates.FirstOrDefault(path =>
-                string.Equals(Path.GetFileName(path), templateFileName, StringComparison.OrdinalIgnoreCase));
-            if (selectedPath == null && File.Exists(templateReference))
-            {
-                selectedPath = Path.GetFullPath(templateReference);
-            }
-        }
-        else
-        {
-            var defaultFileName = DefaultNativePropertyCardFileName(node.Kind);
-            selectedPath = candidates.FirstOrDefault(path => string.Equals(
-                Path.GetFileName(path),
-                defaultFileName,
-                StringComparison.OrdinalIgnoreCase));
-            if (selectedPath == null && candidates.Count == 1)
-            {
-                selectedPath = candidates[0];
-            }
-        }
-
-        return string.IsNullOrWhiteSpace(selectedPath)
-            ? null
-            : (loadTemplate ?? NativePropertyCardTemplate.Load)(selectedPath);
-    }
-
-    private static string DefaultNativePropertyCardFileName(CadDocumentKind kind)
-    {
-        switch (kind)
-        {
-            case CadDocumentKind.Assembly: return "asm.asmprp";
-            case CadDocumentKind.Part: return "part.prtprp";
-            case CadDocumentKind.Drawing: return "drw.drwprp";
-            default: return string.Empty;
-        }
+        var selectedPath = NativePropertyCardCatalog.Resolve(candidates, templateReference);
+        return selectedPath == null ? null : (loadTemplate ?? NativePropertyCardTemplate.Load)(selectedPath);
     }
 
     private async Task<int> SynchronizeBatchPropertiesFromPlmAsync(
@@ -5281,9 +4827,7 @@ public sealed partial class PdmAddin : ISwAddin
                 SetMappedPlmValue(values, scopes, propertyNames, mappings, "weight", "重量", bomItem.Weight);
             }
 
-            var projectNumber = project?.Code ?? string.Empty;
-            var projectName = project?.Name ?? string.Empty;
-            item.ApplyPlmValues(projectNumber, projectName, values, scopes, propertyNames);
+            item.ApplyPlmValues(values, propertyNames);
             synchronizedCount++;
         }
 
@@ -5507,38 +5051,6 @@ public sealed partial class PdmAddin : ISwAddin
         return separator > prefix.Length ? configuredKey.Substring(prefix.Length, separator - prefix.Length) : string.Empty;
     }
 
-    private static string BatchPropertyValue(
-        IReadOnlyDictionary<string, string> properties,
-        string configurationName,
-        string name,
-        string fallback,
-        out string scope)
-    {
-        foreach (var storageName in BatchPropertyStorageNames(name))
-        {
-            if (!string.IsNullOrWhiteSpace(configurationName)
-                && properties != null
-                && properties.TryGetValue(string.Concat("配置:", configurationName, "/", storageName), out var configuredValue))
-            {
-                scope = string.Concat("配置:", configurationName);
-                return configuredValue ?? string.Empty;
-            }
-            if (properties != null && properties.TryGetValue(string.Concat("全局/", storageName), out var globalValue))
-            {
-                scope = "全局";
-                return globalValue ?? string.Empty;
-            }
-            if (properties != null && properties.TryGetValue(storageName, out var directValue))
-            {
-                scope = "全局";
-                return directValue ?? string.Empty;
-            }
-        }
-
-        scope = "全局";
-        return fallback ?? string.Empty;
-    }
-
     private static void ExtractBatchPropertyValues(
         IReadOnlyDictionary<string, string> properties,
         string configurationName,
@@ -5624,11 +5136,14 @@ public sealed partial class PdmAddin : ISwAddin
                 found = properties.TryGetValue(storageName, out value);
             }
 
-            if (found || !values.ContainsKey(editorPropertyName))
-            {
-                values[editorPropertyName] = found ? value ?? string.Empty : string.Empty;
-            }
+            values[editorPropertyName] = found ? value ?? string.Empty : string.Empty;
             scopes[editorPropertyName] = scope;
+            if (!found && propertyNames != null)
+            {
+                for (var index = propertyNames.Count - 1; index >= 0; index--)
+                    if (string.Equals(propertyNames[index], editorPropertyName, StringComparison.OrdinalIgnoreCase))
+                        propertyNames.RemoveAt(index);
+            }
             if (found
                 && propertyNames != null
                 && !propertyNames.Contains(editorPropertyName, StringComparer.OrdinalIgnoreCase))
@@ -5702,10 +5217,9 @@ public sealed partial class PdmAddin : ISwAddin
         return 0;
     }
 
-    private static string BatchPropertyStorageName(string editorPropertyName) =>
-        BatchPropertyStorageNames(editorPropertyName)[0];
-
-    private void ApplyBatchPropertyEdit(BatchPropertyEditItem item)
+    private void ApplyBatchPropertyEdit(BatchPropertyEditItem item,
+        IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> cards,
+        Func<string, NativePropertyCardTemplate> loadTemplate)
     {
         var node = item.OperationItem.Node;
         EnsureBatchPropertyWriteAccess(node);
@@ -5724,25 +5238,28 @@ public sealed partial class PdmAddin : ISwAddin
                 throw new IOException(string.Concat(node.FileName, "未能安全加载，属性未写入。"));
             }
             EnsureDocumentEditable(document, node.FullPath);
-            foreach (var property in item.ChangedProperties())
+            var activeCard = ResolveActiveNativePropertyCard(node, cards, document, loadTemplate);
+            if (activeCard == null || !activeCard.IsAvailable || !PathsEqual(item.PropertyCardPath, activeCard.FilePath))
+                throw new InvalidOperationException("当前属性卡已变化，请重新读取属性卡后再编辑。");
+            var changes = item.ChangedProperties().Select(property =>
             {
-                var cardField = item.PropertyCardField(property.Key);
-                var scope = item.PropertyScope(property.Key);
-                // Editing one scope must not remove a valid value in another scope.
-                // Scope migration belongs to the explicitly confirmed card assignment.
-                var configurationName = cardField?.ConfigurationSpecific == true && node.Kind != CadDocumentKind.Drawing
+                var originalField = item.PropertyCardField(property.Key);
+                var field = activeCard.Fields.FirstOrDefault(candidate =>
+                    string.Equals(candidate.EditorPropertyName, property.Key, StringComparison.OrdinalIgnoreCase));
+                if (field == null || field.ReadOnly
+                    || !string.Equals(field.PropertyName, originalField.PropertyName, StringComparison.OrdinalIgnoreCase)
+                    || field.ConfigurationSpecific != originalField.ConfigurationSpecific
+                    || !field.TryGetStorageValue(property.Value, out var value))
+                    throw new InvalidOperationException("当前属性卡中的“" + property.Key + "”已变化，请重新读取后再编辑。");
+                return (Field: field, Value: value, OriginalValue: item.OriginalValue(property.Key));
+            }).ToArray();
+            foreach (var change in changes)
+            {
+                var configurationName = change.Field.ConfigurationSpecific && node.Kind != CadDocumentKind.Drawing
                     ? item.ConfigurationName
-                    : cardField == null && scope.StartsWith("配置:", StringComparison.OrdinalIgnoreCase)
-                        ? item.ConfigurationName
-                        : string.Empty;
+                    : string.Empty;
                 var manager = document.Extension.CustomPropertyManager[configurationName];
-                var storageName = cardField?.PropertyName ?? BatchPropertyStorageName(property.Key);
-                SetBatchCustomProperty(
-                    manager,
-                    storageName,
-                    property.Value,
-                    item.OriginalValue(property.Key));
-                RemoveLegacyBatchPropertyAliases(manager, property.Key, storageName);
+                SetBatchCustomProperty(manager, change.Field.PropertyName, change.Value, change.OriginalValue);
             }
 
             var saveErrors = 0;
@@ -5803,114 +5320,6 @@ public sealed partial class PdmAddin : ISwAddin
             || !string.Equals(raw ?? string.Empty, normalized, StringComparison.Ordinal))
         {
             throw new InvalidOperationException(string.Concat("SolidWorks属性“", name, "”写入失败。"));
-        }
-    }
-
-    private static void RemoveLegacyBatchPropertyAliases(
-        CustomPropertyManager manager,
-        string editorPropertyName,
-        string retainedStorageName)
-    {
-        if (manager == null)
-        {
-            return;
-        }
-
-        var aliases = BatchPropertyStorageNames(editorPropertyName)
-            .Where(name => !string.Equals(name, retainedStorageName, StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-        if (aliases.Length == 0)
-        {
-            return;
-        }
-
-        var names = manager.GetNames() as string[] ?? Array.Empty<string>();
-        foreach (var alias in aliases)
-        {
-            var existingName = names.FirstOrDefault(name => string.Equals(name, alias, StringComparison.OrdinalIgnoreCase));
-            if (string.IsNullOrWhiteSpace(existingName))
-            {
-                continue;
-            }
-
-            manager.Delete2(existingName);
-            names = manager.GetNames() as string[] ?? Array.Empty<string>();
-            if (names.Any(name => string.Equals(name, existingName, StringComparison.OrdinalIgnoreCase)))
-            {
-                throw new InvalidOperationException(string.Concat("旧属性“", existingName, "”迁移失败。"));
-            }
-        }
-    }
-
-    private static void RemoveWrongScopePropertyCardField(
-        IModelDoc2 document,
-        CadTreeNode node,
-        string configurationName,
-        NativePropertyCardField field)
-    {
-        if (document == null || node == null || field == null || string.IsNullOrWhiteSpace(field.PropertyName))
-        {
-            return;
-        }
-
-        var expectedConfigurationSpecific = field.ConfigurationSpecific && node.Kind != CadDocumentKind.Drawing;
-        var normalizedConfigurationName = configurationName?.Trim() ?? string.Empty;
-        if (!expectedConfigurationSpecific && string.IsNullOrWhiteSpace(normalizedConfigurationName))
-        {
-            return;
-        }
-
-        var wrongScopeName = expectedConfigurationSpecific ? string.Empty : normalizedConfigurationName;
-        var manager = document.Extension.CustomPropertyManager[wrongScopeName];
-        var names = manager?.GetNames() as string[] ?? Array.Empty<string>();
-        var existingName = names.FirstOrDefault(name => string.Equals(
-            name,
-            field.PropertyName,
-            StringComparison.OrdinalIgnoreCase));
-        if (string.IsNullOrWhiteSpace(existingName))
-        {
-            return;
-        }
-
-        manager.Delete2(existingName);
-        names = manager.GetNames() as string[] ?? Array.Empty<string>();
-        if (names.Any(name => string.Equals(name, existingName, StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new InvalidOperationException(string.Concat("错误作用域属性“", existingName, "”删除失败。"));
-        }
-
-        LogOperation(string.Concat(
-            "Wrong-scope native property removed path=",
-            node.FullPath,
-            " scope=",
-            expectedConfigurationSpecific ? "全局" : string.Concat("配置:", normalizedConfigurationName),
-            " field=",
-            existingName));
-    }
-
-    private static void EnsureBatchCustomProperty(CustomPropertyManager manager, string name)
-    {
-        if (manager == null || string.IsNullOrWhiteSpace(name))
-        {
-            return;
-        }
-
-        var normalizedName = name.Trim();
-        var names = manager.GetNames() as string[] ?? Array.Empty<string>();
-        if (names.Any(existing => string.Equals(existing, normalizedName, StringComparison.OrdinalIgnoreCase)))
-        {
-            return;
-        }
-
-        manager.Add3(
-            normalizedName,
-            (int)swCustomInfoType_e.swCustomInfoText,
-            string.Empty,
-            (int)swCustomPropertyAddOption_e.swCustomPropertyOnlyIfNew);
-        names = manager.GetNames() as string[] ?? Array.Empty<string>();
-        if (!names.Any(existing => string.Equals(existing, normalizedName, StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new InvalidOperationException(string.Concat("SolidWorks属性“", normalizedName, "”创建失败。"));
         }
     }
 
@@ -7015,80 +6424,6 @@ public sealed partial class PdmAddin : ISwAddin
         }
     }
 
-    private void CloseConflictingLoadedDocumentsForHistoricalOpen(
-        ControlledOpenManifestDto manifest,
-        string historicalDirectory)
-    {
-        if (manifest?.Files == null || string.IsNullOrWhiteSpace(historicalDirectory))
-        {
-            return;
-        }
-
-        var expectedPaths = manifest.Files
-            .Where(file => !string.IsNullOrWhiteSpace(file.FileName))
-            .ToDictionary(
-                file => file.FileName,
-                file => ControlledReferenceMaterializer.ManifestPath(historicalDirectory, file),
-                StringComparer.OrdinalIgnoreCase);
-        var allDocuments = CaptureLoadedDocumentSnapshots();
-        var relevantDocuments = allDocuments
-            .Where(document => expectedPaths.ContainsKey(Path.GetFileName(document.Path)))
-            .Where(document => !PathsEqual(document.Path, expectedPaths[Path.GetFileName(document.Path)]))
-            .ToArray();
-        if (relevantDocuments.Length == 0) return;
-        var loaded = ((application.GetDocuments() as Array)?.OfType<IModelDoc2>() ?? Enumerable.Empty<IModelDoc2>())
-            .Where(document => !string.IsNullOrWhiteSpace(document.GetPathName())).ToArray();
-        var references = loaded.GroupBy(document => document.GetPathName(), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => LoadedReferencePaths(group.First()).Where(path => !string.IsNullOrWhiteSpace(path)).ToArray(), StringComparer.OrdinalIgnoreCase);
-        var readOnlyPaths = new HashSet<string>(loaded.Where(document => document.IsOpenedReadOnly()).Select(document => document.GetPathName()), StringComparer.OrdinalIgnoreCase);
-        relevantDocuments = ExpandReadOnlyReferenceOwners(allDocuments, relevantDocuments, references, readOnlyPaths);
-        EnsureNoUnselectedReferenceOwners(relevantDocuments.Select(document => document.Path).ToArray());
-        var dirty = relevantDocuments
-            .Where(document => document.HasUnsavedChanges && !document.HasDiscardableReadOnlySaveFlag)
-            .Select(document => Path.GetFileName(document.Path))
-            .ToArray();
-        if (dirty.Length > 0)
-        {
-            throw new InvalidOperationException(string.Concat(
-                    "以下同名图档存在未保存修改，不能切换工作文件：",
-                string.Join("、", dirty.Take(6)),
-                "。请先保存或放弃修改后重试。"));
-        }
-        var loadedDocuments = relevantDocuments;
-
-        var transientReadOnly = loadedDocuments
-            .Where(document => document.HasUnsavedChanges && document.HasDiscardableReadOnlySaveFlag)
-            .Select(document => document.Path)
-            .ToArray();
-        if (transientReadOnly.Length > 0)
-        {
-            LogOperation(string.Concat(
-                "Controlled open preserves read-only pending states in recovery copies documents=",
-                transientReadOnly.Length,
-                " paths=",
-                string.Join(" | ", transientReadOnly.Take(6))));
-        }
-
-        PreserveReadOnlyContextStates(loadedDocuments);
-
-        foreach (var document in loadedDocuments)
-        {
-            application.CloseDoc(document.Title);
-            LogOperation(string.Concat("Historical controlled open closed conflicting document path=", document.Path));
-        }
-
-        var remaining = CaptureLoadedDocumentSnapshots()
-            .Select(document => document.Path)
-            .FirstOrDefault(path => expectedPaths.TryGetValue(Path.GetFileName(path), out var expectedPath)
-                && !PathsEqual(path, expectedPath));
-        if (!string.IsNullOrWhiteSpace(remaining))
-        {
-            throw new IOException(string.Concat(
-                Path.GetFileName(remaining),
-                "仍被SolidWorks中的装配或工程图引用，未能切换工作文件。请保存并关闭引用它的图档后重试；原文件及草稿已保留。"));
-        }
-    }
-
     private LoadedDocumentSnapshot[] CaptureLoadedDocumentSnapshots()
     {
         var documents = application?.GetDocuments() as Array;
@@ -7279,48 +6614,6 @@ public sealed partial class PdmAddin : ISwAddin
         if (stillLoaded != null)
         {
             throw new IOException(string.Concat(Path.GetFileName(stillLoaded), "仍被SolidWorks占用，未更新本地工作文件。"));
-        }
-    }
-
-    private void CloseLatestReadOnlyPreviewDocuments(bool discardTransientSaveFlags)
-    {
-        var loadedDocuments = (application?.GetDocuments() as Array)?.OfType<IModelDoc2>()
-            .Where(document => IsLatestReadOnlyPreviewPath(document.GetPathName()))
-            .ToArray() ?? Array.Empty<IModelDoc2>();
-        var loaded = loadedDocuments
-            .Select(document => new
-            {
-                Path = document.GetPathName(),
-                Title = document.GetTitle(),
-                DocumentType = document.GetType(),
-                IsDirty = document.GetSaveFlag()
-            })
-            .ToArray();
-        var dirtyDocuments = loaded.Where(document => document.IsDirty).ToArray();
-        if (dirtyDocuments.Length > 0 && !discardTransientSaveFlags)
-        {
-            throw new InvalidOperationException("最新只读预览出现未保存修改，已停止切换。请先另存文件或关闭并放弃修改。");
-        }
-        if (dirtyDocuments.Length > 0)
-        {
-            LogOperation(string.Concat(
-                "ControlledOpen discarded transient Latest save flags because modified Working copy was preserved documents=",
-                dirtyDocuments.Length));
-        }
-
-        foreach (var document in loaded.OrderByDescending(document => document.DocumentType == (int)swDocumentTypes_e.swDocASSEMBLY))
-        {
-            if (FindLoadedDocument(document.Path) != null)
-            {
-                application.CloseDoc(document.Title);
-            }
-        }
-
-        var remaining = (application?.GetDocuments() as Array)?.OfType<IModelDoc2>()
-            .FirstOrDefault(document => IsLatestReadOnlyPreviewPath(document.GetPathName()));
-        if (remaining != null)
-        {
-            throw new IOException(string.Concat(remaining.GetTitle(), "仍被SolidWorks占用，未切换到编辑工作区。"));
         }
     }
 
@@ -7544,102 +6837,6 @@ public sealed partial class PdmAddin : ISwAddin
                     : CadWorkState.Editable;
             }
         }
-    }
-
-    private void PreparePendingRenamesForCheckIn(IEnumerable<CadTreeNode> selectedNodes)
-    {
-        var selected = (selectedNodes ?? Array.Empty<CadTreeNode>())
-            .Where(node => node != null)
-            .GroupBy(node => node.FullPath ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First())
-            .ToArray();
-        var pending = selected.Where(node => node.IsRenamePendingSave).ToArray();
-        if (pending.Length == 0)
-        {
-            return;
-        }
-
-        if (currentTree == null
-            || !selected.Any(node => PathsEqual(node.FullPath, currentTree.FullPath)))
-        {
-            throw new InvalidOperationException("重命名会修改总装引用，请同时勾选主装配体后再提交存档。");
-        }
-
-        var pendingDocuments = new Dictionary<string, IModelDoc2>(StringComparer.OrdinalIgnoreCase);
-        foreach (var node in pending)
-        {
-            if (!IsCheckedOutByCurrentUser(node))
-            {
-                throw new InvalidOperationException(string.Concat(node.FileName, "尚未获取当前用户的编辑权限，不能保存重命名。"));
-            }
-
-            var document = FindLoadedDocument(node.FullPath)
-                ?? throw new InvalidOperationException(string.Concat(node.FileName, "未在SolidWorks中加载，不能完成重命名保存。"));
-            EnsureDocumentEditable(document, node.FullPath);
-            pendingDocuments[node.FullPath] = document;
-        }
-
-        var rootDocument = FindLoadedDocument(currentTree.FullPath)
-            ?? throw new InvalidOperationException("主装配体未在SolidWorks中加载，不能保存重命名引用。");
-        if (!IsCheckedOutByCurrentUser(currentTree))
-        {
-            throw new InvalidOperationException("主装配体尚未获取当前用户的编辑权限，不能保存重命名引用。");
-        }
-
-        EnsureDocumentEditable(rootDocument, currentTree.FullPath);
-        rootDocument.Extension.Rebuild((int)swRebuildOptions_e.swRebuildAll);
-        var rootErrors = 0;
-        var rootWarnings = 0;
-        var saveOptions = (int)swSaveAsOptions_e.swSaveAsOptions_Silent
-            | (int)swSaveAsOptions_e.swSaveAsOptions_SaveReferenced;
-        var rootSaved = rootDocument.Save3(saveOptions, ref rootErrors, ref rootWarnings);
-        var unsavedRenames = pending
-            .Where(node => !File.Exists(node.FullPath)
-                || !pendingDocuments.TryGetValue(node.FullPath, out var document)
-                || document.GetSaveFlag())
-            .Select(node => node.FileName)
-            .ToArray();
-        if (!rootSaved || rootDocument.GetSaveFlag() || unsavedRenames.Length > 0)
-        {
-            throw new IOException(string.Concat(
-                "主装配体保存重命名引用失败，错误码：",
-                rootErrors,
-                "，警告码：",
-                rootWarnings,
-                unsavedRenames.Length > 0
-                    ? string.Concat("，未完成文件：", string.Join("、", unsavedRenames))
-                    : string.Empty,
-                "。"));
-        }
-
-        if (rootErrors != 0)
-        {
-            LogOperation(string.Concat(
-                "Pending rename SaveReferenced completed with nonfatal flags errors=",
-                rootErrors,
-                " warnings=",
-                rootWarnings));
-        }
-
-        foreach (var node in pending)
-        {
-            node.IsRenamePendingSave = false;
-            node.IsModifiedInSolidWorks = false;
-            node.Status = CadReferenceStatus.Normal;
-            node.CurrentRevision = "本地修改";
-            node.WorkState = CadWorkState.PendingCheckIn;
-            if (node.DocumentId.HasValue)
-            {
-                PdmDocumentIdentityStore.TryWrite(node.FullPath, node.DocumentId.Value, currentProjectId);
-            }
-            LogOperation(string.Concat("Pending rename saved path=", node.FullPath, " document=", node.DocumentId));
-        }
-
-        currentTree.IsModifiedInSolidWorks = false;
-        currentTree.CurrentRevision = "本地修改";
-        currentTree.WorkState = CadWorkState.PendingCheckIn;
-        taskPaneControl.SetTree(currentTree);
-        LogOperation(string.Concat("Pending rename root references saved path=", currentTree.FullPath));
     }
 
     private static void CollectBatchOperationItems(
@@ -10864,27 +10061,6 @@ public sealed partial class PdmAddin : ISwAddin
         }
     }
 
-    private void ApplySelectedWorkingVersion(CadTreeNode source, DocumentVersionDto selected, DocumentVersionDto latest)
-    {
-        var revision = selected?.Revision?.Display ?? string.Empty;
-        foreach (var node in EnumerateCadNodes(currentTree).Where(candidate => PathsEqual(candidate.FullPath, source.FullPath)))
-        {
-            ApplyLatestVersion(node, latest);
-            node.Revision = revision;
-            node.CurrentRevision = revision;
-            node.OpenedVersionId = null;
-            node.OpenedRevision = string.Empty;
-            node.IsHistoricalPreview = false;
-            node.IsLatestReadOnlyPreview = false;
-            node.WorkState = CadWorkState.None;
-            node.IsModifiedInSolidWorks = false;
-            if (node.Status == CadReferenceStatus.Missing && File.Exists(node.FullPath))
-            {
-                node.Status = CadReferenceStatus.Normal;
-            }
-        }
-    }
-
     private void OnCompareVersionsRequested(object sender, VersionComparisonEventArgs eventArgs)
     {
         try
@@ -11779,27 +10955,6 @@ public sealed partial class PdmAddin : ISwAddin
             node.StoredVersionStateKnown = true; node.HasStoredVersion = false;
             PluginDiagnosticLog.Record("批次", "已解除失败登记的本机临时关联，图档将随整批成功后登记：" + node.FileName);
         }
-    }
-
-    private bool CanRecoverUnregisteredReferences(Guid rootDocumentId)
-    {
-        return currentTree != null
-            && !currentTree.IsReadOnlyPreview
-            && currentTree.DocumentId == rootDocumentId
-            && EnumerateCadNodes(currentTree)
-                .Skip(1)
-                .Any(node =>
-                    !node.DocumentId.HasValue
-                    && !string.IsNullOrWhiteSpace(node.FullPath)
-                    && File.Exists(node.FullPath)
-                    && ToSolidWorksDocumentType(node.Kind) != (int)swDocumentTypes_e.swDocNONE);
-    }
-
-    private static bool IsUnregisteredReferenceOpenFailure(Exception exception)
-    {
-        var message = exception?.Message ?? string.Empty;
-        return message.IndexOf("尚未登记", StringComparison.Ordinal) >= 0
-            && message.IndexOf("打开清单", StringComparison.Ordinal) >= 0;
     }
 
     private void ApplyCheckoutDocument(CadTreeNode node, DocumentDto document)
@@ -13314,29 +12469,6 @@ public sealed partial class PdmAddin : ISwAddin
         public int DocumentType { get; }
         public bool HasUnsavedChanges { get; }
         public bool HasDiscardableReadOnlySaveFlag { get; }
-    }
-
-    private sealed class LatestWorkspacePreparation
-    {
-        public LatestWorkspacePreparation(
-            CadTreeNode node,
-            DocumentVersionDto latest,
-            string stagedPath,
-            bool alreadyLatest,
-            string skipReason)
-        {
-            Node = node;
-            Latest = latest;
-            StagedPath = stagedPath ?? string.Empty;
-            AlreadyLatest = alreadyLatest;
-            SkipReason = skipReason ?? string.Empty;
-        }
-
-        public CadTreeNode Node { get; }
-        public DocumentVersionDto Latest { get; }
-        public string StagedPath { get; }
-        public bool AlreadyLatest { get; }
-        public string SkipReason { get; }
     }
 
     private sealed class HistoricalEditContext

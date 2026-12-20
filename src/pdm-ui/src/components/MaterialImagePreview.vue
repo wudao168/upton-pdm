@@ -89,7 +89,10 @@ onBeforeUnmount(() => { ++request; releaseImage() })
 
 <style scoped>
 :global(.material-image-overlay .el-overlay-dialog){align-items:center;justify-content:center;padding:12px}
-:global(.material-image-overlay .el-overlay-dialog>.material-image-dialog){max-width:calc(100vw - 24px);height:auto;max-height:calc(100dvh - 24px);padding:0;border-radius:6px}
+@layer pdm-button-sizing {
+  :global(:root body .material-image-overlay .el-overlay-dialog > .el-dialog.material-image-dialog) { height: auto !important; align-self: center; }
+}
+:global(.material-image-overlay .el-overlay-dialog > .material-image-dialog) { padding: 0; }
 :global(.material-image-dialog .el-dialog__body){flex:0 1 auto}
 .material-image-stage{position:relative;display:flex;width:500px;max-width:100%;aspect-ratio:1;max-height:calc(100dvh - 180px);align-items:center;justify-content:center;overflow:hidden;background:var(--pdm-surface-muted);color:var(--pdm-muted)}
 .material-image-stage>img{width:100%;height:100%;object-fit:contain;cursor:zoom-in}

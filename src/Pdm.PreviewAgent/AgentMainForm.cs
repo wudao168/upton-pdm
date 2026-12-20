@@ -338,19 +338,8 @@ internal sealed partial class AgentMainForm : Form
         }
     }
 
-    private void CopyLogs(IEnumerable<AgentLog> items)
-    {
-        try
-        {
-            var text = string.Join(Environment.NewLine, items.Select(item => item.TimeUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") + " [" + item.Level + "] " + item.Message));
-            if (text.Length > 0) Clipboard.SetText(text);
-        }
-        catch (System.Runtime.InteropServices.ExternalException) { MessageBox.Show(this, "剪贴板暂时不可用，请稍后重试。", "复制日志", MessageBoxButtons.OK, MessageBoxIcon.Information); }
-    }
-
     private static string Value(string value) => string.IsNullOrWhiteSpace(value) ? "未提供" : value;
     private static string Elapsed(DateTime start, DateTime? end) => TimeSpan.FromSeconds(Math.Max(0, ((end ?? DateTime.UtcNow) - start).TotalSeconds)).ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
-    private static DateTimePicker DatePicker(DateTime date) => new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd", Value = date, Width = 128 };
     private static NumericUpDown Number(int minimum, int maximum) => new NumericUpDown { Minimum = minimum, Maximum = maximum, Width = 150 };
     private static ComboBox Choice(params string[] values)
     {
@@ -398,7 +387,6 @@ internal sealed partial class AgentMainForm : Form
         panel.Paint += (_, args) => { using (var pen = new Pen(Border)) args.Graphics.DrawRectangle(pen, 0, 0, panel.ClientSize.Width - 1, panel.ClientSize.Height - 1); };
         return panel;
     }
-    private static Panel Spacer() => new Panel { Dock = DockStyle.Top, Height = 12 };
     private static Panel SettingsGroup(string heading, int height, out TableLayoutPanel fields, int rows = 4)
     {
         var panel = Card(); panel.Dock = DockStyle.Top; panel.Height = height; panel.Padding = new Padding(18, 10, 18, 10);

@@ -199,6 +199,8 @@ public sealed record PendingValidationPlanApprovalTask(
     string Assignee,
     DateTimeOffset CreatedAt)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SubmittedBy { get; init; }
     public ApprovalGroup? Participants { get; init; }
     public bool CanSign(string actor) => Participants?.CanSign(actor) ?? Assignee.Equals(actor, StringComparison.OrdinalIgnoreCase);
 }

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Pencil } from '@lucide/vue'
+import { Pencil, Type, Trash2 } from '@lucide/vue'
 import { createClientUuid } from '../clientId'
 import { defaultFacility, facilityAppearance, facilityChip, patterns, withFacility } from './facilityStyle'
 import { gridSize, maxOffset, maxSide, minSize, metres, resizePlan, splitKey, validatePlan } from './mapGeometry'
 import type { HallDrag } from './mapPaint'
+import { annotationTool, type WorkshopAnnotation } from './types'
 import type { FacilityAppearance, WorkshopPlan, WorkshopMode, WorkshopFacilityType, WorkshopOccupant } from './types'
 
 const props = defineProps<{
@@ -16,11 +17,15 @@ const props = defineProps<{
   dark: boolean
   moving?: HallDrag
 }>()
-const emit = defineEmits<{ change: [plan: WorkshopPlan]; notice: [message: string] }>()
+const emit = defineEmits<{
+  change: [plan: WorkshopPlan]; notice: [message: string]
+  'edit-note': [note: WorkshopAnnotation]; 'remove-note': [note: WorkshopAnnotation]
+}>()
 const active = defineModel<string>('active', { required: true })
 const tool = defineModel<string>('tool', { required: true })
 const owner = defineModel<string>('owner', { required: true })
 const hall = computed(() => props.plan.halls.find(h => h.id === active.value) ?? props.plan.halls[0])
+const hallNames = computed(() => new Map(props.plan.halls.map(h => [h.id, h.name])))
 const edit = ref({ ...hall.value })
 const sizes = ref({ ...props.plan, halls: props.plan.halls.map(h => ({ ...h })) })
 const confirming = ref(false)
@@ -99,7 +104,8 @@ function removeHall() {
   if (!confirming.value) { confirming.value = true; return }
   const facilities = Object.fromEntries(Object.entries(plan.facilities).filter(([k]) => splitKey(k).id !== id))
   const halls = plan.halls.filter(h => h.id !== id)
-  if (update({ ...plan, facilities, halls })) active.value = halls[0].id
+  const annotations = plan.annotations?.filter(note => note.hallId !== id)
+  if (update({ ...plan, facilities, halls, annotations })) active.value = halls[0].id
 }
 function applySize() {
   const next = resizePlan(props.plan, { ...sizes.value, halls: sizes.value.halls.map(h => ({ ...h })) }, props.occupied.keys(), follow.value)
@@ -144,7 +150,7 @@ function applyType(reset = false) {
         <label class="wm-field">横向位置（米）<input v-model.number="edit.x" type="number" step="any" :min="-maxOffset" :max="maxOffset"></label>
         <label class="wm-field">纵向位置（米）<input v-model.number="edit.y" type="number" step="any" :min="-maxOffset" :max="maxOffset"></label>
       </div>
-      <small v-if="confirming" role="alert">确认从布局中移除「{{ hall.name }}」及其所属设施？</small>
+      <small v-if="confirming" role="alert">确认从布局中移除「{{ hall.name }}」及其所属设施和文字注释？</small>
       <div class="wm-line">
         <button v-if="!confirming" type="button" data-pdm-primary @click="applyHall">应用修改</button>
         <button v-else type="button" @click="confirming = false">取消</button>
@@ -183,10 +189,19 @@ function applyType(reset = false) {
             </button>
             <button type="button" class="wm-pencil" :title="'编辑' + t.name" :aria-label="'编辑' + t.name" @click="editType(t)"><Pencil :size="13" /></button>
           </div>
+          <button v-if="group.erase === 'erase-cell'" type="button" :aria-pressed="tool === annotationTool" @click="tool = annotationTool; editor = undefined"><Type :size="14" />文字注释</button>
           <button type="button" :aria-pressed="tool === group.erase" @click="tool = group.erase">{{ group.erase === 'erase-cell' ? '擦除格子' : '擦除格边' }}</button>
         </nav>
       </template>
-      <div class="wm-inset wm-stack"><strong>{{ selected?.name ?? '擦除设施' }}</strong><span>{{ hint }}</span></div>
+      <div v-if="tool === annotationTool" class="wm-inset wm-stack">
+        <strong>文字注释 · {{ plan.annotations?.length ?? 0 }} 条</strong>
+        <span>点击格子或框选区块添加注释。点击文字可修改，拖动可移位。</span>
+        <div v-for="note in plan.annotations" :key="[note.hallId, note.x, note.y].join(':')" class="wm-note-row">
+          <button type="button" :title="'编辑注释 ' + note.text" @click="emit('edit-note', note)"><Pencil :size="13" /><span>{{ hallNames.get(note.hallId) }} · {{ note.text }}</span></button>
+          <button type="button" :aria-label="'删除注释 ' + note.text" title="删除注释" @click="emit('remove-note', note)"><Trash2 :size="14" /></button>
+        </div>
+      </div>
+      <div v-else class="wm-inset wm-stack"><strong>{{ selected?.name ?? '擦除设施' }}</strong><span>{{ hint }}</span></div>
       <template v-if="selected && selected.kind !== 'cell'">
         <label class="wm-field">新设施的共边归属
           <select v-model="owner">
@@ -256,6 +271,12 @@ function applyType(reset = false) {
 .wm-tools :is(input, select):hover { border-color: var(--pdm-theme-accent-border); }
 .wm-tools :is(input, select):focus-visible { border-color: var(--pdm-theme-accent); outline: 1px solid var(--pdm-theme-accent); }
 .wm-tools input[type="text"] { border-radius: 8px; }
+.wm-note-row { display:flex; align-items:center; gap:8px; }
+.wm-note-row button { display:flex; align-items:center; gap:6px; color:var(--pdm-text); padding:4px; background:transparent; border:none; }
+.wm-note-row button:first-child { flex:1; min-width:0; text-align:left; }
+.wm-note-row button:hover { color:var(--pdm-link); }
+.wm-note-row span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.wm-note-row svg { flex-shrink:0; }
 .wm-method .wm-field:first-child { flex: 1; }
 .wm-method input[type="color"] { width: 54px; padding: 2px 5px; }
 .wm-patterns { display: flex; flex-wrap: wrap; gap: 6px; }

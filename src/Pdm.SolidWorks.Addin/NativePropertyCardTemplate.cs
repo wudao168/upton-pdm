@@ -16,10 +16,13 @@ internal sealed class NativePropertyCardTemplate
         FilePath = filePath ?? string.Empty;
         DisplayName = string.IsNullOrWhiteSpace(FilePath)
             ? "未发现属性卡"
-            : Path.GetFileName(FilePath);
+            : Path.GetFileName(FilePath) + (isAvailable ? "" : "（请核对同名文件）");
         Fields = fields ?? Array.Empty<NativePropertyCardField>();
         IsAvailable = isAvailable;
     }
+
+    internal static NativePropertyCardTemplate Conflict(string path) =>
+        new NativePropertyCardTemplate(path, Array.Empty<NativePropertyCardField>(), false);
 
     public string FilePath { get; }
 
@@ -42,7 +45,10 @@ internal sealed class NativePropertyCardTemplate
             .Select(control => new NativePropertyCardField(
                 (string)control.Attribute("PropName"),
                 EditorPropertyName((string)control.Attribute("PropName"), (string)control.Attribute("Label")),
-                string.Equals((string)control.Attribute("ApplyTo"), "Config", StringComparison.OrdinalIgnoreCase)))
+                (string)control.Attribute("Label"),
+                string.Equals((string)control.Attribute("ApplyTo"), "Config", StringComparison.OrdinalIgnoreCase),
+                string.Equals((string)control.Attribute("ReadOnly"), "True", StringComparison.OrdinalIgnoreCase),
+                ReadRestrictedOptions(control)))
             .Where(field => !string.IsNullOrWhiteSpace(field.PropertyName))
             .GroupBy(
                 field => string.Concat(field.ConfigurationSpecific ? "配置|" : "全局|", field.PropertyName),
@@ -79,27 +85,98 @@ internal sealed class NativePropertyCardTemplate
             return candidate;
         }
 
-        candidate = label?.Trim() ?? string.Empty;
-        var knownLabel = BatchPropertyEditItem.EditablePropertyNames.FirstOrDefault(name =>
-            string.Equals(name, candidate, StringComparison.OrdinalIgnoreCase));
-        return !string.IsNullOrWhiteSpace(knownLabel)
-            ? knownLabel
-            : BatchPropertyEditItem.NormalizePropertyName(propertyName);
+        return BatchPropertyEditItem.NormalizePropertyName(string.IsNullOrWhiteSpace(label) ? propertyName : label);
+    }
+
+    private static IReadOnlyList<NativePropertyCardOption> ReadRestrictedOptions(XElement control)
+    {
+        var type = (string)control.Attribute("Type");
+        if (!string.Equals(type, "RadioButton", StringComparison.OrdinalIgnoreCase)
+            && (!string.Equals(type, "ComboBox", StringComparison.OrdinalIgnoreCase)
+                || string.Equals((string)control.Attribute("UserDefineable"), "True", StringComparison.OrdinalIgnoreCase)))
+        {
+            return Array.Empty<NativePropertyCardOption>();
+        }
+
+        return control.Elements("Data").Elements("Item")
+            .Where(item => item.Attribute("PropValue") != null)
+            .Select(item => new NativePropertyCardOption((string)item.Attribute("Label"), (string)item.Attribute("PropValue")))
+            .Where(option => option.Label.Length > 0)
+            .GroupBy(option => option.Label, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .ToArray();
     }
 }
 
 internal sealed class NativePropertyCardField
 {
-    public NativePropertyCardField(string propertyName, string editorPropertyName, bool configurationSpecific)
+    public NativePropertyCardField(string propertyName, string editorPropertyName, string displayName,
+        bool configurationSpecific, bool readOnly, IReadOnlyList<NativePropertyCardOption> options)
     {
         PropertyName = propertyName?.Trim() ?? string.Empty;
         EditorPropertyName = editorPropertyName?.Trim() ?? string.Empty;
+        DisplayName = string.IsNullOrWhiteSpace(displayName) ? EditorPropertyName : displayName.Trim();
         ConfigurationSpecific = configurationSpecific;
+        ReadOnly = readOnly;
+        Options = options;
     }
 
     public string PropertyName { get; }
 
     public string EditorPropertyName { get; }
 
+    public string DisplayName { get; }
+
     public bool ConfigurationSpecific { get; }
+
+    public bool ReadOnly { get; }
+
+    public IReadOnlyList<NativePropertyCardOption> Options { get; }
+
+    public override string ToString() => DisplayName;
+
+    internal string DisplayValue(string value)
+    {
+        if (Options.Count == 0) return value ?? string.Empty;
+        var option = FindOption(value);
+        if (option == null && string.Equals(EditorPropertyName, "易损件", StringComparison.Ordinal))
+        {
+            // Earlier documents stored Y/N. Display the corresponding option without changing the persisted value.
+            var legacy = value?.Trim();
+            if (string.Equals(legacy, "N", StringComparison.OrdinalIgnoreCase)) option = FindOption("否");
+            else if (string.Equals(legacy, "Y", StringComparison.OrdinalIgnoreCase)) option = FindOption("是");
+        }
+        return option?.Label ?? string.Empty;
+    }
+
+    internal bool TryGetStorageValue(string value, out string storageValue)
+    {
+        storageValue = value ?? string.Empty;
+        if (Options.Count == 0 || string.IsNullOrWhiteSpace(storageValue)) return true;
+        var option = FindOption(storageValue);
+        if (option == null) return false;
+        storageValue = option.Value;
+        return true;
+    }
+
+    private NativePropertyCardOption FindOption(string value)
+    {
+        var candidate = value?.Trim() ?? string.Empty;
+        if (candidate.Length == 0) return null;
+        return Options.FirstOrDefault(option => string.Equals(option.Value, candidate, StringComparison.OrdinalIgnoreCase))
+            ?? Options.FirstOrDefault(option => string.Equals(option.Label, candidate, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
+internal sealed class NativePropertyCardOption
+{
+    internal NativePropertyCardOption(string label, string value)
+    {
+        Value = value?.Trim() ?? string.Empty;
+        Label = string.IsNullOrWhiteSpace(label) ? Value : label.Trim();
+    }
+
+    internal string Label { get; }
+
+    internal string Value { get; }
 }

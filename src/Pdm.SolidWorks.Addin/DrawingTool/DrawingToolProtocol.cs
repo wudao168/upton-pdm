@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -9,14 +10,29 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 internal static class DrawingToolProtocol
 {
     internal const string Permission = "design-tools.use";
+    internal const string MissingPropertyLabel = "图签属性待复核";
+
+    internal static string StopStatus(string? status,TimeSpan elapsed)
+    {
+        var step = string.IsNullOrWhiteSpace(status) ? "当前步骤" : status!.Split('·')[0].Trim();
+        return $"已请求停止，已等待 {(long)elapsed.TotalSeconds} 秒 · {step}";
+    }
 
     internal static bool IsPart(string path) => HasExtension(path, ".sldprt");
+    internal static bool IsSource(string path) => IsPart(path) || IsAssembly(path);
     internal static bool IsAssembly(string path) => HasExtension(path, ".sldasm");
     internal static bool IsDrawing(string path) => HasExtension(path, ".slddrw");
+    internal static bool MatchesType(string path, DrawingFileType type) => type switch
+    {
+        DrawingFileType.All => true,
+        DrawingFileType.Assembly or DrawingFileType.AssemblyDrawing => IsAssembly(path),
+        DrawingFileType.Part => IsPart(path),
+        _ => false
+    };
     internal static bool HasExtension(string? path, string extension) =>
         string.Equals(Path.GetExtension(path), extension, StringComparison.OrdinalIgnoreCase);
 
-    internal static string? CommitDrawing(string temporaryPath, string preferredPath, bool skipSameName)
+    internal static string? CommitDrawing(string temporaryPath, string preferredPath, bool skipSameName, Func<string,bool>? inUse=null)
     {
         preferredPath = Path.GetFullPath(preferredPath);
         var directory = Path.GetDirectoryName(preferredPath) ?? throw new ArgumentException("Expected a drawing file path.", nameof(preferredPath));
@@ -25,6 +41,11 @@ internal static class DrawingToolProtocol
         for (var number = 1; ; number++)
         {
             var destination = number == 1 ? preferredPath : Path.Combine(directory, name + " (" + number + ")" + extension);
+            if(inUse?.Invoke(destination)==true)
+            {
+                if(skipSameName) return null;
+                continue;
+            }
             try
             {
                 File.Move(temporaryPath, destination);
@@ -43,11 +64,10 @@ internal sealed class DrawingToolException : InvalidOperationException
     internal DrawingToolException(string message) : base(message) { }
 }
 
-internal enum DrawingSetupFile { Template, DraftingStandard }
+internal enum DrawingSetupFile { Template, BackupTemplate }
 
 internal sealed class DrawingToolRequest
 {
-    internal Func<DrawingSetupFile,string?>? SelectReplacement { get; set; }
     public string Operation { get; set; } = "";
     public DrawingToolOptions? Options { get; set; }
     public DrawingToolInput[] Files { get; set; } = Array.Empty<DrawingToolInput>();
@@ -57,6 +77,13 @@ internal sealed class DrawingToolOptions
 {
     public string Name { get; set; } = "默认方案";
     public string? Template { get; set; }
+    public string? BackupTemplate { get; set; }
+    internal Func<string,string,string>? TitleMapping { get; set; }
+    internal bool UsingBackup { get; private set; }
+    internal string? TemplateNotice => UsingBackup
+        ? "T09 主模板不可用，本批使用方案指定的备用企业模板 " + Template + "。请核对正式模板路径。"
+        : null;
+    internal bool? ExplicitProjection => Projection=="第一角" ? true : Projection=="第三角" ? false : null;
     public string Projection { get; set; } = "模板";
     public string Scale { get; set; } = "自动适配";
     public string? DraftingStandard { get; set; }
@@ -69,41 +96,55 @@ internal sealed class DrawingToolOptions
     internal bool AnnotationsEnabled => AutoDimension || ImportDimensions;
     internal bool ImportOnly => !AutoDimension && (ImportDimensions || RestoreImportOnly);
 
-    // 文件探测在工作线程执行，返回窗格上下文后才允许选择替代文件。一次预检供整批复用。
+    // T08、T09 只变更批次副本，不回写方案。历史图缺少参考模板时继续只读核对。
     internal async Task<DrawingToolOptions> PrepareFilesAsync(string? systemTemplate,
-        Func<DrawingSetupFile,string?>? choose, Action<string> diagnostic, CancellationToken stop)
+        bool generating, Action<string> diagnostic, CancellationToken stop)
     {
         var batch = (DrawingToolOptions)MemberwiseClone();
-        var requested = string.IsNullOrWhiteSpace(Template) ? systemTemplate : Template;
-        batch.Template = await Resolve(DrawingSetupFile.Template, requested, ".drwdot", "工程图模板");
-        if (!string.IsNullOrWhiteSpace(DraftingStandard))
-            batch.DraftingStandard = await Resolve(DrawingSetupFile.DraftingStandard, DraftingStandard, ".sldstd", "制图标准");
-
-        return batch;
-
-        async Task<string> Resolve(DrawingSetupFile kind, string? value, string extension, string label)
+        static string Clean(string? value) => (value ?? "").Trim().Trim('"').Trim();
+        batch.Template = Clean(string.IsNullOrWhiteSpace(Template) ? systemTemplate : Template);
+        batch.BackupTemplate = Clean(BackupTemplate);
+        await Task.Run(() =>
         {
-            for (var attempt = 0; ; attempt++)
-            {
-                stop.ThrowIfCancellationRequested();
-                var path = (value ?? "").Trim().Trim('"').Trim();
-                var problem = await Task.Run(() => ReadProblem(path, extension), stop);
-                stop.ThrowIfCancellationRequested();
-                if (problem == null) return path;
-                diagnostic(label + " · " + path + " · " + problem);
-                if (attempt != 0 || choose == null)
-                    throw new DrawingToolException(label + "不可用，请浏览选择 " + extension + " 文件。");
-                value = choose(kind);
-                if (string.IsNullOrWhiteSpace(value)) throw new OperationCanceledException(stop);
-            }
+            var problem = ReadProblem(batch.Template, ".drwdot");
+            if (problem == null) return;
+            diagnostic("主模板 · " + batch.Template + " · " + problem);
+            stop.ThrowIfCancellationRequested();
+            if (!batch.TryBackup(diagnostic)) batch.Template = null;
+        }, stop);
+        stop.ThrowIfCancellationRequested();
+        if (generating && batch.Template == null)
+            throw new DrawingToolException("工程图主模板不可用，且无有效的备用企业模板。请在「更多设置」中指定可读取的工程图模板。");
+        if (!string.IsNullOrWhiteSpace(DraftingStandard))
+            diagnostic("SW29 本次沿用工程图模板，未另行加载旧方案的制图标准。");
+        batch.DraftingStandard=null;
+        return batch;
+    }
+
+    internal bool TryBackup(Action<string> diagnostic)
+    {
+        var path = BackupTemplate;
+        if (UsingBackup || string.IsNullOrWhiteSpace(path) ||
+            string.Equals(Template, path, StringComparison.OrdinalIgnoreCase)) return false;
+        var problem = ReadProblem(path!, ".drwdot");
+        if (problem != null)
+        {
+            diagnostic("备用模板 · " + path + " · " + problem);
+            return false;
         }
+        diagnostic("T09 主模板不可用 · " + Template + " · 启用指定备用企业模板 " + path);
+        Template = path;
+        UsingBackup = true;
+        return true;
     }
 
     private static string? ReadProblem(string path, string extension)
     {
         try
         {
-            if (!Path.IsPathRooted(path) || !DrawingToolProtocol.HasExtension(path, extension)) return "路径或扩展名无效";
+            if (!(path.StartsWith(@"\\", StringComparison.Ordinal) ||
+                (path.Length >= 3 && path[1]==':' && (path[2]=='\\' || path[2]=='/'))) ||
+                !DrawingToolProtocol.HasExtension(path, extension)) return "路径或扩展名无效";
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             return stream.Length > 0 ? null : "文件为空";
         }
@@ -111,16 +152,36 @@ internal sealed class DrawingToolOptions
             NotSupportedException or System.Security.SecurityException) { return e.ToString(); }
     }
     public bool CheckAfter { get; set; } = true;
-    public bool SkipSameName { get; set; }
+    // RV01 只改变新方案和未设置字段的默认值，保留已保存的另存选择。
+    public bool SkipSameName { get; set; } = true;
 }
 
 internal sealed class DrawingToolInput
 {
     public string Path { get; set; } = "";
     public string? Configuration { get; set; }
+    // 冲突任务也写入续做记录，不得在恢复时用第一个配置或活动配置代替。
+    public string[]? ConfigurationChoices { get; set; }
+    internal bool NeedsChoice => ConfigurationChoices is { Length: > 0 } || string.IsNullOrWhiteSpace(Configuration);
+    internal string SelectionHint => ConfigurationChoices is { Length: > 0 } choices
+        ? "请在「选择图档」中仅勾选一个配置的实例。当前配置为 " + string.Join("、",choices.Select(c=>string.IsNullOrWhiteSpace(c)?"（未读取）":c)) + "。"
+        : "未读取到引用配置，请重新读取设计树并选择配置。";
+
+    internal static DrawingToolInput FromSelection(IGrouping<string,DrawingToolModel> group)
+    {
+        var names=group.Select(m=>m.Configuration??"").Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n=>n,StringComparer.OrdinalIgnoreCase).ToArray();
+        return names.Length==1 && !string.IsNullOrWhiteSpace(names[0])
+            ? new DrawingToolInput { Path=group.Key, Configuration=names[0] }
+            : new DrawingToolInput { Path=group.Key, ConfigurationChoices=names };
+    }
+
+    internal DrawingToolEvent PendingChoice() => new DrawingToolEvent
+        { Kind="item", Path=Path, Status="configuration", Message=SelectionHint };
 }
 
-internal enum DrawingPartClassification { NonStandard = 1, Standard, Unclassified, Other }
+internal enum DrawingFileType { All, Assembly, Part, AssemblyDrawing }
+internal enum DrawingPartClassification { NonStandard = 1, Standard, Unclassified, Other, Purchased, Modified, Unreadable }
 
 internal sealed class DrawingToolModel
 {
@@ -134,14 +195,29 @@ internal sealed class DrawingToolModel
 internal sealed class DrawingToolEvent
 {
     // 自检意见在详情中展示，不改变成功写出或成功完成检查的执行结果。
-    internal bool Succeeded => Kind == "item" && (Status == "success" || Status == "warning");
-    internal string ResultCaption => Succeeded ? "成功" : Status == "skipped" ? "已跳过" : "失败";
+    // Q34 只向本机续做记录传递已经核实的标量，不把权限或原生对象写入日志。
+    internal string? SkipReason = null, SourceVersion = null, OutputVersion = null, VerifiedSource = null, VerifiedConfiguration = null;
+    internal System.Collections.Generic.Dictionary<string,string>? Components = null;
+    internal bool NeedsReview => Kind == "item" && (Status == "review" || Status == "warning");
+    internal bool Incomplete => Kind == "item" && Status == "incomplete";
+    internal bool GeneratedWithFindings => Kind == "item" && Status == "warning";
+    internal bool Succeeded => Kind == "item" && (Status == "success" || NeedsReview);
+    internal string ResultCaption => Status=="configuration" ? "待选配置" : Incomplete ? "尺寸不完整" : NeedsReview && !GeneratedWithFindings ? "待复核" : Succeeded ? "成功" : Status == "skipped" ? "已跳过" : "失败";
+    internal bool CanOpenGenerated => (Succeeded || Incomplete) && DrawingToolProtocol.IsSource(Path ?? "") &&
+        DrawingToolProtocol.IsDrawing(Output ?? "") && System.IO.Path.IsPathRooted(Output);
+
+    internal static DrawingToolEvent CheckedDrawing(string source, string[] findings) => new DrawingToolEvent
+    {
+        Kind = "item", Status = findings.Length == 0 ? "success" : "review", Output = source, Findings = findings,
+        Message = findings.Length == 0 ? "图纸检查完成，未发现问题。" : $"图纸检查完成，共 {findings.Length} 项待复核。原图未修改。"
+    };
 
     public string Kind { get; set; } = "";
     public string? Path { get; set; }
     public string? Status { get; set; }
     public string? Message { get; set; }
     public string? Output { get; set; }
+    public string[] Coverage { get; set; } = Array.Empty<string>();
     public string[] Findings { get; set; } = Array.Empty<string>();
     public DrawingToolModel? Model { get; set; }
     public string? DefaultTemplate { get; set; }

@@ -67,9 +67,11 @@ public sealed class WorkshopStoreMySqlTests(ITestOutputHelper output)
                 Grants = t.Grants.Where(g => !WorkshopPermissions.Codes.Contains(g.Permission)).ToArray()
             }).ToArray()
         };
+        // 全新库迁移可能已写入初始组织权限。在独立测试库中填入升级前的配置。
         await db.ExecuteAsync("""
             INSERT INTO pdm_system_setting(setting_key,setting_value,updated_at)
             VALUES('authorization_center_v1',@json,UTC_TIMESTAMP(6))
+            ON DUPLICATE KEY UPDATE setting_value=@json,updated_at=UTC_TIMESTAMP(6)
             """, new { json = JsonSerializer.Serialize(original, JsonSerializerOptions.Web) });
         var repository = new MySqlPdmRepository(options, TimeProvider.System);
         var upgraded = await repository.GetAuthorizationSettingsAsync(default);
@@ -105,6 +107,13 @@ public sealed class WorkshopStoreMySqlTests(ITestOutputHelper output)
                 new(version, project.Id, selected, "#64B7A7", first.Today, first.Today.AddDays(2), "预装配");
 
             long version = 0;
+            WorkshopAnnotation[] notes = [new("A", 3, 5.5m, "机加办公室"), new("B", 6.5m, 10, "工具间")];
+            foreach (var labels in new[] { Array.Empty<WorkshopAnnotation>(), notes })
+            {
+                var annotated = first.Plan with { Annotations = labels };
+                version = (await service.SavePlanAsync(new(version, annotated), default)).Version;
+                Assert.Equal(labels, (await service.ReadAsync(null, default)).Plan.Annotations);
+            }
             var samples = new List<(double Individual, double Batch, double Read, double Release)>();
             var board = first;
             var input = Request(version, cells);
@@ -148,6 +157,7 @@ public sealed class WorkshopStoreMySqlTests(ITestOutputHelper output)
             var restored = (await store.LatestAsync(company, null, default))!;
             Assert.Equal(next.Version, restored.Change.Version);
             Assert.Equal("撤销分配场地", restored.Change.Action);
+            Assert.Equal(notes, restored.Plan.Annotations);
             var contenders = Enumerable.Range(0, 4).Select(_ => restored with
             {
                 ActorId = Guid.NewGuid(), BusinessDate = first.Today.AddDays(1),

@@ -5,6 +5,7 @@ import { readProjectNameplate, saveProjectNameplate, confirmProjectNameplate, Pd
 import { ElMessage } from '../statusMessage'
 import type { ProjectSummary } from '../types'
 import { nameplateStatus, type ProjectNameplateView } from '../projectNameplate'
+import NameplatePowerInput from './NameplatePowerInput.vue'
 import NameplatePreview from './NameplatePreview.vue'
 import { useUserDisplayName } from '../userDisplay'
 
@@ -26,10 +27,13 @@ const status = computed(() => view.value ? nameplateStatus(view.value.nameplate)
 const executionComplete = computed(() => !!status.value?.executionComplete)
 const ratedPower = computed(() => draft.voltage && draft.current ? `${Number((Number(draft.voltage) * Number(draft.current) / 1000).toFixed(3))} kW` : '—')
 const dimensionFields = [{ key: 'length', label: '长度' }, { key: 'width', label: '宽度' }, { key: 'height', label: '高度' }] as const
-const parameterFields = [
-  { key: 'voltage', label: '电压', unit: 'V', source: 'hardware' },
-  { key: 'frequency', label: '频率', unit: 'Hz', source: 'hardware' },
+const powerFields = [
+  { key: 'voltage', label: '电压', unit: 'V', source: 'hardware', options: [24, 100, 110, 120, 200, 208, 220, 230, 240, 380, 400, 415, 440, 460, 480] },
+  { key: 'frequency', label: '频率', unit: 'Hz', source: 'hardware', options: [50, 60] },
   { key: 'current', label: '电流', unit: 'A', source: 'hardware' },
+] as const
+const parameterFields = [
+  ...powerFields,
   ...dimensionFields.map(field => ({ ...field, unit: 'mm', source: 'execution' })),
   { key: 'weight', label: '重量', unit: 'kg', source: 'execution' },
   { key: 'airPressure', label: '气源压力', unit: 'MPa', source: 'execution' },
@@ -111,7 +115,14 @@ async function confirm() {
         <p v-if="view.nameplate.releasePackageId">发布包：{{ view.nameplate.releasePackageNumber }} · 硬件确认：<PersonName :name="displayName(view.nameplate.confirmedBy || '')" /></p>
       </div>
       <NameplatePreview class="nameplate-dialog-preview" :name="view.name" :model="view.model" :serial-numbers="view.serialNumbers" :power-supply="view.nameplate.powerSupply" :rated-power="ratedPower" :dimensions="view.nameplate.dimensions" :air-pressure="view.nameplate.airPressure" :weight="view.nameplate.weight" :factory-date="view.nameplate.factoryDate">
-        <template v-if="editing" #powerSupply><div class="nameplate-numbers nameplate-power-inputs"><label><input :value="draft.voltage" @input="draft.voltage = ($event.target as HTMLInputElement).value" type="number" min="0" step="any" aria-label="电压" :disabled="hardwareDisabled"><span>V</span></label><label><input :value="draft.frequency" @input="draft.frequency = ($event.target as HTMLInputElement).value" type="number" min="0" step="any" aria-label="频率" :disabled="hardwareDisabled"><span>Hz</span></label><label><input :value="draft.current" @input="draft.current = ($event.target as HTMLInputElement).value" type="number" min="0" step="any" aria-label="电流" :disabled="hardwareDisabled"><span>A</span></label></div></template>
+        <template v-if="editing" #powerSupply>
+          <div class="nameplate-numbers nameplate-power-inputs">
+            <div v-for="field in powerFields" :key="field.key" class="power-field">
+              <NameplatePowerInput v-model="draft[field.key]" :field="field" :disabled="hardwareDisabled" />
+              <span>{{ field.unit }}</span>
+            </div>
+          </div>
+        </template>
         <template v-if="editing" #airPressure><div class="nameplate-numbers"><label><el-input v-model="draft.airPressure" aria-label="气压" maxlength="96" :disabled="executionDisabled" /><span>MPa</span></label></div></template>
         <template v-if="editing" #dimensions><div class="nameplate-numbers nameplate-dimensions"><template v-for="field in dimensionFields" :key="field.key"><label><input :value="draft[field.key]" @input="draft[field.key] = ($event.target as HTMLInputElement).value" type="number" min="0" step="any" :aria-label="field.label" :disabled="executionDisabled"><span>{{ field.label }} mm</span></label></template></div></template>
         <template v-if="editing" #weight><div class="nameplate-numbers"><label><input :value="draft.weight" @input="draft.weight = ($event.target as HTMLInputElement).value" type="number" min="0" step="any" aria-label="重量" :disabled="executionDisabled"><span>kg</span></label></div></template>
@@ -127,7 +138,8 @@ async function confirm() {
             <th scope="row">{{ field.label }}</th>
             <td>
               <input v-if="editing && field.key === 'airPressure'" v-model="draft.airPressure" type="text" maxlength="96" aria-label="列表气源压力" :disabled="executionDisabled">
-              <input v-else-if="editing" :value="draft[field.key]" @input="draft[field.key] = ($event.target as HTMLInputElement).value" type="number" min="0" step="any" :aria-label="'列表' + field.label" :disabled="field.source === 'hardware' ? hardwareDisabled : executionDisabled">
+              <NameplatePowerInput v-else-if="editing && field.source === 'hardware'" v-model="draft[field.key]" :field="field" :disabled="hardwareDisabled" list />
+              <input v-else-if="editing" :value="draft[field.key]" @input="draft[field.key] = ($event.target as HTMLInputElement).value" type="number" min="0" step="any" :aria-label="'列表' + field.label" :disabled="executionDisabled">
               <span v-else>{{ field.key === 'airPressure' ? view.nameplate.airPressure.replace(/\s*MPa$/i, '') || '—' : draft[field.key] || '—' }}</span>
             </td>
             <td>{{ field.unit }}</td>
@@ -154,17 +166,17 @@ async function confirm() {
 .nameplate-numbers input::-webkit-inner-spin-button,.nameplate-numbers input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .nameplate-numbers input:disabled{background:var(--el-disabled-bg-color);color:var(--el-disabled-text-color)}
 .nameplate-numbers input:focus{outline:1px solid var(--pdm-blue)}
-.nameplate-power-inputs input,.nameplate-dimensions input{text-align:center}
+.nameplate-dimensions input{text-align:center}
 .nameplate-power-inputs,.nameplate-dimensions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
-.nameplate-power-inputs input,.nameplate-dimensions input{padding:2px}
-.nameplate-power-inputs label,.nameplate-dimensions label{flex-direction:column;align-items:stretch;gap:1px;text-align:center;font-size:10px}
+.nameplate-dimensions input{padding:2px}
+.nameplate-power-inputs .power-field,.nameplate-dimensions label{display:flex;min-width:0;flex-direction:column;align-items:stretch;gap:1px;text-align:center;font-size:10px}
 @container (max-width:540px){
   .nameplate-power-inputs,.nameplate-dimensions{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @container (max-width:440px){
   .nameplate-power-inputs,.nameplate-dimensions{grid-template-columns:1fr}
-  .nameplate-power-inputs label,.nameplate-dimensions label{flex-direction:row;align-items:center;text-align:left;gap:4px}
-  .nameplate-power-inputs label>span,.nameplate-dimensions label>span{min-width:20px}
+  .nameplate-power-inputs .power-field,.nameplate-dimensions label{flex-direction:row;align-items:center;text-align:left;gap:4px}
+  .nameplate-power-inputs .power-field>span,.nameplate-dimensions label>span{min-width:20px}
 }
 .nameplate-dialog-preview :deep(.nameplate-preview){height:400px;box-sizing:border-box;display:flex;flex-direction:column;overflow:auto}
 .nameplate-dialog-preview :deep(.nameplate-brand){min-height:56px;flex-shrink:0}
@@ -175,4 +187,10 @@ async function confirm() {
 .nameplate-parameter-list :is(th,td):last-child{width:16%}
 .nameplate-parameter-list input{width:100%;max-width:220px;height:24px;box-sizing:border-box;text-align:center;border-radius:999px;border:1px solid var(--pdm-container-border,var(--pdm-border));background:var(--pdm-surface);color:var(--pdm-text)}
 .nameplate-parameter-list :deep(.el-date-editor){width:100%;max-width:220px}
+.nameplate-parameter-list :deep(.el-date-editor .el-input__inner),
+.nameplate-dialog-preview :deep(.el-date-editor .el-input__inner){text-align:center!important}
+.nameplate-parameter-list :deep(.el-date-editor .el-input__prefix),
+.nameplate-dialog-preview :deep(.el-date-editor .el-input__prefix){position:absolute;left:6px;pointer-events:none}
+.nameplate-parameter-list :deep(.el-date-editor .el-input__wrapper),
+.nameplate-dialog-preview :deep(.el-date-editor .el-input__wrapper){position:relative;padding-inline:4px}
 </style>

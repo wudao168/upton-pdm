@@ -138,7 +138,6 @@ async function saveCorrection() {
     correctionOpen.value = false; emit('changed'); ElMessage.success('工时已更正，修改前后记录已保留，并已通知本人核对。')
   })
 }
-function selectDate(day: WorkHoursDayCheck) { selectedDate.value = day.date }
 function exportChecks() {
   try {
     downloadProcurementWorkbook('人员工时完整性.xlsx',['人员','部门','应填天数','完整天数','未填天数','不足天数','缺少小时','已豁免天数','待提醒天数','暂停提醒天数'],

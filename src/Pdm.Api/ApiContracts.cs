@@ -205,12 +205,7 @@ public sealed record DecideDrawingReviewSupervisorRequest(
     [property: JsonConverter(typeof(JsonStringEnumConverter))] DrawingReviewDecision Decision,
     string? Comment);
 
-public sealed record UpdateRolePermissionsRequest(IReadOnlyList<string> Permissions, int SchemaVersion = 1);
-
-public sealed record UpdateProjectPermissionSettingsRequest(IReadOnlyDictionary<string, IReadOnlyList<string>> Rules, IReadOnlyList<ProjectPositionDefinition>? CustomPositions = null, int SchemaVersion = 1);
 public sealed record SetProjectPositionMembersRequest(IReadOnlyDictionary<string, IReadOnlyList<string>> Members);
-
-public sealed record CreateRoleRequest(string Name, string Description, string SourceRoleCode);
 
 public sealed record SaveProjectOrganizationRequest(string Name, string ProjectCompanyCode, string ModelCompanyCode, bool IsActive = true);
 
@@ -456,6 +451,9 @@ public sealed record MyApprovalTaskResponse(
     DateTimeOffset CreatedAt,
     bool CanDecide)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? Submitter { get; init; }
+    public string? InitiatorName { get; init; }
     public string? AssignedKind { get; init; }
     public bool ElectricalApproval { get; init; }
     public string? StepName { get; init; }

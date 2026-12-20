@@ -6,7 +6,6 @@ export interface WorkflowNotificationRecipient { departmentSource: 'Fixed' | 'Su
 export interface WorkflowNotificationRule { flowCode: string; enabled: boolean; recipients: WorkflowNotificationRecipient[] }
 export interface WorkflowNotificationCatalog { companyId: string; rowVersion: number; positions: DepartmentPosition[]; assignments: DepartmentPositionAssignment[]; flows: WorkflowNotificationRule[] }
 export interface WorkflowNoticeRecord { id: string; state: string; message: string; createdAt: string; submitter: string; submitterDepartmentId: string | null; messages: Array<{ username: string; title: string; content: string }> }
-export const submitterDepartmentOption = '__submitter_department__'
 export function noticeToCopy(row:WorkflowNotificationRecipient):ApprovalCopyRecipient {
   return { source:row.departmentSource==='Fixed'?'Department':row.departmentSource==='CompanyRole'?'Role':row.departmentSource,
     target:row.departmentSource==='CompanyRole'?row.roleCode??'':row.departmentSource==='Fixed'||row.departmentSource==='FixedManager'?row.departmentId??'':row.target??'',

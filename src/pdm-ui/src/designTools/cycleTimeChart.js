@@ -1,8 +1,9 @@
 /* Cycle-time timeline and paginated A4 report, without network dependencies. */
 import { savedSyncGroups } from './cycleTimeEngine.js';
+import { cycleTimeReportName } from './calculatorPdfTitle';
 import printLogo from '../assets/upton-nav-lockup.svg?inline';
 
-export const cycleTimeReportTitle = '节拍分析报告';
+export const cycleTimeReportTitle = `${cycleTimeReportName}报告`;
 
 const ns = 'http://www.w3.org/2000/svg';
 const colors = ['#10b981', '#2672d8', '#995128', '#715487', '#436f3a', '#94681c', '#4d6083', '#954b59'];
@@ -584,7 +585,7 @@ function reportHeader(fields, date) {
   const logo = el('img');
   logo.src = printLogo;
   logo.alt = 'PLM · UPTON';
-  const title = el('h1', '', '生产节拍分析报告 / Cycle Time Report');
+  const title = el('h1', '', `${cycleTimeReportTitle} / Cycle Time Report`);
   heading.append(logo, title);
   if (date) {
     const time = el('time', '', '生成日期 / Date ' + date);

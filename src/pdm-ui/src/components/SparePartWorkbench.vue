@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
-import { readSparePartFile, requestJson } from '../api'
+import type { BomItem, BomKind } from '../types'
+import { getBomInstances, readSparePartFile, requestJson } from '../api'
 import { vQuantity } from '../quantityInput'
 import SearchField from './SearchField.vue'
 
@@ -48,6 +49,43 @@ const focused = ref<Row>()
 const manualPrice = ref<number | string>('')
 const detail = ref({ materialCode: '', category: 'Spare', quantity: 1, quantityPerSet: '' as number | string, note: '' })
 const manual = ref(newManual())
+const fromBom = ref(false)
+const bomKind = ref<BomKind>('Standard')
+const bomQuery = ref('')
+const bomRows = ref<BomItem[]>([])
+const bomIds = ref<string[]>([])
+const readingBom = ref(false)
+const bomError = ref('')
+const matchingBom = computed(() => {
+  const q = bomQuery.value.trim().toLowerCase()
+  return bomRows.value.filter(row => !q || [row.drawingNumber, row.name, row.specification, row.brand].join(' ').toLowerCase().includes(q))
+})
+watch([fromBom, panel, () => manual.value.projectId, bomKind, () => props.token], async (_, __, invalidate) => {
+  let current = true
+  invalidate(() => { current = false })
+  bomIds.value = []
+  bomRows.value = []
+  bomQuery.value = bomError.value = ''
+  readingBom.value = false
+  if (!fromBom.value || panel.value !== 'manual' || !manual.value.projectId) return
+  readingBom.value = true
+  try {
+    const rows = await getBomInstances(manual.value.projectId, bomKind.value, props.token)
+    if (current) bomRows.value = rows.filter(row => row.id && row.quantity > 0 && !row.pendingRemoval && !row.pendingClassification && !row.manuallyExcluded)
+  } catch (ex) {
+    if (current) bomError.value = failure(ex)
+  } finally { if (current) readingBom.value = false }
+})
+function addBom() {
+  const projectId = manual.value.projectId
+  if (!projectId || readingBom.value || !bomIds.value.length || bomIds.value.length > 500) return
+  void run(async () => {
+    const result = await write<{ added: number }>('from-bom', 'POST', { projectId, kind: bomKind.value, itemIds: [...bomIds.value] })
+    closePanel()
+    message.value = result.added ? '已加入 ' + result.added + ' 项备件。' : '所选物料已加入备品备件。'
+    await load()
+  })
+}
 const preview = ref<{ url: string; name: string; image: boolean }>()
 let sequence = 0
 let previewSequence = 0
@@ -155,6 +193,8 @@ function openDetail(row: Row) {
   panel.value = 'detail'
 }
 function openManual() {
+  fromBom.value = false
+  bomKind.value = 'Standard'
   error.value = ''
   manual.value = newManual(activeCategories.value.find(item => item.id === 'Spare')?.id ?? activeCategories.value[0]?.id ?? '')
   panel.value = 'manual'
@@ -423,9 +463,15 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
         <div class="spare-parts__actions"><button type="button" class="pdm-secondary-action" :disabled="busy || categorySettings.categories.length >= 100" @click="addCategory">新增分类</button>
           <button type="submit" class="pdm-primary-action" :disabled="busy">保存</button></div>
       </form>
-      <form v-else-if="panel === 'manual'" class="spare-parts__form" @submit.prevent="addManual">
+      <form v-else-if="panel === 'manual'" class="spare-parts__form" @submit.prevent="fromBom ? addBom() : addManual()">
+        <div class="pdm-tabs" role="group" aria-label="新增方式">
+          <button type="button" :disabled="busy" :aria-pressed="!fromBom" @click="fromBom = false">手工录入</button>
+          <button type="button" :disabled="busy" :aria-pressed="fromBom" @click="fromBom = true">从当前 BOM 选择</button>
+        </div>
         <div class="spare-parts__fields">
-          <label>关联项目<select v-model="manual.projectId" required><option value="">请选择项目</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.code }} · {{ project.name }}</option></select></label>
+          <label>关联项目<select v-model="manual.projectId" :disabled="busy" required><option value="">请选择项目</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.code }} · {{ project.name }}</option></select></label>
+          <label v-if="fromBom">BOM 类型<select v-model="bomKind" :disabled="busy"><option v-for="(text, key) in sourceLabels" :key="key" :value="key">{{ text }}</option></select></label>
+          <template v-else>
           <label>物料名称<input v-model.trim="manual.name" maxlength="200" required></label>
           <label>物料号<input v-model.trim="manual.materialCode" maxlength="160"></label>
           <label>规格<input v-model.trim="manual.specification" maxlength="200"></label>
@@ -436,9 +482,28 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
           <label>最小起订量<input v-model.number="manual.quantity" v-quantity type="number" min="0" step="any" required></label>
           <label>材质<input v-model.trim="manual.material" maxlength="100"></label>
           <label>表面处理<input v-model.trim="manual.surfaceTreatment" maxlength="100"></label>
+          </template>
         </div>
+        <template v-if="fromBom">
+          <small>可选择已保存的未发布零件，分类按 BOM 标记自动带入。</small>
+          <input v-model="bomQuery" type="search" aria-label="搜索当前BOM" placeholder="图号、名称、规格或品牌">
+          <p v-if="!manual.projectId">请先选择关联项目。</p>
+          <p v-else-if="readingBom" role="status">正在读取当前 BOM…</p>
+          <p v-else-if="bomError" role="alert">{{ bomError }}</p>
+          <p v-else-if="!matchingBom.length">暂无符合条件的零件。</p>
+          <div v-else class="spare-bom-list">
+            <label v-for="row in matchingBom" :key="row.id">
+              <input v-model="bomIds" type="checkbox" :value="row.id" :disabled="busy || (bomIds.length >= 500 && !bomIds.includes(row.id!))">
+              <span>{{ row.sequence }} · {{ row.drawingNumber }} {{ row.name }} {{ row.specification }} {{ row.sourceConfiguration }}</span>
+              <span>{{ row.quantity }} {{ row.unit }}</span>
+            </label>
+          </div>
+          <button type="submit" data-pdm-primary :disabled="busy || !bomIds.length">加入备件（{{ bomIds.length }}）</button>
+        </template>
+        <template v-else>
         <label>备注<textarea v-model="manual.note" maxlength="500" rows="2"></textarea></label>
         <button type="submit" class="pdm-primary-action" :disabled="busy">保存</button>
+        </template>
       </form>
       <div v-else-if="panel === 'detail' && focused" class="spare-parts__form">
         <div><h3>{{ focused.part.name }}</h3><p>{{ focused.part.materialCode || '待补料号' }} · {{ focused.project.code }} · {{ focused.project.name }}</p></div>
@@ -523,6 +588,9 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
 .spare-parts__warning { color: var(--el-color-warning); }
 .spare-parts__error { color: var(--el-color-danger); }
 .spare-parts__message { color: var(--el-color-success); }
+.spare-bom-list { max-height: 42vh; overflow: auto; }
+.spare-parts__form .spare-bom-list label { grid-template-columns: auto minmax(0,1fr) auto; align-items: center; padding: 6px; overflow-wrap: anywhere; cursor: pointer; }
+.spare-parts__form .spare-bom-list input[type=checkbox] { width: 16px; height: 16px; }
 .spare-parts__form { display: grid; gap: 12px; }
 .spare-parts__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 10px; }
 .spare-parts__form label { display: grid; gap: 5px; }

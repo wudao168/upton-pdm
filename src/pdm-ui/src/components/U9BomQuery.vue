@@ -168,7 +168,7 @@ async function executeWrite() {
               <h3>子项明细（{{ row.components.length }}）</h3>
               <el-table :data="row.components" size="small" empty-text="该BOM没有返回子项">
                 <el-table-column prop="sequence" label="项次" width="70" />
-                <el-table-column prop="itemCode" label="子件料号" min-width="130"><template #default="{ row }"><span v-stocked-material="row.itemCode">{{ row.itemCode }}</span></template></el-table-column>
+                <el-table-column prop="itemCode" label="子件料号" min-width="130"><template #default="{ row }"><span v-stocked-material.highlight="row.itemCode">{{ row.itemCode }}</span></template></el-table-column>
                 <el-table-column prop="itemName" label="名称" min-width="130" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.itemCode">{{ row.itemName }}</span></template></el-table-column>
                 <el-table-column prop="itemVersionCode" label="版本" width="80" />
                 <el-table-column prop="usageQty" label="用量" width="90" />
@@ -179,7 +179,7 @@ async function executeWrite() {
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="itemCode" label="母件料号" min-width="135"><template #default="{ row }"><span v-stocked-material="row.itemCode">{{ row.itemCode }}</span></template></el-table-column>
+        <el-table-column prop="itemCode" label="母件料号" min-width="135"><template #default="{ row }"><span v-stocked-material.highlight="row.itemCode">{{ row.itemCode }}</span></template></el-table-column>
         <el-table-column prop="itemName" label="母件名称" min-width="150" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.itemCode">{{ row.itemName }}</span></template></el-table-column>
         <el-table-column prop="bomVersionCode" label="BOM版本" width="100" />
         <el-table-column prop="organizationCode" label="组织" width="80" />

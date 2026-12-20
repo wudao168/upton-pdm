@@ -1,9 +1,28 @@
 <script setup lang="ts">
-import { ElTree } from 'element-plus'
+import { nextTick, ref, watch } from 'vue'
+import { ElTree, type TreeInstance } from 'element-plus'
 import { Tag } from '../solidMenuIcons'
 type CategoryNode = { id: string; label: string; parentId?: string | null; iconKey?: string | null; isActive?: boolean; children: CategoryNode[] }
-withDefaults(defineProps<{ nodes: CategoryNode[]; modelValue: string; ariaLabel?: string; allLabel?: string; collapsed?: boolean; collapsible?: boolean; defaultExpandAll?: boolean }>(), { ariaLabel: '分类筛选', allLabel: '全部分类' })
+const props = withDefaults(defineProps<{ nodes: CategoryNode[]; modelValue: string; ariaLabel?: string; allLabel?: string; collapsed?: boolean; collapsible?: boolean; defaultExpandAll?: boolean }>(), { ariaLabel: '分类筛选', allLabel: '全部分类' })
 const emit = defineEmits<{ 'update:modelValue': [id: string]; toggle: [] }>()
+
+const tree = ref<TreeInstance>()
+// 分类列表刷新时 ElTree 会重新生成节点，并自动展开选中项的父级。
+// 只恢复用户手动切换过的分支，新增分类仍沿用默认展开规则。
+const branchState = new Map<string, boolean>()
+watch(() => props.nodes, async () => {
+  // 等待树完成数据替换和当前项定位，再恢复手动状态。
+  await nextTick()
+  if (!tree.value) return
+  for (const [id, expanded] of branchState) {
+    const node = tree.value.getNode(id)
+    if (!node || node.isLeaf) branchState.delete(id)
+    else if (node.expanded !== expanded) {
+      if (expanded) node.expand()
+      else node.collapse()
+    }
+  }
+})
 </script>
 
 <template>
@@ -12,7 +31,9 @@ const emit = defineEmits<{ 'update:modelValue': [id: string]; toggle: [] }>()
       <button v-if="!collapsed" type="button" class="standard-library__all" :class="{ 'is-active': !modelValue }" @click="emit('update:modelValue', '')">{{ allLabel }}</button>
       <button v-if="collapsible" type="button" class="pdm-category-sidebar__toggle" :aria-label="`${collapsed ? '展开' : '收起'}${ariaLabel}`" :aria-expanded="!collapsed" @click="emit('toggle')">{{ collapsed ? '›' : '‹' }}</button>
     </div>
-    <el-tree v-if="!collapsed" :data="nodes" node-key="id" :props="{ label: 'label', children: 'children' }" :current-node-key="modelValue || undefined" :default-expand-all="defaultExpandAll" highlight-current @node-click="emit('update:modelValue', $event.id)">
+    <el-tree v-if="!collapsed" ref="tree" :data="nodes"
+      @node-expand="branchState.set($event.id, true)" @node-collapse="branchState.set($event.id, false)"
+      node-key="id" :props="{ label: 'label', children: 'children' }" :current-node-key="modelValue || undefined" :default-expand-all="defaultExpandAll" highlight-current @node-click="emit('update:modelValue', $event.id)">
       <template #default="{ data, node }"><span class="standard-library__category-label" :class="{ 'is-inactive': data.isActive === false, 'is-selected': data.id === modelValue }"><slot name="icon" :node="data" :level="node.level" :selected="data.id === modelValue"><Tag v-if="node.level === 1" :filled="data.id === modelValue" :size="15" aria-hidden="true" /></slot><span>{{ data.label }}</span><small v-if="data.isActive === false">停用</small></span></template>
     </el-tree>
     <div v-if="!collapsed && $slots.actions" class="standard-library__category-actions"><slot name="actions" /></div>

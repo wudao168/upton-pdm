@@ -47,8 +47,10 @@ function reveal() {
   const selected = panel?.querySelector<HTMLElement>('.ws-open')
   if (!panel || !selected || panel.scrollHeight <= panel.clientHeight) return
   const bounds = panel.getBoundingClientRect(), card = selected.getBoundingClientRect()
-  if (card.top < bounds.top || card.height >= bounds.height) panel.scrollTop += card.top - bounds.top
-  else if (card.bottom > bounds.bottom) panel.scrollTop += card.bottom - bounds.bottom
+  // Rectangles include the TV display scale, scrollTop uses local CSS pixels.
+  const scale = bounds.height / panel.clientHeight || 1
+  if (card.top < bounds.top || card.height >= bounds.height) panel.scrollTop += (card.top - bounds.top) / scale
+  else if (card.bottom > bounds.bottom) panel.scrollTop += (card.bottom - bounds.bottom) / scale
 }
 watch([() => props.focus, () => props.search, current], reveal, { flush: 'post' })
 watch(() => props.focus, () => { if (detail.value) detail.value.scrollTop = 0 }, { flush: 'post' })

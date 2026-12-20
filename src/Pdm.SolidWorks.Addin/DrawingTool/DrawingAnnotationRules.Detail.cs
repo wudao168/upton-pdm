@@ -10,14 +10,22 @@ internal static partial class DrawingAnnotationRules
 {
     // HS07 图面单位为米。按约一行文字判断拥挤，只选能看清孔口的最小放大档。
     internal const double DetailCrowdingGap = 0.0035;
+    // F49 在正式标准比例中按实际倍率取最小可读档，不依赖数组存放顺序。
+    internal static (double Numerator,double Denominator) ReadableDetailScale(double parent,double size,double required)
+    {
+        if(!Positive(parent) || !Positive(size) || !Positive(required)) return default;
+        return PreferredScales.Where(s=>s.Denominator>0 && s.Numerator/s.Denominator>parent &&
+                size*s.Numerator/s.Denominator>=required)
+            .OrderBy(s=>s.Numerator/s.Denominator).FirstOrDefault();
+    }
+
     internal static (double Numerator,double Denominator) DetailScale(double parent, double diameter,
         double pitch, int count, bool commonScope)
     {
         if (!commonScope || count < 2 || !(parent > 0 && diameter > 0 && pitch > diameter) ||
-            diameter*parent >= DetailCrowdingGap || (pitch-diameter)*parent >= DetailCrowdingGap)
+            diameter*parent >= DetailCrowdingGap && (pitch-diameter)*parent >= DetailCrowdingGap)
             return default;
-        return PreferredScales.Reverse().FirstOrDefault(s => s.Numerator/s.Denominator > parent &&
-            diameter*s.Numerator/s.Denominator >= 2*DetailCrowdingGap);
+        return ReadableDetailScale(parent,diameter,2*DetailCrowdingGap);
     }
 
     internal static bool DetailQuantity(string text,int count,double diameter)

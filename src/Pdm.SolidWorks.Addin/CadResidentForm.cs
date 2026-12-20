@@ -12,6 +12,7 @@ internal abstract class CadResidentForm : Form
     private readonly Action ownerClosed;
     protected readonly Timer residencyTimer = new Timer { Interval = 100 };
     private bool hiddenWithOwner;
+    private IntPtr relatedCadOwner;
     private readonly CadStatusWindow cadStatusWindow = new CadStatusWindow();
 
     protected CadResidentForm(IntPtr cadOwner, IntPtr presentationOwner, Action ownerClosed)
@@ -23,6 +24,8 @@ internal abstract class CadResidentForm : Form
     }
 
     protected abstract bool ProtectVisibility { get; }
+
+    internal void TrackRelatedCadOwner(IntPtr owner) => relatedCadOwner = owner;
 
     private bool OwnerAllowsDisplay => cadOwner != IntPtr.Zero && IsWindow(cadOwner)
         && !IsIconic(cadOwner);
@@ -109,7 +112,7 @@ internal abstract class CadResidentForm : Form
         if (foreground == IntPtr.Zero || foreground == Handle) return false;
         if (IsNativeQuestion(foreground)) return false; // Keep native questions usable.
         for (var window = GetAncestor(foreground, 2); window != IntPtr.Zero; window = GetWindow(window, 4))
-            if (window == cadOwner) return true;
+            if (window == cadOwner || window == relatedCadOwner) return true;
         return false;
     }
 

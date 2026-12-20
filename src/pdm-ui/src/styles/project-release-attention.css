@@ -1,4 +1,5 @@
 /* 项目中心异常提示：列表右侧常亮橙条，对应页签使用同色橙点。 */
+:root { --pdm-project-attention-orange: #f5a524; }
 :root body .pdm-project-family__list > button[data-release-attention="error"] {
   position: relative;
   padding-right: 15px !important;
@@ -11,7 +12,7 @@
   border: 0;
   border-radius: 0;
   mask: none;
-  background: #f5a524;
+  background: var(--pdm-project-attention-orange);
   pointer-events: none;
   animation: none;
   opacity: 1;
@@ -25,7 +26,7 @@
   border: 0;
   border-radius: 50%;
   mask: none;
-  background: #f5a524;
+  background: var(--pdm-project-attention-orange);
   pointer-events: none;
   animation: none;
   opacity: 1;

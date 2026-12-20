@@ -20,9 +20,10 @@ export function monthDays(month: string) {
 export function calendarEvents(items: WorkbenchProject[], risks: WorkbenchRisk[], today: string): CalendarEvent[] {
   const result: CalendarEvent[] = []
   // A propagated task is displayed at its executing child, rather than twice on parent and child.
-  const propagated = new Set(items.flatMap(item => effectiveTasks(item).map(task => task.sourceTaskId).filter(Boolean)))
-  for (const item of items) {
-    const tasks = effectiveTasks(item).filter(task => !propagated.has(task.id))
+  const taskSets = items.map(item => effectiveTasks(item))
+  const propagated = new Set(taskSets.flatMap(tasks => tasks.map(task => task.sourceTaskId).filter(Boolean)))
+  for (const [index, item] of items.entries()) {
+    const tasks = taskSets[index]!.filter(task => !propagated.has(task.id))
     const base = { projectId: item.project.id, code: item.project.code, projectName: item.project.name }
     const pushTask = (id: string, title: string, group: typeof tasks, kind: CalendarEvent['kind']) => {
       const dated = group.filter(task => validDate(task.plannedFinish))

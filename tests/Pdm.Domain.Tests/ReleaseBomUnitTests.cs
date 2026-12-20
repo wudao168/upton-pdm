@@ -57,8 +57,15 @@ public sealed partial class Phase1ReleaseWorkflowTests
         var part = await ArchiveUnitSourceAsync(repository, (await repository.FindProjectAsync(ProjectId, default))!);
         var bad = UnitReleaseItem(1, part.Id, true);
         var good = UnitReleaseItem(2, part.Id);
-        await repository.ReplaceBomAsync(ProjectId, BomKind.Standard, [bad, good], default);
+        var missing = UnitReleaseItem(3) with { DrawingNumber = "" };
+        await repository.ReplaceBomAsync(ProjectId, BomKind.Standard, [bad, good, missing], default);
         var trusted = (await repository.ReadArchiveBomSourceAsync(ProjectId, default)).Items;
+
+        var readiness = await workflow.ReadFormalReleaseIssuesAsync(ProjectId, BomKind.Standard, null, "admin", default);
+        Assert.Contains(readiness[bad.Id], issue => issue.Contains("计量单位待核实"));
+        Assert.Empty(readiness[good.Id]);
+        Assert.Contains("缺少物料编码", readiness[missing.Id]);
+        Assert.Equal(0, publisher.PrepareCalls);
 
         var preview = await Assert.ThrowsAsync<ArchiveBomUnitException>(() =>
             workflow.GenerateMechanicalBomAsync(ProjectId, false, "admin", UserRole.Administrator, default));

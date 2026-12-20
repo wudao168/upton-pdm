@@ -65,13 +65,11 @@ public sealed class ProjectFileService(
         await AuditAsync(actor, "project.folder.delete", nameof(ProjectFolder), folderId, $"删除空文件夹：{folder.Name}", cancellationToken);
     }
 
-    public async Task<ProjectFileUploadSession> StartUploadAsync(Guid projectId, Guid folderId, string fileName, long totalLength, string sha256, string actor, UserRole role, CancellationToken cancellationToken)
+    public async Task<ProjectFileUploadSession> StartUploadAsync(Guid projectId, Guid folderId, string fileName, long totalLength, string sha256, string actor, UserRole role, CancellationToken cancellationToken, bool electricalDrawings = false)
     {
-        var folders = await VisibleFoldersAsync(projectId, actor, role, cancellationToken);
-        RequireBusinessFolder(folders, folderId, FolderAccess.Upload);
+        var downloadOnly = await RequireUploadAccessAsync(projectId, folderId, actor, role, cancellationToken, electricalDrawings);
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
         var root = string.IsNullOrWhiteSpace(paths?.ProjectFileRoot) ? settings.VaultRoot : paths.ProjectFileRoot;
-        var downloadOnly = ProjectApplicationPresales.FolderIds(folders).Contains(folderId);
         return await storage.StartAsync(projectId, folderId, NormalizeName(fileName, "文件名"), totalLength, sha256, root, actor, cancellationToken, downloadOnly);
     }
 
@@ -112,12 +110,35 @@ public sealed class ProjectFileService(
         await storage.CancelAsync(sessionId, actor, cancellationToken, discardStagedUpload: true);
     }
 
-    private async Task<bool> RequireUploadAccessAsync(Guid projectId, Guid folderId, string actor, UserRole role, CancellationToken ct)
+    private async Task<bool> RequireUploadAccessAsync(Guid projectId, Guid folderId, string actor, UserRole role, CancellationToken ct, bool? electricalDrawings = null)
     {
         var folders = await VisibleFoldersAsync(projectId, actor, role, ct);
+        var folder = RequireFolder(folders, folderId, FolderAccess.Upload);
+        var isElectrical = folder is { Purpose: ProjectFolderPurpose.ElectricalRoot, IsSystem: true };
+        if (electricalDrawings is bool expected && expected != isElectrical)
+            throw new PdmRuleException("上传入口与目标目录不匹配，请重新选择目录。");
+        if (isElectrical)
+        {
+            if (projectId != folder.RootProjectId || !Has(folder, FolderAccess.View))
+                throw new UnauthorizedAccessException("当前账号无权上传到该主项目的电气图纸目录。");
+            await ProjectPermissionPolicy.RequireAsync(repository, folder.RootProjectId, actor, role, PermissionCodes.ElectricalDrawingUpload, ct);
+            return false;
+        }
+
+        if (folder.Purpose != ProjectFolderPurpose.Standard)
+            throw new PdmRuleException("受控图档和发布目录不能通过网页维护普通文件。");
         await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, "project.file.upload", ct);
-        RequireBusinessFolder(folders, folderId, FolderAccess.Upload);
         return ProjectApplicationPresales.FolderIds(folders).Contains(folderId);
+    }
+
+    public static async Task<IReadOnlyList<ProjectFolder>> ApplyElectricalDrawingUploadCapabilityAsync(
+        IPdmRepository repository, IReadOnlyList<ProjectFolder> folders, string actor, UserRole role, CancellationToken ct)
+    {
+        var electrical = folders.FirstOrDefault(folder => folder is { Purpose: ProjectFolderPurpose.ElectricalRoot, IsSystem: true });
+        if (electrical is null || !Has(electrical, FolderAccess.View | FolderAccess.Upload)
+            || !await ProjectPermissionPolicy.CanAsync(repository, electrical.RootProjectId, actor, role, PermissionCodes.ElectricalDrawingUpload, ct))
+            return folders;
+        return folders.Select(folder => folder.Id == electrical.Id ? folder with { CanUploadElectricalDrawings = true } : folder).ToArray();
     }
 
     private async Task RemoveCompletedSessionAsync(Guid sessionId, string actor)

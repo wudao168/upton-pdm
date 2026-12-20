@@ -697,12 +697,16 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
-    public Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken)
+    public Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken, string? phase = null)
     {
         lock (gate)
         {
             if (!projects.TryGetValue(projectId, out var project)) throw new PdmNotFoundException("项目不存在。");
-            project = project with { PhaseOwners = phaseOwners.ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase) };
+            var updated = phase is null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(project.PhaseOwners, StringComparer.OrdinalIgnoreCase);
+            if (phase is not null) updated.Remove(phase);
+            foreach (var item in phaseOwners) updated[item.Key] = item.Value;
+            project = project with { PhaseOwners = updated };
             projects[projectId] = project;
             return Task.FromResult(project);
         }
@@ -1903,6 +1907,17 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
     public async Task<IReadOnlyList<PendingApprovalTask>> ListPendingApprovalTasksAsync(Guid projectId, CancellationToken cancellationToken) =>
         (await ListPendingApprovalTasksByProjectAsync([projectId], cancellationToken))[projectId].ToArray();
 
+    public Task<IReadOnlyDictionary<string, string>> ApprovalDisplayNamesAsync(string[] accounts, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyDictionary<string, string>>(users.Values.Where(u => accounts.Contains(u.Username, StringComparer.OrdinalIgnoreCase))
+            .ToDictionary(u => u.Username, u => u.DisplayName, StringComparer.OrdinalIgnoreCase));
+
+    public Task<IReadOnlyDictionary<string, string>> ApprovalSubmittersAsync(string[] recordIds, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyDictionary<string, string>>(audits
+            .Where(a => (a.Action is "program-template.submit" or "release-package.submit" or "release-package.resubmit")
+                && recordIds.Contains(a.EntityId, StringComparer.OrdinalIgnoreCase))
+            .GroupBy(a => a.EntityId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.MaxBy(a => a.OccurredAt)!.Actor, StringComparer.OrdinalIgnoreCase));
+
     public Task<ILookup<Guid, PendingApprovalTask>> ListPendingApprovalTasksByProjectAsync(
         IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken)
     {
@@ -1917,6 +1932,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             .ToLookup(item => item.Package.ProjectId, item => new PendingApprovalTask(item.Task!.Id, item.Package.Id, item.Package.Number,
                 item.Task.Stage, item.Package.State, item.Task.Assignee, item.Package.CreatedAt)
             {
+                SubmittedBy = item.Package.ApprovalTasks.OrderBy(t => t.StepOrder).FirstOrDefault(t => t.Decision == ApprovalDecision.Approved && t.Comment == "提交人自检")?.DecisionBy ?? item.Task.Participants?.ElectricalApproval?.Submitter,
                 Participants = item.Task.Participants, ElectricalApproval = item.Task.Participants?.ElectricalApproval is not null
             }));
     }
@@ -3408,16 +3424,6 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
     private IReadOnlySet<string> PermissionsFor(string roleCode, UserRole fallbackRole) => fallbackRole == UserRole.Administrator
         ? RolePermissionCatalog.Defaults[UserRole.Administrator]
         : FunctionPermissionCatalog.Effective(rolePermissions.GetValueOrDefault(roleCode, RolePermissionCatalog.Defaults[fallbackRole]));
-
-    private HashSet<Guid> UserOrganizationIds(string username)
-    {
-        if (!organizationMemberships.TryGetValue(username, out var membership)) return [];
-        return membership.UnitIds.Select(unitId => organizationUnits.GetValueOrDefault(unitId)?.OrganizationId)
-            .Where(organizationId => organizationId is not null).Select(organizationId => organizationId!.Value).ToHashSet();
-    }
-
-    private Guid? UserPrimaryCompanyId(string username) => users.Values
-        .FirstOrDefault(user => string.Equals(user.Username, username, StringComparison.OrdinalIgnoreCase))?.CompanyId;
 
     private bool IsUnitWithin(Guid unitId, Guid ancestorId)
     {

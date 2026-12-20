@@ -1,5 +1,5 @@
-.pdm-stocked-material,
-.pdm-stocked-material.el-input .el-input__inner {
+.pdm-stocked-material-highlight,
+.pdm-stocked-material-highlight.el-input .el-input__inner {
   color: var(--pdm-stocked-material-color, var(--pdm-text)) !important;
 }
 

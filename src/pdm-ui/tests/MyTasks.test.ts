@@ -45,7 +45,7 @@ describe('MyTasks', () => {
     wrapper.unmount()
   })
   it('同一发布审批通知与待办合为一条，已读及全部已读后仍保留待审批，完成后可查看历史', async () => {
-    const task: MyApprovalTask = { id: 'approval-1', projectId: 'project-1', projectCode: 'P700016-4', projectName: '1111',
+    const task: MyApprovalTask = { id: 'approval-1', initiatorName: '测试发起人', projectId: 'project-1', projectCode: 'P700016-4', projectName: '1111',
       releasePackageId: 'release-1', releasePackageNumber: 'RP-P700016-4-001', stage: 'MainDesigner', packageState: 'Approval', createdAt: '2026-11-04T08:06:09Z' }
     const notification: UserNotification = { id: 'notice-1', recipient: 'engineer', category: 'ReleaseApprovalPending', title: 'BOM发布待审批',
       content: 'P700016-4 · RP-P700016-4-001 待您审批', projectId: task.projectId, releasePackageId: task.releasePackageId,
@@ -58,6 +58,11 @@ describe('MyTasks', () => {
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
     expect(wrapper.get('tbody tr').text()).toContain('待审批')
     expect(wrapper.get('tbody tr').text()).toContain('RP-P700016-4-001')
+    expect(wrapper.get('.task-initiator').text()).toBe('发起人 · 测试发起人')
+    expect(wrapper.get('.task-title').text()).toBe('BOM发布审批')
+    expect(wrapper.get('.task-summary').text()).not.toContain('名称待补充')
+    await wrapper.get('.task-copy').trigger('click')
+    expect(wrapper.emitted('openNotification')).toBeUndefined()
     await wrapper.get('tbody .pdm-text-action').trigger('click')
     expect(wrapper.emitted('openNotification')).toEqual([[notification]])
     await wrapper.setProps({ notifications: [{ ...notification, readAt: '2026-11-04T08:07:00Z' }] })
@@ -116,7 +121,7 @@ describe('MyTasks', () => {
       expect(wrapper.findAll('tbody tr')).toHaveLength(1)
       expect(wrapper.get('tbody tr').text()).toContain(reminder.title)
       expect(wrapper.get('tbody tr').text()).toContain(reminder.content)
-      expect(wrapper.get('tbody .pdm-text-action').text()).toBe('查看图纸')
+      expect(wrapper.get('tbody .pdm-text-action').text()).toBe('去审批')
       await wrapper.get('tbody .pdm-text-action').trigger('click')
       expect(wrapper.emitted('openNotification')).toEqual([[reminder]])
       await wrapper.setProps({ notifications: [original, { ...reminder, resolvedAt: '2026-11-17T08:05:00Z' }] })
@@ -191,7 +196,7 @@ describe('MyTasks', () => {
     const tab = (name: string) => wrapper.findAll('[role="tab"]').find(button => button.text().startsWith(name))
     const names = ['项目待办', '审批任务', '料号审批', '编辑权限']
     expect(groups().map(group => group.attributes('aria-label'))).toEqual(names)
-    expect(groups().every(group => group.get('.opl-board-count').text() === '0' && group.get('.opl-board-empty').text() === '暂无记录')).toBe(true)
+    expect(groups().every(group => group.get('.opl-board-count').text() === '0' && group.get('.opl-board-empty').text() === '')).toBe(true)
 
     await wrapper.setProps({
       notifications: [{ id: 'message', recipient: 'engineer', category: 'System', title: '测试消息',
@@ -207,9 +212,21 @@ describe('MyTasks', () => {
     expect(tab('系统消息')).toBeUndefined()
     expect(wrapper.text()).not.toContain('测试消息')
     expect(wrapper.findAll('button').some(button => button.text() === '全部已读')).toBe(false)
+    const typeButton = wrapper.get('[aria-label="待办显示方式"] button:first-child')
+    for (const name of ['审批任务', '料号审批', '编辑权限']) {
+      await tab(name)!.trigger('click')
+      expect(typeButton.attributes('aria-pressed')).toBe('false')
+      await typeButton.trigger('click')
+      expect(groups().map(group => group.attributes('aria-label'))).toEqual([name])
+    }
     await tab('审批任务')!.trigger('click')
+    expect(groups()).toHaveLength(0)
+    await tab('全部待办')!.trigger('click')
+    expect(groups().map(group => group.attributes('aria-label'))).toEqual(names)
+    await tab('审批任务')!.trigger('click')
+    await typeButton.trigger('click')
     expect(groups().map(group => group.attributes('aria-label'))).toEqual(['审批任务'])
-    expect(groups()[0]!.get('.opl-board-empty').text()).toBe('暂无记录')
+    expect(groups()[0]!.get('.opl-board-empty').text()).toBe('')
     await showList(wrapper)
     expect(groups()).toHaveLength(0)
     expect(wrapper.get('.pdm-task-empty').text()).toContain('当前没有待办或消息')
@@ -232,6 +249,8 @@ describe('MyTasks', () => {
     expect(groups().map(group => group.attributes('aria-label'))).toEqual([...names, '系统消息'])
     expect(tab('全部待办')?.text()).toBe('全部待办（2）')
     await tab('系统消息')!.trigger('click')
+    expect(wrapper.get('.pdm-task-list-table').findAll('tbody tr')).toHaveLength(2)
+    await typeButton.trigger('click')
     expect(groups().map(group => group.attributes('aria-label'))).toEqual(['系统消息'])
     expect(groups()[0]!.get('.opl-board-count').text()).toBe('2')
     expect(groups()[0]!.get('tbody').text()).toContain('张三 密码重置申请')
@@ -384,7 +403,7 @@ describe('MyTasks', () => {
 
     expect(wrapper.text()).toContain('料品申请已退回')
     expect(wrapper.text()).toContain('型号资料不完整')
-    await wrapper.findAll('button').find(button => button.text() === '查看料品')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '查看详情')!.trigger('click')
     expect(wrapper.emitted('openNotification')).toEqual([[notification]])
   })
 
@@ -400,7 +419,8 @@ describe('MyTasks', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('项目待办（1）')
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '项目待办（1）')!.trigger('click')
+    expect(wrapper.find('.pdm-task-list-table').exists()).toBe(true)
     expect(wrapper.text()).toContain('截止 2026-10-01 · 确认客户现场准备情况')
     await wrapper.findAll('button').find(button => button.text() === '查看项目')!.trigger('click')
     expect(wrapper.emitted('openNotification')).toEqual([[notification]])
@@ -418,7 +438,7 @@ describe('MyTasks', () => {
       },
     })
 
-    const open = wrapper.findAll('button').find(button => button.text() === '查看')!
+    const open = wrapper.findAll('button').find(button => button.text() === '去审批')!
     await open.trigger('click')
     expect(wrapper.emitted('open')).toEqual([['project-1', 'release-1']])
   })
@@ -480,7 +500,8 @@ describe('MyTasks', () => {
 
     expect(wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('料号审批'))?.text()).toBe('料号审批（1）')
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
-    expect(wrapper.text()).toContain('P700002 BOM料号审批（4项）')
+    expect(wrapper.get('.task-title').text()).toBe('BOM料号审批（4项）')
+    expect(wrapper.get('.task-project').text()).toContain('P700002')
     expect(wrapper.text()).toContain('项目主BOM、标准件BOM、非标件BOM、电气件BOM')
     expect(wrapper.text()).toContain('共4项')
 
@@ -536,6 +557,7 @@ describe('MyTasks', () => {
     expect(lockGroup.get('.opl-board-count').text()).toBe('2')
     await lockGroup.get('button').trigger('click')
     expect(lockTab.attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('.pdm-task-list-table').exists()).toBe(true)
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
     expect(wrapper.text()).toContain('P700001-1 · 机架')
     expect(wrapper.text()).toContain('2 个图档')

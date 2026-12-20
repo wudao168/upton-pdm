@@ -4,6 +4,9 @@ import { readTablePreference, tablePreferenceVersion, writeTablePreference } fro
 import { ElMessage } from './statusMessage'
 import { isInactiveDom } from './activeDom'
 
+const nameColumn = 'pdm-name-column'
+const isNameColumn = (title = '') => /^[^/／]*名称$/.test(title.replace(/[\s*↑↓▲▼]/g, ''))
+
 const minimumWidth = 32
 const hasFixedWidth = (column: { className?: string; type?: string }) => column.type === 'selection' || column.type === 'expand' || column.className?.split(/\s+/).includes('pdm-column-fixed-width') === true
 
@@ -132,6 +135,34 @@ export function installColumnResize(app: App, owner: Document = document) {
     table.classList.add('pdm-fit-columns', 'pdm-columns-resized'); table.style.tableLayout = 'fixed'
     table.parentElement?.classList.add('pdm-column-scroll')
   }
+  // 复用列宽计算的表头位置，仅在列位置或表格行变化时更新原生表格。
+  const nameLayouts = new WeakMap<HTMLTableElement, string>()
+  function syncNames(table: HTMLTableElement, structure: ReturnType<typeof htmlHeaders>) {
+    const indices = new Set<number>()
+    for (const [cell, pos] of structure.positions) {
+      const match = pos.span === 1 && isNameColumn(cell.textContent ?? '')
+      cell.classList.toggle(nameColumn, match)
+      if (match) indices.add(pos.start)
+    }
+    const key = [...indices].join(',')
+    if (nameLayouts.get(table) === key) return
+    const previous = table.hasAttribute('data-pdm-names')
+    nameLayouts.set(table, key)
+    table.toggleAttribute('data-pdm-names', !!key)
+    if (!previous && !key) return
+    for (const body of table.tBodies) {
+      const occupied: number[] = []
+      for (const [i, row] of Array.from(body.rows).entries()) {
+        let index = 0
+        for (const cell of row.cells) {
+          while ((occupied[index] ?? 0) > i) index++
+          cell.classList.toggle(nameColumn, cell.colSpan === 1 && indices.has(index))
+          if (cell.rowSpan !== 1) for (let j = index; j < index + cell.colSpan; j++) occupied[j] = cell.rowSpan ? i + cell.rowSpan : Infinity
+          index += cell.colSpan
+        }
+      }
+    }
+  }
   function restoreTables() {
     for (const root of owner.querySelectorAll<HTMLElement>('table, .pdm-gantt-table, .pdm-project-browser-list')) {
       syncTableHeaderStyle(root)
@@ -139,6 +170,7 @@ export function installColumnResize(app: App, owner: Document = document) {
       if (drag?.root === root || root.closest('.el-table')) continue
       if (root instanceof HTMLTableElement) {
         const structure = htmlHeaders(root)
+        syncNames(root, structure)
         const schema = htmlSchema(structure)
         const values = savedWidths(preferenceKey(root, schema), structure.count)
         if (values) applyHtml(root, structure, values)
@@ -221,12 +253,27 @@ export function installColumnResize(app: App, owner: Document = document) {
   // Element Plus forces selection/index columns to be non-resizable internally.
   function enableElementColumns(this: ComponentPublicInstance) {
     if (this.$options.name !== 'ElTableColumn') return
-    const instance = this.$ as typeof this.$ & { columnConfig: Ref<{ resizable: boolean; className?: string }> }
-    instance.columnConfig.value.resizable = true
+    const instance = this.$ as typeof this.$ & { columnConfig: Ref<{ resizable: boolean; className?: string; label?: string }> }
+    const column = instance.columnConfig.value
+    column.resizable = true
+    const classes = new Set(column.className?.split(/\s+/).filter(Boolean))
+    const match = isNameColumn(column.label ?? "")
+    if (classes.has(nameColumn) === match) return
+    if (match) classes.add(nameColumn)
+    else classes.delete(nameColumn)
+    column.className = [...classes].join(' ')
   }
   app.mixin({ mounted() { enableElementColumns.call(this); enableElementTable.call(this); scheduleRestore() }, updated() { enableElementColumns.call(this); fitters.get(this)?.(); scheduleRestore() }, unmounted() { observers.get(this)?.disconnect(); fitters.delete(this) } })
   restoreTables()
-  const mutationObserver = new MutationObserver(scheduleRestore)
+  const mutationObserver = new MutationObserver(records => {
+    for (const { target } of records) {
+      if (target instanceof Element && target.matches('table, tbody, tr')) {
+        const table = target.closest('table')
+        if (table) nameLayouts.delete(table)
+      }
+    }
+    scheduleRestore()
+  })
   mutationObserver.observe(owner.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-pdm-preference-scope'] })
   let hovered: HTMLElement | null = null
   let suppressClick = false

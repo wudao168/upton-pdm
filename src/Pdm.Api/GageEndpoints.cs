@@ -27,6 +27,9 @@ internal static class GageEndpoints
         MapReports(app, GageReportKind.Capability, DesignToolsPermissions.GageRoute);
         MapReports(app, GageReportKind.Machine, DesignToolsPermissions.MachineRoute);
         MapReports(app, GageReportKind.Grr, DesignToolsPermissions.GrrRoute);
+        MapReports(app, GageReportKind.PressFit, DesignToolsPermissions.PressFitRoute);
+        MapReports(app, GageReportKind.Helium, DesignToolsPermissions.HeliumRoute);
+        MapReports(app, GageReportKind.Motion, DesignToolsPermissions.MotionRoute);
         MapProjectReports(app, GageReportKind.Capability, "gage-records");
         MapProjectReports(app, GageReportKind.Grr, "grr-records");
     }
@@ -107,7 +110,10 @@ internal static class GageEndpoints
             if (id == Guid.Empty || data.ValueKind != JsonValueKind.Object || content.Length > 128000)
                 throw new PdmRuleException("请检查样本数据和确认意见。");
             var people = grr ? GrrInput.Validate(data, id) : [];
-            if (!grr) GageInput.Validate(data, id, kind);
+            if (kind == GageReportKind.PressFit) PressFitInput.Validate(data, id);
+            else if (kind == GageReportKind.Helium) HeliumInput.Validate(data, id);
+            else if (kind == GageReportKind.Motion) MotionInput.Validate(data, id);
+            else if (!grr) GageInput.Validate(data, id, kind);
             Guid? project = Field("projectId") == "" ? null : Guid.TryParse(Field("projectId"),out var pid) ? pid : throw new PdmRuleException("项目编号无效。");
             if (!await Visible(db,user,project,ct)) throw new UnauthorizedAccessException("关联项目不可访问。");
             var title = string.Join(" · ",new[]{Field("code"),Field("product"),Field("item")}.Where(v => v != ""));
@@ -115,6 +121,9 @@ internal static class GageEndpoints
             {
                 GageReportKind.Grr => "GRR 分析",
                 GageReportKind.Machine => "机器能力分析",
+                GageReportKind.PressFit => "压装力分析",
+                GageReportKind.Helium => "氦检分析",
+                GageReportKind.Motion => "运动选型",
                 _ => "量具能力分析"
             };
             if (title.Length > 255) throw new PdmRuleException("报告名称过长，请精简产品信息。");

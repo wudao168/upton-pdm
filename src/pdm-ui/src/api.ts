@@ -19,7 +19,7 @@ export const saveExpenseRequest = (projectId: string, id: string, input: SaveExp
 export const decideExpenseRequest = (projectId: string, id: string, input: { expectedRowVersion: number; approve: boolean; comment: string; businessNote?: string }, token: string) => requestJson<ExpenseView>(`/api/projects/${projectId}/expense-requests/${id}/decision`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const withdrawExpenseRequest = (projectId: string, id: string, expectedRowVersion: number, token: string) => requestJson<ExpenseView>(`/api/projects/${projectId}/expense-requests/${id}/withdraw`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
 import type { ProductionSupplierCatalog, ProductionSupplierChoices, SaveProductionSupplier } from './productionSuppliers'
-import type { WorkHoursView, SaveWorkHours, MoveWorkHoursDay, WorkHourRevision, WorkHoursManagement, WorkHoursSheet, WorkHoursProject, SaveWorkHoursGroupSettings, WorkHoursAdjustmentView, WorkHoursGrant } from './workHours'
+import type { WorkHoursView, SaveWorkHours, MoveWorkHoursDay, WorkHourRevision, WorkHoursManagement, WorkHoursSheet, WorkHoursProject, SaveWorkHoursGroupSettings, WorkHoursAdjustmentView } from './workHours'
 import type { BrowserCadCapability, BrowserCadTarget, BrowserCadTicket } from './browserCadArchive'
 export const readBrowserCadCapability = (projectId: string | undefined, token: string) => requestJson<BrowserCadCapability>(`/api/browser-archives/capabilities${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`, {}, token)
 export const setBrowserCadEnabled = (enabled: boolean, token: string) => requestJson<{ enabled: boolean }>('/api/browser-archives/settings', { method: 'PUT', body: JSON.stringify({ enabled }) }, token)
@@ -41,11 +41,9 @@ export const moveWorkHoursDay = (input: MoveWorkHoursDay, token: string) => requ
 export const readWorkHoursHistory = (month: string, token: string) => requestJson<WorkHourRevision[]>(`/api/work-hours/history?month=${encodeURIComponent(month)}`, {}, token)
 export const readWorkHoursSettings = (token: string) => requestJson<WorkHoursManagement>('/api/work-hours/settings', {}, token)
 export const saveWorkHoursSettings = (input: SaveWorkHoursGroupSettings, token: string) => requestJson<WorkHoursManagement>('/api/work-hours/settings', { method: 'PUT', body: JSON.stringify(input) }, token)
-export const setWorkHoursRequirement = (input: { usernames: string[]; from: string; to: string | null; hours: number; required: boolean; reason: string; rowVersion: number }, token: string) => requestJson<WorkHoursManagement>('/api/work-hours/settings/requirements', { method: 'PUT', body: JSON.stringify(input) }, token)
 export const readWorkHoursAdjustments = (username: string, token: string) => requestJson<WorkHoursAdjustmentView>(`/api/work-hours/adjustments?username=${encodeURIComponent(username)}`, {}, token)
 export const setWorkHoursException = (input: { username: string; from: string; to: string; kind: string; hours: number | null; reason: string; rowVersion: number }, token: string) => requestJson<WorkHoursAdjustmentView>('/api/work-hours/adjustments', { method: 'POST', body: JSON.stringify(input) }, token)
 export const removeWorkHoursException = (input: { id: string; reason: string; rowVersion: number }, token: string) => requestJson<WorkHoursAdjustmentView>('/api/work-hours/adjustments/remove', { method: 'POST', body: JSON.stringify(input) }, token)
-export const setWorkHoursGrant = (input: { username: string; unitIds: string[]; reason: string; rowVersion: number }, token: string) => requestJson<{ rowVersion: number; grants: WorkHoursGrant[] }>('/api/work-hours/settings/grants', { method: 'PUT', body: JSON.stringify(input) }, token)
 export const readWorkHoursCorrection = (username: string, month: string, token: string) => requestJson<{ sheet: WorkHoursSheet; projects: WorkHoursProject[] }>(`/api/work-hours/correction?${new URLSearchParams({ username, month })}`, {}, token)
 export const correctWorkHours = (input: { username: string; sheet: SaveWorkHours; reason: string }, token: string) => requestJson<void>('/api/work-hours/correction', { method: 'PUT', body: JSON.stringify(input) }, token)
 export const remindWorkHours = (usernames: string[], token: string) => requestJson<{ sent: number; skipped: number; results?: Array<{username: string; displayName: string; sent: boolean; reason: string}> }>('/api/work-hours/remind', { method: 'POST', body: JSON.stringify({ usernames }) }, token)
@@ -55,12 +53,11 @@ export const saveWorkflowNotification = (flowCode: string, input: { enabled: boo
 export const readWorkflowNotificationRecords = (flowCode: string, token: string) => requestJson<WorkflowNoticeRecord[]>(`/api/workflow-notifications/flows/${flowCode}/records`, {}, token)
 export const readProductionSuppliers = (token: string) => requestJson<ProductionSupplierCatalog>('/api/production-suppliers', {}, token)
 export const readProductionSupplierChoices = (token: string) => requestJson<ProductionSupplierChoices>('/api/production-suppliers/choices', {}, token)
-export const readProductionTrackingSupplierChoices = (id: string, token: string) => requestJson<ProductionSupplierChoices>(`/api/production-tracking/releases/${id}/external-suppliers`, {}, token)
 export const saveProductionSupplierCategory = (id: string, input: { name: string; isActive: boolean; expectedRowVersion: number }, token: string) => requestJson<ProductionSupplierCatalog>(`/api/production-suppliers/categories/${id}`, { method: 'PUT', body: JSON.stringify(input) }, token)
 export const saveProductionSupplier = (id: string, input: SaveProductionSupplier, token: string) => requestJson<ProductionSupplierCatalog>(`/api/production-suppliers/${id}`, { method: 'PUT', body: JSON.stringify(input) }, token)
 import type { ProjectExportMetadata } from './exportFormat'
 import type { ReleaseExecutionView } from './releaseDelivery'
-import type { ProductionProject, ProductionReleaseRecord, ProductionReleaseState, ProductionCapacityView, ProductionScanResult, ProductionScheduleSlot, ProductionMovementKind, ProductionRoute, ProductionOpeningLot } from './productionTracking'
+import type { ProductionProject, ProductionReleaseRecord, ProductionCapacityView, ProductionScanResult, ProductionScheduleSlot, ProductionMovementKind, ProductionRoute } from './productionTracking'
 import { productionRequestId } from './productionTracking'
 const productionStatusQuery = (selfOnly: boolean, externalOnly: boolean) => externalOnly ? '?externalOnly=true' : selfOnly ? '?selfOnly=true' : ''
 export const listProductionTrackingProjects = (token: string, selfOnly = false, externalOnly = false, executionOnly = false) => requestJson<ProductionProject[]>('/api/production-tracking/projects' + (executionOnly ? '?executionOnly=true' : productionStatusQuery(selfOnly, externalOnly)), {}, token)
@@ -73,8 +70,6 @@ export const saveProductionScanSettings = (input: { workstations: import('./prod
 export const readProductionActions = (id: string, token: string) => requestJson<import('./productionTracking').ProductionScanContext>(`/api/production-tracking/releases/${id}/actions`, {}, token)
 export const readProductionBatchControlActions = (id: string, token: string, signal?: AbortSignal) =>
   requestJson<import('./productionTracking').ProductionScanContext>(`/api/production-tracking/releases/${id}/batch-control-actions`, { signal }, token)
-export const previewExistingProductionRelease = (id: string, token: string) => requestJson<ProductionReleaseState>(`/api/production-tracking/releases/${id}/opening-preview`, {}, token)
-export const includeExistingProductionRelease = (id: string, input: { verifiedAt: string; received: boolean; verifiedMaterialKeys: string[]; lots: ProductionOpeningLot[]; verificationNote: string }, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/include-existing`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const receiveProductionTrackingRelease = (id: string, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/receive`, { method: 'POST', body: JSON.stringify({ requestId: productionRequestId() }) }, token)
 export const assignProductionLot = (id: string, input: { lineId: string; route: ProductionRoute; quantity: number; supplier?: string; supplierId?: string | null; assignee?: string; promisedOn?: string | null; requestId: string }, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/lots`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const updateProductionLotAllocation = (id: string, input: import('./productionTracking').UpdateProductionAllocation, token: string) => requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/lot-allocation`, { method: 'PUT', body: JSON.stringify(input) }, token)
@@ -102,11 +97,6 @@ export const retryReleaseNotification = (id: string, deliveryId: string, confirm
 export function getProjectExportMetadata(projectId: string, token: string, releasePackageId?: string): Promise<ProjectExportMetadata> { return requestJson(`/api/projects/${projectId}/export-metadata${releasePackageId ? `?releasePackageId=${encodeURIComponent(releasePackageId)}` : ''}`, {}, token) }
 import type { ProjectBudget, BudgetLine } from './projectBudget'
 import { diagnosticRequestId, recordClientDiagnostic } from './clientDiagnostics'
-
-export interface DocumentOperationRuleSettings { revision: number; disabledRuleIds: string[] }
-export const getDocumentOperationRuleSettings = (token: string) => requestJson<DocumentOperationRuleSettings>('/api/document-operation-rules', {}, token)
-export const setDocumentOperationRule = (ruleId: string, enabled: boolean, expectedRevision: number, token: string) =>
-  requestJson<DocumentOperationRuleSettings>(`/api/document-operation-rules/${encodeURIComponent(ruleId)}`, { method: 'PUT', body: JSON.stringify({ enabled, expectedRevision }) }, token)
 
 export interface ClientLogRow {
   id: string; deviceId: string; machine: string; username: string; component: string; kind: string
@@ -166,12 +156,11 @@ export async function readOplAttachment(projectId: string, issueId: string, atta
   if (!response.ok) throw new Error(response.status === 401 ? '登录已过期，请重新登录后查看附件。' : '附件读取失败，请刷新清单或联系管理员检查文件。')
   return response.blob()
 }
-import type { AddDrawingReviewMarkupInput, ApprovalStep, ApprovalU9AutomationResult, AuditEntry, BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomHeaderKind, BomItem, BomKind, BomValidationRules, BomVersion, BomVersionState, CreateProjectInput, CreateReleasePackageInput, CreateRoleInput, CreateSubprojectInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, DocumentKind, DocumentModelDrawingRelation, DocumentNode, DocumentVersionComparison, DocumentVersionSummary, DocumentWhereUsed, DrawingReviewCandidate, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget, EditLockSummary, EngineeringKit, EngineeringKitExpansion, EquipmentTypeDefinition, FolderPermissionRule, MainProjectStaffingInput, ManagedDocument, ManufacturingBomBaseline, MaterialApprovalRule, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, MaterialCategoryRule, MaterialCodeApplication, MaterialCodeApplicationStatus, MaterialCodeDecisionResult, MaterialCodeResolution, MaterialDuplicateRule, MaterialImportPreview, MaterialImportResult, MaterialNumberingSettings, MaterialPage, MaterialRemovalReadiness, MaterialRemovalResult, MaterialSyncExecutionResult, MaterialSyncTask, MyApprovalTask, OrganizationDirectory, OrganizationUnit, PasswordResetTask, PdmCustomer, PdmMaterial, PdmSystemSettings, PdmUser, PdmUserProfile, ProgramTemplate, ProgramTemplateApprovalDecision, ProgramTemplateAttachmentKind, ProgramTemplateDraftInput, ProgramTemplateRevision, ProgramTemplateTask, ProgramTemplateVersionBump, ProjectBomHeader, ProjectBomU9SyncExecution, ProjectBomU9SyncPreview, ProjectFile, ProjectFileVersion, ProjectFolder, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, ProjectProcurementTrackingResult, ProjectSummary, ProjectVersionItem, ReferenceStatus, ReleaseItemComment, ReleasePackageSummary, ReleaseScope, RolePermissionDirectory, SaveMaterialInput, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, StandardLibraryCategory, StandardLibraryMaterialPage, U9BomQueryExecution, U9BomQueryInput, U9BomWriteExecution, U9BomWriteInput, U9BomWritePreview, U9ConnectionTestResult, U9InventoryFilters, U9InventoryPage, U9InventorySyncSettings, U9InventorySyncStatusResponse, U9ItemQueryResult, U9MaterialFullSyncStatusResponse, U9MaterialIntegrationSettings, U9MaterialSampleImportResult, U9MaterialSamplePreview, U9ProcurementSyncSettings, U9ProcurementSyncStatusResponse, UpdateCrmIntegrationInput, UpdateProjectInput, UpdateReleasePackageDraftInput, UpdateU9MaterialIntegrationInput } from './types'
+import type { AddDrawingReviewMarkupInput, ApprovalStep, ApprovalU9AutomationResult, AuditEntry, BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomHeaderKind, BomItem, BomKind, BomValidationRules, BomVersion, BomVersionState, CreateProjectInput, CreateReleasePackageInput, CreateRoleInput, CreateSubprojectInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, DocumentKind, DocumentModelDrawingRelation, DocumentNode, DocumentVersionComparison, DocumentVersionSummary, DocumentWhereUsed, DrawingReviewCandidate, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget, EditLockSummary, EngineeringKit, EngineeringKitExpansion, EquipmentTypeDefinition, FolderPermissionRule, MainProjectStaffingInput, ManagedDocument, ManufacturingBomBaseline, MaterialApprovalRule, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, MaterialCodeApplication, MaterialCodeApplicationStatus, MaterialCodeDecisionResult, MaterialCodeResolution, MaterialDuplicateRule, MaterialImportPreview, MaterialImportResult, MaterialNumberingSettings, MaterialPage, MaterialRemovalReadiness, MaterialRemovalResult, MaterialSyncExecutionResult, MaterialSyncTask, MyApprovalTask, OrganizationDirectory, OrganizationUnit, PasswordResetTask, PdmCustomer, PdmMaterial, PdmSystemSettings, PdmUser, PdmUserProfile, ProgramTemplate, ProgramTemplateApprovalDecision, ProgramTemplateAttachmentKind, ProgramTemplateDraftInput, ProgramTemplateRevision, ProgramTemplateTask, ProgramTemplateVersionBump, ProjectBomHeader, ProjectBomU9SyncExecution, ProjectBomU9SyncPreview, ProjectFile, ProjectFileVersion, ProjectFolder, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, ProjectProcurementTrackingResult, ProjectSummary, ReferenceStatus, ReleaseItemComment, ReleasePackageSummary, ReleaseScope, RolePermissionDirectory, SaveMaterialInput, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, StandardLibraryCategory, StandardLibraryMaterialPage, U9BomQueryExecution, U9BomQueryInput, U9BomWriteExecution, U9BomWriteInput, U9BomWritePreview, U9ConnectionTestResult, U9InventoryFilters, U9InventoryPage, U9InventorySyncSettings, U9InventorySyncStatusResponse, U9ItemQueryResult, U9MaterialFullSyncStatusResponse, U9MaterialIntegrationSettings, U9MaterialSampleImportResult, U9MaterialSamplePreview, U9ProcurementSyncSettings, U9ProcurementSyncStatusResponse, UpdateCrmIntegrationInput, UpdateProjectInput, UpdateReleasePackageDraftInput, UpdateU9MaterialIntegrationInput } from './types'
 import type { CadPropertyWritebackVersion } from './types'
 import type { DrawingDeliveryOverride, ProductionDrawingItem } from './types'
 import type { MaterialSyncBatch } from './types'
 import type { ProgramTemplateOptionCatalog } from './types'
-import type { EngineeringKitOptionCatalog } from './types'
 import type { ReleasePreviewItemResult } from './types'
 import type { ControlledDocumentRecycleReadiness } from './types'
 import type { ApprovalTransferCandidate, UserNotification } from './types'
@@ -182,7 +171,7 @@ import type { MaterialRelationCompleteness, MaterialRelationTemplate, SaveMateri
 import type { PreviewAgentProbeResult, PreviewServer, PreviewServerInput, PreviewServerStatus } from './types'
 import type { AppendProjectValidationPlanItemsInput, ConfirmValidationPlanExecutionInput, ProjectValidationPlan, SaveProjectValidationPlanInput, SaveValidationCheckCategoryInput, SaveValidationCheckItemInput, UpdateProjectValidationPlanStandardsInput, ValidationCheckCatalog, ValidationCheckCategory, ValidationCheckItem, ValidationPlanAttachment, ValidationPlanApprovalTaskSummary, ValidationPlanExecutionRecord, ValidationPlanRecognitionDraft } from './types'
 import { sha256Hex } from './fileHash'
-import type { NameplateTemplate, ProjectNameplate, ProjectNameplateView } from './projectNameplate'
+import type { ProjectNameplate, ProjectNameplateView } from './projectNameplate'
 import type { ProjectContactInformation, ProjectContactInformationView } from './projectContactInformation'
 import type { ProjectApplication, ProjectApplicationInput, ProjectApplicationDetail, ProjectApplicationView, ProjectApplicationApprovalInput, ProjectApplicationContract, ProjectApplicationPresalesFile } from './projectApplications'
 
@@ -214,10 +203,6 @@ export function saveProjectNameplate(value: ProjectNameplate, token: string) {
 export function confirmProjectNameplate(value: ProjectNameplate, token: string) {
   return requestJson<ProjectNameplateView>(`/api/projects/${value.projectId}/nameplate/confirm`, { method: 'POST', body: JSON.stringify({ expectedRowVersion: value.rowVersion }) }, token)
 }
-export function saveNameplateTemplate(value: NameplateTemplate, token: string) {
-  return requestJson<NameplateTemplate>('/api/nameplate-template', { method: 'PUT', body: JSON.stringify(value) }, token)
-}
-
 export const apiBase = (import.meta.env.VITE_PLM_API_BASE ?? import.meta.env.VITE_PDM_API_BASE ?? (import.meta.env.MODE === 'test' ? 'http://127.0.0.1:5080' : '')).replace(/\/$/, '')
 
 export async function exportPurchaseAnalysis(filter: import('./purchaseAnalysis').PurchaseFilter, token: string): Promise<void> {
@@ -386,12 +371,6 @@ export async function downloadProgramTemplate(templateId: string, fileName: stri
   anchor.download = fileName
   anchor.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
-}
-
-export function setProgramTemplateArchived(templateId: string, archived: boolean, reason: string, token: string): Promise<ProgramTemplate> {
-  return requestJson<ProgramTemplate>(`/api/program-templates/${templateId}/archive`, {
-    method: 'POST', body: JSON.stringify({ archived, reason }),
-  }, token)
 }
 
 export interface ProjectWorkspaceData {
@@ -931,7 +910,7 @@ export function listMaterials(token: string, query = '', includeArchived = false
   return requestJson<PdmMaterial[]>(`/api/materials${suffix}`, { signal }, token)
 }
 
-export function matchApprovedMaterials(token: string, field: 'drawingNumber' | 'specification', value: string): Promise<PdmMaterial[]> {
+export function matchApprovedMaterials(token: string, field: 'drawingNumber' | 'specification' | 'name', value: string): Promise<PdmMaterial[]> {
   const parameters = new URLSearchParams({ field, value: value.trim() })
   return requestJson<PdmMaterial[]>(`/api/materials/matches?${parameters}`, { signal: AbortSignal.timeout(5000) }, token)
 }
@@ -976,17 +955,6 @@ export function retryProjectBomHeaderAutomatic(projectId: string, kind: BomHeade
   return requestJson<ProjectBomHeader>(`/api/projects/${projectId}/bom-headers/${kind}/retry-automatic`, {
     method: 'POST', body: JSON.stringify({ applicationId, expectedRowVersion, confirmation: '确认重试料号自动处理' }),
   }, token)
-}
-
-export function bindProjectBomHeaderMaterial(projectId: string, kind: BomHeaderKind, materialId: string, expectedRowVersion: number, token: string): Promise<ProjectBomHeader> {
-  return requestJson<ProjectBomHeader>(`/api/projects/${projectId}/bom-headers/${kind}/material`, {
-    method: 'PUT',
-    body: JSON.stringify({ materialId, expectedRowVersion }),
-  }, token)
-}
-
-export function generateProjectBomHeaderHierarchy(projectId: string, token: string): Promise<{ rootProjectId: string; expectedCount: number; generatedCount: number; existingCount: number; headers: ProjectBomHeader[]; autoApprovedCount: number; queuedSyncCount: number; automaticBatchId?: string | null }> {
-  return requestJson(`/api/projects/${projectId}/bom-headers/generate-hierarchy`, { method: 'POST' }, token)
 }
 
 export function createMaterial(input: SaveMaterialInput, token: string): Promise<PdmMaterial> {
@@ -1256,14 +1224,6 @@ export async function saveEngineeringKit(input: {
   return mapApiEngineeringKit(kit)
 }
 
-export function getEngineeringKitOptions(token: string): Promise<EngineeringKitOptionCatalog> {
-  return requestJson<EngineeringKitOptionCatalog>('/api/engineering-kits/options', {}, token)
-}
-
-export function saveEngineeringKitOptions(catalog: EngineeringKitOptionCatalog, token: string): Promise<EngineeringKitOptionCatalog> {
-  return requestJson<EngineeringKitOptionCatalog>('/api/engineering-kits/options', { method: 'PUT', body: JSON.stringify(catalog) }, token)
-}
-
 export async function publishEngineeringKit(kitId: string, expectedRowVersion: number, token: string): Promise<EngineeringKit> {
   const kit = await requestJson<ApiEngineeringKit>(`/api/engineering-kits/${kitId}/publish`, {
     method: 'POST', body: JSON.stringify({ expectedRowVersion }),
@@ -1355,6 +1315,11 @@ export function validateBomMaterialCodes(projectId: string, items: BomItem[], to
   })) }) }, token)
 }
 
+export function getFormalReleaseIssues(projectId: string, kind: BomKind, token: string, draftId?: string): Promise<Record<string, string[]>> {
+  const query = draftId ? `?draftId=${encodeURIComponent(draftId)}` : ''
+  return requestJson(`/api/projects/${projectId}/release-packages/formal-issues/${kind}${query}`, {}, token)
+}
+
 export function applyForBomMaterialCodes(projectId: string, bomItemIds: string[], token: string): Promise<MaterialCodeResolution[]> {
   return requestJson('/api/material-code/applications', { method: 'POST', body: JSON.stringify({ projectId, bomItemIds }) }, token)
 }
@@ -1383,14 +1348,6 @@ export function approveMaterial(materialId: string, expectedRowVersion: number, 
 
 export function rejectMaterial(materialId: string, expectedRowVersion: number, comment: string, token: string): Promise<PdmMaterial> {
   return requestJson<PdmMaterial>(`/api/materials/${materialId}/reject`, { method: 'POST', body: JSON.stringify({ expectedRowVersion, comment }) }, token)
-}
-
-export function listMaterialCategoryRules(token: string): Promise<MaterialCategoryRule[]> {
-  return requestJson<MaterialCategoryRule[]>('/api/material-category-rules', {}, token)
-}
-
-export function saveMaterialCategoryRule(rule: MaterialCategoryRule, token: string): Promise<MaterialCategoryRule> {
-  return requestJson<MaterialCategoryRule>(`/api/material-category-rules/${rule.pdmKind}`, { method: 'PUT', body: JSON.stringify(rule) }, token)
 }
 
 export function listMaterialCategories(token: string, includeHidden = false): Promise<MaterialCategory[]> {
@@ -1894,10 +1851,6 @@ export function syncCrmCustomers(token: string): Promise<CrmCustomerSyncResult> 
   return requestJson('/api/crm-integration/sync', { method: 'POST' }, token)
 }
 
-export function listUsers(token: string): Promise<PdmUser[]> {
-  return requestJson('/api/users', {}, token)
-}
-
 export function readUserManagementAccess(token: string, companyId: string, signal: AbortSignal, rolesOnly = false) {
   const query = new URLSearchParams({ companyId })
   if (rolesOnly) query.set('rolesOnly', 'true')
@@ -2030,8 +1983,8 @@ export async function updateChildProjectDesigners(projectId: string, designers: 
   return mapProject(await requestJson<ApiProject>(`/api/projects/${projectId}/designers`, { method: 'PUT', body: JSON.stringify({ designers }) }, token))
 }
 
-export async function updateProjectPhaseOwners(projectId: string, phaseOwners: import('./types').ProjectPhaseOwners, token: string): Promise<ProjectSummary> {
-  return mapProject(await requestJson<ApiProject>(`/api/projects/${projectId}/phase-owners`, { method: 'PUT', body: JSON.stringify({ phaseOwners }) }, token))
+export async function updateProjectPhaseOwners(projectId: string, phaseOwners: import('./types').ProjectPhaseOwners, token: string, phase?: keyof import('./types').ProjectPhaseOwners): Promise<ProjectSummary> {
+  return mapProject(await requestJson<ApiProject>(`/api/projects/${projectId}/phase-owners${phase ? '/' + encodeURIComponent(phase) : ''}`, { method: 'PUT', body: JSON.stringify({ phaseOwners }) }, token))
 }
 
 export async function updateChildProjectManager(projectId: string, projectManager: string, token: string): Promise<ProjectSummary> {
@@ -2258,11 +2211,6 @@ export async function generateMechanicalBom(projectId: string, token: string): P
   return { ...result, standardItems: result.standardItems.map(mapBomItem), nonStandardItems: result.nonStandardItems.map(mapBomItem), electricalItems: result.electricalItems.map(mapBomItem), unclassifiedItems: result.unclassifiedItems.map(mapBomItem), virtualItems: result.virtualItems.map(mapBomItem), componentDrawingItems: (result.componentDrawingItems ?? []).map(mapBomItem) }
 }
 
-export async function getBomSourceData(projectId: string, token: string): Promise<BomItem[]> {
-  const items = await requestJson<ApiBomItem[]>(`/api/projects/${projectId}/bom-source-data`, {}, token)
-  return items.map(mapBomItem)
-}
-
 export function resolveBomItem(projectId: string, itemId: string, action: 'classify' | 'retain' | 'remove' | 'merge-source', targetKind: BomKind | undefined, token: string): Promise<BomItem[]> {
   return requestJson(`/api/projects/${projectId}/boms/items/${itemId}/resolve`, {
     method: 'POST', body: JSON.stringify({ action, targetKind }),
@@ -2442,10 +2390,6 @@ export async function downloadProductionDrawingArchive(projectId: string, versio
   await saveDownload(blob, fileName, handle)
 }
 
-export function getProductionDrawing(versionId: string, token: string): Promise<ProductionDrawingItem> {
-  return requestJson(`/api/production-drawings/${versionId}`, {}, token)
-}
-
 export function updateProductionDrawingDelivery(item: ProductionDrawingItem, delivery: DrawingDeliveryOverride, token: string): Promise<unknown> {
   return requestJson(`/api/production-drawings/${item.releasePackageId}/${item.documentId}/delivery`,
     { method: 'PUT', body: JSON.stringify(delivery) }, token)
@@ -2512,19 +2456,6 @@ export function readConversionProgress(projectId: string, packageId: string, tok
 export function listReleasePreviewItems(projectId: string, releasePackageId: string | undefined, token: string, signal?: AbortSignal): Promise<ReleasePreviewItemResult[]> {
   const query = releasePackageId ? `?releasePackageId=${encodeURIComponent(releasePackageId)}` : ''
   return requestJson<ReleasePreviewItemResult[]>(`/api/projects/${projectId}/release-preview-items${query}`, signal ? { signal } : {}, token)
-}
-
-export async function readReleasePreviewFile(projectId: string, item: ReleasePreviewItemResult, token: string): Promise<Blob> {
-  const response = await fetch(`${apiBase}/api/projects/${projectId}/release-preview-items/${item.releasePackageId}/${item.documentId}/file`, {
-    headers: authenticatedHeaders(token), cache: 'no-store',
-  })
-  if (!response.ok) throw new PdmApiError('此发布包的预览文件读取失败，请刷新列表后重试。', response.status)
-  return response.blob()
-}
-
-/** 单项转图重试：只重新转出指定图档，不影响同包其它已转好的文件。 */
-export function retryReleasePreviewItem(releasePackageId: string, documentId: string, token: string): Promise<{ ok: boolean; item: ReleasePreviewItemResult; message: string }> {
-  return requestJson(`/api/release-packages/${releasePackageId}/preview-items/${documentId}/retry`, { method: 'POST' }, token)
 }
 
 /** 图纸转出批量重试：多个图档合成一次转换请求（引用树只下发一次），比逐条重试快得多。 */
@@ -2655,6 +2586,7 @@ export async function listMyApprovalTasks(token: string, previous: readonly MyAp
       projectName: task.projectName,
       validationPlanId: task.planId,
       validationPlanRevision: task.revisionNumber,
+      initiatorName: task.initiatorName,
       stage: task.stage,
       stepName: task.stepName,
       packageState: 'PendingApproval',
@@ -2713,10 +2645,6 @@ export async function readProjectWorkbench(view: string, token: string, scope = 
   type Data = import('./projectWorkbench').WorkbenchData
   const data = await requestJson<Omit<Data, 'projects'> & { projects: Array<Omit<Data['projects'][number], 'project'> & { project: ApiProject }> }>(`/api/workbench?view=${encodeURIComponent(view)}${scope ? `&scope=${encodeURIComponent(scope)}` : ''}${options.summaryOnly ? '&summaryOnly=true' : ''}${options.projectId ? `&projectId=${encodeURIComponent(options.projectId)}` : ''}`, {}, token)
   return { ...data, projects: data.projects.map(item => ({ ...item, project: mapProject(item.project) })) }
-}
-
-export function readProjectRiskOverview(projectId: string, token: string, signal?: AbortSignal): Promise<import('./projectAttention').ProjectRiskOverviewProject[]> {
-  return requestJson(`/api/projects/${projectId}/risk-overview`, { signal }, token)
 }
 
 export async function readProjectCalendar(token: string, signal?: AbortSignal): Promise<import('./projectWorkbench').WorkbenchData> {
@@ -2800,10 +2728,6 @@ export function forceReleaseEditLock(documentId: string, reason: string, token: 
 
 export function emergencyReleaseEditLock(documentId: string, sessionId: string, checkedOutAt: string, reason: string, token: string): Promise<void> {
   return requestJson(`/api/documents/${documentId}/emergency-release`, { method: 'POST', body: JSON.stringify({ sessionId, checkedOutAt, reason }) }, token)
-}
-
-export function listProjectVersions(projectId: string, token: string): Promise<ProjectVersionItem[]> {
-  return requestJson(`/api/projects/${projectId}/versions`, {}, token)
 }
 
 export function listProjectAudit(projectId: string, token: string): Promise<AuditEntry[]> {
@@ -2957,8 +2881,9 @@ export class ProjectFileUploadReceiptUnknownError extends PdmApiError {
   constructor() { super('暂未收到项目文件提交结果，请恢复网络后刷新文件列表，确认版本再上传。', 0) }
 }
 
-export async function uploadProjectFile(projectId: string, folderId: string, file: File, token: string, comment = '', onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<ProjectFile> {
-  return uploadChunkedProjectFile<ProjectFile>(file, token, `/api/projects/${projectId}/folders/${folderId}/file-uploads`,
+export async function uploadProjectFile(projectId: string, folderId: string, file: File, token: string, comment = '', onProgress?: (percent: number) => void, signal?: AbortSignal, electricalDrawings = false): Promise<ProjectFile> {
+  const operation = electricalDrawings ? 'electrical-drawing-uploads' : 'file-uploads'
+  return uploadChunkedProjectFile<ProjectFile>(file, token, `/api/projects/${projectId}/folders/${folderId}/${operation}`,
     '/api/project-file-uploads', comment, onProgress, signal)
 }
 
@@ -3786,12 +3711,6 @@ export async function readQualityInspectionFile(id: string, token: string, previ
  if (!response.ok) throw new PdmApiError('检验文件读取失败', response.status)
  return response.blob()
 }
-export async function downloadQualityInspection(id: string, fileName: string, token: string): Promise<void> {
- const url = URL.createObjectURL(await readQualityInspectionFile(id, token))
- const link = document.createElement('a'); link.href = url; link.download = fileName; link.click()
- window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
-}
-
 export function getBudgetAssessments(projectId: string, token: string): Promise<import('./projectBudget').AssessmentDirectory> {
   return requestJson(`/api/projects/${projectId}/budget/assessments`, {}, token)
 }

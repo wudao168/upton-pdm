@@ -43,6 +43,48 @@ describe('常备件', () => {
     expect(thumbnails).toHaveLength(5)
     expect(wrapper.get('.stocked-table img').attributes('src')).toBe('/cover-0.png')
   })
+  it('分类筛选和列表刷新保留手动展开及折叠，分类变动时按编号更新', async () => {
+    let nodes = [category, { ...category, id: 'cylinder', name: '气缸', parentId: category.id },
+      { ...category, id: 'small', name: '薄型气缸', parentId: 'cylinder' }]
+    api.listStandardLibraryCategories.mockImplementation(async () => nodes.map(item => ({ ...item })))
+    api.listStockedMaterials.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, scope: { organizationCode: '7' } })
+    wrapper = mount(StockedMaterials, { props: { token: 'token', active: true, canManage: false }, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    const view = wrapper
+    const branch = (id: string) => view.get('.stocked-tree [data-key="' + id + '"]')
+    const select = async (id: string) => {
+      await branch(id).get('.el-tree-node__content').trigger('click')
+      await flushPromises()
+    }
+    const reload = async () => {
+      await view.get('.stocked-toolbar button').trigger('click')
+      await flushPromises()
+    }
+    await select(category.id)
+    expect(branch(category.id).attributes('aria-expanded')).toBe('true')
+    await reload()
+    expect(branch(category.id).attributes('aria-expanded')).toBe('true')
+    await select('cylinder')
+    await select('small')
+    expect(api.listStockedMaterials).toHaveBeenLastCalledWith(expect.objectContaining({ categoryId: 'small' }), 'token')
+    await view.get('input[type=search]').trigger('keydown.enter')
+    await flushPromises()
+    expect(api.listStandardLibraryCategories).toHaveBeenCalledTimes(2)
+    nodes = nodes.map(n => n.id === 'small' ? { ...n, name: '薄型气缸新版' } : n)
+    await reload()
+    expect(branch('small').text()).toContain('薄型气缸新版')
+    expect(branch('cylinder').attributes('aria-expanded')).toBe('true')
+    await branch(category.id).get('.el-tree-node__expand-icon').trigger('click')
+    await reload()
+    expect(branch(category.id).attributes('aria-expanded')).toBe('false')
+    await branch(category.id).get('.el-tree-node__expand-icon').trigger('click')
+    await flushPromises()
+    expect(branch('cylinder').attributes('aria-expanded')).toBe('true')
+    nodes = [category]
+    await reload()
+    expect(api.listStockedMaterials).toHaveBeenLastCalledWith(expect.not.objectContaining({ categoryId: 'small' }), 'token')
+    expect(view.get('.stocked-tree .standard-library__all').classes()).toContain('is-active')
+  })
   it('cancels stock globally even from a selected category and refreshes the shared stock flags', async () => {
     const confirmation = vi.spyOn(ElMessageBox, 'confirm').mockImplementation(vi.fn().mockResolvedValue('confirm'))
     api.removeStockedMaterial.mockImplementation(async () => api.listStockedMaterials.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, scope: { organizationCode: '7' } }))
@@ -73,7 +115,7 @@ describe('常备件', () => {
     expect(wrapper.text()).toContain('低于安全库存 1 项，已置顶高亮')
     expect(wrapper.find('tr.is-low-stock').text()).toContain('键盘')
     expect(wrapper.find('tr.is-low-stock a').exists()).toBe(false)
-    expect(wrapper.find('.pdm-stocked-material').exists()).toBe(false)
+    expect(wrapper.get('tr.is-low-stock').findAll('.pdm-stocked-material-highlight').map(cell => cell.text())).toEqual([material.materialCode])
     expect(wrapper.text()).toContain('安全库存量')
     expect(wrapper.text()).toContain('再订货量')
   })

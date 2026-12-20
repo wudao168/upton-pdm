@@ -58,6 +58,7 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool ProductionCenterViewDefaultsApplied { get; init; }
     public bool WorkshopDefaultsApplied { get; init; }
     public bool ElectricalReleaseDefaultsApplied { get; init; }
+    public bool ElectricalDrawingUploadDefaultsApplied { get; init; }
     public bool ElectricalApprovalDefaultsApplied { get; init; }
     public bool SparePartPriceViewDefaultsApplied { get; init; }
     public bool ProjectApplicationBudgetDefaultsApplied { get; init; }

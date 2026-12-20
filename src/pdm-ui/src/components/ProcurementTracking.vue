@@ -217,9 +217,9 @@ const filterFields = [
 ] as const
 type FilterKey = typeof filterFields[number]['key']
 const multiFilterFields = filterFields.filter((field): field is Exclude<typeof filterFields[number], { key: 'brand' }> => field.key !== 'brand')
-const filters = reactive({ keyword: '', brand: '', bomKind: '', purchaseRequisitionStatus: [] as string[], purchaseOrderStatus: [] as string[], buyerName: [] as string[], delayedOnly: false, unreceivedOnly: false, unissuedOnly: false })
+const filters = reactive({ keyword: '', brand: '', bomKind: '', purchaseRequisitionStatus: [] as string[], purchaseOrderStatus: [] as string[], buyerName: [] as string[], delayedOnly: false, movement: '' })
 function resetFilters() {
-  Object.assign(filters, { keyword: '', brand: '', bomKind: '', purchaseRequisitionStatus: [], purchaseOrderStatus: [], buyerName: [], delayedOnly: false, unreceivedOnly: false, unissuedOnly: false })
+  Object.assign(filters, { keyword: '', brand: '', bomKind: '', purchaseRequisitionStatus: [], purchaseOrderStatus: [], buyerName: [], delayedOnly: false, movement: '' })
 }
 function filterValues(row: ProjectProcurementTrackingItem, key: FilterKey) {
   if (key === 'purchaseRequisitionStatus' && row.isDemandCanceled) return ['已取消']
@@ -254,8 +254,8 @@ const filteredItems = computed(() => {
     && matchesBomKind(row)
     && multiFilterFields.every(({ key }) => !filters[key].length || filterValues(row, key).some(value => filters[key].includes(value)))
     && (!filters.delayedOnly || hasDeliveryDelay(row))
-    && (!filters.unreceivedOnly || (isManufacturing(row) ? !isFullyReceived(row) : !movementFor(row, 'receiptQuantity')))
-    && (!filters.unissuedOnly || (isManufacturing(row) ? (row.manufacturing?.issuedQuantity ?? 0) < (row.quantity ?? 0) : !movementFor(row, 'issueQuantity'))))
+    && (!['unreceived', 'both'].includes(filters.movement) || (isManufacturing(row) ? !isFullyReceived(row) : !movementFor(row, 'receiptQuantity')))
+    && (!['unissued', 'both'].includes(filters.movement) || (isManufacturing(row) ? (row.manufacturing?.issuedQuantity ?? 0) < (row.quantity ?? 0) : !movementFor(row, 'issueQuantity'))))
 })
 const pageCount = computed(() => Math.max(1, Math.ceil(filteredItems.value.length / pageSize.value)))
 const pagedItems = computed(() => sortedItems.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
@@ -689,7 +689,7 @@ onBeforeUnmount(() => {
       </label>
       <el-popover v-for="field in multiFilterFields" :key="field.key" placement="bottom-start" trigger="click" :width="190">
         <template #reference>
-          <button type="button" class="procurement-tracking__multi-filter" :class="{ 'has-value': filters[field.key].length, 'is-buyer-filter': field.key === 'buyerName' }" :aria-label="`筛选${field.label}`" :title="multiFilterSummary(field)">
+          <button type="button" class="procurement-tracking__multi-filter" :class="{ 'has-value': filters[field.key].length }" :aria-label="`筛选${field.label}`" :title="multiFilterSummary(field)">
             <span>{{ multiFilterSummary(field) }}</span>
           </button>
         </template>
@@ -699,18 +699,14 @@ onBeforeUnmount(() => {
           <button v-if="filters[field.key].length" type="button" @click="filters[field.key] = []">清空</button>
         </div>
       </el-popover>
-      <el-popover placement="bottom-start" trigger="click" :width="190">
-        <template #reference>
-          <button type="button" class="procurement-tracking__multi-filter" :class="{ 'has-value': filters.unreceivedOnly || filters.unissuedOnly }" aria-label="筛选出入库状态" :title="manufacturingOnly ? '非标件按检验合格与实际领用记录筛选' : hasManufacturing ? '采购件按出入库记录筛选；非标件按检验合格与实际领用记录筛选' : '按U9C出入库记录筛选'">
-            <span>{{ filters.unreceivedOnly && filters.unissuedOnly ? '未入库 +1' : filters.unreceivedOnly ? '未入库' : filters.unissuedOnly ? '未出库' : '全部出入库' }}</span>
-          </button>
-        </template>
-        <div class="procurement-tracking__multi-options" aria-label="出入库状态多选项">
-          <label :title="hasManufacturing ? '非标件表示尚未检验合格齐套。' : undefined"><input v-model="filters.unreceivedOnly" type="checkbox" aria-label="未入库">未入库</label>
-          <label :title="hasManufacturing ? '非标件表示尚未领用完成。' : undefined"><input v-model="filters.unissuedOnly" type="checkbox" aria-label="未出库">未出库</label>
-          <button v-if="filters.unreceivedOnly || filters.unissuedOnly" type="button" @click="filters.unreceivedOnly = false; filters.unissuedOnly = false">清空</button>
-        </div>
-      </el-popover>
+      <label class="procurement-tracking__kind-filter">
+        <select v-model="filters.movement" aria-label="筛选出入库状态" :title="manufacturingOnly ? '非标件按检验合格与实际领用记录筛选' : hasManufacturing ? '采购件按出入库记录筛选；非标件按检验合格与实际领用记录筛选' : '按U9C出入库记录筛选'">
+          <option value="">全部出入库</option>
+          <option value="unreceived">未入库</option>
+          <option value="unissued">未出库</option>
+          <option value="both">未入库且未出库</option>
+        </select>
+      </label>
       <label class="procurement-tracking__delay-filter"><input v-model="filters.delayedOnly" type="checkbox" aria-label="延期">延期</label>
       <el-button @click="resetFilters">重置筛选</el-button>
       </div>
@@ -769,14 +765,14 @@ onBeforeUnmount(() => {
           <template v-if="column.key === 'files'"><button v-if="row.files?.length" type="button" class="pdm-bom-files-link procurement-tracking__files-link" :aria-label="`${row.materialCode} · 图纸附件`" @click="selectedFiles = row">查看（{{ row.files.length }}）</button><span v-else>—</span></template>
           <span v-else-if="isMovementColumn(column.key)" class="procurement-tracking__movement" :class="movementTone(row, column.key)" :title="movementHint(row, column.key)">{{ movementText(row, column.key) }}</span>
           <el-tag v-else-if="column.key === 'purchaseRequisitionStatus' && row.isDemandCanceled" type="danger" size="small" title="该物料需求已在BOM正式发布中取消，历史请购、采购单据的实际状态保留在明细中。">已取消</el-tag>
-          <span v-else-if="(column.key === 'purchaseRequisitionStatus' || column.key === 'purchaseOrderStatus') && materialStockPlan(row.materialCode)" v-stocked-material.highlight="row.materialCode">常备件</span>
+          <span v-else-if="(column.key === 'purchaseRequisitionStatus' || column.key === 'purchaseOrderStatus') && materialStockPlan(row.materialCode)" v-stocked-material="row.materialCode">常备件</span>
           <el-tag v-else-if="(column.key === 'purchaseRequisitionStatus' || column.key === 'purchaseOrderStatus') && !row.isWarehouseMovementRow" :type="statusType(String(manufacturingValue(row,column.key)))" size="small">{{ cellText(row,column.key) }}</el-tag>
           <el-button v-else-if="isManufacturing(row) && column.key === 'purchaseOrderNumbers'" link :aria-label="`查看${row.materialName}制造明细`" @click="showManufacturing(row)">{{ row.manufacturing?.batches.length ? cellText(row,column.key) : '查看制造明细' }}</el-button>
           <el-tag v-else-if="column.key === 'impactStage' && row.impactStage" :type="row.impactStage === 'Assembly' ? 'warning' : 'info'" size="small">{{ cellText(row, column.key) }}</el-tag>
           <PersonName v-else-if="column.key === 'buyerName'" :name="cellText(row, column.key)" />
           <span v-else-if="column.key === 'inventoryQuantity'" :title="inventoryHint(row)">{{ cellText(row, column.key) }}</span>
-          <span v-else-if="column.key === 'materialName' || column.key === 'specification'" v-stocked-material.highlight="row.materialCode" :title="cellText(row, column.key)">{{ cellText(row, column.key) }}</span>
-          <span v-else v-stocked-material="column.key === 'materialCode' ? row.materialCode : undefined" :title="cellText(row, column.key)">{{ cellText(row, column.key) }}</span>
+          <span v-else-if="column.key === 'materialName' || column.key === 'specification'" v-stocked-material="row.materialCode" :title="cellText(row, column.key)">{{ cellText(row, column.key) }}</span>
+          <span v-else v-stocked-material.highlight="column.key === 'materialCode' ? row.materialCode : undefined" :title="cellText(row, column.key)">{{ cellText(row, column.key) }}</span>
         </template>
       </el-table-column>
     </el-table>
@@ -839,10 +835,9 @@ onBeforeUnmount(() => {
 .procurement-tracking__heading{font-size:11px;--el-font-size-base:11px}
 .procurement-tracking__heading :deep(.el-button){font-size:11px}
 .procurement-tracking__filters{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;flex:0 0 auto;margin:0;white-space:nowrap}
-.procurement-tracking__brand-filter{width:80px;flex:0 0 80px}
 .procurement-tracking__brand-filter{height:30px;box-sizing:border-box;border:1px solid var(--pdm-border);border-radius:999px;background:var(--pdm-panel,var(--pdm-surface));color:var(--pdm-text);font:inherit;font-size:11px;padding:0 8px;min-width:0}
 .procurement-tracking__brand-filter::-webkit-calendar-picker-indicator{display:none}
-.procurement-tracking__kind-filter{display:flex;width:80px;max-width:100%;height:30px;box-sizing:border-box;flex:0 0 80px;align-items:center;color:var(--pdm-text);font:inherit;font-size:11px;min-width:0;cursor:pointer}
+.procurement-tracking__kind-filter{display:flex;max-width:100%;box-sizing:border-box;align-items:center;color:var(--pdm-text);font:inherit;font-size:11px;min-width:0;cursor:pointer}
 .procurement-tracking__kind-filter select{box-sizing:border-box;min-width:0;width:100%;height:100%;padding:0 5px;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-panel,var(--pdm-surface));color:inherit;font:inherit;font-size:11px;appearance:none;-webkit-appearance:none;cursor:pointer}
 .procurement-tracking__kind-filter select:focus{outline:0}
 .procurement-tracking__movement{white-space:pre-line;line-height:18px;display:block}
@@ -850,20 +845,26 @@ onBeforeUnmount(() => {
 .procurement-tracking__movement.is-stockin{ color:var(--pdm-text)}
 .procurement-tracking__search{height:30px;box-sizing:border-box;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-panel,var(--pdm-surface));color:var(--pdm-text);font:inherit;font-size:11px;padding:0 8px;min-width:0}
 .procurement-tracking__multi-filter{display:flex;width:var(--pdm-procurement-filter-width);max-width:100%;height:30px;box-sizing:border-box;flex:0 0 var(--pdm-procurement-filter-width);align-items:center;padding:0 5px;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-panel,var(--pdm-surface));color:var(--pdm-text);font:inherit;font-size:11px;cursor:pointer}.procurement-tracking__multi-filter>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.procurement-tracking__multi-filter.has-value{border-color:var(--pdm-blue); color:var(--pdm-text)}.procurement-tracking__search{width:168px;max-width:100%;flex:0 0 168px}
+.procurement-tracking { --pdm-procurement-filter-width: 96px; }
+
+.procurement-tracking__filters :is(input[type="search"],select) { text-align: center; text-align-last: center; }
 @layer pdm-button-sizing {
-  :root body button.procurement-tracking__multi-filter.is-buyer-filter {
-    width: var(--pdm-procurement-filter-width) !important;
-    flex: 0 0 var(--pdm-procurement-filter-width) !important;
-    height: auto !important;
-    min-height: var(--pdm-field-height, 28px) !important;
-    max-height: none !important;
+  :root body .procurement-tracking .procurement-tracking__heading,
+  :root body .procurement-tracking .procurement-tracking__heading > .procurement-tracking__filters {
+    flex-wrap: nowrap !important;
   }
-}
-.procurement-tracking { --pdm-procurement-filter-width: 80px; }
-.procurement-tracking__multi-filter.is-buyer-filter > span:first-child {
-  padding-block: 3px;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  :root body .procurement-tracking .procurement-tracking__heading { overflow-x: auto !important; }
+  :root body .procurement-tracking .procurement-tracking__heading > .procurement-tracking__filters { flex: 0 0 auto !important; }
+  :root body .procurement-tracking__filters > button.procurement-tracking__multi-filter { padding-inline: 4px !important; }
+  :root body .procurement-tracking__filters > :is(.procurement-tracking__brand-filter,.procurement-tracking__kind-filter,button.procurement-tracking__multi-filter) {
+    box-sizing: border-box;
+    flex: 0 0 var(--pdm-procurement-filter-width) !important;
+    width: var(--pdm-procurement-filter-width) !important;
+    height: var(--pdm-field-height, 28px) !important;
+    justify-content: center;
+    text-align: center;
+    white-space: nowrap !important;
+  }
 }
 .procurement-tracking__multi-options{display:grid;gap:7px;max-height:260px;overflow:auto}.procurement-tracking__multi-options label{display:flex;align-items:center;gap:7px;color:var(--pdm-text);font-size:11px}.procurement-tracking__multi-options>span{color:var(--pdm-muted);font-size:11px}.procurement-tracking__multi-options>button{justify-self:end;border:0;background:transparent; color:var(--pdm-text);font-size:11px;cursor:pointer}
 .procurement-tracking__delay-filter{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--pdm-text);white-space:nowrap}

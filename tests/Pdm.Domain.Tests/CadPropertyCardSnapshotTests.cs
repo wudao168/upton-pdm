@@ -48,4 +48,42 @@ public sealed class CadPropertyCardSnapshotTests
         Assert.Equal("", CadPropertyCardSnapshot.Read(snapshot, "A", "品牌"));
         Assert.Equal("GLOBAL", CadPropertyCardSnapshot.Read(snapshot, "B", "品牌"));
     }
+
+    [Theory]
+    [InlineData("物料名称", "NT")]
+    [InlineData("品牌", "SUPPLIER")]
+    [InlineData("备注", "TNR")]
+    [InlineData("备注信息", "TNR")]
+    public void SavedFileWithoutCardScope_ReadsCompanyNativeKeyWhenConfiguredFieldIsBlank(string label, string key)
+    {
+        var snapshot = new Dictionary<string, string?>
+        {
+            ["全局/" + label] = "",
+            ["全局/" + key] = " 当前值 ",
+            ["配置:默认/" + key] = "历史配置值"
+        };
+        Assert.Equal("当前值", CadPropertyCardSnapshot.Read(snapshot, "默认", label));
+
+        snapshot["全局/" + label] = "明确填写";
+        Assert.Equal("明确填写", CadPropertyCardSnapshot.Read(snapshot, "默认", label));
+
+        snapshot.Remove("全局/" + label);
+        snapshot.Remove("全局/" + key);
+        Assert.Null(CadPropertyCardSnapshot.Read(snapshot, "默认", label));
+    }
+
+    [Fact]
+    public void CardScope_ReadsDeclaredCompanyNativeKeyAtItsOwnScope()
+    {
+        var snapshot = new Dictionary<string, string?>
+        {
+            ["全局/物料名称"] = "卡片外旧值", ["配置:默认/NT"] = "配置名", ["全局/NT"] = "实际名称"
+        };
+        CadPropertyCardSnapshot.AddField(snapshot, "NT", false);
+        Assert.Equal("实际名称", CadPropertyCardSnapshot.Read(snapshot, "默认", "物料名称"));
+
+        snapshot["全局/NT"] = "";
+        Assert.Equal("", CadPropertyCardSnapshot.Read(snapshot, "默认", "物料名称"));
+        Assert.Null(CadPropertyCardSnapshot.Read(snapshot, "默认", "其他字段"));
+    }
 }

@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using Upton.Pdm.Protocol;
+using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.PreviewAgent;
 
@@ -623,5 +624,6 @@ internal static partial class Program
         public Guid DocumentId { get; set; }
         public bool Success { get; set; }
         public string Error { get; set; }
+        public DrawingDeliveryEvidence Delivery { get; set; }
     }
 }

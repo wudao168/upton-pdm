@@ -40,8 +40,9 @@ public sealed class MaterialService(
     public async Task<IReadOnlyList<PdmMaterial>> MatchApprovedMaterialsAsync(string field, string value, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequireAnyPermissionAsync(actor, role, [PermissionCodes.MaterialView, PermissionCodes.BomEdit, PermissionCodes.StandardLibraryView], cancellationToken);
-        if (field is not ("drawingNumber" or "specification")) throw new PdmRuleException("仅支持按物料编码或型号精确匹配。");
+        if (field is not ("drawingNumber" or "specification" or "name")) throw new PdmRuleException("仅支持按物料编码、型号或名称精确匹配。");
         if (string.IsNullOrWhiteSpace(value)) return [];
+        if (field == "name") return await materials.FindApprovedMaterialsByNameAsync(value.Trim(), cancellationToken);
         if (field == "specification") return await materials.FindApprovedMaterialsBySpecificationAsync(value.Trim(), cancellationToken);
         var material = await materials.FindMaterialByCodeAsync(value.Trim(), cancellationToken);
         return material is { IsArchived: false, ApprovalStatus: MaterialApprovalStatus.Approved } ? [material] : [];

@@ -451,7 +451,7 @@ public sealed partial class MySqlPdmRepository
         return await FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
     }
 
-    public async Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken)
+    public async Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken, string? phase = null)
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;
         await using var connection = await OpenAsync(cancellationToken);
@@ -460,7 +460,10 @@ public sealed partial class MySqlPdmRepository
             "SELECT COUNT(*) FROM project WHERE id=@ProjectId FOR UPDATE", new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
         if (exists == 0) throw new PdmNotFoundException("项目不存在。");
         await connection.ExecuteAsync(new CommandDefinition(
-            "DELETE FROM project_assignment WHERE project_id=@ProjectId AND assignment_type LIKE 'PhaseOwner:%'", new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
+            phase is null
+                ? "DELETE FROM project_assignment WHERE project_id=@ProjectId AND assignment_type LIKE 'PhaseOwner:%'"
+                : "DELETE FROM project_assignment WHERE project_id=@ProjectId AND assignment_type=@Type",
+            new { ProjectId = projectId, Type = $"PhaseOwner:{phase}" }, transaction, cancellationToken: cancellationToken));
         await connection.ExecuteAsync(new CommandDefinition(
             "INSERT INTO project_assignment(project_id,username,assignment_type,assigned_by,assigned_at) VALUES(@ProjectId,@Username,@Type,@Actor,@Now)",
             phaseOwners.SelectMany(item => item.Value.Split('、', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)

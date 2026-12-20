@@ -784,10 +784,10 @@ public static class PdmEndpointExtensions
             return Results.Ok(await repository.FindProjectForUserAsync(projectId, actor, role, cancellationToken) ?? saved);
         });
 
-        api.MapPut("/projects/{projectId:guid}/phase-owners", async (Guid projectId, UpdateProjectPhaseOwnersRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        api.MapPut("/projects/{projectId:guid}/phase-owners/{phase?}", async (Guid projectId, string? phase, UpdateProjectPhaseOwnersRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await workflow.SetProjectPhaseOwnersAsync(projectId, new(request.PhaseOwners), actor, role, cancellationToken));
+            return Results.Ok(await workflow.SetProjectPhaseOwnersAsync(projectId, new(request.PhaseOwners, phase), actor, role, cancellationToken));
         });
 
         api.MapPut("/projects/{projectId:guid}/manager", async (Guid projectId, UpdateChildProjectManagerRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
@@ -826,7 +826,8 @@ public static class PdmEndpointExtensions
         {
             var (actor, role) = CurrentUser(context.User);
             if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
-            return Results.Ok(await repository.ListProjectFoldersAsync(projectId, actor, role, cancellationToken));
+            var folders = await repository.ListProjectFoldersAsync(projectId, actor, role, cancellationToken);
+            return Results.Ok(await ProjectFileService.ApplyElectricalDrawingUploadCapabilityAsync(repository, folders, actor, role, cancellationToken));
         });
 
         api.MapGet("/projects/{projectId:guid}/folder-documents", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
@@ -883,7 +884,8 @@ public static class PdmEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.FolderSettingsManage, cancellationToken)) return Results.Forbid();
             var permissions = request.Permissions.Select(item => new SaveFolderPermissionCommand(item.PrincipalType, item.PrincipalKey, item.Access)).ToArray();
-            return Results.Ok(await repository.SetProjectFolderPermissionsAsync(projectId, folderId, permissions, actor, role, cancellationToken));
+            var folders = await repository.SetProjectFolderPermissionsAsync(projectId, folderId, permissions, actor, role, cancellationToken);
+            return Results.Ok(await ProjectFileService.ApplyElectricalDrawingUploadCapabilityAsync(repository, folders, actor, role, cancellationToken));
         });
 
         api.MapGet("/folder-template", async (HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
@@ -1396,6 +1398,13 @@ public static class PdmEndpointExtensions
             if (!access.CanView(bomKind)) return Results.Forbid();
             var items = await workflow.GetBomAsync(projectId, bomKind, actor, role, cancellationToken);
             return Results.Ok(summary == true && bomKind is (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical) ? BomSummaryProjection.Group(items) : items);
+        });
+
+        api.MapGet("/projects/{projectId:guid}/release-packages/formal-issues/{kind}", async (Guid projectId, BomKind kind, Guid? draftId,
+            HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            return Results.Ok(await workflow.ReadFormalReleaseIssuesAsync(projectId, kind, draftId, actor, cancellationToken));
         });
 
         api.MapGet("/bom-entry-options/{projectId:guid}", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken ct) =>
@@ -2358,12 +2367,13 @@ public static class PdmEndpointExtensions
                         task.Id, project.Id, project.Code, project.Name, task.ReleasePackageId, task.ReleasePackageNumber,
                         task.Stage, task.PackageState, task.CreatedAt, canDecide)
                     {
+                        Submitter = task.SubmittedBy,
                         AssignedKind = canDecide && (!regular || !WorkflowApprovalPolicy.Allows(grant!.Permissions, PermissionCodes.ReleaseNodeApprove))
                             ? "release" : null
                     });
                 }
             }
-            return Results.Ok(results.OrderBy(item => item.CreatedAt));
+            return Results.Ok(await AssignedApprovalEndpoints.WithInitiatorsAsync(repository, results, cancellationToken));
         }).AddEndpointFilter<DatabaseReadFilter>();
 
         api.MapGet("/project-activities/mine", async (HttpContext context, IPdmRepository repository, TimeProvider clock, CancellationToken ct) =>

@@ -38,6 +38,7 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableProductionCenterViewDefaults(unified);
             unified = AuthorizationMigration.EnableWorkshopDefaults(unified);
             unified = AuthorizationMigration.EnableElectricalReleaseDefaults(unified);
+            unified = AuthorizationMigration.EnableElectricalDrawingUploadDefaults(unified);
             unified = AuthorizationMigration.EnableElectricalApprovalDefaults(unified);
             unified = AuthorizationMigration.EnableSparePartPriceViewDefaults(unified);
             unified = AuthorizationMigration.EnableProjectApplicationBudgetDefaults(unified);

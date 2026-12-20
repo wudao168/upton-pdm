@@ -1,6 +1,6 @@
 import {
   Layers, ShieldAlert, CalendarX, Link2Off, CalendarDays, CalendarCheck, Files, TriangleAlert,
-  Copy, CircleCheck, DraftingCompass, Boxes, Wrench, SlidersHorizontal, BadgeCheck, CircleHelp,
+  Copy, DraftingCompass, Boxes, Wrench, SlidersHorizontal, BadgeCheck, CircleHelp,
   FileCheck, PackageCheck, Component, CircuitBoard, Shapes,
 } from '@lucide/vue'
 import {

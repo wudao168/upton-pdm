@@ -676,6 +676,7 @@ export interface ProjectFolder {
   isSystem: boolean
   inheritPermissions: boolean
   effectiveAccess: number
+  canUploadElectricalDrawings?: boolean
   permissions: FolderPermissionRule[]
 }
 export interface ProjectFolderTemplateNode {
@@ -1014,16 +1015,6 @@ export interface EngineeringKit {
   categoryName?: string | null
   categoryCode?: string | null
   standardLibraryCategoryId?: string | null
-}
-
-export interface EngineeringKitOptionEntry {
-  name: string
-  code: string
-}
-
-export interface EngineeringKitOptionCatalog {
-  standardCodes: EngineeringKitOptionEntry[]
-  categoryCodes: EngineeringKitOptionEntry[]
 }
 
 export interface EngineeringKitExpansionLine {
@@ -1520,6 +1511,7 @@ export interface ElectricalApprovalDetail {
 }
 
 export interface MyApprovalTask {
+  initiatorName?: string | null
   assignedKind?: 'program' | 'expense' | 'bonus' | 'material' | 'release' | 'validation' | 'quality' | null
   electricalApproval?: boolean
   canDecide?: boolean
@@ -1537,19 +1529,6 @@ export interface MyApprovalTask {
   stage: string | number
   packageState: string | number
   createdAt: string
-}
-
-export interface ProjectVersionItem {
-  id: string
-  documentId: string
-  drawingNumber: string
-  documentName: string
-  fileName: string
-  revision: { display: string }
-  status: 'Work' | 'Released' | 0 | 1
-  createdBy: string
-  createdAt: string
-  changeNote: string
 }
 
 export interface DocumentVersionSummary {
@@ -1889,6 +1868,7 @@ export interface MaterialRelationCompleteness {
   mainMaterialCount: number
   incompleteGroupCount: number
   mainMaterials: MaterialRelationMainCheck[]
+  publishedMainCodes?: string[] | null
 }
 
 export interface StandardLibraryMaterial {
@@ -2065,16 +2045,6 @@ export interface MaterialRemovalReadiness {
   u9ReferenceCheckAvailable: boolean
   synchronizedDeleteAvailable: boolean
   decision: string
-}
-
-export interface MaterialCategoryRule {
-  pdmKind: MaterialKind
-  u9CategoryCode: string
-  u9CategoryName: string
-  defaultSupplyMode: MaterialSupplyMode
-  isEnabled: boolean
-  updatedBy: string
-  updatedAt: string
 }
 
 export interface MaterialSyncTask {
@@ -2649,7 +2619,6 @@ export interface UpdateU9MaterialIntegrationInput {
 }
 
 export type ProgramTemplateChecklistKind = 'PlcFunctionBlock' | 'PlcProgram' | 'HmiTemplate'
-export type ProgramTemplateAssetType = string
 export type ProgramTemplateRevisionState = 'Draft' | 'PendingReview' | 'PendingApproval' | 'Rejected' | 'Published' | 'Superseded' | 'Archived'
 export type ProgramTemplateParameterDirection = 'Input' | 'Output' | 'InOut'
 export type ProgramTemplateAttachmentKind = 'Package' | 'TestEvidence'
@@ -2970,6 +2939,7 @@ export interface ConfirmValidationPlanExecutionInput {
 }
 
 export interface ValidationPlanApprovalTaskSummary {
+  initiatorName?: string | null
   assignedKind?: 'validation' | 'quality' | null
   qualityAcceptance?: boolean
   id: string

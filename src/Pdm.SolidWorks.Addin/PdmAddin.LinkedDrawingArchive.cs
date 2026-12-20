@@ -53,36 +53,6 @@ public sealed partial class PdmAddin
         if (warnings.Count > 0) taskPaneControl?.SetCheckoutReminder("模型可继续编辑；关联工程图权限待处理：" + string.Join("；", warnings), true);
     }
 
-    private Task<HashSet<string>> ChangedReadOnlyAssembliesAsync(IEnumerable<BatchOperationItem> items, CancellationToken token)
-        => ChangedReadOnlyAssembliesCoreAsync(items, token, new ArchiveReadContext(this));
-
-    private async Task<HashSet<string>> ChangedReadOnlyAssembliesCoreAsync(IEnumerable<BatchOperationItem> items, CancellationToken token, ArchiveReadContext reads)
-    {
-        var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in DistinctBatchItems(items))
-        {
-            var node = item.Node;
-            if (node.Kind != CadDocumentKind.Assembly || !node.DocumentId.HasValue
-                || node.Role == CadReferenceRole.ExternalFileDependency || IsCheckedOutByCurrentUser(node)) continue;
-            var loaded = reads.FindLoaded(node.FullPath);
-            if (loaded?.GetSaveFlag() != true || !loaded.IsOpenedReadOnly()) continue;
-            var latest = (await apiClient.GetVersionsAsync(node.DocumentId.Value, token)).FirstOrDefault();
-            // A rebuild/save flag alone is not an assembly edit. Insertion/removal/replacement is.
-            if (latest?.ReferenceSnapshot != null && !OwnAssemblyStructureMatches(latest.ReferenceSnapshot, node))
-                changed.Add(node.FullPath);
-        }
-        return changed;
-    }
-
-    private async Task<IReadOnlyList<BatchOperationItem>> IncludeChangedAssemblyOwnersAsync(
-        IReadOnlyList<BatchOperationItem> selected, IReadOnlyList<BatchOperationItem> all, CancellationToken token)
-    {
-        var ownerPaths = new HashSet<string>(selected.SelectMany(item => item.Ancestors).Select(node => node.FullPath), StringComparer.OrdinalIgnoreCase);
-        var candidates = all.Where(item => ownerPaths.Contains(item.Node.FullPath)).ToArray();
-        var changed = await ChangedReadOnlyAssembliesAsync(candidates, token);
-        return DistinctBatchItems(selected.Concat(candidates.Where(item => changed.Contains(item.Node.FullPath))));
-    }
-
     private static bool DrawingUsesModel(CadTreeNode drawing, CadTreeNode model) => drawing.ReferencedModels.Any(reference =>
         PathsEqual(reference.FullPath, model.FullPath) || model.DocumentId.HasValue && reference.DocumentId == model.DocumentId);
 

@@ -11,12 +11,13 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 internal sealed partial class DrawingEngine
 {
     // 只在生成空白模板时选向，不旋转三维模型，不重写标准视图或切换活动配置。
-    private static double[] PlateNormal(IModelDoc2 model,string configuration)
+    private Rules.MainOrientation ReadOrientation(IModelDoc2 model,string configuration,double width,double height,DrawingStructuralMembers stock=null,DrawingTransmission drive=null,DrawingSpring spring=null,DrawingParameterProperties propertiesForPair=null)
     {
+        var timer=System.Diagnostics.Stopwatch.StartNew();
         if (model is not IPartDoc part || !string.Equals(model.ConfigurationManager.ActiveConfiguration?.Name,
             configuration,StringComparison.OrdinalIgnoreCase) ||
             part.GetBodies2((int)swBodyType_e.swSolidBody,true) is not object[] solids ||
-            solids.Length==0 || solids[0] is not IBody2 body) return null;
+            solids.Length==0) return null;
         var low=Enumerable.Repeat(double.PositiveInfinity,3).ToArray();
         var high=Enumerable.Repeat(double.NegativeInfinity,3).ToArray();
         foreach(var solid in solids)
@@ -31,62 +32,138 @@ internal sealed partial class DrawingEngine
             }
         }
         var span=high.Zip(low,(a,b)=>a-b).ToArray();
-        var axis=Rules.MainProjectionAxis(span);
-        if (axis<0) return null;
-        var fallback=new double[3];
-        fallback[axis]=1;
-        if(solids.Length!=1 || body.GetFaces() is not object[] faces) return fallback;
-        var envelope=span[(axis+1)%3]*span[(axis+2)%3];
-        var candidates=new List<(double[] Normal,int Loops,double Area)>();
-        foreach (var face in faces.OfType<IFace2>())
+        var plan=new Rules.MainOrientation(span);
+        if(plan.Axis==0) return null;
+        var properties=new[]{configuration,""}.Distinct().Select(scope=>model.Extension.CustomPropertyManager[scope]).ToArray();
+        string Property(params string[] keys)
         {
-            if (face.Normal is not double[] n || n.Length<3 || !Rules.TrueShape(n[axis])) continue;
-            var area=face.GetArea();
-            if (area<envelope*Rules.PlateAreaFraction || face.GetBox() is not double[] box || box.Length<6 ||
-                Math.Abs((box[axis]+box[axis+3])/2-(n[axis]>0?high:low)[axis])>Rules.StationTolerance) continue;
-            var outside=(face.GetLoops() as object[])?.OfType<ILoop2>().FirstOrDefault(l=>l.IsOuter());
-            if (outside?.GetEdges() is not object[] edges || !Rules.BroadFace(area,envelope,
-                edges.OfType<IEdge>().Where(e=>e.GetCurve() is ICurve c && c.IsLine()).Take(2).Count())) continue;
-            candidates.Add((n,face.GetLoopCount(),area));
+            foreach(var property in properties)
+            foreach(var key in keys)
+            {
+                if(property==null) continue;
+                property.Get4(key,true,out var raw,out var resolved);
+                if(!string.IsNullOrWhiteSpace(raw)) return string.IsNullOrWhiteSpace(resolved)?raw.Trim():resolved.Trim();
+            }
+            return "";
         }
-        // 面积相当时优先朝向孔口较多的一面，完全对称时保持标准正向。
-        return candidates.OrderByDescending(c=>c.Loops).ThenByDescending(c=>c.Area)
-            .ThenByDescending(c=>c.Normal[axis]).FirstOrDefault().Normal ?? fallback;
+        plan.WorkUp=Rules.DirectedAxis(Property(Rules.WorkUpProperty));
+        plan.MountNormal=Rules.DirectedAxis(Property(Rules.MountingNormalProperty));
+        var name=Property("零件名称","物料名称","名称");
+        plan.SourcePath=model.GetPathName();
+        plan.Configuration=configuration;
+        plan.IdentifyPin(string.IsNullOrWhiteSpace(name)?System.IO.Path.GetFileNameWithoutExtension(plan.SourcePath)??"":name);
+        var faces=new List<IFace2>();
+        foreach(var solid in solids.Cast<IBody2>())
+        {
+            if(solid.GetFaces() is not object[] items || items.Any(f=>f is not IFace2)) return null;
+            if(solid.IsSheetMetal())
+            {
+                foreach(var face in items.Cast<IFace2>())
+                {
+                    stop.ThrowIfCancellationRequested();
+                    if(face.FaceInSurfaceSense() && face.GetSurface() is ISurface surface && surface.IsCylinder() &&
+                        face.GetFeature() is IFeature feature && DrawingDimensioner.BendFeature(feature.GetTypeName2()))
+                        plan.RecordBend(surface.CylinderParams as double[],face.GetBox() as double[]);
+                }
+            }
+            faces.AddRange(items.Cast<IFace2>());
+        }
+        plan.FaceCount=faces.Count;
+        plan.SingleBody=solids.Length==1;
+        DrawingDimensioner.ReadOrientationEvidence(plan,faces,low,high,stop);
+        if(spring?.Certain==true && spring.Coil && plan.SingleBody)
+        {
+            // 轴向优先采用设计声明。仅在单条等径螺旋线且外形两横向相同时采用唯一的纵向。
+            plan.SpringAxis=spring.Axis;
+            if(plan.SpringAxis==0 && spring.Uniform && spring.Kind=="压簧")
+            {
+                var axes=Enumerable.Range(0,3).Where(i=>Math.Abs(span[(i+1)%3]-span[(i+2)%3])<=Rules.StationTolerance &&
+                    Math.Abs(span[i]-span[(i+1)%3])>Rules.StationTolerance).ToArray();
+                if(axes.Length==1) plan.SpringAxis=axes[0]+1;
+            }
+            spring.Axis=plan.SpringAxis;
+        }
+        if(drive?.Certain==true && drive.Wheel && plan.SingleBody)
+            plan.TransmissionAxis=drive.Axis(faces,low,high,stop);
+        var area=DrawingSheetLayout.WorkingArea(width,height,default);
+        plan.LongStock=stock?.SingleStock==true && span.Max()>=DrawingStructuralMembers.LongRatio*span.OrderBy(x=>x).ElementAt(1);
+        MirrorBatch.Prepare(model,plan,width,height,propertiesForPair,low.Zip(high,(a,b)=>(a+b)/2).ToArray());
+        plan.Select(area.Width,area.Height);
+        PluginDiagnosticLog.Record("销及端视",$"轴 {plan.Shaft} 导入 {plan.LeadEnd} 销 {plan.Pin} 长径比 {plan.Aspect:F3} 竖直 {plan.Up} 端视 {plan.SideFace}/{plan.VerticalFace}");
+        PluginDiagnosticLog.Record("工程图主视选向",$"轴 {plan.Axis} · 正反面（孔位，正面沉孔，其他）{plan.Counts(plan.Axis)} / {plan.Counts(-plan.Axis)} · 选择 {plan.Face} · 旋转 {plan.Turns*90}° · {plan.Reason} · {timer.ElapsedMilliseconds} 毫秒");
+        return plan;
+    }
+
+    private Rules.MainOrientation PlanOrientation(IModelDoc2 model,string configuration,double width,double height,DrawingStructuralMembers stock=null,DrawingTransmission drive=null,DrawingSpring spring=null,DrawingParameterProperties propertiesForPair=null)
+    {
+        try { return ReadOrientation(model,configuration,width,height,stock,drive,spring,propertiesForPair); }
+        catch(COMException error)
+        {
+            PluginDiagnosticLog.Record("工程图主视选向",error.ToString());
+            return null;
+        }
+    }
+
+    private static bool AlignedProjection(IView front,IView child,bool horizontal)
+    {
+        var parent=front.ModelToViewTransform?.ArrayData as double[];
+        var projected=child.ModelToViewTransform?.ArrayData as double[];
+        int common=horizontal?1:0;
+        return Rules.ViewAxis(parent,common)!=0 && Rules.ViewAxis(parent,common)==Rules.ViewAxis(projected,common) &&
+            Math.Abs(Rules.ViewAxis(parent,1-common))==Math.Abs(Rules.ViewAxis(projected,2));
     }
 
     private static bool TryPlateProjection(IDrawingDoc drawing,IModelDoc2 model,string source,
-        string configuration,bool firstAngle,bool standardFront=false)
+        bool firstAngle,Rules.MainOrientation plan)
     {
         var doc=(IModelDoc2)drawing;
         var created=new List<IView>();
         var keep=false;
         try
         {
-            var normal=standardFront ? new[]{0d,0d,1d} : PlateNormal(model,configuration);
-            if (normal==null) return false;
+            var normal=new double[3];
+            normal[(plan?.Axis ?? 3)-1]=Math.Sign(plan?.Face ?? 3);
             var index=DrawingDimensioner.StandardDirection(normal);
-            if (index<1 || (index==1 && !standardFront) || model.GetModelViewNames() is not string[] names || names.Length<=index ||
+            if (index<1 || model.GetModelViewNames() is not string[] names || names.Length<=index ||
                 drawing.GetCurrentSheet() is not ISheet sheet) return false;
             double w=0,h=0;
             sheet.GetSize(ref w,ref h);
             if (w<=0 || h<=0) return false;
             if (drawing.CreateDrawViewFromModelView3(source,names[index],w*.3,h*(firstAngle ? .66:.34),0) is not IView front) return false;
             created.Add(front);
+            if(plan!=null && plan.Turns!=0)
+            {
+                front.Angle=plan.Turns*Math.PI/2;
+                if(plan.Difference(front.ModelToViewTransform?.ArrayData as double[])!=null)
+                {
+                    doc.EditRebuild3();
+                    if(plan.Difference(front.ModelToViewTransform?.ArrayData as double[])!=null)
+                    {
+                        PluginDiagnosticLog.Record("工程图主视方向","原生旋转与目标不符，撤回本次投影。");
+                        return false;
+                    }
+                }
+            }
             if (!Rules.FacesOpening(normal,front.ModelToViewTransform?.ArrayData as double[]) ||
                 front.Position is not double[] p || p.Length<2) return false;
             bool Project(double x,double y)
             {
-                doc.ClearSelection2(true);
-                if (!doc.Extension.SelectByID2(front.GetName2(),"DRAWINGVIEW",0,0,0,false,0,null,0) ||
-                    drawing.CreateUnfoldedViewAt3(x,y,0,false) is not IView child) return false;
+                var child=DrawingSheetLayout.Project(doc,drawing,front,x,y);
+                if(child==null) return false;
                 created.Add(child);
-                return ReferenceEquals(child.GetBaseView(),front);
+                var i = x != p[0] ? 0 : 1;
+                if (child.Position is not double[] {Length:>=2} at ||
+                    !((at[i]-p[i])*((i==0?x:y)-p[i])>0 && Math.Abs(at[1-i]-p[1-i])<=SheetTolerance)) return false;
+                return ReferenceEquals(child.GetBaseView(),front) && DrawingSheetLayout.ParentAligned(child) &&
+                    (plan==null || plan.Turns==0 || AlignedProjection(front,child,x!=p[0]));
             }
-            if (!Project(p[0],h*(firstAngle ? .24:.76)) || !Project(w*.74,p[1])) return false;
+            var above=firstAngle==(plan!=null && plan.VerticalFace==-plan.Up);
+            var right=firstAngle!=(plan!=null && plan.SideFace==plan.Right);
+            if (!Project(p[0],p[1]+h*(above ? .26:-.26)) || !Project(p[0]+w*(right ? .26:-.26),p[1])) return false;
             var views=DrawingOrthographicViews.Identify(created.ToArray());
             if (views==null || !ReferenceEquals(views.Front,front)) return false;
             keep=true;
-            PluginDiagnosticLog.Record("工程图主视方向",standardFront ? "按标准前视补建两幅原生投影视图。" : "主视图采用 "+names[index]+" 最大画幅方向，保留两幅原生投影视图。");
+            PluginDiagnosticLog.Record("工程图主视方向",plan==null ? "按标准前视补建两幅原生投影视图。" : "主视图采用 "+names[index]+" 最大画幅方向，保留两幅原生投影视图。");
             return true;
         }
         catch (COMException error)

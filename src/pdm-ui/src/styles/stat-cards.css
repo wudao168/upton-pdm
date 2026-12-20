@@ -5,11 +5,37 @@
   --pdm-stat-card-shadow: 0 10px 15px -3px rgb(0 0 0 / 10%), 0 4px 6px -2px rgb(0 0 0 / 5%);
 }
 
-/* The three-row timeline shares the shipping card's surface, radius and shadow. */
-:root body .pdm-overview-status { overflow: visible; }
-:root body .pdm-overview-status__body { box-sizing: border-box; height: auto; grid-template-columns: minmax(0, 1fr); padding: 12px var(--pdm-content-inset) 18px; }
+/* Content panes share the project overview card surface. */
+:root body .pdm-bom-release-workspace .pdm-bom-release-pane {
+  box-sizing: border-box;
+  padding: 16px;
+  border: 0;
+  border-radius: var(--pdm-stat-card-radius) !important;
+  background: var(--pdm-surface);
+  box-shadow: var(--pdm-stat-card-shadow) !important;
+}
+
+/* Only the first row of the project overview uses compact cards. */
+.pdm-overview-layout { --overview-card-height: 140px; }
+:root body .pdm-overview-layout .pdm-overview-alerts > :is(article, button),
 :root body .pdm-overview-status__body > .pdm-overview-timeline {
-  box-sizing: border-box; min-width: 0; min-height: 156px; padding: 16px; border: 0;
+  min-height: var(--overview-card-height);
+  height: var(--overview-card-height);
+  box-sizing: border-box;
+}
+:root body .pdm-overview-status__body > .pdm-overview-timeline:has(.pdm-overview-timeline__dates) {
+  padding-block: 0;
+  gap: 3px;
+}
+.pdm-overview-timeline:has(.pdm-overview-timeline__dates) .pdm-overview-timeline__chart { gap: 3px; }
+:root body .pdm-overview-status { overflow: visible; }
+:root body .pdm-overview-status__body { box-sizing: border-box; height: auto; grid-template-columns: minmax(0, 1fr); }
+:root body .pdm-overview-layout .pdm-overview-status__body,
+:root body .pdm-overview-layout .pdm-overview-risk .pdm-overview-alerts {
+  padding: 8px var(--pdm-content-inset) 14px !important;
+}
+:root body .pdm-overview-status__body > .pdm-overview-timeline {
+  min-width: 0; padding: 16px; border: 0;
   border-radius: var(--pdm-stat-card-radius); background: var(--pdm-surface); box-shadow: var(--pdm-stat-card-shadow);
 }
 

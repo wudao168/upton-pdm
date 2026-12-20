@@ -55,6 +55,15 @@ public sealed class ElectricalReleaseAuthorizationApiTests
         await repository.ReplaceBomAsync(project.Id, BomKind.Electrical, [item], default);
         var mechanical = item with { Id = Guid.NewGuid(), Kind = BomKind.Standard, Name = "不可见的机械物料" };
         await repository.ReplaceBomAsync(project.Id, BomKind.Standard, [mechanical], default);
+        var readinessUrl = $"/api/projects/{project.Id}/release-packages/formal-issues/Electrical";
+        using var anonymous = factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(readinessUrl)).StatusCode);
+        using var readinessResponse = await client.GetAsync(readinessUrl);
+        Assert.True(readinessResponse.IsSuccessStatusCode, await readinessResponse.Content.ReadAsStringAsync());
+        var readiness = await readinessResponse.Content.ReadFromJsonAsync<Dictionary<Guid, string[]>>();
+        Assert.Equal(item.Id, Assert.Single(readiness!).Key);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{child.Id}/release-packages/formal-issues/Electrical")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{project.Id}/release-packages/formal-issues/Standard")).StatusCode);
         var other = await repository.CreateReleasePackageAsync(new(Guid.NewGuid(), project.Id, "RP-STD", ReleasePackageState.Draft,
             null, "", "", [], DateTimeOffset.UtcNow, null, null) { Scope = ReleaseScope.StandardLongLead, SelectedBomItemIds = [mechanical.Id], StandardBomSnapshot = [mechanical] }, default);
         var command = new { projectId = project.Id, scope = "ElectricalLongLead", selectedBomItemIds = new[] { item.Id }, changeReason = "前期下发" };

@@ -12,6 +12,7 @@ public sealed class MySqlMigrationRunner(IOptions<PdmDatabaseOptions> options, I
 {
     private const string HistoryTable = "plm_schema_migration";
     private const string LegacyHistoryTable = "pdm_schema_migration";
+    private const string PendingOrganization = "initial_organization_pending";
     private const string ResourcePath = ".Migrations.";
     private static readonly (string Resource, string Version)[] Migrations = typeof(MySqlMigrationRunner).Assembly.GetManifestResourceNames()
         .Where(name => name.Contains(ResourcePath, StringComparison.Ordinal) && name.EndsWith(".sql", StringComparison.OrdinalIgnoreCase))
@@ -67,6 +68,9 @@ public sealed class MySqlMigrationRunner(IOptions<PdmDatabaseOptions> options, I
             historyTable = await FindHistoryTableAsync(connection, cancellationToken);
             if (historyTable is null)
             {
+                var emptyDatabase = !await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+                    "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE())",
+                    cancellationToken: cancellationToken));
                 historyTable = HistoryTable;
                 await connection.ExecuteAsync(new CommandDefinition(
                     $"""
@@ -76,6 +80,10 @@ public sealed class MySqlMigrationRunner(IOptions<PdmDatabaseOptions> options, I
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
                     """,
                     cancellationToken: cancellationToken));
+                if (emptyDatabase)
+                    await connection.ExecuteAsync(new CommandDefinition(
+                        $"INSERT INTO {historyTable}(version,applied_at) VALUES (@Pending,UTC_TIMESTAMP(6))",
+                        new { Pending = PendingOrganization }, cancellationToken: cancellationToken));
             }
 
             var applied = await ReadAppliedVersionsAsync(connection, historyTable, cancellationToken);
@@ -104,6 +112,16 @@ public sealed class MySqlMigrationRunner(IOptions<PdmDatabaseOptions> options, I
                     await transaction.RollbackAsync(CancellationToken.None);
                     throw;
                 }
+            }
+            // A failed first install resumes under the same migration lock. Upgrades never create this marker.
+            if (applied.Contains(PendingOrganization))
+            {
+                await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+                await InitialOrganization.ApplyAsync(connection, transaction, timeProvider.GetUtcNow(), cancellationToken);
+                await connection.ExecuteAsync(new CommandDefinition(
+                    $"DELETE FROM {historyTable} WHERE version=@Pending", new { Pending = PendingOrganization },
+                    transaction, cancellationToken: cancellationToken));
+                await transaction.CommitAsync(cancellationToken);
             }
             settings.MigrationHistoryTable = historyTable;
         }
@@ -158,7 +176,7 @@ public sealed class MySqlMigrationRunner(IOptions<PdmDatabaseOptions> options, I
             if (table is not null)
             {
                 var applied = await ReadAppliedVersionsAsync(connection, table, ct);
-                current = Migrations.All(migration => applied.Contains(migration.Version));
+                current = !applied.Contains(PendingOrganization) && Migrations.All(migration => applied.Contains(migration.Version));
             }
             logger.LogInformation("数据库启动连接 {OpenMs}ms，迁移台账读取 {LedgerMs}ms，待升级 {Pending}。",
                 openedMs, clock.ElapsedMilliseconds - openedMs, !current);

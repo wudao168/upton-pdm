@@ -15,8 +15,10 @@ internal static partial class DrawingAnnotationRules
         internal readonly bool Vertical;
         internal readonly double Start, End;
         internal readonly int Types, Count;
-        internal CutRange(bool vertical, double start, double end, int types, int count)
-        { Vertical=vertical; Start=start; End=end; Types=types; Count=count; }
+        internal readonly double[][]? Path;
+        internal readonly bool Rotated;
+        internal CutRange(bool vertical, double start, double end, int types, int count,double[][]? path=null,bool rotated=false)
+        { Vertical=vertical; Start=start; End=end; Types=types; Count=count; Path=path; Rotated=rotated; }
     }
 
     internal static CutRange CommonCut(double x, double y, double scale,
@@ -24,19 +26,27 @@ internal static partial class DrawingAnnotationRules
     {
         var source=holes.ToArray();
         if (!Positive(scale) || source.Length==0) return default;
-        CutRange Candidate(bool vertical)
+        (CutRange Range,int OffAxis,int Extra) Candidate(bool vertical)
         {
-            var row=source.Where(h => Positive(h.Diameter) &&
-                Math.Abs(vertical ? h.X-x : h.Y-y) <= StationTolerance*scale).ToArray();
-            if (row.Length==0) return default;
+            var tolerance=StationTolerance*scale;
+            double Offset((double X,double Y,double Diameter,double Pilot,double Depth) h) =>
+                Math.Abs(vertical ? h.X-x : h.Y-y);
+            // F39～F42 普通孔只作避让对象，不能靠多穿几个普通孔提高候选排名。
+            var aligned=source.Where(h=>Positive(h.Diameter) && Offset(h)<=tolerance).ToArray();
+            var row=aligned.Where(h=>Positive(h.Pilot) || Positive(h.Depth)).ToArray();
+            if(row.Length==0) row=aligned;
+            if(row.Length==0) return default;
             var kinds=row.Select(h=>(Math.Round(h.Diameter/StationTolerance),
                 Math.Round(h.Pilot/StationTolerance),Math.Round(h.Depth/StationTolerance))).Distinct().Count();
-            var centers=row.Select(h=>Math.Round((vertical ? h.Y-y : h.X-x)/(StationTolerance*scale))).Distinct().Count();
-            return new CutRange(vertical,row.Min(h=>(vertical ? h.Y : h.X)-h.Diameter*scale/2),
+            var centers=row.Select(h=>Math.Round((vertical ? h.Y-y : h.X-x)/tolerance)).Distinct().Count();
+            var range=new CutRange(vertical,row.Min(h=>(vertical ? h.Y : h.X)-h.Diameter*scale/2),
                 row.Max(h=>(vertical ? h.Y : h.X)+h.Diameter*scale/2),kinds,centers);
+            var offAxis=source.Count(h=>Offset(h)>tolerance && Offset(h)<h.Diameter*scale/2+TextClearance);
+            return (range,offAxis,aligned.Length-row.Length);
         }
-        return new[] { Candidate(false),Candidate(true) }.OrderByDescending(c=>c.Types)
-            .ThenByDescending(c=>c.Count).ThenBy(c=>c.End-c.Start).First();
+        return new[]{Candidate(false),Candidate(true)}.Where(c=>c.Range.Count>0)
+            .OrderBy(c=>c.OffAxis).ThenByDescending(c=>c.Range.Types).ThenByDescending(c=>c.Range.Count)
+            .ThenBy(c=>c.Extra).ThenBy(c=>c.Range.End-c.Range.Start).Select(c=>c.Range).FirstOrDefault();
     }
 
     // HS03/04 沉孔直径的两端必须落在同一轴向截面，曲线的参数方向不能当成拓扑顶点顺序。
@@ -64,7 +74,32 @@ internal static partial class DrawingAnnotationRules
     // 剖切线可能只画两端，两段均从外向内。不得把折线首尾连成虚拟直线证明过孔。
     internal static bool CutThrough(double[]? line, double[]? axis)
     {
-        if (line==null || line.Length!=6 && line.Length!=12 || axis==null || axis.Length<2) return false;
+        if (line==null || line.Length<6 || line.Length%6!=0 || axis==null || axis.Length<2) return false;
+        if(line.Length>6)
+        {
+            // 连续折线只核对各实切段，垂直于两平行段的转折不是剖切证据。
+            bool Connected(int i) => Math.Abs(line[i-3]-line[i])<=StationTolerance &&
+                Math.Abs(line[i-2]-line[i+1])<=StationTolerance;
+            if(Connected(6))
+            {
+                var hit=false;
+                for(int i=0;i<line.Length;i+=6)
+                {
+                    if(i>0 && !Connected(i)) return false;
+                    var vx=line[i+3]-line[i]; var vy=line[i+4]-line[i+1];
+                    var norm=Math.Sqrt(vx*vx+vy*vy);
+                    if(!(norm>StationTolerance)) return false;
+                    if(i>0 && i+6<line.Length &&
+                        Math.Abs(vx*(line[i-3]-line[i-6])+vy*(line[i-2]-line[i-5]))<=StationTolerance*norm &&
+                        Math.Abs(vx*(line[i+9]-line[i+6])+vy*(line[i+10]-line[i+7]))<=StationTolerance*norm) continue;
+                    var t=((axis[0]-line[i])*vx+(axis[1]-line[i+1])*vy)/norm;
+                    hit|=t>=-StationTolerance && t<=norm+StationTolerance &&
+                        Math.Abs((axis[0]-line[i])*vy-(axis[1]-line[i+1])*vx)<=StationTolerance*norm;
+                }
+                return hit;
+            }
+            if(line.Length!=12) return false;
+        }
         var last=line.Length==12 ? 6 : 3;
         var dx=line[last]-line[0];
         var dy=line[last+1]-line[1];

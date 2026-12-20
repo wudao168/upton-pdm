@@ -188,12 +188,16 @@ export async function showCalculatorPrintReport(report: HTMLElement, type: Calcu
 
   const printButton = previewButton('打印', () => { void print() })
   printButton.setAttribute('data-pdm-primary', '')
+  // 同一预览重复另存时从 (2) 起编号。浏览器无法读取目标目录，既有文件冲突仍由保存端处理。
+  let downloadNumber = 1
   const saveButton = previewButton('另存为 PDF', () => {
     void withPdf(saveButton, url => {
       const link = document.createElement('a')
       link.href = url
-      link.download = `${title}.pdf`
+      const suffix = downloadNumber === 1 ? '' : ` (${downloadNumber})`
+      link.download = `${title}${suffix}.pdf`
       link.click()
+      downloadNumber++
     })
   })
   const closeButton = previewButton('关闭', () => dialog.close())

@@ -5,7 +5,7 @@ namespace Upton.Pdm.Domain.Tests;
 public sealed class HuSectionsTests
 {
     [Fact]
-    public void Hs03_PrefersAColumnCoveringStraightAndSteppedHoles()
+    public void F41_ChoosesTheCutThatAvoidsOffAxisOpenings()
     {
         var cut=Rules.CommonCut(.1,.1,2,new[]
         {
@@ -13,11 +13,12 @@ public sealed class HuSectionsTests
             (.15,.1,.012,.006,.005), (.2,.1,.012,.006,.005), (.25,.1,.012,.006,.005), (.3,.1,.012,.006,.005),
             (.10002,.32,.009,0d,0d)
         });
-        Assert.True(cut.Vertical);
-        Assert.Equal(2,cut.Types);
-        Assert.Equal(4,cut.Count);
+        // 竖切会偏切 Y=.32 的孔。横切能同时覆盖主列的沉孔和同一条轴线上的四个沉孔。
+        Assert.False(cut.Vertical);
+        Assert.Equal(1,cut.Types);
+        Assert.Equal(5,cut.Count);
         Assert.Equal(.088,cut.Start,8);
-        Assert.Equal(.258,cut.End,8);
+        Assert.Equal(.312,cut.End,8);
     }
 
     [Fact]

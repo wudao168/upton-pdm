@@ -82,7 +82,7 @@ internal static class ArchiveFileFingerprint
         return BitConverter.ToString(sha.Hash).Replace("-", "");
     }
 
-    private static string ReadProtected(string path, CancellationToken cancellationToken)
+    internal static string ReadProtected(string path, CancellationToken cancellationToken)
     {
         using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             64 * 1024, FileOptions.SequentialScan))

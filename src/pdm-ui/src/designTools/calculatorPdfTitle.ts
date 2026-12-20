@@ -4,7 +4,9 @@ export type CalculatorPdfFields = {
   detail: string
   date: string
 }
-const reportNames = { 'cycle-time': '节拍计算', gage: 'Cg-Cgk分析', machine: 'Cm-Cmk分析', grr: 'GRR分析' } as const
+export const cycleTimeReportName = '节拍分析'
+export const pressFitReportName = '压装分析'
+const reportNames = { 'cycle-time': cycleTimeReportName, gage: 'Cg-Cgk分析', machine: 'Cm-Cmk分析', grr: 'GRR分析', 'press-fit': pressFitReportName, helium: '氦检分析', motion: '运动选型' } as const
 export type CalculatorReportType = keyof typeof reportNames
 
 function filenamePart(value: string, maxLength: number) {

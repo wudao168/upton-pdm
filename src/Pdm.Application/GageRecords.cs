@@ -1,6 +1,6 @@
 namespace Upton.Pdm.Application;
 
-public enum GageReportKind { Capability = 0, Grr = 1, Machine = 2 }
+public enum GageReportKind { Capability = 0, Grr = 1, Machine = 2, PressFit = 3, Helium = 4, Motion = 5 }
 
 public static class GageReportKindExtensions
 {
@@ -8,6 +8,9 @@ public static class GageReportKindExtensions
     {
         GageReportKind.Grr => "GRR-",
         GageReportKind.Machine => "CM-",
+        GageReportKind.PressFit => "PF-",
+        GageReportKind.Helium => "HE-",
+        GageReportKind.Motion => "MS-",
         _ => "CG-"
     };
 }

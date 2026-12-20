@@ -48,7 +48,7 @@ onMounted(load)
       <el-table-column prop="subprojectCode" label="子项目号" width="100" show-overflow-tooltip />
       <el-table-column prop="projectName" label="项目名称" width="150" show-overflow-tooltip />
       <el-table-column label="BOM类型" width="100" show-overflow-tooltip><template #default="{ row }">{{ kindLabels[row.kind] || row.kind }}</template></el-table-column>
-      <el-table-column prop="materialCode" label="临时／正式料号" min-width="1" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.materialCode }}</span></template></el-table-column>
+      <el-table-column prop="materialCode" label="临时／正式料号" min-width="1" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material.highlight="row.materialCode">{{ row.materialCode }}</span></template></el-table-column>
       <el-table-column prop="materialName" label="料品名称" min-width="1" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.materialName }}</span></template></el-table-column>
       <el-table-column label="自动处理状态" width="100" show-overflow-tooltip><template #default="{ row }"><el-tag :type="row.automaticStatus === 'Completed' ? 'success' : ['Failed', 'Rejected'].includes(row.automaticStatus) ? 'danger' : 'info'">{{ stateLabels[row.automaticStatus] || row.automaticStatus }}</el-tag><span v-if="row.isArchived">（已停用）</span></template></el-table-column>
       <el-table-column prop="automaticMessage" label="处理说明／失败原因" min-width="1" show-overflow-tooltip />

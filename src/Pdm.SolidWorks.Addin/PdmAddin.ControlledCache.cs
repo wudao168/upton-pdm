@@ -17,10 +17,6 @@ public sealed partial class PdmAddin
         { var path = model.GetPathName(); if (!string.IsNullOrWhiteSpace(path)) paths.Add(path); }
         return paths.ToArray();
     }
-    private string[] CaptureProtectedCachePaths()
-    {
-        return IncludeJournalCachePaths(CaptureInMemoryCachePaths(), editJournal);
-    }
     // COM and localEdits belong to the CAD thread; disk-backed journals do not.
     private string[] CaptureInMemoryCachePaths()
     {

@@ -2223,7 +2223,7 @@ public sealed partial class MaterialServiceTests
     }
 
     [Fact]
-    public async Task ExactBomMatchingReturnsOnlyApprovedExactModelsAndCodes()
+    public async Task ExactBomMatchingReturnsOnlyApprovedExactModelsCodesAndNames()
     {
         var service = CreateService(out _);
         var created = await service.CreateAsync(new(
@@ -2232,12 +2232,15 @@ public sealed partial class MaterialServiceTests
             "engineer", UserRole.Engineer, default);
         Assert.Empty(await service.MatchApprovedMaterialsAsync("specification", "EXACT-MODEL-001", "engineer", UserRole.Engineer, default));
         Assert.Empty(await service.MatchApprovedMaterialsAsync("drawingNumber", created.MaterialCode, "engineer", UserRole.Engineer, default));
+        Assert.Empty(await service.MatchApprovedMaterialsAsync("name", "精确型号测试", "engineer", UserRole.Engineer, default));
         var approved = await service.ApproveAsync(created.Id, created.RowVersion, "standardizer", UserRole.ProcessReviewer, default);
         Assert.Equal(created.Id, Assert.Single(await service.MatchApprovedMaterialsAsync("specification", " exact-model-001 ", "engineer", UserRole.Engineer, default)).Id);
         Assert.Equal(created.Id, Assert.Single(await service.MatchApprovedMaterialsAsync("drawingNumber", approved.Material.MaterialCode, "engineer", UserRole.Engineer, default)).Id);
         Assert.Empty(await service.MatchApprovedMaterialsAsync("specification", "EXACT-MODEL", "engineer", UserRole.Engineer, default));
         Assert.Empty(await service.MatchApprovedMaterialsAsync("specification", " ", "engineer", UserRole.Engineer, default));
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.MatchApprovedMaterialsAsync("name", "精确型号测试", "engineer", UserRole.Engineer, default));
+        Assert.Equal(created.Id, Assert.Single(await service.MatchApprovedMaterialsAsync("name", " 精确型号测试 ", "engineer", UserRole.Engineer, default)).Id);
+        Assert.Empty(await service.MatchApprovedMaterialsAsync("name", "精确型号", "engineer", UserRole.Engineer, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.MatchApprovedMaterialsAsync("brand", "UPTON", "engineer", UserRole.Engineer, default));
     }
 
     private static MaterialService CreateService(out InMemoryMaterialRepository materials, out AvailableCodeClient u9Client)

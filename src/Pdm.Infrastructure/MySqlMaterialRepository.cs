@@ -9,7 +9,6 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class MySqlMaterialRepository : IMaterialRepository
 {
-    private const int MaterialLookupBatchSize = 500;
     private const string BomHeaderMaterialLinksSql = """
         SELECT material_id AS MaterialId,project_id AS ProjectId,bom_kind AS Kind FROM project_bom_header
         UNION SELECT mother_material_id,project_id,bom_kind FROM bom_version WHERE mother_material_id IS NOT NULL AND bom_kind IN ('Standard','NonStandard','Electrical')
@@ -361,6 +360,15 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             WHERE attachment.id=@AttachmentId AND attachment.material_id=@MaterialId
               AND material.is_archived=0 AND attachment.is_removed=0 AND attachment.attachment_kind='Document'
             """, new { MaterialId = materialId, AttachmentId = attachmentId }, cancellationToken: cancellationToken)) == 1;
+    }
+
+    public async Task<IReadOnlyList<PdmMaterial>> FindApprovedMaterialsByNameAsync(string name, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        var rows = await connection.QueryAsync<MaterialRow>(new CommandDefinition(
+            MaterialSelect + " WHERE approval_status='Approved' AND is_archived=0 AND name=@Name ORDER BY material_code",
+            new { Name = name.Trim() }, cancellationToken: cancellationToken));
+        return rows.Select(MapMaterial).ToArray();
     }
 
     public async Task<IReadOnlyList<PdmMaterial>> FindApprovedMaterialsBySpecificationAsync(string specification, CancellationToken cancellationToken)

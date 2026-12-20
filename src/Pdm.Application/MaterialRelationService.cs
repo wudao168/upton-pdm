@@ -208,7 +208,7 @@ public sealed partial class MaterialRelationService(
             await RequireAsync(actor, role, PermissionCodes.MaterialRelationView, cancellationToken);
             if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
                 throw new UnauthorizedAccessException("当前用户没有该项目的查看权限。");
-            return await CalculateCompletenessAsync(projectId, cancellationToken);
+            return await CalculateCompletenessAsync(projectId, cancellationToken, includePublishedMainCodes: true);
         }
         var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
         if (access is null || !access.Allows(PermissionCodes.ProjectContentView))
@@ -380,7 +380,7 @@ public sealed partial class MaterialRelationService(
     }
 
     private async Task<MaterialRelationCompleteness> CalculateCompletenessAsync(Guid projectId, CancellationToken cancellationToken,
-        IReadOnlyCollection<Guid>? selectedBomItemIds = null)
+        IReadOnlyCollection<Guid>? selectedBomItemIds = null, bool includePublishedMainCodes = false)
     {
         var byKind = await LoadBomByKindAsync(projectId, cancellationToken);
         var all = byKind.Values.SelectMany(item => item).Where(IsActive).ToArray();
@@ -467,7 +467,12 @@ public sealed partial class MaterialRelationService(
                 groupChecks.All(group => group.IsComplete), groupChecks) { BomSequence = main.Sequence, Allocations = allocations, IsArchived = template.IsArchived });
         }
         return new MaterialRelationCompleteness(projectId, checks.All(item => item.IsComplete), checks.Count,
-            checks.Sum(item => item.Groups.Count(group => !group.IsComplete)), checks);
+            checks.Sum(item => item.Groups.Count(group => !group.IsComplete)), checks)
+        {
+            PublishedMainCodes = includePublishedMainCodes
+                ? rules.Active.Where(pair => pair.Value.PublishedRevision?.Groups.Count > 0).Select(pair => pair.Key).ToArray()
+                : null
+        };
     }
 
     private async Task<ProjectRelationRules> LoadProjectRelationRulesAsync(IReadOnlyList<BomItem> items,
@@ -515,10 +520,36 @@ public sealed partial class MaterialRelationService(
         // Only the main row, its accessory rows and the published revision participate; remark, sequence and
         // reconciliation timestamps do not invalidate a review.
         var content = new List<object> { revisionId, RelationContent(main) };
-        if (main.RelationAllocations.Count > 1) content.Add(main.RelationAllocations);
+        if (main.RelationAllocations.Count > 1)
+            content.Add(main.RelationAllocations.Select(FingerprintAllocation));
         content.AddRange(accessories.OrderBy(item => item.Id).Select(item => (object)RelationContent(item)));
         var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(content))).ToLowerInvariant();
         return RelationFingerprintPrefix + hash[..40];
+    }
+
+    // MySQL JSON 可把 1.0000 读回为 1.0。保持旧 R2 中主料分配量的简写和
+    // 每套用量 DECIMAL(18,4) 的精度，保留任何额外有效位，不改动业务数量。
+    private static MaterialRelationAllocation FingerprintAllocation(MaterialRelationAllocation allocation)
+    {
+        static decimal Normalize(decimal value) =>
+            decimal.Parse(value.ToString("G29", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
+
+        var quantity = Normalize(allocation.Quantity);
+        const decimal perSetScale = 0.0000m;
+        var perMainScale = perSetScale * quantity;
+        return allocation with
+        {
+            Quantity = quantity,
+            Groups = allocation.Groups.Select(group => group with
+            {
+                Options = group.Options.Select(option => option with
+                {
+                    QuantityPerSet = Normalize(option.QuantityPerSet) + perSetScale,
+                    Quantity = Normalize(option.Quantity) + (option.QuantityMode == MaterialRelationQuantityMode.PerMainQuantity
+                        ? perMainScale : perSetScale)
+                }).ToArray()
+            }).ToArray()
+        };
     }
 
     private static object RelationContent(BomItem item) => new

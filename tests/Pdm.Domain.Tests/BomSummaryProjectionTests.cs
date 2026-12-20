@@ -159,6 +159,22 @@ public sealed class BomSummaryProjectionTests
     }
 
     [Fact]
+    public void GroupSave_InsertsAtTheRequestedPositionWithHiddenInstancesAndReorderedGroups()
+    {
+        var first = new BomItem(Guid.NewGuid(), Guid.NewGuid(), BomKind.Standard, 1, "A", "物料甲", 1, "001", null, "A", "W1", true);
+        var same = first with { Id = Guid.NewGuid(), Sequence = 2 };
+        var second = first with { Id = Guid.NewGuid(), Sequence = 3, DrawingNumber = "B" };
+        var last = first with { Id = Guid.NewGuid(), Sequence = 4, DrawingNumber = "C" };
+        var added = new BomItemInput(1, "NEW-HEAD", "首行插入", 1, "001", null, null, "W1", true);
+        var expanded = BomSummaryProjection.Expand([first, same, second, last], [],
+            [added, added with { Sequence = 3, DrawingNumber = "NEW-MIDDLE" }, added with { Sequence = 6, DrawingNumber = "NEW-LAST" }],
+            [second.Id, first.Id, last.Id]);
+        Assert.Equal(new[] { "NEW-HEAD", "B", "NEW-MIDDLE", "A", "A", "C", "NEW-LAST" }, expanded.Select(row => row.DrawingNumber));
+        Assert.Equal(Enumerable.Range(1, 7), expanded.Select(row => row.Sequence));
+        Assert.Equal(new[] { second.Id, first.Id, same.Id, last.Id }, expanded.Where(row => row.Id.HasValue).Select(row => row.Id!.Value));
+    }
+
+    [Fact]
     public void Group_SeparatesRevisionsAndDeletedSourceOwnership()
     {
         var item = new BomItem(Guid.NewGuid(), Guid.NewGuid(), BomKind.Standard, 1, "SAME", "物料", 1, "001", null, "M", "W1", true);

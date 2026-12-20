@@ -20,7 +20,7 @@ export function isFoldButton(button: HTMLButtonElement) {
 export const buttonNavigationSelector = 'nav, .pdm-sidebar, .pdm-tabs, [role="tablist"], .el-tree, [role="tree"], .el-pagination, .el-picker-panel, .el-dropdown-menu, .pdm-tree-context-menu'
 export const buttonContentSelector = [
   '.review-drawing-list button', '.project-report-cell button',
-  '.bonus-phase', '.bonus-role-option',
+  '.bonus-phase', '.bonus-role-option', '.pdm-budget__note-preview',
   '.pdm-stat-card', '.report-page .report-heat-cell', '.report-segment button',
   '.pdm-search-field__action > button', '.pdm-search-submit',
   '.pdm-command-results button', '.opl-board-card__open', '.opl-view-switch button',
@@ -32,7 +32,7 @@ export const buttonContentSelector = [
   '.authorization-pick', '.authorization-result-options button', '.authorization-scope-trigger',
   '[aria-label^="选择项目号"]', '.pdm-project-switcher__option',
   '.pdm-tree-row', '.pdm-tree-toggle', '.pdm-bom-cell-edit', '.pdm-gantt-cell-edit', '.pdm-gantt-resize-handle',
-  '.pdm-bom-issue-button', '.pdm-bom-files-link',
+  '.pdm-bom-issue-button', '.pdm-bom-files-link', '.pdm-bom-structure-toggle',
   '.pdm-bom-table tbody > tr > td:nth-child(3) > .pdm-inspect-link',
   '.el-table .caret-wrapper',
   '.bom-tree-node__select', '.bom-tree-node__toggle', '.bom-tree-node__category',

@@ -74,7 +74,6 @@ export const saveQualityObservation = (id:string,input:{expectedRowVersion:numbe
 export const publishQualityExperience = (id:string,input:{expectedRowVersion:number;improvementId:string;title:string;content:string;applicability:string;projectTags?:string[]},token:string) => write(`/api/quality-review/experiences/${part(id)}`,input,token)
 export const assignQualityAdoption = (input:{expectedRowVersion:number;experienceId:string;projectIds:string[];owner:string;dueOn:string},token:string) => write('/api/quality-review/adoptions',input,token,'POST')
 export const confirmQualityAdoption = (id:string,input:{expectedRowVersion:number;state:string;evidence:string},token:string) => write(`/api/quality-review/adoptions/${part(id)}/confirm`,input,token,'POST')
-export const readQualitySettings = (token:string) => requestJson<QualitySettings>('/api/quality-review/settings',{},token)
 export const saveQualitySettings = (input:QualitySettings['settings'] & {expectedRowVersion:number},token:string) => write('/api/quality-review/settings',input,token)
 
 export function qualityFailure(error:unknown, fallback='操作未完成，请刷新数据、核对权限后重试。') {

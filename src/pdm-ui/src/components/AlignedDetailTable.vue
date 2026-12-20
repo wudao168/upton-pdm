@@ -55,7 +55,8 @@ function value(row: DetailRow, key: string) { return row[key] ?? '—' }
           <td v-for="(_, index) in widths" :key="index" :data-field="fields.get(index)?.key" :style="{ padding: padding[index], textAlign: alignment[index] as 'left' }">
             <template v-if="fields.get(index)">
               <button v-if="['code', 'model'].includes(fields.get(index)!.key) && row[fields.get(index)!.key]" type="button" class="pdm-text-action" :aria-label="`复制${fields.get(index)!.key === 'code' ? '料号' : '型号'} ${row[fields.get(index)!.key]}`" @click.stop="copyText(String(row[fields.get(index)!.key]), fields.get(index)!.key === 'code' ? '料号' : '型号')">{{ value(row, fields.get(index)!.key) }}</button>
-              <span v-else :title="String(value(row, fields.get(index)!.key))" v-stocked-material="['code', 'name'].includes(fields.get(index)!.key) ? String(row.code ?? '') : ''">{{ value(row, fields.get(index)!.key) }}</span>
+              <span v-else-if="fields.get(index)!.key === 'code'" v-stocked-material.highlight="row.code" :title="String(value(row, 'code'))">{{ value(row, 'code') }}</span>
+              <span v-else :title="String(value(row, fields.get(index)!.key))" v-stocked-material="fields.get(index)!.key === 'name' ? row.code : ''">{{ value(row, fields.get(index)!.key) }}</span>
             </template>
           </td>
         </tr>

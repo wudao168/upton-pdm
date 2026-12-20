@@ -1572,24 +1572,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void TryOpenLocalDocument(IReadOnlyDictionary<string, object> payload)
-    {
-        if (!payload.TryGetValue("localPath", out var pathValue))
-        {
-            WpfMessageBox.Show(this, "文档尚未下载到本地工作区。", "UPLM", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-
-        var path = pathValue as string;
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            WpfMessageBox.Show(this, "本地文档不存在，请先获取权限或下载。", "UPLM", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
-
-        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-    }
-
     private static bool TryReadPayloadString(IReadOnlyDictionary<string, object> message, string name, out string value)
     {
         value = string.Empty;

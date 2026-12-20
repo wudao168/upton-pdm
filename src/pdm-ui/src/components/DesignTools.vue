@@ -11,6 +11,9 @@ import GageStudy from './GageStudy.vue'
 import CycleTimeCalculator from './CycleTimeCalculator.vue'
 import CycleTimeSchemeHistory from './CycleTimeSchemeHistory.vue'
 const GrrStudy = defineAsyncComponent(() => import('./GrrStudy.vue'))
+const PressFitStudy = defineAsyncComponent(() => import('./PressFitStudy.vue'))
+const HeliumStudy = defineAsyncComponent(() => import('./HeliumStudy.vue'))
+const MotionStudy = defineAsyncComponent(() => import('./MotionStudy.vue'))
 
 const props = defineProps<{
   token: string
@@ -37,7 +40,10 @@ const titleLimit = 72
 const historyRevision = ref(0)
 const permitted = ref(false)
 const error = ref('')
-const selectedTab = ref('cycle-time')
+const group = ref('design')
+const designTab = ref('cycle-time')
+const qualityTab = ref('gage')
+const selectedTab = computed(() => group.value === 'design' ? designTab.value : qualityTab.value)
 const historyOpening = ref(false)
 const historyError = ref('')
 const handles = new Map<string, CalculatorHandle>()
@@ -359,74 +365,91 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <el-tabs v-model="selectedTab" class="design-tools" aria-label="设计工具">
-    <el-tab-pane label="节拍分析" name="cycle-time">
-      <div v-if="permitted" :key="scope" class="design-tools__workspace">
-        <el-tabs
-          v-model="activePane"
-          class="design-tools__panes"
-          aria-label="节拍方案页签"
-          @dblclick="requestTabRename"
-          @contextmenu="requestTabRename"
-          @keydown.f2="requestTabRename"
-        >
-          <el-tab-pane
-            v-for="tab in visiblePanes"
-            :key="tab.id"
-            :label="'history' in tab ? cycleTimeHistoryLabel : calculatorTitle(tab)"
-            :name="tab.id"
-            lazy
-          >
-            <template v-if="!('history' in tab)" #label>
-              <span :data-cycle-calculator-tab="tab.id" title="双击、右键或按 F2 重命名">{{ calculatorTitle(tab) }}</span>
-            </template>
-            <div v-if="'history' in tab" class="design-tools__history">
-              <p v-if="historyOpening || historyError" class="design-tools__notice" :role="historyError ? 'alert' : 'status'">
-                {{ historyError || '正在打开方案…' }}
-              </p>
-              <CycleTimeSchemeHistory
-                :token="token" :active="active && selectedTab === 'cycle-time' && activePane === historyPane"
-                :revision="historyRevision" can-edit can-delete @open="openHistoryScheme"
-              >
-                <template #toolbar-start>
-                  <button type="button" data-pdm-primary @click="addCalculator()">新建</button>
-                </template>
-              </CycleTimeSchemeHistory>
-            </div>
-            <CycleTimeCalculator
-              v-else
-              :ref="value => setCalculatorHandle(tab.id, value)"
-              :token="token" :scope="calculatorScope(tab.id)" :author="author" :projects="projects" :customers="customers"
-              :company-name="companyName"
-              :scheme-title="calculatorTitle(tab)"
-              can-save :initial-scheme="tab.initialScheme" :initial-record="tab.initialRecord" :id-suffix="tab.id === calculatorHome ? '' : tab.id"
-              :active="active && selectedTab === 'cycle-time' && activePane === tab.id"
-              @saved="historyRevision++" @title-change="title => updateCalculatorTitle(tab.id, title)"
+  <el-tabs v-model="group" class="design-tools" aria-label="工具分类">
+    <el-tab-pane label="设计工具" name="design">
+      <el-tabs v-model="designTab" class="design-tools__group" aria-label="设计工具">
+        <el-tab-pane label="节拍分析" name="cycle-time">
+          <div v-if="permitted" :key="scope" class="design-tools__workspace">
+            <el-tabs
+              v-model="activePane"
+              class="design-tools__panes"
+              aria-label="节拍方案页签"
+              @dblclick="requestTabRename"
+              @contextmenu="requestTabRename"
+              @keydown.f2="requestTabRename"
             >
-              <template #tab-actions>
-                <button type="button" data-pdm-primary @click="addCalculator()">新建</button>
-                <button type="button" class="pdm-secondary-action" title="复制当前页签的参数" @click="copyCalculator(tab)">复制</button>
-                <button v-if="tab.historyRecordId" type="button" class="pdm-secondary-action" :disabled="deleteDisabled(tab.id)" @click="closeHistoryTab(tab)">关闭</button>
-                <button v-else type="button" class="pdm-danger-action" title="删除当前页签及本机草稿" :disabled="deleteDisabled(tab.id)" @click="deleteCalculator(tab)">删除</button>
-              </template>
-            </CycleTimeCalculator>
-          </el-tab-pane>
-        </el-tabs>
+              <el-tab-pane
+                v-for="tab in visiblePanes"
+                :key="tab.id"
+                :label="'history' in tab ? cycleTimeHistoryLabel : calculatorTitle(tab)"
+                :name="tab.id"
+                lazy
+              >
+                <template v-if="!('history' in tab)" #label>
+                  <span :data-cycle-calculator-tab="tab.id" title="双击、右键或按 F2 重命名">{{ calculatorTitle(tab) }}</span>
+                </template>
+                <div v-if="'history' in tab" class="design-tools__history">
+                  <p v-if="historyOpening || historyError" class="design-tools__notice" :role="historyError ? 'alert' : 'status'">
+                    {{ historyError || '正在打开方案…' }}
+                  </p>
+                  <CycleTimeSchemeHistory
+                    :token="token" :active="active && selectedTab === 'cycle-time' && activePane === historyPane"
+                    :revision="historyRevision" can-edit can-delete @open="openHistoryScheme"
+                  >
+                    <template #toolbar-start>
+                      <button type="button" data-pdm-primary @click="addCalculator()">新建</button>
+                    </template>
+                  </CycleTimeSchemeHistory>
+                </div>
+                <CycleTimeCalculator
+                  v-else
+                  :ref="value => setCalculatorHandle(tab.id, value)"
+                  :token="token" :scope="calculatorScope(tab.id)" :author="author" :projects="projects" :customers="customers"
+                  :company-name="companyName"
+                  :scheme-title="calculatorTitle(tab)"
+                  can-save :initial-scheme="tab.initialScheme" :initial-record="tab.initialRecord" :id-suffix="tab.id === calculatorHome ? '' : tab.id"
+                  :active="active && selectedTab === 'cycle-time' && activePane === tab.id"
+                  @saved="historyRevision++" @title-change="title => updateCalculatorTitle(tab.id, title)"
+                >
+                  <template #tab-actions>
+                    <button type="button" data-pdm-primary @click="addCalculator()">新建</button>
+                    <button type="button" class="pdm-secondary-action" title="复制当前页签的参数" @click="copyCalculator(tab)">复制</button>
+                    <button v-if="tab.historyRecordId" type="button" class="pdm-secondary-action" :disabled="deleteDisabled(tab.id)" @click="closeHistoryTab(tab)">关闭</button>
+                    <button v-else type="button" class="pdm-danger-action" title="删除当前页签及本机草稿" :disabled="deleteDisabled(tab.id)" @click="deleteCalculator(tab)">删除</button>
+                  </template>
+                </CycleTimeCalculator>
+              </el-tab-pane>
+            </el-tabs>
 
-      </div>
-      <div v-else class="design-tools__status" :role="error ? 'alert' : 'status'">
-        {{ error || '正在加载节拍计算…' }}
-        <button v-if="error" type="button" @click="authorize">重试</button>
-      </div>
+          </div>
+          <div v-else class="design-tools__status" :role="error ? 'alert' : 'status'">
+            {{ error || '正在加载节拍计算…' }}
+            <button v-if="error" type="button" @click="authorize">重试</button>
+          </div>
+        </el-tab-pane>
+        <el-tab-pane v-if="permitted" label="压装分析" name="press-fit" lazy>
+          <PressFitStudy :key="scope" :token="token" :author="author" :active="active && selectedTab === 'press-fit'" :projects="projects" :company-name="companyName"/>
+        </el-tab-pane>
+        <el-tab-pane v-if="permitted" label="氦检分析" name="helium" lazy>
+          <HeliumStudy :key="scope" :token="token" :author="author" :active="active && selectedTab === 'helium'" :projects="projects" :company-name="companyName"/>
+        </el-tab-pane>
+        <el-tab-pane v-if="permitted" label="运动选型" name="motion" lazy>
+          <MotionStudy :key="scope" :scope="scope" :token="token" :author="author" :active="active && selectedTab === 'motion'" :projects="projects" :company-name="companyName"/>
+        </el-tab-pane>
+      </el-tabs>
     </el-tab-pane>
-    <el-tab-pane label="Cg/Cgk 分析" name="gage" lazy>
-      <GageStudy :scope="scope" :key="scope" :token="token" :author="author" :active="active && selectedTab === 'gage'" :projects="projects" :company-name="companyName"/>
-    </el-tab-pane>
-    <el-tab-pane label="Cm/Cmk 分析" name="machine" lazy>
-      <GageStudy machine :scope="scope" :key="scope" :token="token" :author="author" :active="active && selectedTab === 'machine'" :projects="projects" :company-name="companyName"/>
-    </el-tab-pane>
-    <el-tab-pane label="GR&amp;R分析" name="grr" lazy>
-      <GrrStudy :key="scope" :token="token" :author="author" :active="active && selectedTab === 'grr'" :projects="projects" :company-name="companyName"/>
+    <el-tab-pane label="质量工具" name="quality" lazy>
+      <el-tabs v-model="qualityTab" class="design-tools__group" aria-label="质量工具">
+        <el-tab-pane label="Cg/Cgk 分析" name="gage" lazy>
+          <GageStudy :scope="scope" :key="scope" :token="token" :author="author" :active="active && selectedTab === 'gage'" :projects="projects" :company-name="companyName"/>
+        </el-tab-pane>
+        <el-tab-pane label="Cm/Cmk 分析" name="machine" lazy>
+          <GageStudy machine :scope="scope" :key="scope" :token="token" :author="author" :active="active && selectedTab === 'machine'" :projects="projects" :company-name="companyName"/>
+        </el-tab-pane>
+        <el-tab-pane label="GR&amp;R分析" name="grr" lazy>
+          <GrrStudy :key="scope" :token="token" :author="author" :active="active && selectedTab === 'grr'" :projects="projects" :company-name="companyName"/>
+        </el-tab-pane>
+      </el-tabs>
     </el-tab-pane>
   </el-tabs>
 </template>
@@ -439,7 +462,7 @@ onBeforeUnmount(() => {
 .design-tools :deep(.el-tabs__content) { display:flex; flex:1; min-height:0; }
 .design-tools :deep(.el-tab-pane) { display:flex; flex:1; min-height:0; min-width:0; }
 .design-tools__workspace { position:relative; display:flex; flex:1; min-height:0; min-width:0; }
-.design-tools__panes { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }
+.design-tools__group, .design-tools__panes { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }
 .design-tools__history { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; }
 .design-tools__notice { margin:8px 0 0; color:var(--pdm-muted); }
 .design-tools__notice[role="alert"] { color:var(--pdm-danger); }

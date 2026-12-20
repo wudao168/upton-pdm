@@ -52,10 +52,11 @@ public sealed class HuDrawingScopeTests
     [Theory]
     [InlineData(1,.002,.004,4,true,5)]
     [InlineData(.2,.004,.01,3,true,2)]
-    [InlineData(1,.004,.005,3,true,0)]
+    [InlineData(1,.004,.005,3,true,2)]
     [InlineData(1,.002,.004,1,true,0)]
     [InlineData(1,.002,.004,3,false,0)]
-    [InlineData(1,.002,.014,3,true,0)]
+    [InlineData(1,.002,.014,3,true,5)]
+    [InlineData(1,.004,.014,3,true,0)]
     [InlineData(.5,.001,.003,8,true,0)]
     [InlineData(0,.002,.004,4,true,0)]
     public void DetailRequiresSpaceAndSameScope(double parent,double diameter,double pitch,int count,bool same,double expected)

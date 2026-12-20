@@ -1,5 +1,5 @@
 import navBrandLogo from '../src/assets/upton-horizontal-brand-white.png'
-import { flushPromises, mount } from '@vue/test-utils'
+import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SideNav from '../src/components/SideNav.vue'
 

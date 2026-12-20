@@ -51,6 +51,7 @@ public sealed partial class MySqlPdmRepository
             && stored.ProductionCenterViewDefaultsApplied
             && stored.WorkshopDefaultsApplied
             && stored.ElectricalReleaseDefaultsApplied
+            && stored.ElectricalDrawingUploadDefaultsApplied
             && stored.ElectricalApprovalDefaultsApplied
             && stored.SparePartPriceViewDefaultsApplied
             && stored.ProjectApplicationBudgetDefaultsApplied
@@ -86,6 +87,7 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProductionCenterViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableWorkshopDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableElectricalReleaseDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableElectricalDrawingUploadDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableElectricalApprovalDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableSparePartPriceViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectApplicationBudgetDefaults(upgraded);

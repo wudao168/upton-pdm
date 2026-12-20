@@ -73,6 +73,12 @@ public static class ProjectFileEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await service.StartUploadAsync(projectId, folderId, request.FileName, request.TotalLength, request.Sha256, actor, role, cancellationToken));
         });
+        api.MapPost("/projects/{projectId:guid}/folders/{folderId:guid}/electrical-drawing-uploads", async (Guid projectId, Guid folderId, StartProjectFileUploadRequest request, HttpContext context, ProjectFileService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.StartUploadAsync(projectId, folderId, request.FileName, request.TotalLength,
+                request.Sha256, actor, role, cancellationToken, electricalDrawings: true));
+        });
         api.MapPut("/project-file-uploads/{sessionId:guid}/chunks/{chunkIndex:int}", async (Guid sessionId, int chunkIndex, HttpRequest request, HttpContext context, ProjectFileService service, CancellationToken cancellationToken) =>
         {
             var (actor, _) = CurrentUser(context.User);

@@ -17,10 +17,15 @@ internal static class DialogWindowSizing
         return root == IntPtr.Zero ? ownerHandle : root;
     }
 
+    internal static bool OwnsInputBlock(IDisposable block,IntPtr window) =>
+        block is OwnerInputBlock owner && owner.Holds(window);
+
     private sealed class OwnerInputBlock : IDisposable
     {
         private readonly IntPtr window;
         private readonly bool restore;
+
+        internal bool Holds(IntPtr handle) => restore && window==handle && !IsWindowEnabled(window);
 
         public OwnerInputBlock(IntPtr ownerHandle)
         {

@@ -47,8 +47,10 @@ const snapshot = {
   customer: '', productName: '', requiredCycleTime: null, author: '', scheme: {},
 }
 const read = vi.mocked(readCycleTimeScheme)
+const schemeTabs = (view: ReturnType<typeof setup>) =>
+  view.findAllComponents(Tabs).find(tab => tab.classes('design-tools__panes'))!
 const showHistory = (view: ReturnType<typeof setup>) =>
-  view.findAllComponents(Tabs)[1].vm.$emit('update:modelValue', 'scheme-history')
+  schemeTabs(view).vm.$emit('update:modelValue', 'scheme-history')
 
 function setup() {
   return mount(DesignTools, {
@@ -83,7 +85,7 @@ it('deduplicates rapid repeats and returns to the mounted editor without rereadi
     await flushPromises()
     history.vm.$emit('open', id)
     await flushPromises()
-    expect(wrapper.findAllComponents(Tabs)[1].props('modelValue')).toBe(editorPane)
+    expect(schemeTabs(wrapper).props('modelValue')).toBe(editorPane)
     expect(wrapper.findAllComponents(Calculator).at(-1)!.element).toBe(editor.element)
     expect(read).toHaveBeenCalledTimes(1)
 
@@ -93,7 +95,7 @@ it('deduplicates rapid repeats and returns to the mounted editor without rereadi
     history.vm.$emit('open', id)
     await flushPromises()
     expect(read).toHaveBeenCalledTimes(2)
-    expect(wrapper.findAllComponents(Tabs)[1].props('modelValue')).not.toBe(editorPane)
+    expect(schemeTabs(wrapper).props('modelValue')).not.toBe(editorPane)
   } finally {
     wrapper.unmount()
   }
@@ -108,7 +110,7 @@ it('closes a history tab without deleting its draft and reopens it at the curren
     const history = wrapper.getComponent(History)
     history.vm.$emit('open', id)
     await flushPromises()
-    const tabId = wrapper.findAllComponents(Tabs)[1].props('modelValue')!
+    const tabId = schemeTabs(wrapper).props('modelValue')!
     const pane = wrapper.get(`[data-pane="${tabId}"]`)
     const draftKey = schemeStorageKey(`${scope}:${tabId}`, DRAFT_SUFFIX)
     const draft = JSON.stringify({ record: { id, savedAt: snapshot.savedAt }, scheme: { notes: '未保存的备注' } })
@@ -124,7 +126,7 @@ it('closes a history tab without deleting its draft and reopens it at the curren
     history.vm.$emit('open', id)
     await flushPromises()
     expect(read).toHaveBeenCalledTimes(2)
-    expect(wrapper.findAllComponents(Tabs)[1].props('modelValue')).toBe(tabId)
+    expect(schemeTabs(wrapper).props('modelValue')).toBe(tabId)
     expect(localStorage.getItem(draftKey)).toBe(draft)
   } finally {
     wrapper.unmount()
@@ -147,7 +149,7 @@ it('reactivates a restored, still inactive editor using its saved draft identity
     const history = wrapper.getComponent(History)
     history.vm.$emit('open', id.toUpperCase())
     await flushPromises()
-    expect(wrapper.findAllComponents(Tabs)[1].props('modelValue')).toBe(restoredId)
+    expect(schemeTabs(wrapper).props('modelValue')).toBe(restoredId)
     expect(read).not.toHaveBeenCalled()
 
     showHistory(wrapper)
@@ -156,7 +158,33 @@ it('reactivates a restored, still inactive editor using its saved draft identity
     history.vm.$emit('open', otherId)
     await flushPromises()
     expect(read).toHaveBeenCalledTimes(1)
-    expect(wrapper.findAllComponents(Tabs)[1].props('modelValue')).not.toBe(restoredId)
+    expect(schemeTabs(wrapper).props('modelValue')).not.toBe(restoredId)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('切换工具分类保留节拍方案和质量工具的选择，只激活当前分析', async () => {
+  const wrapper = setup()
+  try {
+    await flushPromises()
+    const groups = wrapper.getComponent(Tabs)
+    const editor = wrapper.getComponent(Calculator)
+    expect(editor.attributes('active')).toBe('true')
+    const switchGroup = async (name: string) => {
+      groups.vm.$emit('update:modelValue', name)
+      await flushPromises()
+    }
+    await switchGroup('quality')
+    expect(editor.attributes('active')).toBe('false')
+    const quality = wrapper.findAllComponents(Tabs).find(tab => tab.attributes('aria-label') === '质量工具')!
+    expect(quality.props('modelValue')).toBe('gage')
+    quality.vm.$emit('update:modelValue', 'machine')
+    await switchGroup('design')
+    expect(wrapper.getComponent(Calculator).element).toBe(editor.element)
+    expect(editor.attributes('active')).toBe('true')
+    await switchGroup('quality')
+    expect(quality.props('modelValue')).toBe('machine')
   } finally {
     wrapper.unmount()
   }

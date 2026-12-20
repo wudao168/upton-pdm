@@ -694,10 +694,13 @@ export function usePdmWorkspace() {
   }
 
   async function saveBomItems(kind: BomKind, items: BomItem[]) {
+    const projectId = project.value.id
+    const token = accessToken
     operationPending.value = true
     operationError.value = ''
     try {
-      const result = await saveBom(project.value.id, kind, items, accessToken)
+      const result = await saveBom(projectId, kind, items, token)
+      if (project.value.id !== projectId || token !== accessToken) return
       const saved = result.items
       if (kind === 'Standard') standardBom.value = saved
       else if (kind === 'NonStandard') nonStandardBom.value = saved
@@ -709,8 +712,6 @@ export function usePdmWorkspace() {
         bomVersions.value = [draft, ...bomVersions.value.filter(version => version.id !== draft.id)]
       }
       if (result.relatedQuantitiesChanged) {
-        const projectId = project.value.id
-        const token = accessToken
         const all = await Promise.all((['Standard', 'NonStandard', 'Electrical'] as const).map(category =>
           canAccessBomRows(bomAccess.value, category) ? loadBomSummary(projectId, category, token) : Promise.resolve([])))
         if (project.value.id !== projectId || token !== accessToken) return
@@ -2047,10 +2048,10 @@ export function usePdmWorkspace() {
     } finally { operationPending.value = false }
   }
 
-  async function updateProjectPhaseOwners(projectId: string, phaseOwners: ProjectPhaseOwners) {
+  async function updateProjectPhaseOwners(projectId: string, phaseOwners: ProjectPhaseOwners, phase?: keyof ProjectPhaseOwners) {
     operationPending.value = true
     try {
-      const saved = await updateProjectPhaseOwnersRequest(projectId, phaseOwners, accessToken)
+      const saved = await updateProjectPhaseOwnersRequest(projectId, phaseOwners, accessToken, phase)
       projects.value = projects.value.map(item => item.id === saved.id ? { ...item, phaseOwners: saved.phaseOwners } : item)
       if (project.value.id === saved.id) project.value = { ...project.value, phaseOwners: saved.phaseOwners }
       return projects.value.find(item => item.id === saved.id) ?? saved

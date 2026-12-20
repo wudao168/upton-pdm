@@ -33,7 +33,7 @@ it('在当前汇总BOM状态显示本次计划外数量，并可查看各次发�
   } finally { wrapper.unmount() }
 })
 
-it('非标件的存档工作版本高于BOM时显示核对提示，历史BOM保持原状', async () => {
+it('非标件图档工作版本更新不进入明细状态或异常筛选', async () => {
   const item: BomItem = { id: 'plate', kind: 'NonStandard', sequence: 1, drawingNumber: '', name: '下封板',
     specification: '70003340.M0.04-001', quantity: 2, unit: '001', revision: 'W1', complete: true, sourceDocumentId: 'plate-model' }
   const document: ManagedDocument = { id: 'plate-model', projectId: 'project', drawingNumber: '70003340.M0.04-001',
@@ -42,29 +42,49 @@ it('非标件的存档工作版本高于BOM时显示核对提示，历史BOM保�
     versionNumber: 1, state: 'Released', items: [{ ...item }], createdBy: 'designer', updatedBy: 'designer',
     createdAt: '2026-11-14', updatedAt: '2026-11-14' }
   const wrapper = mount(BomManager, { props: { standard: [], nonStandard: [item], electrical: [], declarations: [], pending: false,
-    editable: false, projectId: 'project', requestedBomKind: 'NonStandard', versions: [archived], documents: [] } })
-  const notice = '.pdm-bom-drawing-revision-notice'
-  const message = '图档已更新 W1 → W2，BOM 待核对'
+    editable: false, projectId: 'project', requestedBomKind: 'NonStandard', versions: [archived], documents: [document] } })
   try {
     await flushPromises()
-    expect(wrapper.find(notice).exists()).toBe(false)
-    await wrapper.setProps({ documents: [{ ...document, id: 'unrelated' }] })
-    expect(wrapper.find(notice).exists()).toBe(false)
-    await wrapper.setProps({ documents: [document] })
-    expect(wrapper.get(notice).attributes('title')).toBe(message)
-    await wrapper.get(notice).trigger('click')
-    expect(wrapper.get('[role="dialog"]').text()).toContain(message)
-    await wrapper.get('[aria-label="关闭问题详情"]').trigger('click')
+    expect(wrapper.get('.pdm-bom-table').text()).not.toContain('图档已更新')
+    expect(wrapper.get('[aria-label="筛选异常类型"]').text()).not.toContain('图档已更新')
     await wrapper.get('[aria-label="选择BOM版本"]').setValue(archived.id)
-    expect(wrapper.find(notice).exists()).toBe(false)
-    await wrapper.get('[aria-label="选择BOM版本"]').setValue('current')
-    await wrapper.setProps({ documents: [{ ...document, state: 'Released', revision: 'A' }] })
-    expect(wrapper.find(notice).exists()).toBe(false)
-    await wrapper.setProps({ documents: [document], nonStandard: [{ ...item, revision: 'W2' }] })
-    expect(wrapper.find(notice).exists()).toBe(false)
+    expect(wrapper.get('.pdm-bom-table').text()).not.toContain('图档已更新')
     expect(archived.items[0]).toMatchObject({ revision: 'W1', quantity: 2 })
     expect(wrapper.emitted('save')).toBeUndefined()
   } finally { wrapper.unmount() }
+})
+
+it('BOM 默认每五分钟保存，提交中或编辑权限撤回时跳过自动保存', async () => {
+  const item: BomItem = { id: 'auto-save-default', kind: 'NonStandard', sequence: 1, drawingNumber: 'AUTO-TIMER',
+    name: '自动保存测试', specification: 'AUTO-TIMER', material: '钢', quantity: 1, unit: '001', revision: 'W1', complete: true }
+  materialApi.listDrawingReviewCandidates.mockResolvedValue([])
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const wrapper = mount(BomManager, { props: { standard: [], nonStandard: [item], electrical: [], declarations: [], pending: false,
+    editable: true, projectId: 'project', username: 'timer-test', token: 'test-token', requestedBomKind: 'NonStandard' },
+    global: { plugins: [ElementPlus] } })
+  try {
+    await flushPromises()
+    const interval = wrapper.get<HTMLSelectElement>('[aria-label="BOM 自动保存间隔"]')
+    expect(interval.element.value).toBe('5')
+    await wrapper.get('button[aria-label="编辑备注信息"]').trigger('click')
+    const editor = wrapper.get('input[aria-label="内联编辑备注信息"]')
+    await editor.setValue('待保存备注')
+    await editor.trigger('keydown.enter')
+    await vi.advanceTimersByTimeAsync(299_999)
+    expect(wrapper.emitted('save')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    await wrapper.setProps({ pending: true })
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    await wrapper.setProps({ pending: false, operationError: '保存失败，请重试。', editable: false })
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    expect(wrapper.find('[aria-label="BOM 自动保存间隔"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+  }
 })
 
 it('回收站恢复非标件后在当前页刷新审核候选，并忽略更早的请求结果', async () => {
@@ -389,6 +409,35 @@ it('套件默认折叠，主行按各列展示套件自身资料和整套数量'
   wrapper.unmount()
 })
 
+it('未选配主料箭头打开分组页签，切换后保留选项', async () => {
+  materialApi.applyMaterialRelations.mockClear()
+  const main: BomItem = {id:'allocation-main',sequence:1,drawingNumber:'MOTOR-A',name:'电机',quantity:2,unit:'001',revision:'W1',complete:true}
+  const group = {groupId:'drive',groupName:'驱动器',isRequired:true,selectionMode:'Single' as const,maxSelection:1,isComplete:false,status:'待核对',expectedQuantity:0,actualQuantity:0,selectedOptionIds:[],
+    options:['A','B'].map(id=>({id,materialId:id,materialCode:id,materialName:`驱动${id}`,materialKind:'Standard' as const,unitCode:'001',quantityMode:'PerMainQuantity' as const,quantityPerSet:1,isDefault:false,sortOrder:1}))}
+  const result: MaterialRelationCompleteness={projectId:'project',isComplete:false,mainMaterialCount:1,incompleteGroupCount:1,
+    mainMaterials:[{mainBomItemId:main.id!,mainMaterialCode:main.drawingNumber,mainMaterialName:main.name,mainQuantity:2,templateId:'template',revisionId:'revision',revisionVersion:1,isComplete:false,groups:[group,{...group,groupId:'cable',groupName:'线缆',options:[{...group.options[0]!,id:'C',materialCode:'C'}]}]}]}
+  materialApi.getMaterialRelationCompleteness.mockResolvedValue(result)
+  materialApi.applyMaterialRelations.mockResolvedValue(result)
+  const wrapper=mount(BomManager,{props:{standard:[main],nonStandard:[],electrical:[],declarations:[],pending:false,editable:true,token:'token',projectId:'project',requestedBomKind:'Standard'}})
+  await flushPromises();await wrapper.get('button[aria-label="选择关联物料 MOTOR-A"]').trigger('click');await flushPromises()
+  await wrapper.get('input[aria-label="选择关联物料 A"]').setValue(true)
+  const tabs = wrapper.findAll('.relation-group-tabs button')
+  const combo = wrapper.get('[aria-label="主料配置组合"] .pdm-tab-update-dot')
+  expect(combo.classes()).not.toContain('is-reviewed')
+  expect(tabs.map(tab => tab.text())).toEqual(['驱动器', '线缆'])
+  expect(tabs[0].get('.pdm-tab-update-dot').classes()).toContain('is-reviewed')
+  expect(tabs[1].get('.pdm-tab-update-dot').classes()).not.toContain('is-reviewed')
+  await tabs[1]!.trigger('click')
+  expect(wrapper.find('input[aria-label="选择关联物料 A"]').exists()).toBe(false)
+  await wrapper.get('input[aria-label="选择关联物料 C"]').setValue(true)
+  expect(tabs[1].get('.pdm-tab-update-dot').classes()).toContain('is-reviewed')
+  expect(combo.classes()).toContain('is-reviewed')
+  await tabs[0]!.trigger('click')
+  expect((wrapper.get('input[aria-label="选择关联物料 A"]').element as HTMLInputElement).checked).toBe(true)
+  expect(wrapper.findAll('.pdm-material-relation-group')).toHaveLength(1)
+  wrapper.unmount()
+})
+
 it('同一主料按数量拆分两种配置，分配总数错误时阻止保存', async () => {
   materialApi.applyMaterialRelations.mockClear()
   const main: BomItem = {id:'allocation-main',sequence:1,drawingNumber:'MOTOR-A',name:'电机',quantity:2,unit:'001',revision:'W1',complete:true}
@@ -403,12 +452,15 @@ it('同一主料按数量拆分两种配置，分配总数错误时阻止保存'
   await wrapper.get('input[aria-label="选择关联物料 A"]').setValue(true)
   await wrapper.findAll('button').find(button=>button.text()==='拆分组合')!.trigger('click')
   expect((wrapper.get('input[aria-label="组合分配数量"]').element as HTMLInputElement).value).toBe('1')
+  const combinations = () => wrapper.findAll('[aria-label="主料配置组合"] .pdm-tab-update-dot').map(dot => dot.classes().includes('is-reviewed'))
+  expect(combinations()).toEqual([true, false])
   await wrapper.get('input[aria-label="选择关联物料 B"]').setValue(true)
+  expect(combinations()).toEqual([true, true])
   await wrapper.get('input[aria-label="组合分配数量"]').setValue('2')
-  await wrapper.findAll('button').find(button=>button.text()==='保存核对结果')!.trigger('click')
+  await wrapper.findAll('button').find(button=>button.text()==='保存结果')!.trigger('click')
   expect(materialApi.applyMaterialRelations).not.toHaveBeenCalled()
   await wrapper.get('input[aria-label="组合分配数量"]').setValue('1')
-  await wrapper.findAll('button').find(button=>button.text()==='保存核对结果')!.trigger('click');await flushPromises()
+  await wrapper.findAll('button').find(button=>button.text()==='保存结果')!.trigger('click');await flushPromises()
   const payload=materialApi.applyMaterialRelations.mock.calls[0]![1][0]
   expect(payload.allocations.map((item:{quantity:number})=>item.quantity)).toEqual([1,1])
   expect(payload.allocations.map((item:{choices:Array<{optionIds:string[]}>})=>item.choices[0]!.optionIds)).toEqual([['A'],['B']])
@@ -428,7 +480,7 @@ it('同料号汇总包含两个来源时逐行显示真实数量，并支持勾�
   await wrapper.get('input[aria-label="选择关联物料 ACC"]').setValue(true)
   await wrapper.get('input[aria-label="全选关联主料"]').setValue(true)
   expect(wrapper.findAll('button').some(button=>button.text()==='应用当前选配到勾选主料')).toBe(false)
-  await wrapper.findAll('button').find(button=>button.text()==='保存核对结果')!.trigger('click');await flushPromises()
+  await wrapper.findAll('button').find(button=>button.text()==='保存结果')!.trigger('click');await flushPromises()
   expect(materialApi.applyMaterialRelations.mock.calls[0]![1].map((item:{choices:Array<{optionIds:string[]}>})=>item.choices[0]!.optionIds)).toEqual([['shared-option'],['shared-option']])
   wrapper.unmount()
 })
@@ -474,7 +526,7 @@ it('配置升级后回显仍有效的历史选配，保存前显示待保存，�
     expect(wrapper.find('.pdm-material-relation-help').exists()).toBe(false)
     expect((wrapper.get('input[aria-label="选择关联物料 B"]').element as HTMLInputElement).checked).toBe(true)
     expect(wrapper.get('.pdm-material-relation-status').text()).toBe('待保存')
-    await wrapper.findAll('button').find(button => button.text() === '保存核对结果')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '保存结果')!.trigger('click'); await flushPromises()
     expect(materialApi.applyMaterialRelations.mock.calls[0]![1]).toEqual([{ mainBomItemId: main.mainBomItemId,
       choices: [{ groupId: 'panel', optionIds: ['B'], confirmNoAccessory: false, noAccessoryReason: null }] }])
     expect(wrapper.get('.pdm-material-relation-status').text()).toBe('已核对')
@@ -487,7 +539,7 @@ it('保存核对时自动应用到勾选主料，数量各自计算且不提交�
     await wrapper.get('input[aria-label="选择关联物料 B"]').setValue(true)
     await wrapper.get('input[aria-label="全选关联主料"]').setValue(true)
     expect(wrapper.get('input[aria-label="勾选主料 OTHER 第3行"]').attributes('disabled')).toBeDefined()
-    await wrapper.findAll('button').find(button => button.text() === '保存核对结果')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '保存结果')!.trigger('click'); await flushPromises()
     const payload = materialApi.applyMaterialRelations.mock.calls[0]![1]
     expect(payload.map((item: { mainBomItemId: string }) => item.mainBomItemId)).toEqual(['main-a', 'main-b'])
     expect(payload.map((item: { choices: Array<{ optionIds: string[] }> }) => item.choices[0]!.optionIds)).toEqual([['B'], ['B']])
@@ -499,7 +551,7 @@ it('未勾选时只保存当前编辑行，不重写另一个同料号未核对�
   const wrapper = await openRelationIsolationFixture(checks)
   try {
     await wrapper.get('input[aria-label="选择关联物料 B"]').setValue(true)
-    await wrapper.findAll('button').find(button => button.text() === '保存核对结果')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '保存结果')!.trigger('click'); await flushPromises()
     const payload = materialApi.applyMaterialRelations.mock.calls[0]![1]
     expect(payload).toHaveLength(1)
     expect(payload[0].mainBomItemId).toBe('main-a')
@@ -513,7 +565,7 @@ it('当前选配可只应用到另一个勾选实例，未勾选的来源主料�
     await wrapper.get('input[aria-label="选择关联物料 A"]').setValue(true)
     await wrapper.get('input[aria-label="勾选主料 SAME 第2行"]').setValue(true)
     expect(wrapper.get('.pdm-material-relation-groups').text()).toContain('1 × 2 = 2')
-    await wrapper.findAll('button').find(button => button.text() === '保存核对结果')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '保存结果')!.trigger('click'); await flushPromises()
     const payload = materialApi.applyMaterialRelations.mock.calls[0]![1]
     expect(payload).toHaveLength(1)
     expect(payload[0].mainBomItemId).toBe('main-b')
@@ -558,7 +610,7 @@ it('批量组合会产生计件小数时阻止保存，目标实例原配置和�
     await wrapper.findAll('button').find(button => button.text() === '拆分组合')!.trigger('click')
     await wrapper.get('input[aria-label="选择关联物料 B"]').setValue(true)
     await wrapper.get('input[aria-label="全选关联主料"]').setValue(true)
-    await wrapper.findAll('button').find(button => button.text() === '保存核对结果')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '保存结果')!.trigger('click'); await flushPromises()
     expect(materialApi.applyMaterialRelations).not.toHaveBeenCalled()
     expect(warning).toHaveBeenCalledWith(expect.stringContaining('计件小数'))
     await wrapper.findAll('.pdm-material-relation-main-table tbody tr')[1]!.trigger('click')
@@ -574,7 +626,7 @@ it('保存关联核对期间锁定选项、数量和主料切换，避免新编�
   materialApi.applyMaterialRelations.mockImplementationOnce(() => pending)
   try {
     await wrapper.get('input[aria-label="选择关联物料 B"]').setValue(true)
-    await wrapper.findAll('button').find(button => button.text() === '保存核对结果')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '保存结果')!.trigger('click'); await flushPromises()
     expect(wrapper.get('input[aria-label="选择关联物料 A"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('input[aria-label="组合分配数量"]').attributes('disabled')).toBeDefined()
     await wrapper.findAll('.pdm-material-relation-main-table tbody tr')[1]!.trigger('click')
@@ -1386,13 +1438,17 @@ describe('BomManager', () => {
       pending: false, editable: true, token: 'token', projectId: 'project' } })
     await wrapper.findAll('button[role="tab"]')[kind === 'Standard' ? 1 : 3]!.trigger('click')
     await flushPromises()
+    expect(wrapper.get('.pdm-material-code-apply').text()).toBe('申请')
+    expect(item.drawingNumber).toBe('INVALID')
+    await wrapper.get('.pdm-bom-discard-action').trigger('click')
+    await flushPromises()
     expect(wrapper.text()).toContain('INVALID')
     await wrapper.get('.pdm-bom-code-check-action').trigger('click')
     await flushPromises()
     expect(wrapper.find('.pdm-bom-table').text()).not.toContain('INVALID')
-    expect(wrapper.get('.pdm-bom-table .pdm-material-code-action').text()).toBe('申请料号')
+    expect(wrapper.get('.pdm-material-code-apply').text()).toBe('申请')
     materialApi.applyForBomMaterialCodes.mockResolvedValue([])
-    await wrapper.get('.pdm-bom-table .pdm-material-code-action').trigger('click')
+    await wrapper.get('.pdm-material-code-apply').trigger('click')
     await flushPromises()
     expect(materialApi.applyForBomMaterialCodes).toHaveBeenCalledWith('project', ['missing'], 'token')
     expect(wrapper.emitted('save')).toBeUndefined()
@@ -1400,6 +1456,27 @@ describe('BomManager', () => {
     const saved = wrapper.emitted('save')![0]![1] as BomItem[]
     expect(saved[0]).toMatchObject({ drawingNumber: '', editedFields: ['drawingNumber'] })
     expect(item.drawingNumber).toBe('INVALID')
+    wrapper.unmount()
+  })
+
+  it.each(['切换项目', '撤销编辑权限', '主档校验失败'])('%s时保留原始料号', async scenario => {
+    let finish!: () => void
+    materialApi.resolveBomMaterialCodes.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve([{ bomItemId: 'check', status: scenario === '主档校验失败' ? 'ValidationFailed' : 'CodeNotFound',
+        material: null, candidates: [], issues: ['校验异常'] }])
+    })).mockResolvedValue([])
+    const standard: BomItem[] = [{ id: 'check', kind: 'Standard', sequence: 1, drawingNumber: 'SAFE-CODE',
+      name: '核对物料', specification: 'MODEL', brand: '品牌', quantity: 1, unit: '001', revision: 'W1', complete: true }]
+    const wrapper = mount(BomManager, { props: { standard, nonStandard: [], electrical: [], declarations: [],
+      pending: false, editable: true, token: 'token', projectId: 'first', requestedBomKind: 'Standard' } })
+    await flushPromises()
+    if (scenario === '切换项目') await wrapper.setProps({ projectId: 'second', standard: [{ ...standard[0] }] })
+    if (scenario === '撤销编辑权限') await wrapper.setProps({ editable: false })
+    finish()
+    await flushPromises()
+    expect(wrapper.get('.pdm-bom-table').text()).toContain('SAFE-CODE')
+    expect(wrapper.find('.pdm-bom-discard-action').exists()).toBe(false)
+    expect(wrapper.emitted('save')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -1436,6 +1513,66 @@ describe('BomManager', () => {
     const saved = wrapper.emitted('save')![0]![1] as BomItem[]
     expect(saved).toHaveLength(1)
     expect(saved[0]).toMatchObject({ id: 'keep', brand: '保留修改', quantity: 2, summaryFingerprint: 'new' })
+    wrapper.unmount()
+  })
+
+  it('全部异常筛选与品牌叠加，排除正常及仅不发布的物料，切换无需重新核对', async () => {
+    const standard: BomItem[] = ['GOOD', 'SKIP', 'BAD', 'OTHER'].map((id, index) => ({
+      id, sequence: index + 1, kind: 'Standard', drawingNumber: id, name: id, specification: 'MODEL',
+      brand: id === 'OTHER' ? '乙' : '甲', quantity: 1, unit: '001', revision: 'W1', complete: true, releaseExcluded: id === 'SKIP',
+    }))
+    materialApi.resolveBomMaterialCodes.mockResolvedValue(standard.map(({ id }) => ({
+      bomItemId: id!, status: id === 'BAD' || id === 'OTHER' ? 'CodeNotFound' : 'Verified',
+      material: null, candidates: [], application: null, issues: [],
+    })))
+    const wrapper = mount(BomManager, { props: { standard, nonStandard: [], electrical: [], declarations: [],
+      pending: false, editable: false, token: 'token', projectId: 'project', requestedBomKind: 'Standard' } })
+    await flushPromises()
+    const table = wrapper.get('.pdm-bom-table tbody')
+    const type = wrapper.get('select[aria-label="筛选异常类型"]')
+    expect(type.get('option[value="*"]').text()).toBe('全部异常 (2)')
+    expect(type.text()).toContain('料号不存在 (2)')
+    const calls = materialApi.resolveBomMaterialCodes.mock.calls.length
+    await wrapper.get('select[aria-label="筛选品牌"]').setValue('甲')
+    expect(type.get('option[value="*"]').text()).toBe('全部异常 (1)')
+    await type.setValue('料号不存在')
+    expect(table.text()).toContain('BAD')
+    expect(table.text()).not.toMatch(/GOOD|SKIP|OTHER/)
+    await type.setValue('')
+    expect(table.text()).toContain('GOOD')
+    expect(table.text()).not.toContain('OTHER')
+    await type.setValue('*')
+    await wrapper.findAll('.pdm-bom-filters button').find(btn => btn.text() === '清空筛选')!.trigger('click')
+    expect((type.element as HTMLSelectElement).value).toBe('')
+    expect(table.text()).toContain('OTHER')
+    expect(materialApi.resolveBomMaterialCodes.mock.calls).toHaveLength(calls)
+    wrapper.unmount()
+  })
+
+  it('多项缺失按物料行去重，异常类型切换和零结果保持同步', async () => {
+    const items: BomItem[] = ['缺两项', '缺材质', '正常'].map((name, i) => ({
+      id: 'part-' + i, name, sequence: i + 1, drawingNumber: 'NS-' + i, kind: 'NonStandard',
+      material: i === 2 ? '钢' : '', quantity: i ? 1 : 0, unit: '001', revision: 'W1', complete: !!i,
+    }))
+    const wrapper = mount(BomManager, { props: { standard: [], nonStandard: items, electrical: [], declarations: [],
+      pending: false, editable: true, token: 'token', projectId: 'project', requestedBomKind: 'NonStandard' } })
+    await flushPromises()
+    const type = wrapper.get('select[aria-label="筛选异常类型"]')
+    const table = wrapper.get('.pdm-bom-table tbody')
+    expect(type.get('option[value="*"]').text()).toBe('全部异常 (2)')
+    expect(type.text()).toContain('缺少数量 (1)')
+    expect(type.text()).toContain('缺少材质 (2)')
+    await type.setValue('缺少数量')
+    expect(table.text()).toContain('缺两项')
+    expect(table.text()).not.toContain('NS-1')
+    await type.setValue('缺少材质')
+    expect(table.text()).toContain('NS-1')
+    await wrapper.get('input[aria-label="搜索BOM物料"]').setValue('NS-2')
+    expect(type.get('option[value="*"]').text()).toBe('全部异常 (0)')
+    expect(type.text()).toContain('缺少材质 (0)')
+    expect(table.text()).toContain('没有符合当前筛选条件')
+    await type.setValue('')
+    expect(table.text()).toContain('NS-2')
     wrapper.unmount()
   })
 
@@ -2345,7 +2482,7 @@ describe('BomManager', () => {
     expect(labels).not.toContain('处理审批 1')
   })
 
-  it('发布窗口沿用已勾选的非标件，源数据待处理项仅提示', async () => {
+  it('发布窗口沿用已勾选的非标件，源数据待处理项不阻止创建草稿', async () => {
     const selected: BomItem = { id: 'selected', kind: 'NonStandard', sequence: 1, drawingNumber: 'NS-01',
       name: '已选零件', quantity: 5, unit: '个', revision: 'W1', complete: true }
     const other: BomItem = { ...selected, id: 'other', sequence: 2, drawingNumber: 'NS-02', name: '其余零件' }
@@ -2371,7 +2508,7 @@ describe('BomManager', () => {
     const checkboxes = form.findAll<HTMLInputElement>('input[aria-label^="选择长交期物料"]')
     expect(checkboxes.filter(checkbox => checkbox.element.checked).map(checkbox => checkbox.attributes('aria-label')))
       .toEqual(['选择长交期物料 NS-01'])
-    expect(form.get('.pdm-inline-warning').text()).toContain('可继续发布')
+    expect(form.text()).not.toContain('源数据中仍有待分类或待核对的物料')
     expect(form.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
     await form.trigger('submit')
     expect(wrapper.emitted('releaseCreate')?.[0]?.[0]).toMatchObject({
@@ -2541,7 +2678,7 @@ describe('BomManager', () => {
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
 
     expect(wrapper.findAll('thead th').map(header => header.text())).toEqual([
-      '', '', '序号', '物料分类', '易损件', '关键', '单位', '物料编码', '物料名称', '上级物料编码', '型号', '发布版本', '备注信息', '品牌', '材质', '表面处理', '重量', '数量', '发布  总/源', '图纸附件', '状态',
+      '', '', '序号', '物料分类', '易损', '关键', '单位', '物料编码', '物料名称', '上级物料编码', '型号', '发布版本', '备注信息', '品牌', '材质', '表面处理', '重量', '数量', '发布  总/源', '图纸附件', '状态',
     ])
   })
 
@@ -2783,7 +2920,7 @@ describe('BomManager', () => {
     expect(dialog.text()).toContain('问题详情')
     expect(dialog.text()).toContain('设计树图纸名称')
     expect(dialog.text()).toContain('DESIGN-TREE-NAME')
-    expect(dialog.text()).toContain('BOM型号')
+    expect(dialog.find('[aria-label^="BOM型号："]').exists()).toBe(true)
     expect(dialog.text()).toContain('BOM-MODEL')
     expect(dialog.text()).toContain('仅用于提醒，不限制保存、审批及后续操作。')
 
@@ -2820,8 +2957,82 @@ describe('BomManager', () => {
     expect(dialog.text()).not.toContain('与最新图档源数据不一致')
     expect(dialog.text()).not.toContain('图档源物料编码')
     expect(dialog.text()).not.toContain('图档源品牌')
-    expect(dialog.findAll('.pdm-bom-issue-comparison').map(item => item.get('.pdm-bom-issue-basis').text()))
+    expect(dialog.findAll('.pdm-bom-issue-basis').map(item => item.text()))
       .toEqual(['料品主档', '设计树图纸名称'])
+  })
+
+  it.each(['Standard', 'Electrical'] as const)('按主档填入仅修改勾选的%s行及确认的字段，保留名称和数量', async kind => {
+    const items: BomItem[] = ['A', 'B', 'C', 'D', 'E'].map((id, index) => ({
+      id, summaryItemIds: id === 'A' ? ['A', 'A2'] : [id], sequence: index + 1, kind,
+      drawingNumber: id, name: '原名' + id, specification: '旧型号' + id, brand: id === 'B' ? '' : '原品牌',
+      quantity: index + 1, unit: '001', revision: 'W1', complete: true,
+    }))
+    materialApi.resolveBomMaterialCodes.mockResolvedValue(items.flatMap(item => item.summaryItemIds!.map(bomItemId => ({
+      bomItemId, status: 'ValidationFailed', issues: ['型号、品牌不一致'], candidates: [],
+      material: { id: 'master-' + item.id, materialCode: item.drawingNumber, name: '主档名称', specification: '新型号' + item.id,
+        brand: item.id === 'B' ? '乙品牌' : '新品牌', approvalStatus: 'Approved', isArchived: item.id === 'D' },
+    }))))
+    const wrapper = mount(BomManager, { props: { standard: kind === 'Standard' ? items : [], electrical: kind === 'Electrical' ? items : [],
+      nonStandard: [], declarations: [], requestedBomKind: kind, projectId: 'project', token: 'token', pending: false, editable: true } })
+    await flushPromises()
+    const open = wrapper.get('.pdm-master-fill-action')
+    expect(open.attributes('disabled')).toBeDefined()
+    const boxes = wrapper.findAll('input[aria-label="选择物料"]')
+    for (const i of [0, 1, 3]) await boxes[i].setValue(true)
+    const calls = materialApi.resolveBomMaterialCodes.mock.calls.length
+    await open.trigger('click')
+    const dialog = () => wrapper.get('.pdm-master-fill')
+    expect(dialog().text()).toContain('已跳过 1 条')
+    expect(dialog().text()).not.toContain('新型号C')
+    expect(dialog().text()).not.toContain('新型号D')
+    expect(dialog().text()).toContain('未填写')
+    expect(dialog().findAll('[role="row"]')).toHaveLength(5)
+    await dialog().get('.pdm-secondary-action').trigger('click')
+    expect(wrapper.find('.pdm-bom-discard-action').exists()).toBe(false)
+    await open.trigger('click')
+    await dialog().get('[aria-label="全选差异"]').setValue(false)
+    expect(dialog().get('.pdm-primary-action').attributes('disabled')).toBeDefined()
+    await dialog().get('[aria-label="全选差异"]').setValue(true)
+    await dialog().get('[aria-label="填入 B 的型号"]').setValue(false)
+    await dialog().get('.pdm-primary-action').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.pdm-master-fill').exists()).toBe(false)
+    expect(wrapper.emitted('save')).toBeUndefined()
+    expect(materialApi.resolveBomMaterialCodes.mock.calls.length).toBe(calls)
+    expect(wrapper.get('.pdm-bom-table').text()).toContain('新型号A')
+    await wrapper.get('.pdm-bom-save-action').trigger('click')
+    const saved = wrapper.emitted('save')![0][1] as BomItem[]
+    expect(saved[0]).toMatchObject({ name: '原名A', specification: '新型号A', brand: '新品牌', quantity: 1,
+      editedFields: ['specification', 'brand'], summaryItemIds: ['A', 'A2'] })
+    expect(saved[1]).toMatchObject({ name: '原名B', specification: '旧型号B', brand: '乙品牌', quantity: 2, editedFields: ['brand'] })
+    for (const row of saved.slice(2)) expect(row).toMatchObject({ specification: '旧型号' + row.id, brand: '原品牌', editedFields: [] })
+    expect(items[0].brand).toBe('原品牌')
+    wrapper.unmount()
+  })
+
+  it('预览后勾选或编辑权限变化时不能填入', async () => {
+    materialApi.resolveBomMaterialCodes.mockResolvedValue([{ bomItemId: 'a', status: 'ValidationFailed', issues: ['品牌不一致'],
+      material: { id: 'master', materialCode: 'A', brand: '新品牌', approvalStatus: 'Approved', isArchived: false } }])
+    const wrapper = mount(BomManager, { props: { standard: [{ id: 'a', kind: 'Standard', sequence: 1, drawingNumber: 'A', name: '原名',
+      specification: '旧型号', brand: '旧品牌', quantity: 1, unit: '001', revision: 'W1', complete: true }],
+      nonStandard: [], electrical: [], declarations: [], requestedBomKind: 'Standard', projectId: 'project', token: 'token', pending: false, editable: true } })
+    await flushPromises()
+    const box = wrapper.get('input[aria-label="选择物料"]')
+    await box.setValue(true)
+    await wrapper.get('.pdm-master-fill-action').trigger('click')
+    await box.setValue(false)
+    await wrapper.get('.pdm-master-fill .pdm-primary-action').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.pdm-master-fill').exists()).toBe(false)
+    expect(wrapper.find('.pdm-bom-discard-action').exists()).toBe(false)
+    await box.setValue(true)
+    await wrapper.get('.pdm-master-fill-action').trigger('click')
+    await wrapper.setProps({ editable: false })
+    expect(wrapper.find('.pdm-master-fill').exists()).toBe(false)
+    expect(wrapper.find('.pdm-master-fill-action').exists()).toBe(false)
+    expect(wrapper.get('.pdm-bom-table').text()).toContain('旧品牌')
+    expect(wrapper.emitted('save')).toBeUndefined()
+    wrapper.unmount()
   })
 
   it('confirms master model and brand independently, clears resolved warnings and retains quantity issues', async () => {
@@ -2840,11 +3051,7 @@ describe('BomManager', () => {
     await wrapper.get('button[aria-label="查看问题详情：型号等3项不一致"]').trigger('click')
     const dialog = wrapper.get('.pdm-bom-issue-dialog')
     expect(dialog.text()).toContain('物料名称将更新为料品主档中的「接头」')
-    await dialog.findAll('button').find(button => button.text() === '确认填入型号')!.trigger('click')
-    await flushPromises()
-    expect(wrapper.find('button[aria-label="查看问题详情：品牌、数量不一致"]').exists()).toBe(true)
-    expect(dialog.findAll('button').some(button => button.text() === '确认填入型号')).toBe(false)
-    await dialog.findAll('button').find(button => button.text() === '确认填入品牌')!.trigger('click')
+    await dialog.findAll('button').find(button => button.text() === '填入主档信息')!.trigger('click')
     await flushPromises()
     expect(wrapper.find('button[aria-label="查看问题详情：数量不一致"]').exists()).toBe(true)
     await wrapper.get('.pdm-bom-save-action').trigger('click')
@@ -2921,11 +3128,7 @@ describe('BomManager', () => {
     await flushPromises()
     await wrapper.get('button[aria-label="查看问题详情：物料编码等3项不一致"]').trigger('click')
     const dialog = wrapper.get('.pdm-bom-issue-dialog')
-    await dialog.findAll('button').find(button => button.text() === '确认填入型号')!.trigger('click')
-    await flushPromises()
-    expect(wrapper.find('button[aria-label="查看问题详情：物料编码、品牌不一致"]').exists()).toBe(true)
-    expect(dialog.findAll('button').some(button => button.text() === '确认填入型号')).toBe(false)
-    await dialog.findAll('button').find(button => button.text() === '确认填入品牌')!.trigger('click')
+    await dialog.findAll('button').find(button => button.text() === '填入主档信息')!.trigger('click')
     await flushPromises()
     expect(wrapper.find('button[aria-label="查看问题详情：物料编码不一致"]').exists()).toBe(true)
     await wrapper.get('.pdm-bom-save-action').trigger('click')
@@ -2953,10 +3156,22 @@ describe('BomManager', () => {
     await wrapper.get('button[aria-label="查看问题详情：品牌不一致"]').trigger('click')
     const dialog = wrapper.get('.pdm-bom-issue-dialog')
     expect(dialog.text()).toContain('西霸士')
-    expect(dialog.findAll('button').some(button => button.text() === '确认填入型号')).toBe(false)
+    expect(dialog.findAll('button').some(button => button.text() === '知道了')).toBe(false)
+    expect(dialog.findAll('button').filter(button => button.text() === '填入主档信息')).toHaveLength(1)
     expect(dialog.text().includes('物料名称将更新为料品主档中的「接头」')).toBe(Boolean(masterName.trim()))
-    await dialog.findAll('button').find(button => button.text() === '确认填入品牌')!.trigger('click')
+    await dialog.findAll('button').find(button => button.text() === '填入主档信息')!.trigger('click')
     await flushPromises()
+    const comparisonRows = dialog.findAll('.pdm-bom-issue-comparison')
+    expect(comparisonRows.map(row => row.get('[role="rowheader"]').text())).toEqual(masterName.trim() ? ['品牌', '物料名称'] : ['品牌'])
+    expect(comparisonRows[0]!.findAll('[role="cell"]').map(cell => cell.text())).toEqual(['西霸士', '西霸士'])
+    if (masterName.trim()) expect(comparisonRows[1]!.findAll('[role="cell"]').map(cell => cell.text())).toEqual([expectedName, expectedName])
+    expect(dialog.find('mark').exists()).toBe(false)
+    await dialog.findAll('button').find(button => button.text() === '撤销填入')!.trigger('click')
+    expect(dialog.get('[role="rowheader"]').text()).toBe('品牌')
+    expect(dialog.findAll('.pdm-bom-issue-comparison')[0]!.findAll('[role="cell"]').map(cell => cell.text())).toEqual(['西霸士', '未填写'])
+    expect(wrapper.find('.pdm-bom-unsaved-count').exists()).toBe(false)
+    await dialog.findAll('button').find(button => button.text() === '填入主档信息')!.trigger('click')
+    await dialog.get('button[aria-label="关闭问题详情"]').trigger('click')
     expect(wrapper.find('.pdm-bom-issue-dialog').exists()).toBe(false)
     expect(wrapper.find('button[aria-label="查看问题详情：品牌不一致"]').exists()).toBe(false)
     await wrapper.get('.pdm-bom-save-action').trigger('click')
@@ -2990,7 +3205,7 @@ describe('BomManager', () => {
     expect(dialog.text()).toContain('设计树图纸名称与BOM型号不一致（型号）')
     expect(dialog.text()).toContain('SRC-B')
     expect(dialog.text()).toContain('BOM-B')
-    expect(dialog.findAll('.pdm-bom-issue-comparison').map(item => item.get('.pdm-bom-issue-basis').text()))
+    expect(dialog.findAll('.pdm-bom-issue-basis').map(item => item.text()))
       .toEqual(['设计树图纸名称', '图档源数据'])
   })
 
@@ -3018,14 +3233,14 @@ describe('BomManager', () => {
 
     const dialog = wrapper.get('.pdm-bom-issue-dialog')
     expect(dialog.text()).toContain('与最新图档源数据不一致：数量')
-    expect(dialog.text()).toContain('图档源数量')
-    expect(dialog.text()).toContain('BOM数量')
-    expect(dialog.text()).toContain('1')
-    expect(dialog.text()).toContain('2')
+    expect(dialog.findAll('[role="columnheader"]').map(header => header.text())).toEqual(['字段', '图档源数据', '当前 BOM'])
+    expect(dialog.get('[role="rowheader"]').text()).toBe('数量')
+    expect(dialog.get('[aria-label="图档源数量：1"]').text()).toBe('1')
+    expect(dialog.get('[aria-label="BOM数量：2"]').text()).toBe('2')
     wrapper.unmount()
   })
 
-  it('shows stocked materials in the information cell and keeps exception details', async () => {
+  it('marks stocked material codes and keeps only issue details in status cells', async () => {
     setMaterialStockContext('bom-information-test')
     await refreshMaterialStockPlans(async () => ({ enterpriseCode: '01', organizationCode: '7', items: ['S-001', 'S-002'].map(materialCode => ({ enterpriseCode: '01', organizationCode: '7', materialCode, isEffective: true, safetyStockQuantity: 15, reorderQuantity: 50, unitName: '个', syncedAt: '2026-10-23T08:00:00Z' })) }))
     const autoAdded: BomItem = {
@@ -3049,17 +3264,15 @@ describe('BomManager', () => {
     })
 
     const rows = wrapper.findAll('.pdm-bom-table tbody tr')
-    expect(rows[0].get('.pdm-bom-reconciliation-cell').text()).toBe('常备件')
-    expect(rows[0].get('.pdm-bom-reconciliation-cell .pdm-stocked-material').attributes('title')).toContain('安全库存：15个')
+    expect(rows[0].get('.pdm-bom-reconciliation-cell').text()).toBe('—')
+    expect(rows[0].get('[data-bom-field="drawingNumber"] .pdm-stocked-material-highlight').attributes('title')).toContain('安全库存：15个')
     expect(rows[0].get('.pdm-bom-name-value').text()).toBe('正常物料')
-    expect(rows[0].get('.pdm-bom-name-value').classes()).toContain('pdm-stocked-material-highlight')
-    expect(rows[0].find('.pdm-bom-model-cell .pdm-stocked-material-highlight').exists()).toBe(true)
-    expect(rows[0].get('.pdm-bom-reconciliation-cell .pdm-stocked-material').classes()).toContain('pdm-stocked-material-highlight')
+    expect(rows[0].findAll('.pdm-stocked-material-highlight')).toHaveLength(1)
+    expect(rows[0].get('[data-bom-field="drawingNumber"] .pdm-stocked-material-highlight').text()).toBe(autoAdded.drawingNumber)
     expect(rows[2].find('.pdm-stocked-material-highlight').exists()).toBe(false)
     expect(rows[0].find('.pdm-stocked-badge').exists()).toBe(false)
     expect(rows[0].classes()).not.toContain('is-reconciliation-issue')
-    expect(rows[1].get('.pdm-bom-reconciliation-cell').text()).toContain('常备件')
-    expect(rows[1].get('.pdm-bom-reconciliation-cell').text()).toContain('物料编码不一致')
+    expect(rows[1].get('.pdm-bom-reconciliation-cell').text()).toBe('物料编码不一致')
     expect(rows[1].get('.pdm-bom-reconciliation').attributes('title')).toBe('BOM维护值与最新图档源数据不一致：物料编码。')
     expect(rows[1].classes()).toContain('is-reconciliation-issue')
     expect(rows[2].get('.pdm-bom-reconciliation-cell').text()).toBe('写回失败')
@@ -4859,6 +5072,8 @@ describe('BomManager', () => {
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
     await flushPromises()
     expect(materialApi.resolveBomMaterialCodes).toHaveBeenCalledWith('project-1', ['manual-absent'], 'token')
+    expect(wrapper.get('.pdm-material-code-apply').text()).toBe('申请')
+    await wrapper.get('.pdm-bom-discard-action').trigger('click')
     expect(wrapper.get('button[aria-label="查看问题详情：料号不存在"]').text()).toBe('料号不存在')
     expect(wrapper.findAll('tbody tr')[0].text()).not.toContain('已完善')
     wrapper.unmount()
@@ -5257,15 +5472,14 @@ describe('BomManager', () => {
 
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
     await flushPromises()
-    expect(wrapper.get('.pdm-material-code-action').text()).toBe('申请料号')
+    expect(wrapper.get('.pdm-material-code-apply').text()).toBe('申请')
 
     await wrapper.setProps({ standard: standardRows.map(row => ({ ...row, brand: 'AIRTAC-UPDATED', reconciliationNote: 'server-refreshed' })) })
     await flushPromises()
 
     expect(materialApi.resolveBomMaterialCodes).toHaveBeenLastCalledWith('project-1', ['standard-a', 'standard-b'], 'token')
-    expect(wrapper.get('.pdm-material-code-state.is-pending').text()).toBe('申请中')
+    expect(wrapper.find('.pdm-bom-code-request-action').exists()).toBe(false)
     expect(wrapper.get('.pdm-bom-table tbody tr:not(.is-quick-entry)').classes()).toContain('is-data-exception')
-    expect(wrapper.find('.pdm-material-code-action').exists()).toBe(false)
     await wrapper.get('input[aria-label="选择物料"]').setValue(true)
     const applyButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '申请料号')
     expect(applyButton?.attributes('disabled')).toBeDefined()
@@ -5286,16 +5500,17 @@ describe('BomManager', () => {
 
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
     await flushPromises()
-    expect(wrapper.get('.pdm-material-code-state.is-pending').text()).toBe('申请中')
+    expect(wrapper.findAll('.pdm-bom-code-request-action').map(button => button.text())).toEqual(['撤回'])
     await wrapper.setProps({ username: 'another-engineer' })
-    expect(wrapper.find('.pdm-material-code-withdraw').exists()).toBe(false)
+    expect(wrapper.find('.pdm-bom-code-request-action').exists()).toBe(false)
     await wrapper.setProps({ username: 'engineer' })
     await wrapper.get('.pdm-material-code-withdraw').trigger('click')
     await flushPromises()
 
     expect(materialApi.withdrawMaterialCodeApplication).toHaveBeenCalledWith('application-1', 3, 'token')
-    expect(wrapper.find('.pdm-material-code-state.is-pending').exists()).toBe(false)
-    expect(wrapper.get('.pdm-material-code-action').text()).toBe('申请料号')
+    expect(wrapper.get('.pdm-material-code-apply').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('.pdm-material-code-withdraw').exists()).toBe(false)
+    expect(wrapper.get('.pdm-material-code-apply').text()).toBe('申请')
     expect(wrapper.emitted('materialCodeChanged')).toHaveLength(1)
   })
 
@@ -5718,7 +5933,7 @@ describe('BomManager', () => {
     expect(updatedDrawer.findAll('button').find(button => button.text() === '重新核对')!.classes()).toContain('pdm-material-relation-review-button')
     expect(updatedDrawer.find('input[placeholder="补充原因（选填）"]').exists()).toBe(false)
     expect(updatedDrawer.findAll('button').find(button => button.text() === '无需配套')!.attributes('disabled')).toBeDefined()
-    await updatedDrawer.findAll('button').find(button => button.text() === '保存核对结果')!.trigger('click')
+    await updatedDrawer.findAll('button').find(button => button.text() === '保存结果')!.trigger('click')
     await flushPromises()
 
     expect(materialApi.applyMaterialRelations).toHaveBeenCalledWith('project', [{
@@ -5759,7 +5974,7 @@ describe('BomManager', () => {
     expect(mainPane.text()).toContain('共 1 条')
     expect(drawer.find('input[aria-label="选择关联物料 ACC-1"]').exists()).toBe(true)
     await drawer.get('input[aria-label="选择关联物料 ACC-1"]').setValue(true)
-    await drawer.findAll('button').find(button => button.text() === '保存核对结果')!.trigger('click')
+    await drawer.findAll('button').find(button => button.text() === '保存结果')!.trigger('click')
     await flushPromises()
 
     expect(materialApi.applyMaterialRelations).toHaveBeenCalledWith('project', [{ mainBomItemId: 'electrical-main', choices: [{ groupId: 'ele-group', optionIds: ['ele-option'], confirmNoAccessory: false, noAccessoryReason: null }] }], 'token')

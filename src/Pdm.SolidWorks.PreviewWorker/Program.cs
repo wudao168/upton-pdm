@@ -4,10 +4,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using Upton.Pdm.Domain;
+using Upton.Pdm.SolidWorks.Drawing;
 
 namespace Upton.Pdm.SolidWorks.PreviewWorker;
 
@@ -149,6 +152,20 @@ internal static partial class Program
             {
                 // Convert=false 的任务只作为引用文件下发（SolidWorks 解析装配体引用时需要），不需要转出。
                 if (!job.Convert) continue;
+                // 旧清单可能把正式工程图当成输出。必须在启动、覆盖和失败清理之前拒绝。
+                if (string.Equals(Path.GetExtension(job.OutputPath), ".slddrw", StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(job.Kind, "Drawing", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(Path.GetExtension(job.OutputPath), ".pdf", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var rejected = new PreviewWorkerItem
+                    {
+                        DocumentId = job.DocumentId, FailureKind = "Document",
+                        Error = "工程图仅支持转出 PDF，已停止旧版 CAD 加码任务。请重新发起 PDF 转图。"
+                    };
+                    items.Add(rejected);
+                    progress?.Invoke("已跳过旧版工程图任务", ++completed, total, 0, rejected);
+                    continue;
+                }
                 var solidWorksPid = 0;
                 // 工程图/装配体会留下已加载的引用模型；下一任务必须使用本次清单中的源文件，避免同名文档冲突。
                 try
@@ -161,13 +178,12 @@ internal static partial class Program
                     solidWorksPid = current.GetProcessID();
                     progress?.Invoke("转换文件：" + Path.GetFileName(job.SourcePath), completed, total, solidWorksPid, null);
                     CloseSessionDocuments();
-                    ConvertOne(current, job, lightweightAssemblies, AssertPrivateApplication);
-                    items.Add(new PreviewWorkerItem { DocumentId = job.DocumentId, Success = true });
+                    var delivery = ConvertOne(current, job, lightweightAssemblies, AssertPrivateApplication);
+                    items.Add(new PreviewWorkerItem { DocumentId = job.DocumentId, Success = true, Delivery = delivery });
                 }
                 catch (Exception exception)
                 {
                     Console.Error.WriteLine($"转换文件 {job.SourcePath} 失败：{exception}");
-                    if (!string.IsNullOrWhiteSpace(job.ReleaseRevision)) throw;
                     try { if (File.Exists(job.OutputPath)) File.Delete(job.OutputPath); } catch (Exception cleanupError) { Console.Error.WriteLine(cleanupError); }
                     items.Add(new PreviewWorkerItem { DocumentId = job.DocumentId, FailureKind = startupFailure == null ? "Document" : "HostStartup", Error = exception is InvalidOperationException
                         ? exception.Message : "SolidWorks转换异常，请在转图电脑打开该文件检查引用和弹窗后，单独重试；详细原因已记录到诊断日志。" });
@@ -241,7 +257,7 @@ internal static partial class Program
         public void Dispose() => Reset();
     }
 
-    private static void ConvertOne(ISldWorks application, PreviewWorkerJob job, bool lightweightAssemblies, Action verifyApplication)
+    private static DrawingDeliveryEvidence ConvertOne(ISldWorks application, PreviewWorkerJob job, bool lightweightAssemblies, Action verifyApplication)
     {
         if (job == null || string.IsNullOrWhiteSpace(job.SourcePath) || string.IsNullOrWhiteSpace(job.OutputPath))
             throw new InvalidDataException("发布转换任务字段不完整。");
@@ -251,12 +267,13 @@ internal static partial class Program
         Directory.CreateDirectory(Path.GetDirectoryName(job.OutputPath));
         if (File.Exists(job.OutputPath)) File.Delete(job.OutputPath);
 
+        var isDrawing = documentType == (int)swDocumentTypes_e.swDocDRAWING;
+        var sourceHash = isDrawing ? DeliveryFileHash(job.SourcePath) : "";
         var openErrors = 0;
         var openWarnings = 0;
         IModelDoc2 document = null;
         try
         {
-            var formalDrawing = !string.IsNullOrWhiteSpace(job.ReleaseRevision);
             if (job.AssemblyPreview)
             {
                 if (documentType != (int)swDocumentTypes_e.swDocASSEMBLY
@@ -264,11 +281,7 @@ internal static partial class Program
                     throw new InvalidDataException("最新装配预览任务的来源或输出格式不正确。");
                 PrepareAssemblyPreviewReferences(application, Path.GetDirectoryName(job.SourcePath));
             }
-            if (formalDrawing && (documentType != (int)swDocumentTypes_e.swDocDRAWING
-                || string.IsNullOrWhiteSpace(job.QrContent)
-                || !string.Equals(Path.GetExtension(job.OutputPath), ".slddrw", StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidDataException("正式图纸任务缺少版次、二维码内容或输出格式不正确。");
-            var openOptions = (formalDrawing ? (int)swOpenDocOptions_e.swOpenDocOptions_Silent : OpenOptionsCommon)
+            var openOptions = OpenOptionsCommon
                 | (lightweightAssemblies && !job.AssemblyPreview && documentType == (int)swDocumentTypes_e.swDocASSEMBLY ? OpenOptionsLightweight : 0);
             document = application.OpenDoc6(
                 job.SourcePath,
@@ -280,7 +293,6 @@ internal static partial class Program
             if (document == null || openErrors != 0)
                 throw new InvalidOperationException($"SolidWorks打开{Path.GetFileName(job.SourcePath)}失败，错误码{openErrors}，警告码{openWarnings}。");
 
-            if (formalDrawing) FormalDrawingStamp.Apply(application, document, job.ReleaseRevision, job.QrContent);
             if (job.AssemblyPreview)
             {
                 if (!string.IsNullOrWhiteSpace(job.Configuration)
@@ -303,16 +315,32 @@ internal static partial class Program
                 document.ClearSelection2(true);
             }
 
+            IExportPdfData pdf = null;
+            var sheets = Array.Empty<DrawingDeliverySheet>();
+            if (isDrawing)
+            {
+                if (document is not IDrawingDoc drawing || string.IsNullOrWhiteSpace(document.GetPathName()) ||
+                    !string.Equals(Path.GetFullPath(document.GetPathName()), Path.GetFullPath(job.SourcePath), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("当前工程图与转换任务的源文件不一致，已停止输出。");
+                sheets = DrawingDeliveryNative.ReadSheets(drawing);
+                pdf = application.GetExportFileData((int)swExportDataFileType_e.swExportPdfData) as IExportPdfData;
+                const int allSheets = (int)swExportDataSheetsToExport_e.swExportData_ExportAllSheets;
+                if (pdf == null || !pdf.SetSheets(allSheets, sheets.Select(sheet => sheet.Name).ToArray()) ||
+                    pdf.GetWhichSheets() != allSheets)
+                    throw new InvalidOperationException("未能核实 PDF 的全部图页选择，请检查转图电脑的 SOLIDWORKS。");
+                pdf.ViewPdfAfterSaving = false;
+                pdf.ExportAs3D = false;
+            }
             var saveErrors = 0;
             var saveWarnings = 0;
             var saved = document.Extension.SaveAs(
                 job.OutputPath,
                 (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
                 (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
-                null,
+                pdf,
                 ref saveErrors,
                 ref saveWarnings);
-            if ((saveErrors & (int)swFileSaveError_e.swFileSaveAsNotSupported) != 0 && !formalDrawing)
+            if ((saveErrors & (int)swFileSaveError_e.swFileSaveAsNotSupported) != 0)
             {
                 Console.Error.WriteLine($"图档 {job.SourcePath} 保存错误码{saveErrors}、警告码{saveWarnings}，切换可见窗口激活文档后重试一次。");
                 var wasVisible = application.Visible;
@@ -328,7 +356,7 @@ internal static partial class Program
                     saveErrors = 0;
                     saveWarnings = 0;
                     saved = document.Extension.SaveAs(job.OutputPath, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
-                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, ref saveErrors, ref saveWarnings);
+                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent, pdf, ref saveErrors, ref saveWarnings);
                 }
                 finally { try { application.Visible = wasVisible; } catch (Exception exception) { Console.Error.WriteLine(exception); } }
             }
@@ -336,6 +364,11 @@ internal static partial class Program
                 throw new InvalidOperationException($"图档{Path.GetFileName(job.SourcePath)}导出失败（错误码{saveErrors}，警告码{saveWarnings}）。"
                     + ((saveErrors & 4096) != 0 ? "已尝试可见窗口自动恢复，请在转图电脑手动打开该图档并试导出。" : "请在转图电脑检查该图档后单独重试。")
                     + ((saveWarnings & 512) != 0 ? "检测到缺失的嵌入对象，请检查图纸中的嵌入表格、图片或链接对象。" : ""));
+            if (!isDrawing) return null;
+            if (!string.Equals(sourceHash, DeliveryFileHash(job.SourcePath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("PDF 转出期间原生工程图发生变化，请使用同一冻结源版本重新转换。");
+            return new DrawingDeliveryEvidence { Schema = 1, Sheets = sheets, SourceSha256 = sourceHash,
+                OutputSha256 = DeliveryFileHash(job.OutputPath) };
         }
         finally
         {
@@ -345,6 +378,13 @@ internal static partial class Program
                 try { Marshal.FinalReleaseComObject(document); } catch { }
             }
         }
+    }
+
+    private static string DeliveryFileHash(string path)
+    {
+        using var stream = File.OpenRead(path);
+        using var hash = SHA256.Create();
+        return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
     }
 
     private static int DocumentType(string kind)
@@ -408,8 +448,6 @@ internal static partial class Program
         public string Kind { get; set; }
         // 老版本服务端不带该字段，缺省按“需要转出”处理。
         public bool Convert { get; set; } = true;
-        public string ReleaseRevision { get; set; }
-        public string QrContent { get; set; }
         public bool AssemblyPreview { get; set; }
         public string Configuration { get; set; }
     }
@@ -428,5 +466,6 @@ internal static partial class Program
         public Guid DocumentId { get; set; }
         public bool Success { get; set; }
         public string Error { get; set; }
+        public DrawingDeliveryEvidence Delivery { get; set; }
     }
 }

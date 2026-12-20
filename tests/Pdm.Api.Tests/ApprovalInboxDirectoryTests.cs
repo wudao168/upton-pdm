@@ -22,7 +22,7 @@ namespace Upton.Pdm.Api.Tests;
 public sealed class ApprovalInboxDirectoryTests
 {
     [Fact]
-    public async Task ApprovalInboxesUseAuthorizedDirectoryWithoutDocumentStatistics()
+    public async Task ApprovalInboxesUseCompanyHeadersWithoutDocumentStatistics()
     {
         var repository = new InMemoryPdmRepository(TimeProvider.System);
         var proxy = DispatchProxy.Create<IPdmRepository, DirectoryRepositoryProxy>();
@@ -63,8 +63,9 @@ public sealed class ApprovalInboxDirectoryTests
         var now = DateTimeOffset.UtcNow;
         PendingApprovalTask NewTask(string actor, DateTimeOffset at) => new(Guid.NewGuid(), Guid.NewGuid(), "QA", ApprovalStage.ProcessReview,
             ReleasePackageState.ProcessReview, actor, at);
-        var later = NewTask("qa-inbox", now);
+        var later = NewTask("qa-inbox", now) with { SubmittedBy = "qa-inbox" };
         var earlier = NewTask("qa-inbox", now.AddMinutes(-1));
+        await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), now, "qa-inbox", "release-package.resubmit", "ReleasePackage", earlier.ReleasePackageId.ToString(), ""), default);
         requests.Tasks[first.Id] = [later, NewTask("outside", now)];
         requests.Tasks[second.Id] = [earlier];
         requests.Tasks[otherCompany.Id] = [NewTask("qa-inbox", now.AddMinutes(-2))];
@@ -83,6 +84,10 @@ public sealed class ApprovalInboxDirectoryTests
         requests.FailFullRead = true;
         var inbox = await client.GetFromJsonAsync<JsonElement[]>("/api/approval-tasks/mine")
             ?? throw new InvalidOperationException("未收到待办列表。");
+        Assert.All(inbox, row => {
+            Assert.Equal("待办授权验收", row.GetProperty("initiatorName").GetString());
+            Assert.False(row.TryGetProperty("submitter", out _));
+        });
         Assert.Equal(new[] { earlier.Id, later.Id }, inbox.Select(item => item.GetProperty("id").GetGuid()));
         Assert.All(inbox, item => Assert.True(item.GetProperty("canDecide").GetBoolean()));
         Assert.Equal(new[] { second.Code, first.Code }, inbox.Select(item => item.GetProperty("projectCode").GetString()));
@@ -92,16 +97,19 @@ public sealed class ApprovalInboxDirectoryTests
         var quality = "/api/quality/validation-plan-approval-tasks/mine";
         Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>(validation))!);
         Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>(quality))!);
-        Assert.Equal(3, requests.DirectoryReads);
+        // 发布待办按公司项目头核对签批人，验证和质量待办为空时不需要再查项目。
+        Assert.Equal(1, requests.HeaderReads);
+        Assert.Equal(0, requests.DirectoryReads);
         Assert.Equal(0, requests.FullReads);
 
         await Authenticate("qa-system");
         Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>("/api/approval-tasks/mine"))!);
         Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>(validation))!);
         Assert.Empty((await client.GetFromJsonAsync<JsonElement[]>(quality))!);
-        Assert.Equal(3, requests.DirectoryReads);
+        Assert.Equal(2, requests.HeaderReads);
+        Assert.Equal(0, requests.DirectoryReads);
         Assert.Equal(0, requests.FullReads);
-        Assert.Equal(1, requests.PendingBatches);
+        Assert.Equal(2, requests.PendingBatches);
 
         await Authenticate("qa-inbox");
         requests.FailFullRead = false;
@@ -112,8 +120,9 @@ public sealed class ApprovalInboxDirectoryTests
         requests.PendingErrors.Enqueue(DatabaseFailure(MySqlErrorCode.UnableToConnectToHost));
         var recovered = await client.GetFromJsonAsync<JsonElement[]>("/api/approval-tasks/mine");
         Assert.Equal(new[] { earlier.Id, later.Id }, recovered!.Select(item => item.GetProperty("id").GetGuid()));
-        Assert.Equal(3, requests.PendingBatches);
-        Assert.Equal(5, requests.DirectoryReads);
+        Assert.Equal(4, requests.PendingBatches);
+        Assert.Equal(4, requests.HeaderReads);
+        Assert.Equal(0, requests.DirectoryReads);
         Assert.DoesNotContain(otherCompany.Id, requests.VisitedProjects);
 
         requests.ProjectErrors.Enqueue(new SocketException((int)SocketError.ConnectionReset));
@@ -128,11 +137,11 @@ public sealed class ApprovalInboxDirectoryTests
         requests.PendingErrors.Enqueue(DatabaseFailure(MySqlErrorCode.CommandTimeoutExpired));
         using var timeout = await client.GetAsync("/api/approval-tasks/mine");
         Assert.Equal(System.Net.HttpStatusCode.ServiceUnavailable, timeout.StatusCode);
-        Assert.Equal(4, requests.PendingBatches);
+        Assert.Equal(5, requests.PendingBatches);
         requests.PendingErrors.Enqueue(new UnauthorizedAccessException("权限已变化"));
         using var denied = await client.GetAsync("/api/approval-tasks/mine");
         Assert.Equal(System.Net.HttpStatusCode.Forbidden, denied.StatusCode);
-        Assert.Equal(5, requests.PendingBatches);
+        Assert.Equal(6, requests.PendingBatches);
     }
 
     private static MySqlException DatabaseFailure(MySqlErrorCode code) => (MySqlException)typeof(MySqlException)
@@ -146,6 +155,7 @@ public sealed class ApprovalInboxDirectoryTests
         public List<Guid> VisitedProjects { get; } = [];
         public bool FailFullRead { get; set; }
         public int FullReads { get; private set; }
+        public int HeaderReads { get; private set; }
         public int DirectoryReads { get; private set; }
         public int PendingBatches { get; private set; }
         public Queue<Exception> ProjectErrors { get; } = new();
@@ -159,6 +169,7 @@ public sealed class ApprovalInboxDirectoryTests
                 if (ProjectErrors.TryDequeue(out var error)) return Task.FromException<IReadOnlyList<Project>>(error);
                 if (FailFullRead) return Task.FromException<IReadOnlyList<Project>>(new TimeoutException("隔离模拟全项目图档统计超时"));
             }
+            if (method.Name == nameof(IPdmRepository.ListProjectHeadersAsync)) HeaderReads++;
             if (method.Name == nameof(IPdmRepository.ListProjectNavigationForUserAsync)) DirectoryReads++;
             if (method.Name == nameof(IPdmRepository.ListPendingApprovalTasksByProjectAsync))
             {

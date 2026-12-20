@@ -712,7 +712,7 @@ onBeforeUnmount(() => {
           <el-table-column type="selection" width="38" align="center" />
           <el-table-column label="名称" min-width="110" show-overflow-tooltip><template #default="{ row }"><el-tag v-if="row.material.isArchived || row.kit?.isActive === false" size="small" type="info">已停用</el-tag><el-tag v-if="row.material.isRecommended" size="small" type="warning">推荐</el-tag> <span v-stocked-material="row.material.materialCode">{{ row.material.name }}</span></template></el-table-column>
           <el-table-column label="图片" width="58"><template #default="{ row }"><button v-if="coverUrls[row.material.id]" class="cover-preview-button" type="button" :aria-label="`${row.material.materialCode} · 查看图片`" @click="imagePreview = { materialId: row.material.id, initialId: row.coverImage.id }"><el-image class="cover-thumb" :src="coverUrls[row.material.id]" fit="cover" /></button><span v-else>—</span></template></el-table-column>
-          <el-table-column label="料号" min-width="105" prop="material.materialCode" show-overflow-tooltip ><template #default="{ row }"><button v-if="row.relation" type="button" class="pdm-text-action" v-stocked-material="row.material.materialCode" :aria-label="`查看 ${row.material.materialCode} 的关联配置`" @click.stop="detailRelation = row.relation">{{ row.material.materialCode }} <el-tag size="small">关联</el-tag></button><span v-else v-stocked-material="row.material.materialCode">{{ row.material.materialCode }}</span></template></el-table-column>
+          <el-table-column label="料号" min-width="105" prop="material.materialCode" show-overflow-tooltip ><template #default="{ row }"><button v-if="row.relation" type="button" class="pdm-text-action" v-stocked-material.highlight="row.material.materialCode" :aria-label="`查看 ${row.material.materialCode} 的关联配置`" @click.stop="detailRelation = row.relation">{{ row.material.materialCode }} <el-tag size="small">关联</el-tag></button><span v-else v-stocked-material.highlight="row.material.materialCode">{{ row.material.materialCode }}</span></template></el-table-column>
           <el-table-column label="型号" min-width="120" show-overflow-tooltip><template #default="{ row }">{{ row.material.specification || '—' }}</template></el-table-column>
           <el-table-column label="品牌" min-width="78" show-overflow-tooltip><template #default="{ row }">{{ row.material.brand || '—' }}</template></el-table-column>
           <el-table-column label="备注" min-width="100" show-overflow-tooltip><template #default="{ row }">{{ row.material.remark || '—' }}</template></el-table-column>
@@ -737,7 +737,7 @@ onBeforeUnmount(() => {
         <template v-if="importResult">
           <el-alert :type="importResult.failedCount ? 'warning' : 'success'" :closable="false" :title="`已导入 ${importResult.importedCount} 个，已存在 ${importResult.existingCount} 个，失败 ${importResult.failedCount} 个`" />
           <el-table :data="importResult.rows" max-height="280" class="standard-library-import__results">
-            <el-table-column prop="materialCode" label="料号" width="135" ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.materialCode }}</span></template></el-table-column><el-table-column prop="name" label="名称" min-width="120" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.name }}</span></template></el-table-column><el-table-column prop="specification" label="型号" min-width="120" show-overflow-tooltip /><el-table-column prop="brand" label="品牌" width="95" /><el-table-column prop="message" label="导入结果" min-width="230" />
+            <el-table-column prop="materialCode" label="料号" width="135" ><template #default="{ row }"><span v-stocked-material.highlight="row.materialCode">{{ row.materialCode }}</span></template></el-table-column><el-table-column prop="name" label="名称" min-width="120" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.name }}</span></template></el-table-column><el-table-column prop="specification" label="型号" min-width="120" show-overflow-tooltip /><el-table-column prop="brand" label="品牌" width="95" /><el-table-column prop="message" label="导入结果" min-width="230" />
           </el-table>
         </template>
       </div>
@@ -767,7 +767,7 @@ onBeforeUnmount(() => {
           </header>
           <el-table ref="eligibleSelectionTable" v-loading="eligibleLoading" :data="filteredEligibleMaterials" :empty-text="eligibleEmptyText" row-key="id" height="100%" stripe @selection-change="updateEligibleSelection">
             <el-table-column type="selection" width="38" reserve-selection />
-            <el-table-column prop="materialCode" label="料号" width="118" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.materialCode }}</span></template></el-table-column>
+            <el-table-column prop="materialCode" label="料号" width="118" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material.highlight="row.materialCode">{{ row.materialCode }}</span></template></el-table-column>
             <el-table-column prop="name" label="名称" min-width="125" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.name }}</span></template></el-table-column>
             <el-table-column prop="specification" label="型号" min-width="150" show-overflow-tooltip />
             <el-table-column prop="brand" label="品牌" width="86" show-overflow-tooltip />
@@ -779,7 +779,7 @@ onBeforeUnmount(() => {
             <el-button link type="primary" :disabled="!selectedEligibleMaterials.length" @click="clearEligibleSelection">清空</el-button>
           </header>
           <el-table :data="selectedEligibleMaterials" row-key="id" height="100%" empty-text="请从左侧勾选料品">
-            <el-table-column prop="materialCode" label="料号" width="118" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.materialCode }}</span></template></el-table-column>
+            <el-table-column prop="materialCode" label="料号" width="118" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material.highlight="row.materialCode">{{ row.materialCode }}</span></template></el-table-column>
             <el-table-column prop="name" label="名称" min-width="120" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.name }}</span></template></el-table-column>
             <el-table-column prop="specification" label="型号" min-width="145" show-overflow-tooltip />
             <el-table-column prop="brand" label="品牌" width="82" show-overflow-tooltip />

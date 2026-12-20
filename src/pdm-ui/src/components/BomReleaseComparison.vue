@@ -41,7 +41,7 @@ watch([() => props.snapshots, differencesOnly], () => { for (const panel of pane
           <div ref="panels" class="bom-release-comparison__scroll" @scroll="synchronize">
             <table class="bom-release-comparison__table pdm-fit-columns"><colgroup><col class="is-code"><col><col class="is-quantity"><col class="is-difference"></colgroup><thead><tr><th>料号</th><th>名称 / 型号</th><th>数量 / 单位</th><th>差异</th></tr></thead><tbody>
               <tr v-for="row in rows" :key="row.key" :class="`is-${row.cells[index]?.status}`">
-                <td :title="row.code" v-stocked-material="row.code">{{ row.code }}</td>
+                <td :title="row.code" v-stocked-material.highlight="row.code">{{ row.code }}</td>
                 <td v-if="row.cells[index]?.item"><strong :title="row.cells[index]?.item?.name" v-stocked-material="row.code">{{ row.cells[index]?.item?.name }}</strong><small :title="`${row.cells[index]?.item?.specification || '—'} · ${row.cells[index]?.item?.brand || '—'}`">{{ row.cells[index]?.item?.specification || '—' }} · {{ row.cells[index]?.item?.brand || '—' }}</small></td><td v-else><strong>—</strong><small>该发布包未包含</small></td>
                 <td class="is-quantity">{{ row.cells[index]?.item?.quantity ?? '—' }}<small v-if="row.cells[index]?.item" :title="`存档版本：${row.cells[index]!.item!.revision}`">{{ u9UnitName(row.cells[index]!.item!.unit) }} · {{ bomRevisionLabel(row.cells[index]!.item!) }}</small></td>
                 <td class="is-difference" :title="row.cells[index]?.changes.join('；')"><span>{{ row.cells[index]?.label }}</span></td>

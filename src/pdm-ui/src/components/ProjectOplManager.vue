@@ -51,6 +51,7 @@ const status = computed({ get: () => viewMode.value === 'board' ? boardStatus.va
 const moving = ref<string | null>(null), detailMode = ref(false)
 const query = ref(''), owner = ref(''), priority = ref<string[]>([]), page = ref(1)
 const states = oplStates
+const selectableStates = states.filter(state => state !== '待确认')
 const priorities = ['紧急', '高', '普通', '低']
 const editing = ref<OplRow | null>(null), retained = ref<OplAttachment[]>([]), files = ref<File[]>([])
 const voiceAttachments = computed(() => retained.value.flatMap(file => {
@@ -150,7 +151,7 @@ async function thumbnail(row: OplRow, file: OplAttachment) {
     await request
   } finally { if (thumbnailRequests.get(file.id) === request) thumbnailRequests.delete(file.id) }
 }
-watch(visible, rows => { rows.forEach(row => row.issue.attachments.slice(0, 2).forEach(file => { void thumbnail(row, file) })) }, { immediate: true })
+watch(visible, rows => { if (props.embeddedView) return; rows.forEach(row => row.issue.attachments.slice(0, 2).forEach(file => { void thumbnail(row, file) })) }, { immediate: true })
 watch([query, status, owner, priority], () => { page.value = 1 })
 watch(filtered, rows => { page.value = Math.min(page.value, Math.max(1, Math.ceil(rows.length / 20))) })
 function prepareEditor(row: OplRow | null) {
@@ -375,15 +376,15 @@ void load()
       <el-table-column label="优先级" width="100"><template #default="{ row }"><el-tag :type="['紧急', '高'].includes(row.issue.priority) ? 'danger' : 'info'" size="small">{{ row.issue.priority }}</el-tag></template></el-table-column>
       <el-table-column label="实施状态" width="100"><template #default="{ row }"><el-tag :type="row.issue.status === '已完成' ? 'success' : row.issue.status === '处理中' ? 'warning' : 'info'" size="small">{{ row.issue.status }}</el-tag></template></el-table-column>
       <el-table-column prop="issue.description" label="问题描述" width="300"><template #default="{ row }"><span class="opl-description" :title="row.issue.description">{{ row.issue.description }}</span></template></el-table-column>
-      <el-table-column label="附件" width="200"><template #default="{ row }"><div class="opl-attachments"><button v-for="file in row.issue.attachments.slice(0, 2)" :key="file.id" :title="file.name" :aria-label="`查看附件 ${file.name}`" @click.stop="attachment(row, file)"><img v-if="thumbnails[file.id]" :src="thumbnails[file.id]" :alt="file.name"><span v-else>{{ file.name }}</span></button><button v-if="row.issue.attachments.length > 2" @click.stop="openFromList(row)">+{{ row.issue.attachments.length - 2 }}</button></div><span v-if="!row.issue.attachments.length">—</span></template></el-table-column>
+      <el-table-column v-if="!embeddedView" label="附件" width="200"><template #default="{ row }"><div class="opl-attachments"><button v-for="file in row.issue.attachments.slice(0, 2)" :key="file.id" :title="file.name" :aria-label="`查看附件 ${file.name}`" @click.stop="attachment(row, file)"><img v-if="thumbnails[file.id]" :src="thumbnails[file.id]" :alt="file.name"><span v-else>{{ file.name }}</span></button><button v-if="row.issue.attachments.length > 2" @click.stop="openFromList(row)">+{{ row.issue.attachments.length - 2 }}</button></div><span v-if="!row.issue.attachments.length">—</span></template></el-table-column>
       <el-table-column prop="issue.solution" label="解决措施" width="300" show-overflow-tooltip />
       <el-table-column label="需求日期" width="200"><template #default="{ row }">{{ row.issue.dueDate || '—' }}</template></el-table-column>
       <el-table-column label="负责人" width="100"><template #default="{ row }"><PersonName :name="name(row.issue.owner)" /></template></el-table-column>
-      <el-table-column label="完成日期" width="200"><template #default="{ row }"><button v-if="!closed(row.issue.status) && row.canComplete" class="pdm-text-action" :disabled="loading || saving || !!completing" @click.stop="complete(row)">{{ completing === row.issue.id ? '完成中…' : '完成' }}</button><span v-else>{{ date(row.issue.completedAt) }}</span></template></el-table-column>
-      <el-table-column label="图纸数量" width="100"><template #default="{ row }"><span :title="'最近一次成功关联发布包的图纸总数'">{{ releases(row)[0]?.drawingCount ?? '—' }}</span></template></el-table-column>
-      <el-table-column label="最近发布日期" width="150"><template #default="{ row }">{{ date(releases(row)[0]?.publishedAt ?? null) }}</template></el-table-column>
+      <el-table-column v-if="!embeddedView" label="完成日期" width="200"><template #default="{ row }"><button v-if="!closed(row.issue.status) && row.canComplete" class="pdm-text-action" :disabled="loading || saving || !!completing" @click.stop="complete(row)">{{ completing === row.issue.id ? '完成中…' : '完成' }}</button><span v-else>{{ date(row.issue.completedAt) }}</span></template></el-table-column>
+      <el-table-column v-if="!embeddedView" label="图纸数量" width="100"><template #default="{ row }"><span :title="'最近一次成功关联发布包的图纸总数'">{{ releases(row)[0]?.drawingCount ?? '—' }}</span></template></el-table-column>
+      <el-table-column v-if="!embeddedView" label="最近发布日期" width="150"><template #default="{ row }">{{ date(releases(row)[0]?.publishedAt ?? null) }}</template></el-table-column>
       <el-table-column label="提交日期" width="200"><template #default="{ row }">{{ date(row.issue.createdAt) }}</template></el-table-column>
-      <el-table-column label="提交人" width="100"><template #default="{ row }"><PersonName :name="row.issue.createdByDisplayName || name(row.issue.createdBy)" /></template></el-table-column>
+      <el-table-column v-if="!embeddedView" label="提交人" width="100"><template #default="{ row }"><PersonName :name="row.issue.createdByDisplayName || name(row.issue.createdBy)" /></template></el-table-column>
       <el-table-column label="操作" width="200" fixed="right"><template #default="{ row }"><button class="pdm-text-action" @click.stop="openFromList(row)">查看</button><button v-if="row.canEdit" class="pdm-text-action" @click.stop="openFromList(row)">编辑</button></template></el-table-column>
     </el-table></div>
     <Teleport :to="embeddedPaginationTarget || 'body'" :disabled="!embeddedPaginationTarget">
@@ -411,7 +412,7 @@ void load()
           <OplVoiceAttachments v-if="editing" :key="editing.issue.id" :files="voiceAttachments" :load="loadVoiceAttachment" :active="drawer && drawerTab === 'issue'" />
           <OplSpeechInput v-if="drawer && canUseSpeech" v-model:description="draft.description" v-model:files="files" :retained="retained.length" :disabled="saving || editorBlocked" :transcribe="recognizeSpeech" @busy="speechBusy = $event" />
         </el-form-item>
-        <div class="opl-form-grid"><el-form-item label="优先级"><el-select v-model="draft.priority" aria-label="优先级"><el-option v-for="item in priorities" :key="item" :label="item" :value="item" /></el-select></el-form-item><el-form-item label="实施状态"><el-select v-model="draft.status" aria-label="实施状态"><el-option v-for="item in states" :key="item" :label="item" :value="item" :disabled="item === '已完成' && editing !== null && !editing.canComplete && editing.issue.status !== '已完成'" /></el-select></el-form-item><el-form-item label="负责人"><UserSelect v-model="draft.owner" aria-label="负责人" clearable filterable placeholder="待分派" @visible-change="showAssignees ||= $event"><el-option v-for="person in assignees" :key="person.username" :label="person.displayName" :value="person.username" :disabled="person.canReceiveAssignment === false && person.username !== editing?.issue.owner" /></UserSelect></el-form-item><el-form-item label="需求完成日期"><el-date-picker v-model="draft.dueDate" aria-label="需求完成日期" type="date" value-format="YYYY-MM-DD" placeholder="请选择日期" style="width:100%" /></el-form-item></div>
+        <div class="opl-form-grid"><el-form-item label="优先级"><el-select v-model="draft.priority" aria-label="优先级"><el-option v-for="item in priorities" :key="item" :label="item" :value="item" /></el-select></el-form-item><el-form-item label="实施状态"><el-select v-model="draft.status" aria-label="实施状态"><el-option v-for="item in selectableStates" :key="item" :label="item" :value="item" :disabled="item === '已完成' && editing !== null && !editing.canComplete && editing.issue.status !== '已完成'" /></el-select></el-form-item><el-form-item label="负责人"><UserSelect v-model="draft.owner" aria-label="负责人" clearable filterable placeholder="待分派" @visible-change="showAssignees ||= $event"><el-option v-for="person in assignees" :key="person.username" :label="person.displayName" :value="person.username" :disabled="person.canReceiveAssignment === false && person.username !== editing?.issue.owner" /></UserSelect></el-form-item><el-form-item label="需求完成日期"><el-date-picker v-model="draft.dueDate" aria-label="需求完成日期" type="date" value-format="YYYY-MM-DD" placeholder="请选择日期" style="width:100%" /></el-form-item></div>
         <el-form-item label="预计完成日期"><el-date-picker v-model="draft.expectedCompletionDate" aria-label="预计完成日期" type="date" value-format="YYYY-MM-DD" placeholder="请选择日期" /></el-form-item>
         <el-form-item label="解决措施"><el-input v-model="draft.solution" aria-label="解决措施" type="textarea" :rows="4" maxlength="4000" show-word-limit placeholder="请填写处理过程和解决结果" /></el-form-item>
       </el-form>

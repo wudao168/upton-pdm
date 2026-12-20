@@ -1,5 +1,4 @@
 import { u9UnitName } from './u9Units'
-import { projectReleaseAttention } from './releasePreviewState'
 
 export type ProductionRoute = 'Self' | 'External'
 export type ProductionMovementKind = 'ProductionReceived' | 'MachiningReceived' | 'Trace' | 'Pause' | 'Resume' | 'Cancelled' | 'TaskCancelled' | 'StageScrap' | 'Start' | 'MachiningCompleted' | 'PackingStarted' | 'Packed' | 'OutsideSent' | 'OutsideReturned'
@@ -130,18 +129,6 @@ export function allocationChangeBlockReason(state: ProductionReleaseState, lot: 
   return state.movements.some(item => item.lotId === lot.id && !['Assigned', 'Scheduled', 'PromiseChanged', 'AllocationChanged', 'ProductionReceived'].includes(item.kind))
     ? '该批次已有加工、交付、取消或转版记录，不能修改分配。' : ''
 }
-export type ProductionOpeningStage = 'Unstarted' | 'Started' | 'MachiningCompleted' | 'Packed'
-  | 'ExternalDelivered' | 'QualityReceived' | 'Passed' | 'Issued'
-export interface ProductionOpeningLot {
-  materialKey: string
-  route: ProductionRoute
-  quantity: number
-  stage: ProductionOpeningStage
-  supplier?: string
-  assignee?: string
-  promisedOn?: string | null
-  recipient?: string
-}
 export interface ProductionReleaseSummary {
   releasePackageId: string
   projectId: string
@@ -168,9 +155,6 @@ export interface ProductionReleaseSummary {
 }
 export interface ProductionProject { id: string; code: string; name: string; packages: ProductionReleaseSummary[] }
 
-export function productionReleaseAttention(item: Pick<ProductionReleaseSummary, 'receivedAt' | 'hasReleaseAttention'>) {
-  return projectReleaseAttention({ hasReleaseAttention: item.hasReleaseAttention, hasUnreceivedNonStandardRelease: !item.receivedAt }, undefined, false, Date.now())
-}
 export interface ProductionCapacityDay { resourceGroupId: string; date: string; availableHours: number }
 export interface ProductionCapacityUsage extends ProductionCapacityDay { committedHours: number }
 export interface ProductionCapacityView {

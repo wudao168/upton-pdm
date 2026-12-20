@@ -239,7 +239,8 @@ describe('ReleaseCenter', () => {
         bomKinds: ['NonStandard'], modelRevision: 'W1', drawingRevision: 'W1', state: 'ApprovedCurrent', selectable: false }],
     } })
     await wrapper.get('input[aria-label="整包需求日期"]').setValue('2026-10-18')
-    await wrapper.findAll('input[aria-label^="本次发布物料"]')[1]!.setValue(false)
+    if (scope !== 'NonStandardWithDrawing') await wrapper.get('input[aria-label="本次发布物料 OTHER"]').setValue(false)
+    else expect(wrapper.find('input[aria-label="本次发布物料 OTHER"]').exists()).toBe(false)
     expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes('disabled')).toBeUndefined()
     await wrapper.get('form').trigger('submit')
     const created = wrapper.emitted<CreateReleasePackageInput[]>('create')![0]![0]!
@@ -795,7 +796,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.findAll('.pdm-release-type-row > label:first-child option').map(option => option.text())).toEqual([
       '非标件 · 长交期BOM发布', '非标件BOM + 图纸 · 正式发布',
     ])
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('选择长交期非标件')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('选择长交期非标件')
     await wrapper.get('input[aria-label="选择长交期物料 NS-001"]').setValue(true)
     await wrapper.get('form').trigger('submit')
     const created = wrapper.emitted<CreateReleasePackageInput[]>('create')![0]![0]!
@@ -820,10 +821,13 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes()).toHaveProperty('disabled')
-    expect(wrapper.text()).toContain('当前范围存在未关联图纸的非标件')
+    expect(wrapper.find('input[aria-label="本次发布物料 NS-201"]').exists()).toBe(false)
     await wrapper.get('input[aria-label="整包需求日期"]').setValue('2026-10-01')
-    await wrapper.get('input[aria-label="本次发布物料 NS-201"]').setValue(false)
+    await wrapper.get('.pdm-formal-unavailable-toggle').trigger('click')
+    const blocked = wrapper.get<HTMLInputElement>('input[aria-label="本次发布物料 NS-201"]')
+    expect(blocked.element.disabled).toBe(true)
+    expect(blocked.element.checked).toBe(false)
+    expect(wrapper.text()).toContain('缺少关联图纸')
     expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes('disabled')).toBeUndefined()
     await wrapper.get('.pdm-release-draft-actions .pdm-primary-action').trigger('submit')
     expect(wrapper.emitted('create')?.at(0)?.at(0)).toMatchObject({
@@ -833,7 +837,7 @@ describe('ReleaseCenter', () => {
     wrapper.unmount()
   })
 
-  it('取消未关联图纸的空料号物料后可提交其余物料', async () => {
+  it('缺少关联图纸的空料号物料默认隐藏，合格物料可提交', async () => {
     const approved: BomItem = { id: 'ns-ok', kind: 'NonStandard', sequence: 1, drawingNumber: '',
       name: '已批准件', quantity: 1, unit: '个', revision: 'W1', complete: true, sourceDocumentId: 'model-ok' }
     const pending: BomItem = { id: 'ns-pending', kind: 'NonStandard', sequence: 2, drawingNumber: '',
@@ -849,10 +853,8 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes()).toHaveProperty('disabled')
-    expect(wrapper.text()).toContain('当前范围存在未关联图纸的非标件')
+    expect(wrapper.find('input[aria-label="本次发布物料 待审图件"]').exists()).toBe(false)
     await wrapper.get('input[aria-label="整包需求日期"]').setValue('2026-10-01')
-    await wrapper.findAll('input[aria-label^="本次发布物料"]')[1]!.setValue(false)
     expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes('disabled')).toBeUndefined()
     await wrapper.get('.pdm-release-draft-actions .pdm-primary-action').trigger('submit')
     expect(wrapper.emitted('create')?.at(0)?.at(0)).toMatchObject({
@@ -904,7 +906,7 @@ describe('ReleaseCenter', () => {
     }
   })
 
-  it('keeps the four formal drawing release controls in the dedicated release row', () => {
+  it('keeps the four formal drawing release controls in the release parameter pane', () => {
     const wrapper = mount(ReleaseCenter, {
       props: {
         releasePackage: null, allowedScopes: ['NonStandardWithDrawing'], preferredScope: 'NonStandardWithDrawing',
@@ -912,7 +914,7 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.get('.pdm-release-create-header').classes()).toContain('has-drawing-delivery')
+    expect(wrapper.get('[role="region"][aria-label="发布参数"]').classes()).toContain('pdm-bom-release-pane')
     expect(wrapper.findAll('.pdm-release-type-row > label').map(label => label.text().replace(/\s+/g, '')))
       .toEqual(['发布类型非标件BOM+图纸·正式发布', '整套倍率×1', '整包紧急程度普通优先紧急', '整包需求日期'])
     expect(wrapper.get('.pdm-release-draft-actions').element.parentElement).toBe(wrapper.get('.pdm-release-type-row').element)
@@ -1120,7 +1122,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.get('.release-detail-picker').element).toBe(detail)
     expect(wrapper.get('.release-detail-picker table').element).toBe(table)
     expect(wrapper.findAll('.release-detail-picker th').map(cell => cell.text())).toEqual([...columnHeaders.slice(0,6), 'BOM总量', '本次下发', ...columnHeaders.slice(8)])
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('正式发布内容')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('正式发布内容')
     expect(wrapper.findAll('.release-detail-picker tbody tr').at(0)!.findAll('td.is-release-centered')).toHaveLength(6)
 
     // 正式发布完成后增补/变更才可选，并继续保留逐项交付字段。
@@ -1131,7 +1133,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.get('.release-detail-picker').element).toBe(detail)
     expect(wrapper.get('.release-detail-picker table').element).toBe(table)
     expect(wrapper.findAll('.release-detail-picker th').map(cell => cell.text())).toEqual([...columnHeaders.slice(0, 6), '单套数量', '变更行总量', ...columnHeaders.slice(8, -2), '变更明细', ...columnHeaders.slice(-2)])
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('增补/变更内容')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('增补/变更内容')
     expect(wrapper.findAll('.release-detail-picker tbody tr').at(0)!.findAll('td.is-release-centered')).toHaveLength(6)
   })
 
@@ -1286,7 +1288,7 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('正式发布内容（已选 2 / 共 2 项 · 默认全选 · 整套倍率 ×1）')
+    expect(wrapper.text()).toContain('正式发布内容（已选 2 / 可发布 2 项 · 整套倍率 ×1）')
     const rows = wrapper.findAll('.release-detail-picker tbody tr')
     expect(rows).toHaveLength(2)
     expect(rows.at(0)!.findAll('td').map(cell => cell.text())).toEqual(['', '1', 'STD-001', '提前采购件个', 'M12', 'SMC', '4', '3', '—', '已发布 1/4', '普通优先紧急', ''])
@@ -1294,7 +1296,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.findAll('input[aria-label^="本次发布物料"]').every(input => (input.element as HTMLInputElement).checked)).toBe(true)
 
     await wrapper.get('input[aria-label="本次发布物料 STD-001"]').setValue(false)
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('已选 1 / 共 2 项')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('已选 1 / 可发布 2 项')
     expect(rows.at(0)!.findAll('td').at(7)!.text()).toBe('—')
     expect(rows.at(0)!.text()).toContain('本次不发布')
     await wrapper.get('select[aria-label="STD-002紧急程度"]').setValue('Urgent')
@@ -1327,8 +1329,8 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('已选 2 / 共 2 项')
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('1 项已发布不再重复下发')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('已选 2 / 可发布 2 项')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('1 项已发布不再重复下发')
     const rows = wrapper.findAll('.release-detail-picker tbody tr')
     expect(rows.at(0)!.findAll('td').map(cell => cell.text())).toEqual(['', '1', 'STD-001', '已提前发布件个', '12X14', 'UPTON', '1', '0', '—', '已发布 1/1', '普通优先紧急', ''])
 
@@ -1336,7 +1338,7 @@ describe('ReleaseCenter', () => {
     expect((published.element as HTMLInputElement).checked).toBe(true)
     expect((published.element as HTMLInputElement).disabled).toBe(true)
     await published.setValue(false)
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('已选 2 / 共 2 项')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('已选 2 / 可发布 2 项')
 
     await wrapper.get('.pdm-release-draft-actions .pdm-primary-action').trigger('submit')
     expect(wrapper.emitted('create')?.at(0)?.at(0)).toMatchObject({
@@ -1357,7 +1359,7 @@ describe('ReleaseCenter', () => {
     await wrapper.setProps({ bomMultiplier: 3 })
     expect(wrapper.find('input[aria-label="整套倍率"]').exists()).toBe(false)
     expect(wrapper.get('output[aria-label="发布采用的BOM整套倍率"]').text()).toBe('×3')
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('整套倍率 ×3')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('整套倍率 ×3')
     const totalQuantityCell = wrapper.findAll('.release-detail-picker tbody td').at(7)!
     expect(totalQuantityCell.text()).toBe('6')
     expect(totalQuantityCell.classes()).toContain('is-release-multiplied')
@@ -1548,7 +1550,7 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('正式发布内容（已选 2 / 共 2 项')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('正式发布内容（已选 2 / 可发布 2 项')
     expect(wrapper.findAll('input[aria-label^="本次发布物料"]').every(input => (input.element as HTMLInputElement).checked)).toBe(true)
     await wrapper.get('input[aria-label="本次发布物料 EL-001"]').setValue(false)
     expect(wrapper.findAll('.release-detail-picker tbody tr').at(0)!.text()).toContain('本次不发布')
@@ -1581,7 +1583,7 @@ describe('ReleaseCenter', () => {
 
     const rows = wrapper.findAll('.release-detail-picker tbody tr')
     expect(rows.map(row => row.findAll('.release-change-tag')[0]!.text())).toEqual(['新增', '修改'])
-    expect(wrapper.get('.release-detail-picker legend').text()).toContain('未勾选的新增/修改项顺延到下一次变更')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('未勾选的新增/修改项顺延到下一次变更')
     const modifierCheckbox = rows.at(1)!.get('input[type="checkbox"]').element as HTMLInputElement
     expect(modifierCheckbox.disabled).toBe(false)
     await wrapper.setProps({ standardItems: wrapper.props('standardItems')!.map(item => item.id === 'mod-1'

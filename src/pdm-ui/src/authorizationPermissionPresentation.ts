@@ -118,6 +118,7 @@ const wording: Record<string, Wording> = {
   'project.file.edit': ['', '修改项目文件夹信息，移动与删除另行授权。'],
   'project.file.move': ['', '调整文件夹所在层级，须同时核对来源和目标目录。'],
   'project.file.delete': ['', '删除满足条件的项目文件夹。文件回收和恢复按独立操作处理。'],
+  'project.file.electrical-drawing.upload': ['上传电气图纸', '在获授权的主项目电气图纸目录上传文件，同时按该目录的查看及上传权限校验。'],
   'project.file.upload': ['向项目目录上传文件', '向获准的目标目录上传项目资料，须有文件页签、目录权限和项目写入。'],
   'project.file.download': ['下载文件页签中的原件', '下载获准目录内的项目文件，另需通用项目下载。在线预览单独控制。'],
   'project.file.rename': ['', '更改项目文件的显示名称，需相应目录编辑权。'],

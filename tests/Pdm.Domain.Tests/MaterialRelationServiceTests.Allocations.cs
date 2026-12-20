@@ -20,7 +20,7 @@ public sealed partial class MaterialRelationServiceTests
         var b = await AddApprovedMaterialAsync(materials, MaterialKind.Electrical, "0101", "ALLOC-B", "驱动乙");
         var draft = await service.SaveDraftAsync(null, new(mainMaterial.Id, "两种配套", null, null,
             [new("驱动", true, MaterialRelationSelectionMode.Single, 1, 1, false, 1,
-                [new(a.Id, MaterialRelationQuantityMode.PerMainQuantity, 2, false, 1), new(b.Id, MaterialRelationQuantityMode.PerMainQuantity, 3, false, 2)])]), "admin", UserRole.Administrator, default);
+                [new(a.Id, MaterialRelationQuantityMode.PerMainQuantity, 2.0000m, false, 1), new(b.Id, MaterialRelationQuantityMode.PerMainQuantity, 3.0000m, false, 2)])]), "admin", UserRole.Administrator, default);
         var template = await service.PublishAsync(draft.Id, draft.DraftRevision!.Id, draft.DraftRevision.RowVersion, "admin", UserRole.Administrator, default);
         var group = template.PublishedRevision!.Groups.Single();
         var main = new BomItem(Guid.NewGuid(), project.Id, BomKind.Standard, 1, mainMaterial.MaterialCode, mainMaterial.Name, 3, "001", null, null, "W1", true);
@@ -37,6 +37,29 @@ public sealed partial class MaterialRelationServiceTests
         await service.EnsureCompleteAsync(project.Id, default);
         var saved = Assert.Single(await pdm.GetBomAsync(project.Id, BomKind.Standard, default));
         var frozen = JsonSerializer.Deserialize<BomItem>(JsonSerializer.Serialize(saved))!;
+        // MySQL JSON 会把 2.0000 读回为 2.0，组合及其配件的实际数量都未变。
+        var reloaded = saved with
+        {
+            RelationAllocations = saved.RelationAllocations.Select(allocation => allocation with
+            {
+                Quantity = allocation.Quantity * 1.0m,
+                Groups = allocation.Groups.Select(g => g with
+                {
+                    Options = g.Options.Select(o => o with
+                    {
+                        QuantityPerSet = decimal.Round(o.QuantityPerSet, 1),
+                        Quantity = decimal.Round(o.Quantity, 1)
+                    }).ToArray()
+                }).ToArray()
+            }).ToArray()
+        };
+        await pdm.ReplaceBomAsync(project.Id, BomKind.Standard, [reloaded], default);
+        await service.EnsureCompleteAsync(project.Id, default);
+        var altered = reloaded with { RelationAllocations = reloaded.RelationAllocations.Reverse()
+            .Select(allocation => allocation with { Quantity = 3 - allocation.Quantity }).ToArray() };
+        await pdm.ReplaceBomAsync(project.Id, BomKind.Standard, [altered], default);
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.EnsureCompleteAsync(project.Id, default));
+        await pdm.ReplaceBomAsync(project.Id, BomKind.Standard, [saved], default);
         var invalid = allocations.Select(item => item with { Quantity = 2 }).ToArray();
         var error = await Assert.ThrowsAsync<PdmRuleException>(() => service.ApplyAsync(project.Id, [new(main.Id, [], invalid)], "admin", UserRole.Administrator, default));
         Assert.Contains("合计必须等于3", error.Message);

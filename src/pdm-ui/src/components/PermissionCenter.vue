@@ -325,13 +325,6 @@ const permissionCopy = computed(() => {
   }
   return { grants: [...grants.values()], restricted }
 })
-const budgetGuide = computed(() => {
-  if (activeCategory.value !== 'project-center/预算') return
-  const summary = permissionByCode.value.get('project.budget.edit')
-  const assessment = permissionByCode.value.get('project.budget.assessment.edit')
-  const shared = permissionByCode.value.get('financial.budget.maintain')
-  if (summary && assessment && shared) return { summary: summary.name, assessment: assessment.name, shared: shared.name }
-})
 const selectedRelationOptions = computed(() => {
   const chosen = relationEdit.value?.scopes ?? []
   return relationOptionSelection(chosen)

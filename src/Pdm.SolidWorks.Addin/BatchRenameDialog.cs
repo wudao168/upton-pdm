@@ -265,7 +265,7 @@ internal sealed class BatchRenameControl : UserControl
         Dock = DockStyle.Fill;
 
         BuildLayout();
-        LoadPropertyFields();
+        RefreshPropertyFields(this.items);
         hierarchyScope.SetItems(
             new[] { BatchRenameRule.ComponentDrawingScope, BatchRenameRule.NonStandardScope },
             new[] { BatchRenameRule.ComponentDrawingScope, BatchRenameRule.NonStandardScope });
@@ -1010,18 +1010,24 @@ internal sealed class BatchRenameControl : UserControl
             SortMode = DataGridViewColumnSortMode.NotSortable
         };
 
-    private void LoadPropertyFields()
+    private Dictionary<string, string> replacementPropertyNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    internal void RefreshPropertyFields(IEnumerable<BatchPropertyEditItem> rows)
     {
+        var fields = rows.SelectMany(item => item.EffectivePropertyCardFields)
+            .Where(field => !field.ReadOnly && field.Options.Count == 0)
+            .GroupBy(field => field.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Select(field => field.EditorPropertyName).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1)
+            .OrderBy(group => group.Key, StringComparer.CurrentCulture)
+            .ToDictionary(group => group.Key, group => group.First().EditorPropertyName, StringComparer.OrdinalIgnoreCase);
+        if (fields.SequenceEqual(replacementPropertyNames)) return;
+        var selected = new HashSet<string>(usesSharedPreviewGrid
+            ? sharedPropertyFields.CheckedItems : propertyFields.CheckedItems.Cast<string>(), StringComparer.OrdinalIgnoreCase);
+        replacementPropertyNames = fields;
         propertyFields.Items.Clear();
-        var fields = items
-            .SelectMany(item => item.VisiblePropertyNames)
-            .Where(name => !string.Equals(name, "分类", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(name, "易损件", StringComparison.OrdinalIgnoreCase))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(name => name, StringComparer.CurrentCulture)
-            .ToArray();
-        propertyFields.Items.AddRange(fields.Cast<object>().ToArray());
-        sharedPropertyFields.SetItems(fields);
+        foreach (var label in fields.Keys) propertyFields.Items.Add(label, selected.Contains(label));
+        sharedPropertyFields.SetItems(fields.Keys, selected);
+        InvalidatePreview();
     }
 
     private void UpdateInputState()
@@ -1178,9 +1184,10 @@ internal sealed class BatchRenameControl : UserControl
 
         foreach (var item in SelectedItems())
         {
-            foreach (var propertyName in selectedFields)
+            foreach (var label in selectedFields)
             {
-                var applicable = item.IsPropertyApplicable(propertyName);
+                if (!replacementPropertyNames.TryGetValue(label, out var propertyName)) continue;
+                var applicable = item.IsPropertyApplicable(propertyName) && item.PropertyCardField(propertyName)?.Options.Count == 0;
                 var current = applicable ? item.PropertyValue(propertyName) : string.Empty;
                 var next = applicable ? Transform(current) : string.Empty;
                 var changed = applicable && !string.Equals(current, next, StringComparison.Ordinal);
@@ -1188,7 +1195,7 @@ internal sealed class BatchRenameControl : UserControl
                 {
                     Selected = changed,
                     FileName = item.FileName,
-                    Field = propertyName,
+                    Field = label,
                     CurrentValue = current,
                     NewValue = next,
                     Status = !applicable ? "属性卡不包含" : changed ? "待应用" : "无变化",
@@ -1615,7 +1622,7 @@ internal sealed class BatchRenameControl : UserControl
             var selected = previewRows.Where(row => row.CanExecute && row.Selected).ToArray();
             foreach (var row in selected)
             {
-                row.Item.SetPropertyValue(row.PropertyName, row.NewValue);
+                row.Item.TrySetCardValue(row.PropertyName, row.NewValue);
             }
             Completed?.Invoke(this, EventArgs.Empty);
             return;

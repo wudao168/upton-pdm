@@ -17,7 +17,7 @@ const props = defineProps<{
   onSaveCommercial: (value: { salesPeople: string; presalesPeople: string }) => Promise<boolean | undefined>
   onUpdateMainStaffing: (id: string, input: MainProjectStaffingInput) => Promise<ProjectSummary>
   onUpdateDesigners: (id: string, users: string[]) => Promise<ProjectSummary>
-  onUpdatePhaseOwners: (id: string, owners: ProjectPhaseOwners) => Promise<ProjectSummary>
+  onUpdatePhaseOwners: (id: string, owners: ProjectPhaseOwners, phase?: keyof ProjectPhaseOwners) => Promise<ProjectSummary>
 }>()
 const emit = defineEmits<{ positionsUpdated: [project: ProjectSummary]; phaseOwnersUpdated: [project: ProjectSummary] }>()
 const open = ref(false)
@@ -27,6 +27,8 @@ const currentProject = (project: ProjectSummary) => currentProjects.value ? curr
 const target = computed(() => openedTarget.value ? currentProject(openedTarget.value) : null)
 const position = ref<keyof ProjectPhaseOwners | null>(null)
 const batch = ref(false)
+const batchMode = ref<'replace' | 'clear'>('replace')
+const batchClearing = computed(() => batch.value && batchMode.value === 'clear')
 const batchProjects = ref<ProjectSummary[]>([])
 const batchTotal = ref(0)
 function allowedForBatch(check: (project: ProjectSummary) => boolean) {
@@ -142,6 +144,7 @@ async function configureMany(projects: ProjectSummary[]) {
   clearGlobalStatus()
   ++positionGeneration
   batch.value = true
+  batchMode.value = 'replace'
   batchProjects.value = [...projects]
   batchTotal.value = projects.length
   openedTarget.value = projects[0]!
@@ -166,7 +169,7 @@ function changedRootPhaseOwners() {
 }
 async function save() {
   if (!directoryReady.value || saving.value || positionsLoading.value || accessChanged.value) return
-  if (batch.value && !(position.value ? phases[position.value]?.length : engineers.value.length)) { error.value = '请选择至少一名人员。'; return }
+  if (batch.value && !batchClearing.value && !(position.value ? phases[position.value]?.length : engineers.value.length)) { error.value = '请选择至少一名人员。'; return }
   const staffingChanged = !target.value && JSON.stringify(staffing) !== originalStaffing.value
   const validateStaffing = () => {
     error.value = staffingChangeError(props.currentUsername, props.root, staffing.primaryProjectManager)
@@ -186,9 +189,11 @@ async function save() {
           error.value = '项目分配权限已变化，未继续提交剩余项目。请刷新后重新选择。'
           return
         }
-        const saved = position.value
-          ? await props.onUpdatePhaseOwners(project.id, { ...project.phaseOwners, [position.value]: (phases[position.value] ?? []).join('、') })
-          : await props.onUpdateDesigners(project.id, [...engineers.value])
+        const phase = position.value
+        const selected = batchClearing.value ? [] : phase ? phases[phase] ?? [] : engineers.value
+        const saved = phase
+          ? await props.onUpdatePhaseOwners(project.id, { [phase]: selected.join('、') }, phase)
+          : await props.onUpdateDesigners(project.id, [...selected])
         emit('positionsUpdated', saved)
         batchProjects.value.shift()
       }
@@ -253,10 +258,16 @@ defineExpose({ configure, configureMany })
     </div>
     <div v-else-if="directoryReady" class="personnel-assignment">
       <template v-if="batch">
-        <div class="personnel-assignment__batch-summary"><p>将统一设置所选项目的该岗位人员，其他岗位保持不变。</p><p>待分配项目：{{ batchProjects.map(item => item.code).join('、') || '全部已完成' }}</p><p v-if="saving || batchCompleted" role="status">已保存 {{ batchCompleted }} / {{ batchTotal }} 个项目</p></div>
+        <div class="personnel-assignment__batch-summary"><p>仅修改勾选项目的指定岗位，其他岗位保持不变。</p><p>待处理项目：{{ batchProjects.map(item => item.code).join('、') || '全部已完成' }}</p><p v-if="saving || batchCompleted" role="status">已保存 {{ batchCompleted }} / {{ batchTotal }} 个项目</p></div>
+        <div class="batch-actions" role="radiogroup" aria-label="批量操作" @change="error = ''">
+          <label><input v-model="batchMode" type="radio" value="replace" :disabled="saving || batchCompleted > 0" />分配／修改</label>
+          <label><input v-model="batchMode" type="radio" value="clear" :disabled="saving || batchCompleted > 0" />取消分配</label>
+        </div>
         <label>分配岗位<el-select :model-value="position || 'designers'" aria-label="批量分配岗位" :disabled="saving || batchCompleted > 0" @update:model-value="position = $event === 'designers' ? null : $event; error = ''"><el-option v-if="batchAllowsDesigners" label="设计人员" value="designers" /><template v-if="batchAllowsOwners"><el-option v-for="phase in batchPhaseRoles" :key="phase.key" :label="phase.label" :value="phase.key" /></template></el-select></label>
+        <small v-if="!batchClearing">所选人员将替换该岗位的原有人员。</small>
       </template>
-      <label v-if="position">{{ definitions.find(item => item.key === position)?.label }}<UserSelect v-model="phases[position]" :aria-label="definitions.find(item => item.key === position)?.label" multiple filterable clearable :disabled="saving || (batch && batchCompleted > 0)"><el-option v-for="user in positionCandidates" :key="user.username" :label="user.displayName" :value="user.username" :disabled="!user.isActive" /></UserSelect></label>
+      <p v-if="batchClearing" role="alert">将移除上述项目中「{{ position ? definitions.find(item => item.key === position)?.label : '设计人员' }}」的全部已分配人员。</p>
+      <label v-else-if="position">{{ definitions.find(item => item.key === position)?.label }}<UserSelect v-model="phases[position]" :aria-label="definitions.find(item => item.key === position)?.label" multiple filterable clearable :disabled="saving || (batch && batchCompleted > 0)"><el-option v-for="user in positionCandidates" :key="user.username" :label="user.displayName" :value="user.username" :disabled="!user.isActive" /></UserSelect></label>
       <template v-else-if="!target">
 
           <label>项目经理<UserSelect v-model="staffing.primaryProjectManager" aria-label="项目经理" filterable :disabled="saving || !allowMainStaffing || !canChangeProjectManager(currentUsername, root)"><el-option v-for="user in divisionUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
@@ -269,7 +280,7 @@ defineExpose({ configure, configureMany })
         <label>售前工程师<UserSelect v-model="commercial.presalesPeople" aria-label="团队售前工程师" multiple filterable :disabled="saving || !canEditCommercial"><el-option v-for="user in companyUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
         <label v-for="phase in definitions.filter(item => item.key !== 'ElectricalHardware')" :key="phase.key">{{ phase.label }}<UserSelect v-model="phases[phase.key]" :aria-label="phase.label" multiple filterable clearable :disabled="saving || !allowRootPhaseOwners"><el-option v-for="user in phase.key === 'ElectricalEngineer' ? electricalUsers : companyUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
       </template>
-      <label v-else>设计人员<UserSelect v-model="engineers" aria-label="设计人员" multiple filterable :disabled="saving || !canAssignProjectDesigners(target) || (batch && batchCompleted > 0)"><el-option v-for="user in designCandidates" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
+      <label v-else>设计人员<UserSelect v-model="engineers" aria-label="设计人员" multiple filterable :clearable="!batch" :disabled="saving || !canAssignProjectDesigners(target) || (batch && batchCompleted > 0)"><el-option v-for="user in designCandidates" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
       <p v-if="positionsLoading" role="status">正在读取自定义岗位…</p>
       <template v-for="customPosition in position ? [] : customPositions" :key="customPosition.key">
         <label>{{ customPosition.name }}{{ customPosition.isActive ? '' : '（已停用）' }}<UserSelect v-model="customMembers[customPosition.key]" :aria-label="`自定义岗位${customPosition.name}`" multiple filterable clearable :disabled="saving || !allowCustomPositions"><el-option v-for="user in companyUsers" :disabled="!customPosition.isActive && !customMembers[customPosition.key]?.includes(user.username)" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
@@ -277,11 +288,12 @@ defineExpose({ configure, configureMany })
       </template>
       <p v-if="error" role="alert">{{ error }}</p>
     </div>
-    <template #footer><el-button aria-label="取消人员分配" :disabled="saving" @click="open = false">取消</el-button><el-button aria-label="保存人员分配" type="primary" :loading="saving" :disabled="!directoryReady || positionsLoading || accessChanged" @click="save">{{ batch && batchCompleted ? '重试未完成项目' : '保存' }}</el-button></template>
+    <template #footer><el-button aria-label="取消人员分配" :disabled="saving" @click="open = false">取消</el-button><el-button :aria-label="batchClearing ? '确认取消分配' : '保存人员分配'" :class="{ 'pdm-danger-action': batchClearing }" :type="batchClearing ? 'danger' : 'primary'" :loading="saving" :disabled="!directoryReady || positionsLoading || accessChanged" @click="save">{{ batch && batchCompleted ? '重试未完成项目' : batchClearing ? '确认取消分配' : '保存' }}</el-button></template>
   </el-dialog>
 </template>
 
 <style scoped>
+.batch-actions{display:flex;gap:24px}.personnel-assignment .batch-actions label{display:flex;gap:6px;cursor:pointer}
 .personnel-assignment{display:grid;gap:12px}.personnel-assignment label{display:grid;grid-template-columns:110px minmax(0,1fr);align-items:center;gap:12px}.personnel-assignment p{color:var(--pdm-danger,var(--pdm-danger))}
 .personnel-assignment__batch-summary p{margin:0 0 6px;color:var(--pdm-muted);overflow-wrap:anywhere}
 </style>

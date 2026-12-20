@@ -30,7 +30,18 @@ internal static partial class ArchiveNativeProcessWorkspace
     private static JavaScriptSerializer Json() => new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
     [DllImport("ole32.dll")] private static extern int CreateBindCtx(uint reserved, out IBindCtx context);
 
-    internal static ISldWorks StartReader(string job, Action<int, long> started)
+    internal static ISldWorks StartReader(string job, Action<int, long> started) => StartReaderCore(job, started, true);
+
+    internal static ISldWorks StartDrawingReader(ISldWorks caller, Action<int, long> started, Action<string> trackJob)
+    {
+        var job = Path.Combine(Jobs, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(job);
+        File.WriteAllText(Path.Combine(job, RequestName), Json().Serialize(CreateRequest(caller, job)));
+        trackJob(job);
+        return StartReaderCore(job, started, false);
+    }
+
+    private static ISldWorks StartReaderCore(string job, Action<int, long> started, bool registerArchiveSession)
     {
         if (!IsJob(job) || !File.Exists(Path.Combine(job, RequestName))) return null;
         var request = Json().Deserialize<Request>(File.ReadAllText(Path.Combine(job, RequestName)));
@@ -55,8 +66,11 @@ internal static partial class ArchiveNativeProcessWorkspace
                 if (app != null && app.GetProcessID() == process.Id)
                 {
                     PrepareOwnedReader(app, process, request.CallerSolidWorksId, job);
-                    activeReader = app; activeJob = job; activeReaderId = process.Id;
-                    activeReaderStarted = process.StartTime.ToUniversalTime().Ticks; readerStarted = started;
+                    if (registerArchiveSession)
+                    {
+                        activeReader = app; activeJob = job; activeReaderId = process.Id;
+                        activeReaderStarted = process.StartTime.ToUniversalTime().Ticks; readerStarted = started;
+                    }
                     return app;
                 }
                 Thread.Sleep(200);

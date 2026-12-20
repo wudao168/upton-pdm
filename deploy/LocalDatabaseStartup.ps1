@@ -1,4 +1,4 @@
-function Test-UplmRuntimeProcess([string]$Name) {
+﻿function Test-UplmRuntimeProcess([string]$Name) {
     $found = [Diagnostics.Process]::GetProcessesByName($Name)
     try { return $found.Length -gt 0 }
     finally { foreach ($item in $found) { $item.Dispose() } }
@@ -108,30 +108,36 @@ function Test-UplmLocalApiListener([int]$Port) {
 
 function Wait-UplmLocalApi {
     param(
-        [string]$Root, [hashtable]$Timings, [scriptblock]$StartApi,
+        [string]$Root, [hashtable]$Timings, [scriptblock]$StartApi, [switch]$ObserveOnly,
         [int]$Port = 5080, [int]$TimeoutSeconds = 180, [int]$PollMilliseconds = 500
     )
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $mutex = [Threading.Mutex]::new($false, "Global\UPLM.LocalApiStartup.$Port")
+    $mutex = $null
     $process = $null
     $acquired = $false
     try {
-        try { $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds)) }
-        catch [Threading.AbandonedMutexException] { $acquired = $true }
-        if (!$acquired) { throw '等待其他 PLM 启动任务超时，请检查服务状态。' }
-        $Timings.ApiState = 'Listening'
-        if (!(Test-UplmLocalApiListener $Port)) {
-            $existing = $null
-            if (Test-UplmRuntimeProcess 'dotnet') {
-                $apiPath = Join-Path $Root '.local\api\Pdm.Api.dll'
-                $existing = Get-CimInstance Win32_Process -Filter "Name='dotnet.exe'" -ErrorAction Stop |
-                    Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($apiPath,[StringComparison]::OrdinalIgnoreCase) -ge 0 }
-            }
-            $Timings.ApiState = 'Starting'
-            if (!$existing -and !(Test-UplmLocalApiListener $Port)) {
-                $Timings.ApiState = 'Stopped'
-                $process = & $StartApi
-                $Timings.ApiPid = $process.Id
+        # 发起方只等健康检查，不能持有系统任务启动所需的互斥量。
+        if ($ObserveOnly) {
+            $Timings.ApiState = 'Scheduled'
+        } else {
+            $mutex = [Threading.Mutex]::new($false, "Global\UPLM.LocalApiStartup.$Port")
+            try { $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds)) }
+            catch [Threading.AbandonedMutexException] { $acquired = $true }
+            if (!$acquired) { throw '等待其他 PLM 启动任务超时，请检查服务状态。' }
+            $Timings.ApiState = 'Listening'
+            if (!(Test-UplmLocalApiListener $Port)) {
+                $existing = $null
+                if (Test-UplmRuntimeProcess 'dotnet') {
+                    $apiPath = Join-Path $Root '.local\api\Pdm.Api.dll'
+                    $existing = Get-CimInstance Win32_Process -Filter "Name='dotnet.exe'" -ErrorAction Stop |
+                        Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($apiPath,[StringComparison]::OrdinalIgnoreCase) -ge 0 }
+                }
+                $Timings.ApiState = 'Starting'
+                if (!$existing -and !(Test-UplmLocalApiListener $Port)) {
+                    $Timings.ApiState = 'Stopped'
+                    $process = & $StartApi
+                    $Timings.ApiPid = $process.Id
+                }
             }
         }
         while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
@@ -157,8 +163,27 @@ function Wait-UplmLocalApi {
         $Timings.ApiMs = $timer.ElapsedMilliseconds
         if ($process) { $process.Dispose() }
         if ($acquired) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
+        if ($mutex) { $mutex.Dispose() }
     }
+}
+
+# 已安装的本机守护任务在系统会话启动服务，避免交互式发布工具退出时连带终止 API。
+function Request-UplmRuntimeTask {
+    param([string]$Root, [int]$SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId)
+    if ($SessionId -eq 0 -or (Test-UplmLocalApiListener 5080)) { return $false }
+    $task = Get-ScheduledTask -TaskPath '\' -TaskName 'UPLM-LocalRuntime-Autostart' -ErrorAction SilentlyContinue
+    if (!$task -or $task.State -eq 'Disabled') { return $false }
+    $action = $task.Actions[0]
+    $launchers = @('Start-LocalPdmRuntime-C.ps1','Start-LocalPdmRuntime.ps1') | ForEach-Object {
+        '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $Root "deploy\$_") + '"'
+    }
+    if ($task.Actions.Count -ne 1 -or $action.WorkingDirectory -ne $Root -or
+        $action.Execute -ne "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -or
+        $action.Arguments -notin $launchers -or $task.Principal.UserId -notin 'SYSTEM','S-1-5-18','NT AUTHORITY\SYSTEM') {
+        throw '本机自动恢复任务的目录、启动脚本或执行身份不匹配，请核对任务配置。'
+    }
+    if ($task.State -ne 'Running') { Start-ScheduledTask -InputObject $task -ErrorAction Stop }
+    return $true
 }
 
 function Start-UplmLocalRuntime {
@@ -166,8 +191,10 @@ function Start-UplmLocalRuntime {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $record = @{ StartedAt=[DateTimeOffset]::Now.ToString('o'); Healthy=$false; HealthFailures=0 }
     try {
-        Wait-UplmLocalDatabase -Root $Root -Timings $record
-        Wait-UplmLocalApi -Root $Root -Timings $record -StartApi $StartApi
+        $scheduled = Request-UplmRuntimeTask -Root $Root
+        if ($scheduled) { $record.DatabaseState = 'Scheduled' }
+        else { Wait-UplmLocalDatabase -Root $Root -Timings $record }
+        Wait-UplmLocalApi -Root $Root -Timings $record -StartApi $StartApi -ObserveOnly:$scheduled
         $record.Healthy = $true
     }
     finally {

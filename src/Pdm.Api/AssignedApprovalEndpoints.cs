@@ -39,11 +39,11 @@ internal static class AssignedApprovalEndpoints
         var map = projects.ToDictionary(p => p.Id);
         var ids = map.Keys.ToArray();
         var actor = user.Username;
-        void Add(Guid projectId, Guid record, Guid step, string kind, string title, string name, DateTimeOffset at)
+        void Add(Guid projectId, Guid record, Guid step, string kind, string title, string name, DateTimeOffset at, string applicant)
         {
             if (map.TryGetValue(projectId, out var p))
                 results.Add(new(step, p.Id, p.Code, p.Name, record, title, ApprovalStage.Approval, ReleasePackageState.Approval, at, true)
-                    { StepName = name, AssignedKind = kind });
+                    { StepName = name, AssignedKind = kind, Submitter = applicant });
         }
         var expenses = await services.GetRequiredService<IExpenseRequestRepository>().PendingApprovalsAsync(ids, ct);
         OrganizationDirectory? org = null;
@@ -56,15 +56,35 @@ internal static class AssignedApprovalEndpoints
                 if (!map.TryGetValue(project.RootProjectId ?? project.ParentProjectId ?? project.Id, out var root)
                     || !ExpenseRequestService.CanSign(item, new AuthorizationPolicy.Context(user, project, root, org))) continue;
             }
-            Add(project.Id, item.Id, step.Id, "expense", "费用申请", step.Name, item.UpdatedAt);
+            Add(project.Id, item.Id, step.Id, "expense", "费用申请", step.Name, item.UpdatedAt, item.Applicant);
         }
         foreach (var book in await services.GetRequiredService<IProjectBonusRepository>().PendingApprovalsAsync(ids, ct))
         foreach (var app in book.Applications.Where(x => x.Status == "Pending"))
             if (app.Steps.FirstOrDefault(x => x.Decision is null) is { } step && step.Participants.CanSign(actor))
-                Add(book.ProjectId, book.ProjectId, step.Id, "bonus", "项目奖金", step.Name + (app.Phase == "Shipment" ? "（发货）" : "（终验收）"), app.Audit.LastOrDefault()?.At ?? DateTimeOffset.UnixEpoch);
+                Add(book.ProjectId, book.ProjectId, step.Id, "bonus", "项目奖金", step.Name + (app.Phase == "Shipment" ? "（发货）" : "（终验收）"), app.Audit.LastOrDefault()?.At ?? DateTimeOffset.UnixEpoch, app.Applicant);
         foreach (var item in await services.GetRequiredService<IMaterialRepository>().ListMaterialCodeApplicationsAsync(null, MaterialCodeApplicationStatus.Pending, ct))
             if (item.BomHeaderKind is null && item.ApprovalWorkflow?.Nodes.OrderBy(x => x.Order).FirstOrDefault(x => x.Decision is null) is { } node && node.CanSign(actor))
-                Add(item.ProjectId, item.Id, node.Id, "material", "料号申请", node.Name, item.RequestedAt);
+                Add(item.ProjectId, item.Id, node.Id, "material", "料号申请", node.Name, item.RequestedAt, item.RequestedBy);
+    }
+
+    internal static async Task<Func<string?, string?>> ResolveNamesAsync(IPdmRepository repository, IEnumerable<string?> actors, CancellationToken ct)
+    {
+        var accounts = actors.OfType<string>().Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (accounts.Length == 0) return _ => null;
+        var names = await repository.ApprovalDisplayNamesAsync(accounts, ct);
+        return actor => actor is not null && names.TryGetValue(actor, out var name) && !string.IsNullOrWhiteSpace(name)
+            && !string.Equals(name.Trim(), actor, StringComparison.OrdinalIgnoreCase) ? name.Trim() : null;
+    }
+
+    internal static async Task<IEnumerable<MyApprovalTaskResponse>> WithInitiatorsAsync(IPdmRepository repository, List<MyApprovalTaskResponse> tasks, CancellationToken ct)
+    {
+        // 只查已授权的待办。程序模板允许代提交，旧发布包可能没有自检节点。
+        var missing = tasks.Where(t => string.IsNullOrWhiteSpace(t.Submitter) && t.AssignedKind is null or "release" or "program")
+            .Select(t => t.ReleasePackageId.ToString()).Distinct().ToArray();
+        var audit = missing.Length == 0 ? null : await repository.ApprovalSubmittersAsync(missing, ct);
+        string? Actor(MyApprovalTaskResponse t) => !string.IsNullOrWhiteSpace(t.Submitter) ? t.Submitter : audit?.GetValueOrDefault(t.ReleasePackageId.ToString());
+        var name = await ResolveNamesAsync(repository, tasks.Select(Actor), ct);
+        return tasks.OrderBy(t => t.CreatedAt).Select(t => t with { InitiatorName = name(Actor(t)) });
     }
 
     private static async Task<IResult> Handle(string kind, Guid recordId, Guid stepId, Answer? input, HttpContext http, IPdmRepository repository, CancellationToken ct)

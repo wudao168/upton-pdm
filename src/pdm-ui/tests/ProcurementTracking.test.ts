@@ -49,7 +49,7 @@ describe('ProcurementTracking', () => {
     await flushPromises()
     const table = wrapper.get('.el-table__body-wrapper')
     expect(table.text()).toContain('常备件')
-    expect(table.findAll('.pdm-stocked-material-highlight').map(cell => cell.text())).toEqual(['接头', 'HG-10-16MM', '常备件', '常备件'])
+    expect(table.findAll('.pdm-stocked-material-highlight').map(cell => cell.text())).toEqual(['01020000089'])
     expect(table.text()).not.toContain('未请购')
     expect(table.text()).not.toContain('未采购')
     expect(table.find('.is-procurement-missing').exists()).toBe(false)
@@ -448,7 +448,7 @@ describe('ProcurementTracking', () => {
     wrapper.unmount()
   })
 
-  it('未入库、未出库按当前行是否存在对应仓库记录筛选，组合时取交集且可重置', async () => {
+  it('未入库、未出库按当前行是否存在对应仓库记录筛选，下拉单选支持交集且可重置', async () => {
     const result = await api.getProjectProcurementTracking()
     const first = result.items[0]
     api.getProjectProcurementTracking.mockResolvedValue({ ...result, items: [
@@ -463,20 +463,19 @@ describe('ProcurementTracking', () => {
     const wrapper = mount(ProcurementTracking, { props: { projectId: 'project-1', token: 'token', username: 'engineer' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     const sequences = () => wrapper.findAll('.el-table__body tbody tr').map(row => row.find('td').text())
-    await wrapper.get('[aria-label="筛选出入库状态"]').trigger('click')
-    await flushPromises()
-    document.querySelector<HTMLInputElement>('[aria-label="出入库状态多选项"] [aria-label="未入库"]')!.click()
+    const movement = wrapper.get<HTMLSelectElement>('select[aria-label="筛选出入库状态"]')
+    await movement.setValue('unreceived')
     await flushPromises()
     expect(sequences()).toEqual(['1', '3'])
-    document.querySelector<HTMLInputElement>('[aria-label="出入库状态多选项"] [aria-label="未出库"]')!.click()
+    await movement.setValue('both')
     await flushPromises()
     expect(sequences()).toEqual(['1'])
-    document.querySelector<HTMLInputElement>('[aria-label="出入库状态多选项"] [aria-label="未入库"]')!.click()
+    await movement.setValue('unissued')
     await flushPromises()
     expect(sequences()).toEqual(['1', '2'])
     await wrapper.findAll('button').find(button => button.text() === '重置筛选')!.trigger('click')
     expect(sequences()).toEqual(['1', '2', '3', '4'])
-    expect(document.querySelector<HTMLInputElement>('[aria-label="出入库状态多选项"] [aria-label="未出库"]')!.checked).toBe(false)
+    expect(movement.element.value).toBe('')
     wrapper.unmount()
   })
 

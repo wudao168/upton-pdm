@@ -307,6 +307,12 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         }
     }
 
+    public Task<IReadOnlyList<PdmMaterial>> FindApprovedMaterialsByNameAsync(string name, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<PdmMaterial>>(materials.Values
+            .Where(item => item.ApprovalStatus == MaterialApprovalStatus.Approved && !item.IsArchived
+                && string.Equals(item.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase))
+            .OrderBy(item => item.MaterialCode, StringComparer.OrdinalIgnoreCase).ToArray());
+
     public Task<IReadOnlyList<PdmMaterial>> FindApprovedMaterialsBySpecificationAsync(string specification, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<PdmMaterial>>(materials.Values
             .Where(item => item.ApprovalStatus == MaterialApprovalStatus.Approved && !item.IsArchived)

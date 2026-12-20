@@ -52,7 +52,6 @@ const editing = ref(''), form = reactive({ projectId: '', location: defaultLocat
 const mobileExtraRows = ref<{ key: number; projectId: string; hours: number }[]>([])
 const mobileRows = computed(() => [form, ...mobileExtraRows.value])
 const mobileQuickHours = [2, 4, 6, 8, 10]
-const dayQuickHours = [1, 2, 3, 4, 6, 8, 10, 12]
 const mobileDateLabel = computed(() => selected.value.replace(/^(\d{4})-0?(\d+)-0?(\d+)$/, '$1年$2月$3日'))
 const formDirty = computed(() => JSON.stringify(form) !== formBaseline.value)
 let rowSequence = 0, ownGeneration = 0, reportGeneration = 0, loadedSettingsRevision = props.settingsRevision
@@ -214,6 +213,18 @@ type DaySnapshot = { context: string; companyId: string; date: string; rowVersio
 const dayClipboard = ref<DaySnapshot>(), transferSource = ref<DaySnapshot>()
 const copyMode = ref<'copy' | 'cut'>('copy'), copyTarget = ref('')
 const dragSource = ref<DaySnapshot>(), dropTarget = ref('')
+const landingDay = ref('')
+const highlightedDrop = ref<DaySnapshot>()
+let landingTimer: ReturnType<typeof setTimeout>
+let highlightTimer: ReturnType<typeof setTimeout>
+function resetDropFeedback() {
+  clearTimeout(landingTimer)
+  clearTimeout(highlightTimer)
+  landingDay.value = ''
+  highlightedDrop.value = undefined
+}
+onBeforeUnmount(resetDropFeedback)
+watch(() => [props.token, props.companyId, props.active], resetDropFeedback)
 const calendarMenu = ref<{ date: string; left: number; top: number }>()
 const copiedDayEntries = computed(() => appendWorkHoursDay(daily.value, copyEntries.value, selected.value))
 function daySnapshot(date: string, mode: DaySnapshot['mode']): DaySnapshot {
@@ -237,7 +248,11 @@ async function prepareDayPaste(source: DaySnapshot, date: string, saveImmediatel
   if (source.context !== operationContext() || selected.value !== date || !own.value || loading.value || error.value || !mayLeave()) return
   const values = source.entries.map(entry => ({ ...entry, date }))
   if (saveImmediately) {
-    await persist(date, date, appendWorkHoursDay(daily.value, values, date))
+    const saved = await persist(date, date, appendWorkHoursDay(daily.value, values, date))
+    if (saved && !error.value && source.context === operationContext() && selected.value === date) {
+      highlightedDrop.value = { ...source, date }
+      highlightTimer = setTimeout(() => { highlightedDrop.value = undefined }, 950)
+    }
     return
   }
   copyEntries.value = values
@@ -256,13 +271,14 @@ async function removeCalendarDay(date: string) {
 function clearDrag() { dragSource.value = undefined; dropTarget.value = '' }
 function startDayDrag(event: DragEvent, date: string) {
   if (!mayLeave() || !canCopyDate(date) || copyOpen.value) { event.preventDefault(); return }
+  resetDropFeedback()
   calendarMenu.value = undefined; dragSource.value = daySnapshot(date, 'copy')
   event.dataTransfer?.setData('application/x-uplm-work-hours', 'copy')
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copy'
 }
 function canDropDate(date: string) { return !!dragSource.value && dragSource.value.context === operationContext() && !saving.value && !loading.value && !dirty.value && !copyOpen.value && date <= today.value && date !== dragSource.value.date }
 function overDay(event: DragEvent, date: string) {
-  if (!canDropDate(date)) return
+  if (!canDropDate(date)) { dropTarget.value = ''; return }
   event.preventDefault(); dropTarget.value = date
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
@@ -271,7 +287,10 @@ function leaveDay(event: DragEvent, date: string) {
 }
 function dropDay(event: DragEvent, date: string) {
   event.preventDefault(); const source = dragSource.value, allowed = canDropDate(date); clearDrag()
-  if (source && allowed) void prepareDayPaste(source, date, true)
+  if (!source || !allowed) return
+  landingDay.value = date
+  landingTimer = setTimeout(() => { landingDay.value = '' }, 300)
+  void prepareDayPaste(source, date, true)
 }
 async function showCalendarMenu(event: MouseEvent, date: string) {
   event.preventDefault(); if (!mayLeave() || loading.value || !own.value || copyOpen.value) return
@@ -545,7 +564,7 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
         </aside>
         <div class="pdm-panel wh-calendar">
           <div class="wh-weekdays"><span v-for="(day,index) in ['周一','周二','周三','周四','周五','周六','周日']" :key="day" :class="{ 'wh-rest': index === 6 }">{{ day }}</span></div>
-          <div class="wh-day-grid"><button v-for="day in days" :key="day" class="wh-day" :class="{ outside: day.slice(0,7) !== month.slice(0,7), selected: day === selected, today: day === today, missed: visibleDayStatus(day) === '未填', rest: !workingDay(day, holidays), 'is-drag-source': dragSource?.date === day, 'is-drop-target': dropTarget === day, 'is-cut': dayClipboard?.mode === 'cut' && dayClipboard.date === day }" :aria-label="`${day} ${number(hoursOn(entries,day))}小时`" :aria-description="filledDates.has(day) ? '已填写工时' : day > today ? '日期未到' : '尚未填写工时'" :aria-pressed="day === selected" @click="selectDay(day)" :data-work-hours-date="day" :draggable="canCopyDate(day) && !copyOpen" @dragstart="startDayDrag($event, day)" @dragover="overDay($event, day)" @dragleave="leaveDay($event, day)" @drop="dropDay($event, day)" @dragend="clearDrag" @contextmenu="showCalendarMenu($event, day)"><span class="wh-day-heading"><span class="wh-date"><span class="wh-date-number">{{ Number(day.slice(8)) }}</span> <small v-if="day === today">今天</small><small v-else-if="holidays.get(day)">{{ holidays.get(day)?.isOffDay ? holidays.get(day)?.name : '补班' }}</small></span><b v-if="hoursOn(entries,day)">{{ number(hoursOn(entries,day)) }} 小时</b></span><span v-if="day <= today || filledDates.has(day)" class="wh-day-indicator" :class="{ 'is-filled': filledDates.has(day) }" aria-hidden="true"><span class="wh-day-indicator__flip"><span class="wh-day-indicator__front"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></span><span class="wh-day-indicator__back"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg></span></span></span><span v-if="hoursOn(entries,day)" class="wh-day-records"><span v-for="entry in entries.filter(x => x.date === day)" :key="entry.id" class="wh-day-record" :class="{ outside: entry.location === '厂外' }" :title="`${entry.projectCode} · ${entry.projectName} · ${entry.location} · ${number(entry.hours)}小时`"><span class="wh-day-project"><span class="wh-day-project-code">{{ entry.projectCode }}</span><span class="wh-day-project-name">{{ entry.projectName }}</span></span><span class="wh-day-record-hours">{{ number(entry.hours) }}小时</span></span></span><span v-if="visibleDayStatus(day)" class="wh-day-status" :class="{ warning: visibleDayStatus(day) === '待核对' }">{{ visibleDayStatus(day) }}</span></button></div>
+          <div class="wh-day-grid"><button v-for="day in days" :key="day" class="wh-day" :class="{ outside: day.slice(0,7) !== month.slice(0,7), selected: day === selected, today: day === today, missed: visibleDayStatus(day) === '未填', rest: !workingDay(day, holidays), 'is-drag-source': dragSource?.date === day, 'is-drop-target': dropTarget === day && canDropDate(day), 'is-landing': landingDay === day, 'is-cut': dayClipboard?.mode === 'cut' && dayClipboard.date === day }" :aria-label="`${day} ${number(hoursOn(entries,day))}小时`" :aria-description="filledDates.has(day) ? '已填写工时' : day > today ? '日期未到' : '尚未填写工时'" :aria-pressed="day === selected" @click="selectDay(day)" :data-work-hours-date="day" :draggable="canCopyDate(day) && !copyOpen" @dragstart="startDayDrag($event, day)" @dragover="overDay($event, day)" @dragleave="leaveDay($event, day)" @drop="dropDay($event, day)" @dragend="clearDrag" @contextmenu="showCalendarMenu($event, day)"><span class="wh-day-heading"><span class="wh-date"><span class="wh-date-number">{{ Number(day.slice(8)) }}</span> <small v-if="day === today">今天</small><small v-else-if="holidays.get(day)">{{ holidays.get(day)?.isOffDay ? holidays.get(day)?.name : '补班' }}</small></span><b v-if="hoursOn(entries,day)">{{ number(hoursOn(entries,day)) }} 小时</b></span><span v-if="day <= today || filledDates.has(day)" class="wh-day-indicator" :class="{ 'is-filled': filledDates.has(day) }" aria-hidden="true"><span class="wh-day-indicator__flip"><span class="wh-day-indicator__front"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></span><span class="wh-day-indicator__back"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg></span></span></span><span v-if="hoursOn(entries,day)" class="wh-day-records"><span v-for="entry in entries.filter(x => x.date === day)" :key="entry.id" class="wh-day-record" :class="{ outside: entry.location === '厂外', 'is-added': highlightedDrop?.date === day && highlightedDrop.entries.some(item => item.projectId === entry.projectId && item.location === entry.location) }" :title="`${entry.projectCode} · ${entry.projectName} · ${entry.location} · ${number(entry.hours)}小时`"><span class="wh-day-project"><span class="wh-day-project-code">{{ entry.projectCode }}</span><span class="wh-day-project-name">{{ entry.projectName }}</span></span><span class="wh-day-record-hours">{{ number(entry.hours) }}小时</span></span></span><span v-if="visibleDayStatus(day)" class="wh-day-status" :class="{ warning: visibleDayStatus(day) === '待核对' }">{{ visibleDayStatus(day) }}</span></button></div>
           <p class="wh-note">仅已生效名单参与完整性检查，默认周日休息，节假日按日历安排。未填不代表缺勤。</p>
         </div>
 
@@ -603,6 +622,9 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 .wh-day-editor .wh-location-control{display:grid;grid-template-columns:65px minmax(0,1fr);align-items:center;gap:7px}
 .wh-location-options {
   --wh-location-inset: 2px;
+  --pdm-control-gap: 0px;
+  gap: 0;
+  padding: var(--wh-location-inset);
   position: relative;
   isolation: isolate;
   display: inline-grid;
@@ -679,61 +701,6 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 .wh-mobile-entry{display:grid;gap:16px;width:100%;max-width:480px;margin:0 auto}
 .wh-mobile-entry form{margin:0}
 .wh-mobile-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;border:0;padding:0;margin:0;min-width:0}
-.wh-day-editor .wh-location-control{display:grid;grid-template-columns:65px minmax(0,1fr);align-items:center;gap:7px}
-.wh-location-options {
-  display: inline-grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  inline-size: 112px;
-  max-inline-size: 100%;
-  min-block-size: 28px;
-}
-.work-hours .wh-location-options > label {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  place-items: center;
-  gap: 0;
-  box-sizing: border-box;
-  border: 1px solid var(--pdm-container-border, var(--pdm-border));
-  border-radius: 999px;
-  background: transparent;
-  color: var(--pdm-text);
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-.work-hours .wh-location-options > label:has(input:checked) {
-  border-color: var(--pdm-theme-accent);
-  font-weight: 600;
-}
-.work-hours .wh-location-options > label:has(input:enabled:not(:checked)):hover {
-  border-color: var(--pdm-text);
-}
-.work-hours .wh-location-options > label:has(input:focus-visible) {
-  outline: 2px solid var(--pdm-theme-accent);
-  outline-offset: 1px;
-}
-.work-hours .wh-location-options > label:has(input:disabled) { cursor: default; }
-.wh-location-options:has(input:disabled):not(:has(input:enabled)) { opacity: .55; }
-.work-hours .wh-location-options input[type="radio"] {
-  position: absolute;
-  inset: 0;
-  inline-size: 100%;
-  block-size: 100%;
-  min-inline-size: 0;
-  min-block-size: 0;
-  margin: 0;
-  padding: 0;
-  opacity: 0;
-  cursor: inherit;
-}
-@media (forced-colors: active) {
-  .work-hours .wh-location-options > label { border-color: ButtonText; }
-  .work-hours .wh-location-options > label:has(input:checked) { border-color: Highlight; }
-  .work-hours .wh-location-options > label:has(input:focus-visible) { outline-color: Highlight; }
-}
 .wh-mobile-fields>:is(label,.wh-location-control){display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;font-size:14px;line-height:20px}
 .wh-mobile-fields .wh-location-options { inline-size: 100%; min-block-size: 42px; }
 .work-hours .wh-mobile-fields > label > :is(input, select){display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;height:42px;min-height:42px;padding:0 12px}

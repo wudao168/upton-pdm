@@ -268,7 +268,6 @@ internal sealed class PdmTaskPaneControl : UserControl
     public event EventHandler<CadTreeNodeEventArgs> DiscardCheckoutRequested;
     public event EventHandler BatchOperationRequested;
     public event EventHandler<CadTreeNodeEventArgs> BatchPropertyEditRequested;
-    public event EventHandler<CadTreeNodeEventArgs> BatchPropertyCardRequested;
     public event EventHandler SettingsRequested;
     public event EventHandler DrawingToolRequested;
     public event EventHandler<CadTreeNodeEventArgs> RelatedDrawingOpenRequested;
@@ -1038,7 +1037,7 @@ internal sealed class PdmTaskPaneControl : UserControl
         actionToolTip.SetToolTip(checkoutButton, "获取编辑权限");
         actionToolTip.SetToolTip(checkinButton, "选择存档范围，统一检查后整批提交；未勾选时自动选择整套变更项");
         actionToolTip.SetToolTip(propertyEditButton, "批量编辑图档属性，或在属性窗口内设置SolidWorks原生属性卡");
-        actionToolTip.SetToolTip(drawingToolButton, "选择图档、生成草稿和检查工程图");
+        actionToolTip.SetToolTip(drawingToolButton, "选择图档、生成图纸和检查图纸");
         checkoutButton.Click += (_, _) => RaiseCheckoutToggle();
         checkinButton.Click += (_, _) => RaiseCheckInRequested();
         propertyEditButton.Click += (_, _) => RaiseBatchPropertyRequested();
@@ -3817,29 +3816,6 @@ internal sealed class PdmTaskPaneControl : UserControl
             var allNodes = EnumerateCadTree(rootNode).ToArray();
             BatchPropertyEditRequested?.Invoke(this, new CadTreeNodeEventArgs(rootNode, allNodes, true));
         }
-    }
-
-    private void RaiseBatchPropertyCardRequested()
-    {
-        var checkedNodes = GetCheckedActionNodes();
-        if (checkedNodes.Count > 0)
-        {
-            BatchPropertyCardRequested?.Invoke(this, new CadTreeNodeEventArgs(checkedNodes[0], checkedNodes, true));
-            return;
-        }
-
-        var node = SelectedNode;
-        if (node != null)
-        {
-            BatchPropertyCardRequested?.Invoke(this, new CadTreeNodeEventArgs(node));
-        }
-    }
-
-    private static Button StructureToolbarButton(string text)
-    {
-        var button = new Button { Text = text };
-        ConfigureStructureToolbarButton(button);
-        return button;
     }
 
     internal static void ConfigureStructureToolbarButton(Button button)

@@ -4,11 +4,10 @@ import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, canViewTab } = useProjectCenterAccess()
 import ProjectTodoFields from './ProjectTodoFields.vue'
 import { projectRecordLogRows } from '../projectRecordLog'
-import { CheckCircle2, ChevronRight, FolderTree, ListTodo } from '@lucide/vue'
+import { ArrowDownWideNarrow, CheckCircle2, ChevronRight, FolderTree, ListTodo } from '@lucide/vue'
 import { addProjectManagerNote, createProjectTodo, getMaterialRelationCompleteness, readProjectOverviewRecords, readProjectOpl, listProjectPlanVersions, readProjectPlanPortfolio, readProjectValidationPlanSummaries } from '../api'
 import OverviewTimeline from './OverviewTimeline.vue'
 import ProjectReleaseChangeOverview from './ProjectReleaseChangeOverview.vue'
-import { chinaToday } from '../projectCalendar'
 import { ElMessage } from '../statusMessage'
 import { useDirectoryDisplayName } from '../userDisplay'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -41,7 +40,7 @@ const props = withDefaults(defineProps<{
   canAddManagerNote: (projectId: string) => boolean
 }>(), { active: true })
 
-const emit = defineEmits<{ documents: []; bom: [kind?: import('../types').BomKind]; opl: []; projectPlan: [taskId?: string]; validationPlan: []; release: [] }>()
+const emit = defineEmits<{ selectProject: [projectId: string]; documents: []; bom: [kind?: import('../types').BomKind]; opl: []; projectPlan: [taskId?: string]; validationPlan: []; release: [] }>()
 
 const activeProject = computed(() => props.projects.find(item => item.id === props.project.id) ?? props.project)
 const rootProject = computed(() => {
@@ -321,24 +320,43 @@ const portfolioRows = computed(() => (planPortfolio.value?.projects ?? []).map(i
       || left.plannedFinish.localeCompare(right.plannedFinish)
       || left.sortOrder - right.sortOrder)[0]
   const engineers = project ? assignedPeople(project.designers).map(person => person.name) : []
+  const period = remainingWorkPeriod(item)
+  const overdue = overdueTaskSummary(item)
+  const complete = item.hasPlan && item.completionPercent >= 100 && !currentTask
+  const tone = complete ? 'done' : overdue.tone === 'danger' ? 'danger' : period.tone
+  const category = tone === 'danger' ? '逾期' : tone === 'warning' ? '临期' : tone === 'neutral' ? '未排期' : ''
+  const badge = complete ? '已完成' : tone === 'danger' && period.tone !== 'danger' ? '待办逾期'
+    : tone === 'neutral' ? '未排期' : tone === 'success' ? '正常' : period.label
   return {
-    ...item,
-    planProjectId: item.isRoot || item.hasPlan ? item.projectId : planPortfolio.value?.rootProjectId ?? item.projectId,
+    ...item, tone, category, badge,
     project,
     stage,
     stageLabel: plannedStageLabel(item, stage),
-    engineers: engineers.length ? engineers.join('、') : '—',
-    owner: project ? phaseOwnerText(project, stage) : '—',
-    remainingWorkPeriod: remainingWorkPeriod(item),
-    overdueTaskSummary: overdueTaskSummary(item),
+    executor: currentTask?.assignee ? personName(currentTask.assignee)
+      : engineers.length ? engineers.join('、') : project ? phaseOwnerText(project, stage) : '—',
+    remainingWorkPeriod: period,
+    overdueTaskSummary: overdue,
     currentTask,
-    currentStageFinish: currentStageFinish(item),
+
   }
 }))
 
-function notesForProject(projectId: string) {
-  return managerNotes.value.filter(note => note.entityId === projectId).slice(0, 1)
-}
+const portfolioFilter = ref('全部')
+const riskFirst = ref(true)
+watch(() => planPortfolio.value?.rootProjectId, (id, previous) => {
+  if (id && id !== previous) portfolioFilter.value = '全部'
+})
+const childRows = computed(() => portfolioRows.value.filter(row => !row.isRoot))
+const portfolioFilters = computed(() => ['全部', '逾期', '临期', '未排期'].map(label => ({
+  label, count: childRows.value.filter(row => label === '全部' || row.category === label).length,
+})))
+const visibleRows = computed(() => {
+  const root = portfolioRows.value.find(row => row.isRoot)
+  const rows = childRows.value.filter(row => portfolioFilter.value === '全部' || row.category === portfolioFilter.value)
+  rows.sort((a, b) => (riskFirst.value ? Number(b.category === '逾期') - Number(a.category === '逾期') : 0)
+    || a.projectCode.localeCompare(b.projectCode, 'zh-CN', { numeric: true }))
+  return root ? [root, ...rows] : rows
+})
 
 function isProjectRecordHistoryEntry(entry: AuditEntry) {
   return entry.action === 'project.manager-note' || entry.action === 'project.todo.create'
@@ -498,14 +516,33 @@ const overviewAlerts = computed(() => [
 
       <div class="pdm-overview-bottom">
         <article class="pdm-panel pdm-project-portfolio" aria-label="项目总览">
-          <header class="pdm-overview-panel-heading"><span><FolderTree :size="18" /></span><h2>项目总览</h2><p>当前主项目及全部子项目的阶段、负责人和计划风险</p><button v-if="!portfolioRows.length && token" type="button" class="pdm-text-action" @click="openManagerNote(activeProject.id, activeProject.code, activeProject.name)">查看记录</button><button type="button" class="pdm-overview-link" @click="emit('projectPlan')">进入项目计划 <ChevronRight :size="13" /></button></header>
-          <div class="pdm-project-portfolio__table-wrap">
-            <table><thead><tr><th>项目</th><th>执行</th><th>阶段</th><th>计划完成</th><th>剩余工期</th><th>进度</th><th>负责人</th><th>当前</th><th>状态</th><th>备注</th></tr></thead><tbody>
-              <tr v-for="row in portfolioRows" :key="row.projectId" :class="{ 'is-root': row.isRoot }">
-                <td><strong>{{ row.projectCode }}</strong><small>{{ row.projectName }}</small></td><td :class="{ 'is-pending': row.engineers === '—' }"><PersonName :name="row.engineers" /></td><td>{{ row.stageLabel }}</td><td :title="row.currentStageFinish ? `当前主任务“${row.stageLabel}”计划完成 ${displayDate(row.currentStageFinish)}` : '当前主任务未排期'">{{ displayDate(row.currentStageFinish) }}</td><td><span :class="`is-${row.remainingWorkPeriod.tone}`" :title="row.remainingWorkPeriod.basis">{{ row.remainingWorkPeriod.label }}</span></td><td><span class="pdm-project-portfolio__progress"><em>{{ row.hasPlan ? `${row.completionPercent}%` : '—' }}</em><i><em :style="{ width: `${row.completionPercent}%` }" /></i></span></td><td :class="{ 'is-pending': row.owner === '—' }"><PersonName :name="row.owner" /></td><td class="pdm-project-portfolio__task" :title="row.currentTask?.name"><strong v-if="row.currentTask">{{ row.currentTask.name }}</strong><small v-if="row.currentTask"><PersonName :name="personName(row.currentTask.assignee)" /> · {{ displayDate(row.currentTask.plannedFinish) }}</small><span v-else>暂无待办</span></td><td><span class="pdm-project-portfolio__overdue" :class="`is-${row.overdueTaskSummary.tone}`" :title="row.overdueTaskSummary.basis"><i v-for="line in row.overdueTaskSummary.lines" :key="line">{{ line }}</i></span></td><td class="pdm-project-portfolio__notes"><ol><li v-for="note in notesForProject(row.projectId)" :key="note.id"><span :title="note.detail">{{ note.detail }}</span></li><li v-if="!notesForProject(row.projectId).length" class="is-empty">暂无备注</li></ol><button type="button" class="pdm-text-action" :aria-label="`${canAddManagerNote(row.projectId) ? '维护' : '查看'} ${row.projectCode} 的日志`" v-if="canViewTab('records')" @click.stop="openManagerNote(row.projectId, row.projectCode, row.projectName)">日志</button></td>
-              </tr>
-              <tr v-if="!portfolioRows.length" class="is-empty"><td colspan="10">尚未加载项目计划总览</td></tr>
-            </tbody></table>
+          <header class="pdm-overview-panel-heading pc-heading">
+            <span><FolderTree :size="18" /></span><h2>项目总览</h2>
+            <div v-if="childRows.length" class="pc-tools">
+              <button v-for="filter in portfolioFilters" :key="filter.label" type="button" :aria-pressed="portfolioFilter === filter.label" @click="portfolioFilter = filter.label">{{ filter.label }} {{ filter.count }}</button>
+              <button type="button" class="pc-sort" :aria-pressed="riskFirst" :title="riskFirst ? '切换为项目号排序' : '切换为逾期优先'" @click="riskFirst = !riskFirst"><ArrowDownWideNarrow :size="14" />{{ riskFirst ? '逾期优先' : '项目号排序' }}</button>
+            </div>
+            <button v-if="!portfolioRows.length && token" type="button" class="pdm-text-action" @click="openManagerNote(activeProject.id, activeProject.code, activeProject.name)">查看记录</button>
+            <button type="button" class="pdm-overview-link" @click="emit('projectPlan')">进入项目计划 <ChevronRight :size="13" /></button>
+          </header>
+          <div class="pc-list" :key="portfolioFilter">
+            <div @click="emit('selectProject', row.projectId)" v-for="row in visibleRows" :key="row.projectId" class="pc-card" :class="['pc-' + row.tone, { 'pc-root': row.isRoot, 'pdm-stat-card': !row.isRoot, 'pc-active': activeProject.id === row.projectId && !row.isRoot }]">
+              <div class="pc-line pc-head">
+                <span role="button" tabindex="0" class="pc-open" :aria-label="'进入项目 ' + row.projectCode" :title="row.projectCode + ' · ' + row.projectName" @keydown.enter.prevent="emit('selectProject', row.projectId)" @keydown.space.prevent="emit('selectProject', row.projectId)">
+                  <span v-if="row.isRoot">主项目</span><strong>{{ row.projectCode }}</strong><span>{{ row.projectName }}</span>
+                </span>
+                <span class="pc-status" :title="row.overdueTaskSummary.tone === 'danger' ? row.overdueTaskSummary.basis : row.remainingWorkPeriod.basis">{{ row.badge }}</span>
+              </div>
+              <div class="pc-line pc-task" :title="[row.stageLabel, row.currentTask?.name, row.currentTask?.plannedFinish && '待办截止 ' + displayDate(row.currentTask.plannedFinish), row.remainingWorkPeriod.basis].filter(Boolean).join(' · ')">
+                <small>节点</small><span>{{ row.currentTask?.name || (row.tone === 'done' ? '已完成' : row.stage ? row.stageLabel : '—') }}</span>
+              </div>
+              <div class="pc-line pc-people">
+                <small>执行</small><PersonName class="pc-engineers" :name="row.executor" />
+                <button v-if="canViewTab('records')" type="button" class="pdm-text-action pc-log" :title="managerNotes.find(note => note.entityId === row.projectId)?.detail || '查看日志'" :aria-label="`${canAddManagerNote(row.projectId) ? '维护' : '查看'} ${row.projectCode} 的日志`" @click.stop="openManagerNote(row.projectId, row.projectCode, row.projectName)">日志 ›</button>
+              </div>
+            </div>
+            <p v-if="!portfolioRows.length">尚未加载项目计划总览</p>
+            <p v-else-if="childRows.length && !visibleRows.some(row => !row.isRoot)">暂无{{ portfolioFilter }}子项目</p>
           </div>
         </article>
 
@@ -555,5 +592,40 @@ const overviewAlerts = computed(() => [
 .overview-alert-details button { white-space:nowrap; }
 @media (max-width: 1000px) {
   .pdm-overview-summary { display: block; min-height: auto; }
+}
+</style>
+
+<style scoped>
+.pdm-project-portfolio .pc-heading { display:flex; align-items:center; flex-wrap:wrap; height:auto; min-height:46px; gap:6px; padding-block:5px }
+.pc-heading h2 { flex:none }
+.pc-heading .pdm-overview-link { margin-left:auto }
+.pc-tools,.pc-line,.pc-open,.pc-sort { display:flex; align-items:center; gap:5px; min-width:0 }
+.pc-tools { flex-wrap:wrap; flex:1 1 auto }
+.pc-tools button { border-radius:999px; height:28px; cursor:pointer }
+@layer pdm-button-sizing {
+  .pc-tools button[aria-pressed=true]:not(.pc-sort) { background:var(--pdm-theme-accent-soft) !important; border-color:var(--pdm-theme-accent) !important }
+  .pc-tools button.pc-sort { margin-left:auto !important; width:auto !important; padding-inline:10px !important }
+  .pc-list .pc-card.pdm-stat-card { padding:9px 12px !important; min-height:0 !important; height:auto !important; gap:3px !important }
+}
+.pc-list { container-type:inline-size; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,max(218px,calc((100% - 30px)/4))),1fr)); grid-auto-rows:max-content; gap:10px; align-content:start; overflow:auto; padding:10px 14px 18px; min-height:0; scrollbar-gutter:stable }
+.pc-list>p,.pc-root { grid-column:1/-1 }
+.pc-list>p { text-align:center }
+.pc-card { cursor:pointer; --tone:var(--pdm-theme-accent); display:flex; flex-direction:column; gap:3px; min-width:0; font-size:var(--pdm-font-size-body) }
+.pc-list .pc-root { background-color:var(--pdm-theme-accent-soft); border-radius:var(--pdm-stat-card-radius) !important; padding:9px 12px }
+.pc-danger { --tone:#df423c }
+.pc-warning { --tone:#bb700b }
+.pc-neutral { --tone:#75849a }
+.pc-done { --tone:#3280df }
+.pc-active,.pc-card:hover,.pc-card:focus-within { outline:1px solid var(--pdm-theme-accent); outline-offset:1px }
+.pc-line { min-height:20px }
+.pc-open { flex:1; font-weight:600 }
+.pc-open strong,.pc-open span:last-child,.pc-line>.pdm-person-names,.pc-task span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0 }
+.pc-open strong { flex-shrink:0; max-width:75% }
+.pc-status,.pc-line small,.pc-log,.pc-open span:first-child { flex:none }
+.pc-status { color:var(--tone); background:color-mix(in srgb,var(--tone) 10%,transparent); border-radius:999px; padding:2px 6px; font-size:var(--pdm-font-size-caption) }
+.pc-line small { font-size:var(--pdm-font-size-caption); opacity:.78 }
+.pc-people>.pdm-person-names { flex:1; display:block }
+@container (min-width:640px) {
+  .pc-list .pc-root { display:grid; grid-template-columns:minmax(0,1.3fr) repeat(2,minmax(0,1fr)); gap:18px; align-items:center }
 }
 </style>

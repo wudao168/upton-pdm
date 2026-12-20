@@ -210,3 +210,28 @@ describe('项目日历', () => {
     wrapper.unmount()
   })
 })
+
+it('按公司账号保存日历层级与事项，切换筛选不重复请求', async () => {
+  const child = item('child')
+  child.project.parentProjectId = 'root'
+  vi.mocked(api.readProjectCalendar).mockResolvedValue(data([item(), child]))
+  const open = () => mount(ProjectCalendar, { props: { token: 't', companyId: 'test-scope', currentUsername: 'pm', users: [] },
+    global: { stubs: { ElDialog: { template: '<div><slot/><slot name="footer"/></div>' }, ElButton: { template: '<button><slot/></button>' } } } })
+  const key = JSON.stringify(['calendarDisplay', 'test-scope', 'pm'])
+  let w = open()
+  try {
+    await flushPromises()
+    await w.get('[aria-label="日历显示设置"]').trigger('click')
+    await w.get('[aria-label="项目层级"]').setValue('child')
+    await w.get('.pc-settings input[value="risk"]').setValue(false)
+    await w.findAll('button').find(b => b.text() === '保存设置')!.trigger('click')
+    expect(w.get('[aria-label="事项类型"]').text()).not.toContain('风险期限')
+    expect(api.readProjectCalendar).toHaveBeenCalledTimes(1)
+    w.unmount()
+    w = open()
+    await flushPromises()
+    await w.get('[aria-label="日历显示设置"]').trigger('click')
+    expect(w.get<HTMLSelectElement>('[aria-label="项目层级"]').element.value).toBe('child')
+    expect(w.get('[aria-label="事项类型"]').text()).not.toContain('风险期限')
+  } finally { w.unmount(); localStorage.removeItem(key) }
+})

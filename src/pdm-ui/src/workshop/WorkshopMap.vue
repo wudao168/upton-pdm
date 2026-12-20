@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import { boardScale } from './mapGeometry'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import { Minus, Plus, Scan } from '@lucide/vue'
 import WorkshopTools from './WorkshopTools.vue'
-import { appendStroke, collide, edgeKeys, gridHit, mapView, metres, overlappingEdges, rectangleKeys, snappedHall, splitKey, totalCells, validatePlan, worldEdges, type GridHit, type GridPoint } from './mapGeometry'
+import { annotationCenter, annotationError, appendStroke, collide, edgeKeys, gridHit, mapView, metres, overlappingEdges, rectangleKeys, snappedHall, splitKey, totalCells, validatePlan, worldEdges, type GridHit, type GridPoint } from './mapGeometry'
 import { facilityChip, facilityTools } from './facilityStyle'
-import { paintFocus, paintMap, type HallDrag, type ProjectLayers } from './mapPaint'
-import { workshopKey, type WorkshopAction, type WorkshopHall, type WorkshopMode, type WorkshopOccupant, type WorkshopPickKind, type WorkshopPlan } from './types'
+import { paintFocus, paintMap, type AnnotationHit, type HallDrag, type ProjectLayers } from './mapPaint'
+import { annotationTool, workshopKey, type WorkshopAnnotation, type WorkshopAction, type WorkshopHall, type WorkshopMode, type WorkshopOccupant, type WorkshopPickKind, type WorkshopPlan } from './types'
 
 const props = withDefaults(defineProps<{
   plan: WorkshopPlan
@@ -41,13 +43,18 @@ const editablePlan = computed(() => ['arrange', 'sizes', 'facility'].includes(pr
 const dark = ref(document.documentElement.dataset.pdmColorScheme === 'dark')
 const tools = computed(() => facilityTools(props.plan, dark.value))
 const isFacility = computed(() => props.mode === 'facility')
+const annotating = computed(() => isFacility.value && tool.value === annotationTool)
 const currentTool = computed(() => isFacility.value ? tools.value.get(tool.value) : undefined)
 const placement = computed(() => currentTool.value?.kind ?? (tool.value === 'erase-edge' ? 'line' : 'cell'))
 const isBrush = computed(() => props.mode === 'assign' && (props.action === 'paint' || props.action === 'erase'))
 const isMovingProject = computed(() => props.mode === 'assign' && props.action === 'move')
 const erasing = computed(() => isFacility.value ? tool.value.startsWith('erase-') : props.action === 'erase' || props.action === 'subtract')
 const selected = computed(() => new Set(props.selected))
-const view = computed(() => mapView(props.plan, width.value, height.value, zoom.value, props.mode === 'arrange'))
+const board = ref<HTMLElement>()
+const boardSize = ref({ width: 0, height: 0 })
+const displayScale = computed(() => props.mode === 'view'
+  ? boardScale(boardSize.value.width, boardSize.value.height, !!props.fullscreen) : 1)
+const view = computed(() => mapView(props.plan, width.value, height.value, zoom.value, props.mode === 'arrange', displayScale.value))
 const edges = computed(() => worldEdges(props.plan))
 const count = computed(() => totalCells(props.plan))
 const totalArea = computed(() => metres(props.plan.halls.reduce((n, h) => n + h.width * h.height, 0)))
@@ -56,7 +63,12 @@ const legend = computed(() => {
   return [...tools.value.values()].filter(t => used.has(t.id) || t.id === currentTool.value?.id)
 })
 
-type Gesture = { pointer: number; start: GridPoint; hall?: WorkshopHall; hit?: GridHit; last?: GridHit; stroke: Set<string>; pan?: GridPoint }
+let noteHits: AnnotationHit[] = []
+function noteAt(point: GridPoint) {
+  return noteHits.find(b => point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h)?.note
+}
+
+type Gesture = { note?: WorkshopAnnotation; pointer: number; start: GridPoint; hall?: WorkshopHall; hit?: GridHit; last?: GridHit; stroke: Set<string>; pan?: GridPoint }
 let drag: Gesture | undefined, frame = 0, layers: ProjectLayers | undefined
 let observer: ResizeObserver | undefined, theme: MutationObserver | undefined
 const keyOf = (p: GridHit) => workshopKey(p.id, p.x, p.y)
@@ -85,11 +97,11 @@ function invalidate() {
     frame = 0
     if (!canvas.value || !width.value || !height.value || !props.plan.halls.length) return
     layers = layered.value ? new Map() : undefined
-    paintMap(canvas.value, {
+    noteHits = paintMap(canvas.value, {
       plan: props.plan, mode: props.mode, dark: dark.value, view: view.value, occupied: props.occupied, highlight: editHighlight.value,
       selected: selected.value, preview: preview.value, gap: gap.value, erase: erasing.value, active: active.value,
       focus: focus.value && keyOf(focus.value), move: moving.value, tools: tools.value, tool: currentTool.value, scroll: scroll.value,
-    }, layers)
+    }, layers) ?? []
     updateFocus()
   })
 }
@@ -98,6 +110,10 @@ function updateScroll() {
   invalidate()
 }
 function measure() {
+  if (board.value) {
+    const { clientWidth: width, clientHeight: height } = board.value
+    if (width !== boardSize.value.width || height !== boardSize.value.height) boardSize.value = { width, height }
+  }
   if (!viewport.value) return
   if (width.value === viewport.value.clientWidth && height.value === viewport.value.clientHeight) return
   width.value = viewport.value.clientWidth
@@ -109,6 +125,7 @@ onMounted(() => {
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(measure)
     observer.observe(viewport.value!)
+    observer.observe(board.value!)
   }
   theme = new MutationObserver(() => {
     dark.value = document.documentElement.dataset.pdmColorScheme === 'dark'
@@ -133,7 +150,7 @@ watch([() => props.plan, () => props.mode, () => props.action, () => props.disab
   focus.value = undefined
   if (!props.plan.halls.some(h => h.id === active.value)) active.value = props.plan.halls[0]?.id ?? ''
   if (owner.value && !props.plan.halls.some(h => h.id === owner.value)) owner.value = ''
-  if (!tools.value.has(tool.value) && !['erase-cell', 'erase-edge'].includes(tool.value)) tool.value = 'pier'
+  if (!tools.value.has(tool.value) && !['erase-cell', 'erase-edge', annotationTool].includes(tool.value)) tool.value = 'pier'
 })
 function cancel() {
   const pointer = drag?.pointer
@@ -172,6 +189,35 @@ function change(plan: WorkshopPlan) {
   message.value = ''
   emit('update:plan', plan)
 }
+function writeNote(original: WorkshopAnnotation | undefined, next?: WorkshopAnnotation) {
+  if (props.disabled || !annotating.value) return
+  const annotations = [...(props.plan.annotations ?? [])]
+  if (original) {
+    const index = annotations.indexOf(original)
+    if (index < 0) return
+    if (next) annotations[index] = next
+    else annotations.splice(index, 1)
+  } else if (next) annotations.push(next)
+  const plan = { ...props.plan, annotations }
+  message.value = validatePlan(plan)
+  if (!message.value) change(plan)
+}
+
+async function editNote(note: WorkshopAnnotation) {
+  if (props.disabled || !annotating.value) return
+  const plan = props.plan
+  const original = plan.annotations?.find(n => n.hallId === note.hallId && n.x === note.x && n.y === note.y)
+  const title = original ? '编辑文字注释' : '添加文字注释'
+  const response = await ElMessageBox.prompt('输入区块名称或说明，确认后点击「保存布局」生效。', title, {
+    inputPlaceholder: '例如 装配区', inputValue: original?.text ?? '',
+    confirmButtonText: '确认', cancelButtonText: '取消', closeOnClickModal: false,
+    inputValidator: (text: string) => annotationError(text?.trim() ?? '') || true,
+  }).catch(() => null)
+  if (!response || props.plan !== plan || !annotating.value) return
+  const text = response.value.trim()
+  if (original?.text !== text) writeNote(original, { ...note, text })
+}
+
 function reposition(hall: WorkshopHall) {
   const plan = { ...props.plan, halls: props.plan.halls.map(h => h.id === hall.id ? hall : h) }
   message.value = validatePlan(plan)
@@ -225,6 +271,7 @@ function down(e: PointerEvent) {
     if (props.mode === 'sizes') return
     const hit = gridHit(view.value, start, undefined, isFacility.value ? 5 : 0)
     if (!hit) return
+    if (annotating.value) state.note = noteAt(start)
     state.hit = hit
     state.last = hit
   }
@@ -251,7 +298,12 @@ function hover(hit: GridHit | null) {
 function move(e: PointerEvent) {
   if (props.disabled || (drag && drag.pointer !== e.pointerId)) return
   const at = coords(e)
-  if (!drag) { hover(gridHit(view.value, at, undefined, isFacility.value ? 5 : 0)); return }
+  if (!drag) {
+    hover(gridHit(view.value, at, undefined, isFacility.value ? 5 : 0))
+    const note = noteAt(at)
+    if (note) hint.value = note.text
+    return
+  }
   const { hall, start, hit, pan } = drag
   if (pan && viewport.value) {
     viewport.value.scrollLeft = start.x - (at.x - scroll.value.x)
@@ -268,7 +320,10 @@ function move(e: PointerEvent) {
   if (!hit) return
   const end = gridHit(view.value, at, isMovingProject.value ? undefined : hit.id)
   if (!end) { preview.value = new Set(); drag.last = undefined; return }
-  if (isBrush.value) {
+  if (drag.note) {
+    preview.value = new Set([keyOf(end)])
+    hint.value = '移动注释「' + drag.note.text + '」'
+  } else if (isBrush.value) {
     appendStroke(drag.stroke, drag.last ?? hit, end)
     preview.value = new Set(drag.stroke)
   } else if (isFacility.value) preview.value = new Set(facilityKeys(hit, end))
@@ -280,7 +335,7 @@ function move(e: PointerEvent) {
 function up(e: PointerEvent) {
   if (!drag || drag.pointer !== e.pointerId || props.disabled) return
   move(e)
-  const { hall, hit, last, pan } = drag
+  const { hall, hit, last, pan, note } = drag
   const destination = moving.value?.hall, keys = [...preview.value]
   cancel()
   if (pan) return
@@ -289,6 +344,11 @@ function up(e: PointerEvent) {
     return
   }
   if (!hit || !last || !keys.length) return
+  if (annotating.value) {
+    if (note && keyOf(hit) !== keyOf(last)) writeNote(note, { ...note, ...annotationCenter(last, last) })
+    else void editNote(note ?? { ...annotationCenter(hit, last), text: '' })
+    return
+  }
   if (isFacility.value) { place(keys); return }
   const client = { x: e.clientX, y: e.clientY }
   if (props.mode === 'view') emit('pick', [keyOf(hit)], 'click', client)
@@ -326,15 +386,16 @@ function keydown(e: KeyboardEvent) {
   focus.value = p
   hover(p)
   if (!dx && !dy) {
-    if (isFacility.value) place(facilityKeys(p, p))
+    if (annotating.value) void editNote({ ...annotationCenter(p, p), text: '' })
+    else if (isFacility.value) place(facilityKeys(p, p))
     else emit('pick', [keyOf(p)], 'click')
   }
 }
 </script>
 
 <template>
-  <div class="workshop-map" :class="{ 'is-fullscreen': fullscreen, 'is-dark': dark }">
-    <div class="wm-columns">
+  <div ref="board" class="workshop-map" :style="displayScale > 1 ? { '--wm-scale': displayScale } : undefined" :class="{ 'is-fullscreen': fullscreen, 'is-dark': dark }">
+    <div class="wm-columns" :class="{ 'wm-tv': displayScale > 1 }">
       <section class="wm-card wm-drawing">
         <header class="wm-line">
           <span class="wm-name"><strong>车间平面图</strong><small>{{ count.toLocaleString('zh-CN') }} 格 · {{ totalArea.toLocaleString('zh-CN') }} m²</small></span>
@@ -374,7 +435,7 @@ function keydown(e: KeyboardEvent) {
         <div v-if="message" class="wm-error" role="alert">{{ message }} <button type="button" @click="message = ''">关闭</button></div>
         <WorkshopTools v-if="editablePlan" v-model:active="active" v-model:tool="tool" v-model:owner="owner"
           :plan="plan" :mode="mode" :disabled="disabled" :occupied="occupied" :tools="tools" :moving="moving" :dark="dark"
-          @change="change" @notice="message = $event" />
+          @edit-note="editNote" @remove-note="writeNote($event)" @change="change" @notice="message = $event" />
         <slot v-else />
       </aside>
     </div>
@@ -431,6 +492,17 @@ function keydown(e: KeyboardEvent) {
 .workshop-map :deep(.wm-chip[data-appearance="ring"]) { background: radial-gradient(circle, var(--swatch) 0 2px, var(--ink) 2px 3.5px, var(--swatch) 3.5px); }
 .workshop-map :deep(.wm-chip[data-appearance="bar"]) { background: linear-gradient(var(--ink),var(--ink)) center / 65% 2px no-repeat var(--swatch); }
 .workshop-map :deep(.wm-chip[data-appearance="frame"]) { box-shadow: inset 0 0 0 2px var(--swatch), inset 0 0 0 3px var(--ink); }
+/* Scale DOM controls as a unit. Canvas uses the unscaled viewport for crisp rendering. */
+.wm-tv { gap:calc(10px * var(--wm-scale)); }
+.wm-tv .wm-drawing { padding:calc(16px * var(--wm-scale)); gap:calc(6px * var(--wm-scale)); }
+.wm-tv .wm-side, .wm-tv .wm-drawing > .wm-line { zoom:var(--wm-scale); }
+.wm-tv .wm-side :deep(.ws-title small), .wm-tv .wm-side :deep(.ws-heading small) {
+  font-size:1.12em; color:var(--pdm-text);
+}
+.wm-tv .wm-side :deep(.ws-fields > span) { font-weight:600; }
+.wm-tv .wm-side :deep(.ws-fields small) { font-weight:400; }
+.wm-tv .wm-side :deep(.ws-empty) { padding:38px 12px; font-size:1.15em; }
+.wm-tv .wm-side :deep(.ws-record > small:only-of-type) { line-height:1.45; }
 @container (max-width: 890px) {
   .workshop-map .wm-columns :deep(.wm-card) { padding: 12px; }
   .wm-actions input[type="range"] { width: 48px; }

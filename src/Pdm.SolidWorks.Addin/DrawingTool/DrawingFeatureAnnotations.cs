@@ -48,7 +48,8 @@ internal sealed partial class DrawingDimensioner
         foreach (var item in geometry.Circles.OrderBy(item => item.Diameter))
         {
             var radius = item.Diameter * geometry.Scale / 2;
-            if (geometry.AuxiliaryRims.Any(rim => SameAxis(rim.Axis,item.Axis) &&
+            if (geometry.WireEnds.Contains(item.Entity) ||
+                geometry.AuxiliaryRims.Any(rim => SameAxis(rim.Axis,item.Axis) &&
                     AxisDistance(rim.Axis,item.Axis) <= DrawingAnnotationRules.StationTolerance &&
                     EquivalentValue(item.Diameter,rim.Diameter)) ||
                 axis.HasValue && SameCenter(item, axis.Value) ||
@@ -65,15 +66,15 @@ internal sealed partial class DrawingDimensioner
         var circles = end.Circles.Where(item => SameCenter(item, axis))
             .GroupBy(item => Math.Round(item.Diameter / EntityTolerance))
             .Select(group => group.First()).OrderByDescending(item => item.Diameter).ToArray();
-        var mark = AddCenterMark(end.View, axis, extend: true);
-        foreach (var hole in InteriorCircles(end, axis).Take(24))
-            mark &= AddCenterMark(end.View, hole, extend: false);
+        var mark = AddCenterMark(end.View, axis);
         if (!mark) findings.Add(end.View.GetName2() + " · 部分圆中心线或孔中心标记需人工核对。");
 
         // 优先把圆柱外径与轴向台阶尺寸放在同一视图。没有可靠的成对母线则保留端面直径。
         var profileDiameters = new List<double>();
         // 端面本身是主视图时，最大外径留在本视图。其余台阶直径仍与对应轴向尺寸同图。
         var axialViewsForSize = views.Where(v=>v!=end && v.View.GetSection()==null && AxialProjection(v.View,axis.Axis,out _,out _)).ToArray();
+        if(sleeveMain!=null && AxialProjection(sleeveMain.View,axis.Axis,out _,out _))
+            axialViewsForSize=new[]{sleeveMain}.Concat(axialViewsForSize).ToArray();
         foreach (var profile in axialViewsForSize)
         {
             var placed = PlaceCylinderDiameters(profile,axis,views,profileDiameters);
@@ -84,7 +85,7 @@ internal sealed partial class DrawingDimensioner
         foreach (var circle in circles.Where(CylinderRim).Take(4))
         {
             var type = swDimensionType_e.swDiameterDimension;
-            if (CounterboreCircle(end, circle) || end.HasDimension(circle.Diameter, type) ||
+            if (TransferredCylinder(circle) || CounterboreCircle(end, circle) || end.HasDimension(circle.Diameter, type) ||
                 ExteriorCylinderRim(circle) && profileDiameters.Any(d=>EquivalentValue(d,circle.Diameter))) continue;
             var x = row%2==0 ? end.Bounds.Right+Offset : end.Bounds.Left-Offset;
             var y = row<2 ? end.Bounds.Top+Offset : end.Bounds.Bottom-Offset;
@@ -96,12 +97,11 @@ internal sealed partial class DrawingDimensioner
         }
 
         var axialDimension = false;
-        var stationsHandled = false;
+        // D236 待所有纵向视图和局部功能尺寸就绪后，在 ReviewShaftCuts 统一补轴肩。
         foreach (var view in axialViewsForSize)
         {
             if (!AxialProjection(view.View,axis.Axis,out var horizontal,out var center)) continue;
             if (!axialDimension) axialDimension = AddOverall(view, horizontal) || AddAxialTotal(view, axis, horizontal);
-            if (!stationsHandled) stationsHandled = AddAxialStations(view, axis, horizontal, findings);
             EnsureProfileAxis(view,axis.Axis,horizontal,center,findings);
         }
         if (!axialDimension) findings.Add("未能从已识别的轴线方向核实零件总长，请人工核对。");
@@ -117,10 +117,12 @@ internal sealed partial class DrawingDimensioner
             var outsideRim=first.Rims.Where(r=>DrawingAnnotationRules.MainProfileSpan(body.Height,first.Scale,r.Diameter) ||
                     DrawingAnnotationRules.MainProfileSpan(body.Width,first.Scale,r.Diameter))
                 .Where(ExteriorCylinderRim).OrderByDescending(r=>r.Diameter).FirstOrDefault();
-            if(outsideRim.Entity!=null && !first.OriginalDimensions.Any(d=>EquivalentValue(audit.Value(d),outsideRim.Diameter) &&
-                (audit.Kind(d)==swDimensionType_e.swDiameterDimension || DrawingAnnotationRules.DiameterPrefix(audit.Prefix(d)))) &&
+            if(outsideRim.Entity!=null && !first.OriginalDimensions.Any(d=>
+                (audit.Kind(d)==swDimensionType_e.swDiameterDimension || DrawingAnnotationRules.DiameterPrefix(audit.Prefix(d))) &&
+                !audit.Overridden(d) && !audit.Callout(d) && EquivalentValue(audit.ProjectionSpan(d),outsideRim.Diameter)) &&
                 profiles.Skip(1).Any(g=>g.OriginalDimensions.Any(d=>audit.Kind(d)==swDimensionType_e.swDiameterDimension &&
-                    EquivalentValue(audit.Value(d),outsideRim.Diameter) && RefersToHole(d,new[]{outsideRim}))))
+                    !audit.Overridden(d) && !audit.Callout(d) && d.ShowDimensionValue && !IsThreadOrPitch(d) &&
+                    RefersToHole(d,new[]{outsideRim}))))
                 findings.Add(sheet+" · "+DrawingAnnotationRules.MainProfileFinding);
         }
         var sections=profiles.SelectMany(g=>audit.SectionParents()[g.View]).Distinct().ToArray();
@@ -146,6 +148,44 @@ internal sealed partial class DrawingDimensioner
                 findings.Add(sheet+" · "+cut.GetName2()+" · HS10 同一外径已在外形图表达，请核对纵剖中的重复外径与配合要求。");
     }
 
+    // 圆边在纵向视图显示为直线，必须由 SW 读回真实直径和该实体引用。
+    private readonly List<(IView View,Anchor Rim,IDisplayDimension D)> createdRimSizes=new();
+    private bool CreateRimDiameter(ViewGeometry g,Anchor rim,double x,double y)
+    {
+        if(AlreadySizedRim(g.View,new[]{rim})) return true;
+        bool Place(bool smart)=>TryCreate(g,rim.Entity,null,rim.Diameter,swDimensionType_e.swDiameterDimension,
+            ()=> (smart?document.AddDimension2(x,y,0):document.AddDiameterDimension2(x,y,0)) as IDisplayDimension,
+            accepted:d=>createdRimSizes.Add((g.View,rim,d)),
+            prepare:d=>{if(d.Type2==(int)swDimensionType_e.swDiameterDimension) d.DisplayAsLinear=true;},
+            verify:d=>!d.GetOverride() && d.ShowDimensionValue &&
+                (d.Type2==(int)swDimensionType_e.swLinearDimension || d.DisplayAsLinear) &&
+                RefersToHole(d,new[]{rim}),allowRim:true);
+        var ok=Place(false) || Place(true);
+        if(!ok) PluginDiagnosticLog.Record("轴段投影直径",g.View.GetName2()+" · 未核实实体关联 "+Millimetres(rim.Diameter));
+        return ok;
+    }
+
+    private bool AlreadySizedRim(IView view,Anchor[] edges)
+    {
+        foreach(var known in createdRimSizes)
+        {
+            if(!EquivalentValue(known.Rim.Diameter,edges[0].Diameter) ||
+                view.ReferencedConfiguration!=known.View.ReferencedConfiguration ||
+                !Equals(view.ReferencedDocument,known.View.ReferencedDocument) ||
+                known.D.GetAnnotation() is not IAnnotation a || a.IsDangling() ||
+                a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
+            foreach(var e in edges)
+            {
+                if(DrawingAnnotationRules.SameOpening(e.Axis,known.Rim.Axis)) return true;
+                if(!SameAxis(e.Axis,known.Rim.Axis)) continue;
+                if(AdjacentFaces(e.Entity).Intersect(AdjacentFaces(known.Rim.Entity)).Any(f=>
+                    !f.FaceInSurfaceSense() && f.GetSurface() is ISurface surf && surf.IsCylinder() &&
+                    surf.CylinderParams is double[] c && SameAxis(c,e.Axis) && EquivalentValue(c[6]*2,e.Diameter))) return true;
+            }
+        }
+        return false;
+    }
+
     private bool PlaceCylinderDiameters(ViewGeometry profile,Anchor axis,ViewGeometry[] views,List<double> placed)
     {
         if (!AxialProjection(profile.View,axis.Axis,out var horizontal,out var center)) return false;
@@ -163,6 +203,7 @@ internal sealed partial class DrawingDimensioner
                 views[0].Circles.Any(c=>SameCenter(c,axis) && ReferenceEquals(c.Entity,axis.Entity)) &&
                 EquivalentValue(pair.First().Diameter,axis.Diameter)) continue;
             var rim=pair.OrderByDescending(r=>Math.Abs(Coordinate(r,horizontal)-(horizontal?box.X:box.Y))).First();
+            if(TransferredCylinder(rim)) continue;
             var radius=rim.Diameter*profile.Scale/2;
             var first=center-radius;
             var last=center+radius;
@@ -182,14 +223,15 @@ internal sealed partial class DrawingDimensioner
             }
             var primary=profile==views[0] && DrawingAnnotationRules.MainProfileSpan(
                 horizontal?body.Height:body.Width,profile.Scale,rim.Diameter);
-            var towardLow=primary ? horizontal : Coordinate(rim,horizontal)<(horizontal ? box.X : box.Y);
+            var towardsStart=primary ? horizontal : Coordinate(rim,horizontal)<(horizontal ? box.X : box.Y);
+            var towardLow=PinAxis(rim.Axis)
+                ? DrawingAnnotationRules.PinLowSide(pair.Select(r=>Coordinate(r,horizontal)),horizontal?box.X:box.Y,towardsStart)
+                : towardsStart;
             var gap=Offset*(towardLow ? low : high);
             var x=horizontal ? towardLow ? box.Left-gap : box.Right+gap : center;
             var y=horizontal ? center : towardLow ? box.Bottom-gap : box.Top+gap;
             if (!CanPlace(x,y)) continue;
-            bool Place(Anchor edge)=>TryCreate(profile,edge.Entity,null,edge.Diameter,swDimensionType_e.swDiameterDimension,
-                ()=>document.AddDiameterDimension2(x,y,0) as IDisplayDimension,
-                verify:d=>RefersToHole(d,new[]{edge}));
+            bool Place(Anchor edge)=>CreateRimDiameter(profile,edge,x,y);
             if (!Place(rim) && !(primary && pair.Where(r=>!ReferenceEquals(r.Entity,rim.Entity) &&
                 EquivalentValue(r.Diameter,rim.Diameter)).Any(Place))) continue;
             placed.Add(rim.Diameter);
@@ -216,64 +258,26 @@ internal sealed partial class DrawingDimensioner
             || AddLinear(geometry, rims[0].Entity, rims[rims.Length - 1].Entity, measured, horizontal, Offset, fromDatum: true);
     }
 
-    private bool AddAxialStations(ViewGeometry geometry, Anchor axis, bool horizontal, List<string> findings)
+    private bool AddCenterMark(IView view, Anchor center)
     {
-        // HS10 用外圆柱的真实边做外肩基准。内肩长度由穿轴剖视独立核对，不按直径比例混选。
-        var rims = geometry.Rims.Where(rim => SameAxis(axis.Axis, rim.Axis) && ExteriorCylinderRim(rim))
-            .Where(rim => (rim.Entity as IEdge)?.GetTwoAdjacentFaces2() is object[] faces &&
-                faces.OfType<IFace2>().All(face => (face.GetSurface() as ISurface)?.IsCone() != true))
-            .GroupBy(rim => Math.Round(Coordinate(rim, horizontal) / EntityTolerance))
-            .Select(group => group.OrderByDescending(rim => rim.Diameter).First())
-            .OrderBy(rim => Coordinate(rim, horizontal)).ToArray();
-        if (rims.Length <= 2) return false;
-        var first = rims[0];
-        var last = rims[rims.Length - 1];
-        var body = geometry.Bounds.Inset(viewBorder);
-        var low = horizontal ? body.Left : body.Bottom;
-        var high = horizontal ? body.Right : body.Top;
-        var station=CommonStation(geometry.View,horizontal);
-        if (station.HasValue)
-        {
-            var matched=rims.FirstOrDefault(r=>Close(Coordinate(r,horizontal),station.Value));
-            if (matched.Entity==null) return false;
-            return AddFrom(matched,rims.Skip(1).Take(rims.Length-2).Where(r=>r.Entity!=matched.Entity));
-        }
-        if (Close(Coordinate(first, horizontal), low)) return AddFrom(first, rims.Skip(1).Take(rims.Length - 2));
-        if (Close(Coordinate(last, horizontal), high)) return AddFrom(last, rims.Reverse().Skip(1).Take(rims.Length - 2));
-        return false;
-
-        bool AddFrom(Anchor datum, IEnumerable<Anchor> stations)
-        {
-            var row = 2;
-            var checkedStations = true;
-            foreach (var station in stations.Take(3))
-            {
-                var expected = Math.Abs(Coordinate(station, horizontal) - Coordinate(datum, horizontal)) / geometry.Scale;
-                checkedStations &= AddLinear(geometry, datum.Entity, station.Entity, expected, horizontal,
-                    Offset * row++, fromDatum: true);
-            }
-            if (checkedStations) RememberStation(geometry.View,horizontal,Coordinate(datum,horizontal));
-            if (!checkedStations || rims.Length > 5)
-                findings.Add(geometry.View.GetName2() + " · 部分轴向台阶尺寸需从同一端面基准复核。");
-            return true;
-        }
-    }
-
-    private bool AddCenterMark(IView view, Anchor center, bool extend)
-    {
-        foreach (var existing in CenterMarks(view))
-            if (existing.GetPosition(0) is double[] point && point.Length >= 2 &&
+        if(DrawingSheetLayout.Isometric(view)) return false;
+        foreach (var existing in CenterMarks(view).Where(UsableMark))
+            for(var member=0;member<existing.GroupCount;member++)
+            if (existing.GetPosition(member) is double[] point && point.Length >= 2 &&
                 Close(point[0], center.X) && Close(point[1], center.Y)) return true;
 
+        return InsertSingleMark(view,center);
+    }
+
+    private bool InsertSingleMark(IView view,Anchor center)
+    {
         document.ClearSelection2(true);
         try
         {
             if (!view.SelectEntity(center.Entity, false)) return false;
             var mark = ((IDrawingDoc)document).InsertCenterMark3((int)swCenterMarkStyle_e.swCenterMark_Single, false, false);
             if (mark == null) return false;
-            mark.UseDocDisplaySettings = false;
-            mark.ShowLines = extend;
-            mark.CenterLineFont = true;
+            mark.UseDocDisplaySettings = true;
             return true;
         }
         catch (COMException error) { RecordNativeAnnotation("中心标记", view, error); return false; }
@@ -336,23 +340,40 @@ internal sealed partial class DrawingDimensioner
                 (horizontal ? Math.Abs(near.Start[1] - far.Start[1]) : Math.Abs(near.Start[0] - far.Start[0])) > EntityTolerance));
     }
 
-    private void AddMirroredCenterlines(ViewGeometry geometry, List<string> findings)
+    // D263 只在没有独立定位基准且内外两侧真实镜像时采用对称表达。
+    private bool EnsureMirrorDatum(ViewGeometry g,bool horizontal,double low,double high,List<string> findings)
     {
-        var body = geometry.Bounds.Inset(viewBorder);
-        foreach (var horizontal in new[] { true, false })
-        {
-            var distinctPair = MirrorProfile(geometry,body,horizontal);
-            var center = horizontal ? body.Y : body.X;
-            if (distinctPair && !HasFullAxis(geometry.View,horizontal,center) && !InsertFullViewCenterline(geometry,horizontal,center))
-                findings.Add(geometry.View.GetName2() + " · 对称中心线需贯穿整个轮廓，请人工核对。");
-        }
+        var body=g.Bounds.Inset(g.Border);
+        var center=horizontal?body.X:body.Y;
+        if(!body.Valid || !DrawingAnnotationRules.CenteredFeatureSpan(horizontal?body.Left:body.Bottom,
+            horizontal?body.Right:body.Top,low,high,g.Scale*DrawingAnnotationRules.StationTolerance) ||
+            DesignOrigin(g)!=null || !MirrorProfile(g,body,!horizontal)) return false;
+        if(HasFullAxis(g.View,!horizontal,center)) return true;
+        if(audit==null && InsertFullViewCenterline(g,!horizontal,center) && HasFullAxis(g.View,!horizontal,center))
+            return true;
+        var issue=g.View.GetName2()+" · D263 请核对对称中心线或独立定位尺寸，保留加工基准。";
+        if(!findings.Contains(issue)) findings.Add(issue);
+        return false;
     }
 
     private void AddProjectedEdge(ViewGeometry geometry, IEdge edge, MathTransform component, MathTransform view)
     {
-        var segment = edge.GetCurveParams3();
-        var start = segment?.StartPoint as double[];
-        var end = segment?.EndPoint as double[];
+        // 已由 ReadGeometry 调用 GetCurve 并确认直边。一次读取两个真实端点，避免为每条直边再跨进程两次。
+        double[] start,end;
+        double[] p=null;
+        try { p=edge.GetCurveParams2() as double[]; }
+        catch(System.Runtime.InteropServices.COMException) { /* 旧接口不适用时从原生参数对象读取。 */ }
+        if(p!=null && DrawingAnnotationRules.LineCoordinates(p))
+        {
+            start=new[]{p[0],p[1],p[2]};
+            end=new[]{p[3],p[4],p[5]};
+        }
+        else
+        {
+            var segment=edge.GetCurveParams3();
+            start=segment?.StartPoint as double[];
+            end=segment?.EndPoint as double[];
+        }
         var first = Project(start, component, view);
         var last = Project(end, component, view);
         if (first != null && last != null)

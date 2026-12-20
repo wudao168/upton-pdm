@@ -652,5 +652,4 @@ public static partial class AuthorizationPolicy
     }
     private static IEnumerable<string> Names(string text) => text.Split(['、', ',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     private static bool Same(string? left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-    private static bool PermissionMatches(string grant, string requested) => grant == requested || RolePermissionCatalog.Permissions.Any(p => p.Code == grant && p.LegacyPermission == requested);
 }

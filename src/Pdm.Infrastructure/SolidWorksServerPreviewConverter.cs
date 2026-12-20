@@ -160,10 +160,11 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
             var cacheRoot = ResolvePreviewCacheRoot(vaultRoot);
             var cacheFingerprint = package.Id.ToString("N") + "_" + ComputeConversionFingerprint(conversionJobs);
             var pendingJobs = new List<PreviewJob>();
+            var cachedReports = new Dictionary<Guid, (DrawingDeliveryEvidence? Evidence, string? Hash, DrawingPdfDeliveryCheck.Report Report)>();
             foreach (var job in jobs)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (await TryRestoreFromCacheAsync(cacheRoot, cacheFingerprint, job, cancellationToken)) continue;
+                if (await TryRestoreFromCacheAsync(cacheRoot, cacheFingerprint, job, cancellationToken, cachedReports)) continue;
                 pendingJobs.Add(job);
             }
 
@@ -179,35 +180,70 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
                     ? await RunRemoteAgentAsync(conversionSettings, runJobs, workRoot, outputRoot, cancellationToken, package.State == ReleasePackageState.Publishing ? package.Id : null,
                         new PreviewAgentContext(null, project.Code, "PLM发布转图", runJobs.FirstOrDefault(job => job.DocumentId == package.RootDocumentId)?.FileName, package.Number, package.Id), waitForServer: false, project: project)
                     : await RunLocalWorkerAsync(conversionSettings, runJobs, sourceRoot, workRoot, outputRoot, cancellationToken);
-                foreach (var job in pendingJobs.Where(job => !errors.ContainsKey(job.DocumentId))) await StoreToCacheAsync(cacheRoot, cacheFingerprint, job, cancellationToken);
                 PrunePreviewCache(cacheRoot);
             }
 
             var itemErrors = errors.ToDictionary(item => item.Key, item => item.Value);
             var artifacts = new Dictionary<Guid, DocumentPreviewArtifact>();
+            var newlyConverted = pendingJobs.Select(job => job.DocumentId).ToHashSet();
+            var byDocument = jobs.ToDictionary(job => job.DocumentId);
             foreach (var source in sources)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (errors.ContainsKey(source.DocumentId)) continue;
-                var job = jobs.Single(item => item.DocumentId == source.DocumentId);
+                var job = byDocument[source.DocumentId];
                 if (!File.Exists(job.OutputPath) || new FileInfo(job.OutputPath).Length == 0)
                 {
-                    throw new PdmRuleException(remote
+                    itemErrors[source.DocumentId] = remote
                         ? $"转图服务器未生成图档{source.DrawingNumber}的预览文件。"
-                        : $"服务器未生成图档{source.DrawingNumber}的预览文件。");
+                        : $"服务器未生成图档{source.DrawingNumber}的预览文件。";
+                    continue;
                 }
+                DrawingDeliveryEvidence? evidence = null;
+                DrawingPdfDeliveryCheck.Report? report = null;
+                string? rawHash = null;
+                if (source.Kind == DocumentKind.Drawing)
+                {
+                    try
+                    {
+                        if (cachedReports.TryGetValue(job.DocumentId, out var cachedReport))
+                            (evidence, rawHash, report) = cachedReport;
+                        else
+                            (evidence, rawHash, report) = await ReadRawDeliveryAsync(job, source.DrawingNumber, cancellationToken);
+                    }
+                    catch (Exception error) when (error is PdmRuleException or PdmConflictException)
+                    {
+                        itemErrors[source.DocumentId] = error.Message;
+                        continue;
+                    }
+                }
+                if (newlyConverted.Contains(source.DocumentId))
+                    await StoreToCacheAsync(cacheRoot, cacheFingerprint, job, cancellationToken);
                 var outputName = Path.GetFileName(job.OutputPath);
                 if (!reviewOnly && source.Kind == DocumentKind.Drawing && pdfReleaseStamp is not null)
                 {
-                    try { await pdfReleaseStamp.ApplyAsync(package, project, source, job.OutputPath, cancellationToken); }
+                    try
+                    {
+                        await pdfReleaseStamp.ApplyAsync(package, project, source, job.OutputPath, cancellationToken);
+                        rawHash = null;
+                        report = DrawingPdfDeliveryCheck.Read(job.OutputPath, source.DrawingNumber, evidence, report);
+                    }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                     catch (Exception error) when (error is PdmRuleException or PdmConflictException)
                     {
                         // Keep the successfully converted PDF available. Only its supplemental stamp needs retrying.
                         itemErrors[source.DocumentId] = (package.PdfTitleBlockSnapshot is { Enabled: true } ? "PDF填写或发布标识待处理：" : "PDF已生成，发布标识待补：") + error.Message;
                         if (package.PdfTitleBlockSnapshot is { Enabled: true }) continue;
+                        rawHash = null;
+                        try { report = DrawingPdfDeliveryCheck.Read(job.OutputPath, source.DrawingNumber, evidence, report); }
+                        catch (PdmRuleException readbackError)
+                        {
+                            itemErrors[source.DocumentId] = readbackError.Message;
+                            continue;
+                        }
                     }
                 }
-                var sha256 = await ComputeSha256Async(job.OutputPath, cancellationToken);
+                var sha256 = rawHash ?? await ComputeSha256Async(job.OutputPath, cancellationToken);
                 var vaultPreviewPath = Path.Combine(previewRoot, sha256, outputName);
                 var stagingPreviewPath = Path.Combine(stagingPreviewRoot, sha256, outputName);
                 Directory.CreateDirectory(Path.GetDirectoryName(vaultPreviewPath)!);
@@ -231,6 +267,11 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
                     new FileInfo(vaultPreviewPath).Length,
                     sha256,
                     source.SourceSha256);
+                if (report is not null)
+                {
+                    try { await WriteDeliveryReviewAsync(vaultPreviewPath, source, sha256, report, evidence, cancellationToken); }
+                    catch (PdmRuleException error) { itemErrors[source.DocumentId] = error.Message; }
+                }
             }
             if (itemErrors.Count > 0)
                 throw new PartialPreviewConversionException(artifacts, itemErrors,
@@ -294,7 +335,9 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
         await RunWorkerAsync(workerPath, conversion.TimeoutMinutes, manifestPath, resultPath, cancellationToken);
         var result = JsonSerializer.Deserialize<PreviewWorkerResult>(await File.ReadAllTextAsync(resultPath, cancellationToken), JsonOptions)
             ?? throw new PdmRuleException("服务器转换程序没有返回有效结果。");
-        return ValidateWorkerResult(result, jobs);
+        var errors = ValidateWorkerResult(result, jobs);
+        await PersistWorkerDeliveryEvidenceAsync(result, jobs, errors, cancellationToken);
+        return errors;
     }
 
     /// <summary>远程转换：把源文件打包发给转图电脑上的转图代理，取回转换结果。</summary>
@@ -455,7 +498,7 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
                 {
                     await using (var file = File.Create(path))
                         await response.Content.CopyToAsync(file, timeout.Token);
-                    return await MaterializeAgentResponseAsync(path, jobs, context.DispatchId, true, trace);
+                    return await MaterializeAgentResponseAsync(path, jobs, context.DispatchId, true, trace, ct);
                 }
             }
             catch (Exception recovery) when (!ct.IsCancellationRequested &&
@@ -545,7 +588,7 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
                 await using (var content = await response.Content.ReadAsStreamAsync(timeout.Token))
                 await using (var file = File.Create(responsePath))
                     await content.CopyToAsync(file, timeout.Token);
-                return await MaterializeAgentResponseAsync(responsePath, jobs, context?.DispatchId, context?.AgentId != null, trace);
+                return await MaterializeAgentResponseAsync(responsePath, jobs, context?.DispatchId, context?.AgentId != null, trace, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -597,7 +640,7 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
     }
 
     /// <summary>解析转图代理返回的压缩包：校验 result.json 并把每个图档的 STEP/PDF 落到输出路径。</summary>
-    private static async Task<IReadOnlyDictionary<Guid, string>> MaterializeAgentResponseAsync(string responsePath, IReadOnlyList<PreviewJob> jobs, string? dispatchId, bool requireDispatch = false, PreviewDispatchHistory? trace = null)
+    private static async Task<IReadOnlyDictionary<Guid, string>> MaterializeAgentResponseAsync(string responsePath, IReadOnlyList<PreviewJob> jobs, string? dispatchId, bool requireDispatch, PreviewDispatchHistory? trace, CancellationToken cancellationToken)
     {
         trace?.Step("已回传，校验转换结果");
         using (var archive = ZipFile.OpenRead(responsePath))
@@ -606,7 +649,7 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
             PreviewWorkerResult result;
             await using (var stream = resultEntry.Open())
             {
-                result = await JsonSerializer.DeserializeAsync<PreviewWorkerResult>(stream, JsonOptions)
+                result = await JsonSerializer.DeserializeAsync<PreviewWorkerResult>(stream, JsonOptions, cancellationToken)
                     ?? throw new PdmRuleException("转图服务器结果文件无效。");
             }
             trace?.Durations(result.DurationMs);
@@ -615,12 +658,14 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
             var errors = ValidateWorkerResult(result, jobs);
             foreach (var job in jobs)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!job.Convert || errors.ContainsKey(job.DocumentId)) continue;
                 var outputName = Path.GetFileName(job.OutputPath);
                 var outputEntry = archive.GetEntry($"outputs/{outputName}")
                     ?? throw new PdmRuleException($"转图服务器未返回预览文件{outputName}。");
                 outputEntry.ExtractToFile(job.OutputPath, true);
             }
+            await PersistWorkerDeliveryEvidenceAsync(result, jobs, errors, cancellationToken);
             return errors;
         }
     }
@@ -668,31 +713,68 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
     private static string CacheFilePath(string cacheRoot, string fingerprint, PreviewJob job) =>
         Path.Combine(cacheRoot, $"{fingerprint}_{job.DocumentId:N}{Path.GetExtension(job.OutputPath)}");
 
-    private static async Task<bool> TryRestoreFromCacheAsync(string cacheRoot, string fingerprint, PreviewJob job, CancellationToken cancellationToken)
+    private static async Task<bool> TryRestoreFromCacheAsync(string cacheRoot, string fingerprint, PreviewJob job,
+        CancellationToken cancellationToken, IDictionary<Guid, (DrawingDeliveryEvidence? Evidence, string? Hash,
+            DrawingPdfDeliveryCheck.Report Report)>? reports = null)
     {
         var cached = CacheFilePath(cacheRoot, fingerprint, job);
-        if (!File.Exists(cached) || new FileInfo(cached).Length == 0) return false;
-        Directory.CreateDirectory(Path.GetDirectoryName(job.OutputPath)!);
-        await using var source = File.OpenRead(cached);
-        await using var target = File.Create(job.OutputPath);
-        await source.CopyToAsync(target, cancellationToken);
-        return true;
+        try
+        {
+            if (!File.Exists(cached) || new FileInfo(cached).Length == 0) return false;
+            Directory.CreateDirectory(Path.GetDirectoryName(job.OutputPath)!);
+            await using (var source = File.OpenRead(cached))
+            await using (var target = File.Create(job.OutputPath))
+                await source.CopyToAsync(target, cancellationToken);
+            if (job.Kind == DocumentKind.Drawing)
+            {
+                if (File.Exists(DeliveryEvidencePath(cached)))
+                    File.Copy(DeliveryEvidencePath(cached), DeliveryEvidencePath(job.OutputPath), overwrite: true);
+                var proof = await ReadRawDeliveryAsync(job, job.FileName, cancellationToken);
+                if (reports is not null) reports[job.DocumentId] = proof;
+            }
+            return true;
+        }
+        catch (Exception error) when (error is PdmRuleException or IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning("转图缓存复核 {0} · {1}", job.DocumentId, error);
+            if (File.Exists(job.OutputPath)) File.Delete(job.OutputPath);
+            if (File.Exists(DeliveryEvidencePath(job.OutputPath))) File.Delete(DeliveryEvidencePath(job.OutputPath));
+            return false;
+        }
     }
 
-    /// <summary>缓存写失败不影响本次转图（最多下次再转一遍）。</summary>
+    /// <summary>缓存写失败不影响本次转图，下一次可重新生成。</summary>
     private static async Task StoreToCacheAsync(string cacheRoot, string fingerprint, PreviewJob job, CancellationToken cancellationToken)
     {
+        var cached = CacheFilePath(cacheRoot, fingerprint, job);
+        var temp = cached + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var evidenceTemp = temp + ".json";
         try
         {
             if (!File.Exists(job.OutputPath) || new FileInfo(job.OutputPath).Length == 0) return;
             Directory.CreateDirectory(cacheRoot);
-            var cached = CacheFilePath(cacheRoot, fingerprint, job);
-            await using var source = File.OpenRead(job.OutputPath);
-            await using var target = File.Create(cached);
-            await source.CopyToAsync(target, cancellationToken);
+            await using (var source = File.OpenRead(job.OutputPath))
+            await using (var target = File.Create(temp))
+                await source.CopyToAsync(target, cancellationToken);
+            if (job.Kind == DocumentKind.Drawing && File.Exists(DeliveryEvidencePath(job.OutputPath)))
+                File.Copy(DeliveryEvidencePath(job.OutputPath), evidenceTemp);
+            File.Move(temp, cached, overwrite: true);
+            if (job.Kind == DocumentKind.Drawing)
+            {
+                if (File.Exists(evidenceTemp)) File.Move(evidenceTemp, DeliveryEvidencePath(cached), overwrite: true);
+                else if (File.Exists(DeliveryEvidencePath(cached))) File.Delete(DeliveryEvidencePath(cached));
+            }
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
+            System.Diagnostics.Trace.TraceWarning("转图缓存写入 {0} · {1}", job.DocumentId, exception);
+        }
+        finally
+        {
+            foreach (var file in new[] { temp, evidenceTemp })
+                try { if (File.Exists(file)) File.Delete(file); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                { System.Diagnostics.Trace.TraceWarning("转图缓存临时文件清理 · {0}", error.Message); }
         }
     }
 
@@ -702,11 +784,19 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
     {
         try
         {
-            var files = new DirectoryInfo(cacheRoot).GetFiles();
+            var files = new DirectoryInfo(cacheRoot).GetFiles().Where(file =>
+                file.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase) ||
+                file.Extension.Equals(".step", StringComparison.OrdinalIgnoreCase)).ToArray();
             if (files.Length <= PreviewCacheMaxFiles) return;
             foreach (var file in files.OrderBy(item => item.LastWriteTimeUtc).Take(files.Length - PreviewCacheMaxFiles))
             {
-                try { file.Delete(); } catch (IOException) { }
+                try
+                {
+                    file.Delete();
+                    var evidence = DeliveryEvidencePath(file.FullName);
+                    if (File.Exists(evidence)) File.Delete(evidence);
+                }
+                catch (IOException) { }
             }
         }
         catch (Exception)
@@ -804,7 +894,8 @@ public sealed partial class SolidWorksServerPreviewConverter : IServerPreviewCon
     private sealed record PreviewWorkerManifest(IReadOnlyList<PreviewWorkerJob> Jobs);
     private sealed record PreviewWorkerJob(Guid DocumentId, string SourcePath, string OutputPath, string Kind, bool Convert = true, string? ReleaseRevision = null, string? QrContent = null, bool AssemblyPreview = false, string? Configuration = null);
     private sealed record PreviewWorkerResult(bool Success, string? Error, IReadOnlyList<PreviewWorkerItem>? Items = null, int AssemblyPreviewVersion = 0, string? DispatchId = null, IReadOnlyDictionary<Guid,long>? DurationMs = null);
-    private sealed record PreviewWorkerItem(Guid DocumentId, bool Success, string? Error, string? FailureKind = null);
+    private sealed record PreviewWorkerItem(Guid DocumentId, bool Success, string? Error, string? FailureKind = null,
+        DrawingDeliveryEvidence? Delivery = null);
 
     private sealed record PreviewJob(Guid DocumentId, DocumentKind Kind, string FileName, string SourcePath, string OutputPath, string SourceSha256, bool Convert = true, string? ReleaseRevision = null, string? QrContent = null, bool AssemblyPreview = false, string? Configuration = null);
     private sealed record PreviewAgentContext(string? Initiator, string ProjectCode, string Source, string? RootFileName, string RequestId, Guid? PackageId = null, string? DispatchId = null, string? AgentId = null);

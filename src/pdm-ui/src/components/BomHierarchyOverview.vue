@@ -561,8 +561,8 @@ watch(() => props.active, (active, previous) => {
               <span class="bom-overview__project" :style="{ paddingLeft: `${row.depth * 18}px` }"><button v-if="!categoryRowsCollapsed && row.isMaster && row.project.parentProjectId" type="button" class="bom-overview__toggle" :aria-expanded="isProjectExpanded(row.project)" :aria-label="`${isProjectExpanded(row.project) ? '折叠' : '展开'}${row.project.code}的三类BOM`" @click="toggleProject(row.project)">{{ isProjectExpanded(row.project) ? '▾' : '▸' }}</button><i v-if="!row.isMaster">↳</i><strong v-if="row.isMaster">{{ row.project.code }}</strong><span v-if="row.isMaster">{{ row.project.name }} · 项目主BOM</span><button v-else type="button" class="bom-overview__link" :aria-label="`进入${row.project.code}的${row.label}`" :title="`进入${row.project.code}的${row.label}`" @click="emit('openBom', row.project.id, row.kind as VisibleBomKind)">{{ row.label }}</button></span>
             </td>
             <td>{{ headerCategoryLabel(row.project, row.headerKind) }}</td>
-            <td><span v-stocked-material="row.header?.materialCode" :class="row.header?.materialCode ? '' : isHeaderEligible(row) ? 'is-warning' : 'is-muted'" :title="isHeaderEligible(row) ? headerCodeTitle(row.header) : '主项目已有子项目，本级三类BOM不申请料号'">{{ headerCodeText(row.header, isHeaderEligible(row)) }}</span></td>
-            <td><span v-stocked-material="row.parentHeader?.materialCode" :class="row.parentHeader?.materialCode ? '' : row.parentHeader?.materialId ? 'is-warning' : 'is-muted'">{{ row.parentHeader ? headerCodeText(row.parentHeader) : '—' }}</span></td>
+            <td><span v-stocked-material.highlight="row.header?.materialCode" :class="row.header?.materialCode ? '' : isHeaderEligible(row) ? 'is-warning' : 'is-muted'" :title="isHeaderEligible(row) ? headerCodeTitle(row.header) : '主项目已有子项目，本级三类BOM不申请料号'">{{ headerCodeText(row.header, isHeaderEligible(row)) }}</span></td>
+            <td><span v-stocked-material.highlight="row.parentHeader?.materialCode" :class="row.parentHeader?.materialCode ? '' : row.parentHeader?.materialId ? 'is-warning' : 'is-muted'">{{ row.parentHeader ? headerCodeText(row.parentHeader) : '—' }}</span></td>
             <td>{{ row.itemCount }}</td>
             <td>{{ row.version }}</td>
             <td><span :class="row.releaseStatus === '正式发布' ? 'is-success' : row.releaseStatus === '未发布' ? 'is-warning' : 'is-muted'">{{ row.releaseStatus }}</span></td>
@@ -603,6 +603,7 @@ watch(() => props.active, (active, previous) => {
 .bom-overview__table-wrap tr[data-bom-type] .bom-overview__project span,
 .bom-overview__table-wrap tr[data-bom-type] .bom-overview__link { color: var(--bom-name-color); }
 .bom-overview__table-wrap tr.is-master-row > td:first-child { box-shadow: inset 5px 0 0 var(--shell-brand); }
+.bom-overview__table-wrap tr.is-master-row > td:last-child { box-shadow: inset -5px 0 0 var(--shell-brand); }
 .bom-overview { flex: 1 1 0; min-height: 0 !important; overflow: hidden; }
 .bom-overview__table-wrap table { table-layout: auto !important; }
 .bom-overview__table-wrap tr,.bom-overview__table-wrap th,.bom-overview__table-wrap td { box-sizing: border-box; height: 30px !important; min-height: 30px !important; max-height: 30px !important; white-space: nowrap; }

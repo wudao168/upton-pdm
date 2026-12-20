@@ -90,6 +90,10 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
         var context = await AuthorizationPolicy.CreateContextAsync(repository, projectId, actor, ct);
         if (context is null) return false;
         var settings = await repository.GetAuthorizationSettingsAsync(ct);
+        return CanRespond(settings, context);
+    }
+    private static bool CanRespond(AuthorizationSettings settings, AuthorizationPolicy.Context context)
+    {
         bool Allows(AuthorizationPolicy.Context resource, string code) => AuthorizationPolicy.Decide(settings, resource, code).Allowed;
         return Allows(context, ProjectCenterPermissions.Tab("opl")) && Allows(context, "project.opl.view")
             && Allows(context, ProjectCenterPermissions.Write) && Allows(context, "project.opl.edit")
@@ -137,11 +141,23 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
             rows[index] = new(issue, editableProjects.Contains(issue.RelatedProjectId ?? root.Id), canComplete);
         }
         var people = new List<OplPerson>();
-        if (includePeople) foreach (var user in await projects.ListUsersAsync(ct))
-            if (user.IsActive && await projects.HasProjectContentReadAccessAsync(root.Id, user.Username, user.Role, ct))
+        if (includePeople)
+        {
+            // Project data is shared only for this request. Evaluate company and permissions per candidate.
+            var resource = await AuthorizationPolicy.CreateContextAsync(projects, projectId, actor, ct)
+                ?? throw new UnauthorizedAccessException("无权查看该项目的开口问题。");
+            var settings = await projects.GetAuthorizationSettingsAsync(ct);
+            var rootContext = resource with { Project = root, Ancestors = new HashSet<Guid>() };
+            foreach (var user in await projects.ListUsersAsync(ct))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!user.IsActive || !await AuthorizationPolicy.CanAccessProjectCompanyAsync(projects, user, root.OrganizationId, ct)
+                    || !AuthorizationPolicy.Decide(settings, rootContext with { User = user }, PermissionCodes.ProjectContentView).Allowed) continue;
+                var receives = AuthorizationPolicy.GlobalAllows(settings, user, user.CompanyId, AuthorizationActions.BusinessNotifications);
                 people.Add(new(user.Username, string.IsNullOrWhiteSpace(user.DisplayName) || Same(user.DisplayName, user.Username)
-                    ? "姓名待补充" : user.DisplayName, await NotificationRecipientPolicy.CanReceiveAsync(projects, user.Username, ct)
-                    && await CanRespondAsync(projects, projectId, user.Username, ct)));
+                    ? "姓名待补充" : user.DisplayName, receives && CanRespond(settings, resource with { User = user })));
+            }
+        }
         var subprojects = includePeople ? (await projects.ListProjectNavigationForUserAsync(actor, role, ct))
             .Where(x => x.ParentProjectId is not null && (x.RootProjectId ?? x.ParentProjectId) == root.Id && x.CanReadContent)
             .Select(x => new OplProject(x.Id, x.Code, x.Name)).ToArray() : [];

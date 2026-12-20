@@ -30,7 +30,7 @@ internal readonly struct DrawingBounds
     internal static DrawingBounds Projection(IView view,double border)
     {
         var raw=Read(view);
-        if (!raw.Valid || !(border>0) || view.Type is (int)swDrawingViewTypes_e.swDrawingSectionView
+        if (!raw.Valid || !(border>0) || view.IsBroken() || view.Type is (int)swDrawingViewTypes_e.swDrawingSectionView
             or (int)swDrawingViewTypes_e.swDrawingDetailView or (int)swDrawingViewTypes_e.swDrawingAuxiliaryView ||
             view.IsFlatPatternView() || !DrawingToolProtocol.IsPart(view.GetReferencedModelName())) return raw;
         var matrix=view.ModelToViewTransform?.ArrayData as double[];
@@ -67,8 +67,9 @@ internal readonly struct DrawingBounds
 
 internal sealed class DrawingOrthographicViews
 {
-    internal DrawingOrthographicViews(IView front, IView top, IView side, bool sideOnRight)
-    { Front = front; Top = top; Side = side; SideOnRight = sideOnRight; }
+    internal DrawingOrthographicViews(IView front, IView top, IView side, bool sideOnRight,bool above)
+    { Front = front; Top = top; Side = side; SideOnRight = sideOnRight; Above = above; }
+    internal bool Above { get; }
 
     internal IView Front { get; }
     internal IView Top { get; }
@@ -102,25 +103,36 @@ internal sealed class DrawingOrthographicViews
                 sideOnRight = point[0] > center[0];
             }
         }
-        return top == null || side == null ? null : new DrawingOrthographicViews(front, top, side, sideOnRight);
+        return top == null || side == null ? null : new DrawingOrthographicViews(front, top, side, sideOnRight,
+            ((double[])top.Position)[1]>center[1]);
     }
 
     private static bool SameView(IView left, IView right) => left != null && right != null
         && (ReferenceEquals(left, right) || string.Equals(left.GetName2(), right.GetName2(), StringComparison.Ordinal));
 }
 
-internal static class DrawingSheetLayout
+internal static partial class DrawingSheetLayout
 {
     internal const double MinimumViewGap = 0.022;
-    private const double MaximumViewGap = 0.044;
+    // 上限与复杂度档位由 LayoutDemand.ProjectionGap 统一给出。
     private const double DimensionSpace = 0.009;
     // SOLIDWORKS includes a view border on each side of GetOutline.
     internal static double ViewBorder(double width, double height) => Math.Min(width, height) * 0.02;
+
+    internal static DrawingBounds ReferenceBounds(IView view,double border)
+    {
+        var m=view.ModelToViewTransform?.ArrayData as double[];
+        if(DrawingDimensioner.SolidExtent(view,m,0,out var x0,out var x1) &&
+           DrawingDimensioner.SolidExtent(view,m,1,out var y0,out var y1)) return new DrawingBounds(x0,y0,x1,y1);
+        return DrawingBounds.Read(view).Inset(border);
+    }
 
     internal static bool Isometric(IView view)
     {
         var name = view.GetOrientationName();
         return string.Equals(name, "*Isometric", StringComparison.OrdinalIgnoreCase)
+            || (view.Type==(int)swDrawingViewTypes_e.swDrawingProjectedView &&
+                DrawingAnnotationRules.IsIsometric(view.ModelToViewTransform?.ArrayData as double[]))
             || name == "*等轴测" || name == "*等軸測";
     }
 
@@ -155,13 +167,70 @@ internal static class DrawingSheetLayout
         return new DrawingBounds(width * 0.095, bottom, width * 0.965, height * 0.86);
     }
 
+    internal static bool ParentAligned(IView view) =>
+        (view.GetAlignment() & (int)swViewAlignment_e.swViewAligned)!=0;
+
+    internal static IView Project(IModelDoc2 document,IDrawingDoc drawing,IView parent,double x,double y)
+    {
+        document.ClearSelection2(true);
+        if(!document.Extension.SelectByID2(parent.GetName2(),"DRAWINGVIEW",0,0,0,false,0,null,0)) return null;
+        if (document.SelectionManager is not ISelectionMgr selected || selected.GetSelectedObjectCount2(-1)!=1 ||
+            !(ReferenceEquals(selected.GetSelectedObject6(1,-1),parent) ||
+              ReferenceEquals(selected.GetSelectedObjectsDrawingView2(1,-1),parent)))
+        {
+            document.ClearSelection2(true);
+            return null;
+        }
+        var child=drawing.CreateUnfoldedViewAt3(x,y,0,false) as IView;
+        if(child!=null && !ParentAligned(child)) child.UseDefaultAlignment();
+        return child;
+    }
+
+    // F07～F14 也复核两视图、四视图和带有其他补图的图页，不依赖恰好三个正投影。
+    internal static void CheckFamily(IView[] views,List<(IView View,DrawingBounds Bounds)> outlines,IView front,
+        bool firstAngle,double border,string page,List<string> findings)
+    {
+        var main=outlines.FirstOrDefault(o=>ReferenceEquals(o.View,front)).Bounds.Inset(border);
+        foreach(var item in outlines)
+        {
+            var v=item.View;
+            if(ReferenceEquals(v,front)) continue;
+            if(Isometric(v))
+            {
+                var box=ReferenceBounds(v,border);
+                if(main.Valid && box.Valid && DrawingAnnotationRules.OversizedIsometric(Math.Max(main.Width,main.Height),
+                    Math.Max(box.Width,box.Height))) findings.Add(page+" · "+DrawingAnnotationRules.OversizedReference);
+                continue;
+            }
+            var type=(swDrawingViewTypes_e)v.Type;
+            var oblique=type==swDrawingViewTypes_e.swDrawingAuxiliaryView;
+            if(!oblique && type!=swDrawingViewTypes_e.swDrawingProjectedView && !DrawingDimensioner.Auxiliary(v))
+            {
+                // 同一模型的独立标准正投影也须核对。任意角度、局部及跨配置视图不强行配对。
+                if(front==null || type!=swDrawingViewTypes_e.swDrawingNamedView || v.IsCropped() || v.IsBroken() ||
+                    !string.Equals(front.ReferencedConfiguration,v.ReferencedConfiguration,StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(front.GetReferencedModelName(),v.GetReferencedModelName(),StringComparison.OrdinalIgnoreCase) ||
+                    v.ModelToViewTransform?.ArrayData is not double[] m || m.Length<9 ||
+                    DrawingAnnotationRules.ProjectionRay(front.ModelToViewTransform?.ArrayData as double[],new[]{m[2],m[5],m[8]},firstAngle)==0) continue;
+            }
+            var parent=v.GetBaseView() as IView;
+            if(parent==null || !views.Contains(parent) || !ParentAligned(v) ||
+               !string.Equals(parent.ReferencedConfiguration,v.ReferencedConfiguration,StringComparison.OrdinalIgnoreCase) ||
+               !string.Equals(parent.GetReferencedModelName(),v.GetReferencedModelName(),StringComparison.OrdinalIgnoreCase) ||
+               (!oblique && !v.IsCropped() && !v.IsBroken() && !DrawingAnnotationRules.ProjectionMatches(
+                   parent.ModelToViewTransform?.ArrayData as double[],v.ModelToViewTransform?.ArrayData as double[],firstAngle)))
+                findings.Add(page+" · "+v.GetName2()+" · "+(oblique ? DrawingAnnotationRules.SlopingViewFinding:DrawingAnnotationRules.AlignmentFinding));
+        }
+    }
+
     private static bool FollowsParent(IView view) =>
         (swDrawingViewTypes_e)view.Type is swDrawingViewTypes_e.swDrawingProjectedView or swDrawingViewTypes_e.swDrawingSectionView
-        && view.GetBaseView() is IView parent && !DrawingDimensioner.Auxiliary(parent)
+            or swDrawingViewTypes_e.swDrawingAuxiliaryView
+        && view.GetBaseView() is IView parent
         && parent.Type != (int)swDrawingViewTypes_e.swDrawingDetailView;
 
     internal static bool RequiresScale(IView view) => DrawingAnnotationRules.NeedsScaleLink(
-        view.Type == (int)swDrawingViewTypes_e.swDrawingDetailView, DrawingDimensioner.Auxiliary(view));
+        view.Type == (int)swDrawingViewTypes_e.swDrawingDetailView, Isometric(view));
 
     internal static void LinkScale(IView view)
     {
@@ -173,23 +242,57 @@ internal static class DrawingSheetLayout
         if (view.UseSheetScale != 1) view.UseSheetScale = 1;
     }
 
-    internal static bool HasLinkedScale(IView view) => view.UseSheetScale == 1 || FollowsParent(view) && view.UseParentScale;
+    internal static bool HasLinkedScale(IView view)
+    {
+        var visited=new HashSet<IView>();
+        while(view!=null && visited.Add(view))
+        {
+            if(view.UseSheetScale==1) return true;
+            if(!view.UseParentScale) return false;
+            view=view.GetBaseView() as IView;
+        }
+        return false;
+    }
 
-    internal static void SetExplicitScale(ISheet sheet, string scale)
+    // SW 2022 的 SetScale 会以图幅枚举重新套用内置格式，即使 GetTemplateName 指向公司图框。
+    internal static bool SetSheetScale(ISheet sheet, double numerator, double denominator, double[] properties=null)
+    {
+        var p=properties ?? sheet.GetProperties2() as double[];
+        if (DrawingAnnotationRules.SameSheetScale(p,numerator,denominator)) return true;
+        if (p==null || p.Length<8) return false;
+        if (p[1]==(int)swDwgTemplates_e.swDwgTemplateNone && string.IsNullOrWhiteSpace(sheet.GetTemplateName()))
+            return sheet.SetScale(numerator,denominator,false,false);
+        sheet.SetProperties2((int)p[0],(int)swDwgTemplates_e.swDwgTemplateCustom,
+            numerator,denominator,p[4]!=0,p[5],p[6],p[7]!=0);
+        return DrawingAnnotationRules.SameSheetScale(sheet.GetProperties2() as double[],numerator,denominator);
+    }
+
+    internal static void SetExplicitScale(ISheet sheet, string scale, double[] template)
     {
         if (DrawingAnnotationRules.IsAutomaticScale(scale)) return;
+        // SW 插入首个模型视图时可能重新选择比例，按模板应采用插入前的图页值。
+        if (DrawingAnnotationRules.UseTemplateScale(scale))
+        {
+            if(template==null || template.Length<4 || !(template[2]>0) || !(template[3]>0))
+                throw new DrawingToolException("未能读取原模板比例，请核对模板或明确选择图纸比例。");
+            var current=sheet.GetProperties2() as double[];
+            if(!DrawingAnnotationRules.SameSheetScale(current,template[2],template[3]) &&
+                !SetSheetScale(sheet,template[2],template[3],current))
+                throw new DrawingToolException("未能恢复模板指定的图纸比例，请核对图页设置。");
+            return;
+        }
         var value = scale.Split(':');
         if (value.Length != 2 || !double.TryParse(value[0], NumberStyles.Number, CultureInfo.InvariantCulture, out var numerator)
             || !double.TryParse(value[1], NumberStyles.Number, CultureInfo.InvariantCulture, out var denominator)
             || numerator <= 0 || denominator <= 0)
             throw new DrawingToolException("无法应用所选图纸比例。");
-        if (!DrawingAnnotationRules.SameSheetScale(sheet.GetProperties2() as double[],numerator,denominator) &&
-            !sheet.SetScale(numerator,denominator,false,false))
+        if (!SetSheetScale(sheet,numerator,denominator))
             throw new DrawingToolException("无法应用所选图纸比例。");
     }
 
-    internal static void Apply(IModelDoc2 document, ISheet sheet, DrawingOrthographicViews group, ref IView iso, bool generatedIso,
-        DrawingBounds area, DrawingBounds title, double width, double height, bool firstAngle, bool fitScale, List<string> findings)
+    internal static void Apply(IModelDoc2 document, ISheet sheet, DrawingOrthographicViews group, IView iso,
+        DrawingBounds area, DrawingBounds title, double width, double height, bool firstAngle, bool fitScale, List<string> findings,
+        DrawingAnnotationRules.MainOrientation plan, DrawingBounds frame,Func<IView,int> visibleDimensions=null)
     {
         if (group == null || !area.Valid)
         {
@@ -200,10 +303,13 @@ internal static class DrawingSheetLayout
         var margin=ViewBorder(width,height);
         DrawingBounds Measure(IView v)=>DrawingBounds.Projection(v,margin);
         const double gap = MinimumViewGap;
-        var reference = generatedIso && iso != null && !DrawingDimensioner.Dimensions(iso).Any();
-        var primary = iso == null || reference ? area : new DrawingBounds(area.Left, area.Bottom, area.Left + area.Width * 0.73, area.Top);
+        var features=plan?.LayoutFeatures() ?? (0,0,0,false);
+        var counts=new[]{group.Front,group.Side,group.Top}.Select(v=>Math.Max(0,visibleDimensions?.Invoke(v)??v.GetDisplayDimensionCount())).ToArray();
+        var demand=new DrawingAnnotationRules.LayoutDemand(counts.Sum(),features.Item1,features.Item2,features.Item3,local:features.Item4);
+        area=Constrain(area,frame);
+        var primary = iso == null ? area : new DrawingBounds(area.Left, area.Bottom, area.Left + area.Width * 0.73, area.Top);
         var leftOfTitle = title.Valid ? title.Left : width * 0.5;
-        var tall = new DrawingBounds(area.Left, height * 0.08, Math.Min(primary.Right, leftOfTitle - DimensionSpace), height * 0.91);
+        var tall = Constrain(new DrawingBounds(area.Left, height * 0.08, Math.Min(primary.Right, leftOfTitle - DimensionSpace), height * 0.91),frame);
         var front = Measure(group.Front);
         var top = Measure(group.Top);
         var side = Measure(group.Side);
@@ -216,8 +322,6 @@ internal static class DrawingSheetLayout
         // 模板已有视图保留原布局约束。自动新增的参考图不参与主比例求解。
         var isoBounds = iso == null ? default : Measure(iso);
         var border = ViewBorder(width, height) * 2;
-        var isoWidth = isoBounds.Valid ? UnitSize(isoBounds.Width,iso.ScaleDecimal,border) : 0;
-        var isoHeight = isoBounds.Valid ? UnitSize(isoBounds.Height,iso.ScaleDecimal,border) : 0;
         if (fitScale)
         {
             var outlineWidth = Math.Max(UnitSize(front.Width, group.Front.ScaleDecimal, border),
@@ -226,28 +330,27 @@ internal static class DrawingSheetLayout
                 UnitSize(side.Height, group.Side.ScaleDecimal, border)) + UnitSize(top.Height, group.Top.ScaleDecimal, border);
             var limit = FitLimit(area, outlineWidth, outlineHeight, gap, border);
             var tallLimit = FitLimit(tall, outlineWidth, outlineHeight, gap, border);
-            if (isoBounds.Valid && !reference)
+            var length=Math.Max(UnitSize(front.Width,group.Front.ScaleDecimal,border),
+                UnitSize(front.Height,group.Front.ScaleDecimal,border));
+            (double Numerator,double Denominator) Pick(double available,DrawingBounds region) =>
+                demand.Choose(available,length,outlineWidth,outlineHeight,region.Width,region.Height,gap+2*(DimensionSpace+border),
+                    UnitSize(Math.Min(front.Width,front.Height),group.Front.ScaleDecimal,border));
+            var scale=Pick(limit,area);
+            if(tallLimit>limit)
             {
-                var availableHeight = (area.Height - 2*DimensionSpace - border) / isoHeight;
-                var availableWidth = (area.Width - gap - 4*DimensionSpace - 3*border) / (outlineWidth + isoWidth);
-                var rightLimit = (area.Right - leftOfTitle - 2*DimensionSpace - border) / isoWidth;
-                limit = Math.Min(limit,Math.Min(availableWidth,Math.Min(rightLimit,availableHeight)));
-                tallLimit = Math.Min(tallLimit,Math.Min(rightLimit,availableHeight));
+                var alternative=Pick(tallLimit,tall);
+                if(alternative.Denominator>0 && alternative.Numerator/alternative.Denominator>limit)
+                    scale=alternative;
             }
-            var scale = DrawingAnnotationRules.FitScale(Math.Max(limit, tallLimit));
             // 第一角法的下投影可利用标题栏左上方留白。侧向及轴测仍保留原工作区。
-            if (firstAngle && group.SideOnRight && title.Valid && scale.Denominator>0)
+            if (firstAngle && !group.Above && group.SideOnRight && title.Valid && scale.Denominator>0)
             {
-                var extra=new DrawingBounds(area.Left,Math.Max(height*.08,area.Bottom-gap),area.Right,area.Top);
+                var extra=Constrain(new DrawingBounds(area.Left,height*.08,area.Right,area.Top),frame);
                 var room=FitLimit(extra,outlineWidth,outlineHeight,gap,border);
-                if (isoBounds.Valid && !reference)
-                    room=Math.Min(room,Math.Min((area.Width-gap-4*DimensionSpace-3*border)/(outlineWidth+isoWidth),
-                        Math.Min((area.Right-leftOfTitle-2*DimensionSpace-border)/isoWidth,
-                            (area.Height-2*DimensionSpace-border)/isoHeight)));
-                var trial=DrawingAnnotationRules.FitScale(room);
+                var trial=Pick(room,extra);
                 var ratio=trial.Denominator>0 ? trial.Numerator/trial.Denominator : 0;
                 var current=scale.Numerator/scale.Denominator;
-                var right=area.Right-(isoBounds.Valid && !reference ? ratio*isoWidth+border+2*DimensionSpace : 0);
+                var right=area.Right;
                 var sideReserve=gap+border+DimensionSpace+UnitSize(side.Width,group.Side.ScaleDecimal,border)*ratio;
                 var required=outlineWidth*ratio+gap+2*(DimensionSpace+border);
                 right=DrawingAnnotationRules.ProjectionColumnRight(area.Left,right,required,sideReserve,title.Left);
@@ -269,11 +372,35 @@ internal static class DrawingSheetLayout
                     }
                 }
             }
-            if (scale.Denominator > 0 && scale.Numerator / scale.Denominator > limit) primary = tall;
-            if (scale.Denominator == 0) findings.Add(DrawingAnnotationRules.AutomaticScaleFinding);
-            else if (!DrawingAnnotationRules.SameSheetScale(sheet.GetProperties2() as double[],scale.Numerator,scale.Denominator))
+            if(title.Valid && frame.Valid && scale.Denominator>0 && plan!=null)
             {
-                if (!sheet.SetScale(scale.Numerator, scale.Denominator, false, false))
+                var chosen=scale.Numerator/scale.Denominator;
+                var span=UnitSize(top.Width,group.Top.ScaleDecimal,border)*chosen;
+                if(DrawingAnnotationRules.NeedsRailReserve(outlineHeight*chosen,span,length*chosen,
+                    frame.Top-title.Top-DrawingAnnotationRules.LayoutTitleGap,
+                    title.Left-frame.Left-DrawingAnnotationRules.LayoutTitleGap,features.Item1,features.Item2,features.Item4))
+                {
+                    var smaller=DrawingAnnotationRules.FitScale(chosen-1e-7);
+                    if(smaller.Denominator>0 && length*smaller.Numerator/smaller.Denominator>=demand.Target.Readable)
+                        scale=smaller;
+                }
+            }
+            // MR06 仅在自动比例且图幅一致时参考同批已完成件，不突破净空、可读范围或既定降档。
+            if(plan!=null && plan.PairScale>0 && scale.Denominator>0 && plan.PairScale<=scale.Numerator/scale.Denominator &&
+                plan.PairScale<=limit && !demand.Small(length*plan.PairScale,
+                    UnitSize(Math.Min(front.Width,front.Height),group.Front.ScaleDecimal,border)*plan.PairScale))
+            {
+                var peer=DrawingAnnotationRules.PreferredScales.FirstOrDefault(s=>
+                    Math.Abs(s.Numerator/s.Denominator-plan.PairScale)<1e-8);
+                if(peer.Denominator>0) scale=peer;
+            }
+            PluginDiagnosticLog.Record("工程图布局初排",$"导入 {counts.Sum()} · 孔位 {features.Item1} · 面 {features.Item3} · 档 {demand.Band+1} · 比例 {scale.Numerator}:{scale.Denominator}");
+            if (scale.Denominator > 0 && scale.Numerator / scale.Denominator > limit) primary = tall;
+            var properties=sheet.GetProperties2() as double[];
+            if (scale.Denominator == 0) findings.Add(DrawingAnnotationRules.AutomaticScaleFinding);
+            else if (!DrawingAnnotationRules.SameSheetScale(properties,scale.Numerator,scale.Denominator))
+            {
+                if (!SetSheetScale(sheet,scale.Numerator,scale.Denominator,properties))
                     findings.Add(DrawingAnnotationRules.AutomaticScaleFinding);
                 else
                 {
@@ -285,7 +412,7 @@ internal static class DrawingSheetLayout
             }
         }
 
-        if (isoBounds.Valid && !reference && primary.Bottom == area.Bottom)
+        if (isoBounds.Valid && primary.Bottom == area.Bottom)
         {
             isoBounds = Measure(iso);
             var split = area.Right - isoBounds.Width - 2*DimensionSpace;
@@ -305,32 +432,39 @@ internal static class DrawingSheetLayout
             return;
         }
 
-        if (reference && isoBounds.Valid)
-        {
-            var mainLength = Math.Max(front.Width,front.Height)-border;
-            var split = Math.Max(area.Left + neededWidth, area.Left + area.Width * .65);
-            var scale = DrawingAnnotationRules.ReferenceScale(group.Front.ScaleDecimal, mainLength, isoWidth, isoHeight,
-                area.Right - Math.Max(Math.Min(primary.Right,split),leftOfTitle) - 2*DimensionSpace - border,
-                area.Height - 2*DimensionSpace - border);
-            if (scale>0)
-            {
-                iso.UseSheetScale=0;
-                iso.ScaleDecimal=scale;
-                RefreshPlacement(document);
-                isoBounds=Measure(iso);
-                split=Math.Max(area.Left+neededWidth,area.Right-isoBounds.Width-2*DimensionSpace);
-                primary=new DrawingBounds(primary.Left,primary.Bottom,Math.Min(primary.Right,split),primary.Top);
-            }
-            else if (RemoveReference(document,iso)) iso=null;
-            else findings.Add(DrawingAnnotationRules.OversizedReference);
-        }
-
-        var horizontalGap = Math.Min(MaximumViewGap, gap + (primary.Width - neededWidth) * 0.5);
-        var verticalGap = Math.Min(MaximumViewGap, gap + (primary.Height - neededHeight) * 0.5);
+        var horizontalGap = Math.Min(demand.ProjectionGap(mainWidth>mainHeight), gap + (primary.Width-neededWidth)*.5);
+        var verticalGap = Math.Min(demand.ProjectionGap(mainHeight>=mainWidth), gap + (primary.Height-neededHeight)*.5);
         var sideDirection = group.SideOnRight ? 1 : -1;
-        var topDirection = firstAngle ? -1 : 1;
+        var topDirection = group.Above ? 1 : -1;
         var x = primary.X - sideDirection * (side.Width + horizontalGap) / 2;
         var y = primary.Y - topDirection * (top.Height + verticalGap) / 2;
+        // F09/F13 反面特征只影响留白分布，主比例和主视方向不变。
+        if(plan!=null && plan.Difference(group.Front.ModelToViewTransform?.ArrayData as double[])==null)
+        {
+            if(plan.RequiresReverse(-plan.SideFace))
+                x=DrawingAnnotationRules.ReserveOpposite(x,primary.Left,primary.Right,mainWidth,side.Width,gap,-sideDirection);
+            if(plan.RequiresReverse(-plan.VerticalFace))
+            {
+                var low=height*.08;
+                var high=height*.87-DimensionSpace;
+                var balanced=DrawingAnnotationRules.ReserveOpposite(y,low,high,mainHeight,top.Height,gap,-topDirection);
+                var leftLimit=primary.Left+mainWidth/2+(group.SideOnRight && !plan.RequiresReverse(-plan.SideFace)?0:side.Width+gap);
+                if(title.Valid && balanced-mainHeight/2-verticalGap-top.Height<title.Top+DimensionSpace)
+                {
+                    var shift=DrawingAnnotationRules.TitleSafeColumn(leftLimit,title.Left,top.Width,DimensionSpace);
+                    if(shift.HasValue) x=Math.Min(x,shift.Value);
+                    else if(x+top.Width/2>title.Left-DimensionSpace) balanced=y;
+                }
+                if(balanced!=y)
+                {
+                    y=balanced;
+                    if(title.Valid && x+top.Width/2>title.Left-DimensionSpace)
+                        low=Math.Max(low,title.Top+DimensionSpace);
+                    verticalGap=DrawingAnnotationRules.RetainProjectionGap(y,low,high,mainHeight,top.Height,
+                        gap,verticalGap,topDirection);
+                }
+            }
+        }
         MoveCenter(group.Front, front, x, y);
         MoveCenter(group.Top, Measure(group.Top), x,
             y + topDirection * ((mainHeight + top.Height) / 2 + verticalGap));
@@ -352,9 +486,10 @@ internal static class DrawingSheetLayout
         RefreshPlacement(document);
     }
 
-    internal static bool RemoveReference(IModelDoc2 document,IView iso)
+    internal static bool RemoveReference(IModelDoc2 document,IView iso,bool createdHere=false)
     {
-        if (iso==null || !Isometric(iso) || DrawingDimensioner.Dimensions(iso).Any()) return false;
+        if (iso==null || !createdHere && !Isometric(iso) || DrawingDimensioner.Dimensions(iso).Any() ||
+            iso.GetNotes() is object[] notes && notes.Length!=0) return false;
         document.ClearSelection2(true);
         try
         {
@@ -385,7 +520,7 @@ internal static class DrawingSheetLayout
         var main=DrawingBounds.Read(group.Front);
         if(!main.Valid) return;
         var area=new DrawingBounds(width*.095,height*.08,width*.965,height*.86);
-        Correct(group.Top,false,firstAngle?-1:1);
+        Correct(group.Top,false,group.Above?1:-1);
         Correct(group.Side,true,group.SideOnRight?1:-1);
         void Correct(IView view,bool alongX,int sign)
         {

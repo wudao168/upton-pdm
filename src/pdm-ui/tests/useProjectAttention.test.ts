@@ -18,3 +18,28 @@ it('切走页面后不再启动剩余项目的风险请求',async()=>{
  await flushPromises();expect(api.readProjectWorkbench).toHaveBeenCalledTimes(2)
  active.value=false;await flushPromises();completions.forEach(complete=>complete());await flushPromises();expect(api.readProjectWorkbench).toHaveBeenCalledTimes(2);wrapper.unmount()
 })
+
+it('同一批项目只为具有发布页和发布查看权限的项目请求发布包', async () => {
+  const projects = [
+    ['project.tab.release.view', 'release.view'],
+    ['project.tab.release.view'],
+    ['release.view'],
+    [],
+  ].map((effectiveProjectPermissions, index) => ({
+    project: { id: 'access-' + index, permissionSchemaVersion: 2, hasReleaseAttention: true, effectiveProjectPermissions },
+  }))
+  api.readProjectWorkbench.mockResolvedValue({ projects })
+  api.listReleasePackages.mockResolvedValue([])
+  const wrapper = mount(defineComponent({
+    setup() {
+      useProjectAttention(() => 'access-test-token', () => ['access-0'])
+      return () => null
+    },
+  }))
+  try {
+    await flushPromises()
+    expect(api.listReleasePackages.mock.calls).toEqual([['access-0', 'access-test-token']])
+  } finally {
+    wrapper.unmount()
+  }
+})

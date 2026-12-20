@@ -254,6 +254,15 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, ElectricalApprovalPermissions.Codes)
         };
 
+    public static AuthorizationSettings EnableElectricalDrawingUploadDefaults(AuthorizationSettings settings) =>
+        settings.ElectricalDrawingUploadDefaultsApplied ? settings : settings with
+        {
+            ElectricalDrawingUploadDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode is "HardwareEngineer" or nameof(UserRole.Administrator)
+                ? AddCompanyDefaults(role, PermissionCodes.ElectricalDrawingUpload)
+                : role).ToArray()
+        };
+
     public static AuthorizationSettings EnableElectricalReleaseDefaults(AuthorizationSettings settings) =>
         settings.ElectricalReleaseDefaultsApplied ? settings : settings with
         {

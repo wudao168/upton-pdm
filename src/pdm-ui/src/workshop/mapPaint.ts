@@ -1,7 +1,7 @@
 import { splitKey, type GridPoint, type MapBox, type MapView } from './mapGeometry'
 import { facilityAppearance, facilityInk } from './facilityStyle'
 import { startBreathing } from './tourTiming'
-import { workshopKey, type WorkshopFacilityType, type WorkshopHall, type WorkshopMode, type WorkshopOccupant, type WorkshopPlan } from './types'
+import { workshopKey, type WorkshopAnnotation, type WorkshopFacilityType, type WorkshopHall, type WorkshopMode, type WorkshopOccupant, type WorkshopPlan } from './types'
 
 export type HallDrag = { hall: WorkshopHall; blocked: boolean }
 export interface PaintData {
@@ -24,6 +24,7 @@ export interface PaintData {
 }
 
 type Bounds = { x: number; y: number; w: number; h: number }
+export type AnnotationHit = Bounds & { note: WorkshopAnnotation }
 type ProjectPatch = {
   x: number; y: number; cols: number; points: Set<number>; color: string; gap: number
 }
@@ -62,7 +63,11 @@ export function paintMap(canvas: HTMLCanvasElement, data: PaintData, layers?: Pr
   const ink = read('--pdm-text', '#22262e'), danger = read('--pdm-danger', '#c52b3f')
   const empty = dark ? '#40454b' : '#e5e8ed', accent = dark ? '#679dff' : '#2863e9'
   const fonts = read('--pdm-font-ui', 'sans-serif')
-  const small = read('--pdm-font-size-caption', '11px'), body = read('--pdm-font-size-body', '12px')
+  const size = view.labelScale ?? 1
+  const scaledFont = (value: string) => size === 1 ? value : Math.round(parseFloat(value) * size) + 'px'
+  const small = scaledFont(read('--pdm-font-size-caption', '11px'))
+  const body = scaledFont(read('--pdm-font-size-body', '12px'))
+  const half = 9 * size
   const gap = Math.min(data.gap, Math.min(sx, sy) * .36)
   const styles = new Map<WorkshopFacilityType, ReturnType<typeof paintStyle>>()
   function styleFor(tool: WorkshopFacilityType) {
@@ -151,7 +156,7 @@ export function paintMap(canvas: HTMLCanvasElement, data: PaintData, layers?: Pr
   }
   c.textBaseline = 'middle'
   c.textAlign = 'center'
-  function label(name: string, x: number, y: number, max: number, bg?: string, projectLabel = false) {
+  function label(name: string, x: number, y: number, max: number, bg?: string, projectLabel = false, bounds?: MapBox) {
     if (max < 22) return
     c.font = '600 ' + body + ' ' + fonts
     let text = name
@@ -163,10 +168,15 @@ export function paintMap(canvas: HTMLCanvasElement, data: PaintData, layers?: Pr
     }
     if (!characters.length) return
     const w = Math.min(max, c.measureText(text).width + 10)
-    if (bg) protect(x - w / 2, y - 9, w, 18)
-    if (bg) rect(x - w / 2, y - 9, w, 18, bg, 5)
+    if (bounds) {
+      x = Math.max(bounds.x + w / 2, Math.min(x, bounds.x + bounds.w - w / 2))
+      y = bounds.h < half * 2 ? bounds.y + bounds.h / 2 : Math.max(bounds.y + half, Math.min(y, bounds.y + bounds.h - half))
+    }
+    if (bg) protect(x - w / 2, y - half, w, half * 2)
+    if (bg) rect(x - w / 2, y - half, w, half * 2, bg, 5 * size)
     color(bg && bg !== paper ? '#fff' : ink)
     c.fillText(text, x, y, max - 5)
+    if (bounds) return { x: x - w / 2, y: y - half, w, h: half * 2 }
   }
   const right = scroll.x + width, bottom = scroll.y + height
   const editable = mode === 'arrange'
@@ -259,12 +269,12 @@ export function paintMap(canvas: HTMLCanvasElement, data: PaintData, layers?: Pr
       }
     }
     const neighbors = sequence.filter(o => o !== b && b.x + b.w > o.x + .01 && b.x < o.x + o.w - .01)
-    const above = neighbors.some(o => o.y < b.y && o.y + o.h > b.y - 38)
-    label(b.hall.name, b.x + b.w / 2, b.y + (above ? 13 : -14), b.w - 3, active ? outline : above ? paper : undefined)
-    if (b.w > 68 && !neighbors.some(o => o.y > b.y && o.y < b.y + b.h + 38)) {
+    const above = neighbors.some(o => o.y < b.y && o.y + o.h > b.y - 38 * size)
+    label(b.hall.name, b.x + b.w / 2, b.y + (above ? 13 : -14) * size, b.w - 3, active ? outline : above ? paper : undefined)
+    if (b.w > 68 && !neighbors.some(o => o.y > b.y && o.y < b.y + b.h + 38 * size)) {
       c.font = small + ' ' + fonts
       color(muted)
-      c.fillText(b.hall.width + ' × ' + b.hall.height + ' m', b.x + b.w / 2, b.y + b.h + 12, b.w - 3)
+      c.fillText(b.hall.width + ' × ' + b.hall.height + ' m', b.x + b.w / 2, b.y + b.h + 12 * size, b.w - 3)
     }
   }
   function edge(key: string, previewing: boolean) {
@@ -341,6 +351,15 @@ export function paintMap(canvas: HTMLCanvasElement, data: PaintData, layers?: Pr
     for (const key of edges) if ((key[0] === 'p') === points && !preview.has(key)) edge(key, false)
     if (mode === 'facility') for (const key of preview) if (key.includes(':') && (key[0] === 'p') === points) edge(key, true)
   }
+  // 注释沿用车间名称的样式和轮巡遮罩，命中范围与实际绘制的文字底板一致。
+  const hits: AnnotationHit[] = []
+  for (const note of plan.annotations ?? []) {
+    const b = boxes.get(note.hallId)
+    if (!b || b.x + b.w < scroll.x || b.y + b.h < scroll.y || b.x > right || b.y > bottom) continue
+    const bounds = label(note.text, b.x + note.x * sx, b.y + note.y * sy, b.w - 3, paper, false, b)
+    if (bounds) hits.push({ ...bounds, note })
+  }
+  return hits.reverse()
 }
 
 export function paintFocus(active: HTMLCanvasElement, layer: ProjectLayer | undefined, view: MapView, started?: number) {

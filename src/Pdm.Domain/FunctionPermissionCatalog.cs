@@ -15,6 +15,7 @@ public static class FunctionPermissionCatalog
     public const string SchemaMarker = "system.permission-profile.v2";
     public static bool RequiresExplicitGrant(string code) => code is PermissionCodes.MaterialRelationActivity
         or PermissionCodes.MaterialCodeApprove or PermissionCodes.ReleaseNodeApprove
+        or PermissionCodes.ElectricalDrawingUpload
         or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign
         or PermissionCodes.ProductionFlowControl or PermissionCodes.ProductionStatusView or PermissionCodes.BomEntryOptionsManage
         or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or AuthorizationActions.ProjectReporting
@@ -165,6 +166,13 @@ public static class FunctionPermissionCatalog
         Add("project.plan.view", "查看项目计划", "项目计划", PermissionCodes.ProjectContentView, true, Route("GET", "/projects/{projectId}/plan"), Route("GET", "/projects/{projectId}/plan/portfolio"), Route("GET", "/projects/{projectId}/plan/versions"));
         Add("project.file.view", "查看项目文件", "项目文件", PermissionCodes.ProjectContentView, true,
             Route("GET", "/projects/{projectId}/files"), Route("GET", "/projects/{projectId}/files/{fileId}/preview"));
+        result.Add(new(PermissionCodes.ElectricalDrawingUpload, "上传电气图纸", "项目文件",
+            "在获准的主项目电气图纸目录上传文件。还须拥有该目录的查看及上传权限。", Sensitive: true)
+        {
+            Scope = "project", Action = "create", ProjectAuthorization = "role",
+            Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("files"), "project.file.view"],
+            Routes = [Route("POST", "/projects/{projectId}/folders/{folderId}/electrical-drawing-uploads")]
+        });
         foreach (var item in new[] { ("create", "新建项目文件夹", "POST", "/folders/{folderId}/children"), ("edit", "编辑项目文件夹", "PATCH", "/folders/{folderId}"), ("move", "移动项目文件夹", "POST", "/folders/{folderId}/move"), ("delete", "删除项目文件夹", "DELETE", "/folders/{folderId}"), ("upload", "上传项目文件", "POST", "/folders/{folderId}/file-uploads"), ("download", "下载项目文件", "GET", "/files/{fileId}/content"), ("rename", "重命名项目文件", "PATCH", "/files/{fileId}"), ("description", "编辑项目文件说明", "PUT", "/files/{fileId}/description"), ("relocate", "移动项目文件", "POST", "/files/{fileId}/move"), ("recycle", "回收项目文件", "DELETE", "/files/{fileId}"), ("restore", "恢复项目文件", "POST", "/files/{fileId}/restore") })
             Add("project.file." + item.Item1, item.Item2, "项目文件", PermissionCodes.ProjectContentView, true, Route(item.Item3, "/projects/{projectId}" + item.Item4));
         foreach (var item in new[] { ("view", "查看OPL", "GET", ""), ("create", "创建OPL问题", "POST", ""), ("edit", "编辑OPL问题", "PUT", "/{issueId}"), ("complete", "完成OPL问题", "POST", "/{issueId}/complete"), ("download", "下载OPL附件", "GET", "/{issueId}/attachments/{attachmentId}") })

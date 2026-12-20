@@ -1,6 +1,11 @@
 ﻿# 只用进程内回环监听和模拟进程列表，不启动或连接实际数据库。
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'LocalDatabaseStartup.ps1')
+# Windows PowerShell 5.1 按本机代码页读取没有 BOM 的脚本，含中文时可能在加载阶段就报错。
+$startupPath = Join-Path $PSScriptRoot 'LocalDatabaseStartup.ps1'
+if ([BitConverter]::ToString([IO.File]::ReadAllBytes($startupPath), 0, 3) -ne 'EF-BB-BF') {
+    throw '自动恢复任务使用 Windows PowerShell 5.1，启动脚本须保存为带 BOM 的 UTF-8。'
+}
+. $startupPath
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root '.runtime\mysql-8.4.11-winx64\bin\mysqld.exe'
 $ini = Join-Path $root '.local\mysql\recovery-c-my.ini'
@@ -145,3 +150,32 @@ try {
     if (!$_.Exception.Message.Contains('进程提前退出') -or $record.ApiExitCode -ne 1) { throw }
 }
 Write-Output '通过。接口健康检查失败后恢复，未重复启动，进程提前退出可识别。'
+
+
+$taskStub = [pscustomobject]@{
+    State='Ready'
+    Actions=@([pscustomobject]@{
+        Execute="$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+        WorkingDirectory=$root
+        Arguments='-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $root 'deploy\Start-LocalPdmRuntime-C.ps1') + '"'
+    })
+    Principal=[pscustomobject]@{UserId='SYSTEM'}
+}
+$requests = 0
+function Get-ScheduledTask { $taskStub }
+function Start-ScheduledTask { $script:requests++ }
+if (Request-UplmRuntimeTask -Root $root -SessionId 0) { throw '系统会话不能重复委派。' }
+if (!(Request-UplmRuntimeTask -Root $root -SessionId 1)) { throw '桌面会话未委派。' }
+$taskStub.State = 'Running'
+if (!(Request-UplmRuntimeTask -Root $root -SessionId 1) -or $requests -ne 1) { throw '任务不应重复启动。' }
+$taskStub.Actions[0].WorkingDirectory = 'wrong'
+try {
+    Request-UplmRuntimeTask -Root $root -SessionId 1
+    throw '未阻止错误路径。'
+} catch {
+    if (!$_.Exception.Message.Contains('不匹配')) { throw }
+}
+$checks = 0
+function Test-UplmLocalApiListener { $script:checks++; return $script:checks -ge 2 }
+Wait-UplmLocalApi -Root $root -Timings @{HealthFailures=0} -StartApi { throw '委派后不应直接启动。' } -ObserveOnly -Port $port -PollMilliseconds 10 -TimeoutSeconds 2
+Write-Output '通过。桌面会话只委派一次，系统会话不递归，拒绝错误路径，等待期间不创建重复进程。'

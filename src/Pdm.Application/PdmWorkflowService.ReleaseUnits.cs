@@ -83,7 +83,7 @@ public sealed partial class PdmWorkflowService
     // 旧式审批另需核对来源身份。已冻结的审批只核对身份，不能用后来属性覆盖冻结值。
     private async Task<HashSet<Guid>> RequireReleaseSourceUnitsAsync(Guid projectId, IEnumerable<BomItem> selected,
         PdmSystemSettings settings, CancellationToken ct, CadReferenceSnapshot? snapshot = null, ReleasePackage? draft = null,
-        bool frozenReview = false)
+        bool frozenReview = false, Dictionary<Guid, List<string>>? releaseIssues = null)
     {
         var matched = new HashSet<Guid>();
         var identityCheck = frozenReview || draft?.Scope == ReleaseScope.LegacyCombined;
@@ -126,7 +126,7 @@ public sealed partial class PdmWorkflowService
             BomSourceVersion(node, versions[node.DocumentId!.Value], partial);
         BomKind? Kind(DocumentReferenceNode node) =>
             MechanicalSourceKind(node, PropertyValue(Version(node)?.PropertySnapshot, node.Configuration, classification));
-        var checkedUnits = new HashSet<(Guid, string?, string)>();
+        var checkedUnits = new Dictionary<(Guid, string?, string), string?>();
         foreach (var (node, item, ancestors) in nodes)
         {
             var version = Version(node);
@@ -134,11 +134,25 @@ public sealed partial class PdmWorkflowService
                 && Kind(node) is not (BomKind.Virtual or BomKind.ComponentDrawing)
                 && !ancestors.Any(parent => Kind(parent) == BomKind.Standard))
                 matched.Add(item.Id);
-            if (frozenReview || !checkedUnits.Add((node.DocumentId!.Value, node.Revision?.Display, node.Configuration))) continue;
-            var unit = PropertyValue(version?.PropertySnapshot, node.Configuration, settings.BomUnitProperty);
-            if (unit is null || U9UnitCatalog.TryNormalizeBomUnit(unit, out _)) continue;
-            var configuration = string.IsNullOrWhiteSpace(node.Configuration) ? "默认配置" : node.Configuration;
-            throw new PdmRuleException($"物料“{item.DrawingNumber}”的来源图档（{version!.Revision.Display}，{configuration}）计量单位待核实。"
+            if (frozenReview) continue;
+            var key = (node.DocumentId!.Value, node.Revision?.Display, node.Configuration);
+            if (!checkedUnits.TryGetValue(key, out var issue))
+            {
+                var unit = PropertyValue(version?.PropertySnapshot, node.Configuration, settings.BomUnitProperty);
+                if (unit is not null && !U9UnitCatalog.TryNormalizeBomUnit(unit, out _))
+                {
+                    var configuration = string.IsNullOrWhiteSpace(node.Configuration) ? "默认配置" : node.Configuration;
+                    issue = $"来源图档（{version!.Revision.Display}，{configuration}）计量单位待核实";
+                }
+                checkedUnits.Add(key, issue);
+            }
+            if (issue is null) continue;
+            if (releaseIssues is not null)
+            {
+                AddFormalReleaseIssue(releaseIssues, item.Id, issue);
+                continue;
+            }
+            throw new PdmRuleException($"物料“{item.DrawingNumber}”的{issue}。"
                 + "图档和原有 BOM 已保留。请核对来源单位并更新 BOM 后再发布该项，其他独立物料可另行发布。");
         }
         return matched;

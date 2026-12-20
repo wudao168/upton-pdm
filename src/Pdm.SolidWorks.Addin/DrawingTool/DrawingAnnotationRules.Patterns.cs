@@ -71,7 +71,7 @@ internal static partial class DrawingAnnotationRules
     }
 
     internal static bool BendSection(double inner,double outer,double thickness,double sweep,double outerSweep)=>
-        Positive(inner) && Positive(thickness) && Positive(sweep) && sweep<Math.PI &&
+        Positive(inner) && Positive(thickness) && Positive(sweep) && sweep<=Math.PI+1e-8 &&
         Math.Abs(outer-inner-thickness)<=StationTolerance && Math.Abs(sweep-outerSweep)<=1e-8;
 
     // HS06 只比较已经核对过实体引用的轴向尺寸，不因相同数字删除其他特征或原有公差。

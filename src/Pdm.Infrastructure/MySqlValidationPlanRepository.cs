@@ -292,7 +292,7 @@ public sealed partial class MySqlValidationPlanRepository : IValidationPlanRepos
         await using var connection = await OpenAsync(cancellationToken);
         var rows = await connection.QueryAsync<PendingTaskRow>(new CommandDefinition(
             $"""
-            SELECT task.id,task.plan_id,plan.project_id,plan.revision_number,task.stage,task.step_name,task.assignee,task.participants_json,task.created_at
+            SELECT task.id,task.plan_id,plan.project_id,plan.revision_number,plan.submitted_by,task.stage,task.step_name,task.assignee,task.participants_json,task.created_at
             FROM {tablePrefix}validation_plan_approval_task task
             JOIN {tablePrefix}project_validation_plan plan ON plan.id=task.plan_id
             WHERE plan.state='PendingApproval' AND task.decision IS NULL
@@ -300,7 +300,7 @@ public sealed partial class MySqlValidationPlanRepository : IValidationPlanRepos
               AND NOT EXISTS (SELECT 1 FROM {tablePrefix}validation_plan_approval_task earlier WHERE earlier.plan_id=task.plan_id AND earlier.step_order<task.step_order AND earlier.decision IS NULL)
             ORDER BY task.created_at
             """, new { Actor = actor, IncludeAll = includeAll }, cancellationToken: cancellationToken));
-        return rows.Select(row => new PendingValidationPlanApprovalTask(row.Id, row.PlanId, row.ProjectId, row.RevisionNumber, Enum.Parse<ApprovalStage>(row.Stage), row.StepName, row.Assignee, Utc(row.CreatedAt)) { Participants = ApprovalGroupJson.Read(row.ParticipantsJson) }).Where(task => includeAll || task.CanSign(actor)).ToArray();
+        return rows.Select(row => new PendingValidationPlanApprovalTask(row.Id, row.PlanId, row.ProjectId, row.RevisionNumber, Enum.Parse<ApprovalStage>(row.Stage), row.StepName, row.Assignee, Utc(row.CreatedAt)) { SubmittedBy = row.SubmittedBy, Participants = ApprovalGroupJson.Read(row.ParticipantsJson) }).Where(task => includeAll || task.CanSign(actor)).ToArray();
     }
 
     public async Task<ProjectValidationPlan> WithdrawAsync(Guid planId, long expectedRowVersion, string actor, DateTimeOffset at, CancellationToken cancellationToken)
@@ -596,6 +596,7 @@ public sealed partial class MySqlValidationPlanRepository : IValidationPlanRepos
 
     private sealed class PendingTaskRow
     {
+        public string? SubmittedBy { get; init; }
         public string? ParticipantsJson { get; init; }
         public Guid Id { get; init; }
         public Guid PlanId { get; init; }

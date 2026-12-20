@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import CalculatorPrintFrame from '../src/components/CalculatorPrintFrame.vue'
 import { fetchCalculatorReportPdf } from '../src/api'
+import { calculatorPdfTitle } from '../src/designTools/calculatorPdfTitle'
 import { preparePrint } from '../src/designTools/cycleTimeChart'
 import { run, type CycleTimeConfig } from '../src/designTools/cycleTimeEngine'
 
@@ -20,6 +21,7 @@ it('exports the selected Gantt grouping, cycle and zoom while keeping the report
   const result = run(config)
   const report = document.createElement('div')
   preparePrint(report, config, result, { chart: { view: 'step', cycle: 2, zoom: 4 } })
+  expect([...report.querySelectorAll('h1')].map(title => title.textContent)).toEqual(['节拍分析报告 / Cycle Time Report'])
   const chart = [...report.querySelectorAll('section')].find(section => section.querySelector('h2')?.textContent === '工序甘特图')!
   expect(chart.querySelector('.ct-paper-section-head')?.textContent).toContain('按步骤 · 第 2 循环 · 第 3–4 件 · 400%')
   expect(chart.querySelector('.ct-legend')?.textContent).toContain('C2')
@@ -32,6 +34,13 @@ it('exports the selected Gantt grouping, cycle and zoom while keeping the report
   expect([...expanded.querySelectorAll('text title')].map(title => title.textContent)).toEqual(['检测站', '上料', '检测', '成品出线 / Output'])
   preparePrint(report, config, result)
   expect([...report.querySelectorAll('.ct-paper-chart text title')].map(title => title.textContent)).toEqual(['检测站', '成品出线 / Output'])
+})
+
+it('names cycle time PDFs with the analysis label and business date', () => {
+  expect(calculatorPdfTitle('cycle-time', { project: 'CT/026', product: '检测线', detail: '历史方案', date: '2026-12-09' }))
+    .toBe('CT-026_节拍分析_检测线_历史方案_2026-12-09')
+  expect(calculatorPdfTitle('cycle-time', { project: '', detail: '方案1', date: '2026-12-09' }))
+    .toBe('无项目号_节拍分析_方案1_2026-12-09')
 })
 
 it('keeps the calculator reports within 10 mm and reserves the bottom center for page counts', () => {
@@ -65,7 +74,7 @@ it('reserves a nonwrapping field for the complete Cg/Cgk document number', () =>
 it('returns PDF bytes on demand and preserves the Chinese renderer error on failure', async () => {
   const report = document.createElement('div')
   report.className = 'cycle-time-print'
-  report.textContent = '生产节拍分析报告'
+  report.textContent = '节拍分析报告'
   const fetchPdf = vi.fn()
     .mockResolvedValueOnce(new Response('%PDF-1.7', { headers: { 'Content-Type': 'application/pdf' } }))
     .mockResolvedValueOnce(new Response(JSON.stringify({ detail: '报告 PDF 生成失败，请稍后重试。' }), { status: 400 }))

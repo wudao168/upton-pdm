@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCenterAccess'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElMessageBox, ElOption, ElSelect } from 'element-plus'

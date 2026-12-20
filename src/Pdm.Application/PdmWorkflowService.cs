@@ -1079,14 +1079,21 @@ public sealed partial class PdmWorkflowService(
         var (project, root, directory) = (access.Resource.Project, access.Resource.Root, access.Resource.Directory);
 
         var allowedKeys = new HashSet<string>(["ElectricalEngineer", "ElectricalHardware", "StandardProcurement", "NonStandardProcurement", "NonStandardProduction", "MechanicalAssembly", "ElectricalAssembly", "ElectricalCommissioning", "Acceptance"], StringComparer.OrdinalIgnoreCase);
+        var phase = command.Phase;
+        if (phase is not null && (command.PhaseOwners.Count != 1 ||
+            !string.Equals(command.PhaseOwners.Keys.Single(), phase, StringComparison.Ordinal) ||
+            !allowedKeys.Contains(phase, StringComparer.Ordinal)))
+            throw new PdmRuleException("仅可修改指定的一个项目岗位。");
         var normalized = command.PhaseOwners
             .Where(item => !string.IsNullOrWhiteSpace(item.Value))
             .ToDictionary(item => item.Key.Trim(), item => string.Join('、', NormalizeUsers(item.Value.Split('、'))), StringComparer.OrdinalIgnoreCase);
         if (normalized.Keys.Any(key => !allowedKeys.Contains(key))) throw new PdmRuleException("包含未知的项目阶段。");
         if (normalized.Values.SelectMany(value => value.Split('、')).Any(username => !IsActiveMemberOfOrganization(directory, username, root.OrganizationId!.Value)))
             throw new PdmRuleException("阶段负责人必须是项目公司内的启用账号。");
-        var saved = await repository.SetProjectPhaseOwnersAsync(projectId, normalized, actor, cancellationToken);
-        await AuditAsync(actor, "project.phase-owners.update", nameof(Project), project.Id.ToString(), $"{project.Code} · {string.Join('；', normalized.Select(item => $"{item.Key}:{item.Value}"))}", cancellationToken);
+        var saved = await repository.SetProjectPhaseOwnersAsync(projectId, normalized, actor, cancellationToken, phase);
+        var change = phase is not null && normalized.Count == 0 ? $"{phase}:清空" :
+            string.Join('；', normalized.Select(item => $"{item.Key}:{item.Value}"));
+        await AuditAsync(actor, "project.phase-owners.update", nameof(Project), project.Id.ToString(), $"{project.Code} · {change}", cancellationToken);
         await ProjectActivityFeed.StaffingAsync(repository, project, saved, actor, timeProvider.GetUtcNow(), cancellationToken);
         return saved;
     }
@@ -7102,17 +7109,29 @@ public sealed partial class PdmWorkflowService(
 
     private async Task EnsureStandardMaterialMasterReadyAsync(IReadOnlyList<BomItem> items, CancellationToken cancellationToken)
     {
-        if (materialRepository is null) return;
+        var invalid = await ReadStandardMaterialMasterIssuesAsync(items, cancellationToken);
+        if (invalid.Length == 0) return;
+        var detail = string.Join("；", invalid.Take(12).Select(result =>
+            $"{(string.IsNullOrWhiteSpace(result.Item.DrawingNumber) ? result.Item.Name : result.Item.DrawingNumber)}（{string.Join('、', result.Issues)}）"));
+        if (invalid.Length > 12) detail += $"等{invalid.Length}项";
+        throw new PdmRuleException($"图纸上传的标准件料号尚未通过料品主档型号、品牌校验，需人工维护：{detail}。"
+            + "请先在标准件BOM点击“核对料号”，将已有料号同步到全部实例；仍未匹配的行可用“引用物料”选择已有料号，确无料品时再“申请料号”。完成后再创建发布包。");
+    }
+
+    private async Task<(BomItem Item, IReadOnlyList<string> Issues)[]> ReadStandardMaterialMasterIssuesAsync(IReadOnlyList<BomItem> items, CancellationToken cancellationToken)
+    {
+        if (materialRepository is null) return [];
         var targets = items.Where(item => item.Kind == BomKind.Standard
                 && item.SourceDocumentId.HasValue
                 && IsPublishableBomItem(item)
                 && !item.IsPendingRemoval)
             .ToArray();
-        if (targets.Length == 0) return;
+        if (targets.Length == 0) return [];
         var byCode = (await materialRepository.FindMaterialsByCodesAsync(
-                targets.Select(item => item.DrawingNumber).ToArray(), cancellationToken))
+                targets.Select(item => item.DrawingNumber.Trim()).Where(code => code.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), cancellationToken))
             .ToDictionary(material => material.MaterialCode, StringComparer.OrdinalIgnoreCase);
-        var invalid = targets.Select(item =>
+        return targets.Select(item =>
             {
                 byCode.TryGetValue(item.DrawingNumber.Trim(), out var material);
                 return (Item: item, Issues: string.IsNullOrWhiteSpace(item.DrawingNumber)
@@ -7121,12 +7140,6 @@ public sealed partial class PdmWorkflowService(
             })
             .Where(result => result.Issues.Count > 0)
             .ToArray();
-        if (invalid.Length == 0) return;
-        var detail = string.Join("；", invalid.Take(12).Select(result =>
-            $"{(string.IsNullOrWhiteSpace(result.Item.DrawingNumber) ? result.Item.Name : result.Item.DrawingNumber)}（{string.Join('、', result.Issues)}）"));
-        if (invalid.Length > 12) detail += $"等{invalid.Length}项";
-        throw new PdmRuleException($"图纸上传的标准件料号尚未通过料品主档型号、品牌校验，需人工维护：{detail}。"
-            + "请先在标准件BOM点击“核对料号”，将已有料号同步到全部实例；仍未匹配的行可用“引用物料”选择已有料号，确无料品时再“申请料号”。完成后再创建发布包。");
     }
 
     private static string? MissingBomSummary(BomKind kind, IReadOnlyList<BomItem> items, BomValidationRules validationRules)
@@ -7138,14 +7151,6 @@ public sealed partial class PdmWorkflowService(
             .ToArray();
         return missing.Length == 0 ? null : $"{BomName(kind)}缺少{string.Join('、', missing)}";
     }
-
-    private bool IsProjectLockManager(Project project, string actor, UserRole role) =>
-        AuthorizationPolicy.CanAsync(repository, project.Id, actor, PermissionCodes.DocumentLockForceRelease, default).GetAwaiter().GetResult()
-        || AuthorizationPolicy.CanAsync(repository, project.Id, actor, PermissionCodes.DocumentLockEmergencyRelease, default).GetAwaiter().GetResult();
-
-    private static bool IsProjectDesignLead(Project project, string actor) =>
-        project.DesignLeads.Contains(actor, StringComparer.OrdinalIgnoreCase)
-        || string.Equals(project.DesignLead, actor, StringComparison.OrdinalIgnoreCase);
 
     private static string RequiredReason(string reason)
     {
@@ -7188,15 +7193,6 @@ public sealed partial class PdmWorkflowService(
             fingerprint.Document.DrawingNumber,
             fingerprint.Document.FileName,
             fingerprint.Document.Revision.Display);
-    }
-
-    private async Task<RolePermissionSettings> FindRoleAsync(string roleCode, CancellationToken cancellationToken)
-    {
-        roleCode = roleCode?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(roleCode)) throw new PdmRuleException("请选择系统角色。");
-        return (await repository.GetRolePermissionDirectoryAsync(cancellationToken)).Roles
-            .SingleOrDefault(item => string.Equals(item.Role, roleCode, StringComparison.OrdinalIgnoreCase))
-            ?? throw new PdmRuleException("所选系统角色不存在。");
     }
 
     private async Task<IReadOnlyList<RolePermissionSettings>> FindRolesAsync(IReadOnlyList<string> roleCodes, CancellationToken cancellationToken)
@@ -8139,12 +8135,6 @@ public sealed partial class PdmWorkflowService(
     private static bool IsActiveAccountInCompany(OrganizationDirectory directory, string username, Guid? companyId) =>
         companyId is not null && directory.Users.Any(user => user.IsActive && user.CompanyId == companyId
             && string.Equals(user.Username, username, StringComparison.OrdinalIgnoreCase));
-
-    private static bool IsTechnicalUnitName(string name) =>
-        new[] { "机械", "电气", "硬件", "标准化", "技术", "设计", "研发" }.Any(keyword => name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
-
-    private static bool IsNonTechnicalUnitName(string name) =>
-        new[] { "采购", "供应链", "生产", "装配", "机加", "财务", "行政", "人事部", "销售", "计划", "质量", "仓储", "物流" }.Any(keyword => name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsActiveUserAvailableToOrganization(OrganizationDirectory directory, string username, Guid organizationId)
     {

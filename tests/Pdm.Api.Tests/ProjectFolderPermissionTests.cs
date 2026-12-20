@@ -2,6 +2,8 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
@@ -82,6 +84,90 @@ public sealed class ProjectFolderPermissionTests
             var preserved = updated.Single(item => item.Id == independent.Id);
             Assert.Equal(FolderAccess.View | FolderAccess.Edit, preserved.EffectiveAccess);
             Assert.Equal(originalRules, preserved.Permissions);
+        }
+    }
+
+    [Fact]
+    public async Task HardwareEngineerCanUploadOnlyToElectricalRootAndRevocationStopsCompletion()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var project = await repository.FindProjectAsync(Guid.Parse("11111111-1111-1111-1111-111111111111"), default)
+            ?? throw new InvalidOperationException("项目夹具不存在。");
+        const string hardware = "electrical-drawing-hardware";
+        const string electrical = "electrical-drawing-reader";
+        await ApiTestAuthorization.CreateUserAsync(repository,
+            new(Guid.NewGuid(), hardware, "硬件测试工程师", "unused", UserRole.Engineer, true, RoleCode: "HardwareEngineer", CompanyId: project.OrganizationId), default);
+        await ApiTestAuthorization.CreateUserAsync(repository,
+            new(Guid.NewGuid(), electrical, "电气测试工程师", "unused", UserRole.Engineer, true, RoleCode: "ElectricalEngineer", CompanyId: project.OrganizationId), default);
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.True(settings.ElectricalDrawingUploadDefaultsApplied);
+        Assert.Equal(new[] { "Administrator", "HardwareEngineer" }, settings.Templates
+            .Where(role => role.Grants.Any(grant => grant.Permission == PermissionCodes.ElectricalDrawingUpload))
+            .Select(role => role.RoleCode).OrderBy(code => code).ToArray());
+
+        var folderPath = $"/api/projects/{project.Id}/folders";
+        Authorize(client, hardware);
+        var folders = (await client.GetFromJsonAsync<ProjectFolder[]>(folderPath))!;
+        var folder = Assert.Single(folders, item => item.Purpose == ProjectFolderPurpose.ElectricalRoot);
+        Assert.True(folder.CanUploadElectricalDrawings);
+        var electricalChild = Assert.Single(folders, item => item.TemplateKey == "electrical.project" && item.TargetProjectId == project.Id);
+        Assert.Equal(folder.Id, electricalChild.ParentFolderId);
+        var standard = Assert.Single(folders, item => item.TemplateKey == "project-files");
+        Assert.False(standard.CanUploadElectricalDrawings);
+
+        var content = new byte[1024 * 1024];
+        Encoding.UTF8.GetBytes("电气图纸上传权限验证").CopyTo(content, 0);
+        var input = new { fileName = "电气接线图.dwg", totalLength = content.Length, sha256 = Convert.ToHexString(SHA256.HashData(content)) };
+        var uploadPath = $"/api/projects/{project.Id}/folders/{folder.Id}/electrical-drawing-uploads";
+        Authorize(client, electrical);
+        var readOnlyFolders = (await client.GetFromJsonAsync<ProjectFolder[]>(folderPath))!;
+        Assert.False(readOnlyFolders.Single(item => item.Id == folder.Id).CanUploadElectricalDrawings);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(uploadPath, input)).StatusCode);
+
+        Authorize(client, hardware);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(folderPath + $"/{standard.Id}/electrical-drawing-uploads", input)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(folderPath + $"/{electricalChild.Id}/electrical-drawing-uploads", input)).StatusCode);
+        var otherProject = await ApiTestAuthorization.CreateProjectAsync(repository,
+            new CreateProjectCommand("ELECTRICAL-FOLDER-TEST", "另一主项目", "admin", factory.VaultRoot, factory.VaultRoot), "admin", default);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync($"/api/projects/{otherProject.Id}/folders/{folder.Id}/electrical-drawing-uploads", input)).StatusCode);
+
+        await repository.SetProjectFolderPermissionsAsync(project.Id, folder.Id,
+            [new(FolderPrincipalType.Role, "HardwareEngineer", FolderAccess.View)], "admin", UserRole.Administrator, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(uploadPath, input)).StatusCode);
+        await repository.SetProjectFolderPermissionsAsync(project.Id, folder.Id, [], "admin", UserRole.Administrator, default);
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var sessionId = await StartAndUploadAsync();
+        var uploadMs = stopwatch.Elapsed.TotalMilliseconds;
+        var completed = await client.PostAsJsonAsync($"/api/project-file-uploads/{sessionId}/complete", new { comment = "电气图纸" });
+        Assert.True(completed.IsSuccessStatusCode, await completed.Content.ReadAsStringAsync());
+        var saved = (await completed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var listed = await client.GetFromJsonAsync<JsonElement[]>($"/api/projects/{project.Id}/files?folderId={folder.Id}");
+        Assert.Contains(listed!, item => item.GetProperty("id").GetGuid() == saved && item.GetProperty("fileName").GetString() == input.fileName);
+        Console.WriteLine($"图纸字节数 {content.Length}，授权和分片 {uploadMs:F1} 毫秒，提交及读取 {stopwatch.Elapsed.TotalMilliseconds - uploadMs:F1} 毫秒");
+
+        var pending = await StartAndUploadAsync();
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(role => role.RoleCode != "HardwareEngineer" ? role : role with
+            {
+                Grants = role.Grants.Where(grant => grant.Permission != PermissionCodes.ElectricalDrawingUpload).ToArray()
+            }).ToArray()
+        }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"/api/project-file-uploads/{pending}/complete", new { comment = "" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(uploadPath, input)).StatusCode);
+        Assert.False((await client.GetFromJsonAsync<ProjectFolder[]>(folderPath))!.Single(item => item.Id == folder.Id).CanUploadElectricalDrawings);
+
+        async Task<Guid> StartAndUploadAsync()
+        {
+            using var begin = await client.PostAsJsonAsync(uploadPath, input);
+            Assert.True(begin.IsSuccessStatusCode, await begin.Content.ReadAsStringAsync());
+            var id = (await begin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            using var chunk = new ByteArrayContent(content);
+            Assert.Equal(HttpStatusCode.OK, (await client.PutAsync($"/api/project-file-uploads/{id}/chunks/0", chunk)).StatusCode);
+            return id;
         }
     }
 

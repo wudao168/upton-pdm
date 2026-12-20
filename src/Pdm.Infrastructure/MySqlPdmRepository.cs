@@ -144,15 +144,6 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return await AuthorizationPolicy.CanAsync(this, projectId, actor, PermissionCodes.ProjectContentView, cancellationToken);
     }
 
-    private async Task<bool> IsProjectInActiveCompanyAsync(Guid projectId, CancellationToken cancellationToken)
-    {
-        if (TenantContext.CompanyId is not Guid companyId) return true;
-        await using var connection = await OpenAsync(cancellationToken);
-        return await connection.ExecuteScalarAsync<int>(new CommandDefinition(
-            "SELECT EXISTS(SELECT 1 FROM project WHERE id=@ProjectId AND organization_id=@CompanyId)",
-            new { ProjectId = projectId, CompanyId = companyId }, cancellationToken: cancellationToken)) == 1;
-    }
-
     public async Task<bool> HasChildProjectsAsync(Guid projectId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -1531,6 +1522,28 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     public async Task<IReadOnlyList<PendingApprovalTask>> ListPendingApprovalTasksAsync(Guid projectId, CancellationToken cancellationToken)
         => (await ListPendingApprovalTasksByProjectAsync([projectId], cancellationToken))[projectId].ToArray();
 
+    public async Task<IReadOnlyDictionary<string, string>> ApprovalDisplayNamesAsync(string[] accounts, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<(string Account, string Name)>(new CommandDefinition(
+            "SELECT username, display_name FROM pdm_user WHERE username IN @Accounts",
+            new { Accounts = accounts }, cancellationToken: ct));
+        return rows.ToDictionary(x => x.Account, x => x.Name, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public async Task<IReadOnlyDictionary<string, string>> ApprovalSubmittersAsync(string[] recordIds, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<(string RecordId, string Actor)>(new CommandDefinition(
+            """
+            SELECT entity_id,actor FROM audit_entry
+            WHERE entity_id IN @RecordIds AND action_name IN ('program-template.submit','release-package.submit','release-package.resubmit')
+            ORDER BY occurred_at DESC
+            """, new { RecordIds = recordIds }, cancellationToken: ct));
+        return rows.GroupBy(x => x.RecordId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Actor, StringComparer.OrdinalIgnoreCase);
+    }
+
     public async Task<ILookup<Guid, PendingApprovalTask>> ListPendingApprovalTasksByProjectAsync(
         IReadOnlyCollection<Guid> projectIds, CancellationToken cancellationToken)
     {
@@ -1540,7 +1553,11 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         var rows = await connection.QueryAsync<PendingApprovalTaskRow>(new CommandDefinition(
             """
             SELECT package.project_id, task.id, task.release_package_id, package.package_number, task.stage,
-                   package.state package_state, task.assignee, task.participants_json, package.created_at
+                   package.state package_state, task.assignee, task.participants_json, package.created_at,
+                   (SELECT first_step.decision_by FROM approval_task first_step
+                    WHERE first_step.release_package_id=package.id AND first_step.decision_value='Approved'
+                      AND first_step.decision_comment='提交人自检'
+                    ORDER BY first_step.step_order LIMIT 1) submitted_by
             FROM release_package package
             INNER JOIN project p ON p.id=package.project_id
             INNER JOIN approval_task task ON task.release_package_id=package.id
@@ -1561,7 +1578,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             var group = ApprovalGroupJson.Read(row.ParticipantsJson);
             return new PendingApprovalTask(row.Id, row.ReleasePackageId, row.PackageNumber, Enum.Parse<ApprovalStage>(row.Stage),
                 Enum.Parse<ReleasePackageState>(row.PackageState), row.Assignee, AsUtc(row.CreatedAt))
-                { Participants = group, ElectricalApproval = group?.ElectricalApproval is not null };
+                { SubmittedBy = row.SubmittedBy ?? group?.ElectricalApproval?.Submitter, Participants = group, ElectricalApproval = group?.ElectricalApproval is not null };
         });
     }
 
@@ -2094,16 +2111,6 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             .GroupBy(item => item.AssignmentType["PhaseOwner:".Length..], StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => string.Join('、', group.Select(item => item.Username).Distinct(StringComparer.OrdinalIgnoreCase)), StringComparer.OrdinalIgnoreCase)
         ?? new Dictionary<string, string>();
-
-    private static Project ApplyAdministratorCapabilities(Project project) => project with
-    {
-        CanAssignExecutionUnit = project.ParentProjectId is null,
-        CanManageMainStaffing = project.ParentProjectId is null && project.ExecutionUnitId is not null,
-        CanAssignDesigners = project.ExecutionUnitId is not null,
-        CanReadContent = true,
-        EffectiveProjectPermissions = ProjectPermissionSettings.Operations,
-        CanSubmitArchive = true
-    };
 
     private async Task<IReadOnlyList<Project>> ApplyCapabilitiesAsync(IReadOnlyList<Project> projects, string actor, CancellationToken cancellationToken)
     {
@@ -2837,6 +2844,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
     private sealed class PendingApprovalTaskRow
     {
+        public string? SubmittedBy { get; init; }
         public Guid ProjectId { get; init; }
         public string? ParticipantsJson { get; init; }
         public Guid Id { get; init; }

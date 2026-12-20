@@ -119,6 +119,16 @@
 :root[data-pdm-color-scheme="dark"] body .el-table .el-button.is-link:not(.el-button--danger,.el-button--success,.el-button--warning) { color:var(--pdm-text); }
 :root[data-pdm-color-scheme="dark"] body .pdm-sidebar .pdm-nav-group__label { color:var(--pdm-text-soft); }
 :root[data-pdm-color-scheme="dark"] body .pdm-search-field { background:var(--pdm-surface-muted) !important; }
+/* 下拉菜单挂载在 body，需同步应用界面的深色背景、箭头和选项状态。 */
+:root[data-pdm-color-scheme="dark"] .el-select__popper {
+  --el-bg-color-overlay: var(--pdm-surface-muted);
+  --el-popper-bg-color-light: var(--el-bg-color-overlay);
+  --el-border-color-light: var(--pdm-border);
+  --el-text-color-regular: var(--pdm-text-soft);
+  --el-text-color-secondary: var(--pdm-text-soft);
+  --el-text-color-placeholder: var(--pdm-text-disabled);
+  --el-fill-color-light: var(--pdm-nav-capsule-bg);
+}
 @layer pdm-business {
   :root[data-pdm-color-scheme="dark"] body .pdm-search-field.pdm-search-field.pdm-search-field :is(input,.el-input,.el-autocomplete,.el-input__wrapper) { background:var(--pdm-surface-muted) !important; color:var(--pdm-text) !important; }
 }

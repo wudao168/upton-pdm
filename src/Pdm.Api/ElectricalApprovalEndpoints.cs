@@ -84,6 +84,7 @@ internal static class ElectricalApprovalEndpoints
                 results.Add(new MyApprovalTaskResponse(task.Id, project.Id, project.Code, project.Name, task.ReleasePackageId,
                     task.ReleasePackageNumber, task.Stage, task.PackageState, task.CreatedAt, true)
                 {
+                    Submitter = task.SubmittedBy,
                     ElectricalApproval = true,
                     StepName = task.Stage == ApprovalStage.HardwareSupervisor ? "硬件主管审核" : "标准化主管批准"
                 });

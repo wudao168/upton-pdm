@@ -138,6 +138,36 @@ public class WorkshopLayoutApiTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task TextAnnotationsAreVersionedWithoutReservingCellsOrReplacingFacilities()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = Client(factory);
+        var initial = await Read(client);
+        var note = new WorkshopAnnotation("A", 2.5m, 3.5m, "机加工区");
+        var plan = initial.Plan with { Facilities = new(initial.Plan.Facilities) { ["A.0.0"] = "pass" } };
+        Task<HttpResponseMessage> Save(long version, WorkshopAnnotation[]? annotations) =>
+            client.PutAsJsonAsync(Path + "/plan", new WorkshopPlanInput(version, plan with { Annotations = annotations }));
+        foreach (var bad in new[] { note with { HallId = "missing" }, note with { X = 10 }, note with { Y = -.5m },
+            note with { X = .25m }, note with { Text = "  " }, note with { Text = "甲\n乙" }, note with { Text = new string('字', 65) } })
+            Assert.Equal(HttpStatusCode.BadRequest, (await Save(0, [bad])).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Save(0, [note, note])).StatusCode);
+        WorkshopAnnotation[] labels = [note, new("A", .5m, .5m, "过道"), new("B", 3, 4, "办公区")];
+        Assert.Equal(1, await Ok(Save(0, labels)));
+        Assert.Equal(HttpStatusCode.Conflict, (await Save(0, [])).StatusCode);
+        Assert.Equal(2, await Ok(client.PostAsJsonAsync(Path + "/allocations", Allocate(1, initial.Today, "A.2.3"))));
+        Assert.Equal(3, await Ok(Save(2, null)));
+        Assert.Equal(labels, (await Read(client)).Plan.Annotations);
+        Assert.Equal(4, await Ok(Save(3, [])));
+        Assert.Empty((await Read(client)).Plan.Annotations!);
+        Assert.Equal(5, await Ok(client.PostAsJsonAsync(Path + "/undo", new WorkshopVersion(4))));
+        using var reopened = Client(factory);
+        var after = await Read(reopened);
+        Assert.Equal(labels, after.Plan.Annotations);
+        Assert.Equal("pass", after.Plan.Facilities["A.0.0"]);
+        Assert.Equal("A.2.3", Assert.Single(Assert.Single(after.Allocations).Cells));
+    }
+
+    [Fact]
     public async Task FacilityAppearanceSurvivesReloadAndUndoWithoutMovingFacilitiesOrAllocations()
     {
         await using var factory = new PdmApiFactory();

@@ -37,17 +37,19 @@ internal sealed class BatchPropertyEditItem
     private readonly Dictionary<string, string> originalValues;
     private readonly Dictionary<string, string> propertyScopes;
     private readonly Dictionary<string, string> additionalValues;
-    private readonly HashSet<string> filledIdentityProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> unreadProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     internal void SetUnreadProperties(IEnumerable<string> names)
     {
         unreadProperties.Clear();
         foreach (var name in names) unreadProperties.Add(NormalizePropertyName(name));
+        foreach (var cardField in EffectivePropertyCardFields)
+            if (unreadProperties.Contains(NormalizePropertyName(cardField.PropertyName)))
+                unreadProperties.Add(cardField.EditorPropertyName);
     }
     internal bool IsPropertyUnread(string name) => unreadProperties.Contains(NormalizePropertyName(name));
     internal bool HasUnreadProperties => unreadProperties.Count > 0;
     private readonly List<string> sourcePropertyNames;
-    private IReadOnlyList<NativePropertyCardField> propertyCardFields = Array.Empty<NativePropertyCardField>();
+    internal NativePropertyCardTemplate PendingPropertyCard { get; set; }
     private IReadOnlyList<NativePropertyCardField> activePropertyCardFields = Array.Empty<NativePropertyCardField>();
 
     public BatchPropertyEditItem(
@@ -135,8 +137,10 @@ internal sealed class BatchPropertyEditItem
     {
         get
         {
-            var scopes = propertyScopes.Values.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (scopes.Length == 0 || scopes.All(value => string.Equals(value, "全局", StringComparison.OrdinalIgnoreCase))) return "全局";
+            var scopes = EffectivePropertyCardFields.Select(cardField => PropertyScope(cardField.EditorPropertyName))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (scopes.Length == 0) return string.Empty;
+            if (scopes.All(value => string.Equals(value, "全局", StringComparison.OrdinalIgnoreCase))) return "全局";
             if (scopes.All(value => value.StartsWith("配置:", StringComparison.OrdinalIgnoreCase))) return string.Concat("配置:", ConfigurationDisplay);
             return "混合";
         }
@@ -192,30 +196,25 @@ internal sealed class BatchPropertyEditItem
     public string OriginalName => OriginalValue("名称");
 
     [Browsable(false)]
-    public bool HasChanges => propertyCardFields.Count > 0
-        || ChangedProperties().Any();
+    public bool HasChanges => ChangedProperties().Any();
 
     internal IEnumerable<KeyValuePair<string, string>> ChangedProperties() =>
         PropertyValues().Where(pair => IsPropertyApplicable(pair.Key))
             .Where(pair => !Same(pair.Value, OriginalValue(pair.Key)));
-
-    internal IReadOnlyList<string> VisiblePropertyNames => VisiblePropertyCardNames
-        .Where(name => !IsIdentityProperty(name))
-        .ToArray();
 
     internal IEnumerable<string> SynchronizationPropertyNames => sourcePropertyNames
         .Concat(ChangedProperties().Select(property => property.Key))
         .Where(name => !IsIdentityProperty(name))
         .Distinct(StringComparer.OrdinalIgnoreCase);
 
-    internal IReadOnlyList<string> VisiblePropertyCardNames => EffectivePropertyCardFields
-        .Select(cardField => cardField.EditorPropertyName)
-        .Select(NormalizePropertyName)
-        .Where(name => !string.IsNullOrWhiteSpace(name))
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .ToArray();
+    internal static IEnumerable<NativePropertyCardField> CardFieldsFor(IEnumerable<BatchPropertyEditItem> items) =>
+        items.SelectMany(item => item.EffectivePropertyCardFields)
+            .GroupBy(field => field.EditorPropertyName, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First());
 
-    internal IEnumerable<string> SearchValues => PropertyValues().Select(pair => pair.Value);
+    internal IEnumerable<string> SearchValues => EffectivePropertyCardFields
+        .Where(cardField => !IsPropertyUnread(cardField.EditorPropertyName))
+        .Select(cardField => cardField.DisplayValue(PropertyValue(cardField.EditorPropertyName)));
 
     internal string PropertyValue(string propertyName)
     {
@@ -248,26 +247,24 @@ internal sealed class BatchPropertyEditItem
 
     internal bool IsPropertyApplicable(string propertyName)
     {
-        var normalized = NormalizePropertyName(propertyName);
-        if (unreadProperties.Contains(normalized)) return false;
-        return IsAlwaysManuallyEditableProperty(normalized)
-            || filledIdentityProperties.Contains(normalized)
-            || OperationItem.Node.Kind == CadDocumentKind.Drawing
-                && EditablePropertyNames.Contains(normalized, StringComparer.OrdinalIgnoreCase)
-            || EffectivePropertyCardFields.Any(field => string.Equals(
-                NormalizePropertyName(field.EditorPropertyName),
-                normalized,
-                StringComparison.OrdinalIgnoreCase));
+        var field = PropertyCardField(propertyName);
+        return field != null && !field.ReadOnly && !IsPropertyUnread(field.EditorPropertyName);
+    }
+
+    internal bool TrySetCardValue(string propertyName, string value)
+    {
+        var field = PropertyCardField(propertyName);
+        if (field == null || field.ReadOnly || IsPropertyUnread(field.EditorPropertyName)
+            || !field.TryGetStorageValue(value, out var storageValue)) return false;
+        SetPropertyValue(field.EditorPropertyName, storageValue);
+        return true;
     }
 
     internal string OriginalValue(string propertyName) => Value(originalValues, propertyName);
 
     internal string PropertyScope(string propertyName) => Value(propertyScopes, propertyName);
 
-    internal IReadOnlyList<NativePropertyCardField> PropertyCardFields => propertyCardFields;
-
-    internal IReadOnlyList<NativePropertyCardField> EffectivePropertyCardFields =>
-        propertyCardFields.Count > 0 ? propertyCardFields : activePropertyCardFields;
+    internal IReadOnlyList<NativePropertyCardField> EffectivePropertyCardFields => activePropertyCardFields;
 
     internal void AcceptChanges()
     {
@@ -283,57 +280,28 @@ internal sealed class BatchPropertyEditItem
         {
             originalValues[property.Key] = property.Value ?? string.Empty;
         }
-        filledIdentityProperties.Clear();
     }
 
     // Assigning a template does not write the values being edited in this dialog.
     internal void AcceptPropertyCardAssignment()
     {
-        if (propertyCardFields.Count > 0)
-        {
-            activePropertyCardFields = propertyCardFields;
-            propertyCardFields = Array.Empty<NativePropertyCardField>();
-        }
+        if (PendingPropertyCard != null)
+            SetActivePropertyCard(PendingPropertyCard);
     }
 
     internal NativePropertyCardField PropertyCardField(string editorPropertyName) =>
         EffectivePropertyCardFields.FirstOrDefault(field =>
-            string.Equals(field.EditorPropertyName, editorPropertyName, StringComparison.OrdinalIgnoreCase));
+            string.Equals(field.EditorPropertyName, NormalizePropertyName(editorPropertyName), StringComparison.OrdinalIgnoreCase));
 
-    internal void ApplyPropertyCard(NativePropertyCardTemplate template)
-    {
-        if (HasUnreadProperties)
-        {
-            PluginDiagnosticLog.Record("属性卡", "部分属性尚未读取，保留原属性卡；已读字段仍可编辑：" + FileName);
-            return;
-        }
-        if (template == null || !template.IsAvailable)
-        {
-            throw new InvalidOperationException("未选择有效的SolidWorks原生属性卡。");
-        }
-
-        PropertyCard = template.DisplayName;
-        PropertyCardPath = template.FilePath;
-        propertyCardFields = template.Fields;
-        foreach (var field in propertyCardFields.Where(field => !string.IsNullOrWhiteSpace(field.EditorPropertyName)))
-        {
-            var propertyName = NormalizePropertyName(field.EditorPropertyName);
-            propertyScopes[propertyName] = field.ConfigurationSpecific
-                ? string.Concat("配置:", ConfigurationDisplay)
-                : "全局";
-            if (!IsIdentityProperty(propertyName) && !EditablePropertyNames.Contains(propertyName, StringComparer.OrdinalIgnoreCase)
-                && !additionalValues.ContainsKey(propertyName))
-            {
-                additionalValues[propertyName] = string.Empty;
-                originalValues[propertyName] = string.Empty;
-            }
-        }
-    }
+    private string CardFieldScope(NativePropertyCardField field) =>
+        field.ConfigurationSpecific && OperationItem.Node.Kind != CadDocumentKind.Drawing
+            ? string.Concat("配置:", ConfigurationDisplay)
+            : "全局";
 
     internal void SetActivePropertyCard(NativePropertyCardTemplate template)
     {
         // A reread describes the card currently assigned to the file, not an earlier preview.
-        propertyCardFields = Array.Empty<NativePropertyCardField>();
+        PendingPropertyCard = null;
         if (template == null || !template.IsAvailable)
         {
             activePropertyCardFields = Array.Empty<NativePropertyCardField>();
@@ -348,9 +316,7 @@ internal sealed class BatchPropertyEditItem
         foreach (var field in activePropertyCardFields.Where(field => !string.IsNullOrWhiteSpace(field.EditorPropertyName)))
         {
             var propertyName = NormalizePropertyName(field.EditorPropertyName);
-            propertyScopes[propertyName] = field.ConfigurationSpecific
-                ? string.Concat("配置:", ConfigurationDisplay)
-                : "全局";
+            propertyScopes[propertyName] = CardFieldScope(field);
             if (!IsIdentityProperty(propertyName) && !EditablePropertyNames.Contains(propertyName, StringComparer.OrdinalIgnoreCase)
                 && !additionalValues.ContainsKey(propertyName))
             {
@@ -360,15 +326,15 @@ internal sealed class BatchPropertyEditItem
         }
     }
 
-    internal void SetPropertyValue(string propertyName, string value)
+    private void SetPropertyValue(string propertyName, string value)
     {
         propertyName = NormalizePropertyName(propertyName);
         if (unreadProperties.Contains(propertyName)) return;
         var normalized = value ?? string.Empty;
         switch (propertyName)
         {
-            case "项目号": ProjectNumber = normalized; filledIdentityProperties.Add(propertyName); break;
-            case "项目名称": ProjectName = normalized; filledIdentityProperties.Add(propertyName); break;
+            case "项目号": ProjectNumber = normalized; break;
+            case "项目名称": ProjectName = normalized; break;
             case "图号": DrawingNumber = normalized; break;
             case "名称": Name = normalized; break;
             case "材料": Material = normalized; break;
@@ -401,10 +367,7 @@ internal sealed class BatchPropertyEditItem
     }
 
     internal void ApplyPlmValues(
-        string projectNumber,
-        string projectName,
         IReadOnlyDictionary<string, string> values,
-        IReadOnlyDictionary<string, string> scopes,
         IReadOnlyList<string> propertyNames)
     {
         sourcePropertyNames.Clear();
@@ -412,28 +375,13 @@ internal sealed class BatchPropertyEditItem
             .Select(NormalizePropertyName)
             .Where(name => !string.IsNullOrWhiteSpace(name)),
             StringComparer.OrdinalIgnoreCase);
-        var activeCardPropertyNames = EffectivePropertyCardFields
-            .Select(field => NormalizePropertyName(field.EditorPropertyName))
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (activeCardPropertyNames.Contains("项目号", StringComparer.OrdinalIgnoreCase)
-            && plmPropertyNames.Contains("项目号") && !IsPropertyUnread("项目号"))
+        foreach (var field in EffectivePropertyCardFields)
         {
-            ProjectNumber = projectNumber?.Trim() ?? string.Empty;
-            propertyScopes["项目号"] = Value(scopes, "项目号");
-        }
-        if (activeCardPropertyNames.Contains("项目名称", StringComparer.OrdinalIgnoreCase)
-            && plmPropertyNames.Contains("项目名称") && !IsPropertyUnread("项目名称"))
-        {
-            ProjectName = projectName?.Trim() ?? string.Empty;
-            propertyScopes["项目名称"] = Value(scopes, "项目名称");
-        }
-        foreach (var propertyName in activeCardPropertyNames
-            .Where(name => !IsIdentityProperty(name) && plmPropertyNames.Contains(name)))
-        {
-            SetPropertyValue(propertyName, Value(values, propertyName));
-            propertyScopes[propertyName] = Value(scopes, propertyName);
+            var propertyName = field.EditorPropertyName;
+            var sourceName = plmPropertyNames.Contains(propertyName) ? propertyName : NormalizePropertyName(field.PropertyName);
+            if (!plmPropertyNames.Contains(sourceName)) continue;
+            var value = Value(values, sourceName);
+            TrySetCardValue(propertyName, value);
         }
     }
 
@@ -508,11 +456,6 @@ internal sealed class BatchPropertyEditItem
         return normalized;
     }
 
-    private static bool IsAlwaysManuallyEditableProperty(string propertyName) =>
-        string.Equals(propertyName, "物料名称", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(propertyName, "零件名称", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(propertyName, "型号", StringComparison.OrdinalIgnoreCase);
-
     internal static bool IsIdentityProperty(string propertyName) =>
         string.Equals(propertyName, "项目号", StringComparison.OrdinalIgnoreCase)
         || string.Equals(propertyName, "项目名称", StringComparison.OrdinalIgnoreCase);
@@ -564,8 +507,7 @@ internal sealed class BatchDocumentIdentity
 internal enum PropertyOperationMode
 {
     BatchEdit,
-    PropertyCardAssignment,
-    PropertyWriteback
+    PropertyWriteback = 2
 }
 
 internal sealed class PropertyWritebackPreviewItem
@@ -615,15 +557,14 @@ internal sealed class BatchPropertyEditDialog : Form
     private BindingList<PropertyWritebackPreviewItem> writebackRows;
     private readonly DataGridView grid = new DataGridView();
     private readonly Dictionary<DataGridViewColumn, int> propertyColumnWidths = new Dictionary<DataGridViewColumn, int>();
+    private readonly HashSet<DataGridViewColumn> propertyChoiceColumns = new HashSet<DataGridViewColumn>();
     private bool fittingPropertyColumns;
-    private readonly DataGridView propertyCardGrid = new DataGridView();
+    private bool refreshingPropertyCells;
     private readonly DataGridView writebackGrid = new DataGridView();
     private readonly CancellationTokenSource thumbnailCancellation = new CancellationTokenSource();
     private readonly Dictionary<string, Image> thumbnails = new Dictionary<string, Image>(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<CadDocumentKind, Image> fallbackThumbnails = BuildFallbackThumbnails();
     private readonly TabControl operationTabs = new TabControl();
-    private readonly TabPage propertyPage = new TabPage("属性") { BackColor = Color.White };
-    private readonly TabPage writebackPage = new TabPage("属性回写") { BackColor = Color.White };
     private readonly Panel propertyWorkspaceHost = new Panel();
     private readonly Panel batchContentHost = new Panel();
     private readonly Panel batchRenameHost = new Panel();
@@ -632,23 +573,11 @@ internal sealed class BatchPropertyEditDialog : Form
     private readonly ComboBox propertyColumnFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox propertyMatchFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly TextBox itemFilterText = new TextBox();
-    private readonly CheckBox emptyPropertyFilter = new CheckBox
-    {
-        Text = "仅空值",
-        AutoSize = false,
-        TextAlign = ContentAlignment.MiddleLeft,
-        Enabled = false
-    };
-    private readonly CheckBox includeRelatedModels = new CheckBox
-    {
-        Text = "关联模型",
-        AutoSize = false,
-        TextAlign = ContentAlignment.MiddleLeft,
-        Enabled = false
-    };
     private readonly ComboBox fillProperty = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly TextBox fillValue = new TextBox();
     private readonly ComboBox fillOptionValue = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly Button fillMaterialName = new Button { Text = "填充名称", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight) };
+    private readonly Button fillModel = new Button { Text = "填充型号", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight) };
     private readonly Panel fillValueHost = new Panel();
     private readonly TextBox writebackChangeNote = new TextBox { Text = "PLM属性回写" };
     private readonly Label summary = new Label { AutoSize = false, ForeColor = Color.FromArgb(90, 107, 128) };
@@ -668,6 +597,7 @@ internal sealed class BatchPropertyEditDialog : Form
     private RowStyle executionRowStyle;
     private bool operationRunning;
     private bool synchronizingProperties;
+    private int lastSavedPropertyCount;
     private bool operationPaused;
     private bool operationStopRequested;
     private bool thumbnailLoadingStarted;
@@ -757,7 +687,6 @@ internal sealed class BatchPropertyEditDialog : Form
         try
         {
             BuildGrid();
-            BuildPropertyCardGrid();
             BuildWritebackGrid();
             RefreshDynamicPropertyColumns();
             Controls.Add(BuildLayout());
@@ -953,21 +882,9 @@ internal sealed class BatchPropertyEditDialog : Form
         RefreshFillPropertyOptions();
         var fill = new Button { Text = "填入勾选行", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight), Margin = Padding.Empty };
         fill.Click += (_, _) => FillSelectedRows();
-        var fillMaterialName = new Button
-        {
-            Text = "填充名称",
-            AutoSize = false,
-            Size = new Size(StandardControlWidth, StandardControlHeight),
-            Margin = Padding.Empty
-        };
+        fillMaterialName.Margin = Padding.Empty;
         fillMaterialName.Click += (_, _) => FillDocumentNameForSelectedRows("物料名称");
-        var fillModel = new Button
-        {
-            Text = "填充型号",
-            AutoSize = false,
-            Size = new Size(StandardControlWidth, StandardControlHeight),
-            Margin = Padding.Empty
-        };
+        fillModel.Margin = Padding.Empty;
         fillModel.Click += (_, _) => FillDocumentNameForSelectedRows("型号");
         var sync = new Button
         {
@@ -1053,30 +970,6 @@ internal sealed class BatchPropertyEditDialog : Form
         }
     }
 
-    private Control BuildPropertyCardPage()
-    {
-        var page = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(8),
-            ColumnCount = 1,
-            RowCount = 3
-        };
-        page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var toolbar = CreateAlignedRow(150F, 280F);
-        toolbar.Controls.Add(CreateReadCurrentPropertyCardButton(), 0, 0);
-        propertyCardSummary.Dock = DockStyle.Fill;
-        propertyCardSummary.TextAlign = ContentAlignment.MiddleLeft;
-        toolbar.Controls.Add(propertyCardSummary, 2, 0);
-
-        page.Controls.Add(BuildPropertyCardSelectors(), 0, 0);
-        page.Controls.Add(toolbar, 0, 1);
-        page.Controls.Add(propertyCardGrid, 0, 2);
-        return page;
-    }
-
     private Button CreateReadCurrentPropertyCardButton(int width = StandardControlWidth)
     {
         var button = new Button
@@ -1099,7 +992,6 @@ internal sealed class BatchPropertyEditDialog : Form
         }
 
         grid.EndEdit();
-        propertyCardGrid.EndEdit();
         var selectedItems = rows.Where(item => item.Selected).ToArray();
         if (selectedItems.Length == 0)
         {
@@ -1133,6 +1025,7 @@ internal sealed class BatchPropertyEditDialog : Form
         try
         {
             UpdateExecutionProgress("准备读取当前属性卡", 0, selectedItems.Length);
+            ReloadCardSelectors();
             var readCount = readCurrentPropertyCardValues(selectedItems, UpdateExecutionProgress);
             executionStatus.Text = string.Concat(
                 "当前属性卡读取完成：",
@@ -1186,32 +1079,7 @@ internal sealed class BatchPropertyEditDialog : Form
         ConfigureRowInput(propertyColumnFilter, 120);
         ConfigureRowInput(propertyMatchFilter, 120);
         ConfigureRowInput(itemFilterText, 120);
-        includeRelatedModels.CheckedChanged += (_, _) =>
-        {
-            ApplyItemFilter();
-            if (includeRelatedModels.Checked)
-            {
-                SelectModelsForCheckedDrawings();
-            }
-        };
-        documentTypeFilter.SelectedIndexChanged += (_, _) =>
-        {
-            includeRelatedModels.Enabled = string.Equals(
-                documentTypeFilter.SelectedItem as string,
-                "工程图",
-                StringComparison.Ordinal);
-        };
-        propertyColumnFilter.SelectedIndexChanged += (_, _) =>
-        {
-            emptyPropertyFilter.Enabled = !string.Equals(
-                propertyColumnFilter.SelectedItem as string,
-                "全部属性",
-                StringComparison.Ordinal);
-            if (!emptyPropertyFilter.Enabled)
-            {
-                emptyPropertyFilter.Checked = false;
-            }
-        };
+        documentTypeFilter.SelectedIndexChanged += (_, _) => RefreshPropertyColumnFilterOptions();
         var search = new Button { Text = "搜索", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight), Margin = Padding.Empty };
         var selectAll = new Button { Text = "全选全部", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight), Margin = Padding.Empty };
         var clear = new Button { Text = "清空全部", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight), Margin = Padding.Empty };
@@ -1241,7 +1109,7 @@ internal sealed class BatchPropertyEditDialog : Form
 
     private Control BuildPropertyCardSelectors()
     {
-        var panel = CreateAlignedRow(90F, 120F, 120F, 120F, 120F, 120F, 120F, 120F);
+        var panel = CreateAlignedRow(90F, 120F, 120F, 120F, 120F, 120F, 120F);
 
         panel.Controls.Add(CreateRowLabel("属性卡"), 0, 0);
         AddPropertyCardSelector(panel, CadDocumentKind.Assembly, 1, 120);
@@ -1250,38 +1118,62 @@ internal sealed class BatchPropertyEditDialog : Form
         setPropertyCard.Margin = Padding.Empty;
         panel.Controls.Add(setPropertyCard, 4, 0);
         panel.Controls.Add(CreateReadCurrentPropertyCardButton(StandardControlWidth), 5, 0);
-        emptyPropertyFilter.AutoSize = true;
-        emptyPropertyFilter.Dock = DockStyle.None;
-        emptyPropertyFilter.Anchor = AnchorStyles.None;
-        emptyPropertyFilter.Margin = new Padding(0, 0, StandardControlGap, 0);
-        includeRelatedModels.AutoSize = true;
-        includeRelatedModels.Dock = DockStyle.None;
-        includeRelatedModels.Anchor = AnchorStyles.None;
-        includeRelatedModels.Text = "关联模型";
-        includeRelatedModels.Margin = new Padding(0, 0, StandardControlGap, 0);
-        panel.Controls.Add(emptyPropertyFilter, 6, 0);
-        panel.Controls.Add(includeRelatedModels, 7, 0);
+        var reset = new Button { Text = "重置", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight), Margin = Padding.Empty };
+        reset.Click += (_, _) => ResetItemFilters();
+        panel.Controls.Add(reset, 6, 0);
         return panel;
+    }
+
+    internal Func<IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>>> RefreshPropertyCardSources { get; set; }
+    internal IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> CurrentPropertyCardSources => propertyCardTemplates;
+
+    private void ReloadCardSelectors()
+    {
+        if (RefreshPropertyCardSources == null) return;
+        propertyCardTemplates = RefreshPropertyCardSources();
+        foreach (var pair in propertyCardSelectors) PopulateCardSelector(pair.Value, pair.Key);
+    }
+
+    private void PopulateCardSelector(ComboBox combo, CadDocumentKind kind)
+    {
+        var previous = (combo.SelectedItem as NativePropertyCardTemplate)?.FilePath;
+        var templates = new List<NativePropertyCardTemplate>();
+        if (propertyCardTemplates.TryGetValue(kind, out var configured))
+        {
+            foreach (var group in configured.GroupBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase))
+            {
+                var path = group.First();
+                if (group.Skip(1).Any())
+                {
+                    templates.Add(NativePropertyCardTemplate.Conflict(path));
+                    continue;
+                }
+                try
+                {
+                    var template = NativePropertyCardTemplate.Load(path);
+                    if (template.IsAvailable) templates.Add(template);
+                }
+                catch (Exception exception)
+                {
+                    PluginDiagnosticLog.Record("属性卡读取失败", path + " " + exception);
+                }
+            }
+        }
+        combo.Items.Clear();
+        foreach (var template in templates) combo.Items.Add(template);
+        if (templates.Count == 0) combo.Items.Add(NativePropertyCardTemplate.Missing());
+        combo.SelectedIndex = templates.Count <= 1 ? 0 : templates.FindIndex(template =>
+            string.Equals(template.FilePath, previous, StringComparison.OrdinalIgnoreCase));
+        combo.AccessibleDescription = templates.Count > 1 ? "请选择当前目录中的属性卡" : "当前目录中的属性卡";
     }
 
     private void AddPropertyCardSelector(TableLayoutPanel panel, CadDocumentKind kind, int column, int width)
     {
-        var templates = propertyCardTemplates.TryGetValue(kind, out var configured)
-            ? configured
-                .Where(value => !string.IsNullOrWhiteSpace(value))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Select(NativePropertyCardTemplate.Load)
-                .Where(template => template.IsAvailable)
-                .ToArray()
-            : Array.Empty<NativePropertyCardTemplate>();
         var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         ConfigureRowInput(combo, width);
-        combo.Items.AddRange((templates.Length > 0
-            ? templates
-            : new[] { NativePropertyCardTemplate.Missing() }).Cast<object>().ToArray());
+        PopulateCardSelector(combo, kind);
         panel.Controls.Add(combo, column, 0);
         propertyCardSelectors[kind] = combo;
-        combo.SelectedIndex = 0;
     }
 
     private static TableLayoutPanel CreateAlignedRow(params float[] widths)
@@ -1387,41 +1279,41 @@ internal sealed class BatchPropertyEditDialog : Form
 
     private void ApplyItemFilter() => ApplyItemFilterCore(refreshBoundValues: false);
 
+    private void ResetItemFilters()
+    {
+        if (!grid.EndEdit())
+        {
+            CancelValidation("当前单元格的输入未提交，请核对该属性后重置筛选。");
+            return;
+        }
+        documentTypeFilter.SelectedIndex = 0;
+        propertyColumnFilter.SelectedIndex = 0;
+        propertyMatchFilter.SelectedIndex = 0;
+        itemFilterText.Clear();
+        ApplyItemFilter();
+    }
+
     private void ApplyItemFilterCore(bool refreshBoundValues)
     {
         grid.EndEdit();
-        propertyCardGrid.EndEdit();
         var kind = documentTypeFilter.SelectedItem as string ?? "全部类型";
-        var propertyName = propertyColumnFilter.SelectedItem as string ?? "全部属性";
+        var propertyName = (propertyColumnFilter.SelectedItem as NativePropertyCardField)?.EditorPropertyName ?? "全部属性";
         var excludeMatches = string.Equals(propertyMatchFilter.SelectedItem as string, "不包含", StringComparison.Ordinal);
         var query = itemFilterText.Text?.Trim() ?? string.Empty;
         var filtered = items
-            .Where(item => MatchesItemFilter(item, kind, propertyName, query, emptyPropertyFilter.Checked, excludeMatches))
+            .Where(item => MatchesItemFilter(item, kind, propertyName, query, excludeMatches))
             .ToArray();
-        if (includeRelatedModels.Checked && string.Equals(kind, "工程图", StringComparison.Ordinal))
-        {
-            filtered = filtered
-                .Concat(filtered
-                    .Where(item => item.OperationItem.Node.Kind == CadDocumentKind.Drawing)
-                    .SelectMany(RelatedModelItems))
-                .Distinct()
-                .ToArray();
-        }
         if (!rows.SequenceEqual(filtered))
         {
             grid.SuspendLayout();
-            propertyCardGrid.SuspendLayout();
             try
             {
                 grid.DataSource = null;
-                propertyCardGrid.DataSource = null;
                 rows = new BindingList<BatchPropertyEditItem>(filtered.ToList());
                 grid.DataSource = rows;
-                propertyCardGrid.DataSource = rows;
             }
             finally
             {
-                propertyCardGrid.ResumeLayout();
                 grid.ResumeLayout();
             }
         }
@@ -1496,8 +1388,9 @@ internal sealed class BatchPropertyEditDialog : Form
         if (issue != null) return false;
         var value = sources[0].PropertyValue(propertyName);
         if (string.Equals(drawing.PropertyValue(propertyName), value, StringComparison.Ordinal)) return false;
-        drawing.SetPropertyValue(propertyName, value);
-        return true;
+        if (drawing.TrySetCardValue(propertyName, value)) return true;
+        issue = "关联模型的值超出当前工程图属性卡允许的选项";
+        return false;
     }
 
     private void SynchronizeSelectedDrawings()
@@ -1528,7 +1421,6 @@ internal sealed class BatchPropertyEditDialog : Form
         }
         RefreshGridComboBoxValues();
         grid.Refresh();
-        propertyCardGrid.Refresh();
         UpdateSummary();
         plmSyncStatus.Text = drawings.Length == 0 ? "请勾选工程图或其关联的3D模型"
             : "工程图同步：已更新 " + changed + " 个，需核对 " + issues.Count + " 项；请确认后批量写入";
@@ -1574,47 +1466,11 @@ internal sealed class BatchPropertyEditDialog : Form
         }
     }
 
-    private void SelectModelsForCheckedDrawings()
-    {
-        foreach (var drawing in rows.Where(item =>
-            item.Selected && item.OperationItem.Node.Kind == CadDocumentKind.Drawing))
-        {
-            foreach (var model in RelatedModelItems(drawing))
-            {
-                model.Selected = true;
-            }
-        }
-        grid.Refresh();
-        propertyCardGrid.Refresh();
-        UpdateSummary();
-    }
-
-    private void SelectRelatedModelForRow(DataGridView source, int rowIndex)
-    {
-        if (!includeRelatedModels.Checked
-            || rowIndex < 0
-            || rowIndex >= source.Rows.Count
-            || !(source.Rows[rowIndex].DataBoundItem is BatchPropertyEditItem drawing)
-            || !drawing.Selected
-            || drawing.OperationItem.Node.Kind != CadDocumentKind.Drawing)
-        {
-            return;
-        }
-
-        foreach (var model in RelatedModelItems(drawing))
-        {
-            model.Selected = true;
-        }
-        grid.Refresh();
-        propertyCardGrid.Refresh();
-    }
-
     private static bool MatchesItemFilter(
         BatchPropertyEditItem item,
         string kind,
         string propertyName,
         string query,
-        bool emptyOnly,
         bool excludeMatches)
     {
         if (!string.Equals(kind, "全部类型", StringComparison.Ordinal)
@@ -1624,17 +1480,13 @@ internal sealed class BatchPropertyEditDialog : Form
         }
         if (!string.Equals(propertyName, "全部属性", StringComparison.Ordinal))
         {
-            if (!item.IsPropertyApplicable(propertyName))
+            var field = item.PropertyCardField(propertyName);
+            if (field == null || item.IsPropertyUnread(propertyName))
             {
                 return false;
             }
 
-            var propertyValue = item.PropertyValue(propertyName);
-            if (emptyOnly)
-            {
-                return string.IsNullOrWhiteSpace(propertyValue);
-            }
-
+            var propertyValue = field.DisplayValue(item.PropertyValue(propertyName));
             return BatchPropertyFilterRule.MatchesQuery(new[] { propertyValue }, query, excludeMatches);
         }
         if (string.IsNullOrWhiteSpace(query))
@@ -1643,7 +1495,7 @@ internal sealed class BatchPropertyEditDialog : Form
         }
 
         return BatchPropertyFilterRule.MatchesQuery(
-            new[] { item.FileName, item.ProjectNumber, item.ProjectName }.Concat(item.SearchValues),
+            new[] { item.FileName }.Concat(item.SearchValues),
             query,
             excludeMatches);
     }
@@ -1738,25 +1590,34 @@ internal sealed class BatchPropertyEditDialog : Form
         };
         grid.CellValueChanged += (_, eventArgs) =>
         {
-            if (eventArgs.RowIndex < 0 || eventArgs.ColumnIndex < 0)
+            if (refreshingPropertyCells || eventArgs.RowIndex < 0 || eventArgs.ColumnIndex < 0)
             {
                 return;
             }
-            if (eventArgs.ColumnIndex == 0)
+            if (grid.Columns[eventArgs.ColumnIndex].Tag is string propertyName
+                && grid.Rows[eventArgs.RowIndex].DataBoundItem is BatchPropertyEditItem item)
             {
-                SelectRelatedModelForRow(grid, eventArgs.RowIndex);
-                propertyCardGrid.Refresh();
-            }
-            else if (grid.Columns[eventArgs.ColumnIndex].Tag is string propertyName
-                && grid.Rows[eventArgs.RowIndex].DataBoundItem is BatchPropertyEditItem item
-                && item.IsPropertyApplicable(propertyName))
-            {
-                item.SetPropertyValue(
-                    propertyName,
-                    grid.Rows[eventArgs.RowIndex].Cells[eventArgs.ColumnIndex].Value?.ToString() ?? string.Empty);
-                SynchronizeRelatedDrawings(item, propertyName);
+                var value = grid.Rows[eventArgs.RowIndex].Cells[eventArgs.ColumnIndex].Value?.ToString() ?? string.Empty;
+                if (item.TrySetCardValue(propertyName, value)) SynchronizeRelatedDrawings(item, propertyName);
             }
             UpdateSummary();
+        };
+        grid.CellBeginEdit += (_, eventArgs) =>
+        {
+            var row = grid.Rows[eventArgs.RowIndex];
+            var cell = row.Cells[eventArgs.ColumnIndex];
+            if (!(cell.OwningColumn.Tag is string name) || !(row.DataBoundItem is BatchPropertyEditItem item)) return;
+            if (!item.IsPropertyApplicable(name))
+            {
+                eventArgs.Cancel = true;
+                return;
+            }
+            if (cell is DataGridViewComboBoxCell)
+            {
+                refreshingPropertyCells = true;
+                try { cell.Value = item.PropertyCardField(name).DisplayValue(item.PropertyValue(name)); }
+                finally { refreshingPropertyCells = false; }
+            }
         };
         grid.CellFormatting += OnGridCellFormatting;
         grid.CellClick += OnThumbnailCellClick;
@@ -1785,8 +1646,6 @@ internal sealed class BatchPropertyEditDialog : Form
             grid.Columns.Add(TextColumn("类型", nameof(BatchPropertyEditItem.Kind), 62, true));
             grid.Columns.Add(TextColumn("配置", nameof(BatchPropertyEditItem.ConfigurationDisplay), 90, true));
             grid.Columns.Add(TextColumn("属性范围", nameof(BatchPropertyEditItem.ScopeDisplay), 82, true));
-            grid.Columns.Add(TextColumn("项目号", nameof(BatchPropertyEditItem.ProjectNumber), 115, true));
-            grid.Columns.Add(TextColumn("项目名称", nameof(BatchPropertyEditItem.ProjectName), 150, true));
         }
         finally
         {
@@ -1854,9 +1713,9 @@ internal sealed class BatchPropertyEditDialog : Form
 
     private void RefreshDynamicPropertyColumns()
     {
-        var cardNames = rows.SelectMany(item => item.VisiblePropertyCardNames)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var propertyNames = cardNames.Where(name => !BatchPropertyEditItem.IsIdentityProperty(name)).ToList();
+        var fields = BatchPropertyEditItem.CardFieldsFor(rows)
+            .ToDictionary(field => field.EditorPropertyName, StringComparer.OrdinalIgnoreCase);
+        var propertyNames = fields.Keys.ToList();
         var hasMaterialAndHeat = propertyNames.Contains("热处理") && propertyNames.Remove("材料");
         if (hasMaterialAndHeat) propertyNames.Insert(propertyNames.IndexOf("热处理"), "材料");
 
@@ -1871,13 +1730,21 @@ internal sealed class BatchPropertyEditDialog : Form
             foreach (var pair in current.Where(pair => !needed.Contains(pair.Key)))
             {
                 propertyColumnWidths.Remove(pair.Value);
+                propertyChoiceColumns.Remove(pair.Value);
                 grid.Columns.Remove(pair.Value);
             }
             for (var i = 0; i < propertyNames.Count; i++)
             {
                 var name = propertyNames[i];
-                if (current.ContainsKey(name)) continue;
-                var column = DynamicPropertyColumn(name);
+                var field = fields[name];
+                if (current.TryGetValue(name, out var existing))
+                {
+                    existing.HeaderText = field.DisplayName;
+                    continue;
+                }
+                var width = Math.Max(90, Math.Min(180, 70 + field.DisplayName.Length * 10));
+                var column = TextColumn(field.DisplayName, string.Empty, width);
+                column.Tag = name;
                 grid.Columns.Add(column);
                 var next = propertyNames.Skip(i + 1).Where(current.ContainsKey).Select(key => current[key]).FirstOrDefault() ?? renameFields;
                 if (next != null) column.DisplayIndex = next.DisplayIndex;
@@ -1890,34 +1757,37 @@ internal sealed class BatchPropertyEditDialog : Form
                 var position = heat.DisplayIndex - (material.DisplayIndex < heat.DisplayIndex ? 1 : 0);
                 if (material.DisplayIndex != position) material.DisplayIndex = position;
             }
+            refreshingPropertyCells = true;
+            try { RefreshPropertyChoiceCells(current.Where(pair => needed.Contains(pair.Key))); }
+            finally { refreshingPropertyCells = false; }
             RegisterPropertyColumnWidths();
         }
         finally { grid.ResumeLayout(); }
         RefreshPropertyColumnFilterOptions();
-        RefreshPropertyCardValueColumns(cardNames);
+        batchRenameControl?.RefreshPropertyFields(rows);
         FitPropertyColumns();
         grid.Invalidate();
     }
 
     private void RefreshPropertyColumnFilterOptions()
     {
-        var current = propertyColumnFilter.SelectedItem as string ?? "全部属性";
-        var options = items
-            .SelectMany(item => item.VisiblePropertyNames)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(name => name, StringComparer.CurrentCulture)
-            .Prepend("全部属性")
+        var current = (propertyColumnFilter.SelectedItem as NativePropertyCardField)?.EditorPropertyName;
+        var kind = documentTypeFilter.SelectedItem as string ?? "全部类型";
+        var options = BatchPropertyEditItem.CardFieldsFor(items.Where(item => kind == "全部类型" || item.Kind == kind))
+            .OrderBy(field => field.DisplayName, StringComparer.CurrentCulture)
             .ToArray();
-        if (propertyColumnFilter.Items.Cast<string>().SequenceEqual(options, StringComparer.OrdinalIgnoreCase))
+        if (propertyColumnFilter.Items.Count == options.Length + 1
+            && propertyColumnFilter.Items.OfType<NativePropertyCardField>().SequenceEqual(options))
             return;
 
         propertyColumnFilter.BeginUpdate();
         try
         {
             propertyColumnFilter.Items.Clear();
+            propertyColumnFilter.Items.Add("全部属性");
             propertyColumnFilter.Items.AddRange(options.Cast<object>().ToArray());
-            var selectedIndex = propertyColumnFilter.FindStringExact(current);
-            propertyColumnFilter.SelectedIndex = selectedIndex >= 0 ? selectedIndex : 0;
+            var selectedIndex = Array.FindIndex(options, field => string.Equals(field.EditorPropertyName, current, StringComparison.OrdinalIgnoreCase));
+            propertyColumnFilter.SelectedIndex = selectedIndex + 1;
         }
         finally
         {
@@ -1925,60 +1795,35 @@ internal sealed class BatchPropertyEditDialog : Form
         }
     }
 
-    private void RefreshPropertyCardValueColumns(IReadOnlyList<string> neededNames)
+    private void RefreshPropertyChoiceCells(IEnumerable<KeyValuePair<string, DataGridViewColumn>> columns)
     {
-        var currentColumns = propertyCardGrid.Columns.Cast<DataGridViewColumn>()
-            .Where(column => column.Tag is string)
-            .ToArray();
-        if (!currentColumns.Select(column => (string)column.Tag).SequenceEqual(neededNames, StringComparer.OrdinalIgnoreCase))
+        var choiceFields = new HashSet<string>(rows.SelectMany(item => item.EffectivePropertyCardFields)
+            .Where(field => field.Options.Count > 0).Select(field => field.EditorPropertyName), StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in columns)
         {
-            propertyCardGrid.SuspendLayout();
-            try
+            var column = pair.Value;
+            var needsChoices = choiceFields.Contains(pair.Key);
+            if (!needsChoices && !propertyChoiceColumns.Contains(column)) continue;
+            foreach (DataGridViewRow row in grid.Rows)
             {
-                foreach (var column in currentColumns)
-                    propertyCardGrid.Columns.Remove(column);
-                foreach (var propertyName in neededNames)
-                    propertyCardGrid.Columns.Add(new DataGridViewTextBoxColumn
-                    {
-                        HeaderText = propertyName,
-                        Width = 130,
-                        ReadOnly = true,
-                        SortMode = DataGridViewColumnSortMode.NotSortable,
-                        Tag = propertyName
-                    });
+                if (!(row.DataBoundItem is BatchPropertyEditItem item)) continue;
+                var field = item.PropertyCardField(pair.Key);
+                var cell = row.Cells[column.Index];
+                if (field == null || field.Options.Count == 0)
+                {
+                    if (cell is DataGridViewComboBoxCell) row.Cells[column.Index] = new DataGridViewTextBoxCell();
+                    continue;
+                }
+                var labels = field.Options.Select(option => option.Label).Prepend(string.Empty).ToArray();
+                if (cell is DataGridViewComboBoxCell combo && combo.Items.Cast<string>().SequenceEqual(labels)) continue;
+                var choiceCell = new DataGridViewComboBoxCell { FlatStyle = FlatStyle.Flat };
+                choiceCell.Items.AddRange(labels.Cast<object>().ToArray());
+                choiceCell.Value = field.DisplayValue(item.PropertyValue(pair.Key));
+                row.Cells[column.Index] = choiceCell;
             }
-            finally { propertyCardGrid.ResumeLayout(); }
+            if (needsChoices) propertyChoiceColumns.Add(column);
+            else propertyChoiceColumns.Remove(column);
         }
-        propertyCardGrid.Invalidate();
-    }
-
-    private DataGridViewColumn DynamicPropertyColumn(string propertyName)
-    {
-        DataGridViewColumn column;
-        if (string.Equals(propertyName, "分类", StringComparison.OrdinalIgnoreCase))
-        {
-            column = ComboColumn(
-                propertyName,
-                string.Empty,
-                95,
-                AllowedClassificationValues);
-        }
-        else if (string.Equals(propertyName, "易损件", StringComparison.OrdinalIgnoreCase))
-        {
-            column = ComboColumn(
-                propertyName,
-                string.Empty,
-                85,
-                new[] { string.Empty, "否", "是" }
-                    .Concat(items.Select(item => item.PropertyValue(propertyName))));
-        }
-        else
-        {
-            var width = Math.Max(90, Math.Min(180, 70 + propertyName.Length * 10));
-            column = TextColumn(propertyName, string.Empty, width);
-        }
-        column.Tag = propertyName;
-        return column;
     }
 
     private void OnGridCellFormatting(object sender, DataGridViewCellFormattingEventArgs eventArgs)
@@ -2002,18 +1847,17 @@ internal sealed class BatchPropertyEditDialog : Form
             return;
         }
 
+        var field = item.PropertyCardField(propertyName);
         var applicable = item.IsPropertyApplicable(propertyName);
+        var raw = field != null && !item.IsPropertyUnread(propertyName) ? item.PropertyValue(propertyName) : string.Empty;
+        var value = field?.DisplayValue(raw) ?? string.Empty;
         var cell = grid.Rows[eventArgs.RowIndex].Cells[eventArgs.ColumnIndex];
         cell.ReadOnly = !applicable;
-        cell.ToolTipText = item.IsPropertyUnread(propertyName) ? "字段未读取成功，已保留原值并跳过写入。" : string.Empty;
+        cell.ToolTipText = item.IsPropertyUnread(propertyName) ? "字段未读取成功，已保留原值并跳过写入。"
+            : field?.Options.Count > 0 && string.IsNullOrEmpty(value) && !string.IsNullOrWhiteSpace(raw)
+                ? "图档原值“" + raw + "”不在当前属性卡选项中。" : string.Empty;
         cell.Style.BackColor = applicable ? Color.White : Color.FromArgb(242, 245, 248);
         cell.Style.ForeColor = applicable ? grid.DefaultCellStyle.ForeColor : Color.FromArgb(145, 154, 166);
-        var value = applicable ? item.PropertyValue(propertyName) : string.Empty;
-        if (string.Equals(propertyName, "分类", StringComparison.OrdinalIgnoreCase)
-            && !IsAllowedClassification(value))
-        {
-            value = string.Empty;
-        }
         eventArgs.Value = value;
         eventArgs.FormattingApplied = true;
     }
@@ -2033,74 +1877,6 @@ internal sealed class BatchPropertyEditDialog : Form
         cell.ReadOnly = false;
         grid.CurrentCell = cell;
         grid.BeginEdit(true);
-    }
-
-    private void BuildPropertyCardGrid()
-    {
-        propertyCardGrid.Dock = DockStyle.Fill;
-        propertyCardGrid.AutoGenerateColumns = false;
-        propertyCardGrid.AllowUserToAddRows = false;
-        propertyCardGrid.AllowUserToDeleteRows = false;
-        propertyCardGrid.AllowUserToOrderColumns = true;
-        propertyCardGrid.RowHeadersVisible = false;
-        propertyCardGrid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-        propertyCardGrid.MultiSelect = true;
-        propertyCardGrid.BackgroundColor = Color.White;
-        propertyCardGrid.BorderStyle = BorderStyle.FixedSingle;
-        propertyCardGrid.RowTemplate.Height = ThumbnailSize + 6;
-        propertyCardGrid.DataSource = rows;
-        propertyCardGrid.CurrentCellDirtyStateChanged += (_, _) =>
-        {
-            if (propertyCardGrid.IsCurrentCellDirty)
-            {
-                propertyCardGrid.CommitEdit(DataGridViewDataErrorContexts.Commit);
-            }
-        };
-        propertyCardGrid.CellValueChanged += (_, eventArgs) =>
-        {
-            if (eventArgs.RowIndex >= 0 && eventArgs.ColumnIndex == 0)
-            {
-                SelectRelatedModelForRow(propertyCardGrid, eventArgs.RowIndex);
-                grid.Refresh();
-            }
-            UpdateSummary();
-        };
-        propertyCardGrid.CellFormatting += OnPropertyCardGridCellFormatting;
-        propertyCardGrid.CellClick += OnThumbnailCellClick;
-
-        propertyCardGrid.Columns.Add(CheckColumn("选择", nameof(BatchPropertyEditItem.Selected), 48));
-        propertyCardGrid.Columns.Add(ThumbnailColumn());
-        propertyCardGrid.Columns.Add(TextColumn("文件", nameof(BatchPropertyEditItem.FileName), 170, true));
-        propertyCardGrid.Columns.Add(TextColumn("类型", nameof(BatchPropertyEditItem.Kind), 62, true));
-        propertyCardGrid.Columns.Add(TextColumn("待设置原生属性卡", nameof(BatchPropertyEditItem.PropertyCard), 220, true));
-        propertyCardGrid.Columns.Add(TextColumn("配置", nameof(BatchPropertyEditItem.ConfigurationDisplay), 110, true));
-    }
-
-    private void OnPropertyCardGridCellFormatting(object sender, DataGridViewCellFormattingEventArgs eventArgs)
-    {
-        if (eventArgs.RowIndex < 0
-            || eventArgs.ColumnIndex < 0
-            || !(propertyCardGrid.Rows[eventArgs.RowIndex].DataBoundItem is BatchPropertyEditItem item))
-        {
-            return;
-        }
-
-        if (string.Equals(propertyCardGrid.Columns[eventArgs.ColumnIndex].Name, ThumbnailColumnName, StringComparison.Ordinal))
-        {
-            eventArgs.Value = ThumbnailFor(item);
-            eventArgs.FormattingApplied = true;
-            return;
-        }
-
-        if (!(propertyCardGrid.Columns[eventArgs.ColumnIndex].Tag is string propertyName))
-        {
-            return;
-        }
-
-        eventArgs.Value = item.IsPropertyApplicable(propertyName)
-            ? item.PropertyValue(propertyName)
-            : string.Empty;
-        eventArgs.FormattingApplied = true;
     }
 
     private void BuildWritebackGrid()
@@ -2231,7 +2007,6 @@ internal sealed class BatchPropertyEditDialog : Form
         }
         thumbnails[filePath] = image;
         InvalidateThumbnailColumn(grid);
-        InvalidateThumbnailColumn(propertyCardGrid);
     }
 
     private Image ThumbnailFor(BatchPropertyEditItem item)
@@ -2346,28 +2121,6 @@ internal sealed class BatchPropertyEditDialog : Form
     private static DataGridViewTextBoxColumn TextColumn(string header, string property, int width, bool readOnly = false) =>
         new DataGridViewTextBoxColumn { HeaderText = header, DataPropertyName = property, Width = width, ReadOnly = readOnly, SortMode = DataGridViewColumnSortMode.NotSortable };
 
-    private static DataGridViewComboBoxColumn ComboColumn(
-        string header,
-        string property,
-        int width,
-        IEnumerable<string> values)
-    {
-        var column = new DataGridViewComboBoxColumn
-        {
-            HeaderText = header,
-            DataPropertyName = property,
-            Width = width,
-            FlatStyle = FlatStyle.Flat,
-            SortMode = DataGridViewColumnSortMode.NotSortable
-        };
-        column.Items.AddRange((values ?? Array.Empty<string>())
-            .Select(value => value?.Trim() ?? string.Empty)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Cast<object>()
-            .ToArray());
-        return column;
-    }
-
     private void SetFilteredSelected(bool selected)
     {
         foreach (var item in rows)
@@ -2376,7 +2129,6 @@ internal sealed class BatchPropertyEditDialog : Form
         }
         batchRenameControl?.SynchronizeSharedSelection();
         grid.Refresh();
-        propertyCardGrid.Refresh();
         UpdateSummary();
     }
 
@@ -2405,7 +2157,7 @@ internal sealed class BatchPropertyEditDialog : Form
     private void FillSelectedRows()
     {
         grid.EndEdit();
-        var property = fillProperty.SelectedItem as string;
+        var property = (fillProperty.SelectedItem as NativePropertyCardField)?.EditorPropertyName;
         if (string.IsNullOrWhiteSpace(property))
         {
             CancelValidation("当前筛选图档没有共同的属性卡字段，无法整列填充。");
@@ -2415,11 +2167,9 @@ internal sealed class BatchPropertyEditDialog : Form
             ? fillOptionValue.SelectedItem?.ToString() ?? string.Empty
             : fillValue.Text ?? string.Empty;
         var selectedRows = rows.Where(candidate => candidate.Selected).ToArray();
-        var applicableRows = selectedRows.Where(item => !item.IsPropertyUnread(property)
-            && (BatchPropertyEditItem.IsIdentityProperty(property) || item.IsPropertyApplicable(property))).ToArray();
+        var applicableRows = selectedRows.Where(item => item.TrySetCardValue(property, value)).ToArray();
         foreach (var item in applicableRows)
         {
-            item.SetPropertyValue(property, value);
             SynchronizeRelatedDrawings(item, property);
         }
         grid.Refresh();
@@ -2527,8 +2277,8 @@ internal sealed class BatchPropertyEditDialog : Form
 
         foreach (var pending in pendingValues)
         {
-            pending.Key.SetPropertyValue(targetProperty, pending.Value);
-            SynchronizeRelatedDrawings(pending.Key, targetProperty);
+            if (pending.Key.TrySetCardValue(targetProperty, pending.Value))
+                SynchronizeRelatedDrawings(pending.Key, targetProperty);
         }
 
         rows.ResetBindings();
@@ -2558,45 +2308,40 @@ internal sealed class BatchPropertyEditDialog : Form
 
     private void RefreshFillValueEditor()
     {
-        var property = fillProperty.SelectedItem as string;
-        var optionColumn = grid.Columns.Cast<DataGridViewColumn>()
-            .OfType<DataGridViewComboBoxColumn>()
-            .FirstOrDefault(column => string.Equals(column.HeaderText, property, StringComparison.Ordinal));
-        fillOptionValue.Visible = optionColumn != null;
-        fillValue.Visible = optionColumn == null;
-        if (optionColumn == null)
-        {
-            return;
-        }
+        var property = (fillProperty.SelectedItem as NativePropertyCardField)?.EditorPropertyName;
+        var optionSets = rows.Where(item => item.Selected && item.IsPropertyApplicable(property))
+            .Select(item => item.PropertyCardField(property).Options)
+            .Where(options => options.Count > 0).Distinct().ToArray();
+        fillOptionValue.Visible = optionSets.Length > 0;
+        fillValue.Visible = optionSets.Length == 0;
+        if (optionSets.Length == 0) return;
 
         var current = fillOptionValue.SelectedItem?.ToString() ?? string.Empty;
-        var values = optionColumn.Items.Cast<object>();
-        if ((fillOptionValue.SelectedIndex >= 0 || optionColumn.Items.Count == 0)
-            && fillOptionValue.Items.Cast<object>().SequenceEqual(values))
-            return;
+        var values = optionSets[0].Select(option => option.Label)
+            .Where(label => optionSets.All(options => options.Any(option => string.Equals(option.Label, label, StringComparison.OrdinalIgnoreCase))))
+            .Prepend(string.Empty).Cast<object>().ToArray();
+        if (fillOptionValue.SelectedIndex >= 0 && fillOptionValue.Items.Cast<object>().SequenceEqual(values)) return;
         fillOptionValue.Items.Clear();
-        fillOptionValue.Items.AddRange(values.ToArray());
+        fillOptionValue.Items.AddRange(values);
         var selectedIndex = fillOptionValue.FindStringExact(current);
         fillOptionValue.SelectedIndex = selectedIndex >= 0 ? selectedIndex : (fillOptionValue.Items.Count > 0 ? 0 : -1);
     }
 
     private void RefreshFillPropertyOptions()
     {
-        var current = fillProperty.SelectedItem as string;
+        var current = (fillProperty.SelectedItem as NativePropertyCardField)?.EditorPropertyName;
         var selectedRows = rows.Where(item => item.Selected).ToArray();
-        var available = selectedRows.Length > 0
-            ? selectedRows
-                .SelectMany(item => item.VisiblePropertyNames)
-                .Concat(new[] { "项目号", "项目名称" })
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(name => name, StringComparer.CurrentCulture)
-                .ToArray()
-            : Array.Empty<string>();
-
-        if (fillProperty.Items.Cast<object>()
-            .Select(item => item?.ToString() ?? string.Empty)
-            .SequenceEqual(available, StringComparer.OrdinalIgnoreCase))
+        var available = selectedRows.SelectMany(item => item.EffectivePropertyCardFields
+                .Where(field => !field.ReadOnly && !item.IsPropertyUnread(field.EditorPropertyName)))
+            .GroupBy(field => field.EditorPropertyName, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First()).OrderBy(field => field.DisplayName, StringComparer.CurrentCulture).ToArray();
+        fillMaterialName.Enabled = available.Any(field => field.EditorPropertyName == "物料名称");
+        fillModel.Enabled = available.Any(field => field.EditorPropertyName == "型号");
+        ApplyButtonVisualState(fillMaterialName);
+        ApplyButtonVisualState(fillModel);
+        if (fillProperty.Items.OfType<NativePropertyCardField>().SequenceEqual(available))
         {
+            RefreshFillValueEditor();
             return;
         }
 
@@ -2605,7 +2350,7 @@ internal sealed class BatchPropertyEditDialog : Form
         {
             fillProperty.Items.Clear();
             fillProperty.Items.AddRange(available.Cast<object>().ToArray());
-            var selectedIndex = string.IsNullOrWhiteSpace(current) ? -1 : fillProperty.FindStringExact(current);
+            var selectedIndex = Array.FindIndex(available, field => string.Equals(field.EditorPropertyName, current, StringComparison.OrdinalIgnoreCase));
             fillProperty.SelectedIndex = selectedIndex >= 0 ? selectedIndex : (fillProperty.Items.Count > 0 ? 0 : -1);
         }
         finally
@@ -2690,28 +2435,14 @@ internal sealed class BatchPropertyEditDialog : Form
             return false;
         }
 
-        var normalized = value ?? string.Empty;
-        if (cell is DataGridViewComboBoxCell comboBoxCell)
-        {
-            var matchingValue = comboBoxCell.Items.Cast<object>()
-                .Select(candidate => candidate?.ToString() ?? string.Empty)
-                .FirstOrDefault(candidate => string.Equals(candidate, normalized, StringComparison.OrdinalIgnoreCase));
-            if (matchingValue == null)
-            {
-                return false;
-            }
-            normalized = matchingValue;
-        }
-
-        item.SetPropertyValue(propertyName, normalized);
+        if (!item.TrySetCardValue(propertyName, value)) return false;
         SynchronizeRelatedDrawings(item, propertyName);
-        cell.Value = normalized;
         return true;
     }
 
     private void UpdateSummary()
     {
-        var editing = grid.IsCurrentCellDirty || propertyCardGrid.IsCurrentCellDirty;
+        var editing = grid.IsCurrentCellDirty;
         var selected = 0;
         var changed = 0;
         foreach (var item in rows)
@@ -2735,54 +2466,19 @@ internal sealed class BatchPropertyEditDialog : Form
     private void RefreshGridComboBoxValues()
     {
         RefreshDynamicPropertyColumns();
-        AddComboBoxValues("易损件", items.Select(item => item.PropertyValue("易损件")));
         RefreshFillValueEditor();
-    }
-
-    private void AddComboBoxValues(string propertyName, IEnumerable<string> values)
-    {
-        var column = grid.Columns.Cast<DataGridViewColumn>()
-            .OfType<DataGridViewComboBoxColumn>()
-            .FirstOrDefault(candidate => string.Equals(candidate.Tag as string, propertyName, StringComparison.Ordinal));
-        if (column == null)
-        {
-            return;
-        }
-
-        foreach (var value in (values ?? Array.Empty<string>())
-            .Select(candidate => candidate?.Trim() ?? string.Empty)
-            .Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            if (!column.Items.Cast<object>().Any(item => string.Equals(item?.ToString() ?? string.Empty, value, StringComparison.OrdinalIgnoreCase)))
-            {
-                column.Items.Add(value);
-            }
-        }
     }
 
     private void OnGridDataError(object sender, DataGridViewDataErrorEventArgs eventArgs)
     {
         if (eventArgs.RowIndex >= 0
             && eventArgs.ColumnIndex >= 0
-            && grid.Columns[eventArgs.ColumnIndex] is DataGridViewComboBoxColumn comboColumn)
+            && grid.Rows[eventArgs.RowIndex].Cells[eventArgs.ColumnIndex] is DataGridViewComboBoxCell)
         {
-            var value = grid.Rows[eventArgs.RowIndex].Cells[eventArgs.ColumnIndex].Value?.ToString()?.Trim() ?? string.Empty;
-            var propertyName = comboColumn.Tag as string ?? string.Empty;
-            if (!string.Equals(propertyName, "分类", StringComparison.OrdinalIgnoreCase)
-                && !comboColumn.Items.Cast<object>().Any(item => string.Equals(item?.ToString() ?? string.Empty, value, StringComparison.OrdinalIgnoreCase)))
-            {
-                comboColumn.Items.Add(value);
-            }
             eventArgs.ThrowException = false;
-            eventArgs.Cancel = false;
+            eventArgs.Cancel = true;
         }
     }
-
-    private static readonly string[] AllowedClassificationValues =
-        { string.Empty, "标准件", "非标件", "虚拟件", BatchRenameRule.ComponentDrawingScope };
-
-    private static bool IsAllowedClassification(string value) =>
-        AllowedClassificationValues.Contains(value?.Trim() ?? string.Empty, StringComparer.OrdinalIgnoreCase);
 
     private void ValidateBeforeExecute(object sender, EventArgs eventArgs)
     {
@@ -2806,11 +2502,29 @@ internal sealed class BatchPropertyEditDialog : Form
             return;
         }
 
-        grid.EndEdit();
+        if (!grid.EndEdit())
+        {
+            CancelValidation("当前单元格的输入未提交，请核对该属性后重试。");
+            return;
+        }
         var changed = ChangedItems;
         if (changed.Count == 0)
         {
-            CancelValidation("请至少修改一个勾选图档的属性。");
+            var unselectedCount = items.Count(item => !item.Selected && item.HasChanges);
+            if (unselectedCount > 0)
+            {
+                ShowPropertyWriteStatus("有 " + unselectedCount + " 个已修改的图档未勾选。", needsAttention: true);
+            }
+            else if (!items.Any(item => item.Selected))
+            {
+                ShowPropertyWriteStatus("请先勾选需要写入的图档。", needsAttention: true);
+            }
+            else
+            {
+                var status = lastSavedPropertyCount == 0 ? "当前勾选图档没有待写入的修改。"
+                    : "上次已保存 " + lastSavedPropertyCount + " 个图档，当前没有待写入的修改。";
+                ShowPropertyWriteStatus(status, needsAttention: false);
+            }
             return;
         }
 
@@ -2819,7 +2533,6 @@ internal sealed class BatchPropertyEditDialog : Form
 
     private void ValidatePropertyCardBeforeExecute(object sender, EventArgs eventArgs)
     {
-        propertyCardGrid.EndEdit();
         grid.EndEdit();
         var selected = rows.Where(item => item.Selected).ToArray();
         if (selected.Length == 0)
@@ -2833,36 +2546,47 @@ internal sealed class BatchPropertyEditDialog : Form
             CancelValidation("勾选的图档均有未读字段，请先重新读取属性卡。");
             return;
         }
+        ReloadCardSelectors();
         var templates = new Dictionary<CadDocumentKind, NativePropertyCardTemplate>();
         foreach (var kind in assignable.Select(item => item.OperationItem.Node.Kind).Distinct())
         {
-            if (!propertyCardSelectors.TryGetValue(kind, out var selector)
-                || !(selector.SelectedItem is NativePropertyCardTemplate template) || !template.IsAvailable)
+            propertyCardSelectors.TryGetValue(kind, out var selector);
+            if (selector?.SelectedItem is NativePropertyCardTemplate chosen &&
+                propertyCardTemplates.TryGetValue(kind, out var files) &&
+                NativePropertyCardCatalog.Conflict(files, chosen.FilePath) is string conflict)
             {
-                CancelValidation("请先选择" + BatchPropertyEditItem.DefaultPropertyCardText(kind) + "。");
+                CancelValidation(conflict);
+                return;
+            }
+            if (!(selector?.SelectedItem is NativePropertyCardTemplate template) || !template.IsAvailable)
+            {
+                var cardName = BatchPropertyEditItem.DefaultPropertyCardText(kind);
+                CancelValidation(selector?.SelectedItem is NativePropertyCardTemplate
+                    ? "没有可用的" + cardName + "，请检查 SOLIDWORKS 文件位置中的自定义属性文件。"
+                    : "请先选择" + cardName + "。");
                 return;
             }
             templates.Add(kind, template);
         }
-        var cleanupConfirmation = TopMostMessageBox.Show(
-            this,
-            $"将为 {assignable.Length} 个图档设置属性卡。"
+        var targets = string.Join("\r\n", templates.Values.Select(template => template.FilePath));
+        var confirmation = TopMostMessageBox.Show(this,
+            $"将为 {assignable.Length} 个图档切换属性卡并保存图档。保留已有属性、值和公式。"
                 + (selected.Length > assignable.Length ? $"另有 {selected.Length - assignable.Length} 个图档含未读字段，将跳过。" : string.Empty)
-                + "\r\n\r\n设置属性卡时，将删除当前属性卡未定义的已知旧卡字段：图号、名称、材料、规格、零件名称、分类、属性、文档名称、物料编码、NT、BOMINFO、TNR、表面处理、重量、标签编号、SUPPLIER、种类、单位、版本。\r\n\r\n当前属性卡仍定义的同名字段会保留。是否继续？",
-            "确认清理旧属性卡字段",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Warning,
-            MessageBoxDefaultButton.Button2);
-        if (cleanupConfirmation != DialogResult.Yes)
+                + "\r\n\r\n" + targets + "\r\n\r\n是否继续？",
+            "确认设置属性卡", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (confirmation != DialogResult.Yes) return;
+        try
         {
-            DialogResult = DialogResult.None;
-            return;
+            foreach (var item in assignable)
+                item.PendingPropertyCard = templates[item.OperationItem.Node.Kind];
+            RunLocalOperation(true, assignable);
         }
-        foreach (var item in assignable)
-            item.ApplyPropertyCard(templates[item.OperationItem.Node.Kind]);
-        RefreshDynamicPropertyColumns();
-        propertyCardGrid.Refresh();
-        RunLocalOperation(true, assignable);
+        finally
+        {
+            foreach (var item in assignable) item.PendingPropertyCard = null;
+            RefreshDynamicPropertyColumns();
+            grid.Refresh();
+        }
     }
 
     private void RunLocalOperation(bool settingPropertyCards, IReadOnlyList<BatchPropertyEditItem> changed)
@@ -2893,6 +2617,16 @@ internal sealed class BatchPropertyEditDialog : Form
             var result = executeLocalOperation(changed, settingPropertyCards, UpdateExecutionProgress);
             executionStatus.Text = result;
             executionProgress.SetProgress(changed.Count, changed.Count);
+            if (!settingPropertyCards)
+            {
+                // Successful items have accepted their written values. Failed items remain eligible for retry.
+                var remaining = changed.Count(item => item.HasChanges);
+                lastSavedPropertyCount = changed.Count - remaining;
+                var summary = remaining == 0 ? "已保存 " + lastSavedPropertyCount + " 个图档。"
+                    : "已保存 " + lastSavedPropertyCount + " 个，仍有 " + remaining + " 个待写入。";
+                ShowPropertyWriteStatus(summary, needsAttention: remaining > 0, detail: result);
+                PluginDiagnosticLog.Record("批量属性写入结果", result);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -2918,6 +2652,13 @@ internal sealed class BatchPropertyEditDialog : Form
             UpdateSummary();
             UpdateOperationState();
         }
+    }
+
+    private void ShowPropertyWriteStatus(string status, bool needsAttention, string detail = null)
+    {
+        plmSyncStatus.Text = status;
+        plmSyncStatus.ForeColor = needsAttention ? Color.FromArgb(210, 110, 0) : Color.FromArgb(31, 132, 92);
+        fillResultToolTip.SetToolTip(plmSyncStatus, detail ?? status);
     }
 
     private void UpdateExecutionProgress(string message, int completed, int total)

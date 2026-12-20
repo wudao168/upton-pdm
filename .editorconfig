@@ -17,3 +17,7 @@ csharp_style_var_when_type_is_apparent = true:suggestion
 
 [*.{csproj,props,targets,slnx}]
 indent_size = 2
+
+# Windows PowerShell 5.1 runs the local recovery task.
+[deploy/{LocalDatabaseStartup,Test-LocalDatabaseStartup}.ps1]
+charset = utf-8-bom

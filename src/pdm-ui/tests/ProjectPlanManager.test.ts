@@ -1401,7 +1401,7 @@ describe('项目计划审批和配置', () => {
   it('变更申请接口报错时在当前弹窗显示详情并保留输入', async () => {
     api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), approvalStatus: 'Approved', approvedBy: 'approver' })
     api.submitProjectPlanChange.mockRejectedValueOnce(new Error('计划数据已更新，请重新确认后操作。'))
-    const wrapper = render()
+    render()
     await flushPromises()
     await clickText('变更计划')
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="计划变更原因"]')!

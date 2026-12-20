@@ -13,6 +13,15 @@ namespace Upton.Pdm.SolidWorks;
 // reader preserves filenames: renaming a drawing can stall its native save.
 internal sealed class ArchiveNativeCopyWorkspace : IDisposable
 {
+    // Native child interfaces can retain pointers into their document.
+    // Drain their finalizers while that document is still open; releasing
+    // them after CloseDoc can dereference already-freed native state.
+    internal static void DrainUnusedNativeObjects()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+    }
+
     internal sealed class FileCopy
     {
         internal string Source;
@@ -89,11 +98,7 @@ internal sealed class ArchiveNativeCopyWorkspace : IDisposable
         Dictionary<string, string> inputMap = null;
         void CloseOwnedDocuments()
         {
-            // Native child interfaces can retain pointers into their document.
-            // Drain their finalizers while that document is still open; releasing
-            // them after CloseDoc can dereference already-freed native state.
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
+            DrainUnusedNativeObjects();
             PluginDiagnosticLog.Record("专用会话生命周期", "关闭前：控制=" + app.UserControl + "；后台控制=" + app.UserControlBackground + "；文档=" + app.GetDocumentCount());
             var closing = ((app.GetDocuments() as Array)?.OfType<IModelDoc2>() ?? Enumerable.Empty<IModelDoc2>())
                 .Select(model => new { Path = model.GetPathName(), Title = model.GetTitle(), Kind = model.GetType() })

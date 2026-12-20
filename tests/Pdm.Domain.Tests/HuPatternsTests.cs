@@ -5,6 +5,54 @@ namespace Upton.Pdm.Domain.Tests;
 public sealed class HuPatternsTests
 {
     [Fact]
+    public void D228_D230_OnlyConnectedStationsAvoidClosingAContour()
+    {
+        var spans=new[]{(.01,.03),(.04,.03),(.05,.08)};
+        Assert.True(Rules.ProfilePath(.01,.04,2,spans));
+        Assert.False(Rules.ProfilePath(.01,.08,2,spans));
+        Assert.False(Rules.ProfilePath(.01,.04001,2,spans));
+    }
+
+    [Fact]
+    public void D231_SlopeRequiresLocationAndAnIndependentSpanOrBothEndpoints()
+    {
+        Assert.False(Rules.ProfileSlopeDefined(true,true,false,false,true,false,false));
+        Assert.False(Rules.ProfileSlopeDefined(true,false,true,false,true,true,false));
+        Assert.True(Rules.ProfileSlopeDefined(true,true,false,false,true,false,true));
+        Assert.True(Rules.ProfileSlopeDefined(true,true,true,true,false,false,false));
+    }
+
+    [Fact]
+    public void H80_OnlyControlledOverallCanReplaceSlotPitch()
+    {
+        var overall=new[]{.019};
+        Assert.True(Rules.RequireSlotCenters(.009,.010,overall,false,false));
+        Assert.False(Rules.RequireSlotCenters(.009,.010,overall,true,false));
+        Assert.False(Rules.RequireSlotCenters(.009,.010,new[]{.010},false,false));
+    }
+
+    [Fact]
+    public void H81_CenterRequiresSymmetryAndAxisOtherwiseUseOneEnd()
+    {
+        Assert.True(Rules.SlotCentered(.02,.04,.03,2,true,true));
+        Assert.False(Rules.SlotCentered(.02,.04,.03,2,true,false));
+        Assert.False(Rules.SlotCentered(.02,.04,.03,2,false,true));
+        Assert.Equal(1,Rules.SlotDatumEnd(.04,.03,.01,.02,0,0));
+    }
+
+    [Fact]
+    public void H82_H83_ReversingEndsKeepsDirectionButRotationAndDifferentPlanesDoNot()
+    {
+        double[] Rim(double x,double y,double z)=>new[]{x,y,z,0d,0d,1d,.003};
+        var a=Rim(0,0,0);
+        var b=Rim(.014,0,0);
+        Assert.True(Rules.ParallelSlots(a,b,b,a));
+        Assert.False(Rules.ParallelSlots(a,b,a,Rim(0,.014,0)));
+        Assert.Equal(.007,Rules.SlotMiddle(a,b)![0]);
+        Assert.Null(Rules.SlotMiddle(a,Rim(.014,0,.005)));
+    }
+
+    [Fact]
     public void HS01_ParallelRowsShareAZeroAndRetainCoincidentStationsOnBothSides()
     {
         var holes = new[] { (.01,.02),(.01,.04),(.03,.02),(.03,.04),(.06,.04) };

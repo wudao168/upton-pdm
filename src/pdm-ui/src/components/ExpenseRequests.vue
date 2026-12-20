@@ -142,7 +142,7 @@ watch(() => props.requestedId, () => { if (!draft.value) void load() })
   <section class="expense-requests" aria-label="费用申请" v-loading="busy">
     <header class="expense-toolbar">
       <strong>{{ directory?.projectCode }} {{ directory?.projectName }}</strong>
-      <div><button v-if="directory?.canCreate && !draft" type="button" class="pdm-primary-action" :disabled="busy" @click="edit()">新增费用申请</button>
+      <div><button v-if="directory?.canCreate && !draft" type="button" class="pdm-primary-action" :disabled="busy" data-pdm-primary @click="edit()">费用申请</button>
       <button type="button" class="pdm-secondary-action" :disabled="busy || !!draft" @click="load">刷新</button></div>
     </header>
     <p v-if="error" role="alert" class="pdm-inline-error">{{ error }}</p>

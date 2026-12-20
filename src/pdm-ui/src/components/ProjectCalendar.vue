@@ -3,7 +3,7 @@ import DepartmentSelectField from './DepartmentSelectField.vue'
 import PersonName from './PersonName.vue'
 import '../styles/project-calendar-cards.css'
 import SearchField from './SearchField.vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, triggerRef, watch } from 'vue'
 import { ChevronLeft, ChevronRight, RotateCw as RefreshCw, Maximize2, Minimize2 } from '@lucide/vue'
 import { canPerformPlanOperation } from '../projectCenterAccess'
 import { readProjectCalendar, readCalendarTodos, createUserTodo, updateProjectPlanTaskProgress, PdmApiError } from '../api'
@@ -64,11 +64,46 @@ async function saveTodo() {
   finally { todoSaving.value = false }
 }
 function refresh() { void load(); void loadTodos() }
-const data = ref<WorkbenchData>()
+const data = shallowRef<WorkbenchData>()
 const loading = ref(false)
 const error = ref('')
 const query = ref(''), unit = ref(''), manager = ref(''), mine = ref(false), kind = ref('')
 const display = ref<'double' | 'month' | 'week' | 'list'>('month')
+const kindLabel = { milestone: '里程碑', stage: '阶段节点', shipping: '计划发货', risk: '风险期限', todo: '待办事项' }
+const settingsOpen = ref(false)
+const defaults = () => ({ level: 'all', kinds: Object.keys(kindLabel), onlyMine: false })
+const scope = ref(defaults()), draftScope = ref(defaults())
+const prefKey = computed(() => JSON.stringify(['calendarDisplay', props.companyId, props.currentUsername]))
+function restoreScope() {
+  const value = defaults()
+  try {
+    const saved = JSON.parse(localStorage.getItem(prefKey.value) || 'null')
+    if (['all','main','child'].includes(saved?.level)) value.level = saved.level
+    if (Array.isArray(saved?.kinds)) {
+      const enabled = value.kinds.filter(key => saved.kinds.includes(key))
+      if (enabled.length) value.kinds = enabled
+    }
+    value.onlyMine = saved?.onlyMine === true
+  } catch { /* 浏览器禁用本地存储时沿用默认值 */ }
+  settingsOpen.value = false
+  scope.value = value
+  mine.value = value.onlyMine
+  kind.value = ''
+}
+function openSettings() {
+  draftScope.value = { ...scope.value, kinds: [...scope.value.kinds], onlyMine: mine.value }
+  settingsOpen.value = true
+}
+function saveScope() {
+  if (!draftScope.value.kinds.length) return
+  scope.value = draftScope.value
+  mine.value = scope.value.onlyMine
+  kind.value = activeEventId.value = activeDayAgenda.value = ''
+  try { localStorage.setItem(prefKey.value, JSON.stringify(scope.value)) }
+  catch { ElMessage.warning('浏览器未允许保存设置，本次选择仅在当前页面生效。') }
+  settingsOpen.value = false
+}
+const enabledKinds = computed(() => Object.entries(kindLabel).filter(([key]) => scope.value.kinds.includes(key)))
 let generation = 0
 let request: AbortController | undefined
 async function load() {
@@ -88,7 +123,7 @@ async function load() {
   } finally { if (current === generation) loading.value = false }
 }
 watch([() => props.token, () => props.companyId, () => props.currentUsername], () => {
-  data.value = undefined; query.value = ''; unit.value = ''; manager.value = ''; mine.value = false
+  data.value = undefined; query.value = ''; unit.value = ''; manager.value = ''; restoreScope()
   void load()
 }, { immediate: true })
 watch(today, (value, previous) => { if (value !== previous) void load() })
@@ -100,22 +135,28 @@ const allItems = computed(() => data.value?.projects ?? [])
 const units = computed(() => [...new Set(allItems.value.map(item => item.project.executionUnitName).filter(Boolean))] as string[])
 const managers = computed(() => [...new Set(allItems.value.map(item => item.project.primaryProjectManager).filter(Boolean))] as string[])
 const items = computed(() => allItems.value.filter(({ project: p }) =>
-  (!unit.value || p.executionUnitName === unit.value) && (!manager.value || p.primaryProjectManager === manager.value)
+  (scope.value.level === 'all' || (scope.value.level === 'child') === !!p.parentProjectId)
+  && (!unit.value || p.executionUnitName === unit.value) && (!manager.value || p.primaryProjectManager === manager.value)
   && (!mine.value || isMine(p.primaryProjectManager, props.currentUsername) || p.collaborativeProjectManagers?.some(person => isMine(person, props.currentUsername)))
   && [p.code, p.name, p.customerName].join(' ').toLowerCase().includes(query.value.trim().toLowerCase())))
-const allEvents = computed<CalendarEvent[]>(() => [...calendarEvents(items.value, data.value?.risks ?? [], today.value), ...todos.value
+const projectEvents = computed(() => calendarEvents(items.value, data.value?.risks ?? [], today.value))
+const allEvents = computed<CalendarEvent[]>(() => [...projectEvents.value, ...todos.value
   .filter(todo => [todo.title, todo.content].join(' ').toLowerCase().includes(query.value.trim().toLowerCase()))
   .map(todo => ({ id: `todo-${todo.id}`, todoId: todo.id, projectId: todo.projectId || '', code: '待办', projectName: todo.title,
     title: todo.content, date: todo.dueDate!, owner: todo.recipient, kind: 'todo' as const, tab: 'overview' as const,
     tone: 'normal' as const,
-    detail: '仅创建者和指定接收人可见；与“我的待办”共用。' }))].map(event => event.tone !== 'done' && event.date < today.value ? { ...event, tone: 'overdue' as const } : event).sort((a, b) => a.date.localeCompare(b.date)))
+    detail: '仅创建者和指定接收人可见；与“我的待办”共用。' }))].filter(event => scope.value.kinds.includes(event.kind)).map(event => event.tone !== 'done' && event.date < today.value ? { ...event, tone: 'overdue' as const } : event).sort((a, b) => a.date.localeCompare(b.date)))
 const events = computed(() => allEvents.value.filter(event => !kind.value || event.kind === kind.value))
 const months = computed(() => display.value === 'double' ? [month.value, shiftMonth(month.value, 1)] : [month.value])
 const end = computed(() => shiftMonth(month.value, display.value === 'month' ? 1 : 2))
 const inRange = computed(() => events.value.filter(event => event.date >= month.value && event.date < end.value))
 const byDay = computed(() => {
   const map = new Map<string, CalendarEvent[]>()
-  for (const event of events.value) map.set(event.date, [...(map.get(event.date) ?? []), event])
+  for (const event of events.value) {
+    const group = map.get(event.date)
+    if (group) group.push(event)
+    else map.set(event.date, [event])
+  }
   return map
 })
 const dayEvents = (day: string) => byDay.value.get(day) ?? []
@@ -127,7 +168,7 @@ const weekDays = computed(() => {
 const label = (value: string) => `${value.slice(0, 4)}年${Number(value.slice(5, 7))}月`
 const name = (username?: string) => props.users.find(user => user.username === username)?.displayName || (username ? '姓名待补充' : '待安排')
 const toneLabel = { normal: '未完成', done: '完成', overdue: '延期' }
-const kindLabel = { milestone: '里程碑', stage: '阶段节点', shipping: '计划发货', risk: '风险期限', todo: '待办事项' }
+
 const holidayDays = ref(new Map<string, { name: string; isOffDay: boolean }>())
 void loadGlobalStatusContent().then(library => {
   holidayDays.value = new Map(library.holidayCalendars.flatMap(calendar => calendar.days.map(day => [day.date, day] as const)))
@@ -177,7 +218,7 @@ async function complete(event: CalendarEvent) {
     }, props.token)
     if (!sameContext()) return
     const item = allItems.value.find(row => row.project.id === event.projectId)
-    if (item) item.plan = { ...(saved.changeDraftSource ?? saved), rowVersion: saved.rowVersion }
+    if (item) { item.plan = { ...(saved.changeDraftSource ?? saved), rowVersion: saved.rowVersion }; triggerRef(data) }
     ElMessage.success('计划任务已完成。')
     await load()
   } catch (reason) {
@@ -200,9 +241,10 @@ function open(event: CalendarEvent) { activeEventId.value = ''; activeDayAgenda.
     <div class="pc-toolbar"><div class="pc-controls"><button aria-label="上一期" @click="move(-1)"><ChevronLeft :size="17" /></button><strong>{{ display === 'week' ? `${weekDays[0]} — ${weekDays[6]}` : `${label(month)}${display === 'month' ? '' : ' — ' + label(shiftMonth(month, 1))}` }}</strong><button aria-label="下一期" @click="move(1)"><ChevronRight :size="17" /></button><button @click="reset">回到本月</button><button :disabled="loading" aria-label="刷新日历" @click="refresh"><RefreshCw :size="14" /></button><button :aria-pressed="maximized" @click="maximized = !maximized"><component :is="maximized ? Minimize2 : Maximize2" :size="14" />{{ maximized ? '退出看板' : '最大化看板' }}</button><div class="pdm-tabs" role="group" aria-label="日历视图"><button v-for="(text, key) in { double: '双月', month: '月', week: '周', list: '清单' }" :key="key" :aria-pressed="display === key" @click="display = key">{{ text }}</button></div></div><div class="pc-filters">
       <DepartmentSelectField :name="unit"><select v-model="unit" aria-label="事业部"><option value="">全部事业部</option><option v-for="entry in units" :key="entry">{{ entry }}</option></select></DepartmentSelectField>
       <select v-model="manager" aria-label="项目经理"><option value="">全部项目经理</option><option v-for="entry in managers" :key="entry" :value="entry">{{ name(entry) }}</option></select>
-      <select v-model="kind" aria-label="事项类型"><option value="">全部事项</option><option v-for="(text, key) in kindLabel" :key="key" :value="key">{{ text }}</option></select>
+      <select v-model="kind" aria-label="事项类型"><option value="">全部事项</option><option v-for="[key, text] in enabledKinds" :key="key" :value="key">{{ text }}</option></select>
       <SearchField><input v-model="query" aria-label="搜索项目" placeholder="搜索项目号、名称、客户"></SearchField>
       <div class="pdm-tabs" role="group" aria-label="日历范围"><button :aria-pressed="!mine" @click="mine = false">权限范围内全部</button><button :aria-pressed="mine" @click="mine = true">我负责的</button></div>
+      <button type="button" class="pdm-secondary-action" aria-label="日历显示设置" @click="openSettings">设置</button>
     </div></div>
     <div class="pc-bottom">
       <section class="pdm-panel pc-details" aria-label="事项详情"><header class="pc-details-header"><h2>{{ selected + ' · 当日事项' }}</h2><button type="button" class="pdm-primary-action" @click="newTodo">新增待办</button></header>
@@ -257,6 +299,16 @@ function open(event: CalendarEvent) { activeEventId.value = ''; activeDayAgenda.
     <div class="pc-legend"><span v-for="(text, tone) in toneLabel" :key="tone" :class="tone">● {{ text }}</span></div>
 
   </section>
+  <el-dialog v-model="settingsOpen" title="日历显示设置" width="min(420px, 94vw)" append-to-body>
+    <div class="pc-settings">
+      <label>默认范围<select v-model="draftScope.onlyMine" aria-label="默认范围"><option :value="false">权限范围内全部</option><option :value="true">我负责的</option></select></label>
+      <label>项目层级<select v-model="draftScope.level" aria-label="项目层级"><option value="all">主项目和子项目</option><option value="main">仅主项目</option><option value="child">仅子项目</option></select></label>
+      <strong>显示事项</strong>
+      <div><label v-for="(text, key) in kindLabel" :key="key"><input v-model="draftScope.kinds" type="checkbox" :value="key">{{ text }}</label></div>
+      <small v-if="!draftScope.kinds.length">请至少选择一种事项。</small>
+    </div>
+    <template #footer><el-button @click="draftScope = defaults()">恢复默认</el-button><el-button @click="settingsOpen = false">取消</el-button><el-button type="primary" :disabled="!draftScope.kinds.length" @click="saveScope">保存设置</el-button></template>
+  </el-dialog>
   <el-dialog v-model="todoOpen" title="新增待办" width="520px" append-to-body :close-on-click-modal="!todoSaving">
     <label class="pdm-dialog-field">待办内容<textarea v-model="todoContent" class="pdm-manager-note-dialog__input" rows="5" maxlength="1000" placeholder="记录需要跟进的事项" aria-label="待办内容" :disabled="todoSaving" /></label>
     <ProjectTodoFields v-model:due-date="todoDueDate" v-model:recipients="todoRecipients" :users="todoUsers" :pending="todoSaving" description="仅创建者和指定接收人可见；不设截止日期时仅在“我的待办”显示。" />
@@ -266,6 +318,10 @@ function open(event: CalendarEvent) { activeEventId.value = ''; activeDayAgenda.
 </template>
 
 <style scoped>
+.pc-settings{display:grid;gap:14px;font-size:var(--pdm-font-size-body)}
+.pc-settings label,.pc-settings>div{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pc-settings select{flex:1;height:28px;border:1px solid var(--pdm-container-border,var(--pdm-border));border-radius:999px;background:var(--pdm-surface);color:var(--pdm-text);text-align:center}
+.pc-settings>div{gap:12px}
 .project-calendar{height:100%;overflow:auto;min-height:0;display:flex;flex-direction:column;gap:12px;color:var(--pdm-text);padding:4px 4px 16px;container-type:inline-size}.project-calendar>*{flex-shrink:0}.project-calendar button,.project-calendar input,.project-calendar select{font:inherit;color:inherit}.project-calendar button{cursor:pointer}.pc-heading,.pc-heading h1,.pc-toolbar,.pc-toolbar>div,.pc-filters{display:flex;align-items:center;gap:8px}.pc-heading{justify-content:space-between}.pc-heading h1{font-size:22px;margin:0}.pc-heading p,.pc-note{font-size:12px;color:var(--pdm-muted);margin:4px 0}.pc-heading>button,.pc-toolbar button,.pc-filters button,.pc-filters select,.pc-filters input,.pc-table button{border:1px solid var(--pdm-border);border-radius:5px;background:var(--pdm-surface,#fff);padding:7px 10px}.pc-heading>button{display:flex;align-items:center;gap:5px}.pc-filters{flex-wrap:wrap}.pc-filters input{flex:1;min-width:160px}.pc-filters button[aria-pressed=true],.pc-toolbar button[aria-pressed=true]{background:var(--pdm-blue,var(--pdm-theme-accent));color:white}.pc-toolbar{justify-content:space-between;flex-wrap:wrap}.pc-toolbar strong{font-size:15px}.pc-toolbar>div{flex-wrap:wrap}.pc-months{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.pc-months.single{grid-template-columns:1fr}.pc-month{overflow:hidden;min-width:0}.pc-month h2,.pc-details h2,.pc-attention h2{font-size:16px;margin:0;padding:12px 14px;border-bottom:1px solid var(--pdm-border)}.pc-month h2 small{font-size:11px;padding:3px 9px;border-radius:12px;background:var(--pdm-theme-accent-soft,var(--pdm-theme-accent-soft)); color:var(--pdm-text);margin-left:10px}.pc-weekdays,.pc-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}.pc-weekdays span{padding:8px;text-align:center;font-size:12px;border-bottom:1px solid var(--pdm-border)}.pc-grid .pc-day{min-width:0;min-height:104px;padding:6px 4px;border:0;border-right:1px solid var(--pdm-border-soft,var(--pdm-border-soft));border-bottom:1px solid var(--pdm-border-soft,var(--pdm-border-soft));background:var(--pdm-surface,#fff);text-align:left;display:flex;flex-direction:column;gap:3px;overflow:hidden}.pc-grid .pc-day.outside{background:var(--pdm-surface-muted,var(--pdm-table-header));color:var(--pdm-muted)}.pc-grid .pc-day.selected{background:var(--pdm-theme-accent-soft,var(--pdm-theme-accent-soft));box-shadow:inset 0 0 0 1px var(--pdm-blue)}.pc-date{font-size:12px;display:grid;place-items:center;width:23px;height:23px}.pc-date.today{background:var(--pdm-blue,var(--pdm-theme-accent));color:white;border-radius:50%}.pc-event{display:block;border:0;border-left:3px solid currentColor;border-radius:3px;padding:3px 4px;text-align:left;max-width:100%;background:transparent;font-size:11px;line-height:1.4}.pc-event b,.pc-event small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:400}.normal{color:var(--pc-pending-text)}.done{color:var(--pc-done-text)}.pc-more{font-size:10px; color:var(--pdm-text)}.pc-legend{display:flex;gap:18px;font-size:12px}.pc-bottom{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:14px}.pc-table{overflow:auto;max-height:400px}.pc-table table{border-collapse:collapse;width:100%;font-size:12px;text-align:left}.pc-table td,.pc-table th{padding:10px;border-bottom:1px solid var(--pdm-border-soft);vertical-align:top}.pc-table small{display:block;font-size:11px;line-height:1.6;max-width:320px}.pc-table th{font-weight:500;color:var(--pdm-muted)}.pc-attention button{border:0;border-bottom:1px solid var(--pdm-border-soft);background:transparent;width:100%;padding:12px;text-align:left;display:flex;justify-content:space-between;font-size:12px}.pc-attention>small{display:block;font-size:11px;color:var(--pdm-muted);padding:12px}.pc-empty{text-align:center;padding:20px;color:var(--pdm-muted);font-size:12px}.pc-missing{display:block;border:0;background:transparent;padding:12px;text-align:left}.pc-list>button{display:flex;gap:20px;align-items:center;border:0;border-bottom:1px solid var(--pdm-border);background:transparent;width:100%;padding:12px;text-align:left}.pc-list strong{flex:1}.pc-week-view{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;overflow:auto}.pc-week-view article{padding:8px;min-width:110px;min-height:200px}.pc-week-view button{display:block;margin-bottom:8px;border:0}.pc-week-view p{font-size:12px;color:var(--pdm-muted)}.pc-error{padding:12px;background:var(--pdm-danger-soft);color:var(--pdm-danger)}.project-calendar button:focus-visible{outline:2px solid var(--pdm-blue);outline-offset:-2px}@container (max-width:1000px){.pc-months{grid-template-columns:1fr}.pc-bottom{grid-template-columns:1fr}.pc-attention{order:-1}.pc-week-view{grid-template-columns:repeat(7,140px)}}@container (max-width:550px){.pc-filters>*{max-width:100%}.pc-toolbar strong{font-size:12px}.pc-legend{gap:8px;font-size:10px}.pc-grid .pc-day{padding:3px 1px}.pc-event{padding:2px;font-size:10px}.pc-list>button{flex-wrap:wrap;font-size:12px}}
 
 /* A bounded grid keeps both calendars and the detail strip in one viewport. */

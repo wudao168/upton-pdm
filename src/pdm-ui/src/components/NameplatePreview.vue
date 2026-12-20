@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import logo from '../assets/upton-logo-white.png'
+import logo from '../assets/upton-horizontal-brand-white.png'
 
 defineProps<{
   name: string

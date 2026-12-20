@@ -132,6 +132,9 @@ public sealed class WorkshopLayoutService(IPdmRepository repository, IWorkshopSt
         var tenant = RequireView();
         RequireManagement(tenant);
         var current = await CurrentAsync(tenant, input.Version, ct);
+        // 旧客户端提交的布局没有注释字段。只有明确提交空列表才会删除全部注释。
+        if (input.Plan is { Annotations: null } && current.Plan.Annotations is { Length: > 0 } existing)
+            input = input with { Plan = input.Plan with { Annotations = existing } };
         var grid = new WorkshopGrid(input.Plan);
         if (current.Allocations.Length > 0 &&
             (current.Plan.CellWidth != input.Plan.CellWidth || current.Plan.CellHeight != input.Plan.CellHeight))

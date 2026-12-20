@@ -14,6 +14,7 @@ import type { PdmMaterial, StandardLibraryCategory } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
 import MaterialImagePreview from './MaterialImagePreview.vue'
 import StandardCategoryFilter from './StandardCategoryFilter.vue'
+import { standardCategoryRevision } from '../standardLibraryCategories'
 
 const props = defineProps<{ token: string; active?: boolean; canManage: boolean; includeInactiveCategories?: boolean }>()
 type TreeNode = StandardLibraryCategory & { children: TreeNode[]; disabled: boolean }
@@ -26,6 +27,7 @@ const page = ref(1), pageSize = ref(50), selected = ref<StockedMaterialRow[]>([]
 const table = ref<{ clearSelection: () => void } | null>(null)
 const coverUrls = reactive<Record<string, string>>({}), preview = ref<{ materialId: string; initialId: string } | null>(null)
 let loadVersion = 0
+let loadedCategoryRevision = -1
 const rows = computed(() => result.value?.items ?? [])
 const brands = computed(() => [...new Set(rows.value.map(item => item.material.brand).filter((value): value is string => !!value))].sort())
 const tree = computed(() => {
@@ -52,14 +54,19 @@ async function loadCovers(items: StockedMaterialRow[], token: string, version: n
   }
   await Promise.all(Array.from({ length: Math.min(maxConcurrent, covers.length) }, worker))
 }
-async function load() {
+async function load(refreshCategories = true) {
   const version = ++loadVersion; loading.value = true; error.value = ''
   const token = props.token
   const category = categoryId.value
+  const revision = standardCategoryRevision.value
   const filters = { query: query.value, brand: brand.value, cycle: cycleFilter.value || undefined, page: page.value, pageSize: pageSize.value }
   try {
-    let [categoryRows, data] = await Promise.all([listStandardLibraryCategories(token, props.includeInactiveCategories || undefined),
-      listStockedMaterials({ ...filters, categoryId: category }, token)])
+    let [categoryRows, data] = await Promise.all([
+      refreshCategories || loadedCategoryRevision !== revision
+        ? listStandardLibraryCategories(token, props.includeInactiveCategories || undefined)
+        : categories.value,
+      listStockedMaterials({ ...filters, categoryId: category }, token),
+    ])
     if (version !== loadVersion) return
     if (category && !categoryRows.some(item => item.id === category)) {
       categoryId.value = ''
@@ -67,7 +74,9 @@ async function load() {
       data = await listStockedMaterials({ ...filters, page: 1 }, token)
       if (version !== loadVersion) return
     }
-    categories.value = categoryRows; result.value = data; selected.value = []; table.value?.clearSelection(); releaseCovers()
+    categories.value = categoryRows
+    loadedCategoryRevision = revision
+    result.value = data; selected.value = []; table.value?.clearSelection(); releaseCovers()
     void loadCovers(data.items, props.token, version)
   } catch (reason) {
     if (version === loadVersion) {
@@ -77,7 +86,7 @@ async function load() {
   }
   finally { if (version === loadVersion) loading.value = false }
 }
-function search() { page.value = 1; void load() }
+function search() { page.value = 1; void load(false) }
 function ratingLabel(row: StockedMaterialRow) { return row.cycle ? cycleLabels[row.cycle.rating] : '—' }
 function selectCycle(filter: string) { cycleFilter.value = filter === 'all' ? '' : filter; search() }
 async function optimize() {
@@ -90,7 +99,7 @@ async function optimize() {
     return
   }
   if (cycleFilter.value !== 'review') {
-    cycleFilter.value = 'review'; page.value = 1; await load()
+    cycleFilter.value = 'review'; page.value = 1; await load(false)
   }
   if (rows.value.length) cycleDialog.value?.optimize(rows.value)
   else if (!error.value) ElMessage.warning('当前范围内没有待复核项，可勾选正式常备件单独核算。')
@@ -187,12 +196,15 @@ async function savePlan() {
   } catch (reason) { editorError.value = message(reason, '保存未完成，请刷新回查U9C结果后重试。') }
   finally { saving.value = false }
 }
-watch(() => props.token, () => {
+watch(() => [props.token, props.includeInactiveCategories], () => {
+  loadedCategoryRevision = -1
+  categories.value = []
+  categoryId.value = ''
   loadVersion++; cycleDialog.value?.reset(); cycleFilter.value = ''; result.value = null; selected.value = []; page.value = 1
   editorOpen.value = false; editing.value = null; releaseCovers()
 })
 watch(() => props.canManage, () => cycleDialog.value?.reset())
-watch(() => [props.token, props.active], () => { if (props.active !== false) void load() }, { immediate: true })
+watch(() => [props.token, props.includeInactiveCategories, props.active], () => { if (props.active !== false) void load() }, { immediate: true })
 onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
 </script>
 
@@ -200,7 +212,7 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
   <section class="stocked-materials" aria-label="常备件">
     <StandardCategoryFilter class="stocked-tree" :categories="categories" :model-value="categoryId" aria-label="常备件分类筛选" :include-inactive="includeInactiveCategories" :show-unclassified-placeholder="false" @update:model-value="selectCategory" />
     <main class="stocked-content pdm-panel pdm-project-table-panel">
-      <div class="stocked-toolbar"><el-button :loading="loading" :disabled="refreshing" @click="load">刷新</el-button><el-button type="primary" :disabled="!canManage || refreshing" @click="openAdd">新增常备件</el-button><el-button :disabled="!canManage || selected.length !== 1 || refreshing || maintaining" :loading="maintaining" @click="maintain">维护</el-button><el-button type="danger" plain :disabled="!canManage || !selected.length || refreshing" :loading="removing" @click="remove">移除</el-button>
+      <div class="stocked-toolbar"><el-button :loading="loading" :disabled="refreshing" @click="load()">刷新</el-button><el-button type="primary" :disabled="!canManage || refreshing" @click="openAdd">新增常备件</el-button><el-button :disabled="!canManage || selected.length !== 1 || refreshing || maintaining" :loading="maintaining" @click="maintain">维护</el-button><el-button type="danger" plain :disabled="!canManage || !selected.length || refreshing" :loading="removing" @click="remove">移除</el-button>
         <el-button v-if="canManage && result?.cycles" data-pdm-primary type="primary" :disabled="loading || refreshing" title="核算勾选项，未勾选时筛出待复核项并打开当前页" @click="optimize">库存参数优化</el-button>
         <div class="stocked-filters"><el-select v-model="brand" aria-label="筛选常备件品牌" filterable clearable placeholder="品牌"><el-option v-for="item in brands" :key="item" :value="item" :label="item" /></el-select><SearchField @search="search"><input v-model="query" type="search" aria-label="搜索常备件" placeholder="名称/料号/型号/品牌" @keydown.enter.prevent="search" /></SearchField><el-button type="primary" :loading="refreshing" :disabled="!result?.canSynchronize || loading" :title="result?.canSynchronize ? '从U9C同步全部常备件及库存数据' : '当前账号没有立即同步权限'" @click="refresh(true)">{{ refreshing ? '同步中…' : '立即同步' }}</el-button></div>
       </div>
@@ -220,7 +232,7 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
       <!-- 有采购分析列时保留可读列宽，横向滚动时仍可核对料号。 -->
       <el-table ref="table" v-loading="loading || refreshing" class="stocked-table" :data-pdm-column-layout="result?.cycles ? 'scroll' : undefined" :data="rows" row-key="material.id" stripe height="100%" :row-class-name="({ row }: { row: StockedMaterialRow }) => row.snapshot.isLowStock ? `is-low-stock${row.snapshot.hasPendingRequisition ? ' is-requested' : ''}` : ''" @selection-change="selected = $event">
         <el-table-column type="selection" width="38" align="center" :fixed="!!result?.cycles" />
-        <el-table-column label="料号" width="108" :fixed="!!result?.cycles" show-overflow-tooltip><template #default="{ row }"><span>{{ row.material.materialCode }}</span></template></el-table-column>
+        <el-table-column label="料号" width="108" :fixed="!!result?.cycles" show-overflow-tooltip><template #default="{ row }"><span :class="{ 'pdm-stocked-material-highlight': formalStockedMaterial(row) }">{{ row.material.materialCode }}</span></template></el-table-column>
         <el-table-column label="状态" width="60" align="center"><template #default="{ row }"><el-tag size="small" :type="formalStockedMaterial(row) ? 'success' : 'info'">{{ formalStockedMaterial(row) ? '正式' : '草稿' }}</el-tag></template></el-table-column><el-table-column label="名称" width="117" show-overflow-tooltip><template #default="{ row }"><el-tag v-if="row.managementOnly" size="small" type="info">仅常备管理</el-tag> <span>{{ row.material.name }}</span></template></el-table-column>
         <el-table-column label="图片" width="40" align="center"><template #default="{ row }"><button v-if="coverUrls[row.material.id]" class="cover-button" type="button" aria-label="预览料品图片" @click="preview = { materialId: row.material.id, initialId: row.coverImage.id }"><img :src="coverUrls[row.material.id]" alt="料品封面" /></button><span v-else>—</span></template></el-table-column>
         <el-table-column prop="material.specification" label="型号" width="98" show-overflow-tooltip /><el-table-column prop="material.brand" label="品牌" width="66" show-overflow-tooltip />
@@ -250,7 +262,7 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
         <el-table-column label="U9C同步" width="70" align="center"><template #default="{ row }"><span :title="row.snapshot.lastError || ''" :class="row.snapshot.lastError ? 'stocked-error' : 'sync-success'">{{ stockSyncLabel(row) }}</span></template></el-table-column>
         <el-table-column label="上次同步" width="150" align="center" show-overflow-tooltip><template #default="{ row }">{{ stockTime(row.snapshot.inventorySyncedAt || row.snapshot.plan?.syncedAt) }}</template></el-table-column>
       </el-table>
-      <footer><span>U9C组织：{{ result?.scope.organizationCode || '—' }}</span><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="result?.total ?? 0" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="load" @size-change="search" /></footer>
+      <footer><span>U9C组织：{{ result?.scope.organizationCode || '—' }}</span><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="result?.total ?? 0" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="load(false)" @size-change="search" /></footer>
     </main>
 
     <el-dialog v-model="addOpen" title="从料品加入常备件" width="min(1380px, calc(100vw - 32px))" :close-on-click-modal="!adding" :show-close="!adding">

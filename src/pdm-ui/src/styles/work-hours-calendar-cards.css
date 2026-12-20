@@ -126,3 +126,30 @@
     background: var(--pdm-surface) !important;
   }
 }
+
+
+@layer pdm-button-sizing {
+  :root body .work-hours .wh-day.wh-day.is-drop-target {
+    z-index: 3;
+    background: var(--pdm-theme-accent-soft) !important;
+    box-shadow: inset 0 0 0 2px var(--pdm-theme-accent), 0 4px 12px var(--pdm-shadow) !important;
+  }
+  :root body .work-hours .wh-day-record.is-added {
+    box-shadow: inset 0 0 0 2px var(--pdm-theme-accent) !important;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    :root body .work-hours .wh-day.wh-day.is-drop-target {
+      scale: 1.06;
+      transition: scale 120ms ease-out, background-color 120ms ease !important;
+    }
+    :root body .work-hours .wh-day.wh-day.is-landing {
+      z-index: 2;
+      animation: wh-drop-in 280ms ease-out;
+    }
+  }
+}
+@keyframes wh-drop-in {
+  from { scale: 1.06; }
+  55% { scale: .98; }
+  to { scale: 1; }
+}

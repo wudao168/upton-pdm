@@ -80,7 +80,10 @@ public sealed record MaterialRelationCompleteness(
     bool IsComplete,
     int MainMaterialCount,
     int IncompleteGroupCount,
-    IReadOnlyList<MaterialRelationMainCheck> MainMaterials);
+    IReadOnlyList<MaterialRelationMainCheck> MainMaterials)
+{
+    public IReadOnlyList<string>? PublishedMainCodes { get; init; }
+}
 
 public interface IMaterialRelationRepository
 {

@@ -2,7 +2,6 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import PermissionCenter from '../src/components/PermissionCenter.vue'
-import { ElMessage } from '../src/statusMessage'
 import { PdmApiError } from '../src/api'
 import * as api from '../src/authorization'
 vi.mock('../src/authorization', () => ({ getAuthorization: vi.fn(), saveAuthorization: vi.fn(), previewAuthorization: vi.fn(), previewAuthorizationScope: vi.fn() }))

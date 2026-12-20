@@ -175,12 +175,24 @@ public static class BomSummaryProjection
         if (order is not null)
         {
             if (order.Distinct().Count() != order.Count) throw new PdmRuleException("汇总排序不能包含重复物料。");
-            for (var index = 0; index < order.Count; index++) {
-                if (!groups.TryGetValue(order[index], out var group) || group.IsManuallyExcluded) throw new PdmConflictException("汇总排序已变化，请刷新BOM。");
-                foreach (var id in group.SummaryItemIds!) ranks[id] = index;
+            // order 仅包含已有汇总行。新增行的 Sequence 则是包含新增行在内的位置。
+            // 先为新增行留出位置，再把同一汇总行对应的来源实例放在一起。
+            var addedPositions = new Queue<int>(additions.Select(item => item.Sequence).Order());
+            var position = 1;
+            foreach (var groupId in order)
+            {
+                if (!groups.TryGetValue(groupId, out var group) || group.IsManuallyExcluded)
+                    throw new PdmConflictException("汇总排序已变化，请刷新BOM。");
+                while (addedPositions.TryPeek(out var addedPosition) && addedPosition <= position)
+                {
+                    addedPositions.Dequeue();
+                    position++;
+                }
+                foreach (var id in group.SummaryItemIds!) ranks[id] = position;
+                position++;
             }
         }
-        return updated.Values.Concat(additions).OrderBy(item => item.Id.HasValue && ranks.TryGetValue(item.Id.Value, out var rank) ? rank : order is null ? item.Sequence : item.Sequence - 1)
+        return updated.Values.Concat(additions).OrderBy(item => item.Id.HasValue && ranks.TryGetValue(item.Id.Value, out var rank) ? rank : item.Sequence)
             .ThenBy(item => item.Sequence)
             .Select((item, index) => item with { Sequence = index + 1 }).ToArray();
     }

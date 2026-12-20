@@ -12,8 +12,13 @@
     <SolidWorksInstallDir Condition="'$(SolidWorksInstallDir)' == ''">C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS</SolidWorksInstallDir>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\Pdm.Domain\DrawingDeliveryEvidence.cs" Link="DrawingDeliveryEvidence.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
-    <PackageReference Include="QRCoder" Version="1.6.0" />
+    <!-- 现有转图代理按固定文件清单验证更新，保留兼容文件，不参与工作进程编译。 -->
+    <PackageReference Include="QRCoder" Version="1.6.0" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
+    <None Include="$(PkgQRCoder)\lib\net40\QRCoder.dll" Link="QRCoder.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="SolidWorks.Interop.sldworks">

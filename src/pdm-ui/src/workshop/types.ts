@@ -17,6 +17,16 @@ export interface WorkshopFacilityType {
   appearance?: FacilityAppearance | null
 }
 
+// 注释以所属车间左上角为原点，按网格坐标定位，不计入设施或占用。
+export interface WorkshopAnnotation {
+  hallId: string
+  x: number
+  y: number
+  text: string
+}
+export const annotationTool = ':annotation'
+export const annotationMaxLength = 64
+
 export interface WorkshopPlan {
   cellWidth: number
   cellHeight: number
@@ -24,6 +34,7 @@ export interface WorkshopPlan {
   facilities: Record<string, string>
   custom: WorkshopFacilityType[]
   overrides?: WorkshopFacilityType[] | null
+  annotations?: WorkshopAnnotation[] | null
 }
 
 export type WorkshopMode = 'view' | 'assign' | 'arrange' | 'facility' | 'sizes'

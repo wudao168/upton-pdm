@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appendStroke, cellCount, edgeKeys, gridHit, mapView, rectangleKeys, resizePlan, snappedHall, totalCells, validatePlan, worldEdges } from '../src/workshop/mapGeometry'
+import { boardScale, appendStroke, cellCount, edgeKeys, gridHit, mapView, rectangleKeys, resizePlan, snappedHall, totalCells, validatePlan, worldEdges } from '../src/workshop/mapGeometry'
 import type { WorkshopPlan } from '../src/workshop/types'
 
 function sample(): WorkshopPlan {
@@ -11,6 +11,19 @@ function sample(): WorkshopPlan {
 }
 
 describe('装配场地平面图', () => {
+  it('文字注释随车间保留，不占格，缩小越界、重复位置和非法文本不允许保存', () => {
+    const plan = sample()
+    const note = { hallId: 'a', x: 5.5, y: 10, text: '装配区' }
+    plan.annotations = [note]
+    expect(validatePlan(plan)).toBe('')
+    expect(totalCells(plan)).toBe(1200)
+    const narrow = { ...plan, halls: plan.halls.map(h => ({ ...h, width: 10 })) }
+    expect(resizePlan(plan, narrow, [])).toContain('注释')
+    expect(validatePlan({ ...plan, annotations: [note, note] })).toContain('同一位置')
+    expect(validatePlan({ ...plan, annotations: [{ ...note, text: '   ' }] })).toContain('注释')
+    expect(validatePlan({ ...plan, annotations: [{ ...note, text: '字'.repeat(65) }] })).toContain('注释')
+    expect(validatePlan({ ...plan, annotations: [{ ...note, x: 1.2 }] })).toContain('注释')
+  })
   it('按米等比绘制，不把单格间隙纳入数据尺寸，支持负坐标与小数尺寸', () => {
     const plan = sample()
     expect(totalCells(plan)).toBe(1200)
@@ -108,4 +121,16 @@ describe('装配场地平面图', () => {
     expect(old.halls[1].x).toBe(20)
     expect(resizePlan(old, requested, [], false)).toContain('重叠')
   })
+})
+
+it('电视按可用尺寸放大，普通桌面不变，车间标注保留上下边距', () => {
+  expect(boardScale(1620, 920, false)).toBe(1)
+  expect(boardScale(1900, 1050, true)).toBeGreaterThan(1)
+  const scale = boardScale(3800, 2100, true)
+  expect(scale).toBe(2.5)
+  const view = mapView(sample(), 1780, 1800, 1, false, scale)
+  const first = view.boxes[0]
+  expect(first.y).toBeGreaterThanOrEqual(24 * scale)
+  expect(view.height - first.y - first.h).toBeGreaterThanOrEqual(24 * scale)
+  expect(gridHit(view, {x:first.x + view.sx / 2, y:first.y + view.sy / 2})).toMatchObject({ id:'a', x:0, y:0 })
 })

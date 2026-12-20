@@ -36,7 +36,7 @@ describe('费用申请', () => {
     const wrapper = mount(ExpenseRequests, { props: { projectId: 'project', token: 'token' }, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises()
-      await wrapper.findAll('button').find(button => button.text() === '新增费用申请')!.trigger('click')
+      await wrapper.findAll('button').find(button => button.text() === '费用申请')!.trigger('click')
       expect(wrapper.get('input[aria-label="需求日期"]').attributes('required')).toBeDefined()
       await wrapper.get('select[aria-label="审批部门"]').setValue('SupplyChain')
       await wrapper.get('select[aria-label="申请用途"]').setValue('RepairSupplement')

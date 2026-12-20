@@ -9,46 +9,87 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 
 internal sealed partial class DrawingDimensioner
 {
-    private const int ChamferC = (int)swDetailingChamferDimLeaderTextStyle_e.swDetailChamferDimCDist;
-    private const int ChamferDistanceAngle = (int)swDetailingChamferDimLeaderTextStyle_e.swDetailChamferDimDistAng;
-    private readonly List<(string Annotation, double Length)> linkedChamfers = new List<(string Annotation, double Length)>();
+    private int? documentChamferStyle;
+    private int ReadChamferStyle()
+    {
+        if(documentChamferStyle.HasValue) return documentChamferStyle.Value;
+        try
+        {
+            var style=document.Extension.GetUserPreferenceInteger(
+                (int)swUserPreferenceIntegerValue_e.swDetailingChamferDimTextStyle,
+                (int)swUserPreferenceOption_e.swDetailingNoOptionSpecified);
+            if(Enum.IsDefined(typeof(swDetailingChamferDimLeaderTextStyle_e),style))
+                return (documentChamferStyle=style).Value;
+        }
+        catch(COMException ex) { PluginDiagnosticLog.Record("模板倒角样式",ex.ToString()); }
+        return (documentChamferStyle=-1).Value;
+    }
     private readonly Dictionary<ViewGeometry,List<DrawingDimensionLabel>> chamferObstacles = new();
     private ViewGeometry[] chamferViews = Array.Empty<ViewGeometry>();
     private readonly List<(string View,string Annotation,int Count,double Size)> groupedChamfers = new();
-    private readonly List<string> linkedChamferNotes = new List<string>();
 
-    internal static bool ReadChamfer(IDisplayDimension displayed, out double length, out double angle)
+    internal static bool ReadChamfer(IDisplayDimension displayed, out double length, out double angle, DrawingReadback saved=null)
     {
         length = angle = 0;
-        return displayed.Type2 == (int)swDimensionType_e.swChamferDimension &&
-            displayed.GetDimension2(0)?.GetSystemChamferValues(ref length, ref angle) == true && length > 0;
+        if((saved?.Kind(displayed)??(swDimensionType_e)displayed.Type2)!=swDimensionType_e.swChamferDimension) return false;
+        if(saved!=null) return saved.TryChamferValues(displayed,out length,out angle);
+        return displayed.GetDimension2(0)?.GetSystemChamferValues(ref length, ref angle)==true && length>0;
     }
 
     internal static bool Is45Degrees(double angle) => DrawingAnnotationRules.IsFortyFiveDegreeChamfer(angle);
 
-    internal static bool NeedsChamferStyle(IDisplayDimension dimension) =>
-        ReadChamfer(dimension, out _, out var angle) && Is45Degrees(angle) &&
-        dimension.ChamferTextStyle != ChamferC && dimension.ChamferTextStyle != ChamferDistanceAngle;
+    private bool NeedsChamferStyle(IDisplayDimension d)
+    {
+        if(d.Type2!=(int)swDimensionType_e.swChamferDimension) return false;
+        var style=ReadChamferStyle();
+        return style<0 || ReadChamfer(d,out _,out var angle,audit) && Is45Degrees(angle) && d.ChamferTextStyle!=style ||
+            (audit?.Annotation(d)??d.GetAnnotation() as IAnnotation) is IAnnotation a && !a.GetUseDocTextFormat(0);
+    }
+
+    private void CheckChamferTip(ViewGeometry g,IDisplayDimension d,IAnnotation a,double size,double angle,string sheet,List<string> findings)
+    {
+        var refs=audit.Attached(a);
+        if(refs==null) return;
+        var line=g.Lines.FirstOrDefault(edge=>refs.Contains(edge.Entity) &&
+            DrawingAnnotationRules.ChamferProjection(edge.Dx/g.Scale,edge.Dy/g.Scale,(edge.Start[2]-edge.End[2])/g.Scale,size,angle));
+        if(line.Entity==null) return;
+        var tip=ChamferAnchor(line);
+        var normal=DrawingAnnotationRules.ChamferNormal(line.End[0]-line.Start[0],line.End[1]-line.Start[1],
+            tip.X-g.Bounds.X,tip.Y-g.Bounds.Y);
+        if(DrawingDimensionLabel.Read(g.View,d,a) is DrawingDimensionLabel label && g.Bounds.Inset(g.Border).Intersects(label.Bounds,0))
+            findings.Add(sheet+" · "+g.View.GetName2()+" · C09 倒角文字落入主体轮廓，请从外侧引出。");
+        var path=NativeChamferRoute(d,a);
+        if(!DrawingAnnotationRules.NormalChamferPath(normal.X,normal.Y,path))
+            findings.Add(sheet+" · "+g.View.GetName2()+" · C08 未确认倒角引线沿外法向，请核对方向与避让空间。");
+        if(DrawingAnnotationRules.CenteredChamferRoute(path,line.Start,line.End,g.Scale)) return;
+        var reason=DrawingAnnotationRules.ChamferMidpointOffset(path,line.Start,line.End) is double offset
+            ? "倒角箭尖偏离斜边中点 "+(offset*1000).ToString("0.###")+" mm"
+            : "倒角箭头未能核实在斜边中部";
+        findings.Add(sheet+" · "+g.View.GetName2()+" · C06 "+reason+"，请复核。");
+    }
 
     private void ApplyChamfers(ViewGeometry[] views, ViewGeometry[] allowedViews, List<string> findings)
     {
+        triedCones.Clear();
         var model = views[0].View.ReferencedDocument as IModelDoc2;
         var features = new Dictionary<string, IFeature>(StringComparer.OrdinalIgnoreCase);
         for (var feature = model?.FirstFeature() as IFeature; feature != null; feature = feature.GetNextFeature() as IFeature)
             if (feature.GetTypeName2() == "Chamfer") features[feature.Name] = feature;
+        chamferViews = views; // 无倒角特征时仍需为实体轮廓标注避让其余视图。
         if (features.Count == 0) return;
         var featureNames = new HashSet<string>(features.Keys, StringComparer.OrdinalIgnoreCase);
-        chamferViews = views;
         var visibleInView = allowedViews.ToDictionary(view => view, view => VisibleChamfers(view, featureNames));
+        var finishedWalls=new HashSet<IFace2>();
         var completed = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         foreach (var geometry in allowedViews)
         {
             foreach (var dimension in geometry.OriginalDimensions)
             {
-                if (!ReadChamfer(dimension, out var size, out var angle) || !Is45Degrees(angle) || dimension.GetOverride()) continue;
+                if (!ReadChamfer(dimension, out var size, out var angle) || dimension.GetOverride() ||
+                    !dimension.ShowDimensionValue || dimension.GetAnnotation() is not IAnnotation importedNote ||
+                    importedNote.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || importedNote.IsDangling()) continue;
                 var owner = dimension.GetDimension2(0)?.GetFeatureOwner() as IFeature;
                 if (owner == null || !visibleInView[geometry].Contains(owner.Name) || !IsVisibleChamferAttachment(geometry, dimension, owner.Name)) continue;
-                dimension.ChamferTextStyle = ChamferC;
                 if (dimension.GetAnnotation() is IAnnotation original &&
                     original.GetAttachedEntities3() is object[] attached)
                 {
@@ -57,64 +98,93 @@ internal sealed partial class DrawingDimensioner
                             (line.Start[2]-line.End[2])/geometry.Scale,size));
                     if (diagonal.Entity != null)
                     {
-                        ApplyChamferQuantity(geometry,diagonal,dimension,size,findings);
+                        if(Is45Degrees(angle)) ApplyChamferQuantity(geometry,diagonal,dimension,size,findings);
+                        if(ChamferWall(diagonal.Entity,owner.Name) is IFace2 wall) finishedWalls.Add(wall);
+                        var scope=ChamferScope(diagonal.Entity);
+                        if(retainedChamfers.Contains((geometry.View,scope.Plane,ChamferFamily(geometry,scope.Feature),Millimetres(size))))
+                            foreach(var member in geometry.Lines.Where(l=>DrawingAnnotationRules.SameChamfer(
+                                l.Dx/geometry.Scale,l.Dy/geometry.Scale,(l.Start[2]-l.End[2])/geometry.Scale,size) &&
+                                SameChamferFamily(geometry,scope,l.Entity)))
+                                if(ChamferWall(member.Entity,ChamferScope(member.Entity).Feature) is IFace2 other) finishedWalls.Add(other);
                         if (original.Visible != (int)swAnnotationVisibilityState_e.swAnnotationHidden)
                         {
                             var leader = ChamferLeader(geometry, diagonal, original);
                             if (leader.Valid && original.SetPosition2(leader.X, leader.Y, 0))
+                            {
+                                CenterChamferAttachment(geometry,diagonal,dimension,original);
                                 RememberChamfer(geometry, dimension, original);
+                            }
                         }
                     }
                 }
                 completed[owner.Name] = size;
             }
 
-            var profile = geometry.Lines;
-            // 逐条试建会把同组倒角固定在枚举到的第一条边。先比较可见边及引线路径，再建一次原生尺寸。
-            var candidates = from edge in profile
-                where edge.Dx > EntityTolerance && edge.Dy > EntityTolerance &&
-                    Math.Abs(edge.Dx - edge.Dy) <= Math.Max(0.000025, edge.Length * 0.015)
-                let owner = ChamferOwner(edge.Entity, visibleInView[geometry])
-                where owner != null && !completed.ContainsKey(owner)
-                let reference = profile.FirstOrDefault(item => item.Length > edge.Length &&
-                    (item.Aligned(true) || item.Aligned(false)) && edge.Touches(item))
-                where reference.Entity != null
-                select (Edge: edge, Reference: reference, Owner: owner);
-            foreach (var group in candidates.GroupBy(item => item.Owner, StringComparer.OrdinalIgnoreCase))
-            {
-                var ranked = group.Select(item => (item.Edge, item.Reference, Leader: ChamferLeader(geometry,item.Edge)))
-                    .Where(item => item.Leader.Valid).OrderBy(item => item.Leader.Score);
-                foreach (var item in ranked)
-                {
-                    var expected = Math.Max(item.Edge.Dx, item.Edge.Dy) / geometry.Scale;
-                    if (!MakeChamfer(geometry,item.Edge,item.Reference,expected,findings,item.Leader)) continue;
-                    completed[group.Key] = expected;
-                    break;
-                }
-            }
         }
 
+        // C39～40 先收集所有投影，再比较同一加工面的可见角点。背面看到同一实体不另计。
+        var candidates=from g in allowedViews
+                       where g.Scale>0
+                       from edge in g.Lines
+                       where edge.Entity is IEdge && edge.Dx>EntityTolerance && edge.Dy>EntityTolerance &&
+                            DrawingAnnotationRules.SameChamfer(edge.Dx/g.Scale,edge.Dy/g.Scale,
+                                (edge.Start[2]-edge.End[2])/g.Scale,edge.Dx/g.Scale)
+                       let scope=ChamferScope(edge.Entity)
+                       where scope.Feature!=null && scope.Plane!=null && visibleInView[g].Contains(scope.Feature)
+                       let wall=ChamferWall(edge.Entity,scope.Feature)
+                       where wall!=null
+                       let reference=ChamferReference(g.Lines,edge,g.Scale,g.Bounds.Inset(g.Border))
+                       where reference.Entity!=null
+                       select (G:g,Edge:edge,Reference:reference,Scope:scope,Wall:wall,Size:edge.Dx/g.Scale);
+        var planar=candidates.ToArray();
+        foreach(var group in planar.GroupBy(c=>(c.Scope.Plane,Family:ChamferFamily(c.G,c.Scope.Feature),Size:Millimetres(c.Size))))
+        {
+            stop.ThrowIfCancellationRequested();
+            var available=group.Where(c=>!finishedWalls.Contains(c.Wall)).ToArray();
+            if(available.Length==0) continue;
+            var ranked=available.Select(c=>(Item:c,Leader:ChamferLeader(c.G,c.Edge)))
+                .Where(c=>c.Leader.Valid).OrderBy(c=>c.Leader.Score);
+            foreach(var trial in ranked)
+            {
+                var c=trial.Item;
+                if(!MakeChamfer(c.G,c.Edge,c.Reference,c.Size,findings,trial.Leader)) continue;
+                completed[c.Scope.Feature]=c.Size;
+                finishedWalls.Add(c.Wall);
+                if(retainedChamfers.Contains((c.G.View,c.Scope.Plane,group.Key.Family,group.Key.Size)))
+                    foreach(var member in available.Where(m=>m.G==c.G))
+                    {
+                        finishedWalls.Add(member.Wall);
+                        completed[member.Scope.Feature]=member.Size;
+                    }
+                break;
+            }
+            if(available.Any(c=>!finishedWalls.Contains(c.Wall)))
+                findings.Add(available[0].G.View.GetName2()+" · C39 倒角「"+available[0].Scope.Feature+
+                    "」部分角点或同面数量未核实，保留原有加工要求。");
+        }
+
+        foreach(var c in planar.Where(c=>finishedWalls.Contains(c.Wall))) completed[c.Scope.Feature]=c.Size;
         var imported = views.SelectMany(view => view.OriginalDimensions.Select(item => (View: view, Dimension: item,
             Owner: item.GetDimension2(0)?.GetFeatureOwner() as IFeature)))
             .Where(item => item.Owner != null && featureNames.Contains(item.Owner.Name) && !item.Dimension.GetOverride()).ToArray();
         var configuration = views[0].View.ReferencedConfiguration;
-        foreach (var featureName in featureNames.Except(completed.Keys, StringComparer.OrdinalIgnoreCase).ToArray())
+        // 先读取当前导入角度，避免原生试建改变选择状态后再解析下一组角度。
+        var pending=featureNames.Except(completed.Keys,StringComparer.OrdinalIgnoreCase).Select(featureName=>
         {
+            stop.ThrowIfCancellationRequested();
             var items = imported.Where(item => string.Equals(item.Owner.Name, featureName, StringComparison.OrdinalIgnoreCase))
                 .Select(item => item.Dimension).ToArray();
             var angleDimension = items.FirstOrDefault(item => item.Type2 == (int)swDimensionType_e.swAngularDimension);
             var angle = angleDimension != null ? ReadValue(angleDimension) : ReadFeatureAngle(features[featureName], configuration);
-            if (!double.IsNaN(angle) && !Is45Degrees(angle))
+            return (featureName,items,angleDimension,angle,late:DrawingAnnotationRules.DeferChamferPick(angle));
+        }).OrderBy(item=>item.late);
+        foreach(var (featureName,items,angleDimension,angle,late) in pending)
+        {
+            stop.ThrowIfCancellationRequested();
+            if (late)
             {
-                var distances = items.Where(d => LinearChamferSize(d) && CanReplacePlainDimension(d)).ToArray();
-                PluginDiagnosticLog.Record("工程图非等边倒角",featureName+" · 导入 "+items.Length+" · 可替换 "+distances.Length+" · 角度 "+angle);
-                if (distances.Length == 1 && distances[0].GetAnnotation() is IAnnotation annotation &&
-                    !annotation.IsDangling() && (angleDimension == null || CanReplacePlainDimension(angleDimension)) &&
-                    AttachCurvedChamfer(allowedViews,features[featureName],configuration,ReadValue(distances[0]),angle,distances[0],angleDimension))
-                {
-                    HideDimension(distances[0]);
-                    if (angleDimension != null) HideDimension(angleDimension);
-                }
+                if(!CreateInclinedChamfer(allowedViews,features[featureName],configuration,items,angle,findings))
+                    findings.Add("C41 倒角「"+featureName+"」请核对真形视图中的角度和轴向高度，保留现有分项与公差。");
                 continue;
             }
             var plainDistances = items.Where(item => LinearChamferSize(item) &&
@@ -124,50 +194,58 @@ internal sealed partial class DrawingDimensioner
                 ? plainDistances[0] : null;
             var eligible = allowedViews.Where(view => visibleInView[view].Contains(featureName)).ToArray();
             var candidateSize = candidate == null ? 0 : ReadValue(candidate);
-            if (candidate!=null && Is45Degrees(angle) && CanReplacePlainDimension(candidate) &&
-                ConeLeader(allowedViews,featureName,candidateSize,angle,"C\""+candidate.GetNameForSelection()+"\""))
+            if(ReadChamferStyle()<0)
+                findings.Add("SW12 倒角「"+featureName+"」未读到当前文档的倒角格式，请复核原生标注。");
+            if(items.Any(i=>i.Type2!=(int)swDimensionType_e.swChamferDimension && !CanReplacePlainDimension(i)))
+            {
+                findings.Add("C05 倒角「"+featureName+"」含独立要求，已保留原标注，请核对。");
+                continue;
+            }
+            if(candidateSize==0 && plainDistances.Length==0 && Is45Degrees(angle))
+                candidateSize=ReadChamferLeg(features[featureName],configuration);
+            if(candidateSize>0 && Is45Degrees(angle) &&
+                (TrimmedPlanarLeader(eligible,featureName,candidateSize,findings) ||
+                 ConeLeader(allowedViews,featureName,candidateSize,angle)))
             {
                 completed[featureName]=candidateSize;
                 continue;
             }
+            var size=candidateSize>0 && Is45Degrees(angle) ? 0 :
+                CreateCoaxialChamfer(allowedViews,featureName,candidateSize,findings);
+            if(size>0) { completed[featureName]=size; continue; }
+            // 可见端圆不意味着可见斜边。仅在完整同轴锥面与内孔壁同时核实后才尝试剖面。
+            var sectionSize = TrySectionInternalChamfer(views, featureName, candidateSize);
+            if(sectionSize>0) { completed[featureName]=sectionSize; continue; }
             if (eligible.Length == 0)
             {
-                var sectionSize = TrySectionInternalChamfer(views, featureName, candidateSize);
-                if (sectionSize > 0) completed[featureName] = sectionSize;
-                else findings.Add("倒角「" + featureName + "」 · " + DrawingAnnotationRules.HiddenChamferFinding);
+                findings.Add("倒角「" + featureName + "」 · " + DrawingAnnotationRules.HiddenChamferFinding);
                 continue;
             }
 
-            var size = CreateCoaxialChamfer(eligible,featureName,candidateSize,findings);
-            if (size > 0) completed[featureName] = size;
-            else if (candidate != null && Is45Degrees(angle) && MakeLinkedChamferNote(eligible, featureName, candidate, angleDimension))
-                completed[featureName] = candidateSize;
-            else
-            {
-                var sectionSize = TrySectionInternalChamfer(views, featureName, candidateSize);
-                if (sectionSize > 0) completed[featureName] = sectionSize;
-                else findings.Add("倒角「" + featureName + "」 · " + DrawingAnnotationRules.HiddenChamferFinding);
-            }
+            findings.Add("C10/C11 倒角「"+featureName+"」未核实原生倒角尺寸，请核对斜边和参照边，保留原有设计尺寸。");
         }
-        foreach (var (geometry, item, source) in imported)
-        {
-            if (DrawingAnnotationRules.PerimeterText((item.GetText(TextPrefix)??"")+" "+item.GetText(TextSuffix)) ||
-                !CanReplacePlainDimension(item)) continue;
-            var type = (swDimensionType_e)item.Type2;
-            var visible = IsVisibleChamferAttachment(geometry, item, source.Name);
-            if (type == swDimensionType_e.swChamferDimension)
-            {
-                if (!visible && ReadChamfer(item, out _, out _)) HideDimension(item);
-                continue;
-            }
-            var angle = ReadFeatureAngle(source, configuration);
-            var anglePart = type == swDimensionType_e.swAngularDimension && Is45Degrees(ReadValue(item));
-            var replaced = completed.TryGetValue(source.Name, out var size);
-            var distancePart = LinearChamferSize(item) && (replaced ? EquivalentValue(ReadValue(item), size) : Is45Degrees(angle) ||
-                imported.Any(other => other.Owner.Name == source.Name &&
-                    other.Dimension.Type2 == (int)swDimensionType_e.swAngularDimension && Is45Degrees(ReadValue(other.Dimension))));
-            if ((anglePart || distancePart) && (replaced || !visible)) HideDimension(item);
-        }
+        // 在最终视图上由 ReviewChamferLegs 逐个核实重复的角度和退距。
+        // 特征名只用于安排创建顺序，不能证明该特征的所有加工面都已覆盖。
+    }
+
+    private static IFace2 ChamferWall(object edge,string feature) =>
+        AdjacentFaces(edge).FirstOrDefault(f=>f.GetFeature() is IFeature owner && owner.Name==feature &&
+            owner.GetTypeName2()=="Chamfer" && f.GetSurface() is ISurface s && s.IsPlane());
+
+    private static ProjectedEdge ChamferReference(IEnumerable<ProjectedEdge> profile,ProjectedEdge edge,double scale,DrawingBounds body)
+    {
+        var adjacent=profile.Where(p=>p.Length>EntityTolerance && (p.Aligned(true) || p.Aligned(false)) && SharedChamferEnd(edge,p,scale)).ToArray();
+        var shoulder=adjacent.FirstOrDefault(p=>p.Entity is IEdge && DrawingAnnotationRules.ExposedStepChamfer(
+            edge.Start,edge.End,p.Start,p.End,body.Left,body.Bottom,body.Right,body.Top,scale));
+        if(shoulder.Entity!=null) return shoulder;
+        var original=adjacent.FirstOrDefault(p=>p.Length>edge.Length);
+        if(original.Entity!=null || !(scale>0) || !DrawingAnnotationRules.SameChamfer(edge.Dx/scale,edge.Dy/scale,
+            (edge.End[2]-edge.Start[2])/scale,edge.Dx/scale)) return original;
+        bool Shared(double[] p,double[] q)=>Math.Abs(p[2]-q[2])<=DrawingAnnotationRules.StationTolerance*scale &&
+            Math.Abs(p[0]-q[0])<=DrawingAnnotationRules.StationTolerance*scale &&
+            Math.Abs(p[1]-q[1])<=DrawingAnnotationRules.StationTolerance*scale;
+        return adjacent.Where(p=>p.Entity is IEdge && (Shared(edge.Start,p.Start) || Shared(edge.Start,p.End) ||
+            Shared(edge.End,p.Start) || Shared(edge.End,p.End))).OrderByDescending(p=>p.Length).FirstOrDefault();
     }
 
     private double TrySectionInternalChamfer(ViewGeometry[] views, string feature, double knownSize)
@@ -180,7 +258,10 @@ internal sealed partial class DrawingDimensioner
                     face.GetFeature() is IFeature owner && string.Equals(owner.Name, feature, StringComparison.OrdinalIgnoreCase));
                 foreach (var cone in faces)
                 {
-                    var rings = CircleEdges(cone).Where(ring => SameAxis(opening.Axis, ring.Circle)).ToArray();
+                    var rims=CircleEdges(cone,false).Where(r=>SameAxis(opening.Axis,r.Circle))
+                        .OrderBy(r=>r.Circle[6]).ToArray();
+                    // C22 柱面的缝线或相交切口可把同一端圆拆成数条边，不能把不同端站混成一个圆。
+                    var rings=rims.Where((r,i)=>!rims.Take(i).Any(p=>DrawingAnnotationRules.SameOpening(p.Circle,r.Circle))).ToArray();
                     if (rings.Length != 2) continue;
                     var inner = rings.OrderBy(ring => ring.Circle[6]).First();
                     var outer = rings.OrderByDescending(ring => ring.Circle[6]).First();
@@ -190,16 +271,16 @@ internal sealed partial class DrawingDimensioner
                         !EquivalentValue(AxisDistance(outer.Circle, opening.Axis), 0) ||
                         radialSize <= EntityTolerance || !EquivalentValue(radialSize, axialSize) ||
                         knownSize > 0 && !EquivalentValue(knownSize, radialSize) ||
-                        !AdjacentFaces(inner.Edge).Any(face => IsInternalCylinder(face, inner.Circle, inner.Circle[6] * 2)))
+                        !rims.Where(r=>DrawingAnnotationRules.SameOpening(r.Circle,inner.Circle)).Any(r=>
+                            AdjacentFaces(r.Edge).Any(face => IsInternalCylinder(face, inner.Circle, inner.Circle[6] * 2))))
                         continue;
 
-                    // 仅读取孔口不会改变视图。真正开始剖切时才使原生轮廓引用失效。
-                    coneOutlines.Clear();
-                    if (TryPartialSection(parent, opening, cut =>
+                    bool Measure(ViewGeometry cut)
                     {
                         var matchCount = 0;
-                        var projectedOuter = ProjectSectionRim(parent, cut, outer.Circle, outer.Circle[6]);
-                        var projectedInner = ProjectSectionRim(parent, cut, inner.Circle, inner.Circle[6]);
+                        if(!AxialProjection(cut.View,opening.Axis,out var along,out _)) return false;
+                        var projectedOuter = ProjectSectionRim(parent, cut, outer.Circle, outer.Circle[6],along);
+                        var projectedInner = ProjectSectionRim(parent, cut, inner.Circle, inner.Circle[6],along);
                         foreach (var edge in cut.Lines.Where(line => line.Dx > EntityTolerance && line.Dy > EntityTolerance))
                         {
                             if (edge.Entity is not IEdge native) continue;
@@ -208,14 +289,10 @@ internal sealed partial class DrawingDimensioner
                             if (!SectionEdgeJoinsRims(edge, projectedOuter, projectedInner) &&
                                 (openingVertex == null || insideVertex == null || ReferenceEquals(openingVertex, insideVertex))) continue;
                             matchCount++;
-                            var reference = cut.Lines.FirstOrDefault(line => (line.Aligned(true) || line.Aligned(false)) &&
-                                edge.Touches(line));
-                            if (reference.Entity != null && MakeChamfer(cut, edge, reference, radialSize)) return true;
-                            if (openingVertex != null && insideVertex != null && !ReferenceEquals(openingVertex, insideVertex) &&
-                                MakeSectionChamferNote(cut, edge, openingVertex, insideVertex, radialSize)) return true;
-                            var leader = ChamferLeader(cut,edge);
-                            if (leader.Valid && InsertVerifiedHoleNote(cut, ChamferAnchor(edge), "C" + Millimetres(radialSize), leader.X, leader.Y))
-                                return true;
+                            foreach(var reference in cut.Lines.Where(line => line.Entity is IEdge &&
+                                (line.Aligned(true) || line.Aligned(false)) && edge.Touches(line))
+                                .OrderByDescending(line=>line.Length).Take(2))
+                                if(MakeChamfer(cut,edge,reference,radialSize)) return true;
                         }
                         PluginDiagnosticLog.Record("工程图局部剖视", cut.View.GetName2() +
                             " · 核实倒角斜边 " + matchCount + " 条 · 预期孔口 " + string.Join(" / ", projectedOuter.Select(SectionPointLog)) +
@@ -223,92 +300,121 @@ internal sealed partial class DrawingDimensioner
                             "，剖面斜边 " + string.Join(" / ", cut.Lines.Where(line => line.Dx > EntityTolerance && line.Dy > EntityTolerance)
                                   .Take(4).Select(line => SectionPointLog(line.Start) + "→" + SectionPointLog(line.End))));
                         return false;
-                    })) return radialSize;
+                    }
+                    // P03 同轴回转件有台肩且投影轮廓对称时，可沿轴保留一半外形。
+                    var hub=FindMainCircle(parent);
+                    var axial=hub.HasValue && ExteriorCylinderRim(hub.Value) && SameAxis(hub.Value.Axis,opening.Axis);
+                    var symmetric=axial && parent.Circles.All(c=>SameAxis(c.Axis,opening.Axis)) &&
+                        parent.Lines.Count==0 && parent.Arcs.Count==0 && !parent.HasUnverifiedCurves &&
+                        RevolvedOnly(parent.View,opening.Axis,allowFillets:true);
+                    var kind=DrawingAnnotationRules.SelectCut(false,longitudinal:axial,symmetricExterior:symmetric,local:true);
+                    if((kind==DrawingAnnotationRules.CutKind.Half && TryInPlace(parent,opening,inner.Circle,views,Measure,true)) ||
+                        TryInPlace(parent,opening,inner.Circle,views,Measure) ||
+                        TryPartialSection(parent,opening,Measure,longitudinal:axial)) return radialSize;
                 }
             }
         }
         return 0;
     }
 
-    private bool MakeSectionChamferNote(ViewGeometry cut, ProjectedEdge edge, IVertex opening, IVertex inside, double size)
+    private static bool ChamferParameters(IFeature owner,string config,out double height,out double angle,
+        IModelDoc2 model=null)
     {
-        var midX = (edge.Start[0] + edge.End[0]) / 2;
-        var midY = (edge.Start[1] + edge.End[1]) / 2;
-        var leader = ChamferLeader(cut,edge);
-        if (!leader.Valid) return false;
-        var x = leader.X;
-        var y = leader.Y;
-
-        IDisplayDimension measured = null;
-        var nativeValue = TryCreate(cut, opening, inside, size, swDimensionType_e.swHorLinearDimension,
-            () => document.AddHorizontalDimension2(midX, y, 0) as IDisplayDimension, created => measured = created);
-        if (!nativeValue || string.IsNullOrWhiteSpace(measured.GetNameForSelection()))
+        height=angle=0;
+        if(string.IsNullOrWhiteSpace(config)) return false;
+        for(var d=owner.GetFirstDisplayDimension() as IDisplayDimension;d!=null;
+            d=owner.GetNextDisplayDimension(d) as IDisplayDimension)
         {
-            // The cut edge itself is native and has just been verified against both model rims.
-            // A draft may therefore carry the measured C value if a native reference dimension is unavailable.
-            return InsertVerifiedHoleNote(cut, new Anchor(edge.Entity, midX, midY), "C" + Millimetres(size), x, y);
+            // 复开时只由当前模型及限定名称查参数，不解引用图纸显示尺寸的旧代理。
+            var key=(d.GetNameForSelection()??"").Split('@');
+            var parameter=model==null?d.GetDimension2(0):key.Length>=2 && key[1]==owner.Name?
+                model.Parameter(key[0]+"@"+key[1]) as IDimension:null;
+            if(parameter is not IDimension p || p.Tolerance?.Type!=0 || p.IsDesignTableDimension() ||
+                DrawingAnnotationRules.PreserveChainControl(p.Name) ||
+                p.GetSystemValue3((int)swInConfigurationOpts_e.swSpecifyConfiguration,new[]{config})
+                    is not double[] {Length:1} values) return false;
+            if(d.Type2==(int)swDimensionType_e.swAngularDimension && angle==0) angle=values[0];
+            else if(height==0 && d.Type2==(int)swDimensionType_e.swLinearDimension) height=values[0];
+            else return false;
         }
-        var link = "C\"" + measured.GetNameForSelection() + "\"";
-        if (InsertLinkedChamferNote(cut, edge, link, x, y) ||
-            InsertVerifiedHoleNote(cut, new Anchor(edge.Entity, midX, midY), "C" + Millimetres(size), x, y))
-        {
-            HideDimension(measured);
-            return true;
-        }
-        return false;
+        return height>0 && angle>0 && angle<Math.PI/2;
     }
 
-    // 异形曲面没有可选的斜直线，选择同时看得见两条边界且能分辨倒角宽度的视图。
-    private bool AttachCurvedChamfer(ViewGeometry[] views, IFeature owner, string configuration, double length, double angle,IDisplayDimension distance,IDisplayDimension degrees)
+    private bool ReadChamferFeature(IView view,string feature,out double height,out double angle,IFeature owner=null)
     {
-        var text = DrawingAnnotationRules.CurvedChamfer(length,angle);
-        var expected = CurvedFeatureText(owner,configuration);
-        PluginDiagnosticLog.Record("工程图曲面倒角",owner.Name+" · 特征 "+expected+" · 视图 "+text+" · 曲边 "+string.Join("/",views.Select(v => v.CurvedEdges.Count)));
-        if (text.Length == 0 || document.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swUnitsLinear)
-            != (int)swLengthUnit_e.swMM || expected != text) return false;
-        var expression=degrees==null ? text : "\""+distance.GetNameForSelection()+"\"×\""+degrees.GetNameForSelection()+"\"";
-        if (ConeLeader(views,owner.Name,length,angle,expression)) return true;
-        var faces = (owner.GetFaces() as object[] ?? Array.Empty<object>()).OfType<IFace2>().ToArray();
-        if (faces.Length != 1 || faces[0].GetSurface() is not ISurface surface || surface.IsPlane() ||
-            faces[0].GetEdges() is not object[] edges || edges.Length != 2 || edges.Any(e => e is not IEdge)) return false;
-        foreach (var v in views)
+        height=angle=0;
+        if(string.IsNullOrEmpty(feature) || view.ReferencedDocument is not IPartDoc part ||
+            part is not IModelDoc2 model || view.ReferencedConfiguration is not {Length:>0} config) return false;
+        if(audit==null)
+            return (owner ?? part.FeatureByName(feature) as IFeature) is IFeature native &&
+                ChamferParameters(native,config,out height,out angle,model);
+        var path=model.GetPathName();
+        if(string.IsNullOrEmpty(path)) return false;
+        var key=(path.ToUpperInvariant(),config,feature);
+        if(audit.ChamferFeatureValues.TryGetValue(key,out var captured))
         {
-            // 来自零件特征和工程图组件的 COM 对象可能不同。使用当前视图的实际可选边，
-            // 通过两侧面的特征和曲边数量核对，不能直接选择零件域的边。
-            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { owner.Name };
-            var visible = v.CurvedEdges.OfType<IEdge>().Where(x=>ChamferOwner(x,known) != null).ToArray();
-            if (visible.Length != 2) continue;
-            PluginDiagnosticLog.Record("工程图曲面倒角",owner.Name+" · 已核对两边界 "+v.View.GetName2());
-            var transform = v.View.ModelToViewTransform;
-            var p = visible.Select(e => Project(e.GetCurveParams3()?.StartPoint as double[],null,transform)).ToArray();
-            if (p.Any(x => x == null)) continue;
-            var span = Math.Sqrt(Math.Pow(p[0][0]-p[1][0],2)+Math.Pow(p[0][1]-p[1][1],2));
-            // 该长度取自模型，不按曲面边界的纸面投影间隔量取；仅要求两边界在该视图中可分辨。
-            if (span <= DrawingAnnotationRules.StationTolerance) continue;
-            var x = p[0][0] > v.Bounds.X ? v.Bounds.Right+Offset : v.Bounds.Left-Offset;
-            var y = p[0][1] > v.Bounds.Y ? v.Bounds.Top+Offset : v.Bounds.Bottom-Offset;
-            if (!CanPlace(x,y)) continue;
-            for (var i = 0; i < visible.Length; i++)
-                if (InsertVerifiedHoleNote(v,new Anchor(visible[i],p[i][0],p[i][1]),text,x,y)) return true;
+            (height,angle)=captured;
+            return height>0 && angle>0;
         }
-        return false;
+        if(audit.IsReopenedDraft)
+        {
+            audit.UnreadChamferFeatures.Add(key);
+            return false;
+        }
+        var verified=(owner ?? part.FeatureByName(feature) as IFeature) is IFeature current &&
+            ChamferParameters(current,config,out height,out angle,model);
+        audit.ChamferFeatureValues[key]=verified?(height,angle):(0d,0d);
+        return verified;
     }
 
-    private static string CurvedFeatureText(IFeature owner,string configuration)
+    private string CurvedFeatureText(IFeature owner,IView view) =>
+        ReadChamferFeature(view,owner.Name,out var height,out var angle,owner)
+            ? DrawingAnnotationRules.CurvedChamfer(height,angle) : "";
+
+    // C41 仅从当前配置读取受控距离。平面真形使用常规实体选择，禁止转入交互式锥面拾取。
+    private bool CreateInclinedChamfer(ViewGeometry[] views,IFeature owner,string config,
+        IDisplayDimension[] originals,double angle,List<string> findings)
     {
-        double length = 0, angle = 0;
-        if (string.IsNullOrEmpty(configuration)) return "";
-        for (var dim = owner.GetFirstDisplayDimension() as IDisplayDimension; dim != null;
-            dim = owner.GetNextDisplayDimension(dim) as IDisplayDimension)
+        if(string.IsNullOrWhiteSpace(config) || !(angle>0 && angle<Math.PI/2) ||
+            originals.Any(d=>!CanReplacePlainDimension(d))) return false;
+        if(!ChamferParameters(owner,config,out var height,out var actual) || Math.Abs(actual-angle)>1e-5) return false;
+        var name=owner.Name;
+        var candidates=from g in views
+                       where g.Scale>0 && g.View.ReferencedConfiguration==config
+                       from edge in g.Lines
+                       where edge.Entity is IEdge && edge.Dx>EntityTolerance && edge.Dy>EntityTolerance &&
+                           ChamferWall(edge.Entity,name)!=null
+                       from reference in g.Lines
+                       where reference.Entity is IEdge && reference.Length>EntityTolerance &&
+                            (reference.Aligned(true) || reference.Aligned(false)) &&
+                            SharedChamferEnd(edge,reference,g.Scale) &&
+                            DrawingAnnotationRules.ChamferIncline(edge.Dx/g.Scale,edge.Dy/g.Scale,
+                                (edge.Start[2]-edge.End[2])/g.Scale,height,angle,reference.Aligned(true))
+                       let leader=ChamferLeader(g,edge)
+                       where leader.Valid
+                       orderby leader.Score
+                       select (g,edge,reference,leader);
+        var made=false;
+        var handled=new HashSet<IFace2>();
+        foreach(var c in candidates)
         {
-            var native = dim.GetDimension2(0);
-            if (native?.GetSystemValue3((int)swInConfigurationOpts_e.swSpecifyConfiguration,new[]{configuration})
-                is not double[] values || values.Length != 1 || native.Tolerance?.Type > 0) return "";
-            if (dim.Type2 == (int)swDimensionType_e.swAngularDimension && angle == 0) angle = values[0];
-            else if (dim.Type2 == (int)swDimensionType_e.swLinearDimension && length == 0) length = values[0];
-            else return "";
+            var wall=ChamferWall(c.edge.Entity,name);
+            if(wall==null || handled.Contains(wall)) continue;
+            if(!MakeChamfer(c.g,c.edge,c.reference,height,findings,c.leader,expectedAngle:angle)) continue;
+            handled.Add(wall);
+            made=true;
         }
-        return DrawingAnnotationRules.CurvedChamfer(length,angle);
+        return made;
+    }
+
+    private static bool SharedChamferEnd(ProjectedEdge edge,ProjectedEdge other,double scale)
+    {
+        var tol=DrawingAnnotationRules.StationTolerance*scale;
+        bool Same(double[] a,double[] b)=>a.Length>=3 && b.Length>=3 &&
+            Math.Abs(a[0]-b[0])<=tol && Math.Abs(a[1]-b[1])<=tol && Math.Abs(a[2]-b[2])<=tol;
+        return Math.Abs(other.Start[2]-other.End[2])<=tol &&
+            (Same(edge.Start,other.Start) || Same(edge.Start,other.End) ||
+             Same(edge.End,other.Start) || Same(edge.End,other.End));
     }
 
     // 圆锥倒角沿轴向投影时，斜边是轮廓线。两端圆边只用于核对尺寸，不能用跨圆心的线性尺寸代替引线。
@@ -318,142 +424,483 @@ internal sealed partial class DrawingDimensioner
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { feature };
         foreach (var geometry in views)
         {
-            var rims = geometry.Rims.Where(rim => ChamferOwner(rim.Entity, known) != null).ToArray();
-            for (var i = 0; i < rims.Length; i++)
+            var rims=geometry.Rims.Concat(geometry.EndArcs).Where(r=>ChamferOwner(r.Entity,known)!=null).ToArray();
+            for(int i=0;i<rims.Length;i++)
+            for(int j=i+1;j<rims.Length;j++)
             {
-                for (var j = i + 1; j < rims.Length; j++)
-                {
-                    var first = rims[i];
-                    var second = rims[j];
-                    var size = Math.Abs(first.Diameter - second.Diameter) / 2;
-                    if (size <= EntityTolerance || !SameAxis(first.Axis, second.Axis) ||
-                        candidateSize > 0 && !EquivalentValue(size, candidateSize)) continue;
-                    var dx = Math.Abs(first.X - second.X);
-                    var dy = Math.Abs(first.Y - second.Y);
-                    var horizontal = dx > dy;
-                    var distance = (horizontal ? dx : dy) / geometry.Scale;
-                    if (!EquivalentValue(distance, size) || !Is45Degrees(Math.Atan2(size, distance)) ||
-                        Math.Min(dx, dy) > EntityTolerance) continue;
-                    // 不在重建前后持有临时轮廓边。真实斜边由 MakeLinkedChamferNote 处理。
-                    // 老版本或简化视图可能不提供可选轮廓。仅在两圆边都可见且实际测量已核实后保留原生尺寸。
-                    var above = Math.Max(first.Y, second.Y) >= geometry.Bounds.Y;
-                    var right = Math.Max(first.X, second.X) >= geometry.Bounds.X;
-                    var x = horizontal ? (first.X + second.X) / 2 : right ? geometry.Bounds.Right + Offset : geometry.Bounds.Left - Offset;
-                    var y = horizontal ? above ? geometry.Bounds.Top + Offset : geometry.Bounds.Bottom - Offset : (first.Y + second.Y) / 2;
-                    if (!CanPlace(x, y)) continue;
-                    var type = horizontal ? swDimensionType_e.swHorLinearDimension : swDimensionType_e.swVertLinearDimension;
-                    IDisplayDimension label = null;
-                    if (!TryCreate(geometry, first.Entity, second.Entity, size, type, () => (horizontal
-                            ? document.AddHorizontalDimension2(x, y, 0) : document.AddVerticalDimension2(x, y, 0)) as IDisplayDimension,
-                        created => label = created)) continue;
-                    if (ConeLeader(views,feature,size,Math.PI/4,"C\""+label.GetNameForSelection()+"\""))
-                    {
-                        HideDimension(label);
-                        return size;
-                    }
-                    label.SetText(TextPrefix, "C");
-                    if (label.GetText(TextPrefix) != "C" || !(label.GetAnnotation() is IAnnotation annotation)) return 0;
-                    linkedChamfers.Add((annotation.GetName(), size));
-                    findings.Add(geometry.View.GetName2()+" · 倒角「"+feature+"」已核对尺寸，未能关联轮廓引线，请核对标注位置。");
-                    return size;
-                }
+                var a=rims[i];
+                var b=rims[j];
+                var size=Math.Abs(a.Diameter-b.Diameter)/2;
+                if(size<=EntityTolerance || !SameAxis(a.Axis,b.Axis) || candidateSize>0 && !EquivalentValue(size,candidateSize) ||
+                    !Is45Degrees(Math.Atan2(size,AxisDistance(a.Axis,b.Axis))) ||
+                    !AdjacentFaces(a.Entity).Intersect(AdjacentFaces(b.Entity)).Any(f=>
+                        f.GetSurface() is ISurface cone && cone.IsCone() && f.GetFeature() is IFeature owner && owner.Name==feature)) continue;
+                if(ConeLeader(views,feature,size,Math.PI/4)) return size;
+                return 0;
             }
         }
         return 0;
     }
 
-    private bool MakeLinkedChamferNote(ViewGeometry[] views, string feature, IDisplayDimension distance, IDisplayDimension angle)
+    private void CenterChamferAttachment(ViewGeometry g,ProjectedEdge edge,IDisplayDimension d,IAnnotation a)
     {
-        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { feature };
-        var distanceName = distance.GetNameForSelection();
-        var angleName = angle?.GetNameForSelection();
-        if (string.IsNullOrWhiteSpace(distanceName) || distanceName.Contains("\"")) return false;
-        var prefix = "\"" + distanceName + "\"";
-        var link = !string.IsNullOrWhiteSpace(angleName) && !angleName.Contains("\"")
-            ? prefix + "×\"" + angleName + "\"" : "C" + prefix;
-        foreach (var geometry in views)
+        try
         {
-            var candidates = geometry.Lines.Where(edge => edge.Dx > EntityTolerance && edge.Dy > EntityTolerance &&
-                    ChamferOwner(edge.Entity,known) != null)
-                .Select(edge => (Edge: edge, Leader: ChamferLeader(geometry,edge)))
-                .Where(item => item.Leader.Valid).OrderBy(item => item.Leader.Score);
-            foreach (var item in candidates)
-                if (InsertLinkedChamferNote(geometry,item.Edge,
-                    DrawingAnnotationRules.PerimeterText(feature) && ContinuousRim(item.Edge.Entity,feature) ? "沿周倒角 "+link : link,
-                    item.Leader.X,item.Leader.Y)) return true;
+            if(d.GetDisplayData() is not IDisplayData data || data.GetArrowHeadCount()!=1 ||
+                data.GetArrowHeadAtIndex2(0) is not double[] p || p.Length<2) return;
+            var tip=ChamferAnchor(edge);
+            if(!DrawingAnnotationRules.CenteredChamferTip(DrawingAnnotationRules.TipFraction(p[0],p[1],edge.Start,edge.End)) &&
+                a.SetLeaderAttachmentPointAtIndex(0,tip.X,tip.Y,0) &&
+                (a.IsDangling() || a.GetAttachedEntities3() is not object[] refs || !refs.Contains(edge.Entity)))
+            {
+                a.SetLeaderAttachmentPointAtIndex(0,p[0],p[1],0);
+                return;
+            }
+            var normal=DrawingAnnotationRules.ChamferNormal(edge.End[0]-edge.Start[0],edge.End[1]-edge.Start[1],
+                tip.X-g.Bounds.X,tip.Y-g.Bounds.Y);
+            if(NativeChamferRoute(d,a) is not double[] path ||
+                !DrawingAnnotationRules.CenteredChamferRoute(path,edge.Start,edge.End,g.Scale) ||
+                a.GetPosition() is not double[] old || old.Length<3 ||
+                a.GetAttachedEntities3() is not object[] saved || saved.Length!=2 ||
+                DrawingDimensionLabel.Read(g.View,d,a) is not DrawingDimensionLabel label ||
+                !chamferObstacles.TryGetValue(g,out var obstacles)) return;
+            // 原生倒角可能没有公开引线点列。用显示数据量出文字基点至折点的偏移。
+            var k=path.Length-6;
+            var sites=from site in DrawingAnnotationRules.ChamferClearancePositions(old[0],old[1],tip.X,tip.Y,
+                    normal.X,normal.Y,label.Bounds.Width,pitch.Step,path).Take(7)
+                let ink=label.Bounds.Offset(site.X-old[0],site.Y-old[1])
+                where page.Contains(ink,0) && !title.Intersects(ink,0) &&
+                    !chamferViews.Any(v=>v.Bounds.Inset(v.Border).Intersects(ink,0))
+                let cost=obstacles.Where(o=>o.Annotation!=a).Sum(o=>o.RouteInterference(tip.X,tip.Y,
+                    site.X-Math.Sign(normal.X)*Math.Abs(old[0]-path[k]),site.Y-old[1]+path[k+1],ink))
+                orderby cost, DrawingDimensionLabel.ChamferNeighbours(obstacles,a,ink,pitch.Step)
+                select site;
+            var accepted=false;
+            try
+            {
+                foreach(var site in sites)
+                {
+                    if(!a.SetPosition2(site.X,site.Y,old[2]) || a.IsDangling() ||
+                        a.GetAttachedEntities3() is not object[] actual || actual.Length!=saved.Length || !saved.All(actual.Contains) ||
+                        NativeChamferRoute(d,a) is not double[] moved ||
+                        !DrawingAnnotationRules.NormalChamferPath(normal.X,normal.Y,moved) ||
+                        !DrawingAnnotationRules.CenteredChamferRoute(moved,edge.Start,edge.End,g.Scale)) continue;
+                    accepted=true;
+                    break;
+                }
+            }
+            finally { if(!accepted) a.SetPosition2(old[0],old[1],old[2]); }
+        }
+        catch(COMException error) { RecordNativeAnnotation("倒角中点",g.View,error); }
+    }
+
+
+    internal DrawingIndependentSession ChamferSession { get; set; }
+
+    // 对应 SW Commands 类型库 swCommands_ChamferDimension、swCommands_PmOK/PmCancel
+    // 和 swMouse_MouseMove/Click。只操作当前新草稿的 IModelView，不发送桌面输入。
+    private IDisplayDimension CommandChamfer(ViewGeometry g,ProjectedEdge edge,ProjectedEdge reference)
+    {
+        if(ChamferSession==null || audit!=null) return null;
+        // 不让两个专用进程同时进入 SW 的交互放置阶段。超时仍有非交互路径。
+        using var gate=new System.Threading.Mutex(false,@"Local\UPLM.DrawingChamferCommand");
+        try
+        {
+            if(!gate.WaitOne(TimeSpan.FromSeconds(12)))
+            {
+                PluginDiagnosticLog.Record("C19 非交互",g.View.GetName2()+" · 其他出图会话正在放置倒角");
+                return null;
+            }
+        }
+        catch(System.Threading.AbandonedMutexException) { }
+        try { return PlaceCommandChamfer(g,edge,reference,true); }
+        finally { gate.ReleaseMutex(); }
+    }
+
+    private IDisplayDimension PlaceCommandChamfer(ViewGeometry g,ProjectedEdge edge,ProjectedEdge reference,bool retry)
+    {
+        const int chamfer=366,accept=-2,cancel=-1,move=1,click=512;
+        var app=ChamferSession?.Application;
+        if(app==null || audit!=null || g.View.ReferencedDocument is not IPartDoc ||
+            edge.Entity is not IEdge first || reference.Entity is not IEdge second ||
+            g.View.Type is (int)swDrawingViewTypes_e.swDrawingSectionView or (int)swDrawingViewTypes_e.swDrawingDetailView
+                or (int)swDrawingViewTypes_e.swDrawingAuxiliaryView ||
+            DrawingAnnotationRules.ChamferLeadPick(edge.Start,edge.End,reference.Start,reference.End,g.Scale) is not { } lead ||
+            document.ActiveView is not IModelView canvas || canvas.GetMouse() is not IMouse mouse ||
+            !ReferenceEquals(app.IActiveDoc2,document)) return null;
+        var body=g.Bounds.Inset(g.Border);
+        var step=DrawingAnnotationRules.ExposedStepChamfer(edge.Start,edge.End,reference.Start,reference.End,
+            body.Left,body.Bottom,body.Right,body.Top,g.Scale);
+        if(!step && !DrawingAnnotationRules.ExternalChamferCorner(edge.Start,edge.End,body.Left,body.Bottom,body.Right,body.Top,g.Scale))
+        {
+            PluginDiagnosticLog.Record("C19 非交互",g.View.GetName2()+" · 非外轮廓角");
+            return null;
+        }
+        // 必须是 B-rep 中的同一个顶点，排除两实体投影相邻、不同深度、同位置的断边。
+        var start=second.GetStartVertex();
+        var end=second.GetEndVertex();
+        bool Shared(object v)=>v is IVertex && (ReferenceEquals(v,start) || ReferenceEquals(v,end));
+        if(Shared(first.GetStartVertex())==Shared(first.GetEndVertex()))
+        {
+            PluginDiagnosticLog.Record("C19 非交互",g.View.GetName2()+" · 无唯一公共顶点");
+            return null;
+        }
+        var mid=ChamferAnchor(edge);
+        var n=DrawingAnnotationRules.ChamferNormal(edge.End[0]-edge.Start[0],edge.End[1]-edge.Start[1],
+            mid.X-g.Bounds.X,mid.Y-g.Bounds.Y);
+        var radius=edge.Dx*6;
+        var length=Math.Min(radius*.65,pitch.Step);
+        var mgr=(ISelectionMgr)document.SelectionManager;
+        var dr=(IDrawingDoc)document;
+        var prior=new HashSet<string>(Dimensions(g.View).Select(d=>d.GetNameForSelection()),StringComparer.Ordinal);
+        var countBefore=g.View.GetDisplayDimensionCount();
+        var scale=canvas.Scale2;
+        var origin=canvas.Translation3;
+        var redraw=canvas.EnableGraphicsUpdate;
+        var active=false;
+        var finished=false;
+        IDisposable picking=null;
+        void Guard()
+        {
+            if(!ReferenceEquals(app.IActiveDoc2,document) || !ReferenceEquals(document.ActiveView,canvas))
+                throw new DrawingToolException("当前工程图或窗口已变化，已停止本次倒角标注。");
+        }
+        bool Pick(double x,double y)
+        {
+            Guard();
+            if(!mouse.MoveXYZ(x,y,0,move)) return false;
+            // 等待本视图完成预览刷新。鼠标接口成功只说明输入已送出。
+            document.GraphicsRedraw2();
+            Guard();
+            if(mgr.GetSelectedObjectCount2(-1)!=2 || !Selected(1,edge.Entity) || !Selected(2,reference.Entity) ||
+                !mouse.MoveXYZ(x,y,0,click)) return false;
+            var count=g.View.GetDisplayDimensionCount();
+            if(count==countBefore)
+            {
+                document.GraphicsRedraw2();
+                Guard();
+                count=g.View.GetDisplayDimensionCount();
+            }
+            PluginDiagnosticLog.Record("C19 放置回读",g.View.GetName2()+" · "+countBefore+" → "+count);
+            return true;
+        }
+        bool PickEdge(double x,double y,bool append)
+        {
+            Guard();
+            return document.Extension.SelectByID2("","EDGE",x,y,0,append,0,null,0);
+        }
+        bool Probe(double x,double y,object expected)
+        {
+            try
+            {
+                // 普通鼠标点选可能只激活视图。按图纸坐标拾取真实边，另外排除该位置的文字和线段。
+                var gap=edge.Dx*.02;
+                var area=new DrawingBounds(x-gap,y-gap,x+gap,y+gap);
+                if(!chamferObstacles.TryGetValue(g,out var obstacles) || obstacles.Any(o=>o.BlocksPick(area)) ||
+                    chamferViews.Any(v=>v.View!=g.View && v.Bounds.Intersects(area,0))) return false;
+                var z=Math.Max(0,edge.Start[2])+radius;
+                var ext=document.Extension;
+                if(!ext.SelectByRay(x,y,z,0,0,-1,gap,(int)swSelectType_e.swSelEDGES,false,0,0)
+                    && !ext.SelectByID2("","EDGE",x,y,0,false,0,null,0)) return false;
+                return mgr.GetSelectedObjectCount2(-1)==1 && Selected(1,expected);
+            }
+            catch(COMException ex)
+            {
+                RecordNativeAnnotation("倒角选点预检",g.View,ex);
+                return false;
+            }
+            finally { document.ClearSelection2(true); }
+        }
+        bool Selected(int i,object expected)=>ReferenceEquals(mgr.GetSelectedObject6(i,-1),expected) &&
+            ReferenceEquals(mgr.GetSelectedObjectsDrawingView2(i,-1),g.View);
+        try
+        {
+            stop.ThrowIfCancellationRequested();
+            if(!redraw) canvas.EnableGraphicsUpdate=true;
+            if(!dr.ActivateView(g.View.GetName2())) return null;
+            document.ClearSelection2(true);
+            Guard();
+            picking=ChamferSession.BeginPick(document);
+            if(picking==null)
+            {
+                PluginDiagnosticLog.Record("C19 非交互",g.View.GetName2()+" · 无法核实独立窗口或有活动弹窗");
+                return null;
+            }
+            document.SetPickMode();
+            if(!dr.ActivateView(g.View.GetName2())) return null;
+            document.ClearSelection2(true);
+            document.ViewZoomTo2(mid.X-radius,mid.Y-radius,0,mid.X+radius,mid.Y+radius,0);
+            Guard();
+            stop.ThrowIfCancellationRequested();
+            document.GraphicsRedraw2();
+            if(!dr.ActivateView(g.View.GetName2()) ||
+                !Probe(mid.X,mid.Y,edge.Entity) || !Probe(lead.X,lead.Y,reference.Entity))
+            {
+                PluginDiagnosticLog.Record("C19 非交互",g.View.GetName2()+" · 放大后试选未命中两条指定边");
+                return null;
+            }
+            active=app.RunCommand(chamfer,"");
+            var diagonal=active && PickEdge(mid.X,mid.Y,false) && mgr.GetSelectedObjectCount2(-1)==1 &&
+                Selected(1,edge.Entity);
+            var adjacent=diagonal && PickEdge(lead.X,lead.Y,true) && mgr.GetSelectedObjectCount2(-1)==2 &&
+                Selected(1,edge.Entity) && Selected(2,reference.Entity);
+            if(diagonal && mgr.GetSelectionPoint2(1,-1) is double[] at)
+                PluginDiagnosticLog.Record("C19 中点",g.View.GetName2()+" · 台阶 "+step+" · "+mid.X+","+mid.Y+
+                    " · 回读 "+at[0]+","+at[1]+" · 邻边 "+adjacent);
+            if(adjacent && Pick(mid.X+n.X*length,mid.Y+n.Y*length))
+            {
+                Guard();
+                if(!app.RunCommand(accept,"")) throw new DrawingToolException("原生倒角命令未能结束，请检查当前草稿。");
+                active=false;
+                finished=true;
+            }
+            else PluginDiagnosticLog.Record("C19 非交互",g.View.GetName2()+" · 命令 "+active+" · 斜边 "+
+                diagonal+" · 邻边 "+adjacent+" · 选择数 "+mgr.GetSelectedObjectCount2(-1));
+        }
+        finally
+        {
+            try
+            {
+                Guard();
+                if(active && !app.RunCommand(cancel,"")) throw new DrawingToolException("原生倒角命令未能取消，已停止本次出图。");
+                document.SetPickMode();
+                document.ClearSelection2(true);
+            }
+            finally
+            {
+                picking?.Dispose();
+                canvas.Scale2=scale;
+                canvas.Translation3=origin;
+                canvas.EnableGraphicsUpdate=redraw;
+            }
+        }
+        var current=Dimensions(g.View).ToArray();
+        var added=current.Where(d=>!prior.Contains(d.GetNameForSelection())).ToArray();
+        if(retry && finished && added.Length==0 && prior.SetEquals(current.Select(d=>d.GetNameForSelection())) &&
+            ChamferSession.CanPick(document))
+        {
+            PluginDiagnosticLog.Record("C19 放置重试",g.View.GetName2()+" · 两边已核实，未产生尺寸");
+            return PlaceCommandChamfer(g,edge,reference,false);
+        }
+        if(added.Length==0)
+        {
+            PluginDiagnosticLog.Record("C19 非交互",g.View.GetName2()+" · 未生成原生倒角");
+            return null;
+        }
+        if(added.Length!=1 || added[0].Type2!=(int)swDimensionType_e.swChamferDimension ||
+            added[0].GetAnnotation() is not IAnnotation a || a.GetAttachedEntities3() is not object[] refs ||
+            refs.Length!=2 || !refs.Contains(edge.Entity) || !refs.Contains(reference.Entity))
+            throw new DrawingToolException("未核实原生倒角的斜边与邻边，已停止保存该草稿。");
+        PluginDiagnosticLog.Record("C06 原生命令",added[0].GetNameForSelection());
+        return added[0];
+    }
+
+
+    private bool SelectChamferMidpoint(ViewGeometry g,ProjectedEdge line)
+    {
+        if(line.Entity is IEntity entity)
+        {
+            var tip=ChamferAnchor(line);
+            var select=(SelectData)((ISelectionMgr)document.SelectionManager).CreateSelectData();
+            select.View=(View)g.View;
+            select.X=tip.X;
+            select.Y=tip.Y;
+            if(entity.Select4(false,select))
+            {
+                // 选取实体后再核对选点，避免原生倒角尺寸沿用实体默认的近端选点。
+                try
+                {
+                    var selections=(ISelectionMgr)document.SelectionManager;
+                    if(selections.GetSelectedObjectCount2(-1)==1)
+                        selections.SetSelectionPoint2(1,-1,tip.X,tip.Y,0);
+                }
+                catch(COMException error) { RecordNativeAnnotation("倒角选点",g.View,error); }
+                return true;
+            }
+        }
+        return line.Entity is not IFace2 && SelectInView(g.View,line.Entity,false);
+    }
+
+    // C09 排版后从当前折点重算外法线位置，保留原生倒角、箭头样式和加工范围。
+    private static double[] NativeChamferRoute(IDisplayDimension d,IAnnotation a) =>
+        NativeChamferRoute(d,a,out _);
+
+    internal static double[] NativeChamferRoute(IDisplayDimension d,IAnnotation a,out double arrowWidth)
+    {
+        arrowWidth=0;
+        if(d.GetDisplayData() is not IDisplayData data || data.GetArrowHeadCount()!=1 ||
+            data.GetArrowHeadAtIndex2(0) is not double[] tip || tip.Length<2) return null;
+        arrowWidth=DrawingAnnotationRules.ChamferArrowWidth(tip);
+        if(a.GetLeaderCount()==1 && a.GetLeaderPointsAtIndex(0) is double[] path && path.Length>=6 && path.Length%3==0)
+        {
+            if(Close(path[path.Length-3],tip[0]) && Close(path[path.Length-2],tip[1])) return path;
+            if(Close(path[0],tip[0]) && Close(path[1],tip[1]))
+                return Enumerable.Range(0,path.Length/3).Reverse().SelectMany(k=>path.Skip(3*k).Take(3)).ToArray();
+        }
+        // 某些原生倒角没有提供引线点列，改读实际绘制的箭尖相邻线段。
+        foreach(var l in DisplaySegments(data).Where(l=>l.Length>=6))
+        {
+            int i=l.Length-6;
+            if(Close(l[i],tip[0]) && Close(l[i+1],tip[1]))
+                return new[]{l[i+3],l[i+4],0d,tip[0],tip[1],0d};
+            if(Close(l[i+3],tip[0]) && Close(l[i+4],tip[1]))
+                return new[]{l[i],l[i+1],0d,tip[0],tip[1],0d};
+        }
+        return null;
+    }
+
+    private readonly HashSet<string> finalChamferNames=new(StringComparer.Ordinal);
+
+    // C21 全部重建后只对已证实的原生从动倒角重试落点，持久性仍以复开为准。
+    internal void FinishChamferTips(IDrawingDoc drawing,List<string> findings)
+    {
+        if(finalChamferNames.Count==0) return;
+        foreach(var view in ((object[])drawing.GetViews()).OfType<object[]>().SelectMany(page=>page.OfType<IView>()))
+        {
+            if(view.ReferencedDocument is not IPartDoc) continue;
+            foreach(var d in Dimensions(view))
+            {
+                if(d.Type2!=(int)swDimensionType_e.swChamferDimension || !finalChamferNames.Contains(d.GetNameForSelection())) continue;
+                try
+                {
+                    if(!RebuiltChamferTip(view,d,findings))
+                        findings.Add(view.GetName2()+" · C06 未能确认斜边中点，保留原生倒角，请核对。");
+                }
+                catch(COMException ex)
+                {
+                    RecordNativeAnnotation("倒角参考点",view,ex);
+                    findings.Add(view.GetName2()+" · C06 未能读取倒角参考点，请复核。");
+                }
+            }
+        }
+    }
+
+    private bool RebuiltChamferTip(IView view,IDisplayDimension d,List<string> findings)
+    {
+        if(DrawingAnnotationRules.ReadbackKey(d.GetNameForSelection(),view.GetName2(),out var model)==null || model ||
+            d.GetOverride() || d.GetAnnotation() is not IAnnotation a || a.IsDangling() ||
+            a.GetAttachedEntities3() is not object[] refs || refs.Length!=2 ||
+            view.ModelToViewTransform?.ArrayData is not double[] matrix ||
+            d.GetDimension2(0) is not IDimension parameter || !parameter.IsReference() ||
+            !ReadChamfer(d,out var size,out var angle) ||
+            NativeChamferRoute(d,a) is not double[] path) return false;
+        var scale=view.ScaleDecimal;
+        foreach(var e in refs.OfType<IEdge>())
+        {
+            if(e.GetCurve() is not ICurve curve || !curve.IsLine()) continue;
+            var range=e.GetCurveParams3();
+            if(range?.StartPoint is not double[] p || range.EndPoint is not double[] q ||
+                DrawingAnnotationRules.ProjectPoint(p,matrix) is not double[] from ||
+                DrawingAnnotationRules.ProjectPoint(q,matrix) is not double[] to ||
+                !DrawingAnnotationRules.ChamferProjection(Math.Abs(to[0]-from[0])/scale,Math.Abs(to[1]-from[1])/scale,
+                    (to[2]-from[2])/scale,size,angle)) continue;
+            if(!DrawingAnnotationRules.CenteredChamferRoute(path,from,to,scale) &&
+                a.GetLeaderCount()==1 && path.Length>=6)
+            {
+                var tip=path.Length-3;
+                var accepted=false;
+                if(a.SetLeaderAttachmentPointAtIndex(0,(from[0]+to[0])/2,(from[1]+to[1])/2,0))
+                {
+                    try
+                    {
+                        if(!a.IsDangling() && a.GetAttachedEntities3() is object[] current &&
+                            current.Length==refs.Length && refs.All(current.Contains) &&
+                            NativeChamferRoute(d,a) is double[] moved &&
+                            DrawingAnnotationRules.CenteredChamferRoute(moved,from,to,scale) &&
+                            ReadChamfer(d,out var actual,out var degrees) && Is45Degrees(degrees) && EquivalentValue(actual,size))
+                        {
+                            path=moved;
+                            accepted=true;
+                        }
+                    }
+                    finally
+                    {
+                        if(!accepted && !a.SetLeaderAttachmentPointAtIndex(0,path[tip],path[tip+1],0))
+                            findings.Add(view.GetName2()+" · C21 原生倒角箭头位置未能恢复，请核对。");
+                    }
+                }
+                PluginDiagnosticLog.Record("C21 重建落点",view.GetName2()+" · "+d.GetNameForSelection()+" · "+accepted);
+            }
+            var body=DrawingBounds.Read(view).Inset(viewBorder);
+            var normal=DrawingAnnotationRules.ChamferNormal(to[0]-from[0],to[1]-from[1],
+                (from[0]+to[0])/2-body.X,(from[1]+to[1])/2-body.Y);
+            if(!DrawingAnnotationRules.NormalChamferPath(normal.X,normal.Y,path))
+                findings.Add(view.GetName2()+" · C08 强制重建后倒角引线未沿外法向，请复核。");
+            return DrawingAnnotationRules.CenteredChamferRoute(path,from,to,scale);
         }
         return false;
     }
 
-    private bool InsertLinkedChamferNote(ViewGeometry geometry, ProjectedEdge diagonal, string link, double x, double y)
+    private void ClearNativeChamfers(IReadOnlyDictionary<IView,DrawingBounds> bodies,List<DrawingDimensionLabel> labels,List<string> findings)
     {
-        var edge = diagonal.Entity;
-        var tip = ChamferAnchor(diagonal);
-        var normal = DrawingAnnotationRules.ChamferNormal(diagonal.End[0]-diagonal.Start[0],diagonal.End[1]-diagonal.Start[1],
-            tip.X-geometry.Bounds.X,tip.Y-geometry.Bounds.Y);
-        document.ClearSelection2(true);
-        INote note = null;
-        var discarding = false;
-        bool Discard()
+        for(int i=0;i<labels.Count;i++)
         {
-            if (note == null) return false;
-            discarding = true;
-            document.ClearSelection2(true);
-            if (note.GetAnnotation() is not IAnnotation invalid || !invalid.Select3(false,null) ||
-                !document.Extension.DeleteSelection2(0))
-                throw new DrawingToolException("未能安全撤除未通过关联核对的倒角文字，草稿未保存。");
-            return false;
-        }
-        try
-        {
-            if (!SelectInView(geometry.View,edge,false)) return false;
-            note = document.InsertNote(link) as INote;
-            if (note == null) return false;
-            note.PropertyLinkedText = link;
-            var height = note.GetHeight();
-            if (!(height>.001 && height<.006)) height=.0035;
-            var width = DrawingAnnotationRules.InkWidth(note.GetText()??"",height);
-            // SetPosition2 采用文字左端，左向引线要为文字和水平折段留出完整宽度。
-            var left = DrawingAnnotationRules.ChamferTextLeft(x,normal.X,width);
-            if (!CanPlace(left,y) || !CanPlace(left+width,y)) return Discard();
-            x = left;
-            var annotation = note.GetAnnotation() as IAnnotation;
-            annotation?.SetLeader3((int)swLeaderStyle_e.swBENT,(int)swLeaderSide_e.swLS_SMART,true,false,false,false);
-            if (annotation != null && annotation.SetPosition2(x, y, 0) && annotation.GetLeaderCount() > 0 &&
-                annotation.GetAttachedEntityCount3() > 0 && !annotation.IsDangling() && ValidChamferNote(note, link))
+            var label=labels[i];
+            var d=label.NativeChamfer;
+            if(d==null || !bodies.TryGetValue(label.View,out var body) || !body.Valid) continue;
+            var a=label.Annotation;
+            try
             {
-                // 引线坐标按文字、折点、尖端排列。以实际末段校验，防止自动折弯后朝向反转。
-                if (!DrawingAnnotationRules.ExternalChamferPath(normal.X,normal.Y,annotation.GetLeaderPointsAtIndex(0) as double[]))
+                if(a.IsDangling() || NativeChamferRoute(d,a,out var arrowWidth) is not double[] path ||
+                    path.Length<6 || path.Length%3!=0 || a.GetAttachedEntities3() is not object[] refs ||
+                    !ReadChamfer(d,out var size,out var angle)) continue;
+                var tip=path.Length-3;
+                var tx=path[tip];
+                var ty=path[tip+1];
+                var transform=label.View.ModelToViewTransform;
+                var scale=label.View.ScaleDecimal;
+                if(transform==null || scale<=0 || label.View.ReferencedDocument is not IPartDoc) continue;
+                foreach(var e in refs.OfType<IEdge>())
                 {
-                    var retryX=x+Offset*normal.X;
-                    var retryY=y+Offset*normal.Y;
-                    if (!CanPlace(retryX,retryY) || !CanPlace(retryX+width,retryY) ||
-                        !annotation.SetPosition2(retryX,retryY,0) || annotation.IsDangling() ||
-                        !DrawingAnnotationRules.ExternalChamferPath(normal.X,normal.Y,annotation.GetLeaderPointsAtIndex(0) as double[]))
-                        return Discard();
+                    if(e.GetCurve() is not ICurve c || !c.IsLine()) continue;
+                    var range=e.GetCurveParams3();
+                    var from=Project(range?.StartPoint as double[],null,transform);
+                    var to=Project(range?.EndPoint as double[],null,transform);
+                    if(from==null || to==null || !DrawingAnnotationRules.ChamferProjection(Math.Abs(to[0]-from[0])/scale,
+                        Math.Abs(to[1]-from[1])/scale,(to[2]-from[2])/scale,size,angle)) continue;
+                    finalChamferNames.Add(d.GetNameForSelection());
+                    // 错向时 SW 可能把原箭头吸向顶点。以原生引用的斜边中点规划目标，再从实际箭头复核。
+                    tx=(from[0]+to[0])/2;
+                    ty=(from[1]+to[1])/2;
+                    var n=DrawingAnnotationRules.ChamferNormal(to[0]-from[0],to[1]-from[1],tx-body.X,ty-body.Y);
+                    var outside=!body.Intersects(label.Bounds,0) && DrawingAnnotationRules.ExternalChamferPath(n.X,n.Y,path);
+                    var normal=outside && DrawingAnnotationRules.NormalChamferPath(n.X,n.Y,path);
+                    var safe=normal && !labels.Any(peer=>peer.Annotation!=a && label.ChamferContact(peer,body));
+                    var near=DrawingDimensionLabel.ChamferNeighbours(labels,a,label.Bounds,pitch.Step);
+                    if(safe && near<2) break;
+                    var pos=label.Position;
+                    var accepted=false;
+                    try
+                    {
+                        foreach(var site in label.ChamferSites(labels,bodies.Values.ToArray(),page,title,
+                            tx,ty,n.X,n.Y,pitch.Step,path,arrowWidth))
+                        {
+                            if(safe && !DrawingAnnotationRules.ChamferCrowded(near,site.Near)) continue;
+                            if(!a.SetPosition2(site.X,site.Y,pos[2]) || a.IsDangling() ||
+                                a.GetAttachedEntities3() is not object[] now || now.Length!=refs.Length || !refs.All(now.Contains) ||
+                                NativeChamferRoute(d,a) is not double[] next || !DrawingAnnotationRules.ExternalChamferPath(n.X,n.Y,next) ||
+                                !DrawingAnnotationRules.NormalChamferPath(n.X,n.Y,next) ||
+                                !DrawingAnnotationRules.CanMoveChamferText(path,next,from,to,scale) ||
+                                DrawingDimensionLabel.Read(label.View,d,a) is not DrawingDimensionLabel moved ||
+                                !page.Contains(moved.Bounds,0) || title.Intersects(moved.Bounds,0) ||
+                                safe && (!DrawingAnnotationRules.ChamferCrowded(near,
+                                    DrawingDimensionLabel.ChamferNeighbours(labels,a,moved.Bounds,pitch.Step)) ||
+                                    !DrawingAnnotationRules.CenteredChamferRoute(next,from,to,scale)) ||
+                                bodies.Values.Any(b=>b.Intersects(moved.Bounds,0)) ||
+                                labels.Any(peer=>peer.Annotation!=a && moved.ChamferContact(peer,body))) continue;
+                            labels[i]=moved;
+                            accepted=true;
+                            break;
+                        }
+                    }
+                    finally { if(!accepted) a.SetPosition2(pos[0],pos[1],pos[2]); }
+                    if(!accepted && !outside) findings.Add(label.View.GetName2()+" · C09 外倒角暂无安全外引位置，请核对引线及净空。");
+                    break;
                 }
-                chamferNormals[link]=normal;
-                linkedChamferNotes.Add(link);
-                return true;
             }
-            return Discard();
+            catch(COMException ex) { RecordNativeAnnotation("倒角外引",label.View,ex); findings.Add("C09 请核对倒角是否向外引出。"); }
         }
-        catch (COMException error) when (!discarding)
-        {
-            RecordNativeAnnotation("倒角引线",geometry.View,error);
-            return Discard();
-        }
-        finally { document.ClearSelection2(true); }
     }
-
-    private static bool ValidChamferNote(INote note, string link)
-    {
-        var text = note.GetText() ?? string.Empty;
-        return note.PropertyLinkedText == link && !text.Contains("@") &&
-            text.IndexOf("ERROR", StringComparison.OrdinalIgnoreCase) < 0 && text.Any(char.IsDigit);
-    }
-
-    private readonly Dictionary<string,(double X,double Y)> chamferNormals = new();
 
     internal void VerifyLinkedChamfers(DrawingReadback saved,List<string> findings)
     {
@@ -461,29 +908,63 @@ internal sealed partial class DrawingDimensioner
         {
             var prefix = DrawingAnnotationRules.ChamferPrefix(group.Count);
             var count = saved.Views.Where(v => v.GetName2() == group.View).SelectMany(saved.Dimensions)
-                .Count(d => saved.Prefix(d) == prefix && saved.Annotation(d) is IAnnotation a &&
-                    a.GetName() == group.Annotation && !saved.Dangling(a) && a.GetAttachedEntityCount3() > 0 &&
-                    a.Visible != (int)swAnnotationVisibilityState_e.swAnnotationHidden &&
-                    ReadChamfer(d,out var value,out var angle) && DrawingAnnotationRules.MatchesChamfer(value,angle,group.Size));
+                .Count(d =>
+                {
+                    if(string.IsNullOrEmpty(group.Annotation) || saved.Annotation(d) is not IAnnotation a ||
+                        a.GetName()!=group.Annotation || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) return false;
+                    if(saved.Dangling(a)) throw new DrawingToolException(group.View+" · 合注倒角已失联，本件未提交。");
+                    if(a.GetAttachedEntityCount3()<=0 || !ReadChamfer(d,out var value,out var angle,saved)) return false;
+                    var matches=DrawingAnnotationRules.MatchesChamfer(value,angle,group.Size);
+                    if(!matches && value>0 && angle>0)
+                        throw new DrawingToolException(group.View+" · 合注倒角复开后尺寸或角度不符，本件未提交。");
+                    return matches && saved.Prefix(d)==prefix;
+                });
             if (count != 1) findings.Add(group.View+" · 同面倒角数量或尺寸关联待核对。");
         }
-        if (linkedChamfers.Count == 0 && linkedChamferNotes.Count == 0) return;
-        var views = saved.Pages.SelectMany(sheet => sheet.OfType<IView>()).ToArray();
-        var found = views.SelectMany(saved.Dimensions)
-            .Where(dimension => saved.Prefix(dimension) == "C")
-            .Select(dimension => (Annotation: saved.Annotation(dimension), Length: ReadValue(dimension)))
-            .Where(item => item.Annotation != null && !saved.Dangling(item.Annotation) && item.Annotation.GetAttachedEntityCount3() > 0)
-            .Select(item => (item.Annotation.GetName(), item.Length)).ToArray();
-        var notes = linkedChamferNotes.Count == 0 ? Array.Empty<INote>() : views.SelectMany(saved.Notes).ToArray();
-        foreach (var pair in chamferNormals)
-            if (!notes.Any(n=>ValidChamferNote(n,pair.Key) && n.GetAnnotation() is IAnnotation a && a.GetLeaderCount()>0 &&
-                DrawingAnnotationRules.ExternalChamferPath(pair.Value.X,pair.Value.Y,a.GetLeaderPointsAtIndex(0) as double[])))
-                findings.Add("倒角引线重开后未能核实从外侧指向斜边，请复核箭头方向。");
-        if (linkedChamfers.Any(expected => !found.Any(actual => actual.Item1 == expected.Annotation &&
-                EquivalentValue(actual.Item2, expected.Length))) || linkedChamferNotes.Any(link =>
-                !notes.Any(note => ValidChamferNote(note,link) && note.GetAnnotation() is IAnnotation annotation &&
-                    !saved.Dangling(annotation) && annotation.GetLeaderCount() > 0 && annotation.GetAttachedEntityCount3() > 0)))
-            throw new DrawingToolException("草稿重开后未能核对关联倒角标注，已保留原图，请核对模型后重试。");
+    }
+
+    // 角度可能是唯一导入的尺寸。长度必须属于同一配置下唯一、无独立公差的倒角参数。
+    private static double ReadChamferLeg(IFeature feature,string config)
+    {
+        if(string.IsNullOrWhiteSpace(config)) return 0;
+        double size=0;
+        for(var d=feature.GetFirstDisplayDimension() as IDisplayDimension; d!=null;
+            d=feature.GetNextDisplayDimension(d) as IDisplayDimension)
+        {
+            if(d.GetDimension2(0) is not IDimension p || p.Tolerance?.Type!=0 ||
+               p.GetSystemValue3((int)swInConfigurationOpts_e.swSpecifyConfiguration,new[]{config})
+                   is not double[] {Length:1} values) return 0;
+            if(d.Type2==(int)swDimensionType_e.swAngularDimension && Is45Degrees(values[0])) continue;
+            if(size>0 || !LinearChamferSize(d) || !(values[0]>0)) return 0;
+            size=values[0];
+        }
+        return size;
+    }
+
+    private bool TrimmedPlanarLeader(ViewGeometry[] views,string feature,double full,List<string> findings)
+    {
+        var known=new HashSet<string>(StringComparer.OrdinalIgnoreCase){feature};
+        foreach(var g in views)
+        foreach(var line in g.Lines.Where(e=>DrawingAnnotationRules.TrimmedChamfer(e.Dx/g.Scale,e.Dy/g.Scale,
+            (e.End[2]-e.Start[2])/g.Scale,full) && ChamferOwner(e.Entity,known)==feature))
+        {
+            // 只用同平面、正交于坐标轴的实际邻边。相切圆角切短斜边时，延长线交点必须仍在原两腿范围内。
+            bool Supports(ProjectedEdge r)
+            {
+                if(r.Entity is not IEdge || r.Length<=EntityTolerance ||
+                    Math.Abs(r.Start[2]-line.Start[2])>DrawingAnnotationRules.StationTolerance*g.Scale ||
+                    Math.Abs(r.End[2]-line.Start[2])>DrawingAnnotationRules.StationTolerance*g.Scale ||
+                    !(r.Aligned(true) || r.Aligned(false))) return false;
+                var i=r.Aligned(true)?1:0;
+                var t=(r.Start[i]-line.Start[i])/(line.End[i]-line.Start[i]);
+                return (t<=1e-5 || t>=1-1e-5) && Math.Max(Math.Abs(t),Math.Abs(1-t))*line.Dx<=
+                    (full+DrawingAnnotationRules.StationTolerance)*g.Scale &&
+                    AdjacentFaces(line.Entity).Intersect(AdjacentFaces(r.Entity)).Any(f=>f.GetSurface() is ISurface p && p.IsPlane());
+            }
+            foreach(var r in g.Lines.Where(Supports).OrderByDescending(p=>line.Touches(p)).Take(2))
+                if(MakeChamfer(g,line,r,full,findings)) return true;
+        }
+        return false;
     }
 
     private static double ReadFeatureAngle(IFeature feature, string configuration)
@@ -539,7 +1020,8 @@ internal sealed partial class DrawingDimensioner
         if (dimension.GetAnnotation() is not IAnnotation annotation || annotation.IsDangling() ||
             annotation.GetAttachedEntities3() is not object[] attached) return false;
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { feature };
-        return attached.Any(entity => geometry.Lines.Any(edge => ReferenceEquals(edge.Entity, entity) &&
+        return attached.Any(entity => entity is ISilhouetteEdge silhouette && silhouette.GetFace() is IFace2 face &&
+            face.GetFeature() is IFeature own && own.Name==feature || geometry.Lines.Any(edge => ReferenceEquals(edge.Entity, entity) &&
             edge.Dx > EntityTolerance && edge.Dy > EntityTolerance && ChamferOwner(edge.Entity, known) != null));
     }
 
@@ -614,7 +1096,46 @@ internal sealed partial class DrawingDimensioner
         return true;
     }
 
-    private static int ChamferPositions(IEnumerable<ProjectedEdge> lines,double scale,double size,
+    private readonly Dictionary<(IView,string),string> chamferFamilies=new();
+
+    // 同面跨特征合并须核实相同配置、距离和角度，任何独立要求均保留原特征范围。
+    private string ChamferFamily(ViewGeometry g,string feature)
+    {
+        if(feature==null) return null;
+        var key=(g.View,feature);
+        if(chamferFamilies.TryGetValue(key,out var known)) return known;
+        chamferFamilies[key]=feature;
+        try
+        {
+            if(DrawingAnnotationRules.PerimeterText(feature) || DrawingAnnotationRules.PreserveChainControl(feature) ||
+                !ReadChamferFeature(g.View,feature,out var height,out var angle) ||
+                !Is45Degrees(angle)) return feature;
+            foreach(var d in g.OriginalDimensions)
+            {
+                var name=audit?.SelectionName(d)??d.GetNameForSelection();
+                if(name==null || name.IndexOf("@"+feature+"@",StringComparison.OrdinalIgnoreCase)<0) continue;
+                if(d.ShowParenthesis || d.IsLinked || (audit?.Overridden(d)??d.GetOverride()) ||
+                    DrawingAnnotationRules.PreserveChainControl(name) || !d.ShowDimensionValue ||
+                    !string.IsNullOrEmpty(audit?.Suffix(d)??d.GetText(TextSuffix)) ||
+                    !string.IsNullOrEmpty(d.GetText((int)swDimensionTextParts_e.swDimensionTextCalloutAbove)) ||
+                    !string.IsNullOrEmpty(d.GetText((int)swDimensionTextParts_e.swDimensionTextCalloutBelow))) return feature;
+                var prefix=audit?.Prefix(d)??d.GetText(TextPrefix);
+                if(!string.IsNullOrWhiteSpace(prefix) && !DrawingAnnotationRules.HasCornerCount(prefix)) return feature;
+            }
+            return chamferFamilies[key]="@45/"+height.ToString("R",System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch(COMException e) when(!DrawingAnnotationRules.IsDraftDisconnect(e.ErrorCode))
+        { RecordNativeAnnotation("倒角加工范围",g.View,e); return feature; }
+    }
+
+    private bool SameChamferFamily(ViewGeometry g,(IFace2 Plane,string Feature) scope,object entity)
+    {
+        var other=ChamferScope(entity);
+        return scope.Plane!=null && ReferenceEquals(scope.Plane,other.Plane) &&
+            ChamferFamily(g,scope.Feature)==ChamferFamily(g,other.Feature);
+    }
+
+    private int ChamferPositions(ViewGeometry g,IEnumerable<ProjectedEdge> lines,double scale,double size,
         (IFace2 Plane,string Feature) scope)
     {
         var positions = new HashSet<(double X,double Y)>();
@@ -622,8 +1143,7 @@ internal sealed partial class DrawingDimensioner
         foreach (var line in lines)
         {
             if (!DrawingAnnotationRules.SameChamfer(line.Dx/scale,line.Dy/scale,(line.Start[2]-line.End[2])/scale,size)) continue;
-            var other = ChamferScope(line.Entity);
-            if (!ReferenceEquals(scope.Plane,other.Plane) || scope.Feature != other.Feature) continue;
+            if(!SameChamferFamily(g,scope,line.Entity)) continue;
             positions.Add((Math.Round((line.Start[0]+line.End[0])/(2*unit)),Math.Round((line.Start[1]+line.End[1])/(2*unit))));
         }
         return positions.Count;
@@ -635,9 +1155,10 @@ internal sealed partial class DrawingDimensioner
         var seen = new HashSet<(IFace2,string,string)>();
         foreach (var dim in geometry.OriginalDimensions)
         {
-            if (audit.Kind(dim) != swDimensionType_e.swChamferDimension || !ReadChamfer(dim,out var a,out var b) ||
-                audit.Annotation(dim) is not IAnnotation an || audit.Dangling(an) ||
-                an.GetAttachedEntities3() is not object[] attached) continue;
+            if (audit.Kind(dim) != swDimensionType_e.swChamferDimension || !ReadChamfer(dim,out var a,out var b,audit) ||
+                audit.Annotation(dim) is not IAnnotation an || audit.Dangling(an) || audit.Overridden(dim) ||
+                !dim.ShowDimensionValue || an.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                audit.Attached(an) is not object[] attached) continue;
             var scale = geometry.Scale;
             if (!(scale>0) || geometry.View.ModelToViewTransform is not MathTransform transform) continue;
             foreach (var edge in attached.OfType<IEdge>())
@@ -662,9 +1183,9 @@ internal sealed partial class DrawingDimensioner
                 var size = source.Dx/scale;
                 if (!DrawingAnnotationRules.SameChamfer(size,source.Dy/scale,(source.Start[2]-source.End[2])/scale,size) ||
                     !DrawingAnnotationRules.MatchesChamfer(a,b,size)) continue;
-                var count = ChamferPositions(measured.Lines,scale,size,scope);
-                if (!seen.Add((scope.Plane,scope.Feature,Millimetres(size))))
-                    findings.Add(label+" · 同面同特征的相同倒角重复标注，请核对独立公差后合并。");
+                var count = ChamferPositions(geometry,measured.Lines,scale,size,scope);
+                if (!seen.Add((scope.Plane,ChamferFamily(geometry,scope.Feature),Millimetres(size))))
+                    findings.Add(label+" · C39 同面同加工要求的倒角重复标注，请核对独立公差后合并。");
                 if (count>1 && audit.Prefix(dim)!=DrawingAnnotationRules.ChamferPrefix(count))
                     findings.Add(label+" · 同面等边倒角共 "+count+" 处，请核对倒角数量前缀。");
                 break;
@@ -683,10 +1204,10 @@ internal sealed partial class DrawingDimensioner
         var text=(dimension.GetText(TextPrefix)??"")+" "+(dimension.GetText(TextSuffix)??"");
         if (PerimeterInstruction(source.Entity,dimension,text,geometry.View.GetName2(),findings,true)) return;
         if (scope.Plane == null || scope.Feature == null) return;
-        var count = ChamferPositions(geometry.Lines,scale,size,scope);
+        var count = ChamferPositions(geometry,geometry.Lines,scale,size,scope);
         if (count < 2) return;
         var name = geometry.View.GetName2();
-        var key = (geometry.View,scope.Plane,scope.Feature,Millimetres(size));
+        var key = (geometry.View,scope.Plane,ChamferFamily(geometry,scope.Feature),Millimetres(size));
         if (retainedChamfers.Contains(key))
         {
             if (CanReplacePlainDimension(dimension)) HideDimension(dimension);
@@ -759,10 +1280,11 @@ internal sealed partial class DrawingDimensioner
                     chamferViews.Any(other => other != geometry && other.Bounds.Intersects(text,0))) continue;
                 var score = obstacles.Where(item => !ReferenceEquals(item.Annotation,moving))
                     .Sum(item => item.RouteInterference(start.X,start.Y,x,y,text));
-                // 优先避开文字和尺寸线；冲突相同且引线相近时，给上方的外形尺寸留出空间。
-                var cost = score + penalty + length/(length+Offset)*0.5 + (dy > 0 ? 0.05 : 0);
-                if (!best.Valid || cost < best.Score) best = (true,x,y,cost);
-                if (score == 0) break;
+                var near=DrawingDimensionLabel.ChamferNeighbours(obstacles,moving,text,pitch.Step);
+                var cost=DrawingAnnotationRules.ChamferSiteCost(score,near,length,pitch.Step)+penalty+
+                    (DrawingAnnotationRules.SlopedLeader(dx,dy)?0:4);
+                if(!best.Valid || cost<best.Score) best=(true,x,y,cost);
+                if(score==0 && near==0) break;
             }
         }
         Consider(normal.X,normal.Y,0);
@@ -776,25 +1298,44 @@ internal sealed partial class DrawingDimensioner
     }
 
     private bool MakeChamfer(ViewGeometry geometry, ProjectedEdge edge, ProjectedEdge reference, double expected,
-        List<string> findings = null, (bool Valid,double X,double Y,double Score) leader = default)
+        List<string> findings = null, (bool Valid,double X,double Y,double Score) leader = default,bool selected=false,double expectedAngle=Math.PI/4)
     {
         var view = geometry.View;
         if (!leader.Valid) leader = ChamferLeader(geometry,edge);
         if (!leader.Valid) return false;
         var x = leader.X;
         var y = leader.Y;
-        document.ClearSelection2(true);
+        if(!selected) document.ClearSelection2(true);
         try
         {
-            if (!view.SelectEntity(edge.Entity, false) || !view.SelectEntity(reference.Entity, true)) return false;
-            var dimension = ((IDrawingDoc)document).AddChamferDim(x, y, 0) as IDisplayDimension;
+            var dimension=selected || !Is45Degrees(expectedAngle) ? null : CommandChamfer(geometry,edge,reference);
+            if(dimension==null)
+            {
+                if((!selected && !SelectChamferMidpoint(geometry,edge)) || !view.SelectEntity(reference.Entity,true) ||
+                    document.SelectionManager is not ISelectionMgr mgr || mgr.GetSelectedObjectCount2(-1)!=2 ||
+                    !ReferenceEquals(mgr.GetSelectedObject6(2,-1),reference.Entity) ||
+                    !ReferenceEquals(mgr.GetSelectedObjectsDrawingView2(2,-1),view)) return false;
+                // 第二个实体被选中时 SW 可能重置前一个选点。两项都在选择集中后再次指定中点。
+                if(!selected && edge.Entity is IEdge && ReferenceEquals(mgr.GetSelectedObject6(1,-1),edge.Entity))
+                {
+                    var point=ChamferAnchor(edge);
+                    mgr.SetSelectionPoint2(1,-1,point.X,point.Y,0);
+                }
+                dimension=((IDrawingDoc)document).AddChamferDim(x,y,0) as IDisplayDimension;
+            }
             if (dimension == null) return false;
             var annotation = dimension.GetAnnotation() as IAnnotation;
             if (annotation != null && !annotation.IsDangling() && ReadChamfer(dimension, out var value, out var angle) &&
-                EquivalentValue(value, expected) && Is45Degrees(angle))
+                dimension.ShowDimensionValue && !dimension.GetOverride() &&
+                annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
+                annotation.GetAttachedEntityCount3()>0 && EquivalentValue(value,expected) && Math.Abs(angle-expectedAngle)<1e-5 &&
+                (selected || edge.Entity is not IEdge || annotation.GetAttachedEntities3() is object[] actual &&
+                    actual.Contains(edge.Entity) && (actual.Length==1 || actual.Contains(reference.Entity))))
             {
-                dimension.ChamferTextStyle = ChamferC;
-                if (findings != null) ApplyChamferQuantity(geometry,edge,dimension,value,findings);
+                if (Is45Degrees(angle) && ReadChamferStyle()>=0 && dimension.ChamferTextStyle!=ReadChamferStyle())
+                    dimension.ChamferTextStyle=ReadChamferStyle();
+                if (findings != null && Is45Degrees(angle)) ApplyChamferQuantity(geometry,edge,dimension,value,findings);
+                if(!selected) CenterChamferAttachment(geometry,edge,dimension,annotation);
                 RememberChamfer(geometry,dimension,annotation);
                 return true;
             }

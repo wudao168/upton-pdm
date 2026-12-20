@@ -63,7 +63,19 @@ public sealed class ProjectStaffAssignmentApiTests
         Assert.Equal("staff-worker", cleared.PhaseOwners["ElectricalHardware"]);
         Assert.Equal("staff-pm", cleared.PhaseOwners["Acceptance"]);
         Assert.Equal("staff-pm", (await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!.PhaseOwners["ElectricalEngineer"]);
+        var scope = $"/api/projects/{child.Id}/phase-owners/MechanicalAssembly";
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(scope, new { phaseOwners = new Dictionary<string, string> { ["MechanicalAssembly"] = "staff-pm" } })).StatusCode);
+        Assert.Equal("staff-pm", (await repository.FindProjectAsync(child.Id, default))!.PhaseOwners["MechanicalAssembly"]);
+        Assert.False((await client.PutAsJsonAsync(scope, new { phaseOwners = childOwners })).IsSuccessStatusCode);
+        var clear = new { phaseOwners = new Dictionary<string, string> { ["MechanicalAssembly"] = "" } };
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(scope, clear)).StatusCode);
+        var afterClear = (await repository.FindProjectAsync(child.Id, default))!;
+        Assert.False(afterClear.PhaseOwners.ContainsKey("MechanicalAssembly"));
+        Assert.Equal("staff-worker", afterClear.PhaseOwners["ElectricalHardware"]);
+        Assert.Equal("staff-pm", afterClear.PhaseOwners["Acceptance"]);
+        Assert.Equal("staff-pm", (await repository.FindProjectAsync(root.Id, default))!.PhaseOwners["MechanicalAssembly"]);
         Authenticate("staff-outsider");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(scope, clear)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{root.Id}/phase-owners", new { phaseOwners = childOwners })).StatusCode);
 
         await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", PermissionCodes.ProjectExecutionAssign, PermissionCodes.ProjectStaffingManage);

@@ -10,12 +10,12 @@ namespace Upton.Pdm.SolidWorks;
 
 public sealed partial class PdmAddin
 {
-    private PropertyReadProgressSession propertyReadProgress;
+    private CadOperationProgressSession propertyReadProgress;
 
     private async Task<IReadOnlyList<BatchPropertyEditItem>> ReadPropertyWindowItemsAsync(
         IReadOnlyList<BatchOperationItem> operationItems,
         IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> nativePropertyCards,
-        PropertyReadProgressSession progress, Action checkWindowContext)
+        CadOperationProgressSession progress, Func<Task> checkReadControl, Action checkWindowContext)
     {
         const int MaximumFilesPerSlice = 8;
         const int MaximumSliceMilliseconds = 80;
@@ -23,16 +23,31 @@ public sealed partial class PdmAddin
         var slice = System.Diagnostics.Stopwatch.StartNew();
         var completed = 0;
         var filesInSlice = 0;
+        await checkReadControl();
         checkWindowContext();
-        foreach (var item in EnumerateBatchPropertyEditItems(operationItems, string.Empty, string.Empty, nativePropertyCards, progress.Report))
+        foreach (var item in EnumerateBatchPropertyEditItems(operationItems, string.Empty, string.Empty, nativePropertyCards,
+            (message, read, total) =>
+            {
+                if (progress.IsStopping) throw new OperationCanceledException();
+                progress.Report(message, read, total);
+            }))
         {
             if (item != null) result.Add(item);
             completed++;
-            if (completed >= operationItems.Count
-                || ++filesInSlice < MaximumFilesPerSlice && slice.ElapsedMilliseconds < MaximumSliceMilliseconds) continue;
+            if (completed >= operationItems.Count) break;
+            if (progress.IsStopping || progress.IsPaused)
+            {
+                await checkReadControl();
+                checkWindowContext();
+                filesInSlice = 0;
+                slice.Restart();
+                continue;
+            }
+            if (++filesInSlice < MaximumFilesPerSlice && slice.ElapsedMilliseconds < MaximumSliceMilliseconds) continue;
             // A hidden read and its cleanup have both returned. Never yield while a temporary
             // document or property manager is being opened, read, or closed.
             await Task.Yield();
+            await checkReadControl();
             checkWindowContext();
             filesInSlice = 0;
             slice.Restart();

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -8,6 +9,8 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 
 internal sealed partial class DrawingDimensioner
 {
+    internal Action<string> ReportStage { get; set; }
+
     // 所有请求保持在各自的 STA。跨独立 SW 实例仅串行化孔向导定义的原生文件读取。
     internal sealed class HoleDefinitions : IDisposable
     {
@@ -53,7 +56,7 @@ internal sealed partial class DrawingDimensioner
     }
 
     private const int EntityLimit = 2000;
-    private const double Offset = 0.007;
+    private const double Offset = DrawingAnnotationRules.FirstDimensionOffset;
     private const double EntityTolerance = 0.0001;
     private readonly IModelDoc2 document;
     private readonly IMathUtility math;
@@ -62,11 +65,38 @@ internal sealed partial class DrawingDimensioner
     private readonly double viewBorder;
     private readonly double sheetWidth,sheetHeight;
 
+    private readonly DrawingAnnotationRules.LinearPitch pitch;
+    internal DrawingAnnotationRules.LinearPitch LayoutPitch => pitch;
+    internal void ReportPitch(List<string> findings)
+    {
+        if(pitch.FallbackNotice is string notice && !findings.Contains(notice)) findings.Add(notice);
+    }
+    private static DrawingAnnotationRules.LinearPitch ReadPitch(IModelDoc2 doc)
+    {
+        double ReadOffset(swUserPreferenceDoubleValue_e kind)
+        {
+            try
+            {
+                var offset=doc.Extension.GetUserPreferenceDouble((int)kind,0);
+                if(offset>0 && !double.IsInfinity(offset)) return offset;
+            }
+            catch(System.Runtime.InteropServices.COMException ex)
+            { PluginDiagnosticLog.Record("尺寸模板",kind+" · "+ex.ErrorCode); }
+            PluginDiagnosticLog.Record("尺寸模板",kind+" 未取得有效纸面距离，采用后备距离。");
+            return 0;
+        }
+        return new DrawingAnnotationRules.LinearPitch(ReadOffset(swUserPreferenceDoubleValue_e.swDetailingObjectToDimOffset),
+            ReadOffset(swUserPreferenceDoubleValue_e.swDetailingDimToDimOffset),
+            ReadOffset(swUserPreferenceDoubleValue_e.swDetailingArrowLength));
+    }
     private readonly DrawingReadback audit;
+    private readonly CancellationToken stop;
     internal DrawingDimensioner(IModelDoc2 document, IMathUtility math, double width, double height, DrawingBounds title,
-        DrawingReadback readback = null)
+        DrawingReadback readback = null, CancellationToken stop = default)
     {
         audit = readback;
+        pitch=ReadPitch(document);
+        this.stop = stop;
         this.document = document;
         this.math = math;
         this.title = title;
@@ -76,11 +106,12 @@ internal sealed partial class DrawingDimensioner
         viewBorder = DrawingSheetLayout.ViewBorder(width, height);
     }
 
-    private ViewGeometry layoutTop;
+    private ViewGeometry layoutTop,layoutSide;
     internal long OpeningMilliseconds { get; private set; }
 
-    internal void Supplement(DrawingOrthographicViews views, List<string> findings, bool fitScale,IView iso)
+    internal void Supplement(DrawingOrthographicViews views, List<string> findings, IView iso)
     {
+        stop.ThrowIfCancellationRequested();
         if (math == null || !page.Valid)
         {
             findings.Add("未能识别可可靠补标的正投影视图，请人工补充尺寸。");
@@ -90,28 +121,49 @@ internal sealed partial class DrawingDimensioner
         // CL12 预定义辅助视图可以独立存在，不依赖模板是否恰好含三个正投影视图。
         var auxiliary = SheetModelViews((IDrawingDoc)document).Where(Auxiliary)
             .Select(view => ReadGeometry(view, includeCircles: true)).ToArray();
+        sleeveMain=null;
+        attemptedSleeveSection=false;
+        directedHoles.Clear();
         if (views == null)
         {
+            var groups=SheetModelViews((IDrawingDoc)document).Where(v=>!Auxiliary(v) && v.ReferencedDocument is IPartDoc &&
+                !v.IsFlatPatternView() && !DrawingSheetLayout.Isometric(v) && !v.IsBroken() && !v.IsCropped() &&
+                v.GetDetail()==null && v.GetSection()==null).GroupBy(v=>(v.ReferencedDocument,v.ReferencedConfiguration));
+            foreach(var part in groups)
+            {
+                var shapes=part.Select(v=>ReadGeometry(v,true)).ToArray();
+                foreach(var shape in shapes) RegisterBoundary(shape,true,findings);
+                SeedDesignLocations(shapes);
+                ReviewComplexProfiles(shapes,findings);
+                ReviewFilletQuantity(shapes,findings);
+                ReviewChamferLegs(shapes,findings);
+                FinishHoleViews(shapes,null,null,findings);
+            }
             SeedDesignLocations(auxiliary);
-            findings.Add("未能识别完整的正投影视图，请核对其余尺寸。");
-            FinishHoleViews(auxiliary, null, null, findings);
+            findings.Add("未能识别完整投影组，已按现有清晰视图处理，请核对跨视图尺寸。");
+            FinishHoleViews(auxiliary,null,null,findings);
             return;
         }
         var front = ReadGeometry(views.Front, includeCircles: true);
         var side = new Lazy<ViewGeometry>(() => ReadGeometry(views.Side, includeCircles: true));
         var top = new Lazy<ViewGeometry>(() => ReadGeometry(views.Top, includeCircles: true));
-        var end = new[] { new Lazy<ViewGeometry>(() => front), side, top }
+        var solids=OrdinaryBodies(front.View);
+        var end = solids?.Separate==true ? null : new[] { new Lazy<ViewGeometry>(() => front), side, top }
             .FirstOrDefault(item => FindMainCircle(item.Value).HasValue);
         var geometryViews = new[] { front, side.Value, top.Value };
-        foreach(var shape in geometryViews) RegisterBoundary(shape,true);
-        foreach(var shape in auxiliary) RegisterBoundary(shape,false);
+        stop.ThrowIfCancellationRequested();
+        foreach(var shape in geometryViews) RegisterBoundary(shape,true,findings);
+        foreach(var shape in auxiliary) RegisterBoundary(shape,false,findings);
+        AddSpringWire(geometryViews.Concat(auxiliary).ToArray(),findings);
         SeedDesignLocations(geometryViews.Concat(auxiliary).ToArray());
         var openingTime = System.Diagnostics.Stopwatch.StartNew();
         layoutFront=front;
         layoutTop=top.Value;
-        PrepareDoubleRecess(front);
-        var added = AddOpeningViews(geometryViews,auxiliary,fitScale,findings,iso);
-        foreach(var shape in added) RegisterBoundary(shape,false);
+        layoutSide=side.Value;
+        foreach(var g in geometryViews.Concat(auxiliary)) PrepareDoubleRecess(g);
+        var added = AddOpeningViews(geometryViews,auxiliary,findings,iso);
+        stop.ThrowIfCancellationRequested();
+        foreach(var shape in added) RegisterBoundary(shape,false,findings);
         OpeningMilliseconds = openingTime.ElapsedMilliseconds;
         var main=end==null ? null : FindMainCircle(end.Value);
         if (main is Anchor hub)
@@ -135,14 +187,32 @@ internal sealed partial class DrawingDimensioner
         auxiliary = auxiliary.Concat(added).ToArray();
         var preferredRims = auxiliary.SelectMany(view => view.Circles.Where(view.InternalCircle)).ToArray();
         foreach (var other in geometryViews) other.AuxiliaryRims.AddRange(preferredRims);
+        ReportStage?.Invoke("正在核对倒角原生引用");
+        stop.ThrowIfCancellationRequested();
         PluginDiagnosticLog.Record("工程图标注阶段", "开始核对倒角原生引用。");
         var chamferViews = front.OriginalDimensions.Take(DrawingAnnotationRules.PreferredFrontDimensionCount + 1).Count() <=
             DrawingAnnotationRules.PreferredFrontDimensionCount
                 ? geometryViews : new[] { side.Value, front, top.Value };
-        try { ApplyChamfers(geometryViews, chamferViews, findings); }
-        finally { coneOutlines.Clear(); }
+        RestoreContourSpans(geometryViews.Concat(auxiliary).Concat(added).Distinct().ToArray(),findings);
+        if(main is Anchor candidate)
+        {
+            try { PrepareSleeve(geometryViews,end.Value,candidate,findings); }
+            catch(System.Runtime.InteropServices.COMException ex)
+            {
+                RecordNativeAnnotation("轴套过轴纵剖",end.Value.View,ex);
+                findings.Add("D240 纵剖方向或实体引用未核实，请检查轴套内外轮廓。");
+            }
+        }
+        if(sleeveMain!=null) chamferViews=new[]{sleeveMain}.Concat(chamferViews).ToArray();
+        ApplyChamfers(geometryViews, chamferViews, findings);
+        stop.ThrowIfCancellationRequested();
+        ReportStage?.Invoke("正在核对尺寸、基准和孔位");
         foreach (var geometry in geometryViews) RepairFeatureDimensions(geometry, findings);
+        ReviewFilletQuantity(geometryViews,findings);
+        ReviewLinearViews(geometryViews,front.View,findings);
         PluginDiagnosticLog.Record("工程图标注阶段", "开始核对基准、中心线和同径孔。");
+        ReviewMainDiameters(geometryViews,front.View,findings);
+        foreach(var g in geometryViews.Concat(auxiliary)) EnsureShoulderMarks(g);
         if (end != null)
         {
             var geometry = end.Value;
@@ -160,19 +230,66 @@ internal sealed partial class DrawingDimensioner
             SupplementCircles(front, null, findings);
         }
 
-        try { PinDimensions(front,top.Value,side.Value,findings); }
+        try
+        {
+            if(PinPlan?.PinProfile==true && Math.Abs(PinPlan.Right)==PinPlan.Shaft)
+                PinDimensions(front,side.Value,top.Value,findings);
+            else PinDimensions(front,top.Value,side.Value,findings);
+        }
         catch(System.Runtime.InteropServices.COMException ex) { RecordNativeAnnotation("对尖及外径",front.View,ex); findings.Add("请核对对尖和主体外径的尺寸引用。"); }
         PreferWallThickness(geometryViews.Concat(auxiliary).ToArray(),findings,inspect:false);
+        SupplementMember(geometryViews.ToArray(),front,findings);
+        AddToothDiameter(geometryViews,findings);
         // 辅助孔口先用于识别真实加工面，待主投影确定定位基准后再标注。
         var ordered=geometryViews.Concat(auxiliary).OrderBy(g=>DatumViewOrder(g.View,views)).ToArray();
         FinishHoleViews(ordered, end?.Value, end?.Value ?? front, findings);
+        if(axialViews.Count>0 || geometryViews.Any(v=>v.Circles.Count>0))
+        {
+            try
+            {
+                var axisForReview=main?.Axis ?? geometryViews.Select(g=>axialViews.TryGetValue(g.View.GetName2(),out var p)?p:null)
+                    .FirstOrDefault(p=>p!=null);
+                axisForReview ??= FacetedAxis(geometryViews) ?? FullConeAxis(geometryViews);
+                if(axisForReview!=null) ReviewShaftEnvelope(geometryViews.Concat(auxiliary).Concat(added).Distinct().ToArray(),axisForReview,findings);
+            }
+            catch(System.Runtime.InteropServices.COMException ex)
+            {
+                RecordNativeAnnotation("轴件总长及最大外径",front.View,ex);
+                findings.Add("D179～D182 请核对轴件总长、最大外径与重复尺寸。");
+            }
+        }
+        ReviewChamferLegs(geometryViews,findings);
+        try { ReviewCreatedRims(geometryViews,findings); }
+        catch(System.Runtime.InteropServices.COMException ex)
+        {
+            RecordNativeAnnotation("外径重复核对",front.View,ex);
+            findings.Add("D189 请核对同一实体圆边的重复直径。");
+        }
+        BodyDimensions(solids,geometryViews,null,"",findings);
+        try { ReviewFlatSteps(front,top.Value,findings); }
+        catch(System.Runtime.InteropServices.COMException ex)
+        {
+            RecordNativeAnnotation("台肩定位",top.Value.View,ex);
+            findings.Add("D175 台肩定位未能完整核实，请复核端面至台肩的长度。");
+        }
     }
 
     private void FinishHoleViews(ViewGeometry[] holeViews, ViewGeometry end, ViewGeometry diameterView, List<string> findings)
     {
-        foreach (var geometry in holeViews)
+        var tapDepths=new List<Func<IView,bool>>();
+        stop.ThrowIfCancellationRequested();
+        machiningViews=holeViews;
+        // 先验证带实体引用的沉头槽规格，再逐槽补定位。未成功时仍保留线性尺寸兜底。
+        try { AddThroughSlotCounterbores(holeViews); }
+        catch(System.Runtime.InteropServices.COMException error)
         {
-            if (geometry != end) AddHoleCenters(geometry, findings);
+            PluginDiagnosticLog.Record("工程图沉头槽关联",error.ToString());
+            findings.Add("沉头槽原生孔标注未能核实，请核对实际加工尺寸。");
+        }
+        CollectSlots(holeViews);
+        foreach (var geometry in holeViews.OrderByDescending(g=>g.MeasuredSlots?.Length??0))
+        {
+            stop.ThrowIfCancellationRequested();
             if (Auxiliary(geometry.View))
             {
                 if (geometry.Circles.Count > 0) SupplementCircles(geometry, FindMainCircle(geometry), findings);
@@ -187,20 +304,36 @@ internal sealed partial class DrawingDimensioner
                     CompleteViewLocations(geometry,holes.Where(h=>geometry.InternalCircle(h) ||
                         CounterboreCircle(geometry,h) || Profile(geometry,h)!=null).ToArray(),axis,findings);
             }
-            CompletePitch(geometry, findings);
             AddSlotPitch(geometry, findings);
             AddSlotCenters(geometry, findings);
-            AddThreadedHoleQuantities(geometry, findings);
+            AddThreadedHoleQuantities(geometry, findings,tapDepths);
+            ReviewNotches(geometry,findings);
             if (geometry.LinkedLocations) ConsolidateHoleLocations(geometry);
         }
 
-        AddCounterbores(holeViews, findings);
-        try { AddThroughSlotCounterbores(holeViews); }
-        catch(System.Runtime.InteropServices.COMException error)
+        ReviewComplexProfiles(holeViews,findings);
+        if(addedProfileRadius)
         {
-            PluginDiagnosticLog.Record("工程图沉头槽关联",error.ToString());
-            findings.Add("沉头槽原生孔标注未能核实，请核对实际加工尺寸。");
+            ReviewFilletQuantity(holeViews,findings);
+            addedProfileRadius=false;
         }
+        AddCounterbores(holeViews, findings);
+        // 先完成节圆、螺纹、沉孔及普通孔的分组，最后只为没有有效标记的孔心补标。
+        foreach(var g in holeViews) ReviewCenterMarks(g,findings);
+        AddKeyProfile(holeViews,findings);
+        RemoveTransferredCopies(holeViews);
+        ReviewDiameterViews(holeViews,findings);
+        ReviewShortCuts(holeViews,findings);
+        RestoreAxialWitnesses(holeViews,findings,tapDepths);
+        foreach(var resolve in tapDepths) resolve(null);
+        ReviewSlotDepths(holeViews,findings);
+        CompleteFitDepths(holeViews,findings);
+        ReviewDirectedHoles(holeViews,directedHoles,findings);
+        ReviewCrossCuts(holeViews,findings);
+        if(directedHoles.Any(p=>p.Curved && p.Intersection))
+            ReviewCrossCuts(holeViews,findings,ports:directedHoles);
+        ReviewPockets(holeViews,findings);
+        ReviewFacetedProfiles(holeViews,findings);
     }
 
     private void AddOverallDimensions(ViewGeometry front, ViewGeometry side, ViewGeometry top, List<string> findings)
@@ -209,7 +342,12 @@ internal sealed partial class DrawingDimensioner
             findings.Add("未能核实外形宽度的标注位置，请人工补标。");
         if (!AddPreferredOverall(front, side, horizontal: false))
             findings.Add("未能核实外形高度的标注位置，请人工补标。");
-        if (!AddOverall(side, horizontal: true) && !AddOverall(top, horizontal: false))
+        // F04 两个简单矩形等效时从俯视开始。已有侧视设计标注仍优先沿用。
+        bool Plain(ViewGeometry g)=>g.Lines.Count==4 && !g.HasUnverifiedCurves && g.Circles.Count==0 &&
+            g.Arcs.Count==0 && g.CurvedEdges.Count==0 && g.EndArcs.Count==0;
+        var preferTop=Plain(side) && Plain(top) && side.Imported.Length==0;
+        if (!HasProjectedThickness(side,top) && !AddOverall(preferTop?top:side, horizontal: !preferTop) &&
+            !AddOverall(preferTop?side:top, horizontal: preferTop))
             findings.Add("未能核实侧向尺寸的标注位置，请人工补标。");
     }
 
@@ -218,6 +356,41 @@ internal sealed partial class DrawingDimensioner
         // SW 2022 的批量返回可能漏掉坐标组的零点。沿原生链完整读取，自检在图页内复用结果。
         for (IDisplayDimension dimension = view.GetFirstDisplayDimension5(); dimension != null; dimension = dimension.GetNext5())
             yield return dimension;
+    }
+
+    // D190 有倒角、削边的回转头可能在端面仅剩数段弧。只从正投影真实端平面取边，
+    // 双重核对实体极点和纸面位置，不用倒角根部或离端点最近的中间边补总长。
+    private static IEnumerable<Anchor> EndPlaneAnchors(ViewGeometry g,double[] matrix,int axis,double station)
+    {
+        if(g.View.ReferencedDocument is not IPartDoc part ||
+            part.GetBodies2((int)swBodyType_e.swSolidBody,true) is not object[] bodies ||
+            bodies.Length!=1 || bodies[0] is not IBody2 body || body.GetFaceCount()>EntityLimit ||
+            body.GetFaces() is not object[] faces) yield break;
+        var tol=DrawingAnnotationRules.StationTolerance*g.Scale;
+        var box=g.Bounds.Inset(g.Border);
+        foreach(var face in faces.OfType<IFace2>())
+        {
+            if(face.Normal is not double[] normal || normal.Length<3 ||
+                Math.Abs(normal[0]*matrix[axis]+normal[1]*matrix[axis+3]+normal[2]*matrix[axis+6])<.9999999 ||
+                face.GetSurface() is not ISurface surface || !surface.IsPlane() ||
+                surface.PlaneParams is not double[] plane || plane.Length<6 ||
+                DrawingAnnotationRules.ProjectPoint(new[]{plane[3],plane[4],plane[5]},matrix) is not double[] origin ||
+                Math.Abs(origin[axis]-station)>tol || face.GetLoops() is not object[] loops) continue;
+            foreach(var loop in loops.OfType<ILoop2>().Where(l=>l.IsOuter()))
+            foreach(var e in (loop.GetEdges() as object[] ?? Array.Empty<object>()).OfType<IEdge>())
+            {
+                if(e.GetCurve() is not ICurve curve) continue;
+                if(curve.IsCircle() && curve.CircleParams is double[] c && c.Length>=7 &&
+                    DrawingAnnotationRules.ProjectPoint(c,matrix) is double[] center &&
+                    Math.Abs(center[axis]-station)<=tol)
+                    yield return new Anchor(e,center[0],center[1],c[6]*2,c);
+                if(e.GetStartVertex() is not IVertex v || v.GetPoint() is not double[] p ||
+                    DrawingAnnotationRules.ProjectPoint(p,matrix) is not double[] pt ||
+                    Math.Abs(pt[axis]-station)>tol ||
+                    pt[1-axis]<(axis==0?box.Bottom:box.Left)-tol || pt[1-axis]>(axis==0?box.Top:box.Right)+tol) continue;
+                yield return new Anchor(v,pt[0],pt[1]);
+            }
+        }
     }
 
     private bool AddOverall(ViewGeometry geometry, bool horizontal)
@@ -241,6 +414,19 @@ internal sealed partial class DrawingDimensioner
         {
             if (DiameterCovers(geometry,horizontal,low,high)) return true;
             if (ClippedDiameterSpan(geometry,horizontal,low,high,candidates)) return true;
+            if(geometry.Rims.Count+geometry.EndArcs.Count>0 &&
+                SolidExtent(geometry.View,matrix,axis,out var left,out var right) &&
+                DrawingAnnotationRules.MeasuredExtremes(left,right,low,high,geometry.Scale))
+            {
+                var missing=new[]{left,right}.Where(x=>!candidates.Any(p=>Math.Abs(Coordinate(p,horizontal)-x)<=
+                    DrawingAnnotationRules.StationTolerance*geometry.Scale)).ToArray();
+                if(missing.Length==1 && rims.Any() && CrownedOverall(geometry,matrix,axis,left,right,missing[0],candidates))
+                    return true;
+                var extra=missing.Where(x=>geometry.ProbedEnds.Add((axis,x)))
+                    .SelectMany(x=>EndPlaneAnchors(geometry,matrix,axis,x).Take(8)).ToArray();
+                if(missing.Length>0) PluginDiagnosticLog.Record("D190 端面",geometry.View.GetName2()+" · "+left+"/"+right+" · 补查 "+extra.Length);
+                candidates=candidates.Concat(extra).OrderBy(p=>Coordinate(p,horizontal)).ToArray();
+            }
         }
         if (candidates.Length < 2) return false;
         var min = Coordinate(candidates[0], horizontal);
@@ -252,7 +438,9 @@ internal sealed partial class DrawingDimensioner
                 " · 外轮廓 " + low + "/" + high + " · 实体投影 " + min + "/" + max);
             return false;
         }
-        if (MatchingLinearDimensions(geometry,horizontal,min,max).Any()) return true;
+        if (MatchingLinearDimensions(geometry,horizontal,min,max).Any() ||
+            movedShoulders.Any(m=>m.Horizontal==horizontal && DrawingAnnotationRules.SameLinearExtent(m.Low,m.High,min,max,
+                DrawingAnnotationRules.StationTolerance*geometry.Scale) && Dimensions(geometry.View).Any(d=>d.GetNameForSelection()==m.Target))) return true;
         // 同一极值只取不同类别的少量关联对象，避免曲面端点单次选择失败后丢失总高。
         Anchor[] At(double extreme) => candidates.Where(p =>
                 Math.Abs(Coordinate(p,horizontal)-extreme) <= DrawingAnnotationRules.StationTolerance*geometry.Scale)
@@ -261,7 +449,8 @@ internal sealed partial class DrawingDimensioner
         var ends = At(max);
         foreach (var first in starts)
         foreach (var last in ends)
-            if (AddLinear(geometry, first.Entity, last.Entity, (max-min)/geometry.Scale, horizontal, Offset, fromDatum: true))
+            if (AddLinear(geometry, first.Entity, last.Entity, (max-min)/geometry.Scale, horizontal, Offset, fromDatum: true,
+                verify:d=>!DrawingAnnotationRules.DiameterPrefix(d.GetText(TextPrefix)) && !d.GetOverride()))
                 return true;
         PluginDiagnosticLog.Record("工程图外形",geometry.View.GetName2()+" · 方向 "+axis+
             " · 原生关联未通过 "+min+"/"+max+" · 两端候选 "+starts.Length+"/"+ends.Length);
@@ -308,10 +497,11 @@ internal sealed partial class DrawingDimensioner
 
     private bool AddLinear(ViewGeometry geometry, object first, object second, double expected, bool horizontal,
         double offset, bool fromDatum = false, double? featureHeight = null, double? midpoint = null,
-        Func<IDisplayDimension,bool> verify = null)
+        Func<IDisplayDimension,bool> verify = null,Action<IDisplayDimension> accepted = null,
+        Action<IDisplayDimension> prepare = null)
     {
         var type = horizontal ? swDimensionType_e.swHorLinearDimension : swDimensionType_e.swVertLinearDimension;
-        if (verify==null && (fromDatum ? geometry.HasDatumDimension(expected, type, first, second) : geometry.HasDimension(expected, type))) return true;
+        if (verify==null && (fromDatum || SeparateBodies(geometry.View) ? geometry.HasDatumDimension(expected, type, first, second) : geometry.HasDimension(expected, type))) return true;
         var box = geometry.Bounds;
         var x = horizontal ? midpoint ?? box.X : offset < 0 ? box.Right - offset : box.Left - offset;
         var y = horizontal ? (offset < 0 ? box.Bottom + offset : (featureHeight ?? box.Top) + offset) : midpoint ?? box.Y;
@@ -324,7 +514,7 @@ internal sealed partial class DrawingDimensioner
         return TryCreate(geometry, first, second, expected, type,
             () => (horizontal ? document.AddHorizontalDimension2(x, y, 0)
                 : document.AddVerticalDimension2(x, y, 0)) as IDisplayDimension,
-            prepare: fromDatum ? UseArcCenters : null, verify:verify);
+            prepare: prepare ?? (fromDatum ? UseArcCenters : null), verify:verify, accepted:accepted);
     }
 
     private void SupplementCircles(ViewGeometry geometry, Anchor? axis, List<string> findings)
@@ -332,15 +522,16 @@ internal sealed partial class DrawingDimensioner
         var interior = InteriorCircles(geometry, axis);
         if (interior.Length == 0) return;
         var hasDatum=LocateAndAnnotateHoles(geometry,interior,axis,findings);
+        var byBody=SeparateBodies(geometry.View);
         var groups = interior.Where(circle => Profile(geometry,circle) == null &&
                 !CounterboreCircle(geometry,circle) && CanAddBareDiameter(circle))
-            .GroupBy(circle => Math.Round(circle.Diameter / EntityTolerance)).ToArray();
+            .GroupBy(circle => (Math.Round(circle.Diameter / EntityTolerance),Owner:byBody?(object)SolidOwner(circle.Entity)??circle.Entity:null)).ToArray();
         var index = 0;
         foreach (var group in groups.OrderByDescending(group => group.Count()))
         {
             var circle = group.OrderByDescending(item => item.X).First();
             var type = swDimensionType_e.swDiameterDimension;
-            if (geometry.HasDimension(circle.Diameter, type)) continue;
+            if (geometry.OriginalDimensions.Any(d=>d.Type2==(int)type && RefersToHole(d,group.ToArray()))) continue;
 
             var x = geometry.Bounds.Right + Offset;
             var y = Math.Min(geometry.Bounds.Top, Math.Max(geometry.Bounds.Bottom, circle.Y)) - index * Offset;
@@ -356,22 +547,17 @@ internal sealed partial class DrawingDimensioner
 
     private void CompleteViewLocations(ViewGeometry geometry,Anchor[] interior,Anchor? axis,List<string> findings)
     {
-        interior = interior.Where(h => !geometry.Indexed.Any(r=>SameCenter(h,r))).ToArray();
+        interior = interior.Where(h => !geometry.Indexed.Any(r=>SameCenter(h,r)) && !PinCenterHole(geometry,h)).ToArray();
         if (interior.Length == 0) return;
 
         var datum = axis ?? CornerDatum(geometry);
-        if (PlanCoordinates(geometry,interior,datum,findings)) return;
+        // 圆周定位已覆盖的孔不参与密集站位预测。
         if (Auxiliary(geometry.View)) PluginDiagnosticLog.Record("工程图定位",geometry.View.GetName2()+
             " · 孔数 "+interior.Length+" · 同轴 "+geometry.OpeningAxis.HasValue+" · 角点 "+CornerDatum(geometry).HasValue);
-        if (geometry.OpeningAxis.HasValue)
-        {
-            interior = LocateRings(geometry,interior);
-            if (interior.Length == 0) return;
-        }
         bool Locate(bool horizontal)
         {
+            LocateSymmetricPairs(geometry,interior,horizontal,findings);
             if (interior.All(c=>AxisLocated(geometry,c,horizontal))) return true;
-            if (!geometry.LinkedLocations && LocateSymmetricPairs(geometry,interior,horizontal,findings)) return true;
             if (Auxiliary(geometry.View))
                 PluginDiagnosticLog.Record("工程图孔站位",geometry.View.GetName2()+" · "+horizontal+" · 轴 "+geometry.AxisStation[horizontal ? 0 : 1]+
                     " · 基准 "+CommonStation(geometry.View,horizontal)+" · 孔 "+string.Join("/",interior.Select(h=>Coordinate(h,horizontal))));
@@ -381,13 +567,21 @@ internal sealed partial class DrawingDimensioner
             if(pending.Length==0) return true;
             var done = AddHoleChain(geometry,pending,reference.Value,horizontal,out var complete,findings) ?
                 complete : AddLocations(geometry,pending,reference.Value,horizontal,findings:findings);
-            if (done) foreach (var h in interior) geometry.Located.Add((horizontal,StationKey(h,horizontal)));
+            // AddLocations 已逐个登记实际成功的站位。整组成功不能替代被筛掉的镜像站位。
+            if (done) foreach (var h in interior.Where(h=>!geometry.ShoulderRims.Any(s=>SameCenter(h,s.Pilot))))
+                geometry.Located.Add((horizontal,StationKey(h,horizontal)));
             if (done && interior.Any(c=>!Close(Coordinate(c,horizontal),Coordinate(reference.Value,horizontal))))
                 RememberStation(geometry.View,horizontal,Coordinate(reference.Value,horizontal));
             return done;
         }
         // 预先核对两个方向，先处理 X 或先处理 Y 均应得到相同的联动条件。
-        geometry.LinkedLocations |= DenseLocationSide(geometry,interior);
+        geometry.LinkedLocations |= DenseLocationSide(geometry,interior,datum);
+        if(PlanCoordinates(geometry,interior,datum,findings))
+        {
+            interior=interior.Where(h=>!TableContains(geometry,h)).ToArray();
+            if(interior.Length==0) return;
+        }
+        if(TryInclinedRow(geometry,interior,datum,findings)) return;
         var xDone = Locate(true);
         var yDone = Locate(false);
         if (xDone && yDone) return;
@@ -397,11 +591,24 @@ internal sealed partial class DrawingDimensioner
 
     private bool CanPlace(double x, double y) => page.Contains(x, y) && (!title.Valid || !title.Contains(x, y));
 
+    private readonly Dictionary<(IView,IDisplayDimension,DrawingBounds),int> visualAttempts=new();
     internal IReadOnlyList<DrawingDimensionLabel> Arrange(IView[] views)
     {
         var ranges=new Dictionary<IDisplayDimension,LinearSpan>();
-        foreach (var view in views) ArrangeLinearDimensions(view,ranges);
-        return DrawingDimensionLabel.Arrange(views,page,title,viewBorder,verifiedHoleNotes,ranges,projectionBodies);
+        foreach (var view in views)
+        {
+            // 补投影的避让可能已移动子视图，不能用移动前的轮廓挡住本可居中的读数。
+            var current=DrawingBounds.Read(view).Inset(viewBorder);
+            if(current.Valid) projectionBodies[view]=current;
+            ArrangeLinearDimensions(view,ranges);
+        }
+        if(overallReview!=null && layoutFront!=null && layoutSide!=null && layoutTop!=null)
+        {
+            try { ReviewOverallPairs(layoutFront,layoutSide.View,layoutTop.View,overallReview,views); }
+            catch(System.Runtime.InteropServices.COMException ex) { RecordNativeAnnotation("跨视图尺寸核对",layoutFront.View,ex); }
+            overallReview=null;
+        }
+        return DrawingDimensionLabel.Arrange(views,page,title,viewBorder,verifiedHoleNotes,ranges,projectionBodies,pitch,faceDiameters.Count==0 && pitchRays.Count==0 ? null : VerifyFaceLeaders,toleranceLabels,visualAttempts);
     }
 
     private static Anchor? CornerDatum(ViewGeometry geometry)
@@ -416,20 +623,22 @@ internal sealed partial class DrawingDimensioner
             if (AtCorner(edge.End[0],edge.End[1]) &&
                 native.GetEndVertex() is IVertex end) return new Anchor(end, edge.End[0], edge.End[1]);
         }
-        var vertex = geometry.Vertices.FirstOrDefault(item => AtCorner(item.X,item.Y));
+        var vertex = geometry.Vertices.FirstOrDefault(item => item.Entity is IVertex && AtCorner(item.X,item.Y));
         return vertex.Entity == null ? (Anchor?)null : vertex;
     }
 
-    private static Anchor? EdgeDatum(ViewGeometry geometry, bool horizontal,double? station=null)
+    private static Anchor? EdgeDatum(ViewGeometry geometry, bool horizontal,double? station=null,bool? highSide=null)
     {
         var index = horizontal ? 0 : 1;
         var box = geometry.Bounds.Inset(geometry.Border);
         var limit = station ?? (horizontal ? box.Left : box.Bottom);
         foreach (var edge in geometry.Lines.Where(line => DrawingAnnotationRules.DatumEdge(line.Start[index],
-            line.End[index],limit,line.Length,geometry.Scale)).OrderByDescending(line => line.Length))
+            line.End[index],limit,line.Length,geometry.Scale))
+            .OrderBy(line=>highSide.HasValue?DrawingAnnotationRules.ChainEdgeRank(line.Start[1-index],line.End[1-index],highSide.Value):0)
+            .ThenByDescending(line => line.Length))
         {
             if (edge.Entity is not IEdge entity) continue;
-            var start = edge.Start[1-index] < edge.End[1-index];
+            var start = (edge.Start[1-index] < edge.End[1-index]) != (highSide==true);
             var point = start ? edge.Start : edge.End;
             if ((start ? entity.GetStartVertex() : entity.GetEndVertex()) is IVertex vertex)
                 return new Anchor(vertex,point[0],point[1]);
@@ -439,15 +648,19 @@ internal sealed partial class DrawingDimensioner
 
     private bool AddLocations(ViewGeometry geometry, Anchor[] circles, Anchor datum, bool horizontal,bool tableOverview=false,List<string> findings=null)
     {
-        var centered = datum.Axis != null && circles.All(circle => circles.Any(other =>
+        // H49/H50 未形成节圆与方向的整组关联时，正、负坐标是两个独立站位。
+        var explicitStations=geometry.ShoulderRims.Any(s=>circles.Any(c=>SameCenter(c,s.Pilot)) &&
+            !geometry.Indexed.Any(h=>SameCenter(h,s.Pilot)));
+        var stationTolerance=DrawingAnnotationRules.StationTolerance*geometry.Scale;
+        var centered = !geometry.LinkedLocations && !explicitStations && datum.Axis != null && circles.All(circle => circles.Any(other =>
             EquivalentValue(circle.Diameter, other.Diameter) &&
-            Close(Coordinate(other, horizontal), 2 * Coordinate(datum, horizontal) - Coordinate(circle, horizontal)) &&
-            Close(Coordinate(other, !horizontal), Coordinate(circle, !horizontal))));
-        var offsets = circles.Select(circle => (Circle: circle, Delta: Coordinate(circle, horizontal) - Coordinate(datum, horizontal)))
-            .Where(item => centered ? item.Delta > EntityTolerance : Math.Abs(item.Delta) > EntityTolerance)
-            .GroupBy(item => Math.Round(item.Delta / (DrawingAnnotationRules.StationTolerance*geometry.Scale)))
-            .Select(group => horizontal ? group.OrderByDescending(item=>item.Circle.Y).First() :
-                group.OrderBy(item=>item.Circle.X).First()).OrderBy(item => Math.Abs(item.Delta)).ToArray();
+            Math.Abs(Coordinate(other,horizontal)+Coordinate(circle,horizontal)-2*Coordinate(datum,horizontal))<=stationTolerance &&
+            Math.Abs(Coordinate(other,!horizontal)-Coordinate(circle,!horizontal))<=stationTolerance));
+        var targets=circles.Select(circle=>(Circle:circle,Delta:Coordinate(circle,horizontal)-Coordinate(datum,horizontal)))
+            .Where(item=>centered ? item.Delta>stationTolerance : Math.Abs(item.Delta)>stationTolerance).ToArray();
+        var offsets=DrawingAnnotationRules.StationRuns(targets.Select(p=>p.Delta).ToArray(),geometry.Scale)
+            .Select(row=>targets[row.OrderBy(i=>horizontal?-targets[i].Circle.Y:targets[i].Circle.X).First()])
+            .OrderBy(item=>Math.Abs(item.Delta)).ToArray();
         var previousAxes=verifiedOrdinateAxes.Count;
         var deltas=offsets.Select(o=>o.Delta).ToArray();
         var sides=tableOverview && offsets.Length>=2*DrawingAnnotationRules.ChainPair
@@ -501,7 +714,7 @@ internal sealed partial class DrawingDimensioner
             var viewName=geometry.View.GetName2();
             foreach(var side in sides==null ? new[]{1} : new[]{-1,1})
             {
-                var main=DrawingAnnotationRules.MainStations(deltas,i=>sides==null || sides[i]==side ? Penalty(i) : double.PositiveInfinity,fillRail:true);
+                var main=DrawingAnnotationRules.MainStations(deltas,i=>sides==null || sides[i]==side ? Penalty(i) : double.PositiveInfinity,fillRail:true,separateOrdinates:false);
                 PluginDiagnosticLog.Record("工程图主图代表坐标",geometry.View.GetName2()+" · "+(horizontal?"水平":"垂直")+
                     " · 侧 "+side+" · "+main.Length+"/"+deltas.Length);
                 if(main.Length==0) { results=false; continue; }
@@ -527,7 +740,31 @@ internal sealed partial class DrawingDimensioner
         {
             // CL13 无孔表时全部站位参与分排，不能只取可读子集后再把余项逐个改成普通线性。
             var stations=offsets.Select(item=>item.Circle).ToArray();
-            if(AddOrdinateAxis(geometry,datum,stations,horizontal)) return true;
+            int[] planned=null;
+            if(stations.Length>=2*DrawingAnnotationRules.ChainPair)
+            {
+                var negative=new double[stations.Length];
+                var positive=new double[stations.Length];
+                var points=new (double Along,double Across)[stations.Length];
+                var middle=horizontal?geometry.Bounds.Y:geometry.Bounds.X;
+                var span=horizontal?geometry.Bounds.Width:geometry.Bounds.Height;
+                for(int i=0;i<stations.Length;i++)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    negative[i]=Estimate(i,-1,out var lower);
+                    positive[i]=Estimate(i,1,out var upper);
+                    points[i]=(Coordinate(stations[i],horizontal),
+                        (Coordinate(lower,!horizontal)+Coordinate(upper,!horizontal))/2);
+                }
+                planned=DrawingAnnotationRules.BalanceChainSides(points,middle,span,negative,positive);
+                planned=DrawingAnnotationRules.PreferNearSides(points,middle,geometry.Scale,planned);
+                for(int i=0;i<stations.Length;i++)
+                {
+                    Estimate(i,planned[i],out var nearest);
+                    stations[i]=nearest;
+                }
+            }
+            if(AddOrdinateAxis(geometry,datum,stations,horizontal,plannedSides:planned,stationOptions:circles)) return true;
             var done=verifiedOrdinateAxes.Skip(previousAxes).SelectMany(axis=>axis.Stations).ToArray();
             var missing=DrawingAnnotationRules.PendingLocations(stations.Select(o=>Coordinate(o,horizontal)).ToArray(),
                 done,geometry.Scale);
@@ -539,8 +776,12 @@ internal sealed partial class DrawingDimensioner
             return false;
         }
         var verified=true;
-        var row = 2;
-        var opposite = 2;
+        var crowdedAxis=offsets.Length>=DrawingAnnotationRules.MinimumChainHoleCount;
+        var row = 1;
+        var opposite = 1;
+        double Rail(int level)=>crowdedAxis
+            ? DrawingAnnotationRules.LocationOffset(level,Offset,geometry.Border)
+            : Offset+level*DrawingAnnotationRules.VisualRowStep;
         DrawingBounds[] Neighbours() => geometry.Neighbours ??= SheetModelViews((IDrawingDoc)document)
             .Where(v=>!ReferenceEquals(v,geometry.View)).Select(DrawingBounds.Read).Where(b=>b.Valid).ToArray();
         bool Free(double mid,double offset)
@@ -549,30 +790,43 @@ internal sealed partial class DrawingDimensioner
             var box=geometry.Bounds;
             var x=horizontal ? mid : offset>0 ? box.Left-offset : box.Right-offset;
             var y=horizontal ? (offset>0 ? box.Top+offset : box.Bottom+offset) : mid;
-            var area=new DrawingBounds(x-Offset,y-Offset,x+Offset,y+Offset);
+            var dx=horizontal ? Offset : DrawingAnnotationRules.VisualRowStep/2;
+            var dy=horizontal ? DrawingAnnotationRules.VisualRowStep/2 : Offset;
+            var area=new DrawingBounds(x-dx,y-dy,x+dx,y+dy);
             return page.Contains(area,0) && (!title.Valid || !area.Intersects(title,0)) &&
                 !neighbours.Any(b=>area.Intersects(b.Inset(viewBorder),0));
         }
+        var closeSides=DrawingAnnotationRules.NearStationSides(offsets.Select(o=>
+            (o.Delta,Coordinate(o.Circle,!horizontal))).ToArray(),horizontal?geometry.Bounds.Y:geometry.Bounds.X,geometry.Scale);
         var priority=DrawingAnnotationRules.SpreadLocations(offsets.Select(o=>o.Delta).ToArray());
-        var max=DrawingAnnotationRules.MaximumLocationRows+1;
-        foreach(var item in priority.Concat(Enumerable.Range(0,offsets.Length).Except(priority)).Select(i=>offsets[i]))
+        var max=DrawingAnnotationRules.MaximumLocationRows;
+        foreach(var stationIndex in priority.Concat(Enumerable.Range(0,offsets.Length).Except(priority)))
         {
+            var item=offsets[stationIndex];
             var span = Math.Abs(item.Delta) / geometry.Scale;
             var current = Coordinate(item.Circle,horizontal);
             if (MatchingLinearDimensions(geometry,horizontal,Math.Min(current,current-item.Delta),Math.Max(current,current-item.Delta))
                 .Any(d => !d.GetOverride() && Math.Abs(ReadValue(d)-span)<=DrawingAnnotationRules.StationTolerance &&
                     HasHoleReference(d,item.Circle,geometry))) continue;
             var mid = current-item.Delta/2;
-            var crowdedAxis=offsets.Length>=DrawingAnnotationRules.MinimumChainHoleCount;
-            var primary=row<=max && (!crowdedAxis || Free(mid,Offset*row));
+            var primary=row<=max && (!crowdedAxis || Free(mid,Rail(row)));
             var flip=crowdedAxis && (!primary || geometry.LinkedLocations && row>opposite) &&
-                opposite<=max && Free(mid,-Offset*opposite);
+                opposite<=max && Free(mid,-Rail(opposite));
+            if(closeSides[stationIndex]!=0)
+            {
+                // X 在上或下，Y 在左或右。换侧只改变放置位置，基准及原生测量对象不变。
+                var preferOpposite=horizontal ? closeSides[stationIndex]<0 : closeSides[stationIndex]>0;
+                if(preferOpposite && opposite<=max && Free(mid,-Rail(opposite))) flip=true;
+                else if(!preferOpposite && primary) flip=false;
+            }
             var station = item.Circle;
             if (flip)
-                station = circles.Where(s=>Close(Coordinate(s,horizontal),current)).OrderBy(s=>horizontal ? s.Y : -s.X).First();
-            var offset=flip?-Offset*opposite:Offset*row;
+                station = circles.Where(s=>Math.Abs(Coordinate(s,horizontal)-current)<=DrawingAnnotationRules.StationTolerance*geometry.Scale).OrderBy(s=>horizontal ? s.Y : -s.X).First();
+            var offset=flip?-Rail(opposite):Rail(row);
             bool Measure(object basis)=>AddLinear(geometry,basis,station.Entity,span,horizontal,offset,
-                fromDatum:true,midpoint:crowdedAxis ? mid : (double?)null);
+                fromDatum:true,midpoint:crowdedAxis || explicitStations ? mid : (double?)null,
+                verify:explicitStations || closeSides[stationIndex]!=0 ?
+                    d=>HasHoleReference(d,station,geometry) && Math.Abs(ReadValue(d)-span)<=DrawingAnnotationRules.StationTolerance : null);
             var placed=(primary || flip) && Measure(datum.Entity);
             if(DrawingAnnotationRules.RetryHoleEdge(placed,primary || flip,datum.Entity is IVertex))
             {
@@ -586,7 +840,19 @@ internal sealed partial class DrawingDimensioner
                     placed=Measure(edge.Entity);
             }
             if(placed) { if(flip) opposite++; else row++; }
-            if(!placed) placed=TryLocationDetail(geometry,datum,station,horizontal,findings);
+            if(!placed && !TableContains(geometry,station))
+            {
+                // D86 优先保留同一基准，试另一侧的独立定位，禁止拆链。
+                var room=flip?primary:opposite<=max && Free(mid,-Rail(opposite));
+                if(room && !geometry.LinkedLocations && !explicitStations)
+                {
+                    offset=flip?Rail(row):-Rail(opposite);
+                    placed=Measure(datum.Entity);
+                    if(placed) { if(flip) row++; else opposite++; }
+                }
+                if(!placed && !geometry.LinkedLocations && !explicitStations)
+                    placed=TryLocationDetail(geometry,datum,station,horizontal,findings);
+            }
             if(placed) geometry.Located.Add((horizontal,StationKey(station,horizontal)));
             else verified=false;
         }
@@ -618,7 +884,7 @@ internal sealed partial class DrawingDimensioner
         var type=horizontal?swDimensionType_e.swHorOrdinateDimension:swDimensionType_e.swVertOrdinateDimension;
         bool Visible(IDisplayDimension d)=>audit!=null || d.GetAnnotation() is IAnnotation annotation &&
             !annotation.IsDangling() && annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden;
-        var ordinates=dimensions.Where(d=>(audit?.Kind(d) ?? (swDimensionType_e)d.Type2)==type &&
+        var ordinates=dimensions.Where(d=>(audit?.Kind(d) ?? view.SheetKind(d))==type &&
             !(audit?.Overridden(d) ?? d.GetOverride()) && Visible(d)).Select(d=>(Dim:d,Span:Math.Abs(audit?.Value(d) ?? ReadValue(d))*view.Scale)).ToArray();
         var linear=spans.Where(s=>s.Horizontal==horizontal && !(audit?.Overridden(s.Dimension) ?? s.Dimension.GetOverride()) &&
             !DrawingAnnotationRules.PitchExpression.IsMatch((audit?.Prefix(s.Dimension) ?? s.Dimension.GetText(TextPrefix)) ?? ""))
@@ -650,7 +916,7 @@ internal sealed partial class DrawingDimensioner
             var length=Math.Abs(at-origin);
             if(ordinates.Any(o=>Math.Abs(o.Span-length)<=tolerance && (HasHoleReference(o.Dim,p,view) ||
                     audit!=null && audit.CheckedOrdinates.TryGetValue(o.Dim,out var proof) &&
-                    proof.Direction==(int)type && Math.Abs(proof.Origin-origin)<=tolerance &&
+                    proof.Direction==(int)type && Math.Abs(proof.Origin-origin)<=tolerance && Math.Abs(proof.Target-at)<=tolerance &&
                     DrawingAnnotationRules.StationMatches(at,origin,audit.Value(o.Dim),view.Scale))) ||
                 linear.Any(l=>Math.Abs(l.Span-length)<=tolerance &&
                     DrawingAnnotationRules.SameLinearExtent(l.Item.Start,l.Item.End,origin,at,tolerance) &&
@@ -664,77 +930,9 @@ internal sealed partial class DrawingDimensioner
             ? swDimensionType_e.swHorLinearDimension : swDimensionType_e.swVertLinearDimension) &&
             holes.Any(hole => HasHoleReference(dimension, hole, geometry)));
 
-    private bool AddHoleChain(ViewGeometry geometry, Anchor[] holes, Anchor datum, bool horizontal, out bool complete,List<string> findings)
-    {
-        complete = false;
-        var reference = Coordinate(datum, horizontal);
-        // Existing design locations keep their established datum and tolerance.
-        if (geometry.LinkedLocations || holes.Length < DrawingAnnotationRules.MinimumChainHoleCount || datum.Axis != null ||
-            HasDesignLocation(geometry,holes,horizontal)) return false;
-        var rows = holes.Where(geometry.InternalCircle)
-            .GroupBy(hole => Math.Round(Coordinate(hole, !horizontal) / EntityTolerance))
-            .Where(row => row.Count() >= DrawingAnnotationRules.MinimumChainHoleCount)
-            .Select(row=>row.OrderBy(hole=>Coordinate(hole,horizontal)).ToArray())
-            .OrderByDescending(row => row.Length).ToArray();
-        if (rows.Length==0) return false;
-        var stations=rows[0];
-        if (DrawingAnnotationRules.PreferChain(holes.Length) && geometry.Scale>0)
-        {
-            // 密集视图先选同一排实际等距孔组，不能将不同排的投影站位交替串标。
-            var best=rows.SelectMany(row=>DrawingAnnotationRules.EqualRuns(
-                    row.Select(h=>Coordinate(h,horizontal)/geometry.Scale).ToArray())
-                    .Select(run=>row.Skip(run.Start).Take(run.Count).ToArray()))
-                .OrderByDescending(r=>r.Length)
-                .FirstOrDefault(r=>ConfirmRow(geometry,r,horizontal,out _));
-            if (best==null) return false;
-            stations=best;
-            PluginDiagnosticLog.Record("工程图孔位链",geometry.View.GetName2()+" · 等距孔 "+stations.Length);
-        }
-        var reversed = reference>Coordinate(stations[stations.Length-1],horizontal)+EntityTolerance;
-        if (!reversed && reference>=Coordinate(stations[0],horizontal)-EntityTolerance) return false;
-
-        var pitch = 0d;
-        var compress = ConfirmRow(geometry,stations,horizontal,out pitch) &&
-            document.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swUnitsLinear) == (int)swLengthUnit_e.swMM;
-        if (!compress) return false;
-        if (reversed) Array.Reverse(stations);
-        var previous = datum;
-        complete = true;
-        foreach (var current in new[] { stations[0],stations[stations.Length-1] })
-        {
-            var first = Coordinate(previous, horizontal);
-            var last = Coordinate(current, horizontal);
-            var length = Math.Abs(last-first) / geometry.Scale;
-            if (length > EntityTolerance)
-            {
-                var x = horizontal ? (first + last) / 2 : geometry.Bounds.Left - Offset * 2;
-                var y = horizontal ? geometry.Bounds.Top + Offset * 2 : (first + last) / 2;
-                var type = horizontal ? swDimensionType_e.swHorLinearDimension : swDimensionType_e.swVertLinearDimension;
-                complete &= CanPlace(x, y) && TryCreate(geometry, previous.Entity, current.Entity, length, type, () =>
-                     (horizontal ? document.AddHorizontalDimension2(x, y, 0) : document.AddVerticalDimension2(x, y, 0)) as IDisplayDimension,
-                    accepted: dimension =>
-                    {
-                        if (previous.Entity == datum.Entity) return;
-                        SetPitch(dimension,stations.Length,pitch);
-                    }, prepare: UseArcCenters);
-            }
-            previous = current;
-        }
-        var remaining = holes.Where(hole => !stations.Any(station =>
-            Close(Coordinate(hole, horizontal), Coordinate(station, horizontal)))).ToArray();
-        if(!complete)
-        {
-            var live=Dimensions(geometry.View).ToArray();
-            remaining=PendingStations(geometry,holes,horizontal,datum,live);
-            complete=remaining.Length==0 || AddLocations(geometry,remaining,datum,horizontal,findings:findings);
-        }
-        else if(remaining.Length>0) complete=AddLocations(geometry,remaining,datum,horizontal,findings:findings);
-        return true;
-    }
-
     private bool TryCreate(ViewGeometry geometry, object first, object second, double expected, swDimensionType_e type,
         Func<IDisplayDimension> add, Action<IDisplayDimension> accepted = null, Action<IDisplayDimension> prepare = null,
-        Func<IDisplayDimension,bool> verify = null)
+        Func<IDisplayDimension,bool> verify = null,bool allowRim=false)
     {
         document.ClearSelection2(true);
         try
@@ -746,10 +944,15 @@ internal sealed partial class DrawingDimensioner
             prepare?.Invoke(dimension);
             var annotation = dimension.GetAnnotation() as IAnnotation;
             var value = ReadValue(dimension);
-            if (annotation != null && !annotation.IsDangling() && FitsDimensionType(dimension, type) && EquivalentValue(value, expected) &&
+            var kind=FitsDimensionType(dimension,type) || allowRim && type==swDimensionType_e.swDiameterDimension &&
+                dimension.Type2==(int)swDimensionType_e.swLinearDimension &&
+                DrawingAnnotationRules.DiameterPrefix(dimension.GetText(TextPrefix));
+            if (annotation != null && !annotation.IsDangling() && kind && EquivalentValue(value, expected) &&
                 (verify == null || verify(dimension)))
             {
                 geometry.Measured.Add((type, value));
+                if(type is swDimensionType_e.swHorLinearDimension or swDimensionType_e.swVertLinearDimension)
+                    generatedLinear.Add(dimension);
                 accepted?.Invoke(dimension);
                 return true;
             }
@@ -775,7 +978,7 @@ internal sealed partial class DrawingDimensioner
     private static double ReadValue(IDisplayDimension dimension) =>
         dimension.GetDimension2(0)?.SystemValue ?? double.NaN;
 
-    private static bool EquivalentValue(double first, double second) =>
+    internal static bool EquivalentValue(double first, double second) =>
         Math.Abs(first - second) <= Math.Max(0.00002, Math.Abs(second) * 0.0001);
 
     // 仅自检本次只读图页时复用，生成过程中新增或隐藏尺寸后仍重新读取。
@@ -788,7 +991,8 @@ internal sealed partial class DrawingDimensioner
     private ViewGeometry ReadGeometry(IView view, bool includeCircles, bool partCoordinates = false,bool tableOnly=false)
     {
         currentTransform = null;
-        var geometry = new ViewGeometry(view, viewBorder, tableOnly ? Array.Empty<IDisplayDimension>() : AuditDimensions(view));
+        var border=audit!=null && audit.Borders.TryGetValue(view,out var sheetBorder)?sheetBorder:viewBorder;
+        var geometry = new ViewGeometry(view, border, tableOnly ? Array.Empty<IDisplayDimension>() : AuditDimensions(view));
         var transform = view.ModelToViewTransform;
         if (transform == null || geometry.Scale <= 0 || !geometry.Bounds.Valid) return geometry;
         var partView = partCoordinates || DrawingToolProtocol.IsPart(view.GetReferencedModelName()) ||
@@ -830,7 +1034,50 @@ internal sealed partial class DrawingDimensioner
                 else { geometry.CurvedEdges.Add(edge); geometry.HasUnverifiedCurves = true; }
             }
         }
+        if(includeCircles && !tableOnly) layoutGeometry[view]=geometry;
         return geometry;
+    }
+
+    // 仅复用本轮已投影的数值。真实共线段有重叠区间时才核对站距。
+    private readonly Dictionary<IView,ViewGeometry> layoutGeometry=new();
+    internal double KeyGap(IView view,double trialFactor=1)
+    {
+        if(view==null || !layoutGeometry.TryGetValue(view,out var g))
+            return trialFactor<1 ? 0 : double.PositiveInfinity;
+        // 降档前按候选比例扩大原图检索半径，避免漏掉缩小后才低于阈值的窄缝。
+        var searchGap=DrawingAnnotationRules.LayoutFeatureGap/Math.Min(1,trialFactor);
+        var gap=double.PositiveInfinity;
+        var rings=g.Circles.Where(c=>c.Diameter>0).OrderBy(c=>c.X).ToArray();
+        var maxRadius=rings.Length==0 ? 0 : rings.Max(c=>c.Diameter)*g.Scale/2;
+        for(int i=0;i<rings.Length;i++)
+        {
+            var a=rings[i];
+            double r=a.Diameter*g.Scale/2;
+            gap=Math.Min(gap,2*r);
+            for(int j=i+1;j<rings.Length;j++)
+            {
+                var b=rings[j];
+                var dx=b.X-a.X;
+                if(dx>r+maxRadius+searchGap) break;
+                var dy=b.Y-a.Y;
+                gap=Math.Min(gap,DrawingAnnotationRules.RingGap(Math.Sqrt(dx*dx+dy*dy),r,b.Diameter*g.Scale/2));
+            }
+        }
+        for(int axis=0;axis<2;axis++)
+        {
+            var lines=g.Lines.Where(l=>l.Aligned(axis==1)).Select(l=>(Station:l.Start[axis],
+                Low:Math.Min(l.Start[1-axis],l.End[1-axis]),High:Math.Max(l.Start[1-axis],l.End[1-axis])))
+                .OrderBy(l=>l.Station).ToArray();
+            for(int i=0;i<lines.Length;i++)
+            for(int j=i+1;j<lines.Length;j++)
+            {
+                double delta=lines[j].Station-lines[i].Station;
+                if(delta>=Math.Min(gap,searchGap)) break;
+                if(delta>.00001 && Math.Min(lines[i].High,lines[j].High)-Math.Max(lines[i].Low,lines[j].Low)>.0001)
+                    gap=delta;
+            }
+        }
+        return gap;
     }
 
     private void AddCircle(ViewGeometry geometry, IEdge edge, ICurve curve, MathTransform component, MathTransform transform)
@@ -857,11 +1104,13 @@ internal sealed partial class DrawingDimensioner
             if (angleToSheet < 0.02)
             {
                 // 端面圆弧在轴向视图投影为直线。只将投影无深度歧义的轴向坐标用于端部总尺寸。
-                if (Math.Abs(start[0]-end[0]) > EntityTolerance || Math.Abs(start[1]-end[1]) > EntityTolerance)
+                if (Math.Abs(start[0]-end[0]) > EntityTolerance || Math.Abs(start[1]-end[1]) > EntityTolerance ||
+                    Math.Abs(start[0]-midpoint[0])>EntityTolerance || Math.Abs(start[1]-midpoint[1])>EntityTolerance)
                     geometry.EndArcs.Add(new Anchor(edge,center[0],center[1],circle[6]*2,circle));
                 return;
             }
-            geometry.Arcs.Add(new ProjectedArc(edge, center, start, end, midpoint, circle[6], sweep, angleToSheet >= 0.99));
+            geometry.Arcs.Add(new ProjectedArc(edge, center, start, end, midpoint, circle[6], sweep,
+                angleToSheet >= 0.99, circle, DrawingAnnotationRules.TrueShape(angleToSheet)));
             return;
         }
         if (angleToSheet < 0.02)
@@ -907,13 +1156,23 @@ internal sealed partial class DrawingDimensioner
             Scale = view.ScaleDecimal;
             Border = border;
             Bounds = DrawingBounds.Projection(view,border);
-            OriginalDimensions = audit ?? Dimensions(view).ToArray();
+            OriginalDimensions = audit ?? Dimensions(view).Where(d=>d.GetAnnotation() is IAnnotation a &&
+                a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden).ToArray();
             Imported = audit != null ? Array.Empty<(IDisplayDimension,swDimensionType_e,double)>() :
-                OriginalDimensions.Select(d => (d,(swDimensionType_e)d.Type2,ReadValue(d))).ToArray();
+                OriginalDimensions.Select(d => (d,SheetKind(d),ReadValue(d))).ToArray();
             Measured = Imported.Select(item => (item.Type,item.Value)).ToList();
         }
 
+        internal readonly HashSet<(int Axis,double Station)> ProbedEnds=new();
         internal bool LinkedLocations;
+        private bool? swapOrdinateAxes;
+        internal bool SwapsOrdinateAxes => swapOrdinateAxes ??= DrawingAnnotationRules.SwapOrdinateAxes(View.Angle);
+        internal swDimensionType_e SheetKind(IDisplayDimension dimension)
+        {
+            var raw=(swDimensionType_e)dimension.Type2;
+            return raw is swDimensionType_e.swHorOrdinateDimension or swDimensionType_e.swVertOrdinateDimension
+                ? OrdinateKind(raw,SwapsOrdinateAxes) : raw;
+        }
         internal IView View { get; }
         internal DrawingBounds Bounds { get; }
         internal double Scale { get; }
@@ -984,6 +1243,7 @@ internal sealed partial class DrawingDimensioner
         internal DrawingBounds[] Neighbours { get; set; }
         internal List<Anchor> Indexed { get; } = new();
         internal int PatternRows { get; set; }
+        internal readonly HashSet<object> WireEnds=new();
         internal List<Anchor> Circles { get; } = new List<Anchor>();
         internal List<Anchor> Rims { get; } = new List<Anchor>();
         internal Counterbore[] Counterbores { get; set; }

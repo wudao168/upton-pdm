@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -16,12 +17,24 @@ internal sealed partial class DrawingEngine
     private static readonly Regex LinkedProperty = new Regex(@"\$(?:PRP|PRPSHEET|PRPVIEW):""([^""]+)""", RegexOptions.IgnoreCase);
     private static readonly string[] IsometricNames = { "*等轴测", "*等軸測", "*Isometric" };
     private readonly ISldWorks app;
+    internal DrawingSheetFormats.Batch FormatBatch { get; set; }
+    internal DrawingMirrorBatch MirrorBatch { get; set; }=new();
+    internal DrawingChangeHistory History { get; set; }
+    internal Func<string> HistoryScope { get; set; }
     private readonly DrawingNativeDocuments documents;
+    private readonly CancellationToken stop;
+    internal Action<IModelDoc2> RequireHost { get; set; }
+    internal DrawingIndependentSession DraftSession { get; set; }
+    internal Action<string> ReportStage { get; set; }
 
     internal DrawingEngine(ISldWorks application, DrawingNativeDocuments documents)
+        : this(application, documents, CancellationToken.None) { }
+
+    internal DrawingEngine(ISldWorks application, DrawingNativeDocuments documents, CancellationToken stop)
     {
         app = application;
         this.documents = documents;
+        this.stop = stop;
     }
 
     internal static string ReadSystemTemplate(ISldWorks app) =>
@@ -30,54 +43,42 @@ internal sealed partial class DrawingEngine
     private const int StandardPreference = (int)swUserPreferenceIntegerValue_e.swDetailingDimensionStandard;
     private const int StandardOption = (int)swUserPreferenceOption_e.swDetailingNoOptionSpecified;
 
-    // 只操作本轮新建的文档。切换总体标准会重置细项格式，必须早于建视图、导入和补标。
-    private static void ApplyDraftingStandard(IModelDoc2 document, string file, bool annotationsEnabled, List<string> findings)
+    // 从新建文档读回实际样式，避免依靠模板文件名推断。跨复开只保存标量。
+    private static string DraftStyle(IModelDoc2 model)
     {
-        var extension = document.Extension;
-        if (!DrawingAnnotationRules.UseDefaultGb(file))
+        try
         {
-            if (!extension.LoadDraftingStandard(file))
-                throw new DrawingToolException("无法应用所选制图标准，请核对 .sldstd 文件。");
-            return;
+            var ext=model.Extension;
+            int Value(swUserPreferenceIntegerValue_e key,int option)=>ext.GetUserPreferenceInteger((int)key,option);
+            string Read(swUserPreferenceOption_e category)
+            {
+                int option=(int)category;
+                var f=ext.GetUserPreferenceTextFormat((int)swUserPreferenceTextFormat_e.swDetailingDimensionTextFormat,option) as ITextFormat;
+                return $"{category} {f?.TypeFaceName} {f?.CharHeight:F6} {f?.WidthFactor:F3} "+
+                    Value(swUserPreferenceIntegerValue_e.swDetailingDimensionTextAndLeaderStyle,option)+"/"+
+                    Value(swUserPreferenceIntegerValue_e.swLineFontDimensionsStyle,option)+"/"+
+                    Value(swUserPreferenceIntegerValue_e.swLineFontDimensionsThickness,option);
+            }
+            return ext.GetUserPreferenceInteger(StandardPreference,StandardOption)+" · "+
+                Value(swUserPreferenceIntegerValue_e.swLineFontVisibleEdgesThickness,StandardOption)+"/"+
+                Value(swUserPreferenceIntegerValue_e.swLineFontVisibleEdgesStyle,StandardOption)+" · "+
+                string.Join("/",DrawingAnnotationRules.NumericStylePreferences.Select(k=>Value(k,StandardOption)))+" · "+
+                ext.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingDualDimensions,StandardOption)+" · "+
+                Read(swUserPreferenceOption_e.swDetailingLinearDimension)+" · "+
+                Read(swUserPreferenceOption_e.swDetailingDiameterDimension)+" · "+
+                Read(swUserPreferenceOption_e.swDetailingHoleDimension)+" · "+
+                Read(swUserPreferenceOption_e.swDetailingRadiusDimension)+" · "+
+                Read(swUserPreferenceOption_e.swDetailingChamferDimension)+" · "+
+                Read(swUserPreferenceOption_e.swDetailingAngleDimension)+" · "+
+                Read(swUserPreferenceOption_e.swDetailingArcLengthDimension)+" · "+
+                Read(swUserPreferenceOption_e.swDetailingOrdinateDimension);
         }
-
-        const int gb = (int)swDetailingStandard_e.swDetailingStandardGB;
-        const int zeros = (int)swUserPreferenceIntegerValue_e.swDetailingDimTrailingZero;
-        const int leader = (int)swUserPreferenceIntegerValue_e.swDetailingChamferDimLeaderStyle;
-        const int chamfer = (int)swUserPreferenceOption_e.swDetailingChamferDimension;
-        var switchStandard = extension.GetUserPreferenceInteger(StandardPreference, StandardOption) != gb;
-        var style = DrawingAnnotationRules.ApplyGbAnnotationStyle(file, annotationsEnabled);
-        var originalZeros = switchStandard && style
-            ? (swDetailingDimTrailingZero_e)extension.GetUserPreferenceInteger(zeros, StandardOption)
-            : swDetailingDimTrailingZero_e.swDimShowTrailingZeroes;
-        if (switchStandard && !extension.SetUserPreferenceInteger(StandardPreference, StandardOption, gb))
-            throw new DrawingToolException("新图无法应用 GB 制图标准，请核对工程图模板。");
-
-        if (style)
-        {
-            // 旧版智能模式在新版本中只可读取。使用文档显示选项，避免逐个尺寸改写精度。
-            if (originalZeros == swDetailingDimTrailingZero_e.swDimSmartTrailingZeroes ||
-                originalZeros == swDetailingDimTrailingZero_e.swDimRemoveTrailingZeroes)
-                ApplyStyle(zeros, StandardOption, (int)swDetailingDimTrailingZero_e.swDimRemoveTrailingZeroes, "尺寸尾零");
-            if (extension.GetUserPreferenceInteger(leader, chamfer) ==
-                (int)swDetailingChamferDimLeaderStyle_e.swDetailChamferDimLeaderAlongEdge)
-                ApplyStyle(leader, chamfer, (int)swDetailingChamferDimLeaderStyle_e.swDetailChamferDimLeaderHorizAbove, "倒角引线");
-        }
-
-        if (extension.GetUserPreferenceInteger(StandardPreference, StandardOption) != gb)
-            throw new DrawingToolException("新图的总体制图标准未保持为 GB，请核对工程图模板。");
-
-        void ApplyStyle(int key, int option, int value, string label)
-        {
-            if (!extension.SetUserPreferenceInteger(key, option, value) ||
-                extension.GetUserPreferenceInteger(key, option) != value)
-                findings.Add("已应用 GB，请核对" + label + "的显示格式。");
-        }
+        catch(COMException ex) { PluginDiagnosticLog.Record("模板样式核对",ex.ToString()); return null; }
     }
 
     private static void CheckDraftingStandard(IModelDoc2 document, string standardFile, List<string> findings)
     {
-        if (!DrawingAnnotationRules.UseDefaultGb(standardFile)) return;
+        if (!DrawingAnnotationRules.InheritDraftStyle(standardFile)) return;
         string actual = null;
         try
         {
@@ -110,8 +111,8 @@ internal sealed partial class DrawingEngine
             throw new DrawingToolException("请切换到要出图的零件或装配体，再读取当前设计树。");
         var active = model.ConfigurationManager.ActiveConfiguration;
         var result = new DrawingToolModel { Path = path, Configuration = active?.Name };
-        if (DrawingToolProtocol.IsPart(path)) result.Classification = ReadClassification(model, path, active?.Name);
-        else
+        (result.Configuration,result.Classification)=DrawingChoice(model,active?.Name);
+        if (DrawingToolProtocol.IsAssembly(path))
         {
             var chain = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { OccurrenceKey(path, active?.Name) };
             result.Children = ReadChildren(active?.GetRootComponent3(false), chain,
@@ -144,16 +145,17 @@ internal sealed partial class DrawingEngine
             try
             {
                 var item = new DrawingToolModel { Path = path, Configuration = config };
+                // CF03 装配中的实际引用优先，不能用独立打开时的活动配置或弹簧推荐配置改写。
+                if(native!=null)
+                {
+                    if(!classifications.TryGetValue(key,out var kind))
+                        classifications.Add(key,kind=DrawingSourcePolicy.Read(native,config));
+                    item.Classification=kind;
+                }
                 if (DrawingToolProtocol.IsAssembly(path))
                 {
                     item.Children = ReadChildren(component, chain, classifications);
                     if (item.Children.Length == 0) item.Warning = "此子装配未读取到可出图零件。";
-                }
-                else if (native != null)
-                {
-                    if (!classifications.TryGetValue(key, out var classification))
-                        classifications.Add(key, classification = ReadClassification(native, path, config));
-                    item.Classification = classification;
                 }
                 children.Add(item);
             }
@@ -162,111 +164,329 @@ internal sealed partial class DrawingEngine
         return children.ToArray();
     }
 
-    private static DrawingPartClassification ReadClassification(IModelDoc2 model, string path, string configuration)
+    private static (string Configuration,DrawingPartClassification Classification) DrawingChoice(IModelDoc2 model,string cfg)
     {
-        try
-        {
-            return PdmAddin.ReadCachedDrawingClassification(model, configuration) switch
-            {
-                "标准件" => DrawingPartClassification.Standard,
-                "非标件" => DrawingPartClassification.NonStandard,
-                "" => DrawingPartClassification.Unclassified,
-                _ => DrawingPartClassification.Other
-            };
-        }
-        catch (Exception error)
-        {
-            PluginDiagnosticLog.Record("出图分类 " + path, error.ToString());
-            return DrawingPartClassification.Unclassified;
-        }
+        var kind=DrawingSourcePolicy.Read(model,cfg);
+        if(DrawingSourcePolicy.Reason(kind)!=null || model is not IPartDoc) return (cfg,kind);
+        var preferred=DrawingSpring.Preferred(model,cfg);
+        return (preferred,preferred==cfg?kind:DrawingSourcePolicy.Read(model,preferred));
     }
 
     private static string OccurrenceKey(string path, string config) => path + "\0" + config;
 
     internal DrawingToolEvent Generate(DrawingToolInput input, DrawingToolOptions options, string outputDirectory)
     {
-        var draft=TryDraft(input,options,outputDirectory,true);
-        if(draft!=null) return draft;
-        // 仅孔表内容不一致才可能返回空。此时临时稿已关闭，未提交。其他错误与原生异常照常上报。
-        if(documents.CloseFailed) throw new DrawingSessionException("原生孔表未通过核对，临时工程图未正常释放，请先检查当前窗口。");
-        PluginDiagnosticLog.Record("工程图孔表","孔号或有符号坐标不完整，重新按实体基准定位。");
-        using var retry=new DrawingNativeDocuments(app);
-        return new DrawingEngine(app,retry).TryDraft(input,options,outputDirectory,false)
-            ?? throw new DrawingToolException("孔表和同基准定位均未能通过核对，请检查源图。");
+        stop.ThrowIfCancellationRequested();
+        var source = Path.GetFullPath(input.Path);
+        if (!DrawingToolProtocol.IsSource(source)) throw new DrawingToolException("请选择原生零件或装配体出图。");
+        PluginDiagnosticLog.Record("工程图本件开始",Path.GetFileName(source));
+        var preferred = Path.Combine(outputDirectory, Path.ChangeExtension(Path.GetFileName(source), ".SLDDRW"));
+        if (options.SkipSameName && (File.Exists(preferred) || documents.DrawingNameInUse(preferred))) return Skipped(source,preferred);
+        documents.RequireSavedSource(source);
+        // C36 只用调用插件的宿主。隐藏图档有未保存内容时遵守 RequireSafeCleanup，绝不另启进程。
+        try
+        {
+            return GenerateDraft(input, options, preferred);
+        }
+        catch (Exception error) when (error is InvalidComObjectException ||
+            (error is COMException && DrawingAnnotationRules.IsDraftDisconnect(error.HResult)))
+        {
+            PluginDiagnosticLog.Record("C36 出图中断", Path.GetFileName(source) + " · " + error);
+            throw new DrawingSessionException("当前 SOLIDWORKS 连接中断。已停止本批，请核对已生成的图纸。");
+        }
     }
 
-    private DrawingToolEvent TryDraft(DrawingToolInput input, DrawingToolOptions options, string outputDirectory,bool allowTable)
+    private DrawingToolEvent GenerateDraft(DrawingToolInput input, DrawingToolOptions options, string preferred, bool allowTable=true,string breakNotice=null,string arrayNotice=null)
     {
-        var source = Path.GetFullPath(input.Path);
-        if (!DrawingToolProtocol.IsPart(source)) throw new DrawingToolException("本批仅从原生零件创建工程图。");
-        var preferred = Path.Combine(outputDirectory, Path.ChangeExtension(Path.GetFileName(source), ".SLDDRW"));
-        if (options.SkipSameName && File.Exists(preferred)) return Skipped();
+        DrawingToolEvent Work() => BuildDraft(input,options,preferred,allowTable,breakNotice,arrayNotice);
+        if(DraftSession==null) return Work();
+        if(!ReferenceEquals(DraftSession.Application,app))
+            throw new DrawingSessionException("独立出图会话已变化，请检查当前窗口后重试。");
+        var owned = false;
+        void SetBatchCommand(bool value)
+        {
+            if (owned == value) return;
+            try { app.CommandInProgress=value; owned=value; }
+            catch(COMException error)
+            {
+                PluginDiagnosticLog.Record("工程图命令状态",error.ToString());
+                throw new DrawingSessionException("独立出图窗口无法切换命令状态，已停止本批，请检查窗口是否正常。");
+            }
+        }
+        documents.BeforeDraftPartRelease = () => SetBatchCommand(false);
+        return DrawingAnnotationRules.RunDraftSequence(()=>app.CommandInProgress, SetBatchCommand,
+            stop,Work);
+    }
 
+    private DrawingToolEvent BuildDraft(DrawingToolInput input,DrawingToolOptions options,string preferred,
+        bool allowTable,string breakNotice,string arrayNotice)
+    {
+        var attempt=Stopwatch.StartNew();
+        void ReportAttempt(string cause) => PluginDiagnosticLog.Record("出图回退耗时",
+            Path.GetFileName(input.Path)+" · "+cause+" · 本轮 "+attempt.ElapsedMilliseconds+" 毫秒");
+        // 每种回退最多一次。部分断裂的临时稿只能放弃，不在用户文档上撤销或删除视图。
+        try
+        {
+            var draft=TryDraft(input,options,preferred,allowTable,breakNotice,arrayNotice);
+            if(draft!=null) return draft;
+            if(!allowTable) throw new DrawingToolException("孔表和同基准定位均未能通过核对，请检查源图。");
+            PluginDiagnosticLog.Record("工程图孔表","PG09 同页孔表未通过空间或关联核对，重新按实体基准定位。");
+            ReportAttempt("孔表改为实体定位");
+            allowTable=false;
+        }
+        catch(DrawingArrayFallback reason) when(arrayNotice==null)
+        {
+            arrayNotice="LA20 "+reason.Message+"，按实际站位重新定位，请复核。";
+            ReportAttempt("阵列回退");
+            PluginDiagnosticLog.Record("阵列回退",arrayNotice);
+            documents.Restore();
+        }
+        catch(DrawingBreakFallback reason) when(breakNotice==null)
+        {
+            breakNotice="BR20 "+reason.Message+"，已回到完整视图重新排版，请复核。";
+            ReportAttempt("断裂回退");
+            PluginDiagnosticLog.Record("断裂回退",breakNotice);
+            documents.Restore();
+        }
+        stop.ThrowIfCancellationRequested();
+        if(documents.CloseFailed) throw new DrawingSessionException("临时工程图未正常释放，请先检查当前窗口。");
+        using var retry=new DrawingNativeDocuments(app) { SourceBatch=documents.SourceBatch };
+        return new DrawingEngine(app,retry,stop) { FormatBatch=FormatBatch,MirrorBatch=MirrorBatch,History=History,
+            HistoryScope=HistoryScope,DraftSession=DraftSession,ReportStage=ReportStage,RequireHost=RequireHost }
+            .GenerateDraft(input,options,preferred,allowTable,breakNotice,arrayNotice);
+    }
+
+    private bool? ImportEvidence(IModelDoc2 model,string configuration,bool toleranced)
+    {
+        try
+        {
+            if(!string.Equals(model.ConfigurationManager.ActiveConfiguration?.Name,configuration,StringComparison.OrdinalIgnoreCase))
+                return null;
+            var seen=new HashSet<IFeature>();
+            var budget=512;
+            bool? Visit(IFeature f)
+            {
+                if(!seen.Add(f)) return false;
+                stop.ThrowIfCancellationRequested();
+                if(--budget<0) return null;
+                for(var d=f.GetFirstDisplayDimension() as IDisplayDimension;d!=null;d=f.GetNextDisplayDimension(d) as IDisplayDimension)
+                {
+                    if(--budget<0) return null;
+                    if(d.MarkedForDrawing) return true;
+                    if(toleranced)
+                    {
+                        var tol=d.GetDimension2(0)?.Tolerance;
+                        if(tol==null) return null;
+                        if(tol.Type!=0) return true;
+                    }
+                }
+                for(var child=f.GetFirstSubFeature() as IFeature;child!=null;child=child.GetNextSubFeature() as IFeature)
+                {
+                    if(--budget<0) return null;
+                    var result=Visit(child);
+                    if(result!=false) return result;
+                }
+                return false;
+            }
+            for(var item=model.FirstFeature() as IFeature;item!=null;item=item.GetNextFeature() as IFeature)
+            {
+                if(--budget<0) return null;
+                var result=Visit(item);
+                if(result!=false) return result;
+            }
+            return seen.Count==0 ? (bool?)null : false;
+        }
+        catch(COMException ex)
+        {
+            PluginDiagnosticLog.Record("模型导入证据",ex.ToString());
+            return null;
+        }
+    }
+
+    private DrawingToolEvent TryDraft(DrawingToolInput input, DrawingToolOptions options, string preferred,bool allowTable,string breakNotice,string arrayNotice)
+    {
+        stop.ThrowIfCancellationRequested();
+        var source = Path.GetFullPath(input.Path);
         var elapsed = Stopwatch.StartNew();
-        var model = documents.Open(source, swDocumentTypes_e.swDocPART, input.Configuration);
-        var originalModel = documents.WasOpen(model);
-        if (originalModel && model.GetSaveFlag())
-            throw new DrawingToolException("此零件有未保存修改，请在 SOLIDWORKS 保存源模型后再出图。");
+        documents.RequireSafeCleanup();
+        ReportStage?.Invoke("正在打开模型并加载工程图模板");
+        var originalConfiguration=documents.OpenConfiguration(source);
+        var model = documents.OpenDraftPart(source, input.Configuration, DraftSession);
+        var sourceConfig=model.ConfigurationManager.ActiveConfiguration?.Name;
+        if(string.IsNullOrWhiteSpace(sourceConfig) ||
+            originalConfiguration==null && !string.Equals(input.Configuration,sourceConfig,StringComparison.OrdinalIgnoreCase))
+            throw new DrawingToolException("CF06 无法确认模型的活动配置，请重新读取设计树。");
+        void ProtectDraft(IModelDoc2 draft)
+        {
+            stop.ThrowIfCancellationRequested();
+            RequireHost?.Invoke(draft);
+            if(!ReferenceEquals(app.IActiveDoc2,draft) || !SamePath(model.GetPathName(),source) ||
+                !string.Equals(model.ConfigurationManager.ActiveConfiguration?.Name,sourceConfig,StringComparison.OrdinalIgnoreCase))
+                throw new DrawingSessionException("Q40 活动图纸、源图档或配置已切换，已停止出图，原图保留。");
+        }
+        void ProtectOriginal()
+        {
+            if(originalConfiguration!=null && !string.Equals(originalConfiguration,documents.OpenConfiguration(source),StringComparison.OrdinalIgnoreCase))
+                throw new DrawingSessionException("CF06 源模型活动配置已变化，已暂停出图。请核对原窗口，本件未提交。");
+            documents.RequireSavedSource(source);
+        }
+        stop.ThrowIfCancellationRequested();
         var config = input.Configuration;
-        if (string.IsNullOrWhiteSpace(config)) config = model.ConfigurationManager.ActiveConfiguration?.Name;
         if (string.IsNullOrWhiteSpace(config) || model.GetConfigurationByName(config) == null)
             throw new DrawingToolException("找不到指定模型配置，请重新读取设计树并选择配置。");
-        documents.RequireSafeCleanup();
+        // EX01 旧批次、手动添加、轻化引用及读取设计树后改变的分类须在建图前重新判定。
+        var category=DrawingSourcePolicy.Read(model,config);
+        if(DrawingSourcePolicy.Reason(category) is string reason)
+        {
+            PluginDiagnosticLog.Record("工程图范围",Path.GetFileName(source)+" ["+config+"] · "+reason);
+            return new DrawingToolEvent { Kind="item",Status="skipped",Message=reason+"，已跳过本件。",
+                SkipReason=category==DrawingPartClassification.Unreadable?"unreadable":"excluded" };
+        }
+        // SM05/22 禁止把展开派生配置作为成型主视，也不在用户会话中改换配置。
+        if(model.GetConfigurationByName(config) is IConfiguration draftConfiguration &&
+            draftConfiguration.Type==(int)swConfigurationType_e.swConfiguration_SheetMetal)
+            throw new DrawingToolException("选中的是钣金展开配置，请指定对应的成型配置生成工程图。");
+        var assembly=DrawingToolProtocol.IsAssembly(source);
+        if(assembly!=(model is IAssemblyDoc)) throw new DrawingToolException("模型类型与所选图档不符，请确认当前引用。");
+        var assemblyPlan=assembly?DrawingAssemblyPlan.Read(model,config,stop,true):null;
         var modelReady = elapsed.ElapsedMilliseconds;
-        var document = app.NewDocument(options.Template, 0, 0, 0) as IModelDoc2;
-        documents.TrackCreated(document);
+        var inputFile=new FileInfo(source);
+        var version=(inputFile.Length,inputFile.LastWriteTimeUtc);
+        var document = NewTemplateDocument(options);
+        var createdAt=elapsed.ElapsedMilliseconds;
+        stop.ThrowIfCancellationRequested();
         if (!(document is IDrawingDoc drawing)) throw new DrawingToolException("无法从指定模板新建工程图。");
         var omissions = new List<string>();
-        ApplyDraftingStandard(document, options.DraftingStandard, options.AnnotationsEnabled, omissions);
-        var sheet = drawing.GetCurrentSheet() as ISheet;
-        if (sheet == null) throw new DrawingToolException("模板没有可用的图页。");
+        if(breakNotice!=null) omissions.Add(breakNotice);
+        if(arrayNotice!=null) omissions.Add(arrayNotice);
+        if(assemblyPlan!=null) omissions.AddRange(assemblyPlan.Reviews);
+        if (options.TemplateNotice is string notice) omissions.Add(notice);
+        // Q11 新建临时工程图的窗口必须就绪。只允许激活本次跟踪的空白稿，不切换源零件。
+        PluginDiagnosticLog.Record("出图上下文","宿主可见 "+app.Visible+" · 工程图可见 "+document.Visible+" · 图形上下文 "+(document.ActiveView!=null));
+        if(options.AnnotationsEnabled && !document.Visible && ReferenceEquals(app.IActiveDoc2,document))
+        {
+            document.Visible=true;
+            if(!ReferenceEquals(app.IActiveDoc2,document)) throw new DrawingToolException("新建工程图未能保持活动状态，已保留原图。");
+        }
+        ProtectDraft(document);
+        var displayedAt=elapsed.ElapsedMilliseconds;
+        // SW29 旧方案可能携带另一套制图标准，禁止在新建后覆盖模板。
+        if(!DrawingAnnotationRules.InheritDraftStyle(options.DraftingStandard))
+            omissions.Add("SW29 已沿用工程图模板，未另行套用方案中的制图标准，请核对。");
+        // PG01～03 模板已有的续页保留。只在本次新建的文档中切回首页，不追加图页。
+        var templateSheets=OrderedSheets(drawing);
+        if(templateSheets.Length==0) throw new DrawingToolException("模板没有可用的图页。");
+        var sheet=drawing.GetCurrentSheet() as ISheet;
+        if(sheet?.GetName()!=templateSheets[0])
+        {
+            if(!drawing.ActivateSheet(templateSheets[0]) ||
+                (sheet=drawing.GetCurrentSheet() as ISheet)?.GetName()!=templateSheets[0])
+                throw new DrawingToolException("PG04 无法确认模板首页，已停止生成本张图纸。");
+        }
+        void RequireTemplatePages(TitleProof proof)
+        {
+            if(!templateSheets.SequenceEqual(proof.Names))
+                throw new DrawingToolException("PG03 图页数量、名称或顺序偏离模板，未提交本张图纸，请检查模板和图页引用。");
+        }
+        using var ownBatch=FormatBatch==null ? new DrawingSheetFormats.Batch() : null;
+        var formats=(FormatBatch??ownBatch).ForDraft(drawing,sheet,options.Template);
+        var templateFiles=TemplateFiles(options.Template,sheet,omissions);
+        var templateStyle=DraftStyle(document);
+        PluginDiagnosticLog.Record("工程图模板样式",templateStyle??"未能读取");
         var templateReady = elapsed.ElapsedMilliseconds;
+        PluginDiagnosticLog.Record("首图准备","新建 "+(createdAt-modelReady)+" 毫秒 · 显示 "+(displayedAt-createdAt)+
+            " 毫秒 · 模板图框和样式 "+(templateReady-displayedAt)+" 毫秒");
+        ProtectDraft(document);
+        AuxiliaryDisplay(document,true,omissions);
+        ReportStage?.Invoke("正在生成视图");
         var properties = sheet.GetProperties2() as double[];
         var templateFirstAngle = properties == null || properties.Length <= 4 || properties[4] != 0;
-        var firstAngle = options.Projection != "第三角" && (options.Projection == "第一角" || templateFirstAngle);
+        var firstAngle = options.ExplicitProjection ?? templateFirstAngle;
         var differentProjection = options.Projection != "模板" && firstAngle != templateFirstAngle;
-        var freshProjection=options.AutoLayout && !Views(drawing).Any();
-        if (!freshProjection || differentProjection ||
-            !TryPlateProjection(drawing,model,source,config,firstAngle))
-            CreateModelViews(drawing, source, firstAngle, differentProjection,model,config);
+        var originalViews=Views(drawing).ToArray();
+        var blankTemplate=originalViews.Length==0;
+        if (differentProjection && !blankTemplate)
+            throw new DrawingToolException("指定投影法与预定义视图冲突，请选用投影方向匹配的模板。");
+        if (options.ExplicitProjection.HasValue)
+        {
+            ApplySheetProjection(drawing,firstAngle);
+            properties = sheet.GetProperties2() as double[];
+        }
+        var freshProjection = options.AutoLayout && blankTemplate;
         double width = 0, height = 0;
         sheet.GetSize(ref width, ref height);
+        var parameterProperties=new DrawingParameterProperties();
+        var spring=!assembly && (options.AnnotationsEnabled || freshProjection || options.Isometric)?
+            DrawingSpring.Read(model,config,stop,omissions,parameterProperties):null;
+        var drive=!assembly && spring?.Certain!=true && options.AutoDimension?DrawingTransmission.Read(model,config,stop,omissions,parameterProperties):null;
+        var stock=options.AutoDimension?DrawingStructuralMembers.Read(model,config,omissions):null;
+        var orientation=freshProjection ?
+            (assembly?assemblyPlan.Orientation(width,height):PlanOrientation(model,config,width,height,stock,drive,spring,parameterProperties)) : null;
+        if (orientation==null || (orientation.Face==3 && orientation.Turns==0 && firstAngle &&
+            orientation.SideFace==-orientation.Right && orientation.VerticalFace==orientation.Up) ||
+            !TryPlateProjection(drawing,model,source,firstAngle,orientation))
+            CreateModelViews(drawing, source, firstAngle, differentProjection,model);
+        ProtectDraft(document);
         var newIso=options.Isometric && !CurrentViews(drawing).Any(DrawingSheetLayout.Isometric);
-        if (newIso)
-        {
-            var nativeNames = model.GetModelViewNames() as string[] ?? Array.Empty<string>();
-            var names = IsometricNames.OrderByDescending(name => nativeNames.Contains(name, StringComparer.OrdinalIgnoreCase));
-            if (!names.Any(name => drawing.CreateDrawViewFromModelView3(source, name, width * 0.77, height * 0.66, 0) != null))
-                omissions.Add("未生成轴测图，请在工程图中核对模型视图。");
-        }
 
         foreach (var view in Views(drawing))
+        {
             if (SamePath(Reference(view), source) && !string.Equals(view.ReferencedConfiguration, config, StringComparison.OrdinalIgnoreCase))
                 view.ReferencedConfiguration = config;
+            ShowTangentEdges(view);
+        }
         var projectionsReady = elapsed.ElapsedMilliseconds;
+        stop.ThrowIfCancellationRequested();
         var fitScale = DrawingAnnotationRules.IsAutomaticScale(options.Scale);
-        DrawingSheetLayout.SetExplicitScale(sheet, options.Scale);
+        DrawingSheetLayout.SetExplicitScale(sheet, options.Scale,properties);
         foreach (var view in CurrentViews(drawing).Where(DrawingSheetLayout.RequiresScale)) DrawingSheetLayout.LinkScale(view);
         document.ForceRebuild3(false);
 
+        ProtectDraft(document);
         var viewsReady = elapsed.ElapsedMilliseconds;
         var stageTime = Stopwatch.StartNew();
         var pageViews = CurrentViews(drawing).ToArray();
         var isometric = pageViews.FirstOrDefault(DrawingSheetLayout.Isometric);
         var orthographic = DrawingOrthographicViews.Identify(pageViews.Where(view => !DrawingSheetLayout.Isometric(view) && !DrawingDimensioner.Auxiliary(view)).ToArray());
-        var title = options.AutoLayout || options.AutoDimension
-            ? DrawingSheetLayout.ReadTitleBlock(sheet, Notes(drawing.GetFirstView() as IView), width, height)
-            : default;
-        if (options.AutoLayout)
+        if(orientation!=null && orthographic!=null) orientation.ViewName=orthographic.Front.GetName2();
+        var formatView=options.AutoLayout || options.AutoDimension || newIso ? drawing.GetFirstView() as IView : null;
+        var formatNotes=formatView!=null ? Notes(formatView) : Array.Empty<INote>();
+        var title=DrawingSheetLayout.ReadTitleBlock(sheet,formatNotes,width,height);
+        var reserved=Array.Empty<DrawingBounds>();
+        var frame=options.AutoLayout || newIso ?
+            DrawingSheetLayout.Frame(sheet,formatNotes,width,height,formatView,out reserved,omissions) : default;
+        if (blankTemplate)
+        {
+            if (orthographic == null || !ValidProjection(orthographic, source, width, height))
+                throw new DrawingToolException("三视图的实际位置、投影关系或引用不完整，未提交本件。请检查模板和投影方向。");
+            PluginDiagnosticLog.Record("C38 三视图",orthographic.Front.GetName2() + " · 已核实位置、轴向及模型引用");
+        }
+        var primaryView=orthographic?.Front ?? pageViews.FirstOrDefault(v=>v!=isometric &&
+            !DrawingDimensioner.Auxiliary(v) && v.GetBaseView()==null);
+        void ReferenceView(IView[] current,IReadOnlyList<DrawingDimensionLabel> labels)
+        {
+            if(!newIso || primaryView==null) return;
+            stop.ThrowIfCancellationRequested();
+            AddReferenceView(document,drawing,source,config,primaryView,current,labels,orientation,width,height,title,frame,reserved,omissions,spring?.Certain==true);
+        }
+        void PlaceViews()
         {
             var area = DrawingSheetLayout.WorkingArea(width, height, title);
-            DrawingSheetLayout.Apply(document, sheet, orthographic, ref isometric, newIso, area, title, width, height, firstAngle, fitScale, omissions);
+            DrawingSheetLayout.Apply(document, sheet, orthographic, isometric, area, title, width, height, firstAngle, fitScale, omissions,orientation,frame);
         }
+        // 新图只导入一次。先获得原生标注数量，再确定纸面比例，避免为试比例多次插入尺寸。
+        bool layoutAfterImport=!assembly && freshProjection && options.AutoDimension && fitScale;
+        if(options.AutoLayout && !layoutAfterImport) PlaceViews();
 
         var layoutMilliseconds = stageTime.ElapsedMilliseconds;
+        long importedLayoutMilliseconds = 0;
+        stop.ThrowIfCancellationRequested();
         stageTime.Restart();
         long arrangeMilliseconds = 0;
+        bool sameSheetReady=true;
         DrawingDimensioner dimensioner = null;
+        DrawingDimensioner toleranceOwner = null;
+        DrawingGeometricControls geometric = null;
         var canvas = options.AnnotationsEnabled ? document.ActiveView as IModelView : null;
         var redraw = DrawingAnnotationRules.DeferAnnotationDisplay(options.AnnotationsEnabled,canvas?.EnableGraphicsUpdate == true);
         var tree=options.AutoDimension ? document.FeatureManager : null;
@@ -277,42 +497,226 @@ internal sealed partial class DrawingEngine
             if (redraw) canvas.EnableGraphicsUpdate = false;
             if (interactive) tree.EnableFeatureTreeWindow=false;
             if (updating) tree.EnableFeatureTree=false;
-            if (options.AnnotationsEnabled)
+            if(assembly && options.AnnotationsEnabled)
             {
-                drawing.InsertModelAnnotations3(0, DrawingAnnotationRules.ModelDimensionMask(
-                    (int)swInsertAnnotation_e.swInsertDimensionsMarkedForDrawing,
-                    (int)swInsertAnnotation_e.swInsertTolerancedDims, options.AutoDimension),
-                    true, true, false, !options.AutoDimension);
-                dimensioner = new DrawingDimensioner(document, app.GetMathUtility() as IMathUtility, width, height, title);
+                ReportStage?.Invoke("正在核对装配关系、外形和材料明细表");
+                ProtectDraft(document);
+                if(options.AutoDimension) ReferenceView(CurrentViews(drawing).ToArray(),null);
+                geometric=DrawingGeometricControls.FromModel(model,config);
+                GenerateAssembly(document,drawing,model,assemblyPlan,primaryView,options,frame,title,reserved,width,height,omissions,geometric,freshProjection);
             }
-            if (options.AutoDimension)
+            if (!assembly && options.AnnotationsEnabled)
             {
-                if(allowTable) dimensioner.PrepareHoleTemplate(app);
+                ReportStage?.Invoke("正在导入模型尺寸");
+                var mask=DrawingAnnotationRules.ModelDimensionMask((int)swInsertAnnotation_e.swInsertDimensionsMarkedForDrawing,
+                    (int)swInsertAnnotation_e.swInsertTolerancedDims,options.AutoDimension);
+                int host=app.GetProcessID();
+                bool Current() => app.GetProcessID()==host && ReferenceEquals(app.IActiveDoc2,document);
+                var targets=pageViews.Where(v=>!DrawingSheetLayout.Isometric(v)).ToArray();
+                bool Linked() => targets.Length>0 && targets.All(v=>v.ReferencedDocument is IModelDoc2 sourceDoc &&
+                    string.Equals(sourceDoc.GetPathName(),source,StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(v.ReferencedConfiguration,config,StringComparison.OrdinalIgnoreCase));
+                if(!Current() || !Linked()) throw new DrawingToolException("当前工程图、模型或配置已变化，已保留原图，请重新核对后出图。");
+                var importing=Stopwatch.StartNew();
+                geometric=DrawingGeometricControls.FromModel(model,config);
+                var controls=geometric.Mask;
+                var importedFinishes=new HashSet<IAnnotation>();
+                // D249、D253、PT15 按实体可见性选图，同一目标只选择和导入一次。
+                var processTarget=geometric.ProcessTarget(model,targets,primaryView);
+                var plans=new[]{controls&~DrawingGeometricControls.FinishMask,controls&DrawingGeometricControls.FinishMask}
+                    .Where(bits=>bits!=0).Select(bits=>(Bits:bits,View:geometric.PreferredView(model,targets,primaryView,bits)))
+                    .Concat(new[]{(Bits:(int)swInsertAnnotation_e.swInsertNotes,View:processTarget)})
+                    .Where(p=>p.View!=null).GroupBy(p=>p.View);
+                foreach(var plan in plans)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    var requested=plan.Aggregate(0,(bits,p)=>bits|p.Bits);
+                    try
+                    {
+                        document.ClearSelection2(true);
+                        if(Current() && Linked() && document.Extension.SelectByID2(plan.Key.GetName2(),
+                            "DRAWINGVIEW",0,0,0,false,0,null,0))
+                        {
+                            var directed=drawing.InsertModelAnnotations3(0,requested,false,true,false,false) as Array;
+                            DrawingGeometricControls.TrackFinishes(requested,directed,importedFinishes);
+                            if((requested&(int)swInsertAnnotation_e.swInsertNotes)!=0 && Current() && Linked())
+                                geometric.GroupProcessNotes(model,plan.Key,directed,omissions);
+                            controls&=~(requested&~geometric.MissingKinds(plan.Key));
+                        }
+                    }
+                    finally { document.ClearSelection2(true); }
+                }
+                if((geometric.Mask!=0 || processTarget!=null) && (!Current() || !Linked()))
+                    throw new DrawingToolException("导入模型标注时图档或配置已变化，本件未提交。");
+                int weldMask=stock?.Weldment==true && (stock.HasWelds || stock.NeedsTable)?
+                    (int)swInsertAnnotation_e.swInsertWelds:0;
+                var inserted=drawing.InsertModelAnnotations3(0,mask|controls|weldMask,true,true,false,!options.AutoDimension) as Array;
+                DrawingGeometricControls.TrackFinishes(controls,inserted,importedFinishes);
+                if(importedFinishes.Count>1 && Current() && Linked())
+                    geometric.ReduceFinishCopies(model,targets,primaryView,importedFinishes,omissions);
+                PluginDiagnosticLog.Record("模型导入","宿主 "+host+" · 首次 "+importing.ElapsedMilliseconds+" 毫秒 · 返回 "+(inserted?.Length??0));
+                if(inserted!=null) foreach(var item in inserted)
+                    DrawingDimensioner.LogNativeHoleStyle(item);
+                // 仅在全部投影视图均无模型尺寸时重试，避免重复插入已有标注。
+                if(pageViews.Length>0 && pageViews.All(v=>v.GetDisplayDimensionCount()==0))
+                {
+                    stop.ThrowIfCancellationRequested();
+                    document.ClearSelection2(true);
+                    var retry=importing.ElapsedMilliseconds;
+                    var evidence=ImportEvidence(model,config,options.AutoDimension);
+                    var rebuilt=evidence!=false && document.ForceRebuild3(false);
+                    try
+                    {
+                        // 恢复原生选择上下文，整组核实后只重试一次。
+                        if(updating) tree.EnableFeatureTree=true;
+                        if(redraw)
+                        {
+                            canvas.EnableGraphicsUpdate=true;
+                            document.GraphicsRedraw2();
+                        }
+                        if(DrawingAnnotationRules.RetryEmptyImport(Current(),Linked(),rebuilt,targets.Length,
+                            pageViews.Sum(v=>v.GetDisplayDimensionCount())))
+                        {
+                            // 一次重建后只请求当前页已核实的投影，合并选择避免每个视图重复扫描模型。
+                            document.ClearSelection2(true);
+                            bool selected=true;
+                            for(int i=0;i<targets.Length;i++)
+                            {
+                                stop.ThrowIfCancellationRequested();
+                                if(!document.Extension.SelectByID2(targets[i].GetName2(),"DRAWINGVIEW",0,0,0,i!=0,0,null,0))
+                                { selected=false; break; }
+                            }
+                            if(selected && Current())
+                                drawing.InsertModelAnnotations3(0,mask,false,true,false,!options.AutoDimension);
+                        }
+                    }
+                    finally
+                    {
+                        document.ClearSelection2(true);
+                        if(redraw) canvas.EnableGraphicsUpdate=false;
+                        if(updating) tree.EnableFeatureTree=false;
+                    }
+                    var restored=pageViews.Sum(v=>v.GetDisplayDimensionCount());
+                    PluginDiagnosticLog.Record("模型标注复核","导入证据 "+evidence+" · 重查 "+(importing.ElapsedMilliseconds-retry)+" 毫秒 · 读到 "+restored+" 项");
+                    if(restored==0 && evidence!=false)
+                        omissions.Add(evidence==true?"Q12 模型有标记尺寸或公差，工程图导入为空，已保留草稿，请复核。":
+                            "Q12 未能确认模型可导入项，已保留草稿，请复核配置与公差。");
+                }
+                stop.ThrowIfCancellationRequested();
+                dimensioner = new DrawingDimensioner(document, app.GetMathUtility() as IMathUtility, width, height, title, stop: stop);
+                if(DraftSession!=null && ReferenceEquals(DraftSession.Application,app) && !documents.WasOpen(document))
+                    dimensioner.ChamferSession=DraftSession;
+                dimensioner.IndividualStations=arrayNotice!=null;
+                dimensioner.ReportPitch(omissions);
+                toleranceOwner=dimensioner;
+                geometric.PrepareInspections(drawing,model,config,omissions,stop);
+                dimensioner.FilterImportedSketches(pageViews,omissions);
+                if(layoutAfterImport)
+                {
+                    var start=stageTime.ElapsedMilliseconds;
+                    PlaceViews();
+                    importedLayoutMilliseconds = stageTime.ElapsedMilliseconds - start;
+                    layoutMilliseconds += importedLayoutMilliseconds;
+                }
+            }
+            if (!assembly && options.AutoDimension)
+            {
+                if(allowTable) dimensioner.PrepareHoleTemplate(()=>FormalTableTemplate(options.Template,holes:true));
                 else omissions.Add(DrawingAnnotationRules.TableFallback);
                 using var wizardReads=new DrawingDimensioner.HoleDefinitions();
-                dimensioner.Supplement(orthographic, omissions, fitScale,
-                    options.AutoLayout && newIso ? isometric : null);
+                if(templateFiles!=null)
+                    dimensioner.TapFormats=new Lazy<string[]>(()=>ReadTapFormats(omissions));
+                dimensioner.ReportStage=ReportStage;
+                dimensioner.PinPlan=orientation;
+                dimensioner.Stock=stock;
+                dimensioner.Transmission=drive;
+                dimensioner.Spring=spring;
+                dimensioner.AllowSectionSubstitution=freshProjection;
+                ReportStage?.Invoke("正在按加工特征补标");
+                ProtectDraft(document);
+                dimensioner.Supplement(orthographic, omissions,null);
+                stop.ThrowIfCancellationRequested();
                 var arrangeStart = stageTime.ElapsedMilliseconds;
-                if(freshProjection) dimensioner.CheckRepeatedProjection(orthographic,CurrentViews(drawing).ToArray(),omissions,true);
+                if(freshProjection && !dimensioner.FinalizeSectionSlots(CurrentViews(drawing).ToArray(),omissions))
+                    dimensioner.CheckRepeatedProjection(orthographic,CurrentViews(drawing).ToArray(),omissions,true);
                 var visibleViews = CurrentViews(drawing).ToArray();
-                if(DrawingAnnotationRules.UseDefaultGb(options.DraftingStandard))
-                    dimensioner.PreferOutsideLetters(visibleViews,omissions);
-                dimensioner.ApplyDimensionPresentation(visibleViews);
+                dimensioner.PreferOutsideLetters(visibleViews,omissions);
+                dimensioner.ApplyDimensionPresentation(visibleViews,omissions);
                 DrawingSheetLayout.RefreshPlacement(document);
                 if(freshProjection)
                     DrawingSheetLayout.SeparateProjections(document,orthographic,visibleViews,title,width,height,firstAngle);
+                ReportStage?.Invoke("正在排布文字、尺寸和引线");
+                ProtectDraft(document);
                 var layoutLabels=dimensioner.Arrange(visibleViews);
+                var beforeFit=layoutLabels;
+                if(freshProjection)
+                {
+                    var border=DrawingSheetLayout.ViewBorder(width,height);
+                    layoutLabels=DrawingSheetLayout.ClearProjectionLabels(document,orthographic,visibleViews,
+                        layoutLabels,border,frame,title,reserved);
+                    stop.ThrowIfCancellationRequested();
+                    layoutLabels=DrawingSheetLayout.FitNewProjections(document,orthographic,visibleViews,
+                        layoutLabels,border,frame,title,reserved);
+                    // BL46 参考轴测在必要投影定排之后才占用剩余空间。
+                    layoutLabels=DrawingSheetLayout.ReviewScale(document,sheet,orthographic,visibleViews,
+                        layoutLabels,border,frame,title,orientation,dimensioner,reserved,fitScale,omissions);
+                }
+                stop.ThrowIfCancellationRequested();
+                if(freshProjection)
+                    DrawingDimensionLabel.CheckDeferredCenters(layoutLabels,beforeFit,visibleViews,
+                        DrawingSheetLayout.ViewBorder(width,height),frame,title,dimensioner.LayoutPitch);
+                var finalLabels=layoutLabels.ToList();
+                dimensioner.AlignLeaders(visibleViews,finalLabels,frame,omissions,freshProjection && options.AutoLayout ? orthographic?.Front : null);
+                layoutLabels=finalLabels;
                 dimensioner.ReportHiddenSketchDimensions(omissions);
                 dimensioner.ArrangeSectionLabels(visibleViews,layoutLabels,omissions);
-                dimensioner.CreateHoleTablePage(source,config,omissions);
+                if(breakNotice==null && options.AutoLayout && !assembly &&
+                    dimensioner.TryLongBreak(drawing,primaryView,visibleViews,layoutLabels,frame,reserved,
+                        ()=>DrawingAnnotationRules.BreakStyle(document,originalViews),omissions))
+                {
+                    try
+                    {
+                        DrawingSheetLayout.RefreshPlacement(document);
+                        layoutLabels=dimensioner.Arrange(visibleViews);
+                        var afterBreak=layoutLabels.ToList();
+                        dimensioner.AlignLeaders(visibleViews,afterBreak,frame,omissions,primaryView);
+                        layoutLabels=afterBreak;
+                        dimensioner.CheckBreakLayout(visibleViews,layoutLabels,frame,reserved);
+                    }
+                    catch(COMException ex) when(!DrawingAnnotationRules.IsDraftDisconnect(ex.ErrorCode))
+                    {
+                        PluginDiagnosticLog.Record("断裂排版",ex.ToString());
+                        throw new DrawingBreakFallback("断裂后排版未能核实");
+                    }
+                }
+                ReferenceView(visibleViews,layoutLabels);
+                dimensioner.MarkAmbiguousHoles(visibleViews,layoutLabels,omissions);
+                AddWeldmentList(stock,document,drawing,primaryView,visibleViews,layoutLabels,options.Template,frame,title,reserved,omissions);
+                AddParameterTable(spring?.Certain==true?(DrawingParameterPlan)spring:drive,document,drawing,layoutLabels,options.Template,frame,title,reserved,omissions);
+                sameSheetReady=dimensioner.CreateSameSheetTable(layoutLabels,frame,reserved,omissions);
                 arrangeMilliseconds = stageTime.ElapsedMilliseconds-arrangeStart;
             }
-            else if (options.AnnotationsEnabled)
+            else if (!assembly && options.AnnotationsEnabled)
             {
-                dimensioner.ApplyDimensionPresentation(CurrentViews(drawing), importedOnly: true);
+                dimensioner.ApplyDimensionPresentation(CurrentViews(drawing),omissions);
                 dimensioner = null;
             }
+            if(newIso && !options.AutoDimension) ReferenceView(CurrentViews(drawing).ToArray(),null);
+            // 包括后补的剖视、局部视图和同页孔表，复用最终重建。
+            var printLayers=new DrawingPrintLayers(document);
+            foreach(var v in Views(drawing))
+            {
+                ShowTangentEdges(v);
+                if(!options.AnnotationsEnabled) continue;
+                foreach(var dim in DrawingDimensioner.Dimensions(v))
+                {
+                    stop.ThrowIfCancellationRequested();
+                    if(dim.GetAnnotation() is IAnnotation note && note.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden)
+                        printLayers.Assign(v,dim,note,dim.IsHoleCallout(),omissions);
+                }
+            }
             document.ForceRebuild3(false);
+            dimensioner?.FinishChamferTips(drawing,omissions);
         }
         finally
         {
@@ -323,23 +727,78 @@ internal sealed partial class DrawingEngine
                 finally { if(redraw) canvas.EnableGraphicsUpdate=true; }
             }
         }
+        stop.ThrowIfCancellationRequested();
+        if(!sameSheetReady)
+        {
+            documents.Restore();
+            return null;
+        }
         if (redraw) document.GraphicsRedraw2();
-        RequireSource(drawing, source, config);
-        var dimensionMilliseconds = stageTime.ElapsedMilliseconds;
+        ReportStage?.Invoke("正在核对保存前的尺寸和引用");
+        ProtectDraft(document);
+        var verifiedPage=formats.VerifyDraft(drawing,options.ExplicitProjection);
+        ProtectOriginal();
+        RequireSource(drawing, source, config,verifiedPage);
+        var titleProof=AuditTitles(drawing,verifiedPage,options,omissions);
+        RequireTemplatePages(titleProof);
+        if(dimensioner!=null && !dimensioner.VerifySavedTable(verifiedPage,omissions))
+        {
+            documents.Restore();
+            return null;
+        }
+        DrawingDerivedViews.Review(verifiedPage,omissions,true);
+        CheckTangentEdges(verifiedPage,omissions);
+        dimensioner?.VerifyOrdinateAxes(verifiedPage,"保存前",omissions);
+        toleranceOwner?.VerifyReferenceMarks(verifiedPage,omissions);
+        toleranceOwner?.VerifyToleranceControls(verifiedPage,"保存前",omissions);
+        dimensioner?.VerifyMergedProfiles(verifiedPage);
+        var requireCoverage=DrawingAnnotationRules.RequireCoverage(options.AnnotationsEnabled,options.CheckAfter);
+        var textProof = requireCoverage ? verifiedPage.DisplayProof(omissions,true) : null;
+        ReviewOutput(verifiedPage,omissions);
+        geometric?.Review(verifiedPage,verifiedPage.Views,"保存前",omissions);
+        ReviewDocumentRequirements(geometric,drawing,verifiedPage,options,verifiedPage.Views,omissions);
+        ReviewDeliveryReadiness(drawing,verifiedPage,omissions);
+        geometric?.ReviewInspections(verifiedPage,verifiedPage.Views,omissions,stop);
+        dimensioner?.VerifyLongBreak(verifiedPage);
+        dimensioner?.VerifyLinearArrays(verifiedPage);
+        var printProof=verifiedPage.OutputProof();
+        string[] missingBeforeSave=Array.Empty<string>();
+        if(requireCoverage)
+        {
+            var snapshot=new DrawingDimensioner(document,app.GetMathUtility() as IMathUtility,width,height,title,verifiedPage,stop) {PinPlan=orientation};
+            snapshot.CheckMandatory(orthographic?.Front,omissions);
+            verifiedPage.RequireConsistentParameters();
+            missingBeforeSave=verifiedPage.Coverage.Missing;
+            if(dimensioner?.HasLongBreak==true && missingBeforeSave.Length>0)
+                throw new DrawingBreakFallback("断裂后必标清单仍有缺项");
+            PluginDiagnosticLog.Record("保存前必标清单",Path.GetFileName(source)+" · "+string.Join("；",verifiedPage.Coverage.Details()));
+        }
+        var savedValues=verifiedPage.CaptureSavedValues(stop);
+        var chamferFeatureValues=verifiedPage.ChamferFeatureValues;
+        var chamferDimensions=verifiedPage.CaptureSavedChamferValues(stop);
+        var modelParameterIdentity=verifiedPage.CaptureSavedModelParameters(stop);
+        verifiedPage=null;
+        stop.ThrowIfCancellationRequested();
+        var dimensionMilliseconds = stageTime.ElapsedMilliseconds - importedLayoutMilliseconds;
 
-        var stage = Path.Combine(outputDirectory, ".UPLM-" + Guid.NewGuid().ToString("N") + ".SLDDRW");
+        var stage = Path.Combine(Path.GetDirectoryName(preferred), ".UPLM-" + Guid.NewGuid().ToString("N") + ".SLDDRW");
         try
         {
             int errors = 0, warnings = 0;
+            ReportStage?.Invoke("正在保存工程图草稿");
+            document.SetPickMode();
+            document.ClearSelection2(true);
+            ProtectDraft(document);
             var saveStart = elapsed.ElapsedMilliseconds;
             if (!document.Extension.SaveAs(stage, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
                     (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, ref errors, ref warnings) || errors != 0 ||
                 !File.Exists(stage) || new FileInfo(stage).Length == 0)
                 throw new DrawingToolException("工程图保存失败，请检查输出目录写入权限。");
             var fileSaved = elapsed.ElapsedMilliseconds;
-            documents.Close(document);
+            stop.ThrowIfCancellationRequested();
             var draftClosed = elapsed.ElapsedMilliseconds;
-            var savedDocument = documents.Open(stage, swDocumentTypes_e.swDocDRAWING, string.Empty);
+            ReportStage?.Invoke("正在复开草稿并核对引用");
+            var savedDocument = documents.ReopenSavedDraft(document,stage);
             var saved = savedDocument as IDrawingDoc;
             if (saved == null) throw new DrawingToolException("已生成文件无法作为工程图重新打开。");
             var fileReopened = elapsed.ElapsedMilliseconds;
@@ -348,44 +807,171 @@ internal sealed partial class DrawingEngine
             long auditMilliseconds = 0, verificationMilliseconds = 0;
             // 视图、标注和尺寸 COM 子对象不得跨越显示/隐藏或激活原总装的边界。
             var tableValid=true;
+            DrawingCoverage finalCoverage=null;
+            DrawingChangeHistory.Snapshot revision=null;
+            var openingMilliseconds = dimensioner?.OpeningMilliseconds ?? 0;
             void VerifySaved()
             {
+                stop.ThrowIfCancellationRequested();
+                var phase=stageTime.ElapsedMilliseconds;
+                void Mark(string name)
+                {
+                    var now=stageTime.ElapsedMilliseconds;
+                    PluginDiagnosticLog.Record("复开细分",name+" "+(now-phase)+" 毫秒");
+                    phase=now;
+                }
+                PluginDiagnosticLog.Record("复开细分","显示 "+(phase-verifyStart)+" 毫秒");
                 var readback = new DrawingReadback(saved);
+                readback.RestoreSavedValues(savedValues,chamferFeatureValues,modelParameterIdentity,chamferDimensions);
+                Mark("枚举视图");
                 RequireSource(saved,source,config,readback);
+                Mark("模型引用");
+                formats.VerifySaved(saved,readback,options.ExplicitProjection);
+                RequireTemplatePages(AuditTitles(saved,readback,options,findings,titleProof));
+                DrawingDerivedViews.Review(readback,findings,true);
+                Mark("图框");
+                if(orientation!=null)
+                {
+                    var main=readback.Views.FirstOrDefault(v=>v.GetName2()==orientation.ViewName);
+                    MirrorBatch.Review(orientation.PairPart,readback,main,findings);
+                    if(main==null) findings.Add(DrawingAnnotationRules.MainProjectionRule);
+                    else if(orientation.Difference(main.ModelToViewTransform?.ArrayData as double[]) is string reason)
+                        findings.Add(orientation.ViewName+" · "+reason);
+                }
+                dimensioner?.VerifyOverallPairs(readback,findings);
+                dimensioner?.VerifyMergedProfiles(readback);
+                dimensioner?.VerifySlotVariables(readback,findings);
+                toleranceOwner?.VerifyReferenceMarks(readback,findings);
+                toleranceOwner?.VerifyToleranceControls(readback,"复开后",findings);
                 tableValid=dimensioner?.VerifySavedTable(readback,findings) ?? true;
                 if(!tableValid) return;
-                // 复用关联核对时已打开的草稿，核对保存后的总体标准。可选的标注与排版自检仍由方案控制。
-                CheckDraftingStandard(savedDocument, options.DraftingStandard, findings);
-                HashSet<IView> openingViews = null;
-                if (options.CheckAfter && dimensioner != null)
+                CheckTangentEdges(readback,findings);
+                dimensioner?.VerifyOrdinateAxes(readback,"复开后",findings);
+                if (textProof != null)
                 {
+                    var reopened = readback.DisplayProof(findings,true);
+                    if (!textProof.SequenceEqual(reopened,StringComparer.Ordinal))
+                    {
+                        PluginDiagnosticLog.Record("D217 复开文字变化", "保存前 " + string.Join("、",textProof.Except(reopened).Take(6)) +
+                            " · 复开后 " + string.Join("、",reopened.Except(textProof).Take(6)));
+                        throw new DrawingToolException("复开后尺寸、孔注或公差文字发生变化，本件未提交，请核对原生标注。");
+                    }
+                }
+                if(templateFiles!=TemplateFiles(options.Template,saved.GetCurrentSheet() as ISheet,findings))
+                    findings.Add("SW29 标注期间模板、图纸格式或孔标注文件发生变化，请重新核对。");
+                var reopenedStyle=DraftStyle(savedDocument);
+                if(templateStyle==null || reopenedStyle!=templateStyle)
+                {
+                    findings.Add("NU22 图纸复开后未能核实制图标准、单位、精度、零值样式、字体或引线与新建时一致，请检查文档属性。");
+                    PluginDiagnosticLog.Record("工程图复开样式",reopenedStyle??"未能读取");
+                }
+
+                HashSet<IView> openingViews = null;
+                if (dimensioner != null)
+                {
+                    // Q17/Q25 本次改动的原生引用必须核实，完整自检开关只控制附加检查。
+                    Mark("视图与样式");
                     dimensioner.VerifyCylinderAxes(readback,omissions);
+                    dimensioner.VerifyLinearTransfers(readback,omissions);
+                    Mark("轴线");
+                    stop.ThrowIfCancellationRequested();
                     dimensioner.VerifyLinkedChamfers(readback,omissions);
                     dimensioner.VerifyHoleNotes(readback,omissions);
+                    Mark("孔与倒角");
                     dimensioner.VerifyDetails(readback,omissions);
                     dimensioner.VerifyPartialSections(readback,omissions);
                     dimensioner.VerifySectionSizes(readback,omissions);
-                    dimensioner.VerifyOrdinateAxes(readback,omissions);
+                    stop.ThrowIfCancellationRequested();
+                    Mark("局部与剖视");
                     openingViews = dimensioner.VerifyOpeningViews(readback,omissions);
+                    Mark("孔口");
                 }
+                ReviewOutput(readback,findings);
+                geometric?.Review(readback,readback.Views,"复开后",findings);
+                ReviewDocumentRequirements(geometric,saved,readback,options,readback.Views,findings);
+                ReviewDeliveryReadiness(saved,readback,findings);
+                geometric?.ReviewInspections(readback,readback.Views,findings,stop);
+                dimensioner?.VerifyLongBreak(readback);
+                dimensioner?.VerifyLinearArrays(readback);
+                if(!printProof.SequenceEqual(readback.OutputProof(),StringComparer.Ordinal))
+                    findings.Add("LY22 复开后标注图层、可见性或打印状态有变化，请核对输出，完整性以复开后的有效标注为准。");
                 verificationMilliseconds = stageTime.ElapsedMilliseconds-verifyStart;
+                if(!options.CheckAfter && options.AnnotationsEnabled)
+                    new DrawingDimensioner(savedDocument,app.GetMathUtility() as IMathUtility,width,height,title,readback,stop)
+                        .CheckTemplateOnly(readback,findings);
                 if (options.CheckAfter)
                 {
+                    ReportStage?.Invoke("正在自检工程图");
                     stageTime.Restart();
-                    findings.AddRange(ReadFindings(saved, Path.GetDirectoryName(stage),openingViews: openingViews, readback: readback));
+                    findings.AddRange(ReadFindings(saved, Path.GetDirectoryName(stage),openingViews: openingViews, readback: readback, verifiedPlan:orientation, pending:dimensioner, automaticScale:fitScale));
                     auditMilliseconds = stageTime.ElapsedMilliseconds;
                 }
+                if(requireCoverage)
+                {
+                    if(!options.CheckAfter)
+                    {
+                        var started=stageTime.ElapsedMilliseconds;
+                        var reference=readback.Views.FirstOrDefault(v=>orientation?.ViewName==readback.ViewName(v));
+                        new DrawingDimensioner(savedDocument,app.GetMathUtility() as IMathUtility,width,height,title,readback,stop) {PinPlan=orientation}
+                            .CheckMandatory(reference,findings);
+                        readback.RenderedText.Review(app,saved,readback,findings,stop,true);
+                        readback.ReportUnresolved(findings);
+                        auditMilliseconds=stageTime.ElapsedMilliseconds-started;
+                    }
+                    readback.RequireConsistentParameters();
+                    finalCoverage=readback.Coverage;
+                    finalCoverage.Reconcile(missingBeforeSave);
+                    if(dimensioner?.HasLongBreak==true && finalCoverage.Missing.Length>0)
+                        throw new DrawingBreakFallback("断裂后必标清单仍有缺项");
+                    finalCoverage.Finish(findings);
+                    if(History!=null)
+                        revision=DrawingDimensioner.CaptureChanges(readback,findings,stop);
+                }
+                if (dimensioner != null) findings.AddRange(dimensioner.PendingRings.Select(p=>p.Message));
+                // 展开尺寸与公差核对可共享同一标注器，关闭前同时解除两个引用。
+                dimensioner=null;
+                toleranceOwner=null;
+                geometric=null;
             }
-            if (options.CheckAfter) documents.ReadGraphics(saved,VerifySaved);
+            if (options.CheckAfter || options.AnnotationsEnabled || dimensioner?.HasOrdinateRows == true) documents.ReadGraphics(saved,VerifySaved);
             else VerifySaved();
             if(!tableValid) return null;
             if (warnings != 0) findings.Add("SOLIDWORKS 保存返回提醒（" + warnings + "），请打开草稿核对。");
             var checksFinished = elapsed.ElapsedMilliseconds;
+            ReportStage?.Invoke("正在释放临时稿并恢复原窗口");
             documents.Close(savedDocument);
+            // 提交阶段仅使用已读回的数据。释放工程图对象后，恢复原活动窗口。
+            savedDocument=null;
+            saved=null;
+            document=null;
+            drawing=null;
+            sheet=null;
+            pageViews=null;
+            originalViews=null;
+            orthographic=null;
+            primaryView=null;
+            isometric=null;
+            canvas=null;
+            tree=null;
             documents.Restore();
             var inputsReleased = elapsed.ElapsedMilliseconds;
-            var output = DrawingToolProtocol.CommitDrawing(stage, preferred, options.SkipSameName);
-            if (output == null) return Skipped();
+            // A cancellation before this point discards the staged file. After commit, report the saved drawing.
+            stop.ThrowIfCancellationRequested();
+            RequireHost?.Invoke(null);
+            // DC12 质量状态只影响结果展示与统计，不参与图号、路径或同名策略。
+            ReportStage?.Invoke("正在核对源文件并提交图纸");
+            // RequireSource 已逐视图查过路径与配置。对通过核对的草稿留存内容依据，
+            // 在同卷提交前读取，避免把后来替换的同名文件记为本次结果。
+            var sourceVersion=DrawingBatchJournal.Version(source,stop);
+            var outputVersion=DrawingBatchJournal.Version(stage,stop);
+            inputFile.Refresh();
+            if(!inputFile.Exists || version!=(inputFile.Length,inputFile.LastWriteTimeUtc))
+                throw new DrawingToolException("出图期间源文件已变化，本件未提交，请重新核对模型。");
+            ProtectOriginal();
+            assemblyPlan?.VerifySource(stop);
+            stop.ThrowIfCancellationRequested();
+            var output = DrawingToolProtocol.CommitDrawing(stage, preferred, options.SkipSameName,documents.DrawingNameInUse);
+            if (output == null) return Skipped(source,preferred);
             var published = new FileInfo(output);
             if (!published.Exists || published.Length == 0)
                 throw new DrawingToolException("无法确认草稿文件已写入输出目录，请检查目录后重试。");
@@ -396,14 +982,28 @@ internal sealed partial class DrawingEngine
                 + " 毫秒 · 打开临时稿 " + (fileReopened-draftClosed) + " 毫秒 · 打开后处理 " + (checksFinished-fileReopened)
                 + " 毫秒 · 恢复原窗口 " + (inputsReleased-checksFinished) + " 毫秒 · 提交文件 " + (elapsed.ElapsedMilliseconds-inputsReleased) + " 毫秒");
             PluginDiagnosticLog.Record("工程图分项耗时",Path.GetFileName(output)
-                + " · 补视图 "+(dimensioner?.OpeningMilliseconds ?? 0)+" 毫秒 · 标注整理 "+arrangeMilliseconds
+                + " · 补视图 "+openingMilliseconds+" 毫秒 · 标注整理 "+arrangeMilliseconds
                 +" 毫秒 · 复开关联核对 "+verificationMilliseconds+" 毫秒");
             PluginDiagnosticLog.Record("工程图质量耗时", Path.GetFileName(output)
                 + " · 排版 " + layoutMilliseconds + " 毫秒 · 标注 " + dimensionMilliseconds + " 毫秒 · 自检 " + auditMilliseconds + " 毫秒");
+            History?.Record(revision,output,preferred,findings,HistoryScope?.Invoke());
+            if(!requireCoverage) findings.Add("未启用标注和生成后自检，本次未执行尺寸完整性检查，请人工复核。");
+            var incomplete=finalCoverage?.Missing.Length>0;
+            if(!incomplete) MirrorBatch.Remember(orientation?.PairPart);
+            var reviewItems=findings.Distinct().ToArray();
+            var coverage=finalCoverage?.Details() ?? Array.Empty<string>();
+            if(coverage.Length>0) PluginDiagnosticLog.Record("复开必标清单",Path.GetFileName(output)+" · "+string.Join("；",coverage));
+            PluginDiagnosticLog.Record("工程图逐件复核",Path.GetFileName(output)+" · 待复核 "+reviewItems.Length+
+                " · "+string.Join("；",reviewItems));
             return new DrawingToolEvent
             {
-                Kind = "item", Status = findings.Count == 0 ? "success" : "warning", Output = output, Findings = findings.Distinct().ToArray(),
-                Message = string.Equals(output, preferred, StringComparison.OrdinalIgnoreCase) ? "工程图草稿已生成。" : "保留同名原图，已另存新文件。"
+                SourceVersion=sourceVersion,OutputVersion=outputVersion,VerifiedSource=source,VerifiedConfiguration=config,
+                Components=assemblyPlan?.Inputs.ToDictionary(p=>p.Key,p=>DrawingBatchJournal.Stamp(p.Value.Length,p.Value.Stamp),
+                    StringComparer.OrdinalIgnoreCase),
+                Kind = "item", Status = incomplete ? "incomplete" : findings.Count == 0 ? "success" : "warning", Output = output, Findings = reviewItems, Coverage=coverage,
+                Message = (string.Equals(output, preferred, StringComparison.OrdinalIgnoreCase) ? "图纸已生成。" : "保留同名原图，已另存新文件。") +
+                    (incomplete ? "尺寸不完整，未计入成功，请查看缺失项。" :
+                        findings.Count == 0 ? "请按流程人工复核。" : $"有 {reviewItems.Length} 项待复核，请核对后再使用。")
             };
         }
         finally
@@ -421,24 +1021,155 @@ internal sealed partial class DrawingEngine
         }
     }
 
-    internal DrawingToolEvent Check(string path)
+    private IModelDoc2 NewTemplateDocument(DrawingToolOptions options)
     {
+        if (string.IsNullOrWhiteSpace(options.Template)) return null;
+        // 仅在 SW 明确未创建文档时换模板。宿主忙、断开或出现未跟踪窗口时禁止再次新建。
+        var canRetry=!options.UsingBackup && !string.IsNullOrWhiteSpace(options.BackupTemplate);
+        var before=canRetry ? app.GetDocumentCount() : 0;
+        var document=app.NewDocument(options.Template,0,0,0) as IModelDoc2;
+        if (document==null && canRetry && !stop.IsCancellationRequested && before==app.GetDocumentCount() &&
+            options.TryBackup(detail=>PluginDiagnosticLog.Record("工程图模板",detail)))
+        {
+            stop.ThrowIfCancellationRequested();
+            document=app.NewDocument(options.Template,0,0,0) as IModelDoc2;
+        }
+        documents.TrackCreated(document);
+        return document;
+    }
+
+    internal DrawingSheetFormats ReadFormats(DrawingToolOptions options)
+    {
+        if (documents.HasProtectedHiddenDocuments) return null;
+        var sample=NewTemplateDocument(options);
+        if (sample==null)
+        {
+            // 同一批只读核对不为每一张重复打开已失败的模板。
+            options.Template=null;
+            return null;
+        }
+        try { return DrawingSheetFormats.Reference((IDrawingDoc)sample); }
+        finally { documents.Close(sample); }
+    }
+
+    internal DrawingToolEvent Check(string path,DrawingSheetFormats referenceFormats,DrawingToolOptions options)
+    {
+        stop.ThrowIfCancellationRequested();
         if (!DrawingToolProtocol.IsDrawing(path)) throw new DrawingToolException("请选择原生 .SLDDRW 工程图。");
         var source = Path.GetFullPath(path);
         var timer = Stopwatch.StartNew();
+        ReportStage?.Invoke("正在只读打开工程图");
         var drawing = documents.Open(source, swDocumentTypes_e.swDocDRAWING, string.Empty) as IDrawingDoc;
         if (drawing == null) throw new DrawingToolException("未能以工程图方式打开文件。");
         var opened = timer.ElapsedMilliseconds;
-        List<string> findings = null;
-        documents.ReadGraphics(drawing,()=>findings=ReadFindings(drawing, Path.GetDirectoryName(source),checkExisting:true));
+        ReportStage?.Invoke("正在只读核对模型、标注和图面");
+        var findings = new List<string>();
+        string[] coverage=Array.Empty<string>();
+        DrawingMirrorBatch.Part inspectedPair=null;
+        DrawingChangeHistory.Snapshot revision=null;
+        documents.ReadGraphics(drawing,()=>
+        {
+            var readback=new DrawingReadback(drawing) { Historical=true };
+            if (referenceFormats == null) findings.Add("未能读取参考模板，图框待核实。请在「更多设置」中核对模板后重试。");
+            else referenceFormats.Audit(drawing, readback, findings,options.ExplicitProjection);
+            if (options.TemplateNotice is string notice) findings.Add(notice);
+            AuditTitles(drawing,readback,options,findings);
+            DrawingDerivedViews.Review(readback,findings,false);
+            CheckTangentEdges(readback,findings);
+            readback.DisplayProof(findings);
+            ReviewOutput(readback,findings);
+            ReviewDeliveryReadiness(drawing,readback,findings);
+            ReviewDeliveryCompanions(source,drawing,readback,findings);
+            findings.AddRange(ReadFindings(drawing, Path.GetDirectoryName(source), checkExisting:true, readback:readback,
+                inspected:part=>inspectedPair??=part,existingOptions:options));
+            readback.Coverage.Finish(findings);
+            if(History!=null) revision=DrawingDimensioner.CaptureChanges(readback,findings,stop);
+            if(readback.Coverage.Missing.Length>0) inspectedPair=null;
+            coverage=readback.Coverage.Details();
+        });
+        stop.ThrowIfCancellationRequested();
+        History?.Record(revision,source,null,findings,HistoryScope?.Invoke());
+        MirrorBatch.Remember(inspectedPair);
         PluginDiagnosticLog.Record("工程图只读耗时",Path.GetFileName(source)+" · 打开 "+opened+
             " 毫秒 · 规则核对 "+(timer.ElapsedMilliseconds-opened)+" 毫秒");
-        return new DrawingToolEvent { Kind = "item", Status = findings.Count == 0 ? "success" : "warning",
-            Output = source, Message = "图纸自检已完成。", Findings = findings.ToArray() };
+        var result = DrawingToolEvent.CheckedDrawing(source, findings.Distinct().ToArray());
+        result.Coverage=coverage;
+        PluginDiagnosticLog.Record("工程图只读检查", source + " · " + result.Message + " " + findings.FirstOrDefault());
+        return result;
     }
 
-    private static DrawingToolEvent Skipped() => new DrawingToolEvent
-        { Kind = "item", Status = "skipped", Message = "同名工程图已存在，按本次设置跳过。" };
+    private DrawingToolEvent Skipped(string source,string preferred)
+    {
+        DrawingToolEvent Result(string reason,string message)=>new DrawingToolEvent
+        {
+            Kind="item",Status="skipped",SkipReason=reason,Message=message+"，按本次设置保留原图并跳过。",
+            Findings=new[]{message+"。"}
+        };
+        if(documents.DrawingNameInUse(preferred) || !File.Exists(preferred))
+            return Result("occupied","同名工程图已打开或被占用，无法确认当前引用");
+        try
+        {
+            // 只读已保存的直接依赖，不打开同名图、不搜索替代引用、不改变当前文档。
+            if(app.GetDocumentDependencies2(preferred,false,false,false) is Array refs && refs.Length>0 && refs.Length%2==0)
+            {
+                var paths=Enumerable.Range(0,refs.Length/2)
+                    .SelectMany(i=>(Convert.ToString(refs.GetValue(i*2+1))??"").Split('|'))
+                    .Where(DrawingToolProtocol.IsSource).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if(paths.Length>0 && paths.All(Path.IsPathRooted))
+                {
+                    if(!paths.Any(p=>SamePath(p,source))) return Result("different","同名工程图引用的是其他源文件");
+                    if(paths.Length==1) return Result("sameName","同名工程图引用路径相同，配置与版本尚未核实");
+                }
+            }
+        }
+        catch(Exception ex) when(ex is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException ||
+            ex is COMException com && !DrawingAnnotationRules.IsDraftDisconnect(com.ErrorCode))
+        {
+            PluginDiagnosticLog.Record("同名工程图引用核对",ex.ToString());
+        }
+        return Result("unverified","同名工程图的来源未能唯一确认");
+    }
+
+    private const int VisibleTangentEdges = (int)swDisplayTangentEdges_e.swTangentEdgesVisible;
+
+    internal static void ShowTangentEdges(IView view)
+    {
+        try
+        {
+            // LY08～LY11 采用隐藏线消除，保留局部指定的隐藏边及原生剖面。
+            if(view.GetDisplayMode2()!=(int)swDisplayMode_e.swHIDDEN)
+                view.SetDisplayMode4(false,(int)swDisplayMode_e.swHIDDEN,false,false,true);
+        }
+        catch(COMException e) when(!DrawingAnnotationRules.IsDraftDisconnect(e.HResult))
+        {
+            PluginDiagnosticLog.Record("LY08 视图隐藏线",e.ToString());
+        }
+        try
+        {
+            if (view.GetDisplayTangentEdges2()!=VisibleTangentEdges)
+                view.SetDisplayTangentEdges2(VisibleTangentEdges);
+        }
+        catch (COMException e) when (!DrawingAnnotationRules.IsDraftDisconnect(e.HResult))
+        {
+            PluginDiagnosticLog.Record("F31 设置切边可见",e.ToString());
+        }
+    }
+
+    private static void CheckTangentEdges(DrawingReadback page,List<string> findings)
+    {
+        foreach (var v in page.Views)
+        {
+            try
+            {
+                if (v.GetDisplayTangentEdges2()==VisibleTangentEdges) continue;
+            }
+            catch (COMException e) when (!DrawingAnnotationRules.IsDraftDisconnect(e.HResult))
+            {
+                PluginDiagnosticLog.Record("F32 读取切边显示",e.ToString());
+            }
+            findings.Add(v.GetName2()+" · F32 未核实切边显示，请在视图中选择「切边可见」。");
+        }
+    }
 
     private static IEnumerable<IView> CurrentViews(IDrawingDoc drawing)
     {
@@ -462,7 +1193,22 @@ internal sealed partial class DrawingEngine
         return string.IsNullOrWhiteSpace(loadedPath) ? view.GetReferencedModelName() : loadedPath;
     }
 
-    private static void CreateModelViews(IDrawingDoc drawing, string source, bool firstAngle, bool differentProjection,IModelDoc2 model,string config)
+    private static bool ValidProjection(DrawingOrthographicViews group,string source,double w,double h)
+    {
+        if (group.Front.Position is not double[] {Length:>=2} p || !(p[0]>0 && p[0]<w && p[1]>0 && p[1]<h)) return false;
+        bool Child(IView v, bool side)
+        {
+            if (v.Position is not double[] {Length:>=2} q || !(q[0]>0 && q[0]<w && q[1]>0 && q[1]<h) ||
+                !SamePath(Reference(v),source)) return false;
+            if (v.GetBaseView() is IView parent && !ReferenceEquals(parent,group.Front)) return false;
+            var along = side ? 0 : 1;
+            return Math.Abs(q[along]-p[along])>SheetTolerance &&
+                Math.Abs(q[1-along]-p[1-along])<=SheetTolerance;
+        }
+        return SamePath(Reference(group.Front),source) && Child(group.Top,false) && Child(group.Side,true);
+    }
+
+    private static void CreateModelViews(IDrawingDoc drawing, string source, bool firstAngle, bool differentProjection,IModelDoc2 model)
     {
         var templateViews = Views(drawing).ToArray();
         if (templateViews.Length > 0)
@@ -485,34 +1231,72 @@ internal sealed partial class DrawingEngine
         var remaining=Views(drawing).Count();
         PluginDiagnosticLog.Record("工程图投影","标准投影失败，预定义 "+templateViews.Length+"，现有视图 "+remaining);
         if (!DrawingAnnotationRules.RetryProjection(templateViews.Length==0,!differentProjection,remaining==0) ||
-            !TryPlateProjection(drawing,model,source,config,firstAngle,standardFront:true))
+            !TryPlateProjection(drawing,model,source,firstAngle,null))
             throw new DrawingToolException("模板未生成模型视图，SOLIDWORKS 补建三视图失败，请核对模板和模型。");
+    }
+
+    // CF05 新图以任务为准。旧图只比较引用一致性，不把首个视图当作已验证的设计意图。
+    private static string ReferenceIssue(IView view,string actual,string current,string path,string config)
+    {
+        if(string.IsNullOrWhiteSpace(actual) || !Path.IsPathRooted(actual))
+            return "模型引用路径无法确认。";
+        if(!SamePath(actual,path)) return "模型引用与预期图档不一致，实际为「"+actual+"」，预期为「"+path+"」。";
+        if(string.IsNullOrWhiteSpace(current)) return "未读取到引用配置。";
+        if(string.Equals(current,config,StringComparison.OrdinalIgnoreCase)) return null;
+        // SM23 展开图须追溯至同一零件的成型配置。
+        if(view.IsFlatPatternView() && view.ReferencedDocument is IModelDoc2 doc &&
+            doc.GetConfigurationByName(current) is IConfiguration flat &&
+            flat.Type==(int)swConfigurationType_e.swConfiguration_SheetMetal &&
+            string.Equals(flat.GetParent()?.Name,config,StringComparison.OrdinalIgnoreCase)) return null;
+        return "引用配置为「"+current+"」，预期为「"+config+"」。";
     }
 
     private static void RequireSource(IDrawingDoc drawing, string path, string configuration, DrawingReadback readback = null)
     {
-        var references = (readback?.Views ?? Views(drawing)).Select(view => (View: view, Path: Reference(view)))
-            .Where(item => !string.IsNullOrWhiteSpace(item.Path)).ToArray();
-        if (references.Length == 0)
-            throw new DrawingToolException("工程图未包含模型视图，无法输出草稿。");
-        foreach (var item in references)
-        {
-            if (!SamePath(item.Path, path))
-                throw new DrawingToolException("工程图视图「" + item.View.GetName2() + "」的模型路径与所选零件不一致。");
-            var actualConfiguration = item.View.ReferencedConfiguration;
-            if (!string.Equals(actualConfiguration, configuration, StringComparison.OrdinalIgnoreCase))
-                throw new DrawingToolException("工程图视图「" + item.View.GetName2() + "」的配置为「" + actualConfiguration
-                    + "」，预期为「" + configuration + "」。");
-        }
+        var views=readback?.Views ?? Views(drawing).ToArray();
+        if(views.Length==0) throw new DrawingToolException("工程图未包含模型视图，无法输出草稿。");
+        foreach(var view in views)
+            if(ReferenceIssue(view,Reference(view),view.ReferencedConfiguration,path,configuration) is string issue)
+                throw new DrawingToolException("CF05 工程图视图「"+view.GetName2()+"」"+issue);
     }
 
     private List<string> ReadFindings(IDrawingDoc drawing, string directory, bool checkExisting = false,
-        HashSet<IView> openingViews = null, DrawingReadback readback = null)
+        HashSet<IView> openingViews = null, DrawingReadback readback = null, DrawingAnnotationRules.MainOrientation verifiedPlan = null, DrawingDimensioner pending=null, bool automaticScale=false,
+        Action<DrawingMirrorBatch.Part> inspected=null,DrawingToolOptions existingOptions=null)
     {
+        stop.ThrowIfCancellationRequested();
         var findings = new List<string>();
         if (checkExisting) CheckDraftingStandard((IModelDoc2)drawing, null, findings);
         readback ??= new DrawingReadback(drawing);
+        if(checkExisting)
+            foreach(var scope in readback.Views.Where(v=>v.ReferencedDocument is IModelDoc2)
+                .GroupBy(v=>(Model:(IModelDoc2)v.ReferencedDocument,Config:v.ReferencedConfiguration)))
+            {
+                var controls=DrawingGeometricControls.FromModel(scope.Key.Model,scope.Key.Config);
+                var views=scope.ToArray();
+                controls.Review(readback,views,scope.Key.Model.GetTitle()+" ["+scope.Key.Config+"]",findings,true);
+                ReviewDocumentRequirements(controls,drawing,readback,existingOptions,views,findings);
+                controls.ReviewInspections(readback,views,findings,stop);
+            }
         var pages = readback.Pages;
+        DrawingDimensioner primaryRules=null;
+        IView firstMain=null;
+        string referencePath=null,referenceConfig=null;
+        if(checkExisting)
+        {
+            foreach(var view in readback.Views)
+            {
+                if(view.IsFlatPatternView()) continue;
+                var path=Reference(view);
+                if(string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)) continue;
+                if(!DrawingToolProtocol.IsPart(path)) break; // 装配图另按 AS 规则检查
+                var config=view.ReferencedConfiguration;
+                if(string.IsNullOrWhiteSpace(config)) continue;
+                referencePath=path;
+                referenceConfig=config;
+                break;
+            }
+        }
         var timer = Stopwatch.StartNew();
         long annotationMs=0,graphicsMs=0;
         var math = app.GetMathUtility() as IMathUtility;
@@ -520,6 +1304,7 @@ internal sealed partial class DrawingEngine
         if (pages.Length == 0) findings.Add("未读取到图页，请打开原生图纸核对。");
         foreach (var entries in pages)
         {
+            stop.ThrowIfCancellationRequested();
             using var wizardReads=new DrawingDimensioner.HoleDefinitions();
             if (!(entries.FirstOrDefault() is IView sheetView))
             {
@@ -541,26 +1326,37 @@ internal sealed partial class DrawingEngine
             var labels = new List<DrawingDimensionLabel>();
             long labelMilliseconds=0;
             var dimensionCount = 0;
-            var rules = new DrawingDimensioner((IModelDoc2)drawing, math, width, height, title, readback);
+            var rules = new DrawingDimensioner((IModelDoc2)drawing, math, width, height, title, readback,stop);
+            rules.ReportPitch(findings);
+            if(pending!=null) rules.PendingRings=pending.PendingRings;
             rules.RegisterOpeningViews(openingViews);
-            var hasOpening=modelViews.Any(DrawingDimensioner.Auxiliary);
             foreach (var current in modelViews)
             {
+                stop.ThrowIfCancellationRequested();
                 var viewLabel = page + " · " + current.GetName2();
-                if(hasOpening && DrawingDimensioner.Auxiliary(current) &&
-                    current.ScaleDecimal<sheetRatio*DrawingAnnotationRules.MinimumOpeningRatio-1e-9)
-                    findings.Add(viewLabel+" · "+DrawingAnnotationRules.TinyOpening);
                 if (sheetRatio > 0 && DrawingSheetLayout.RequiresScale(current) &&
-                    !DrawingAnnotationRules.ReducedIsometric(DrawingSheetLayout.Isometric(current),current.ScaleDecimal,sheetRatio) &&
                     !DrawingAnnotationRules.ScaleLinked(DrawingSheetLayout.HasLinkedScale(current),current.ScaleDecimal,sheetRatio))
-                    findings.Add(viewLabel + " · " + DrawingAnnotationRules.ScaleLinkFinding);
+                    findings.Add(viewLabel+" · "+(DrawingDimensioner.Auxiliary(current) ?
+                        DrawingAnnotationRules.OpeningScaleFinding:DrawingAnnotationRules.ScaleLinkFinding));
                 var reference = Reference(current);
                 if (string.IsNullOrWhiteSpace(reference) ||
                     !File.Exists(Path.IsPathRooted(reference) ? reference : Path.Combine(directory, reference)))
                     findings.Add(viewLabel + " · 模型引用缺失。");
-                else if (current.ReferencedDocument is IModelDoc2 model &&
-                    !string.IsNullOrWhiteSpace(current.ReferencedConfiguration) && model.GetConfigurationByName(current.ReferencedConfiguration) == null)
-                    findings.Add(viewLabel + " · 引用配置不存在。");
+                else
+                {
+                    var currentConfig=current.ReferencedConfiguration;
+                    if(checkExisting && referencePath!=null &&
+                        ReferenceIssue(current,reference,currentConfig,referencePath,referenceConfig) is string issue)
+                        findings.Add(viewLabel+" · CF05 "+issue+"请核对各视图引用。");
+                    else if(string.IsNullOrWhiteSpace(currentConfig))
+                        findings.Add(viewLabel+" · CF05 未读取到引用配置，请核对视图。");
+                    else if(current.ReferencedDocument is IModelDoc2 model)
+                    {
+                        if(model.GetConfigurationByName(currentConfig)==null)
+                            findings.Add(viewLabel+" · 引用配置不存在。");
+                    }
+                    else findings.Add(viewLabel+" · CF05 模型未加载，无法核实引用配置。");
+                }
                 var bounds = DrawingBounds.Projection(current,DrawingSheetLayout.ViewBorder(width,height));
                 if (bounds.Valid)
                 {
@@ -569,11 +1365,12 @@ internal sealed partial class DrawingEngine
                     if (title.Valid && bounds.Intersects(title, SheetTolerance))
                         findings.Add(viewLabel + " · 视图或其标注进入标题栏区域。");
                     foreach (var other in outlines)
-                        if (bounds.Intersects(other.Bounds, DrawingAnnotationRules.ViewOverlapTolerance))
+                        if (bounds.Intersects(other.Bounds, DrawingAnnotationRules.ViewOverlapTolerance) &&
+                            VisibleOverlap(current,bounds,other,DrawingSheetLayout.ViewBorder(width,height)))
                             findings.Add(viewLabel + " · 与「" + other.View.GetName2() + "」的视图范围或标注重叠。");
                     outlines.Add((current, bounds));
                 }
-                if(page==DrawingAnnotationRules.HoleSheetName && modelViews.Length==1 && current.GetDatumOriginCount()>0)
+                if(readback.LegacyCoordinatePage(current) && current.GetDatumOriginCount()>0)
                 {
                     if(!ReferenceEquals(current,readback.VerifiedCoordinates) && !rules.CheckTable(current,findings))
                         findings.Add("孔位坐标 · 孔号或坐标与附页孔口不符，请重新核对孔表。");
@@ -583,6 +1380,7 @@ internal sealed partial class DrawingEngine
                 var visibleDimensions = new List<(IDisplayDimension Dimension, IAnnotation Annotation)>();
                 foreach (var dimension in readback.Dimensions(current))
                 {
+                    stop.ThrowIfCancellationRequested();
                     var annotation = readback.Annotation(dimension);
                     if (annotation == null || annotation.Visible == (int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
                     if (readback.Dangling(annotation))
@@ -597,32 +1395,114 @@ internal sealed partial class DrawingEngine
                     if (label!=null) labels.Add(label);
                     labelMilliseconds+=timer.ElapsedMilliseconds-startLabel;
                 }
+                labels.AddRange(readback.Controls(current).Labels);
                 rules.RegisterDimensions(current,visibleDimensions.Select(item => item.Dimension));
-                production.CollectPageEvidence(current,page,visibleDimensions,findings);
+                if (!readback.UnverifiedDerived.Contains(current)) production.CollectPageEvidence(current,page,visibleDimensions,findings);
                 production.CheckProductionView(current, readback.Notes(current), visibleDimensions, viewLabel, findings);
                 CheckAnnotations(current, viewLabel, findings, readback);
             }
-            if(modelViews.Length==1 && ReferenceEquals(modelViews[0],readback.VerifiedCoordinates)) continue;
-            if (checkExisting) DrawingAssemblyAudit.Check(entries.OfType<IView>().ToArray(), page, width, height, findings);
+            if(modelViews.Length==1 && ReferenceEquals(modelViews[0],readback.VerifiedCoordinates))
+            {
+                if(labels.Count>0)
+                    DrawingDimensionLabel.Check(labels,outlines,new DrawingBounds(0,0,width,height),title,
+                        DrawingSheetLayout.ViewBorder(width,height),page,findings,rules.LeaderStep,checkExisting);
+                continue;
+            }
+            if (checkExisting || modelViews.Any(v=>v.ReferencedDocument is IAssemblyDoc || v.ReferencedDocument is IPartDoc weldPart && weldPart.IsWeldment()))
+                DrawingAssemblyAudit.Check(entries.OfType<IView>().ToArray(), page, width, height, findings);
             var beginRules=timer.ElapsedMilliseconds;
             var orthographic = DrawingOrthographicViews.Identify(modelViews.Where(view => !DrawingSheetLayout.Isometric(view) && !DrawingDimensioner.Auxiliary(view) &&
                 view.Type!=(int)swDrawingViewTypes_e.swDrawingSectionView && view.Type!=(int)swDrawingViewTypes_e.swDrawingDetailView).ToArray());
-            rules.CheckAnnotationStandard(modelViews, page, findings, checkExisting,orthographic);
+            var mainView=orthographic?.Front ?? modelViews.FirstOrDefault(v=>!DrawingSheetLayout.Isometric(v) &&
+                !DrawingDimensioner.Auxiliary(v) && v.GetBaseView()==null);
+            var layoutPlan=verifiedPlan;
+            if(checkExisting && mainView?.ReferencedDocument is IModelDoc2 layoutModel &&
+                !mainView.IsFlatPatternView() && DrawingToolProtocol.IsPart(mainView.GetReferencedModelName()))
+            {
+                rules.Stock=DrawingStructuralMembers.Read(layoutModel,mainView.ReferencedConfiguration,findings);
+                rules.Spring=readback.Spring(layoutModel,mainView.ReferencedConfiguration,stop,findings);
+                if(rules.Spring?.Certain!=true) rules.Transmission=readback.Drive(layoutModel,mainView.ReferencedConfiguration,stop,findings);
+                layoutPlan=PlanOrientation(layoutModel,mainView.ReferencedConfiguration,width,height,rules.Stock,rules.Transmission,rules.Spring);
+                MirrorBatch.Review(layoutPlan?.PairPart,readback,mainView,findings);
+                inspected?.Invoke(layoutPlan?.PairPart);
+            }
+            if(layoutPlan==null && mainView?.ReferencedDocument is IModelDoc2 assemblyModel && assemblyModel is IAssemblyDoc)
+                layoutPlan=DrawingAssemblyPlan.Read(assemblyModel,mainView.ReferencedConfiguration,stop,false).Orientation(width,height);
+            rules.PinPlan=layoutPlan;
+            if(mainView!=null && layoutPlan?.PinReview(mainView.ModelToViewTransform?.ArrayData as double[]) is string pinReview)
+                findings.Add(page+" · "+mainView.GetName2()+" · "+pinReview);
+            DrawingSheetLayout.CheckFamily(modelViews,outlines,mainView,sheetProperties?.Length>4 && sheetProperties[4]!=0,
+                DrawingSheetLayout.ViewBorder(width,height),page,findings);
+            var partViews=modelViews.Where(v=>v.ReferencedDocument is not IAssemblyDoc).ToArray();
+            if(partViews.Length>0)
+                rules.CheckAnnotationStandard(partViews, page, findings, checkExisting,partViews.Length==modelViews.Length?orthographic:null);
+            if(checkExisting) rules.ReviewExistingSources(entries.OfType<IView>().ToArray(),page,findings);
+            if(primaryRules==null || page==readback.SheetOrder.FirstOrDefault())
+            {
+                primaryRules=rules;
+                firstMain=mainView;
+            }
             var beginGraphics=timer.ElapsedMilliseconds;
             annotationMs+=beginGraphics-beginRules;
             graphicsMs+=labelMilliseconds;
-            foreach (var current in modelViews.Where(view => !DrawingSheetLayout.Isometric(view)))
-                rules.CheckLinearPlacement(current,page,findings);
             foreach (var view in modelViews)
             foreach (var note in readback.Notes(view))
+            {
                 if (DrawingDimensionLabel.ReadHoleNote(view,note) is DrawingDimensionLabel hole) labels.Add(hole);
+                else if(DrawingAnnotationRules.LinkedChamferText(note.GetText()) &&
+                    DrawingDimensionLabel.ReadHoleNote(view,note,true) is DrawingDimensionLabel chamfer &&
+                    chamfer.Annotation.GetLeaderCount()>0)
+                {
+                    findings.Add(page+" · "+view.GetName2()+" · C11 请改用当前模板的原生倒角尺寸，核实引线、字形和设计公差。");
+                    if(labels.Any(o=>chamfer.ChamferContact(o,
+                        outlines.FirstOrDefault(t=>t.View==view).Bounds.Inset(DrawingSheetLayout.ViewBorder(width,height)))))
+                        findings.Add(page+" · "+view.GetName2()+" · C06 倒角注释与邻近尺寸或引线净空不足，请复核。");
+                    labels.Add(chamfer);
+                }
+                else if (DrawingDimensionLabel.ReadHoleNote(view,note,ordinary:true) is DrawingDimensionLabel ordinary)
+                    labels.Add(ordinary);
+            }
+            foreach(var outline in outlines)
+                if(readback.ViewOnPaper(outline.View) && !DrawingSheetLayout.Isometric(outline.View))
+                    DrawingDimensionLabel.ReviewHatchText(outline.View,outline.Bounds,labels,findings);
+            var railObstacles=outlines.Select(o=>o.Bounds.Inset(DrawingSheetLayout.ViewBorder(width,height))).ToArray();
+            foreach (var current in modelViews.Where(view => !DrawingSheetLayout.Isometric(view)))
+                rules.CheckLinearPlacement(current,page,findings,labels,railObstacles);
             rules.ArrangeSectionLabels(modelViews,labels,findings);
+            var frame=DrawingSheetLayout.Frame(sheet,sheetNotes,width,height,sheetView,out var reserved,findings);
+            foreach(var l in labels.Where(l=>frame.Valid && !frame.Contains(l.Envelope,DrawingAnnotationRules.ContactTolerance)))
+            {
+                var b=l.Envelope;
+                var edge=b.Left<frame.Left?"左":b.Right>frame.Right?"右":b.Bottom<frame.Bottom?"下":"上";
+                findings.Add(page+" · "+l.View.GetName2()+" · BL41 「"+l.Text+"」进入图框"+edge+"侧安全区，请复核文字、公差和引线。");
+            }
+            DrawingSheetLayout.AuditLayout(outlines,mainView,labels,DrawingSheetLayout.ViewBorder(width,height),
+                frame,title,layoutPlan,page,findings,rules,reserved,automaticScale);
+            CheckReferences(modelViews,mainView,outlines,labels,width,height,title,frame,reserved,layoutPlan,page,findings,(IModelDoc2)drawing);
             DrawingDimensionLabel.Check(labels, outlines, new DrawingBounds(0, 0, width, height), title,
-                DrawingSheetLayout.ViewBorder(width, height), page, findings);
+                DrawingSheetLayout.ViewBorder(width, height), page, findings,rules.LeaderStep,checkExisting);
             graphicsMs+=timer.ElapsedMilliseconds-beginGraphics;
             if (orthographic != null)
             {
+                var primary=orthographic.Front;
+                if(primary.ReferencedDocument is IModelDoc2 sourceModel && !primary.IsFlatPatternView() &&
+                    layoutPlan is { } choice)
+                {
+                    if(choice.Difference(primary.ModelToViewTransform?.ArrayData as double[]) is string difference)
+                        findings.Add(page+" · "+difference);
+                    foreach(var end in new[]{orthographic.Top,orthographic.Side})
+                    {
+                        int face=DrawingAnnotationRules.ViewAxis(end.ModelToViewTransform?.ArrayData as double[],2);
+                        if(choice.EndMismatch(face) && !modelViews.Any(v=>v!=end &&
+                            DrawingAnnotationRules.ViewAxis(v.ModelToViewTransform?.ArrayData as double[],2)==-face))
+                            findings.Add(page+" · K06 "+end.GetName2()+" 可从沉孔正面表达，请核对孔口关联、深度与反面标记。");
+                    }
+                }
+                if(!AlignedProjection(primary,orthographic.Top,false) || !AlignedProjection(primary,orthographic.Side,true))
+                    findings.Add(page+" · "+DrawingAnnotationRules.MainProjectionRule);
+                PluginDiagnosticLog.Record("工程图跨视图复核",page+" · 开始");
                 rules.CheckRepeatedProjection(orthographic,modelViews,findings,false);
+                PluginDiagnosticLog.Record("工程图跨视图复核",page+" · 完成");
                 var front = outlines.FirstOrDefault(item => ReferenceEquals(item.View, orthographic.Front)).Bounds;
                 var side = outlines.FirstOrDefault(item => ReferenceEquals(item.View, orthographic.Side)).Bounds;
                 var top = outlines.FirstOrDefault(item => ReferenceEquals(item.View, orthographic.Top)).Bounds;
@@ -631,40 +1511,33 @@ internal sealed partial class DrawingEngine
                     var actual=box.Inset(DrawingSheetLayout.ViewBorder(width,height));
                     return DrawingAnnotationRules.ProjectionArea(actual.Width,actual.Height,v.ScaleDecimal);
                 }
-                var margin=2*DrawingSheetLayout.ViewBorder(width,height);
-                if(front.Valid && outlines.Any(item=>item.Bounds.Valid && DrawingSheetLayout.Isometric(item.View) &&
-                    DrawingAnnotationRules.OversizedIsometric(Math.Max(front.Width,front.Height)-margin,
-                        Math.Max(item.Bounds.Width,item.Bounds.Height)-margin)))
-                    findings.Add(page+" · "+DrawingAnnotationRules.OversizedReference);
                 var primaryArea=Area(front,orthographic.Front);
-                if(primaryArea>0 && Math.Max(Area(side,orthographic.Side),Area(top,orthographic.Top))>
-                    primaryArea+DrawingAnnotationRules.StationTolerance*Math.Max(front.Width,front.Height)/orthographic.Front.ScaleDecimal)
+                // M01 已有模型选向时以真实包络与候选比较为准。图面范围只在模型证据缺失时辅助提示。
+                var maximum=Math.Max(Area(side,orthographic.Side),Area(top,orthographic.Top));
+                if(layoutPlan==null && primary.ReferencedDocument is IPartDoc && primaryArea>0 && maximum>0 &&
+                    !DrawingAnnotationRules.MainAreaEligible(primaryArea,maximum))
                     findings.Add(page+" · "+DrawingAnnotationRules.MainAreaFinding);
-                if (front.Valid && (side.Valid && front.HorizontalClearance(side) < DrawingSheetLayout.MinimumViewGap - SheetTolerance ||
-                    top.Valid && front.VerticalClearance(top) < DrawingSheetLayout.MinimumViewGap - SheetTolerance))
-                    findings.Add(page + " · 三视图之间的标注留白不足，请核对比例或图纸幅面。");
             }
             if (pages.Length == 1 && modelViews.Length > 0 && dimensionCount == 0)
                 findings.Add(page + " · 未检测到尺寸标注，请补充必要的加工尺寸。");
             CheckAnnotations(sheetView, page + " · 图页", findings, readback);
-            foreach (var note in sheetNotes)
-            {
-                var linked = note.PropertyLinkedText ?? "";
-                var matches = LinkedProperty.Matches(linked);
-                if (matches.Count == 0) continue;
-                var displayed = (note.GetText() ?? "").Trim();
-                if (displayed.Length == 0 || displayed == LinkedProperty.Replace(linked, "").Trim() ||
-                    displayed.IndexOf("ERROR!", StringComparison.OrdinalIgnoreCase) >= 0)
-                    findings.Add(page + " · 图页属性链接无值（" + matches[0].Groups[1].Value + "）。");
-            }
         }
         var beginArrows=timer.ElapsedMilliseconds;
+        // 先读完剖切和实际孔壁，再汇总必标项。剖视已表达的孔不能先按缺项记入清单。
         production.FinishPageEvidence(findings);
         production.CheckSectionArrows(findings);
-        production.FinishMachiningCheck("工程图", findings);
+        using(var wizardReads=new DrawingDimensioner.HoleDefinitions())
+        {
+            production.FinishMachiningCheck("工程图", findings);
+            primaryRules?.CheckDocumentCoverage(firstMain,findings);
+        }
         PluginDiagnosticLog.Record("工程图自检分段","视图和属性 "+(beginArrows-annotationMs-graphicsMs)+
             " 毫秒 · 标注及特征 "+annotationMs+" 毫秒 · 排版核对 "+graphicsMs+
             " 毫秒 · 剖切和汇总 "+(timer.ElapsedMilliseconds-beginArrows)+" 毫秒");
+        var rendering=timer.ElapsedMilliseconds;
+        readback.RenderedText.Review(app,drawing,readback,findings,stop,!checkExisting);
+        PluginDiagnosticLog.Record("工程图自检分段","图面字形 "+(timer.ElapsedMilliseconds-rendering)+" 毫秒，总计 "+timer.ElapsedMilliseconds+" 毫秒");
+        readback.ReportUnresolved(findings);
         return findings.Distinct().ToList();
     }
 

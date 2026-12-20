@@ -898,7 +898,7 @@ button.pdm-header-clock:hover { color: var(--pdm-text); }
 @keyframes pdm-truck-road { from { transform:translateX(0); } to { transform:translateX(-350px); } }
 @media (prefers-reduced-motion:reduce) { .pdm-overview-timeline__truck *,.pdm-overview-truck__road:before,.pdm-overview-truck__road:after { animation:none !important; } }
 
-@media (min-width:1001px) { .pdm-overview-layout { grid-template-rows:minmax(205px,auto) minmax(0,1fr); } }
+@media (min-width:1001px) { .pdm-overview-layout { grid-template-rows:max-content minmax(0,1fr); } }
 .pdm-overview-summary { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 .pdm-overview-summary>.pdm-overview-team .pdm-overview-team__table :is(th,td) { height:var(--pdm-detail-row-height); box-sizing:border-box; text-align:center; vertical-align:middle; }
 
@@ -1056,29 +1056,111 @@ button.pdm-header-clock:hover { color: var(--pdm-text); }
 }
 .pdm-titlebar__actions .pdm-message-button { gap: 3px; }
 .pdm-titlebar__actions .pdm-message-button em { padding-inline: 3px; }
-/* 发布抽屉按可用高度分配空间，只让历史和明细列表内部滚动。 */
-.pdm-bom-release-drawer .el-drawer__body { display: flex; overflow: hidden; }
-.pdm-bom-release-drawer .pdm-bom-release-workspace { width: 100%; height: 100%; min-height: 0; }
-.pdm-bom-release-drawer .pdm-bom-release-workspace .release-center { min-height: 0; height: 100%; padding: 12px; overflow: hidden; }
-.pdm-bom-release-drawer .release-center .pdm-release-create-form { display: flex; flex: 1 1 0; min-height: 0; flex-direction: column; align-items: stretch; gap: 8px; padding: 10px; overflow-x: hidden; overflow-y: auto; }
-.pdm-bom-release-drawer .release-center .pdm-release-create-form .pdm-release-create-header { flex: 0 0 auto; min-height: 0; grid-template-rows: auto auto; gap: 6px; padding: 8px; }
-.pdm-bom-release-drawer .release-center .pdm-release-type-row { gap: 6px; }
-.pdm-bom-release-drawer .release-center .pdm-release-parameter-slot { min-height: 0; }
-.pdm-bom-release-drawer .release-center .release-detail-picker { flex: 1 0 260px; min-height: 260px; padding: 8px; }
-.pdm-bom-release-drawer .release-center .release-detail-picker .pdm-table-scroll,
-.pdm-bom-release-drawer .release-center .pdm-release-frozen-snapshot .pdm-table-scroll { flex: 1 1 0; height: auto; min-height: 0; max-height: none; }
-.pdm-bom-release-drawer .release-center .release-detail-pagination,
-.pdm-bom-release-drawer .release-center .release-list-pagination { flex-shrink: 0; }
-.pdm-bom-release-drawer .release-center .pdm-release-top-workflow,
-.pdm-bom-release-drawer .release-center .pdm-release-summary,
-.pdm-bom-release-drawer .release-center > p { flex-shrink: 0; }
-.pdm-bom-release-drawer .release-center:has(> .pdm-release-frozen-snapshot) { overflow-y: auto; }
-.pdm-bom-release-drawer .release-center .pdm-release-frozen-snapshot { flex: 1 1 0; min-height: 220px; margin-block: 2px 6px; }
-.pdm-bom-release-drawer .release-center .pdm-release-frozen-snapshot > header,
-.pdm-bom-release-drawer .release-center .pdm-release-diff-summary { flex-shrink: 0; }@media (max-height: 740px) and (min-width: 1200px) {
-  .pdm-bom-release-drawer .release-center .pdm-release-create-form .pdm-release-create-header .pdm-release-type-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .pdm-bom-release-drawer .release-center .pdm-release-create-form .pdm-release-create-header .pdm-release-draft-actions { grid-column: auto; align-self: end; }
+/* BOM 发布抽屉内的记录和参数各占 250px，选择表使用剩余宽度。 */
+.pdm-bom-release-drawer .el-drawer__body {
+  display: flex;
+  overflow: hidden;
 }
+.pdm-bom-release-drawer .pdm-bom-release-workspace {
+  --pdm-release-sidebar-width: 250px;
+  --pdm-container-gap: var(--pdm-content-inset);
+  display: grid;
+  grid-template-columns: var(--pdm-release-sidebar-width) minmax(0, 1fr);
+  gap: var(--pdm-container-gap);
+  width: 100%;
+  min-height: 0;
+}
+.pdm-bom-release-drawer .pdm-bom-release-workspace > .release-center {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  margin: 0;
+}
+.pdm-bom-release-drawer .pdm-bom-release-workspace > .release-center.pdm-panel {
+  padding: 12px;
+}
+.pdm-bom-release-drawer .pdm-release-create-form {
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns: var(--pdm-release-sidebar-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+  gap: var(--pdm-container-gap);
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+}
+.pdm-bom-release-drawer .pdm-release-create-form > .pdm-release-create-header {
+  display: flex;
+  grid-column: auto;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+}
+.pdm-bom-release-drawer .pdm-release-create-form > .pdm-release-create-header .release-change-reason-groups {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pdm-bom-release-drawer .pdm-release-create-header > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.pdm-bom-release-drawer .pdm-release-create-header .pdm-release-parameter-slot {
+  min-height: 0;
+}
+.pdm-bom-release-drawer .pdm-release-create-form > .release-detail-picker {
+  grid-column: 2;
+  grid-row: 1;
+  margin: 0;
+}
+.pdm-bom-release-drawer .release-center :is(.release-detail-picker, .pdm-release-frozen-snapshot) .pdm-table-scroll {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+.pdm-bom-release-drawer .release-detail-picker > :not(.pdm-table-scroll),
+.pdm-bom-release-drawer .pdm-release-frozen-snapshot > :not(.pdm-table-scroll),
+.pdm-bom-release-drawer .release-center > p {
+  flex-shrink: 0;
+}
+.pdm-bom-release-drawer .release-center:has(> .pdm-release-frozen-snapshot) {
+  overflow-y: auto;
+}
+.pdm-bom-release-drawer .release-center .pdm-release-frozen-snapshot {
+  flex: 1 1 0;
+  min-height: 220px;
+  margin-block: 2px 6px;
+}
+
+@media (max-width: 1000px) {
+  .pdm-bom-release-drawer .el-drawer__body { overflow: auto; }
+  .pdm-bom-release-drawer .pdm-bom-release-workspace {
+    align-self: flex-start;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pdm-bom-release-drawer .pdm-bom-release-history { max-height: 180px; }
+  .pdm-bom-release-drawer .pdm-bom-release-workspace > .release-center {
+    height: auto;
+    overflow: visible;
+  }
+  .pdm-bom-release-drawer .pdm-release-create-form {
+    flex: 0 0 auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 400px;
+  }
+  .pdm-bom-release-drawer .pdm-release-create-form > .pdm-release-create-header {
+    overflow: visible;
+  }
+  .pdm-bom-release-drawer .pdm-release-create-form > .release-detail-picker {
+    grid-column: 1;
+    grid-row: 2;
+    height: 100%;
+  }
+}
+
 /* 项目列表和标准库共用容器布局，并统一分类导航的排版。 */
 .pdm-project-classification h2,
 .standard-library__tree .tree-actions { box-sizing: border-box; height: 26px; min-height: 26px; margin: 0 6px 10px; display: flex; align-items: center; font-size: var(--pdm-font-size-body); font-weight: 400; }

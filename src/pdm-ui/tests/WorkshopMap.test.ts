@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import { afterEach, expect, it, vi } from 'vitest'
 import WorkshopMap from '../src/workshop/WorkshopMap.vue'
 import { mapView } from '../src/workshop/mapGeometry'
@@ -33,6 +34,31 @@ function setup(mode: WorkshopMode) {
   return { at, pointer, stroke, plan }
 }
 afterEach(() => { wrapper?.unmount(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it('在设施上框选添加注释，修改和删除不改变格子或面积', async () => {
+  const { stroke, plan } = setup('facility')
+  const confirm = (value: string) => ({ action: 'confirm', value } as Awaited<ReturnType<typeof ElMessageBox.prompt>>)
+  const prompt = vi.spyOn(ElMessageBox, 'prompt').mockResolvedValueOnce(confirm(' 办公室 '))
+    .mockResolvedValueOnce(confirm('办公区'))
+    .mockRejectedValueOnce('cancel')
+  const original = { ...plan, facilities: { 'A.1.2': 'pass' } }
+  await wrapper.setProps({ plan: original })
+  await wrapper.findAll('button').find(b => b.text() === '文字注释')!.trigger('click')
+  await stroke(1.5, 2.5, 4.5, 4.5)
+  const latest = () => wrapper.emitted('update:plan')!.at(-1)![0] as WorkshopPlan
+  expect(latest()).toEqual({ ...original, annotations: [{ hallId: 'A', x: 3, y: 3.5, text: '办公室' }] })
+  await wrapper.setProps({ plan: latest() })
+  await wrapper.get('[title="编辑注释 办公室"]').trigger('click')
+  await nextTick()
+  expect(latest().annotations?.[0]?.text).toBe('办公区')
+  await wrapper.setProps({ plan: latest() })
+  await stroke(8, 9)
+  expect(prompt).toHaveBeenCalledTimes(3)
+  expect(wrapper.emitted('update:plan')).toHaveLength(2)
+  await wrapper.get('[aria-label="删除注释 办公区"]').trigger('click')
+  expect(latest()).toEqual({ ...original, annotations: [] })
+  expect(wrapper.emitted('pick')).toBeUndefined()
+})
 
 it('默认格间距为 2 px，切换页签保留手动设置', async () => {
   setup('view')

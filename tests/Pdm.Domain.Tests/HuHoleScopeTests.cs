@@ -35,8 +35,13 @@ public sealed class HuHoleScopeTests
         Assert.Equal(Rules.WallExtent.Single,Rules.WallTermination(0,.012,true));
         Assert.Equal(Rules.WallExtent.Through,Rules.WallTermination(0,0,false));
         Assert.Equal("",Rules.ScopedEndText(Rules.HoleEnd.Through,.01,Rules.WallExtent.Unverified));
-        Assert.Equal("单侧贯穿",Rules.ScopedEndText(Rules.HoleEnd.Through,.01,Rules.WallExtent.Single));
-        Assert.Equal("贯穿",Rules.ScopedEndText(Rules.HoleEnd.Through,.01,Rules.WallExtent.Through));
+        Assert.Equal("单侧通孔",Rules.ScopedEndText(Rules.HoleEnd.Through,.01,Rules.WallExtent.Single));
+        Assert.True(Rules.MatchesScopedEnd("2-⌀5.5 单侧通孔",Rules.HoleEnd.Through,.01,Rules.WallExtent.Single));
+        Assert.True(Rules.MatchesScopedEnd("2-⌀5.5 单侧贯穿",Rules.HoleEnd.Through,.01,Rules.WallExtent.Single));
+        Assert.False(Rules.MatchesEnd("2-⌀5.5 单侧通孔",Rules.HoleEnd.Through,.01));
+        Assert.True(Rules.InlineThrough(" 单侧通孔"));
+        Assert.True(Rules.SeparateThrough("单侧通孔"));
+        Assert.Equal("通孔",Rules.ScopedEndText(Rules.HoleEnd.Through,.01,Rules.WallExtent.Through));
         Assert.False(Rules.MatchesScopedEnd("⌀10 贯穿",Rules.HoleEnd.Through,.01,Rules.WallExtent.Single));
         Assert.False(Rules.MatchesScopedEnd("⌀10 单侧贯穿、两壁贯穿",Rules.HoleEnd.Through,.01,Rules.WallExtent.Single));
     }

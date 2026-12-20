@@ -3,7 +3,7 @@ import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, download: projectDownload, print: projectPrint } = useProjectCenterAccess()
 import { documentVersionSummary, documentDrawingVersion, documentPublishedVersion } from '../drawingRevision'
 import { findPreviewComponent } from '../previewComponent'
-import { Cloud, FileSearch, Maximize2, Minimize2, PencilLine, Rotate3D, RotateCcw, Square } from '@lucide/vue'
+import { FileSearch, Maximize2, Minimize2, Rotate3D } from '@lucide/vue'
 import { ElMessage } from '../statusMessage'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listDocumentVersions, postDesktopMessage, readDocumentPreviewFile } from '../api'

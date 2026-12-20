@@ -47,13 +47,13 @@ internal static partial class DrawingAnnotationRules
     internal static string ScopedEndText(HoleEnd end, double depth, WallExtent extent)
     {
         if (end != HoleEnd.Through || extent == WallExtent.Through) return EndText(end,depth);
-        return extent == WallExtent.Single && Positive(depth) ? "单侧贯穿" : "";
+        return extent == WallExtent.Single && Positive(depth) ? SingleWallLabel : "";
     }
 
     internal static bool MatchesScopedEnd(string text, HoleEnd end, double depth, WallExtent extent) =>
         end != HoleEnd.Through || extent == WallExtent.Through ? MatchesEnd(text,end,depth) :
         extent == WallExtent.Single && Positive(depth) && IsSingleWallText(text) &&
-            !Regex.IsMatch(text,@"(?:双|两)(?:侧|壁)|整件贯穿|完全贯穿");
+            !Regex.IsMatch(text,@"(?:双|两)(?:侧|壁)|整件贯穿|完全贯穿|深|↧|<HOLE-DEPTH>|(?i:DEPTH)");
 
     // HS20 先由实测同面孔径、终止面、孔深及原标注分组。仅检验两对不同规格的孔心
     // 是否构成同一矩形的两条对角线，支持旋转矩形。坐标、容差统一按模型米。

@@ -10,20 +10,44 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 
 internal sealed partial class DrawingDimensioner
 {
-    private bool RecessArrowCheck(IView view,IDisplayDimension d,IAnnotation a)
+    // 复开时从原生附着圆边取直径，用纸面双箭头核实对应的圆口，避免重新打开 IDimension。
+    private double RecessRimDiameter(DrawingReadback read,IView view,IDisplayDimension d,IAnnotation a)
     {
-        if(audit.Kind(d)!=swDimensionType_e.swDiameterDimension || d.DisplayAsLinear || d.GetOverride() ||
-            !d.ShowDimensionValue || audit.Dangling(a) || d.GetDisplayData() is not IDisplayData data ||
-            data.GetArrowHeadCount()!=2 || a.GetAttachedEntities3() is not object[] refs) return false;
-        var first=data.GetArrowHeadAtIndex2(0) as double[];
-        var last=data.GetArrowHeadAtIndex2(1) as double[];
+        if(read.VerifiedRecessRims.TryGetValue((view,d),out var diameter)) return diameter;
+        if(read.Kind(d)!=swDimensionType_e.swDiameterDimension || d.DisplayAsLinear || read.Overridden(d) ||
+            !d.ShowDimensionValue || read.Dangling(a)) return double.NaN;
+        // 孔口和剖面核对共用本次只读快照。尚未排版量测时才由原生显示数据补读箭头。
+        if(!read.ArrowPairs.TryGetValue(d,out var pair))
+        {
+            read.ProjectionSpan(d);
+            if(!read.ArrowPairs.TryGetValue(d,out pair)) return double.NaN;
+        }
+        var refs=read.Attached(a);
+        var (first,last)=pair;
         foreach(var edge in refs.OfType<IEdge>())
         {
             if(edge.GetCurve() is not ICurve c || !c.IsCircle() || c.CircleParams is not double[] axis || axis.Length<7 ||
                 Project(axis,null,view.ModelToViewTransform) is not double[] center) continue;
-            if(DrawingAnnotationRules.RecessArrows(first,last,center[0],center[1],axis[6]*2,audit.Scale(view))) return true;
+            if(DrawingAnnotationRules.RecessArrows(first,last,center[0],center[1],axis[6]*2,read.Scale(view)))
+                return read.VerifiedRecessRims[(view,d)]=axis[6]*2;
         }
-        return false;
+        return double.NaN;
+    }
+
+    // 同一份 SW 原生读数用于导入项和新建项。只记录原生孔，不能用其他类别的字体替代。
+    internal static void LogNativeHoleStyle(object item,string text=null)
+    {
+        try
+        {
+            if(item is IAnnotation annotation && annotation.GetType()==(int)swAnnotationType_e.swDisplayDimension)
+                item=annotation.GetSpecificAnnotation();
+            if(item is not IDisplayDimension d || !d.IsHoleCallout()) return;
+            text??=DisplayText(d);
+            if(d.GetAnnotation() is IAnnotation a && a.GetTextFormat(0) is ITextFormat font)
+                PluginDiagnosticLog.Record("原生孔初值",d.GetNameForSelection()+" · "+text+" · "+
+                    font.TypeFaceName+" · "+font.CharHeight*1000+" · "+font.WidthFactor+" · 文档 "+a.GetUseDocTextFormat(0));
+        }
+        catch(COMException error) { PluginDiagnosticLog.Record("原生孔初值","读取失败 "+error.ErrorCode); }
     }
 
     private static string DisplayText(IDisplayDimension dim)
@@ -45,13 +69,6 @@ internal sealed partial class DrawingDimensioner
         (kind is swDimensionType_e.swLinearDimension or swDimensionType_e.swHorLinearDimension or swDimensionType_e.swVertLinearDimension)
         && DrawingAnnotationRules.DiameterPrefix(prefix);
 
-    private bool TiltedDiameter(IDisplayDimension dim)
-    {
-        if (audit.FirstAngles.TryGetValue(dim,out var angle)) return !DrawingAnnotationRules.IsHorizontalText(angle);
-        return dim.GetDisplayData() is IDisplayData display && display.GetTextCount()>0 &&
-            !DrawingAnnotationRules.IsHorizontalText(display.GetTextAngleAtIndex(0));
-    }
-
     private readonly Dictionary<(string Model, string Config), Dictionary<string, (string Rule, string Size)>> machiningByModel = new();
     private readonly HashSet<(string Model, string Config, string Feature)> representedMachining = new();
     private readonly Dictionary<(string Model,string Config,string Feature),IFeature> wizardCounterbores=new();
@@ -69,11 +86,16 @@ internal sealed partial class DrawingDimensioner
             findings.Add(view.GetName2() + " · 模型当前配置与视图配置不同，孔加工特征需按图上配置复核。");
             return features;
         }
-        foreach (var feature in (model.FeatureManager.GetFeatures(true) as object[] ?? Array.Empty<object>()).OfType<IFeature>())
+        foreach (var feature in audit.ModelFeatures(model))
         {
             if (feature.GetTypeName2() != "HoleWzd") continue;
             var state=feature.IsSuppressed2((int)swInConfigurationOpts_e.swSpecifyConfiguration,new[]{config}) as bool[];
-            if(!DrawingAnnotationRules.ReadActiveWizard(true,state) || HoleDefinitions.Get(feature) is not IWizardHoleFeatureData2 hole) continue;
+            if(state is { Length:1 } && state[0]) continue;
+            if(!DrawingAnnotationRules.ReadActiveWizard(true,state) || HoleDefinitions.Get(feature) is not IWizardHoleFeatureData2 hole)
+            {
+                findings.Add(view.GetName2()+" · H26 「"+feature.Name+"」的配置状态或孔向导定义未能读取，请核对孔数、规格和定位。");
+                continue;
+            }
             var type = ((swWzdHoleTypes_e)hole.Type).ToString();
             if (type.StartsWith("swCounterBore", StringComparison.Ordinal) || type.StartsWith("swCounterSink", StringComparison.Ordinal) ||
                 type.StartsWith("swCounterSunk", StringComparison.Ordinal))
@@ -99,7 +121,7 @@ internal sealed partial class DrawingDimensioner
     private readonly List<(IView View,IFeature Owner,object[] References,string Text)> pendingPilots = new();
 
     private void RecordMachiningEvidence(IView view, Dictionary<string,(string Rule, string Size)> features,
-        IAnnotation annotation, string text, bool nativeCallout)
+        IAnnotation annotation, string text, bool nativeCallout, List<string> depthIssues=null)
     {
         if (features == null || features.Count == 0 || audit.Dangling(annotation)) return;
         var references = audit.Attached(annotation);
@@ -117,6 +139,23 @@ internal sealed partial class DrawingDimensioner
             if (info.Rule == "R03" ? !DrawingAnnotationRules.HasThreadSize(text, info.Size) :
                 !nativeCallout && !((DrawingAnnotationRules.RecessSymbol(text) || text.Contains("底孔") && text.Contains("沉孔")) && !text.Contains("待核对"))) continue;
             var path=((IModelDoc2)view.ReferencedDocument).GetPathName();
+            if(depthIssues!=null && info.Rule=="R03" && unitsForAudit==(int)swLengthUnit_e.swMM &&
+                HoleDefinitions.Get(owner) is IWizardHoleFeatureData2 definition &&
+                (swWzdHoleTypes_e)definition.Type is swWzdHoleTypes_e.swTapBlindCosmeticThread or
+                    swWzdHoleTypes_e.swTapThruThreadThru or swWzdHoleTypes_e.swTapThruCosmeticThread &&
+                !DrawingAnnotationRules.HasSpecialHoleScope(text) && !DrawingAnnotationRules.HasSpecialHoleScope(owner.Name) &&
+                !references.OfType<IEdge>().Any(e=>{
+                    if(e.GetCurve() is not ICurve c || !c.IsCircle() || c.CircleParams is not double[] axis) return false;
+                    var faces=AdjacentFaces(e).ToArray();
+                    var entry=faces.FirstOrDefault(f=>IsPerpendicularPlane(f,axis));
+                    var wall=faces.FirstOrDefault(f=>IsInternalCylinder(f,axis,axis[6]*2));
+                    return DrawingAnnotationRules.VerifiedThreadLabel(text,definition.FastenerSize,definition.ThreadDepth,
+                        TapWall(entry,wall,axis,definition),definition.ThreadClass);
+                }))
+            {
+                depthIssues.Add(view.GetName2()+" · H40/H42 「"+owner.Name+"」的通盲、有效深度或孔口关联未能与最终孔壁互证，请复核。");
+                continue;
+            }
             representedMachining.Add((path,view.ReferencedConfiguration,owner.Name));
             if (nativeCallout || info.Rule!="R03" || DrawingAnnotationRules.HasSpecialHoleScope(text) ||
                 DrawingAnnotationRules.HasSpecialHoleScope(owner.Name) || owner.GetFaceCount()!=1 ||
@@ -143,6 +182,9 @@ internal sealed partial class DrawingDimensioner
 
     internal void FinishMachiningCheck(string pageName, List<string> findings)
     {
+        foreach(var item in audit.SlotCallouts.Values.SelectMany(items=>items))
+            findings.Add(item.Label+" · R02 请核对「"+item.Feature+"」的沉头槽宽度、端圆心距、组数及深度或锥口夹角。");
+        audit.SlotCallouts.Clear();
         // SW 首次隐藏打开时剖切线可返回全零，等图形和箭头初始化完成再匹配。
         foreach (var pilot in pendingPilots)
         {
@@ -164,10 +206,15 @@ internal sealed partial class DrawingDimensioner
         RecoverSectionBoreOwners();
         foreach (var pair in machiningByModel)
         foreach (var feature in pair.Value)
-            if (!representedMachining.Contains((pair.Key.Model, pair.Key.Config, feature.Key)))
+        {
+            var known=representedMachining.Contains((pair.Key.Model, pair.Key.Config, feature.Key));
+            audit.Coverage.Set(System.IO.Path.GetFileName(pair.Key.Model)+" ["+pair.Key.Config+"] · DC03 "+feature.Key+
+                (feature.Value.Rule=="R03"?" 螺纹 "+feature.Value.Size:" 沉孔加工关联"),known?true:null);
+            if (!known)
                 findings.Add(pageName + " · " + System.IO.Path.GetFileName(pair.Key.Model) + " [" + pair.Key.Config + "] · " + feature.Value.Rule + " 请核对「" + feature.Key + "」" +
                     (feature.Value.Rule == "R03" ? "的原设计螺纹规格 " + feature.Value.Size : "的孔口与剖视加工尺寸") +
                     "，整份图纸未读到完整关联标注。");
+        }
     }
 
     private void RecoverSectionBoreOwners()
@@ -203,59 +250,46 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
-    private static void ApplyDimensionColor(IAnnotation visible)
+
+
+
+    // SW03～SW07 不改写字体、数字格式或文档单位。只读文档提供的实际纸面高度。
+    private double? pitchTextHeight;
+    private double ReadPitchTextHeight()
     {
-        if (visible.Color != DrawingAnnotationRules.DimensionColor) visible.Color = DrawingAnnotationRules.DimensionColor;
+        if(pitchTextHeight.HasValue) return pitchTextHeight.Value;
+        try
+        {
+            if(document.Extension.GetUserPreferenceTextFormat(
+                (int)swUserPreferenceTextFormat_e.swDetailingDimensionTextFormat,
+                (int)swUserPreferenceOption_e.swDetailingLinearDimension) is ITextFormat f && f.CharHeight>0)
+                return (pitchTextHeight=f.CharHeight).Value;
+        }
+        catch(COMException ex) { PluginDiagnosticLog.Record("节圆文字高度",ex.ToString()); }
+        PluginDiagnosticLog.Record("节圆文字高度","文档未返回有效值");
+        return (pitchTextHeight=0).Value;
     }
 
-    internal void ApplyDimensionPresentation(IEnumerable<IView> views, bool importedOnly = false)
+    internal void ApplyDimensionPresentation(IEnumerable<IView> views,List<string> findings)
     {
-        var extension = document.Extension;
-        const int linear = (int)swUserPreferenceOption_e.swDetailingLinearDimension;
-        const int stroke = (int)swUserPreferenceIntegerValue_e.swLineFontDimensionsStyle;
-        const int weight = (int)swUserPreferenceIntegerValue_e.swLineFontDimensionsThickness;
-        var style = extension.GetUserPreferenceInteger(stroke, linear);
-        var thickness = extension.GetUserPreferenceInteger(weight, linear);
-        const int textStyle = (int)swDisplayDimensionLeaderText_e.swBrokenLeaderHorizontalText;
-        const int textKey = (int)swUserPreferenceIntegerValue_e.swDetailingDimensionTextAndLeaderStyle;
-        foreach (var category in new[] { swUserPreferenceOption_e.swDetailingDiameterDimension, swUserPreferenceOption_e.swDetailingHoleDimension })
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        if(pitchTextHeight==0) findings.Add("SW12 未读到文档线性尺寸字高，请核对节圆文字净空。");
+        foreach(var view in views)
         {
-            var option = (int)category;
-            extension.SetUserPreferenceInteger(textKey, option, textStyle);
-            extension.SetUserPreferenceInteger(stroke, option, style);
-            if (thickness == (int)swLineWeights_e.swLW_CUSTOM)
+            var dimensions=Dimensions(view).ToArray();
+            foreach(var dim in dimensions)
             {
-                const int custom = (int)swUserPreferenceDoubleValue_e.swLineFontDimensionsThicknessCustom;
-                extension.SetUserPreferenceDouble(custom, option, extension.GetUserPreferenceDouble(custom, linear));
+                if(dim.GetAnnotation() is not IAnnotation visible || visible.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || visible.IsDangling()) continue;
+                var hole=dim.IsHoleCallout();
+                var parameter=hole?null:dim.GetDimension2(0);
+                CaptureTolerance(view,dim,hole,parameter,findings);
+                ApplyToleranceSize(view,dim,parameter,dimensions,hole,findings);
+                CheckFitIntent(view,dim,hole,visible,findings);
             }
-            else extension.SetUserPreferenceInteger(weight, option, thickness);
         }
-        var nonMetricDisplay = document.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swUnitsLinear)
-            != (int)swLengthUnit_e.swMM;
-        foreach (var view in views)
-        foreach (var dim in Dimensions(view))
-        {
-            if (dim.GetAnnotation() is not IAnnotation visible || visible.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || visible.IsDangling()) continue;
-            var diameter = dim.Type2 == (int)swDimensionType_e.swDiameterDimension;
-            var callout = dim.IsHoleCallout();
-            var prefix = dim.GetText(TextPrefix);
-            var aligned = LinearDiameter(dim,(swDimensionType_e)dim.Type2,prefix);
-            if (aligned || DrawingAnnotationRules.HorizontalDiameter(diameter, callout, prefix,aligned))
-            {
-                if (diameter && !callout) dim.SetSecondArrow(false, DrawingAnnotationRules.TwoDiameterArrows);
-                dim.SetBrokenLeader2(false, aligned ? (int)swDisplayDimensionLeaderText_e.swSolidLeaderAlignedText : textStyle);
-                dim.SetLineFontDimensionStyle(false, style);
-                if (thickness != (int)swLineWeights_e.swLW_CUSTOM) dim.SetLineFontDimensionThickness(false, thickness);
-            }
-            ApplyDimensionColor(visible);
-            if (importedOnly) continue;
-            var name = dim.GetDimension2(0)?.Name;
-            if (DrawingAnnotationRules.ReferenceDesignation(name) || DrawingAnnotationRules.ReferenceText(prefix,
-                dim.GetText((int)swDimensionTextParts_e.swDimensionTextSuffix))) dim.ShowParenthesis = true;
-            if (!dim.GetUseDocUnits() && dim.Type2 != (int)swDimensionType_e.swAngularDimension &&
-                dim.GetUnits() != (int)swLengthUnit_e.swMM) nonMetricDisplay = true;
-        }
-        if (!importedOnly && nonMetricDisplay) document.Extension.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingShowDimensionUnits, 0, true);
+        findings.AddRange(pendingSketchTolerances.Values);
+        pendingSketchTolerances.Clear();
+        PluginDiagnosticLog.Record("工程图标注显示","含公差字号核对 "+timer.ElapsedMilliseconds+" 毫秒");
     }
 
     private int? unitsForAudit;
@@ -280,14 +314,33 @@ internal sealed partial class DrawingDimensioner
                         !dim.ShowDimensionValue || audit.Dangling(annotation)) continue;
                     var text = CheckedText(dim);
                     if (!Regex.IsMatch(text,@"^\s*M\s*\d",RegexOptions.IgnoreCase)) continue;
-                    var source = DisplayFeature(view,dim);
+                    var source = audit==null?DisplayFeature(view,dim):audit.DisplayOwner(view,dim);
                     var owner = source?.GetTypeName2() == "CosmeticThread" ? source.GetOwnerFeature() as IFeature : null;
                     var name = owner?.Name ?? DrawingAnnotationRules.UniqueTapForReview(text,features);
+                    if(owner!=null && unitsForAudit==(int)swLengthUnit_e.swMM &&
+                        HoleDefinitions.Get(owner) is IWizardHoleFeatureData2 thread && !DrawingAnnotationRules.HasSpecialHoleScope(text) &&
+                        (swWzdHoleTypes_e)thread.Type is swWzdHoleTypes_e.swTapBlindCosmeticThread or
+                            swWzdHoleTypes_e.swTapThruThreadThru or swWzdHoleTypes_e.swTapThruCosmeticThread)
+                    {
+                        var valid=(owner.GetFaces() as object[] ?? Array.Empty<object>()).OfType<IFace2>().Any(w=>
+                            CircleEdges(w).Any(r=>{
+                                if(!IsInternalCylinder(w,r.Circle,r.Circle[6]*2)) return false;
+                                var entry=AdjacentFaces(r.Edge).FirstOrDefault(f=>IsPerpendicularPlane(f,r.Circle));
+                                if(entry?.Normal is not double[] normal || !DrawingAnnotationRules.FacesOpening(normal,Frame(view).Matrix)) return false;
+                                var extent=TapWall(entry,w,r.Circle,thread);
+                                PluginDiagnosticLog.Record("H42 螺纹核对",name+" · "+extent+" · 关联剖面 "+audit.SectionParents()[view].Count());
+                                return DrawingAnnotationRules.VerifiedThreadLabel(text,thread.FastenerSize,thread.ThreadDepth,extent,thread.ThreadClass) ||
+                                    VerifiedThreadSection(view,w,r.Circle,text,thread.FastenerSize,thread.ThreadDepth,extent);
+                            }));
+                        if(valid) representedMachining.Add((((IModelDoc2)view.ReferencedDocument).GetPathName(),view.ReferencedConfiguration,name));
+                        else findings.Add(label+" · H42 "+name+" 的装饰螺纹缺少可核实的有效深度或通盲依据。");
+                    }
                     if (name == null || tapped.Add(name)) continue;
                     findings.Add(label+" · R03 同规格螺纹有多条装饰标注，请核对分组、孔数及是否需合并。");
                     break;
                 }
             }
+            CheckTemplateMarks(view,notes,label,findings);
             var texts = notes.Select(note => note.GetText() ?? "").ToArray();
             for (var i = 0; i < notes.Length; i++)
             {
@@ -303,50 +356,35 @@ internal sealed partial class DrawingDimensioner
                     attached.Visible == (int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
                 foreach (var feature in (attached.GetAttachedEntities3() as object[] ?? Array.Empty<object>())
                     .SelectMany(AdjacentFaces).Select(f => f.GetFeature()).OfType<IFeature>().Where(f => f.GetTypeName2()=="Chamfer"))
-                    if (attached.IsDangling() || CurvedFeatureText(feature,view.ReferencedConfiguration) != text)
+                    if (attached.IsDangling() || CurvedFeatureText(feature,view) != text)
                         findings.Add(label + " · 曲面倒角引线或距离、角度与模型不一致，请复核。");
             }
-            var units = unitsForAudit ??= document.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swUnitsLinear);
+            unitsForAudit ??= document.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swUnitsLinear);
             var showUnits = showUnitsForAudit ??= document.Extension.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDetailingShowDimensionUnits, 0);
-            var checkColor = false;
-            var checkDirection = false;
             List<IDisplayDimension> ordinates = new();
             foreach (var (dim, a) in dimensions)
             {
                 var kind = audit.Kind(dim);
-                var name = (dim.GetNameForSelection() ?? a.GetName() ?? "").Split('@')[0];
+                var name = (audit.SelectionName(dim) ?? a.GetName() ?? "").Split('@')[0];
                 var isCallout = audit.Callout(dim);
-                var isMillimetre = (dim.GetUseDocUnits() ? units : dim.GetUnits()) == (int)swLengthUnit_e.swMM;
+                CheckToleranceSize(dim,kind,isCallout,label,findings);
+                CheckFitIntent(view,dim,isCallout,a,findings);
+                CheckTemplateDimension(dim,a,kind,isCallout,label,findings);
+                var isMillimetre = audit.LengthUnit(dim) == (int)swLengthUnit_e.swMM;
                 string Text() => CheckedText(dim);
                 var prefix = audit.Prefix(dim);
-                if (!checkColor && a.Color != DrawingAnnotationRules.DimensionColor)
-                {
-                    checkColor = true;
-                    findings.Add(label + " · 请核对尺寸文字与尺寸线是否统一为黑色。");
-                }
                 var aligned=LinearDiameter(dim,kind,prefix);
-                if (!checkDirection && aligned && dim.GetBrokenLeader2() is
-                    (int)swDisplayDimensionLeaderText_e.swBrokenLeaderHorizontalText or (int)swDisplayDimensionLeaderText_e.swSolidLeaderHorizontalText)
-                {
-                    checkDirection=true;
-                    findings.Add(label+" · 线性表达的直径文字应沿尺寸线排列，请核对方向。");
-                }
-                if (!checkDirection && DrawingAnnotationRules.HorizontalDiameter(kind == swDimensionType_e.swDiameterDimension, isCallout, prefix, aligned) &&
-                    TiltedDiameter(dim))
-                {
-                    checkDirection = true;
-                    findings.Add(label + " · 直径或螺纹尺寸文字未水平显示，请核对。");
-                }
+                if(kind==swDimensionType_e.swLinearDimension && !isCallout &&
+                    DrawingAnnotationRules.DiameterPrefix(prefix) && (audit.Suffix(dim)??"").Trim()==DrawingAnnotationRules.PitchCircleSuffix)
+                    findings.Add(label+" · D99 节圆采用相对孔心间距，请复核孔心关联及节圆直径标注形式。");
                 var suffix = audit.Suffix(dim);
-                if(DrawingAnnotationRules.RecessSymbol(prefix+suffix) ||
-                    isCallout && DrawingAnnotationRules.RecessSymbol(Text()))
+                // SW 自身控制原生孔标注箭头和单位，普通直径合注才使用双箭头判定。
+                if(!isCallout && DrawingAnnotationRules.RecessSymbol(prefix+suffix))
                 {
-                    if(!isCallout && DrawingAnnotationRules.RecessSymbol(prefix+suffix) &&
-                        !audit.Overridden(dim) && dim.ShowDimensionValue)
-                        RecordMachiningEvidence(view,features,a,RecessDimensionText(dim,audit.Value(dim)),false);
-                    if((!isCallout || !IsThroughSlotCallout(a)) &&
-                        (!isMillimetre || DrawingAnnotationRules.RecessUnits(prefix+suffix+Text()) ||
-                         !RecessArrowCheck(view,dim,a) || TiltedDiameter(dim)))
+                    var rim=RecessRimDiameter(audit,view,dim,a);
+                    if(rim>0) RecordMachiningEvidence(view,features,a,RecessDimensionText(dim,rim),false);
+                    if(!isMillimetre || DrawingAnnotationRules.RecessUnits(prefix+suffix+Text()) ||
+                         !(rim>0))
                         findings.Add(label+" · "+DrawingAnnotationRules.RecessStyleFinding);
                 }
                 if (isCallout || DrawingAnnotationRules.HasSpecialHoleScope(prefix+suffix))
@@ -356,28 +394,28 @@ internal sealed partial class DrawingDimensioner
                     CheckPatternText(Text(), label, findings,
                         isMillimetre && DrawingAnnotationRules.PitchExpression.IsMatch(Text()) ? audit.Value(dim) : 0);
                 var angular = kind == swDimensionType_e.swAngularDimension;
-                if (audit.Overridden(dim) && !double.IsNaN(audit.Value(dim)) &&
-                    !EquivalentValue(dim.GetOverrideValue(), audit.Value(dim)))
-                    findings.Add(label + " · G01 覆盖值与模型尺寸不同，请核对最终加工值。");
                 if (!angular && !showUnits && !isMillimetre &&
                     !Regex.IsMatch(prefix + suffix + Text(), @"mm|cm|µm|μm|\bin\b|\bft\b|英寸|英尺|毫米|[″′""]|\bm\b", RegexOptions.IgnoreCase))
                     findings.Add(label + " · G01 非毫米尺寸缺少单位说明。");
-                if (DrawingAnnotationRules.StageNeedsQualification(name, prefix + suffix))
+                var stageText=prefix+" "+suffix;
+                if (DrawingAnnotationRules.StockStage(name) && !DrawingAnnotationRules.StockStage(stageText))
+                    findings.Add(label+" · BK02 "+name+" 的毛坯或工序尺寸阶段未明确显示，请与成品尺寸区分。");
+                else if (DrawingAnnotationRules.StageNeedsQualification(name,stageText))
                     findings.Add(label + " · G01 工序尺寸需注明加工阶段。");
-                if ((DrawingAnnotationRules.ReferenceDesignation(name) || DrawingAnnotationRules.ReferenceText(prefix, suffix)) && !dim.ShowParenthesis &&
-                    !(prefix.EndsWith("(") && suffix.StartsWith(")")))
-                    findings.Add(label + " · G02 已指定的参考尺寸需用圆括号。");
+                if(DrawingAnnotationRules.StockStage(stageText) && DrawingAnnotationRules.FinishedStockStage(stageText) &&
+                    !stageText.Contains("粗加工后"))
+                    findings.Add(label+" · BK10 "+name+" 同时出现毛坯和成品阶段说明，请核对适用尺寸与公差。");
                 if (kind is swDimensionType_e.swHorOrdinateDimension or swDimensionType_e.swVertOrdinateDimension or swDimensionType_e.swOrdinateDimension) ordinates.Add(dim);
                 if (!isCallout && kind==swDimensionType_e.swDiameterDimension && Regex.IsMatch(prefix,@"^(?:\d+-)?M\s*\d", RegexOptions.IgnoreCase))
-                    RecordMachiningEvidence(view,features,a,prefix+suffix,false);
+                    RecordMachiningEvidence(view,features,a,prefix+suffix,false,audit.DocumentUnits(dim)?findings:null);
                 if (!isCallout && !Regex.IsMatch(prefix, @"\d\s*[-x×]", RegexOptions.IgnoreCase)) continue;
                 var text = Text();
                 if (DrawingAnnotationRules.HasNestedQuantity(text) || DrawingAnnotationRules.HasNestedQuantity(prefix))
                     findings.Add(label + " · G03 孔标注含两层数量，请核对实际分组及实例。");
                 if (isCallout)
                 {
-                    RecordMachiningEvidence(view, features, a, text, true);
-                    AuditHoleCallout(a, text, label, findings);
+                    RecordMachiningEvidence(view, features, a, text, true,findings);
+                    AuditHoleCallout(view,dim,a, text, label, findings);
                 }
             }
             if (ordinates.Count > 0 && (!ordinates.Any(dim => EquivalentValue(audit.Value(dim), 0)) ||
@@ -402,15 +440,11 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
-    private bool IsThroughSlotCallout(IAnnotation annotation) =>
-        audit.Attached(annotation).SelectMany(AdjacentFaces).Distinct().Select(audit.HoleOwner)
-            .OfType<IFeature>().Any(feature=>feature.GetTypeName2()=="HoleWzd" &&
-                HoleDefinitions.Get(feature) is IWizardHoleFeatureData2 wizard &&
-                (swWzdHoleTypes_e)wizard.Type==swWzdHoleTypes_e.swCounterBoreSlotThru);
-
-    private void AuditHoleCallout(IAnnotation annotation, string text, string label, List<string> findings)
+    private void AuditHoleCallout(IView view,IDisplayDimension dimension,IAnnotation annotation, string text, string label, List<string> findings)
     {
         var references=audit.Attached(annotation);
+        if(audit.Dangling(annotation) || !references.OfType<IEdge>().Any(e=>e.GetCurve() is ICurve c && c.IsCircle()))
+            findings.Add(label+" · H23 原生孔标注未核实圆形实体边，请检查孔口引用。");
         var features = references.OfType<IFace2>().Concat(references.SelectMany(AdjacentFaces)).Distinct()
             .Select(audit.HoleOwner).OfType<IFeature>()
             .Where(feature => feature.GetTypeName2() == "HoleWzd").Distinct();
@@ -418,16 +452,27 @@ internal sealed partial class DrawingDimensioner
         {
             if (HoleDefinitions.Get(feature) is not IWizardHoleFeatureData2 wizard) continue;
             var type = ((swWzdHoleTypes_e)wizard.Type).ToString();
-            if ((type.StartsWith("swTap", StringComparison.Ordinal) && !type.StartsWith("swTapered", StringComparison.Ordinal) ||
-                type.StartsWith("swPipeTap", StringComparison.Ordinal)) &&
-                !DrawingAnnotationRules.HasThreadSize(text, wizard.FastenerSize))
-                findings.Add(label + " · R03 请核对「" + feature.Name + "」的原螺纹规格、螺距及制式。");
-            if (!type.StartsWith("swCounter", StringComparison.Ordinal)) continue;
-            if((swWzdHoleTypes_e)wizard.Type==swWzdHoleTypes_e.swCounterBoreSlotThru)
+            if((swWzdHoleTypes_e)wizard.Type==swWzdHoleTypes_e.swTapBlindCosmeticThread &&
+                unitsForAudit==(int)swLengthUnit_e.swMM && dimension.GetUseDocUnits() &&
+                DrawingAnnotationRules.ConflictingTapDepth(text,wizard.FastenerSize,wizard.ThreadDepth))
+                findings.Add(label+" · R03 「"+feature.Name+"」的标注深度与模型有效螺纹深度不符，请核对孔向导。");
+            var tapped=type.StartsWith("swTap", StringComparison.Ordinal) && !type.StartsWith("swTapered", StringComparison.Ordinal) ||
+                type.StartsWith("swPipeTap", StringComparison.Ordinal);
+            if(tapped)
             {
-                if(!DrawingAnnotationRules.CompleteThroughSlotRecessForModel(text,wizard.GetSketchPointCount(),
-                    wizard.ThruHoleDiameter,wizard.Length,wizard.CounterBoreDiameter,wizard.CounterBoreDepth))
-                    findings.Add(label+" · R02 请核对「"+feature.Name+"」的沉头槽宽度、端圆心距、组数及深度。");
+                var specification=wizard.FastenerSize;
+                if(!DrawingAnnotationRules.HasThreadSize(text,specification))
+                    findings.Add(label + " · R03 请核对「" + feature.Name + "」的原螺纹规格、螺距及制式。");
+                if(!DrawingAnnotationRules.ThreadHandMatches(specification,text))
+                    findings.Add(label+" · MR11 「"+feature.Name+"」的螺纹旋向与设计依据不符，请核实原生孔标注。");
+            }
+            if (!type.StartsWith("swCounter", StringComparison.Ordinal)) continue;
+            if((swWzdHoleTypes_e)wizard.Type==swWzdHoleTypes_e.swCounterBoreSlotThru ||
+                ThroughConeSlot((swWzdHoleTypes_e)wizard.Type))
+            {
+                if(!audit.SlotCallouts.TryGetValue(view,out var pending))
+                    audit.SlotCallouts[view]=pending=new();
+                pending.Add((feature.Name,dimension,text,label));
                 continue;
             }
             var cone = type.StartsWith("swCounterSink", StringComparison.Ordinal) || type.StartsWith("swCounterSunk", StringComparison.Ordinal);
@@ -454,55 +499,21 @@ internal sealed partial class DrawingDimensioner
         return DrawingAnnotationRules.SectionLettersOutside(arrows,t,height,letter.Length);
     }
 
-    // 在新建图纸的同一 GB 标准内试原生剖切线显示方式。仅当所有生成剖视均通过时保留。
+    // SW06 仅核对剖切字母和箭头，不改整份工程图的剖切线标准。
     internal void PreferOutsideLetters(IView[] views,List<string> findings)
     {
         if(sectionEvidence.Count==0) return;
-        var cuts=views.Where(v=>sectionEvidence.ContainsKey(v.GetName2())).ToArray();
-        if(cuts.Length==0 || views.Any(v=>!sectionEvidence.ContainsKey(v.GetName2()) && v.GetSection()!=null)) return;
-        var extension=document.Extension;
-        const int key=(int)swUserPreferenceIntegerValue_e.swDetailingSectionViewLineStyleDisplay;
-        const int option=(int)swUserPreferenceOption_e.swDetailingNoOptionSpecified;
-        bool Matches()
+        foreach(var cut in views.Where(v=>sectionEvidence.ContainsKey(v.GetName2())))
         {
-            foreach(var cut in cuts)
-            {
-                if(cut.GetSection() is not IDrSection s || s.GetArrowInfo() is not double[] arrows ||
-                    DrawingAnnotationRules.SectionArrowIssue(arrows,s.GetLineInfo() as double[],s.IsAligned())!=null ||
-                    LettersOutside(s,arrows)!=true) return false;
-            }
-            return true;
-        }
-        try
-        {
-            if(Matches()) return;
-            var original=extension.GetUserPreferenceInteger(key,option);
-            var accepted=false;
             try
             {
-                foreach(var style in new[]{swDetailingSectionViewLineStyle_e.swDetailingSectionViewLineStyleDisplay_AlternateWithoutConnector,
-                    swDetailingSectionViewLineStyle_e.swDetailingSectionViewLineStyleDisplay_StandardWithoutConnector,
-                    swDetailingSectionViewLineStyle_e.swDetailingSectionViewLineStyleDisplay_StandardWithConnector})
-                {
-                    if(original==(int)style || !extension.SetUserPreferenceInteger(key,option,(int)style)) continue;
-                    document.GraphicsRedraw2();
-                    if(!Matches()) continue;
-                    accepted=true;
-                    return;
-                }
+                if(cut.GetSection() is IDrSection section && section.GetArrowInfo() is double[] arrows &&
+                    DrawingAnnotationRules.SectionArrowIssue(arrows,section.GetLineInfo() as double[],section.IsAligned())==null &&
+                    LettersOutside(section,arrows)==true) continue;
             }
-            finally
-            {
-                if(!accepted && extension.GetUserPreferenceInteger(key,option)!=original &&
-                    !extension.SetUserPreferenceInteger(key,option,original))
-                    findings.Add("请核对原生剖切线显示方式。");
-            }
+            catch(COMException ex) { RecordNativeAnnotation("剖切字母",cut,ex); }
             findings.Add(DrawingAnnotationRules.SectionLetterFinding);
-        }
-        catch(COMException ex)
-        {
-            RecordNativeAnnotation("剖切字母",cuts[0],ex);
-            findings.Add(DrawingAnnotationRules.SectionLetterFinding);
+            break;
         }
     }
 
@@ -547,8 +558,10 @@ internal sealed partial class DrawingDimensioner
         var valid = false;
         if (type == swDrawingViewTypes_e.swDrawingSectionView && view.GetSection() is IDrSection section)
         {
-            if (!DrawingAnnotationRules.SectionDisplayMatches(section.GetDisplayOnlySurfaceCut()))
-                findings.Add(label + " · " + DrawingAnnotationRules.SectionSurfaceFinding);
+            var profileOnly=DrawingAnnotationRules.RemovedProfile(view.GetName2());
+            if (!DrawingAnnotationRules.SectionDisplayMatches(section.GetDisplayOnlySurfaceCut(),profileOnly))
+                findings.Add(label + " · " + (profileOnly ? "P06 移出断面应只显示截形，请核对后方轮廓。" :
+                    DrawingAnnotationRules.SectionSurfaceFinding));
             var source = section.GetView() as IView;
             var cut = section.GetSectionView() as IView;
             valid = !string.IsNullOrWhiteSpace(section.GetLabel()) && source?.GetName2() == parent.GetName2() &&

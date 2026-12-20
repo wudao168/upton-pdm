@@ -40,7 +40,7 @@ describe('质量与复盘界面权限和流程',()=>{
   })
   it('共性问题表删除成功使用当前版本并清理主题筛选，刷新目录',async()=>{
     const result=company();result.capabilities.canManageThemes=true;result.metrics=[{themeId:'theme-1',name:'传感器选型',eventCount:0,projectCount:0,majorCount:0,isCandidate:false,activeImprovementId:null,unknownDateCount:0}]
-    api.requestJson.mockImplementation((url,init)=>{if(init?.method==='DELETE'){result.catalog.themes=[];result.metrics=[];result.catalog.rowVersion=8;return Promise.resolve({rowVersion:8})}return Promise.resolve(result)})
+    api.requestJson.mockImplementation((_url,init)=>{if(init?.method==='DELETE'){result.catalog.themes=[];result.metrics=[];result.catalog.rowVersion=8;return Promise.resolve({rowVersion:8})}return Promise.resolve(result)})
     vi.spyOn(ElMessageBox,'confirm').mockResolvedValue(confirmedAction)
     const wrapper=await create(QualityReviewWorkbench,{token:'token'})
     await wrapper.findAll('select')[2]!.setValue('theme-1');await click('共性问题');await click('删除')
@@ -52,7 +52,7 @@ describe('质量与复盘界面权限和流程',()=>{
   it('主题已有历史引用时保留目录并显示停用建议',async()=>{
     const result=company();result.capabilities.canManageThemes=true
     const {PdmApiError}=await import('../src/api')
-    api.requestJson.mockImplementation((url,init)=>init?.method==='DELETE'?Promise.reject(new PdmApiError('该主题已被历史总结引用，请在维护中停用。',400)):Promise.resolve(result))
+    api.requestJson.mockImplementation((_url,init)=>init?.method==='DELETE'?Promise.reject(new PdmApiError('该主题已被历史总结引用，请在维护中停用。',400)):Promise.resolve(result))
     vi.spyOn(ElMessageBox,'confirm').mockResolvedValue(confirmedAction);vi.spyOn(console,'error').mockImplementation(()=>{})
     const wrapper=await create(QualityReviewWorkbench,{token:'token',themesOnly:true});await click('删除')
     expect(wrapper.get('[role="alert"]').text()).toContain('请在维护中停用');expect(wrapper.get('table').text()).toContain('传感器选型');expect(wrapper.emitted('updated')).toBeUndefined()

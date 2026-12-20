@@ -1,10 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { expect, it, vi } from 'vitest'
-import { requestJson } from '../src/api'
+import { requestJson, getBomInstances } from '../src/api'
 import SparePartWorkbench from '../src/components/SparePartWorkbench.vue'
 
-vi.mock('../src/api', () => ({ readSparePartFile: vi.fn(), requestJson: vi.fn() }))
+vi.mock('../src/api', () => ({ getBomInstances: vi.fn(), readSparePartFile: vi.fn(), requestJson: vi.fn() }))
 
 const project = { id: 'project', rootId: 'project', code: 'P001', name: '设备项目' }
 const part = { id: 'part', projectId: project.id, materialCode: 'SP001', name: '测试备件', unit: '001',
@@ -98,4 +98,31 @@ it.each([
   } finally {
     wrapper.unmount()
   }
+})
+
+it('从当前未发布 BOM 按项目和分类加入已保存的零件', async () => {
+  const data = { items: [], projects: [project], total: 0, page: 1, pageSize: 50, categories: [], canMaintain: true }
+  vi.mocked(requestJson).mockReset().mockResolvedValue(data)
+  vi.mocked(getBomInstances).mockResolvedValue([
+    { id: 'a', name: '未发布件', quantity: 2, isPublishedInBom: false },
+    { id: 'b', name: '已移除', quantity: 1, pendingRemoval: true },
+  ] as Awaited<ReturnType<typeof getBomInstances>>)
+  const wrapper = mountWorkbench()
+  await flushPromises()
+  const click = async (text: string) => wrapper.findAll('button').find(button => button.text() === text)!.trigger('click')
+  await click('新增')
+  await click('从当前 BOM 选择')
+  await wrapper.get('select[required]').setValue(project.id)
+  await flushPromises()
+  expect(wrapper.findAll('.spare-bom-list input')).toHaveLength(1)
+  await wrapper.get('.spare-bom-list input').setValue(true)
+  await wrapper.findAll('.spare-parts__fields select')[1]!.setValue('Electrical')
+  await flushPromises()
+  expect(wrapper.get<HTMLInputElement>('.spare-bom-list input').element.checked).toBe(false)
+  await wrapper.get('.spare-bom-list input').setValue(true)
+  vi.mocked(requestJson).mockResolvedValueOnce({ added: 1 })
+  await wrapper.get('form.spare-parts__form').trigger('submit')
+  await flushPromises()
+  expect(requestJson).toHaveBeenCalledWith('/api/spare-parts/from-bom', {method:'POST', body:JSON.stringify({projectId:'project',kind:'Electrical',itemIds:['a']})}, 'token')
+  wrapper.unmount()
 })

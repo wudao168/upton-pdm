@@ -143,6 +143,67 @@ internal static partial class PdfReleasePageEditor
         finally { Native.FPDF_CloseDocument(document); pin.Free(); }
     }
 
+
+    internal static string[] InspectDeliveryTextBounds(string path,
+        IReadOnlyList<DrawingPdfDeliveryCheck.Page> shape,CancellationToken stop)
+    {
+        // 走已有 PDFium 页面对象接口。文本提取无法代替渲染图核对，嵌套图元和字体异常留给人工确认。
+        const long maxBytes = 32L * 1024 * 1024;
+        try
+        {
+            if (new FileInfo(path).Length > maxBytes)
+                return ["文件较大，请在交付审阅时逐页核对图面边缘和标注完整性。"];
+            Init();
+            var data = File.ReadAllBytes(path);
+            var pin = System.Runtime.InteropServices.GCHandle.Alloc(data, System.Runtime.InteropServices.GCHandleType.Pinned);
+            nint document = 0;
+            try
+            {
+                document = Native.FPDF_LoadMemDocument64(pin.AddrOfPinnedObject(), (nuint)data.Length, null);
+                if (document == 0 || Native.FPDF_GetPageCount(document) != shape.Count)
+                    return ["PDF 图面对象未能完整读取，请逐页复核显示内容。"];
+                var notes = new List<string>();
+                for (var i = 0; i < shape.Count; i++)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    var sheet = Native.FPDF_LoadPage(document, i);
+                    if (sheet == 0)
+                    {
+                        notes.Add($"第 {i + 1} 页图面无法读取，请人工复核。");
+                        continue;
+                    }
+                    try
+                    {
+                        var crop = shape[i].Crop;
+                        var items = ReadItems(sheet);
+                        var text = items.Where(item => item.Type == 1 && !string.IsNullOrWhiteSpace(item.Value)).ToArray();
+                        if (text.Length == 0)
+                        {
+                            notes.Add($"第 {i + 1} 页未能读取可核对的文字对象，请确认中文、尺寸及公差显示。");
+                            continue;
+                        }
+                        if (text.Any(item => item.Bounds.Left < crop[0] - 1 || item.Bounds.Bottom < crop[1] - 1 ||
+                            item.Bounds.Right > crop[2] + 1 || item.Bounds.Top > crop[3] + 1))
+                            notes.Add($"第 {i + 1} 页存在超出裁切框的文字对象，请检查是否有标注裁切。");
+                    }
+                    finally { Native.FPDF_ClosePage(sheet); }
+                }
+                return notes.ToArray();
+            }
+            finally
+            {
+                if (document != 0) Native.FPDF_CloseDocument(document);
+                pin.Free();
+            }
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or
+            BadImageFormatException or TypeInitializationException or IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Trace.TraceWarning("PDF 图面文本核对 · {0}", error);
+            return ["转图服务未能读取图面文字，请人工核对裁切、遮挡和符号。"];
+        }
+    }
+
     private static bool Collides(Box area, IReadOnlyList<Item> items, IReadOnlyList<Line> lines, HashSet<nint> ignored)
     {
         if (items.Any(item => item.Type is 1 or 3 && !ignored.Contains(item.Handle) && area.Overlaps(item.Bounds))) return true;

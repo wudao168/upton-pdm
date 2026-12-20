@@ -5,8 +5,11 @@ namespace Upton.Pdm.Application;
 
 public sealed record WorkshopHall(string Id, string Name, decimal X, decimal Y, decimal Width, decimal Height);
 public sealed record WorkshopFacilityType(string Id, string Name, string Color, string Kind, string? Appearance = null);
+// 相对所属车间的网格坐标，从左上角起算。框选偶数行或列时中心可落在格线上。
+public sealed record WorkshopAnnotation(string HallId, decimal X, decimal Y, string Text);
 public sealed record WorkshopPlan(decimal CellWidth, decimal CellHeight, WorkshopHall[] Halls,
-    Dictionary<string, string> Facilities, WorkshopFacilityType[] Custom, WorkshopFacilityType[]? Overrides = null)
+    Dictionary<string, string> Facilities, WorkshopFacilityType[] Custom, WorkshopFacilityType[]? Overrides = null,
+    WorkshopAnnotation[]? Annotations = null)
 {
     public static WorkshopPlan Initial() => new(2, 2,
         new[] { "A", "B", "C" }.Select((id, i) => new WorkshopHall(id, $"{id} 车间", 20 * i, 0, 20, 80)).ToArray(),
@@ -89,6 +92,7 @@ internal sealed class WorkshopGrid
             active.Add(hall);
         }
         CheckFacilities();
+        CheckAnnotations();
     }
 
     private static bool Dimension(decimal value) => value is >= .01m and <= 5000m && decimal.Round(value, 4) == value;
@@ -105,6 +109,23 @@ internal sealed class WorkshopGrid
         "point" => item.Appearance is null or "pier" or "circle" or "square",
         _ => false
     };
+
+    private void CheckAnnotations()
+    {
+        if (plan.Annotations is not { Length: > 0 } annotations) return;
+        var anchors = new HashSet<(string, decimal, decimal)>();
+        foreach (var note in annotations)
+        {
+            if (note is null || !ValidName(note.Text))
+                throw new PdmRuleException("请填写有效的单行文字注释，最多 64 个字符。");
+            if (!ValidId(note.HallId) || !bounds.TryGetValue(note.HallId, out var box) ||
+                note.X <= 0 || note.X >= box.Columns || note.Y <= 0 || note.Y >= box.Rows ||
+                note.X % .5m != 0 || note.Y % .5m != 0)
+                throw new PdmRuleException("文字注释超出车间网格或位置无效，请先移动或删除相关注释。");
+            if (!anchors.Add((note.HallId, note.X, note.Y)))
+                throw new PdmRuleException("同一位置已有文字注释，请更换位置或编辑原注释。");
+        }
+    }
 
     private void CheckFacilities()
     {
