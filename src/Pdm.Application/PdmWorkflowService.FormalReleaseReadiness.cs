@@ -5,12 +5,17 @@ namespace Upton.Pdm.Application;
 public sealed partial class PdmWorkflowService
 {
     public async Task<IReadOnlyDictionary<Guid, List<string>>> ReadFormalReleaseIssuesAsync(Guid projectId, BomKind kind,
-        Guid? draftId, string actor, CancellationToken cancellationToken)
+        Guid? draftId, string actor, CancellationToken cancellationToken, bool longLead = false)
     {
         if (kind is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
             throw new PdmRuleException("请选择标准件、非标件或电气件BOM。");
 
-        var scope = FormalScopeForKind(kind);
+        var scope = !longLead ? FormalScopeForKind(kind) : kind switch
+        {
+            BomKind.Standard => ReleaseScope.StandardLongLead,
+            BomKind.NonStandard => ReleaseScope.NonStandardLongLead,
+            _ => ReleaseScope.ElectricalLongLead
+        };
         var access = await RequireReleaseScopeAsync(projectId, scope, actor, draftId.HasValue ? "release.edit" : "release.create", cancellationToken);
         if (!access.Allows(PermissionCodes.ProjectContentView))
             throw new UnauthorizedAccessException("当前账号没有该项目的内容查看权限。");

@@ -24,6 +24,15 @@ public sealed class ProjectFileService(
                 : item).ToArray();
     }
 
+    internal async Task<(Guid FolderId, IReadOnlyList<ProjectFile> Files)> ListArchivedReleaseFilesAsync(Guid projectId,
+        string folderKey, string releaseNumber, string actor, UserRole role, CancellationToken cancellationToken)
+    {
+        var folders = await VisibleFoldersAsync(projectId, actor, role, cancellationToken);
+        var folder = folders.FirstOrDefault(item => item.IsSystem && item.Purpose == ProjectFolderPurpose.Release && item.FolderKey == folderKey);
+        if (folder is null || !Has(folder, FolderAccess.View)) throw new UnauthorizedAccessException("当前账号无权查看电气发布目录。");
+        return (folder.Id, await files.ListArchivedReleaseFilesAsync(folder.RootProjectId, folder.Id, releaseNumber, cancellationToken));
+    }
+
     public async Task<ProjectFolder> CreateFolderAsync(Guid projectId, Guid parentFolderId, string name, string actor, UserRole role, CancellationToken cancellationToken)
     {
         var folders = await VisibleFoldersAsync(projectId, actor, role, cancellationToken);
@@ -188,11 +197,15 @@ public sealed class ProjectFileService(
         return await OpenContentAsync(file, version, actor, preview: false, cancellationToken);
     }
 
-    public async Task<(ProjectFileDownload File, string ContentType)> OpenPreviewAsync(Guid projectId, Guid fileId, string actor, UserRole role, CancellationToken cancellationToken)
+    public async Task<(ProjectFileDownload File, string ContentType)> OpenPreviewAsync(Guid projectId, Guid fileId, Guid? versionId, string actor, UserRole role, CancellationToken cancellationToken)
     {
         var (file, folders) = await RequireFileAccessAsync(projectId, fileId, actor, role, FolderAccess.View, cancellationToken);
         if (file.DeletedAt is not null) throw new PdmConflictException("回收站文件需恢复后才能预览。");
-        var version = file.CurrentVersion ?? throw new PdmNotFoundException("文件版本不存在。");
+        if (versionId.HasValue && !folders.Any(folder => folder.Id == file.FolderId && folder.IsSystem
+            && folder.FolderKey == ReleaseDeliveryArchiveService.ElectricalReleaseFolderKey))
+            throw new PdmRuleException("仅电气发布目录支持按归档版本预览图纸。");
+        var version = (versionId is Guid id ? await files.FindVersionAsync(fileId, id, cancellationToken) : file.CurrentVersion)
+            ?? throw new PdmNotFoundException("文件版本不存在。");
         if (version.DownloadOnly || ProjectApplicationPresales.FolderIds(folders).Contains(file.FolderId))
             throw new PdmRuleException("售前资料只提供原件下载。");
         var contentType = Path.GetExtension(version.FileName).ToLowerInvariant() switch

@@ -91,7 +91,8 @@ function evaluate(s:MotionStudy,k:Axis,a:AxisInput,stages:Stage[],path:Path,
     const exceeded=ok && n>limit!+1e-10
     checks.push({label,required:n,need:fmt(n,3)+' '+unit,limit:ok?(basis?basis+' ':'')+fmt(limit,3)+' '+unit:'缺参数',
       state:exceeded?'超限':!ok||basis?'待核实':'满足',
-      ratio:ok&&limit!>0&&(!basis||exceeded)?n/limit!:undefined})
+      ratio:ok&&limit!>0&&(!basis||exceeded)?n/limit!:undefined,
+      ...(basis?{referenceBasis:basis}:{})})
   }
   function pending(label:string,need:string,limit='待核实'){checks.push({label,need,limit,state:'待核实'})}
   const abs=(v:number)=>Math.abs(v)
@@ -180,7 +181,7 @@ function evaluate(s:MotionStudy,k:Axis,a:AxisInput,stages:Stage[],path:Path,
     if(screw){
       check(screwCheckLabels[0],screw.speedNeed,screw.safeRpm,'rpm',1,screw.speedBasis)
       check(screwCheckLabels[1],screw.forceNeed,screw.axialLimit,'N',1,screw.forceBasis)
-    } else pending('丝杠轴身校核','请补充丝杠直径或底径及有效长度')
+    } else pending('丝杠轴身校核','缺少可用于估算的丝杠直径或有效长度')
     check('丝杠许用转速',rpm/ratio,b.rpm,'rpm')
     check('轴向抗压稳定性',force,b.buckling,'N',margin)
     if(assessLife&&b.dynamic&&cubic>0){

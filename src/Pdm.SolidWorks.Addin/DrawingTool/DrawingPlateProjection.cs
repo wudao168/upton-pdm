@@ -86,17 +86,20 @@ internal sealed partial class DrawingEngine
         if(drive?.Certain==true && drive.Wheel && plan.SingleBody)
             plan.TransmissionAxis=drive.Axis(faces,low,high,stop);
         var area=DrawingSheetLayout.WorkingArea(width,height,default);
-        plan.LongStock=stock?.SingleStock==true && span.Max()>=DrawingStructuralMembers.LongRatio*span.OrderBy(x=>x).ElementAt(1);
+        plan.LongStock=stock?.SingleStock==true && span.Max()>=Rules.LongWorkpieceRatio*span.OrderBy(x=>x).ElementAt(1);
         MirrorBatch.Prepare(model,plan,width,height,propertiesForPair,low.Zip(high,(a,b)=>(a+b)/2).ToArray());
         plan.Select(area.Width,area.Height);
-        PluginDiagnosticLog.Record("销及端视",$"轴 {plan.Shaft} 导入 {plan.LeadEnd} 销 {plan.Pin} 长径比 {plan.Aspect:F3} 竖直 {plan.Up} 端视 {plan.SideFace}/{plan.VerticalFace}");
+        PluginDiagnosticLog.Record("销及端视",$"轴 {plan.Shaft} 导入 {plan.LeadEnd} 销 {plan.IsPin} 短轴 {plan.ShortShaft} 长径比 {plan.Aspect:F3} 竖直 {plan.Up} 端视 {plan.SideFace}/{plan.VerticalFace}");
         PluginDiagnosticLog.Record("工程图主视选向",$"轴 {plan.Axis} · 正反面（孔位，正面沉孔，其他）{plan.Counts(plan.Axis)} / {plan.Counts(-plan.Axis)} · 选择 {plan.Face} · 旋转 {plan.Turns*90}° · {plan.Reason} · {timer.ElapsedMilliseconds} 毫秒");
         return plan;
     }
 
     private Rules.MainOrientation PlanOrientation(IModelDoc2 model,string configuration,double width,double height,DrawingStructuralMembers stock=null,DrawingTransmission drive=null,DrawingSpring spring=null,DrawingParameterProperties propertiesForPair=null)
     {
-        try { return ReadOrientation(model,configuration,width,height,stock,drive,spring,propertiesForPair); }
+        try
+        {
+            return ReadOrientation(model,configuration,width,height,stock,drive,spring,propertiesForPair);
+        }
         catch(COMException error)
         {
             PluginDiagnosticLog.Record("工程图主视选向",error.ToString());
@@ -129,7 +132,8 @@ internal sealed partial class DrawingEngine
             double w=0,h=0;
             sheet.GetSize(ref w,ref h);
             if (w<=0 || h<=0) return false;
-            if (drawing.CreateDrawViewFromModelView3(source,names[index],w*.3,h*(firstAngle ? .66:.34),0) is not IView front) return false;
+            if (DrawingSheetLayout.PlaceNativeView(doc,()=>drawing.CreateDrawViewFromModelView3(
+                source,names[index],w*.3,h*(firstAngle ? .66:.34),0)) is not IView front) return false;
             created.Add(front);
             if(plan!=null && plan.Turns!=0)
             {
@@ -157,11 +161,10 @@ internal sealed partial class DrawingEngine
                 return ReferenceEquals(child.GetBaseView(),front) && DrawingSheetLayout.ParentAligned(child) &&
                     (plan==null || plan.Turns==0 || AlignedProjection(front,child,x!=p[0]));
             }
-            var above=firstAngle==(plan!=null && plan.VerticalFace==-plan.Up);
-            var right=firstAngle!=(plan!=null && plan.SideFace==plan.Right);
-            if (!Project(p[0],p[1]+h*(above ? .26:-.26)) || !Project(p[0]+w*(right ? .26:-.26),p[1])) return false;
+            if (!Project(p[0],p[1]+h*(firstAngle ? -.26:.26)) ||
+                !Project(p[0]+w*(firstAngle ? .26:-.26),p[1])) return false;
             var views=DrawingOrthographicViews.Identify(created.ToArray());
-            if (views==null || !ReferenceEquals(views.Front,front)) return false;
+            if (views==null || !ReferenceEquals(views.Front,front) || !StandardProjection(views,firstAngle)) return false;
             keep=true;
             PluginDiagnosticLog.Record("工程图主视方向",plan==null ? "按标准前视补建两幅原生投影视图。" : "主视图采用 "+names[index]+" 最大画幅方向，保留两幅原生投影视图。");
             return true;

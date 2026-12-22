@@ -63,7 +63,7 @@ internal sealed partial class DrawingDimensioner
                     MeetsBore(opening.Face,opening.Wall,h.Axis,out var bore)) yield return (h,bore);
             }
         }
-        foreach(var g in views)
+        foreach(var g in SectionMothers(views,item=>item.View))
         {
             if(ports==null && g.Circles.Count==0) continue;
             try

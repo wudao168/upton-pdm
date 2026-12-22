@@ -518,7 +518,7 @@ export interface ApprovalFlowNode { id: string; kind: 'Approval' | 'Condition'; 
 export interface ApprovalWorkflowTemplate { code: string; name: string; version: number; steps: ApprovalWorkflowStepTemplate[]; emergencyRoleCodes?: string[] | null; layout?: ApprovalFlowNode[] | null; expenseDepartmentId?: string | null; expenseDepartmentIds?: Record<string,string> | null }
 export interface ApprovalCopyRecipient { source: 'Role' | 'Department' | 'User' | 'Manager' | 'Submitter' | 'FixedManager' | 'SubmitterDepartment' | 'ParentDepartment' | 'SubmitterDivision' | 'ProjectRole' | 'ProjectMembers'; target: string; roleCode?: string | null; includeSubdepartments?: boolean }
 export interface ApprovalCopyRule { source: 'Role' | 'Department' | 'User' | 'Manager' | 'Submitter'; target: string; message: string; recipients?: ApprovalCopyRecipient[] | null }
-export interface ReleaseApprovalSettings { mechanical: ApprovalWorkflowTemplate; standard?: ApprovalWorkflowTemplate; nonStandard?: ApprovalWorkflowTemplate; electrical: ApprovalWorkflowTemplate; validationPlan?: ApprovalWorkflowTemplate; materialCodeApplication?: ApprovalWorkflowTemplate; expenseProcurement?: ApprovalWorkflowTemplate; expenseSupplyChain?: ApprovalWorkflowTemplate; expense?: ApprovalWorkflowTemplate; emergencySubstituteRoleCode: string }
+export interface ReleaseApprovalSettings { mechanical: ApprovalWorkflowTemplate; standard?: ApprovalWorkflowTemplate; nonStandard?: ApprovalWorkflowTemplate; electrical: ApprovalWorkflowTemplate; electricalDrawing?: ApprovalWorkflowTemplate; validationPlan?: ApprovalWorkflowTemplate; materialCodeApplication?: ApprovalWorkflowTemplate; expenseProcurement?: ApprovalWorkflowTemplate; expenseSupplyChain?: ApprovalWorkflowTemplate; expense?: ApprovalWorkflowTemplate; emergencySubstituteRoleCode: string }
 export type BomValidationField = 'drawingNumber' | 'name' | 'unit' | 'specification' | 'brand' | 'material' | 'surfaceTreatment' | 'weight' | 'quantity' | 'revision' | 'remark'
 export interface BomValidationRules {
   standard: BomValidationField[]
@@ -785,6 +785,13 @@ export interface ProjectFile {
   deletedAt?: string
   deletedBy?: string
   currentVersion?: ProjectFileVersion
+}
+
+export interface PublishedElectricalDrawings {
+  projectId: string
+  folderId: string
+  releaseNumber: string
+  files: ProjectFile[]
 }
 
 export type ProjectGalleryMediaKind = 'image' | 'video'
@@ -1338,6 +1345,25 @@ export interface ReleaseChangeOverviewGroup {
   reasons: Array<{ reason: string; count: number }>
 }
 
+export interface ProjectMemberTodo {
+  id: string
+  projectId: string
+  projectCode: string
+  projectName: string
+  source: string
+  title: string
+  status: string
+  dueDate?: string
+}
+
+export interface ProjectMemberWorkloadRow {
+  memberId: string
+  name: string
+  count: number
+  canViewDetails: boolean
+  todos: ProjectMemberTodo[]
+}
+
 export interface ReleaseChangeReasonSelection {
   categoryCode: string
   reasonCode: string
@@ -1499,7 +1525,7 @@ export interface ElectricalApprovalDetail {
   stepName: string
   submitterName?: string
   createdAt: string
-  scope: Extract<ReleaseScope, `Electrical${string}`>
+  scope: Extract<ReleaseScope, `Electrical${string}`> | 'ElectricalDrawing'
   changeReason?: string | null
   wholeSetMultiplier?: number
   drawingRequiredOn?: string | null
@@ -1508,12 +1534,20 @@ export interface ElectricalApprovalDetail {
   removedItems?: BomItem[]
   items: BomItem[]
   requireOpinion?: boolean
+  drawingFiles?: ElectricalDrawingReleaseFile[]
+}
+
+export interface ElectricalDrawingReleaseFile {
+  versionId: string
+  versionNumber: number
+  fileName: string
 }
 
 export interface MyApprovalTask {
   initiatorName?: string | null
   assignedKind?: 'program' | 'expense' | 'bonus' | 'material' | 'release' | 'validation' | 'quality' | null
   electricalApproval?: boolean
+  electricalDrawingApproval?: boolean
   canDecide?: boolean
   qualityAcceptance?: boolean
   id: string

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
-import { activeAxes, fmt, sampleMotion, type Axis, type MotionResult, type MotionStudy } from '../designTools/motion'
+import { activeAxes, fmt, machineCheckVerdict, sampleMotion, type Axis, type MotionResult, type MotionStudy } from '../designTools/motion'
+import { isDemand } from '../designTools/motionDemand'
 import MotionPlot, { axisInk, motionPlots, type PlotKind } from './MotionPlot.vue'
 
 const MotionAssembly = defineAsyncComponent(()=>import('./MotionAssembly.vue'))
@@ -9,6 +10,13 @@ const emit=defineEmits<{expand:[]; select:[axis:Axis]}>()
 const time=ref(0), rate=ref(1), playing=ref(false)
 const kind=ref<PlotKind>('speed')
 const axes=computed(()=>activeAxes(props.study))
+const verdict=computed(()=>props.result&&machineCheckVerdict(props.study,props.result))
+const passed=computed(()=>verdict.value==='通过'?true:verdict.value?.startsWith('未通过')?false:undefined)
+const verdictHint=computed(()=>{
+  if(!props.result)return ''
+  const cycle='节拍 '+fmt(props.result.cycle,3)+' s'+(props.study.target?' / '+fmt(props.study.target,3)+' s':'')
+  return (passed.value===true?'整机校核通过。':verdict.value==='未通过'?'有轴超出明确限值。':'')+cycle
+})
 const frame=computed(()=>props.result&&sampleMotion(props.result,time.value))
 const stage=computed(()=>frame.value&&props.result?.stages[frame.value.stage])
 const rows=computed(()=>{
@@ -51,7 +59,10 @@ defineExpose({pause,seek})
   <div class="mo-player" :class="{'mo-expanded':expanded}">
     <section class="gs-panel mo-machine">
       <div class="gs-line mo-heading">
-        <h3>机构仿真</h3>
+        <div class="mo-title">
+          <h3>机构仿真</h3>
+          <strong v-if="verdict" class="mo-verdict" role="status" :data-gage-pass="passed" :title="verdictHint">{{isDemand(study)&&passed==null?'需求计算':verdict}}</strong>
+        </div>
         <button v-for="a in axes" :key="a" type="button" class="pdm-text-action" :aria-pressed="a===axis" @click="emit('select',a)">
           <i :style="{background:axisInk[a]}"/>{{a}} 轴
         </button>
@@ -104,6 +115,10 @@ defineExpose({pause,seek})
 <style scoped>
 .mo-player{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;min-width:0;gap:10px;font-variant-numeric:tabular-nums}
 .mo-player :is(.mo-heading,.mo-jumps){gap:4px}
+.mo-title{display:flex;align-items:center;gap:8px;margin-inline-end:auto}
+.mo-verdict{padding:2px 8px;border-radius:999px;white-space:nowrap}
+.mo-verdict[data-gage-pass='true']{background:var(--pdm-green-soft)}
+.mo-verdict[data-gage-pass='false']{background:var(--pdm-danger-soft)}
 .mo-player .pdm-text-action{width:auto;min-width:0;padding:0 8px;white-space:nowrap}
 .mo-player .pdm-text-action[aria-pressed=true],.mo-player .current{color:var(--pdm-theme-accent);background:color-mix(in srgb,var(--pdm-theme-accent) 8%,var(--pdm-surface));font-weight:600}
 .mo-player i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-inline-end:5px}

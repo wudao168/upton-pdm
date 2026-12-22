@@ -83,14 +83,12 @@ public sealed class ProjectApplicationServiceTests
         var partial = Input() with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 120.25m } };
         var draft = await service.SaveAsync(null, new(partial, 0), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(120.25m, draft.Data.Input.BudgetAmounts!["Standard"]);
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(draft.Id, new(partial, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
-        var complete = ProjectBudgetCategories.All.ToDictionary(category => category, _ => (decimal?)0m);
-        complete["Standard"] = 120.25m; complete["MechanicalDesign"] = 600m;
-        var submitted = await service.SaveAsync(draft.Id, new(Input() with { BudgetAmounts = complete }, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
-        complete["Standard"] = 999m;
+        var submitted = await service.SaveAsync(draft.Id, new(partial, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(120.25m, submitted.Data.Input.BudgetAmounts!["Standard"]);
+        Assert.Null(submitted.Data.Input.BudgetAmounts.GetValueOrDefault("MechanicalDesign"));
         var final = submitted.Data.Input.BudgetAmounts.ToDictionary(pair => pair.Key, pair => pair.Value);
         final["Standard"] = 150.25m;
+        final["MechanicalDesign"] = 600m;
         var approved = await service.ApproveAsync(submitted.Id, Approval(submitted) with { ProjectData = submitted.Data.Input with { BudgetAmounts = final } }, "planner", UserRole.PlanningManager, default);
         var division = (await repository.GetOrganizationDirectoryAsync(default)).Units.Single(unit => unit.Code == "QA-BUDGET");
         await repository.SetProjectExecutionUnitAsync(approved.ProjectId!.Value, division.Id, "planner", default);
@@ -115,7 +113,7 @@ public sealed class ProjectApplicationServiceTests
         var mainBudget = await budgetService.GetAsync(project.Id, "planner", UserRole.PlanningManager, default);
         Assert.True(mainBudget.CanViewOriginalBudget);
         Assert.Null(mainBudget.OriginalBudgetSourceProjectCode);
-        Assert.Equal(720.25m, mainBudget.OriginalBudgetAmount);
+        Assert.Equal(120.25m, mainBudget.OriginalBudgetAmount);
         Assert.Equal(120.25m, mainBudget.Rows.Single(row => row.Input.Category == "Standard").OriginalBudgetAmount);
         var childBudget = await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default);
         Assert.True(childBudget.CanViewOriginalBudget);
@@ -145,7 +143,7 @@ public sealed class ProjectApplicationServiceTests
         {
             Assignments = [..settings.Assignments, childAssignment with { Id = Guid.NewGuid(), TargetId = project.Id }]
         }, settings.Revision, default);
-        Assert.Equal(720.25m, (await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default)).OriginalBudgetAmount);
+        Assert.Equal(120.25m, (await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default)).OriginalBudgetAmount);
     }
 
     [Theory]

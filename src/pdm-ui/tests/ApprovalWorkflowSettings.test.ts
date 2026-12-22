@@ -1,12 +1,24 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import ApprovalWorkflowSettings from '../src/components/ApprovalWorkflowSettings.vue'
-import type { OrganizationDirectory, PdmSystemSettings } from '../src/types'
+import type { OrganizationDirectory, PdmSystemSettings, ReleaseApprovalSettings } from '../src/types'
 
 describe('ApprovalWorkflowSettings', () => {
   it('仅电气主管可选同岗审核，保存后不泄漏到其他流程或残留于更换来源的节点', async () => {
     const onSave = vi.fn().mockImplementation(async settings => settings)
-    const wrapper = mount(ApprovalWorkflowSettings, { props: { settings: {} as PdmSystemSettings, pending: false, onSave } })
+    const approvalWorkflows: ReleaseApprovalSettings = {
+      mechanical: { code: 'mechanical-release', name: '机械发布审批', version: 1, steps: [
+        { stage: 'MechanicalEngineer', name: '自检', assigneeSource: 'Submitter' },
+        { stage: 'MechanicalSupervisor', name: '机械主管批准', assigneeSource: 'PrimaryUnitManager' },
+      ] },
+      electrical: { code: 'electrical-release', name: '电气发布审批', version: 1, steps: [
+        { stage: 'HardwareEngineer', name: '硬件工程师自检', assigneeSource: 'Submitter' },
+        { stage: 'HardwareSupervisor', name: '硬件主管审核', assigneeSource: 'PrimaryUnitManager' },
+        { stage: 'StandardizationSupervisor', name: '标准化主管批准', assigneeSource: 'ParentUnitManager' },
+      ] },
+      emergencySubstituteRoleCode: 'BusinessUnitManager',
+    }
+    const wrapper = mount(ApprovalWorkflowSettings, { props: { settings: { approvalWorkflows } as PdmSystemSettings, pending: false, onSave } })
     const flow = wrapper.get('[aria-label="电气发布审批"]')
     expect(wrapper.get('[aria-label="标准件BOM审批"]').text()).not.toContain('互审岗位')
     const checkbox = flow.get('details.workflow-role-choices input[value="Engineer"]')
@@ -103,9 +115,10 @@ describe('ApprovalWorkflowSettings', () => {
     expect(wrapper.find('.workflow-heading h1').exists()).toBe(false)
     expect(wrapper.find('.workflow-heading p').exists()).toBe(false)
     expect(wrapper.find('.workflow-heading').exists()).toBe(false)
-    expect(wrapper.findAll('.workflow-card')).toHaveLength(6)
+    expect(wrapper.findAll('.workflow-card')).toHaveLength(7)
+    expect(wrapper.get('#tab-electrical-drawing-release').text()).toBe('电气图纸发布')
     expect(wrapper.findAll('.workflow-card').map(card => card.attributes('aria-label'))).toEqual([
-      '标准件BOM审批', '非标件BOM与图纸审批', '电气发布审批', '验证计划审批', '料号申请审批', '费用审批',
+      '标准件BOM审批', '非标件BOM与图纸审批', '电气发布审批', '电气图纸发布审批', '验证计划审批', '料号申请审批', '费用审批',
     ])
     expect(wrapper.find('select').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('指定账号')
@@ -302,7 +315,7 @@ describe('ApprovalWorkflowSettings', () => {
     await electrical.find('select').setValue('FixedUser')
     await standard.find('button').trigger('click'); await flushPromises()
     expect(onSave).toHaveBeenCalledTimes(1)
-    expect(onSave.mock.calls[0]![0].approvalWorkflows.electrical.steps[1].assigneeSource).toBe('PrimaryUnitManager')
+    expect(onSave.mock.calls[0]![0].approvalWorkflows.electrical.steps[1].assigneeSource).toBe('Role')
     expect(electrical.find('select').element).toHaveProperty('value', 'FixedUser')
     expect(standard.findAll('li')[1]!.find('input').element).toHaveProperty('value', '标准已保存')
     wrapper.unmount()

@@ -120,7 +120,7 @@ public sealed class BomApprovalSettingsApiTests
         Assert.Equal(3, saved.NonStandard!.Steps.Count);
         Assert.Equal(original.Standard.Version + 1, saved.Standard.Version);
         Assert.Equal(original.Electrical.Version, saved.Electrical.Version);
-        Assert.Equal(original.Electrical.Steps, saved.Electrical.Steps);
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(original.Electrical.Steps), System.Text.Json.JsonSerializer.Serialize(saved.Electrical.Steps));
 
         var repository = factory.Services.GetRequiredService<IPdmRepository>();
         await repository.CreateUserAsync(new UserAccount(Guid.NewGuid(), "fixed-reviewer", "指定审核员", "unused", UserRole.Approver, true), default);
@@ -137,7 +137,7 @@ public sealed class BomApprovalSettingsApiTests
                 new(ApprovalStage.HardwareSupervisor, "验证计划指定人员", ApprovalAssigneeSource.FixedUser, "fixed-reviewer"),
                 new(ApprovalStage.MainDesigner, "验证计划指定部门", ApprovalAssigneeSource.FixedUnitManager, FixedUnitId: unit.Id)] },
             Electrical = saved.Electrical with { Steps = [saved.Electrical.Steps[0],
-                new(ApprovalStage.HardwareSupervisor, "电气指定审核", ApprovalAssigneeSource.FixedUser, "fixed-reviewer")] }
+                new(ApprovalStage.StandardizationSupervisor, "标准化主管终审", ApprovalAssigneeSource.FixedUser, "fixed-reviewer")] }
         } });
         response.EnsureSuccessStatusCode();
         var reloaded = (await client.GetFromJsonAsync<PdmSystemSettings>("/api/system-settings"))!.ApprovalWorkflows;

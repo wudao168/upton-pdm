@@ -25,7 +25,7 @@ internal sealed partial class DrawingDimensioner
     {
         internal ViewGeometry Parent;
         internal Anchor Mouth,Exit;
-        internal bool Through,Special;
+        internal bool Through,Special,FlatBottom;
         internal readonly List<(Anchor Start,Anchor End)> Bores=new();
         internal readonly List<(Anchor Start,Anchor End,double R)> Blends=new();
         internal readonly List<(Anchor Start,Anchor End)> Shoulders=new();
@@ -55,9 +55,14 @@ internal sealed partial class DrawingDimensioner
             if(!shoulder && !s.IsCylinder() && !s.IsCone() && !s.IsTorus()) return null;
             if(s.IsCylinder() && !IsInternalCylinder(face,mouth.Axis,rim.Diameter)) return null;
             var rings=CircleEdges(face).Where(t=>!Equals(t.Edge,rim.Entity) && SameAxis(mouth.Axis,t.Circle)).ToArray();
-            if(rings.Length==0 && (shoulder || s.IsCone()) && face.GetLoopCount()==1)
+            // 盲腔底面可以有独立的安装孔。仍须核实当前孔径所在的圆边属于该底面的外环。
+            var bottom=shoulder && rings.Length==0 && Depth(rim.Axis)>tol &&
+                face.GetLoops() is object[] loops && loops.OfType<ILoop2>().Any(loop=>
+                    loop.IsOuter() && loop.GetEdges() is object[] edges && edges.Contains(rim.Entity));
+            if(rings.Length==0 && (bottom || (shoulder || s.IsCone()) && face.GetLoopCount()==1))
             {
                 path.Exit=rim; // 有效孔底，钻尖不加入深度
+                path.FlatBottom=bottom;
                 break;
             }
             if(rings.Length!=1) return null;
@@ -103,7 +108,7 @@ internal sealed partial class DrawingDimensioner
         if(!box.Valid || axial.G.View.ModelToViewTransform?.ArrayData is not double[] transform) return;
         var length=(axial.H?box.Width:box.Height)/axial.G.Scale;
         var seen=new List<double[]>();
-        foreach(var parent in scope.Where(g=>!profiles.Any(p=>p.G==g)))
+        foreach(var parent in SectionMothers(scope.Where(g=>!profiles.Any(p=>p.G==g)),g=>g.View))
         foreach(var mouth in parent.Circles.Where(r=>r.Entity is IEdge && SameAxis(axis,r.Axis)).OrderByDescending(r=>r.Diameter))
         {
             if(seen.Any(r=>Rules.SameOpening(r,mouth.Axis)) ||
@@ -117,19 +122,25 @@ internal sealed partial class DrawingDimensioner
             if(plane==null || !CircleEdges(plane).Any(e=>SameAxis(axis,e.Circle) &&
                 e.Circle[6]>mouth.Axis[6]+Rules.StationTolerance)) continue;
             var path=TraceSleeve(parent,mouth,plane,length);
-            if(path==null || path.Special || !path.Through && path.Bores.Count<2) continue;
+            if(path==null || path.Special) continue;
+            var recess=path.FlatBottom && path.Bores.Count==1 && Equals(path.Bores[0].Start.Entity,mouth.Entity);
+            if(!recess && !path.Through && path.Bores.Count<2) continue;
             seen.Add(mouth.Axis);
             seen.Add(path.Exit.Axis);
             // 不把有中心通孔的板件或法兰一概当作轴套。复杂回转件仍逐级核对内孔。
             var sleeve=path.Through && (sleeveMain!=null && audit==null ||
                 Transmission?.Certain==true && Transmission.Wheel && path.Bores.Count>=2 ||
                 RevolvedOnly(parent.View,axis,allowFillets:true));
-            if(!sleeve && (prepare || path.Bores.Count<2)) continue;
-            var key=parent.View.GetName2()+" · "+(sleeve?"D240 轴套":"D241 阶梯孔")+" "+seen.Count/2;
+            if(!sleeve && !recess && (prepare || path.Bores.Count<2)) continue;
+            var key=parent.View.GetName2()+" · "+(recess?"同轴盲腔":sleeve?"D240 轴套":"D241 阶梯孔")+" "+seen.Count/2;
+            var firstAngle=((IDrawingDoc)document).GetCurrentSheet() is ISheet sheet &&
+                sheet.GetProperties2() is double[] {Length:>=5} properties && properties[4]!=0;
             var cuts=SheetModelViews((IDrawingDoc)document).Where(v=>Equals(v.ReferencedDocument,model) &&
                 v.ReferencedConfiguration==parent.View.ReferencedConfiguration && v.GetSection() is IDrSection cut &&
                 !cut.GetPartialSection() && CutPasses(parent.View,cut,axis) &&
-                AxialProjection(v,axis,out _,out _)).ToArray();
+                AxialProjection(v,axis,out _,out _))
+                .OrderByDescending(v=>StandardSectionMother(parent.View) && OnSectionRay(parent.View,v,SectionRay(parent.View,v,firstAngle)))
+                .ToArray();
             ViewGeometry chosen=null;
             bool Verified(ViewGeometry g)
             {
@@ -155,12 +166,15 @@ internal sealed partial class DrawingDimensioner
                 var range=new Rules.CutRange(axial.H,0,0,1,1);
                 shown=TrySection(parent,mouth,Verified,true,out _,range,true,fullOnly:true);
             }
-            if(prepare)
+            if(prepare && !recess)
             {
                 if(shown) sleeveMain=chosen;
                 return;
             }
-            if(shown) CheckSleeveSection(path,chosen,dimensions,outer,total,key,findings,sleeve);
+            if(shown)
+                CheckSleeveSection(path,chosen,dimensions??scope.ToDictionary(g=>g,g=>Dimensions(g.View).ToArray()),
+                    outer,total,key,findings,sleeve);
+            if(prepare) return;
             audit?.Coverage.Set(key+" 过轴纵剖",shown?true:null);
             if(!shown) findings.Add(key+" 未核实完整过轴纵剖，请核对内外径、总长、各级台肩、槽及倒角。");
         }

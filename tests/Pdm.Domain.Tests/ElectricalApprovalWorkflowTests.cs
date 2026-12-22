@@ -98,7 +98,6 @@ public sealed class ElectricalApprovalWorkflowTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Sign(approval, Second));
         var rejected = await fixture.Sign(approval, Manager, ApprovalDecision.Rejected);
         Assert.Equal(ReleasePackageState.Rejected, rejected.State);
-        await ConfigureAsync(repository, service, null);
         await fixture.Assign(Manager);
         var retried = await fixture.Submit(Manager);
         Assert.Equal(draft.WorkflowVersion, retried.WorkflowVersion);
@@ -123,7 +122,6 @@ public sealed class ElectricalApprovalWorkflowTests
         var (repository, service, draft) = fixture;
         await Assert.ThrowsAsync<PdmRuleException>(() => ConfigureAsync(repository, service, ["missing-role"]));
         await Assert.ThrowsAsync<PdmRuleException>(() => ConfigureAsync(repository, service, [Template], conditional: true));
-        await ConfigureAsync(repository, service, [Template]);
         var submitted = await fixture.Submit(First);
         Assert.False(ElectricalApprovalPolicy.IsManaged(submitted));
         Assert.Equal(draft.WorkflowVersion, submitted.WorkflowVersion);
@@ -140,16 +138,25 @@ public sealed class ElectricalApprovalWorkflowTests
             new Dictionary<string, string> { ["ElectricalHardware"] = actor }, "admin", default);
     }
 
-    private static async Task ConfigureAsync(InMemoryPdmRepository repository, PdmWorkflowService service, string[]? codes, bool conditional = false)
+    private static async Task ConfigureAsync(InMemoryPdmRepository repository, PdmWorkflowService service, string[] codes, bool conditional = false)
     {
         var settings = await repository.GetSystemSettingsAsync(default);
-        var flow = ReleaseApprovalSettings.Default.Electrical;
-        var steps = flow.Steps.Select(step => step.Stage != ApprovalStage.HardwareSupervisor ? step : step with
+        await service.UpdateSystemSettingsAsync(WithLegacyElectrical(settings, codes, conditional),
+            "admin", UserRole.Administrator, default);
+    }
+
+    private static PdmSystemSettings WithLegacyElectrical(PdmSystemSettings settings, string[]? codes, bool conditional = false)
+    {
+        var legacy = settings.ApprovalWorkflows.Electrical with
         {
-            SelfReviewRoleCodes = codes, ConditionRole = conditional ? Template : null
-        }).ToArray();
-        await service.UpdateSystemSettingsAsync(settings with { ApprovalWorkflows = settings.ApprovalWorkflows with
-            { Electrical = flow with { Steps = steps } } }, "admin", UserRole.Administrator, default);
+            Layout = null,
+            Steps = [
+                new(ApprovalStage.HardwareEngineer, "提交人自检", ApprovalAssigneeSource.Submitter),
+                new(ApprovalStage.HardwareSupervisor, "硬件主管审核", ApprovalAssigneeSource.PrimaryUnitManager)
+                    { SelfReviewRoleCodes = codes, ConditionRole = conditional ? Template : null },
+                new(ApprovalStage.StandardizationSupervisor, "标准化主管批准", ApprovalAssigneeSource.ParentUnitManager)]
+        };
+        return settings with { ApprovalWorkflows = settings.ApprovalWorkflows with { Electrical = legacy } };
     }
 
     private static async Task<Fixture> CreateAsync(string author, bool managed = true)
@@ -184,12 +191,15 @@ public sealed class ElectricalApprovalWorkflowTests
             }).ToArray()
         }, auth.Revision, default);
         await repository.SetProjectPhaseOwnersAsync(project.Id, new Dictionary<string, string> { ["ElectricalHardware"] = author }, "admin", default);
-        await ConfigureAsync(repository, service, managed ? [Template] : null);
+        var currentSettings = await repository.GetSystemSettingsAsync(default);
+        // Recreate the settings under which persisted historical packages were originally frozen.
+        await repository.UpdateSystemSettingsAsync(WithLegacyElectrical(currentSettings, managed ? [Template] : null), default);
         var item = (await repository.GetBomAsync(seed.Id, BomKind.Electrical, default)).First() with
             { Id = Guid.NewGuid(), ProjectId = project.Id, SourceDocumentId = null, Source = "Manual", Quantity = 2 };
         await repository.ReplaceBomAsync(project.Id, BomKind.Electrical, [item], default);
         var package = await service.CreateScopedReleasePackageAsync(project.Id, null, "", "", "前期下发", "", null,
             ReleaseScope.ElectricalLongLead, [item.Id], author, Role, default);
+        await repository.UpdateSystemSettingsAsync(currentSettings, default);
         return new(repository, service, package);
     }
 

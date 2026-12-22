@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type {EntryGuide} from '../designTools/motionEntry'
+import {motionReference,type EntryGuide} from '../designTools/motionEntry'
 import {computed} from 'vue'
-import {fmt,titleOf,type MotionStudy,type MotionResult} from '../designTools/motion'
+import {axisCheckVerdict,fmt,isLimitFailure,machineCheckVerdict,titleOf,type MotionStudy,type MotionResult} from '../designTools/motion'
 import {components,quantity} from '../designTools/motionSizing'
 import {basicFields,forceFields,loadFields,otherFields,dualFields,transmission,unitLabels,paramsOf,paramLabel} from '../designTools/motionFields'
 import {isDemand,calculationLabel,demandFields,demandNotes} from '../designTools/motionDemand'
@@ -16,7 +16,16 @@ const info=computed(()=>{
   return [['项目编号',s.project],['项目名称',s.projectName],['客户名称',s.customer],['产品名称',s.product],
     ['方案名称',s.item],['选型日期',s.date],['编制人',s.tester],['计算方式',calculationLabel(s)]]
 })
-const axes=computed(()=>props.result.axes.map(k=>({k,a:props.study.axes[k],r:props.result.byAxis[k]})))
+const axes=computed(()=>props.result.axes.map(k=>{
+  const r=props.result.byAxis[k]
+  const checks=r.checks.filter(check=>!isScrewCheck(check)).map(check=>{
+    if(isLimitFailure(check))return {...check,status:'未通过'}
+    if(check.state==='满足')return {...check,status:'通过'}
+    const ref=motionReference(props.study,k,check,props.guide)
+    return {...check,status:ref.insufficient?'参考不足':'参考',limit:ref.value+' · '+ref.source}
+  })
+  return {k,a:props.study.axes[k],r,checks,verdict:axisCheckVerdict(r.checks)}
+}))
 const demand=computed(()=>isDemand(props.study))
 const notes=computed(()=>demand.value?demandNotes(props.study,props.result):props.result.warnings)
 const parts=computed(()=>demand.value?[]:axes.value.flatMap(({k,a})=>components(a).map(({product:p,key})=>({
@@ -31,7 +40,7 @@ const parts=computed(()=>demand.value?[]:axes.value.flatMap(({k,a})=>components(
       <div class="gs-info"><div v-for="[label,v] in info" :key="label">{{label}}　<b>{{v||'—'}}</b></div></div>
     </section>
     <section class="gs-panel">
-      <h3>{{demand?'选型参数':'已有方案校核 · '+result.verdict}}　{{study.mode}} · {{study.drive}} · {{study.profile}}</h3>
+      <h3>{{demand?'选型参数':'已有方案校核 · '+machineCheckVerdict(study,result)}}　{{study.mode}} · {{study.drive}} · {{study.profile}}</h3>
       <div class="gs-info">
         <div>动作总时长　<b>{{fmt(result.cycle,3)}} s</b></div>
         <div v-if="!demand">部件合计　<b>{{result.cost==null?'价格待补':fmt(result.cost)+' 元'}}</b></div>
@@ -42,8 +51,8 @@ const parts=computed(()=>demand.value?[]:axes.value.flatMap(({k,a})=>components(
       <p v-else>按所列动作初选，每台电机独立计算。扭矩、推力、载荷等校核需求计入安全系数，运动曲线和下表列出原始估算。参考值仅供初筛，未核对的样本、接口和轴身估算均不作为实物限值。</p>
       <div v-if="!demand" class="gs-scroll"><table aria-label="各轴计算结果">
         <thead><tr><th>轴</th><th>移动 kg</th><th>速度 mm/s</th><th>推力 N</th><th>转速 rpm</th><th>峰值 N·m</th><th>有效 N·m</th><th>保持 N·m</th><th>回馈 J</th><th>校核</th></tr></thead>
-        <tbody><tr v-for="{k,r} in axes" :key="k"><th>{{k}}</th><td>{{fmt(r.mass)}}</td><td>{{fmt(r.speed)}}</td><td>{{fmt(r.force)}}</td>
-          <td>{{fmt(r.rpm,0)}}</td><td>{{fmt(r.peak,3)}}</td><td>{{fmt(r.rms,3)}}</td><td>{{fmt(r.hold,3)}}</td><td>{{fmt(r.regen)}}</td><td>{{r.verdict}}</td></tr></tbody>
+        <tbody><tr v-for="{k,r,verdict} in axes" :key="k"><th>{{k}}</th><td>{{fmt(r.mass)}}</td><td>{{fmt(r.speed)}}</td><td>{{fmt(r.force)}}</td>
+          <td>{{fmt(r.rpm,0)}}</td><td>{{fmt(r.peak,3)}}</td><td>{{fmt(r.rms,3)}}</td><td>{{fmt(r.hold,3)}}</td><td>{{fmt(r.regen)}}</td><td>{{verdict}}</td></tr></tbody>
       </table></div>
       <p v-if="study.drive!=='单列驱动'">双列最大支反力（分别取最不利位置）　{{result.byAxis.X.sideLoads.map(n=>fmt(n)+' N').join(' / ')}}　单电机最大负担 {{fmt(result.byAxis.X.share*100)}}%</p>
     </section>
@@ -82,8 +91,8 @@ const parts=computed(()=>demand.value?[]:axes.value.flatMap(({k,a})=>components(
     <div v-if="report" class="gs-layout gs-results">
       <MotionPlot v-for="kind in (['speed','torque','power','gantt'] as const)" :key="kind" :study="study" :result="result" :kind="kind" :printing="printing"/>
     </div>
-    <section v-for="{k,r,a} in (demand?[]:axes)" :key="k" class="gs-panel" style="break-inside:auto">
-      <h3>{{k}} 轴 · {{transmission[a.kind]}} · {{r.verdict}}</h3>
+    <section v-for="{k,r,a,checks,verdict} in (demand?[]:axes)" :key="k" class="gs-panel" style="break-inside:auto">
+      <h3>{{k}} 轴 · {{transmission[a.kind]}} · {{verdict}}</h3>
       <div class="gs-info">
         <div v-for="[key,label] in [...basicFields,...forceFields]" :key="key">{{label}}　<b>{{fmt(a[key],10)}}</b></div>
         <div>折算负载惯量 kg·m²　<b>{{fmt(r.inertia,7)}}</b></div>
@@ -92,8 +101,8 @@ const parts=computed(()=>demand.value?[]:axes.value.flatMap(({k,a})=>components(
       <MotionScrew v-if="a.kind==='screw'" :product="a.actuator" :stroke="a.stroke" :output="r"/>
       <div class="gs-scroll"><table :aria-label="k+' 轴校核'">
         <thead><tr><th>校核项</th><th>需求或依据</th><th>参数或限值</th><th>结论</th></tr></thead>
-        <tbody><tr v-for="c in r.checks.filter(check=>!isScrewCheck(check))" :key="c.label">
-          <th>{{c.label}}</th><td>{{c.need}}</td><td>{{guide?.limitText(k,c.label,c.limit)??c.limit}}</td><td :class="{'is-danger':c.state==='超限','ms-alert':c.state==='待核实'}"><b>{{guide?.checkState(k,c)??c.state}}</b></td>
+        <tbody><tr v-for="c in checks" :key="c.label">
+          <th>{{c.label}}</th><td>{{c.need}}</td><td>{{c.limit}}</td><td :class="{'is-danger':c.status==='未通过','ms-alert':c.status==='参考不足'}"><b>{{c.status}}</b></td>
         </tr></tbody>
       </table></div>
     </section>

@@ -69,12 +69,15 @@ internal abstract class CadResidentForm : Form
         var cadIsForeground = CadOwnsForeground(foreground);
         var restore = hiddenWithOwner || (ProtectVisibility && !IsWindowVisible(Handle));
         hiddenWithOwner = false;
+        // 被动进度窗不随批量切换文档抢前台。外部应用使用期间不扫描和重排整个桌面。
+        if (ShowWithoutActivation && !cadIsForeground && !restore) return;
         if (restore || (cadIsForeground && IsWindowVisible(Handle)))
         {
             SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
                 keepBoundsAndFocus | 0x0040u | (cadIsForeground ? 0u : 0x0004u));
             if (restore) Invalidate(true);
         }
+        if (ShowWithoutActivation) return;
         if (IsWindowVisible(Handle)) MaintainCadOrder(foreground, keepBoundsAndFocus);
         if (cadIsForeground && IsWindowVisible(Handle) && GetForegroundWindow() == foreground) SetForegroundWindow(Handle);
     }

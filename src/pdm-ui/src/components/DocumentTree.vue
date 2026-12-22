@@ -2,14 +2,15 @@
 import SearchField from './SearchField.vue'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, download: projectDownload } = useProjectCenterAccess()
-import { documentVersionSummary, documentDrawingVersion, documentPublishedVersion } from '../drawingRevision'
-import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
+import { documentVersionSummary } from '../drawingRevision'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRef, useId, watch } from 'vue'
 import { RotateCw } from '@lucide/vue'
+import { ElTooltip } from 'element-plus'
 import { postDesktopMessage } from '../api'
 import type { DocumentFilter, DocumentNode, DrawingReviewBadge, SolidWorksOpenMode, WorkspaceLocalFileState } from '../types'
 import { provideDocumentTreeRowWindow } from '../documentTreeRowWindow'
-import CadDocumentIcon from './CadDocumentIcon.vue'
 import DocumentTreeNode from './DocumentTreeNode.vue'
+import DocumentTreeRowDetails from './DocumentTreeRowDetails.vue'
 
 const props = withDefaults(defineProps<{
   root?: DocumentNode
@@ -37,10 +38,54 @@ const drawingPage = ref(0)
 const drawingList = ref<HTMLUListElement | null>(null)
 const referenceList = ref<HTMLUListElement | null>(null)
 provideDocumentTreeRowWindow(referenceList, toRef(props, 'root'))
+const tooltipId = useId()
+const hoveredRow = shallowRef<HTMLButtonElement>()
+const focusedRow = shallowRef<HTMLButtonElement>()
+const activeRow = computed(() => hoveredRow.value ?? focusedRow.value)
+const rowTooltip = shallowRef<{ row: HTMLButtonElement; text: string }>()
+
+function documentRow(target: EventTarget | null) {
+  if (!(target instanceof Element)) return
+  const row = target.closest<HTMLButtonElement>('.pdm-tree-row')
+  if (row && (drawingList.value?.contains(row) || referenceList.value?.contains(row))) return row
+}
+
+function trackHover(event: MouseEvent) {
+  hoveredRow.value = documentRow(event.type === 'mouseout' ? event.relatedTarget : event.target)
+}
+
+function trackFocus(event: FocusEvent) {
+  const row = documentRow(event.type === 'focusout' ? event.relatedTarget : event.target)
+  focusedRow.value = row?.matches(':focus-visible') ? row : undefined
+  if (focusedRow.value) hoveredRow.value = undefined
+}
+
+function dismissRowTooltip() {
+  hoveredRow.value = undefined
+  focusedRow.value = undefined
+}
+
+watch([activeRow, focusedRow, () => props.root, () => props.drawings, () => props.reviewStates, () => props.localStates], ([row, focused], _, cleanup) => {
+  rowTooltip.value = undefined
+  if (!row?.isConnected) return
+  const show = () => {
+    const text = row.querySelector<HTMLElement>('[data-document-tree-detail]')?.dataset.documentTreeDetail
+    if (!text || !row.isConnected) return
+    rowTooltip.value = { row, text }
+    row.setAttribute('aria-describedby', tooltipId)
+  }
+  const timer = row === focused ? undefined : window.setTimeout(show, 150)
+  if (row === focused) show()
+  cleanup(() => {
+    window.clearTimeout(timer)
+    if (row.getAttribute('aria-describedby') === tooltipId) row.removeAttribute('aria-describedby')
+  })
+}, { flush: 'post' })
+
 const drawingPageSize = 80
 const drawingPageCount = computed(() => Math.ceil(props.drawings.length / drawingPageSize))
 const visibleDrawings = computed(() => props.drawings.slice(drawingPage.value * drawingPageSize, (drawingPage.value + 1) * drawingPageSize))
-watch([() => props.drawings, query, filter], () => { drawingPage.value = 0 })
+watch([() => props.drawings, query, filter], () => { drawingPage.value = 0; dismissRowTooltip() })
 watch(query, value => { queryInput.value = value })
 
 function submitSearch() {
@@ -55,6 +100,7 @@ function selectFilter(value: DocumentFilter) {
 }
 function changeDrawingPage(page: number) {
   drawingPage.value = page
+  dismissRowTooltip()
   if (drawingList.value) drawingList.value.scrollTop = 0
 }
 const filters: Array<{ value: DocumentFilter; label: string }> = [
@@ -66,6 +112,7 @@ const filters: Array<{ value: DocumentFilter; label: string }> = [
 
 function showContext(node: DocumentNode, event: MouseEvent) {
   if (node.isVirtualGroup) return
+  dismissRowTooltip()
   contextNode.value = node
   contextLeft.value = Math.max(8, Math.min(event.clientX, window.innerWidth - 310))
   contextTop.value = Math.max(8, Math.min(event.clientY, window.innerHeight - 340))
@@ -102,7 +149,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="pdm-panel pdm-tree-panel" data-pdm-native-scroll aria-label="项目设计树">
+  <section class="pdm-panel pdm-tree-panel" data-pdm-native-scroll aria-label="项目设计树"
+    @mouseover="trackHover" @mouseout="trackHover" @focusin="trackFocus" @focusout="trackFocus" @keydown.esc="dismissRowTooltip">
     <slot name="scope" />
     <div class="pdm-tree-search-row">
       <form class="pdm-tree-search" @submit.prevent="submitSearch">
@@ -137,28 +185,18 @@ onBeforeUnmount(() => {
         <small>{{ item.value === 'all' ? allCount : item.value === 'model' ? modelCount : item.value === 'drawing' ? drawingCount : warningCount }}</small>
       </button>
     </div>
-    <div class="pdm-tree-columns" aria-hidden="true"><span>名称</span><span>图纸版本 / 发布版本</span></div>
+    <div class="pdm-tree-columns" aria-hidden="true"><span>图号</span><span>版本</span></div>
     <ul v-if="filter === 'drawing' && drawings.length" ref="drawingList" class="pdm-tree pdm-drawing-list" aria-label="2D工程图列表">
       <li v-for="drawing in visibleDrawings" :key="drawing.id">
         <button
           type="button"
           class="pdm-tree-row"
-          :class="{ 'is-selected': drawing.id === selectedId, 'has-version-warning': drawing.versionAlignment === 'StructureStale' || drawing.versionAlignment === 'NotSnapshotted', 'has-version-conflict': drawing.versionAlignment === 'VersionConflict' }"
+          :class="{ 'is-selected': drawing.id === selectedId }"
           @click="emit('select', drawing)"
           @contextmenu.prevent="showContext(drawing, $event)"
         >
-          <span class="pdm-tree-row__content"><CadDocumentIcon :kind="drawing.kind" :status="drawing.status" :size="17" /><span class="pdm-tree-row__label"><strong>{{ drawing.drawingNumber }}</strong><small>{{ drawing.name }}</small></span></span>
-          <span class="pdm-tree-row__version" :title="`${documentVersionSummary(drawing)}；存档版本：${drawing.version}`">
-            <span class="pdm-tree-row__states">
-              <small v-if="drawing.documentId && reviewStates[drawing.documentId]" class="pdm-review-badge" :class="`is-${reviewStates[drawing.documentId].tone}`" :title="reviewStates[drawing.documentId].label">{{ reviewStates[drawing.documentId].label }}</small>
-              <small v-if="drawing.documentId && localStates[drawing.documentId]" class="pdm-local-state" :class="`is-${localStates[drawing.documentId].localState}`" :title="localStates[drawing.documentId].message">{{ localStates[drawing.documentId].localStateLabel }}</small>
-              <small v-if="drawing.status === 'Unarchived'">未存档</small>
-            </span>
-            <span class="pdm-tree-row__versions">
-              <em class="pdm-tree-drawing-version" :title="drawing.versionAlignment === 'StructureStale' ? '引用版本较旧，请在插件中核对引用版本。' : `图纸版本 ${documentDrawingVersion(drawing)}`">{{ documentDrawingVersion(drawing) }}</em>
-              <small class="pdm-tree-published-version" :title="`发布版本 ${documentPublishedVersion(drawing)}`">{{ documentPublishedVersion(drawing) }}</small>
-            </span>
-          </span>
+          <DocumentTreeRowDetails :node="drawing" :review="drawing.documentId ? reviewStates[drawing.documentId] : undefined"
+            :local="drawing.documentId ? localStates[drawing.documentId] : undefined" />
         </button>
       </li>
       <li v-if="drawingPageCount > 1" class="pdm-drawing-pages">
@@ -192,9 +230,12 @@ onBeforeUnmount(() => {
       <small v-if="!solidWorksAvailable">当前电脑未安装SolidWorks或UPLM插件</small>
     </div>
     <footer class="pdm-tree-legend">
-      <span><i class="is-green" />只读缓存</span>
-      <span><i class="is-blue" />可编辑</span>
-      <span><i class="is-orange" />需处理</span>
+      <span><i class="pdm-tree-row__marker is-warning" aria-hidden="true">!</i>需处理</span>
+      <span><i class="pdm-tree-row__marker is-danger" aria-hidden="true">×</i>异常</span>
     </footer>
+    <ElTooltip v-if="rowTooltip" virtual-triggering :virtual-ref="rowTooltip.row" :visible="true"
+      :enterable="false" :persistent="false" transition="" placement="right" popper-class="pdm-tree-tooltip">
+      <template #content><span :id="tooltipId">{{ rowTooltip.text }}</span></template>
+    </ElTooltip>
   </section>
 </template>

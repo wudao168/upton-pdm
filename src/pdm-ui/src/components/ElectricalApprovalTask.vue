@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { decideElectricalApproval, PdmApiError, readElectricalApproval, requestJson } from '../api'
+import { decideElectricalApproval, downloadElectricalApprovalDrawing, PdmApiError, readElectricalApproval, requestJson } from '../api'
 import { releaseUnitCode } from '../releaseEarlyCredits'
 import { u9UnitName } from '../u9Units'
 import { userErrorMessage } from '../userErrorMessage'
@@ -21,7 +21,7 @@ function recordPath() {
 }
 const opinion = ref(''), error = ref('')
 const loading = ref(false), saving = ref(false)
-const scopeNames = { ElectricalLongLead: '长交期发布', ElectricalFormal: '正式发布', ElectricalSupplement: '增补发布' }
+const scopeNames = { ElectricalLongLead: '长交期发布', ElectricalFormal: '正式发布', ElectricalSupplement: '增补发布', ElectricalDrawing: '电气图纸发布' }
 const priorities: Record<string, string> = { Normal: '普通', Priority: '优先', Urgent: '紧急' }
 const removals = computed(() => detail.value?.confirmedRemovedBomItemIds?.length ?? 0)
 const items = computed(() => [
@@ -29,7 +29,8 @@ const items = computed(() => [
   ...(detail.value?.removedItems ?? []).map(item => ({ item, removed: true })),
 ])
 const page = ref(1), pageSize = 50
-const pages = computed(() => Math.max(1, Math.ceil((sheet.value?.rows.length ?? items.value.length) / pageSize)))
+const drawingFiles = computed(() => detail.value?.drawingFiles ?? [])
+const pages = computed(() => Math.max(1, Math.ceil((sheet.value?.rows.length ?? (detail.value?.scope === 'ElectricalDrawing' ? drawingFiles.value.length : items.value.length)) / pageSize)))
 const rows = computed(() => items.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 let generation = 0
 
@@ -41,6 +42,10 @@ function invalid() {
 }
 function lostAccess(cause: unknown) {
   return cause instanceof PdmApiError && [401, 403, 404, 409, 410].includes(cause.status)
+}
+async function downloadDrawing(versionId: string, fileName: string) {
+  try { await downloadElectricalApprovalDrawing(props.task.id, versionId, fileName, props.token) }
+  catch { error.value = '无法读取本次审批的图纸，请刷新后重试。' }
 }
 async function load() {
   if (saving.value || loading.value) return
@@ -124,7 +129,7 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
 </script>
 
 <template>
-  <section class="electrical-approval-task" :aria-label="task.electricalApproval ? '电气 BOM 待办审批' : '当前单据审批'" :aria-busy="loading || saving">
+  <section class="electrical-approval-task" :aria-label="detail?.scope === 'ElectricalDrawing' ? '电气图纸待办审批' : task.electricalApproval ? '电气 BOM 待办审批' : '当前单据审批'" :aria-busy="loading || saving">
     <header>
       <strong>{{ sheet?.step || detail?.stepName || task.stepName || '电气 BOM 审批' }}</strong>
       <button type="button" class="pdm-secondary-action" :disabled="saving" @click="opinion = ''; emit('back')">返回待办</button>
@@ -152,9 +157,22 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
         <strong>{{ detail.projectCode }} · {{ detail.projectName }}</strong>
         <span>{{ detail.packageNumber }} · {{ scopeNames[detail.scope] }}</span>
         <span>提交人 {{ detail.submitterName?.trim() || '姓名待补充' }} · {{ detail.createdAt.slice(0, 10) }}</span>
-        <span>整包倍数 {{ detail.wholeSetMultiplier ?? 1 }} · {{ priorities[detail.drawingPriority ?? 'Normal'] ?? '—' }} · 需求日期 {{ detail.drawingRequiredOn?.slice(0, 10) || '未设置' }}</span>
+        <span v-if="detail.scope !== 'ElectricalDrawing'">整包倍数 {{ detail.wholeSetMultiplier ?? 1 }} · {{ priorities[detail.drawingPriority ?? 'Normal'] ?? '—' }} · 需求日期 {{ detail.drawingRequiredOn?.slice(0, 10) || '未设置' }}</span>
       </div>
-      <p v-if="detail.changeReason">变更原因 {{ detail.changeReason }}</p>
+      <p v-if="detail.changeReason">{{ detail.scope === 'ElectricalDrawing' ? '发布备注' : '变更原因' }} {{ detail.changeReason }}</p>
+      <template v-if="detail.scope === 'ElectricalDrawing'">
+        <strong>审批图纸（{{ drawingFiles.length }} 份）</strong>
+        <div class="electrical-items" tabindex="0" aria-label="冻结的电气图纸">
+          <table>
+            <thead><tr><th>文件名称</th><th>版本</th><th>操作</th></tr></thead>
+            <tbody><tr v-for="file in drawingFiles.slice((page - 1) * pageSize, page * pageSize)" :key="file.versionId">
+              <td style="text-align: left">{{ file.fileName }}</td><td>V{{ file.versionNumber }}</td>
+              <td><button type="button" class="pdm-text-action" @click="downloadDrawing(file.versionId, file.fileName)">下载图纸</button></td>
+            </tr></tbody>
+          </table>
+        </div>
+      </template>
+      <template v-else>
       <strong>本次电气清单（{{ detail.items.length }} 项）</strong>
       <p v-if="removals">本次确认移除 {{ removals }} 项。<span v-if="removals > (detail.removedItems?.length ?? 0)" role="alert">部分历史明细缺失，请核实移除内容后再审批。</span></p>
       <small v-if="rows.length" class="scroll-hint">左右滑动清单可查看型号、品牌及备注。</small>
@@ -171,6 +189,7 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
           </tbody>
         </table>
       </div>
+      </template>
       </template>
       <nav v-if="pages > 1" aria-label="审批明细分页">
         <button type="button" class="pdm-secondary-action" :disabled="page === 1" @click="page--">上一页</button>

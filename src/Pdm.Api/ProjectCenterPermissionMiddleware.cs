@@ -100,14 +100,14 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         var first = resource.Split('/')[0];
         return first switch
         {
-            "risk-overview" or "short-term-goal" => "overview",
+            "risk-overview" or "short-term-goal" or "member-workload" => "overview",
             "contact-information" or "nameplate" or "position-members" or "dingtalk" => "information",
             "files" or "folders" => "files",
             "plan" => "project-plan", "opl" => "opl", "budget" => "budget", ProjectCenterPermissions.GalleryKey => ProjectCenterPermissions.GalleryKey,
             "validation-plan" or "quality-acceptance" or "quality-inspections" or "quality-upload-access" or "quality-inspection-uploads" => "validation-plan",
             "documents" or "folder-documents" or "document-relations" or "reference-tree" or "drawing-reviews" or "release-drawing-reviews" => "documents",
             "boms" or "bom-files" or "bom-source-data" or "bom-versions" or "bom-headers" => "bom",
-            "release-packages" or "release-preview-items" or "manufacturing-bom-baselines" => "release",
+            "release-packages" or "release-preview-items" or "manufacturing-bom-baselines" or "electrical-drawing-releases" => "release",
             "procurement-tracking" or "procurement-files" => "procurement",
             "audit" or "overview-records" or "record-audits" => "records",
             _ => null

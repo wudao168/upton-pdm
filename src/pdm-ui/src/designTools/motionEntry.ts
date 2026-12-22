@@ -1,9 +1,11 @@
 import { activeAxes, type Axis, type Check, type MotionStudy, type MotionResult, type UnitKey } from './motion'
-import type { Param, Product } from './motionCatalog'
+import { motorPresetGroups, type Param, type Product } from './motionCatalog'
 import { paramLabel, transmission, unitLabels } from './motionFields'
 import { bound, requiredDynamic } from './motionRequirements'
 import { screwCheckLabels } from './motionScrew'
 import { axisReferences, type FieldReference } from './motionReferences'
+
+const motorSamples=motorPresetGroups.flatMap(group=>group.options.map(option=>option.product))
 
 export type EntryField = {
   axis:Axis; unit:UnitKey; key:Param; label:string; hint:string; required:boolean; title:string; reference?:FieldReference
@@ -142,6 +144,26 @@ export function motionEntryGuide(s:MotionStudy,r?:MotionResult) {
   return {fields,all,manual,automatic,estimates,linkedFields,locate,limitText,referenceOnly,checkState}
 }
 export type EntryGuide=ReturnType<typeof motionEntryGuide>
+
+export function motionReference(s:MotionStudy,axis:Axis|'整机',check:Check,guide?:EntryGuide) {
+  if(check.referenceBasis)return {value:check.limit,source:'丝杠轴身估算',insufficient:check.state==='超限'}
+  const fields=guide?.linkedFields(axis,check.label)??[]
+  for(const field of fields){
+    if(field.unit!=='motor')continue
+    const motor=s.axes[field.axis].motor
+    const sample=motorSamples.find(p=>p.brand===motor.brand&&p.model===motor.model)
+    const value=sample?.params[field.key]
+    if(sample&&value!=null)return {value:field.title.replace(' ',' '+value+' '),source:sample.model+' 样本'}
+  }
+  const field=fields.find(f=>f.reference&&f.reference.basis!=='工况需求')
+  if(field?.reference)return {value:(field.key==='dynamic'?'动额定载荷 ':'')+referenceText(field,true).replace(/^参考(?:不足)? /,''),
+    source:field.reference.basis,insufficient:field.reference.insufficient}
+  const load=fields.find(f=>f.key==='dynamic'&&f.hint.startsWith('≥ '))
+  if(load)return {value:'动额定载荷 '+load.hint+' N',source:'工况需求'}
+  const demand=fields.find(f=>f.reference?.basis==='工况需求')
+  if(demand)return {value:referenceText(demand,true).replace(/^需求 /,''),source:'工况需求'}
+  return {value:check.need,source:check.required!=null||check.label==='同步带寿命'?'工况需求':'工况说明'}
+}
 
 // 已保存的旧型号只有在用户主动补齐时才合入新样本，保留每个手填值（包括零）。
 export function missingPresetValues(p:Product,presets:Product[]) {

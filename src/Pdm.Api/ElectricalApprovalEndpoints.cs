@@ -44,8 +44,27 @@ internal static class ElectricalApprovalEndpoints
                 SubmitterName = string.IsNullOrWhiteSpace(submitter?.DisplayName) ? "姓名待补充" : submitter.DisplayName,
                 package.CreatedAt, Scope = package.Scope.ToString(), package.ChangeReason, package.WholeSetMultiplier,
                 package.DrawingRequiredOn, package.DrawingPriority, package.ConfirmedRemovedBomItemIds,
-                RequireOpinion = task.Participants.Policy?.RequireOpinion == true, items, removedItems
+                RequireOpinion = task.Participants.Policy?.RequireOpinion == true, items, removedItems,
+                DrawingFiles = package.ElectricalDrawingFiles
             });
+        });
+
+        api.MapGet("/electrical-approval-tasks/{taskId:guid}/drawings/{versionId:guid}", async (Guid taskId, Guid versionId,
+            HttpContext context, IPdmRepository repository, CancellationToken ct) =>
+        {
+            var (actor, _) = PdmEndpointExtensions.CurrentUser(context.User);
+            var package = await repository.FindReleasePackageByApprovalTaskAsync(taskId, ct);
+            if (package?.Scope != ReleaseScope.ElectricalDrawing
+                || await ElectricalApprovalPolicy.ReadPendingProjectAsync(repository, package, taskId, actor, ct) is not { } project)
+                throw new UnauthorizedAccessException("该电气图纸审批已处理或未分配给你，请刷新待办。");
+            var file = package.ElectricalDrawingFiles.SingleOrDefault(item => item.VersionId == versionId)
+                ?? throw new PdmNotFoundException("该图纸版本未包含在本次审批中。");
+            var vault = StorageLocationPolicy.Normalize(project.VaultLocation);
+            var path = StorageLocationPolicy.ResolveUnder(vault, Path.Combine(".release-staging", package.Number, file.FileName));
+            if (!await ReleaseDeliveryFiles.MatchesAsync(path, file.FileLength, file.Sha256, ct))
+                throw new PdmConflictException("图纸暂存文件校验失败，请联系发布人核对。");
+            context.Response.Headers.CacheControl = "private, no-store";
+            return Results.File(path, "application/pdf", file.FileName);
         });
 
         api.MapPost("/electrical-approval-tasks/{taskId:guid}/decision", async (Guid taskId, DecisionInput input,
@@ -86,7 +105,8 @@ internal static class ElectricalApprovalEndpoints
                 {
                     Submitter = task.SubmittedBy,
                     ElectricalApproval = true,
-                    StepName = task.Stage == ApprovalStage.HardwareSupervisor ? "硬件主管审核" : "标准化主管批准"
+                    ElectricalDrawingApproval = task.Scope == ReleaseScope.ElectricalDrawing,
+                    StepName = task.Stage == ApprovalStage.HardwareSupervisor ? "硬件主管审核" : "标准化主管终审"
                 });
             }
         }

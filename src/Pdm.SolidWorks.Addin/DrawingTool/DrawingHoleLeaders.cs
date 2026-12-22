@@ -99,6 +99,15 @@ internal sealed partial class DrawingDimensioner
     // H78 保留独立直径公差。仅从同一圆柱壁的入口、终止圆在轴向剖面中的真实顶点量深。
     private readonly List<(ViewGeometry Parent,HoleProfile Hole)> pendingFitDepths=new();
 
+    private bool QueueBlindDepth(ViewGeometry parent,Anchor rim)
+    {
+        if(Profile(parent,rim) is not HoleProfile hole || hole.ExitCircle==null ||
+            hole.End is not (Rules.HoleEnd.Flat or Rules.HoleEnd.DrillPoint) || !(hole.Depth>Rules.StationTolerance)) return false;
+        if(!pendingFitDepths.Any(item=>Equals(item.Hole.Wall,hole.Wall) &&
+            Rules.SameOpening(item.Hole.Rim.Axis,hole.Rim.Axis))) pendingFitDepths.Add((parent,hole));
+        return true;
+    }
+
     private bool SplitFitDepth(ViewGeometry parent,HoleProfile hole,ViewGeometry cut,bool create)
     {
         var axis=hole.Rim.Axis;
@@ -145,8 +154,8 @@ internal sealed partial class DrawingDimensioner
                     (TryInPlace(parent,hole.Rim,hole.ExitCircle,views,Measure) ||
                      TryPartialSection(parent,hole.Rim,Measure))) continue;
             }
-            catch(COMException ex) { RecordNativeAnnotation("配合孔深度",parent.View,ex); }
-            findings.Add(parent.View.GetName2()+" · H78 已保留配合孔公差，未核实独立有效深度，请核对剖面。");
+            catch(COMException ex) { RecordNativeAnnotation("盲孔深度",parent.View,ex); }
+            findings.Add(parent.View.GetName2()+" · H78 已保留孔径及原有公差，未核实独立有效深度，请核对剖面。");
         }
         pendingFitDepths.Clear();
     }

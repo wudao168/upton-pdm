@@ -20,6 +20,25 @@ public sealed class DrawingSectionPlanTests
         Assert.False(Rules.SameSectionDirection(basis,null));
     }
 
+    [Theory]
+    [InlineData(true,-1,2)]
+    [InlineData(false,1,-2)]
+    public void StandardSectionPositionsIncludeRightAndBottomInBothProjectionMethods(bool firstAngle,int right,int bottom)
+    {
+        double[] front={1,0,0,0,1,0,0,0,1};
+        double[] rightView={0,0,1,0,1,0,-1,0,0};
+        double[] bottomView={1,0,0,0,0,-1,0,1,0};
+        Assert.Equal(2,Rules.SectionMotherPriority(front,rightView));
+        Assert.Equal(3,Rules.SectionMotherPriority(front,bottomView));
+        Assert.Equal(right,Rules.StandardSectionRay(front,rightView,firstAngle));
+        Assert.Equal(bottom,Rules.StandardSectionRay(front,bottomView,firstAngle));
+        Assert.True(Rules.OnProjectionRay(right,Math.Sign(right)*.08,0));
+        Assert.False(Rules.OnProjectionRay(right,-Math.Sign(right)*.08,0));
+        Assert.True(Rules.OnProjectionRay(bottom,0,Math.Sign(bottom)*.08));
+        Assert.False(Rules.OnProjectionRay(bottom,.08,0));
+        Assert.Equal(0,Rules.StandardSectionRay(front,front,firstAngle));
+    }
+
     [Fact]
     public void RealContoursAreRequiredAfterSketchFiltering()
     {

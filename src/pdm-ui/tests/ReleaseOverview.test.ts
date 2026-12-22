@@ -8,6 +8,7 @@ import type { BomItem, ManufacturingBomBaseline, ReleasePackageSummary, ReleaseP
 
 const api = vi.hoisted(() => ({
   listReleasePreviewItems: vi.fn(),
+  requestJson: vi.fn(),
 }))
 vi.mock('../src/api', () => api)
 
@@ -57,6 +58,44 @@ describe('ReleaseOverview', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('电气图纸在右侧抽屉创建草稿和提交，总览显示最新结果', async () => {
+    const permissions = ref([projectCenterSchema, 'project.content.view', 'project.tab.release.view', 'release.electrical-drawing.view'])
+    const candidates = [{ versionId: 'v1', versionNumber: 1, fileName: '电气图纸.pdf' }]
+    const draft = { id: 'draft', number: 'ED-001', state: 'Draft', drawingDocumentCount: 1, isPublisher: true }
+    api.requestJson
+      .mockResolvedValueOnce({ canSubmit: true, canReadSource: true, candidates, packages: [] })
+      .mockResolvedValueOnce({ id: 'draft' })
+      .mockResolvedValueOnce({ canSubmit: true, canReadSource: true, candidates, packages: [draft] })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ canSubmit: true, canReadSource: true, candidates, packages: [{ ...draft, state: 'Approval' }] })
+    const wrapper = mount(ReleaseOverview, { props: { releasePackages: [], versions: [], baselines: [], projectId: 'p', token: 't' },
+      global: {
+        provide: { [projectCenterAccessKey as symbol]: permissions },
+        stubs: { ElDrawer: { props: ['modelValue'], template: '<section v-if="modelValue" role="dialog"><slot/><slot name="footer"/></section>' } },
+      } })
+    await flushPromises()
+    const panel = wrapper.get('[aria-label="电气图纸发布"]')
+    await panel.findAll('button').find(button => button.text() === '新建发布')!.trigger('click')
+    expect(panel.find('form').exists()).toBe(false)
+    expect(api.requestJson).toHaveBeenCalledTimes(1)
+    const drawer = wrapper.get('[role="dialog"]')
+    await drawer.get('input[type="checkbox"]').setValue(true)
+    await drawer.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.requestJson).toHaveBeenCalledWith('/api/projects/p/electrical-drawing-releases',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ versionIds: ['v1'], note: '' }) }), 't')
+    expect(panel.text()).toContain('ED-001')
+    expect(panel.text()).not.toContain('自审并提交')
+    await drawer.findAll('button').find(button => button.text() === '自审并提交')!.trigger('click')
+    await flushPromises()
+    expect(api.requestJson).toHaveBeenCalledWith('/api/projects/p/electrical-drawing-releases/draft/submit',
+      expect.objectContaining({ method: 'POST' }), 't')
+    expect(panel.text()).toContain('待终审')
+    expect(drawer.get('[aria-label="发布详情"]').text()).toContain('待终审')
+    expect(api.listReleasePreviewItems).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('在各类 BOM 卡片统计已发布次数和按实际条数计算的增补占比', () => {
     const item = (id: string, quantity = 1): BomItem => ({ id, sequence: 1, drawingNumber: id, name: id,
       kind: 'Standard', quantity, unit: '001', revision: 'A', complete: true })
@@ -77,7 +116,7 @@ describe('ReleaseOverview', () => {
       ['3 次', '1 次', '42.9%', '0%'], ['0 次', '0 次', '—', '—'], ['1 次', '1 次', '—', '—'],
     ])
     expect(stats[2]!.findAll('div')[2]!.attributes('title')).toContain('历史发布缺少可核对的明细')
-    expect(wrapper.get('.pdm-release-preview-list').find('.pdm-release-stream-metrics').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="图纸转出"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -109,7 +148,7 @@ describe('ReleaseOverview', () => {
     await flushPromises()
     expect(wrapper.emitted('previewAttention')).toEqual([['project-1', true]])
     api.listReleasePreviewItems.mockResolvedValueOnce([previewItem()])
-    await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+    await wrapper.setProps({ releasePackages: [{ ...release, previewUpdatedAt: '2026-12-22T09:00:00Z' }] })
     await flushPromises()
     expect(wrapper.emitted('previewAttention')).toEqual([['project-1', true], ['project-1', false]])
     wrapper.unmount()
@@ -157,27 +196,6 @@ describe('ReleaseOverview', () => {
     wrapper.unmount()
   })
 
-  it('状态变化和手动刷新保留现有汇总表，不切换为整块加载提示', async () => {
-    const release = { id: 'release-published', number: 'RP-N-002', state: '已发布', scope: 'NonStandardWithDrawing', previewState: 'Running', steps: [], standardBomSnapshot: [], nonStandardBomSnapshot: [], electricalBomSnapshot: [] } as unknown as ReleasePackageSummary
-    api.listReleasePreviewItems.mockResolvedValue([previewItem()])
-    const wrapper = mount(ReleaseOverview, { props: { releasePackages: [release], versions: [], baselines: [], projectId: 'project-1', token: 'token' } })
-    await flushPromises()
-    const table = wrapper.get('.pdm-release-preview-table').element
-    let complete!: (items: ReleasePreviewItemResult[]) => void
-    api.listReleasePreviewItems.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
-    await wrapper.setProps({ releasePackages: [{ ...release, previewState: 'Succeeded' }] })
-    expect(api.listReleasePreviewItems).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('.pdm-release-preview-table').element).toBe(table)
-    expect(wrapper.text()).not.toContain('正在读取图纸转出状态…')
-    complete([previewItem()])
-    await flushPromises()
-    await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
-    await flushPromises()
-    expect(api.listReleasePreviewItems).toHaveBeenCalledTimes(3)
-    expect(wrapper.get('.pdm-release-preview-table').element).toBe(table)
-    wrapper.unmount()
-  })
-
   it('切换项目后丢弃上一项目晚返回的明细', async () => {
     let completePrevious!: (items: ReleasePreviewItemResult[]) => void
     api.listReleasePreviewItems.mockReturnValueOnce(new Promise(resolve => { completePrevious = resolve }))
@@ -187,30 +205,13 @@ describe('ReleaseOverview', () => {
     await flushPromises()
     completePrevious([previewItem({ succeeded: false }), previewItem({ documentId: 'doc-2' })])
     await flushPromises()
-    expect(wrapper.findAll('.pdm-release-preview-table tbody td').map(cell => cell.text())).toEqual(['RP-N-002', '1', '1 / 1（100%）', '已完成', '—', '—'])
+    expect(wrapper.emitted('previewAttention')).toEqual([['current', false]])
     wrapper.unmount()
   })
 
   it('shows a Chinese explanation for an unmapped technical release failure', () => {
     expect(releaseFailureMessage('MySqlException: connection timed out')).toBe('操作未完成，请重试；如仍失败，请联系管理员。')
     expect(releaseFailureMessage('发布失败：MySqlException: connection timed out')).toBe('操作未完成，请重试；如仍失败，请联系管理员。')
-  })
-
-  it('区分转换中、排队中和失败', async () => {
-    const release = publishedRelease({ previewState: 'Running' })
-    api.listReleasePreviewItems.mockResolvedValue([previewItem({ succeeded: false, fileLength: 0, error: '正在转换…' })])
-    const wrapper = mount(ReleaseOverview, { props: { releasePackages: [release], versions: [], baselines: [], projectId: 'p', token: 't', canManageRelease: true } })
-    await flushPromises()
-    expect(wrapper.get('.pdm-release-preview-pending').text()).toBe('转换中')
-    expect(wrapper.get('progress').attributes('value')).toBe('0')
-    await wrapper.setProps({ releasePackages: [{ ...release, previewState: 'Pending' }] })
-    await flushPromises()
-    expect(wrapper.get('.pdm-release-preview-pending').text()).toBe('排队中')
-    await wrapper.setProps({ releasePackages: [{ ...release, previewState: 'Failed' }] })
-    await flushPromises()
-    expect(wrapper.get('.pdm-release-preview-failed').text()).toBe('有失败项')
-    expect(wrapper.get('.pdm-release-preview-list header small').text()).toContain('失败 1')
-    wrapper.unmount()
   })
 
   it('explains a publishing conversion blocker and clears the old reason when conversion recovers', async () => {
@@ -285,72 +286,6 @@ describe('ReleaseOverview', () => {
     expect(wrapper.text()).not.toContain('70000001')
     await wrapper.findAll('button').find(button => button.text().includes('RP-S-001'))!.trigger('click')
     expect(wrapper.emitted('open')).toEqual([['release-1']])
-  })
-
-  it('为转出不全的发布包显示原因并调用已有的包级重试', async () => {
-    const release = publishedRelease()
-    api.listReleasePreviewItems.mockResolvedValue([previewItem(), previewItem({ documentId: 'doc-2', succeeded: false, error: '尚未生成预览。' })])
-    const permissions = ref([projectCenterSchema, 'project.tab.release.view', 'release.view', 'project.content.write'])
-    const wrapper = mount(ReleaseOverview, {
-      props: { releasePackages: [release], versions: [], baselines: [], projectId: 'p', token: 't', canManageRelease: true },
-      global: { provide: { [projectCenterAccessKey as symbol]: permissions } },
-    })
-    await flushPromises()
-    const panel = wrapper.get('.pdm-release-preview-list')
-    expect(panel.findAll('tbody td').map(cell => cell.text())).toEqual(['RP-N-002', '2', '1 / 2（50%）', '转出不全', '尚未生成预览。', '重试'])
-    expect(panel.get('progress').attributes()).toMatchObject({ value: '1', max: '2' })
-    expect(panel.findAll('button').map(button => button.text())).toEqual(['刷新', release.number, '重试'])
-    expect(panel.get('button[title="查看转图详情 · RP-N-002"]').text()).toBe(release.number)
-    expect(panel.findAll('input, a')).toHaveLength(0)
-    await panel.get('button[aria-label="重试转图 RP-N-002"]').trigger('click')
-    expect(wrapper.emitted('retryPreview')).toEqual([[release.id]])
-    await wrapper.setProps({ pending: true })
-    expect(panel.get('button[aria-label="重试转图 RP-N-002"]').attributes('disabled')).toBeDefined()
-    await wrapper.setProps({ pending: false, canManageRelease: false })
-    expect(panel.find('button[aria-label="重试转图 RP-N-002"]').exists()).toBe(false)
-    await wrapper.setProps({ canManageRelease: true })
-    permissions.value = [projectCenterSchema, 'project.tab.release.view', 'release.view']
-    await flushPromises()
-    expect(panel.find('button[aria-label="重试转图 RP-N-002"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('只显示运行中或需要重新发布的原因，不提供重复转图入口', async () => {
-    const release = publishedRelease({ previewState: 'Running' })
-    api.listReleasePreviewItems.mockResolvedValue([previewItem({ succeeded: false, error: '正在转换…' })])
-    const wrapper = mount(ReleaseOverview, { props: { releasePackages: [release], versions: [], baselines: [], projectId: 'p', token: 't', canManageRelease: true } })
-    await flushPromises()
-    const panel = wrapper.get('.pdm-release-preview-list')
-    expect(panel.get('.pdm-release-preview-problem').text()).toBe('—')
-    expect(panel.find('button[aria-label^="重试转图"]').exists()).toBe(false)
-    api.listReleasePreviewItems.mockResolvedValue([previewItem({ succeeded: false, error: '该图档没有随本次发布转为正式版本，需要重新发布后才能转出。' })])
-    await wrapper.setProps({ releasePackages: [{ ...release, previewState: 'Failed' }] })
-    await flushPromises()
-    expect(panel.get('.pdm-release-preview-problem').text()).toContain('需要重新发布')
-    expect(panel.find('button[aria-label^="重试转图"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('filters conversion details by release package', async () => {
-    const first: ReleasePackageSummary = {
-      id: 'pkg-a', number: 'RP-A', state: '已发布', steps: [], scope: 'NonStandardWithDrawing', workflowVersion: 1,
-      selectedBomItemIds: [], createsManufacturingBaseline: false, locksDocuments: true,
-      standardBomSnapshot: [], nonStandardBomSnapshot: [], electricalBomSnapshot: [], createdAt: '2026-09-20T08:00:00Z',
-      previewState: 'Succeeded',
-    }
-    const second: ReleasePackageSummary = { ...first, id: 'pkg-b', number: 'RP-B', previewState: 'Failed' }
-    api.listReleasePreviewItems.mockResolvedValue([
-      previewItem({ releasePackageId: 'pkg-a', releasePackageNumber: 'RP-A', documentId: 'doc-a', drawingNumber: 'A-001' }),
-      previewItem({ releasePackageId: 'pkg-b', releasePackageNumber: 'RP-B', documentId: 'doc-b', drawingNumber: 'B-001', succeeded: false, error: '失败原因' }),
-    ])
-    const wrapper = mount(ReleaseOverview, {
-      props: { releasePackages: [first, second], versions: [], baselines: [], projectId: 'project-1', token: 'token', canManageRelease: true },
-    })
-    await flushPromises()
-    expect(wrapper.findAll('.pdm-release-preview-table tbody td:first-child').map(cell => cell.text())).toEqual(['RP-A', 'RP-B'])
-    expect(wrapper.find('select[aria-label="按最新BOM筛选"]').exists()).toBe(false)
-    await wrapper.get('select[aria-label="按发布包筛选"]').setValue('pkg-b')
-    expect(wrapper.findAll('.pdm-release-preview-table tbody td:first-child').map(cell => cell.text())).toEqual(['RP-B'])
   })
 
   it('still shows the change number when the package has its own one', () => {

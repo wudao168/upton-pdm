@@ -60,9 +60,9 @@ export function useStudyRecord<T extends StudyHeader>(props:StudyProps, study:Re
     replacing = false
     tab.value = record ? 'report' : 'input'
   }
-  function reset(example=false) {
+  function reset(example=false,create=config.create) {
     if (dirty.value && !window.confirm('当前修改尚未保存，确定替换当前方案？')) return
-    replace(config.create(example))
+    replace(create(example))
   }
   async function perform(action:(signal:AbortSignal)=>Promise<void>,fallback:string) {
     if (busy.value) return

@@ -265,7 +265,8 @@ public static class RolePermissionCatalog
             [UserRole.ProductionViewer] = Set(PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProgramTemplateView),
             [UserRole.BusinessUnitManager] = Set(PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ValidationPlanEdit, PermissionCodes.DrawingReviewAnnotate, PermissionCodes.DrawingReviewDecide, PermissionCodes.ApprovalDecide, PermissionCodes.ApprovalEmergencySubstitute, PermissionCodes.ProgramTemplateView, PermissionCodes.ProgramTemplateReview),
             [UserRole.Administrator] = Set(Permissions.Select(permission => permission.Code)
-                .Where(code => code != PermissionCodes.ProjectBudgetSettlementEdit && !FunctionPermissionCatalog.RequiresExplicitGrant(code)).ToArray()),
+                .Where(code => code != PermissionCodes.ProjectBudgetSettlementEdit && !FunctionPermissionCatalog.RequiresExplicitGrant(code))
+                .Append(FunctionPermissionCatalog.ProjectMemberTodoView).ToArray()),
             [UserRole.PlatformAdministrator] = Set(
                 PermissionCodes.ProjectPlanTemplateManage,
                 PermissionCodes.CustomerSettingsManage,

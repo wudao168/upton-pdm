@@ -14,7 +14,7 @@ import SearchField from './SearchField.vue'
 import ObjectInspector from './ObjectInspector.vue'
 import BomFieldIssueTooltip from './BomFieldIssueTooltip.vue'
 import { canAccessBomRows, canPerformElectricalReleaseAction, projectCenterPermissions, useProjectCenterAccess } from '../projectCenterAccess'
-const { write: projectWritable, download: projectDownload, export: projectExport } = useProjectCenterAccess()
+const { write: projectWritable, download: projectDownload, export: projectExport, canViewTab } = useProjectCenterAccess()
 import { vQuantity } from '../quantityInput'
 import { bomRevisionLabel, packageRevisionLabel, drawingRevisionHint } from '../drawingRevision'
 import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../plmTablePreferences'
@@ -51,6 +51,7 @@ import { u9UnitName, u9UnitOptions, requiresWholeQuantity } from '../u9Units'
 import BomHierarchyOverview from './BomHierarchyOverview.vue'
 import ReleaseCenter from './ReleaseCenter.vue'
 import ReleaseOverview from './ReleaseOverview.vue'
+import ProjectReleaseChangeOverview from './ProjectReleaseChangeOverview.vue'
 
 type BomView = 'Overview' | 'Source' | 'WearPart' | 'Release' | BomKind
 type BomDisplayMode = 'Summary' | 'Structure'
@@ -158,6 +159,7 @@ const props = withDefaults(defineProps<{
 })
 const emit = defineEmits<{
   releaseReviewDocuments: [releasePackageId: string, documentId?: string]
+  viewPublishedDrawings: [drawings: import('../types').PublishedElectricalDrawings]
   releasePreviewAttention: [projectId: string, hasIssue: boolean]
   save: [kind: BomKind, items: BomItem[]]
   saveMultiplier: [kind: BomKind, multiplier: number, expectedMultiplier: number]
@@ -821,6 +823,11 @@ const isSourceView = computed(() => kind.value === 'Source')
 const isOverviewView = computed(() => kind.value === 'Overview')
 const isWearPartView = computed(() => kind.value === 'WearPart')
 const isReleaseView = computed(() => kind.value === 'Release')
+const showReleaseChangeOverview = computed(() => !!props.project?.canReadContent && canViewTab('release')
+  && props.project.effectiveProjectPermissions?.includes('release.view') === true)
+const releaseHeadingLayout = shallowRef<{ height: number; offset: number }>()
+const publishedSupplementCount = computed(() => props.releasePackages.filter(release => release.scope.endsWith('Supplement')
+  && ['已发布', 'Published'].includes(release.state)).length)
 const canClassifySourceView = computed(() => props.editable && isSourceView.value)
 function hasBomOperation(action: string) {
   if (!props.editable || !projectWritable.value || !canViewBom(kind.value)) return false
@@ -5793,8 +5800,9 @@ async function submitBatchUpdate() {
       </div>
     </div>
     <BomHierarchyOverview :active="active && isOverviewView" v-if="project" v-show="isOverviewView" :project="project" :projects="projects" :token="token" :editable="editable" @open-bom="openHierarchyBom" />
-    <section v-if="isReleaseView" class="pdm-bom-release-overview" aria-label="发布管理">
+    <section v-if="isReleaseView" class="pdm-bom-release-overview" :class="{ 'has-change-overview': showReleaseChangeOverview }" aria-label="发布管理">
       <ReleaseOverview
+        :align-detail-heading="showReleaseChangeOverview"
         :release-packages="releasePackages"
         :versions="versions"
         :baselines="baselines"
@@ -5803,9 +5811,14 @@ async function submitBatchUpdate() {
         :token="token"
         :can-manage-release="canManageRelease"
         @preview-attention="(projectId, hasIssue) => emit('releasePreviewAttention', projectId, hasIssue)"
+        @heading-layout="releaseHeadingLayout = $event"
         @open="openReleaseFromOverview"
+        @view-published-drawings="emit('viewPublishedDrawings', $event)"
         @retry-preview="releasePackageId => emit('releaseRetryPreview', releasePackageId)"
       />
+      <ProjectReleaseChangeOverview v-if="showReleaseChangeOverview" :project-id="projectId" :token="token"
+        :style="releaseHeadingLayout && { '--release-detail-heading-height': `${releaseHeadingLayout.height}px`, '--release-detail-heading-offset': `${releaseHeadingLayout.offset}px` }"
+        :active="active" :refresh-version="publishedSupplementCount" />
     </section>
     <div v-if="isSourceView && sourceDataError" role="alert" class="pdm-reconciliation-error">
       <div><strong>图档源数据暂不可用</strong><span>{{ sourceDataError }}</span></div>
@@ -6674,6 +6687,14 @@ async function submitBatchUpdate() {
     </template>
   </section>
 </template>
+
+<style scoped>
+.pdm-bom-release-overview.has-change-overview { display:grid; grid-template-columns:minmax(0,1fr) clamp(240px,26%,360px); gap:var(--pdm-container-gap); }
+@media(max-width:1100px) {
+  .pdm-bom-release-overview.has-change-overview { display:flex; overflow:auto; }
+  .pdm-bom-release-overview.has-change-overview > :first-child { flex:0 0 auto; min-height:400px; }
+}
+</style>
 
 <style scoped>
 .pdm-source-data-tab { position: relative; }

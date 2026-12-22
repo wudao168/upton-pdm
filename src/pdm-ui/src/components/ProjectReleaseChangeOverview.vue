@@ -88,7 +88,13 @@ watch([() => props.projectId, () => props.token, () => props.active, () => props
 
 <style scoped>
 .project-release-change-overview { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.project-release-change-overview > header { flex-wrap: wrap; }
+.project-release-change-overview > header {
+  height: var(--release-detail-heading-height, 60px);
+  border-bottom-color: var(--pdm-border);
+}
+@media (min-width: 1101px) {
+  .project-release-change-overview { margin-block-start: var(--release-detail-heading-offset, 0px); }
+}
 .release-overview-icon {
   display: grid; place-items: center; width: 30px; height: 30px; border-radius: 7px;
   color: var(--pdm-green); background: var(--pdm-green-soft);

@@ -54,7 +54,7 @@ describe('完成抄送',()=>{
  })
  it('opens completion copies outside the flow canvas without changing approval nodes',async()=>{
   const settings={} as PdmSystemSettings,onSave=vi.fn();const w=mount(ApprovalWorkflowSettings,{props:{settings,pending:false,onSave,roles,token:'token',companyId:'company',directory},global:{plugins:[ElementPlus]}});await flushPromises();
-  expect(w.findAll('.workflow-layout')).toHaveLength(6);expect(w.findAll('.flow-canvas').every(canvas=>!canvas.text().includes('业务完成通知'))).toBe(true);
+  expect(w.findAll('.workflow-layout')).toHaveLength(7);expect(w.findAll('.flow-canvas').every(canvas=>!canvas.text().includes('业务完成通知'))).toBe(true);
   const card=w.findAll('.workflow-card')[0]!;await card.get('.completion-copy-action').trigger('click');expect(card.get('.workflow-notifications').isVisible()).toBe(true);
   await card.get('.workflow-notifications').findAll('button').find(button=>button.text()==='保存完成抄送')!.trigger('click');await flushPromises();expect(api.saveWorkflowNotification).toHaveBeenCalled();expect(onSave).not.toHaveBeenCalled();expect(settings).toEqual({});w.unmount()
  })

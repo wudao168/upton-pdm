@@ -87,7 +87,7 @@ internal sealed partial class DrawingEngine
         try
         {
             var m=main.ModelToViewTransform?.ArrayData as double[];
-            var aim=plan?.IsoDirection();
+            var aim=plan?.IsoDirection(m);
             if(aim.HasValue && m!=null && main.Position is double[] p)
             {
                 var a=aim.Value;
@@ -95,14 +95,13 @@ internal sealed partial class DrawingEngine
                 int Sign(int column)=>Math.Sign(axes.Sum(i=>Math.Sign(i)*m[(Math.Abs(i)-1)*3+column]));
                 bool first=((ISheet)drawing.GetCurrentSheet()).GetProperties2() is double[] props && props[4]!=0;
                 double dist=(first?1:-1)*(length*.7+.04);
-                doc.ClearSelection2(true);
-                if(Sign(2)>0 && doc.Extension.SelectByID2(main.GetName2(),"DRAWINGVIEW",0,0,0,false,0,null,0))
-                    iso=drawing.CreateUnfoldedViewAt3(p[0]+dist*Sign(0),p[1]+dist*Sign(1),0,true) as IView;
-                doc.ClearSelection2(true);
+                if(Sign(2)>0)
+                    iso=DrawingSheetLayout.Project(doc,drawing,main,p[0]+dist*Sign(0),p[1]+dist*Sign(1),unaligned:true);
             }
             if(iso==null)
                 foreach(var name in IsometricNames)
-                    if((iso=drawing.CreateDrawViewFromModelView3(source,name,area.X,area.Y,0) as IView)!=null) break;
+                    if((iso=DrawingSheetLayout.PlaceNativeView(doc,()=>drawing.CreateDrawViewFromModelView3(
+                        source,name,area.X,area.Y,0)) as IView)!=null) break;
             if(iso==null) { findings.Add("Z14 无法建立原生轴测图，请核对模型视图。"); return; }
             iso.SetName2(Rules.IsoName);
             if(!string.Equals(iso.ReferencedConfiguration,config,StringComparison.OrdinalIgnoreCase))
@@ -186,7 +185,7 @@ internal sealed partial class DrawingEngine
     }
 
     private static void CheckReferences(IView[] views,IView main,List<(IView View,DrawingBounds Bounds)> all,
-        List<DrawingDimensionLabel> labels,double width,double height,DrawingBounds title,DrawingBounds frame,DrawingBounds[] reserved,Rules.MainOrientation plan,string page,List<string> findings,IModelDoc2 document)
+        List<DrawingDimensionLabel> labels,double width,double height,DrawingBounds title,DrawingBounds frame,DrawingBounds[] reserved,Rules.MainOrientation plan,string page,List<string> findings,IModelDoc2 document,double[] mainMatrix)
     {
         var references=views.Where(Layout.Isometric).ToArray();
         if(references.Length==0 || main==null) return;
@@ -194,7 +193,7 @@ internal sealed partial class DrawingEngine
         var body=all.FirstOrDefault(o=>ReferenceEquals(main,o.View)).Bounds.Inset(border);
         var area=ReferenceArea(width,height,title,frame);
         if(references.Length>1) findings.Add(page+" · Z02 请核对重复的轴测视图。");
-        var aim=plan?.IsoDirection();
+        var aim=plan?.IsoDirection(mainMatrix);
         var redundant=CanOmitReference(plan,main,views);
         // 显示开关是图页级线索，不能按它断言某幅视图有草图，也不能为了参考图改动整页。
         bool temporaryAxes=false;

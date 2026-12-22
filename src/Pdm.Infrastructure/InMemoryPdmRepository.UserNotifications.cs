@@ -7,6 +7,16 @@ public sealed partial class InMemoryPdmRepository
 {
     private readonly Dictionary<Guid, UserNotification> userNotifications = [];
 
+    public Task<IReadOnlyList<UserNotification>> ListPendingProjectRecordTodosAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var ids = projectIds.ToHashSet();
+        lock (gate) return Task.FromResult<IReadOnlyList<UserNotification>>(userNotifications.Values
+            .Where(item => item.ProjectId is Guid id && ids.Contains(id) && item.Category == "ProjectTodo"
+                && item.SourceKey.StartsWith("project-todo:", StringComparison.Ordinal)
+                && item.ReadAt is null && item.ResolvedAt is null && !item.IsSenderReceipt).ToArray());
+    }
+
     public Task<IReadOnlyList<UserNotification>> ListUnreadUserNotificationsAsync(string? recipient, CancellationToken cancellationToken)
     {
         lock (gate) return Task.FromResult<IReadOnlyList<UserNotification>>(userNotifications.Values

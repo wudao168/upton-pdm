@@ -100,9 +100,12 @@ internal static partial class DrawingAnnotationRules
             // F13 先比较能否按目标区间放下，再比较位置偏好。右侧留白不能迫使轴测图缩小。
             if(result.Length>0)
             {
+                // 候选间净空足以显著放大轴测图时，先选可读性更高的区域。
                 bool preferred=length+StationTolerance>=main*range.Low;
                 bool prior=result.Length+StationTolerance>=main*range.Low;
-                if(preferred!=prior ? !preferred : region!=bestRegion ? region>bestRegion : score<=best) return;
+                var sizeStep=main*(IsoRegularHigh-IsoRegularLow)/2;
+                if(preferred!=prior ? !preferred : Math.Abs(length-result.Length)>sizeStep ?
+                    length<result.Length : region!=bestRegion ? region>bestRegion : score<=best) return;
             }
             best=score;
             bestRegion=region;
@@ -172,10 +175,15 @@ internal static partial class DrawingAnnotationRules
         internal bool PlateReference => Shaft==0 && Length(Axis)<=.33*span.Where((_,i)=>i!=Axis-1).Min();
 
         // 比较八个有向八分区。安装面及主加工面取向优先，正反孔口分别计数。
-        internal (int X,int Y,int Z,int Vertical) IsoDirection()
+        internal (int X,int Y,int Z,int Vertical) IsoDirection(double[]? mainMatrix)
         {
             var vertical=WorkUp!=0 ? WorkUp : MountNormal!=0 ? -MountNormal : PlateReference ? Face : Up;
-            if(MountNormal==0 && WorkUp==0 && Shaft!=0 && !IsPin && Math.Abs(vertical)==Math.Abs(Shaft)) vertical=Face;
+            // 轴测跟随实际主视图的朝上方向。主视图本身的偏差另由 X14、X16 和 M02 报告。
+            if((OrdinaryShaft || IsPin) && ViewAxis(mainMatrix,2)==Face)
+            {
+                var drawnUp=ViewAxis(mainMatrix,1);
+                if(drawnUp!=0 && Math.Abs(drawnUp)!=Axis) vertical=drawnUp;
+            }
             var sides=Enumerable.Range(1,3).SelectMany(i=>new[]{-i,i}).ToDictionary(i=>i,i=>Counts(i));
             var ranked=Enumerable.Range(0,8).Select(i=>{
                 var axes=new[]{(i&1)==0?1:-1,(i&2)==0?2:-2,(i&4)==0?3:-3};

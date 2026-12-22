@@ -262,7 +262,7 @@ const rows = computed<TaskCenterRow[]>(() => [
       kind: 'approval',
       status: resubmitted ? '待复审' : '待审批',
       statusClass: 'is-remind',
-      title: task.assignedKind && task.assignedKind !== 'release' && task.kind !== 'validationPlan' ? `${task.projectCode} ${task.releasePackageNumber}` : resubmitted?.title ?? (task.kind === 'validationPlan' ? `${task.projectCode} ${task.qualityAcceptance ? '质量验收' : '验证计划'}审批` : `${task.projectCode} ${task.electricalApproval ? '电气 BOM 审批' : 'BOM发布审批'}`),
+      title: task.assignedKind && task.assignedKind !== 'release' && task.kind !== 'validationPlan' ? `${task.projectCode} ${task.releasePackageNumber}` : resubmitted?.title ?? (task.kind === 'validationPlan' ? `${task.projectCode} ${task.qualityAcceptance ? '质量验收' : '验证计划'}审批` : `${task.projectCode} ${task.electricalDrawingApproval ? '电气图纸发布审批' : task.electricalApproval ? '电气 BOM 审批' : 'BOM发布审批'}`),
       content: resubmitted?.content ?? (task.kind === 'validationPlan' ? `${task.projectName} · R${task.validationPlanRevision} · ${task.stepName || stageLabel(task.stage)}` : `${task.projectName} · ${task.releasePackageNumber} · ${task.stepName || '审批节点（名称待补充）'}`),
       createdAt: notification?.createdAt ?? task.createdAt,
       approval: task,

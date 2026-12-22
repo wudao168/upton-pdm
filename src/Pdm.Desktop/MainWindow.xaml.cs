@@ -90,7 +90,11 @@ public partial class MainWindow : Window
     private bool hideAfterStartupNavigation;
     private ClientBootstrapConfiguration bootstrapConfiguration = new();
     private bool usingServerUi;
-    private bool attemptedLocalUiFallback;
+    private CancellationTokenSource? connectionAttempt;
+    private int connectionFailures;
+    private ulong latestNavigation;
+    private string appliedConfigurationVersion = string.Empty;
+    private string appliedUiBaseUrl = string.Empty;
     private bool showingServerSettings;
     private WorkspaceStateRequestContext? workspaceStateRequest;
     private WorkspaceLocalStateSnapshot? workspaceStateSnapshot;
@@ -134,12 +138,13 @@ public partial class MainWindow : Window
     {
         try
         {
-            bootstrapConfiguration = await ClientBootstrapLoader.LoadAsync(bootstrapLifetime.Token);
+            bootstrapConfiguration = ClientBootstrapLoader.LoadLocalConfiguration();
             await InitializeWorkspaceAsync();
             _ = MonitorBootstrapAsync();
         }
         catch (Exception exception)
         {
+            AppendClientDiagnostic($"客户端启动失败：{exception}");
             ReportDesktopStartup(false);
             LoadingPanel.Visibility = Visibility.Collapsed;
             if (hideAfterStartupNavigation)
@@ -148,7 +153,7 @@ public partial class MainWindow : Window
             }
             WpfMessageBox.Show(
                 this,
-                $"PLM 客户端启动失败。\n\n{exception.Message}",
+                "PLM 客户端启动失败，请检查客户端安装和浏览器运行环境后重试。",
                 "UPLM",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -158,12 +163,6 @@ public partial class MainWindow : Window
     private async Task InitializeWorkspaceAsync()
     {
         var uiFolder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ui");
-        var indexFile = Path.Combine(uiFolder, "index.html");
-        if (!File.Exists(indexFile))
-        {
-            throw new FileNotFoundException("未找到客户端页面，请先执行 pnpm --dir src/pdm-ui build。", indexFile);
-        }
-
         var profile = Path.Combine(ClientUpdateState.StateRoot(ClientUpdateState.Desktop, DesktopTarget), "webview2");
         var legacyProfile = Path.Combine(DesktopTarget, "Upton.Pdm.Desktop.exe.WebView2");
         localUiHostName = ResolveLocalUiHost(profile, legacyProfile);
@@ -181,35 +180,31 @@ public partial class MainWindow : Window
         await WorkspaceView.EnsureCoreWebView2Async(environment);
         ConfigureLocalUiRequests(WorkspaceView.CoreWebView2, uiFolder);
         WorkspaceView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+        WorkspaceView.NavigationStarting += (_, args) => latestNavigation = args.NavigationId;
         WorkspaceView.NavigationCompleted += async (_, args) =>
         {
-            if (!args.IsSuccess)
+            if (bootstrapLifetime.IsCancellationRequested || args.NavigationId != latestNavigation) return;
+            if (!ServerUiRecovery.Succeeded(args.IsSuccess, args.HttpStatusCode))
             {
-                if (usingServerUi && !attemptedLocalUiFallback)
+                AppendClientDiagnostic($"界面加载失败：{args.WebErrorStatus} HTTP={args.HttpStatusCode} ui={WorkspaceView.Source}");
+                if (showingServerSettings)
                 {
-                    AppendClientDiagnostic($"服务器界面加载失败，使用内置界面：{args.WebErrorStatus} ui={bootstrapConfiguration.UiBaseUrl}");
-                    attemptedLocalUiFallback = true;
-                    usingServerUi = false;
-                    var fallbackVersion = File.GetLastWriteTimeUtc(indexFile).Ticks;
-                    WorkspaceView.Source = new Uri($"https://{localUiHostName}/index.html?v={fallbackVersion}");
-                    return;
+                    showingServerSettings = false;
+                    RestoreFromNotificationArea();
+                    WpfMessageBox.Show(this, "无法打开服务器设置，请检查客户端安装。", "UPLM");
                 }
-
-                LoadingPanel.Visibility = Visibility.Collapsed;
-                ReportDesktopStartup(false);
-                hideAfterStartupNavigation = false;
-                RestoreFromNotificationArea();
-                WpfMessageBox.Show(this, $"页面加载失败：{args.WebErrorStatus}", "UPLM");
+                connectionFailures++;
+                await ConnectWorkspaceAsync();
+                return;
             }
-            else
+            LoadingPanel.Visibility = Visibility.Collapsed;
+            if (showingServerSettings) return;
+            if (usingServerUi)
             {
-                LoadingPanel.Visibility = Visibility.Collapsed;
                 workspaceNavigationReady = true;
-                if (!showingServerSettings) ReportDesktopStartup(true);
-                if (usingServerUi)
-                {
-                    AppendClientDiagnostic($"服务器界面加载完成：url={WorkspaceView.Source} configuration={bootstrapConfiguration.ConfigurationVersion}");
-                }
+                connectionFailures = 0;
+                ReportDesktopStartup(true);
+                AppendClientDiagnostic($"服务器界面加载完成：url={WorkspaceView.Source} configuration={appliedConfigurationVersion}");
                 if (hideAfterStartupNavigation)
                 {
                     hideAfterStartupNavigation = false;
@@ -223,45 +218,74 @@ public partial class MainWindow : Window
             _ = PublishSolidWorksCapabilityAsync();
             _ = PublishClientVersionAsync();
         };
-        var uiVersion = File.GetLastWriteTimeUtc(indexFile).Ticks;
-        reviewOverlay = new ReviewOverlayWindow(this, WorkspaceView.CoreWebView2.Environment, uiFolder, uiVersion,
+        reviewOverlay = new ReviewOverlayWindow(this, WorkspaceView.CoreWebView2.Environment, uiFolder,
             bootstrapConfiguration.UiBaseUrl, bootstrapConfiguration.ConfigurationVersion, core => ConfigureLocalUiRequests(core, uiFolder), localUiHostName);
         reviewOverlay.MessageReceived += OnReviewOverlayMessageReceived;
         reviewOverlay.ActivityChanged += ApplyPreviewSurfaces;
-        usingServerUi = Uri.TryCreate(bootstrapConfiguration.UiBaseUrl, UriKind.Absolute, out var serverUiUrl)
-            && (serverUiUrl.Scheme == Uri.UriSchemeHttp || serverUiUrl.Scheme == Uri.UriSchemeHttps);
-        WorkspaceView.Source = usingServerUi
-            ? new Uri(serverUiUrl!, $"?configuration={Uri.EscapeDataString(bootstrapConfiguration.ConfigurationVersion)}")
-            : new Uri($"https://{localUiHostName}/index.html?v={uiVersion}");
+        await ConnectWorkspaceAsync();
+    }
+
+    private void OnConnectionSettingsClick(object sender, RoutedEventArgs e) => ShowServerSettings();
+
+    private async Task ConnectWorkspaceAsync()
+    {
+        workspaceNavigationReady = false;
+        usingServerUi = false;
+        LoadingPanel.Visibility = Visibility.Visible;
+        connectionAttempt?.Cancel();
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(bootstrapLifetime.Token);
+        connectionAttempt = attempt;
+        try
+        {
+            await ServerUiRecovery.ConnectAsync(connectionFailures, attempt.Token,
+                token => ClientBootstrapLoader.LoadAsync(token, allowCache: false),
+                latest =>
+                {
+                    bootstrapConfiguration = latest;
+                    if (!ApplyServerUiConfiguration(latest, automatic: false))
+                        throw new InvalidOperationException("服务器界面地址无效。");
+                },
+                (failures, error) =>
+                {
+                    connectionFailures = failures;
+                    AppendClientDiagnostic($"服务器界面连接失败：第{failures}次 {error.GetType().Name} {error.Message}");
+                },
+                (delay, token) =>
+                {
+                    LoadingStatus.Text = "暂时无法加载服务器界面，正在自动重试…";
+                    ConnectionSettings.Visibility = Visibility.Visible;
+                    return Task.Delay(delay, token);
+                });
+        }
+        catch (OperationCanceledException) when (attempt.IsCancellationRequested) { }
+        finally
+        {
+            if (connectionAttempt == attempt) connectionAttempt = null;
+        }
     }
 
     private async Task MonitorBootstrapAsync()
     {
-        var appliedConfigurationVersion = bootstrapConfiguration.ConfigurationVersion;
-        var appliedUiBaseUrl = bootstrapConfiguration.UiBaseUrl;
         while (!bootstrapLifetime.IsCancellationRequested)
         {
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(Math.Max(5, bootstrapConfiguration.PollSeconds)), bootstrapLifetime.Token);
-                if (showingServerSettings) continue;
+                if (!workspaceNavigationReady || showingServerSettings) continue;
                 var requestedServerAddress = ClientBootstrapLoader.GetServerAddress();
-                var retryServerUi = !usingServerUi;
-                var latest = await ClientBootstrapLoader.LoadAsync(bootstrapLifetime.Token);
+                var latest = await ClientBootstrapLoader.LoadAsync(bootstrapLifetime.Token, allowCache: false);
+                if (!workspaceNavigationReady || showingServerSettings || bootstrapLifetime.IsCancellationRequested) continue;
                 if (!string.Equals(requestedServerAddress, ClientBootstrapLoader.GetServerAddress(), StringComparison.OrdinalIgnoreCase)) continue;
                 bootstrapConfiguration = latest;
 
                 // 客户端界面必须与网页端一致：先按服务器版本刷新界面，再处理程序自更新。
                 // 自更新包下载/暂存失败不能挡住界面切换，否则客户端会一直停在旧版界面。
-                if (retryServerUi
-                    || !string.Equals(appliedConfigurationVersion, latest.ConfigurationVersion, StringComparison.Ordinal)
+                if (!string.Equals(appliedConfigurationVersion, latest.ConfigurationVersion, StringComparison.Ordinal)
                     || !string.Equals(appliedUiBaseUrl, latest.UiBaseUrl, StringComparison.OrdinalIgnoreCase))
                 {
-                    var applied = await Dispatcher.InvokeAsync(() => ApplyServerUiConfiguration(latest, automatic: true));
+                    var applied = ApplyServerUiConfiguration(latest, automatic: true);
                     if (applied)
                     {
-                        appliedConfigurationVersion = latest.ConfigurationVersion;
-                        appliedUiBaseUrl = latest.UiBaseUrl;
                         AppendClientDiagnostic($"已请求从服务器加载界面：configuration={latest.ConfigurationVersion} ui={latest.UiBaseUrl}");
                     }
                 }
@@ -280,7 +304,7 @@ public partial class MainWindow : Window
                     AppendClientDiagnostic($"自更新包处理失败（不影响界面刷新）：{exception.GetType().Name}: {exception.Message}");
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (bootstrapLifetime.IsCancellationRequested)
             {
                 return;
             }
@@ -293,19 +317,24 @@ public partial class MainWindow : Window
 
     private bool ApplyServerUiConfiguration(ClientBootstrapConfiguration latest, bool automatic)
     {
-        // 登录页保持当前文档和输入不变。断网回退、版本轮询及服务器恢复均不得自动导航；
+        // 登录页保持当前文档和输入不变。版本轮询及服务器恢复均不得自动导航；
         // 后台仍检查配置和更新，手动保存服务器设置继续立即生效。
         if (automatic && string.IsNullOrWhiteSpace(accessToken)) return false;
 
-        if (WorkspaceView.CoreWebView2 == null || !Uri.TryCreate(latest.UiBaseUrl, UriKind.Absolute, out var uiUrl))
+        if (WorkspaceView.CoreWebView2 == null || !Uri.TryCreate(latest.UiBaseUrl, UriKind.Absolute, out var uiUrl)
+            || (uiUrl.Scheme != Uri.UriSchemeHttp && uiUrl.Scheme != Uri.UriSchemeHttps))
         {
             // 界面还没准备好时不要记录为已应用，下一次轮询继续尝试，避免客户端永久停在旧界面。
             return false;
         }
 
         usingServerUi = true;
-        attemptedLocalUiFallback = false;
-        WorkspaceView.Source = new Uri(uiUrl, $"?configuration={Uri.EscapeDataString(latest.ConfigurationVersion)}");
+        workspaceNavigationReady = false;
+        appliedConfigurationVersion = latest.ConfigurationVersion;
+        appliedUiBaseUrl = latest.UiBaseUrl;
+        // 同一地址失败后再次赋值 Source 不一定触发导航。
+        latestNavigation = 0;
+        WorkspaceView.CoreWebView2.Navigate(ServerUiRecovery.Address(uiUrl.AbsoluteUri, latest.ConfigurationVersion));
         // 审核浮层同样跟随服务器版本刷新，避免客户端停留在旧审核界面。
         reviewOverlay?.UseConfiguration(latest.UiBaseUrl, latest.ConfigurationVersion);
         return true;
@@ -1170,7 +1199,8 @@ public partial class MainWindow : Window
         catch (OperationCanceledException) when (bootstrapLifetime.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            await PublishDesktopSettingsAsync($"服务器设置未保存：{exception.Message}");
+            AppendClientDiagnostic($"服务器设置失败：{exception}");
+            await PublishDesktopSettingsAsync("无法连接服务器，请核对地址及服务状态后重试。");
         }
     }
 
@@ -1180,9 +1210,13 @@ public partial class MainWindow : Window
         if (WorkspaceView.CoreWebView2 == null) return;
         HideEmbeddedPreview(true);
         HideReviewOverlay();
+        connectionAttempt?.Cancel();
+        workspaceNavigationReady = false;
+        LoadingPanel.Visibility = Visibility.Collapsed;
         showingServerSettings = true;
         usingServerUi = false;
-        WorkspaceView.Source = new Uri($"https://{localUiHostName}/server-settings.html");
+        latestNavigation = 0;
+        WorkspaceView.CoreWebView2.Navigate($"https://{localUiHostName}/server-settings.html");
     }
 
     private async Task PublishClientVersionAsync(string eventName = PlmHttpContract.LegacyClientVersionEvent)

@@ -16,7 +16,7 @@ internal sealed class NativePropertyCardTemplate
         FilePath = filePath ?? string.Empty;
         DisplayName = string.IsNullOrWhiteSpace(FilePath)
             ? "未发现属性卡"
-            : Path.GetFileName(FilePath) + (isAvailable ? "" : "（请核对同名文件）");
+            : NativePropertyCardCatalog.DisplayName(FilePath) + (isAvailable ? "" : "（请核对同名文件）");
         Fields = fields ?? Array.Empty<NativePropertyCardField>();
         IsAvailable = isAvailable;
     }
@@ -31,6 +31,17 @@ internal sealed class NativePropertyCardTemplate
     public IReadOnlyList<NativePropertyCardField> Fields { get; }
 
     public bool IsAvailable { get; }
+
+    internal static string ExtensionFor(CadDocumentKind kind)
+    {
+        return kind switch
+        {
+            CadDocumentKind.Assembly => ".asmprp",
+            CadDocumentKind.Part => ".prtprp",
+            CadDocumentKind.Drawing => ".drwprp",
+            _ => string.Empty
+        };
+    }
 
     public static NativePropertyCardTemplate Load(string filePath)
     {

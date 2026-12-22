@@ -720,6 +720,7 @@ function toggleAllStages() {
 
 const timelineRows = computed<TimelineRow[]>(() => {
   if (!portfolioMode.value) return plan.value ? stageRows(plan.value, 0) : []
+  if (!displayedPlans.value.length) return []
   const rows: TimelineRow[] = []
   const rootItem = portfolio.value?.projects.find(item => item.isRoot)
   for (const item of portfolio.value?.projects ?? []) {
@@ -1937,7 +1938,7 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         <div v-else-if="hasTimelineFilters" class="pdm-plan-empty" role="status"><h2>暂无符合筛选条件的任务</h2><p>请调整阶段或责任人，或清空筛选后查看全部任务。</p><button type="button" class="pdm-secondary-action" @click="clearTimelineFilters">清空筛选</button></div>
         <div v-else class="pdm-plan-empty">
           <Calendar :size="42" />
-          <h2>{{ project.parentProjectId ? '主项目尚未建立计划' : portfolioMode ? '各子项目尚未建立计划' : '尚未建立项目计划' }}</h2>
+          <h2>{{ project.parentProjectId ? '主项目尚未建立计划' : '尚未建立项目计划' }}</h2>
           <p>{{ project.parentProjectId ? '子项目不单独创建初始计划，请返回主项目建立计划；建立后本页默认只读使用主项目计划。' : portfolioMode ? '请先编辑并建立主项目计划；子项目默认跟随主计划，特殊子项目可在“子项目计划”中单独设置。' : '按模板比例和前置关系生成初始计划，之后可持续调整并保留版本。' }}</p>
           <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" data-pdm-primary @click="openGenerate()">生成初始计划</button>
         </div>

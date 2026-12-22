@@ -32,7 +32,7 @@ public sealed class DrawingToolOutputTests : IDisposable
     [InlineData("item", "success", true, "成功")]
     [InlineData("item", "warning", true, "成功")]
     [InlineData("item", "review", true, "待复核")]
-    [InlineData("item", "incomplete", false, "尺寸不完整")]
+    [InlineData("item", "incomplete", true, "成功")]
     [InlineData("item", "failed", false, "失败")]
     [InlineData("item", "skipped", false, "已跳过")]
     [InlineData("error", "warning", false, "失败")]
@@ -41,8 +41,8 @@ public sealed class DrawingToolOutputTests : IDisposable
         var item = new DrawingToolEvent { Kind = kind, Status = status, Findings = new[] { "复核图签" } };
         Assert.Equal(ok, item.Succeeded);
         Assert.Equal(caption, item.ResultCaption);
-        Assert.Equal(kind=="item" && status=="warning",item.GeneratedWithFindings);
-        Assert.Equal(kind=="item" && (status=="warning" || status=="review"),item.NeedsReview);
+        Assert.Equal(status is "success" or "warning" or "incomplete", DrawingToolEvent.WrittenStatus(status));
+        Assert.Equal(kind == "item" && status == "review", item.NeedsReview);
         Assert.Equal("复核图签", Assert.Single(item.Findings));
     }
 
@@ -72,6 +72,7 @@ public sealed class DrawingToolOutputTests : IDisposable
         Assert.False(item.CanOpenGenerated);
         item.Output = Path.Combine(directory, "零件 (2).SLDDRW");
         Assert.Equal(visible, item.CanOpenGenerated);
+        if (visible) Assert.Equal("已生成", item.ResultCaption);
         item.Output = Path.Combine(directory, "零件.SLDPRT");
         Assert.False(item.CanOpenGenerated);
     }
@@ -158,9 +159,9 @@ public sealed class DrawingToolOutputTests : IDisposable
         var output = DrawingToolProtocol.CommitDrawing(Create(".stage.SLDDRW","first"),preferred,false);
         var item = new DrawingToolEvent { Kind="item", Path="双孔.01.SLDPRT", Status="incomplete", Output=output };
         Assert.Equal(preferred,item.Output);
-        Assert.Equal("尺寸不完整",item.ResultCaption);
+        Assert.Equal("已生成",item.ResultCaption);
         Assert.True(item.CanOpenGenerated);
-        Assert.False(item.Succeeded);
+        Assert.True(item.Succeeded);
         var next = DrawingToolProtocol.CommitDrawing(Create(".next.SLDDRW","next"),preferred,false);
         Assert.Equal(Path.Combine(directory,"双孔.01 (2).SLDDRW"),next);
         Assert.Equal("first",File.ReadAllText(preferred));

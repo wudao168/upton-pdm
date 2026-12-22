@@ -39,6 +39,10 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
         return grants;
     }
 
+    private async Task<bool> CanSupplementSettlementAsync(AuthorizationPolicy.ProjectGrantSnapshot grants, CancellationToken ct) =>
+        grants.Allows(ProjectCenterPermissions.Tab("budget")) && grants.Allows(PermissionCodes.ProjectBudgetSettlementView)
+        && await repository.HasUserPermissionAsync(grants.Resource.User.Username, grants.Resource.User.Role, PermissionCodes.ProjectApplicationSubmit, ct);
+
     private async Task<ProjectBudgetView> ReadBudgetAsync(AuthorizationPolicy.ProjectGrantSnapshot grants, ProjectFinancialAccess access,
         CancellationToken ct, OriginalBudget? originalBudget = null, bool includeSummaryAmountAccess = false,
         IReadOnlyDictionary<Guid, IReadOnlyList<ProjectSettlementLine>>? approvedSettlements = null)
@@ -104,7 +108,10 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
             ProjectApplicationSettlements.BonusAmount(settlementAmount, budget.BonusRate), CanEditBonus: canEditBonusRate, CanViewSettlement: canViewSettlement)
         {
             CanAddNote = access.CanAddNote,
-            SettlementFromApplication = canViewSettlement && approvedSettlements?.ContainsKey(projectId) == true,
+            SettlementFromApplication = canViewSettlement && approvedSettlements?.GetValueOrDefault(projectId)?.Count > 0,
+            CanEditSettlement = includeSummaryAmountAccess && canViewSettlement && settlementLines.Count == 0
+                && approvedSettlements?.GetValueOrDefault(projectId)?.Count == 0
+                && await CanSupplementSettlementAsync(grants, ct),
             CanViewOriginalBudget = originalBudget is not null,
             OriginalBudgetSourceProjectCode = originalBudget?.SourceProjectCode
         };
@@ -304,8 +311,20 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
 
     public async Task<ProjectBudgetView> SaveSettlementAsync(Guid projectId, SaveProjectSettlementCommand command, string actor, UserRole role, CancellationToken ct)
     {
-        await RequireReadAsync(projectId, actor, role, ct);
-        throw new PdmRuleException("结算明细在立项时确认，预算页仅供查看。");
+        var project = await RequireReadAsync(projectId, actor, role, ct);
+        if (command.Lines is not { Count: > 0 }) throw new PdmRuleException("请填写结算明细，已确认的结算不能清空。");
+        var grants = RequireBudgetRead((await AuthorizationPolicy.ReadProjectGrantsAsync(repository, [projectId], [project], actor, ct)).GetValueOrDefault(projectId));
+        if (!await CanSupplementSettlementAsync(grants, ct))
+            throw new UnauthorizedAccessException("需要立项申请权限及当前项目的预算、结算查看权限。");
+        var approved = await ProjectApplicationSettlements.ReadApprovedAsync(repository, [project], ct);
+        if (!approved.TryGetValue(projectId, out var original) || original.Count != 0)
+            throw new PdmRuleException("仅可为立项时尚未填写结算的主项目补录结算。");
+        var current = await budgets.FindAsync(projectId, ct) ?? new(projectId,
+            ProjectBudgetCategories.All.Select(category => new ProjectBudgetLine(category)).ToArray(), ManualActualAmounts: true);
+        if (current.SettlementLines is { Count: > 0 }) throw new PdmConflictException("项目结算已确认，请刷新后查看。");
+        var lines = ProjectApplicationSettlements.Normalize(command.Lines, required: true);
+        await budgets.SaveAsync(current with { SettlementLines = lines, UpdatedBy = actor, UpdatedAt = timeProvider.GetUtcNow() }, command.ExpectedRowVersion, ct);
+        return await GetAsync(projectId, actor, role, ct);
     }
 
     public async Task<ProjectBudgetView> SaveBonusRateAsync(Guid projectId, SaveProjectBonusRateCommand command, string actor, UserRole role, CancellationToken ct)

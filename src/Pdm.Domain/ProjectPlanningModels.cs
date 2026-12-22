@@ -55,11 +55,12 @@ public static class ProjectPlanWorkflowTask
     public const string StandardBom = "bom.standard";
     public const string NonStandardBom = "bom.non-standard";
     public const string ElectricalBom = "bom.electrical";
+    public const string ElectricalDrawing = "drawing.electrical.release";
     public const string ValidationPlan = "validation-plan";
 
     public static IReadOnlySet<string> Supported { get; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        ProjectStart, MechanicalDesign, DrawingReview, StandardBom, NonStandardBom, ElectricalBom, ValidationPlan
+        ProjectStart, MechanicalDesign, DrawingReview, StandardBom, NonStandardBom, ElectricalBom, ElectricalDrawing, ValidationPlan
     };
 }
 

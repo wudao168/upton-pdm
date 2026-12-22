@@ -11,13 +11,16 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 internal sealed partial class DrawingDimensionLabel
 {
     // D84 仅在短尺寸上读取原生箭头位置。智能或随文档时由 SW 处理外翻，不写箭头属性。
-    internal static bool CanCenterOnRail(Span span,double width,Rules.LinearPitch pitch)
+    internal static bool CanCenterOnRail(Span span,double width,Rules.LinearPitch pitch) =>
+        CanCenterOnRail(span.Dimension,span.Length,width,pitch);
+
+    private static bool CanCenterOnRail(IDisplayDimension dimension,double length,double width,Rules.LinearPitch pitch)
     {
-        if(!Rules.CanCenterLinear(span.Length,width)) return false;
-        if(Rules.CanCenterLinear(span.Length,width,pitch.Arrow,true)) return true;
+        if(!Rules.CanCenterLinear(length,width)) return false;
+        if(Rules.CanCenterLinear(length,width,pitch.Arrow,true)) return true;
         try
         {
-            return span.Dimension.ArrowSide!=(int)swDimensionArrowsSide_e.swDimArrowsInside;
+            return dimension.ArrowSide!=(int)swDimensionArrowsSide_e.swDimArrowsInside;
         }
         catch(System.Runtime.InteropServices.COMException error)
         {
@@ -41,6 +44,9 @@ internal sealed partial class DrawingDimensionLabel
             var rails=axis.ToArray();
             if(rails.Any(s=>s.ChainAnchor!=null || s.Annotation==null || !byAnnotation.ContainsKey(s.Annotation))) continue;
             var inks=rails.Select(s=>byAnnotation[s.Annotation]).ToArray();
+            bool Crossing(DrawingDimensionLabel a,DrawingDimensionLabel b)=>a!=b &&
+                Equals(a.View,b.View) && a.LinearAxis==along && b.LinearAxis==along &&
+                !a.Ordinate && !b.Ordinate && (a.LineIntersects(b,body) || b.LineIntersects(a,body));
             var widths=inks.Select(l=>axis.Key?l.Bounds.Width:l.Bounds.Height).ToArray();
             var biases=inks.Select((l,i)=>l.RailBias(rails[i],pitch.Step)).ToArray();
             int[] Layers(int[] ids)=>Rules.VisualLayers(ids.Select(i=>(rails[i].Start,rails[i].End)).ToArray(),
@@ -66,7 +72,7 @@ internal sealed partial class DrawingDimensionLabel
                 var crowded=ids.Select((i,k)=>
                 {
                     var box=At(i,high,levels[k]);
-                    return Blocked(box) || labels.Any(l=>l.View!=view &&
+                    return Blocked(box) || labels.Any(l=>Crossing(inks[i],l) || l.View!=view &&
                         (l.Bounds.Intersects(box,-Rules.NeighbourTextGap) || l.CrossesText(box)));
                 }).ToArray();
                 if(!crowded.Any(x=>x)) continue;
@@ -86,9 +92,12 @@ internal sealed partial class DrawingDimensionLabel
                         (l.Bounds.Intersects(box,-Rules.TextGap(l.View==view)) || l.CrossesText(box)))) ||
                         boxes.Where((box,k)=>boxes.Take(k).Any(b=>b.Intersects(box,-Rules.NeighbourTextGap))).Any()) continue;
                     var description=string.Join("、",members.Select(i=>inks[i].Text));
+                    var crossing=moving.SelectMany(ink=>labels.Where(peer=>Crossing(ink,peer))
+                        .Select(peer=>(Ink:ink,Peer:peer))).ToArray();
                     if(findings!=null)
                     {
-                        findings.Add(view.GetName2()+" · D86 本侧空间不足，建议核对整组换侧（"+description+"）。");
+                        findings.Add(view.GetName2()+(crossing.Length>0?" · D86 尺寸界线有交叉，请核对分侧净空（":
+                            " · D86 本侧空间不足，建议核对整组换侧（")+description+"）。");
                         moved=true;
                         break;
                     }
@@ -100,12 +109,16 @@ internal sealed partial class DrawingDimensionLabel
                         foreach(var i in members)
                         {
                             var label=inks[i];
+                            var attached=label.Annotation.GetAttachedEntities3() as object[];
+                            if(attached==null || attached.Length==0) break;
                             var p=(double[])label.Position.Clone();
                             var box=boxes[attempted++];
                             p[cross]+=axis.Key?box.Y-label.Bounds.Y:box.X-label.Bounds.X;
                             if(!label.Annotation.SetPosition2(p[0],p[1],p[2])) break;
                             var current=Read(view,rails[i].Dimension,label.Annotation);
                             if(current==null || current.Text!=label.Text || label.Annotation.IsDangling() ||
+                                label.Annotation.GetAttachedEntities3() is not object[] after || after.Length!=attached.Length ||
+                                !attached.All(after.Contains) ||
                                 Math.Abs(current.Position[cross]-p[cross])>Rules.TemplateRailTolerance ||
                                 !Rules.RetainsWitnesses((rails[i].Start,rails[i].End),ReadArrowSpan(rails[i].Dimension,along)) ||
                                 Blocked(current.Bounds) || labels.Any(l=>!moving.Contains(l) &&
@@ -116,6 +129,11 @@ internal sealed partial class DrawingDimensionLabel
                             changed.Add((i,current));
                         }
                         if(changed.Count!=members.Length) continue;
+                        var updated=changed.ToDictionary(c=>inks[c.Index],c=>c.Ink);
+                        var beforeCrossings=crossing.Length;
+                        var remaining=updated.Values.Sum(ink=>labels.Count(peer=>
+                            Crossing(ink,updated.TryGetValue(peer,out var next)?next:peer)));
+                        if(remaining>0 && remaining>=beforeCrossings) continue;
                         foreach(var c in changed)
                         {
                             inks[c.Index].AdoptPlacement(c.Ink);

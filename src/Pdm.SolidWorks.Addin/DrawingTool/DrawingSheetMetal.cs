@@ -291,6 +291,30 @@ internal sealed partial class DrawingDimensioner
             var id=title+"SM12 折弯内 R"+Millimetres(radius)+" 共 "+count+" 处";
             var radial=dims.Where(d=>d.Kind==swDimensionType_e.swRadialDimension &&
                 members.Any(m=>d.Refs.Contains(m.Arc.Edge) || d.Refs.Contains(m.Wall))).ToArray();
+            bool UsesStandardRadius(SheetBend b)=>b.Feature?.GetDefinition() switch
+            {
+                IEdgeFlangeFeatureData flange => flange.UseDefaultBendRadius,
+                IOneBendFeatureData bend => bend.UseDefaultBendRadius,
+                ISketchedBendFeatureData bend => bend.UseDefaultBendRadius,
+                IBaseFlangeFeatureData flange => !flange.OverrideRadius,
+                _ => HistoryFree(b.Wall) && bends.Where(other=>Equals(other.Wall.GetBody(),b.Wall.GetBody()))
+                    .All(other=>other.Square && EquivalentValue(other.Arc.Radius,radius))
+            };
+            if(members.All(b=>b.Square && UsesStandardRadius(b)) &&
+                radial.All(d=>CanReplaceWithFilletCount(d.D,count)))
+            {
+                if(inspect && radial.Length>0)
+                    findings.Add(id+" · 常规 90° 折弯半径在成型图可省略。");
+                else if(!inspect)
+                    foreach(var d in radial) HideDimension(d.D);
+                foreach(var b in members)
+                {
+                    verifiedBendWalls.Add(b.Wall);
+                    verifiedBendWalls.Add(b.Outside);
+                }
+                if(inspect) audit.Coverage.Set(id,true);
+                continue;
+            }
             var verified=radial.FirstOrDefault(d=>EquivalentValue(audit?.Value(d.D)??ReadValue(d.D),radius) &&
                 (count==1 || Rules.FilletCountMatches(audit?.Prefix(d.D)??d.D.GetText(TextPrefix),count)) &&
                 RadiusTipFits(d.D,members.Where(m=>m.View==d.View && d.Refs.Contains(m.Arc.Edge)).Select(m=>m.Arc).ToArray())==true);

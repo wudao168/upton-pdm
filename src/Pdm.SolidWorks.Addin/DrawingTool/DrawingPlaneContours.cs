@@ -14,6 +14,43 @@ internal sealed partial class DrawingDimensioner
     private bool addedProfileRadius;
     private readonly Dictionary<IView,IDisplayDimension[]> profileRadii=new();
 
+    // 半开圆弧台阶是带有两个不同站位的真实圆柱壁，两个平面同向。
+    // 完整孔口、相反方向的通孔端面和圆角过渡不构成这一加工特征。
+    private static (IEdge Edge,int Direction) CurvedStep(IFace2 wall)
+    {
+        if(wall.GetSurface() is not ISurface surface || !surface.IsCylinder() || !wall.FaceInSurfaceSense() ||
+            surface.CylinderParams is not double[] axis || axis.Length<7) return default;
+        var axial=Array.FindIndex(axis,3,3,Rules.TrueShape);
+        if(axial<3) return default;
+        var rounds=CircleEdges(wall,false).Where(r=>SameAxis(r.Circle,axis) && EquivalentValue(r.Circle[6],axis[6]))
+            .Take(3).OrderBy(r=>r.Circle[axial-3]).ToArray();
+        if(rounds.Length!=2 || Math.Abs(rounds[0].Circle[axial-3]-rounds[1].Circle[axial-3])<=Rules.StationTolerance ||
+            rounds.Any(r=>r.Edge.GetCurveParams3() is not ICurveParamData range ||
+                Math.Abs(range.UMaxValue-range.UMinValue)<1e-6 || Rules.WholeConeRim(range.UMaxValue-range.UMinValue))) return default;
+        var sides=rounds.Select(r=>AdjacentFaces(r.Edge).Where(f=>IsPerpendicularPlane(f,axis))
+            .Select(f=>Math.Sign(((double[])f.Normal)[axial-3])).Distinct().ToArray()).ToArray();
+        if(sides.Any(s=>s.Length!=1) || sides[0][0]!=sides[1][0]) return default;
+        var direction=sides[0][0];
+        return (rounds[direction>0?1:0].Edge,(axial-2)*direction);
+    }
+
+    private void ReviewCurvedSteps(IEnumerable<ViewGeometry> views,List<string> findings)
+    {
+        var known=new Dictionary<IFace2,IEdge>();
+        var checkedEdges=new HashSet<IEdge>();
+        foreach(var g in views.OrderByDescending(v=>v==layoutFront))
+        foreach(var arc in g.Arcs.Where(a=>a.TrueShape && a.FaceOn && a.Sweep>0 && a.Sweep<2*Math.PI-1e-6))
+        {
+            stop.ThrowIfCancellationRequested();
+            foreach(var wall in AdjacentFaces(arc.Edge))
+            {
+                if(!known.TryGetValue(wall,out var edge)) known[wall]=edge=CurvedStep(wall).Edge;
+                if(Equals(arc.Edge,edge) && checkedEdges.Add(edge))
+                    CheckProfileRound(g,arc,"圆弧台阶",findings,requiredRoot:true);
+            }
+        }
+    }
+
     private void CheckProfileRound(ViewGeometry g,ProjectedArc arc,string label,List<string> findings,bool requiredRoot=false)
     {
         if(!profileCorners.Add((g.View,arc.Edge))) return;
@@ -156,9 +193,33 @@ internal sealed partial class DrawingDimensioner
                         Math.Min(two[1].Start[i],two[1].End[i])<at-tol) continue;
                     transitions.Add((edge,two[0],two[1]));
                 }
-                var active=transitions.Where(t=>transitions.Any(u=>
+                var active=transitions.Where(t=>!Bevel(t.Edge) && !Bevel(t.From) && !Bevel(t.To) && transitions.Any(u=>
                     (Equals(u.To.Entity,t.From.Entity) || Equals(t.To.Entity,u.From.Entity)) &&
                     (u.To.Start[j]-u.From.Start[j])*(t.To.Start[j]-t.From.Start[j])>0)).ToArray();
+                if(active.Length==0 && transitions.Count==1 && boundary.All(e=>Horizontal(e)||Vertical(e)))
+                {
+                    var step=transitions[0];
+                    if(Bevel(step.Edge) || Bevel(step.From) || Bevel(step.To)) continue;
+                    var candidates=new[]{step.From,step.To}.SelectMany(edge=>flats.Where(opposite=>
+                        !Equals(opposite.Entity,step.From.Entity) && !Equals(opposite.Entity,step.To.Entity) &&
+                        !Bevel(opposite) &&
+                        Math.Min(Math.Max(edge.Start[i],edge.End[i]),Math.Max(opposite.Start[i],opposite.End[i]))-
+                            Math.Max(Math.Min(edge.Start[i],edge.End[i]),Math.Min(opposite.Start[i],opposite.End[i]))>tol)
+                        .Select(opposite=>(Edge:edge,Opposite:opposite,Width:Math.Abs(edge.Start[j]-opposite.Start[j]))))
+                        .Where(p=>p.Width>tol).OrderBy(p=>p.Width).ToArray();
+                    if(candidates.Length==2 && candidates[1].Width-candidates[0].Width>tol)
+                    {
+                        var pair=candidates[0];
+                        var a=pair.Edge.Start[j];
+                        var b=pair.Opposite.Start[j];
+                        var at=(pair.Edge.Start[i]+pair.Edge.End[i])/2;
+                        RequireProfileSpan(g,!h,a,b);
+                        var shown=place(pair.Edge,pair.Opposite,!h,a,b,Side(!h,at),false);
+                        Check(name+"台阶上段"+Point(pair.Edge.Start[0],pair.Edge.Start[1])+" · ","实体全宽",
+                            shown,!connected(!h,a,b),!h,pair.Edge.Entity,pair.Opposite.Entity);
+                    }
+                    continue;
+                }
                 var repeated=RepeatSizes(g,!h,active.Where(t=>Touch(t.Edge,t.From.Start) || Touch(t.Edge,t.From.End))
                     .Where(t=>Touch(t.Edge,t.To.Start) || Touch(t.Edge,t.To.End))
                     .Select(t=>(t.From,t.To,t.Edge,t.To.Length)),findings);

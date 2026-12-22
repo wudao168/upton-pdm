@@ -9,65 +9,107 @@ namespace Upton.Pdm.SolidWorks;
 
 internal sealed class PdmSegmentedTabControl : TabControl
 {
-    private Font tabFont;
     private string theme = "a";
     private Dictionary<string, Color> colors;
-    private int hoveredIndex = -1;
-    private TableLayoutPanel alignedToolbar;
     private Button appearanceReference;
+    // 由任务窗格承载真实按钮，鼠标和键盘都不需要命中原生 TabControl 的微型标签。
+    internal TableLayoutPanel Navigation { get; } = PdmTaskPaneControl.CreateStructureButtonRow();
+    internal event Action<TabPage> HeaderRequested;
 
-    internal event EventHandler SelectedHeaderClicked;
-
-    internal void AlignWith(TableLayoutPanel toolbar, Button referenceButton)
+    internal void UseButtonAppearance(Button referenceButton)
     {
-        alignedToolbar = toolbar;
         appearanceReference = referenceButton;
-        toolbar.Layout += (_, _) => Invalidate();
+        referenceButton.FontChanged += (_, _) => ArrangeNavigation();
     }
 
     public PdmSegmentedTabControl()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         SizeMode = TabSizeMode.Fixed;
-        // The painted headers use GetSegmentBounds. Keep the native tab metrics stable during host resizing.
         ItemSize = new Size(1, 1);
-        tabFont = new Font(Font, FontStyle.Regular);
+        TabIndex = 1;
+        Navigation.TabIndex = 0;
+        ControlAdded += (_, e) =>
+        {
+            if (!(e.Control is TabPage page)) return;
+            var button = new Button
+            {
+                Tag = page, Text = page.Text, AccessibleName = page.Text, AutoEllipsis = true,
+                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Cursor = Cursors.Hand,
+                CausesValidation = false, TabStop = true, Margin = System.Windows.Forms.Padding.Empty,
+                Dock = DockStyle.Fill, AutoSize = false
+            };
+            button.Click += (_, _) =>
+            {
+                if (page.Enabled && TabPages.Contains(page)) HeaderRequested?.Invoke(page);
+            };
+            page.EnabledChanged += UpdateNavigation;
+            page.TextChanged += UpdateNavigation;
+            Navigation.SuspendLayout();
+            try
+            {
+                SetNavigationColumns(Navigation.Controls.Count + 1);
+                Navigation.Controls.Add(button, Navigation.Controls.Count * 2, 0);
+            }
+            finally { Navigation.ResumeLayout(true); }
+            ArrangeNavigation();
+        };
+        ControlRemoved += (_, e) =>
+        {
+            if (!(e.Control is TabPage page)) return;
+            page.EnabledChanged -= UpdateNavigation;
+            page.TextChanged -= UpdateNavigation;
+            if (Navigation.IsDisposed || Navigation.Disposing) return;
+            Navigation.SuspendLayout();
+            try
+            {
+                for (int i = Navigation.Controls.Count - 1; i >= 0; i--)
+                    if (ReferenceEquals(Navigation.Controls[i].Tag, page)) Navigation.Controls[i].Dispose();
+                for (int i = 0; i < Navigation.Controls.Count; i++)
+                    Navigation.SetColumn(Navigation.Controls[i], i * 2);
+                SetNavigationColumns(Navigation.Controls.Count);
+            }
+            finally { Navigation.ResumeLayout(true); }
+            ArrangeNavigation();
+        };
         ApplyTheme("a");
     }
 
-    private float horizontalScale = 1F;
-    private float verticalScale = 1F;
-    internal int HeaderHeight => Math.Max(1, (int)Math.Round(30 * verticalScale));
-    internal int HeaderGap => Math.Max(1, (int)Math.Round(5 * verticalScale));
-    public override Rectangle DisplayRectangle => new Rectangle(0, HeaderHeight + HeaderGap, ClientSize.Width, Math.Max(0, ClientSize.Height - HeaderHeight - HeaderGap));
+    private void UpdateNavigation(object sender, EventArgs args) => ArrangeNavigation();
 
-    internal Rectangle GetSegmentBounds(int index)
+    private void ArrangeNavigation()
     {
-        if (TabCount == 0) return Rectangle.Empty;
-        if (alignedToolbar?.Visible == true && alignedToolbar.ColumnCount == TabCount * 2 - 1)
+        if (Disposing || IsDisposed || Navigation.IsDisposed || Navigation.Disposing || colors == null) return;
+        var background = appearanceReference?.BackColor ?? SystemColors.Window;
+        var foreground = appearanceReference?.ForeColor ?? SystemColors.ControlText;
+        var border = appearanceReference?.FlatAppearance.BorderColor ?? SystemColors.ControlDark;
+        var selected = colors.TryGetValue("--pdm-text", out var textColor) ? textColor : foreground;
+        foreach (Button button in Navigation.Controls)
         {
-            // 直接复用实际按钮的屏幕位置，涵盖高 DPI 下原生 TabPage 的边缘偏移。
-            var action = alignedToolbar.GetControlFromPosition(index * 2, 0);
-            if (action != null && alignedToolbar.IsHandleCreated && IsHandleCreated)
-            {
-                var leftEdge = PointToClient(action.PointToScreen(Point.Empty)).X;
-                return new Rectangle(leftEdge, 0, action.Width, HeaderHeight);
-            }
-
+            var page = (TabPage)button.Tag;
+            var index = TabPages.IndexOf(page);
+            if (index < 0) continue;
+            button.TabIndex = index;
+            button.Enabled = page.Enabled;
+            button.Text = page.Text;
+            button.AccessibleName = page.Text;
+            button.Font = appearanceReference?.Font ?? Font;
+            button.BackColor = background;
+            button.ForeColor = foreground;
+            button.FlatAppearance.BorderColor = index == SelectedIndex ? selected : border;
         }
-        var gap = Math.Max(1, (int)Math.Round(6 * horizontalScale));
-        var available = Math.Max(0, ClientSize.Width - gap * (TabCount - 1));
-        // TableLayoutPanel 将整除余量交给最后一列，与下方四个操作按钮一致。
-        var width = available / TabCount;
-        var left = index * (width + gap);
-        return new Rectangle(left, 0, index == TabCount - 1 ? ClientSize.Width - left : width, HeaderHeight);
     }
 
-    protected override void ScaleControl(SizeF factor, BoundsSpecified specified)
+    public override Rectangle DisplayRectangle => ClientRectangle;
+
+    private void SetNavigationColumns(int count)
     {
-        horizontalScale *= factor.Width;
-        verticalScale *= factor.Height;
-        base.ScaleControl(factor, specified);
+        // 常驻四列与操作行同宽，临时版本页签增减时保留已缩放的列间距。
+        var buttons = Math.Max(4, count);
+        if (Navigation.ColumnCount == buttons * 2 - 1) return;
+        var gap = Navigation.ColumnStyles[1].Width;
+        Navigation.ColumnCount = buttons * 2 - 1;
+        PdmTaskPaneControl.ConfigureStructureActionColumns(Navigation, buttons, gap);
     }
 
     internal void ApplyTheme(string value)
@@ -76,100 +118,13 @@ internal sealed class PdmSegmentedTabControl : TabControl
         if (colors != null && next == theme) return;
         theme = next;
         colors = ReadTheme(next);
-        Invalidate();
-    }
-
-    protected override void OnFontChanged(EventArgs e)
-    {
-        base.OnFontChanged(e);
-        tabFont?.Dispose();
-        tabFont = new Font(Font, FontStyle.Regular);
-        PerformLayout();
-        Invalidate();
+        ArrangeNavigation();
     }
 
     protected override void OnSelectedIndexChanged(EventArgs e)
     {
         base.OnSelectedIndexChanged(e);
-        Invalidate(new Rectangle(0, 0, Width, HeaderHeight));
-    }
-
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        var next = HitTest(e.Location);
-        if (next == hoveredIndex) return;
-        hoveredIndex = next;
-        Invalidate(new Rectangle(0, 0, Width, HeaderHeight));
-    }
-
-    protected override void OnMouseLeave(EventArgs e)
-    {
-        base.OnMouseLeave(e);
-        hoveredIndex = -1;
-        Invalidate(new Rectangle(0, 0, Width, HeaderHeight));
-    }
-
-    protected override void WndProc(ref Message message)
-    {
-        if (message.Msg == 0x0201)
-        {
-            var point = new Point((short)(message.LParam.ToInt64() & 0xffff), (short)((message.LParam.ToInt64() >> 16) & 0xffff));
-            if (point.Y < HeaderHeight)
-            {
-                var index = HitTest(point);
-                if (index >= 0 && TabPages[index].Enabled)
-                {
-                    if (index == SelectedIndex) SelectedHeaderClicked?.Invoke(this, EventArgs.Empty);
-                    else SelectedIndex = index;
-                }
-                return;
-            }
-        }
-        base.WndProc(ref message);
-    }
-
-    private int HitTest(Point point)
-    {
-        for (var index = 0; index < TabCount; index++)
-            if (GetSegmentBounds(index).Contains(point)) return index;
-        return -1;
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        e.Graphics.Clear(Parent?.BackColor ?? SystemColors.Control);
-        if (colors == null || Width < 2) return;
-        var background = appearanceReference?.BackColor ?? SystemColors.Window;
-        var foreground = appearanceReference?.ForeColor ?? SystemColors.ControlText;
-        var borderColor = appearanceReference?.FlatAppearance.BorderColor ?? SystemColors.ControlDark;
-        var selectedBorder = colors.TryGetValue("--pdm-text", out var textColor) ? textColor : foreground;
-        var font = appearanceReference?.Font ?? tabFont;
-        using var brush = new SolidBrush(background);
-        for (var index = 0; index < TabCount; index++)
-        {
-            var bounds = GetSegmentBounds(index);
-            if (bounds.Width <= 2 || bounds.Height <= 2) continue;
-            var enabled = TabPages[index].Enabled;
-            var border = enabled && index == SelectedIndex ? selectedBorder : borderColor;
-            if (enabled && index == hoveredIndex) border = ControlPaint.Dark(border);
-            e.Graphics.FillRectangle(brush, bounds);
-            ControlPaint.DrawBorder(e.Graphics, bounds, border, ButtonBorderStyle.Solid);
-            var caption = TabPages[index].Text;
-            var fittedSize = font.Size;
-            while (fittedSize > 6.5F)
-            {
-                using (var candidate = new Font(font.FontFamily, fittedSize, font.Style))
-                    if (TextRenderer.MeasureText(e.Graphics, caption, candidate, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width <= bounds.Width - 2) break;
-                fittedSize -= 0.25F;
-            }
-            using (var fittedFont = new Font(font.FontFamily, fittedSize, font.Style))
-                TextRenderer.DrawText(e.Graphics, caption, fittedFont, Rectangle.Inflate(bounds, -1, 0),
-                    enabled ? foreground : SystemColors.GrayText,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            if (index == SelectedIndex && Focused && ShowFocusCues)
-                ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(bounds, -3, -3), foreground, background);
-        }
+        ArrangeNavigation();
     }
 
     internal static Dictionary<string, Color> ReadTheme(string theme)
@@ -191,11 +146,5 @@ internal sealed class PdmSegmentedTabControl : TabControl
     {
         foreach (Match value in Regex.Matches(css, @"(--[\w-]+)\s*:\s*(#[\da-fA-F]{3,8})\s*;"))
             values[value.Groups[1].Value] = ColorTranslator.FromHtml(value.Groups[2].Value);
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) tabFont?.Dispose();
-        base.Dispose(disposing);
     }
 }

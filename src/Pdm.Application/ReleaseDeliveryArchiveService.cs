@@ -12,6 +12,7 @@ public sealed class ReleaseDeliveryArchiveService(
     IProjectFileRepository files,
     TimeProvider timeProvider)
 {
+    internal const string ElectricalReleaseFolderKey = "electrical.release";
     /// <summary>发布目录里的过程文件不归档，只汇总成品（受控BOM、STEP/PDF、图纸压缩包等）。</summary>
     private static readonly string[] MetadataFileNames = ["manifest.json", "approval.json", "checksums.sha256"];
 
@@ -19,11 +20,24 @@ public sealed class ReleaseDeliveryArchiveService(
     {
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken);
         if (package is null || package.State != ReleasePackageState.Published) return 0;
+        var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken);
+        return project is null ? 0 : await ArchivePackageAsync(package, project, actor, cancellationToken);
+    }
+
+    internal async Task<int> ArchivePackageAsync(ReleasePackage package, Project project, string actor,
+        CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(package.PublishedPath) || !Directory.Exists(package.PublishedPath))
             throw new PdmRuleException("生产发布目录不可访问，请检查共享目录连接和权限后重试归档。");
-        var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken);
-        if (project is null) return 0;
         var folder = await repository.FindProjectFolderByKeyAsync(project.Id, ReleaseFolderKey(package.Scope), cancellationToken);
+        if (package.Scope == ReleaseScope.ElectricalDrawing)
+        {
+            if (folder is null || package.ElectricalDrawingFiles.Count == 0)
+                throw new PdmRuleException("电气发布目录或冻结图纸清单不可用。");
+            var (directory, drawings) = DescribeElectricalDrawings(package);
+            return await files.ArchiveReleaseAsync(folder.RootProjectId, folder.Id, directory, package.Number, drawings,
+                actor, package.PublishedAt ?? timeProvider.GetUtcNow(), cancellationToken);
+        }
         if (folder is null) return 0;
         if (File.Exists(Path.Combine(package.PublishedPath, "checksums.sha256")))
             await ReleaseDeliveryFiles.VerifyChecksumsAsync(package.PublishedPath, cancellationToken);
@@ -66,9 +80,17 @@ public sealed class ReleaseDeliveryArchiveService(
         return count;
     }
 
+    internal static (string Directory, ReleaseArchiveFile[] Files) DescribeElectricalDrawings(ReleasePackage package)
+    {
+        var publishedPath = package.PublishedPath!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var prefix = Path.GetFileName(publishedPath);
+        return (Path.GetDirectoryName(publishedPath)!, package.ElectricalDrawingFiles.Select(file => new ReleaseArchiveFile(file.FileName,
+            Path.Combine(prefix, file.FileName), file.FileLength, file.Sha256)).ToArray());
+    }
+
     /// <summary>机械发布（标准件/非标件/历史组合）汇总到"机械发布"，电气发布汇总到"电气发布"。</summary>
     private static string ReleaseFolderKey(ReleaseScope scope) =>
-        scope is ReleaseScope.ElectricalLongLead or ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalSupplement
-            ? "electrical.release"
+        scope is ReleaseScope.ElectricalLongLead or ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalSupplement or ReleaseScope.ElectricalDrawing
+            ? ElectricalReleaseFolderKey
             : "mechanical.release";
 }

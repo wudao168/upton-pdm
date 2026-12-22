@@ -56,7 +56,11 @@ public static class ProjectApplicationSettlements
 
     internal static IReadOnlyList<ProjectSettlementLine> ProjectLines(Project project, ProjectBudget? budget,
         IReadOnlyDictionary<Guid, IReadOnlyList<ProjectSettlementLine>> approved) =>
-        project.SourceApplicationId.HasValue ? approved.GetValueOrDefault(project.Id, []) : budget?.SettlementLines ?? [];
+        project.SourceApplicationId.HasValue
+            ? approved.TryGetValue(project.Id, out var lines)
+                ? lines.Count > 0 ? lines : budget?.SettlementLines ?? []
+                : []
+            : budget?.SettlementLines ?? [];
 
     internal static decimal? BonusAmount(decimal? settlement, decimal rate) => settlement switch
     {

@@ -11,6 +11,67 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 internal sealed partial class DrawingDimensioner
 {
     private readonly Dictionary<string,(string Model,string Config,double[] Axis,bool Half)> breakouts=new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string,(double[][] Path,double[] Frame,double[] Origin,double Scale)> breakoutClearance=new();
+
+    private static bool BreakoutClear(ViewGeometry side,double[][] path,bool half)
+    {
+        // 近似平行的轮廓线不能贴住已有实体线。穿越外轮廓的折线允许正常交会。
+        var lines=side.Lines.Where(l=>l.Entity is IEdge).Select(l=>(l.Start,l.End,l.Length,Error:0d));
+        IEnumerable<(double[] Start,double[] End,double Length,double Error)> Arc(
+            double[] center,double radius,double start,double sweep)
+        {
+            if(!(radius>EntityTolerance) || !(Math.Abs(sweep)>0)) yield break;
+            var count=Math.Max(1,(int)Math.Ceiling(Math.Abs(sweep)/(Math.PI/24)));
+            var step=sweep/count;
+            var error=radius*(1-Math.Cos(step/2));
+            double[] At(double theta)=>new[]{center[0]+radius*Math.Cos(theta),center[1]+radius*Math.Sin(theta)};
+            var from=At(start);
+            for(var i=1;i<=count;i++)
+            {
+                var to=At(start+step*i);
+                yield return (from,to,2*radius*Math.Abs(Math.Sin(step/2)),error);
+                from=to;
+            }
+        }
+        var arcs=side.Arcs.Where(a=>a.TrueShape && a.FaceOn).SelectMany(a=>
+        {
+            double Arg(double[] point)=>Math.Atan2(point[1]-a.Center[1],point[0]-a.Center[0]);
+            var start=Arg(a.Start);
+            var advance=(Arg(a.Midpoint)-start+2*Math.PI)%(2*Math.PI);
+            return Arc(a.Center,a.Radius*side.Scale,start,advance<a.Sweep?a.Sweep:-a.Sweep);
+        });
+        var circles=side.Circles.Where(a=>a.Entity is IEdge).SelectMany(a=>
+            Arc(new[]{a.X,a.Y},a.Diameter*side.Scale/2,0,2*Math.PI));
+        var edges=lines.Concat(arcs).Concat(circles).ToArray();
+        for(var i=0;i<path.Length;i++)
+        {
+            if(half && i==0) continue; // 半剖的第一段就是设计轴线。
+            var a=path[i];
+            var b=path[(i+1)%path.Length];
+            var dx=b[0]-a[0];
+            var dy=b[1]-a[1];
+            var norm=Math.Sqrt(dx*dx+dy*dy);
+            foreach(var line in edges)
+            {
+                if(line.Length<=EntityTolerance) continue;
+                var ux=(line.Start[0]-a[0])*dx/norm+(line.Start[1]-a[1])*dy/norm;
+                var vx=(line.End[0]-a[0])*dx/norm+(line.End[1]-a[1])*dy/norm;
+                if(Math.Min(ux,vx)>=norm || Math.Max(ux,vx)<=0) continue;
+                var uy=((line.Start[1]-a[1])*dx-(line.Start[0]-a[0])*dy)/norm;
+                var vy=((line.End[1]-a[1])*dx-(line.End[0]-a[0])*dy)/norm;
+                if(Math.Abs(vy-uy)>.25*line.Length) continue;
+                var from=Math.Max(0,Math.Min(norm,Math.Min(ux,vx)));
+                var to=Math.Max(0,Math.Min(norm,Math.Max(ux,vx)));
+                double At(double x)=>uy+(x-ux)*(vy-uy)/(vx-ux);
+                var closest=At(from);
+                var end=At(to);
+                var clearance=Rules.TextClearance+line.Error;
+                if(Math.Abs(closest)<clearance || Math.Abs(end)<clearance || closest*end<0)
+                    return false;
+            }
+        }
+        return true;
+    }
 
     // P04 原位剖开需要侧向实投影。沿视图法向从实体最前端量至孔轴，不使用图框宽度或经验深度。
     private bool TryInPlace(ViewGeometry parent,Anchor mouth,double[] shoulder,IEnumerable<ViewGeometry> views,
@@ -20,7 +81,7 @@ internal sealed partial class DrawingDimensioner
             model is not IPartDoc part || part.GetBodies2((int)swBodyType_e.swSolidBody,true) is not object[] solids ||
             solids.Length!=1 || solids[0] is not IBody2 body || document is not IDrawingDoc drawing ||
             drawing.GetCurrentSheet() is not ISheet sheet) return false;
-        foreach(var side in views)
+        foreach(var side in SectionMothers(views,g=>g.View))
         {
             stop.ThrowIfCancellationRequested();
             var view=side.View;
@@ -43,8 +104,9 @@ internal sealed partial class DrawingDimensioner
             var hi=horizontal?box.Right:box.Top;
             var away=horizontal?box.Bottom:box.Left;
             var near=horizontal?box.Top:box.Right;
-            var gap=Rules.SectionTitleGap;
-            var reach=mouth.Diameter*side.Scale/2+gap;
+            var radius=mouth.Diameter*side.Scale/2;
+            var gap=Math.Max(Rules.SectionTitleGap,Math.Max(2*pitch.Arrow,radius/3));
+            var reach=radius+gap;
             if(!box.Valid || !box.Contains(end[0],end[1]) || Math.Abs(start[along]-end[along])<Rules.StationTolerance ||
                 center-reach<=away || center+reach>=near) continue;
             // F36 侧投影应以同一实体轴为对称线。偏置或无法核实的轮廓走局部剖分支。
@@ -56,13 +118,24 @@ internal sealed partial class DrawingDimensioner
             var inner=end[along]+(positive?1:-1)*gap;
             if(!half && Math.Abs(inner-outer)>(hi-lo)*.65) continue;
             double[] Pt(double u,double v)=>horizontal ? new[]{u,v,0d} : new[]{v,u,0d};
-            var path=half ? new[]{Pt(lo-gap,center),Pt(hi+gap,center),Pt(hi+gap,away-gap),Pt(lo-gap,away-gap)} :
-                new[]{Pt(outer,center-reach),Pt(inner,center-reach),Pt(inner+gap/2,center-gap/2),
-                    Pt(inner-gap/2,center+gap/2),Pt(inner,center+reach),Pt(outer,center+reach)};
-            var area=new DrawingBounds(path.Min(t=>t[0]),path.Min(t=>t[1]),path.Max(t=>t[0]),path.Max(t=>t[1]));
-            if(side.Circles.Any(h=>area.Inset(-h.Diameter*side.Scale/2).Contains(h.X,h.Y)) ||
-                Dimensions(view).Any(d=>DrawingDimensionLabel.Read(view,d,d.GetAnnotation() as IAnnotation) is DrawingDimensionLabel l &&
-                    (l.Bounds.Intersects(area,gap) || l.CrossesText(area)))) continue;
+            var labels=Dimensions(view).Select(d=>DrawingDimensionLabel.Read(view,d,d.GetAnnotation() as IAnnotation))
+                .OfType<DrawingDimensionLabel>().ToArray();
+            double[][] TryPath(double extra)
+            {
+                var r=reach+extra;
+                var edge=inner+(positive?extra:-extra);
+                if(!half && (center-r<=away || center+r>=near || Math.Abs(edge-outer)>(hi-lo)*.65)) return null;
+                var candidate=half ? new[]{Pt(lo-gap,center),Pt(hi+gap,center),Pt(hi+gap,away-gap),Pt(lo-gap,away-gap)} :
+                    new[]{Pt(outer,center-r),Pt(edge,center-r),Pt(edge+gap/2,center-gap/2),
+                        Pt(edge-gap/2,center+gap/2),Pt(edge,center+r),Pt(outer,center+r)};
+                var area=new DrawingBounds(candidate.Min(t=>t[0]),candidate.Min(t=>t[1]),
+                    candidate.Max(t=>t[0]),candidate.Max(t=>t[1]));
+                return BreakoutClear(side,candidate,half) &&
+                    !side.Circles.Any(h=>area.Inset(-h.Diameter*side.Scale/2).Contains(h.X,h.Y)) &&
+                    !labels.Any(l=>l.Bounds.Intersects(area,gap) || l.CrossesText(area)) ? candidate:null;
+            }
+            var path=(half?new[]{0d}:new[]{0d,gap/2,gap}).Select(TryPath).FirstOrDefault(p=>p!=null);
+            if(path==null) continue;
             var points=path.Select(t=>Project(t,null,plane)).ToArray();
             if(points.Any(p=>p==null)) continue;
             var original=ActiveSketchSegments(view).Length;
@@ -90,14 +163,14 @@ internal sealed partial class DrawingDimensioner
                 finally { manager.AddToDB=restore; }
                 document.ClearSelection2(true);
                 if(segments.Count!=points.Length || !segments.Select((line,i)=>line.Select4(i!=0,null)).All(ok=>ok) ||
-                    !drawing.CreateBreakOutSection(depth)) continue;
-                document.ClearSelection2(true);
+                    !DrawingSheetLayout.PlaceNativeView(document,()=>drawing.CreateBreakOutSection(depth))) continue;
                 document.ForceRebuild3(false);
                 if(view.GetBreakOutSectionCount()!=1) continue;
                 var actual=ReadGeometry(view,true,partCoordinates:true);
                 if(!actual.Bounds.Valid || !measure(actual)) continue;
                 retained=true;
                 breakouts[name]=(model.GetPathName(),view.ReferencedConfiguration,mouth.Axis,half);
+                if(view.Position is double[] {Length:>=2} origin) breakoutClearance[name]=(path,m,origin,side.Scale);
                 if(half && !HasFullAxis(view,horizontal,center))
                     InsertFullViewCenterline(actual,horizontal,center);
                 PluginDiagnosticLog.Record("工程图剖视",name+(half?" · 原位半剖":" · 原位局部剖")+" · 已核实目标特征");
@@ -128,6 +201,19 @@ internal sealed partial class DrawingDimensioner
             }
         }
         return false;
+    }
+
+    private void VerifyBreakoutClearance(IView view,bool half,List<string> findings)
+    {
+        if(!breakoutClearance.TryGetValue(view.GetName2(),out var evidence)) return;
+        if(view.Position is not double[] {Length:>=2} origin || !(view.ScaleDecimal>0) ||
+            !Rules.SameDrawingOrientation(evidence.Frame,view.ModelToViewTransform?.ArrayData as double[])) return;
+        // 用本稿生成时的边界证据复核最终图面。复开时读图，不进入局部剖草图编辑模式。
+        var ratio=view.ScaleDecimal/evidence.Scale;
+        var path=evidence.Path.Select(p=>new[]{origin[0]+(p[0]-evidence.Origin[0])*ratio,
+            origin[1]+(p[1]-evidence.Origin[1])*ratio,0d}).ToArray();
+        if(!BreakoutClear(ReadGeometry(view,true,partCoordinates:true),path,half))
+            findings.Add(view.GetName2()+" · 局部剖边界靠近原特征实线，请核对剖视净空。");
     }
 
     private void RemoveSectionSketch(IDrawingDoc drawing,IView parent,int oldCount,IEnumerable<ISketchSegment> sketches)

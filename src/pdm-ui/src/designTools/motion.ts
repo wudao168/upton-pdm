@@ -26,7 +26,7 @@ export type MotionStudy = StudyHeader & {
   angle:number; payload:number;tool:number;span:number;offset:number;safety:number;maxInertia:number;life:number;target:number
   share:number;syncRpm:number;syncTorque:number;notes:string;axes:Record<Axis,AxisInput>;steps:Action[]
 }
-export type Check = {label:string;required?:number;need:string;limit:string;state:'满足'|'超限'|'待核实';ratio?:number}
+export type Check = {label:string;required?:number;need:string;limit:string;state:'满足'|'超限'|'待核实';ratio?:number;referenceBasis?:string}
 export type AxisResult = Pick<AxisInput,UnitKey> & {
   screw?:ScrewLimits
   outPeak:number;outRms:number;atPeak:number;cubic:number
@@ -43,6 +43,16 @@ export type MotionResult = {
 }
 export const fmt=(v:number,digits=2)=>!Number.isFinite(v)?'—':v!==0&&Math.abs(v)<10**(-digits)?v.toExponential(2):String(+v.toFixed(digits))
 export const cycleExceedsTarget=(cycle:number,target:number)=>target>0&&cycle>target+1e-8
+export const isLimitFailure=(check:Check)=>check.state==='超限'&&!check.referenceBasis
+export function axisCheckVerdict(checks:Check[]) {
+  if(checks.some(isLimitFailure))return '未通过'
+  return checks.some(check=>check.state==='满足')?'通过':'暂无明确限值'
+}
+export function machineCheckVerdict(study:MotionStudy,result:MotionResult) {
+  if(result.axes.some(axis=>result.byAxis[axis].checks.some(isLimitFailure)))return '未通过'
+  if(cycleExceedsTarget(result.cycle,study.target))return '未通过 · 节拍超出目标'
+  return result.axes.every(axis=>axisCheckVerdict(result.byAxis[axis].checks)==='通过')?'通过':'暂无明确限值'
+}
 export const copy=<T>(v:T):T=>JSON.parse(JSON.stringify(v))
 export const activeAxes=(s:MotionStudy):Axis[]=>s.mode==='垂直单轴'?['Z']:allAxes.filter(a=>a==='X'||s.mode.includes(a))
 export const isDual=(s:MotionStudy)=>s.mode.startsWith('双列')

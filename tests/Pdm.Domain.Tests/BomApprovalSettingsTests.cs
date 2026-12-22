@@ -36,7 +36,7 @@ public sealed class BomApprovalSettingsTests
             Standard = settings.Standard! with { Version = 5, Steps = [
                 settings.Standard.Steps[0], new(ApprovalStage.MainDesigner, "部门审核", ApprovalAssigneeSource.PrimaryUnitManager)] },
             Electrical = settings.Electrical with { Version = 3, Steps = [
-                settings.Electrical.Steps[0], new(ApprovalStage.HardwareSupervisor, "指定人员批准", ApprovalAssigneeSource.FixedUser, "approver")] },
+                settings.Electrical.Steps[0], new(ApprovalStage.StandardizationSupervisor, "指定人员批准", ApprovalAssigneeSource.FixedUser, "approver")] },
             ValidationPlan = settings.ValidationPlan! with { Version = 6, Steps = [settings.ValidationPlan.Steps[0],
                 new(ApprovalStage.MainDesigner, "指定人员审核", ApprovalAssigneeSource.FixedUser, "reviewer"),
                 new(ApprovalStage.MechanicalSupervisor, "上级批准", ApprovalAssigneeSource.ParentUnitManager)] },

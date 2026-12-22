@@ -350,10 +350,38 @@ internal sealed partial class DrawingDimensioner
                 !Close(c.Y,frontBox.Y) && !frontSpans.Any(s=>!s.Horizontal && Valid(s) &&
                     (Close(s.Start,c.Y) || Close(s.End,c.Y)) && HasHoleReference(s.Dimension,c,front)))) continue;
             var gap=step.Gap*top.Scale/2;
-            if(spans.Any(s=>!s.Horizontal && Valid(s) && Rules.SameLinearExtent(s.Start,s.End,b.Y-gap,b.Y+gap,tol)) &&
-                native.Concat(spans).Any(s=>!s.Horizontal && Valid(s) && Rules.SameLinearExtent(s.Start,s.End,b.Bottom,b.Top,tol) &&
-                    (native.Contains(s) || Rules.DiameterPrefix(audit?.Prefix(s.Dimension) ?? s.Dimension.GetText(TextPrefix)))))
-                dimensionedFlats[top.View]=(step.Gap,step.Diameter);
+            var walls=top.Lines.Where(e=>e.Aligned(true) && e.Entity is IEdge &&
+                Math.Abs(Math.Max(Math.Abs(e.Start[0]-step.Start),Math.Abs(e.End[0]-step.Start))-(hi-lo))<=tol).ToArray();
+            var lower=walls.FirstOrDefault(e=>Math.Abs(e.Start[1]-b.Y+gap)<=tol);
+            var upper=walls.FirstOrDefault(e=>Math.Abs(e.Start[1]-b.Y-gap)<=tol);
+            var below=AdjacentFaces(lower.Entity).ToArray();
+            var above=AdjacentFaces(upper.Entity).ToArray();
+            var elsewhere=sizedFlatProfiles.Any(p=>!Equals(p.View,top.View) &&
+                (below.Contains(p.First) && above.Contains(p.Last) || below.Contains(p.Last) && above.Contains(p.First)));
+            bool across=elsewhere || spans.Any(s=>!s.Horizontal && Valid(s) &&
+                Rules.SameLinearExtent(s.Start,s.End,b.Y-gap,b.Y+gap,tol));
+            if(!across && audit==null && !top.LinkedLocations)
+            {
+                // 真实铣平面在纵向投影上各有一条平行直边。禁止用外径或铣平段长度抵扣。
+                if(lower.Entity!=null && upper.Entity!=null)
+                    across=AddLinear(top,lower.Entity,upper.Entity,step.Gap,false,step.Start<step.At?-Offset:Offset,
+                        midpoint:b.Y,verify:d=>d.GetAnnotation() is IAnnotation a && !a.IsDangling() &&
+                        a.GetAttachedEntities3() is object[] refs && refs.Contains(lower.Entity) && refs.Contains(upper.Entity) &&
+                        ReadLinearSpans(top.View,new[]{d}).Any(s=>!s.Horizontal &&
+                            Rules.SameLinearExtent(s.Start,s.End,b.Y-gap,b.Y+gap,tol)));
+            }
+            audit?.Coverage.Set(top.View.GetName2()+" · D234 铣扁对边距 "+Millimetres(step.Gap),across?true:null);
+            if(!across) findings.Add(top.View.GetName2()+" · D234 未核实双侧铣平面的对边距。");
+            bool diameter=native.Concat(spans).Any(s=>!s.Horizontal && Valid(s) && Rules.SameLinearExtent(s.Start,s.End,b.Bottom,b.Top,tol) &&
+                (native.Contains(s) || Rules.DiameterPrefix(audit?.Prefix(s.Dimension) ?? s.Dimension.GetText(TextPrefix)))) ||
+                mainDims.Any(d=>(d.Type2==(int)swDimensionType_e.swDiameterDimension ||
+                    Rules.DiameterPrefix(audit?.Prefix(d)??d.GetText(TextPrefix))) && d.ShowDimensionValue &&
+                    !(audit?.Overridden(d)??d.GetOverride()) && (audit?.Annotation(d)??d.GetAnnotation() as IAnnotation) is IAnnotation an &&
+                    an.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && !(audit?.Dangling(an)??an.IsDangling()) &&
+                    EquivalentValue(audit?.Value(d)??ReadValue(d),step.Diameter) &&
+                    (audit?.Attached(an)??an.GetAttachedEntities3() as object[])?.Any(r=>front.Rims.Concat(front.EndArcs)
+                        .Any(c=>Equals(c.Entity,r) && EquivalentValue(c.Diameter,step.Diameter)))==true);
+            if(across && diameter) dimensionedFlats[top.View]=(step.Gap,step.Diameter);
         }
     }
 
@@ -397,6 +425,40 @@ internal sealed partial class DrawingDimensioner
                             CopyShoulder(front,source.View,span,horizontal,lo,hi,horizontal?1:-1);
                         continue;
                     }
+                    var tol=Rules.StationTolerance*front.Scale;
+                    // 自动补出的投影尺寸没有模型参数可拖动。主视图已证实真实双侧台肩的同一全宽时，
+                    // 用该处实线创建或复用原生尺寸，再隐藏从视图的普通重复尺寸。
+                    if(raisedWidths.TryGetValue(main,out var profiles) &&
+                        profiles.FirstOrDefault(w=>w.Horizontal==horizontal && w.Shoulder &&
+                            Rules.SameLinearExtent(w.Low,w.End,lo,hi,tol)) is var profile && profile.Edge!=null &&
+                        PlainLinearCandidate(d) && ProjectionProfileSpan(source,span))
+                    {
+                        bool present=MatchingLinearDimensions(front,horizontal,lo,hi,tol).Any(existing=>
+                            !existing.GetOverride() && existing.ShowDimensionValue &&
+                            RaisedWidthEvidence((audit?.Annotation(existing)??existing.GetAnnotation() as IAnnotation)));
+                        if(audit!=null)
+                            findings.Add(source.View.GetName2()+" · D103 对称凸台全宽可在主视图直接表达，请核对重复。");
+                        else if(present || AddRaisedProfileWidth(front,profile.Edge,horizontal,profile.High,lo,hi))
+                        {
+                            HideRedundantDimension(d);
+                            PluginDiagnosticLog.Record("D103 凸台全宽选图",source.View.GetName2()+" → "+main.GetName2()+
+                                " · "+Millimetres((hi-lo)/front.Scale));
+                        }
+                        continue;
+                    }
+                    bool Wall(double at)=>front.Lines.Any(e=>e.Entity is IEdge && e.Aligned(!horizontal) &&
+                        Math.Abs(e.Start[axis]-at)<=tol && e.Length>tol);
+                    var centered=Rules.CenteredFeatureSpan(horizontal?targetBody.Left:targetBody.Bottom,
+                        horizontal?targetBody.Right:targetBody.Top,lo,hi,tol) && MirrorProfile(front,targetBody,!horizontal);
+                    if((centered || OuterDatum(front,horizontal,lo,hi)) && Wall(lo) && Wall(hi) &&
+                        !ChainControl(span) && !d.ShowParenthesis && !d.IsLinked &&
+                        (audit==null?DisplayFeature(source.View,d):audit.DisplayOwner(source.View,d)) is IFeature owner &&
+                        owner.GetTypeName2()!="Chamfer" && !MatchingLinearDimensions(front,horizontal,lo,hi).Any())
+                    {
+                        if(audit!=null || !CopyShoulder(front,source.View,span,horizontal,lo,hi,horizontal?1:-1))
+                            findings.Add(source.View.GetName2()+" · D111 主视图可见两端实线，请核对 "+Millimetres((hi-lo)/front.Scale)+" 的投影及引用。");
+                        continue;
+                    }
                     if(!OuterDatum(source,span.Horizontal,span.Start,span.End) ||
                         !OuterDatum(front,horizontal,lo,hi)) continue;
                     var shoulder=ExposedShoulder(front,axis==0,lo,hi);
@@ -416,6 +478,51 @@ internal sealed partial class DrawingDimensioner
             {
                 RecordNativeAnnotation("线性尺寸选图",source.View,ex);
                 findings.Add(source.View.GetName2()+" · D111 未能核实台肩关联，请核对原标注。");
+            }
+        }
+    }
+
+    private bool ProjectionProfileSpan(ViewGeometry source,LinearSpan span)
+    {
+        if(!RaisedWidthEvidence(span.Annotation) || !EquivalentValue(span.CapturedSpan,(span.End-span.Start)/source.Scale))
+            return false;
+        var refs=audit?.Attached(span.Annotation)??span.Annotation.GetAttachedEntities3() as object[];
+        var tolerance=Rules.StationTolerance*source.Scale;
+        // 引用必须落在从视图两条不同的正交轮廓边上，不能用圆心、槽口或草图同值尺寸替代。
+        var axis=span.Horizontal?0:1;
+        var matrix=Frame(source.View).Matrix;
+        bool At(object reference,double station)=>source.Lines.Any(l=>l.Entity is IEdge edge && l.Aligned(!span.Horizontal) &&
+            Math.Abs(l.Start[axis]-station)<=tolerance && (Equals(reference,edge) ||
+            reference is IVertex vertex && (Equals(vertex,edge.GetStartVertex()) || Equals(vertex,edge.GetEndVertex())) &&
+            Rules.ProjectPoint(vertex.GetPoint() as double[],matrix) is double[] point && Math.Abs(point[axis]-station)<=tolerance));
+        return refs?.Length==2 && (At(refs[0],span.Start) && At(refs[1],span.End) ||
+            At(refs[1],span.Start) && At(refs[0],span.End));
+    }
+
+    private void PreferMainBaseThickness(ViewGeometry[] views,ViewGeometry front,List<string> findings)
+    {
+        if(!raisedProfiles.TryGetValue(front.View,out var profile) || SeparateBodies(front.View)) return;
+        var body=StraightProfileBounds(front);
+        var matrix=Frame(front.View).Matrix;
+        var tol=Rules.StationTolerance*front.Scale;
+        var main=ReadLinearSpans(front.View).FirstOrDefault(s=>!s.Horizontal &&
+            Rules.SameLinearExtent(s.Start,s.End,body.Bottom,profile.Shoulder,tol) && ProjectionProfileSpan(front,s));
+        if(main==null) return;
+        foreach(var source in views.Where(g=>g.View!=front.View && !Auxiliary(g.View) &&
+            Equals(g.View.ReferencedDocument,front.View.ReferencedDocument) &&
+            g.View.ReferencedConfiguration==front.View.ReferencedConfiguration))
+        foreach(var span in ReadLinearSpans(source.View))
+        {
+            if(!PlainLinearCandidate(span.Dimension) || ModelControl(source.View,span.Dimension) ||
+                !Rules.ProjectLinearStations(Frame(source.View).Matrix,matrix,span.Horizontal?0:1,span.Start,span.End,
+                    out var axis,out var lo,out var hi) || axis!=1 ||
+                !Rules.SameLinearExtent(lo,hi,main.Start,main.End,tol) || !ProjectionProfileSpan(source,span)) continue;
+            var issue=source.View.GetName2()+" · D103 基座厚度 "+Millimetres((hi-lo)/front.Scale)+" 已在主视图完整标注。";
+            if(audit!=null) findings.Add(issue);
+            else
+            {
+                HideRedundantDimension(span.Dimension);
+                PluginDiagnosticLog.Record("跨视图去重",issue);
             }
         }
     }
@@ -489,7 +596,8 @@ internal sealed partial class DrawingDimensioner
         try
         {
             if(!span.Annotation.Select3(false,null)) return false;
-            ((IDrawingDoc)document).DragModelDimension(g.View.GetName2(),1,x,y,0);
+            DrawingSheetLayout.PlaceNativeAnnotation(document,
+                ()=>((IDrawingDoc)document).DragModelDimension(g.View.GetName2(),1,x,y,0));
             var copy=Dimensions(g.View).FirstOrDefault(Same);
             if(copy==null) return false;
             bool accepted=false;
@@ -497,7 +605,7 @@ internal sealed partial class DrawingDimensioner
             {
                 if(copy.GetAnnotation() is not IAnnotation a ||
                     a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || !CanReplacePlainDimension(copy) ||
-                    !EquivalentValue(ReadValue(copy),(hi-lo)/g.Scale)) return false;
+                    !EquivalentValue(ReadValue(copy),(hi-lo)/g.Scale) || DisplayText(copy)!=DisplayText(source)) return false;
                 var endpoints=ReadLinearSpans(g.View,new[]{copy}).Any(s=>s.Horizontal==horizontal &&
                     Rules.SameLinearExtent(s.Start,s.End,lo,hi,Rules.StationTolerance*g.Scale));
                 if(!Rules.VerifiedShoulderReference(name,copy.GetDimension2(0)?.FullName,a.IsDangling(),

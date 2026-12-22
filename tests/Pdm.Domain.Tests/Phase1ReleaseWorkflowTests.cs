@@ -2496,6 +2496,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         await ConfigureApprovalWorkflowsAsync(repository);
+        if (kind == BomKind.Electrical) await SetElectricalProjectCompanyAsync(repository);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         var old = (await repository.GetBomAsync(ProjectId, kind, default)).First() with { Quantity = 1, EngineeringKitReferenceId = Guid.NewGuid() };
         await repository.ReplaceBomAsync(ProjectId, kind, [old], default);
@@ -3004,6 +3005,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         await ConfigureApprovalWorkflowsAsync(repository);
+        if (kind == BomKind.Electrical) await SetElectricalProjectCompanyAsync(repository);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         foreach (var document in await repository.ListCheckedOutDocumentsAsync(default))
             await repository.ForceReleaseCheckoutAsync(document.Id, "admin", "测试准备", default);
@@ -3070,6 +3072,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         await ConfigureApprovalWorkflowsAsync(repository);
+        await SetElectricalProjectCompanyAsync(repository);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         await workflow.ReplaceBomAsync(ProjectId, BomKind.Electrical,
         [
@@ -3110,7 +3113,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     }
 
     [Fact]
-    public async Task ElectricalReview_ResolvesDepartmentAndParentManagersWhenDraftIsCreated()
+    public async Task ElectricalReview_UsesPublisherAndStandardizationSupervisorWhenDraftIsCreated()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         await ConfigureApprovalWorkflowsAsync(repository);
@@ -3124,7 +3127,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             ReleaseScope.ElectricalFormal, CurrentIds(repository, BomKind.Electrical), "admin", UserRole.Administrator, default);
 
         Assert.Equal("admin", package.ApprovalTasks.Single(task => task.Stage == ApprovalStage.HardwareEngineer).Assignee);
-        Assert.Equal("mechanical-supervisor", package.ApprovalTasks.Single(task => task.Stage == ApprovalStage.HardwareSupervisor).Assignee);
+        Assert.Equal(2, package.ApprovalTasks.Count);
         Assert.Equal("standardization-supervisor", package.ApprovalTasks.Single(task => task.Stage == ApprovalStage.StandardizationSupervisor).Assignee);
     }
 
@@ -3477,7 +3480,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
                 new(ApprovalStage.MainDesigner, "非标件部门批准", ApprovalAssigneeSource.PrimaryUnitManager)] },
             Electrical = flows.Electrical with { Steps = [
                 new(ApprovalStage.HardwareEngineer, "电气自检", ApprovalAssigneeSource.Submitter),
-                new(ApprovalStage.HardwareSupervisor, "电气主设批准", ApprovalAssigneeSource.ProjectDesignLead)] }
+                new(ApprovalStage.StandardizationSupervisor, "电气终审", ApprovalAssigneeSource.FixedUser, "standardization-supervisor")] }
         } }, "admin", UserRole.Administrator, default);
         var template = settings.ApprovalWorkflows.ForBomKind(kind);
         var selectedIds = (await repository.GetBomAsync(ProjectId, kind, default)).Select(item => item.Id).ToArray();
@@ -3489,6 +3492,8 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         Assert.Equal(template.Steps.Select(step => step.Name), package.ApprovalTasks.Select(task => task.StepName));
         if (kind == BomKind.NonStandard)
             Assert.Equal(new[] { "admin", "standardization-supervisor", "mechanical-supervisor" }, package.ApprovalTasks.Select(task => task.Assignee));
+        else if (kind == BomKind.Electrical)
+            Assert.Equal(new[] { "admin", "standardization-supervisor" }, package.ApprovalTasks.Select(task => task.Assignee));
         else
             Assert.All(package.ApprovalTasks, task => Assert.Equal("admin", task.Assignee));
 
@@ -3615,6 +3620,15 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         } }, "admin", UserRole.Administrator, default));
     }
 
+    private static async Task SetElectricalProjectCompanyAsync(InMemoryPdmRepository repository)
+    {
+        // The historical seed predates company ownership. Assigned electrical approval requires a company.
+        var seededProjects = (ConcurrentDictionary<Guid, Project>)typeof(InMemoryPdmRepository)
+            .GetField("projects", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(repository)!;
+        var approver = await repository.FindUserAsync("standardization-supervisor", default);
+        seededProjects[ProjectId] = seededProjects[ProjectId] with { OrganizationId = approver!.CompanyId };
+    }
+
     private static async Task ConfigureApprovalWorkflowsAsync(InMemoryPdmRepository repository)
     {
         if (await repository.FindUserAsync("admin", default) is null)
@@ -3622,7 +3636,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         if (await repository.FindUserAsync("mechanical-supervisor", default) is null)
             await repository.CreateUserAsync(new UserAccount(Guid.NewGuid(), "mechanical-supervisor", "机械主管", "unused", UserRole.Approver, true), default);
         if (await repository.FindUserAsync("standardization-supervisor", default) is null)
-            await repository.CreateUserAsync(new UserAccount(Guid.NewGuid(), "standardization-supervisor", "标准化主管", "unused", UserRole.Approver, true), default);
+            await PermissionTestUsers.Ensure(repository, ("standardization-supervisor", UserRole.Approver));
 
         var organizationId = Guid.Parse("70000000-0000-0000-0000-000000000001");
         var division = await repository.SaveOrganizationUnitAsync(
@@ -3632,6 +3646,18 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         await repository.SetOrganizationMembershipsAsync("admin", [department.Id], department.Id, default);
         await repository.SetOrganizationUnitManagersAsync(department.Id, "mechanical-supervisor", [], default);
         await repository.SetOrganizationUnitManagersAsync(division.Id, "standardization-supervisor", [], default);
+        var settings = await repository.GetSystemSettingsAsync(default);
+        await repository.UpdateSystemSettingsAsync(settings with
+        {
+            ApprovalWorkflows = settings.ApprovalWorkflows with
+            {
+                Electrical = settings.ApprovalWorkflows.Electrical with
+                {
+                    Steps = [settings.ApprovalWorkflows.Electrical.Steps[0],
+                        new(ApprovalStage.StandardizationSupervisor, "标准化主管终审", ApprovalAssigneeSource.FixedUser, "standardization-supervisor")]
+                }
+            }
+        }, default);
         await repository.SetMainProjectStaffingAsync(ProjectId, new SetMainProjectStaffingCommand("admin", [], ["admin"]), "admin", default);
     }
 

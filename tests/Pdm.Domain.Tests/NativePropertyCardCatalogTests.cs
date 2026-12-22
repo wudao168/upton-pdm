@@ -56,4 +56,55 @@ public sealed class NativePropertyCardCatalogTests : IDisposable
         Assert.Null(NativePropertyCardCatalog.Resolve(choices, "旧.prtprp"));
         Assert.Equal(choices[1], NativePropertyCardCatalog.Resolve(choices, choices[1]));
     }
+
+    [Theory]
+    [InlineData("UPLM装配体.asmprp", "UPLM装配体")]
+    [InlineData("零件模板.prtprp", "零件模板")]
+    [InlineData("新版工程图.drwprp", "新版工程图")]
+    [InlineData("外购件.prtprp", "外购件")]
+    public void DisplayNamePreservesNativeBinding(string fileName, string displayName)
+    {
+        var path = Path.Combine(root.FullName, fileName);
+        File.WriteAllText(path, "");
+        var files = NativePropertyCardCatalog.Discover(root.FullName, null);
+        Assert.Equal(displayName, NativePropertyCardCatalog.DisplayName(Assert.Single(files)));
+        Assert.Equal(path, NativePropertyCardCatalog.Resolve(files, fileName));
+        Assert.True(NativePropertyCardCatalog.Matches(path, fileName));
+        Assert.Null(NativePropertyCardCatalog.Resolve(files, displayName));
+        Assert.False(NativePropertyCardCatalog.Matches(path, displayName));
+    }
+
+    [Theory]
+    [InlineData("asmprp")]
+    [InlineData("prtprp")]
+    [InlineData("drwprp")]
+    public void RenamedSingleCardServesOldNameWithoutAddingAnotherFile(string extension)
+    {
+        var oldName = "旧属性卡." + extension;
+        var oldPath = Path.Combine(root.FullName, oldName);
+        var renamed = Path.Combine(root.FullName, "新属性卡." + extension);
+        File.WriteAllText(oldPath, "原字段");
+        File.Move(oldPath, renamed);
+        var discovered = NativePropertyCardCatalog.Discover(root.FullName, null);
+        Assert.Equal(renamed, Assert.Single(discovered));
+        Assert.Equal(renamed, NativePropertyCardCatalog.ResolveForDocument(discovered, oldName));
+        Assert.Equal(renamed, NativePropertyCardCatalog.ResolveForDocument(discovered, oldPath));
+        Assert.Equal("新属性卡", NativePropertyCardCatalog.DisplayName(renamed));
+        Assert.False(NativePropertyCardCatalog.Matches(renamed, oldName));
+        Assert.Null(NativePropertyCardCatalog.ResolveForDocument(discovered, "外部卡.other"));
+        Assert.Null(NativePropertyCardCatalog.ResolveForDocument(discovered, Path.Combine(root.FullName, "另一目录", oldName)));
+        File.WriteAllText(renamed, "更新字段");
+        Assert.Equal("更新字段", File.ReadAllText(NativePropertyCardCatalog.ResolveForDocument(discovered, oldName)!));
+    }
+
+    [Fact]
+    public void ExistingReferenceWinsAndAmbiguousReplacementIsNotInferred()
+    {
+        var first = Path.Combine(root.FullName, "一.prtprp");
+        var second = Path.Combine(root.FullName, "二.prtprp");
+        Assert.Equal(first, NativePropertyCardCatalog.ResolveForDocument(new[] { first, second }, "一.prtprp"));
+        Assert.Null(NativePropertyCardCatalog.ResolveForDocument(new[] { first, second }, "旧.prtprp"));
+        File.WriteAllText(first, "仍有原属性卡");
+        Assert.Null(NativePropertyCardCatalog.ResolveForDocument(new[] { second }, first));
+    }
 }

@@ -12,11 +12,22 @@ public static class ElectricalApprovalPolicy
 
     private static bool Same(string? left, string? right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
-    public static bool IsManaged(ReleasePackage package) => ElectricalReleasePermissions.IsElectrical(package.Scope)
+    public static bool IsManaged(ReleasePackage package) => (ElectricalReleasePermissions.IsElectrical(package.Scope) || package.Scope == ReleaseScope.ElectricalDrawing)
         && package.ApprovalTasks.Any(task => task.Participants?.ElectricalApproval is not null);
 
     internal static IReadOnlyList<string>? Validate(ApprovalWorkflowTemplate workflow)
     {
+        if (ElectricalReleaseWorkflow.IsTwoStep(workflow))
+        {
+            if (workflow.Steps.Any(step => step.Conditions is not null || step.ConditionRole is not null || step.AmountGreaterThan.HasValue
+                    || step.SelfReviewRoleCodes is { Count: > 0 })
+                || workflow.Layout is { } route && (route.Any(node => node.Kind != "Approval")
+                    || !route.Select(node => node.Stage).SequenceEqual(workflow.Steps.Select(step => (ApprovalStage?)step.Stage))))
+                throw new PdmRuleException("电气发布的自审和终审均为必经节点，请移除条件分支。");
+            return null;
+        }
+        if (workflow.Code == ElectricalReleaseWorkflow.DrawingCode)
+            throw new PdmRuleException("电气图纸发布须依次配置发布人员自审和标准化主管终审。");
         if (!workflow.Steps.Any(step => step.SelfReviewRoleCodes is { Count: > 0 })) return null;
         if (workflow.Code != "electrical-release"
             || !workflow.Steps.Select(step => step.Stage).SequenceEqual(Stages)
@@ -30,7 +41,8 @@ public static class ElectricalApprovalPolicy
     }
 
     internal static bool UsesAssignedNodes(ApprovalWorkflowTemplate workflow) =>
-        workflow.Code == "electrical-release" && workflow.Steps.Select(s => s.Stage).SequenceEqual(Stages)
+        ElectricalReleaseWorkflow.IsTwoStep(workflow)
+        || workflow.Code == "electrical-release" && workflow.Steps.Select(s => s.Stage).SequenceEqual(Stages)
         && workflow.Steps[0].AssigneeSource == ApprovalAssigneeSource.Submitter
         && workflow.Steps[1].AssigneeSource == ApprovalAssigneeSource.DepartmentMembers
         && workflow.Steps[2].AssigneeSource == ApprovalAssigneeSource.FixedUser;
@@ -49,6 +61,10 @@ public static class ElectricalApprovalPolicy
     internal static ApprovalWorkflowTemplate FrozenTemplate(ReleasePackage package)
     {
         var tasks = package.ApprovalTasks.OrderBy(task => task.StepOrder).ToArray();
+        if (tasks is [{ Stage: ApprovalStage.HardwareEngineer }, { Stage: ApprovalStage.StandardizationSupervisor }]
+            && tasks[1].Participants?.ElectricalApproval?.Assignment is { } terminal)
+            return new(package.WorkflowCode ?? ElectricalReleaseWorkflow.BomCode, "电气发布审批", package.WorkflowVersion,
+                [new(tasks[0].Stage, tasks[0].StepName ?? "发布人员自审", ApprovalAssigneeSource.Submitter), terminal]);
         if (tasks.Length == 3 && tasks[1].Participants?.ElectricalApproval?.Assignment is { } review
             && tasks[2].Participants?.ElectricalApproval?.Assignment is { } final)
             return new("electrical-release", "电气发布审批", package.WorkflowVersion,
@@ -89,7 +105,10 @@ public static class ElectricalApprovalPolicy
         if (!actor.IsActive || actor.CompanyId != companyId || string.IsNullOrWhiteSpace(snapshot.Submitter)
             || Same(actor.Username, snapshot.Submitter)) return false;
         if (stage is not (ApprovalStage.HardwareSupervisor or ApprovalStage.StandardizationSupervisor)) return false;
-        if (snapshot.Assignment is { } step) return step.Stage == stage;
+        if (snapshot.Assignment is { } step)
+            return step.Stage == stage && (step.AssigneeSource != ApprovalAssigneeSource.Role
+                || (step.RoleCodes ?? []).Any(code => actor.HasRole(code)
+                    && settings.Templates.Any(template => template.IsActive && Same(template.RoleCode, code))));
         return !snapshot.PeerReview || stage == ApprovalStage.HardwareSupervisor
             && snapshot.SelfReviewRoleCodes.Any(code => actor.HasRole(code)
                 && settings.Templates.Any(template => template.IsActive && Same(template.RoleCode, code)));
@@ -99,6 +118,8 @@ public static class ElectricalApprovalPolicy
         task.ElectricalApproval && task.PackageState is ReleasePackageState.ProcessReview or ReleasePackageState.Approval
         && (TenantContext.CompanyId is null || TenantContext.CompanyId == companyId)
         && task.Participants?.ElectricalApproval is { } snapshot && task.Participants.CanSign(actor.Username)
+        && (task.Scope != ReleaseScope.ElectricalDrawing
+            || AuthorizationPolicy.GlobalAllows(settings, actor, companyId, ElectricalDrawingReleasePermissions.Final))
         && (snapshot.PeerReview || Same(task.Assignee, actor.Username))
         && Eligible(task.Stage, snapshot, actor, settings, companyId);
 
@@ -110,7 +131,7 @@ public static class ElectricalApprovalPolicy
         if (current?.Participants?.ElectricalApproval is not { } snapshot || self?.Decision != ApprovalDecision.Approved
             || !Same(self.DecisionBy, snapshot.Submitter)) return null;
         return new(current.Id, package.Id, package.Number, current.Stage, package.State, current.Assignee, package.CreatedAt)
-            { Participants = current.Participants, ElectricalApproval = true };
+            { Participants = current.Participants, ElectricalApproval = true, Scope = package.Scope };
     }
 
     public static async Task<bool> CanDecideAsync(IPdmRepository repository, ReleasePackage package, Guid taskId,

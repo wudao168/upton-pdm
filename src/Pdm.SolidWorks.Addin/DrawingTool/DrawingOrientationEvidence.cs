@@ -54,7 +54,8 @@ internal sealed partial class DrawingDimensioner
         var lands=new List<(int Axis,double Diameter,double Length,double Offset)>();
         var tapers=new HashSet<int>();
         // 菱形销削边后横向包络不等，还须核实同轴外圆和导入锥。
-        var possibleShaft=!plan.ExcludePin && (plan.Pin || Math.Min(span[x],span[y])<=1.20*span[k]);
+        // 排除销类身份不等于排除轴线证据。长轴也要在本次面扫描中核实实际轴段。
+        var possibleShaft=plan.NamedShaft || !plan.ExcludePin && (plan.Pin || Math.Min(span[x],span[y])<=1.20*span[k]);
         foreach(var face in faces)
         {
             stop.ThrowIfCancellationRequested();
@@ -62,6 +63,8 @@ internal sealed partial class DrawingDimensioner
             int i=Array.FindIndex(n,0,3,Rules.TrueShape);
             if(i<0)
             {
+                if(plan.SingleBody && CurvedStep(face).Direction is int curved && curved!=0 && byAxis.ContainsKey(Math.Abs(curved)-1))
+                    plan.RecordProfileFace(curved);
                 var simple=plan.SingleBody && plan.FaceCount is 3 or 4;
                 if(!simple && !possibleShaft) continue;
                 var inner=face.FaceInSurfaceSense();
@@ -154,13 +157,13 @@ internal sealed partial class DrawingDimensioner
             }
         }
         // 削边或多边形头使外接尺寸与工作圆不同，只在单一同轴方向上接受真实工作圆柱段。
-        if(plan.Pin && shafts.Count==0)
+        if((plan.Pin || plan.NamedShaft) && shafts.Count==0)
             shafts.AddRange(lands.Where(l=>l.Length>=span[l.Axis]*Rules.MinimumPinLandFraction)
                 .Select(l=>(l.Axis,l.Offset)));
         if(shafts.Count!=0 && shafts.All(c=>c.Axis==shafts[0].Axis))
         {
             var axis=shafts[0].Axis+1;
-            if(plan.Pin || tapers.Contains(axis) || tapers.Contains(-axis) ||
+            if(plan.Pin || plan.NamedShaft || tapers.Contains(axis) || tapers.Contains(-axis) ||
                Math.Abs(span[3-k-(axis-1)]-span[k])<=Rules.StationTolerance) plan.Shaft=axis;
             var working=lands.Where(l=>l.Axis==axis-1 && l.Length>=span[l.Axis]*Rules.MinimumPinLandFraction).ToArray();
             plan.WorkingDiameter=working.Select(l=>l.Diameter).DefaultIfEmpty(0).Max();

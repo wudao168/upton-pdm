@@ -26,9 +26,14 @@ internal sealed partial class DrawingDimensioner
             else if(!s.IsCylinder() && !s.IsCone() && !(allowFillets && s.IsTorus() && SameAxis(s.TorusParams as double[],axis))) return false;
             if(f.GetEdges() is not object[] edges || edges.Length==0) return false;
             foreach(var edge in edges)
-                if(edge is not IEdge e || e.GetCurve() is not ICurve c || !c.IsCircle() ||
-                    c.CircleParams is not double[] circle || !SameAxis(circle,axis) ||
-                    e.GetCurveParams3() is not ICurveParamData p || p.UMaxValue-p.UMinValue<6.28) return false;
+            {
+                if(edge is not IEdge e || e.GetCurve() is not ICurve c) return false;
+                if(c.IsCircle() && c.CircleParams is double[] circle && SameAxis(circle,axis) &&
+                    e.GetCurveParams3() is ICurveParamData p && Math.Abs(p.UMaxValue-p.UMinValue)>=6.28) continue;
+                if(!s.IsPlane() && e.GetTwoAdjacentFaces2() is object[] {Length:2} neighbors &&
+                    neighbors.All(face=>Equals(face,f))) continue; // 周期曲面的自身接缝。
+                return false;
+            }
         }
         return true;
     }
@@ -117,6 +122,8 @@ internal sealed partial class DrawingDimensioner
             else ReviewOverallPairs(geometry,side,top,findings);
             layoutGeometry.TryGetValue(top,out var topShape);
             layoutGeometry.TryGetValue(side,out var sideShape);
+            if(topShape==null && audit!=null) witnessGeometry.TryGetValue(top,out topShape);
+            if(sideShape==null && audit!=null) witnessGeometry.TryGetValue(side,out sideShape);
             topShape??=layoutTop;
             sideShape??=layoutSide;
             if(audit!=null) ReviewFlatSteps(geometry,topShape,findings);
@@ -126,7 +133,31 @@ internal sealed partial class DrawingDimensioner
             if(Transmission?.Certain==true && Transmission.Wheel && Transmission.Config==front.ReferencedConfiguration &&
                 DrawingEngine.SamePath(Transmission.Source,front.GetReferencedModelName())) return;
             if(SpringScope(front) && Spring.NeedsEnd) return;
-            if(!member && MergeEquivalentSide(geometry,sideShape,topShape,all,findings)) return;
+            if(!member && MergeAxialPeers(geometry,sideShape,topShape,all,findings)) return;
+            if(!member && RedundantFlattedEnd(geometry,sideShape,topShape,all))
+            {
+                if(audit!=null)
+                {
+                    findings.Add(top.GetName2()+" · F29 对边距已在左视图核实，俯视图可省略。");
+                    return;
+                }
+                var endName=top.GetName2();
+                document.ClearSelection2(true);
+                try
+                {
+                    if(document.Extension.SelectByID2(endName,"DRAWINGVIEW",0,0,0,false,0,null,0) &&
+                        document.Extension.DeleteSelection2(0))
+                    {
+                        layoutGeometry.Remove(top);
+                        if(layoutTop==topShape) layoutTop=null;
+                        PluginDiagnosticLog.Record("工程图视图精简",endName+" · F29 对边距由左视图承接");
+                        return;
+                    }
+                }
+                finally { document.ClearSelection2(true); }
+            }
+            if(!member && (MergeEquivalentSide(geometry,sideShape,topShape,all,findings) ||
+                MergeEquivalentSide(geometry,topShape,sideShape,all,findings))) return;
             var duplicateEnd=RepeatedFlatEnd(sideShape,topShape);
             var hub=FindMainCircle(geometry);
             var cylindrical=hub is Anchor rim && ExteriorCylinderRim(rim) && CircleFillsBody(geometry,rim);
@@ -496,7 +527,7 @@ internal sealed partial class DrawingDimensioner
                             var end=ReadPilotEnd(entrance,inner,face,pilot.Edge,pilot.Wall,out var bottom);
                             if(lip>0)
                             {
-                                if(!end.TrimStart().StartsWith("深",StringComparison.Ordinal) ||
+                                if(!(end.TrimStart().StartsWith("深",StringComparison.Ordinal) || DrawingAnnotationRules.InlineThrough(end)) ||
                                     !EquivalentValue(depth,cylinder+AxisDistance(outer.Axis,shoulderRim.Circle))) continue;
                                 entranceChamfers[entrance.Axis]=(outer.Axis,lip);
                             }
@@ -611,7 +642,8 @@ internal sealed partial class DrawingDimensioner
                 local.ReferencedConfiguration!=parent.View.ReferencedConfiguration ||
                 !ReferenceEquals(local.ReferencedDocument,model)) continue;
             if(!HasSectionSizes(local,audit.Dimensions(local),hole.Mouth.Axis,hole.Floor,hole.Bore.Diameter,
-                hole.Depth,false,out var count,hole.PilotEnd,hole.PilotBottom,hole.Deeper) || count!=1) continue;
+                hole.Depth,false,out var count,hole.PilotEnd,hole.PilotBottom,hole.Deeper,
+                ThreadedPilot(parent,hole,local,out _)!=null) || count!=1) continue;
             RecordVerifiedBore(parent,hole,model.GetPathName(),parent.View.ReferencedConfiguration);
             return true;
         }
@@ -775,7 +807,8 @@ internal sealed partial class DrawingDimensioner
         if (!CutPasses(parent.View,cut,hole.Mouth.Axis)) return false;
         var dims=audit?.Dimensions(section) ?? Dimensions(section).ToArray();
         if(SharedPilotWall(hole,out var back)==null)
-            return HasSectionSizes(section,dims,hole.Mouth.Axis,hole.Floor,hole.Bore.Diameter,hole.Depth,false,out quantity,hole.PilotEnd,hole.PilotBottom,hole.Deeper);
+            return HasSectionSizes(section,dims,hole.Mouth.Axis,hole.Floor,hole.Bore.Diameter,hole.Depth,false,out quantity,hole.PilotEnd,hole.PilotBottom,hole.Deeper,
+                ThreadedPilot(parent,hole,section,out _)!=null);
         var frontOK=HasSectionSizes(section,dims,hole.Mouth.Axis,hole.Floor,hole.Bore.Diameter,hole.Depth,true,out quantity,hole.PilotEnd,hole.PilotBottom,hole.Deeper);
         var backOK=HasSectionSizes(section,dims,back.Mouth.Axis,back.Floor,back.Bore.Diameter,back.Depth,true,out _,back.PilotEnd);
         // 正反向核对共享的小径必须在本孔两台肩之间，不能借用同径邻孔。
@@ -903,7 +936,7 @@ internal sealed partial class DrawingDimensioner
         var handled = new List<Counterbore>();
         var sections=SheetModelViews((IDrawingDoc)document).Where(v=>v.GetSection()!=null).ToList();
         var pairedWalls=new HashSet<IFace2>();
-        foreach (var geometry in views)
+        foreach (var geometry in SectionMothers(views,g=>g.View))
         {
             var holes = VerifiedCounterbores(geometry).Concat(geometry.ReverseCuts)
                 .GroupBy(h=>h.Mouth.Entity).Select(g=>g.First()).Where(hole => !handled.Any(previous => SameCounterbore(hole, previous)))
@@ -915,6 +948,7 @@ internal sealed partial class DrawingDimensioner
                 findings.Add(geometry.View.GetName2()+" · R02 沉孔台肩读取不完整，请核对孔向导及实际孔边。");
             }
             if (holes.Length==0) continue;
+            AddMissingThreadLocations(geometry,holes.Select(h=>h.Bore).ToArray(),findings,"沉孔");
             var axis=FindMainCircle(geometry);
             var shaft=axis.HasValue && ExteriorCylinderRim(axis.Value);
             var mouths=holes.Select(h=>(h.Mouth.X,h.Mouth.Y,h.Mouth.Diameter,h.Bore.Diameter,h.Depth))
@@ -933,7 +967,8 @@ internal sealed partial class DrawingDimensioner
                 if (!used.Add(hole.Mouth.Entity)) continue;
                 bool Reverse(Counterbore item) => geometry.ReverseCuts.Any(c=>ReferenceEquals(c.Mouth.Entity,item.Mouth.Entity));
                 var reverse = Reverse(hole);
-                if (pilotWalls[hole.Mouth.Entity]==null && !hole.SteppedBlind && (!reverse && HasWrittenHoleQuantity(geometry, new[] { hole.Mouth, hole.Bore }) ||
+                var compoundEntry=entranceChamfers.ContainsKey(hole.Mouth.Axis);
+                if (pilotWalls[hole.Mouth.Entity]==null && !hole.SteppedBlind && !compoundEntry && (!reverse && HasWrittenHoleQuantity(geometry, new[] { hole.Mouth, hole.Bore }) ||
                     geometry.OriginalDimensions.Any(d => d.IsHoleCallout() && RefersToHole(d, new[] { hole.Mouth, hole.Bore }))))
                 {
                     handled.Add(hole);
@@ -1024,11 +1059,11 @@ internal sealed partial class DrawingDimensioner
                     return written;
                 }
                 // H58 两级盲孔先试过轴剖视，其他已确认的简单沉孔可直接合注。
-                var attempted=!hole.SteppedBlind && !sectioned && !expressed && canGroup &&
+                var attempted=!hole.SteppedBlind && !compoundEntry && !sectioned && !expressed && canGroup &&
                     DrawingAnnotationRules.SimpleRecessGroup(pilotWall!=null,hole.PilotEnd.Length>0,
                         hole.Mouth.Diameter,hole.Bore.Diameter,hole.Depth,group.Length);
                 var direct=attempted && DrawingAnnotationRules.PreferRecessNote(false,true,true,WriteMouth());
-                if (!sectioned && !expressed && (hole.SteppedBlind || DrawingAnnotationRules.RequireBoreSection(
+                if (!sectioned && !expressed && (hole.SteppedBlind || compoundEntry || DrawingAnnotationRules.RequireBoreSection(
                     pilotWall!=null,hole.PilotEnd.Length>0,!canGroup,direct)))
                 {
                     var longitudinal=shaft && SameAxis(axis.Value.Axis,hole.Mouth.Axis);
@@ -1069,7 +1104,8 @@ internal sealed partial class DrawingDimensioner
                     if(!sectioned) sectioned=TryPartialSection(geometry,hole.Mouth,section=>
                     {
                         added=section.View;
-                        if (section.View.GetSection() is not IDrSection line || !CutPasses(geometry.View,line,hole.Mouth.Axis) ||
+                        if (section.View.GetSection() is not IDrSection line || line.GetView() is not IView mother ||
+                            !CutPasses(mother,line,hole.Mouth.Axis) ||
                             !AddSection(section,out _)) return false;
                         GroupAxes(section,line);
                         return true;
@@ -1170,12 +1206,22 @@ internal sealed partial class DrawingDimensioner
     // 同一组界线既要经过孔轴两侧的壁线，又要从正确的孔口或台肩引出。
     // 创建时读当前图形，复核时优先使用本页已采集的尺寸线，绝不跨重建缓存。
     private bool SectionWitness(IDisplayDimension d,bool horizontal,double first,double last,double contact,
-        double? center=null,double diameter=0,double scale=0,double? lastContact=null)
+        double? center=null,double diameter=0,double scale=0,double? lastContact=null,DrawingReadback readback=null)
     {
         double[] pos;
         double[][] lines;
-        if (audit!=null && audit.Witnesses.TryGetValue(d,out var captured))
+        var read=readback??audit;
+        if (read!=null)
+        {
+            if(!read.Witnesses.TryGetValue(d,out var captured))
+            {
+                // 剖视专用复核早于常规图面排版检查。证据缺失时只取当前图纸的显示线段。
+                if(read.Position(d) is not double[] p || d.GetDisplayData() is not IDisplayData graphics) return false;
+                captured=(p,DisplaySegments(graphics));
+                read.Witnesses[d]=captured;
+            }
             (pos,lines)=captured;
+        }
         else
         {
             if (d.GetAnnotation() is not IAnnotation a || a.GetPosition() is not double[] p ||
@@ -1187,6 +1233,51 @@ internal sealed partial class DrawingDimensioner
             !DrawingAnnotationRules.SameLinearExtent(first,last,start,end,EntityTolerance) ||
             center.HasValue && !DrawingAnnotationRules.AcrossBore(start,end,center.Value,diameter,scale,EntityTolerance)) return false;
         return DrawingAnnotationRules.SectionContacts(lines,horizontal,first,last,contact,WitnessGap(),EntityTolerance,lastContact);
+    }
+
+    // 仅已确认向导、加工面、真实底孔壁及有效牙深的独立单孔允许用螺纹规格承接底孔。
+    private IDisplayDimension ThreadedPilot(ViewGeometry parent,Counterbore hole,IView section,out IWizardHoleFeatureData2 wizard)
+    {
+        wizard=null;
+        if(!hole.SteppedBlind || hole.Deeper.Length!=0 || hole.PilotWall==null || hole.PilotBottom==null ||
+            hole.Bore.Axis==null || !SameAxis(hole.Floor,hole.Bore.Axis) ||
+            parent.Owner(hole.PilotWall) is not IFeature feature ||
+            parent.WizardKind(feature)?.StartsWith("swTap",StringComparison.Ordinal)!=true ||
+            DrawingAnnotationRules.HasSpecialHoleScope(feature.Name) || DrawingAnnotationRules.PreserveChainControl(feature.Name) ||
+            HoleDefinitions.Get(feature) is not IWizardHoleFeatureData2 spec || spec.GetSketchPointCount()!=1 ||
+            !(spec.ThreadDepth>0) || spec.TapDrillDepth<spec.ThreadDepth ||
+            TapWall(parent,hole.Bore,spec)!=DrawingAnnotationRules.TapExtent.Depth) return null;
+        var axis=hole.Bore;
+        foreach(var view in new[]{section,parent.View}.Distinct())
+        foreach(var d in audit?.Dimensions(view)??Dimensions(view).ToArray())
+        {
+            if(!(audit?.Callout(d)??d.IsHoleCallout()) || (audit?.Overridden(d)??d.GetOverride()) ||
+                (audit?.Annotation(d)??d.GetAnnotation() as IAnnotation) is not IAnnotation n ||
+                n.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || (audit?.Dangling(n)??n.IsDangling()) ||
+                !RefersToHole(d,new[]{axis})) continue;
+            var text=audit==null?DisplayText(d):CheckedText(d);
+            if(DrawingAnnotationRules.HoleCountMatches(text,1) && DrawingAnnotationRules.VerifiedThreadLabel(text,
+                spec.FastenerSize,spec.ThreadDepth,DrawingAnnotationRules.TapExtent.Depth,spec.ThreadClass))
+            {
+                wizard=spec;
+                return d;
+            }
+        }
+        return null;
+    }
+
+    private readonly Dictionary<double[],(string View,double[] Axis,string Thread,double Depth,string Grade)> sectionThreads=new();
+    private bool ConfirmSectionThread(DrawingReadback saved,double[] mouth,string model,string config)
+    {
+        if(!sectionThreads.TryGetValue(mouth,out var item)) return false;
+        foreach(var v in saved.Views.Where(v=>v.GetName2()==item.View && v.ReferencedConfiguration==config &&
+            DrawingEngine.SamePath(v.GetReferencedModelName(),model)))
+        foreach(var d in saved.Dimensions(v))
+            if(saved.Callout(d) && !saved.Overridden(d) && saved.Annotation(d) is IAnnotation n && !saved.Dangling(n) &&
+                n.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && DetailRefersTo(n,item.Axis) &&
+                DrawingAnnotationRules.VerifiedThreadLabel(DisplayText(d),item.Thread,item.Depth,
+                    DrawingAnnotationRules.TapExtent.Depth,item.Grade)) return true;
+        return false;
     }
 
     private bool AddCounterboreSectionDimensions(ViewGeometry parent, ViewGeometry section, Counterbore hole, int quantity,
@@ -1285,17 +1376,19 @@ internal sealed partial class DrawingDimensioner
                     a1.GetAttachedEntityCount3()>=2 && SectionWitness(d,!horizontal,center-size*section.Scale/2,
                         center+size*section.Scale/2,at??(pilot?shoulder:diameterStation),center,size,section.Scale),accepted:pending.Add);
         }
+        IWizardHoleFeatureData2 wizard=null;
+        var tap=!shared && quantity==1 ? ThreadedPilot(parent,hole,section.View,out wizard):null;
         var committed=false;
         try
         {
             var towardHigh=center>(horizontal ? section.Bounds.Y : section.Bounds.X);
             if (!Diameter(walls[0].Opening,walls[1].Opening,hole.Mouth.Diameter,positive ? high : low,false) ||
-                !shared && !Diameter(inner[0].Vertex,inner[inner.Length-1].Vertex,hole.Bore.Diameter,positive ? low : high,true) ||
+                !shared && tap==null && !Diameter(inner[0].Vertex,inner[inner.Length-1].Vertex,hole.Bore.Diameter,positive ? low : high,true) ||
                 !AddLinear(section,datum,walls[0].Shoulder,hole.Depth,horizontal,
                     (towardHigh==horizontal ? offset : -offset),fromDatum:true,midpoint:(opening+shoulder)/2,
                     verify:d=>SectionWitness(d,horizontal,opening,shoulder,contact,lastContact:walls[0].Line.Start[across]),
                     accepted:pending.Add)) return false;
-            if(hole.SteppedBlind && !AddLinear(section,datum,bottomVertex,total,horizontal,
+            if(tap==null && hole.SteppedBlind && !AddLinear(section,datum,bottomVertex,total,horizontal,
                 (towardHigh==horizontal?1:-1)*(offset+pitch.Step),fromDatum:true,midpoint:(opening+bottomAt)/2,
                 verify:d=>SectionWitness(d,horizontal,opening,bottomAt,contact,lastContact:bottomContact),
                 accepted:pending.Add)) return false;
@@ -1334,6 +1427,31 @@ internal sealed partial class DrawingDimensioner
             if (!committed) foreach (var d in pending) HideDimension(d);
         }
         pair?.AddRange(pending);
+        if(tap!=null)
+        {
+            var target=parent.View.GetName2();
+            var caption=DisplayText(tap);
+            var thread=wizard.FastenerSize;
+            var effective=wizard.ThreadDepth;
+            var grade=wizard.ThreadClass;
+            var old=(tap.GetAnnotation() as IAnnotation)?.GetName();
+            // 仅当剖视能重新选中同一孔口，且新原生变量、规格及公差完全一致时转移。
+            if(section.View!=parent.View && tap.GetAnnotation() is IAnnotation original && !DrawingInspection.Protected(tap) &&
+                Dimensions(parent.View).Contains(tap) && AddWizardCallout(section,hole.Bore,0,out _,out var copy,
+                    (d,text)=>RefersToHole(d,new[]{hole.Bore}) && text==caption && NativeParts(d)==NativeParts(tap) &&
+                        DrawingAnnotationRules.VerifiedThreadLabel(text,thread,effective,DrawingAnnotationRules.TapExtent.Depth,grade)))
+            {
+                HideDimension(tap);
+                if(original.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden)
+                {
+                    var index=nativeProof.FindIndex(p=>p.Annotation==old && p.View==target && DrawingAnnotationRules.SameOpening(p.Axis,hole.Bore.Axis));
+                    target=section.View.GetName2();
+                    if(index>=0) nativeProof[index]=(target,nativeProof[index].Axis,nativeProof[index].Spec,(copy.GetAnnotation() as IAnnotation)?.GetName());
+                }
+                else HideDimension(copy);
+            }
+            sectionThreads[hole.Mouth.Axis]=(target,hole.Bore.Axis,thread,effective,grade);
+        }
         var owner=CounterboreOwner(parent,hole);
         sectionHoles.Add((section.View.GetName2(),hole.Mouth.Axis,hole.Floor,hole.Bore.Diameter,hole.Depth,shared,
             (parent.View.ReferencedDocument as IModelDoc2)?.GetPathName(), parent.View.ReferencedConfiguration,owner,hole.PilotEnd,hole.PilotBottom,hole.Deeper));
@@ -1347,7 +1465,8 @@ internal sealed partial class DrawingDimensioner
         double pilot,double depth,bool shared) => HasSectionSizes(section,source,mouth,floor,pilot,depth,shared,out _);
 
     private bool HasSectionSizes(IView section,IEnumerable<IDisplayDimension> source,double[] mouth,double[] floor,
-        double pilot,double depth,bool shared,out int quantity,string pilotEnd=null,double[] bottom=null,double[][] deeper=null)
+        double pilot,double depth,bool shared,out int quantity,string pilotEnd=null,double[] bottom=null,double[][] deeper=null,
+        bool tap=false,DrawingReadback readback=null)
     {
         quantity=0;
         if (!AxialProjection(section,mouth,out var horizontal,out var center)) return false;
@@ -1396,26 +1515,31 @@ internal sealed partial class DrawingDimensioner
         var measured=new bool[extra.Count];
         var outsideCount=0;
         var pilotCount=0;
+        var read=readback??audit;
+        bool Witness(IDisplayDimension d,bool h,double first,double last,double contact,
+            double? origin=null,double diameter=0,double viewScale=0,double? lastContact=null) =>
+            SectionWitness(d,h,first,last,contact,origin,diameter,viewScale,lastContact,read);
         foreach (var d in source)
         {
-            var label=audit==null ? d.GetAnnotation() as IAnnotation : audit.Annotation(d);
+            var label=read==null ? d.GetAnnotation() as IAnnotation : read.Annotation(d);
             if(label==null || label.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
-                (audit?.Overridden(d) ?? d.GetOverride()) || (audit?.Dangling(label) ?? label.IsDangling())) continue;
-            var value=audit==null ? ReadValue(d) : audit.ProjectionSpan(d);
-            var prefix=audit?.Prefix(d) ?? d.GetText(TextPrefix) ?? "";
-            var kind=audit?.Kind(d) ?? (swDimensionType_e)d.Type2;
+                (read?.Overridden(d) ?? d.GetOverride()) || (read?.Dangling(label) ?? label.IsDangling())) continue;
+            // 复开的校验由旧稿的生成器调用，不能用生成器的 audit 判断当前显示尺寸的归属。
+            var value=read==null ? ReadValue(d) : read.ProjectionSpan(d);
+            var prefix=(read==null ? d.GetText(TextPrefix) : read.Prefix(d)) ?? "";
+            var kind=read?.Kind(d) ?? (swDimensionType_e)d.Type2;
             var diameter=kind==swDimensionType_e.swDiameterDimension || DrawingAnnotationRules.DiameterPrefix(prefix);
             if (diameter ? !EquivalentValue(value,major) && !EquivalentValue(value,pilot) &&
                     !extra.Any(s=>EquivalentValue(value,s.Diameter)) :
                 (!EquivalentValue(value,depth) && !(blind && EquivalentValue(value,total)) &&
                     !extra.Any(s=>EquivalentValue(value,s.Length))) ||
-                !FitsDimensionType(d,horizontal ? swDimensionType_e.swHorLinearDimension :
+                !FitsDimensionKind(kind,horizontal ? swDimensionType_e.swHorLinearDimension :
                     swDimensionType_e.swVertLinearDimension)) continue;
             // 多孔同径或两端同深时，不能仅靠数值相同认作本孔。附着点必须落在本段孔壁上。
-            var attachments=audit==null ? label.GetAttachedEntities3() as object[] ?? Array.Empty<object>() : audit.Attached(label);
+            var attachments=read==null ? label.GetAttachedEntities3() as object[] ?? Array.Empty<object>() : read.Attached(label);
             if(attachments.Length<2) continue;
             var vertices=attachments.OfType<IVertex>().Select(v=>v.GetPoint() as double[]).Where(p=>p!=null).ToArray();
-            var pos=audit==null ? label.GetPosition() as double[] : audit.Position(d);
+            var pos=read==null ? label.GetPosition() as double[] : read.Position(d);
             if(vertices.Length!=2 || pos?.Length<2 || pos==null) continue;
             bool OnRim(double[] point,double[] rim,double size) => MatchesRimPoint(point,rim,size/2);
             for(int i=0;i<extra.Count;i++)
@@ -1424,27 +1548,27 @@ internal sealed partial class DrawingDimensioner
                 var half=level.Diameter*scale/2;
                 if(diameter && EquivalentValue(value,level.Diameter) &&
                     vertices.All(v=>OnRim(v,level.From,level.Diameter)) &&
-                    SectionWitness(d,!horizontal,center-half,center+half,level.Start,center,level.Diameter,scale))
+                    Witness(d,!horizontal,center-half,center+half,level.Start,center,level.Diameter,scale))
                     counts[i]=DrawingAnnotationRules.SectionQuantity(counts[i],prefix);
                 if(!diameter && EquivalentValue(value,level.Length) &&
                     vertices.Any(v=>OnRim(v,mouth,contactDiameter)) && vertices.Any(v=>OnRim(v,level.To,level.Diameter)))
-                    measured[i]|=SectionWitness(d,horizontal,opening,level.End,center-contactDiameter*scale/2,lastContact:center-half) ||
-                        SectionWitness(d,horizontal,opening,level.End,center+contactDiameter*scale/2,lastContact:center+half);
+                    measured[i]|=Witness(d,horizontal,opening,level.End,center-contactDiameter*scale/2,lastContact:center-half) ||
+                        Witness(d,horizontal,opening,level.End,center+contactDiameter*scale/2,lastContact:center+half);
             }
             if (!diameter)
             {
                 if(blind && EquivalentValue(value,total) && vertices.Any(v=>OnRim(v,mouth,contactDiameter)) &&
                     vertices.Any(v=>OnRim(v,bottom,pilot)))
-                    hasTotal|=SectionWitness(d,horizontal,opening,bottomAt,center-contactDiameter*scale/2,lastContact:center-pilot*scale/2) ||
-                        SectionWitness(d,horizontal,opening,bottomAt,center+contactDiameter*scale/2,lastContact:center+pilot*scale/2);
+                    hasTotal|=Witness(d,horizontal,opening,bottomAt,center-contactDiameter*scale/2,lastContact:center-pilot*scale/2) ||
+                        Witness(d,horizontal,opening,bottomAt,center+contactDiameter*scale/2,lastContact:center+pilot*scale/2);
                 hasDepth|=EquivalentValue(value,depth) && vertices.Any(v=>OnRim(v,mouth,contactDiameter)) && vertices.Any(v=>OnRim(v,floor,major)) &&
-                    (SectionWitness(d,horizontal,opening,shoulder,center-contactDiameter*scale/2,lastContact:center-major*scale/2) ||
-                     SectionWitness(d,horizontal,opening,shoulder,center+contactDiameter*scale/2,lastContact:center+major*scale/2));
+                    (Witness(d,horizontal,opening,shoulder,center-contactDiameter*scale/2,lastContact:center-major*scale/2) ||
+                     Witness(d,horizontal,opening,shoulder,center+contactDiameter*scale/2,lastContact:center+major*scale/2));
                 continue;
             }
             if (EquivalentValue(value,major) && vertices.All(v=>OnRim(v,surface,major)) &&
                 (pos[along]-opening)*(opening-shoulder)>0 &&
-                SectionWitness(d,!horizontal,center-major*scale/2,center+major*scale/2,diameterStation,center,major,scale))
+                Witness(d,!horizontal,center-major*scale/2,center+major*scale/2,diameterStation,center,major,scale))
             {
                 a=true;
                 outsideCount=DrawingAnnotationRules.SectionQuantity(outsideCount,prefix);
@@ -1452,12 +1576,17 @@ internal sealed partial class DrawingDimensioner
             if (EquivalentValue(value,pilot) && vertices.All(v=>OnRim(v,floor,pilot) || shared &&
                 MatchesAxialRadius(v,mouth,pilot/2)) &&
                 (shared || (pos[along]-shoulder)*(opening-shoulder)<0) &&
-                SectionWitness(d,!horizontal,center-pilot*scale/2,center+pilot*scale/2,
+                Witness(d,!horizontal,center-pilot*scale/2,center+pilot*scale/2,
                     shared && Project(vertices[0],null,transform) is double[] at ? at[along] : shoulder,center,pilot,scale))
             {
                 b=true;
                 pilotCount=DrawingAnnotationRules.SectionQuantity(pilotCount,prefix);
             }
+        }
+        if(tap && blind && !shared && extra.Count==0 && outsideCount==1 && a && hasDepth)
+        {
+            quantity=1;
+            return true;
         }
         hasTotal&=measured.All(ok=>ok) && counts.All(n=>n>0 && n==pilotCount);
         if(blind && (outsideCount<1 || outsideCount!=pilotCount)) return false;
@@ -1486,7 +1615,8 @@ internal sealed partial class DrawingDimensioner
                 cut.ReferencedConfiguration==item.Config && (cut.ReferencedDocument as IModelDoc2)?.GetPathName()==item.Path;
             if (cut==null || !local && (cut.GetSection() is not IDrSection line || line.GetView() is not IView source ||
                 !CutPasses(source,line,item.Mouth)) ||
-                !HasSectionSizes(cut,saved.Dimensions(cut),item.Mouth,item.Floor,item.Pilot,item.Depth,item.Shared,out _,item.PilotEnd,item.Bottom,item.Deeper))
+                !HasSectionSizes(cut,saved.Dimensions(cut),item.Mouth,item.Floor,item.Pilot,item.Depth,item.Shared,out _,item.PilotEnd,item.Bottom,item.Deeper,
+                    ConfirmSectionThread(saved,item.Mouth,item.Path,item.Config),saved))
                 findings.Add(item.Name+" · HS03/HS04 请核对剖切线、两级孔径、台肩深度和盲孔有效深度。");
             else if (item.Feature!=null && (local || cut.GetSection() is IDrSection section && section.GetView() is IView parent &&
                 (parent.ReferencedDocument as IModelDoc2)?.GetPathName()==item.Path && parent.ReferencedConfiguration==item.Config))
@@ -1494,20 +1624,22 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
-    private bool InsertVerifiedHoleNote(ViewGeometry geometry, Anchor mouth, string text, double x, double y)
+    private bool InsertVerifiedHoleNote(ViewGeometry geometry, Anchor mouth, string text, double x, double y,
+        bool exactAttachment=false)
     {
         if(string.IsNullOrWhiteSpace(text)) return false;
         document.ClearSelection2(true);
         try
         {
-            if (!geometry.View.SelectEntity(mouth.Entity, false) || document.InsertNote(DrawingAnnotationRules.NativeNote(text)) is not INote note) return false;
+            if (!geometry.View.SelectEntity(mouth.Entity, false) || DrawingSheetLayout.PlaceNativeAnnotation(document,
+                ()=>document.InsertNote(DrawingAnnotationRules.NativeNote(text))) is not INote note) return false;
             var annotation = note.GetAnnotation() as IAnnotation;
             if (annotation != null && annotation.SetPosition2(x, y, 0) &&
                 annotation.GetAttachedEntityCount3() > 0 && !annotation.IsDangling() &&
-                (!DrawingAnnotationRules.RecessSymbol(text) ||
+                (!exactAttachment && !DrawingAnnotationRules.RecessSymbol(text) ||
                     DrawingAnnotationRules.NoteText(note.GetText())==DrawingAnnotationRules.NoteText(text) &&
                     annotation.GetAttachedEntities3() is object[] refs && (refs.Contains(mouth.Entity) ||
-                        DetailRefersTo(annotation,mouth.Axis))))
+                        !exactAttachment && DetailRefersTo(annotation,mouth.Axis))))
             {
                 verifiedHoleNotes.Add(DrawingAnnotationRules.NoteText(note.GetText()));
                 return true;

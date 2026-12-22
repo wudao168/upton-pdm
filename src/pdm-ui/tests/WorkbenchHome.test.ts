@@ -9,7 +9,7 @@ import type { DocumentNode, ProjectSummary } from '../src/types'
 const apiMocks = vi.hoisted(() => ({
   listProjectPlanVersions: vi.fn().mockResolvedValue([]),
   readProjectPlanPortfolio: vi.fn(),
-  readReleaseChangeOverview: vi.fn(),
+  readProjectMemberWorkload: vi.fn(),
   readProjectValidationPlanSummaries: vi.fn(),
   getMaterialRelationCompleteness: vi.fn(),
   getProjectProcurementTracking: vi.fn(),
@@ -104,7 +104,7 @@ describe('WorkbenchHome', () => {
     vi.useFakeTimers()
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
     vi.setSystemTime(new Date('2026-09-25T08:00:00+08:00'))
-    apiMocks.readReleaseChangeOverview.mockResolvedValue([{ category: 'All', count: 0, reasons: [] }])
+    apiMocks.readProjectMemberWorkload.mockResolvedValue([])
     apiMocks.readProjectOpl.mockResolvedValue({ rows: [] })
     apiMocks.readProjectPlanPortfolio.mockResolvedValue({
       rootProjectId: 'project-root', currentStage: 'Design', completionPercent: 62, laggingProjectCount: 0, riskProjectCount: 0, plannedFinish: '2026-10-18',
@@ -318,6 +318,25 @@ describe('WorkbenchHome', () => {
     wrapper.unmount()
   })
 
+  it('子项目卡片正文只打开对应日志，不切换项目或重复读取', async () => {
+    apiMocks.readProjectPlanPortfolio.mockResolvedValueOnce({ rootProjectId: project.id, projects: [
+      { projectId: childProject.id, projectCode: childProject.code, projectName: childProject.name, hasPlan: false },
+    ] })
+    const wrapper = mountOverview()
+    await flushPromises()
+    const reads = apiMocks.readProjectOverviewRecords.mock.calls.length
+    await wrapper.get('.pc-card .pc-task').trigger('click')
+    await flushPromises()
+    const drawer = document.body.querySelector('.pdm-manager-note-drawer')!
+    expect(drawer.textContent).toContain('项目日志 · ' + childProject.code)
+    expect(drawer.textContent).toContain('子项目装配准备完成')
+    expect(drawer.textContent).not.toContain('最新采购风险已同步')
+    expect(drawer.querySelector('textarea')).toBeNull()
+    expect(wrapper.emitted('selectProject')).toBeUndefined()
+    expect(apiMocks.readProjectOverviewRecords).toHaveBeenCalledTimes(reads)
+    wrapper.unmount()
+  })
+
   it('仅可见项目的普通人员可查看记录，计划不可读也不影响，维护和待办表单保持关闭', async () => {
     vi.clearAllMocks()
     apiMocks.readProjectPlanPortfolio.mockRejectedValue(new Error('计划无查看权限'))
@@ -455,7 +474,7 @@ describe('WorkbenchHome', () => {
     expect(wrapper.get('button[aria-label="查看待处理"] strong').text()).toBe('2')
     expect(wrapper.find('button[aria-label="查看关键物料"]').exists()).toBe(false)
     expect(wrapper.get('[aria-label="项目待办与风险"]').find('.pdm-overview-alerts').element.children).toHaveLength(3)
-    expect(wrapper.get('[aria-label="项目核心业务概览"]').find('[aria-label="发布详情"]').exists()).toBe(true)
+    expect(wrapper.get('[aria-label="项目核心业务概览"]').find('[aria-label="成员待办压力"]').exists()).toBe(true)
     expect(wrapper.get('[aria-label="项目核心业务概览"]').findAll('article')).toHaveLength(1)
     expect(wrapper.get('[aria-label="项目总览"]').text()).toContain('P700001')
     const card = wrapper.get('.pc-root')
@@ -470,10 +489,10 @@ describe('WorkbenchHome', () => {
     expect(card.text()).not.toContain('最新采购风险已同步')
     await wrapper.get('[aria-label="维护 P700001 的日志"]').trigger('click')
     await flushPromises()
-    const history = document.body.querySelector('[aria-label="当前项目及子项目历史记录"]')
+    const history = document.body.querySelector('[aria-label="当前项目历史记录"]')
     expect(history?.textContent).toContain('P700001 · 气密设备')
-    expect(history?.textContent).toContain('P700001-1 · 机架')
-    expect(history?.textContent).toContain('子项目装配准备完成')
+    expect(history?.textContent).not.toContain('P700001-1 · 机架')
+    expect(history?.textContent).not.toContain('子项目装配准备完成')
     const noteInput = document.body.querySelector('[aria-label="项目备注内容"]') as HTMLTextAreaElement
     expect(noteInput).not.toBeNull()
     noteInput.value = '风险已同步'
@@ -508,50 +527,46 @@ describe('WorkbenchHome', () => {
     expect([...document.body.querySelectorAll<HTMLButtonElement>('button')].some(button => button.textContent === '生成待办')).toBe(false)
     await wrapper.get('[aria-label="维护 P700001 的日志"]').trigger('click')
     await flushPromises()
-    expect(document.body.querySelector('[aria-label="当前项目及子项目历史记录"]')?.textContent).toContain('待办推送')
-    expect(document.body.querySelector('[aria-label="当前项目及子项目历史记录"]')?.textContent).toContain('工程师丁')
-    expect([...document.body.querySelectorAll('[aria-label="当前项目及子项目历史记录"] article')].filter(row =>
+    expect(document.body.querySelector('[aria-label="当前项目历史记录"]')?.textContent).toContain('待办推送')
+    expect(document.body.querySelector('[aria-label="当前项目历史记录"]')?.textContent).toContain('工程师丁')
+    expect([...document.body.querySelectorAll('[aria-label="当前项目历史记录"] article')].filter(row =>
       row.textContent?.includes('请确认客户现场准备情况'))).toHaveLength(1)
     ;[...document.body.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '取消')!.click()
     await flushPromises()
     expect(wrapper.emitted('records')).toBeUndefined()
-    const releasePanel = wrapper.get('[aria-label="发布详情"]')
-    expect(releasePanel.text()).toContain('暂无具体变更原因')
-    expect(releasePanel.get('[aria-label="增补／变更总次数"] strong').text()).toBe('0次')
-    const standardReason = { reason: '买错物料', count: 2 }
-    apiMocks.readReleaseChangeOverview.mockResolvedValueOnce([
-      { category: 'All', count: 3, reasons: [standardReason, { reason: '图纸错误', count: 1 }] },
-      { category: 'Standard', count: 2, reasons: [standardReason] },
-      { category: 'NonStandard', count: 1, reasons: [{ reason: '图纸错误', count: 1 }] },
-      { category: 'Electrical', count: 0, reasons: [] },
+    const workload = wrapper.get('[aria-label="成员待办压力"]')
+    expect(workload.text()).toContain('暂无项目成员待办')
+    apiMocks.readProjectMemberWorkload.mockResolvedValueOnce([
+      { memberId: 'engineer', name: '工程师丁', count: 1, canViewDetails: true, todos: [{ id: 'plan-1', source: '项目计划', title: '核对调试计划', projectCode: childProject.code, status: '进行中' }] },
+      { memberId: 'manager', name: '项目负责甲', count: 3, canViewDetails: true, todos: [{ id: 'opl-1', source: 'OPL', title: '确认装配问题', projectCode: project.code, status: '待处理' }] },
+      { memberId: 'private', name: '查看权限测试', count: 2, canViewDetails: false, todos: [] },
     ])
     await vi.advanceTimersByTimeAsync(300_000)
     await flushPromises()
-    expect(releasePanel.findAll('.release-count')).toHaveLength(1)
-    expect(releasePanel.get('[aria-label="增补／变更总次数"] strong').text()).toBe('3次')
-    expect(releasePanel.findAll('.release-reason-label').map(row => row.text())).toEqual(['买错物料', '图纸错误'])
-    await releasePanel.get('select').setValue('Standard')
-    expect(releasePanel.get('[aria-label="增补／变更总次数"] strong').text()).toBe('2次')
-    expect(releasePanel.findAll('.release-reason-label').map(row => row.text())).toEqual(['买错物料'])
-    await releasePanel.get('select').setValue('Electrical')
-    expect(releasePanel.text()).toContain('暂无具体变更原因')
+    expect(workload.findAll('.member-workload-row strong').map(row => row.text())).toEqual(['3', '2', '1'])
+    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('项目总览')
+    await workload.get('button[aria-label="项目负责甲，3 项待办"]').trigger('click')
+    const tasks = wrapper.get('[aria-label="待办详情"]')
+    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('待办详情')
+    expect(tasks.text()).toContain('确认装配问题')
+    expect(tasks.text()).not.toContain('核对调试计划')
+    await workload.get('button[aria-label="查看权限测试，2 项待办"]').trigger('click')
+    expect(tasks.text()).toContain('当前账号没有该成员待办的明细权限')
+    await workload.get('button[aria-label="工程师丁，1 项待办"]').trigger('click')
+    expect(tasks.text()).toContain('核对调试计划')
 
-    apiMocks.readReleaseChangeOverview.mockResolvedValueOnce([{ category: 'All', count: 1, reasons: [{ reason: '图纸错误', count: 1 }] }])
     await wrapper.setProps({ project: childProject })
     await flushPromises()
-    expect(apiMocks.readReleaseChangeOverview).toHaveBeenLastCalledWith(childProject.id, 'token', expect.any(AbortSignal))
-    expect(releasePanel.get('select').element.value).toBe('All')
-    expect(releasePanel.get('[aria-label="增补／变更总次数"] strong').text()).toBe('1次')
-    expect(releasePanel.findAll('.release-reason-label').map(row => row.text())).toEqual(['图纸错误'])
+    expect(apiMocks.readProjectMemberWorkload).toHaveBeenLastCalledWith(childProject.id, 'token', expect.any(AbortSignal))
+    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('项目总览')
 
-    apiMocks.readReleaseChangeOverview.mockRejectedValueOnce(new Error('读取失败'))
+    apiMocks.readProjectMemberWorkload.mockRejectedValueOnce(new Error('读取失败'))
     await vi.advanceTimersByTimeAsync(300_000)
     await flushPromises()
-    expect(releasePanel.text()).toContain('发布统计读取失败')
-    expect(releasePanel.text()).not.toContain('暂无具体变更原因')
-    await releasePanel.get('button').trigger('click')
+    expect(workload.text()).toContain('读取成员待办失败')
+    await workload.get('button').trigger('click')
     await flushPromises()
-    expect(releasePanel.text()).toContain('暂无具体变更原因')
+    expect(workload.text()).toContain('暂无项目成员待办')
 
     await wrapper.setProps({ project: { ...childProject, effectiveProjectPermissions: [] }, projects: [project, { ...childProject, effectiveProjectPermissions: [] }] })
     expect(wrapper.find('[aria-label="发布详情"]').exists()).toBe(false)

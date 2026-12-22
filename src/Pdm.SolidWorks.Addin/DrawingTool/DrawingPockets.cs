@@ -387,7 +387,7 @@ internal sealed partial class DrawingDimensioner
             // 仅使用斜面所属特征中明确给出的设计角度。量棒直径、中心距及控制截面不从几何反推。
             var owner=p.Left.Wall.GetFeature() as IFeature;
             if(!proof.Angle && write && lower.Entity!=null && owner!=null &&
-                Math.Abs(bottom[w]-l[0][w])>tol && PocketDesignValue(owner,angle,true,p.Left.Wall,p.Left.Floor))
+                Math.Abs(bottom[w]-l[0][w])>tol && PocketDesignValue(p.Parent.View,owner,angle,true,p.Left.Wall,p.Left.Floor))
             {
                 var x=h?bottom[0]:g.Bounds.Left-pitch.First;
                 var y=h?g.Bounds.Top+pitch.First:bottom[1];
@@ -395,7 +395,7 @@ internal sealed partial class DrawingDimensioner
                     ()=>document.AddDimension2(x,y,0) as IDisplayDimension,verify:Linked))
                     changed=proof.Angle=true;
             }
-            if(!proof.Control && owner!=null && PocketDesignValue(owner,p.Bottom/p.Parent.Scale,false,p.Left.Root,p.Right.Root) &&
+            if(!proof.Control && owner!=null && PocketDesignValue(p.Parent.View,owner,p.Bottom/p.Parent.Scale,false,p.Left.Root,p.Right.Root) &&
                 (proof.Control=PocketDistance(g,PocketVertex(wideLeft,bottom,m,tol),
                 PocketVertex(wideRight,r.Last(),m,tol),!h,bottom[w],r.Last()[w],-pitch.First,
                 write,false))) changed=true;
@@ -403,20 +403,37 @@ internal sealed partial class DrawingDimensioner
         return changed;
     }
 
-    private bool PocketDesignValue(IFeature owner,double value,bool angular,object first,object second)
+    private bool PocketDesignValue(IView view,IFeature owner,double value,bool angular,object first,object second)
     {
+        if(view.ReferencedDocument is not IModelDoc2 model) return false;
+        var config=view.ReferencedConfiguration;
+        var identified=DrawingFeatureEvidence.Identify(view,owner,out var feature);
+        var a=identified && audit!=null ? AttachedId(model,first) : null;
+        var b=identified && audit!=null ? AttachedId(model,second) : null;
+        var key=(feature,angular,a,b);
+        if(a!=null && b!=null && audit.Features.DesignValues.TryGetValue(key,out var previous))
+            return previous.Any(n=>EquivalentValue(n,value));
+        if(audit?.IsReopenedDraft==true) return false;
+        var values=new List<double>();
+        var remaining=EntityLimit;
         for(var d=owner.GetFirstDisplayDimension() as IDisplayDimension;d!=null;d=owner.GetNextDisplayDimension(d) as IDisplayDimension)
         {
+            stop.ThrowIfCancellationRequested();
+            if(--remaining<0) return false;
             var kind=(swDimensionType_e)d.Type2;
             if(angular?kind!=swDimensionType_e.swAngularDimension:
                 kind is not (swDimensionType_e.swLinearDimension or swDimensionType_e.swHorLinearDimension or swDimensionType_e.swVertLinearDimension)) continue;
-            if(d.GetOverride() || !EquivalentValue(ReadValue(d),value) || d.GetAnnotation() is not IAnnotation annotation ||
+            if(d.GetOverride() || d.GetAnnotation() is not IAnnotation annotation ||
                 annotation.GetAttachedEntities3() is not object[] refs) continue;
             bool Has(object target)=>refs.Contains(target) || target is IFace2 face &&
                 refs.OfType<IEdge>().Any(e=>AdjacentFaces(e).Contains(face));
-            if(Has(first) && Has(second)) return true;
+            if(!Has(first) || !Has(second)) continue;
+            var reading=DrawingFeatureEvidence.Value(DrawingFeatureEvidence.Parameter(model,owner,d),config);
+            if(audit==null && EquivalentValue(reading,value)) return true;
+            if(!double.IsNaN(reading)) values.Add(reading);
         }
-        return false;
+        if(a!=null && b!=null) audit.Features.DesignValues[key]=values.ToArray();
+        return values.Any(n=>EquivalentValue(n,value));
     }
 
     // PK04、11、13、15、16。封闭口的长宽、对称轴、圆角及定位由 D230 共用检查处理。
@@ -450,7 +467,7 @@ internal sealed partial class DrawingDimensioner
         var lo=p.Left.Path[0][p.Cross];
         var hi=p.Right.Path[0][p.Cross];
         var owner=p.Left.Wall.GetFeature() as IFeature;
-        var controlled=p.Taper && owner!=null && PocketDesignValue(owner,p.Opening/g.Scale,false,p.Left.Lip,p.Right.Lip);
+        var controlled=p.Taper && owner!=null && PocketDesignValue(g.View,owner,p.Opening/g.Scale,false,p.Left.Lip,p.Right.Lip);
         proof.Opening=PocketDistance(g,a.Entity,b.Entity,p.Cross==0,lo,hi,pitch.First,
             create && (controlled || (p.Boss || p.Seal) && !p.Taper),!p.Tee && !p.Taper);
         if(p.Taper && proof.Opening && controlled) proof.Control=true;
@@ -477,6 +494,33 @@ internal sealed partial class DrawingDimensioner
                 create && !Dimensions(g.View).Any(IsOrdinate),true));
             Locate(j,from,to,first[j],last[j]);
         }
+    }
+
+    private (string Name,double Value,bool Gauge)[] PocketControls(IView view,IFeature owner)
+    {
+        var identified=DrawingFeatureEvidence.Identify(view,owner,out var feature);
+        if(identified && audit!=null && audit.Features.Controls.TryGetValue(feature,out var saved)) return saved;
+        if(audit?.IsReopenedDraft==true || view.ReferencedDocument is not IModelDoc2 model) return null;
+        var config=view.ReferencedConfiguration;
+        var controls=new List<(string,double,bool)>();
+        var remaining=EntityLimit;
+        for(var d=owner.GetFirstDisplayDimension() as IDisplayDimension;d!=null;d=owner.GetNextDisplayDimension(d) as IDisplayDimension)
+        {
+            stop.ThrowIfCancellationRequested();
+            if(--remaining<0) return null;
+            // 普通尺寸无需解析参数。只有明确的检测项才在当前模型的指定配置中读值。
+            var text=d.GetNameForSelection()+" "+d.GetText(TextPrefix)+" "+d.GetText(TextSuffix);
+            var gauge=System.Text.RegularExpressions.Regex.IsMatch(text,"量棒|跨棒|测棒|量针|跨针");
+            if(!gauge && !text.Contains("壁厚")) continue;
+            var parameter=DrawingFeatureEvidence.Parameter(model,owner,d);
+            var name=parameter?.FullName;
+            var value=DrawingFeatureEvidence.Value(parameter,config);
+            if(string.IsNullOrWhiteSpace(name) || double.IsNaN(value)) return null;
+            controls.Add((name,value,gauge));
+        }
+        var result=controls.ToArray();
+        if(identified && audit!=null) audit.Features.Controls[feature]=result;
+        return result;
     }
 
     private void PocketRequirements(Pocket p,IView[] views,string key,List<string> findings)
@@ -506,20 +550,24 @@ internal sealed partial class DrawingDimensioner
         }
         // PK07、18 只保护明确存在的检测及余壁控制，不以几何差值自行增加要求。
         foreach(var owner in new[]{p.Left.Wall,p.Right.Wall,p.Left.Floor}.Select(f=>f.GetFeature()).OfType<IFeature>().Distinct())
-        for(var d=owner.GetFirstDisplayDimension() as IDisplayDimension;d!=null;d=owner.GetNextDisplayDimension(d) as IDisplayDimension)
         {
-            var name=d.GetDimension2(0)?.FullName;
-            if(string.IsNullOrWhiteSpace(name)) continue;
-            var text=name+" "+d.GetText(TextPrefix)+" "+d.GetText(TextSuffix);
-            var gauge=System.Text.RegularExpressions.Regex.IsMatch(text,"量棒|跨棒|测棒|量针|跨针");
-            if(!gauge && !text.Contains("壁厚")) continue;
-            bool shown=views.Any(v=> (audit?.Dimensions(v)??Dimensions(v).ToArray()).Any(t=>
-                (audit==null?t.GetNameForSelection():audit.ModelParameterName(t))==name &&
-                (audit==null?SheetRefs(t).Length>0:Qualified(v,t)) &&
-                EquivalentValue(audit==null?ReadValue(t):audit.Value(t),ReadValue(d))));
-            var tag=key+(gauge?"量棒检测":"独立壁厚")+" · "+name;
-            audit?.Coverage.Set(tag,shown?true:null);
-            if(!shown) findings.Add(tag+" 请保留原模型的独立控制尺寸。");
+            var controls=PocketControls(g.View,owner);
+            if(controls==null)
+            {
+                audit?.Coverage.Set(key+"检测及余壁控制",null);
+                findings.Add(key+"PK07、18 未能核实当前配置下的独立检测及余壁控制。");
+                continue;
+            }
+            foreach(var (name,value,gauge) in controls)
+            {
+                bool shown=views.Any(v=> (audit?.Dimensions(v)??Dimensions(v).ToArray()).Any(t=>
+                    (audit==null?t.GetNameForSelection():audit.ModelParameterName(t))==name &&
+                    (audit==null?SheetRefs(t).Length>0:Qualified(v,t)) &&
+                    EquivalentValue(audit==null?ReadValue(t):audit.Value(t),value)));
+                var tag=key+(gauge?"量棒检测":"独立壁厚")+" · "+name;
+                audit?.Coverage.Set(tag,shown?true:null);
+                if(!shown) findings.Add(tag+" 请保留原模型的独立控制尺寸。");
+            }
         }
     }
 
@@ -547,9 +595,10 @@ internal sealed partial class DrawingDimensioner
                 }
                 var proof=new PocketProof{RootL=p.Left.Blend==null,RootR=p.Right.Blend==null};
                 candidates??=SheetModelViews((IDrawingDoc)document).ToArray();
+                var source=parent.View.ReferencedDocument;
+                var config=parent.View.ReferencedConfiguration;
                 var related=candidates.Where(v=>!DrawingSheetLayout.Isometric(v) &&
-                    ReferenceEquals(v.ReferencedDocument,parent.View.ReferencedDocument) &&
-                    v.ReferencedConfiguration==parent.View.ReferencedConfiguration).ToArray();
+                    ReferenceEquals(v.ReferencedDocument,source) && v.ReferencedConfiguration==config).ToArray();
                 PocketRequirements(p,related,key,findings);
                 PocketPlanSize(p,proof,key,create,findings);
                 var sides=new List<ViewGeometry>();

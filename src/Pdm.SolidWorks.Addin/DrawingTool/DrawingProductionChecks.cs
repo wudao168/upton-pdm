@@ -34,15 +34,12 @@ internal sealed partial class DrawingDimensioner
         return double.NaN;
     }
 
-    // 同一份 SW 原生读数用于导入项和新建项。只记录原生孔，不能用其他类别的字体替代。
-    internal static void LogNativeHoleStyle(object item,string text=null)
+    // 在当前视图上核实新建孔标注后读取其原生字体。
+    private static void LogNativeHoleStyle(IDisplayDimension d,string text)
     {
         try
         {
-            if(item is IAnnotation annotation && annotation.GetType()==(int)swAnnotationType_e.swDisplayDimension)
-                item=annotation.GetSpecificAnnotation();
-            if(item is not IDisplayDimension d || !d.IsHoleCallout()) return;
-            text??=DisplayText(d);
+            if(!d.IsHoleCallout()) return;
             if(d.GetAnnotation() is IAnnotation a && a.GetTextFormat(0) is ITextFormat font)
                 PluginDiagnosticLog.Record("原生孔初值",d.GetNameForSelection()+" · "+text+" · "+
                     font.TypeFaceName+" · "+font.CharHeight*1000+" · "+font.WidthFactor+" · 文档 "+a.GetUseDocTextFormat(0));

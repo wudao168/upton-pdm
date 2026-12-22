@@ -27,7 +27,9 @@ const props = defineProps<{
 
 const activeTab = ref('standard-release')
 const isExpense = (flow: ApprovalWorkflowTemplate) => flow.code.startsWith('expense-')
-const isRelease = (flow: ApprovalWorkflowTemplate) => ['standard-release', 'nonstandard-release', 'electrical-release'].includes(flow.code)
+const isTwoStepElectrical = (flow: ApprovalWorkflowTemplate) => flow.code === 'electrical-drawing-release'
+  || flow.code === 'electrical-release' && flow.steps.length === 2
+const isRelease = (flow: ApprovalWorkflowTemplate) => ['standard-release', 'nonstandard-release', 'electrical-release', 'electrical-drawing-release'].includes(flow.code)
 const selectedNodes = reactive<Record<string, string>>({})
 
 function selectedNode(flow: ApprovalWorkflowTemplate) {
@@ -84,9 +86,8 @@ function fallback(): ReleaseApprovalSettings {
       { stage: 'MechanicalSupervisor', name: '机械主管批准', assigneeSource: 'PrimaryUnitManager' },
     ] },
     electrical: { code: 'electrical-release', name: '电气发布审批', version: 1, steps: [
-      { stage: 'HardwareEngineer', name: '硬件工程师自检', assigneeSource: 'Submitter' },
-      { stage: 'HardwareSupervisor', name: '硬件主管审核', assigneeSource: 'PrimaryUnitManager' },
-      { stage: 'StandardizationSupervisor', name: '标准化主管批准', assigneeSource: 'ParentUnitManager' },
+      { stage: 'HardwareEngineer', name: '发布人员自审', assigneeSource: 'Submitter' },
+      { stage: 'StandardizationSupervisor', name: '标准化主管终审', assigneeSource: 'Role', roleCodes: ['Approver'] },
     ] },
     validationPlan: { code: 'validation-plan', name: '验证计划审批', version: 1, steps: [
       { stage: 'MechanicalEngineer', name: '编制人自检', assigneeSource: 'Submitter' },
@@ -103,7 +104,7 @@ const saving = ref(false)
 const validationError = ref('')
 const activeUsers = computed(() => (props.directory?.users ?? []).filter(user => user.isActive))
 const activeUnits = computed(() => (props.directory?.units ?? []).filter(unit => unit.isActive))
-const flows = computed(() => [draft.standard!, draft.nonStandard!, draft.electrical, draft.validationPlan!, draft.materialCodeApplication!, draft.expense!])
+const flows = computed(() => [draft.standard!, draft.nonStandard!, draft.electrical, draft.electricalDrawing!, draft.validationPlan!, draft.materialCodeApplication!, draft.expense!])
 const nodeDefaults: ApprovalWorkflowStepTemplate[] = [
   { stage: 'MainDesigner', name: '主设计审核', assigneeSource: 'ProjectDesignLead' },
   { stage: 'MechanicalSupervisor', name: '机械主管批准', assigneeSource: 'PrimaryUnitManager' },
@@ -201,17 +202,19 @@ function cloneSettings(settings: ReleaseApprovalSettings): ReleaseApprovalSettin
   const standard = settings.standard ?? { ...settings.mechanical, code: 'standard-release', name: '标准件BOM审批' }
   const nonStandard = settings.nonStandard ?? { ...settings.mechanical, code: 'nonstandard-release', name: '非标件BOM与图纸审批' }
   const expense = unifiedExpense(settings)
+  const electricalDrawing = settings.electricalDrawing ?? { ...fallback().electrical, code: 'electrical-drawing-release', name: '电气图纸发布审批' }
   const result: ReleaseApprovalSettings = {
     mechanical: { ...settings.mechanical, steps: settings.mechanical.steps.map(cloneStep) },
     standard: { ...standard, steps: standard.steps.map(cloneStep) },
     nonStandard: { ...nonStandard, steps: nonStandard.steps.map(cloneStep) },
     electrical: { ...settings.electrical, steps: settings.electrical.steps.map(cloneStep) },
+    electricalDrawing: { ...electricalDrawing, steps: electricalDrawing.steps.map(cloneStep) },
     validationPlan: { ...(settings.validationPlan ?? fallback().validationPlan!), steps: (settings.validationPlan ?? fallback().validationPlan!).steps.map(cloneStep) },
     materialCodeApplication: { ...(settings.materialCodeApplication ?? materialWorkflowDefault()), steps: (settings.materialCodeApplication ?? materialWorkflowDefault()).steps.map(cloneStep) },
     expense: { ...expense, steps: expense.steps.map(cloneStep) },
     emergencySubstituteRoleCode: settings.emergencySubstituteRoleCode,
   }
-  for (const key of ['standard','nonStandard','electrical','validationPlan','materialCodeApplication','expense'] as const) result[key] = normalizeGraph(result[key]!)
+  for (const key of ['standard','nonStandard','electrical','electricalDrawing','validationPlan','materialCodeApplication','expense'] as const) result[key] = normalizeGraph(result[key]!)
   return result
 }
 function copyFrom(settings?: ReleaseApprovalSettings) {
@@ -306,7 +309,7 @@ async function save(code: string) {
   }
   saving.value = true
   try {
-    const workflowKey = ({ 'standard-release': 'standard', 'nonstandard-release': 'nonStandard', 'electrical-release': 'electrical', 'validation-plan': 'validationPlan', 'material-code-application': 'materialCodeApplication', 'expense-approval': 'expense' } as Record<string, 'standard' | 'nonStandard' | 'electrical' | 'validationPlan' | 'materialCodeApplication' | 'expense'>)[code]
+    const workflowKey = ({ 'standard-release': 'standard', 'nonstandard-release': 'nonStandard', 'electrical-release': 'electrical', 'electrical-drawing-release': 'electricalDrawing', 'validation-plan': 'validationPlan', 'material-code-application': 'materialCodeApplication', 'expense-approval': 'expense' } as Record<string, 'standard' | 'nonStandard' | 'electrical' | 'electricalDrawing' | 'validationPlan' | 'materialCodeApplication' | 'expense'>)[code]
     const settings = { ...props.settings }
     if (workflowKey) {
       settings.approvalWorkflows = { ...(props.settings.approvalWorkflows ?? fallback()), [workflowKey]: cloneSettings(draft)[workflowKey] }
@@ -328,6 +331,7 @@ async function save(code: string) {
 }
 
 function addStep(flow: ApprovalWorkflowTemplate, nodes:ApprovalFlowNode[]=flow.layout!, index=nodes.length, kind:'Approval'|'Condition'='Approval') {
+  if (isTwoStepElectrical(flow)) return
   if (kind==='Condition') { const node=makeCondition();nodes.splice(index,0,node);selectedNodes[flow.code]=node.branches![0]!.id;return }
   if (flow.steps.length >= (isExpense(flow) ? 21 : 6)) return
   const step = (isExpense(flow) ? expenseNodeDefaults : nodeDefaults).find(item => !flow.steps.some(current => current.stage === item.stage))
@@ -371,19 +375,20 @@ function reasonCategoryLabel(category: string) {
 
     <el-tabs v-model="activeTab" class="pdm-settings-tabs workflow-tabs">
       <el-tab-pane name="project-bonus" label="项目奖金规则" lazy><ProjectBonusSettings v-if="activeTab === 'project-bonus'" :token="token" :company-id="companyId" /></el-tab-pane>
-      <el-tab-pane v-for="flow in flows" :key="flow.code" :name="flow.code" :label="({ 'standard-release': '标准件审批', 'nonstandard-release': '非标件审批', 'electrical-release': '电气件审批' } as Record<string, string>)[flow.code] || flow.name">
+      <el-tab-pane v-for="flow in flows" :key="flow.code" :name="flow.code" :label="({ 'standard-release': '标准件审批', 'nonstandard-release': '非标件审批', 'electrical-release': '电气件审批', 'electrical-drawing-release': '电气图纸发布' } as Record<string, string>)[flow.code] || flow.name">
       <div class="workflow-layout">
       <section class="pdm-panel workflow-card" :aria-label="flow.name">
         <div class="workflow-card-title">
           <div><h2>{{ flow.name }}</h2><p>当前模板 v{{ flow.version }}</p></div>
           <button v-if="token && companyId" type="button" class="pdm-secondary-action completion-copy-action" :aria-pressed="selectedNode(flow)==='notification'" @click="selectedNodes[flow.code]='notification'">完成时抄送</button>
           <button type="button" class="pdm-primary-action" :disabled="pending || saving" @click="save(flow.code)">保存审批设置</button>
-          <span>{{ isExpense(flow) ? '现场采购 / 维修补订' : flow.code === 'standard-release' ? '标准件BOM' : flow.code === 'nonstandard-release' ? '非标件BOM与图纸' : flow.code === 'electrical-release' ? '电气件BOM' : flow.code === 'material-code-application' ? '物料料号申请' : '项目验证计划' }}</span>
+          <span>{{ isExpense(flow) ? '现场采购 / 维修补订' : flow.code === 'standard-release' ? '标准件BOM' : flow.code === 'nonstandard-release' ? '非标件BOM与图纸' : flow.code === 'electrical-release' ? '电气件BOM' : flow.code === 'electrical-drawing-release' ? '电气图纸' : flow.code === 'material-code-application' ? '物料料号申请' : '项目验证计划' }}</span>
         </div>
         <p v-if="flow.code === 'material-code-application'" class="workflow-material-note">用于标准件和电气件BOM物料申请，末节点通过后才生成料号并进入同步；角色节点由该节点任一指定角色的人员处理。</p>
         <div class="designer-body">
         <ApprovalFlowCanvas :flow="flow" :selected="selectedNode(flow)" :descriptions="flow.steps.map(describeStep)" :role-name="roleName"
           :disabled="pending || saving" :show-notification="!isExpense(flow) && !!token && !!companyId"
+          :lock-route="isTwoStepElectrical(flow)"
           @select="selectedNodes[flow.code] = $event" @insert="(nodes,index,kind)=>addStep(flow,nodes,index,kind)" @move-node="(id,nodes,index)=>moveGraphNode(flow,id,nodes,index)" @add-branch="addBranch(flow,$event)" @shift-branch="(node,index,offset)=>shiftBranch(node,index,offset)" />
         <section class="designer-inspector" aria-label="节点属性">
         <WorkflowNotificationSettings v-if="token && companyId" v-show="selectedNode(flow) === 'notification'"
@@ -489,7 +494,7 @@ function reasonCategoryLabel(category: string) {
                 <option v-for="user in activeUsers" :key="user.username" :value="user.username">转给{{ user.displayName }}</option>
               </select></label>
             </details>
-            <div v-if="index > 0" class="workflow-node-actions">
+            <div v-if="index > 0 && !isTwoStepElectrical(flow)" class="workflow-node-actions">
               <button type="button" class="pdm-secondary-action" :disabled="pending || saving" @click="step.copyOnApproval ??= { source: 'Submitter', target: '', message: step.name + '已通过。' }; selectedNodes[flow.code] = 'copy:' + step.stage">{{ step.copyOnApproval ? '编辑抄送' : '添加抄送' }}</button>
               <button type="button" class="pdm-secondary-action" :disabled="pending || saving" aria-label="上移节点" @click="moveStep(flow, index, -1)">上移</button>
               <button type="button" class="pdm-secondary-action" :disabled="pending || saving" aria-label="下移节点" @click="moveStep(flow, index, 1)">下移</button>

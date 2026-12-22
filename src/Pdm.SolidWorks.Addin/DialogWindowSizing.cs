@@ -20,6 +20,15 @@ internal static class DialogWindowSizing
     internal static bool OwnsInputBlock(IDisposable block,IntPtr window) =>
         block is OwnerInputBlock owner && owner.Holds(window);
 
+    internal static bool IsForeground(IntPtr ownerHandle) =>
+        ownerHandle != IntPtr.Zero && GetForegroundWindow() == ownerHandle;
+
+    internal sealed class NativeWindowOwner : IWin32Window
+    {
+        internal NativeWindowOwner(IntPtr handle) => Handle = handle;
+        public IntPtr Handle { get; }
+    }
+
     private sealed class OwnerInputBlock : IDisposable
     {
         private readonly IntPtr window;
@@ -45,6 +54,9 @@ internal static class DialogWindowSizing
 
     [DllImport("user32.dll")]
     private static extern bool EnableWindow(IntPtr window, bool enable);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 
     public static void CenterOnOwnerScreen(Form dialog)
     {

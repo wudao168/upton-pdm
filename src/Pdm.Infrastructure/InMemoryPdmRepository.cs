@@ -1933,7 +1933,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 item.Task.Stage, item.Package.State, item.Task.Assignee, item.Package.CreatedAt)
             {
                 SubmittedBy = item.Package.ApprovalTasks.OrderBy(t => t.StepOrder).FirstOrDefault(t => t.Decision == ApprovalDecision.Approved && t.Comment == "提交人自检")?.DecisionBy ?? item.Task.Participants?.ElectricalApproval?.Submitter,
-                Participants = item.Task.Participants, ElectricalApproval = item.Task.Participants?.ElectricalApproval is not null
+                Participants = item.Task.Participants, ElectricalApproval = item.Task.Participants?.ElectricalApproval is not null, Scope = item.Package.Scope
             }));
     }
 
@@ -2891,7 +2891,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 throw new PdmNotFoundException("发布包不存在。 ");
             }
 
-            SyncPublishedWearParts(package);
+            if (package.Scope != ReleaseScope.ElectricalDrawing) SyncPublishedWearParts(package);
             packages[releasePackageId] = package with
             {
                 State = ReleasePackageState.Published,
@@ -2901,6 +2901,19 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             foreach (var versionId in new[] { package.StandardBomVersionId, package.NonStandardBomVersionId, package.ElectricalBomVersionId }.Where(id => id.HasValue).Select(id => id!.Value))
                 if (bomVersions.TryGetValue(versionId, out var version) && version.State == BomVersionState.InReview)
                     bomVersions[versionId] = version with { State = BomVersionState.Released, UpdatedAt = publishedAt, ReleasedAt = publishedAt };
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task QueueElectricalDrawingReleaseRetryAsync(Guid packageId, long rowVersion, CancellationToken ct)
+    {
+        lock (gate)
+        {
+            if (!packages.TryGetValue(packageId, out var package) || package.Scope != ReleaseScope.ElectricalDrawing
+                || package.RowVersion != rowVersion || package.State != ReleasePackageState.PublishFailed
+                || package.ApprovalTasks.Count != 2 || package.ApprovalTasks.Any(task => task.Decision != ApprovalDecision.Approved))
+                throw new PdmConflictException("发布包状态已变化，请刷新后重试。");
+            packages[packageId] = package with { State = ReleasePackageState.Publishing, PublishError = null, RowVersion = rowVersion + 1 };
             return Task.CompletedTask;
         }
     }

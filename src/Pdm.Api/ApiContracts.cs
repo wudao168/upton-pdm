@@ -456,6 +456,7 @@ public sealed record MyApprovalTaskResponse(
     public string? InitiatorName { get; init; }
     public string? AssignedKind { get; init; }
     public bool ElectricalApproval { get; init; }
+    public bool ElectricalDrawingApproval { get; init; }
     public string? StepName { get; init; }
 }
 

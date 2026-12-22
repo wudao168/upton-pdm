@@ -4,14 +4,14 @@ import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, canViewTab } = useProjectCenterAccess()
 import ProjectTodoFields from './ProjectTodoFields.vue'
 import { projectRecordLogRows } from '../projectRecordLog'
+import { reportChartColors } from '../reportCharts'
 import { ArrowDownWideNarrow, CheckCircle2, ChevronRight, FolderTree, ListTodo } from '@lucide/vue'
-import { addProjectManagerNote, createProjectTodo, getMaterialRelationCompleteness, readProjectOverviewRecords, readProjectOpl, listProjectPlanVersions, readProjectPlanPortfolio, readProjectValidationPlanSummaries } from '../api'
+import { addProjectManagerNote, createProjectTodo, getMaterialRelationCompleteness, readProjectMemberWorkload, readProjectOverviewRecords, readProjectOpl, listProjectPlanVersions, readProjectPlanPortfolio, readProjectValidationPlanSummaries } from '../api'
 import OverviewTimeline from './OverviewTimeline.vue'
-import ProjectReleaseChangeOverview from './ProjectReleaseChangeOverview.vue'
 import { ElMessage } from '../statusMessage'
 import { useDirectoryDisplayName } from '../userDisplay'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { AuditEntry, DocumentNode, DrawingReviewPackage, MaterialCodeApplication, MaterialRelationCompleteness, PdmUser, ProjectPlan, ProjectPlanPortfolio, ProjectSummary, ProjectValidationPlan, ReleasePackageSummary } from '../types'
+import type { AuditEntry, DocumentNode, DrawingReviewPackage, MaterialCodeApplication, MaterialRelationCompleteness, PdmUser, ProjectMemberWorkloadRow, ProjectPlan, ProjectPlanPortfolio, ProjectSummary, ProjectValidationPlan, ReleasePackageSummary } from '../types'
 
 const props = withDefaults(defineProps<{
   active?: boolean
@@ -40,7 +40,7 @@ const props = withDefaults(defineProps<{
   canAddManagerNote: (projectId: string) => boolean
 }>(), { active: true })
 
-const emit = defineEmits<{ selectProject: [projectId: string]; documents: []; bom: [kind?: import('../types').BomKind]; opl: []; projectPlan: [taskId?: string]; validationPlan: []; release: [] }>()
+const emit = defineEmits<{ documents: []; bom: [kind?: import('../types').BomKind]; opl: []; projectPlan: [taskId?: string]; validationPlan: []; release: [] }>()
 
 const activeProject = computed(() => props.projects.find(item => item.id === props.project.id) ?? props.project)
 const rootProject = computed(() => {
@@ -65,10 +65,15 @@ const validationPlanState = ref<ProjectValidationPlan['state'] | null>(null)
 const relationCompleteness = ref<MaterialRelationCompleteness | null>(null)
 const managerNotes = ref<AuditEntry[]>([])
 const projectRecordHistory = ref<AuditEntry[]>([])
-const displayedProjectRecordHistory = computed(() => projectRecordLogRows(projectRecordHistory.value))
+
 const managerNoteDialogOpen = ref(false)
 const savedManagerNote = ref<{ projectId: string; content: string; entry: AuditEntry }>()
-const managerNoteTarget = ref<{ id: string; code: string; name: string } | null>(null)
+const managerNoteTarget = ref<{ id: string; code: string; name: string; single: boolean } | null>(null)
+const displayedProjectRecordHistory = computed(() => {
+  const target = managerNoteTarget.value
+  const entries = target?.single ? projectRecordHistory.value.filter(entry => entry.entityId.toLowerCase() === target.id.toLowerCase()) : projectRecordHistory.value
+  return projectRecordLogRows(entries.slice(0, 50))
+})
 const canEditManagerNote = computed(() => Boolean(managerNoteTarget.value && props.canAddManagerNote(managerNoteTarget.value.id)))
 const managerNoteContent = ref('')
 const savingManagerNote = ref(false)
@@ -76,9 +81,49 @@ const todoDueDate = ref<string>()
 const todoRecipients = ref<string[]>([])
 let overviewRequestId = 0
 
-const canReadReleaseOverview = computed(() => activeProject.value.canReadContent && canViewTab('release')
-  && activeProject.value.effectiveProjectPermissions?.includes('release.view') === true)
-const releaseOverviewRefresh = ref(0)
+const canReadMemberWorkload = computed(() => activeProject.value.canReadContent && canViewTab('overview'))
+const overviewTab = ref<'portfolio' | 'todos'>('portfolio')
+const selectedMemberId = ref('')
+const workload = ref<ProjectMemberWorkloadRow[]>([])
+const workloadPending = ref(false)
+const workloadFailed = ref(false)
+const workloadRefresh = ref(0)
+const workloadMax = computed(() => Math.max(1, workload.value[0]?.count ?? 0))
+const selectedMember = computed(() => workload.value.find(member => member.memberId === selectedMemberId.value))
+const visibleMemberTodos = computed(() => (selectedMember.value ? [selectedMember.value] : workload.value)
+  .flatMap(member => member.todos.map(todo => ({ ...todo, memberId: member.memberId, memberName: member.name })))
+  .sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999') || a.projectCode.localeCompare(b.projectCode)))
+
+watch([() => activeProject.value.id, () => props.token, canReadMemberWorkload, () => props.active, workloadRefresh],
+  async ([projectId, token, canRead, active], previous, onCleanup) => {
+    if (!previous || previous[0] !== projectId || previous[1] !== token || !canRead) {
+      workload.value = []
+      selectedMemberId.value = ''
+      overviewTab.value = 'portfolio'
+    }
+    workloadPending.value = false
+    workloadFailed.value = false
+    if (!active || !canRead || !projectId || !token) return
+    const request = new AbortController()
+    onCleanup(() => request.abort())
+    workloadPending.value = true
+    try {
+      const members = await readProjectMemberWorkload(projectId, token, request.signal)
+      if (request.signal.aborted) return
+      workload.value = [...members].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN') || a.memberId.localeCompare(b.memberId))
+      if (selectedMemberId.value && !selectedMember.value) selectedMemberId.value = ''
+    } catch {
+      if (!request.signal.aborted) {
+        workload.value = []
+        workloadFailed.value = true
+      }
+    } finally { if (!request.signal.aborted) workloadPending.value = false }
+  }, { immediate: true })
+
+function openMemberTodos(memberId: string) {
+  selectedMemberId.value = memberId
+  overviewTab.value = 'todos'
+}
 
 function projectDesignLeads(project: ProjectSummary) {
   return project.designLeads?.length ? project.designLeads : project.designLead ? [project.designLead] : []
@@ -133,7 +178,7 @@ async function fetchOperationalSummary() {
     const projectAudits = [...new Map(records.filter(entry => visibleIds.has(entry.entityId.toLowerCase())).map(entry => [entry.id, entry])).values()]
       .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))
     managerNotes.value = projectAudits.filter(entry => entry.action === 'project.manager-note').slice(0, 30)
-    projectRecordHistory.value = projectAudits.filter(isProjectRecordHistoryEntry).slice(0, 50)
+    projectRecordHistory.value = projectAudits.filter(isProjectRecordHistoryEntry)
     projectRecordError.value = ''
   }, () => { if (requestId === overviewRequestId) projectRecordError.value = '项目记录读取失败，请刷新页面后重试。' })
   const oplRead = (canReadOpl.value ? readProjectOpl(activeProject.value.id, token, false) : Promise.resolve(null)).then(value => {
@@ -153,7 +198,7 @@ async function loadOperationalSummary() {
   try { await fetchOperationalSummary() }
   finally { if (requestId === overviewRequestId) refreshingOverview.value = false }
 }
-watch([() => props.project.id, () => props.token, () => recordProjects.value.map(item => item.id).join('|'), () => ['bom', 'opl', 'validation-plan'].map(tab => canViewTab(tab)).join('|'), () => activeProject.value.canReadContent, canReadOpl], () => {
+watch([() => props.project.id, () => props.token, () => recordProjects.value.map(item => item.id).join('|'), () => ['bom', 'opl', 'validation-plan', 'records'].map(tab => canViewTab(tab)).join('|'), () => activeProject.value.canReadContent, canReadOpl], () => {
   managerNotes.value = []; projectRecordHistory.value = []; projectRecordError.value = ''
   managerNoteDialogOpen.value = false; managerNoteTarget.value = null
   alertDetail.value = undefined; oplPendingCount.value = 0; oplSummaryFailed.value = false
@@ -164,7 +209,7 @@ watch([() => props.project.id, () => props.token, () => recordProjects.value.map
 }, { immediate: true })
 function refreshOverview() {
   void loadOperationalSummary()
-  releaseOverviewRefresh.value++
+  workloadRefresh.value++
 }
 onMounted(() => {
   overviewTimer = window.setInterval(() => {
@@ -378,12 +423,11 @@ function projectRecordHistoryTime(entry: AuditEntry) {
 function addProjectRecordHistory(entries: AuditEntry[]) {
   projectRecordHistory.value = [...entries, ...projectRecordHistory.value.filter(existing => !entries.some(entry => entry.id === existing.id))]
     .sort((left, right) => right.occurredAt.localeCompare(left.occurredAt))
-    .slice(0, 50)
 }
 
-function openManagerNote(projectId: string, projectCode: string, projectName: string) {
-  if (savingManagerNote.value) return
-  managerNoteTarget.value = { id: projectId, code: projectCode, name: projectName }
+function openManagerNote(projectId: string, projectCode: string, projectName: string, single = false) {
+  if (!canViewTab('records') || savingManagerNote.value) return
+  managerNoteTarget.value = { id: projectId, code: projectCode, name: projectName, single }
   managerNoteContent.value = ''
   savedManagerNote.value = undefined
   todoDueDate.value = undefined
@@ -422,6 +466,7 @@ async function saveManagerNote() {
     if (recipients.length) {
       await createProjectTodo(target.id, { content, dueDate, recipientUsernames: recipients, sourceNoteId: entry.id }, token)
       if (sameEditor()) {
+        workloadRefresh.value++
         const names = recipients.map(username => personName(username)).join('、')
         const deadline = dueDate ? `；截止 ${dueDate}` : ''
         addProjectRecordHistory([{ ...entry, id: `${entry.id}:todo`, action: 'project.todo.create', detail: `创建待办并推送给 ${names}${deadline}：${content}`, relatedProjectNoteId: entry.id }])
@@ -505,30 +550,54 @@ const overviewAlerts = computed(() => [
           </div>
       </section>
 
-      <div v-if="canReadReleaseOverview" class="pdm-overview-summary" aria-label="项目核心业务概览">
-        <ProjectReleaseChangeOverview
-          :project-id="activeProject.id"
-          :token="token"
-          :active="active"
-          :refresh-version="releaseOverviewRefresh"
-        />
+      <div v-if="canReadMemberWorkload" class="pdm-overview-summary" aria-label="项目核心业务概览">
+        <article class="pdm-stat-card member-workload" :class="{ 'is-active': active }" aria-label="成员待办压力" :aria-busy="workloadPending">
+          <header class="member-workload-heading"><h2>成员待办压力</h2><span>任务数</span></header>
+          <div v-if="workload.length" class="member-workload-list">
+            <button v-for="(member, index) in workload" :key="member.memberId" type="button" class="pdm-chart-row-button member-workload-row"
+              :aria-label="`${member.name}，${member.count} 项待办`" :aria-pressed="overviewTab === 'todos' && selectedMemberId === member.memberId"
+              @click="openMemberTodos(member.memberId)">
+              <span class="member-workload-name" :title="member.name">{{ member.name }}</span>
+              <span class="member-workload-track" aria-hidden="true">
+                <span v-if="member.count > 0" class="member-workload-fill"
+                  :style="{ width: `${member.count / workloadMax * 100}%`, backgroundColor: reportChartColors[index % reportChartColors.length], '--member-workload-delay': `${Math.min(index, 7) * 40}ms` }"></span>
+              </span>
+              <strong>{{ member.count }}</strong>
+            </button>
+          </div>
+          <div v-else-if="workloadFailed" class="member-workload-empty" role="status">读取成员待办失败 <button type="button" class="pdm-secondary-action" @click="workloadRefresh++">重试</button></div>
+          <p v-else class="member-workload-empty" role="status">{{ workloadPending ? '正在读取成员待办…' : '暂无项目成员待办' }}</p>
+        </article>
       </div>
 
       <div class="pdm-overview-bottom">
         <article class="pdm-panel pdm-project-portfolio" aria-label="项目总览">
           <header class="pdm-overview-panel-heading pc-heading">
-            <span><FolderTree :size="18" /></span><h2>项目总览</h2>
+            <span><FolderTree :size="18" aria-hidden="true" /></span>
+            <div v-if="canReadMemberWorkload" class="pdm-tabs overview-workload-tabs" role="tablist" aria-label="项目概览内容">
+              <button type="button" role="tab" :aria-selected="overviewTab === 'portfolio'" @click="overviewTab = 'portfolio'">项目总览</button>
+              <button type="button" role="tab" :aria-selected="overviewTab === 'todos'" @click="overviewTab = 'todos'">待办详情</button>
+            </div>
+            <h2 v-else>项目总览</h2>
+            <template v-if="overviewTab === 'portfolio'">
             <div v-if="childRows.length" class="pc-tools">
               <button v-for="filter in portfolioFilters" :key="filter.label" type="button" :aria-pressed="portfolioFilter === filter.label" @click="portfolioFilter = filter.label">{{ filter.label }} {{ filter.count }}</button>
               <button type="button" class="pc-sort" :aria-pressed="riskFirst" :title="riskFirst ? '切换为项目号排序' : '切换为逾期优先'" @click="riskFirst = !riskFirst"><ArrowDownWideNarrow :size="14" />{{ riskFirst ? '逾期优先' : '项目号排序' }}</button>
             </div>
-            <button v-if="!portfolioRows.length && token" type="button" class="pdm-text-action" @click="openManagerNote(activeProject.id, activeProject.code, activeProject.name)">查看记录</button>
+            <button v-if="!portfolioRows.length && token && canViewTab('records')" type="button" class="pdm-text-action" @click="openManagerNote(activeProject.id, activeProject.code, activeProject.name)">查看记录</button>
             <button type="button" class="pdm-overview-link" @click="emit('projectPlan')">进入项目计划 <ChevronRight :size="13" /></button>
+            </template>
+            <label v-else class="member-todo-filter">
+              <select v-model="selectedMemberId" aria-label="筛选待办成员">
+                <option value="">全部成员</option>
+                <option v-for="member in workload" :key="member.memberId" :value="member.memberId">{{ member.name }}</option>
+              </select>
+            </label>
           </header>
-          <div class="pc-list" :key="portfolioFilter">
-            <div @click="emit('selectProject', row.projectId)" v-for="row in visibleRows" :key="row.projectId" class="pc-card" :class="['pc-' + row.tone, { 'pc-root': row.isRoot, 'pdm-stat-card': !row.isRoot, 'pc-active': activeProject.id === row.projectId && !row.isRoot }]">
+          <div v-if="overviewTab === 'portfolio'" class="pc-list" :key="portfolioFilter">
+            <div @click="openManagerNote(row.projectId, row.projectCode, row.projectName, true)" v-for="row in visibleRows" :key="row.projectId" class="pc-card" :class="['pc-' + row.tone, { 'pc-interactive': canViewTab('records'), 'pc-root': row.isRoot, 'pdm-stat-card': !row.isRoot, 'pc-active': activeProject.id === row.projectId && !row.isRoot }]">
               <div class="pc-line pc-head">
-                <span role="button" tabindex="0" class="pc-open" :aria-label="'进入项目 ' + row.projectCode" :title="row.projectCode + ' · ' + row.projectName" @keydown.enter.prevent="emit('selectProject', row.projectId)" @keydown.space.prevent="emit('selectProject', row.projectId)">
+                <span class="pc-open" :title="row.projectCode + ' · ' + row.projectName">
                   <span v-if="row.isRoot">主项目</span><strong>{{ row.projectCode }}</strong><span>{{ row.projectName }}</span>
                 </span>
                 <span class="pc-status" :title="row.overdueTaskSummary.tone === 'danger' ? row.overdueTaskSummary.basis : row.remainingWorkPeriod.basis">{{ row.badge }}</span>
@@ -538,12 +607,23 @@ const overviewAlerts = computed(() => [
               </div>
               <div class="pc-line pc-people">
                 <small>执行</small><PersonName class="pc-engineers" :name="row.executor" />
-                <button v-if="canViewTab('records')" type="button" class="pdm-text-action pc-log" :title="managerNotes.find(note => note.entityId === row.projectId)?.detail || '查看日志'" :aria-label="`${canAddManagerNote(row.projectId) ? '维护' : '查看'} ${row.projectCode} 的日志`" @click.stop="openManagerNote(row.projectId, row.projectCode, row.projectName)">日志 ›</button>
+                <button v-if="canViewTab('records')" type="button" class="pdm-text-action pc-log" :title="managerNotes.find(note => note.entityId === row.projectId)?.detail || '查看日志'" :aria-label="`${canAddManagerNote(row.projectId) ? '维护' : '查看'} ${row.projectCode} 的日志`">日志 ›</button>
               </div>
             </div>
             <p v-if="!portfolioRows.length">尚未加载项目计划总览</p>
             <p v-else-if="childRows.length && !visibleRows.some(row => !row.isRoot)">暂无{{ portfolioFilter }}子项目</p>
           </div>
+          <section v-else class="member-todo-details" aria-label="待办详情" :aria-busy="workloadPending">
+            <p v-if="selectedMember && selectedMember.todos.length < selectedMember.count && selectedMember.todos.length > 0" class="member-todo-access" role="status">当前权限可查看 {{ selectedMember.todos.length }} / {{ selectedMember.count }} 项待办。</p>
+            <table v-if="visibleMemberTodos.length" class="member-todo-table" aria-label="成员待办明细">
+              <thead><tr><th scope="col">项目</th><th scope="col">成员名称</th><th scope="col">来源</th><th scope="col">待办内容</th><th scope="col">截止日期</th><th scope="col">状态</th></tr></thead>
+              <tbody><tr v-for="todo in visibleMemberTodos" :key="`${todo.memberId}:${todo.source}:${todo.id}`">
+                <td :title="todo.projectName">{{ todo.projectCode }}</td><td class="member-todo-name"><PersonName :name="todo.memberName" /></td>
+                <td>{{ todo.source }}</td><td class="member-todo-content">{{ todo.title }}</td><td>{{ displayDate(todo.dueDate) }}</td><td>{{ todo.status }}</td>
+              </tr></tbody>
+            </table>
+            <p v-else class="member-workload-empty" role="status">{{ workloadFailed ? '读取成员待办失败，请在右侧重试。' : workloadPending ? '正在读取成员待办…' : selectedMember?.count ? '当前账号没有该成员待办的明细权限。' : '暂无可查看的待办' }}</p>
+          </section>
         </article>
 
       </div>
@@ -562,11 +642,11 @@ const overviewAlerts = computed(() => [
       <template #footer><button type="button" class="pdm-secondary-action" @click="alertDetailOpen = false">关闭</button></template>
     </el-drawer>
 
-    <el-dialog v-model="managerNoteDialogOpen" class="pdm-manager-note-dialog" :title="managerNoteTarget ? '项目日志 · ' + managerNoteTarget.code : '项目日志'" width="520px" append-to-body>
+    <el-drawer v-model="managerNoteDialogOpen" direction="rtl" class="pdm-manager-note-drawer" :title="managerNoteTarget ? '项目日志 · ' + managerNoteTarget.code : '项目日志'" size="min(520px, 100vw)" append-to-body>
       <template v-if="canEditManagerNote"><label class="pdm-dialog-field">备注内容<textarea v-model="managerNoteContent" class="pdm-manager-note-dialog__input" maxlength="1000" rows="5" placeholder="记录进度、风险或需要跟进的事项" aria-label="项目备注内容" /></label>
       <ProjectTodoFields v-model:due-date="todoDueDate" v-model:recipients="todoRecipients" :users="todoRecipientCandidates" :pending="savingManagerNote" /></template>
-      <section class="pdm-project-record-history" aria-label="当前项目及子项目历史记录">
-        <header><strong>历史记录</strong><span>当前项目及子项目</span></header>
+      <section class="pdm-project-record-history" :aria-label="managerNoteTarget?.single ? '当前项目历史记录' : '当前项目及子项目历史记录'">
+        <header><strong>历史记录</strong><span>{{ managerNoteTarget?.single ? managerNoteTarget.name : '当前项目及子项目' }}</span></header>
         <p v-if="projectRecordError" role="alert">{{ projectRecordError }}</p>
         <div v-if="displayedProjectRecordHistory.length" class="pdm-project-record-history__list">
           <article v-for="entry in displayedProjectRecordHistory" :key="entry.id">
@@ -578,7 +658,7 @@ const overviewAlerts = computed(() => [
         <p v-else-if="!projectRecordError" class="pdm-project-record-history__empty">暂无历史记录</p>
       </section>
       <template #footer><el-button @click="managerNoteDialogOpen=false">{{ canEditManagerNote ? '取消' : '关闭' }}</el-button><el-button v-if="canEditManagerNote" type="primary" :loading="savingManagerNote" @click="saveManagerNote">保存记录</el-button></template>
-    </el-dialog>
+    </el-drawer>
 
 
   </section>
@@ -599,24 +679,57 @@ const overviewAlerts = computed(() => [
 .pdm-project-portfolio .pc-heading { display:flex; align-items:center; flex-wrap:wrap; height:auto; min-height:46px; gap:6px; padding-block:5px }
 .pc-heading h2 { flex:none }
 .pc-heading .pdm-overview-link { margin-left:auto }
+.overview-workload-tabs { flex:none; min-width:0; }
+.pdm-overview-summary { overflow:visible; }
+.member-workload { align-self:start; max-height:100%; min-width:0; }
+.member-workload-heading { display:flex; flex:none; align-items:center; justify-content:space-between; gap:8px; padding-inline:6px; }
+.member-workload-heading h2 { margin:0; font-size:var(--pdm-font-size-heading); font-weight:650; }
+.member-workload-heading > span { color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); white-space:nowrap; }
+.member-workload-list { min-height:0; overflow:auto; }
+.member-workload-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(36px,3fr) 5ch; align-items:center; gap:8px; width:100%; min-height:34px; border:0; border-radius:8px; padding:4px 6px; color:var(--pdm-text); background:transparent; text-align:left; font-size:var(--pdm-font-size-body); cursor:pointer; }
+.member-workload-row:hover,.member-workload-row[aria-pressed="true"] { background:var(--pdm-theme-accent-soft); }
+.member-workload-row:focus-visible { outline:2px solid var(--pdm-theme-accent); outline-offset:-2px; }
+.member-workload-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.member-workload-row strong { justify-self:end; font-variant-numeric:tabular-nums; }
+.member-workload-track { display:block; height:10px; border-radius:999px; background:var(--pdm-surface-muted); overflow:hidden; }
+.member-workload-fill { display:block; height:100%; border-radius:inherit; transform-origin:left center; }
+@media (prefers-reduced-motion: no-preference) {
+  .member-workload.is-active .member-workload-fill {
+    animation: member-workload-expand 600ms cubic-bezier(.22,1,.36,1) var(--member-workload-delay) backwards;
+  }
+}
+@keyframes member-workload-expand { from { transform:scaleX(0); } to { transform:scaleX(1); } }
+.member-workload-empty,.member-todo-access { margin:0; padding:12px var(--pdm-content-inset); color:var(--pdm-muted); font-size:var(--pdm-font-size-body); }
+.member-workload-empty button { margin-inline-start:8px; }
+.member-todo-filter { margin-inline-start:auto; }
+.member-todo-filter select { width:120px; }
+.member-todo-details { min-width:0; min-height:0; overflow:auto; }
+.pdm-project-portfolio .member-todo-table { min-width:540px; font-size:var(--pdm-font-size-body); }
+.member-todo-table th:nth-child(4) { width:40%; }
+.member-todo-table th:nth-child(6) { width:14%; }
+.pdm-project-portfolio .member-todo-table td { padding-block:5px; vertical-align:middle; }
+.pdm-project-portfolio .member-todo-table td:is(.member-todo-name,.member-todo-content) { text-align:left; }
+.pdm-project-portfolio .member-todo-table .member-todo-content { white-space:normal; overflow-wrap:anywhere; }
 .pc-tools,.pc-line,.pc-open,.pc-sort { display:flex; align-items:center; gap:5px; min-width:0 }
 .pc-tools { flex-wrap:wrap; flex:1 1 auto }
 .pc-tools button { border-radius:999px; height:28px; cursor:pointer }
 @layer pdm-button-sizing {
-  .pc-tools button[aria-pressed=true]:not(.pc-sort) { background:var(--pdm-theme-accent-soft) !important; border-color:var(--pdm-theme-accent) !important }
   .pc-tools button.pc-sort { margin-left:auto !important; width:auto !important; padding-inline:10px !important }
   .pc-list .pc-card.pdm-stat-card { padding:9px 12px !important; min-height:0 !important; height:auto !important; gap:3px !important }
 }
+.pdm-manager-note-drawer :deep(.el-drawer__body) { display:flex; flex-direction:column; gap:12px; min-height:0 }
+.pdm-manager-note-drawer .pdm-project-record-history__list { max-height:none }
 .pc-list { container-type:inline-size; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,max(218px,calc((100% - 30px)/4))),1fr)); grid-auto-rows:max-content; gap:10px; align-content:start; overflow:auto; padding:10px 14px 18px; min-height:0; scrollbar-gutter:stable }
 .pc-list>p,.pc-root { grid-column:1/-1 }
 .pc-list>p { text-align:center }
-.pc-card { cursor:pointer; --tone:var(--pdm-theme-accent); display:flex; flex-direction:column; gap:3px; min-width:0; font-size:var(--pdm-font-size-body) }
+.pc-interactive { cursor:pointer }
+.pc-card { --tone:var(--pdm-theme-accent); display:flex; flex-direction:column; gap:3px; min-width:0; font-size:var(--pdm-font-size-body) }
 .pc-list .pc-root { background-color:var(--pdm-theme-accent-soft); border-radius:var(--pdm-stat-card-radius) !important; padding:9px 12px }
 .pc-danger { --tone:#df423c }
 .pc-warning { --tone:#bb700b }
 .pc-neutral { --tone:#75849a }
 .pc-done { --tone:#3280df }
-.pc-active,.pc-card:hover,.pc-card:focus-within { outline:1px solid var(--pdm-theme-accent); outline-offset:1px }
+.pc-active,.pc-interactive:hover,.pc-interactive:focus-within { outline:1px solid var(--pdm-theme-accent); outline-offset:1px }
 .pc-line { min-height:20px }
 .pc-open { flex:1; font-weight:600 }
 .pc-open strong,.pc-open span:last-child,.pc-line>.pdm-person-names,.pc-task span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0 }

@@ -170,7 +170,64 @@ internal static partial class DrawingSheetLayout
     internal static bool ParentAligned(IView view) =>
         (view.GetAlignment() & (int)swViewAlignment_e.swViewAligned)!=0;
 
-    internal static IView Project(IModelDoc2 document,IDrawingDoc drawing,IView parent,double x,double y)
+    [ThreadStatic] internal static Action VerifyPlacementInput;
+    [ThreadStatic] internal static Action<IModelDoc2> VerifyPlacementDocument;
+
+    internal static T PlaceNativeView<T>(IModelDoc2 document,Func<T> place,
+        [System.Runtime.CompilerServices.CallerMemberName] string operation=null)
+    {
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        PluginDiagnosticLog.Record("工程图原生视图开始",operation);
+        VerifyPlacementInput?.Invoke();
+        VerifyPlacementDocument?.Invoke(document);
+        try { return place(); }
+        finally
+        {
+            var native=clock.ElapsedMilliseconds;
+            try { FinishPlacement(document); }
+            finally
+            {
+                PluginDiagnosticLog.Record("工程图原生视图耗时",operation+" · 创建 "+native+
+                    " 毫秒 · 退出放置 "+(clock.ElapsedMilliseconds-native)+" 毫秒");
+            }
+        }
+    }
+
+    internal static T PlaceNativeAnnotation<T>(IModelDoc2 document,Func<T> place,string description=null)
+    {
+        VerifyPlacementInput?.Invoke();
+        VerifyPlacementDocument?.Invoke(document);
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        if(description!=null) PluginDiagnosticLog.Record("工程图原生标注开始",description);
+        try { return place(); }
+        finally
+        {
+            var native=clock.ElapsedMilliseconds;
+            try { FinishPlacement(document); }
+            finally
+            {
+                if(description!=null || native>=1000)
+                    PluginDiagnosticLog.Record("工程图原生标注耗时",(description??"自动标注")+
+                        " · 创建 "+native+" 毫秒 · 退出放置 "+(clock.ElapsedMilliseconds-native)+" 毫秒");
+            }
+        }
+    }
+
+    internal static void PlaceNativeAnnotation(IModelDoc2 document,Action place,string description=null) =>
+        PlaceNativeAnnotation(document,()=>{place();return true;},description);
+
+    // 调用前保留已核实的父视图和剖切草图。完成或失败时结束放置并清理本次选择集。
+    internal static void FinishPlacement(IModelDoc2 document)
+    {
+        try { document.SetPickMode(); }
+        finally
+        {
+            try { document.ClearSelection2(true); }
+            finally { VerifyPlacementInput?.Invoke(); }
+        }
+    }
+
+    internal static IView Project(IModelDoc2 document,IDrawingDoc drawing,IView parent,double x,double y,bool unaligned=false)
     {
         document.ClearSelection2(true);
         if(!document.Extension.SelectByID2(parent.GetName2(),"DRAWINGVIEW",0,0,0,false,0,null,0)) return null;
@@ -181,8 +238,8 @@ internal static partial class DrawingSheetLayout
             document.ClearSelection2(true);
             return null;
         }
-        var child=drawing.CreateUnfoldedViewAt3(x,y,0,false) as IView;
-        if(child!=null && !ParentAligned(child)) child.UseDefaultAlignment();
+        var child=PlaceNativeView(document,()=>drawing.CreateUnfoldedViewAt3(x,y,0,unaligned)) as IView;
+        if(child!=null && !unaligned && !ParentAligned(child)) child.UseDefaultAlignment();
         return child;
     }
 

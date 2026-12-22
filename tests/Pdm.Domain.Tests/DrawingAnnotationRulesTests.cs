@@ -146,9 +146,24 @@ public sealed class DrawingAnnotationRulesTests
     [Fact]
     public void CompanyTemplateWinsWithoutResettingOtherDrawingTemplates()
     {
-        Assert.True(DrawingAnnotationRules.CompanyDrawingTemplate(@"C:\01-SW模板\01-文件模板\工程图.drwdot"));
-        Assert.True(DrawingAnnotationRules.CompanyDrawingTemplate(@"C:\01-SW模板\01-文件模板\工程图-第三角法.drwdot"));
-        Assert.False(DrawingAnnotationRules.CompanyDrawingTemplate(@"C:\工程图.drwdot"));
+        var fixture = Directory.CreateTempSubdirectory("drawing-template-test-");
+        try
+        {
+            var pack = fixture.CreateSubdirectory("企业套件");
+            var templates = pack.CreateSubdirectory("01-文件模板");
+            var other = fixture.CreateSubdirectory("独立模板");
+            pack.CreateSubdirectory(DrawingAnnotationRules.TableDirectory);
+            File.WriteAllText(Path.Combine(templates.FullName, "工程图.drwdot"), "company");
+            File.WriteAllText(Path.Combine(templates.FullName, "工程图-第三角法.drwdot"), "company");
+            File.WriteAllText(Path.Combine(other.FullName, "工程图.drwdot"), "standalone");
+            Assert.True(DrawingAnnotationRules.CompanyDrawingTemplate(Path.Combine(templates.FullName, "工程图.drwdot")));
+            Assert.True(DrawingAnnotationRules.CompanyDrawingTemplate(Path.Combine(templates.FullName, "工程图-第三角法.drwdot")));
+            Assert.False(DrawingAnnotationRules.CompanyDrawingTemplate(Path.Combine(other.FullName, "工程图.drwdot")));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
         Assert.Equal(.010,DrawingAnnotationRules.FirstDimensionOffset);
         Assert.Equal(.008,DrawingAnnotationRules.VisualRowStep);
     }

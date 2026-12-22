@@ -5,7 +5,7 @@ import ProjectBudgetManager from '../src/components/ProjectBudgetManager.vue'
 import { calculateBudgetRow, budgetCategories, uppercaseMoney } from '../src/projectBudget'
 import type { BudgetLine } from '../src/projectBudget'
 
-const api = vi.hoisted(() => ({ getBudgetAssessments: vi.fn(), getProjectBudget: vi.fn(), saveProjectBudget: vi.fn(), saveBudgetAssessment: vi.fn(), saveAssessmentLaborRates: vi.fn(), addProjectBudgetNote: vi.fn() }))
+const api = vi.hoisted(() => ({ supplementProjectSettlement: vi.fn(), getBudgetAssessments: vi.fn(), getProjectBudget: vi.fn(), saveProjectBudget: vi.fn(), saveBudgetAssessment: vi.fn(), saveAssessmentLaborRates: vi.fn(), addProjectBudgetNote: vi.fn() }))
 vi.mock('../src/api', () => api)
 vi.mock('@lucide/vue', () => {
   const icon = { render: () => null }
@@ -19,6 +19,28 @@ beforeEach(() => { vi.clearAllMocks(); api.getBudgetAssessments.mockResolvedValu
 
 const budgetProject = (id: string) => ({ id, effectiveProjectPermissions: ['project.budget.view'] })
 describe('project budget', () => {
+  it('建项后空结算可补录，成功后金额和奖金同步刷新并锁定明细', async () => {
+    api.getProjectBudget.mockResolvedValueOnce({ ...response(), canEditSettlement: true })
+    const lines = [{ content: '设备', unit: '套', quantity: 2, unitPrice: 150000, note: null }]
+    api.supplementProjectSettlement.mockResolvedValueOnce({ ...response(), rowVersion: 2, canEditSettlement: false,
+      settlementLines: lines, settlementAmount: 300000, bonusAmount: 1500 })
+    const wrapper = mount(ProjectBudgetManager, { props: { token: 'token', project: budgetProject('p1') },
+      global: { plugins: [ElementPlus], stubs: { ElDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot /><slot name="footer" /></div>' } } } })
+    try {
+      await flushPromises()
+      await wrapper.get('[aria-label="结算金额明细"]').trigger('click')
+      wrapper.getComponent({ name: 'ProjectApplicationSettlement' }).vm.$emit('update:modelValue', lines)
+      await flushPromises()
+      await wrapper.findAll('button').find(b => b.text() === '确认补录')!.trigger('click')
+      await flushPromises()
+      expect(api.supplementProjectSettlement).toHaveBeenCalledWith('p1', { lines, expectedRowVersion: 1 }, 'token')
+      expect(wrapper.text()).toContain('300,000.00')
+      expect(wrapper.text()).toContain('1,500.00')
+      await wrapper.get('[aria-label="结算金额明细"]').trigger('click')
+      expect(wrapper.text()).not.toContain('确认补录')
+    } finally { wrapper.unmount() }
+  })
+
   it('仅有费用申请授权时直接进入申请列表，不预取预算与评估，并响应权限撤销', async () => {
     const project = { id: 'p1', effectiveProjectPermissions: ['project.tab.budget.view', 'project.expense.view', 'project.expense.approve'] }
     const wrapper = mount(ProjectBudgetManager, { props: { project, token: 'token' },

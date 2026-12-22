@@ -230,8 +230,8 @@ internal sealed partial class DrawingDimensioner
     // AS07/MB10 仅使用设计指定且可独立定位的轴，位置由母视图变换得到。
     internal bool CheckTargetSection(IView[] views,string target,string label,List<string> findings)
     {
-        var candidates=views.Where(v=>!DrawingSheetLayout.Isometric(v) && v.GetSection()==null &&
-            v.GetDetail()==null && !v.IsExploded() && !v.IsCropped() && !v.IsBroken()).ToArray();
+        var candidates=SectionMothers(views.Where(v=>!DrawingSheetLayout.Isometric(v) && v.GetSection()==null &&
+            v.GetDetail()==null && !v.IsExploded() && !v.IsCropped() && !v.IsBroken()),v=>v).ToArray();
         bool matched=false;
         foreach(var v in candidates)
         {
@@ -272,7 +272,8 @@ internal sealed partial class DrawingDimensioner
             }
             var mouth=new Anchor(anchor.Edge,rim.X,rim.Y,rim.Diameter,anchor.Axis);
             matched=TryPartialSection(parent,mouth,g=>g.View.GetSection() is IDrSection section &&
-                CutPasses(v,section,anchor.Axis) && AxialProjection(g.View,anchor.Axis,out _,out _) && g.Lines.Count>0);
+                section.GetView() is IView mother && CutPasses(mother,section,anchor.Axis) &&
+                AxialProjection(g.View,anchor.Axis,out _,out _) && g.Lines.Count>0);
             if(matched)
             {
                 FinalizeSectionSlots(SheetModelViews((IDrawingDoc)document).ToArray(),findings);
@@ -438,20 +439,20 @@ internal sealed partial class DrawingEngine
 {
     private void GenerateAssembly(IModelDoc2 document,IDrawingDoc drawing,IModelDoc2 source,DrawingAssemblyPlan plan,
         IView primary,DrawingToolOptions options,DrawingBounds frame,DrawingBounds title,DrawingBounds[] reserved,
-        double width,double height,List<string> findings,DrawingGeometricControls geometric,bool freshProjection)
+        double width,double height,List<string> findings,DrawingGeometricControls geometric,bool freshProjection,
+        DrawingDimensioner rules)
     {
         if(primary==null || !ReferenceEquals(app.IActiveDoc2,document) || !SamePath(Reference(primary),plan.Source) ||
             !string.Equals(primary.ReferencedConfiguration,plan.Config,StringComparison.OrdinalIgnoreCase))
-            throw new DrawingToolException("装配主视图、配置或活动文档已变化，本件未提交。");
+            throw new DrawingSessionException("装配主视图、配置或活动文档已变化，本件未提交。");
         var views=CurrentViews(drawing).ToArray();
         PluginDiagnosticLog.Record("装配图",plan.Kind+" · "+plan.Config+" · "+plan.Inputs.Count+" 个引用文件");
-        var rules=new DrawingDimensioner(document,app.GetMathUtility() as IMathUtility,width,height,title,stop:stop);
         var prior=new HashSet<IDisplayDimension>(views.SelectMany(DrawingDimensioner.Dimensions));
         // 不导入所有组件的公差尺寸。仅审查本次新增原生标注，保留原图及预定义内容。
         var mask=(int)swInsertAnnotation_e.swInsertDimensionsMarkedForDrawing |
             (plan.Weld?(int)swInsertAnnotation_e.swInsertWelds:0);
         document.ClearSelection2(true);
-        drawing.InsertModelAnnotations3(0,mask,true,true,false,false);
+        DrawingSheetLayout.PlaceNativeAnnotation(document,()=>drawing.InsertModelAnnotations3(0,mask,true,true,false,false));
         foreach(var v in views)
         foreach(var d in DrawingDimensioner.Dimensions(v).Where(d=>!prior.Contains(d)).ToArray())
         {
@@ -484,7 +485,8 @@ internal sealed partial class DrawingEngine
                 try
                 {
                     if(document.Extension.SelectByID2(noteTarget.GetName2(),"DRAWINGVIEW",0,0,0,false,0,null,0))
-                        drawing.InsertModelAnnotations3(0,(int)swInsertAnnotation_e.swInsertNotes,false,true,false,false);
+                        DrawingSheetLayout.PlaceNativeAnnotation(document,()=>drawing.InsertModelAnnotations3(0,
+                            (int)swInsertAnnotation_e.swInsertNotes,false,true,false,false));
                 }
                 finally { document.ClearSelection2(true); }
             }
@@ -540,7 +542,7 @@ internal sealed partial class DrawingEngine
             balloon.IgnoreMultiple=true;
             balloon.UpperTextContent=(int)swBalloonTextContent_e.swBalloonTextItemNumber;
             balloon.InsertMagneticLine=true;
-            drawing.AutoBalloon5((AutoBalloonOptions)balloon);
+            DrawingSheetLayout.PlaceNativeAnnotation(document,()=>drawing.AutoBalloon5((AutoBalloonOptions)balloon),"装配序号");
             DrawingAssemblyAudit.AlignNewBalloons(document,target,frame,views,reserved,title,
                 table as ITableAnnotation,labels,rules.LeaderStep,findings,stop);
             DrawingAssemblyAudit.GroupFasteners(document,target,findings);
@@ -571,8 +573,9 @@ internal sealed partial class DrawingEngine
         foreach(bool anchor in new[]{true,false})
         {
             // 顶层明细表先按原生接口创建，再绑定并核对数量列的实际配置。
-            var created=front.InsertBomTable4(anchor,frame.Right-gap,title.Valid?title.Top+gap:frame.Bottom+gap,
-                corner,(int)swBomType_e.swBomType_TopLevelOnly,null,path,false,0,false);
+            var created=DrawingSheetLayout.PlaceNativeAnnotation(document,()=>front.InsertBomTable4(anchor,
+                frame.Right-gap,title.Valid?title.Top+gap:frame.Bottom+gap,
+                corner,(int)swBomType_e.swBomType_TopLevelOnly,null,path,false,0,false),"装配材料明细表");
             if(created==null)
             {
                 PluginDiagnosticLog.Record("AS25 原生明细表",front.GetName2()+" · 原生未返回表格 · 模板锚点 "+anchor);

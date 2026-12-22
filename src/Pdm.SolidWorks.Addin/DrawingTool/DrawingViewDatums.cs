@@ -98,6 +98,9 @@ internal sealed partial class DrawingDimensioner
         if(designatedOrigins.TryGetValue(view,out var item) && item is Anchor declared)
             return declared.Entity==null ? null : Coordinate(declared,horizontal);
         if(frame.Set.TryProject(frame.Matrix,horizontal,out var station,out _)) return station;
+        if(mainAxes.TryGetValue(frame.Set,out var spindle) && spindle.TryProject(frame.Matrix,horizontal,out var center,out _) &&
+            witnessGeometry.TryGetValue(view,out var g) && g.AxisStation[horizontal?0:1] is double local &&
+            DrawingAnnotationRules.DatumStation(center,local,g.Scale)) return center;
         if(projectionBodies.TryGetValue(view,out var b) && perimeterDatums.TryGetValue(frame.Set,out var refs) &&
             refs.TryProject(frame.Matrix,horizontal,out var projected,out var parent) &&
             DrawingAnnotationRules.ProjectedBoundary(parent==frame.Name,
@@ -263,6 +266,56 @@ internal sealed partial class DrawingDimensioner
                 g.Circles.Any(c=>SameAxis(c.Axis,left.Rim.Axis) && CylinderRim(c)) &&
                 ExteriorCylinderRim(left.Rim) && ExteriorCylinderRim(right.Rim)) return true;
         return false;
+    }
+
+    // 核实完整投影后先立对称基准，避免普通单边孔距抢占同轴基准。
+    private void PrepareMirrorLocations(ViewGeometry g,List<string> findings)
+    {
+        var body=g.Bounds.Inset(g.Border);
+        if(!body.Valid || !(g.Scale>0) || g.View.IsCropped() || g.View.IsBroken() ||
+            g.View.GetBreakOutSectionCount()!=0 || g.LinkedLocations || g.OriginalDimensions.Any(IsOrdinate) ||
+            OrdinaryBodies(g.View)?.Separate==true || DesignOrigin(g)!=null) return;
+        if(DrawingAnnotationRules.PreferChain(g.Circles.Count))
+        {
+            var hub=FindMainCircle(g);
+            if(DenseLocationSide(g,InteriorCircles(g,hub),hub??CornerDatum(g))) return;
+        }
+        var frame=Frame(g.View);
+        if(frame.Set==null) return;
+        var tol=DrawingAnnotationRules.StationTolerance*g.Scale;
+        var bores=g.Circles.Where(c=>c.Entity is IEdge && !ExteriorCylinderRim(c)).ToArray();
+        foreach(var h in new[]{true,false})
+        {
+            int i=h?0:1;
+            var center=h?body.X:body.Y;
+            var low=h?body.Left:body.Bottom;
+            var high=h?body.Right:body.Top;
+            if(frame.Set.TryProject(frame.Matrix,h,out var known,out _) && Math.Abs(known-center)>tol ||
+                !MirrorProfile(g,body,!h)) continue;
+            var boss=g.Lines.FirstOrDefault(e=>e.Aligned(h) && DrawingAnnotationRules.CenteredFeatureSpan(low,high,
+                Math.Min(e.Start[i],e.End[i]),Math.Max(e.Start[i],e.End[i]),tol) &&
+                new[]{e.Start[i],e.End[i]}.All(x=>g.Lines.Any(w=>w.Aligned(!h) && w.Touches(e) && Math.Abs(w.Start[i]-x)<=tol)));
+            if(bores.Length==0 && boss.Entity==null) continue;
+            if(!HasFullAxis(g.View,!h,center) && (audit!=null || !InsertFullViewCenterline(g,!h,center) || !HasFullAxis(g.View,!h,center)))
+            {
+                findings.Add(g.View.GetName2()+" · D263 请补充贯穿对称轮廓的"+(h?"纵向":"横向")+"中心线。");
+                continue;
+            }
+            if(!mainAxes.TryGetValue(frame.Set,out var axes)) mainAxes[frame.Set]=axes=new DrawingAnnotationRules.DatumSet();
+            axes.Remember(frame.Matrix,h,center,frame.Name);
+            if(bores.Length==0) continue;
+            g.AxisStation[i]=center;
+            RememberStation(g.View,h,center);
+            var onAxis=bores.Where(p=>Math.Abs(Coordinate(p,h)-center)<=tol).ToArray();
+            if(onAxis.Length==0) continue;
+            var spans=g.OriginalLocationSpans??=ReadLinearSpans(g.View,g.OriginalDimensions);
+            if(!spans.Any(s=>s.Horizontal==h && DrawingAnnotationRules.SameLinearExtent(low,high,s.Start,s.End,tol) &&
+                !s.Annotation.IsDangling() && !s.Dimension.GetOverride() && s.Dimension.ShowDimensionValue)) continue;
+            foreach(var s in spans.Where(s=>s.Horizontal==h && !ChainControl(s) &&
+                (DatumHoleSpan(g,onAxis,s,h,low) || DatumHoleSpan(g,onAxis,s,h,high))))
+                if(audit==null && CanReplacePlainDimension(s.Dimension)) HideDimension(s.Dimension);
+                else findings.Add(g.View.GetName2()+" · D263 居中孔已有中心线和总宽，请核对重复半距。");
+        }
     }
 
     private void SeedMainCenters(ViewGeometry front)

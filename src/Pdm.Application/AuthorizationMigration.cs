@@ -53,6 +53,13 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.WorkHoursSettingsManage)
         };
 
+    public static AuthorizationSettings EnableProjectMemberTodoDefaults(AuthorizationSettings settings) =>
+        settings.ProjectMemberTodoDefaultsApplied ? settings : settings with
+        {
+            ProjectMemberTodoDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, FunctionPermissionCatalog.ProjectMemberTodoView)
+        };
+
     public static AuthorizationSettings EnableProjectDingTalkBindingDefaults(AuthorizationSettings settings) =>
         settings.ProjectDingTalkBindingDefaultsApplied ? settings : settings with
         {
@@ -268,6 +275,20 @@ public static class AuthorizationMigration
         {
             ElectricalReleaseDefaultsApplied = true,
             Templates = GrantAdministratorDefaults(settings, ElectricalReleasePermissions.Codes)
+        };
+
+    public static AuthorizationSettings EnableElectricalDrawingReleaseDefaults(AuthorizationSettings settings) =>
+        settings.ElectricalDrawingReleaseDefaultsApplied ? settings : settings with
+        {
+            ElectricalDrawingReleaseDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode switch
+            {
+                nameof(UserRole.Administrator) => AddCompanyDefaults(role, ElectricalDrawingReleasePermissions.View,
+                    ElectricalDrawingReleasePermissions.Submit, ElectricalDrawingReleasePermissions.Final),
+                "HardwareEngineer" => AddCompanyDefaults(role, ElectricalDrawingReleasePermissions.View, ElectricalDrawingReleasePermissions.Submit),
+                nameof(UserRole.Approver) => AddCompanyDefaults(role, ElectricalDrawingReleasePermissions.Final),
+                _ => role
+            }).ToArray()
         };
 
     public static AuthorizationSettings EnableWorkshopDefaults(AuthorizationSettings settings) =>

@@ -140,7 +140,7 @@ internal sealed partial class DrawingDimensioner
             var groups = profiles.GroupBy(p => (p.Face, Diameter:Millimetres(p.Rim.Diameter)))
                 .Where(g => g.Select(p => p.Termination).Distinct().Count() > 1).ToArray();
             if (openings!=null) CheckEndOpenings(axial,openings,sheet,findings);
-            if (axial.Length>=2)
+            if (axial.Length>0)
             {
                 try { CheckCylinderProfiles(axial,cylinders,findings); }
                 catch (COMException error)
@@ -528,6 +528,12 @@ internal sealed partial class DrawingDimensioner
                 foreach(var d in verified) CheckGroupLeaders(view,rims,d,label,findings);
                 var nativeProof=verified.Any(d=>Valid(CheckedText(d),group.Length)) ||
                     rims.All(r=>verified.Any(d=>Valid(CheckedText(d),1) && RefersToHole(d,new[]{r})));
+                if(!nativeProof && group.Length==1 && verified.Any(d=>
+                    DrawingAnnotationRules.MentionsDiameter(CheckedText(d),profile.Rim.Diameter)) &&
+                    profile.End is DrawingAnnotationRules.HoleEnd.Flat or DrawingAnnotationRules.HoleEnd.DrillPoint &&
+                    audit.Views.Where(v=>v.GetSection()!=null || v.GetBreakOutSectionCount()!=0)
+                        .Any(v=>SplitFitDepth(view,profile,ReadGeometry(v,true,partCoordinates:true),false)))
+                    nativeProof=confirmed=true;
                 var fit=verified.Where(d=>DrawingAnnotationRules.FitEvidence(CheckedText(d))).ToArray();
                 if(DrawingAnnotationRules.FitRequired(profile.Scope) || fit.Length>0)
                 {
@@ -603,7 +609,10 @@ internal sealed partial class DrawingDimensioner
                     else if(confirmed || verified.Length>0 || linked.Length>0)
                         audit.RecordBore(view.View,member.Wall,false);
                 }
-                audit.Coverage.Set(groupId,nativeProof?true:missingDepth?false:null);
+                var absent=!confirmed && !matchedByTable(group) && linked.Length==0 && verified.Length==0 &&
+                    !OtherEvidence(view.View,null,group.SelectMany(p=>new object[]{p.Rim.Entity,p.Wall,p.Exit}).ToArray());
+                bool matchedByTable(HoleProfile[] items)=>items.All(p=>view.InCheckedTable(p.Rim));
+                audit.Coverage.Set(groupId,nativeProof?true:missingDepth || absent?false:null);
                 if(!confirmed && linked.Length!=0)
                     findings.Add(label+" · H24 请核对同一加工面的 "+group.Length+" 个孔，孔数、孔径和通盲说明必须对应实际孔口。");
                 if (!confirmed) findings.Add(label + (profile.End is DrawingAnnotationRules.HoleEnd.Flat or DrawingAnnotationRules.HoleEnd.DrillPoint ? " · H52/CL04 请核对盲孔有效深度及 ⌀" : " · CL04 请核对 ⌀") + Millimetres(profile.Rim.Diameter) + " " +
@@ -612,6 +621,7 @@ internal sealed partial class DrawingDimensioner
             if (profile.Diagonal ? !linked.Any(DrawingAnnotationRules.StatesDiagonalPair) :
                 linked.Any(t => t.Contains("对角")))
                 findings.Add(label + " · HS20 对角孔说明与实际孔对未能互证，请核对两孔的规格、孔深和面别。");
+            ReuseThroughIndex(view,group,findings);
             CheckIndex(view,rims,linked,dimensions,label,findings);
         }
         foreach (var rims in CounterborePatterns(view))

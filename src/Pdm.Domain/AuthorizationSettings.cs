@@ -52,6 +52,7 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool ProjectDingTalkBindingDefaultsApplied { get; init; }
     public bool ProjectDingTalkBindingAdministratorDefaultsApplied { get; init; }
     public bool WorkHoursSettingsDefaultsApplied { get; init; }
+    public bool ProjectMemberTodoDefaultsApplied { get; init; }
     public bool BomEntryOptionsDefaultsApplied { get; init; }
     public bool ProductionFlowControlDefaultsApplied { get; init; }
     public bool ProductionStatusViewDefaultsApplied { get; init; }
@@ -59,6 +60,7 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool WorkshopDefaultsApplied { get; init; }
     public bool ElectricalReleaseDefaultsApplied { get; init; }
     public bool ElectricalDrawingUploadDefaultsApplied { get; init; }
+    public bool ElectricalDrawingReleaseDefaultsApplied { get; init; }
     public bool ElectricalApprovalDefaultsApplied { get; init; }
     public bool SparePartPriceViewDefaultsApplied { get; init; }
     public bool ProjectApplicationBudgetDefaultsApplied { get; init; }

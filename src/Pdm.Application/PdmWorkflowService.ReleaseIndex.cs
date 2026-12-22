@@ -29,6 +29,7 @@ public sealed partial class PdmWorkflowService
 
     private async Task RequireCompletePackageReleaseIndexAsync(ReleasePackage package, CadReferenceSnapshot? snapshot, CancellationToken ct)
     {
+        if (package.Scope == ReleaseScope.ElectricalDrawing) return;
         if (package.Scope == ReleaseScope.LegacyCombined) { RequireCompleteReleaseIndex(snapshot); return; }
         if (IsLongLeadScope(package.Scope) || ReleaseScopeBomKind(package.Scope) != BomKind.NonStandard) return;
 

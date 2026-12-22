@@ -386,10 +386,34 @@ describe('OPL 状态看板', () => {
     await wrapper.get(`[data-status="${target}"]`).trigger('drop', { dataTransfer })
     await flushPromises()
   }
-  it('展示五列和完整筛选结果，切回列表保留分页', async () => {
+  it('同列顺序在重新进入后恢复，并按公司、账号和项目隔离', async () => {
+    const scope = { currentUsername: 'tester', companyId: 'co1' }
+    const key = 'upton-plm:opl-order:v1:' + JSON.stringify(['tester','co1','p1'])
+    localStorage.removeItem(key)
+    api.readProjectOpl.mockResolvedValue({ rows: ['i1','i2','i3'].map(id => ({ issue: { ...issue, id }, canEdit: true, canComplete: true })), people: [] })
+    const ids = () => wrapper.findAll('[data-issue-id]').map(card => card.attributes('data-issue-id'))
+    await setup(undefined, 'board')
+    await wrapper.setProps(scope)
+    wrapper.getComponent({ name: 'OplBoard' }).vm.$emit('reorder', '待处理', ['i3','i1'])
+    await flushPromises()
+    expect(ids()).toEqual(['i3','i2','i1'])
+    wrapper.unmount()
+    await setup(undefined, 'board')
+    await wrapper.setProps(scope)
+    expect(ids()).toEqual(['i3','i2','i1'])
+    for (const other of [{ currentUsername: 'other' }, { companyId: 'co2' }, { project: { id: 'p2' } }]) {
+      await wrapper.setProps(other)
+      expect(ids()).toEqual(['i1','i2','i3'])
+      await wrapper.setProps({ ...scope, project: { id: 'p1' } })
+      expect(ids()).toEqual(['i3','i2','i1'])
+    }
+    expect(api.saveProjectOpl).not.toHaveBeenCalled()
+    localStorage.removeItem(key)
+  })
+  it('展示四列和完整筛选结果，切回列表保留分页', async () => {
     api.readProjectOpl.mockResolvedValue({ rows: Array.from({ length: 25 }, (_, i) => ({ issue: { ...issue, id: `b${i}`, number: i + 1, status: i === 24 ? '已完成' : '待处理' }, canEdit: true, canComplete: true })), people: [] })
     await setup(); await click('看板', wrapper.element)
-    expect(wrapper.findAll('.opl-board-column')).toHaveLength(5)
+    expect(wrapper.findAll('.opl-board-column').map(column => column.attributes('data-status'))).toEqual(['待处理', '处理中', '已完成', '已作废'])
     expect(wrapper.findAll('.opl-board-card')).toHaveLength(25)
     expect(wrapper.get('[data-status="已完成"]').findAll('.opl-board-card')).toHaveLength(1)
     await click('列表', wrapper.element)
@@ -422,12 +446,26 @@ describe('OPL 状态看板', () => {
     expect(document.body.textContent).toContain('卡片已保留在原状态')
     expect(document.body.textContent).not.toContain('network failure')
   })
-  it('待确认缺少措施时先补充，保存前不改动状态', async () => {
-    await setup(); await click('看板', wrapper.element); await drag('i1', '待确认')
+  it('将历史待确认显示在处理中并保留已有排序和原状态', async () => {
+    const scope = { currentUsername: 'tester', companyId: 'co1' }
+    const key = 'upton-plm:opl-order:v1:' + JSON.stringify(['tester','co1','p1'])
+    localStorage.setItem(key, JSON.stringify({ 处理中: ['processing'], 待确认: ['second', 'first'] }))
+    api.readProjectOpl.mockResolvedValue({ rows: [
+      { issue: { ...issue, id: 'first', status: '待确认' }, canEdit: true, canComplete: true },
+      { issue: { ...issue, id: 'second', status: '待确认' }, canEdit: true, canComplete: true },
+      { issue: { ...issue, id: 'processing', status: '处理中' }, canEdit: true, canComplete: true }
+    ], people: [] })
+    await setup(undefined, 'board')
+    await wrapper.setProps(scope)
+    expect(wrapper.find('[data-status="待确认"]').exists()).toBe(false)
+    const cards = () => wrapper.get('[data-status="处理中"]').findAll('[data-issue-id]').map(card => card.attributes('data-issue-id'))
+    expect(cards()).toEqual(['processing', 'second', 'first'])
+    await drag('processing', '处理中')
     expect(api.saveProjectOpl).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('请填写解决措施并保存')
-    expect(wrapper.get('[data-status="待处理"]').text()).toContain(issue.description)
-    expect(wrapper.findComponent({ name: 'ElDrawer' }).props('modelValue')).toBe(true)
+    expect(cards()).toEqual(['second', 'first', 'processing'])
+    await click('列表', wrapper.element)
+    expect(wrapper.find('tbody').text()).toContain('待确认')
+    localStorage.removeItem(key)
   })
   it('只读可展开详情但不能拖动；可编辑者没有确认权限时不能拖入完成', async () => {
     api.readProjectOpl.mockResolvedValue({ rows: [{ issue, canEdit: false, canComplete: false }, { issue: { ...issue, id: 'edit', number: 2 }, canEdit: true, canComplete: false }], people: [] })

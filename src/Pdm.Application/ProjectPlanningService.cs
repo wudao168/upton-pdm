@@ -523,6 +523,7 @@ public sealed class ProjectPlanningService(
             .OrderBy(date => date).FirstOrDefault();
         var standard = FirstPublication(ReleaseScope.StandardFormal, item => item.StandardBomVersionId.HasValue);
         var nonStandard = FirstPublication(ReleaseScope.NonStandardWithDrawing, item => item.NonStandardBomVersionId.HasValue);
+        var electricalDrawing = FirstPublication(ReleaseScope.ElectricalDrawing, _ => false);
         var today = DateOnly.FromDateTime(timeProvider.GetLocalNow().DateTime);
         ProjectPlanTask[] ApplyBomProgress(IReadOnlyList<ProjectPlanTask> sourceTasks) => sourceTasks.Select(task =>
         {
@@ -530,9 +531,11 @@ public sealed class ProjectPlanningService(
             {
                 _ when task.WorkflowKey == ProjectPlanWorkflowTask.StandardBom => standard,
                 _ when task.WorkflowKey == ProjectPlanWorkflowTask.NonStandardBom => nonStandard,
+                _ when task.WorkflowKey == ProjectPlanWorkflowTask.ElectricalDrawing => electricalDrawing,
                 _ when task.WorkflowKey == ProjectPlanWorkflowTask.MechanicalDesign && standard.HasValue && nonStandard.HasValue => standard > nonStandard ? standard : nonStandard,
                 "标准件BOM" => standard,
                 "非标件BOM" or "非标件BOM+图纸" => nonStandard,
+                "电气图纸发布" when string.IsNullOrEmpty(task.WorkflowKey) => electricalDrawing,
                 "机械设计" when standard.HasValue && nonStandard.HasValue => standard > nonStandard ? standard : nonStandard,
                 _ => null
             };
@@ -556,8 +559,23 @@ public sealed class ProjectPlanningService(
         var saved = await plans.SavePlanAsync(current with { Tasks = tasks,
             CurrentStage = EvaluateStage(tasks, current.ManualStage, current.Stages), ForecastFinish = ForecastFinish(tasks),
             ChangeDraftSource = source, UpdatedBy = actor, UpdatedAt = now }, current.RowVersion,
-            NewVersion(EffectivePlan(current), $"BOM正式发布自动完成：{changed}", actor, now), cancellationToken);
-        await AuditAsync(actor, "project-plan.bom-release", nameof(ProjectPlan), saved.Id, $"BOM正式发布自动完成：{changed}", cancellationToken, projectId);
+            NewVersion(EffectivePlan(current), $"正式发布自动完成：{changed}", actor, now), cancellationToken);
+        await AuditAsync(actor, "project-plan.bom-release", nameof(ProjectPlan), saved.Id, $"正式发布自动完成：{changed}", cancellationToken, projectId);
+    }
+
+    internal async Task TrySyncReleasedBomProgressAsync(Guid projectId, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try { await SyncReleasedBomProgressAsync(projectId, ct); return; }
+            catch (PdmConflictException) when (attempt < 2) { }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                await AuditAsync("system:bom-release", "project-plan.release-writeback-failed", nameof(ProjectPlan),
+                    projectId, $"正式发布已完成，项目计划回写失败：{error.Message}", ct, projectId);
+                return;
+            }
+        }
     }
 
     public async Task<ProjectPlan> SetStageAsync(Guid projectId, SetProjectPlanStageCommand command, string actor, UserRole role, CancellationToken cancellationToken)
@@ -1028,6 +1046,7 @@ public sealed class ProjectPlanningService(
         "标准件BOM" => ProjectPlanWorkflowTask.StandardBom,
         "非标件BOM" or "非标件BOM+图纸" => ProjectPlanWorkflowTask.NonStandardBom,
         "电气BOM" or "电气件BOM" => ProjectPlanWorkflowTask.ElectricalBom,
+        "电气图纸发布" => ProjectPlanWorkflowTask.ElectricalDrawing,
         "验证计划" => ProjectPlanWorkflowTask.ValidationPlan,
         _ => null
     };

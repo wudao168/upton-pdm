@@ -33,10 +33,11 @@ internal sealed class CadOperationProgressSession
     internal bool IsPaused => Volatile.Read(ref resume) != null;
 
     internal static CadOperationProgressSession Start(IntPtr cadOwner, Rectangle bounds, string title, string message,
-        bool allowPause = false, Action cancelOperation = null, Func<string,TimeSpan,string> stopText = null)
+        bool allowPause = false, Action cancelOperation = null, Func<string,TimeSpan,string> stopText = null,
+        bool passive = false)
     {
         var session = new CadOperationProgressSession(bounds, message, cancelOperation);
-        var thread = new Thread(() => session.Run(cadOwner, title, allowPause, stopText))
+        var thread = new Thread(() => session.Run(cadOwner, title, allowPause, stopText, passive))
         {
             IsBackground = true,
             Name = "UPLM " + title + "进度窗口"
@@ -46,7 +47,7 @@ internal sealed class CadOperationProgressSession
         return session;
     }
 
-    private void Run(IntPtr cadOwner, string title, bool allowPause, Func<string,TimeSpan,string> stopText)
+    private void Run(IntPtr cadOwner, string title, bool allowPause, Func<string,TimeSpan,string> stopText, bool passive)
     {
         try
         {
@@ -59,15 +60,20 @@ internal sealed class CadOperationProgressSession
                 Size = new Size(1, 1)
             };
             using var form = new CadOperationProgressForm(cadOwner, presentationOwner.Handle, initialBounds, title,
-                allowPause ? (Action)TogglePause : null, RequestStop, CloseForHandoff) { StopText = stopText };
+                allowPause ? (Action)TogglePause : null, RequestStop, CloseForHandoff, passive) { StopText = stopText };
             using var timer = new System.Windows.Forms.Timer { Interval = 100 };
             window = form;
+            (bool Stopping,bool Paused,bool AtBoundary)? displayed = null;
             void RenderLatest()
             {
                 var update = Interlocked.Exchange(ref pendingProgress, null);
                 if (update != null) form.Report(update.Message, update.Completed, update.Total);
                 var gate = Volatile.Read(ref resume);
-                form.SetControlState(IsStopping, gate != null, gate != null && ReferenceEquals(gate, Volatile.Read(ref pausedAtBoundary)));
+                var state = (Stopping:IsStopping, Paused:gate != null,
+                    AtBoundary:gate != null && ReferenceEquals(gate, Volatile.Read(ref pausedAtBoundary)));
+                if (passive && update == null && !state.Stopping && displayed == state) return;
+                form.SetControlState(state.Stopping, state.Paused, state.AtBoundary);
+                displayed = state;
             }
 
             timer.Tick += (_, _) => RenderLatest();

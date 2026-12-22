@@ -190,7 +190,8 @@ internal sealed partial class DrawingDimensioner
                         var a=c.Edge.Start[i];
                         var b=c.Edge.End[i];
                         var existing=dimensions.FirstOrDefault(s=>s.Horizontal==c.Horizontal &&
-                            Close(s.Start,Math.Min(a,b)) && Close(s.End,Math.Max(a,b)) && EquivalentValue(ReadValue(s.Dimension),spec.Thickness));
+                            Close(s.Start,Math.Min(a,b)) && Close(s.End,Math.Max(a,b)) &&
+                            EquivalentValue(audit?.Value(s.Dimension)??ReadValue(s.Dimension),spec.Thickness));
                         if (existing==null) continue;
                         if((native || bends.Count>0) && inspect && !Qualified(c.View.View,existing.Dimension)) continue;
                         if((native || bends.Count>0) && !ThicknessAttached(existing.Dimension,c.Edge)) continue;
@@ -211,10 +212,15 @@ internal sealed partial class DrawingDimensioner
                         }
                         continue;
                     }
-                    var original=views.SelectMany(g=>g.OriginalDimensions).Where(d=>d.GetDimension2(0) is Dimension dim &&
-                        EquivalentValue(dim.SystemValue,spec.Thickness) && dim.GetFeatureOwner() is IFeature originalOwner &&
-                        group.Any(owner=>ReferenceEquals(originalOwner,owner.Feature) || originalOwner.Name==owner.Feature?.Name) &&
-                        d.GetAnnotation() is IAnnotation annotation && annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden).ToArray();
+                    var original=(from g in views
+                        from d in g.OriginalDimensions
+                        let dim=audit==null?d.GetDimension2(0):null
+                        where EquivalentValue(audit?.Value(d)??dim?.SystemValue??double.NaN,spec.Thickness)
+                        let originalOwner=audit==null?dim?.GetFeatureOwner() as IFeature:audit.DisplayOwner(g.View,d)
+                        where originalOwner!=null && @group.Any(owner=>ReferenceEquals(originalOwner,owner.Feature) ||
+                            originalOwner.Name==owner.Feature?.Name) && d.GetAnnotation() is IAnnotation annotation &&
+                            annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden
+                        select d).ToArray();
                     if (original.Length>0 && (native || bends.Count>0))
                     {
                         SheetUncertain(title+"SM09 已有板厚值，未证实真实截面及原始引用。",findings);

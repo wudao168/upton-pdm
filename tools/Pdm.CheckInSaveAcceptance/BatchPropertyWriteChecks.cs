@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -60,11 +61,21 @@ internal static partial class Program
         throw new Exception("预期拒绝但操作成功：" + message);
     }
 
+    static object BatchPropertyCards(string path)
+    {
+        var kind = Type("CadDocumentKind");
+        var catalogType = typeof(Dictionary<,>).MakeGenericType(kind, typeof(IReadOnlyList<string>));
+        var catalog = (IDictionary)Activator.CreateInstance(catalogType);
+        catalog.Add(Enum.ToObject(kind, 1), new[] { path });
+        return catalog;
+    }
+
     sealed class BatchPropertyWriteFixture
     {
         public readonly Dictionary<string, string> Global = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public readonly Dictionary<string, string> Configuration = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public readonly object Item, Node, Plugin;
+        private readonly object cards;
         public int Saves, WriteResult;
         public bool SaveResult = true, IgnoreWrite;
         public string ReadValueOverride;
@@ -126,7 +137,8 @@ internal static partial class Program
             Set(Node, "Kind", Enum.ToObject(Type("CadDocumentKind"), 1)); Set(Node, "Configuration", "默认");
             Item = New("BatchPropertyEditItem", New("BatchOperationItem", Node, 1), "", "", "默认", new Dictionary<string, string> { { "型号", "原型号" }, { "名称", "原名称" } }, new Dictionary<string, string>(), new[] { "型号", "名称" }, "", "");
             var template = Type("NativePropertyCardTemplate").GetMethod("Load", Flags).Invoke(null, new object[] { card });
-            Type("BatchPropertyEditItem").GetMethod("ApplyPropertyCard", Flags).Invoke(Item, new[] { template });
+            Type("BatchPropertyEditItem").GetMethod("SetActivePropertyCard", Flags).Invoke(Item, new[] { template });
+            cards = BatchPropertyCards(card);
             Set(Item, "Model", "新型号");
             Plugin = New("PdmAddin");
             SetField(Plugin, "currentTree", Node);
@@ -137,6 +149,6 @@ internal static partial class Program
             }).GetTransparentProxy());
         }
 
-        public void Apply() => Type("PdmAddin").GetMethod("ApplyBatchPropertyEdit", Flags).Invoke(Plugin, new[] { Item });
+        public void Apply() => Type("PdmAddin").GetMethod("ApplyBatchPropertyEdit", Flags).Invoke(Plugin, new[] { Item, cards, null });
     }
 }

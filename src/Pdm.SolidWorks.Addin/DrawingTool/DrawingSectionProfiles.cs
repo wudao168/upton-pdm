@@ -65,7 +65,8 @@ internal sealed partial class DrawingDimensioner
                         }
                         var point=(double[])hub.Axis.Clone();
                         for(int i=0;i<3;i++) point[i]+=station*point[i+3];
-                        foreach(var side in views.Where(s=>s!=end && s.View.GetSection()==null && s.View.GetBreakOutSectionCount()==0))
+                        foreach(var side in SectionMothers(views.Where(s=>s!=end && s.View.GetSection()==null &&
+                            s.View.GetBreakOutSectionCount()==0),s=>s.View))
                         {
                             if(!ReferenceEquals(side.View.ReferencedDocument,end.View.ReferencedDocument) ||
                                 side.View.ReferencedConfiguration!=end.View.ReferencedConfiguration ||
@@ -92,12 +93,13 @@ internal sealed partial class DrawingDimensioner
 
     private readonly List<(string Name,string Model,string Config,double[] Axis,bool Horizontal,double Span,double Width)> profileProof=new();
 
-    private bool ProfileWitness(IDisplayDimension d,bool horizontal,double center,double origin,double span,double width,double scale)
+    private bool ProfileWitness(IDisplayDimension d,bool horizontal,double center,double origin,double span,double width,double scale,
+        DrawingReadback readback=null)
     {
         var half=span*scale/2;
         var reach=width*scale/2;
-        return SectionWitness(d,horizontal,center-half,center+half,origin+reach) ||
-            SectionWitness(d,horizontal,center-half,center+half,origin-reach);
+        return SectionWitness(d,horizontal,center-half,center+half,origin+reach,readback:readback) ||
+            SectionWitness(d,horizontal,center-half,center+half,origin-reach,readback:readback);
     }
 
     private void VerifyProfiles(DrawingReadback saved,List<string> findings)
@@ -110,12 +112,12 @@ internal sealed partial class DrawingDimensioner
             if(view==null || view.ReferencedConfiguration!=item.Config ||
                 !string.Equals(view.GetReferencedModelName(),item.Model,StringComparison.OrdinalIgnoreCase) ||
                 Project(item.Axis,null,view.ModelToViewTransform) is not double[] p ||
-                !saved.Dimensions(view).Any(d=>FitsDimensionType(d,type) &&
+                !saved.Dimensions(view).Any(d=>FitsDimensionKind(saved.Kind(d),type) &&
                     saved.Annotation(d) is IAnnotation ann && !saved.Dangling(ann) &&
                     ann.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && !saved.Overridden(d) &&
                     saved.Attached(ann) is {Length:2} refs && refs.All(r=>r is IEdge) &&
                     EquivalentValue(saved.ProjectionSpan(d),item.Span) &&
-                    ProfileWitness(d,item.Horizontal,p[i],p[1-i],item.Span,item.Width,saved.Scale(view))))
+                    ProfileWitness(d,item.Horizontal,p[i],p[1-i],item.Span,item.Width,saved.Scale(view),saved)))
                 findings.Add(item.Name+" · P06 请核对"+(item.Horizontal?"横向":"纵向")+"槽底间距 "+Millimetres(item.Span)+" 的实体引用。");
         }
     }

@@ -25,15 +25,19 @@ internal sealed class CadOperationProgressForm : CadResidentForm
     private readonly Button stop = new Button { Text = "停止", Size = new Size(80, 28) };
     private readonly Action requestStop;
     private string statusText;
+    private readonly bool passive;
+    protected override bool ShowWithoutActivation => passive;
     private bool closing;
     private readonly System.Diagnostics.Stopwatch stoppingTime = new System.Diagnostics.Stopwatch();
     internal Func<string,TimeSpan,string> StopText { get; set; }
 
     internal CadOperationProgressForm(IntPtr cadOwner, IntPtr presentationOwner, Rectangle bounds, string title,
-        Action togglePause, Action requestStop, Action ownerClosed)
+        Action togglePause, Action requestStop, Action ownerClosed, bool passive = false)
         : base(cadOwner, presentationOwner, ownerClosed)
     {
         this.requestStop = requestStop;
+        this.passive = passive;
+        if (passive) residencyTimer.Interval = 350;
         Text = title;
         Icon = PlmTitleBarIcon.Small;
         StartPosition = FormStartPosition.Manual;

@@ -8,7 +8,7 @@ import { ElMessage } from '../statusMessage'
 import { userErrorMessage } from '../userErrorMessage'
 import { ElMessageBox } from 'element-plus'
 import { Download, Eye, File, Folder, FolderCog, FolderPlus, History, Pencil, RotateCcw, ShieldCheck, Trash2, Upload, X } from '@lucide/vue'
-import type { ControlledDocumentRecycleReadiness, FolderPermissionRule, ManagedDocument, PdmUser, ProjectFile, ProjectFileVersion, ProjectFolder, RolePermissionSettings } from '../types'
+import type { ControlledDocumentRecycleReadiness, FolderPermissionRule, ManagedDocument, PdmUser, ProjectFile, ProjectFileVersion, ProjectFolder, PublishedElectricalDrawings, RolePermissionSettings } from '../types'
 import { createProjectFolder, deleteProjectFile, deleteProjectFolder, downloadProjectFile, getControlledDocumentRecycleReadiness, listControlledDocumentRecycleBin, listProjectFiles, listProjectFileVersions, moveProjectFile, moveProjectFolder, readProjectFileContent, recycleControlledDocument, recycleControlledDocumentsBatch, renameProjectFile, renameProjectFolder, restoreControlledDocument, restoreProjectFile, updateProjectFileDescription, uploadProjectFile } from '../api'
 import ArchiveRecycleDialog from './ArchiveRecycleDialog.vue'
 import ProjectFileForms from './ProjectFileForms.vue'
@@ -21,7 +21,7 @@ const props = defineProps<{
   projectId: string; token: string; companyId?: string; folders: ProjectFolder[]; documents: ManagedDocument[]; users: PdmUser[]; roles: RolePermissionSettings[]
   administrator: boolean; canRecycleDocuments?: boolean; pending: boolean; formPermissions?: readonly string[]; projectPermissions?: readonly string[]
   requestedArchive?: { projectId: string; folderId: string; fileId: string }
-  requestedFolder?: { projectId: string; folderId: string }
+  requestedFolder?: { projectId: string; folderId: string } | PublishedElectricalDrawings
   onUpdatePermissions: (folderId: string, permissions: FolderPermissionRule[]) => Promise<ProjectFolder[]>
   onReload: () => Promise<unknown>
 }>()
@@ -35,6 +35,7 @@ interface FolderTreeNode extends ProjectFolder { children: FolderTreeNode[] }
 interface MoveFolderTreeNode extends FolderTreeNode { disabled: boolean; children: MoveFolderTreeNode[] }
 
 const selectedFolderId = ref('')
+const publishedDrawings = shallowRef<PublishedElectricalDrawings>()
 const archivedFormFileId = ref('')
 const expandedFolderKeys = ref<string[]>([])
 const kindFilter = ref<'all' | 'model' | 'drawing'>('all')
@@ -142,7 +143,9 @@ const displayedDocuments = computed(() => {
 })
 const displayedFiles = computed(() => {
   const keyword = query.value.trim().toLocaleLowerCase('zh-CN')
-  return projectFiles.value.filter(file => file.folderId === selectedFolderId.value
+  const release = publishedDrawings.value
+  const files = release?.folderId === selectedFolderId.value ? release.files : projectFiles.value
+  return files.filter(file => file.folderId === selectedFolderId.value
     && (!keyword || `${file.fileName} ${file.currentVersion?.uploadedBy ?? ''}`.toLocaleLowerCase('zh-CN').includes(keyword))).sort(newestFirst)
 })
 const displayedChildFolders = computed(() => {
@@ -185,6 +188,11 @@ watch([() => props.requestedFolder, visibleFolders], ([request, folders]) => {
   }
   expandedFolderKeys.value = [...new Set([...expandedFolderKeys.value, ...parents])]
   selectFolder(folder)
+  if ('files' in request) {
+    if (!canReadProjectFiles.value || !hasAccess(folder, 1)) return
+    publishedDrawings.value = request
+    includeDeleted.value = false
+  }
   emit('folderLocated')
 }, { immediate: true })
 const readScope = computed(() => [props.projectId, props.token, props.companyId, visibleFolders.value, props.documents,
@@ -210,6 +218,9 @@ function invalidateUpload() {
   if (pickerTarget) pickerTarget = null
 }
 function authorizationChanged() {
+  publishedDrawings.value = undefined
+  mediaPreviewOpen.value = false
+  clearMediaPreview()
   clearReadScope()
   clearVersions()
   invalidateUpload()
@@ -217,16 +228,29 @@ function authorizationChanged() {
 window.addEventListener('pdm-authorization-changed', authorizationChanged)
 watch([() => props.projectId, () => props.companyId, () => props.token, selectedFolderId, canReadProjectFiles,
   () => hasAccess(selectedFolder.value, 1)], clearVersions)
+watch([() => props.projectId, () => props.companyId, () => props.token], () => { publishedDrawings.value = undefined })
+watch([canReadProjectFiles, () => hasAccess(selectedFolder.value, 1)], ([canRead, canView]) => {
+  if (!canRead || !canView) {
+    publishedDrawings.value = undefined
+    mediaPreviewOpen.value = false
+    clearMediaPreview()
+  }
+})
 watch(() => !activeUpload.value || validUploadTarget(activeUpload.value), valid => {
   if (!valid) invalidateUpload()
 })
-watch([readScope, selectedFolderId], ([scope], [previous]) => {
+watch([readScope, selectedFolderId, publishedDrawings, () => props.requestedFolder], ([scope, , release, request], [previous]) => {
   const sameScope = scope === previous
   if (!sameScope) clearReadScope()
+  if (release || (request?.projectId === props.projectId && 'files' in request)) {
+    filesRequest++
+    loadingFiles.value = false
+    return
+  }
   // 受控目录仅显示图档。树上的普通文件计数沿用本次项目读取，进入文件目录或显式刷新时重新核对。
   void loadFiles(sameScope && documentFolder.value && fileIndexReady)
 }, { immediate: true })
-watch([selectedFolderId, includeDeleted, kindFilter, query], () => { selectedDocumentIds.value = []; selectedFileIds.value = [] })
+watch([selectedFolderId, includeDeleted, kindFilter, query, publishedDrawings], () => { selectedDocumentIds.value = []; selectedFileIds.value = [] })
 onBeforeUnmount(() => { window.removeEventListener('pdm-authorization-changed', authorizationChanged); filesRequest++; countsRequest++; invalidateUpload(); clearVersions(); rejectMoveTarget?.('cancel'); clearMediaPreview() })
 watch([() => props.requestedArchive, visibleFolders], ([archive, folders]) => {
   if (!archive || archive.projectId !== props.projectId || !folders.some(folder => folder.id === archive.folderId)) return
@@ -242,7 +266,7 @@ function canOperateFiles(action: keyof typeof fileOperationAccess, folder = sele
     ? permissions.includes(`project.content.${generalAction}`) && permissions.includes(`project.file.${action}`)
     : projectAccess[generalAction].value)
 }
-function selectFolder(folder: ProjectFolder) { selectedFolderId.value = folder.id; query.value = ''; archivedFormFileId.value = '' }
+function selectFolder(folder: ProjectFolder) { publishedDrawings.value = undefined; selectedFolderId.value = folder.id; query.value = ''; archivedFormFileId.value = '' }
 
 async function locateArchivedForm(folderId: string, fileId: string) {
   const projectId = props.projectId
@@ -285,7 +309,7 @@ async function openMediaPreview(file: ProjectFile) {
   mediaPreviewOpen.value = true
   mediaPreviewLoading.value = true
   try {
-    const blob = await readProjectFileContent(props.projectId, file.id, props.token)
+    const blob = await readProjectFileContent(props.projectId, file.id, props.token, publishedDrawings.value ? file.currentVersion?.id : undefined)
     if (current !== previewGeneration) return
     if (/\.(txt|csv|md)$/i.test(file.fileName)) { const text = await blob.text(); if (current === previewGeneration) previewText.value = text }
     else mediaPreviewUrl.value = URL.createObjectURL(blob)
@@ -605,7 +629,7 @@ async function confirmBatchRecycle() {
   } catch (error) { ElMessage.error(error instanceof Error ? error.message : '批量删除失败') }
   finally { recycleLoading.value = false }
 }
-async function download(file: ProjectFile, versionId?: string, preview = false) { if (!canOperateFiles('download')) return; try { await downloadProjectFile(props.projectId, file, props.token, versionId, preview) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '文件读取失败') } }
+async function download(file: ProjectFile, versionId = publishedDrawings.value ? file.currentVersion?.id : undefined, preview = false) { if (!canOperateFiles('download')) return; try { await downloadProjectFile(props.projectId, file, props.token, versionId, preview) } catch (error) { ElMessage.error(error instanceof Error ? error.message : '文件读取失败') } }
 async function openVersions(file: ProjectFile) {
   const request = ++versionRequest
   try {
@@ -649,6 +673,11 @@ async function savePermissions() { if (!selectedFolder.value) return; try { awai
       </header>
       <div v-if="uploadingName" class="pdm-upload-strip"><span :title="uploadingName">正在上传 {{ uploadingName }}</span><el-progress :percentage="uploadProgress" /><button type="button" class="pdm-icon-action" aria-label="取消上传" title="取消本批上传" @click="cancelUpload"><X :size="15" /></button></div>
       <div class="pdm-file-filters">
+        <div v-if="publishedDrawings" class="pdm-file-batch-actions" role="region" aria-label="本次发布图纸">
+          <strong>{{ publishedDrawings.releaseNumber }}</strong>
+          <span>{{ publishedDrawings.files.length }} 份图纸</span>
+          <button type="button" class="pdm-secondary-action" @click="publishedDrawings = undefined; query = ''">查看全部</button>
+        </div>
         <div v-if="documentFolder" class="pdm-document-filters" role="tablist" aria-label="项目图档类型筛选"><button type="button" role="tab" :aria-selected="kindFilter === 'all'" @click="kindFilter = 'all'">全部<small>{{ folderDocuments.length }}</small></button><button type="button" role="tab" :aria-selected="kindFilter === 'model'" @click="kindFilter = 'model'">3D结构<small>{{ modelDocumentCount }}</small></button><button type="button" role="tab" :aria-selected="kindFilter === 'drawing'" @click="kindFilter = 'drawing'">2D图纸<small>{{ drawingDocumentCount }}</small></button></div>
         <div v-if="fileFolder && selectedFiles.length" class="pdm-file-batch-actions"><span>已选 {{ selectedFiles.length }} 项</span><button v-if="canOperateFiles('download')" type="button" class="pdm-secondary-action" :disabled="fileBatchLoading" @click="downloadSelectedFiles"><Download :size="15" />批量下载</button><button v-if="businessFolder && canOperateFiles('relocate')" type="button" class="pdm-secondary-action" :disabled="fileBatchLoading" @click="moveSelectedFiles"><Folder :size="15" />批量移动</button><button v-if="businessFolder && canOperateFiles('recycle')" type="button" class="pdm-danger-action" :disabled="fileBatchLoading" @click="removeSelectedFiles"><Trash2 :size="15" />批量删除</button></div>
         <el-checkbox v-if="(businessFolder && hasAccess(selectedFolder, 16)) || (documentFolder && canRecycleDocuments)" v-model="includeDeleted">显示回收站</el-checkbox>

@@ -37,19 +37,15 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
-    // 仅在可见直线已确定时取得归属面，禁止对临时剪影逐个读曲线及端点。
-    private List<ProjectedEdge> ProfileOutlines(IView view)
+    private bool HasCylinderProfile(ViewGeometry geometry,Anchor[] rims,IFace2 face,bool horizontal,
+        double mid,double diameter,out double low,out double high)
     {
-        var lines=new List<ProjectedEdge>();
-        if(failedContourPick || view.ReferencedDocument is not IPartDoc) return lines;
-        foreach(var segment in ViewSegments(view,view.ScaleDecimal))
-        {
-            if(!segment.Aligned(true) && !segment.Aligned(false)) continue;
-            if(((ISilhouetteEdge)segment.Entity).GetFace() is IFace2 face &&
-                face.GetSurface() is ISurface surface && surface.IsCylinder())
-                lines.Add(new ProjectedEdge(face,segment.Start,segment.End));
-        }
-        return lines;
+        var matrix=Frame(geometry.View).Matrix;
+        if(ProfileEnds(rims,face,horizontal,mid,diameter,geometry.Scale,matrix,out low,out high)) return true;
+        var edges=new HashSet<object>((face.GetEdges() as object[]??Array.Empty<object>()).OfType<IEdge>());
+        if(ProfilePair(geometry.Lines.Where(l=>edges.Contains(l.Entity)),horizontal,mid,diameter,geometry.Scale)) return true;
+        return CanReadOutline &&
+            ProfilePair(FaceSilhouettes(geometry.View,face,matrix),horizontal,mid,diameter,geometry.Scale);
     }
 
     private static bool ProfileEnds(Anchor[] rims,IFace2 face,bool horizontal,double mid,double diameter,
@@ -81,11 +77,11 @@ internal sealed partial class DrawingDimensioner
         return Rules.CylinderSpan(mid-ends[0].Diameter*scale/2,mid+ends[1].Diameter*scale/2,mid,diameter,scale,high-low);
     }
 
-    private static bool ProfilePair(List<ProjectedEdge> lines, IFace2 face,bool horizontal,double mid,double diameter,double scale)
+    private static bool ProfilePair(IEnumerable<ProjectedEdge> lines,bool horizontal,double mid,double diameter,double scale)
     {
         var i=horizontal?0:1;
         var j=1-i;
-        var sides=lines.Where(s=>ReferenceEquals(s.Entity,face) && s.Aligned(horizontal)).ToArray();
+        var sides=lines.Where(s=>s.Aligned(horizontal)).ToArray();
         foreach(var low in sides.Where(s=>s.Start[j]<mid))
         foreach(var high in sides.Where(s=>s.Start[j]>mid))
         {
@@ -103,7 +99,6 @@ internal sealed partial class DrawingDimensioner
         if(main==null || main.Scale<=0 || main.Rims.Count==0) return;
         var visible=main.Rims.Where(ExteriorCylinderRim).Where(CylinderRim).ToArray();
         if(visible.Length==0) return;
-        List<ProjectedEdge> outlines=null;
         var ends=new Dictionary<ViewGeometry,Anchor?>();
         foreach(var g in views.Where(v=>v!=main && !Auxiliary(v.View) && v.Scale>0 &&
             v.View.ReferencedConfiguration==front.ReferencedConfiguration &&
@@ -151,8 +146,7 @@ internal sealed partial class DrawingDimensioner
                     (h?main.Bounds.Left:main.Bounds.Bottom)-pitch.First;
                 var clear=CanPlace(h?outside:mid,h?mid:outside);
                 // 完整端圆投影在同一外圆柱面两端，先按可见实边验证。短台阶的剪影枚举可能只返回一侧。
-                var supported=ProfileEnds(visible,faces[0],h,mid,size,main.Scale,Frame(front).Matrix,out var lo,out var hi);
-                if(!supported) supported=ProfilePair(outlines??=ProfileOutlines(front),faces[0],h,mid,size,main.Scale);
+                var supported=HasCylinderProfile(main,visible,faces[0],h,mid,size,out var lo,out var hi);
                 PluginDiagnosticLog.Record("D149 母线",Millimetres(size)+" · 端圆 "+rims.Length+" · 跨度 "+(hi-lo)+" · 成对 "+supported);
                 var pair=supported && mid-radius>=(h?body.Bottom:body.Left)-Rules.ContactTolerance &&
                     mid+radius<=(h?body.Top:body.Right)+Rules.ContactTolerance;
@@ -263,10 +257,39 @@ internal sealed partial class DrawingDimensioner
     private void ReviewCreatedRims(ViewGeometry[] views,List<string> findings)
     {
         var known=new List<(Anchor Rim,IDisplayDimension D,IView View)>();
+        // 同一视图、同一真实孔口、同一完整原生说明才可去掉多余副本。
+        // 同轴的另一端、不同公差及孔组的多引线均不参与。
+        var callouts=new Dictionary<(IView View,IEdge Edge,string Text),IDisplayDimension>();
         foreach(var g in views)
         foreach(var d in (AuditDimensions(g.View)??Dimensions(g.View).ToArray()))
         {
-            if(d.IsHoleCallout() || d.GetOverride() || !d.ShowDimensionValue ||
+            if(audit?.Callout(d)??d.IsHoleCallout())
+            {
+                if(g.Circles.Count==0 || d.IsLinked || !d.ShowDimensionValue || (audit?.Overridden(d)??d.GetOverride()) ||
+                    ReferenceOnly(d,audit) || (audit?.Annotation(d)??d.GetAnnotation() as IAnnotation) is not IAnnotation a ||
+                    a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || (audit?.Dangling(a)??a.IsDangling()) ||
+                    (audit?.Attached(a)??a.GetAttachedEntities3() as object[]) is not {Length:1} calloutRefs ||
+                    calloutRefs[0] is not IEdge edge) continue;
+                var hole=g.Circles.FirstOrDefault(c=>Equals(c.Entity,edge));
+                if(hole.Entity==null || !g.InternalCircle(hole)) continue;
+                var text=audit==null?DisplayText(d):CheckedText(d);
+                if(string.IsNullOrWhiteSpace(text) || !Rules.HoleCountMatches(text,1) ||
+                    !Rules.MentionsDiameter(text,hole.Diameter)) continue;
+                var key=(g.View,edge,text);
+                if(!callouts.TryGetValue(key,out var original)) { callouts[key]=d; continue; }
+                if(Equals(original,d)) continue;
+                if(audit==null && !DrawingInspection.Protected(d) && !DrawingInspection.Protected(original) &&
+                    Rules.ReadbackKey(d.GetNameForSelection(),g.View.GetName2(),out var model)!=null && !model &&
+                    original.GetAnnotation() is IAnnotation retained && !retained.IsDangling() &&
+                    retained.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && DisplayText(original)==text)
+                {
+                    HideDimension(d);
+                    if(a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
+                }
+                findings.Add(g.View.GetName2()+" · H72 同一孔口存在重复标注，请核对完整孔规格和加工要求。");
+                continue;
+            }
+            if(d.GetOverride() || !d.ShowDimensionValue ||
                 ((audit?.Kind(d)??g.SheetKind(d))!=swDimensionType_e.swDiameterDimension &&
                     !Rules.DiameterPrefix(audit?.Prefix(d)??d.GetText(TextPrefix))) || IsThreadOrPitch(d) ||
                 (audit?.Annotation(d)??d.GetAnnotation() as IAnnotation) is not IAnnotation note ||
@@ -342,6 +365,17 @@ internal sealed partial class DrawingDimensioner
                     var trueForm=rim.Entity!=null || outer && round.Any(r=>EquivalentValue(r.Diameter,size)) ||
                         !linear && end.Circles.Any(r=>Rules.SameOpening(axis,r.Axis));
                     if(!trueForm) continue;
+                    var primary=views[0];
+                    if(end!=primary && rim.Entity!=null && end.View.ReferencedConfiguration==primary.View.ReferencedConfiguration &&
+                        Equals(end.View.ReferencedDocument,primary.View.ReferencedDocument) &&
+                        AxialProjection(primary.View,axis,out var along,out var ordinate) &&
+                        primary.Rims.Concat(primary.EndArcs).Any(r=>SameAxis(axis,r.Axis) && EquivalentValue(r.Diameter,size)) &&
+                        new[]{-1,1}.All(sign=>primary.Lines.Any(e=>e.Aligned(along) &&
+                            Math.Abs(e.Start[along?1:0]-ordinate-sign*size*primary.Scale/2)<=Rules.StationTolerance*primary.Scale)))
+                    {
+                        if(audit==null && CopyProfileDiameter(primary,d,a,axis,size)) continue;
+                        findings.Add(end.View.GetName2()+" · D111 外圆 "+Millimetres(size)+" 在主视图可见，两侧实线及原生直径关联请复核。");
+                    }
                     if(!linear)
                     {
                         if(audit==null)
@@ -621,7 +655,8 @@ internal sealed partial class DrawingDimensioner
         try
         {
             if(!original.Select3(false,null)) return false;
-            ((IDrawingDoc)document).DragModelDimension(g.View.GetName2(),1,x,y,0);
+            DrawingSheetLayout.PlaceNativeAnnotation(document,
+                ()=>((IDrawingDoc)document).DragModelDimension(g.View.GetName2(),1,x,y,0));
             var copy=Dimensions(g.View).FirstOrDefault(Same);
             if(copy==null) { PluginDiagnosticLog.Record("直径转移","未复制 "+name); return false; }
             var accepted=false;

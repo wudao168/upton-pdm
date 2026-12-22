@@ -192,7 +192,8 @@ internal sealed class PdmTaskPaneControl : UserControl
         tabsHost.Padding = new Padding(TaskPaneSideInset, 0, TaskPaneSideInset, 0);
         tabsHost.BackColor = Color.FromArgb(244, 247, 251);
         tabsHost.Controls.Add(tabs);
-        tabsHost.Layout += (_, _) => UpdateDrawingToolButtonSize();
+        tabsHost.Controls.Add(tabs.Navigation);
+        checkoutButton.SizeChanged += (_, _) => UpdateDrawingToolButtonSize();
         Controls.Add(tabsHost);
         Controls.Add(workspaceOperationPanel);
         Controls.Add(checkoutReminder);
@@ -927,7 +928,6 @@ internal sealed class PdmTaskPaneControl : UserControl
         tabs.SizeMode = TabSizeMode.Fixed;
         tabs.ShowToolTips = true;
         tabs.FontChanged += (_, _) => UpdateDrawingToolButtonSize();
-        tabs.SizeChanged += (_, _) => UpdateDrawingToolButtonSize();
         structureTab = BuildStructureTab();
         tabs.TabPages.Add(structureTab);
         var projectTab = new TabPage("工作区") { BackColor = Color.FromArgb(244, 247, 251), Padding = new Padding(0, 0, 0, 8) };
@@ -942,16 +942,26 @@ internal sealed class PdmTaskPaneControl : UserControl
         tabs.TabPages.Add(projectTab);
         var settingsTab = new TabPage("设置");
         tabs.TabPages.Add(settingsTab);
+        void RequestSettings()
+        {
+            if (settingsTab.Enabled && tabs.IsHandleCreated && !tabs.Disposing)
+                tabs.BeginInvoke((Action)(() =>
+                {
+                    if (!tabs.IsDisposed && settingsTab.Enabled) SettingsRequested?.Invoke(this, EventArgs.Empty);
+                }));
+        }
         tabs.Selecting += (_, args) =>
         {
             if (args.TabPage != settingsTab) return;
             args.Cancel = true;
-            if (settingsTab.Enabled)
-                tabs.BeginInvoke((Action)(() => SettingsRequested?.Invoke(this, EventArgs.Empty)));
+            RequestSettings();
         };
-        tabs.SelectedHeaderClicked += (_, _) =>
+        tabs.HeaderRequested += page =>
         {
-            if (tabs.SelectedTab == structureTab) ReturnToDesignTree();
+            // 导航不依赖当前图档。获取、存档、属性等操作仍由各自的条件控制。
+            if (page == settingsTab) RequestSettings();
+            else if (page == structureTab) ShowStructureTab();
+            else tabs.SelectedTab = page;
         };
         versionsTab = BuildVersionsTab();
         versionsTab.ToolTipText = versionsTab.Text;
@@ -1015,7 +1025,7 @@ internal sealed class PdmTaskPaneControl : UserControl
     private void UpdateDrawingToolButtonSize()
     {
         var view = drawingToolPanel.Controls.OfType<Drawing.DrawingToolView>().FirstOrDefault();
-        if (view != null) view.SetActionButtonSize(tabs.GetSegmentBounds(0).Size);
+        if (view != null) view.SetActionButtonSize(checkoutButton.Size);
     }
 
     public void ApplyTheme(string theme)
@@ -1026,9 +1036,7 @@ internal sealed class PdmTaskPaneControl : UserControl
     private TabPage BuildStructureTab()
     {
         var tab = new TabPage("设计树") { BackColor = Color.FromArgb(244, 247, 251), Padding = Padding.Empty };
-        var actions = new TableLayoutPanel { Dock = DockStyle.Top, Height = 35, ColumnCount = 7, RowCount = 1, Margin = Padding.Empty, Padding = new Padding(0, 0, 0, 5) };
-        ConfigureStructureActionColumns(actions);
-        actions.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        var actions = CreateStructureButtonRow();
 
         ConfigureCompactActionButton(checkoutButton, "获取", CheckoutAvailableColor);
         ConfigureCompactActionButton(checkinButton, "存档", SubmitAvailableColor);
@@ -1054,7 +1062,7 @@ internal sealed class PdmTaskPaneControl : UserControl
         actions.Controls.Add(checkinButton, 2, 0);
         actions.Controls.Add(propertyEditButton, 4, 0);
         actions.Controls.Add(drawingToolButton, 6, 0);
-        tabs.AlignWith(actions, workHoursButton);
+        tabs.UseButtonAppearance(workHoursButton);
 
         // Disabled WinForms buttons do not receive hover messages. Keep the
         // actual blocking reason on an enabled surface next to the action.
@@ -3893,6 +3901,18 @@ internal sealed class PdmTaskPaneControl : UserControl
         button.FlatAppearance.MouseOverBackColor = button.Enabled ? ControlPaint.Light(availableColor, 0.12F) : DisabledActionBackgroundColor;
         button.FlatAppearance.MouseDownBackColor = button.Enabled ? ControlPaint.Dark(availableColor, 0.10F) : DisabledActionBackgroundColor;
         button.Invalidate();
+    }
+
+    internal static TableLayoutPanel CreateStructureButtonRow()
+    {
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top, Height = 35, ColumnCount = 7, RowCount = 1,
+            Margin = Padding.Empty, Padding = new Padding(0, 0, 0, 5)
+        };
+        ConfigureStructureActionColumns(row);
+        row.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        return row;
     }
 
     internal static void ConfigureStructureActionColumns(TableLayoutPanel actions, int buttons = 4, float gap = 6)

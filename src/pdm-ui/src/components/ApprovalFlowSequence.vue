@@ -2,7 +2,7 @@
 import ApprovalFlowInsertion from './ApprovalFlowInsertion.vue'
 import { conditionSummary } from '../approvalConditions'
 import type { ApprovalFlowNode, ApprovalWorkflowTemplate } from '../types'
-const props=defineProps<{nodes:ApprovalFlowNode[];flow:ApprovalWorkflowTemplate;selected:string;disabled:boolean;descriptions:string[];root?:boolean;allowConditions?:boolean;maxSteps?:number}>()
+const props=defineProps<{nodes:ApprovalFlowNode[];flow:ApprovalWorkflowTemplate;selected:string;disabled:boolean;descriptions:string[];root?:boolean;allowConditions?:boolean;maxSteps?:number;lockRoute?:boolean}>()
 const emit=defineEmits<{
  select:[key:string]; insert:[nodes:ApprovalFlowNode[],index:number,kind:'Approval'|'Condition']; drop:[id:string,nodes:ApprovalFlowNode[],index:number]; addBranch:[node:ApprovalFlowNode]; shiftBranch:[node:ApprovalFlowNode,index:number,offset:number]
 }>()
@@ -15,10 +15,10 @@ function insert(index:number,kind:'Approval'|'Condition'){emit('insert',props.no
  <div class="flow-sequence">
   <template v-for="(node,index) in nodes" :key="node.id">
    <div v-if="!root||index>0" class="insertion" @dragover.prevent @drop.prevent="drop($event,index)">
-    <ApprovalFlowInsertion :disabled="disabled" :full="flow.steps.length >= (maxSteps ?? (flow.code === 'expense-approval' ? 21 : 6))" :allow-conditions="allowConditions" :label="'在'+(step(node)?.name||node.name)+'之前添加节点'" @insert="insert(index,$event)" />
+    <ApprovalFlowInsertion v-if="!lockRoute" :disabled="disabled" :full="flow.steps.length >= (maxSteps ?? (flow.code === 'expense-approval' ? 21 : 6))" :allow-conditions="allowConditions" :label="'在'+(step(node)?.name||node.name)+'之前添加节点'" @insert="insert(index,$event)" />
    </div>
    <template v-if="node.kind==='Approval'">
-    <button type="button" class="node" :aria-pressed="selected===node.stage" :draggable="!disabled&&node.stage!==flow.steps[0]?.stage" @dragstart="drag($event,node)" @click="emit('select',node.stage!)">
+    <button type="button" class="node" :aria-pressed="selected===node.stage" :draggable="!lockRoute&&!disabled&&node.stage!==flow.steps[0]?.stage" @dragstart="drag($event,node)" @click="emit('select',node.stage!)">
      <span class="node-heading">{{node.stage===flow.steps[0]?.stage?'提交':'审核'}} · {{step(node)?.name}}</span>
      <span>{{descriptions[flow.steps.findIndex(step=>step.stage===node.stage)]}}</span>
     </button>
@@ -39,7 +39,7 @@ function insert(index:number,kind:'Approval'|'Condition'){emit('insert',props.no
    </section>
   </template>
   <div class="insertion" @dragover.prevent @drop.prevent="drop($event,nodes.length)">
-   <ApprovalFlowInsertion :disabled="disabled" :full="flow.steps.length >= (maxSteps ?? (flow.code === 'expense-approval' ? 21 : 6))" :allow-conditions="allowConditions" label="在此处添加节点" @insert="insert(nodes.length,$event)" />
+   <ApprovalFlowInsertion v-if="!lockRoute" :disabled="disabled" :full="flow.steps.length >= (maxSteps ?? (flow.code === 'expense-approval' ? 21 : 6))" :allow-conditions="allowConditions" label="在此处添加节点" @insert="insert(nodes.length,$event)" />
   </div>
  </div>
 </template>

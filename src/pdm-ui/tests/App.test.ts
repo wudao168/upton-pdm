@@ -1863,7 +1863,7 @@ describe('PLM client workspace', () => {
     expect((structure.get('input[type="search"]').element as HTMLInputElement).value).toBe('')
     expect(structure.text()).toContain('真实总装工程图')
     const unarchivedDrawing = structure.findAll('button.pdm-tree-row').find(row => row.text().includes('遗漏工程图'))
-    expect(unarchivedDrawing?.text()).toContain('未存档')
+    expect(unarchivedDrawing?.get('.pdm-tree-row__content').attributes('data-document-tree-detail')).toContain('未存档')
     expect(unarchivedDrawing?.text()).not.toContain('未发起')
     await unarchivedDrawing!.trigger('click')
     await flushPromises()
@@ -2115,7 +2115,7 @@ describe('PLM client workspace', () => {
     await login(wrapper)
 
     await projectTabByText(wrapper, '概览').trigger('click')
-    expect(wrapper.get('[aria-label="工作台主页面"]').text()).toContain('发布详情')
+    expect(wrapper.get('[aria-label="工作台主页面"]').text()).toContain('成员待办压力')
 
     await projectTabByText(wrapper, '图档').trigger('click')
     expect(wrapper.find('[aria-label="项目设计树"]').exists()).toBe(true)
@@ -2171,10 +2171,10 @@ describe('PLM client workspace', () => {
     const tree = wrapper.get('[aria-label="项目设计树"]')
     const partRows = tree.findAll('.pdm-tree-row').filter(row => row.text().includes('REAL-PRT-001') && !row.text().includes('工程图'))
     expect(partRows).toHaveLength(3)
-    expect(partRows.every(row => !row.text().includes('未入库'))).toBe(true)
+    expect(partRows.every(row => !row.get('.pdm-tree-row__content').attributes('data-document-tree-detail')?.includes('未入库'))).toBe(true)
     expect(tree.text()).not.toContain('旧快照重复项')
     expect(tree.text()).toContain('3-1')
-    expect(tree.text()).toContain('未入库')
+    expect(tree.findAll('[data-document-tree-detail]').some(row => row.attributes('data-document-tree-detail')?.includes('未入库'))).toBe(true)
     expect(tree.text()).toContain('真实总装工程图')
     expect(tree.text()).toContain('遗漏工程图')
     const currentDrawing = tree.findAll('.pdm-tree-row').find(row => row.text().includes('真实总装工程图'))
@@ -2182,7 +2182,7 @@ describe('PLM client workspace', () => {
     expect(currentDrawing?.classes()).not.toContain('has-version-conflict')
 
     const relatedDrawing = tree.findAll('.pdm-tree-row').find(row => row.text().includes('遗漏工程图'))
-    expect(relatedDrawing?.text()).toContain('未存档')
+    expect(relatedDrawing?.get('.pdm-tree-row__content').attributes('data-document-tree-detail')).toContain('未存档')
     expect(relatedDrawing?.text()).not.toContain('未进入快照')
     expect(relatedDrawing?.classes()).not.toContain('has-version-warning')
     expect(tree.text()).not.toContain('正常图档')
@@ -2191,7 +2191,7 @@ describe('PLM client workspace', () => {
     const rootRow = tree.findAll('.pdm-tree-row').find(row => row.text().includes('真实总装配'))
     expect(rootRow?.text()).not.toContain('结构待更新')
     const stalePart = tree.findAll('.pdm-tree-row').find(row => row.text().includes('STALE-PRT-001'))
-    expect(stalePart?.get('.pdm-tree-drawing-version').attributes('title')).toContain('引用版本较旧')
+    expect(stalePart?.get('.pdm-tree-row__content').attributes('data-document-tree-detail')).toContain('引用版本较旧')
     expect(tree.text()).not.toContain('版本：结构实际 / 最新')
 
     await partRows[1].trigger('click')

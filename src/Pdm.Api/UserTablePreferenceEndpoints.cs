@@ -16,7 +16,7 @@ public sealed class UserTablePreferenceStore(IOptions<PdmDatabaseOptions> option
 {
     private const string KeyPrefix = "upton-plm";
     private const string StoredKeyPrefix = "upton-pdm";
-    private static readonly string[] SupportedSuffixes = [":procurement-columns:", ":bom-columns:", ":production-drawing-columns:", "-column-widths:v1:"];
+    private static readonly string[] SupportedSuffixes = [":opl-order:v1:", ":procurement-columns:", ":bom-columns:", ":production-drawing-columns:", "-column-widths:v1:"];
     private readonly ConcurrentDictionary<(Guid Company, string User, string Key), string> memory = new();
     private bool MySql => options.Value.Provider.Equals("MySql", StringComparison.OrdinalIgnoreCase);
 

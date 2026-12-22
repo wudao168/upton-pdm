@@ -68,8 +68,9 @@ internal static partial class DrawingAnnotationRules
         internal void RecordDrilledEnd(int direction) => drilledEnds.Add(direction);
         internal bool NeedsEnd(int face)=>drilledEnds.Contains(face);
         internal bool PreferOpposite(int face)=>BetterRecess(face) || blankEnds.Contains(face) && !NeedsEnd(face) && NeedsEnd(-face);
-        internal int SideFace=>PreferOpposite(-Right) ? Right : -Right;
-        internal int VerticalFace=>PreferOpposite(Up) ? -Up : Up;
+        // 标准投影的观察方向不随孔口变化。优先旋转整组，其余反面孔由剖切和补投影处理。
+        internal int SideFace=>-Right;
+        internal int VerticalFace=>Up;
         private readonly List<(int Face,double[] Center,bool Recess,bool Special,double Depth,string Requirement)> holes=new();
         internal int Axis { get; private set; }
         internal int[] CandidateAxes { get; }
@@ -162,7 +163,7 @@ internal static partial class DrawingAnnotationRules
                 Math.Abs(Value(p,a)+Value(q,a))<=StationTolerance && Math.Abs(Value(p,b)-Value(q,b))<=StationTolerance));
             bool symmetricX=Symmetric(x,y), symmetricY=Symmetric(y,x);
             bool rotary=Math.Abs(Shaft)>0 && Math.Abs(Shaft)!=Axis;
-            bool pin=rotary && PreferUpright(width,height);
+            bool upright=rotary && PreferUpright;
             // 整面支承且对面显著收窄时才推断支架底座。普通平板不能仅凭一条长边推断安装姿态。
             double Base(int up)
             {
@@ -184,20 +185,21 @@ internal static partial class DrawingAnnotationRules
                     if((.5-Math.Abs(u))*w < (.5-Math.Abs(v))*h ? u>0 : v<0) tight++;
                 }
                 return new {i,a,b,Work=WorkUp==b,Mount=MountNormal==-b,Foot=Base(b),
-                    Shape=rotary ? Math.Abs(pin?b:a)==Math.Abs(Shaft) : w+StationTolerance>=h,
-                    Feature=rotary ? (IsPin ? PinHead==(pin?b:a) : LargeEnd==-a) : Support(-b)-Support(b)>StepContrast,
+                    Shape=rotary ? Math.Abs(upright?b:a)==Math.Abs(Shaft) : w+StationTolerance>=h,
+                    Feature=rotary ? (PinProfile ? PinHead==b : LargeEnd==(upright?b:-a)) : Support(-b)-Support(b)>StepContrast,
+                    Reverse=(PreferOpposite(-a)?1:0)+(PreferOpposite(b)?1:0),
                     Symmetry=Math.Abs(a)==Math.Abs(x)?symmetricX:symmetricY,
                     Datums=Math.Round(Support(-b)+Support(-a),3),tight,scale};
             }).OrderByDescending(c=>c.Work).ThenByDescending(c=>c.Mount)
-            .ThenByDescending(c=>Math.Abs(c.a)==SpringAxis).ThenByDescending(c=>LongStock && Length(c.a)>Length(c.b)).ThenByDescending(c=>c.Foot)
-                .ThenByDescending(c=>c.Shape).ThenByDescending(c=>c.Feature)
-                .ThenByDescending(c=>Face==PairFace && c.b==PairUp).ThenByDescending(c=>c.Symmetry)
+            .ThenByDescending(c=>Math.Abs(c.a)==SpringAxis).ThenByDescending(c=>!rotary && LongStock && Length(c.a)>Length(c.b)).ThenByDescending(c=>c.Foot)
+                .ThenByDescending(c=>c.Shape).ThenByDescending(c=>Face==PairFace && c.b==PairUp)
+                .ThenByDescending(c=>PinProfile && c.Feature).ThenBy(c=>c.Reverse).ThenByDescending(c=>c.Feature).ThenByDescending(c=>c.Symmetry)
                 .ThenByDescending(c=>c.Datums).ThenBy(c=>c.tight).ThenByDescending(c=>c.scale).ThenBy(c=>c.i).First();
             Right=best.a;
             Up=best.b;
             Turns=best.i;
-            Reason=best.Work?"工作姿态":best.Mount?"安装底面":best.Foot>0?"支承底面":PinProfile?(PinHead==0?"销端待核实":pin?"销头朝上":"销头朝右"):
-                rotary?"轴线水平":best.Symmetry?"长边与对称轴":"长边与标注空间";
+            Reason=best.Work?"工作姿态":best.Mount?"安装底面":best.Foot>0?"支承底面":PinProfile?(PinHead==0?"销端待核实":"销轴竖直"):
+                upright?"短轴竖直":LongShaft && rotary?"长轴水平":rotary?"轴线水平":best.Symmetry?"长边与对称轴":"长边与标注空间";
         }
 
         internal string? Difference(double[]? matrix)

@@ -13,24 +13,19 @@ public sealed class DrawingIsometricPinTests
     }
 
     [Theory]
-    [InlineData(10.5,10.1,true)]
-    [InlineData(55,25,true)]
-    [InlineData(62.5,25,true)]
-    [InlineData(100,25,false)]
-    [InlineData(101,25,false)]
-    [InlineData(80,12,false)]
-    public void PreferTipNotLargeEnd(double length,double diameter,bool vertical)
+    [InlineData(10.5,10.1)]
+    [InlineData(55,25)]
+    [InlineData(62.5,25)]
+    [InlineData(100,25)]
+    [InlineData(101,25)]
+    [InlineData(80,12)]
+    public void PinStaysUprightWithTipAboveTheLargeEnd(double length,double diameter)
     {
         var p=new Rules.MainOrientation(new[]{length/1000,diameter/1000,diameter/1000})
             {Shaft=1,WorkingDiameter=diameter/1000,LeadEnd=-1,LargeEnd=1,Pin=true,SingleBody=true};
         p.Select(.31,.18);
-        Assert.Equal(vertical,Math.Abs(p.Up)==1);
-        if(vertical)
-        {
-            Assert.Equal(-1,p.Up);
-            Assert.Equal(p.Up,p.IsoDirection().Vertical);
-        }
-        else Assert.Equal(1,Math.Abs(p.Right));
+        Assert.Equal(-1,p.Up);
+        Assert.Equal(p.Up,p.IsoDirection(null).Vertical);
     }
 
     [Fact]
@@ -46,7 +41,7 @@ public sealed class DrawingIsometricPinTests
     }
 
     [Fact]
-    public void FacingRecessOnTheBottomUsesNativeBottomProjection()
+    public void OppositeRecessIsReportedWithoutChangingStandardProjection()
     {
         var p=new Rules.MainOrientation(new[]{.055,.025,.025}){Shaft=1,LeadEnd=1,Pin=true,SingleBody=true,WorkingDiameter=.025};
         p.Select(.31,.18);
@@ -54,10 +49,11 @@ public sealed class DrawingIsometricPinTests
         Assert.True(Rules.HasCounterboreDimensions(.011,.0066,.030));
         p.AddEndCircle(1,Ring(55,0,6.6),false);
         p.AddEndCircle(-1,Ring(0,0,11),true);
-        Assert.Equal(-1,p.VerticalFace);
+        Assert.Equal(p.Up,p.VerticalFace);
         Assert.True(p.EndMismatch(1));
         p.AddEndCircle(1,Ring(55,5,3),false);
-        Assert.Equal(1,p.VerticalFace);
+        Assert.False(p.EndMismatch(1));
+        Assert.Equal(p.Up,p.VerticalFace);
     }
 
     [Fact]

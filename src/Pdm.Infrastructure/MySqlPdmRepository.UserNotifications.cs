@@ -8,6 +8,19 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class MySqlPdmRepository
 {
+    public async Task<IReadOnlyList<UserNotification>> ListPendingProjectRecordTodosAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        if (projectIds.Count == 0) return [];
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<UserNotificationRow>(new CommandDefinition("""
+            SELECT id,recipient_username,category,title,content,project_id,release_package_id,source_key,created_at,read_at,due_date,resolved_at,is_sender_receipt
+            FROM user_notification
+            WHERE project_id IN @ProjectIds AND category='ProjectTodo' AND source_key LIKE 'project-todo:%'
+              AND read_at IS NULL AND resolved_at IS NULL AND is_sender_receipt=0
+            """, new { ProjectIds = projectIds }, cancellationToken: ct));
+        return rows.Select(MapUserNotification).ToArray();
+    }
+
     public async Task<IReadOnlyList<UserNotification>> ListUnreadUserNotificationsAsync(string? recipient, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);

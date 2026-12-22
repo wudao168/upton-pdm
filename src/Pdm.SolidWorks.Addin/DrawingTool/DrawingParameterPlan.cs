@@ -85,7 +85,8 @@ internal sealed partial class DrawingEngine
         stop.ThrowIfCancellationRequested();
         RequireHost?.Invoke(document);
         const int anchor=(int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_BottomRight;
-        if(document.Extension.InsertGeneralTableAnnotation(false,x0,y0,anchor,file,1,2) is not ITableAnnotation table ||
+        if(DrawingSheetLayout.PlaceNativeAnnotation(document,()=>document.Extension.InsertGeneralTableAnnotation(
+            false,x0,y0,anchor,file,1,2),"工程图参数表") is not ITableAnnotation table ||
             table.GetAnnotation() is not IAnnotation a)
             throw new DrawingToolException("未能核实新建专用参数表的原生关联，当前草稿未提交。");
         var cells=plan.Cells(table).ToArray();

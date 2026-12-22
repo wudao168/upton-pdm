@@ -954,10 +954,12 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    const checkbox = wrapper.get('input[aria-label="选择长交期物料 "]')
+    const selector = 'input[aria-label="选择长交期物料 待审图非标件"]'
+    expect(wrapper.find(selector).exists()).toBe(false)
+    await wrapper.get('.pdm-formal-unavailable-toggle').trigger('click')
+    const checkbox = wrapper.get(selector)
     expect(checkbox.attributes()).toHaveProperty('disabled')
     expect(wrapper.text()).toContain('缺少关联图纸')
-    expect(wrapper.text()).toContain('暂不能勾选')
     expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes()).toHaveProperty('disabled')
     await checkbox.setValue(true)
     expect(wrapper.emitted('create')).toBeUndefined()
@@ -1396,11 +1398,13 @@ describe('ReleaseCenter', () => {
     const first = { ...frozenItem('early-a'), drawingNumber:'1001', unit:'001', quantity:0.5 }
     const second = { ...first, id:'early-b', quantity:1.5 }
     const read = vi.spyOn(api,'getBomInstances').mockResolvedValue([first,second])
+    const check = vi.spyOn(api,'getReleaseItemIssues').mockResolvedValue({ 'early-a': [], 'early-b': [] })
     const wrapper = mount(ReleaseCenter,{props:{...frozenProps,releasePackage:null,projectId:'project',token:'test',bomMultiplier:3,
       allowedScopes:['StandardLongLead'],preferredScope:'StandardLongLead',
       releaseItems:[{...first,summaryItemIds:['early-a','early-b'],quantity:2}]}})
     await flushPromises()
     expect(read).toHaveBeenCalledWith('project','Standard','test')
+    expect(check).toHaveBeenCalledWith('project','Standard','test',undefined,true)
     await wrapper.get('input[aria-label="整包需求日期"]').setValue('2026-11-20')
     await wrapper.get('input[aria-label="选择长交期物料 1001"]').setValue(true)
     await wrapper.get('input[aria-label="本次发布数量 1001"]').setValue(5)
@@ -1410,6 +1414,7 @@ describe('ReleaseCenter', () => {
     expect(first.quantity).toBe(0.5)
     wrapper.unmount()
     read.mockRestore()
+    check.mockRestore()
   })
 
   it('a new kit instance of an already published material is the only selected supplement instance', async () => {

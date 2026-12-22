@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { fmt,type AxisResult } from '../designTools/motion'
+import { fmt,isLimitFailure,type AxisResult } from '../designTools/motion'
 import type { EntryGroup } from '../designTools/motionEntry'
 import type { Product } from '../designTools/motionCatalog'
 import { screwGeometry,screwSpanAllowance } from '../designTools/motionScrewSpecs'
@@ -65,7 +65,7 @@ function change(key:ScrewField,value?:number) {
           <thead><tr><th>轴身校核</th><th>工况需求</th><th>许用值</th><th>结论</th></tr></thead>
           <tbody><tr v-for="row in rows" :key="row.label">
             <th>{{row.label}}</th><td>{{row.need}}</td><td>{{row.limit}}</td>
-            <td><b :class="{'ms-warning':row.state==='待核实','ms-over':row.state==='超限'}">{{row.state}}</b></td>
+            <td><b :class="{'ms-warning':row.referenceBasis,'ms-over':isLimitFailure(row)}">{{isLimitFailure(row)?'未通过':row.state==='超限'?'参考不足':row.state==='满足'?'通过':'参考'}}</b></td>
           </tr></tbody>
         </table>
       </div>

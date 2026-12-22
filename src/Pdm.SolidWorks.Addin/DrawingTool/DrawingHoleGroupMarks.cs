@@ -88,7 +88,8 @@ internal sealed partial class DrawingDimensioner
                             var p=points[Array.IndexOf(rims,h)];
                             double radius=h.Diameter*scale/2;
                             document.ClearSelection2(true);
-                            if(!view.SelectEntity(h.Entity,false) || document.InsertNote(tag) is not INote note) return false;
+                            if(!view.SelectEntity(h.Entity,false) ||
+                                DrawingSheetLayout.PlaceNativeAnnotation(document,()=>document.InsertNote(tag)) is not INote note) return false;
                             if(note.GetAnnotation() is not IAnnotation a) throw new DrawingToolException("无法核实孔组注释，已停止保存草稿。");
                             draft.Add((a,tag,h.Axis,default));
                             // 孔组代号必须能在孔旁直接辨认，不强制覆盖注释的文档引线。

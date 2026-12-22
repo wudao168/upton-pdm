@@ -37,6 +37,40 @@ beforeEach(() => {
 afterEach(() => { wrappers.forEach(x => x.unmount()); wrappers.length = 0; document.body.innerHTML = '' })
 
 describe('立项申请', () => {
+  it('待审批从结算预算页签进入修改并保留原申请', async () => {
+    const wrapper = render('ASSISTANT')
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '查看详情')!.trigger('click')
+    await flushPromises()
+    await wrapper.get('#tab-detail-budget').trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '补录结算预算')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#pane-budget').isVisible()).toBe(true)
+    expect(wrapper.text()).toContain('保存修改并重新提交')
+    expect(api.saveProjectApplication).not.toHaveBeenCalled()
+  })
+
+  it('建项后仅向目标项目导航，保留快照且不提交修改', async () => {
+    const saved = structuredClone(detail)
+    Object.assign(saved.application, { status: '待补合同', projectId: 'created' })
+    saved.canEdit = false
+    vi.mocked(api.readProjectApplication).mockResolvedValue(saved)
+    const wrapper = render('ASSISTANT')
+    const navigate = vi.fn().mockResolvedValue(false)
+    await wrapper.setProps({ canOpenProject: () => true, openProject: navigate })
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '查看详情')!.trigger('click')
+    await flushPromises()
+    for (const [tab, label, target] of [['budget', '进入项目预算', 'budget'], ['presales', '进入售前资料', 'files']]) {
+      await wrapper.get('#tab-detail-' + tab).trigger('click')
+      await wrapper.findAll('button').find(b => b.text() === label)!.trigger('click')
+      expect(navigate).toHaveBeenLastCalledWith('created', target)
+    }
+    await wrapper.setProps({ canOpenProject: () => false })
+    expect(wrapper.text()).not.toContain('进入售前资料')
+    expect(api.saveProjectApplication).not.toHaveBeenCalled()
+  })
+
   it('兼有发起和审批资格也不能批准或退回自己的申请，仍可撤回', async () => {
     const wrapper = render('ASSISTANT')
     await flushPromises()

@@ -34,6 +34,12 @@ public static class ProjectWorkbenchEndpointExtensions
         api.MapPut("/projects/{projectId:guid}/short-term-goal", ProjectShortTermGoalEndpoints.SaveAsync);
         api.MapGet("/projects/{projectId:guid}/risk-overview", async (Guid projectId, HttpContext context, ProjectWorkbenchService service, CancellationToken ct) =>
             Results.Ok(await service.GetRiskOverviewAsync(projectId, Actor(context), Role(context), ct)));
+        api.MapGet("/projects/{projectId:guid}/member-workload", async (Guid projectId, HttpContext context,
+            IPdmRepository repository, IProjectPlanningRepository plans, IProjectOplRepository opl, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await new ProjectMemberWorkload(repository, plans, opl).ReadAsync(projectId, Actor(context), ct));
+        });
         api.MapGet("/projects/{projectId:guid}/release-packages/change-overview", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken ct) =>
             Results.Ok(await new ProjectReleaseChangeOverview(repository).ReadAsync(projectId, Actor(context), Role(context), ct)));
     }

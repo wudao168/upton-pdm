@@ -20,7 +20,7 @@ internal sealed class DrawingStructuralMembers
     internal bool NeedsTable=>Weldment && Bodies>1;
     internal bool SingleStock=>Bodies==1 && !HasWelds && (HasMembers || Section.Length!=0);
     internal bool Tube=>Section is "圆管" or "矩形管" or "方管";
-    internal const double LongRatio=4;
+
 
     private static string Property(ICustomPropertyManager properties,params string[] keys)
     {
@@ -204,8 +204,9 @@ internal sealed partial class DrawingEngine
             stop.ThrowIfCancellationRequested();
             RequireHost?.Invoke(document);
             inserting=true;
-            created=primary.InsertWeldmentTable(false,area.Left,area.Top,
-                (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_TopLeft,info.Configuration,file) as ITableAnnotation;
+            created=DrawingSheetLayout.PlaceNativeAnnotation(document,()=>primary.InsertWeldmentTable(false,area.Left,area.Top,
+                (int)swBOMConfigurationAnchorType_e.swBOMConfigurationAnchor_TopLeft,info.Configuration,file),
+                "焊件清单") as ITableAnnotation;
             if(created==null)
             {
                 if(DrawingStructuralMembers.Tables(views.Prepend(drawing.GetFirstView() as IView)).Length!=0)
@@ -397,7 +398,7 @@ internal sealed partial class DrawingDimensioner
             (v.Lines.Count>=2 || v.Circles.Count>=2 || v.Arcs.Count>0)).ToArray();
         var end=ends.OrderByDescending(g=>g.Lines.Count+g.Circles.Count+g.Arcs.Count).FirstOrDefault();
         Check("WM05 截面真形和端部加工方向",end!=null && !end.HasUnverifiedCurves);
-        if(!h && length>DrawingStructuralMembers.LongRatio*(r-l)/front.ScaleDecimal &&
+        if(!h && length>Rules.LongWorkpieceRatio*(r-l)/front.ScaleDecimal &&
             PinPlan?.WorkUp==0 && PinPlan.MountNormal==0)
             findings.Add(label+"WM04 请核对长型材是否可横放并保留加工端面。");
         if(end!=null && (info.Section.Contains("角钢") || info.Section.Contains("槽钢") || info.Section.Contains("铝型材")))

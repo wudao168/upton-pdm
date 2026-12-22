@@ -3891,6 +3891,7 @@ public sealed partial class PdmAddin : ISwAddin
     {
         var propertyReadOperationStarted = false;
         var ready = false;
+        var closingReadProgress = false;
         IDisposable ownerInput = null;
         var initialClient = apiClient;
         var initialCompany = initialClient?.EditJournalScope;
@@ -3898,7 +3899,8 @@ public sealed partial class PdmAddin : ISwAddin
         var initialAccount = authenticatedUsername;
         void CheckReadSession()
         {
-            if (disconnecting || lifetime?.IsCancellationRequested == true || readProgress.IsStopping || readProgress.Closed.IsCompleted
+            if (disconnecting || lifetime?.IsCancellationRequested == true || readProgress.IsStopping
+                || (!closingReadProgress && readProgress.Closed.IsCompleted)
                 || !ReferenceEquals(propertyReadProgress, readProgress))
                 throw new OperationCanceledException();
             if (!ReferenceEquals(apiClient, initialClient)
@@ -4007,6 +4009,9 @@ public sealed partial class PdmAddin : ISwAddin
             phase.Restart();
             readProgress?.Report("正在读取属性模板…", 0, operationItems.Length);
             if (readProgress != null) await CheckReadControlAsync();
+            loadingWindow?.WatchPropertyCardFolders(ReadNativePropertyCardFolders, () =>
+                !disconnecting && Volatile.Read(ref workspaceOperationInProgress) == 0 && !IsSolidWorksCommandActive()
+                && ReferenceEquals(propertyDocument, application?.ActiveDoc));
             var nativePropertyCards = DiscoverNativePropertyCards();
             void CheckReadContext()
             {
@@ -4108,16 +4113,24 @@ public sealed partial class PdmAddin : ISwAddin
             {
                 var bounds = await readProgress.HandoffBoundsAsync();
                 await CheckReadControlAsync();
+                var owner = DialogWindowSizing.ResolveNativeOwner(taskPaneControl.Handle);
+                ownerInput?.Dispose();
+                ownerInput = null;
+
+                // The progress form owns its own STA and can still activate while it is closing.
+                closingReadProgress = true;
+                readProgress.CloseForHandoff();
+                await readProgress.Closed;
                 CheckReadContext();
+                if (dialog.IsDisposed) return;
+                if (IsSolidWorksCommandActive())
+                    throw new InvalidOperationException("SOLIDWORKS 正在执行其他操作，请完成后重新打开属性。");
                 if ((currentProjectId ?? GetExplicitProjectId(propertyRoot.FullPath)) != projectId)
                     throw new InvalidOperationException("读取期间，当前图档归属项目已切换，请重新打开属性。");
                 dialog.Load += (_, _) => dialog.Bounds = bounds;
-                ownerInput?.Dispose();
-                ownerInput = null;
-                dialog.Show(taskPaneControl);
+                dialog.ShowAfterLoading(owner);
                 dialog.Update();
                 ready = true;
-                readProgress.CloseForHandoff();
                 LogOperation("属性窗口可操作；图档数=" + editItems.Count + "；构建及绘制="
                     + phase.ElapsedMilliseconds + "毫秒；总耗时=" + elapsed.ElapsedMilliseconds + "毫秒");
                 return;
@@ -4542,15 +4555,11 @@ public sealed partial class PdmAddin : ISwAddin
         var result = new Dictionary<CadDocumentKind, IReadOnlyList<string>>();
         try
         {
-            var configuredFolders = application?.GetUserPreferenceStringValue(
-                (int)swUserPreferenceStringValue_e.swFileLocationsCustomPropertyFile) ?? string.Empty;
-            var files = NativePropertyCardCatalog.Discover(configuredFolders,
+            var files = NativePropertyCardCatalog.Discover(ReadNativePropertyCardLocations(),
                 error => LogDiagnostic("DiscoverNativePropertyCards.Folder", error));
             foreach (var kind in new[] { CadDocumentKind.Assembly, CadDocumentKind.Part, CadDocumentKind.Drawing })
             {
-                var extension = kind == CadDocumentKind.Assembly ? ".asmprp" :
-                    kind == CadDocumentKind.Part ? ".prtprp" : ".drwprp";
-                result[kind] = files.Where(path => string.Equals(Path.GetExtension(path), extension,
+                result[kind] = files.Where(path => string.Equals(Path.GetExtension(path), NativePropertyCardTemplate.ExtensionFor(kind),
                     StringComparison.OrdinalIgnoreCase)).ToArray();
             }
         }
@@ -4560,6 +4569,12 @@ public sealed partial class PdmAddin : ISwAddin
         }
         return result;
     }
+
+    private string ReadNativePropertyCardLocations() => application?.GetUserPreferenceStringValue(
+        (int)swUserPreferenceStringValue_e.swFileLocationsCustomPropertyFile) ?? string.Empty;
+
+    private IEnumerable<string> ReadNativePropertyCardFolders() => NativePropertyCardCatalog.ConfiguredFolders(
+        ReadNativePropertyCardLocations(), error => LogDiagnostic("属性卡目录", error));
 
     private bool ApplyNativePropertyCardAssignment(BatchPropertyEditItem item,
         IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> cards)
@@ -4719,7 +4734,7 @@ public sealed partial class PdmAddin : ISwAddin
             return null;
         }
 
-        var selectedPath = NativePropertyCardCatalog.Resolve(candidates, templateReference);
+        var selectedPath = NativePropertyCardCatalog.ResolveForDocument(candidates, templateReference);
         return selectedPath == null ? null : (loadTemplate ?? NativePropertyCardTemplate.Load)(selectedPath);
     }
 
@@ -10197,7 +10212,7 @@ public sealed partial class PdmAddin : ISwAddin
                 currentProjectId = null;
                 taskPaneControl.SelectProject(null);
                 currentDocumentIdentity = documentIdentity;
-                OnDrawingToolDocumentChanged();
+                OnDrawingToolDocumentChanged(scannedTree?.FullPath);
             }
 
             currentTree = scannedTree;
@@ -10276,7 +10291,7 @@ public sealed partial class PdmAddin : ISwAddin
         Interlocked.Increment(ref projectResolutionGeneration);
         CancelMetadataRefresh();
         InvalidateTreeCacheForPath(currentDocumentIdentity);
-        if (currentTree != null) OnDrawingToolDocumentChanged();
+        if (currentTree != null) OnDrawingToolDocumentChanged(null);
         currentTree = null;
         currentTreeCacheKey = string.Empty;
         currentDocumentIdentity = string.Empty;
@@ -10365,7 +10380,7 @@ public sealed partial class PdmAddin : ISwAddin
         currentTree = entry.Tree;
         currentTreeCacheKey = cacheKey;
         currentDocumentIdentity = documentIdentity;
-        if (identityChanged) OnDrawingToolDocumentChanged();
+        if (identityChanged) OnDrawingToolDocumentChanged(entry.Tree?.FullPath);
         currentProjectId = entry.ProjectId ?? GetExplicitProjectId(currentTree.FullPath);
         taskPaneControl.SetProjectContextAvailable(true);
         taskPaneControl.SelectProject(currentProjectId);

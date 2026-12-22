@@ -42,11 +42,11 @@ export function applyAdvice(s:MotionStudy, advice:AdviceByAxis) {
   }
 }
 // 龙门示例复用目录中的完整订货号。底径、支撑跨距及 Y/Z 轴运动参数沿用自动计算。
-const horizontalMotor = catalog.find(p=>p.kind==='motor' && p.model==='MS1H4-75B30CB-A331R')!
+const catalogMotor=(model:string)=>catalog.find(p=>p.kind==='motor' && p.model===model)!
 const gantryAxes = {
-  X: {shaft:25, motor:horizontalMotor},
-  Y: {shaft:20, motor:horizontalMotor},
-  Z: {shaft:16, motor:catalog.find(p=>p.kind==='motor' && p.model==='MS1H4-40B30CB-A334R')!},
+  X: {mass:25, shaft:25, motor:catalogMotor('MS1H4-40B30CB-A331R')},
+  Y: {mass:15, shaft:20, motor:catalogMotor('MS1H4-75B30CB-A331R')},
+  Z: {mass:5, shaft:16, motor:catalogMotor('MS1H4-40B30CB-A334R')},
 }
 export function newVerification(example=true) {
   const s=example ? newMotion() : newDemand(false)
@@ -57,7 +57,8 @@ export function newVerification(example=true) {
     s.tool=5
     Object.assign(s.axes.X,{speed:435.32333,accel:.55555556,decel:.55555556})
     for(const k of allAxes){
-      const a=s.axes[k], {motor,shaft}=gantryAxes[k]
+      const a=s.axes[k], {mass,shaft,motor}=gantryAxes[k]
+      a.mass=mass
       a.motor=copy(motor)
       a.gear=null
       a.kind='screw'

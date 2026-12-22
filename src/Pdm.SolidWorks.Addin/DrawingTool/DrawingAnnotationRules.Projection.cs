@@ -31,11 +31,21 @@ internal static partial class DrawingAnnotationRules
         (Math.Abs(ray)==1 && dx*Math.Sign(ray)>StationTolerance && Math.Abs(dy)<=AlignmentTolerance) ||
         (Math.Abs(ray)==2 && dy*Math.Sign(ray)>StationTolerance && Math.Abs(dx)<=AlignmentTolerance);
 
+    internal static int StandardSectionRay(double[]? parent,double[]? section,bool firstAngle) =>
+        section is {Length:>=9} ? ProjectionRay(parent,new[]{section[2],section[5],section[8]},firstAngle):0;
+
+    internal static int SectionMotherPriority(double[]? front,double[]? candidate)
+    {
+        if(candidate is not {Length:>=9}) return 6;
+        if(front==null || SameSectionDirection(front,candidate)) return -1;
+        return DirectionPriority(front,new[]{candidate[2],candidate[5],candidate[8]});
+    }
+
     internal static bool ProjectionMatches(double[]? parent,double[]? child,bool firstAngle)
     {
         if(parent==null || child==null || parent.Length<13 || child.Length<13 ||
             !Positive(parent[12]) || Math.Abs(parent[12]-child[12])>1e-8) return false;
-        var ray=ProjectionRay(parent,new[]{child[2],child[5],child[8]},firstAngle);
+        var ray=StandardSectionRay(parent,child,firstAngle);
         if(!OnProjectionRay(ray,child[9]-parent[9],child[10]-parent[10])) return false;
         var common=Math.Abs(ray)==1?1:0;
         for(var i=common;i<9;i+=3)

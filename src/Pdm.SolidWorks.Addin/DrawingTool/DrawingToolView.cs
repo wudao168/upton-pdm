@@ -71,6 +71,10 @@ internal sealed class DrawingToolView : UserControl
     private readonly Label status = Label("请选择要出图或检查的图档。");
     private string batchSummary;
     private string compactBatchSummary;
+    private bool generationSelectionConfirmed;
+    private bool? canContinueDrawingBatch;
+    private string generationDocument;
+    private string resultBatchKey;
     private Panel settingsViewport;
     private TableLayoutPanel settingsForm;
     private RowStyle settingsRow;
@@ -100,7 +104,6 @@ internal sealed class DrawingToolView : UserControl
     internal DrawingToolView(DrawingToolRunner runner)
     {
         this.runner = runner;
-        runner.ChooseJobs=ChooseJobs;
         preferences = DrawingToolPreferences.Load();
         AccessibleName = "工程图工具";
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -141,6 +144,12 @@ internal sealed class DrawingToolView : UserControl
         stop.Click += (_, _) => RequestStop();
         SetActionButtonSize(new Size(80, 30));
         filter.TextChanged += (_, _) => RenderFiles();
+        fileTree.NodeMouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left && fileTree.Enabled && !synchronizing && !e.Node.Checked &&
+                (fileTree.HitTest(e.Location).Location & TreeViewHitTestLocations.Label) != 0)
+                e.Node.Checked = true;
+        };
         fileTree.AfterCheck += (_, e) => ChangeCheck(e.Node);
         remove.Click += (_, _) =>
         {
@@ -336,7 +345,11 @@ internal sealed class DrawingToolView : UserControl
                 if (epoch != designEpoch) DropCurrentDesign();
                 RenderFiles();
             }
-            else if (confirmed && !shuttingDown) PreviewSelection();
+            else if (confirmed && !shuttingDown)
+            {
+                generationSelectionConfirmed=SelectedInputs().Length>0;
+                PreviewSelection();
+            }
         }
         catch (Exception error) { ReportFailure("无法打开图档选择窗口，请重试。", error); }
         finally
@@ -347,10 +360,17 @@ internal sealed class DrawingToolView : UserControl
         }
     }
 
-    internal void InvalidateCurrentDesign()
+    internal void InvalidateCurrentDesign(string document)
     {
         if (IsDisposed || shuttingDown) return;
         designEpoch++;
+        if (stopSource==null && generationDocument!=null &&
+            !string.Equals(generationDocument,document,StringComparison.OrdinalIgnoreCase))
+        {
+            canContinueDrawingBatch=null;
+            generationSelectionConfirmed=false;
+            generationDocument=null;
+        }
         if (readingCurrent)
         {
             currentDesignRead?.Cancel();
@@ -437,15 +457,12 @@ internal sealed class DrawingToolView : UserControl
         });
         results.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "状态", SortMode = DataGridViewColumnSortMode.NotSortable, Width = LogicalToDeviceUnits(90), AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
         results.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "操作", SortMode = DataGridViewColumnSortMode.NotSortable,
-            Width = LogicalToDeviceUnits(58), AutoSizeMode = DataGridViewAutoSizeColumnMode.None, Visible = false });
-        results.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "待复核", SortMode = DataGridViewColumnSortMode.NotSortable,
-            Width = LogicalToDeviceUnits(65), AutoSizeMode = DataGridViewAutoSizeColumnMode.None, Visible = false });
-        results.Columns[3].DisplayIndex = 2;
+            Width = LogicalToDeviceUnits(58), AutoSizeMode = DataGridViewAutoSizeColumnMode.None });
         results.CellContentClick += async (_, args) =>
         {
             if (args.RowIndex < 0 || stopSource != null || readingCurrent || openingResult ||
                 results.Rows[args.RowIndex].Tag is not DrawingToolEvent { Kind: "item" } item) return;
-            if (args.ColumnIndex == 1 || args.ColumnIndex == 3 && (item.GeneratedWithFindings || item.Incomplete)) await ShowResultDetails(item);
+            if (args.ColumnIndex == 1 && !item.CanOpenGenerated) await ShowResultDetails(item);
             if (args.ColumnIndex != 2 || !item.CanOpenGenerated || !allowRun) return;
             openingResult = true;
             UpdateCommands();
@@ -481,7 +498,7 @@ internal sealed class DrawingToolView : UserControl
             ScrollBars=ScrollBars.Vertical,ReadOnly=true,BackColor=SystemColors.Window };
         var header=new Label { Dock=DockStyle.Top,Height=LogicalToDeviceUnits(65),AutoEllipsis=true,
             Text=item.Message+Environment.NewLine+(item.Output??item.Path)+Environment.NewLine+
-                "生成和自检结果均须人工二次审核。双击问题或选择后点击定位。" };
+                "双击问题或选择后点击定位。" };
         void Add(string category,string text)
         {
             details.Items.Add(new ListViewItem(new[]{category,text}) {Tag=text,ToolTipText=text});
@@ -656,64 +673,29 @@ internal sealed class DrawingToolView : UserControl
     private void PreviewSelection()
     {
         var inputs=SelectedInputs();
+        resultBatchKey=null;
         ShowPending(inputs,false);
         var waiting=inputs.Count(input=>input.NeedsChoice);
         status.Text = waiting>0 ? "待选配置 "+waiting+"，其余 "+(inputs.Length-waiting)+" 件可生成。" :
             inputs.Length==0 ? "请选择图档。" : "待生成 "+inputs.Length;
     }
 
-    private DrawingToolInput[] ChooseJobs(DrawingBatchJournal journal)
-    {
-        using var dialog=new Form
-        {
-            Text="继续出图 · "+Path.GetFileName(journal.Document),Font=Font,ShowInTaskbar=false,
-            StartPosition=FormStartPosition.Manual,MinimizeBox=false,Padding=new Padding(10),
-            Bounds=DialogWindowSizing.CenteredBounds(Screen.FromHandle(Handle).WorkingArea,new Size(720,480))
-        };
-        var list=new CheckedListBox { Dock=DockStyle.Fill,CheckOnClick=true,HorizontalScrollbar=true };
-        var tip=new Label {Dock=DockStyle.Top,Height=LogicalToDeviceUnits(52),
-            Text="默认勾选未完成、失败、缺项、结果丢失或可重试的任务。已写出且版本变化的图请核对后另选。\r\n"+
-                "请核对文件和配置。本次按当前方案执行，同名图纸"+(sameName.SelectedIndex==1?"将跳过。":"将另存，原图保留。") };
-        foreach(var row in journal.Rows)
-        {
-            var pending=row.Pending;
-            var name=row.Input.NeedsChoice ? "待选配置，请返回选择图档" : row.Review ?? row.Status switch {
-                "success" or "warning"=>pending?"未找到结果":"成功","skipped"=>row.SkipReason=="excluded"?"出图范围已排除":"已跳过",
-                "failed"=>"失败","incomplete"=>"尺寸不完整",_=>"未完成，需核对输出" };
-            list.Items.Add("【"+name+"】"+row.Input.Path+"  ["+(row.Input.Configuration??string.Join("、",row.Input.ConfigurationChoices??Array.Empty<string>()))+"]",pending && !row.Input.NeedsChoice);
-        }
-        var run=Button("生成勾选");
-        run.DialogResult=DialogResult.OK;
-        run.Enabled=list.CheckedIndices.Count>0;
-        list.ItemCheck+=(_,e)=>run.Enabled=list.CheckedIndices.Count+(e.NewValue==CheckState.Checked?1:-1)>0;
-        var all=Button("全选");
-        all.Click+=(_,_)=>{for(int i=0;i<list.Items.Count;i++) list.SetItemChecked(i,true);};
-        var cancel=Button("取消");
-        cancel.DialogResult=DialogResult.Cancel;
-        var actions=Buttons(run,all,cancel);
-        actions.Dock=DockStyle.Bottom;
-        actions.Height=run.Height+4;
-        dialog.Controls.Add(list);
-        dialog.Controls.Add(tip);
-        dialog.Controls.Add(actions);
-        dialog.CancelButton=cancel;
-        return dialog.ShowDialog(this)==DialogResult.OK
-            ? journal.Rows.Where((r,i)=>list.GetItemChecked(i)).Select(r=>r.Input).ToArray() : null;
-    }
-
     private async Task GenerateAsync()
     {
-        var inputs = SelectedInputs();
+        if (stopSource != null || readingCurrent || openingResult || selectionDialog != null || !allowRun) return;
+        var inputs = generationSelectionConfirmed ? SelectedInputs() : Array.Empty<DrawingToolInput>();
+        var startNewBatch = inputs.Length>0;
+        if (!startNewBatch && canContinueDrawingBatch==false) return;
         if(inputs.Length>0 && inputs.All(i=>i.NeedsChoice))
         {
             ShowPending(inputs,false);
             status.Text="请在「选择图档」中为每个文件仅勾选一个配置。";
             return;
         }
-        await RunAsync("generate", inputs, ReadOptions());
+        await RunAsync("generate", inputs, ReadOptions(), startNewBatch);
     }
 
-    private void ShowPending(DrawingToolInput[] inputs, bool checking)
+    private void ShowPending(DrawingToolInput[] inputs, bool checking, bool retainCompleted = false)
     {
         progress.SetProgress(0, inputs.Length);
         string Caption(DrawingToolInput input) => checking ? "待检查" : input.NeedsChoice ? "待选配置" : "待生成";
@@ -725,17 +707,30 @@ internal sealed class DrawingToolView : UserControl
         results.SuspendLayout();
         try
         {
-            resultByPath.Clear();
-            results.Rows.Clear();
-            results.Columns[2].Visible = false;
-            results.Columns[3].Visible = false;
+            if (!retainCompleted)
+            {
+                resultByPath.Clear();
+                results.Rows.Clear();
+            }
             var rows = new List<DataGridViewRow>(inputs.Length);
             foreach (var input in inputs)
             {
-                if (resultByPath.ContainsKey(input.Path)) continue;
                 var caption=Caption(input);
                 var hint=Hint(input);
-                var row = new DataGridViewRow { Tag = new DrawingToolEvent { Kind = "pending", Path = input.Path, Status = caption, Message=hint } };
+                var pending = new DrawingToolEvent { Kind = "pending", Path = input.Path, Status = caption, Message=hint };
+                if (resultByPath.TryGetValue(input.Path,out var existing))
+                {
+                    if (retainCompleted)
+                    {
+                        existing.Tag=pending;
+                        existing.Cells[0].Value=Path.GetFileName(input.Path);
+                        existing.Cells[0].ToolTipText=input.Path;
+                        existing.Cells[1]=new DataGridViewTextBoxCell { Value=caption, ToolTipText=hint };
+                        existing.Cells[2]=new DataGridViewTextBoxCell();
+                    }
+                    continue;
+                }
+                var row = new DataGridViewRow { Tag = pending };
                 row.CreateCells(results, Path.GetFileName(input.Path), caption);
                 row.Cells[0].ToolTipText = input.Path;
                 row.Cells[1].ToolTipText = hint;
@@ -748,10 +743,12 @@ internal sealed class DrawingToolView : UserControl
         finally { results.ResumeLayout(true); }
     }
 
-    private async Task RunAsync(string operation, DrawingToolInput[] items, DrawingToolOptions options)
+    private async Task RunAsync(string operation, DrawingToolInput[] items, DrawingToolOptions options, bool startNewBatch = false)
     {
         if (stopSource != null || readingCurrent || !allowRun || items.Length == 0 && operation!="generate") return;
         var inspecting = operation == "inspect";
+        var generating = operation == "generate";
+        var request = new DrawingToolRequest { Operation = operation, Files = items, Options = options, StartNewDrawingBatch=startNewBatch };
         using var cancel = new CancellationTokenSource();
         stopSource = cancel;
         UpdateCommands();
@@ -762,7 +759,7 @@ internal sealed class DrawingToolView : UserControl
             else
             {
                 batchSummary = compactBatchSummary = null;
-                progress.SetProgress(0, items.Length);
+                if (!generating) progress.SetProgress(0, items.Length);
                 clock.StartClock();
                 status.Text = operation == "generate" ? "正在核对出图模板…" : "正在准备当前 SOLIDWORKS 会话中的任务。";
             }
@@ -770,13 +767,17 @@ internal sealed class DrawingToolView : UserControl
                 ? new HashSet<string>(Flatten(files).Where(file => file.Selected).Select(SelectionKey), StringComparer.OrdinalIgnoreCase)
                 : null;
             // Runner 已在窗格 STA 上逐件回调。首件预检通过后再切换结果，取消重选模板保留原清单。
-            var request = new DrawingToolRequest { Operation = operation, Files = items, Options = options };
             IProgress<DrawingToolEvent> observer = inspecting
                 ? new CallbackProgress<DrawingToolEvent>(item => ObserveSelection(item, previouslySelected))
                 : new CallbackProgress<DrawingToolEvent>(item =>
                 {
                     if (IsDisposed || shuttingDown) return;
-                    if (item.Kind == "progress" && item.Completed == 0) ShowPending(request.Files, operation == "check");
+                    if (item.Kind == "progress" && item.Completed == 0)
+                    {
+                        var retain = generating && !startNewBatch && resultBatchKey==request.DrawingBatchKey;
+                        ShowPending(request.Files, operation == "check", retain);
+                        resultBatchKey=request.DrawingBatchKey;
+                    }
                     Observe(item);
                 });
             await runner.RunAsync(request, observer, cancel);
@@ -785,6 +786,12 @@ internal sealed class DrawingToolView : UserControl
         catch (Exception error) { ReportFailure("工程图任务无法启动，请检查本机目录和 SOLIDWORKS 安装。", error, inspecting ? selectionStatus : null); }
         finally
         {
+            if (request.DrawingBatchStarted) generationSelectionConfirmed=false;
+            if (request.CanContinueDrawingBatch.HasValue)
+            {
+                canContinueDrawingBatch=request.CanContinueDrawingBatch;
+                generationDocument=request.DrawingBatchDocument;
+            }
             stopSource = null;
             if (!IsDisposed)
             {
@@ -837,17 +844,16 @@ internal sealed class DrawingToolView : UserControl
             ShowBatchSummary(item, completed, "已处理 " + item.Completed + " / " + progress.Maximum);
             return;
         }
-        var generatedReview = rows.Count(row => row.GeneratedWithFindings);
-        var review = rows.Count(row => row.NeedsReview) - generatedReview;
-        var succeeded = rows.Count(row => row.Succeeded) - review;
+        var generated = rows.Count(row => row.CanOpenGenerated);
+        var review = rows.Count(row => row.NeedsReview);
+        var succeeded = rows.Count(row => row.Succeeded) - review - generated;
         var skipped = rows.Count(row => row.Status == "skipped");
-        var incomplete = rows.Count(row => row.Incomplete);
         var waiting=rows.Count(row=>row.Status=="configuration");
-        var failed = rows.Length - succeeded - review - skipped - incomplete - waiting;
+        var failed = rows.Length - succeeded - review - skipped - generated - waiting;
         var counts = new List<string>();
-        if (succeeded > 0) counts.Add("成功 " + succeeded + (generatedReview>0 ? "（待复核 "+generatedReview+"）" : ""));
+        if (generated > 0) counts.Add("已生成 " + generated);
+        if (succeeded > 0) counts.Add("成功 " + succeeded);
         if (review > 0) counts.Add("待复核 " + review);
-        if (incomplete > 0) counts.Add("尺寸不完整 " + incomplete);
         if (failed > 0) counts.Add("失败 " + failed);
         if (skipped > 0) counts.Add("跳过 " + skipped);
         if (waiting > 0) counts.Add("待选配置 " + waiting);
@@ -903,20 +909,15 @@ internal sealed class DrawingToolView : UserControl
         row.Tag = item;
         row.Cells[0].Value = Path.GetFileName(path);
         row.Cells[0].ToolTipText = output ? path + Environment.NewLine + "双击定位文件" : path;
-        row.Cells[1] = new DataGridViewLinkCell { Value = item.ResultCaption, TrackVisitedState = false,
-            LinkColor = item.Succeeded && !item.NeedsReview ? successStyle.ForeColor : SystemColors.HotTrack };
-        if (item.GeneratedWithFindings || item.Incomplete)
-        {
-            row.Cells[3] = new DataGridViewLinkCell { Value = findings.Length>0 ? findings.Length+" 项" : "查看",
-                TrackVisitedState = false, LinkColor = SystemColors.HotTrack,
-                ToolTipText = item.Incomplete ? "尺寸不完整，点击查看缺失尺寸及自检意见。" : "文件已生成，标注仍需核对。点击查看全部自检意见。" };
-            results.Columns[3].Visible = true;
-        }
         if (item.CanOpenGenerated)
         {
+            row.Cells[1] = new DataGridViewTextBoxCell { Value = item.ResultCaption, Style = successStyle };
             row.Cells[2] = new DataGridViewButtonCell { Value = "打开", ToolTipText = "在 SOLIDWORKS 中打开生成的图纸" };
-            results.Columns[2].Visible = true;
+            return;
         }
+        if (row.Cells[2] is DataGridViewButtonCell) row.Cells[2] = new DataGridViewTextBoxCell();
+        row.Cells[1] = new DataGridViewLinkCell { Value = item.ResultCaption, TrackVisitedState = false,
+            LinkColor = item.Succeeded && !item.NeedsReview ? successStyle.ForeColor : SystemColors.HotTrack };
         var receipt = new[] { item.Message }
             .Concat(findings).Where(value => !string.IsNullOrWhiteSpace(value));
         row.Cells[1].ToolTipText = "点击查看详情" + Environment.NewLine + string.Join(Environment.NewLine, receipt.Take(2));
@@ -1082,10 +1083,13 @@ internal sealed class DrawingToolView : UserControl
         var picked = selected.Count;
         dialogSelectionCount.Text = "已选 " + picked + "/" + count + (AssemblyMode?" 个装配体":" 个零件");
         selection.Text = "已选 " + picked + (AssemblyMode?" 个装配体":" 个零件");
-        var ready = stopSource == null && !readingCurrent && !openingResult && allowRun && picked > 0;
-        generate.Text=picked==0 ? "继续出图" : "生成图纸";
-        generate.Enabled = stopSource==null && !readingCurrent && !openingResult && allowRun;
-        remove.Enabled = ready;
+        var idle = stopSource==null && !readingCurrent && !openingResult && allowRun;
+        var newBatch = generationSelectionConfirmed && picked>0;
+        generate.Text=newBatch || canContinueDrawingBatch==false ? "生成图纸" : "继续出图";
+        generate.Enabled = idle && selectionDialog==null && (newBatch || canContinueDrawingBatch!=false);
+        hints.SetToolTip(generate, generate.Enabled || canContinueDrawingBatch!=false ? "" :
+            "本批没有可继续的任务。重新出图请先在「选择图档」中确认范围。");
+        remove.Enabled = idle && picked>0;
     }
 
     private static IEnumerable<FileChoice> Flatten(IEnumerable<FileChoice> collection)
@@ -1115,7 +1119,7 @@ internal sealed class DrawingToolView : UserControl
         var idle = stopSource == null && !readingCurrent && !openingResult;
         readCurrent.Enabled = idle;
         enabledTool.Enabled = idle;
-        foreach (var control in new Control[] { selectFiles, add, remove, generate, check, save, fileTree, filter, fileType, classification,
+        foreach (var control in new Control[] { selectFiles, add, remove, check, save, fileTree, filter, fileType, classification,
             selectVisible, clearVisible, confirmFiles, preset, template, backupTemplate,
             projection, scale, sameName, iso, autoLayout, annotate, draftingStandard, autoCheck }) control.Enabled = idle && allowRun;
         UpdateDimensionMode();

@@ -85,7 +85,8 @@ function removeRow(groupIndex: number, childIndex: number | null) {
 .application-contract-fields { display: grid; gap: 8px; min-width: 0; font-size: 12px; }
 .contract-number { display: flex; align-items: center; gap: 8px; margin: 0; }
 .contract-number span { flex: none; white-space: nowrap; }
-.contract-number input { flex: 1; max-width: 220px; height: 28px; }
+label.contract-number { flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; font-size: var(--pdm-font-size-body); }
+.contract-number input { box-sizing: border-box; width: 100%; height: 28px; border-radius: 8px; border-color: var(--pdm-container-border, var(--pdm-border)); }
 .contract-details-heading, .contract-table-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
 .contract-table-footer small, .contract-row-type, .contract-empty { color: var(--pdm-muted); }
 em { color: var(--el-color-danger); font-style: normal; }

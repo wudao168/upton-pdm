@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import ConversionDetails from './ConversionDetails.vue'
+import ElectricalDrawingReleasePanel from './ElectricalDrawingReleasePanel.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from '../statusMessage'
 import { listReleasePreviewItems } from '../api'
@@ -8,7 +8,7 @@ import { useProjectCenterAccess } from '../projectCenterAccess'
 import { canRetryReleasePreview, requiresReleasePreview, releasePreviewNeedsAttention, releasePreviewStateLabel, releasePreviewStateTag } from '../releasePreviewState'
 import { releaseFailureMessage, releasePublishingMessage } from '../releaseFailureMessage'
 import { frozenBomChanges, frozenSummaryKey, previousReleaseBaseline, releaseInstanceIds } from '../frozenBomChanges'
-import type { BomItem, BomVersion, ManufacturingBomBaseline, ReleasePackageSummary, ReleasePreviewItemResult, ReleaseScope } from '../types'
+import type { BomItem, BomVersion, ManufacturingBomBaseline, PublishedElectricalDrawings, ReleasePackageSummary, ReleaseScope } from '../types'
 
 type ReleaseBomKind = 'Standard' | 'NonStandard' | 'Electrical'
 
@@ -20,13 +20,17 @@ const props = defineProps<{
   projectId?: string
   token?: string
   canManageRelease?: boolean
+  alignDetailHeading?: boolean
 }>()
-const emit = defineEmits<{ open: [releasePackageId: string]; retryPreview: [releasePackageId: string]; previewAttention: [projectId: string, hasIssue: boolean] }>()
+const emit = defineEmits<{
+  open: [releasePackageId: string]
+  retryPreview: [releasePackageId: string]
+  previewAttention: [projectId: string, hasIssue: boolean]
+  headingLayout: [layout: { height: number; offset: number }]
+  viewPublishedDrawings: [drawings: PublishedElectricalDrawings]
+}>()
 
-const { write: projectWritable, generalReleases } = useProjectCenterAccess()
-const previewItems = ref<ReleasePreviewItemResult[]>([])
-const previewLoading = ref(false)
-const previewPackageFilter = ref('')
+const { generalReleases, electricalReleases, electricalDrawingReleases } = useProjectCenterAccess()
 const retryRequestedId = ref('')
 let previewRequestId = 0
 onBeforeUnmount(() => { previewRequestId++ })
@@ -159,111 +163,48 @@ const allStreams = releaseStreams.map(stream => computed(() => {
   }
 }))
 
-const streams = computed(() => generalReleases.value ? allStreams : allStreams.filter(stream => stream.value.kind === 'Electrical'))
+const streams = computed(() => generalReleases.value ? allStreams : electricalReleases.value ? allStreams.filter(stream => stream.value.kind === 'Electrical') : [])
 
 // 按发布包汇总转图结果，进度以实际可用的转出文件计。
 const previewPackages = computed(() => props.releasePackages
   .filter(item => item.state === '已发布' && requiresReleasePreview(item) && item.previewState && item.previewState !== 'None')
   .sort((left, right) => (right.publishedAt ?? right.createdAt ?? '').localeCompare(left.publishedAt ?? left.createdAt ?? '')))
 const previewAttentionCount = computed(() => generalReleases.value ? props.releasePackages.filter(release => release.state === '已发布' && releasePreviewNeedsAttention(release)).length : 0)
-const previewRows = computed(() => {
-  const itemsByPackage = new Map<string, ReleasePreviewItemResult[]>()
-  for (const item of previewItems.value) {
-    const items = itemsByPackage.get(item.releasePackageId)
-    if (items) items.push(item)
-    else itemsByPackage.set(item.releasePackageId, [item])
-  }
-
-  return previewPackages.value
-    .filter(release => !previewPackageFilter.value || release.id === previewPackageFilter.value)
-    .map(release => {
-      const items = itemsByPackage.get(release.id) ?? []
-      const counts = { '成功': 0, '失败': 0, '转换中': 0, '排队中': 0 }
-      for (const item of items) counts[previewItemState(item, release)]++
-      const total = items.length
-      const succeeded = counts['成功']
-      const failed = counts['失败']
-      const running = counts['转换中']
-      const queued = counts['排队中']
-      const unfinished = items.filter(item => !item.succeeded)
-      const incompleteAfterCompletion = release.previewState === 'Succeeded' && unfinished.length > 0
-      const needsAttention = releasePreviewNeedsAttention(release)
-      const waitingForServer = release.previewState === 'WaitingForServer'
-      const canRetry = (needsAttention || incompleteAfterCompletion)
-        && (unfinished.length === 0 || unfinished.some(hasReleasedDrawing))
-      const reasons = new Set<string>()
-      if (failed || incompleteAfterCompletion || needsAttention || waitingForServer) {
-        for (const item of unfinished) {
-          if (item.error && item.error !== '正在转换…') reasons.add(releaseFailureMessage(item.error))
-        }
-        if (!reasons.size && release.previewError) reasons.add(releaseFailureMessage(release.previewError))
-        if (!reasons.size) reasons.add(incompleteAfterCompletion ? '还有图纸未转出，请重试。' : releasePreviewStateLabel(release))
-      }
-      const problem = [...reasons].filter(Boolean).join('；')
-      const status = total && succeeded === total ? '已完成'
-        : failed ? '有失败项'
-          : incompleteAfterCompletion ? '转出不全'
-            : running ? '转换中'
-              : waitingForServer ? releasePreviewStateTag(release)
-                : queued ? '排队中' : releasePreviewStateTag(release) || '待确认'
-      const detail = `成功 ${succeeded}、处理中或待回传 ${running}、排队中 ${queued}、失败 ${failed}`
-      return { release, total, succeeded, failed, status, detail, problem, canRetry, percent: total ? Math.floor(succeeded * 100 / total) : null }
-    })
-})
-const previewSummary = computed(() => {
-  const counts = previewRows.value.reduce((summary, row) => ({
-    total: summary.total + row.total,
-    succeeded: summary.succeeded + row.succeeded,
-    failed: summary.failed + row.failed,
-  }), { total: 0, succeeded: 0, failed: 0 })
-  return `${previewRows.value.length} 个发布包 · 共 ${counts.total} 项 · 成功 ${counts.succeeded} · 失败 ${counts.failed}`
-})
-
-function hasReleasedDrawing(item: ReleasePreviewItemResult) {
-  return !item.error?.includes('没有随本次发布转为正式版本')
-}
-
-function previewItemState(item: ReleasePreviewItemResult, release: ReleasePackageSummary) {
-  if (item.succeeded) return '成功'
-  if (!hasReleasedDrawing(item)) return '失败'
-  if (releasePreviewNeedsAttention(release)) return '失败'
-  const state = release.previewState
-  if (state === 'Running') return '转换中'
-  if (state === 'Pending' || state === 'WaitingForServer') return '排队中'
-  if (state === 'Failed') return '失败'
-  if (item.error === '正在转换…') return '转换中'
-  if (!item.error || item.error === '尚未生成预览。') return '排队中'
-  return '失败'
-}
-
+const overviewGrid = ref<HTMLElement>()
+watch([overviewGrid, () => props.alignDetailHeading, () => streams.value[0]?.value.kind, previewAttentionCount],
+  ([grid, align], _, onCleanup) => {
+    const panel = grid?.parentElement
+    const heading = grid?.querySelector('header')
+    if (!grid || !panel || !heading || !align) return
+    const measure = () => {
+      const height = heading.getBoundingClientRect().height
+      if (height > 0) emit('headingLayout', { height, offset: grid.getBoundingClientRect().top - panel.getBoundingClientRect().top })
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(heading)
+    observer.observe(grid)
+    onCleanup(() => observer.disconnect())
+  }, { flush: 'post' })
 async function loadPreviewItems() {
   const requestId = ++previewRequestId
   const projectId = props.projectId
   const token = props.token
-  if (!generalReleases.value || !projectId || !token) { previewItems.value = []; previewLoading.value = false; return }
-  previewLoading.value = true
+  if (!generalReleases.value || !projectId || !token) return
+  if (!previewPackages.value.length) { emit('previewAttention', projectId, false); return }
   try {
     const items = await listReleasePreviewItems(projectId, undefined, token)
     if (requestId !== previewRequestId) return
-    previewItems.value = items
     emit('previewAttention', projectId, items.some(item => !item.succeeded))
   }
   catch (error) {
     if (requestId === previewRequestId) ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '图纸转出状态加载失败'))
   }
-  finally {
-    if (requestId === previewRequestId) previewLoading.value = false
-  }
 }
 
 watch([() => props.projectId, () => props.token, generalReleases, () => props.releasePackages.map(item => `${item.id}:${item.state}:${item.previewState}:${item.previewUpdatedAt}`).sort().join('|')],
-  ([projectId, token], [previousProjectId, previousToken]) => {
-    if (projectId !== previousProjectId || token !== previousToken) {
-      previewItems.value = []
-      previewPackageFilter.value = ''
-    }
-    void loadPreviewItems()
-  }, { immediate: true })
+  () => void loadPreviewItems(), { immediate: true })
 
 function scopeLabel(scope: ReleaseScope) {
   return ({
@@ -283,7 +224,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
 <template>
   <section class="pdm-release-overview" aria-label="发布总览">
     <p v-if="previewAttentionCount" class="pdm-release-preview-attention" role="alert">有 {{ previewAttentionCount }} 个非标件发布包的图纸转换未完成，请在对应发布包旁处理或重试。</p>
-    <div class="pdm-release-overview-grid">
+    <div ref="overviewGrid" class="pdm-release-overview-grid">
       <article v-for="streamRef in streams" :key="streamRef.value.kind" class="pdm-panel pdm-release-stream-card">
         <header class="pdm-release-overview-heading pdm-release-stream-heading">
           <div class="pdm-release-heading-text"><h3>{{ streamRef.value.label }}</h3><small>当前正式版 {{ streamRef.value.version?.label || '—' }}</small></div>
@@ -322,69 +263,14 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
           <p v-if="!streamRef.value.latest">尚无已发布记录。</p>
         </div>
       </article>
-      <section v-if="generalReleases" class="pdm-panel pdm-release-preview-list" aria-label="图纸转出">
-        <header class="pdm-release-overview-heading">
-          <div class="pdm-release-heading-text">
-            <h3>图纸转出</h3>
-            <small :title="previewSummary">{{ previewSummary }}</small>
-          </div>
-          <div class="pdm-release-preview-actions">
-            <label class="pdm-release-preview-filter">发布包
-              <select v-model="previewPackageFilter" aria-label="按发布包筛选">
-                <option value="">全部（{{ previewPackages.length }}）</option>
-                <option v-for="release in previewPackages" :key="release.id" :value="release.id">{{ release.number }}</option>
-              </select>
-            </label>
-            <button type="button" class="pdm-secondary-action" :disabled="previewLoading" @click="loadPreviewItems">刷新</button>
-          </div>
-        </header>
-        <p v-if="previewLoading && !previewItems.length" class="pdm-release-preview-empty" role="status">正在读取图纸转出状态…</p>
-        <div v-else-if="previewRows.length" class="pdm-release-preview-table-wrap">
-          <table class="pdm-edit-table pdm-release-preview-table" data-pdm-min-width="480">
-            <colgroup>
-              <col style="width: 31% !important">
-              <col style="width: 56px !important">
-              <col style="width: 95px !important">
-              <col style="width: 66px !important">
-              <col>
-              <col style="width: 48px !important">
-            </colgroup>
-            <thead><tr><th>发布包 · 转图详情</th><th>转出总数</th><th>转出进度</th><th>状态</th><th>问题</th><th>重试</th></tr></thead>
-            <tbody>
-              <tr v-for="row in previewRows" :key="row.release.id">
-                <td :title="row.release.number"><ConversionDetails v-if="projectId && token" :project-id="projectId" :package-id="row.release.id" :token="token" :can-manage="!!canManageRelease && projectWritable" :label="row.release.number" @changed="loadPreviewItems" /><span v-else>{{ row.release.number }}</span></td>
-                <td>{{ row.total }}</td>
-                <td :title="row.detail">
-                  <div v-if="row.percent !== null" class="pdm-release-preview-progress">
-                    <span>{{ row.succeeded }} / {{ row.total }}（{{ row.percent }}%）</span>
-                    <progress :value="row.succeeded" :max="row.total" :aria-label="`${row.release.number} 转出进度`" />
-                  </div>
-                  <span v-else>—</span>
-                </td>
-                <td>
-                  <span :class="row.failed ? 'pdm-release-preview-failed' : row.status === '已完成' ? 'pdm-release-preview-ok' : 'pdm-release-preview-pending'">{{ row.status }}</span>
-                  <small v-if="row.failed">{{ row.failed }} 项失败</small>
-                </td>
-                <td><span class="pdm-release-preview-problem" :title="row.problem || undefined">{{ row.problem || '—' }}</span></td>
-                <td>
-                  <button v-if="row.canRetry && canManageRelease && projectWritable" type="button" class="pdm-text-action pdm-release-preview-retry"
-                    :aria-label="`重试转图 ${row.release.number}`" :disabled="pending || previewLoading" @click="requestConversionRetry(row.release.id)">
-                    {{ pending && retryRequestedId === row.release.id ? '提交中' : '重试' }}
-                  </button>
-                  <span v-else>—</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p v-else class="pdm-release-preview-empty">暂无图纸转出记录。</p>
-      </section>
+      <ElectricalDrawingReleasePanel v-if="electricalDrawingReleases && projectId && token" :project-id="projectId" :token="token"
+        @view-published-drawings="emit('viewPublishedDrawings', $event)" />
     </div>
   </section>
 </template>
 
 <style scoped>
-.pdm-release-overview-grid > .pdm-release-stream-card:only-child { grid-area: 1 / 1 / -1 / -1; }
+.pdm-release-overview-grid > :only-child { grid-area: 1 / 1 / -1 / -1; }
 .pdm-release-preview-attention{flex:0 0 auto;margin:0;padding:10px 12px;border:1px solid var(--pdm-danger);border-radius:6px;background:var(--pdm-danger-soft);color:var(--pdm-danger)}
 .pdm-release-published-package{display:grid;gap:4px;min-width:0}
 .pdm-release-package-retry{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 8px;border-radius:5px;background:var(--pdm-danger-soft);color:var(--pdm-danger);font-size:12px}
@@ -407,7 +293,6 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
   .pdm-release-overview { overflow:auto; }
   .pdm-release-overview-grid { flex:1 0 auto; grid-template-columns:minmax(0,1fr); grid-template-rows:none; grid-auto-rows:280px; }
 }
-.pdm-release-preview-list{display:flex;flex-direction:column;min-width:0;min-height:0;padding:0;overflow:hidden}
 .pdm-release-overview-heading {
   box-sizing: border-box;
   height: 60px;
@@ -420,10 +305,10 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
   border-bottom: 1px solid var(--pdm-border);
   background: var(--pdm-surface);
 }
-.pdm-release-heading-text { min-width: 0; }
-.pdm-release-heading-text h3 { margin: 0; }
+.pdm-release-overview-grid :deep(.pdm-release-heading-text) { min-width: 0; }
+.pdm-release-overview-grid :deep(.pdm-release-heading-text h3) { margin: 0; }
 .pdm-release-heading-text small { display: block; color: var(--pdm-muted); }
-.pdm-release-heading-text :is(h3, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pdm-release-overview-grid :deep(.pdm-release-heading-text :is(h3, small)) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pdm-release-stream-card { container: release-stream / inline-size; }
 .pdm-release-overview-heading.pdm-release-stream-heading {
   grid-template-columns: minmax(0, 1fr) auto minmax(54px, 1fr);
@@ -439,23 +324,5 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
   .pdm-release-stream-metrics { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: repeat(2, auto); justify-self: center; row-gap: 5px; }
   .pdm-release-stream-metrics > div:nth-child(odd) { border-inline-start: 0; }
 }
-.pdm-release-preview-actions { display: grid; grid-auto-flow: column; align-items: center; gap: 6px; }
-.pdm-release-preview-actions button{box-sizing:border-box;width:auto;min-width:80px;height:var(--pdm-button-default);padding:2px 3px;overflow:hidden;border:1px solid var(--pdm-border);border-radius:999px;background:var(--pdm-surface);color:var(--pdm-text);font-size:11px;white-space:nowrap;text-overflow:ellipsis}
-.pdm-release-preview-actions button:disabled{opacity:.55}
-.pdm-release-preview-filter{display:inline-flex;align-items:center;gap:6px;color:var(--pdm-muted);font-size:12px;white-space:nowrap}
-.pdm-release-preview-filter select{box-sizing:border-box;width:clamp(84px,8.3vw,140px);min-width:0;height:28px;padding:3px 6px;border:1px solid var(--pdm-border);border-radius:999px;background:var(--pdm-surface);color:var(--pdm-text);font-size:11px;white-space:nowrap;text-overflow:ellipsis}.pdm-release-preview-filter select:focus{border-color:var(--pdm-blue);outline:2px solid var(--pdm-theme-accent-focus)}
-.pdm-release-preview-table-wrap{flex:1 1 auto;min-height:0;overflow:auto}.pdm-release-baseline-table-wrap{flex:1 1 auto;min-height:0;overflow:auto}.pdm-release-baseline-table-wrap .pdm-edit-table th,.pdm-release-baseline-table-wrap .pdm-edit-table td{white-space:nowrap}
-.pdm-release-preview-table th,.pdm-release-preview-table td{padding:6px 8px;font-size:12px;white-space:nowrap}
-.pdm-release-preview-ok{padding:1px 6px;border-radius:999px;background:var(--pdm-green-soft);color:var(--pdm-green)}
-.pdm-release-preview-pending{ color:var(--pdm-text)}.pdm-release-preview-failed{padding:1px 6px;border-radius:999px;background:var(--pdm-danger-soft);color:var(--pdm-danger)}
-.pdm-release-preview-empty{margin:0;padding:16px 12px;color:var(--pdm-muted);font-size:12px}
 
-.pdm-release-preview-table { width: 100%; min-width: 480px; table-layout: fixed; }
-.pdm-release-preview-table :is(th, td) { padding-inline: 4px; }
-.pdm-release-preview-problem { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
-.pdm-release-preview-retry { white-space: nowrap; }
-.pdm-release-preview-table :is(th, td) { text-align: center; vertical-align: middle; }
-.pdm-release-preview-table td:first-child { white-space: normal; overflow-wrap: anywhere; }
-.pdm-release-preview-progress { display: grid; justify-items: center; gap: 4px; white-space: nowrap; }
-.pdm-release-preview-progress progress { width: min(100%, 116px); height: 5px; accent-color: var(--pdm-theme-accent); }
 </style>

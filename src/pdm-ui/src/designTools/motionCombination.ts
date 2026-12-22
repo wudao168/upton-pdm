@@ -1,11 +1,9 @@
-import { copy, angleOf, fmt, titleOf, type Axis, type AxisInput, type AxisResult, type MotionResult, type MotionStudy } from './motion'
+import { copy, angleOf, fmt, isLimitFailure, titleOf, type Axis, type AxisInput, type AxisResult, type MotionResult, type MotionStudy } from './motion'
 import { catalog, motorPresetGroups, type Product } from './motionCatalog'
 import { speedCeiling } from './motionDeadline'
-import { motionEntryGuide, referenceText } from './motionEntry'
+import { motionEntryGuide, motionReference } from './motionEntry'
 import { axisReferences } from './motionReferences'
 import { requiredDynamic } from './motionRequirements'
-import { confirmationAdvice } from './motionRisk'
-import { isScrewCheck } from './motionScrew'
 import { analyze, leadOf } from './motionSizing'
 
 type Settings = Pick<AxisInput,'speed'|'accel'|'decel'>
@@ -13,7 +11,7 @@ type AxisTarget = Settings & {axis:Axis}
 type Parts = Pick<AxisInput,'motor'|'gear'>
 type AxisCombination = {axis:Axis; after:Settings & Partial<Parts>; description:string[]}
 export type MotionIssue = {axis:Axis; label:string; reference:boolean; ratio:number; need?:string; limit?:string}
-type AxisReview = {axis:Axis; checks:{label:string; calculated:string[]; confirmation:string}[]}
+type AxisReview = {axis:Axis; checks:({label:string}&ReturnType<typeof motionReference>)[]}
 export type MotionCombination = {
   cycle:number; axes:AxisCombination[]; issues:MotionIssue[]
   pending:number; review:AxisReview[]; assumptions:string[]
@@ -22,37 +20,8 @@ export type MotionCombination = {
 function combinationReview(s:MotionStudy,r:MotionResult):AxisReview[] {
   const guide=motionEntryGuide(s,r)
   return r.axes.map(axis=>{
-    const x=r.byAxis[axis]
-    const checks=x.checks.filter(c=>c.state==='待核实').map(c=>{
-      const calculated:string[]=[]
-      const fields=guide.linkedFields(axis,c.label)
-      const flange=c.label==='电机与减速机法兰'
-      if(flange||c.label==='电机输出轴径') {
-        const output=x.motor.params[flange?'flange':'shaft']
-        const input=x.gear?.params[flange?'inFlange':'inShaft']
-        if(output)calculated.push('电机侧 '+fmt(output)+' mm')
-        if(input)calculated.push('减速机输入 '+fmt(input)+' mm')
-      }else if(c.required!=null)calculated.push('工况 '+c.need)
-      else if(c.label!=='丝杠额定寿命')calculated.push(c.need)
-      if(c.label==='转速与扭矩包络')calculated.push('每台需求峰值 '+fmt(x.peak*s.safety,3)+' N·m')
-      if(c.label==='丝杠额定寿命') {
-        calculated.push('目标 '+fmt(s.life)+' h')
-        if(x.cubic>0)calculated.push('所需动额定载荷 ≥ '+fmt(requiredDynamic(s,r,axis),3)+' N')
-      }
-      if(c.limit.startsWith('参考 ')||c.limit.startsWith('上界 '))calculated.push(c.limit)
-      if(isScrewCheck(c)&&x.screw) {
-        calculated.push(x.screw.support+(c.label==='丝杠轴向承载力'
-          ? '，受压长度 '+fmt(x.screw.compressionSpan)+' mm'
-          : '，有效跨距 '+fmt(x.screw.supportSpan)+' mm'))
-      }
-      for(const field of fields){
-        const ref=field.reference
-        if(!ref||ref.basis==='工况需求'||ref.basis==='电机输出')continue
-        calculated.push(field.title.split(' ')[0]+' '+referenceText(field,true)+' · '+ref.basis)
-        if(field.key==='rpm'&&ref.basis!=='轴身估算')calculated.push(ref.detail)
-      }
-      return {label:c.label,calculated,confirmation:confirmationAdvice(c.label)}
-    })
+    const checks=r.byAxis[axis].checks.filter(c=>c.state!=='满足'&&!isLimitFailure(c))
+      .map(c=>({label:c.label,...motionReference(s,axis,c,guide)}))
     return {axis,checks}
   })
 }
@@ -61,7 +30,7 @@ export function issuesOf(s:MotionStudy,r:MotionResult,axes=r.axes):MotionIssue[]
   return axes.flatMap(axis=>{
     const a=s.axes[axis], x=r.byAxis[axis]
     const issues:MotionIssue[]=x.checks.filter(c=>c.state==='超限')
-      .map(c=>({axis,label:c.label,reference:false,ratio:c.ratio??2,need:c.need,limit:c.limit}))
+      .map(c=>({axis,label:c.label,reference:!isLimitFailure(c),ratio:c.ratio??2,need:c.need,limit:c.limit}))
     const refs=axisReferences(a,x).actuator
     function add(label:string,need:number,limit:number,unit:string){
       if(need>limit+1e-8)issues.push({axis,label,reference:true,ratio:need/limit,

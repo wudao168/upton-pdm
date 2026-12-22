@@ -64,20 +64,19 @@ const labels = { speed: '速度 mm/s', accel: '加速度 m/s²', decel: '减速�
           </li>
         </ul>
         <details v-if="preview.combination.pending||preview.combination.assumptions.length" class="ms-combination-review" aria-label="组合校核依据">
-          <summary>组合校核依据</summary>
+          <summary>组合参考</summary>
           <p v-for="note in preview.combination.assumptions" :key="note"><small>{{note}}</small></p>
-          <small>已知规格和工况计算值自动带出。涉及参考值的项目，请对照所选部件的样本或装配图确认。</small>
           <section v-for="row in preview.combination.review" :key="row.axis"
-            class="gs-stack ms-deadline-axis" :aria-label="row.axis+' 轴待核实'">
-            <h5>{{row.axis}} 轴 · {{row.checks.length}} 项待核实</h5>
+            class="gs-stack ms-deadline-axis" :aria-label="row.axis+' 轴参考'">
+            <h5>{{row.axis}} 轴</h5>
             <div v-if="row.checks.length" class="gs-scroll">
-              <table class="ms-review-table" :aria-label="row.axis+' 轴待核实明细'" data-pdm-column-layout="custom">
-                <thead><tr><th scope="col">校核项</th><th scope="col">已带出或计算</th><th scope="col">须人工确认</th></tr></thead>
+              <table class="ms-review-table" :aria-label="row.axis+' 轴参考明细'" data-pdm-column-layout="custom">
+                <thead><tr><th scope="col">校核项</th><th scope="col">参考值</th><th scope="col">来源</th></tr></thead>
                 <tbody>
                   <tr v-for="check in row.checks" :key="check.label">
                     <th scope="row">{{check.label}}</th>
-                    <td>{{check.calculated.join(' · ') || '待提供部件资料'}}</td>
-                    <td>{{check.confirmation}}</td>
+                    <td>{{check.value}}<template v-if="check.insufficient"> · 参考不足</template></td>
+                    <td>{{check.source}}</td>
                   </tr>
                 </tbody>
               </table>

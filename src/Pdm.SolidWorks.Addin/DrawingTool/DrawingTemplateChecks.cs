@@ -73,13 +73,13 @@ internal sealed partial class DrawingDimensioner
     private bool chamferConventionReported;
     private void CheckChamferConvention(IDisplayDimension dimension,List<string> findings)
     {
-        if(chamferConventionReported || audit==null) return;
-        var style=ReadChamferStyle();
-        bool? usesCStyle=style<0 ? null : style==(int)swDetailingChamferDimLeaderTextStyle_e.swDetailChamferDimCDist;
-        if(usesCStyle==true || !ReadChamfer(dimension,out _,out var angle,audit)) return;
-        if(DrawingAnnotationRules.ChamferConventionFinding(angle,usesCStyle) is string message)
+        if(audit==null || !ReadChamfer(dimension,out _,out var angle,audit) || !Is45Degrees(angle)) return;
+        var actual=dimension.ChamferTextStyle;
+        if(DrawingAnnotationRules.ChamferConventionFinding(angle,actual==EqualChamferStyle) is string message)
+            findings.Add((audit.SelectionName(dimension)??"原生倒角")+" · "+message);
+        if(!chamferConventionReported && ReadChamferStyle()!=EqualChamferStyle)
         {
-            findings.Add(message);
+            findings.Add("SW36 当前文档的倒角默认样式尚未设为 C 格式，请核对所用 SOLIDWORKS 工程图模板。");
             chamferConventionReported=true;
         }
     }

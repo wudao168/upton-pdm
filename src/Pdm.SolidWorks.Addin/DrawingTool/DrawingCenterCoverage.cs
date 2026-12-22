@@ -195,7 +195,8 @@ internal sealed partial class DrawingDimensioner
                 {
                     if(row.Select((id,index)=>g.View.SelectEntity(targets[id].Entity,index>0)).All(ok=>ok))
                     {
-                        var mark=((IDrawingDoc)document).InsertCenterMark3((int)swCenterMarkStyle_e.swCenterMark_LinearGroup,false,false);
+                        var mark=DrawingSheetLayout.PlaceNativeAnnotation(document,
+                            ()=>((IDrawingDoc)document).InsertCenterMark3((int)swCenterMarkStyle_e.swCenterMark_LinearGroup,false,false));
                         if(mark!=null)
                         {
                             mark.UseDocDisplaySettings=true;

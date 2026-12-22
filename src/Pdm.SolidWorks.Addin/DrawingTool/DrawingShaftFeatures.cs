@@ -10,6 +10,9 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 
 internal sealed partial class DrawingDimensioner
 {
+    private readonly HashSet<IDisplayDimension> localShoulderLengths=new();
+    private readonly Dictionary<IView,List<(double[] First,double[] Last)>> mainFlatLengths=new();
+    private readonly List<(IView View,IFace2 First,IFace2 Last,double[] Axis)> sizedFlatProfiles=new();
     // D232～D236 同一零件配置的一次快照。所有长度先投影实体端站，再检查原生关联。
     private void ReviewShaftCuts(ViewGeometry[] scope, double[] axis,
         List<(ViewGeometry G,bool H,double Center,Anchor[] Ends)> profiles,
@@ -75,7 +78,8 @@ internal sealed partial class DrawingDimensioner
             }
             return Rules.ProfilePath(a,b,g.Scale,links.Concat(additions.Where(x=>x.G==g && x.H==h).Select(x=>(x.A,x.B))));
         }
-        bool Measure(ViewGeometry g,bool h,double a,double b,object first,object second,bool tangent=false,IFace2 outlineFace=null)
+        bool Measure(ViewGeometry g,bool h,double a,double b,object first,object second,bool tangent=false,
+            IFace2 outlineFace=null,bool local=false,bool highSide=false)
         {
             if(audit!=null || first==null || second==null || Equals(first,second) || Rules.DatumStation(a,b,g.Scale)) return false;
             var expected=Math.Abs(a-b)/g.Scale;
@@ -87,17 +91,17 @@ internal sealed partial class DrawingDimensioner
                 for(int i=1;i<=2 && !EquivalentValue(native.SystemValue,expected);i++)
                     native.SetArcEndCondition(i,(int)swArcEndCondition_e.swArcEndConditionMax);
             }
-            return AddLinear(g,first,second,expected,h,-Offset,true,midpoint:(a+b)/2,prepare:Prepare,
+            return AddLinear(g,first,second,expected,h,highSide?Offset:-Offset,true,midpoint:(a+b)/2,prepare:Prepare,
                 verify:d=>!d.GetOverride() && d.ShowDimensionValue && d.GetAnnotation() is IAnnotation note &&
                     !note.IsDangling() && note.GetAttachedEntities3() is object[] refs &&
                     refs.Contains(first) && (second is OutlinePick ?
                         refs.OfType<ISilhouetteEdge>().Any(e=>outlineFace!=null && Equals(e.GetFace(),outlineFace)) :
                         refs.Contains(second)) && ReadLinearSpans(g.View,new[]{d}).Any(s=>
                     s.Horizontal==h && Rules.MeasuredExtremes(s.Start,s.End,Math.Min(a,b),Math.Max(a,b),g.Scale)),
-                accepted:d=>additions.Add((g,h,a,b)));
+                accepted:d=>{ additions.Add((g,h,a,b)); if(local) localShoulderLengths.Add(d); });
         }
         void Axial(string key,double[] first,double[] last,HashSet<object> edges,bool locate=true,bool pinLand=false,
-            bool seal=false)
+            bool seal=false,bool local=false)
         {
             var length=false;
             var located=!locate;
@@ -125,7 +129,10 @@ internal sealed partial class DrawingDimensioner
                 if(!p.Ends.Any(r=>edges.Contains(r.Entity)) && !g.Lines.Any(l=>edges.Contains(l.Entity)) &&
                     !g.Arcs.Any(r=>edges.Contains(r.Edge))) continue;
                 if(!origins.TryGetValue(g,out var datum)) origins[g]=datum=LocationOrigin(g,h,null);
-                length|=Has(g,h,a,b);
+                var direct=Verified(g).FirstOrDefault(s=>s.Horizontal==h &&
+                    Rules.SameLinearExtent(s.Start,s.End,Math.Min(a,b),Math.Max(a,b),g.Scale*tol));
+                if(local && direct!=null) localShoulderLengths.Add(direct.Dimension);
+                length|=local && !g.LinkedLocations ? direct!=null : Has(g,h,a,b);
                 if(datum.HasValue)
                 {
                     var zero=Coordinate(datum.Value,h);
@@ -163,7 +170,7 @@ internal sealed partial class DrawingDimensioner
                 bool Round(object e)=>g.Arcs.Any(r=>r.TrueShape && Equals(r.Edge,e));
                 var left=Pick(a);
                 var right=Pick(b);
-                if(!length) length=Measure(g,h,a,b,left,right,Round(left)||Round(right));
+                if(!length) length=Measure(g,h,a,b,left,right,Round(left)||Round(right),local:local);
                 if(!located && datum.HasValue && length)
                 {
                     var zero=Coordinate(datum.Value,h);
@@ -223,7 +230,7 @@ internal sealed partial class DrawingDimensioner
         {
             var seal=IsNamedSealGroove(item.A.Entity,item.B.Entity);
             var key=Label((seal?"SL02 径向密封槽 Ø":"D232 环槽或退刀槽 Ø")+Millimetres(item.A.Diameter));
-            Axial(key,item.A.Axis,item.B.Axis,new HashSet<object>{item.A.Entity,item.B.Entity},seal:seal);
+            Axial(key,item.A.Axis,item.B.Axis,new HashSet<object>{item.A.Entity,item.B.Entity},seal:seal,local:true);
             Check(key+"槽底直径与槽深",item.Depth);
         }
 
@@ -369,12 +376,46 @@ internal sealed partial class DrawingDimensioner
         }
         // 只选投影为真距的平行面。单面到对侧母线用真实圆弧的最大切点。
         bool Across(IFace2 plane,IFace2 opposite,IFace2 cylinder,double radius,double[] n,
-            double one,double two,bool endFirst)
+            double one,double two,bool endFirst,ViewGeometry preferred=null,bool highSide=false)
         {
             var aEdges=new HashSet<object>(Edges(plane));
             var bEdges=new HashSet<object>(Edges(opposite??cylinder));
+            bool OnFace(HashSet<object> set,object entity)=>set.Contains(entity) ||
+                entity is IVertex vertex && set.OfType<IEdge>().Any(e=>
+                    Equals(e.GetStartVertex(),vertex) || Equals(e.GetEndVertex(),vertex));
+            IEnumerable<LinearSpan> Matching(ViewGeometry g,int i,double a,double b)=>Verified(g).Where(s=>
+                s.Horizontal==(i==0) && s.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
+                Rules.MeasuredExtremes(s.Start,s.End,Math.Min(a,b),Math.Max(a,b),g.Scale) &&
+                (audit?.Attached(s.Annotation)??s.Annotation.GetAttachedEntities3() as object[]) is object[] refs &&
+                refs.Any(r=>OnFace(aEdges,r)) && refs.Any(r=>OnFace(bEdges,r) && !OnFace(aEdges,r) ||
+                    opposite==null && r is ISilhouetteEdge se && Equals(se.GetFace(),cylinder)));
+            bool Keep(ViewGeometry owner)
+            {
+                if(preferred==null || opposite==null) return true;
+                foreach(var peer in scope.Concat(CrossSections()).Distinct().Where(g=>g!=owner))
+                {
+                    if(matrices[peer] is not double[] m || Rules.ProjectPoint(axis,m) is not double[] center) continue;
+                    for(int i=0;i<2;i++)
+                    {
+                        var sign=FacetComponent(n,m,i);
+                        if(!Rules.TrueShape(sign)) continue;
+                        foreach(var duplicate in Matching(peer,i,center[i]+one*sign*peer.Scale,center[i]+two*sign*peer.Scale))
+                        {
+                            if(!PlainLinearCandidate(duplicate.Dimension)) continue;
+                            if(audit!=null)
+                                findings.Add(peer.View.GetName2()+" · D234 相同两铣平面的对边距已在左视图表达。");
+                            else
+                            {
+                                HideRedundantDimension(duplicate.Dimension);
+                                linksByAxis.Remove((peer,i==0));
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
             var candidates=new List<(ViewGeometry G,bool H,double A,double B,object First,object Last,bool Arc)>();
-            var views=endFirst?scope.Concat(CrossSections()):scope;
+            var views=preferred!=null?new[]{preferred}:endFirst?scope.Concat(CrossSections()):scope;
             foreach(var g in views.OrderByDescending(g=>endFirst && profiles.All(p=>p.G!=g)))
             {
                 if(matrices[g] is not double[] m || Rules.ProjectPoint(axis,m) is not double[] center) continue;
@@ -384,16 +425,19 @@ internal sealed partial class DrawingDimensioner
                     if(Math.Abs(Math.Abs(sign)-1)>1e-6) continue;
                     var a=center[i]+one*sign*g.Scale;
                     var b=center[i]+two*sign*g.Scale;
-                    object At(HashSet<object> set,double at)=>g.Lines.FirstOrDefault(l=>set.Contains(l.Entity) &&
-                        l.Aligned(i!=0) && Rules.DatumStation(l.Start[i],at,g.Scale)).Entity;
+                    if(Matching(g,i,a,b).Any()) return Keep(g);
+                    object At(HashSet<object> set,double at)
+                    {
+                        var line=g.Lines.FirstOrDefault(l=>set.Contains(l.Entity) && l.Aligned(i!=0) &&
+                            Rules.DatumStation(l.Start[i],at,g.Scale)).Entity;
+                        if(line!=null || preferred==null || opposite==null) return line;
+                        return g.Vertices.Concat(g.OutlineVertices).FirstOrDefault(p=>
+                            p.Entity is IVertex && Rules.DatumStation(Coordinate(p,i==0),at,g.Scale) &&
+                            OnFace(set,p.Entity)).Entity;
+                    }
                     var first=At(aEdges,a);
                     var last=At(bEdges,b);
                     if(first==null) continue;
-                    if(Verified(g).Any(s=>s.Horizontal==(i==0) &&
-                        Rules.MeasuredExtremes(s.Start,s.End,Math.Min(a,b),Math.Max(a,b),g.Scale) &&
-                        (audit?.Attached(s.Annotation)??s.Annotation.GetAttachedEntities3() as object[]) is object[] refs &&
-                        refs.Any(aEdges.Contains) && refs.Any(r=>bEdges.Contains(r) && !aEdges.Contains(r) ||
-                            opposite==null && r is ISilhouetteEdge se && Equals(se.GetFace(),cylinder)))) return true;
                     var arc=last==null && opposite==null;
                     if(arc)
                     {
@@ -401,7 +445,7 @@ internal sealed partial class DrawingDimensioner
                             SameAxis(r.Rim.Axis,axis) && EquivalentValue(r.Rim.Diameter,2*radius));
                         last=target.Edge;
                     }
-                    if(last==null && opposite==null && audit==null && !failedContourPick && profiles.Any(p=>p.G==g))
+                    if(last==null && opposite==null && CanReadOutline && profiles.Any(p=>p.G==g))
                     {
                         // 临时剪影仅用纸面直线筛选。待选中具体候选后重新取得，避免跨标注持有剪影。
                         last=cylinder;
@@ -416,9 +460,9 @@ internal sealed partial class DrawingDimensioner
                 if(audit!=null) break;
                 if(x.Last is IFace2 face)
                 {
-                    using var canvas=OpenOutlineCanvas();
-                    if(ChamferSession!=null && canvas==null) continue;
-                    foreach(var l in ViewSegments(x.G.View,x.G.Scale))
+                    if(!CanReadOutline) continue;
+                    var frame=x.G.View.ModelToViewTransform?.ArrayData as double[];
+                    foreach(var l in FaceSilhouettes(x.G.View,face,frame))
                     {
                         if(!l.Aligned(!x.H) || !Rules.DatumStation(l.Start[x.H?0:1],x.B,x.G.Scale) ||
                            l.Entity is not ISilhouetteEdge e || !Equals(e.GetFace(),face)) continue;
@@ -427,7 +471,7 @@ internal sealed partial class DrawingDimensioner
                         break;
                     }
                 }
-                else if(Measure(x.G,x.H,x.A,x.B,x.First,x.Last,x.Arc)) return true;
+                else if(Measure(x.G,x.H,x.A,x.B,x.First,x.Last,x.Arc,highSide:highSide)) return Keep(x.G);
             }
             return false;
         }
@@ -454,12 +498,150 @@ internal sealed partial class DrawingDimensioner
                         refs.Contains(side.Entity) && refs.Contains(circle.Entity);
                     if(Verified(g).Any(x=>x.Horizontal==h && Fit(x.Dimension) &&
                         Rules.MeasuredExtremes(x.Start,x.End,Math.Min(origin,station),Math.Max(origin,station),g.Scale))) return true;
-                    if(audit==null && DesignOrigin(g)==null && !dimensions[g].Any(Fit) && AddLinear(g,side.Entity,circle.Entity,height,h,pitch.First,
+                    if(audit==null && !dimensions[g].Any(Fit) && AddLinear(g,side.Entity,circle.Entity,height,h,pitch.First,
                         midpoint:(origin+station)/2,prepare:UseArcCenters,verify:Fit,
                         accepted:d=>additions.Add((g,h,origin,station)))) return true;
                 }
             }
             return false;
+        }
+        bool MarkPairedFlatWidth(IFace2 first,IFace2 second,double[] normal)
+        {
+            var firstEdges=new HashSet<object>(Edges(first));
+            var secondEdges=new HashSet<object>(Edges(second));
+            foreach(var (g,h,_,_) in profiles.OrderByDescending(p=>p.G==layoutFront))
+            {
+                if(matrices[g] is not double[] m || !Rules.TrueShape(FacetComponent(normal,m,2))) continue;
+                var j=h?1:0;
+                var modelEdges=g.Lines.Where(l=>l.Aligned(h) && firstEdges.Contains(l.Entity))
+                    .OrderByDescending(l=>l.Length).ToArray();
+                foreach(var a in modelEdges)
+                foreach(var b in modelEdges.Where(b=>!Equals(a.Entity,b.Entity) &&
+                    Rules.MeasuredExtremes(Math.Min(b.Start[1-j],b.End[1-j]),Math.Max(b.Start[1-j],b.End[1-j]),
+                        Math.Min(a.Start[1-j],a.End[1-j]),Math.Max(a.Start[1-j],a.End[1-j]),g.Scale) &&
+                    !Rules.DatumStation(a.Start[j],b.Start[j],g.Scale)))
+                {
+                    var lo=Math.Min(a.Start[j],b.Start[j]);
+                    var hi=Math.Max(a.Start[j],b.Start[j]);
+                    bool Attached(LinearSpan d)=>d.Horizontal!=h &&
+                        Rules.MeasuredExtremes(d.Start,d.End,lo,hi,g.Scale) &&
+                        SheetRefs(d.Dimension) is {Length:2} refs && refs.Contains(a.Entity) && refs.Contains(b.Entity);
+                    if(!Verified(g).Any(Attached) && !Measure(g,!h,lo,hi,a.Entity,b.Entity)) continue;
+                    if(!sizedFlatProfiles.Any(p=>p.View==g.View &&
+                        (Equals(p.First,first) && Equals(p.Last,second) || Equals(p.First,second) && Equals(p.Last,first))))
+                        sizedFlatProfiles.Add((g.View,first,second,axis));
+                    foreach(var peer in scope)
+                    foreach(var span in Verified(peer))
+                    {
+                        var refs=SheetRefs(span.Dimension);
+                        if(refs.Length!=2 || !PlainLinearCandidate(span.Dimension) ||
+                            !refs.Any(e=>firstEdges.Contains(e) && !secondEdges.Contains(e)) ||
+                            !refs.Any(e=>secondEdges.Contains(e) && !firstEdges.Contains(e)) ||
+                            !matrices.TryGetValue(peer,out var target) || target==null ||
+                            !Rules.TrueShape(FacetComponent(normal,target,span.Horizontal?0:1))) continue;
+                        if(audit==null) HideRedundantDimension(span.Dimension);
+                        else findings.Add(peer.View.GetName2()+" · 同一双削边已按真形宽度表达，重复对边距可省略。");
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+        (double[] Start,double[] End) FlatRange(IFace2 face)
+        {
+            var points=Edges(face).SelectMany(e=>new[]{e.GetStartVertex() as IVertex,e.GetEndVertex() as IVertex})
+                .OfType<IVertex>().Select(v=>v.GetPoint() as double[]).OfType<double[]>()
+                .OrderBy(Station).ToArray();
+            return points.Length<2?default:(points[0],points[points.Length-1]);
+        }
+        var endFlats=new HashSet<IFace2>();
+        var frontProfile=layoutFront??profiles[0].G;
+        var facing=matrices[frontProfile];
+        var flatSide=layoutSide??scope.FirstOrDefault(g=>facing?.Length>=9 && Equals(g.View.GetBaseView(),frontProfile.View) &&
+            matrices[g] is {Length:>=9} m && facing[0]*m[2]+facing[3]*m[5]+facing[6]*m[8]<-.999999);
+        if(flatSide!=null && profiles.Any(p=>p.G==flatSide && !p.H))
+        {
+            foreach(var group in walls.Keys.GroupBy(f=>f.GetBody()))
+            {
+                if(group.Key is not IBody2 body || body.GetFaceCount()>EntityLimit || body.GetFaces() is not object[] bodyFaces ||
+                    !matrices.TryGetValue(flatSide,out var transform) || transform is not double[] m) continue;
+                var wall=group.OrderByDescending(f=>walls[f][0].Diameter).First();
+                var radius=walls[wall][0].Diameter/2;
+                var flats=(from face in bodyFaces.OfType<IFace2>()
+                           where face.GetSurface() is ISurface surface && surface.IsPlane() &&
+                               face.Normal is double[] normal && Math.Abs(Dot(normal,dir))<1e-6 &&
+                               Rules.TrueShape(FacetComponent(normal,m,0))
+                           let range=FlatRange(face)
+                           where range.Start!=null
+                           let n=face.Normal as double[]
+                           let distance=OffsetOn(range.Start,n)
+                           where distance>tol && distance<radius-tol
+                           select (Face:face,Normal:n,Range:range,Distance:distance)).ToArray();
+                foreach(var a in flats)
+                {
+                    if(endFlats.Contains(a.Face)) continue;
+                    var matches=flats.Where(b=>!Equals(a.Face,b.Face) && !endFlats.Contains(b.Face) &&
+                        Rules.PairedShaftFlats(Dot(a.Normal,b.Normal),a.Distance,b.Distance,
+                            Station(a.Range.Start),Station(a.Range.End),Station(b.Range.Start),Station(b.Range.End)))
+                        .Take(2).ToArray();
+                    if(matches.Length!=1) continue;
+                    var b=matches[0];
+                    if(!mainFlatLengths.TryGetValue(frontProfile.View,out var lengths))
+                        mainFlatLengths[frontProfile.View]=lengths=new();
+                    if(!lengths.Contains(a.Range)) lengths.Add(a.Range);
+                    if(!MarkPairedFlatWidth(a.Face,b.Face,a.Normal)) continue;
+                    endFlats.Add(a.Face);
+                    endFlats.Add(b.Face);
+                    Check("D234 对称双削边真形宽度",true);
+                }
+            }
+        }
+        // 在端视图直接识别同一轴段的相对铣平面。铣平切断外圆壁时不能要求两面都与同一片圆柱共边。
+        foreach(var end in scope.Where(g=>profiles.All(p=>p.G!=g)))
+        {
+            if(matrices[end] is not double[] m || !Rules.TrueShape(FacetComponent(dir,m,2))) continue;
+            var chords=(from edge in end.Lines
+                        where edge.Entity is IEdge && (edge.Aligned(true) || edge.Aligned(false))
+                        from face in AdjacentFaces(edge.Entity)
+                        where face.GetSurface() is ISurface surface && surface.IsPlane() &&
+                            face.Normal is double[] normal && Math.Abs(Dot(normal,dir))<1e-6
+                        select (Face:face,Normal:face.Normal as double[])).Distinct().GroupBy(x=>x.Face)
+                .Select(g=>g.First()).ToArray();
+            var flats=chords.Select(chord=>(chord.Face,chord.Normal,Range:FlatRange(chord.Face),
+                Cylinder:Edges(chord.Face).SelectMany(AdjacentFaces).FirstOrDefault(walls.ContainsKey)))
+                .Where(chord=>chord.Range.Start!=null && chord.Cylinder!=null).ToArray();
+            foreach(var a in flats)
+            {
+                if(endFlats.Contains(a.Face)) continue;
+                var height=OffsetOn(a.Range.Start,a.Normal);
+                var radius=walls[a.Cylinder][0].Diameter/2;
+                if(height<=tol || height>=radius-tol) continue;
+                var mates=flats.Where(b=>!Equals(a.Face,b.Face) && !endFlats.Contains(b.Face) &&
+                    Equals(a.Face.GetBody(),b.Face.GetBody()) && EquivalentValue(radius,walls[b.Cylinder][0].Diameter/2) &&
+                    Rules.PairedShaftFlats(Dot(a.Normal,b.Normal),height,OffsetOn(b.Range.Start,b.Normal),
+                        Station(a.Range.Start),Station(a.Range.End),Station(b.Range.Start),Station(b.Range.End))).Take(2).ToArray();
+                if(mates.Length!=1) continue;
+                var opposite=mates[0];
+                if(Rules.ProjectPoint(axis,m) is double[] center)
+                {
+                    var along=Rules.TrueShape(FacetComponent(a.Normal,m,1));
+                    var station=center[along?1:0];
+                    var shown=HasFullAxis(end.View,along,station) ||
+                        audit==null && InsertFullViewCenterline(end,along,station) && HasFullAxis(end.View,along,station);
+                    Check(end.View.GetName2()+" · 对称削边中心线",shown);
+                }
+                if(audit==null && layoutFront!=null && profiles.Any(p=>p.G==layoutFront && !p.H))
+                {
+                    if(!mainFlatLengths.TryGetValue(layoutFront.View,out var lengths))
+                        mainFlatLengths[layoutFront.View]=lengths=new();
+                    lengths.Add(a.Range);
+                }
+                if(endFlats.Contains(a.Face) && endFlats.Contains(opposite.Face) ||
+                    !MarkPairedFlatWidth(a.Face,opposite.Face,a.Normal)) continue;
+                endFlats.Add(a.Face);
+                endFlats.Add(opposite.Face);
+                Check("D234 对称双削边真形宽度",true);
+            }
         }
         var flatFaces=new HashSet<IFace2>();
         var flatDirections=new List<(IFace2 Face,double[] Normal,double Start)>();
@@ -513,7 +695,24 @@ internal sealed partial class DrawingDimensioner
                 flatDirections.Add((a.Face,a.Normal,start));
                 if(mate<0)
                 {
-                    Check(key+"铣平面至对侧母线",Across(a.Face,null,wall,radius,a.Normal,height,-radius,true));
+                    if(!endFlats.Contains(a.Face))
+                    {
+                        var located=LocateFlat(a.Face,a.Normal,height);
+                        Check(key+"削边平面至轴线",located);
+                        if(located)
+                            foreach(var peer in scope)
+                            foreach(var span in Verified(peer))
+                            {
+                                if(!matrices.TryGetValue(peer,out var pose) || pose==null ||
+                                    !Rules.TrueShape(FacetComponent(a.Normal,pose,span.Horizontal?0:1)) ||
+                                    !EquivalentValue(span.Length/peer.Scale,height+radius) || !PlainLinearCandidate(span.Dimension) ||
+                                    SheetRefs(span.Dimension) is not {Length:2} pair ||
+                                    !pair.Any(refs.Contains) || !pair.Any(e=>!refs.Contains(e) &&
+                                        (Edges(wall).Contains(e) || e is ISilhouetteEdge edge && Equals(edge.GetFace(),wall)))) continue;
+                                if(audit==null) HideRedundantDimension(span.Dimension);
+                                else findings.Add(peer.View.GetName2()+" · 同一单侧削边已按轴线定位，重复的对侧距离可省略。");
+                            }
+                    }
                 }
                 else
                 {
@@ -525,7 +724,8 @@ internal sealed partial class DrawingDimensioner
                     var oppositeHeight=OffsetOn(b.A,b.Normal);
                     if(Rules.PairedShaftFlats(Dot(a.Normal,b.Normal),height,oppositeHeight,start,finish,Station(b.A),Station(b.B)))
                     {
-                        Check(key+"对边距",Across(a.Face,b.Face,wall,radius,a.Normal,height,-oppositeHeight,true));
+                        Check(key+"真形宽度",endFlats.Contains(a.Face) && endFlats.Contains(b.Face) ||
+                            MarkPairedFlatWidth(a.Face,b.Face,a.Normal));
                         Check(key+"对称轴",profiles.Any(p=>HasFullAxis(p.G.View,p.H,p.Center)));
                     }
                     else
@@ -535,7 +735,7 @@ internal sealed partial class DrawingDimensioner
                     }
                     CheckFlatTransition(key,b.Face,wall);
                 }
-                Axial(key,a.A,a.B,refs);
+                Axial(key,a.A,a.B,refs,locate:false,local:true);
                 Check(key+"原始外径",sized.Contains(wall));
                 CheckFlatTransition(key,a.Face,wall);
             }

@@ -13,13 +13,15 @@ public sealed record FunctionRoute(string Method, string Path)
 public static class FunctionPermissionCatalog
 {
     public const string SchemaMarker = "system.permission-profile.v2";
+    public const string ProjectMemberTodoView = "project.member-todo.view";
     public static bool RequiresExplicitGrant(string code) => code is PermissionCodes.MaterialRelationActivity
         or PermissionCodes.MaterialCodeApprove or PermissionCodes.ReleaseNodeApprove
         or PermissionCodes.ElectricalDrawingUpload
+        or ElectricalDrawingReleasePermissions.View or ElectricalDrawingReleasePermissions.Submit or ElectricalDrawingReleasePermissions.Final
         or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign
         or PermissionCodes.ProductionFlowControl or PermissionCodes.ProductionStatusView or PermissionCodes.BomEntryOptionsManage
         or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or AuthorizationActions.ProjectReporting
-        or PermissionCodes.ProjectBudgetExecutionEdit
+        or PermissionCodes.ProjectBudgetExecutionEdit or ProjectMemberTodoView
         or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
         or PermissionCodes.ProjectOriginalBudgetView
         or PermissionCodes.ProjectMaterialBudgetAmountEdit or PermissionCodes.ProjectMaterialActualAmountEdit
@@ -110,6 +112,8 @@ public static class FunctionPermissionCatalog
         foreach (var tab in ProjectCenterPermissions.Tabs)
             result.Add(new(ProjectCenterPermissions.Tab(tab.Key), $"查看{tab.Name}页签", "项目中心页签", "单独控制项目中心页签入口及对应内容的查看。", Sensitive: tab.Key == ProjectCenterPermissions.GalleryKey)
             { Scope = "project", Action = "view", ProjectAuthorization = "role", Dependencies = tab.Key is "overview" or "records" ? [PermissionCodes.ProjectView] : [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView] });
+        result.Add(new(ProjectMemberTodoView, "查看其他项目成员待办", "项目中心页签", "在已授权的项目范围内查看其他成员的当前待办明细。各业务来源仍按原有查看权限过滤。", Sensitive: true)
+        { Scope = "project", Action = "view", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("overview")] });
         foreach (var operation in new[] { (ProjectCenterPermissions.Write, "允许项目业务操作", "edit"), (ProjectCenterPermissions.Download, "下载项目文件", "download"), (ProjectCenterPermissions.Export, "导出项目数据", "export"), (ProjectCenterPermissions.Print, "打印项目资料", "print") })
             result.Add(new(operation.Item1, operation.Item2, "项目中心操作", "仍须同时具备对应功能、项目分工和流程权限。")
             { Scope = "project", Action = operation.Item3, ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectContentView] });
@@ -252,6 +256,7 @@ public static class FunctionPermissionCatalog
         result.AddRange(WorkshopPermissions.Definitions());
         result.AddRange(ElectricalReleasePermissions.Definitions());
         result.AddRange(ElectricalApprovalPermissions.Definitions());
+        result.AddRange(ElectricalDrawingReleasePermissions.Definitions());
         result.AddRange(ProductionMobilePermissions.Definitions());
         result.Add(DesignToolsPermissions.Definition);
         result.AddRange(QualityReviewPermissions.Definitions());

@@ -98,7 +98,8 @@ internal sealed partial class DrawingDimensioner
             {
                 var ordered=row.OrderBy(h=>Math.Atan2(h.Y-center.Y,h.X-center.X)).ToArray();
                 if(!ordered.Select((h,i)=>g.View.SelectEntity(h.Entity,i>0)).All(ok=>ok)) continue;
-                var mark=((IDrawingDoc)document).InsertCenterMark3((int)swCenterMarkStyle_e.swCenterMark_CircularGroup,false,false);
+                var mark=DrawingSheetLayout.PlaceNativeAnnotation(document,
+                    ()=>((IDrawingDoc)document).InsertCenterMark3((int)swCenterMarkStyle_e.swCenterMark_CircularGroup,false,false));
                 PluginDiagnosticLog.Record("H45 圆周中心线",g.View.GetName2()+" · 孔数 "+row.Length+
                     " · 原生组 "+mark?.GroupCount+" · 核实 "+ConnectedRing(mark,g,row));
             }

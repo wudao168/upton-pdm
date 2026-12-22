@@ -23,9 +23,20 @@ function localRead(key: string): string | null {
 function persistCache(context: PreferenceSession) {
   try { window.localStorage.setItem(context.cacheKey, JSON.stringify(context.values)) } catch { /* 服务端保存仍可继续。 */ }
 }
+const oplOrderPrefix = 'upton-plm:opl-order:v1:'
+export function oplOrderKey(username: string, company: string, projectId: string) {
+  return oplOrderPrefix + JSON.stringify([username.toLowerCase(), company, projectId])
+}
+
 function ownedKey(key: string, username: string, company: string): boolean {
   if (key === `upton-plm:procurement-columns:${username}` || key === `upton-plm:production-drawing-columns:${username}`
     || key.startsWith(`upton-plm:bom-columns:${username}:`)) return true
+  if (key.startsWith(oplOrderPrefix)) {
+    try {
+      const projectId = JSON.parse(key.slice(oplOrderPrefix.length))?.[2]
+      return typeof projectId === 'string' && !!projectId && key === oplOrderKey(username, company, projectId)
+    } catch { return false }
+  }
   if (!key.startsWith('upton-plm-column-widths:v1:')) return false
   try {
     const scope = JSON.parse(key.slice('upton-plm-column-widths:v1:'.length))[0] as string[]

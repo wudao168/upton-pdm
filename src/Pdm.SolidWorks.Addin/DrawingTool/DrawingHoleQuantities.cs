@@ -14,7 +14,7 @@ internal sealed partial class DrawingDimensioner
     private const int TextPrefix = (int)swDimensionTextParts_e.swDimensionTextPrefix;
 
     // 仅建立图纸级关联直径。模型导入尺寸的公差、格式、文本均保持原样，失败时仍显示原件。
-    private bool InlineHoleEnd(ViewGeometry view,Anchor rim,IDisplayDimension source,int count,string end)
+    private bool InlineHoleEnd(ViewGeometry view,Anchor rim,IDisplayDimension source,Anchor[] members,string end)
     {
         if(ProtectedDesignDimension(source) || !source.ShowDimensionValue ||
             source.GetAnnotation() is not IAnnotation old || old.GetPosition() is not double[] p || p.Length<2 ||
@@ -23,9 +23,9 @@ internal sealed partial class DrawingDimensioner
         if(!string.IsNullOrWhiteSpace(prefix) && prefix!="<MOD-DIAM>" ||
             !string.IsNullOrWhiteSpace(source.GetText((int)swDimensionTextParts_e.swDimensionTextCalloutAbove)) ||
             !string.IsNullOrWhiteSpace(source.GetText((int)swDimensionTextParts_e.swDimensionTextCalloutBelow))) return false;
-        if(PreferNativeHole(view,rim,p[0],p[1],new DrawingAnnotationRules.NativeHole(count,rim.Diameter,end),
+        if(PreferNativeHole(view,rim,p[0],p[1],new DrawingAnnotationRules.NativeHole(members.Length,rim.Diameter,end),
             out _,d=>SameTolerance(source,tol,d) &&
-                    DrawingAnnotationRules.PreservesFit(DisplayText(source),DisplayText(d))))
+                    DrawingAnnotationRules.PreservesFit(DisplayText(source),DisplayText(d)),members:members))
         {
             HideDimension(source);
             return true;
@@ -50,7 +50,10 @@ internal sealed partial class DrawingDimensioner
                     if(DrawingAnnotationRules.InlinePlainDepth(termination) && !qualified.Any(d=>
                         !d.GetOverride() && new DrawingAnnotationRules.NativeHole(circles.Length,circles[0].Diameter,termination)
                             .Conflict(DisplayText(d)).Length==0))
+                    {
+                        if(circles.Length==1 && QueueBlindDepth(geometry,circles[0])) return true;
                         findings.Add(geometry.View.GetName2()+" · H52 已有孔标注未核实有效孔深，请核对 "+termination+"。");
+                    }
                     return true;
                 }
                 var original = DisplayText(qualified[0]);
@@ -66,7 +69,8 @@ internal sealed partial class DrawingDimensioner
                     (int)swLengthUnit_e.swMM ? " mm" : "";
                 if(through || depth)
                 {
-                    if(InlineHoleEnd(geometry,target,qualified[0],circles.Length,termination+unit)) return true;
+                    if(InlineHoleEnd(geometry,target,qualified[0],circles,termination+unit)) return true;
+                    if(depth && circles.Length==1 && QueueBlindDepth(geometry,target)) return true;
                     if(depth && DrawingAnnotationRules.FitEvidence(original) &&
                         DrawingAnnotationRules.HoleCountMatches(original,circles.Length) &&
                         DrawingAnnotationRules.PreservesFit(scope,original) &&
@@ -135,6 +139,8 @@ internal sealed partial class DrawingDimensioner
                 foreach(var d in related) HideDimension(d);
                 return true;
             }
+            if(group.Length==1 && related.Length!=0 && DrawingAnnotationRules.InlinePlainDepth(termination) &&
+                QueueBlindDepth(geometry,center)) return true;
             if (related.Length==0 && TryRepresentativeDetail(geometry,group,displayEnd,findings)) return true;
             findings.Add(geometry.View.GetName2()+" · SW32 ⌀"+Millimetres(diameter)+" 未能核实原生孔标注，保留原有尺寸，请核对数量及终止条件。");
             return false;
@@ -491,6 +497,7 @@ internal sealed partial class DrawingDimensioner
                 }
                 var missing=PendingStations(geometry,holes,horizontal,origin,existing,spans);
                 if(missing.Length==0) continue;
+                if(QueueLocations(geometry,missing,origin,horizontal,findings)) continue;
                 if(!AddLocations(geometry,missing,origin,horizontal,findings:findings))
                 {
                     findings.Add(geometry.View.GetName2()+" · "+kind+""+(horizontal ? "水平" : "竖直")+"定位尺寸未能关联公共基准，请复核。");
@@ -889,6 +896,11 @@ internal sealed partial class DrawingDimensioner
     internal Lazy<string[]> TapFormats { get; set; }
 
     private readonly List<(string View,double[] Axis,DrawingAnnotationRules.NativeHole Spec,string Annotation)> nativeProof=new();
+    private readonly Dictionary<(string View,string Name),(string Model,string Config,double[][] Axes,DrawingAnnotationRules.NativeHole Spec)> nativeMembers=new();
+    internal void SupplyHoleMembers(DrawingReadback snapshot)
+    {
+        foreach(var group in nativeMembers) snapshot.HoleMembers[group.Key]=group.Value;
+    }
     private readonly Dictionary<double[],(string Prefix,string Suffix)> nativeDefinitions=new();
     private static (string Prefix,string Suffix) NativeParts(IDisplayDimension d) =>
         (d.GetText((int)swDimensionTextParts_e.swDimensionTextPrefixDefinition)??"",
@@ -946,6 +958,22 @@ internal sealed partial class DrawingDimensioner
         }
         string ConfirmDepth(IDisplayDimension d,string before)
         {
+            if(members?.Length==spec.Count && DrawingAnnotationRules.SingleNativeBore(spec,before) &&
+                d.GetAnnotation() is IAnnotation note && DetailRefersTo(note,rim.Axis) && !d.GetOverride())
+            {
+                var profiles=members.Select(h=>Profile(geometry,h)).ToArray();
+                if(profiles.Any(p=>p==null || p.Reverse.HasValue || !SameSpec(profiles[0],p)) ||
+                    profiles.Select(p=>p.Wall).Distinct().Count()!=spec.Count ||
+                    members.Any(h=>h.Axis==null || members.Count(m=>SameCenter(h,m))!=1)) return before;
+                var parts=NativeParts(d);
+                var count=spec.Count.ToString(CultureInfo.InvariantCulture)+"-";
+                d.SetText(TextPrefix,count+parts.Prefix);
+                var after=DisplayText(d);
+                if(NativeParts(d)!=(count+parts.Prefix,parts.Suffix) || note.IsDangling() ||
+                    !after.Trim().StartsWith(count,StringComparison.Ordinal) ||
+                    after.Trim().Substring(count.Length).Trim()!=before.Trim()) return "";
+                return after;
+            }
             if(!limitedTap || TapFormats==null || spec.CreationConflict(before).Length==0 ||
                 d.GetAnnotation() is not IAnnotation a || !DetailRefersTo(a,rim.Axis)) return before;
             var through=spec.End==DrawingAnnotationRules.ThroughLabel;
@@ -968,9 +996,9 @@ internal sealed partial class DrawingDimensioner
                     string.Equals(v.VariableName,(through||cross)?"hw-fstsze":"hw-threaddepth",StringComparison.OrdinalIgnoreCase)) ? result : "";
         }
         var ok=AddWizardCallout(geometry,rim,0,out rendered,out var adopted,Accept,(x,y),
-            spec.Uniform ? Scope : null,limitedTap ? ConfirmDepth : null);
+            spec.Uniform ? Scope : null,limitedTap || members?.Length>1 ? ConfirmDepth : null);
         if(!ok && triedScope)
-            ok=AddWizardCallout(geometry,rim,0,out rendered,out adopted,Accept,(x,y));
+            ok=AddWizardCallout(geometry,rim,0,out rendered,out adopted,Accept,(x,y),resolveDepth:ConfirmDepth);
         if(ok && spec.MissingDistribution(rendered))
             PluginDiagnosticLog.Record("H67 原生附文",view+" · 保留原生孔组，待核实均布说明。");
         PluginDiagnosticLog.Record("原生标注耗时",(ok?"创建与核实 ":"试建与撤除 ")+nativeTime.ElapsedMilliseconds+" 毫秒");
@@ -979,6 +1007,10 @@ internal sealed partial class DrawingDimensioner
         {
             if(members?.Length>1) ExtendGroupLeaders(geometry,adopted,rim,members,issues);
             nativeProof.Add((view,rim.Axis,spec,(adopted.GetAnnotation() as IAnnotation)?.GetName()));
+            if(members?.Length>1 && members.Length==spec.Count && members.All(m=>m.Axis?.Length>=7) &&
+                !string.IsNullOrWhiteSpace(nativeProof.Last().Annotation) && spec.CreationConflict(rendered).Length==0)
+                nativeMembers[(view,nativeProof.Last().Annotation)]=(geometry.View.GetReferencedModelName(),
+                    geometry.View.ReferencedConfiguration,members.Select(m=>m.Axis.ToArray()).ToArray(),spec);
             nativeDefinitions[rim.Axis]=NativeParts(adopted);
         }
         return ok;
@@ -1043,7 +1075,8 @@ internal sealed partial class DrawingDimensioner
             if (!geometry.View.SelectEntity(hole.Entity, false)) return false;
             var phase=System.Diagnostics.Stopwatch.StartNew();
             IDisplayDimension callout;
-            try { callout=((IDrawingDoc)document).AddHoleCallout2(x,y,0) as IDisplayDimension; }
+            try { callout=DrawingSheetLayout.PlaceNativeAnnotation(document,
+                ()=>((IDrawingDoc)document).AddHoleCallout2(x,y,0) as IDisplayDimension); }
             catch(COMException error) { RecordNativeAnnotation("创建原生孔标注",geometry.View,error); return false; }
             PluginDiagnosticLog.Record("原生孔创建",phase.ElapsedMilliseconds+" 毫秒");
             if (callout == null) return false;

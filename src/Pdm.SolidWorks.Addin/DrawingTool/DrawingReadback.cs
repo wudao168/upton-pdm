@@ -97,6 +97,8 @@ internal sealed partial class DrawingReadback
     internal readonly Dictionary<IDisplayDimension,string> FullTexts=new();
     internal readonly Dictionary<IDisplayDimension,double[]> DeviationHeights=new();
     internal readonly Dictionary<IDisplayDimension,double[]> FitHeights=new();
+    internal bool HasDisplayControl(IDisplayDimension d) =>
+        InspectionFlags(d)!=0 || DeviationHeights.ContainsKey(d) || FitHeights.ContainsKey(d);
     private readonly Dictionary<IDisplayDimension,(string Text,double Level,double Angle)[]> locatedRuns=new();
     internal void CaptureRuns(IDisplayDimension d,string[] runs,Func<int,double> height,
         (double Level,double Angle,bool Located)[] levels=null)
@@ -118,6 +120,7 @@ internal sealed partial class DrawingReadback
     internal readonly Dictionary<IView,List<(string Feature,IDisplayDimension Dimension,string Text,string Label)>> SlotCallouts=new();
     internal readonly List<Action<List<string>>> PendingSections = new();
     internal readonly HashSet<(string Model,string Config,string Feature)> SectionMachining = new();
+    internal readonly Dictionary<(string View,string Name),(string Model,string Config,double[][] Axes,DrawingAnnotationRules.NativeHole Spec)> HoleMembers=new();
     // 同一导入特征常包含整个零件。单独记住每个实体孔壁的合注和候选，避免整件互相抵扣。
     internal readonly HashSet<(IModelDoc2 Model,string Config,IFace2 Wall)> VerifiedBores=new();
     internal readonly HashSet<(IModelDoc2 Model,string Config,IFace2 Wall)> PossibleBores=new();
@@ -403,7 +406,10 @@ internal sealed partial class DrawingReadback
     private IReadOnlyDictionary<(string View,string Model,string Config,string Name),(string Parameter,bool IsReference)> savedModelParameters;
     private IReadOnlyDictionary<(string View,string Model,string Config,string Name),
         (string References,double Length,double Angle)> savedChamfers;
-    internal bool IsReopenedDraft => savedValues!=null;
+    internal bool IsReopenedDraft { get; private set; }
+    internal double SavedDimensionValue(IDisplayDimension dimension) =>
+        dimension!=null && dimensionViews.ContainsKey(dimension) ? Value(dimension):double.NaN;
+    internal DrawingFeatureEvidence Features { get; private set; }=new();
     internal Dictionary<(string Model,string Config,string Feature),(double Height,double Angle)> ChamferFeatureValues { get; private set; }=new();
     internal readonly HashSet<(string Model,string Config,string Feature)> UnreadChamferFeatures=new();
     private readonly Dictionary<(IModelDoc2 Model,object Entity),string> valueEntities=new();
@@ -429,10 +435,13 @@ internal sealed partial class DrawingReadback
         IReadOnlyDictionary<(string View,string Model,string Config,string Name),(string References,double Value)> values,
         Dictionary<(string Model,string Config,string Feature),(double Height,double Angle)> chamfers,
         IReadOnlyDictionary<(string View,string Model,string Config,string Name),(string Parameter,bool IsReference)> modelParameters,
-        IReadOnlyDictionary<(string View,string Model,string Config,string Name),(string References,double Length,double Angle)> chamferDimensions)
+        IReadOnlyDictionary<(string View,string Model,string Config,string Name),(string References,double Length,double Angle)> chamferDimensions,
+        DrawingFeatureEvidence features)
     {
+        IsReopenedDraft=true;
+        Features=features ?? new DrawingFeatureEvidence();
         savedValues=values;
-        ChamferFeatureValues=chamfers;
+        if(chamfers!=null) ChamferFeatureValues=chamfers;
         savedModelParameters=modelParameters;
         savedChamfers=chamferDimensions;
     }
@@ -442,19 +451,26 @@ internal sealed partial class DrawingReadback
     {
         if(!chamferReadings.TryGetValue(d,out var reading))
         {
-            if(savedChamfers==null)
+            if(!IsReopenedDraft)
             {
                 double leg=0,slope=0;
                 if(Parameter(d)?.GetSystemChamferValues(ref leg,ref slope)==true &&
                     leg>0 && !double.IsInfinity(leg) && slope>0 && !double.IsInfinity(slope)) reading=(leg,slope);
             }
-            else if(TryValueBinding(d,out var key,out var references) && savedChamfers.TryGetValue(key,out var proof) &&
+            else if(savedChamfers!=null && TryValueBinding(d,out var key,out var references) && savedChamfers.TryGetValue(key,out var proof) &&
                 string.Equals(references,proof.References,StringComparison.Ordinal)) reading=(proof.Length,proof.Angle);
             else unresolved.Add(d);
             chamferReadings[d]=reading;
         }
         (length,angle)=reading;
         return length>0;
+    }
+
+    // 仅在复开的原生 C 标注再次核实同一锥面和显示值后使用。
+    internal void SupplyReopenedConeValue(IDisplayDimension d,double length)
+    {
+        chamferReadings[d]=(length,Math.PI/4);
+        unresolved.Remove(d);
     }
 
     internal IReadOnlyDictionary<(string View,string Model,string Config,string Name),(string References,double Length,double Angle)>
@@ -508,12 +524,12 @@ internal sealed partial class DrawingReadback
 
     internal string ModelParameterName(IDisplayDimension d,bool requireDriving=false)
     {
-        if(savedModelParameters==null)
+        if(!IsReopenedDraft)
         {
             var native=Parameter(d,requireModel:true);
             return native!=null && (!requireDriving || !native.IsReference()) ? native.FullName : null;
         }
-        return TryModelParameterBinding(d,out var key) && savedModelParameters.TryGetValue(key,out var proof) &&
+        return savedModelParameters!=null && TryModelParameterBinding(d,out var key) && savedModelParameters.TryGetValue(key,out var proof) &&
             (!requireDriving || !proof.IsReference)
             ? proof.Parameter : null;
     }
@@ -537,11 +553,19 @@ internal sealed partial class DrawingReadback
             string.IsNullOrWhiteSpace(configuration) || DrawingAnnotationRules.ReadbackKey(name,viewName,out _)==null) return false;
         var entities=Attached(note);
         if(entities.Length==0 || entities.Length!=note.GetAttachedEntityCount3()) return false;
+        var kind=Kind(d);
         string EntityId(object entity)
         {
-            if(entity is not (IEdge or IVertex or IFace2)) return null;
+            if(entity is ISilhouetteEdge && kind!=swDimensionType_e.swChamferDimension) return null;
             if(!valueEntities.TryGetValue((owner,entity),out var id))
-                valueEntities[(owner,entity)]=id=DrawingDimensioner.PersistentEntity(owner,entity);
+            {
+                if(entity is ISilhouetteEdge && kind==swDimensionType_e.swChamferDimension &&
+                    DrawingDimensioner.ChamferSilhouetteFace(entity) is IFace2 face &&
+                    DrawingDimensioner.PersistentEntity(owner,face) is string faceId)
+                    id="S:"+faceId;
+                else id=DrawingDimensioner.PersistentEntity(owner,entity);
+                valueEntities[(owner,entity)]=id;
+            }
             return id;
         }
         try
@@ -549,7 +573,7 @@ internal sealed partial class DrawingReadback
             var ids=entities.Select(EntityId).ToArray();
             if(ids.Any(string.IsNullOrEmpty)) return false;
             Array.Sort(ids,StringComparer.Ordinal);
-            references=((int)Kind(d)).ToString(System.Globalization.CultureInfo.InvariantCulture)+":"+string.Join(",",ids);
+            references=((int)kind).ToString(System.Globalization.CultureInfo.InvariantCulture)+":"+string.Join(",",ids);
             key=(viewName, model.ToUpperInvariant(), configuration, name);
             return true;
         }
@@ -600,11 +624,11 @@ internal sealed partial class DrawingReadback
                     value=DrawingAnnotationRules.OrdinateDisplay(raw);
                 }
             }
-            else if(savedValues!=null)
+            else if(IsReopenedDraft)
             {
                 // SW 2022 在原稿关闭并复开后，重新求值可能触发原生访问冲突。
                 // 只有本次实际读数及同一实体、模型、配置和尺寸都匹配时才承接数值。
-                if(TryValueBinding(d,out var key,out var references) && savedValues.TryGetValue(key,out var reading) &&
+                if(savedValues!=null && TryValueBinding(d,out var key,out var references) && savedValues.TryGetValue(key,out var reading) &&
                     string.Equals(references,reading.References,StringComparison.Ordinal)) value=reading.Value;
             }
             else if(Parameter(d) is IDimension native && dimensionViews.TryGetValue(d,out var view))

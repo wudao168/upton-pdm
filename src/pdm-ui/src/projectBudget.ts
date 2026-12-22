@@ -39,7 +39,7 @@ export interface ProjectBudget {
   canEditLaborBudgetAmount?: boolean; canEditLaborActualAmount?: boolean
   updatedBy: string | null; updatedAt: string | null
   notes?: BudgetNote[]; canAddNote?: boolean
-  settlementLines?: SettlementLine[]; settlementAmount?: number | null; settlementFromApplication?: boolean; bonusRate?: number | null; bonusAmount?: number | null; canViewSettlement?: boolean; canEditBonus?: boolean
+  settlementLines?: SettlementLine[]; settlementAmount?: number | null; settlementFromApplication?: boolean; bonusRate?: number | null; bonusAmount?: number | null; canViewSettlement?: boolean; canEditSettlement?: boolean; canEditBonus?: boolean
 }
 export const budgetCategories = [
   { key: 'Standard', name: '标准件', labor: false },

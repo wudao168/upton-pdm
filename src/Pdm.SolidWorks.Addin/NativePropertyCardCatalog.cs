@@ -10,25 +10,44 @@ namespace Upton.Pdm.SolidWorks;
 internal static class NativePropertyCardCatalog
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+    internal static string DisplayName(string path) => Path.GetFileNameWithoutExtension(path);
+
+    internal static bool IsPropertyCardFile(string path)
+    {
+        var ext = Path.GetExtension(path);
+        return Names.Equals(ext, ".prtprp") || Names.Equals(ext, ".asmprp") || Names.Equals(ext, ".drwprp");
+    }
+
+    internal static IEnumerable<string> ConfiguredFolders(string locations, Action<Exception>? onError)
+    {
+        var visited = new HashSet<string>(Names);
+        foreach (var entry in (locations ?? "").Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string folder;
+            try
+            {
+                folder = entry.Trim().Trim('"');
+                if (!Path.IsPathRooted(folder)) continue;
+                folder = Path.GetFullPath(folder);
+            }
+            catch (Exception error) when (error is ArgumentException || error is NotSupportedException || error is System.Security.SecurityException)
+            {
+                onError?.Invoke(error);
+                continue;
+            }
+
+            if (visited.Add(folder)) yield return folder;
+        }
+    }
 
     internal static string[] Discover(string locations, Action<Exception>? onError)
     {
         var files = new List<string>();
-        var visited = new HashSet<string>(Names);
-        foreach (var entry in (locations ?? "").Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var folder in ConfiguredFolders(locations, onError))
         {
             try
             {
-                var folder = entry.Trim().Trim('"');
-                if (!Path.IsPathRooted(folder)) continue;
-                folder = Path.GetFullPath(folder);
-                if (!visited.Add(folder)) continue;
-                foreach (var path in Directory.GetFiles(folder, "*", SearchOption.TopDirectoryOnly))
-                {
-                    var ext = Path.GetExtension(path);
-                    if (Names.Equals(ext, ".prtprp") || Names.Equals(ext, ".asmprp") || Names.Equals(ext, ".drwprp"))
-                        files.Add(path);
-                }
+                files.AddRange(Directory.GetFiles(folder, "*", SearchOption.TopDirectoryOnly).Where(IsPropertyCardFile));
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException
                 || error is ArgumentException || error is NotSupportedException || error is System.Security.SecurityException)
@@ -78,6 +97,24 @@ internal static class NativePropertyCardCatalog
         var name = reference.Trim();
         if (Conflict(candidates, name) != null) return null;
         return candidates.FirstOrDefault(path => Names.Equals(path, name) || Names.Equals(Path.GetFileName(path), name));
+    }
+
+    internal static string? ResolveForDocument(IReadOnlyList<string> candidates, string reference)
+    {
+        var exact = Resolve(candidates, reference);
+        if (exact != null || candidates?.Count != 1 || string.IsNullOrWhiteSpace(reference)) return exact;
+
+        // The single configured card for this document type can serve an obsolete name.
+        // Keep exact paths authoritative and never translate a reference to a different type.
+        var previous = reference.Trim();
+        var current = candidates[0];
+        if (!Names.Equals(Path.GetExtension(previous), Path.GetExtension(current))) return null;
+        if (Path.IsPathRooted(previous))
+        {
+            if (File.Exists(previous) || !Names.Equals(Path.GetDirectoryName(previous), Path.GetDirectoryName(current))) return null;
+        }
+        else if (!Names.Equals(previous, Path.GetFileName(previous))) return null;
+        return current;
     }
 
     internal static bool Matches(string selectedPath, string readBack)

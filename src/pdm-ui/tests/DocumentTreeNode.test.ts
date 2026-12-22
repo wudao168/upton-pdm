@@ -6,6 +6,8 @@ import { resetDocumentThumbnails } from '../src/documentThumbnails'
 
 afterEach(() => vi.unstubAllGlobals())
 
+const detailAttribute = 'data-document-tree-detail'
+
 function node(id: string, name: string, children: DocumentNode[] = []): DocumentNode {
   return {
     id,
@@ -24,34 +26,44 @@ function node(id: string, name: string, children: DocumentNode[] = []): Document
 }
 
 describe('DocumentTreeNode', () => {
-  it('同时展示图纸版本和发布版本，升档后仍保持上次发布版本', async () => {
-    const root = { ...node('part', '零件'), drawingVersionNumber: 3, publishedVersion: 'A' }
+  it('当前图纸版本已发布时标绿，升档后从悬停说明查看上次发布版本', async () => {
+    const root = { ...node('part', '零件'), drawingVersionNumber: 3, version: 'A', publishedVersion: 'A' }
     const wrapper = mount(DocumentTreeNode, { props: { node: root, selectedId: '' } })
-    expect(wrapper.get('.pdm-tree-drawing-version').text()).toBe('V3')
-    expect(wrapper.get('.pdm-tree-published-version').text()).toBe('A')
+    const version = () => wrapper.get('.pdm-tree-drawing-version')
+    expect(version().text()).toBe('V3')
+    expect(version().classes()).toContain('is-published')
+    expect(wrapper.find('.pdm-tree-row__marker').exists()).toBe(false)
     await wrapper.setProps({ node: { ...root, drawingVersionNumber: 4, version: 'A-W1' } })
-    expect(wrapper.get('.pdm-tree-drawing-version').text()).toBe('V4')
-    expect(wrapper.get('.pdm-tree-published-version').text()).toBe('A')
-    expect(wrapper.text()).not.toContain('B-D')
+    expect(version().text()).toBe('V4')
+    expect(version().classes()).not.toContain('is-published')
+    expect(wrapper.get('.pdm-tree-row__content').attributes(detailAttribute)).toContain('发布版本 A；存档版本 A-W1（当前版本未发布）')
+    expect(wrapper.find('.pdm-tree-row__marker').exists()).toBe(false)
   })
-  it('引用旧版不再占用文字行，保留版本和悬停原因，审核状态位于上行', () => {
-    const root: DocumentNode = { ...node('700022.00-01', '顶板-30'), drawingVersionNumber: 4, publishedVersion: 'A', snapshotVersion: 'W1', version: 'A-W1', versionAlignment: 'StructureStale' }
+  it('优先显示结构待补全，悬停保留审核状态和引用版本说明', () => {
+    const root: DocumentNode = { ...node('700022.00-01', '顶板-30'), drawingVersionNumber: 4, publishedVersion: 'A', snapshotVersion: 'W1', version: 'A-W1', versionAlignment: 'StructureStale', structureIndexPending: true }
     const wrapper = mount(DocumentTreeNode, { props: { node: root, selectedId: '', reviewStates: { [root.documentId!]: { label: '已批准', tone: 'success' } } } })
-    expect(wrapper.get('.pdm-tree-row__states').text()).toBe('已批准')
-    expect(wrapper.get('.pdm-tree-row__versions').text()).toBe('V4A')
-    expect(wrapper.text()).not.toContain('引用版本较旧')
-    expect(wrapper.text()).not.toContain('图纸版本')
-    expect(wrapper.text()).not.toContain('发布版本')
-    expect(wrapper.get('.pdm-tree-row').classes()).toContain('has-version-warning')
-    expect(wrapper.get('.pdm-tree-drawing-version').attributes('title')).toContain('引用版本较旧')
+    const detail = wrapper.get('.pdm-tree-row__content').attributes(detailAttribute)
+    expect(wrapper.get('.pdm-tree-row__icon .pdm-tree-row__marker.is-warning').text()).toBe('!')
+    expect(detail).toContain('结构待补全')
+    expect(detail).toContain('已批准')
+    expect(wrapper.get('.pdm-tree-drawing-version').text()).toBe('V4')
+    expect(detail).toContain('引用版本较旧')
+  })
+  it('红色异常优先于橙色提示，仍保留全部状态', () => {
+    const root: DocumentNode = { ...node('part', '顶板'), structureIndexPending: true, versionAlignment: 'VersionConflict' }
+    const wrapper = mount(DocumentTreeNode, { props: { node: root, selectedId: '' } })
+    expect(wrapper.findAll('.pdm-tree-row__marker')).toHaveLength(1)
+    expect(wrapper.get('.pdm-tree-row__icon .pdm-tree-row__marker.is-danger').text()).toBe('×')
+    expect(wrapper.get('.pdm-tree-row__content').attributes(detailAttribute)).toMatch(/版本关系异常[\s\S]*结构待补全/)
   })
   it('嵌入组件显示随父装配存档，不显示缺失或未入库', () => {
     const embedded: DocumentNode = { ...node('embedded', '嵌入零件'), documentId: undefined, status: 'Virtual', version: '—', snapshotVersion: '—' }
     const wrapper = mount(DocumentTreeNode, { props: { node: embedded, selectedId: '' } })
-    expect(wrapper.text()).toContain('随父装配')
-    expect(wrapper.text()).toContain('嵌入存储')
-    expect(wrapper.text()).not.toContain('未入库')
-    expect(wrapper.get('.pdm-tree-row').classes()).not.toContain('has-warning')
+    const detail = wrapper.get('.pdm-tree-row__content').attributes(detailAttribute)
+    expect(detail).toContain('随父装配')
+    expect(detail).toContain('嵌入存储')
+    expect(detail).not.toContain('未入库')
+    expect(wrapper.find('.pdm-tree-row__marker').exists()).toBe(false)
   })
 
   it('收到客户端本地轻量预览缩略图后在图标前显示小图，未返回时只显示原图标', async () => {
@@ -69,7 +81,7 @@ describe('DocumentTreeNode', () => {
     const thumb = wrapper.get('.pdm-tree-row__thumb')
     expect(thumb.attributes('src')).toBe('data:image/jpeg;base64,thumb')
     // 缩略图仍在 CAD 图标之前。
-    expect(thumb.element.nextElementSibling?.getAttribute('class') ?? '').toContain('pdm-cad-icon')
+    expect(thumb.element.nextElementSibling?.querySelector('.pdm-cad-icon')).toBeTruthy()
   })
 
   it('initially expands only the root level and allows deeper levels to be opened manually', async () => {

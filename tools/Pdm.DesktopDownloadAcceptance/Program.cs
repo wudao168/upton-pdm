@@ -55,7 +55,7 @@ internal static class Program
                 var ui = Path.Combine(root, "ui");
                 Directory.CreateDirectory(ui);
                 File.WriteAllText(Path.Combine(ui, "review-overlay.html"), "<html><body>下载回归浮层</body></html>");
-                review = new ReviewOverlayWindow(window, environment, ui, 1, Origin, "download-qa", x => Configure(window, x, root));
+                review = new ReviewOverlayWindow(window, environment, ui, Origin, "download-qa", x => Configure(window, x, root));
                 review.Opacity = 0;
                 review.ShowAt(-20000, -20000, 800, 600);
                 await review.InitializeAsync();

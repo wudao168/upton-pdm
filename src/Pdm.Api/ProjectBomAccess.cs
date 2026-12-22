@@ -29,7 +29,7 @@ internal sealed class ProjectBomAccess
     }
 
     public bool CanReadRelease(ReleasePackage package) =>
-        package.ProjectId == grant.Resource.Project.Id && (grant.Allows("release.view")
+        package.Scope != ReleaseScope.ElectricalDrawing && package.ProjectId == grant.Resource.Project.Id && (grant.Allows("release.view")
             || ElectricalReleasePermissions.IsElectrical(package.Scope) && grant.Allows(ElectricalReleasePermissions.View));
 
     public static async Task<IResult> ReleaseResultAsync(IPdmRepository repository, string actor, ReleasePackage package, CancellationToken ct)

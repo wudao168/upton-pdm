@@ -14,9 +14,9 @@ public sealed partial class PdmAddin
     private DrawingToolView drawingToolView;
     private bool openingDrawingTool;
 
-    private void OnDrawingToolDocumentChanged()
+    private void OnDrawingToolDocumentChanged(string document)
     {
-        drawingToolView?.InvalidateCurrentDesign();
+        drawingToolView?.InvalidateCurrentDesign(document);
         taskPaneControl?.RestoreDesignTreeAfterDocumentChange();
     }
 

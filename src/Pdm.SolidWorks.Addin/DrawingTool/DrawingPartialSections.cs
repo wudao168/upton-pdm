@@ -17,10 +17,38 @@ internal sealed partial class DrawingDimensioner
 
     // P11～P14 旧投影保留到剖面尺寸核实完毕。先在标准位置试排，失败仍可走原来的独立布局。
     internal bool AllowSectionSubstitution { get; set; }
-    private readonly Dictionary<string,(string Old,bool Side,double[] Matrix)> sectionSlots=new();
+    private readonly Dictionary<string,(string Old,bool Side,double[] Matrix,bool FirstAngle)> sectionSlots=new();
+    private readonly Dictionary<string,(string Parent,int Ray)> standardSectionPlaces=new();
+
+    internal static bool StandardSectionMother(IView view)
+    {
+        if(view==null || view.GetDetail()!=null || view.GetSection()!=null || view.IsFlatPatternView() ||
+            view.IsBroken() || view.IsCropped() || view.GetBreakOutSectionCount()!=0 || DrawingSheetLayout.Isometric(view))
+            return false;
+        return (swDrawingViewTypes_e)view.Type is swDrawingViewTypes_e.swDrawingNamedView or
+            swDrawingViewTypes_e.swDrawingProjectedView or swDrawingViewTypes_e.swDrawingStandardView;
+    }
+
+    private IEnumerable<T> SectionMothers<T>(IEnumerable<T> items,Func<T,IView> view)
+    {
+        var front=layoutFront?.View.ModelToViewTransform?.ArrayData as double[];
+        return items.Select(item=>(Item:item,View:view(item)))
+            .OrderBy(x=>StandardSectionMother(x.View)
+                ? DrawingAnnotationRules.SectionMotherPriority(front,x.View.ModelToViewTransform?.ArrayData as double[]) : 7)
+            .Select(x=>x.Item);
+    }
+
+    private static int SectionRay(IView parent,IView cut,bool firstAngle) =>
+        DrawingAnnotationRules.StandardSectionRay(parent.ModelToViewTransform?.ArrayData as double[],
+            cut.ModelToViewTransform?.ArrayData as double[],firstAngle);
+
+    private static bool OnSectionRay(IView parent,IView cut,int ray) =>
+        cut.Position is double[] {Length:>=2} c && parent.Position is double[] {Length:>=2} p &&
+        DrawingAnnotationRules.OnProjectionRay(ray,c[0]-p[0],c[1]-p[1]);
+
     private bool CoveredProjection(IView old,IView parent,IView[] all,bool side)
     {
-        if(old==null || old==parent || old.GetBaseView() is not IView source || source!=parent ||
+        if(old==null || old==parent || !StandardSectionMother(old) ||
             old.GetSection()!=null || old.GetDetail()!=null || old.IsBroken() || old.IsCropped() || old.IsFlatPatternView() ||
             old.GetBreakOutSectionCount()!=0 || old.GetSectionLineCount2(out _)!=0 ||
             old.ReferencedConfiguration!=parent.ReferencedConfiguration || !Equals(old.ReferencedDocument,parent.ReferencedDocument) ||
@@ -51,19 +79,31 @@ internal sealed partial class DrawingDimensioner
     private IView StandardSectionSlot(ViewGeometry parent,Anchor mouth,IView[] all,double scale,
         DrawingAnnotationRules.CutRange range,ref bool vertical)
     {
-        if(!AllowSectionSubstitution || sectionSlots.Count>0 || layoutFront?.View!=parent.View || range.Path!=null || range.Rotated) return null;
-        foreach(var side in range.Count>1?new[]{vertical}:new[]{vertical,!vertical})
+        if(!AllowSectionSubstitution || !StandardSectionMother(parent.View) || range.Path!=null || range.Rotated ||
+            ((IDrawingDoc)document).GetCurrentSheet() is not ISheet sheet || sheet.GetProperties2() is not double[] {Length:>=5} props ||
+            parent.View.ModelToViewTransform?.ArrayData is not double[] basis) return null;
+        var firstAngle=props[4]!=0;
+        var preferred=vertical;
+        var choices=all.Where(v=>v!=parent.View && StandardSectionMother(v) &&
+                !sectionSlots.Values.Any(slot=>slot.Old==v.GetName2()))
+            .Select(v=>(View:v,Frame:v.ModelToViewTransform?.ArrayData as double[]))
+            .Select(v=>(v.View,v.Frame,Ray:DrawingAnnotationRules.StandardSectionRay(basis,v.Frame,firstAngle)))
+            .Where(v=>v.Ray!=0 && OnSectionRay(parent.View,v.View,v.Ray) &&
+                (range.Count<=1 || (Math.Abs(v.Ray)==1)==preferred))
+            .OrderByDescending(v=>(Math.Abs(v.Ray)==1)==preferred)
+            .ThenBy(v=>DrawingAnnotationRules.SectionMotherPriority(basis,v.Frame));
+        foreach(var choice in choices)
         {
-            var shape=side?layoutSide:layoutTop;
-            if(shape==null || !all.Contains(shape.View) || !CoveredProjection(shape.View,parent.View,all,side)) continue;
-            var old=shape.View;
+            var side=Math.Abs(choice.Ray)==1;
+            var old=choice.View;
+            if(!CoveredProjection(old,parent.View,all,side)) continue;
+            if(!layoutGeometry.TryGetValue(old,out var shape)) shape=ReadGeometry(old,true);
             var b=DrawingBounds.Read(old).Inset(viewBorder);
             var plain=b.Valid && !shape.HasUnverifiedCurves && shape.Arcs.Count==0 && shape.Circles.Count==0 &&
                 shape.CurvedEdges.Count==0 && shape.EndArcs.Count==0 && shape.Rims.Count==0 && shape.Lines.Count>=4 &&
                 DrawingAnnotationRules.RectanglePerimeter(shape.Lines.Select(l=>(l.Start[0],l.Start[1],l.End[0],l.End[1])),
                     b.Left,b.Bottom,b.Right,b.Top,DrawingAnnotationRules.StationTolerance*shape.Scale);
-            var aligned=AxialProjection(old,mouth.Axis,out var horizontal,out _) && horizontal==side &&
-                parent.View.Position is double[] p && old.Position is double[] q && Close(p[side?1:0],q[side?1:0]);
+            var aligned=AxialProjection(old,mouth.Axis,out var horizontal,out _) && horizontal==side;
             if(!DrawingAnnotationRules.ReplaceableProjection(AllowSectionSubstitution,true,
                 plain || RevolvedOnly(parent.View,mouth.Axis),false,aligned,scale,shape.Scale)) continue;
             vertical=side;
@@ -72,9 +112,115 @@ internal sealed partial class DrawingDimensioner
         return null;
     }
 
-    private static bool InStandardSlot(IView parent,IView cut,bool side,double[] basis) =>
-        cut.Position is double[] c && parent.Position is double[] p && Close(c[side?1:0],p[side?1:0]) &&
+    private static bool InStandardSlot(IView parent,IView cut,double[] basis,bool firstAngle) =>
+        StandardSectionMother(parent) && OnSectionRay(parent,cut,SectionRay(parent,cut,firstAngle)) &&
         DrawingAnnotationRules.SameSectionDirection(basis,cut.ModelToViewTransform?.ArrayData as double[]);
+
+    // 简单回转件的完整纵剖可承接普通轴向投影。孔口所在的母视图始终保留。
+    internal bool ReplaceEquivalentSectionProjections(IView[] views,List<string> findings)
+    {
+        if(!AllowSectionSubstitution || layoutFront==null || document is not IDrawingDoc drawing ||
+            drawing.GetCurrentSheet() is not ISheet sheet || sheet.GetProperties2() is not double[] {Length:>=5} props) return false;
+        var front=layoutFront.View;
+        var firstAngle=props[4]!=0;
+        var hub=FindMainCircle(layoutFront);
+        var revolved=hub is Anchor rim && CircleFillsBody(layoutFront,rim) && RevolvedOnly(front,rim.Axis,allowFillets:true);
+        var cut=views.FirstOrDefault(v=>v.GetSection() is IDrSection line && !line.GetPartialSection() &&
+            line.GetView() is IView parent && parent==front && (revolved && CutPasses(front,line,hub.Value.Axis) ||
+                sectionEvidence.TryGetValue(v.GetName2(),out var proof) && proof.Full && !proof.Rotated && CutPasses(front,line,proof.Axis)));
+        if(cut==null) return false;
+        var axis=revolved?hub.Value.Axis:sectionEvidence[cut.GetName2()].Axis;
+        if(!AxialProjection(cut,axis,out var cutAlong,out _)) return false;
+        var standard=SectionRay(front,cut,firstAngle);
+        var original=DrawingBounds.Read(cut);
+        var candidates=new List<IView>();
+        foreach(var g in new[]{layoutSide,layoutTop}.Where(g=>g!=null && views.Contains(g.View)))
+        {
+            var v=g.View;
+            if(!StandardSectionMother(v) || v.GetBaseView()!=front || v.GetSectionLineCount2(out _)!=0 ||
+                views.Any(o=>o!=v && o.GetBaseView()==v) || !DrawingDerivedViews.SameSource(v,cut) ||
+                !AxialProjection(v,axis,out var along,out _) ||
+                v.ModelToViewTransform?.ArrayData is not double[] m ||
+                !SolidExtent(v,m,along?0:1,out var low,out var high)) continue;
+            if(!revolved)
+            {
+                var body=g.Bounds.Inset(g.Border);
+                if(!body.Valid || !OnSectionRay(front,v,standard) ||
+                    !DrawingAnnotationRules.SameSectionDirection(m,cut.ModelToViewTransform?.ArrayData as double[]) ||
+                    g.HasUnverifiedCurves || g.Rims.Count!=0 || g.CurvedEdges.Count!=0 || g.Circles.Count!=0 || g.Arcs.Count!=0 ||
+                    !DrawingAnnotationRules.RectanglePerimeter(g.Lines.Select(l=>(l.Start[0],l.Start[1],l.End[0],l.End[1])),
+                        body.Left,body.Bottom,body.Right,body.Top,DrawingAnnotationRules.StationTolerance*g.Scale) ||
+                    !DrawingAnnotationRules.DatumStation(g.Bounds.Width,original.Width,g.Scale) ||
+                    !DrawingAnnotationRules.DatumStation(g.Bounds.Height,original.Height,g.Scale)) continue;
+            }
+            var visible=Dimensions(v).Where(d=>d.GetAnnotation() is IAnnotation a &&
+                a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden).ToArray();
+            var spans=ReadLinearSpans(v,visible);
+            if(visible.Any(d=>!CanReplacePlainDimension(d) ||
+                !spans.Any(s=>s.Dimension==d && BoundShaftTotal(s,along,m,low,high)))) continue;
+            bool HasOtherAnnotation()
+            {
+                for(var a=v.GetFirstAnnotation3();a!=null;a=a.GetNext3())
+                    if(a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
+                        a.GetType()!=(int)swAnnotationType_e.swDisplayDimension &&
+                        a.GetType()!=(int)swAnnotationType_e.swCenterLine) return true;
+                return false;
+            }
+            if(!HasOtherAnnotation()) candidates.Add(v);
+        }
+        if(standard==0 || candidates.Count==0) return false;
+        var slot=candidates.FirstOrDefault(v=>OnSectionRay(front,v,standard) &&
+            DrawingAnnotationRules.SameSectionDirection(v.ModelToViewTransform?.ArrayData as double[],cut.ModelToViewTransform?.ArrayData as double[]));
+        if(slot==null && !OnSectionRay(front,cut,standard)) return false;
+        if(slot!=null)
+        {
+            var target=DrawingBounds.Read(slot);
+            var dx=target.X-original.X;
+            var dy=target.Y-original.Y;
+            var envelope=Dimensions(cut).Select(d=>DrawingDimensionLabel.Read(cut,d,d.GetAnnotation() as IAnnotation))
+                .OfType<DrawingDimensionLabel>().Aggregate(original,(b,d)=>b.Union(d.Envelope)).Offset(dx,dy);
+            if(!SectionArea().Contains(envelope,EntityTolerance) ||
+                views.Where(v=>v!=cut && !candidates.Contains(v)).Select(DrawingBounds.Read).Any(b=>b.Intersects(envelope,0)))
+                return false;
+        }
+        var section=ReadGeometry(cut,true,partCoordinates:true);
+        if(!EnsureShaftTotal(section,cutAlong)) return false;
+        if(slot!=null)
+        {
+            var to=DrawingBounds.Read(slot);
+            DrawingSheetLayout.MoveCenter(cut,original,to.X,to.Y);
+            if(!OnSectionRay(front,cut,standard))
+            {
+                DrawingSheetLayout.MoveCenter(cut,DrawingBounds.Read(cut),original.X,original.Y);
+                return false;
+            }
+        }
+        var changed=false;
+        try
+        {
+            foreach(var v in candidates.OrderByDescending(v=>v==slot))
+            {
+                var name=v.GetName2();
+                document.ClearSelection2(true);
+                if(!document.Extension.SelectByID2(name,"DRAWINGVIEW",0,0,0,false,0,null,0) ||
+                    !document.Extension.DeleteSelection2(0))
+                {
+                    if(!changed && slot!=null)
+                        DrawingSheetLayout.MoveCenter(cut,DrawingBounds.Read(cut),original.X,original.Y);
+                    break;
+                }
+                changed=true;
+                retainedSpans.RemoveAll(x=>x.View==name);
+                layoutGeometry.Remove(v);
+                if(layoutSide?.View==v) layoutSide=null;
+                if(layoutTop?.View==v) layoutTop=null;
+                PluginDiagnosticLog.Record("工程图剖视",cut.GetName2()+" · 已承接 "+name+" 的轴向外形和总长");
+            }
+            if(changed) standardSectionPlaces[cut.GetName2()]=(front.GetName2(),standard);
+            return changed;
+        }
+        finally { document.ClearSelection2(true); }
+    }
 
     internal bool FinalizeSectionSlots(IView[] views,List<string> findings)
     {
@@ -90,13 +236,15 @@ internal sealed partial class DrawingDimensioner
             try
             {
                 if(!line.GetPartialSection() && CoveredProjection(old,parent,views,side) &&
-                    InStandardSlot(parent,cut,side,entry.Value.Matrix) &&
+                    InStandardSlot(parent,cut,entry.Value.Matrix,entry.Value.FirstAngle) &&
                     document.Extension.SelectByID2(entry.Value.Old,"DRAWINGVIEW",0,0,0,false,0,null,0) &&
                     document.Extension.DeleteSelection2(0))
                 {
-                    var names=SheetModelViews((IDrawingDoc)document).Select(v=>v.GetName2()).ToArray();
+                    var remaining=SheetModelViews((IDrawingDoc)document).ToArray();
+                    var names=remaining.Select(v=>v.GetName2()).ToArray();
                     if(!names.Contains(entry.Key) || names.Contains(entry.Value.Old) ||
                         views.Length!=names.Length+1) throw new DrawingToolException("剖视替换后视图数量或引用异常，已保留原图。");
+                    views=remaining;
                     PluginDiagnosticLog.Record("工程图剖视",entry.Key+" · P11 已承接 "+entry.Value.Old+" 的标准投影位置");
                     continue;
                 }
@@ -104,11 +252,19 @@ internal sealed partial class DrawingDimensioner
             finally { document.ClearSelection2(true); }
             // 最后一次检查发现新的依赖时不删除。沿原生投影方向为剖视另找净空。
             var box=DrawingBounds.Read(cut);
-            var slot=FindSectionSlot(views.Where(v=>v!=cut).Select(DrawingBounds.Read).ToArray(),DrawingBounds.Read(parent),
-                box.Width/2+Offset,box.Height/2+Offset,true,aligned:side?box.Y:box.X,vertical:side);
+            var peers=views.Where(v=>v!=cut).Select(DrawingBounds.Read).ToArray();
+            var parentBox=DrawingBounds.Read(parent);
+            var ray=SectionRay(parent,cut,entry.Value.FirstAngle);
+            var slot=ray==0 ? default : FindSectionSlot(peers,parentBox,box.Width/2+Offset,box.Height/2+Offset,
+                true,vertical:Math.Abs(ray)==1,ray:ray);
+            if(!slot.Valid)
+                slot=FindSectionSlot(peers,parentBox,box.Width/2+Offset,box.Height/2+Offset,
+                    true,aligned:side?box.Y:box.X,vertical:side);
             if(!slot.Valid) throw new DrawingToolException("原投影有独立标注且剖视无法安全避让，已保留原图。");
             DrawingSheetLayout.MoveCenter(cut,box,slot.X,slot.Y);
             sectionSlots.Remove(entry.Key);
+            if(!OnSectionRay(parent,cut,ray))
+                standardSectionPlaces.Remove(entry.Key);
             findings.Add(entry.Key+" · P13 原投影仍有独立信息或引用，已单独布置剖视。");
         }
         return sectionSlots.Count>0;
@@ -118,6 +274,25 @@ internal sealed partial class DrawingDimensioner
         DrawingAnnotationRules.CutRange range=default, bool longitudinal=false,
         DrawingAnnotationRules.CutRange compound=default,double[] companion=null)
     {
+        // 对单个圆孔可以在另一标准投影中重新取得同一实体的真形孔口。复杂剖切路径保留原有工艺基准。
+        if(mouth.Entity is IEdge && !StandardSectionMother(parent.View) && compound.Path==null && companion==null && range.Path==null &&
+            !range.Rotated && range.Count<=1 && range.Types<=1 && mouth.Axis!=null)
+        {
+            var eligible=SheetModelViews((IDrawingDoc)document).Where(v=>v!=parent.View &&
+                StandardSectionMother(v) && Equals(v.ReferencedDocument,parent.View.ReferencedDocument) &&
+                v.ReferencedConfiguration==parent.View.ReferencedConfiguration);
+            foreach(var view in SectionMothers(eligible,v=>v))
+            {
+                stop.ThrowIfCancellationRequested();
+                var shape=layoutGeometry.TryGetValue(view,out var cached)?cached:ReadGeometry(view,true);
+                var rim=shape.Circles.FirstOrDefault(c=>Equals(c.Entity,mouth.Entity) &&
+                    DrawingAnnotationRules.SameOpening(c.Axis,mouth.Axis));
+                if(rim.Entity==null) continue;
+                var cutRange=new DrawingAnnotationRules.CutRange(range.Vertical,0,0,1,1);
+                if(TrySection(shape,rim,addMeasurements,true,out _,cutRange,longitudinal,fullOnly:true))
+                    return true;
+            }
+        }
         if(compound.Path!=null && companion!=null &&
             TrySection(parent,mouth,addMeasurements,true,out _,compound,false,companion)) return true;
         if (TrySection(parent,mouth,addMeasurements,true,out var triedFull,range,longitudinal)) return true;
@@ -136,8 +311,10 @@ internal sealed partial class DrawingDimensioner
         if (mouth.Axis == null || !parent.Bounds.Valid || !(parent.Scale > 0) ||
             parent.View.GetSketch() is not ISketch sketch || sketch.ModelToSketchTransform is not MathTransform plane ||
             drawing.GetCurrentSheet() is not ISheet sheet || sheet.GetProperties2() is not double[] properties ||
-            properties.Length < 4 || !(properties[2] > 0) || !(properties[3] > 0)) return false;
+            properties.Length < 5 || !(properties[2] > 0) || !(properties[3] > 0)) return false;
         var scale = properties[2] / properties[3];
+        var firstAngle=properties[4]!=0;
+        var standardMother=StandardSectionMother(parent.View);
         var all = SheetModelViews(drawing).ToArray();
         var sectionCount=all.Count(v=>v.Type==(int)swDrawingViewTypes_e.swDrawingSectionView);
         if(!DrawingAnnotationRules.CanAddSection(sectionCount,sectionCount==sectionEvidence.Count &&
@@ -284,8 +461,9 @@ internal sealed partial class DrawingDimensioner
             var options=profileOnly ? (int)(swCreateSectionViewAtOptions_e.swCreateSectionView_DisplaySurfaceCut |
                 swCreateSectionViewAtOptions_e.swCreateSectionView_NotAligned) :
                 range.Rotated ? (int)swCreateSectionViewAtOptions_e.swCreateSectionView_OffsetSection :
-                full ? 0 : PartialSectionOptions;
-            cut = drawing.CreateSectionViewAt5(slot.X, slot.Y, 0, label, options, null, 0) as IView;
+                full ? (int)swCreateSectionViewAtOptions_e.swCreateSectionView_NotAligned : PartialSectionOptions;
+            cut = DrawingSheetLayout.PlaceNativeView(document,()=>drawing.CreateSectionViewAt5(
+                slot.X, slot.Y, 0, label, options, null, 0)) as IView;
             if (cut == null || cut.GetSection() is not IDrSection sectionLine ||
                 sectionLine.GetLabel() != label || sectionLine.GetView() is not IView sourceView ||
                 sourceView.GetName2() != parent.View.GetName2()) return false;
@@ -296,6 +474,16 @@ internal sealed partial class DrawingDimensioner
                 sectionLine.SetDisplayOnlySurfaceCut(profileOnly || DrawingAnnotationRules.SectionSurfaceOnly);
             DrawingSheetLayout.LinkScale(cut);
             document.ForceRebuild3(false);
+            if(replace!=null)
+            {
+                var expectedRay=SectionRay(parent.View,replace,firstAngle);
+                var actualRay=SectionRay(parent.View,cut,firstAngle);
+                if(expectedRay!=0 && actualRay==-expectedRay)
+                {
+                    sectionLine.SetReversedCutDirection(!sectionLine.GetReversedCutDirection());
+                    document.ForceRebuild3(false);
+                }
+            }
             var actual = DrawingBounds.Read(cut);
             if (!DrawingAnnotationRules.SectionDisplayMatches(sectionLine.GetDisplayOnlySurfaceCut(),profileOnly))
             {
@@ -309,8 +497,15 @@ internal sealed partial class DrawingDimensioner
                 companion!=null && !CutPasses(parent.View,sectionLine,companion) ||
                 !DrawingAnnotationRules.ScaleLinked(DrawingSheetLayout.HasLinkedScale(cut), cut.ScaleDecimal, scale)) return false;
             var arrow = SectionDirection(parent.View, cut, sectionLine);
-            var target = replace!=null ? slot : FindSectionSlot(occupied, parent.Bounds, actual.Width / 2 + padding, actual.Height / 2 + padding,
-                full && !range.Rotated && !profileOnly, arrow.X, arrow.Y, vertical ? actual.Y : actual.X,vertical);
+            var standardRay=standardMother && full && !range.Rotated && !profileOnly
+                ? SectionRay(parent.View,cut,firstAngle):0;
+            var target=replace!=null ? slot : default;
+            if(replace==null && standardRay!=0)
+                target=FindSectionSlot(occupied,parent.Bounds,actual.Width/2+padding,actual.Height/2+padding,
+                    true,vertical:Math.Abs(standardRay)==1,ray:standardRay);
+            if(!target.Valid && replace==null)
+                target=FindSectionSlot(occupied,parent.Bounds,actual.Width/2+padding,actual.Height/2+padding,
+                    full && !range.Rotated && !profileOnly,arrow.X,arrow.Y,vertical?actual.Y:actual.X,vertical);
             if (!target.Valid) return false;
             if (Math.Abs(actual.X - target.X) > EntityTolerance || Math.Abs(actual.Y - target.Y) > EntityTolerance)
                 DrawingSheetLayout.MoveCenter(cut, actual, target.X, target.Y);
@@ -325,7 +520,7 @@ internal sealed partial class DrawingDimensioner
                 return false;
             }
             var originalMatrix=replace?.ModelToViewTransform?.ArrayData as double[];
-            if(replace!=null && (!InStandardSlot(parent.View,cut,vertical,originalMatrix) ||
+            if(replace!=null && (!InStandardSlot(parent.View,cut,originalMatrix,firstAngle) ||
                 !Close(actual.Width,slot.Width) || !Close(actual.Height,slot.Height)))
             {
                 PluginDiagnosticLog.Record("工程图剖视","P13 标准位置方向或外形未核实 · "+actual.Width+"×"+actual.Height+
@@ -346,7 +541,9 @@ internal sealed partial class DrawingDimensioner
             }
             var name = cut.GetName2();
             sectionEvidence[name] = (full,mouth.Axis,companion,range.Rotated,parent.View.GetName2());
-            if(replace!=null) sectionSlots.Add(name,(replace.GetName2(),vertical,originalMatrix));
+            if(standardRay!=0 && OnSectionRay(parent.View,cut,standardRay))
+                standardSectionPlaces[name]=(parent.View.GetName2(),standardRay);
+            if(replace!=null) sectionSlots.Add(name,(replace.GetName2(),vertical,originalMatrix,firstAngle));
             PluginDiagnosticLog.Record("工程图剖视", name + (profileOnly ? " · 移出断面" : range.Rotated ? " · 旋转剖" : range.Path!=null ? " · 阶梯剖" : full ? " · 全剖" : " · 局部剖") +
                 " · 跟随图纸比例 · " + (DrawingAnnotationRules.SectionDirectionPenalty(geometry.Bounds.X - parent.Bounds.X,
                     geometry.Bounds.Y - parent.Bounds.Y, arrow.X, arrow.Y) == 0 ? "箭头同侧" : "避让邻图"));
@@ -436,7 +633,7 @@ internal sealed partial class DrawingDimensioner
     }
 
     private DrawingBounds FindSectionSlot(DrawingBounds[] occupied, DrawingBounds parent, double width, double height,
-        bool full, double arrowX = 0, double arrowY = 0, double? aligned = null, bool vertical = false)
+        bool full, double arrowX = 0, double arrowY = 0, double? aligned = null, bool vertical = false, int ray=0)
     {
         // width、height 是含尺寸留白的半宽及半高。所有候选只比较纸面数值，不反复移动原生视图。
         var area = SectionArea();
@@ -465,6 +662,7 @@ internal sealed partial class DrawingDimensioner
         foreach (var x in xs)
         foreach (var y in ys)
         {
+            if(ray!=0 && !DrawingAnnotationRules.OnProjectionRay(ray,x-parent.X,y-parent.Y)) continue;
             var box = new DrawingBounds(x-width, y-height, x+width, y+height);
             if (!area.Contains(box, EntityTolerance)) continue;
             var space = Math.Min(Math.Min(box.Left-area.Left, area.Right-box.Right),
@@ -553,6 +751,7 @@ internal sealed partial class DrawingDimensioner
     internal void ArrangeSectionLabels(IView[] views,IReadOnlyList<DrawingDimensionLabel> labels,List<string> findings)
     {
         if (audit==null && sectionEvidence.Count==0 && breakouts.Count==0) return;
+        if(audit!=null) ReviewStandardSectionPlacement(views,findings);
         var area = SectionArea();
         var bodies = views.Select(v => (View: v, Box: DrawingBounds.Read(v))).Where(v => v.Box.Valid).ToArray();
         var occupied = bodies.Select(b => b.Box.Inset(viewBorder)).Where(b => b.Valid).ToList();
@@ -661,6 +860,42 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
+    private void ReviewStandardSectionPlacement(IView[] views,List<string> findings)
+    {
+        if(document is not IDrawingDoc drawing) return;
+        if(audit.Historical)
+            foreach(var view in views.Where(v=>v.GetBreakOutSectionCount()>0))
+                PluginDiagnosticLog.Record("历史工程图局部剖",audit.ViewName(view)+" · 无本次生成的边界证据，未进入草图编辑。");
+        var standards=views.Where(StandardSectionMother).ToArray();
+        foreach(var cut in views)
+        {
+            if(audit.UnverifiedDerived.Contains(cut) || cut.GetSection() is not IDrSection section ||
+                section.GetPartialSection() || section.IsAligned() || DrawingAnnotationRules.RemovedProfile(cut.GetName2()) ||
+                section.GetView() is not IView parent || !views.Contains(parent)) continue;
+            if(!StandardSectionMother(parent))
+            {
+                // 斜向孔和斜剖允许使用真实辅助母图，只提示有明确同向、同模型标准母图的情形。
+                if(standards.Any(v=>Equals(v.ReferencedDocument,parent.ReferencedDocument) &&
+                    v.ReferencedConfiguration==parent.ReferencedConfiguration &&
+                    DrawingAnnotationRules.SameSectionDirection(v.ModelToViewTransform?.ArrayData as double[],
+                        parent.ModelToViewTransform?.ArrayData as double[])))
+                    findings.Add(cut.GetName2()+" · P11 请核对是否能由现有标准母视图表达同一剖切路径。");
+                continue;
+            }
+            if(!audit.PageNumbers.TryGetValue(parent,out var number) || number<1 || number>audit.Pages.Length ||
+                audit.Pages[number-1].FirstOrDefault() is not IView sheetView ||
+                drawing.Sheet[sheetView.GetName2()] is not ISheet sheet ||
+                sheet.GetProperties2() is not double[] {Length:>=5} props) continue;
+            var ray=SectionRay(parent,cut,props[4]!=0);
+            if(ray==0 || OnSectionRay(parent,cut,ray)) continue;
+            var box=DrawingBounds.Read(cut);
+            var occupied=views.Where(v=>v!=cut).Select(DrawingBounds.Read).ToArray();
+            if(box.Valid && FindSectionSlot(occupied,DrawingBounds.Read(parent),box.Width/2+Offset,box.Height/2+Offset,
+                true,vertical:Math.Abs(ray)==1,ray:ray).Valid)
+                findings.Add(cut.GetName2()+" · P11 对应标准投影方向仍有可用位置，请核对剖视位置。");
+        }
+    }
+
     private static void CheckSectionRotation(IView view, IDrSection section, string[] notes, string label, List<string> findings)
     {
         var radians=view.Angle;
@@ -694,6 +929,7 @@ internal sealed partial class DrawingDimensioner
                 if(pair.Value.Half) saved.Coverage.Set(pair.Key+" · F36 半剖引用",null);
                 continue;
             }
+            VerifyBreakoutClearance(side,pair.Value.Half,findings);
             if(!pair.Value.Half) continue;
             var box=DrawingBounds.Read(side).Inset(viewBorder);
             var middle=along?box.Y:box.X;
@@ -713,9 +949,12 @@ internal sealed partial class DrawingDimensioner
             if (!sectionEvidence.TryGetValue(name, out var expected) || view.GetSection() is not IDrSection section) continue;
             names.Add(name);
             if(sectionSlots.TryGetValue(name,out var slot) && (section.GetView() is not IView original ||
-                section.GetPartialSection() || !InStandardSlot(original,view,slot.Side,slot.Matrix) ||
+                section.GetPartialSection() || !InStandardSlot(original,view,slot.Matrix,slot.FirstAngle) ||
                 saved.Views.Any(v=>v.GetName2()==slot.Old)))
                 findings.Add(name+" · P14 请核对剖视方向、标准投影位置及原投影是否重复。");
+            if(standardSectionPlaces.TryGetValue(name,out var place) && (section.GetView() is not IView mother ||
+                mother.GetName2()!=place.Parent || !StandardSectionMother(mother) || !OnSectionRay(mother,view,place.Ray)))
+                findings.Add(name+" · P14 复开后未能核实剖视仍在对应的标准投影位置。");
             // 重开后的比例由 DrawingEngine.ReadFindings 与同页其他视图统一核查。
             if (section.GetPartialSection() == expected.Full) findings.Add(name + " · 剖视范围发生变化，请核对。");
             if(section.GetView() is not IView parent || parent.GetName2()!=expected.Parent ||

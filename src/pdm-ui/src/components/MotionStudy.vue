@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import {motionEntryGuide,type EntryField} from '../designTools/motionEntry'
-import {computed,nextTick,ref,shallowRef,watch} from 'vue'
+import {motionEntryGuide} from '../designTools/motionEntry'
+import {computed,ref,shallowRef,watch} from 'vue'
 import {createClientUuid} from '../clientId'
-import {activeAxes,copy,cycleExceedsTarget,fmt,isDual,titleOf,type Axis,type MotionStudy,type MotionResult} from '../designTools/motion'
+import {activeAxes,copy,cycleExceedsTarget,fmt,isDual,isLimitFailure,machineCheckVerdict,titleOf,type Axis,type MotionStudy,type MotionResult} from '../designTools/motion'
 import {peakRequirement} from '../designTools/motionRequirements'
 import {studyResult} from '../designTools/motionSizing'
 import {adviseAxes,applyAdvice,axisControls,newVerification,openVerification,pendingGearAxes,verificationControls,verificationSnapshot,type Controls} from '../designTools/motionVerification'
 import type {GearRatioTrialInput} from '../designTools/motionGearRatio'
 import {calculationModes,demandError,isDemand,transmissionText} from '../designTools/motionDemand'
+import {readMotionDefault,writeMotionDefault} from '../designTools/motionDefault'
 import {readLibrary} from '../designTools/motionFields'
 import {useStudyRecord,type StudyProps} from '../designTools/useStudyRecord'
 import GageStudyDate from './GageStudyDate.vue'
@@ -26,8 +27,9 @@ const props=defineProps<StudyProps & {scope:string}>()
 const route='/api/design-tools/motion'
 const storageKey='pdm:motion-products:v1:'+props.scope
 const library=ref(readLibrary(storageKey))
-const study=ref(newVerification()),axis=ref<Axis>('X')
-const controls=ref(verificationControls())
+const initial=readMotionDefault(props.scope)
+const study=ref(initial?.study??newVerification()),axis=ref<Axis>(activeAxes(study.value)[0])
+const controls=ref(initial?.controls??verificationControls())
 let replacementControls:Controls|undefined
 const advice=computed(()=>adviseAxes(study.value,controls.value))
 watch(advice,values=>applyAdvice(study.value,values),{immediate:true})
@@ -44,17 +46,6 @@ const analysis=computed(()=>{
 })
 const result=computed(()=>analysis.value.result)
 const guide=computed(()=>demand.value||ratioAxes.value.length?undefined:motionEntryGuide(study.value,result.value))
-async function locate(field:EntryField) {
-  axis.value=field.axis
-  tab.value='input'
-  await nextTick()
-  const input=body.value?.querySelector<HTMLInputElement>('.ms-unit-'+field.unit+' [data-ms-field="'+field.key+'"] input')
-  if(!input)return
-  const group=input.closest('details')
-  if(group)group.open=true
-  input.focus({preventScroll:true})
-  input.scrollIntoView({block:'center',inline:'nearest'})
-}
 const output=computed(()=>result.value?.byAxis[axis.value])
 const validation=computed(()=>!study.value.date?'请选择分析日期。':analysis.value.error)
 const player=ref<InstanceType<typeof MotionPlayer>>(),body=ref<HTMLElement>()
@@ -76,6 +67,22 @@ const {tab,busy,printing,dirty,message,saved,printRoot,replace,reset,save,openRe
   restore:openVerification
 })
 const sim=computed(()=>tab.value==='simulation')
+function newScheme(){
+  reset(true,example=>{
+    const preferred=readMotionDefault(props.scope)
+    replacementControls=preferred?.controls??verificationControls(example)
+    return preferred?.study??newVerification(example)
+  })
+}
+function setDefault(){
+  if(!props.scope||!props.active||busy.value||!result.value)return
+  try {
+    writeMotionDefault(props.scope,study.value,controls.value)
+    message.value='已设为本机默认方案。下次打开运动选型或新建方案时自动带出。'
+  } catch {
+    message.value='无法保存默认方案，请检查浏览器存储后重试。'
+  }
+}
 const canShowMechanism=computed(()=>{
   const s=study.value
   const validLength=(length:number)=>Number.isFinite(length)&&length>0&&length<=1e6
@@ -87,8 +94,7 @@ const optimizationResult=computed(()=>{
   const current=result.value
   if(!current)return
   const missed=cycleExceedsTarget(current.cycle,study.value.target)
-  if(missed||current.axes.some(k=>current.byAxis[k].verdict==='超限')||
-    guide.value?.automatic.some(field=>field.reference?.insufficient))return current
+  if(missed||current.axes.some(k=>current.byAxis[k].checks.some(isLimitFailure)))return current
 })
 const showOptimization=()=>!busy.value&&!printing.value&&tab.value==='input'
 const { preview:optimizationPreview, ratios:ratioComparison, running:optimizing, error:optimizationError,
@@ -154,6 +160,8 @@ function applyRatio(key:Axis,ratio:number){
       <button class="pdm-secondary-action" @click="reset(true)">载入示例</button>
       <button class="pdm-secondary-action" :disabled="!!validation" @click="duplicate">复制方案</button>
       <button class="pdm-secondary-action" :disabled="!!validation" @click="remember">加入对比</button>
+      <button type="button" class="pdm-secondary-action" :disabled="!scope||!result" @click="setDefault"
+        title="按当前账号和公司保存到本机，包含运动参数与动作序列">设为默认</button>
       <small>{{demand?'需求计算':'已有方案校核'}} · 工程估算</small>
     </div>
     <div class="gs-actions">
@@ -164,7 +172,7 @@ function applyRatio(key:Axis,ratio:number){
     </div>
   </header>
   <p v-if="message" class="gs-msg" role="status">{{message}}</p>
-  <GageHistory v-if="tab==='history'" :token="token" :active="active" :route="route" study-name="运动选型" record-prefix="MS" :inert="busy" @create="reset(true)" @open="openRecord"/>
+  <GageHistory v-if="tab==='history'" :token="token" :active="active" :route="route" study-name="运动选型" record-prefix="MS" :inert="busy" @create="newScheme" @open="openRecord"/>
   <div v-else ref="body" class="gs-body" :inert="busy&&!printing">
     <p v-if="validation&&tab!=='input'&&tab!=='simulation'" role="alert">{{validation}}</p>
     <div v-if="tab==='input'||sim" class="gs-stack ms-work" :class="{'ms-simulation':sim}">
@@ -173,15 +181,15 @@ function applyRatio(key:Axis,ratio:number){
         <button class="pdm-secondary-action" @click="tab='input'">修改参数</button>
       </div>
       <div :class="sim?'gs-stack':'ms-columns'">
-        <MotionForm v-if="!sim" :guide="guide" @locate="locate" :study="study" :axis="axis" :control="controls[axis]" :advice="advice[axis]" :output="output" :library="library" :storage-key="storageKey" @library="library=$event" @mode="modes.change(study,$event)" @gear="modes.toggleGear(study,axis)" @select="axis=$event"/>
+        <MotionForm v-if="!sim" :guide="guide" :study="study" :axis="axis" :control="controls[axis]" :advice="advice[axis]" :output="output" :library="library" :storage-key="storageKey" @library="library=$event" @mode="modes.change(study,$event)" @gear="modes.toggleGear(study,axis)" @select="axis=$event"/>
         <div class="gs-stack ms-output">
           <MotionPlayer v-if="canShowMechanism" ref="player" :study="study" :result="result" :axis="axis"
             :expanded="sim" :active="active&&!busy" @select="axis=$event" @expand="tab='simulation'">
             <template v-if="sim&&result" #summary>
-              <MotionFit :guide="guide" :controls="controls" :study="study" :result="result" compact/>
+              <MotionFit :guide="guide" :controls="controls" :study="study" :result="result"/>
             </template>
           </MotionPlayer>
-          <MotionFit v-if="result&&!sim" :guide="guide" :controls="controls" :study="study" :result="result" @locate="locate"/>
+          <MotionFit v-if="result&&!sim" :guide="guide" :controls="controls" :study="study" :result="result"/>
           <MotionGearRatios v-else-if="ratioAxes.length&&!sim" :comparison="ratioComparison" :running="optimizing"
             :error="optimizationError" @apply="applyRatio"/>
           <section v-else-if="!result" class="gs-panel"><p role="alert">{{validation}}</p></section>
@@ -202,7 +210,7 @@ function applyRatio(key:Axis,ratio:number){
             </th><td :rowspan="r.axes.length">{{s.mode}} · {{s.drive}}</td><td :rowspan="r.axes.length">{{fmt(r.cycle,3)}}</td><td :rowspan="r.axes.length">{{isDemand(s)?'—':r.cost??'待补'}}</td></template>
             <td>{{k}}</td><td>{{isDemand(s)?transmissionText(s.axes[k]):[s.axes[k].motor,s.axes[k].gear,s.axes[k].actuator].map(titleOf).join(' / ')}}</td><td>{{s.axes[k].stroke}}</td>
             <td>{{fmt(r.byAxis[k].mass)}}</td><td>{{peakRequirement(s,r,k)}}</td>
-            <td v-if="!j" :rowspan="r.axes.length">{{isDemand(s)?cycleExceedsTarget(r.cycle,s.target)?'节拍超限':'需求计算':r.verdict}}</td>
+            <td v-if="!j" :rowspan="r.axes.length">{{isDemand(s)&&!cycleExceedsTarget(r.cycle,s.target)?'需求计算':machineCheckVerdict(s,r)}}</td>
           </tr>
         </tbody>
       </table></div>
@@ -217,6 +225,7 @@ function applyRatio(key:Axis,ratio:number){
 </template>
 <style scoped>
 .motion-root .gs-toolbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+.motion-root .gs-toolbar>.gs-line{flex-wrap:wrap;min-width:0}
 .motion-root .gs-actions{margin-left:auto;flex-wrap:wrap}
 .motion-root :deep(small){font-size:var(--pdm-font-size-caption);color:var(--pdm-text-soft);font-weight:400}
 .motion-root .gs-body{container-type:size}

@@ -254,7 +254,7 @@ describe('ProjectFileLibrary', () => {
 
     await wrapper.find('button[title="预览 会议纪要.pdf"]').trigger('click')
 
-    expect(api.readProjectFileContent).toHaveBeenCalledWith('project-1', file.id, 'token')
+    expect(api.readProjectFileContent).toHaveBeenCalledWith('project-1', file.id, 'token', undefined)
     expect(api.downloadProjectFile).not.toHaveBeenCalled()
   })
 
@@ -279,7 +279,7 @@ describe('ProjectFileLibrary', () => {
     await wrapper.get('button[title="预览播放 normal_video.mp4"]').trigger('click')
     await flushPromises()
 
-    expect(api.readProjectFileContent).toHaveBeenCalledWith('project-1', 'file-video', 'token')
+    expect(api.readProjectFileContent).toHaveBeenCalledWith('project-1', 'file-video', 'token', undefined)
     expect(wrapper.find('video').exists()).toBe(true)
   })
 
@@ -293,11 +293,11 @@ describe('ProjectFileLibrary', () => {
       expect(wrapper.find('[title="下载"]').exists()).toBe(false)
       await wrapper.get('button[title="预览播放 照片.JPG"]').trigger('click')
       await flushPromises()
-      expect(api.readProjectFileContent).toHaveBeenLastCalledWith('project-1', 'photo', 'token')
+      expect(api.readProjectFileContent).toHaveBeenLastCalledWith('project-1', 'photo', 'token', undefined)
       expect(wrapper.find('img[alt="照片.JPG"]').exists()).toBe(true)
       await wrapper.get('button[title="预览播放 现场.mp4"]').trigger('click')
       await flushPromises()
-      expect(api.readProjectFileContent).toHaveBeenLastCalledWith('project-1', 'video', 'token')
+      expect(api.readProjectFileContent).toHaveBeenLastCalledWith('project-1', 'video', 'token', undefined)
       expect(wrapper.find('video').exists()).toBe(true)
       expect(api.downloadProjectFile).not.toHaveBeenCalled()
     } finally { wrapper.unmount() }

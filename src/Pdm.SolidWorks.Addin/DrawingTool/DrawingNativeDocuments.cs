@@ -149,8 +149,7 @@ internal sealed class DrawingNativeDocuments : IDisposable
         if(document is not IDrawingDoc || !opened.Contains(document) || WasOpen(document) ||
             !DrawingEngine.SamePath(document.GetPathName(),path) || document.GetSaveFlag())
             throw new DrawingToolException("无法核实已保存的临时图纸，已保留草稿。");
-        document.SetPickMode();
-        document.ClearSelection2(true);
+        DrawingSheetLayout.FinishPlacement(document);
         try
         {
             // 使用原生重载保留已加载的模型引用，避免独立关闭和再打开重建临时引用图。

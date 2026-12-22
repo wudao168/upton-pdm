@@ -218,7 +218,18 @@ internal sealed partial class DrawingDimensioner
             var code=ToleranceCode(d,call,call?null:audit==null?d.GetDimension2(0):audit.Parameter(d));
             if((audit?.Overridden(d)??d.GetOverride())) code=null;
             if(code=="" && !special) continue;
-            foreach(var edge in refs.OfType<IEdge>())
+            IEnumerable<IEdge> recipients=refs.OfType<IEdge>();
+            // 仅复用本轮按实际孔口确认的完整成员，历史图或独立公差不推及同径邻孔。
+            if(audit!=null && call && code!=null && audit.HoleMembers.TryGetValue((view.View.GetName2(),note.GetName()),out var group) &&
+                group.Config==view.View.ReferencedConfiguration && DrawingEngine.SamePath(group.Model,view.View.GetReferencedModelName()) &&
+                group.Spec.CreationConflict(text).Length==0 && group.Axes.Any(axis=>DetailRefersTo(note,axis)))
+            {
+                var matched=group.Axes.Select(axis=>view.Circles.Where(c=>c.Entity is IEdge &&
+                    Rules.SameOpening(axis,c.Axis)).Select(c=>(IEdge)c.Entity).Distinct().Take(2).ToArray()).ToArray();
+                if(matched.All(row=>row.Length==1) && matched.Select(row=>row[0]).Distinct().Count()==group.Spec.Count &&
+                    recipients.All(edge=>matched.Any(row=>Equals(row[0],edge)))) recipients=matched.Select(row=>row[0]);
+            }
+            foreach(var edge in recipients)
             {
                 if(!parts.TryGetValue(edge,out var items)) parts[edge]=items=new();
                 items.Add(code==null?null:code+(special?"|"+text:""));

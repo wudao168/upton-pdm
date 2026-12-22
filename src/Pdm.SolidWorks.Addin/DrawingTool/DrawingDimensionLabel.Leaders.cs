@@ -28,6 +28,8 @@ internal sealed partial class DrawingDimensioner
             NoteAllowed,findings,stop);
         if(freshMain!=null && frame.Valid)
             DrawingDimensionLabel.ReserveNearLeader(document,freshMain,labels,bodies,viewBorder,frame,title,pitch.Step,NoteAllowed,findings,stop);
+        // 孔说明及同侧文字列移动后重新核对外法线，避免将左上角的倒角带回右侧。
+        if(labels.Any(l=>l.NativeChamfer!=null)) ClearNativeChamfers(byView,labels,findings);
     }
 }
 

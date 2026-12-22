@@ -17,7 +17,7 @@ internal static partial class Program
   var appType=Type("PdmAddin").GetField("application",Flags).FieldType;var interop=appType.Assembly;
   var models=new object[2];var nodes=new object[2];var items=Array.CreateInstance(Type("BatchPropertyEditItem"),2);
   var nativeCalls=new int[2];var saves=new int[2];var templateWrites=new int[2];var propertyWrites=new int[2];
-  var actualModels=new[]{"原型号","正常型号"};var configuredFolders="";
+  var actualModels=new[]{"原型号","正常型号"};var configuredFolders=folder;
   for(var index=0;index<2;index++)
   {
    var current=index;var path=Path.Combine(folder,index==0?"UNREAD.SLDPRT":"READABLE.SLDPRT");File.WriteAllText(path,"unchanged native bytes");
@@ -60,7 +60,7 @@ internal static partial class Program
     Type("BatchPropertyEditItem").GetMethod("SetUnreadProperties",Flags).Invoke(item,new object[]{unread});
     Type("BatchPropertyEditItem").GetMethod("SetPropertyValue",Flags).Invoke(item,new object[]{"型号","已读型号修改"});
    }
-   Type("BatchPropertyEditItem").GetMethod("ApplyPropertyCard",Flags).Invoke(item,new[]{template});
+   Set(item,"PendingPropertyCard",template);
    items.SetValue(item,index);
   }
   var plugin=New("PdmAddin");SetField(plugin,"application",new Proxy(appType,call=>{
@@ -71,8 +71,9 @@ internal static partial class Program
   }).GetTransparentProxy());
   SetField(plugin,"currentTree",nodes[0]);
   var assign=Type("PdmAddin").GetMethod("ApplyNativePropertyCardAssignment",Flags);
+  var cards=BatchPropertyCards(cardPath);
   nativeCalls[0]=0;
-  if((bool)assign.Invoke(plugin,new[]{items.GetValue(0)})||nativeCalls[0]!=0)throw new Exception("Direct assignment bypassed unread-field protection");
+  if((bool)assign.Invoke(plugin,new[]{items.GetValue(0), cards})||nativeCalls[0]!=0)throw new Exception("Direct assignment bypassed unread-field protection");
   Console.WriteLine("PASS: unread material plus a changed readable model field cannot assign a card or call native APIs");
   using(var pane=(Control)New("PdmTaskPaneControl","属性卡保护回归"))
   {
@@ -83,17 +84,17 @@ internal static partial class Program
   if(templateWrites[0]!=0||saves[0]!=0||propertyWrites[0]!=0||templateWrites[1]!=1||saves[1]!=1)throw new Exception("Skipped assignment changed fields, template or saved the model");
   if(!(bool)Get(items.GetValue(0),"HasChanges"))throw new Exception("Skipped row lost its pending readable-field edit");
   Console.WriteLine("PASS: mixed property-card batch skips only the unread row, reports exact counts, and preserves its pending edit");
-  Type("PdmAddin").GetMethod("ApplyBatchPropertyEdit",Flags).Invoke(plugin,new[]{items.GetValue(0)});
+  Type("PdmAddin").GetMethod("ApplyBatchPropertyEdit",Flags).Invoke(plugin,new[]{items.GetValue(0), cards, null});
   if(actualModels[0]!="已读型号修改"||propertyWrites[0]!=1||saves[0]!=1||templateWrites[0]!=0)throw new Exception("Ordinary readable-field editing failed or touched the unread material/template");
   Console.WriteLine("PASS: ordinary batch edit still writes and saves the readable field while preserving the unread field and card");
   // Direct callers must also fail closed if no new card was confirmed.
   var unconfirmed=New("BatchPropertyEditItem",New("BatchOperationItem",nodes[1],1),"","","",new Dictionary<string,string>(),new Dictionary<string,string>(),new string[0],"","");
   Type("BatchPropertyEditItem").GetMethod("SetActivePropertyCard",Flags).Invoke(unconfirmed,new[]{template});
   nativeCalls[1]=0;
-  if((bool)assign.Invoke(plugin,new[]{unconfirmed})||nativeCalls[1]!=0)throw new Exception("Unconfirmed card assignment invoked native operations");
-  Type("BatchPropertyEditItem").GetMethod("ApplyPropertyCard",Flags).Invoke(unconfirmed,new[]{template});
+  if((bool)assign.Invoke(plugin,new[]{unconfirmed, cards})||nativeCalls[1]!=0)throw new Exception("Unconfirmed card assignment invoked native operations");
+  Set(unconfirmed,"PendingPropertyCard",template);
   Type("BatchPropertyEditItem").GetMethod("SetUnreadProperties",Flags).Invoke(unconfirmed,new object[]{new[]{"材料"}});
-  if((bool)assign.Invoke(plugin,new[]{unconfirmed})||nativeCalls[1]!=0)throw new Exception("A later read failure bypassed an earlier card confirmation");
+  if((bool)assign.Invoke(plugin,new[]{unconfirmed, cards})||nativeCalls[1]!=0)throw new Exception("A later read failure bypassed an earlier card confirmation");
   Console.WriteLine("PASS: direct assignment guards both unconfirmed cards and fields that become unread after confirmation");
  }
 }

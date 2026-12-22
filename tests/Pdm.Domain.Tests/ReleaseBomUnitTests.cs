@@ -79,6 +79,8 @@ public sealed partial class Phase1ReleaseWorkflowTests
         Assert.Equal(0, publisher.PrepareCalls);
 
         var draft = await CreateUnitDraftAsync(workflow, good.Id);
+        var longLeadReadiness = await workflow.ReadFormalReleaseIssuesAsync(ProjectId, BomKind.Standard, draft.Id, "admin", default, longLead: true);
+        Assert.Equal(readiness.SelectMany(row => row.Value), longLeadReadiness.SelectMany(row => row.Value));
         var update = await Assert.ThrowsAsync<PdmRuleException>(() => workflow.UpdateReleasePackageDraftAsync(
             draft.Id, "修改", [bad.Id], new Dictionary<Guid, decimal> { [bad.Id] = 1 }, "admin", UserRole.Administrator, default));
         Assert.Contains("计量单位待核实", update.Message);

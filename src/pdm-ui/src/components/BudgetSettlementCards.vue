@@ -2,11 +2,15 @@
 import { computed, ref, watch } from 'vue'
 import type { ProjectBudget, SettlementLine } from '../projectBudget'
 import { uppercaseMoney } from '../projectBudget'
-import { saveProjectBonusRate } from '../api'
+import ProjectApplicationSettlement from './ProjectApplicationSettlement.vue'
+import { applicationSettlementError, newApplicationSettlementLine } from '../applicationSettlement'
+import { saveProjectBonusRate, supplementProjectSettlement } from '../api'
 import { ElMessage } from '../statusMessage'
 const props = defineProps<{ budget: ProjectBudget; token?: string; busy?: boolean }>()
 const emit = defineEmits<{ updated: [result: ProjectBudget]; saving: [value: boolean] }>()
 const mode = ref<'settlement' | 'bonus' | null>(null)
+const draft = ref<SettlementLine[]>([])
+const canSupplement = computed(() => props.budget.canEditSettlement && props.budget.canViewSettlement && !lines.value.length)
 const lines = computed(() => props.budget.settlementLines ?? [])
 const percent = ref<number | null>(.5)
 const saving = ref(false)
@@ -16,7 +20,28 @@ const previewBonus = computed(() => props.budget.settlementAmount == null || per
 function open(value: 'settlement' | 'bonus') {
   if (props.busy || saving.value || (value === 'bonus' && !props.budget.canEditBonus) || (value === 'settlement' && !props.budget.canViewSettlement)) return
   percent.value = (props.budget.bonusRate ?? .005) * 100
+  if (value === 'settlement' && canSupplement.value) draft.value = [newApplicationSettlementLine()]
   mode.value = value
+}
+async function saveSettlement() {
+  if (!props.token || !canSupplement.value || saving.value || props.busy || mode.value !== 'settlement') return
+  const error = applicationSettlementError(draft.value, true)
+  if (error || !draft.value.length) return ElMessage.warning(error || '请填写结算明细。')
+  const { projectId, rowVersion } = props.budget
+  saving.value = true
+  emit('saving', true)
+  try {
+    const saved = await supplementProjectSettlement(projectId, { lines: draft.value, expectedRowVersion: rowVersion }, props.token)
+    if (projectId !== props.budget.projectId) return
+    emit('updated', saved)
+    mode.value = null
+    ElMessage.success('项目结算已补录，奖金已按现有比例计算。')
+  } catch {
+    ElMessage.error('结算未能保存，请刷新项目预算，核对权限和最新结算记录后重试。')
+  } finally {
+    saving.value = false
+    emit('saving', false)
+  }
 }
 async function saveBonusRate() {
   if (!props.token || mode.value !== 'bonus' || !props.budget.canEditBonus || saving.value || props.busy || percent.value == null) return
@@ -34,11 +59,11 @@ watch(() => props.budget.projectId, () => { mode.value = null })
   <article v-if="budget.canViewSettlement" class="pdm-budget__editable-card" role="button" tabindex="0" aria-label="结算金额明细" @click="open('settlement')" @keydown.enter="open('settlement')" @keydown.space.prevent="open('settlement')">
     <div class="pdm-budget__card-heading"><span>结算金额</span></div>
     <div class="pdm-budget__card-value"><strong>{{ money(budget.settlementAmount) }}</strong></div>
-    <span class="pdm-budget__card-caption">{{ budget.settlementAmount == null ? '—' : uppercaseMoney(budget.settlementAmount).slice(3) }}</span>
+    <span class="pdm-budget__card-caption">{{ canSupplement ? '补录结算' : budget.settlementAmount == null ? '待补录' : uppercaseMoney(budget.settlementAmount).slice(3) }}</span>
   </article>
   <article :class="{ 'pdm-budget__editable-card': budget.canEditBonus }" :role="budget.canEditBonus ? 'button' : undefined" :tabindex="budget.canEditBonus ? 0 : undefined" :aria-label="budget.canEditBonus ? '项目奖金比例' : undefined" @click="open('bonus')" @keydown.enter="open('bonus')" @keydown.space.prevent="open('bonus')">
     <div class="pdm-budget__card-heading"><span>项目奖金</span></div>
-    <div class="pdm-budget__card-value"><strong>{{ money(budget.bonusAmount) }}</strong><strong v-if="budget.canEditBonus" class="pdm-budget__ratio" data-status="Material">{{ Number(((budget.bonusRate ?? .005) * 100).toFixed(4)) }}%</strong></div>
+    <div class="pdm-budget__card-value"><strong>{{ budget.bonusAmount == null ? '未确定' : money(budget.bonusAmount) }}</strong><strong v-if="budget.canEditBonus" class="pdm-budget__ratio" data-status="Material">{{ Number(((budget.bonusRate ?? .005) * 100).toFixed(4)) }}%</strong></div>
     <span class="pdm-budget__card-caption">
       <template v-if="budget.settlementAmount != null && budget.settlementAmount < 200000">结算金额不足20万元，奖金为0</template>
       <template v-else-if="budget.bonusAmount != null">{{ uppercaseMoney(budget.bonusAmount).slice(3) }}</template>
@@ -46,8 +71,12 @@ watch(() => props.budget.projectId, () => { mode.value = null })
     </span>
   </article>
   <el-dialog :model-value="mode !== null" :title="mode === 'settlement' ? '结算金额明细' : '项目奖金'" :width="mode === 'settlement' ? '1000px' : '460px'" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" @update:model-value="(value: boolean) => { if (!value) mode = null }">
-    <template v-if="mode === 'settlement'">
-      <p v-if="budget.settlementFromApplication || lines.length" class="pdm-budget__note-empty">{{ budget.settlementFromApplication ? '来源：已批准的立项申请' : '来源：历史结算记录' }}</p>
+    <template v-if="mode === 'settlement' && canSupplement">
+      <p>确认后结算明细将锁定，并按现有比例计算项目奖金。请核对数量和单价。</p>
+      <ProjectApplicationSettlement v-model="draft" :disabled="saving || busy" />
+    </template>
+    <template v-else-if="mode === 'settlement'">
+      <p v-if="budget.settlementFromApplication || lines.length" class="pdm-budget__note-empty">{{ budget.settlementFromApplication ? '来源：已批准的立项申请' : '来源：项目结算记录' }}</p>
       <div class="pdm-budget__scroll pdm-settlement-table">
         <table>
           <colgroup><col style="width:6%" /><col style="width:26%" /><col style="width:8%" /><col style="width:10%" /><col style="width:15%" /><col style="width:16%" /><col style="width:19%" /></colgroup>
@@ -64,6 +93,6 @@ watch(() => props.budget.projectId, () => { mode.value = null })
       </div>
     </template>
     <div v-else class="pdm-bonus-settings"><p>结算金额：{{ money(budget.settlementAmount) }}</p><label>奖金比例 <el-input-number v-model="percent" :controls="false" :min="0" :max="1" :precision="4" :disabled="!budget.canEditBonus || saving" aria-label="奖金比例" /> %</label><p>项目奖金：{{ money(previewBonus) }}</p><p class="pdm-budget__note-empty">结算金额低于200,000元时奖金为0；达到200,000元后按结算金额 × 奖金比例计算，默认0.5%，最高1%。</p></div>
-    <template #footer><button class="pdm-secondary-action" :disabled="saving" @click="mode = null">关闭</button><button v-if="mode === 'bonus' && budget.canEditBonus" class="pdm-primary-action" :disabled="saving || busy || percent == null" @click="saveBonusRate">{{ saving ? '保存中…' : '保存' }}</button></template>
+    <template #footer><button class="pdm-secondary-action" :disabled="saving" @click="mode = null">关闭</button><button v-if="mode === 'settlement' && canSupplement" type="button" class="pdm-primary-action" data-pdm-primary :disabled="saving || busy" @click="saveSettlement">确认补录</button><button v-if="mode === 'bonus' && budget.canEditBonus" class="pdm-primary-action" :disabled="saving || busy || percent == null" @click="saveBonusRate">{{ saving ? '保存中…' : '保存' }}</button></template>
   </el-dialog>
 </template>

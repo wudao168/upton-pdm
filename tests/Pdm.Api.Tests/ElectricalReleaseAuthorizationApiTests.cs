@@ -87,6 +87,8 @@ public sealed class ElectricalReleaseAuthorizationApiTests
         }
 
         var id = await Success(await client.PostAsJsonAsync(route, command));
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"{readinessUrl}?draftId={id}&longLead=true")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"{readinessUrl}?draftId={id}")).StatusCode);
         var url = $"{route}/{id}";
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(url + "/draft", command with { selectedBomItemIds = new[] { mechanical.Id } })).StatusCode);
         Assert.Equal(id, await Success(await client.PutAsJsonAsync(url + "/draft", command with { changeReason = "电气长交期调整" })));

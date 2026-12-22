@@ -338,7 +338,8 @@ internal sealed partial class DrawingDimensioner
                             created=DrawingSheetLayout.Project(document,drawing,origin.View,x,y);
                         }
                         else if (guide.Parent != null && guide.Parent.SelectEntity(guide.Edge,false))
-                            created = drawing.CreateAuxiliaryViewAt2(page.X,page.Y,0,true,letter,true,attempt>0) as IView;
+                            created = DrawingSheetLayout.PlaceNativeView(document,()=>drawing.CreateAuxiliaryViewAt2(
+                                page.X,page.Y,0,true,letter,true,attempt>0)) as IView;
                         if (created == null) break;
                         if (!string.Equals(created.ReferencedConfiguration,configuration,StringComparison.OrdinalIgnoreCase))
                             created.ReferencedConfiguration = configuration;
@@ -358,7 +359,8 @@ internal sealed partial class DrawingDimensioner
                             var mask=Rules.OpeningDimensionMask((int)swInsertAnnotation_e.swInsertDimensionsMarkedForDrawing,
                                 (int)swInsertAnnotation_e.swInsertTolerancedDims,
                                 document.Extension.SelectByID2(created.GetName2(),"DRAWINGVIEW",0,0,0,false,0,null,0));
-                            if(mask!=0) drawing.InsertModelAnnotations3(0,mask,false,true,false,false);
+                            if(mask!=0) DrawingSheetLayout.PlaceNativeAnnotation(document,
+                                ()=>drawing.InsertModelAnnotations3(0,mask,false,true,false,false));
                             else findings.Add(label+" · 未能选定孔口视图，请核对原生公差。");
                         }
                         catch(COMException error)

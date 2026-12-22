@@ -3,9 +3,9 @@
   :root body .opl-view-switch { display:inline-flex !important; gap:2px !important; padding:3px !important; background:var(--pdm-nav-bg) !important; border:1px solid var(--pdm-border-soft) !important; border-radius:999px !important; }
   :root body .opl-view-switch button { min-width:56px!important; width:auto!important; height:26px!important; padding:0 12px!important; border:0!important; background:transparent!important; color:var(--pdm-muted)!important; border-radius:999px!important; box-shadow:none!important; }
   :root body .opl-view-switch button[aria-pressed="true"] { background:var(--pdm-nav-capsule-bg)!important; color:var(--pdm-text)!important; }
-  :root body .opl-board { display:grid !important; grid-template-columns:repeat(5,minmax(210px,1fr)) !important; gap:8px !important; flex:1 !important; min-height:280px !important; min-width:0 !important; overflow:auto !important; padding:2px 0 5px !important; align-items:stretch !important; }
+  :root body .opl-board { --opl-board-column-min:210px; display:grid !important; grid-template-columns:repeat(var(--opl-board-column-count),minmax(var(--opl-board-column-min),1fr)) !important; gap:8px !important; flex:1 !important; min-height:280px !important; min-width:0 !important; overflow:auto !important; padding:2px 0 5px !important; align-items:stretch !important; }
   @media (min-width: 1280px) {
-    :root body .opl-board { grid-template-columns:repeat(5,minmax(180px,1fr)) !important; }
+    :root body .opl-board { --opl-board-column-min:180px; }
   }
   :root body .opl-board-column { display:flex !important; flex-direction:column !important; min-height:0 !important; min-width:0 !important; border-radius:12px !important; background:var(--pdm-nav-selected-bg) !important; border:1px solid transparent !important; padding:10px 7px !important; transition:background 160ms,border-color 160ms !important; }
   :root body .opl-board-column.is-drop-target { border-color:var(--pdm-theme-accent) !important; background:color-mix(in srgb,var(--pdm-theme-accent) 9%,var(--pdm-nav-bg)) !important; }
@@ -55,3 +55,27 @@
 
 .opl-board-card[draggable='true'] { touch-action:none; user-select:none; -webkit-user-select:none; }
 .opl-board-drag-preview { pointer-events:none !important; cursor:grabbing !important; opacity:.9 !important; }
+
+.opl-board[aria-label="OPL实施状态看板"] .opl-board-column__cards { position:relative; overflow-anchor:none; }
+@layer pdm-button-sizing {
+  :root body .opl-board-card.opl-board-drag-preview {
+    position:fixed !important;
+    background:color-mix(in srgb, #ffc34b 24%, var(--pdm-surface)) !important;
+    box-shadow:0 12px 28px rgb(0 0 0 / 20%) !important;
+    opacity:1 !important;
+  }
+  :root body .opl-sorting .opl-board-card.is-dragging {
+    background:color-mix(in srgb,var(--pdm-theme-accent) 12%,var(--pdm-surface)) !important;
+    outline:1px dashed var(--pdm-theme-accent);
+    outline-offset:-1px;
+    opacity:1 !important;
+  }
+  :root body .opl-sorting .is-dragging > * { visibility:hidden; }
+  :root body .opl-sorting .opl-card-leave-active { display:none !important; }
+  @media (prefers-reduced-motion:no-preference) {
+    :root body .opl-sorting .opl-board-card.opl-card-move { transition:transform 160ms ease !important; }
+  }
+}
+
+/* WebView2 的原生拖放会中断看板的指针捕获。 */
+.opl-board[aria-label="OPL实施状态看板"] .opl-board-card[draggable="true"], .opl-board[aria-label="OPL实施状态看板"] .opl-board-card[draggable="true"] * { -webkit-user-drag:none; }

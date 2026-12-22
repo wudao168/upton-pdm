@@ -26,7 +26,7 @@ const panelFormId = usePanelFormId()
 import PanelActions from './PanelActions.vue'
 import { releaseFailureMessage, releasePublishingMessage } from '../releaseFailureMessage'
 import { computed, ref, useId, watch } from 'vue'
-import { addReleaseItemComment, downloadGeneratedFile, getBomInstances, getFormalReleaseIssues, getProjectExportMetadata, listApprovalTransferCandidates, listReleaseItemComments, readProjectPlan } from '../api'
+import { addReleaseItemComment, downloadGeneratedFile, getBomInstances, getReleaseItemIssues, getProjectExportMetadata, listApprovalTransferCandidates, listReleaseItemComments, readProjectPlan } from '../api'
 import { createProductionBomWorkbook } from '../productionBomWorkbook'
 import { canRetryReleasePreview, requiresReleasePreview, releasePreviewNeedsAttention, releasePreviewStateLabel } from '../releasePreviewState'
 import type { ApprovalTransferCandidate, BomItem, CreateReleasePackageInput, DrawingDeliveryOverride, DrawingPriority, DrawingReviewCandidate, DrawingReviewPackage, FormalSupplementPolicies, ProjectPlan, ReleaseItemComment, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
@@ -192,11 +192,11 @@ const wholeSetMultiplier = computed(() => isLongLeadScope(scope.value) ? 1
 const effectiveRootDocumentId = computed(() => editingDraft.value ? props.releasePackage?.rootDocumentId ?? '' : '')
 const selectedLongLeadKeys = ref<string[]>([])
 const formalSelectionOverrides = ref<Record<string, boolean>>({})
-const showUnavailableFormalRows = ref(false)
-const formalIssues = ref<Record<string, string[]>>()
-const formalIssuesLoading = ref(false)
-const formalIssuesError = ref('')
-const formalIssuesRetry = ref(0)
+const showUnavailableRows = ref(false)
+const releaseItemIssues = ref<Record<string, string[]>>()
+const releaseIssuesLoading = ref(false)
+const releaseIssuesError = ref('')
+const releaseIssuesRetry = ref(0)
 const selectedSupplementKeys = ref<string[]>([])
 const relatedOplIssueIds = ref<string[]>([])
 const longLeadRequestedQuantities = ref<Record<string, number>>({})
@@ -252,7 +252,7 @@ const canPrepare = computed(() => !props.releasePackage || ['草稿', '已退回
   || props.releasePackage.state === '发布失败' && !props.releasePackage.canResumePreviewRetry)
 const isSupplement = computed(() => isSupplementScope(scope.value))
 const releaseColumnWidths = computed(() => {
-  const statusWeight = showUnavailableFormalRows.value ? 2.75 : 1
+  const statusWeight = showUnavailableRows.value ? 2.75 : 1
   const weights = [1, 1, 2, 2, 2, 1, 1, 1, 1, statusWeight, ...(isSupplement.value ? [2] : []), ...(deliveryScope.value ? [1, 2] : [])]
   const total = weights.reduce((sum, weight) => sum + weight, 0)
   return weights.map(weight => `width: ${weight / total * 100}% !important`)
@@ -410,9 +410,17 @@ const longLeadReleaseRows = computed(() => {
     },
   })).filter(row => row.sourceItems.length > 0 && row.item.quantity > 0)
 })
+const eligibleLongLeadRows = computed(() => isLongLeadRelease.value && releaseCheckReady.value
+  ? longLeadReleaseRows.value.filter(row => !releaseRowIssues.value.has(row.key)) : [])
+const visibleLongLeadRows = computed(() => showUnavailableRows.value && releaseCheckReady.value
+  ? longLeadReleaseRows.value : eligibleLongLeadRows.value)
+const selectedLongLeadRows = computed(() => {
+  const selected = new Set(selectedLongLeadKeys.value)
+  return eligibleLongLeadRows.value.filter(row => selected.has(row.key))
+})
 const selectedBomItemQuantities = computed(() => {
   const quantities: Record<string, number> = {}
-  longLeadReleaseRows.value.filter(row => selectedLongLeadKeys.value.includes(row.key)).forEach(row => {
+  selectedLongLeadRows.value.forEach(row => {
     let remaining = Number(longLeadRequestedQuantities.value[row.key])
     row.sourceItems.forEach(item => {
       if (!item.id || remaining <= 0) return
@@ -424,10 +432,10 @@ const selectedBomItemQuantities = computed(() => {
   return quantities
 })
 const selectedBomItemIds = computed(() => Object.keys(selectedBomItemQuantities.value))
-const longLeadPageCount = computed(() => Math.max(1, Math.ceil(longLeadReleaseRows.value.length / releasePageSize)))
+const longLeadPageCount = computed(() => Math.max(1, Math.ceil(visibleLongLeadRows.value.length / releasePageSize)))
 const pagedLongLeadItems = computed(() => {
   const start = (longLeadPage.value - 1) * releasePageSize
-  return longLeadReleaseRows.value.slice(start, start + releasePageSize)
+  return visibleLongLeadRows.value.slice(start, start + releasePageSize)
 })
 const formalReleaseRows = computed(() => {
   const grouped = new Map<string, { key: string; item: BomItem; sourceItems: BomItem[]; longLeadPublishedQuantity: number }>()
@@ -485,27 +493,28 @@ watch([scope, needsReleaseInstances, () => props.projectId, () => props.token, (
     if (request === releaseInstanceRequest) releaseInstancesLoading.value = false
   }
 }, {immediate:true})
-const formalRowIssues = computed(() => {
+const releaseRowIssues = computed(() => {
   const issues = new Map<string, string[]>()
-  if (!isFormalRelease.value || !formalReleaseCheckReady.value) return issues
-  const checks = formalIssues.value
-  for (const row of formalReleaseRows.value) {
+  if (!checkReleaseItems.value || !releaseCheckReady.value) return issues
+  const checks = releaseItemIssues.value
+  const rows = isLongLeadRelease.value ? longLeadReleaseRows.value : formalReleaseRows.value
+  for (const row of rows) {
     const ids = row.sourceItems.flatMap(releaseInstanceIds)
     const reasons = !ids.length ? ['缺少可发布的BOM实例'] : row.sourceItems.flatMap(item => {
       if (!props.projectId || !props.token) return item.complete ? [] : ['物料资料不完整']
       return releaseInstanceIds(item).flatMap(id => checks?.[id] ?? ['物料尚未完成发布校验，请刷新后重试'])
     })
-    if (scope.value === 'NonStandardWithDrawing' && !releaseRowDrawingReviewReady(row)) reasons.push('缺少关联图纸')
+    if (isNonStandardScope(scope.value) && !releaseRowDrawingReviewReady(row)) reasons.push('缺少关联图纸')
     if (reasons.length) issues.set(row.key, [...new Set(reasons)])
   }
   return issues
 })
-const formalReleaseCheckReady = computed(() => !props.projectId || !props.token || Boolean(formalIssues.value))
-const eligibleFormalRows = computed(() => isFormalRelease.value && formalReleaseCheckReady.value
-  ? formalReleaseRows.value.filter(row => !formalRowIssues.value.has(row.key)) : [])
-const visibleFormalRows = computed(() => showUnavailableFormalRows.value && formalReleaseCheckReady.value
+const releaseCheckReady = computed(() => !props.projectId || !props.token || Boolean(releaseItemIssues.value))
+const eligibleFormalRows = computed(() => isFormalRelease.value && releaseCheckReady.value
+  ? formalReleaseRows.value.filter(row => !releaseRowIssues.value.has(row.key)) : [])
+const visibleFormalRows = computed(() => showUnavailableRows.value && releaseCheckReady.value
   ? formalReleaseRows.value : eligibleFormalRows.value)
-const unavailableFormalCount = computed(() => formalReleaseCheckReady.value ? formalRowIssues.value.size : 0)
+const unavailableReleaseCount = computed(() => releaseCheckReady.value ? releaseRowIssues.value.size : 0)
 const formalPageCount = computed(() => Math.max(1, Math.ceil(visibleFormalRows.value.length / releasePageSize)))
 const pagedFormalReleaseRows = computed(() => {
   const start = (formalPage.value - 1) * releasePageSize
@@ -561,6 +570,7 @@ const confirmedRemovedBomItemIds = computed(() => [...new Set(supplementRows.val
   && selectedSupplementKeys.value.includes(supplementRowKey(row))).flatMap(row => releaseInstanceIds(row.item)))])
 const isLongLeadRelease = computed(() => isLongLeadScope(scope.value))
 const isFormalRelease = computed(() => scope.value === 'StandardFormal' || scope.value === 'ElectricalFormal' || scope.value === 'NonStandardWithDrawing')
+const checkReleaseItems = computed(() => isLongLeadRelease.value || isFormalRelease.value)
 // 三类BOM的每个发布阶段都支持选择本次发布的部分物料，规则与标准件正式发布一致。
 // 未勾选的新增/修改项顺延；未确认的删除项保留上一正式值。
 const selectedScopedBomItemIds = computed<string[] | undefined>(() => isLongLeadRelease.value
@@ -578,30 +588,31 @@ const selectedFormalRows = computed(() => eligibleFormalRows.value.filter(row =>
 }))
 const selectedFormalKeys = computed(() => selectedFormalRows.value.map(row => row.key))
 const selectedFormalBomItemIds = computed(() => [...new Set(selectedFormalRows.value.flatMap(row => row.sourceItems.flatMap(releaseInstanceIds)))])
-const formalIssueDraftId = computed(() => editingDraft.value ? props.releasePackage?.id : undefined)
-const formalItemFingerprint = computed(() => availableReleaseItems.value.map(item => [releaseInstanceIds(item),
-  item.summaryFingerprint, item.revision, item.drawingNumber, item.specification, item.brand, item.quantity, item.complete].join(':')).join('\n'))
-watch([scope, canShowReleaseForm, () => props.projectId, () => props.token, formalIssueDraftId, formalItemFingerprint, formalIssuesRetry],
+const releaseIssueDraftId = computed(() => editingDraft.value ? props.releasePackage?.id : undefined)
+const releaseItemFingerprint = computed(() => availableReleaseItems.value.map(item => [releaseInstanceIds(item), item.summaryFingerprint,
+  item.revision, item.drawingNumber, item.name, item.specification, item.brand, item.unit, item.material, item.surfaceTreatment,
+  item.weight, item.remark, item.quantity, item.complete, item.pendingClassification, item.manualUnmatched].join(':')).join('\n'))
+watch([scope, canShowReleaseForm, () => props.projectId, () => props.token, releaseIssueDraftId, releaseItemFingerprint, releaseIssuesRetry],
   async ([selectedScope, canShow, projectId, token, draftId], _previous, onCleanup) => {
-    formalIssues.value = undefined
-    formalIssuesLoading.value = false
-    formalIssuesError.value = ''
-    if (!isFormalRelease.value || !canShow || !projectId || !token) return
+    releaseItemIssues.value = undefined
+    releaseIssuesLoading.value = false
+    releaseIssuesError.value = ''
+    if (!checkReleaseItems.value || !canShow || !projectId || !token) return
     let current = true
     onCleanup(() => { current = false })
-    formalIssuesLoading.value = true
+    releaseIssuesLoading.value = true
     try {
-      const kind = selectedScope === 'StandardFormal' ? 'Standard' : selectedScope === 'ElectricalFormal' ? 'Electrical' : 'NonStandard'
-      const result = await getFormalReleaseIssues(projectId, kind, token, draftId)
-      if (current) formalIssues.value = result
+      const kind = isNonStandardScope(selectedScope) ? 'NonStandard' : selectedScope.startsWith('Electrical') ? 'Electrical' : 'Standard'
+      const result = await getReleaseItemIssues(projectId, kind, token, draftId, isLongLeadScope(selectedScope))
+      if (current) releaseItemIssues.value = result
     } catch {
-      if (current) formalIssuesError.value = '未能完成发布条件校验，请重试。'
+      if (current) releaseIssuesError.value = '未能完成发布条件校验，请重试。'
     } finally {
-      if (current) formalIssuesLoading.value = false
+      if (current) releaseIssuesLoading.value = false
     }
   }, { immediate: true })
 const releaseDetailRowCount = computed(() => {
-  if (isLongLeadRelease.value) return longLeadReleaseRows.value.length
+  if (isLongLeadRelease.value) return visibleLongLeadRows.value.length
   if (isFormalRelease.value) return visibleFormalRows.value.length
   return supplementRows.value.length
 })
@@ -616,7 +627,7 @@ const releaseDetailPageCount = computed(() => {
   return supplementPageCount.value
 })
 const releaseDetailLegend = computed(() => {
-  if (isLongLeadRelease.value) return `选择长交期${scope.value === 'NonStandardLongLead' ? '非标件' : scope.value === 'ElectricalLongLead' ? '电气件' : '标准件'}（已选 ${selectedLongLeadKeys.value.length} 项）`
+  if (isLongLeadRelease.value) return `选择长交期${scope.value === 'NonStandardLongLead' ? '非标件' : scope.value === 'ElectricalLongLead' ? '电气件' : '标准件'}（已选 ${selectedLongLeadRows.value.length} 项）`
   if (isFormalRelease.value) return `正式发布内容（已选 ${selectedFormalKeys.value.length} / 可发布 ${eligibleFormalRows.value.length} 项 · 整套倍率 ×${wholeSetMultiplier.value}${fullyPublishedFormalRowCount.value ? ` · ${fullyPublishedFormalRowCount.value} 项已发布不再重复下发` : ''}）`
   const deferrableCount = supplementRows.value.filter(row => row.change !== '删除' && supplementRowSelectable(row)).length
   return deferrableCount
@@ -624,36 +635,22 @@ const releaseDetailLegend = computed(() => {
     : `增补/变更内容（共 ${supplementRows.value.length} 项变更 · 整套倍率 ×${wholeSetMultiplier.value}）`
 })
 const releaseDetailEmptyText = computed(() => {
+  if (checkReleaseItems.value && releaseIssuesLoading.value) return '正在校验发布条件…'
+  if (checkReleaseItems.value && releaseIssuesError.value) return releaseIssuesError.value
   if (isLongLeadRelease.value) return `当前没有剩余可发布数量的${scope.value === 'NonStandardLongLead' ? '非标件' : scope.value === 'ElectricalLongLead' ? '电气件' : '标准件'}。`
-  if (isFormalRelease.value) return formalIssuesLoading.value ? '正在校验正式发布条件…' : (formalIssuesError.value || '当前没有可发布的物料。')
+  if (isFormalRelease.value) return '当前没有可发布的物料。'
   return '与上一正式发布版相比，当前没有增补或变更内容。'
 })
-const hasInvalidLongLeadQuantity = computed(() => selectedLongLeadKeys.value.some(key => {
-  const row = longLeadReleaseRows.value.find(item => item.key === key)
-  const requested = Number(longLeadRequestedQuantities.value[key])
-  return !row || !Number.isFinite(requested) || requested <= 0 || requested > Number(row.item.quantity)
+const hasInvalidLongLeadQuantity = computed(() => selectedLongLeadRows.value.some(row => {
+  const requested = Number(longLeadRequestedQuantities.value[row.key])
+  return !Number.isFinite(requested) || requested <= 0 || requested > Number(row.item.quantity)
 }))
 const hasInvalidWholeSetMultiplier = computed(() => !isLongLeadRelease.value
   && (!Number.isInteger(Number(wholeSetMultiplier.value)) || Number(wholeSetMultiplier.value) < 1 || Number(wholeSetMultiplier.value) > 1000))
-const hasBlockedNonStandardDrawingReview = computed(() => {
-  if (!isNonStandardScope(scope.value)) return false
-  if (scope.value === 'NonStandardLongLead') {
-    return selectedLongLeadKeys.value.some(key => {
-      const row = longLeadReleaseRows.value.find(candidate => candidate.key === key)
-      return !row || !releaseRowDrawingReviewReady(row)
-    })
-  }
-  if (scope.value === 'NonStandardSupplement') {
-    return supplementRows.value.some(row => row.change !== '删除' && !isDeferredSupplementRow(row) && !itemDrawingReviewReady(row.item))
-  }
-  return false
-})
-const drawingReviewBlockMessage = computed(() => {
-  if (!isNonStandardScope(scope.value)) return ''
-  if (scope.value === 'NonStandardLongLead') return longLeadReleaseRows.value.some(row => !releaseRowDrawingReviewReady(row))
-    ? '缺少关联图纸的非标件暂不能勾选；有关联图纸的物料随本发布包统一审核。' : ''
-  return hasBlockedNonStandardDrawingReview.value ? '当前范围存在未关联图纸的非标件，请补齐关联后创建草稿；无需提前发起2D审核。' : ''
-})
+const hasBlockedNonStandardDrawingReview = computed(() => scope.value === 'NonStandardSupplement'
+  && supplementRows.value.some(row => row.change !== '删除' && !isDeferredSupplementRow(row) && !itemDrawingReviewReady(row.item)))
+const drawingReviewBlockMessage = computed(() => hasBlockedNonStandardDrawingReview.value
+  ? '当前范围存在未关联图纸的非标件，请补齐关联后创建草稿；无需提前发起2D审核。' : '')
 const createDisabled = computed(() => props.pending
   || deliveryScope.value && !drawingRequiredOn.value
   || isLongLeadRelease.value && selectedBomItemIds.value.length === 0
@@ -872,23 +869,21 @@ watch([scope, defaultDrawingRequiredOn], ([nextScope, nextDefault], [previousSco
     if (isNewScope) bomItemDeliveryOverrides.value = {}
   }
 }, { immediate: true })
-watch([() => availableReleaseItems.value.length, () => supplementRows.value.length, formalPageCount], () => {
+watch([() => availableReleaseItems.value.length, () => supplementRows.value.length, formalPageCount, longLeadPageCount], () => {
   if (!isLongLeadRelease.value) longLeadPage.value = 1
   else longLeadPage.value = Math.min(longLeadPage.value, longLeadPageCount.value)
   formalPage.value = Math.min(formalPage.value, formalPageCount.value)
   supplementPage.value = Math.min(supplementPage.value, supplementPageCount.value)
 })
-watch([() => longLeadReleaseRows.value.map(row => row.key).join('\n'), () => props.drawingReviewCandidates.map(candidate => `${candidate.candidateId}:${candidate.state}`).join('\n')], () => {
-  const availableKeys = new Set(longLeadReleaseRows.value.map(row => row.key))
-  selectedLongLeadKeys.value = selectedLongLeadKeys.value.filter(key => {
-    const row = longLeadReleaseRows.value.find(candidate => candidate.key === key)
-    return availableKeys.has(key) && Boolean(row && releaseRowDrawingReviewReady(row))
-  })
+watch(eligibleLongLeadRows, rows => {
+  if (!isLongLeadRelease.value || !releaseCheckReady.value) return
+  const availableKeys = new Set(rows.map(row => row.key))
+  selectedLongLeadKeys.value = selectedLongLeadKeys.value.filter(key => availableKeys.has(key))
   longLeadRequestedQuantities.value = Object.fromEntries(Object.entries(longLeadRequestedQuantities.value).filter(([key]) => availableKeys.has(key)))
 })
-watch([scope, formalIssueDraftId, initialBomItemIds], () => {
+watch([scope, releaseIssueDraftId, initialBomItemIds], () => {
   formalSelectionOverrides.value = {}
-  showUnavailableFormalRows.value = false
+  showUnavailableRows.value = false
   formalPage.value = 1
 }, { flush: 'sync' })
 watch([scope, () => readySupplementKeys.value.join('\n')], () => {
@@ -900,7 +895,7 @@ watch([scope, () => readySupplementKeys.value.join('\n')], () => {
 
 // 汇总行需等结构实例到齐，再按表格勾选的实例身份初始化一次，保留随后手动调整的选择。
 const awaitingInitialInstances = computed(() => (needsReleaseInstances.value && !releaseInstances.value.length)
-  || (isFormalRelease.value && !formalReleaseCheckReady.value))
+  || (checkReleaseItems.value && !releaseCheckReady.value))
 let initialSelectionApplied = false
 watch([scope, initialBomItemIds, awaitingInitialInstances], ([nextScope, ids, waiting], previous) => {
   if (!ids) {
@@ -923,8 +918,8 @@ watch([scope, initialBomItemIds, awaitingInitialInstances], ([nextScope, ids, wa
   const matchesItem = (item: BomItem) => releaseInstanceIds(item).some(id => ids.has(id))
   const pageFor = (index: number) => index < 0 ? 1 : Math.floor(index / releasePageSize) + 1
   if (isLongLeadRelease.value) {
-    const rows = longLeadReleaseRows.value
-    const selectedRows = rows.filter(row => row.sourceItems.some(matchesItem) && releaseRowDrawingReviewReady(row))
+    const rows = eligibleLongLeadRows.value
+    const selectedRows = rows.filter(row => row.sourceItems.some(matchesItem))
     selectedLongLeadKeys.value = selectedRows.map(row => row.key)
     longLeadRequestedQuantities.value = Object.fromEntries(selectedRows.map(row => [row.key, Number(row.item.quantity)]))
     longLeadPage.value = pageFor(rows.findIndex(row => row === selectedRows[0]))
@@ -981,8 +976,7 @@ function create() {
 }
 
 function toggleLongLeadSelection(key: string, checked: boolean, maximum: number) {
-  const row = longLeadReleaseRows.value.find(candidate => candidate.key === key)
-  if (checked && (!row || !releaseRowDrawingReviewReady(row))) return
+  if (props.pending || checked && !eligibleLongLeadRows.value.some(row => row.key === key)) return
   if (checked) {
     if (!selectedLongLeadKeys.value.includes(key)) selectedLongLeadKeys.value = [...selectedLongLeadKeys.value, key]
     if (!(Number(longLeadRequestedQuantities.value[key]) > 0)) longLeadRequestedQuantities.value[key] = maximum
@@ -998,8 +992,9 @@ function toggleFormalSelection(key: string, checked: boolean) {
   formalSelectionOverrides.value[key] = checked
 }
 
-function toggleUnavailableFormalRows() {
-  showUnavailableFormalRows.value = !showUnavailableFormalRows.value
+function toggleUnavailableRows() {
+  showUnavailableRows.value = !showUnavailableRows.value
+  longLeadPage.value = 1
   formalPage.value = 1
 }
 
@@ -1348,10 +1343,10 @@ async function saveItemComment() {
       <div class="release-detail-picker pdm-bom-release-pane" role="region" :aria-labelledby="createFormId + '-details'">
         <div class="pdm-release-detail-heading">
           <h3 :id="createFormId + '-details'" class="pdm-release-detail-title">{{ releaseDetailLegend }}</h3>
-          <button v-if="isFormalRelease && unavailableFormalCount" type="button" class="pdm-secondary-action pdm-formal-unavailable-toggle"
-            :aria-pressed="showUnavailableFormalRows" @click="toggleUnavailableFormalRows">{{ showUnavailableFormalRows ? '隐藏不可发布' : '显示不可发布' }}（{{ unavailableFormalCount }}）</button>
-          <button v-else-if="isFormalRelease && formalIssuesError" type="button" class="pdm-secondary-action"
-            @click="formalIssuesRetry++">重试校验</button>
+          <button v-if="checkReleaseItems && unavailableReleaseCount" type="button" class="pdm-secondary-action pdm-formal-unavailable-toggle"
+            :aria-pressed="showUnavailableRows" @click="toggleUnavailableRows">{{ showUnavailableRows ? '隐藏不可发布' : '显示不可发布' }}（{{ unavailableReleaseCount }}）</button>
+          <button v-else-if="checkReleaseItems && releaseIssuesError" type="button" class="pdm-secondary-action"
+            @click="releaseIssuesRetry++">重试校验</button>
         </div>
         <p v-if="isSupplement" class="pdm-inline-info">未勾选的变更将顺延到下次发布。</p>
         <div class="pdm-table-scroll">
@@ -1361,18 +1356,18 @@ async function saveItemComment() {
             <tbody>
               <template v-if="isLongLeadRelease">
                 <tr v-for="(row, index) in pagedLongLeadItems" :key="row.key">
-                  <td class="is-release-centered"><input :checked="selectedLongLeadKeys.includes(row.key)" type="checkbox" :aria-label="`选择长交期物料 ${row.item.drawingNumber}`" :disabled="scope === 'NonStandardLongLead' && !releaseRowDrawingReviewReady(row)" :title="scope === 'NonStandardLongLead' && !releaseRowDrawingReviewReady(row) ? releaseRowDrawingReviewStatus(row) : undefined" @change="toggleLongLeadSelection(row.key, ($event.target as HTMLInputElement).checked, Number(row.item.quantity))"></td>
-                  <td class="is-release-centered">{{ (longLeadPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ row.item.quantity }}</td><td class="is-release-centered"><input v-quantity v-if="selectedLongLeadKeys.includes(row.key)" v-model.number="longLeadRequestedQuantities[row.key]" class="long-lead-quantity-input" type="number" min="0.000001" :max="row.item.quantity" step="any" :aria-label="`本次发布数量 ${row.item.drawingNumber}`"><span v-else>—</span></td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td><td class="is-release-centered"><span class="release-status-tag" :class="{ 'is-blocked': scope === 'NonStandardLongLead' && !releaseRowDrawingReviewReady(row) }">{{ scope === 'NonStandardLongLead' ? releaseRowDrawingReviewStatus(row) : '剩余可发布' }}</span></td>
-                  <td><select :value="itemDeliveryOverride(row.item.id!).priority" :aria-label="`${deliveryItemLabel(row.item)}紧急程度`" @change="setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></td>
-                  <td><input type="date" :value="itemDeliveryOverride(row.item.id!).requiredOn" :aria-label="`${deliveryItemLabel(row.item)}需求时间`" @change="setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, ($event.target as HTMLInputElement).value)"></td>
+                  <td class="is-release-centered"><input :checked="!releaseRowIssues.has(row.key) && selectedLongLeadKeys.includes(row.key)" type="checkbox" :aria-label="`选择长交期物料 ${row.item.drawingNumber || row.item.name}`" :disabled="pending || releaseRowIssues.has(row.key)" :title="releaseRowIssues.get(row.key)?.join('；')" @change="toggleLongLeadSelection(row.key, ($event.target as HTMLInputElement).checked, Number(row.item.quantity))"></td>
+                  <td class="is-release-centered">{{ (longLeadPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ releaseRowIssues.has(row.key) ? '—' : row.item.quantity }}</td><td class="is-release-centered"><input v-quantity v-if="!releaseRowIssues.has(row.key) && selectedLongLeadKeys.includes(row.key)" v-model.number="longLeadRequestedQuantities[row.key]" class="long-lead-quantity-input" type="number" min="0.000001" :max="row.item.quantity" step="any" :aria-label="`本次发布数量 ${row.item.drawingNumber}`"><span v-else>—</span></td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td><td class="is-release-centered" :class="{ 'is-formal-unavailable': releaseRowIssues.has(row.key) }"><span v-if="releaseRowIssues.has(row.key)" class="release-status-tag is-blocked" :title="releaseRowIssues.get(row.key)?.join('；')">{{ releaseRowIssues.get(row.key)?.join('；') }}</span><span v-else class="release-status-tag">{{ scope === 'NonStandardLongLead' ? releaseRowDrawingReviewStatus(row) : '剩余可发布' }}</span></td>
+                  <td><select :disabled="pending || releaseRowIssues.has(row.key)" :value="itemDeliveryOverride(row.item.id!).priority" :aria-label="`${deliveryItemLabel(row.item)}紧急程度`" @change="setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></td>
+                  <td><input type="date" :disabled="pending || releaseRowIssues.has(row.key)" :value="itemDeliveryOverride(row.item.id!).requiredOn" :aria-label="`${deliveryItemLabel(row.item)}需求时间`" @change="setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, ($event.target as HTMLInputElement).value)"></td>
                 </tr>
               </template>
               <template v-else-if="isFormalRelease">
                 <tr v-for="(row, index) in pagedFormalReleaseRows" :key="row.key" :class="{ 'is-release-unselected': !selectedFormalKeys.includes(row.key) }">
-                  <td class="is-release-centered"><input :checked="selectedFormalKeys.includes(row.key)" type="checkbox" :disabled="pending || formalRowIssues.has(row.key) || isFormalRowFullyPublished(row)" :title="formalRowIssues.get(row.key)?.join('；') ?? (isFormalRowFullyPublished(row) ? formalRowPublishTitle(row) : undefined)" :aria-label="`本次发布物料 ${row.item.drawingNumber || row.item.name}`" @change="toggleFormalSelection(row.key, ($event.target as HTMLInputElement).checked)"></td><td class="is-release-centered">{{ (formalPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</td><td class="is-release-centered" :class="{ 'is-release-multiplied': Number(wholeSetMultiplier) !== 1 && selectedFormalKeys.includes(row.key) }">{{ selectedFormalKeys.includes(row.key) ? formalRowPublishQuantity(row) : '—' }}</td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td>
-                  <td class="is-release-centered" :class="{ 'is-formal-unavailable': formalRowIssues.has(row.key) }"><span v-if="formalRowIssues.has(row.key)" class="release-status-tag is-blocked" :title="formalRowIssues.get(row.key)?.join('；')">{{ formalRowIssues.get(row.key)?.join('；') }}</span><span v-else-if="!selectedFormalKeys.includes(row.key)" class="release-status-tag">本次不发布</span><span v-else-if="scope === 'NonStandardWithDrawing'" class="release-status-tag">{{ releaseRowDrawingReviewStatus(row) }}</span><span v-else-if="row.longLeadPublishedQuantity > 0" class="long-lead-tag" :title="formalRowPublishTitle(row)">已发布 {{ row.longLeadPublishedQuantity }}/{{ releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</span><span v-else class="release-status-tag">本次发布</span></td>
-                  <td><select :disabled="pending || formalRowIssues.has(row.key)" :value="itemDeliveryOverride(row.item.id!).priority" :aria-label="`${deliveryItemLabel(row.item)}紧急程度`" @change="setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></td>
-                  <td><input type="date" :disabled="pending || formalRowIssues.has(row.key)" :value="itemDeliveryOverride(row.item.id!).requiredOn" :aria-label="`${deliveryItemLabel(row.item)}需求时间`" @change="setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, ($event.target as HTMLInputElement).value)"></td>
+                  <td class="is-release-centered"><input :checked="selectedFormalKeys.includes(row.key)" type="checkbox" :disabled="pending || releaseRowIssues.has(row.key) || isFormalRowFullyPublished(row)" :title="releaseRowIssues.get(row.key)?.join('；') ?? (isFormalRowFullyPublished(row) ? formalRowPublishTitle(row) : undefined)" :aria-label="`本次发布物料 ${row.item.drawingNumber || row.item.name}`" @change="toggleFormalSelection(row.key, ($event.target as HTMLInputElement).checked)"></td><td class="is-release-centered">{{ (formalPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || '—' }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</td><td class="is-release-centered" :class="{ 'is-release-multiplied': Number(wholeSetMultiplier) !== 1 && selectedFormalKeys.includes(row.key) }">{{ selectedFormalKeys.includes(row.key) ? formalRowPublishQuantity(row) : '—' }}</td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td>
+                  <td class="is-release-centered" :class="{ 'is-formal-unavailable': releaseRowIssues.has(row.key) }"><span v-if="releaseRowIssues.has(row.key)" class="release-status-tag is-blocked" :title="releaseRowIssues.get(row.key)?.join('；')">{{ releaseRowIssues.get(row.key)?.join('；') }}</span><span v-else-if="!selectedFormalKeys.includes(row.key)" class="release-status-tag">本次不发布</span><span v-else-if="scope === 'NonStandardWithDrawing'" class="release-status-tag">{{ releaseRowDrawingReviewStatus(row) }}</span><span v-else-if="row.longLeadPublishedQuantity > 0" class="long-lead-tag" :title="formalRowPublishTitle(row)">已发布 {{ row.longLeadPublishedQuantity }}/{{ releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</span><span v-else class="release-status-tag">本次发布</span></td>
+                  <td><select :disabled="pending || releaseRowIssues.has(row.key)" :value="itemDeliveryOverride(row.item.id!).priority" :aria-label="`${deliveryItemLabel(row.item)}紧急程度`" @change="setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></td>
+                  <td><input type="date" :disabled="pending || releaseRowIssues.has(row.key)" :value="itemDeliveryOverride(row.item.id!).requiredOn" :aria-label="`${deliveryItemLabel(row.item)}需求时间`" @change="setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, ($event.target as HTMLInputElement).value)"></td>
                 </tr>
               </template>
               <template v-else>

@@ -36,6 +36,12 @@ public sealed class UserTablePreferenceTests
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.PutAsJsonAsync("/api/me/table-preferences", new SaveUserTablePreference("pdm_session", "{}"))).StatusCode);
         result = await reopened.GetFromJsonAsync<JsonElement>("/api/me/table-preferences");
         Assert.Contains("revision", result.GetProperty("preferences").GetProperty(name).GetString());
+        const string orderKey = "upton-plm:opl-order:v1:[\"alice\",\"company\",\"project\"]";
+        const string order = "{\"待处理\":[\"i2\",\"i1\"]}";
+        var sort = new SaveUserTablePreference(orderKey.Replace("upton-plm", "upton-pdm"), order, orderKey);
+        Assert.Equal(HttpStatusCode.NoContent, (await alice.PutAsJsonAsync("/api/me/table-preferences", sort)).StatusCode);
+        var preferences = await reopened.GetFromJsonAsync<JsonElement>("/api/me/table-preferences?keyFormat=plm");
+        Assert.Equal(order, preferences.GetProperty("preferences").GetProperty(orderKey).GetString());
         using var bob = await Login(factory, "columns-b-" + Guid.NewGuid().ToString("N"));
         var other = await bob.GetFromJsonAsync<JsonElement>("/api/me/table-preferences");
         Assert.Empty(other.GetProperty("preferences").EnumerateObject());

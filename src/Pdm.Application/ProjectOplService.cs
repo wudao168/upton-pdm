@@ -100,7 +100,7 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
             && (context.Project.Id == context.Root.Id || Allows(context with { Project = context.Root }, PermissionCodes.ProjectContentView));
     }
 
-    private static bool Open(OplIssue issue) => issue.Status is not ("已完成" or "已作废");
+    internal static bool Open(OplIssue issue) => issue.Status is not ("已完成" or "已作废");
 
     private async Task<UserNotification?> AssignmentAsync(Project root, OplIssue issue, OplIssue? previous, CancellationToken ct)
     {

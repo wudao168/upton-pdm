@@ -1,14 +1,68 @@
 import { beltVerification } from './motionFixtures'
 import { describe, expect, it } from 'vitest'
-import { motionEntryGuide } from '../src/designTools/motionEntry'
+import { motionEntryGuide, motionReference } from '../src/designTools/motionEntry'
 import { peakRequirement } from '../src/designTools/motionRequirements'
 import { motionRisks } from '../src/designTools/motionRisk'
-import { copy } from '../src/designTools/motion'
+import { axisCheckVerdict, copy, machineCheckVerdict } from '../src/designTools/motion'
 import { calculationModes, demandError, demandFields } from '../src/designTools/motionDemand'
+import { readMotionDefault,writeMotionDefault } from '../src/designTools/motionDefault'
 import { analyze, leadOf, studyResult } from '../src/designTools/motionSizing'
 import { adviseAxes, applyAdvice, axisControls, newVerification, openVerification, verificationControls, verificationSnapshot } from '../src/designTools/motionVerification'
 
 describe('按实物参数校核', () => {
+  it('按账号和公司恢复个人默认的工况、动作与自动计算设置，使用新建信息', () => {
+    const scope=JSON.stringify(['motion-tester','company-a'])
+    const s=newVerification(), controls=verificationControls()
+    Object.assign(s,{projectId:'original-project',project:'P123',projectName:'原项目',customer:'客户甲',
+      product:'测试件',tester:'原编制人',company:'原公司',date:'2025-01-01',item:'搬运方案'})
+    s.axes.Y.mass=18
+    s.steps[0]={...s.steps[0],name:'准备取件',loaded:true,wait:0.7}
+    controls.Y.time=2.1
+    applyAdvice(s,adviseAxes(s,controls))
+    writeMotionDefault(scope,s,controls)
+    s.axes.Y.mass=21
+    s.steps[0].name='临时改动'
+    controls.Y.time=null
+
+    const preferred=readMotionDefault(scope)!
+    expect(preferred.study).toMatchObject({item:'搬运方案',projectId:'',project:'',projectName:'',customer:'',
+      product:'',tester:'',company:'',axes:{Y:{mass:18}}})
+    expect(preferred.study.id).not.toBe(s.id)
+    expect(preferred.study.date).not.toBe(s.date)
+    expect(preferred.study.steps[0]).toMatchObject({name:'准备取件',loaded:true,wait:0.7,target:{X:0,Y:0,Z:0}})
+    expect(preferred.controls.Y).toMatchObject({time:2.1,autoSpeed:true,autoAccel:true})
+    expect(readMotionDefault(JSON.stringify(['motion-tester','company-b']))).toBeUndefined()
+    expect(readMotionDefault(JSON.stringify(['other-user','company-a']))).toBeUndefined()
+
+    writeMotionDefault(scope,s,controls)
+    expect(readMotionDefault(scope)?.study.axes.Y.mass).toBe(21)
+    localStorage.setItem('pdm:motion-default:v1:'+scope,'{')
+    expect(readMotionDefault(scope)).toBeUndefined()
+    localStorage.removeItem('pdm:motion-default:v1:'+scope)
+  })
+  it('整机与各轴按明确限值判定，参考不足只作为估算提示', () => {
+    const s=newVerification()
+    const actual=()=>analyze(s)
+    const check=(label:string)=>actual().byAxis.X.checks.find(item=>item.label===label)!
+    expect(machineCheckVerdict(s,actual())).toBe('通过')
+    expect(actual().axes.map(axis=>axisCheckVerdict(actual().byAxis[axis].checks))).toEqual(['通过','通过','通过'])
+
+    s.target=4
+    expect(axisCheckVerdict(actual().byAxis.X.checks)).toBe('通过')
+    expect(machineCheckVerdict(s,actual())).toBe('未通过 · 节拍超出目标')
+
+    s.target=10
+    s.axes.X.actuator.params.supportSpan=3000
+    const estimated=check('丝杠临界转速')
+    expect(estimated).toMatchObject({state:'超限',referenceBasis:'参考'})
+    expect(motionReference(s,'X',estimated)).toMatchObject({source:'丝杠轴身估算',insufficient:true})
+    expect(machineCheckVerdict(s,actual())).toBe('通过')
+
+    s.axes.X.actuator.params.rootDiameter=20.2
+    expect(check('丝杠临界转速').referenceBasis).toBeUndefined()
+    expect(axisCheckVerdict(actual().byAxis.X.checks)).toBe('未通过')
+    expect(machineCheckVerdict(s,actual())).toBe('未通过')
+  })
   it('新建龙门按当前页的三轴工况试算，保留 X 轴手填值及 Y/Z 轴自动计算', () => {
     const s = newVerification()
     expect(s).toMatchObject({ method:'已有方案校核', mode:'双列 XYZ', drive:'单侧驱动', profile:'梯形',
@@ -25,9 +79,9 @@ describe('按实物参数校核', () => {
     expect(motionRisks(s,r).filter(x => x.state === '待核实')).toHaveLength(20)
     expect(motionEntryGuide(s,r).all).toHaveLength(18)
     const expected = [
-      ['X',900,12,25,20.2,'MS1H4-75B30CB-A331R',0.1599],
-      ['Y',550,4,20,16.4,'MS1H4-75B30CB-A331R',0.1978],
-      ['Z',200,1,16,12.9,'MS1H4-40B30CB-A334R',0.5111],
+      ['X',900,25,25,20.2,'MS1H4-40B30CB-A331R',0.1615],
+      ['Y',550,15,20,16.4,'MS1H4-75B30CB-A331R',0.2359],
+      ['Z',200,5,16,12.9,'MS1H4-40B30CB-A334R',0.6243],
     ] as const
     for(const [k,stroke,mass,shaft,diameter,model,peak] of expected){
       const a=s.axes[k]
@@ -45,7 +99,7 @@ describe('按实物参数校核', () => {
     s.axes.Y.actuator.params.lead=5
     expect(s.axes.Y.motor.params.power).toBe(750)
     const fresh=newVerification()
-    expect(fresh.axes.X.motor.params.power).toBe(750)
+    expect(fresh.axes.X.motor.params.power).toBe(400)
     expect(fresh.axes.Y.actuator.params.lead).toBe(10)
   })
   it('清空和历史复开不套用龙门示例',()=>{

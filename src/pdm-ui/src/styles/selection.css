@@ -42,6 +42,7 @@
   .production-workbench tbody tr.selected,
   .production-workbench__lots button.selected,
   .program-template-history button.is-active,
+  .pdm-project-portfolio .pc-tools > button[aria-pressed="true"]:not(.pc-sort),
   .pc-toolbar > .pc-controls > button[aria-pressed="true"],
   .pc-grid .pc-day.selected,
   .project-information__table .is-current,

@@ -339,7 +339,7 @@ public sealed partial class MySqlPdmRepository
             INSERT INTO release_package(
                 id, project_id, package_number, state, release_scope, workflow_code, workflow_version, emergency_roles_json,
                 selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json, related_opl_issue_ids_json, drawing_document_count, version_bindings_json, creates_manufacturing_baseline, locks_documents, whole_set_multiplier,
-                reference_snapshot_id, mechanical_bom_revision,
+                electrical_drawing_files_json, reference_snapshot_id, mechanical_bom_revision,
                 electrical_bom_revision, mechanical_bom_snapshot_json, electrical_bom_snapshot_json,
                 standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id,
                 standard_bom_revision, non_standard_bom_revision, standard_bom_snapshot_json, non_standard_bom_snapshot_json,
@@ -350,7 +350,7 @@ public sealed partial class MySqlPdmRepository
             VALUES (
                 @Id, @ProjectId, @PackageNumber, @State, @Scope, @WorkflowCode, @WorkflowVersion, @EmergencyRolesJson,
                 @SelectedBomItemIds, @ConfirmedRemovedBomItemIds, @RelatedOplIssueIds, @DrawingDocumentCount, @VersionBindings, @CreatesManufacturingBaseline, @LocksDocuments, @WholeSetMultiplier,
-                @ReferenceSnapshotId, @MechanicalBomRevision,
+                @ElectricalDrawingFiles, @ReferenceSnapshotId, @MechanicalBomRevision,
                 @ElectricalBomRevision, @MechanicalBomSnapshot, @ElectricalBomSnapshot,
                 @StandardBomVersionId, @NonStandardBomVersionId, @ElectricalBomVersionId,
                 @StandardBomRevision, @NonStandardBomRevision, @StandardBomSnapshot, @NonStandardBomSnapshot,
@@ -374,6 +374,7 @@ public sealed partial class MySqlPdmRepository
                 RelatedOplIssueIds = JsonSerializer.Serialize(package.RelatedOplIssueIds, jsonOptions),
                 package.DrawingDocumentCount,
                 VersionBindings = package.VersionBindings is null ? null : JsonSerializer.Serialize(package.VersionBindings, jsonOptions),
+                ElectricalDrawingFiles = package.ElectricalDrawingFiles.Count == 0 ? null : JsonSerializer.Serialize(package.ElectricalDrawingFiles, jsonOptions),
                 package.CreatesManufacturingBaseline,
                 package.LocksDocuments,
                 package.WholeSetMultiplier,
@@ -559,20 +560,18 @@ public sealed partial class MySqlPdmRepository
             if (latest != binding.VersionId) throw new PdmConflictException("发布绑定的源版本已变化，请刷新草稿后重新核对。");
         }
 
-        if (electricalTasks is [var self, var supervisor, var final])
+        if (electricalTasks is { Count: > 0 })
         {
             // 和审批状态、自检签字同事务提交。保留原任务 ID，任一候选人签字均锁定同一条审批任务。
             await connection.ExecuteAsync(new CommandDefinition(
                 """
                 UPDATE approval_task SET decision_by=NULL,decision_value=NULL,decision_comment=NULL,decided_at=NULL,
                     is_emergency_substitute=0,emergency_reason=NULL,
-                    assignee=CASE id WHEN @SelfId THEN @Actor WHEN @SupervisorId THEN @Supervisor ELSE @Final END,
-                    participants_json=CASE id WHEN @SupervisorId THEN @SupervisorJson WHEN @FinalId THEN @FinalJson ELSE NULL END
-                WHERE release_package_id=@PackageId AND id IN (@SelfId,@SupervisorId,@FinalId)
+                    assignee=@Assignee,participants_json=@Participants
+                WHERE release_package_id=@PackageId AND id=@Id
                 """,
-                new { PackageId = releasePackageId, SelfId = self.Id, Actor = actor,
-                    SupervisorId = supervisor.Id, Supervisor = supervisor.Assignee, SupervisorJson = ApprovalGroupJson.Write(supervisor.Participants),
-                    FinalId = final.Id, Final = final.Assignee, FinalJson = ApprovalGroupJson.Write(final.Participants) },
+                electricalTasks.Select(task => new { PackageId = releasePackageId, task.Id,
+                    task.Assignee, Participants = ApprovalGroupJson.Write(task.Participants) }),
                 transaction, cancellationToken: cancellationToken));
         }
         else
@@ -863,8 +862,14 @@ public sealed partial class MySqlPdmRepository
             await connection.ExecuteAsync(new CommandDefinition(
                 "UPDATE bom_version SET state='Released',updated_at=@PublishedAt,released_at=@PublishedAt,row_version=row_version+1 WHERE id IN @VersionIds AND state='InReview'",
                 new { VersionIds = versionIds, PublishedAt = publishedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
-        await SyncPublishedWearPartsAsync(connection, transaction, package, cancellationToken);
-        var eventType = package.Scope is ReleaseScope.StandardLongLead or ReleaseScope.NonStandardLongLead or ReleaseScope.ElectricalLongLead ? "LongLeadBomReleased" : "BomStreamReleased";
+        if (package.Scope != ReleaseScope.ElectricalDrawing)
+            await SyncPublishedWearPartsAsync(connection, transaction, package, cancellationToken);
+        var eventType = package.Scope switch
+        {
+            ReleaseScope.ElectricalDrawing => "ElectricalDrawingReleased",
+            ReleaseScope.StandardLongLead or ReleaseScope.NonStandardLongLead or ReleaseScope.ElectricalLongLead => "LongLeadBomReleased",
+            _ => "BomStreamReleased"
+        };
         await connection.ExecuteAsync(new CommandDefinition(
             """
             INSERT INTO integration_outbox(id,event_type,aggregate_type,aggregate_id,payload_json,occurred_at,retry_count)
@@ -931,6 +936,19 @@ public sealed partial class MySqlPdmRepository
             ?? throw new PdmNotFoundException("发布包不存在。");
         await transaction.CommitAsync(ct);
         return updated;
+    }
+
+    public async Task QueueElectricalDrawingReleaseRetryAsync(Guid packageId, long rowVersion, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var affected = await connection.ExecuteAsync(new CommandDefinition(
+            """
+            UPDATE release_package p SET state='Publishing',publish_error=NULL,row_version=row_version+1
+            WHERE p.id=@packageId AND p.row_version=@rowVersion AND p.release_scope='ElectricalDrawing'
+                AND p.state='PublishFailed' AND p.published_at IS NULL
+                AND 2=(SELECT COUNT(*) FROM approval_task t WHERE t.release_package_id=p.id AND t.decision_value='Approved')
+            """, new { packageId, rowVersion }, cancellationToken: ct));
+        if (affected != 1) throw new PdmConflictException("发布包状态已变化，请刷新后重试。");
     }
 
     public async Task MarkPublishFailedAsync(Guid releasePackageId, string error, CancellationToken cancellationToken)

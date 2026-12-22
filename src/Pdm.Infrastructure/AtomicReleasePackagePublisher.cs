@@ -14,14 +14,20 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
     private readonly IPdmRepository? repository;
     private readonly IPdfReleaseStampProcessor? pdfReleaseStamp;
     private readonly BomFileService? bomFiles;
+    private readonly IProjectFileRepository? projectFiles;
+    private readonly IProjectFileStorage? projectFileStorage;
 
-    public AtomicReleasePackagePublisher(TimeProvider timeProvider, IServerPreviewConverter previewConverter, IPdmRepository? repository = null, IPdfReleaseStampProcessor? pdfReleaseStamp = null, BomFileService? bomFiles = null)
+    public AtomicReleasePackagePublisher(TimeProvider timeProvider, IServerPreviewConverter previewConverter,
+        IPdmRepository? repository = null, IPdfReleaseStampProcessor? pdfReleaseStamp = null, BomFileService? bomFiles = null,
+        IProjectFileRepository? projectFiles = null, IProjectFileStorage? projectFileStorage = null)
     {
         this.timeProvider = timeProvider;
         this.previewConverter = previewConverter;
         this.repository = repository;
         this.pdfReleaseStamp = pdfReleaseStamp;
         this.bomFiles = bomFiles;
+        this.projectFiles = projectFiles;
+        this.projectFileStorage = projectFileStorage;
     }
 
     public AtomicReleasePackagePublisher(TimeProvider timeProvider)
@@ -34,6 +40,11 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
         var vaultRoot = StorageLocationPolicy.Normalize(project.VaultLocation);
         var stagingDirectory = StorageLocationPolicy.ResolveUnder(vaultRoot, Path.Combine(".release-staging", package.Number));
         Directory.CreateDirectory(stagingDirectory);
+        if (package.Scope == ReleaseScope.ElectricalDrawing)
+        {
+            await PrepareElectricalDrawingsAsync(package, project, stagingDirectory, cancellationToken);
+            return;
+        }
         if (bomFiles is not null) await bomFiles.PrepareReleaseFilesAsync(package, stagingDirectory, cancellationToken);
         var standard = package.StandardBomVersionId.HasValue
             ? package.StandardBomSnapshot.ToArray()
@@ -146,6 +157,44 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
         return Task.CompletedTask;
     }
 
+    private async Task PrepareElectricalDrawingsAsync(ReleasePackage package, Project project, string directory, CancellationToken ct)
+    {
+        if (repository is null || projectFiles is null || projectFileStorage is null)
+            throw new PdmRuleException("电气图纸文件服务不可用。");
+        var root = project.RootProjectId ?? project.ParentProjectId ?? project.Id;
+        var folder = await repository.FindProjectFolderByKeyAsync(root, "electrical", ct)
+            ?? throw new PdmRuleException("主项目电气图纸目录不存在。");
+        var current = (await projectFiles.ListAsync(root, folder.Id, false, ct)).Select(file => file.CurrentVersion)
+            .OfType<ProjectFileVersion>().ToDictionary(version => version.Id);
+        foreach (var file in package.ElectricalDrawingFiles)
+        {
+            if (!current.TryGetValue(file.VersionId, out var version) || version.ProjectFileId != file.FileId
+                || version.FileName != file.FileName || version.FileLength != file.FileLength || version.Sha256 != file.Sha256)
+                throw new PdmConflictException($"电气图纸“{file.FileName}”的版本已变化，请刷新后重新选择。");
+            var target = ElectricalDrawingPath(directory, file);
+            if (await ReleaseDeliveryFiles.MatchesAsync(target, file.FileLength, file.Sha256, ct)) continue;
+            var temporary = target + $".{Guid.NewGuid():N}.tmp";
+            try
+            {
+                await using (var source = await projectFileStorage.OpenReadAsync(version, ct))
+                await using (var output = File.Create(temporary))
+                    await source.CopyToAsync(output, ct);
+                if (!await ReleaseDeliveryFiles.MatchesAsync(temporary, file.FileLength, file.Sha256, ct))
+                    throw new PdmConflictException($"电气图纸“{file.FileName}”的读取校验失败，请重新上传。");
+                File.Move(temporary, target, true);
+            }
+            finally { File.Delete(temporary); }
+        }
+    }
+
+    private static string ElectricalDrawingPath(string directory, ElectricalDrawingReleaseFile file)
+    {
+        if (file.FileName != Path.GetFileName(file.FileName) || file.FileName.Contains('\r') || file.FileName.Contains('\n')
+            || !Path.GetExtension(file.FileName).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+            throw new PdmRuleException("电气图纸发布仅接受文件名有效的PDF图纸。");
+        return StorageLocationPolicy.ResolveUnder(directory, file.FileName);
+    }
+
     public Task ValidateAsync(ReleasePackage package, Project project, CancellationToken cancellationToken)
     {
         var stagingDirectory = StorageLocationPolicy.ResolveUnder(StorageLocationPolicy.Normalize(project.VaultLocation), Path.Combine(".release-staging", package.Number));
@@ -180,8 +229,11 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
         var publishedAt = package.PublishedAt ?? timeProvider.GetUtcNow();
         var conversionPackage = package with { PublishedAt = publishedAt };
         // Refresh legacy in-review packages as well; the approved full BOM snapshot is unchanged.
-        ReleasePublishingProgress.Set(package.Id, "生成BOM发布文件");
-        await PrepareAsync(package with { State = ReleasePackageState.Publishing }, project, cancellationToken);
+        if (package.Scope != ReleaseScope.ElectricalDrawing)
+        {
+            ReleasePublishingProgress.Set(package.Id, "生成BOM发布文件");
+            await PrepareAsync(package with { State = ReleasePackageState.Publishing }, project, cancellationToken);
+        }
         if (repository is not null && package.PdfTitleBlockSnapshot is { QuantitiesFrozen: false })
         {
             // 长交期发布须先全部完成，数量才能与本次发布BOM一同冻结。
@@ -258,7 +310,9 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
             var path = ReleaseDeliveryFiles.PreviewPath(stagingDirectory, preview);
             return File.Exists(path) ? path : Path.Combine(stagingDirectory, "previews", Path.GetFileName(preview.StorageRelativePath));
         }).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var sourceFiles = Directory.GetFiles(stagingDirectory, "*", SearchOption.AllDirectories)
+        var sourceFiles = package.Scope == ReleaseScope.ElectricalDrawing
+            ? package.ElectricalDrawingFiles.Select(file => ElectricalDrawingPath(stagingDirectory, file)).ToArray()
+            : Directory.GetFiles(stagingDirectory, "*", SearchOption.AllDirectories)
             .Where(path => !ReleaseDeliveryFiles.IsPreview(path) || activePreviewFiles.Contains(path))
             .Where(path => !path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)).ToArray();
         ValidateFiles(package.Scope, sourceFiles, previewSources, previews, requirePreviews: previewError is null);
@@ -291,6 +345,7 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
                 package.SelectedBomItemIds,
                 package.ConfirmedRemovedBomItemIds,
                 package.VersionBindings,
+                package.ElectricalDrawingFiles,
                 package.ChangeNumber,
                 package.ChangeReason,
                 package.EffectiveSerialFrom,
@@ -312,10 +367,14 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
             await File.WriteAllTextAsync(Path.Combine(temporaryDirectory, "approval.json"), JsonSerializer.Serialize(package.ApprovalTasks, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }), cancellationToken);
 
             var checksums = new List<string>();
+            var drawingFiles = package.ElectricalDrawingFiles.ToDictionary(file => file.FileName, StringComparer.OrdinalIgnoreCase);
             foreach (var file in Directory.GetFiles(temporaryDirectory, "*", SearchOption.AllDirectories).OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
             {
                 await using var input = File.OpenRead(file);
                 var sha256 = Convert.ToHexString(await SHA256.HashDataAsync(input, cancellationToken));
+                if (drawingFiles.TryGetValue(Path.GetFileName(file), out var frozen)
+                    && (input.Length != frozen.FileLength || !string.Equals(sha256, frozen.Sha256, StringComparison.OrdinalIgnoreCase)))
+                    throw new PdmConflictException($"电气图纸“{frozen.FileName}”与审批冻结版本不一致。");
                 checksums.Add($"{sha256}  {Path.GetRelativePath(temporaryDirectory, file).Replace('\\', '/')}");
             }
 
@@ -345,6 +404,11 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
             || !manifest.TryGetProperty("projectId", out var projectId) || projectId.GetGuid() != package.ProjectId)
             throw new PdmConflictException("生产目录已存在同名但身份不同的发布包。");
         await ReleaseDeliveryFiles.VerifyChecksumsAsync(directory, cancellationToken);
+        if (package.Scope == ReleaseScope.ElectricalDrawing
+            && (!manifest.TryGetProperty("electricalDrawingFiles", out var frozen)
+                || !(frozen.Deserialize<ElectricalDrawingReleaseFile[]>(ReleaseDeliveryFiles.JsonOptions) ?? [])
+                    .SequenceEqual(package.ElectricalDrawingFiles)))
+            throw new PdmConflictException("生产目录的图纸清单与审批快照不一致。");
         var previews = manifest.TryGetProperty("previews", out var previewNode)
             ? previewNode.Deserialize<Dictionary<Guid, DocumentPreviewArtifact>>(ReleaseDeliveryFiles.JsonOptions) ?? [] : [];
         var formal = manifest.TryGetProperty("formalDrawings", out var formalNode)
@@ -406,6 +470,8 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
         IReadOnlyDictionary<Guid, DocumentPreviewArtifact> previews,
         bool requirePreviews = true)
     {
+        if (scope == ReleaseScope.ElectricalDrawing && sourceFiles.Count == 0)
+            throw new PdmRuleException("电气图纸发布至少需要一份冻结的图纸。");
         if (sourceFiles.Any(path => NativeExtensions.Contains(Path.GetExtension(path))))
             throw new PdmRuleException("生产发布包不能包含SolidWorks源文件。 ");
         if (sourceFiles.Any(path => RetiredReleaseExtensions.Contains(Path.GetExtension(path))))

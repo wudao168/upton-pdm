@@ -1498,7 +1498,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         await using var connection = await OpenAsync(cancellationToken);
         var rows = await connection.QueryAsync<ReleasePackageRow>(new CommandDefinition(
             """
-            SELECT id, project_id, package_number, state, release_scope, workflow_code, workflow_version, emergency_roles_json, selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json, related_opl_issue_ids_json, drawing_document_count, version_bindings_json, creates_manufacturing_baseline, locks_documents, whole_set_multiplier, drawing_review_json, pdf_title_block_snapshot_json, pdf_delivery_artifacts_json, model_delivery_artifacts_json,
+            SELECT id, project_id, package_number, state, release_scope, workflow_code, workflow_version, emergency_roles_json, selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json, related_opl_issue_ids_json, drawing_document_count, electrical_drawing_files_json, version_bindings_json, creates_manufacturing_baseline, locks_documents, whole_set_multiplier, drawing_review_json, pdf_title_block_snapshot_json, pdf_delivery_artifacts_json, model_delivery_artifacts_json,
                    reference_snapshot_id, (SELECT scope_snapshot.root_document_id FROM reference_snapshot scope_snapshot WHERE scope_snapshot.id=release_package.reference_snapshot_id AND JSON_TYPE(JSON_EXTRACT(scope_snapshot.root_json, '$.documentId'))='STRING') AS ScopeRootDocumentId, mechanical_bom_revision, electrical_bom_revision, mechanical_bom_snapshot_json, electrical_bom_snapshot_json,
                    standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id, standard_bom_revision, non_standard_bom_revision,
                    standard_bom_snapshot_json, non_standard_bom_snapshot_json, change_number, change_reason, change_reason_selections_json,
@@ -1553,7 +1553,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         var rows = await connection.QueryAsync<PendingApprovalTaskRow>(new CommandDefinition(
             """
             SELECT package.project_id, task.id, task.release_package_id, package.package_number, task.stage,
-                   package.state package_state, task.assignee, task.participants_json, package.created_at,
+                   package.state package_state, package.release_scope, task.assignee, task.participants_json, package.created_at,
                    (SELECT first_step.decision_by FROM approval_task first_step
                     WHERE first_step.release_package_id=package.id AND first_step.decision_value='Approved'
                       AND first_step.decision_comment='提交人自检'
@@ -1578,7 +1578,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             var group = ApprovalGroupJson.Read(row.ParticipantsJson);
             return new PendingApprovalTask(row.Id, row.ReleasePackageId, row.PackageNumber, Enum.Parse<ApprovalStage>(row.Stage),
                 Enum.Parse<ReleasePackageState>(row.PackageState), row.Assignee, AsUtc(row.CreatedAt))
-                { SubmittedBy = row.SubmittedBy ?? group?.ElectricalApproval?.Submitter, Participants = group, ElectricalApproval = group?.ElectricalApproval is not null };
+                { SubmittedBy = row.SubmittedBy ?? group?.ElectricalApproval?.Submitter, Participants = group, ElectricalApproval = group?.ElectricalApproval is not null, Scope = Enum.Parse<ReleaseScope>(row.ReleaseScope) };
         });
     }
 
@@ -1943,7 +1943,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     {
         var row = await connection.QuerySingleOrDefaultAsync<ReleasePackageRow>(new CommandDefinition(
             """
-            SELECT id, project_id, package_number, state, release_scope, workflow_code, workflow_version, emergency_roles_json, selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json, related_opl_issue_ids_json, drawing_document_count, version_bindings_json, creates_manufacturing_baseline, locks_documents, whole_set_multiplier, drawing_review_json, pdf_title_block_snapshot_json, pdf_delivery_artifacts_json, model_delivery_artifacts_json,
+            SELECT id, project_id, package_number, state, release_scope, workflow_code, workflow_version, emergency_roles_json, selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json, related_opl_issue_ids_json, drawing_document_count, electrical_drawing_files_json, version_bindings_json, creates_manufacturing_baseline, locks_documents, whole_set_multiplier, drawing_review_json, pdf_title_block_snapshot_json, pdf_delivery_artifacts_json, model_delivery_artifacts_json,
                    reference_snapshot_id, (SELECT scope_snapshot.root_document_id FROM reference_snapshot scope_snapshot WHERE scope_snapshot.id=release_package.reference_snapshot_id AND JSON_TYPE(JSON_EXTRACT(scope_snapshot.root_json, '$.documentId'))='STRING') AS ScopeRootDocumentId, mechanical_bom_revision, electrical_bom_revision, mechanical_bom_snapshot_json, electrical_bom_snapshot_json,
                    standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id, standard_bom_revision, non_standard_bom_revision,
                    standard_bom_snapshot_json, non_standard_bom_snapshot_json, change_number, change_reason, change_reason_selections_json,
@@ -2488,6 +2488,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             EmergencyRoleCodes = string.IsNullOrWhiteSpace(row.EmergencyRolesJson) ? null : JsonSerializer.Deserialize<string[]>(row.EmergencyRolesJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
             SelectedBomItemIds = JsonSerializer.Deserialize<List<Guid>>(row.SelectedBomItemIdsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
             ConfirmedRemovedBomItemIds = JsonSerializer.Deserialize<List<Guid>>(row.ConfirmedRemovedBomItemIdsJson ?? "[]", new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
+            ElectricalDrawingFiles = row.ElectricalDrawingFilesJson is null ? [] : JsonSerializer.Deserialize<ElectricalDrawingReleaseFile[]>(row.ElectricalDrawingFilesJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
             VersionBindings = row.VersionBindingsJson is null ? null : JsonSerializer.Deserialize<List<ReleaseVersionBinding>>(row.VersionBindingsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
             RelatedOplIssueIds = row.RelatedOplIssueIdsJson is null ? [] : JsonSerializer.Deserialize<List<Guid>>(row.RelatedOplIssueIdsJson) ?? [],
             DrawingDocumentCount = row.DrawingDocumentCount,
@@ -2764,6 +2765,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         public string? PdfTitleBlockSnapshotJson { get; init; }
         public string? PdfDeliveryArtifactsJson { get; init; }
         public string? ModelDeliveryArtifactsJson { get; init; }
+        public string? ElectricalDrawingFilesJson { get; init; }
         public string? VersionBindingsJson { get; init; }
         public string? RelatedOplIssueIdsJson { get; init; }
         public int DrawingDocumentCount { get; init; }
@@ -2844,6 +2846,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
 
     private sealed class PendingApprovalTaskRow
     {
+        public string ReleaseScope { get; init; } = string.Empty;
         public string? SubmittedBy { get; init; }
         public Guid ProjectId { get; init; }
         public string? ParticipantsJson { get; init; }

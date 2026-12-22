@@ -59,9 +59,14 @@ internal static class DrawingToolProtocol
     }
 }
 
-internal sealed class DrawingToolException : InvalidOperationException
+internal class DrawingToolException : InvalidOperationException
 {
-    internal DrawingToolException(string message) : base(message) { }
+    internal DrawingToolException(string message,Exception? cause=null) : base(message,cause) { }
+}
+
+internal sealed class DrawingAnnotationFallback : DrawingToolException
+{
+    internal DrawingAnnotationFallback(string message,Exception? cause=null) : base(message,cause) { }
 }
 
 internal enum DrawingSetupFile { Template, BackupTemplate }
@@ -71,6 +76,11 @@ internal sealed class DrawingToolRequest
     public string Operation { get; set; } = "";
     public DrawingToolOptions? Options { get; set; }
     public DrawingToolInput[] Files { get; set; } = Array.Empty<DrawingToolInput>();
+    internal bool StartNewDrawingBatch { get; set; }
+    internal bool DrawingBatchStarted { get; set; }
+    internal bool? CanContinueDrawingBatch { get; set; }
+    internal string? DrawingBatchKey { get; set; }
+    internal string? DrawingBatchDocument { get; set; }
 }
 
 internal sealed class DrawingToolOptions
@@ -95,6 +105,15 @@ internal sealed class DrawingToolOptions
     public bool RestoreImportOnly { get; set; }
     internal bool AnnotationsEnabled => AutoDimension || ImportDimensions;
     internal bool ImportOnly => !AutoDimension && (ImportDimensions || RestoreImportOnly);
+
+    internal DrawingToolOptions ForManualAnnotation()
+    {
+        var options=(DrawingToolOptions)MemberwiseClone();
+        options.AutoDimension=false;
+        options.ImportDimensions=false;
+        options.CheckAfter=false;
+        return options;
+    }
 
     // T08、T09 只变更批次副本，不回写方案。历史图缺少参考模板时继续只读核对。
     internal async Task<DrawingToolOptions> PrepareFilesAsync(string? systemTemplate,
@@ -194,16 +213,17 @@ internal sealed class DrawingToolModel
 
 internal sealed class DrawingToolEvent
 {
-    // 自检意见在详情中展示，不改变成功写出或成功完成检查的执行结果。
+    // 生成只报告落盘结果。旧批次的 warning、incomplete 都是在提交文件后记录的。
     // Q34 只向本机续做记录传递已经核实的标量，不把权限或原生对象写入日志。
     internal string? SkipReason = null, SourceVersion = null, OutputVersion = null, VerifiedSource = null, VerifiedConfiguration = null;
     internal System.Collections.Generic.Dictionary<string,string>? Components = null;
-    internal bool NeedsReview => Kind == "item" && (Status == "review" || Status == "warning");
-    internal bool Incomplete => Kind == "item" && Status == "incomplete";
-    internal bool GeneratedWithFindings => Kind == "item" && Status == "warning";
-    internal bool Succeeded => Kind == "item" && (Status == "success" || NeedsReview);
-    internal string ResultCaption => Status=="configuration" ? "待选配置" : Incomplete ? "尺寸不完整" : NeedsReview && !GeneratedWithFindings ? "待复核" : Succeeded ? "成功" : Status == "skipped" ? "已跳过" : "失败";
-    internal bool CanOpenGenerated => (Succeeded || Incomplete) && DrawingToolProtocol.IsSource(Path ?? "") &&
+    internal static bool WrittenStatus(string? status) => status is "success" or "warning" or "incomplete";
+    internal static bool CanContinueGeneration(string? status,string? skipReason) =>
+        !WrittenStatus(status) && status!="configuration" && (status!="skipped" || skipReason=="unreadable");
+    internal bool NeedsReview => Kind == "item" && Status == "review";
+    internal bool Succeeded => Kind == "item" && (WrittenStatus(Status) || NeedsReview);
+    internal string ResultCaption => Status=="configuration" ? "待选配置" : CanOpenGenerated ? "已生成" : NeedsReview ? "待复核" : Succeeded ? "成功" : Status == "skipped" ? "已跳过" : "失败";
+    internal bool CanOpenGenerated => Kind=="item" && WrittenStatus(Status) && DrawingToolProtocol.IsSource(Path ?? "") &&
         DrawingToolProtocol.IsDrawing(Output ?? "") && System.IO.Path.IsPathRooted(Output);
 
     internal static DrawingToolEvent CheckedDrawing(string source, string[] findings) => new DrawingToolEvent

@@ -50,7 +50,7 @@ public sealed partial class MySqlPdmRepository
             && stored.ProductionStatusViewDefaultsApplied
             && stored.ProductionCenterViewDefaultsApplied
             && stored.WorkshopDefaultsApplied
-            && stored.ElectricalReleaseDefaultsApplied
+            && stored.ElectricalReleaseDefaultsApplied && stored.ElectricalDrawingReleaseDefaultsApplied
             && stored.ElectricalDrawingUploadDefaultsApplied
             && stored.ElectricalApprovalDefaultsApplied
             && stored.SparePartPriceViewDefaultsApplied
@@ -62,7 +62,7 @@ public sealed partial class MySqlPdmRepository
             && stored.ProcessInspectionDefaultsApplied
             && stored.ApprovalNodePermissionsApplied
             && stored.IndependentStaffingApplied
-                && stored.WorkHoursSettingsDefaultsApplied) return stored;
+                && stored.WorkHoursSettingsDefaultsApplied && stored.ProjectMemberTodoDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableHistoricalProjectImportDefaults(
                 AuthorizationMigration.EnableMaterialValidationDefaults(AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
@@ -81,12 +81,14 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProjectDingTalkBindingDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableWorkHoursSettingsDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectMemberTodoDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBomEntryOptionsDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionFlowControlDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionStatusViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionCenterViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableWorkshopDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableElectricalReleaseDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableElectricalDrawingReleaseDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableElectricalDrawingUploadDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableElectricalApprovalDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableSparePartPriceViewDefaults(upgraded);
@@ -155,12 +157,14 @@ public sealed partial class MySqlPdmRepository
             ProjectDingTalkBindingDefaultsApplied = previous.ProjectDingTalkBindingDefaultsApplied || settings.ProjectDingTalkBindingDefaultsApplied,
             ProjectDingTalkBindingAdministratorDefaultsApplied = previous.ProjectDingTalkBindingAdministratorDefaultsApplied || settings.ProjectDingTalkBindingAdministratorDefaultsApplied,
             WorkHoursSettingsDefaultsApplied = previous.WorkHoursSettingsDefaultsApplied || settings.WorkHoursSettingsDefaultsApplied,
+            ProjectMemberTodoDefaultsApplied = previous.ProjectMemberTodoDefaultsApplied || settings.ProjectMemberTodoDefaultsApplied,
             BomEntryOptionsDefaultsApplied = previous.BomEntryOptionsDefaultsApplied || settings.BomEntryOptionsDefaultsApplied,
             ProductionFlowControlDefaultsApplied = previous.ProductionFlowControlDefaultsApplied || settings.ProductionFlowControlDefaultsApplied,
             ProductionStatusViewDefaultsApplied = previous.ProductionStatusViewDefaultsApplied || settings.ProductionStatusViewDefaultsApplied,
             ProductionCenterViewDefaultsApplied = previous.ProductionCenterViewDefaultsApplied || settings.ProductionCenterViewDefaultsApplied,
             WorkshopDefaultsApplied = previous.WorkshopDefaultsApplied || settings.WorkshopDefaultsApplied,
             ElectricalReleaseDefaultsApplied = previous.ElectricalReleaseDefaultsApplied || settings.ElectricalReleaseDefaultsApplied,
+            ElectricalDrawingReleaseDefaultsApplied = previous.ElectricalDrawingReleaseDefaultsApplied || settings.ElectricalDrawingReleaseDefaultsApplied,
             ElectricalApprovalDefaultsApplied = previous.ElectricalApprovalDefaultsApplied || settings.ElectricalApprovalDefaultsApplied,
             SparePartPriceViewDefaultsApplied = previous.SparePartPriceViewDefaultsApplied || settings.SparePartPriceViewDefaultsApplied,
             ProjectApplicationBudgetDefaultsApplied = previous.ProjectApplicationBudgetDefaultsApplied || settings.ProjectApplicationBudgetDefaultsApplied,

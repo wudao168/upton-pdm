@@ -151,6 +151,7 @@ public static class PdmEndpointExtensions
 
         var api = app.MapGroup("/api").RequireAuthorization();
         api.MapElectricalApprovals();
+        api.MapElectricalDrawingReleases();
         api.MapAssignedApprovals();
         api.MapGet("/system-connections", async (SystemConnectionStatus status, CancellationToken cancellationToken) =>
             Results.Ok(await status.ReadAsync(cancellationToken)));
@@ -1400,11 +1401,11 @@ public static class PdmEndpointExtensions
             return Results.Ok(summary == true && bomKind is (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical) ? BomSummaryProjection.Group(items) : items);
         });
 
-        api.MapGet("/projects/{projectId:guid}/release-packages/formal-issues/{kind}", async (Guid projectId, BomKind kind, Guid? draftId,
+        api.MapGet("/projects/{projectId:guid}/release-packages/formal-issues/{kind}", async (Guid projectId, BomKind kind, Guid? draftId, bool? longLead,
             HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, _) = CurrentUser(context.User);
-            return Results.Ok(await workflow.ReadFormalReleaseIssuesAsync(projectId, kind, draftId, actor, cancellationToken));
+            return Results.Ok(await workflow.ReadFormalReleaseIssuesAsync(projectId, kind, draftId, actor, cancellationToken, longLead == true));
         });
 
         api.MapGet("/bom-entry-options/{projectId:guid}", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken ct) =>

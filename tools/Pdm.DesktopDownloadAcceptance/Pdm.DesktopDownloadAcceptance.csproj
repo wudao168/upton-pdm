@@ -12,7 +12,7 @@
     <Reference Include="System.Drawing" />
     <Compile Include="$(DesktopDownloadsSourceRoot)/MainWindow.Downloads.cs" Link="Product/MainWindow.Downloads.cs" />
     <Compile Include="$(DesktopDownloadsSourceRoot)/ReviewOverlayWindow.xaml.cs" Link="Product/ReviewOverlayWindow.xaml.cs" />
-    <Compile Include="$(DesktopDownloadsSourceRoot)/ReviewOverlaySource.cs" Link="Product/ReviewOverlaySource.cs" />
+    <Compile Include="$(DesktopDownloadsSourceRoot)/ServerUiRecovery.cs" Link="Product/ServerUiRecovery.cs" />
     <Page Include="$(DesktopDownloadsSourceRoot)/ReviewOverlayWindow.xaml" Link="ReviewOverlayWindow.xaml" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />

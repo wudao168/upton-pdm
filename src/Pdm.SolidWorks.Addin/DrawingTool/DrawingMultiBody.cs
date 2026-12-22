@@ -73,7 +73,7 @@ internal sealed partial class DrawingDimensioner
     }
 
     // 只有六个完整轴向平面的矩形体才可仅凭三向尺寸核实结构。阵列或镜像还须追溯到同一设计源。
-    private BodySize ReadBodySize(IBody2 body,int number)
+    private BodySize ReadBodySize(IBody2 body,int number,IView view)
     {
         var size=new BodySize{Body=body,Id="实体 "+number+"「"+body.Name+"」"};
         for(int i=0;i<3;i++)
@@ -101,12 +101,19 @@ internal sealed partial class DrawingDimensioner
         // 显式公差、标记为工程图的控制尺寸均保留独立关联，不用数量前缀代替。
         bool Protected(IFeature feature)
         {
+            if(!DrawingFeatureEvidence.Identify(view,feature,out var key)) return true;
+            if(audit!=null && audit.Features.ProtectedFeatures.TryGetValue(key,out var saved)) return saved;
+            if(audit?.IsReopenedDraft==true || view.ReferencedDocument is not IModelDoc2 model) return true;
             var left=EntityLimit;
+            var protect=false;
             for(var d=feature.GetFirstDisplayDimension() as IDisplayDimension;d!=null;d=feature.GetNextDisplayDimension(d) as IDisplayDimension)
             {
-                if(--left<0 || d.MarkedForDrawing || d.GetDimension2(0)?.Tolerance?.Type!=0) return true;
+                stop.ThrowIfCancellationRequested();
+                if(--left<0 || d.MarkedForDrawing || DrawingFeatureEvidence.Parameter(model,feature,d)?.Tolerance?.Type!=0)
+                { protect=true; break; }
             }
-            return false;
+            if(audit!=null) audit.Features.ProtectedFeatures[key]=protect;
+            return protect;
         }
         if(Protected(source)) return size;
         var type=source.GetTypeName2();
@@ -174,7 +181,8 @@ internal sealed partial class DrawingDimensioner
                 if(audit!=null) findings.Add(label+warning+"。");
             }
             if(set.Visible.Length<2) return;
-            var sizes=set.Visible.Select((b,i)=>ReadBodySize(b,i+1)).ToArray();
+            var reference=views.FirstOrDefault()?.View;
+            var sizes=set.Visible.Select((b,i)=>ReadBodySize(b,i+1,reference)).ToArray();
             if(sizes.Any(s=>s==null)) {Note("MB02 实体极点未能完整读取",null);return;}
             var rails=new List<BodyRail>[] {new(),new(),new()};
             var spans=known??new Dictionary<IView,LinearSpan[]>();
@@ -247,7 +255,7 @@ internal sealed partial class DrawingDimensioner
                 {
                     stop.ThrowIfCancellationRequested();
                     var used=false;
-                    foreach(var g in views.Where(g=>g.View.GetSection()==null && g.View.GetDetail()==null))
+                    foreach(var g in SectionMothers(views.Where(g=>g.View.GetSection()==null && g.View.GetDetail()==null),g=>g.View))
                     {
                         var rim=g.Circles.FirstOrDefault(c=>c.Axis!=null && Enumerable.Range(0,3).All(i=>
                             Math.Abs(c.Axis[3+i])>.999999 || c.Axis[i]>hidden.Low[i] && c.Axis[i]<hidden.High[i]));

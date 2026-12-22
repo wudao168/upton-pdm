@@ -52,7 +52,9 @@ describe('DocumentTree', () => {
     expect(group.text()).not.toContain('未入库')
     expect(group.classes()).not.toContain('has-warning')
     expect(group.find('[aria-label="装配体汇总分组"]').exists()).toBe(true)
-    expect(wrapper.findAll('[role="treeitem"]')[1]!.text()).toContain('未入库')
+    const childRow = wrapper.findAll('[role="treeitem"]')[1]!
+    expect(childRow.get('.pdm-tree-row__marker.is-danger').text()).toBe('×')
+    expect(childRow.get('.pdm-tree-row__content').attributes('data-document-tree-detail')).toContain('未入库')
     await group.trigger('contextmenu')
     expect(wrapper.text()).not.toContain('该引用尚未入库')
   })
@@ -85,7 +87,7 @@ describe('DocumentTree', () => {
     wrapper.unmount()
   })
 
-  it('以实际视口加载较大树的行细节，保留屏外选中、键盘焦点和分支锚点', async () => {
+  it('大树的图标与状态常驻，视口只控制行详情和客户端缩略图', async () => {
     const previousObserver = window.IntersectionObserver
     const previousChrome = window.chrome
     const postMessage = vi.fn()
@@ -105,7 +107,7 @@ describe('DocumentTree', () => {
     vi.stubGlobal('chrome', { webview: { postMessage } })
 
     const leaf: DocumentNode = { id: 'leaf', documentId: 'leaf', drawingNumber: 'PART-LEAF', name: '子件', fileName: 'PART.SLDPRT', kind: 'Part', configuration: '', quantity: 1, version: 'W2', status: 'Normal', children: [] }
-    const branches: DocumentNode[] = Array.from({ length: 41 }, (_, index) => ({ ...leaf, id: `branch-${index}`, documentId: `branch-${index}`, drawingNumber: `ASM-${index}`, kind: 'Assembly', children: index === 40 ? [leaf] : [] }))
+    const branches: DocumentNode[] = Array.from({ length: 41 }, (_, index) => ({ ...leaf, id: `branch-${index}`, documentId: `branch-${index}`, drawingNumber: `ASM-${index}`, kind: 'Assembly', structureIndexPending: index === 40, children: index === 40 ? [leaf] : [] }))
     const root = { ...leaf, id: 'root', documentId: 'root', kind: 'Assembly' as const, children: branches }
     const wrapper = mountTree(false)
     try {
@@ -117,7 +119,10 @@ describe('DocumentTree', () => {
       expect(elements.size).toBe(42)
       expect(last.text()).toContain('ASM-40')
       expect(last.classes()).toContain('is-selected')
-      expect(last.find('.pdm-cad-icon').exists()).toBe(false)
+      expect(wrapper.findAll('.pdm-cad-icon')).toHaveLength(42)
+      const icon = last.get('.pdm-cad-icon').element
+      expect(last.get('.pdm-tree-row__marker.is-warning').text()).toBe('!')
+      expect(last.find('.pdm-tree-drawing-version').exists()).toBe(false)
       expect(postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'tree-thumbnail-request' }))
       notify!([{ target: first.element, isIntersecting: true } as IntersectionObserverEntry], source!)
       await wrapper.vm.$nextTick()
@@ -130,7 +135,8 @@ describe('DocumentTree', () => {
       expect(allRows().at(-1)!.text()).toContain('PART-LEAF')
       expect(elements.size).toBe(43)
       await last.trigger('blur')
-      expect(last.find('.pdm-cad-icon').exists()).toBe(false)
+      expect(last.get('.pdm-cad-icon').element).toBe(icon)
+      expect(last.find('.pdm-tree-drawing-version').exists()).toBe(false)
       await last.trigger('contextmenu')
       expect(wrapper.emitted('select')?.at(-1)?.[0]).toEqual(branches[40])
     } finally {
@@ -190,8 +196,9 @@ describe('DocumentTree', () => {
     const state: WorkspaceLocalFileState = { documentId: 'document-1', fileName: root.fileName, fullPath: 'E:\\Workspace\\View\\P700002\\ASM-001.SLDASM', localState: 'NeedsUpdate', localStateLabel: '需要更新', localRevision: 'W1', latestRevision: 'W2', message: '本地 W1，PLM最新 W2。', isReadOnly: true }
     const wrapper = mount(DocumentTree, { props: { query: '', filter: 'all', root, drawings: [], selectedId: root.id, allCount: 1, modelCount: 1, drawingCount: 0, warningCount: 0, localStates: { [state.documentId]: state } } })
 
-    expect(wrapper.get('.pdm-local-state').text()).toBe('需要更新')
-    expect(wrapper.text()).toContain('图纸版本 / 发布版本')
+    expect(wrapper.get('button .pdm-tree-row__marker.is-warning').text()).toBe('!')
+    expect(wrapper.get('.pdm-tree-row__content').attributes('data-document-tree-detail')).toContain('需要更新')
+    expect(wrapper.findAll('.pdm-tree-columns span').map(column => column.text())).toEqual(['图号', '版本'])
     await wrapper.get('[role="treeitem"]').trigger('contextmenu')
     const folder = wrapper.findAll('[role="menuitem"]').find(item => item.text().includes('打开所在文件夹'))
     expect(folder).toBeTruthy()

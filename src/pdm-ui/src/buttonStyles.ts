@@ -21,7 +21,7 @@ export const buttonNavigationSelector = 'nav, .pdm-sidebar, .pdm-tabs, [role="ta
 export const buttonContentSelector = [
   '.review-drawing-list button', '.project-report-cell button',
   '.bonus-phase', '.bonus-role-option', '.pdm-budget__note-preview',
-  '.pdm-stat-card', '.report-page .report-heat-cell', '.report-segment button',
+  '.pdm-stat-card', '.pdm-chart-row-button', '.report-page .report-heat-cell', '.report-segment button',
   '.pdm-search-field__action > button', '.pdm-search-submit',
   '.pdm-command-results button', '.opl-board-card__open', '.opl-view-switch button',
   '[role="tab"]', '[role="treeitem"]', '[role="option"]', '[role="menuitem"]', '[role="checkbox"]', '[role="switch"]',

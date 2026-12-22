@@ -1,6 +1,6 @@
 import { describe,expect,it } from 'vitest'
 import { copy,makeSteps,setMode } from '../src/designTools/motion'
-import { motionEntryGuide } from '../src/designTools/motionEntry'
+import { motionEntryGuide,motionReference } from '../src/designTools/motionEntry'
 import { analyze } from '../src/designTools/motionSizing'
 import { motionRisks } from '../src/designTools/motionRisk'
 import { newVerification,openVerification,verificationSnapshot } from '../src/designTools/motionVerification'
@@ -77,6 +77,11 @@ describe('运动校核自动参考和手填分流',()=>{
   it('非标规格、不同底径和自选电缸不混用螺母能力，仍有明确的手填提示',()=>{
     const s=ratedSpeedVerification(),a=s.axes.X.actuator
     a.params.shaft=23.1
+    const r=analyze(s)
+    const life=r.byAxis.X.checks.find(check=>check.label==='丝杠额定寿命')!
+    expect(motionReference(s,'X',life,motionEntryGuide(s,r))).toMatchObject({
+      source:'工况需求',value:expect.stringMatching(/^动额定载荷 ≥ .+ N$/),
+    })
     const x=guideFor(s).fields.X.actuator
     for(const key of ['dynamic','rootDiameter'] as const){
       expect(x[key]).toBeDefined()

@@ -8,9 +8,9 @@ const previousDrive=new WeakMap<MotionStudy, Map<string,Product>>()
 import { computed } from 'vue'
 import { activeAxes,changeStroke,drives,fmt,isDual,makeSteps,modes,profiles,setMode,startOf,
   type Axis,type AxisResult } from '../designTools/motion'
-import { basicFields,dualFields,forceFields,loadFields,otherFields,transmission,unitLabels } from '../designTools/motionFields'
+import { basicFields,dualFields,forceFields,loadFields,otherFields,transmission } from '../designTools/motionFields'
 import { assumedUnit,calculationLabel,demandFields,isDemand,manualUnit } from '../designTools/motionDemand'
-import { fieldPrompt, referenceText, referenceWarning, type EntryField, type EntryGuide } from '../designTools/motionEntry'
+import type { EntryGuide } from '../designTools/motionEntry'
 import type { AxisControl } from '../designTools/motionVerification'
 import type { MotionAdvice } from '../designTools/motionAdvice'
 import MotionTimeInput from './MotionTimeInput.vue'
@@ -19,7 +19,7 @@ import MotionProducts from './MotionProducts.vue'
 import MotionSpecInput from './MotionSpecInput.vue'
 
 const props=defineProps<{study:MotionStudy;axis:Axis;guide?:EntryGuide;control:AxisControl;advice?:MotionAdvice;output?:AxisResult;library:Product[];storageKey:string}>()
-const emit=defineEmits<{select:[key:Axis];locate:[field:EntryField];mode:[demand:boolean];gear:[];library:[data:Product[]]}>()
+const emit=defineEmits<{select:[key:Axis];mode:[demand:boolean];gear:[];library:[data:Product[]]}>()
 const s=computed(()=>props.study),axes=computed(()=>activeAxes(s.value)),a=computed(()=>s.value.axes[props.axis])
 const driveList=computed(()=>drives.slice(s.value.mode==='双列同步轴'?2:1))
 const demand=computed(()=>isDemand(s.value))
@@ -27,19 +27,9 @@ const mainLoads=computed(()=>[...loadFields.filter(([key])=>key!=='safety'),...d
   .filter(([key])=>key==='offset'||key==='span'||key==='angle')])
 const advancedLoads=computed(()=>[...loadFields.filter(([key])=>key==='safety'),...otherFields,...dualFields(s.value)
   .filter(([key])=>key!=='offset'&&key!=='span'&&key!=='angle')])
-const missing=computed(()=>props.guide?.all.filter(f=>f.axis===props.axis)??[])
-const manual=computed(()=>missing.value.filter(f=>!f.reference))
-const auto=computed(()=>missing.value.filter(f=>f.reference))
-const estimates=computed(()=>auto.value.filter(f=>!f.reference?.confirmable))
-const referenceName=(f:EntryField)=>f.key==='regen'?'驱动器回馈容量':unitLabels[f.unit]+f.title.split(' ')[0]
-const estimateName=(f:EntryField)=>f.key==='regen'?'周期回馈':f.title.split(' ')[0]
-function confirmReference(field:EntryField){
-  const ref=field.reference,p=a.value[field.unit]
-  if(!ref?.confirmable || !p || p.params[field.key]!=null || field.axis!==props.axis)return
-  if(!window.confirm(field.label+'　'+ref.value+'（'+ref.basis+'）\n'+ref.detail+'。\n已与实物资料核对一致？确认后将固定为实值，清空可恢复自动参考。'))return
-  p.params[field.key]=ref.value
-  if(!p.source.startsWith('手动'))p.source=('手动修改 · '+p.source).slice(0,1000)
-}
+const requiredFields=computed(()=>Object.fromEntries((props.guide?.all??[])
+  .filter(field=>field.required&&field.axis===props.axis)
+  .map(field=>[field.key,field])))
 const fields=computed(()=>demandFields(a.value))
 function modeChange(mode:MotionStudy['mode']){
   const study=s.value
@@ -149,44 +139,8 @@ function move(i:number,delta:number){
     <template v-if="!demand">
       <div class="ms-part-list">
         <MotionProducts v-for="unit in (['actuator','gear','motor'] as const)" :key="axis+unit" :unit="unit" :axis="a"
-          :needs="guide?.fields[axis][unit]" :output="output" :library="library" :storage-key="storageKey" @library="emit('library',$event)"/>
+          :needs="requiredFields" :output="output" :library="library" :storage-key="storageKey" @library="emit('library',$event)"/>
       </div>
-      <details v-if="missing.length" class="ms-guide">
-        <summary>{{axis}} 轴参考与部件资料</summary>
-        <div v-if="manual.length" class="ms-manual">
-          <b>{{output?'可补录的样本数据':'计算必填'}}</b>
-          <button v-for="f in manual" :key="f.label" class="pdm-text-action" :title="fieldPrompt(f)+' · '+f.hint"
-            :aria-label="'定位'+f.label" @click="emit('locate',f)">{{referenceName(f)}}</button>
-        </div>
-        <div v-if="!output">请先补齐计算必填项，再查看各部件的校核要求。</div>
-        <template v-else>
-          <div v-if="estimates.length" class="ms-estimate" aria-label="自动估算，可选填实值">
-            <b>自动估算</b>
-            <button v-for="f in estimates" :key="f.label" class="pdm-text-action" :title="fieldPrompt(f)"
-              :aria-label="'定位'+f.label" @click="emit('locate',f)">{{estimateName(f)}} {{referenceText(f,true)}}</button>
-          </div>
-          <small v-if="manual.length">有样本或装配图时可补录。≥、≤ 表示本工况要求。</small>
-          <details v-if="auto.length" class="ms-references" :key="axis">
-            <summary>自动参考 {{auto.length}} 项 · 查看依据与核对</summary>
-            <small>参考随参数变化。可采用的项目请先核对资料，自动估算项目可以留空或填入实际限值。</small>
-            <div class="gs-scroll">
-              <table aria-label="自动参考参数" data-pdm-min-width="470" data-pdm-column-layout="custom">
-                <thead><tr><th>参数</th><th>参考值</th><th>依据</th><th>实值</th></tr></thead>
-                <tbody><tr v-for="f in auto" :key="f.label">
-                  <td><button class="pdm-text-action" @click="emit('locate',f)">{{f.title}}</button></td>
-                  <td><b :class="{'ms-caution':f.reference?.insufficient}">{{f.reference?.value}}</b></td>
-                  <td>{{f.reference?.basis}}<small>{{f.reference?.detail}}</small></td>
-                  <td><button v-if="f.reference?.confirmable" class="pdm-text-action" :aria-label="'核对采用'+f.label" @click="confirmReference(f)">核对采用</button>
-                    <button v-else class="pdm-text-action" @click="emit('locate',f)">选填实值</button></td>
-                </tr></tbody>
-              </table>
-            </div>
-          </details>
-          <div v-for="f in auto.filter(f=>f.reference?.insufficient)" :key="f.label" class="ms-caution">
-            {{referenceWarning(f)}}请核对实际型号。
-          </div>
-        </template>
-      </details>
     </template>
     <section v-else class="gs-stack">
       <div class="gs-line"><h3>{{axis}} 轴传动参数</h3>
@@ -236,16 +190,4 @@ function move(i:number,delta:number){
   .ms-sequence{grid-area:1 / 2}
   .ms-axis-panel{grid-area:2 / 1 / 3 / 3}
 }
-.ms-guide{font-size:var(--pdm-font-size-caption);line-height:1.7;color:var(--pdm-text-soft);min-width:0}
-.ms-guide b{color:var(--pdm-text)}
-.ms-guide .ms-caution,.ms-manual b,.ms-estimate b{color:var(--pdm-orange)}
-.ms-manual,.ms-estimate{display:flex;flex-wrap:wrap;align-items:center;gap:0 12px}
-.ms-guide .pdm-text-action{min-width:0;width:auto;padding:0;height:auto;color:var(--pdm-theme-accent);font-size:inherit;white-space:normal}
-.ms-manual .pdm-text-action,.ms-estimate .pdm-text-action{color:var(--pdm-orange);text-decoration:underline;text-underline-offset:3px}
-.ms-manual .pdm-text-action:hover,.ms-estimate .pdm-text-action:hover{color:var(--pdm-text)}
-.ms-references{margin-top:4px;min-width:0}
-.ms-references table{min-width:470px;width:100%;table-layout:fixed}
-.ms-references th:nth-child(3){width:42%}
-.ms-references td{white-space:normal;line-height:1.4;padding:5px 3px;overflow-wrap:anywhere}
-.ms-references small{display:block}
 </style>

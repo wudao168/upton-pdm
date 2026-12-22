@@ -11,7 +11,7 @@ export function projectCenterPermissions(project: ProjectSummary, sessionPermiss
 
 export function canViewProjectTab(permissions: readonly string[], tab: string) {
   if (tab === 'summary') return permissions.includes('project.summary.view')
-  if (tab === 'release') return canReadGeneralReleases(permissions) || canReadElectricalReleases(permissions)
+  if (tab === 'release') return canReadGeneralReleases(permissions) || canReadElectricalReleases(permissions) || canReadElectricalDrawingReleases(permissions)
   if (tab === 'gallery') return permissions.includes('project.tab.gallery.view')
   return !permissions.includes(projectCenterSchema) || permissions.includes(`project.tab.${tab}.view`)
 }
@@ -36,6 +36,10 @@ export function canReadGeneralReleases(permissions: readonly string[]) {
 function canReadElectricalReleases(permissions: readonly string[]) {
   return permissions.includes('project.tab.release.view') && permissions.includes('release.electrical.view')
     && permissions.includes('project.content.view') && canAccessBomRows(permissions, 'Electrical')
+}
+
+function canReadElectricalDrawingReleases(permissions: readonly string[]) {
+  return ['project.tab.release.view', 'project.content.view', 'release.electrical-drawing.view'].every(code => permissions.includes(code))
 }
 
 export function canPerformElectricalReleaseAction(permissions: readonly string[], action: ReleasePackageAction) {
@@ -78,6 +82,9 @@ export function useProjectCenterAccess() {
   return {
     canViewTab: (tab: string) => canViewProjectTab(permissions.value, tab),
     generalReleases: computed(() => canReadGeneralReleases(permissions.value)),
+    electricalReleases: computed(() => canReadElectricalReleases(permissions.value)),
+    electricalDrawingReleases: computed(() => canReadElectricalDrawingReleases(permissions.value)),
+    projectFiles: computed(() => canViewProjectTab(permissions.value, 'files') && permissions.value.includes('project.file.view')),
     planReadable: computed(() => canViewProjectTab(permissions.value, 'project-plan')
       && (!permissions.value.includes(projectCenterSchema) || permissions.value.includes('project.plan.view'))),
     canExportBom: (kind: BomKind) => canAccessBomRows(permissions.value, kind, 'export'),

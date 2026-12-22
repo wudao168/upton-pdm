@@ -35,7 +35,9 @@ internal sealed partial class DrawingDimensionLabel
         foreach(var h in new[]{true,false})
         {
             var kind=h?swDimensionType_e.swHorOrdinateDimension:swDimensionType_e.swVertOrdinateDimension;
-            var members=candidates.Where(l=>l.type==kind).ToArray();
+            bool InAxis(DrawingDimensionLabel l)=>audit.OrdinateDirections.TryGetValue(l.sourceDimension,out var axisKind)
+                ? axisKind==(int)kind : l.type==kind;
+            var members=candidates.Where(InAxis).ToArray();
             if(members.Length==0) continue;
             var axis=prefix+(h?"X":"Y")+" · ";
             var extent=h?body.Width:body.Height;
@@ -72,7 +74,7 @@ internal sealed partial class DrawingDimensionLabel
                 findings.Add(axis+"D204 坐标集中在一侧，请核对"+(h?"上下":"左右")+"两侧净空及可分流站位。");
             if(overall>1) findings.Add(axis+"D207 同方向出现多个全跨度读数，请核实外缘引用与独立公差。");
             var stations=candidates.Where(l=>l.ordinateGroup!=null &&
-                (l.type==kind || l.type==swDimensionType_e.swOrdinateDimension))
+                (InAxis(l) || l.type==swDimensionType_e.swOrdinateDimension && !audit.OrdinateDirections.ContainsKey(l.sourceDimension)))
                 .Select(l=>(l.ordinateGroup,h?l.ordinateRail.Y:l.ordinateRail.X,
                     h?l.ordinateRail.X:l.ordinateRail.Y,audit.Value(l.sourceDimension),
                     l.type==swDimensionType_e.swOrdinateDimension)).ToArray();
@@ -111,12 +113,18 @@ internal sealed partial class DrawingDimensionLabel
         return false;
     }
 
-    private static (double Start,double End)? ReadArrowSpan(IDisplayDimension dimension,int axis)
+    private static (double Start,double End)? ReadArrowSpan(IDisplayDimension dimension,int axis) =>
+        ReadArrowSpan(dimension,axis,out _);
+
+    private static (double Start,double End)? ReadArrowSpan(IDisplayDimension dimension,int axis,out double rail)
     {
+        rail=double.NaN;
         if(dimension.GetDisplayData() is not IDisplayData data || data.GetArrowHeadCount()!=2 ||
-            data.GetArrowHeadAtIndex2(0) is not double[] first || data.GetArrowHeadAtIndex2(1) is not double[] last ||
+            data.GetArrowHeadAtIndex2(0) is not double[] {Length:>=2} first ||
+            data.GetArrowHeadAtIndex2(1) is not double[] {Length:>=2} last ||
             !(DrawingAnnotationRules.ArrowSpan(first,last,1)>0) ||
             Math.Abs(first[1-axis]-last[1-axis])>DrawingAnnotationRules.AlignmentTolerance) return null;
+        rail=(first[1-axis]+last[1-axis])/2;
         return (Math.Min(first[axis],last[axis]),Math.Max(first[axis],last[axis]));
     }
 
@@ -173,52 +181,86 @@ internal sealed partial class DrawingDimensionLabel
         LinearAxis==(span.Horizontal?0:1) ? DrawingAnnotationRules.RailOffset(railSegments,
             Position[1-LinearAxis],span.Start,span.End,step) : 0;
 
-    private DrawingDimensioner.LinearSpan deferredCenter;
-    internal static void CheckDeferredCenters(IReadOnlyList<DrawingDimensionLabel> labels,IReadOnlyList<DrawingDimensionLabel> beforeFit,IView[] views,
-        double border,DrawingBounds page,DrawingBounds title,DrawingAnnotationRules.LinearPitch pitch)
+    internal static void CheckDeferredCenters(IModelDoc2 document,IReadOnlyList<DrawingDimensionLabel> labels,
+        IView[] views,double border,DrawingBounds page,DrawingBounds title,DrawingAnnotationRules.LinearPitch pitch)
     {
         if(!page.Valid) return;
-        if(!ReferenceEquals(labels,beforeFit))
-        {
-            foreach(var old in beforeFit)
-            {
-                if(old.deferredCenter==null) continue;
-                var after=labels.FirstOrDefault(l=>l.View==old.View && l.Annotation==old.Annotation &&
-                    l.movable && l.LinearAxis==old.LinearAxis && l.Text==old.Text);
-                if(after!=null) after.deferredCenter=old.deferredCenter;
-            }
-        }
-        if(!labels.Any(l=>l.deferredCenter!=null)) return;
+        // 最终重建后的两箭尖和实际字框决定是否居中，覆盖所有独立线性尺寸。
         var obstacles=views.Select(v=>DrawingBounds.Read(v).Inset(border)).ToArray();
+        var currentViews=new HashSet<IView>(views);
         foreach(var item in labels)
         {
-            var span=item.deferredCenter;
-            if(span==null) continue;
-            var d=span.Dimension;
+            var d=item.sourceDimension;
+            var axis=item.LinearAxis;
+            if(d==null || !currentViews.Contains(item.View) || !item.movable || item.Ordinate || d.DisplayAsChain ||
+                d.GetOverride() || !d.ShowDimensionValue || d.IsHoleCallout()) continue;
+            var kind=(swDimensionType_e)d.Type2;
+            var linearDiameter=item.isLinearDiameter || kind==swDimensionType_e.swDiameterDimension && d.DisplayAsLinear;
+            if(!linearDiameter && kind is not (swDimensionType_e.swLinearDimension or swDimensionType_e.swHorLinearDimension or
+                swDimensionType_e.swVertLinearDimension)) continue;
+            (double Start,double End)? SpanAt(int measurement,out double rail) =>
+                linearDiameter?ReadLinearDiameterSpan(item.View,d,measurement,out rail):ReadArrowSpan(d,measurement,out rail);
+            if(axis<0 && linearDiameter)
+            {
+                if(SpanAt(0,out _) is { } x && x.End>x.Start) axis=0;
+                else if(SpanAt(1,out _) is { } y && y.End>y.Start) axis=1;
+            }
+            if(axis<0) continue;
+            if(SpanAt(axis,out var originalRail) is not { } actual ||
+                Read(item.View,d,item.Annotation) is not DrawingDimensionLabel drawn || drawn.Text!=item.Text ||
+                !drawn.movable) continue;
+            item.AdoptPlacement(drawn);
+            if(!CanCenterOnRail(d,actual.End-actual.Start,axis==0?item.Bounds.Width:item.Bounds.Height,pitch)) continue;
+            if(DrawingAnnotationRules.CenteredOnSpan(actual.Start,actual.End,axis==0?item.Bounds.X:item.Bounds.Y)) continue;
             var p=item.Position;
             var target=(double[])p.Clone();
-            if(item.LinearAxis<0 || ReadArrowSpan(d,item.LinearAxis) is not { } actual ||
-                !DrawingAnnotationRules.CanCenterLinear(actual.End-actual.Start,item.LinearAxis==0?item.Bounds.Width:item.Bounds.Height) ||
-                !CanCenterOnRail(span,item.LinearAxis==0?item.Bounds.Width:item.Bounds.Height,pitch)) continue;
-            target[item.LinearAxis]=(actual.Start+actual.End)*.5;
+            target[axis]=(actual.Start+actual.End)*.5;
             var originalCenter=d.CenterText;
             var accepted=false;
+            IModelView canvas=null;
+            var enable=false;
+            double InkCenter(DrawingDimensionLabel label)=>axis==0?label.Bounds.X:label.Bounds.Y;
+            bool Accept(DrawingDimensionLabel moved)
+            {
+                if(moved==null || !moved.movable || moved.Text!=item.Text ||
+                    !DrawingAnnotationRules.CenteredOnSpan(actual.Start,actual.End,InkCenter(moved)) ||
+                    !DrawingAnnotationRules.RetainsWitnesses(actual,SpanAt(axis,out var rail)) ||
+                    Math.Abs(rail-originalRail)>DrawingAnnotationRules.AlignmentTolerance ||
+                    !page.Contains(moved.Bounds,0) || title.Valid && title.Intersects(moved.Bounds,0) ||
+                    obstacles.Any(b=>b.Valid && b.Intersects(moved.Bounds,0)) ||
+                    labels.Any(o=>o!=item && (o.Bounds.Intersects(moved.Bounds,-DrawingAnnotationRules.TextGap(o.View==item.View)) ||
+                        o.CrossesText(moved.Bounds)))) return false;
+                item.AdoptPlacement(moved);
+                return true;
+            }
             try
             {
                 if(originalCenter) d.CenterText=false;
                 if(!item.Annotation.SetPosition2(target[0],target[1],target[2])) continue;
                 d.CenterText=true;
-                var moved=Read(item.View,d,item.Annotation);
-                if(moved==null || !moved.movable || moved.Text!=item.Text ||
-                    !DrawingAnnotationRules.CenteredOnSpan(actual.Start,actual.End,item.LinearAxis==0?moved.Bounds.X:moved.Bounds.Y) ||
-                    Math.Abs(moved.Position[1-item.LinearAxis]-p[1-item.LinearAxis])>DrawingAnnotationRules.AlignmentTolerance ||
-                    !page.Contains(moved.Bounds,0) || title.Valid && title.Intersects(moved.Bounds,0) ||
-                    obstacles.Any(b=>!b.Valid || b.Intersects(moved.Bounds,0)) ||
-                    labels.Any(o=>o!=item && (o.Bounds.Intersects(moved.Bounds,-DrawingAnnotationRules.TextGap(o.View==item.View)) ||
-                        o.CrossesText(moved.Bounds)))) continue;
-                item.AdoptPlacement(moved);
-                accepted=true;
-                PluginDiagnosticLog.Record("尺寸避让后居中",item.Text);
+                accepted=Accept(Read(item.View,d,item.Annotation));
+                if(!accepted)
+                {
+                    // 普通线性和线性直径共用实绘字框校正，继续保护原箭尖、读数及尺寸线。
+                    canvas=document.ActiveView as IModelView;
+                    enable=canvas!=null && !canvas.EnableGraphicsUpdate;
+                    if(enable) canvas.EnableGraphicsUpdate=true;
+                    d.CenterText=false;
+                    document.GraphicsRedraw2();
+                    for(int attempt=0;attempt<2 && !accepted;attempt++)
+                    {
+                        var current=Read(item.View,d,item.Annotation);
+                        if(current==null || current.Text!=item.Text ||
+                            !DrawingAnnotationRules.RetainsWitnesses(actual,SpanAt(axis,out var rail))) break;
+                        var next=(double[])current.Position.Clone();
+                        next[axis]+=target[axis]-InkCenter(current);
+                        next[1-axis]+=originalRail-rail;
+                        if(!item.Annotation.SetPosition2(next[0],next[1],next[2])) break;
+                        document.GraphicsRedraw2();
+                        accepted=Accept(Read(item.View,d,item.Annotation));
+                    }
+                }
+                if(accepted) PluginDiagnosticLog.Record("尺寸避让后居中",item.Text);
             }
             finally
             {
@@ -228,7 +270,7 @@ internal sealed partial class DrawingDimensionLabel
                     item.Annotation.SetPosition2(p[0],p[1],p[2]);
                     if(originalCenter) d.CenterText=true;
                 }
-                item.deferredCenter=null;
+                if(enable) canvas.EnableGraphicsUpdate=false;
             }
         }
     }
@@ -244,6 +286,40 @@ internal sealed partial class DrawingDimensionLabel
             if(CrossesLeader(other) && !SharedCenterOnly(other) || CrossesRail(other)) score++;
         }
         return score;
+    }
+
+    private static (double Start,double End)? ReadLinearDiameterSpan(IView view,IDisplayDimension d,int axis,
+        out double rail,DrawingReadback saved=null) =>
+        ReadArrowSpan(d,axis,out rail)??DrawingDimensioner.VisibleDiameterWitnesses(view,d,axis,out rail,saved);
+
+    internal static void ReviewLinearDiameterCenters(IView view,IReadOnlyList<DrawingDimensionLabel> labels,
+        DrawingBounds[] obstacles,DrawingBounds page,DrawingBounds title,DrawingAnnotationRules.LinearPitch pitch,
+        DrawingReadback saved,List<string> findings)
+    {
+        foreach(var ink in labels.Where(l=>l.View==view && l.isLinearDiameter && l.movable))
+        {
+            var d=ink.sourceDimension;
+            if(d==null || saved.Overridden(d) || !d.ShowDimensionValue || d.DisplayAsChain || saved.Callout(d)) continue;
+            for(var axis=0;axis<2;axis++)
+            {
+                if(ReadLinearDiameterSpan(view,d,axis,out _,saved) is not { } actual || actual.End<=actual.Start) continue;
+                var center=axis==0?ink.Bounds.X:ink.Bounds.Y;
+                if(!DrawingAnnotationRules.CenteredOnSpan(actual.Start,actual.End,center) &&
+                    CanCenterOnRail(d,actual.End-actual.Start,axis==0?ink.Bounds.Width:ink.Bounds.Height,pitch))
+                {
+                    var shift=(actual.Start+actual.End)/2-center;
+                    var box=ink.Bounds.Offset(axis==0?shift:0,axis==1?shift:0);
+                    if(page.Contains(box,0) && (!title.Valid || !title.Intersects(box,0)) &&
+                        !obstacles.Any(b=>b.Valid && b.Intersects(box,0)) && !labels.Any(o=>o!=ink &&
+                            (o.Bounds.Intersects(box,-DrawingAnnotationRules.TextGap(o.View==view)) || o.CrossesText(box))))
+                    {
+                        var finding=saved.ViewName(view)+" · D87 "+ink.Text+" 文字偏离真实直径跨度中点，请核对居中位置。";
+                        if(!findings.Contains(finding)) findings.Add(finding);
+                    }
+                }
+                break;
+            }
+        }
     }
 
     private bool hasTolerance;
@@ -493,7 +569,6 @@ internal sealed partial class DrawingDimensionLabel
                         if(k==0) PluginDiagnosticLog.Record("尺寸居中避让",item.Label.Text+" · "+obstruction);
                         continue;
                     }
-                    if(center && k!=0 && item.Label.LinearAxis>=0) item.Label.deferredCenter=s;
                     plan.Add((i,p,k==0,box));
                     break;
                 }
@@ -1170,8 +1245,6 @@ internal sealed partial class DrawingDimensionLabel
                                 next.RailConflict(o) && !label.RailConflict(o) || next.CrossesLeader(o) && !label.CrossesLeader(o)))) continue;
                         accepted=true;
                         label.AdoptPlacement(next);
-                        if(!outside && !linearDiameter && CanCenterOnRail(span,width,pitch))
-                            label.deferredCenter=span;
                         span.Position=label.Position;
                         break;
                     }
@@ -1752,7 +1825,7 @@ internal sealed partial class DrawingDimensionLabel
         return false;
     }
 
-    private readonly struct Segment
+    internal readonly struct Segment
     {
         private readonly double x1, y1, x2, y2;
         internal double Left => Math.Min(x1,x2);

@@ -300,7 +300,7 @@ public class DrawingProjectionFamilyTests
     }
 
     [Fact]
-    public void DoNotReplaceAnIncompleteOrDrilledFace()
+    public void OnlyACompleteBlankFacePrefersTheOppositeDrilledEnd()
     {
         var part=new Rules.MainOrientation(new[]{.1,.08,.01});
         part.Select(.36,.2);
@@ -309,10 +309,11 @@ public class DrawingProjectionFamilyTests
         Assert.False(part.NeedsEnd(-left));
         part.RecordEnd(-left,true,.8,2,9,true);
         part.RecordEnd(left,true,.8,1,4,false);
-        Assert.Equal(left,part.SideFace);
+        Assert.False(part.PreferOpposite(left));
         part.RecordEnd(left,true,1,1,4,false);
-        Assert.Equal(-left,part.SideFace);
+        Assert.True(part.PreferOpposite(left));
         part.RecordEnd(left,true,.8,2,7,true);
+        Assert.False(part.PreferOpposite(left));
         Assert.Equal(left,part.SideFace);
         Assert.Equal(part.Up,part.VerticalFace);
     }

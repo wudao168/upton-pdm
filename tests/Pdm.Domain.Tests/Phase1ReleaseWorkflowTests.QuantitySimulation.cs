@@ -46,6 +46,7 @@ public sealed partial class Phase1ReleaseWorkflowTests
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         await ConfigureApprovalWorkflowsAsync(repository);
+        if (kind == BomKind.Electrical) await SetElectricalProjectCompanyAsync(repository);
         var workflow = new PdmWorkflowService(repository,new UnusedFileStorage(),new RecordingPublisher(),TimeProvider.System);
         BomItem Item(string code,decimal quantity,string unit="001",Guid? kit=null)
         {

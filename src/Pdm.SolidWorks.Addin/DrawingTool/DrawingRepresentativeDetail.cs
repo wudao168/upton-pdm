@@ -278,8 +278,9 @@ internal sealed partial class DrawingDimensioner
             finally { manager.AddToDB=previous; }
             document.ClearSelection2(true);
             if (circle==null || !circle.Select4(false,null)) return false;
-            var view=drawing.CreateDetailViewAt4(slot.X,slot.Y,0,(int)swDetViewStyle_e.swDetViewSTANDARD,
-                scale.Numerator,scale.Denominator,index,(int)swDetCircleShowType_e.swDetCircleCIRCLE,true,false,false,0) as IView;
+            var view=DrawingSheetLayout.PlaceNativeView(document,()=>drawing.CreateDetailViewAt4(
+                slot.X,slot.Y,0,(int)swDetViewStyle_e.swDetViewSTANDARD,scale.Numerator,scale.Denominator,
+                index,(int)swDetCircleShowType_e.swDetCircleCIRCLE,true,false,false,0)) as IView;
             PluginDiagnosticLog.Record("工程图放大范围","索引 "+index+" · 期望倍率 "+ratio+" · 空间 "+slot.X+","+slot.Y+
                 " · 轮廓 "+center[0]+","+center[1]+" R"+r+" · 结果 "+view?.GetName2()+" · 比例 "+view?.ScaleDecimal+
                 " · 母图 "+(view?.GetBaseView() as IView)?.GetName2()+" · 标号 "+(view?.GetDetail() as IDetailCircle)?.GetLabel());

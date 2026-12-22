@@ -379,7 +379,7 @@ internal sealed partial class DrawingDimensioner
     // 不把图纸上恰好相差一个倒角量的孔距、槽宽或台肩当成倒角退距。
     private readonly Dictionary<(ViewGeometry View,object Edge,int Axis),List<(double Low,double High)>> bevelLimits=new();
 
-    private bool BevelToOutline(ViewGeometry geometry,ProjectedEdge edge,int axis,double inner,double outer,double tolerance)
+    private List<(double Low,double High)> BevelLimits(ViewGeometry geometry,ProjectedEdge edge,int axis)
     {
         if (!bevelLimits.TryGetValue((geometry,edge.Entity,axis),out var limits))
         {
@@ -387,9 +387,18 @@ internal sealed partial class DrawingDimensioner
             foreach(var face in AdjacentFaces(edge.Entity))
             {
                 if(face.GetFeature() is not IFeature owner || owner.GetTypeName2()!="Chamfer" ||
-                    face.GetSurface() is not ISurface surface || !surface.IsPlane() ||
-                    face.GetEdges() is not object[] boundaries) continue;
+                    face.GetSurface() is not ISurface surface) continue;
                 var matrix=geometry.View.ModelToViewTransform?.ArrayData as double[];
+                if(surface.IsCone())
+                {
+                    var rings=ConeFaceRims(face);
+                    if(rings.Small!=null && AxialProjection(geometry.View,rings.Small,out var h,out _) && h==(axis==0) &&
+                        DrawingAnnotationRules.ProjectPoint(rings.Small,matrix) is double[] p &&
+                        DrawingAnnotationRules.ProjectPoint(rings.Large,matrix) is double[] q)
+                        limits.Add((Math.Min(p[axis],q[axis]),Math.Max(p[axis],q[axis])));
+                    continue;
+                }
+                if(!surface.IsPlane() || face.GetEdges() is not object[] boundaries) continue;
                 var low=double.PositiveInfinity;
                 var high=double.NegativeInfinity;
                 foreach(var boundary in boundaries)
@@ -406,8 +415,11 @@ internal sealed partial class DrawingDimensioner
             }
             bevelLimits[(geometry,edge.Entity,axis)]=limits;
         }
-        return limits.Any(p=>DrawingAnnotationRules.SameLinearExtent(p.Low,p.High,inner,outer,tolerance));
+        return limits;
     }
+
+    private bool BevelToOutline(ViewGeometry geometry,ProjectedEdge edge,int axis,double inner,double outer,double tolerance) =>
+        BevelLimits(geometry,edge,axis).Any(p=>DrawingAnnotationRules.SameLinearExtent(p.Low,p.High,inner,outer,tolerance));
 
     private bool ChamferNetWidth(ViewGeometry geometry,DrawingBounds body,bool horizontal,double start,double end,
         object[] attached=null)
@@ -442,29 +454,70 @@ internal sealed partial class DrawingDimensioner
     private IEnumerable<LinearSpan> ChamferNetDimensions(IView view,DrawingBounds body,LinearSpan[] dimensions)
     {
         if(!witnessGeometry.TryGetValue(view,out var geometry)) yield break;
+        var frame=view.ModelToViewTransform?.ArrayData as double[];
         foreach(var group in dimensions.GroupBy(s=>s.Horizontal))
         {
             var low=group.Key ? body.Left : body.Bottom;
             var high=group.Key ? body.Right : body.Top;
             var tolerance=DrawingAnnotationRules.StationTolerance*geometry.Scale;
-            var overall=group.Any(s=>DrawingAnnotationRules.SameLinearExtent(low,high,s.Start,s.End,tolerance) &&
+            var candidates=group.Where(span=>!wallDimensions.Contains(span.Dimension) &&
+                DrawingAnnotationRules.ChamferNetSpan(low,high,span.Start,span.End,tolerance,true,true)).ToArray();
+            if(candidates.Length==0) continue;
+            var axis=group.Key?0:1;
+            var measured=SolidExtent(view,frame,axis,out var start,out var end);
+            if(measured) { low=start; high=end; }
+            var extent=group.Key ? new DrawingBounds(low,body.Bottom,high,body.Top) :
+                new DrawingBounds(body.Left,low,body.Right,high);
+            bool? overall=group.Any(s=>DrawingAnnotationRules.SameLinearExtent(low,high,s.Start,s.End,tolerance) &&
                 s.Dimension.ShowDimensionValue && !s.Dimension.GetOverride() &&
-                EquivalentValue(audit?.Span(s.Dimension) ?? ReadValue(s.Dimension),(high-low)/geometry.Scale));
-            foreach(var span in group)
+                EquivalentValue(audit?.Span(s.Dimension) ?? ReadValue(s.Dimension),(high-low)/geometry.Scale)) ? true : null;
+            foreach(var span in candidates)
             {
-                if(!DrawingAnnotationRules.ChamferNetSpan(low,high,span.Start,span.End,tolerance,true,true) ||
-                    wallDimensions.Contains(span.Dimension)) continue;
                 var count=span.Annotation.GetAttachedEntityCount3();
-                var refs=count==0 ? Array.Empty<object>() : span.Annotation.GetAttachedEntities3() as object[];
+                var refs=count==0 ? Array.Empty<object>() :
+                    audit?.Attached(span.Annotation)??span.Annotation.GetAttachedEntities3() as object[];
                 if(refs==null || refs.Length!=count || count>0 && !StraightReferences(refs)) continue;
                 var separate=group.Key && raisedProfiles.TryGetValue(view,out var p) &&
                     DrawingAnnotationRules.SameLinearExtent(span.Start,span.End,p.Left,p.Right,tolerance);
-                if(separate || !ChamferNetWidth(geometry,body,group.Key,span.Start,span.End,refs)) continue;
+                if(separate || !ChamferNetWidth(geometry,extent,group.Key,span.Start,span.End,refs)) continue;
+                if(audit==null && overall==null)
+                    overall=measured && HasOverallInOtherProjection(view,frame,axis,start,end);
                 if(audit!=null ? PlainLinearCandidate(span.Dimension) :
-                    DrawingAnnotationRules.SuppressChamferSpan(true,overall,CanReplacePlainDimension(span.Dimension),separate))
+                    DrawingAnnotationRules.SuppressChamferSpan(true,overall==true,CanReplacePlainDimension(span.Dimension),separate))
                     yield return span;
             }
         }
+    }
+
+    // 总尺寸可以位于另一幅正投影。将实际实体极值换算到目标视图，再核对尺寸的两端关联。
+    private bool HasOverallInOtherProjection(IView source,double[] frame,int axis,double start,double end)
+    {
+        var model=source.ReferencedDocument;
+        var config=source.ReferencedConfiguration;
+        foreach(var other in new[]{layoutFront,layoutSide,layoutTop})
+        {
+            if(other==null || other.View==source || other.View.IsBroken() || other.View.IsCropped() ||
+                other.View.ReferencedConfiguration!=config || !Equals(other.View.ReferencedDocument,model) ||
+                other.View.ModelToViewTransform?.ArrayData is not double[] target ||
+                !DrawingAnnotationRules.ProjectLinearStations(frame,target,axis,start,end,
+                    out var index,out var first,out var last)) continue;
+            var tol=DrawingAnnotationRules.StationTolerance*other.View.ScaleDecimal;
+            foreach(var span in ReadLinearSpans(other.View))
+            {
+                if(span.Horizontal!=(index==0) || !span.Dimension.ShowDimensionValue ||
+                    span.Dimension.GetOverride() || span.Dimension.IsHoleCallout() ||
+                    !DrawingAnnotationRules.SameLinearExtent(first,last,span.Start,span.End,tol) ||
+                    Math.Abs(span.CapturedSpan*span.CapturedScale-(last-first))>tol) continue;
+                if(span.Annotation.GetAttachedEntities3() is object[] {Length:2} refs)
+                {
+                    var a=ChamferReferenceStation(refs[0],target,index,tol);
+                    var b=ChamferReferenceStation(refs[1],target,index,tol);
+                    if(a.HasValue && b.HasValue &&
+                        DrawingAnnotationRules.SameLinearExtent(first,last,a.Value,b.Value,tol)) return true;
+                }
+            }
+        }
+        return false;
     }
 
     // D165～166、D170 仅改变普通标注的所在侧，后续仍由模板间距和统一排版处理。
@@ -509,8 +562,21 @@ internal sealed partial class DrawingDimensioner
         {
             var h=s.Horizontal;
             int i=h?0:1,j=1-i;
-            if(!DrawingAnnotationRules.SameLinearExtent(s.Start,s.End,h?body.Left:body.Bottom,
-                h?body.Right:body.Top,WitnessTolerance) || !PlainLinearCandidate(s.Dimension)) continue;
+            if(ChainControl(s) || IsOrdinate(s.Dimension)) continue;
+            if(!h && mainFlatLengths.TryGetValue(view,out var flatLengths) &&
+                view.ModelToViewTransform?.ArrayData is double[] transform &&
+                flatLengths.Any(flat=>DrawingAnnotationRules.ProjectPoint(flat.First,transform) is double[] first &&
+                    DrawingAnnotationRules.ProjectPoint(flat.Last,transform) is double[] last &&
+                    BoundShaftTotal(s,false,transform,Math.Min(first[1],last[1]),Math.Max(first[1],last[1]))))
+            {
+                if(!s.Side(body) && Change(s,true) && inspect)
+                    findings.Add(label+"D234 主视图铣平长度可移至右侧，缩短界线并保留净空。");
+                continue;
+            }
+            var overall=DrawingAnnotationRules.SameLinearExtent(s.Start,s.End,h?body.Left:body.Bottom,
+                h?body.Right:body.Top,WitnessTolerance);
+            if(!overall && ((audit?.Attached(s.Annotation)??s.Annotation.GetAttachedEntities3() as object[]) is not {Length:2} pair ||
+                pair.Any(e=>e is not (IVertex or IEdge) || e is IEdge straight && straight.GetCurve() is ICurve c && !c.IsLine()))) continue;
             // 仅用跨度两端实际可见的轮廓计算界线长度，不把图框或视图包围盒当作特征。
             var edges=g.Lines.Where(e=>e.Entity is IEdge && e.Aligned(!h)).ToArray();
             var original=g.Bounds.Inset(g.Border);
@@ -519,10 +585,13 @@ internal sealed partial class DrawingDimensioner
             double Reach(double station,double edge) => edges.Where(e=>WitnessNear(e.Start[i]+along,station))
                 .Select(e=>Math.Min(Math.Abs(e.Start[j]+cross-edge),Math.Abs(e.End[j]+cross-edge)))
                 .DefaultIfEmpty(double.PositiveInfinity).Min();
-            double Cost(double edge)=>Reach(s.Start,edge)+Reach(s.End,edge);
+            double Cost(double edge)=>Reach(s.Start,edge)+Reach(s.End,edge)+
+                (!overall && ordinary.Any(other=>other!=s && other.Horizontal==h && other.Length>s.Length &&
+                    other.Side(body)==(edge==(h?body.Top:body.Right)) &&
+                    (WitnessNear(other.Start,s.Start) || WitnessNear(other.End,s.End)))?2*pitch.Step:0);
             var delta=Cost(h?body.Top:body.Right)-Cost(h?body.Bottom:body.Left);
             if(!(Math.Abs(delta)>pitch.Step) || double.IsInfinity(delta) || s.Side(body)==(delta<0)) continue;
-            if(Change(s,delta<0) && inspect) findings.Add(label+"D170 总尺寸可移至特征近侧，缩短尺寸界线。");
+            if(Change(s,delta<0) && inspect) findings.Add(label+"D170 尺寸可移至特征近侧，缩短重叠界线。");
         }
         if(diameters.Length<2) return;
         IFace2 Cylinder(LinearSpan span)
@@ -585,7 +654,12 @@ internal sealed partial class DrawingDimensioner
             foreach(var span in reverse) HideDimension(span.Dimension);
             if(reverse.Length>0) dimensions=dimensions.Except(reverse).ToArray();
             var netWidths=separate?Array.Empty<LinearSpan>():ChamferNetDimensions(view,body,dimensions).ToArray();
-            foreach(var span in netWidths) HideDimension(span.Dimension);
+            foreach(var span in netWidths)
+            {
+                HideDimension(span.Dimension);
+                PluginDiagnosticLog.Record("倒角净宽去重",view.GetName2()+" · "+Millimetres(span.CapturedSpan)+
+                    " · 已核实真实外轮廓总尺寸");
+            }
             if(netWidths.Length>0) dimensions=dimensions.Except(netWidths).ToArray();
             var repeated = DuplicateLinearDimensions(view,body,dimensions);
             foreach (var redundant in repeated) HideDimension(redundant.Dimension);
@@ -648,12 +722,25 @@ internal sealed partial class DrawingDimensioner
             !Auxiliary(view) && view.GetSection()==null) SeedMainHeight(shape,located);
         var label = sheet + " · " + view.GetName2() + " · ";
         if (audit!=null && labels!=null)
+        {
             DrawingDimensionLabel.CheckChainAxes(labels,view,body,audit,label,findings);
+            ReviewSavedDiameterCenters(view,labels,obstacles,audit,findings);
+        }
         if(audit!=null && witnessGeometry.TryGetValue(view,out var profile))
             ReviewProfileChain(profile,located,linked,label,findings);
         foreach(var group in chainSpans.GroupBy(s=>s.Horizontal))
+        {
+            var low=group.Key?body.Left:body.Bottom;
+            var high=group.Key?body.Right:body.Top;
+            if(group.Any(s=>DrawingAnnotationRules.SameLinearExtent(s.Start,s.End,low,high,
+                DrawingAnnotationRules.StationTolerance*s.CapturedScale)) &&
+                witnessGeometry.TryGetValue(view,out var chainGeometry) &&
+                ProfileEvidence(chainGeometry,group.Key).Any(p=>DrawingAnnotationRules.OverallChainEnd(
+                    low,high,p.Origin,DrawingAnnotationRules.StationTolerance*chainGeometry.Scale).HasValue))
+                findings.Add(label+(group.Key?"X":"Y")+" · D207 外缘总尺寸仍有独立线性标注，请核对同基准末站。");
             findings.Add(label+(group.Key?"X":"Y")+" · "+DrawingAnnotationRules.ViewChainFinding+
                 " 涉及读数 "+string.Join("、",group.Select(s=>Millimetres(s.Length/s.CapturedScale)))+"。");
+        }
         var duplicates = DuplicateLinearDimensions(view,body,located).Count > 0;
         // D259 已在必标清单中按实际端点核对，避免再将投影坐标相近的不同特征视作闭环。
         if (view.GetSection()==null && view.GetDetail()==null)
@@ -938,6 +1025,41 @@ internal sealed partial class DrawingDimensioner
     private static double[][] DisplaySegments(IDisplayData data) =>
         Enumerable.Range(0,Math.Min(data.GetLineCount(),32))
             .Select(i=>data.GetLineAtIndex3(i) as double[]).Where(line=>line?.Length>=10).ToArray();
+
+    internal void ReviewSavedDiameterCenters(IView view,IReadOnlyList<DrawingDimensionLabel> labels,
+        DrawingBounds[] obstacles,DrawingReadback saved,List<string> findings) =>
+        DrawingDimensionLabel.ReviewLinearDiameterCenters(view,labels,obstacles,page,title,pitch,saved,findings);
+
+    internal static (double Start,double End)? VisibleDiameterWitnesses(IView view,IDisplayDimension d,int axis,out double rail,
+        DrawingReadback saved=null)
+    {
+        rail=double.NaN;
+        double[] position;
+        double[][] lines;
+        double length;
+        if(saved==null)
+        {
+            if(ReopenedDimensionScope.Current!=null || d.GetAnnotation() is not IAnnotation a ||
+                a.GetPosition() is not double[] {Length:>=3} nativePosition ||
+                d.GetDisplayData() is not IDisplayData data) return null;
+            position=nativePosition;
+            lines=DisplaySegments(data);
+            length=ReadValue(d)*view.ScaleDecimal;
+        }
+        else
+        {
+            if(!saved.Witnesses.TryGetValue(d,out var witness) || saved.Annotation(d) is not IAnnotation a ||
+                saved.Attached(a) is not {Length:1} refs || refs[0] is not IEdge edge ||
+                edge.GetCurve() is not ICurve curve || !curve.IsCircle() || curve.CircleParams is not double[] r ||
+                r.Length<7 || !AxialProjection(view,r,out var h,out _) || h==(axis==0)) return null;
+            (position,lines)=witness;
+            length=2*r[6]*saved.Scale(view);
+        }
+        if(!(length>WitnessTolerance) || !TryReadWitnessRange(lines,axis==0,position,length,
+            out var start,out var end)) return null;
+        rail=position[1-axis];
+        return (start,end);
+    }
 
     private static bool TryReadWitnessRange(double[][] lines, bool horizontal, double[] position,
         double expected, out double start, out double end)

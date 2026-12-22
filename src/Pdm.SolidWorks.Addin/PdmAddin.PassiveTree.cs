@@ -91,7 +91,7 @@ public sealed partial class PdmAddin
             currentTree = tree;
             currentDocumentIdentity = identity;
             currentTreeCacheKey = identity + "\n";
-            OnDrawingToolDocumentChanged();
+            OnDrawingToolDocumentChanged(tree.FullPath);
             currentProjectId = projectId;
         }
         taskPaneControl.SetProjectContextAvailable(true);

@@ -1,7 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Drawing;
-using System.IO;
+using System.Windows.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
@@ -13,17 +13,18 @@ public partial class ReviewOverlayWindow : Window
     private readonly CoreWebView2Environment environment;
     private readonly string uiFolder;
     private readonly string localUiHostName;
-    private readonly long uiVersion;
     private string? serverUiBaseUrl;
     private string configurationVersion = string.Empty;
-    private bool useLocalFallback;
+    private readonly DispatcherTimer retry = new();
+    private int failures;
+    private ulong latestNavigation;
     private Task? initializationTask;
     private string? pendingStateJson;
     private bool navigationReady;
     private bool allowClose;
     private readonly Action<CoreWebView2>? configureRequests;
 
-    public ReviewOverlayWindow(Window owner, CoreWebView2Environment environment, string uiFolder, long uiVersion,
+    public ReviewOverlayWindow(Window owner, CoreWebView2Environment environment, string uiFolder,
         string? serverUiBaseUrl = null, string configurationVersion = "", Action<CoreWebView2>? configureRequests = null,
         string localUiHostName = MainWindow.UiHostName)
     {
@@ -32,7 +33,7 @@ public partial class ReviewOverlayWindow : Window
         this.environment = environment;
         this.uiFolder = uiFolder;
         this.localUiHostName = localUiHostName;
-        this.uiVersion = uiVersion;
+        retry.Tick += (_, _) => Navigate();
         this.serverUiBaseUrl = serverUiBaseUrl;
         this.configurationVersion = configurationVersion;
         this.configureRequests = configureRequests;
@@ -57,7 +58,8 @@ public partial class ReviewOverlayWindow : Window
         }
         serverUiBaseUrl = uiBaseUrl;
         configurationVersion = version ?? string.Empty;
-        useLocalFallback = false;
+        failures = 0;
+        retry.Stop();
         if (initializationTask is null) return;
         _ = ReloadAsync();
     }
@@ -65,8 +67,15 @@ public partial class ReviewOverlayWindow : Window
     private async Task ReloadAsync()
     {
         await InitializeAsync();
+        Navigate();
+    }
+
+    private void Navigate()
+    {
+        retry.Stop();
+        if (allowClose || string.IsNullOrWhiteSpace(serverUiBaseUrl)) return;
         navigationReady = false;
-        ReviewView.Source = ReviewOverlaySource.Build("review-overlay.html", serverUiBaseUrl, configurationVersion, uiVersion, useLocalFallback, localUiHostName);
+        ReviewView.CoreWebView2.Navigate(ServerUiRecovery.Address(serverUiBaseUrl!, configurationVersion, "review-overlay.html"));
     }
 
     public async Task PublishStateAsync(string stateJson)
@@ -85,12 +94,17 @@ public partial class ReviewOverlayWindow : Window
         Height = height;
         ReviewView.Visibility = Visibility.Visible;
         ReviewView.IsHitTestVisible = true;
-        if (!IsVisible) Show();
+        if (!IsVisible)
+        {
+            Show();
+            if (failures > 0) Navigate();
+        }
         _ = InitializeAsync();
     }
 
     public void HideOverlay()
     {
+        retry.Stop();
         ReviewView.IsHitTestVisible = false;
         ReviewView.Visibility = Visibility.Collapsed;
         if (IsVisible) Hide();
@@ -98,37 +112,35 @@ public partial class ReviewOverlayWindow : Window
 
     public void Shutdown()
     {
+        retry.Stop();
         allowClose = true;
         Close();
     }
 
     private async Task InitializeCoreAsync()
     {
-        var overlayFile = Path.Combine(uiFolder, "review-overlay.html");
-        if (!File.Exists(overlayFile))
-        {
-            throw new FileNotFoundException("未找到图纸审核浮层页面，请重新构建客户端页面。", overlayFile);
-        }
-
         await ReviewView.EnsureCoreWebView2Async(environment);
         if (configureRequests != null) configureRequests(ReviewView.CoreWebView2);
         else ReviewView.CoreWebView2.SetVirtualHostNameToFolderMapping(localUiHostName, uiFolder, CoreWebView2HostResourceAccessKind.DenyCors);
         ReviewView.CoreWebView2.WebMessageReceived += (_, eventArgs) => MessageReceived?.Invoke(eventArgs.WebMessageAsJson);
+        ReviewView.NavigationStarting += (_, args) => latestNavigation = args.NavigationId;
         ReviewView.NavigationCompleted += (_, eventArgs) =>
         {
-            if (!eventArgs.IsSuccess && !useLocalFallback)
+            if (allowClose || eventArgs.NavigationId != latestNavigation) return;
+            navigationReady = ServerUiRecovery.Succeeded(eventArgs.IsSuccess, eventArgs.HttpStatusCode);
+            if (!navigationReady)
             {
-                useLocalFallback = true;
-                ReviewView.Source = ReviewOverlaySource.Build("review-overlay.html", serverUiBaseUrl, configurationVersion, uiVersion, useLocalFallback, localUiHostName);
+                retry.Interval = ServerUiRecovery.Delay(++failures);
+                if (IsVisible) retry.Start();
                 return;
             }
-            navigationReady = eventArgs.IsSuccess;
-            if (navigationReady && pendingStateJson != null)
+            failures = 0;
+            if (pendingStateJson != null)
             {
                 ReviewView.CoreWebView2.PostWebMessageAsJson(pendingStateJson);
             }
         };
-        ReviewView.Source = ReviewOverlaySource.Build("review-overlay.html", serverUiBaseUrl, configurationVersion, uiVersion, useLocalFallback, localUiHostName);
+        Navigate();
     }
 
     private void OnClosing(object? sender, CancelEventArgs eventArgs)

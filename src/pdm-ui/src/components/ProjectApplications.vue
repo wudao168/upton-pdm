@@ -12,11 +12,11 @@ import ProjectApplicationBudget from './ProjectApplicationBudget.vue'
 import ProjectApplicationSettlement from './ProjectApplicationSettlement.vue'
 import ProjectApplicationContractFields from './ProjectApplicationContractFields.vue'
 import { completeApplicationBudget, copyApplicationBudget } from '../applicationBudget'
-import { applicationSettlementError, copyApplicationSettlement } from '../applicationSettlement'
+import { applicationSettlementError, copyApplicationSettlement, newApplicationSettlementLine } from '../applicationSettlement'
 import { PdmApiError, readProjectApplications, readProjectApplication, saveProjectApplication, actProjectApplication, approveProjectApplication, supplementProjectApplicationContract, uploadProjectApplicationPresalesFile, cancelProjectApplicationPresalesUpload } from '../api'
 import { contractDraftError, copyContractDraft, maxProjectApplicationPresalesFiles, pendingApplicationContract, type ProjectApplication, type ProjectApplicationInput, type ProjectApplicationDetail, type ProjectApplicationView, type ProjectApplicationApprovalInput, type ProjectApplicationContractDraft, type ProjectApplicationPresalesFile } from '../projectApplications'
 
-const props = defineProps<{ token: string; currentUsername: string; active: boolean; requestedId?: string }>()
+const props = defineProps<{ token: string; currentUsername: string; active: boolean; requestedId?: string; canOpenProject?: (id: string, tab: 'budget' | 'files') => boolean; openProject?: (id: string, tab: 'budget' | 'files') => Promise<boolean> }>()
 const emit = defineEmits<{ open: [projectId: string]; changed: [] }>()
 const view = ref<ProjectApplicationView | null>(null)
 const detail = ref<ProjectApplicationDetail | null>(null)
@@ -96,12 +96,31 @@ function copyApplicationDraft({ data }: ProjectApplication) {
     budgetAmounts: copyApplicationBudget(data.canViewBudget ? input.budgetAmounts : null),
     settlementLines: copyApplicationSettlement(input.settlementLines), contract: copyContractDraft(input.contract) }
 }
+const supplementTarget = computed(() => detailTab.value === 'detail-budget' ? 'budget' : 'files')
+const canResubmit = computed(() => detail.value?.canEdit && detail.value.application.status === '待审批')
+const canOpenSupplement = computed(() => {
+  const id = detail.value?.application.projectId
+  return !!id && props.canOpenProject?.(id, supplementTarget.value)
+})
+async function supplement() {
+  const app = detail.value?.application
+  if (!app || pending.value) return
+  const tab = supplementTarget.value
+  if (canResubmit.value) {
+    detailOpen.value = false
+    edit(app)
+    formTab.value = tab === 'budget' ? 'budget' : 'presales'
+  } else if (app.projectId && canOpenSupplement.value && await props.openProject?.(app.projectId, tab)) {
+    detailOpen.value = false
+  }
+}
 function edit(value?: ProjectApplication) {
   formTab.value = 'info'
   editing.value = value ?? null
   presalesFiles.value = [...(value?.presalesFiles ?? [])]
   presalesChanged.value = false
   Object.assign(form, value ? copyApplicationDraft(value) : blank())
+  if (!value) form.settlementLines = [newApplicationSettlementLine()]
   customerChoice.value = value?.data.input.customerId || value?.data.input.customerName || ''
   formOpen.value = true
 }
@@ -172,7 +191,7 @@ async function save(submit: boolean) {
   submit ||= editing.value?.status === '待审批'
   const customer = view.value?.customers.find(x => x.id === customerChoice.value)
   const data: ProjectApplicationInput = { ...form, projectName: form.projectName.trim(), customerId: customer?.id ?? null, customerName: customer?.name ?? customerChoice.value.trim(),
-    orderDate: form.orderDate || null, deliveryDate: form.deliveryDate || null, presalesUsernames: [...form.presalesUsernames], settlementLines: copyApplicationSettlement(form.settlementLines) }
+    orderDate: form.orderDate || null, deliveryDate: form.deliveryDate || null, presalesUsernames: [...form.presalesUsernames], settlementLines: copyApplicationSettlement(form.settlementLines?.filter(line => line.content.trim() || line.quantity != null || line.unitPrice != null || line.note?.trim())) }
   if (submit && (!data.customerName || !data.projectName || !data.deliveryDate || !data.salesUsername || !data.presalesUsernames.length))
     return warnOnFormTab('info', '请填写客户、项目名称、交货日期、销售经理和售前工程师；订单日期可不填。')
   const contractError = contractDraftError(form.contract, submit && !data.isSpecial)
@@ -295,7 +314,14 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
         <el-tabs v-model="formTab" class="application-tabs" aria-label="立项申请分组">
           <el-tab-pane label="立项信息" name="info">
             <div class="application-form application-create-form application-tab-scroll">
-              <label class="application-wide"><el-radio-group v-model="form.isSpecial" aria-label="立项方式"><el-radio :value="false">正常立项</el-radio><el-radio :value="true">特殊立项（合同未签，提前启动）</el-radio></el-radio-group></label>
+              <el-radio-group v-model="form.isSpecial" class="application-wide application-modes" aria-label="立项方式">
+                <el-radio :value="false" class="application-mode">
+                  <strong>正常立项</strong><small>合同已签，按合同立项</small>
+                </el-radio>
+                <el-radio :value="true" class="application-mode">
+                  <strong>特殊立项</strong><small>合同未签，提前启动</small>
+                </el-radio>
+              </el-radio-group>
               <div class="application-wide application-identity">
                 <label>客户名称 <em>*</em><CustomerSelect v-model="customerChoice" aria-label="客户名称" allow-create default-first-option placeholder="搜索或输入客户全称" style="width:100%" :customers="view?.customers" /></label>
                 <label>项目名称 <em>*</em><input v-model="form.projectName" aria-label="项目名称" :disabled="pending" maxlength="200" /></label>
@@ -402,6 +428,7 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
           </el-tab-pane>
           <el-tab-pane label="结算预算" name="detail-budget">
             <div class="application-tab-scroll application-tab-budget">
+              <p v-if="canOpenSupplement" class="application-hint">下方为立项快照。进入项目预算后，可按权限补录结算、填写预算或调整奖金比例。</p>
               <section aria-label="原申请结算预算">
                 <h3 v-if="approvedData || approvalOpen">原申请资料</h3>
                 <ProjectApplicationSettlement :model-value="detail.application.data.input.settlementLines" readonly />
@@ -421,6 +448,7 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
           </el-tab-pane>
           <el-tab-pane label="售前资料" name="detail-presales">
             <section class="application-tab-scroll application-tab-files" aria-label="售前资料">
+              <p v-if="canOpenSupplement" class="application-hint">下方保留申请时的文件。建项后请进入售前资料目录补录。</p>
               <div v-if="detail.application.presalesFiles?.length" class="pdm-file-table-wrap">
                 <table class="pdm-file-detail-table" aria-label="申请售前资料文件">
                   <colgroup><col><col class="application-file-size"></colgroup>
@@ -442,6 +470,9 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
         <button v-if="canReviewDetail && !approvalOpen" type="button" class="pdm-primary-action" data-pdm-primary :disabled="pending" @click="prepareApproval">引用申请</button>
         <button type="button" class="pdm-danger-action" :disabled="pending" @click="detailOpen = false">关闭</button>
         <button v-if="detail?.canWithdraw" class="pdm-secondary-action" :disabled="pending" @click="act('withdraw')">撤回申请</button>
+        <button v-if="detailTab !== 'detail-info' && !approvalOpen && (canResubmit || canOpenSupplement)" type="button" data-pdm-primary class="pdm-primary-action" :disabled="pending" @click="supplement">
+          {{ canResubmit ? (supplementTarget === 'budget' ? '补录结算预算' : '补录售前资料') : (supplementTarget === 'budget' ? '进入项目预算' : '进入售前资料') }}
+        </button>
         <button v-if="detail?.canEdit" class="pdm-primary-action" :disabled="pending" @click="detailOpen = false; edit(detail.application)">修改申请</button>
         <button v-if="canReviewDetail && approvalOpen" class="pdm-primary-action" :disabled="pending" @click="act('approve')">{{ pending ? '正在处理…' : '批准创建' }}</button>
       </template>
@@ -461,6 +492,29 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+.application-modes.el-radio-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 14px;
+  padding-block: 4px 12px;
+}
+.application-modes .application-mode {
+  box-sizing: border-box;
+  min-width: 0;
+  height: 100%;
+  min-height: 82px;
+  margin: 0;
+  padding: 16px;
+  background: var(--pdm-surface);
+  border-radius: var(--pdm-stat-card-radius);
+  box-shadow: var(--pdm-stat-card-shadow);
+  white-space: normal;
+}
+.application-mode :deep(.el-radio__label) { display: grid; gap: 8px; color: var(--pdm-text); }
+.application-mode strong { font-size: var(--pdm-font-size-heading); }
+.application-form .application-mode small { font-size: var(--pdm-font-size-caption); color: var(--pdm-muted); }
+.application-modes .application-mode:is(.is-checked, :hover) { background: var(--pdm-selection-bg); }
+.application-mode:has(:focus-visible) { outline: 2px solid var(--pdm-theme-accent); outline-offset: -2px; }
 .application-identity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; min-width: 0; }
 .application-identity > label { display: flex; flex-direction: column; align-items: stretch; min-width: 0; gap: 4px; font-size: var(--pdm-font-size-body); }
 .application-identity input { min-width: 0; box-sizing: border-box; }

@@ -317,14 +317,17 @@ internal sealed partial class DrawingDimensioner
 
         var dimensions=scope.ToDictionary(g=>g,g=>AuditDimensions(g.View)??Dimensions(g.View).ToArray());
         var spans=profiles.ToDictionary(p=>p.G,p=>ReadLinearSpans(p.G.View,dimensions[p.G]));
-        bool Covers(ViewGeometry g,bool h,double lo,double hi)=>spans[g].Any(s=>s.Horizontal==h &&
-            !s.Dimension.GetOverride() && s.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
-            DrawingAnnotationRules.MeasuredExtremes(s.Start,s.End,lo,hi,g.Scale) &&
-            (s.Annotation.GetAttachedEntityCount3()>=2 || ModelSpanOwner(s.Dimension,s.Annotation,audit)));
-        var total=profiles.Any(p=>{
-            var b=p.G.Bounds.Inset(p.G.Border);
-            return Covers(p.G,p.H,p.H?b.Left:b.Bottom,p.H?b.Right:b.Top);
-        });
+        var primary=layoutFront;
+        var triedPrimary=audit==null && sleeveMain==null && primary!=null && profiles.Any(p=>p.G==primary);
+        if(triedPrimary && EnsureShaftTotal(primary,profiles.First(p=>p.G==primary).H))
+        {
+            dimensions[primary]=Dimensions(primary.View).ToArray();
+            spans[primary]=ReadLinearSpans(primary.View,dimensions[primary]);
+        }
+        bool Covers(ViewGeometry g,bool h)=>g.View.ModelToViewTransform?.ArrayData is double[] matrix &&
+            SolidExtent(g.View,matrix,h?0:1,out var first,out var last) &&
+            spans[g].Any(s=>BoundShaftTotal(s,h,matrix,first,last));
+        var total=profiles.Any(p=>Covers(p.G,p.H));
         // D240 纵剖已承接的总长、外径不能再在普通投影补一遍。按母图、配置、剖切轴和真实跨度核对。
         var sectionProfiles=new List<ViewGeometry>();
         if(sleeveMain!=null || audit!=null && scope.Any(g=>g.Circles.Count(c=>SameAxis(axis,c.Axis))>=2))
@@ -344,25 +347,12 @@ internal sealed partial class DrawingDimensioner
                 dimensions[cut]=AuditDimensions(v)??Dimensions(v).ToArray();
                 if(total) continue;
                 spans[cut]=ReadLinearSpans(v,dimensions[cut]);
-                total=Covers(cut,along,along?b.Left:b.Bottom,along?b.Right:b.Top);
+                total=Covers(cut,along);
             }
         }
         if(!total && audit==null)
         {
-            foreach(var p in profiles)
-            {
-                var b=p.G.Bounds.Inset(p.G.Border);
-                var lo=p.H?b.Left:b.Bottom;
-                var hi=p.H?b.Right:b.Top;
-                var first=p.Ends.FirstOrDefault(r=>Math.Abs(Coordinate(r,p.H)-lo)<=DrawingAnnotationRules.StationTolerance*p.G.Scale);
-                var last=p.Ends.FirstOrDefault(r=>Math.Abs(Coordinate(r,p.H)-hi)<=DrawingAnnotationRules.StationTolerance*p.G.Scale);
-                if(first.Entity!=null && last.Entity!=null)
-                    total=AddLinear(p.G,first.Entity,last.Entity,(hi-lo)/p.G.Scale,p.H,Offset,fromDatum:true,
-                        verify:d=>d.GetAnnotation() is IAnnotation a && a.GetAttachedEntityCount3()==2 && !d.GetOverride());
-                // 截平、倒角后的端面可能只剩直边或实体顶点，逐轴核对极值，不用中间台肩代替。
-                if(!total) total=AddOverall(p.G,p.H);
-                if(total) break;
-            }
+            total=profiles.Where(p=>!triedPrimary || p.G!=primary).Any(p=>EnsureShaftTotal(p.G,p.H));
         }
         var axialLabel=profiles[0].G.View.GetName2()+" · DC02 ";
         audit?.Coverage.Set(axialLabel+"轴向总长",total?true:null);
@@ -580,7 +570,13 @@ internal sealed partial class DrawingDimensioner
                 if(first.Entity==null || last.Entity==null) continue;
                 var i=Coordinate(first,v.H);
                 var j=Coordinate(last,v.H);
-                if(Covers(v.G,v.H,Math.Min(i,j),Math.Max(i,j))) heightViews.Add(v.G);
+                if(v.G.View.ModelToViewTransform?.ArrayData is double[] frame &&
+                    spans[v.G].Any(s=>BoundShaftTotal(s,v.H,frame,Math.Min(i,j),Math.Max(i,j)))) heightViews.Add(v.G);
+                if(ConeAngleNote(v.G,tip,root,half))
+                {
+                    if(angleViews.Count==0) preferred=v;
+                    angleViews.Add(v.G);
+                }
                 foreach(var d in dimensions[v.G])
                 {
                     var kind=audit?.Kind(d)??v.G.SheetKind(d);
@@ -589,7 +585,8 @@ internal sealed partial class DrawingDimensioner
                         (audit?.Annotation(d)??d.GetAnnotation() as IAnnotation) is not IAnnotation a ||
                         a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || (audit?.Dangling(a)??a.IsDangling()) ||
                         (audit?.Attached(a)??a.GetAttachedEntities3() as object[])?.Any(e=>Equals(e,cone) ||
-                            e is ISilhouetteEdge se && Equals(se.GetFace(),cone))!=true) continue;
+                            e is ISilhouetteEdge se && Equals(se.GetFace(),cone) ||
+                            e is IEdge && AdjacentFaces(e).Contains(cone))!=true) continue;
                     if(kind==swDimensionType_e.swAngularDimension &&
                         !DrawingAnnotationRules.ShaftConeAngle(audit?.Value(d)??ReadValue(d),half)) continue;
                     if(kind==swDimensionType_e.swChamferDimension)
@@ -626,11 +623,15 @@ internal sealed partial class DrawingDimensioner
                             a.GetAttachedEntities3() is object[] refs && refs.Contains(root.Entity) && refs.Contains(tip.Entity));
                 if(axial) heightViews.Add(target);
             }
+            if(!angle && audit==null && heightViews.Contains(preferred.G))
+            {
+                angle=TryShaftConeAngle(preferred.G,cone,tip,root,half) ||
+                    AddConeAngleNote(preferred.G,tip,root,half,preferred.H);
+                if(angle) angleViews.Add(preferred.G);
+            }
             if(!chamfer)
             {
                 // 独立小端控制与锥度保留。两径及轴长已能确定锥度时，不新建第四个约束。
-                if(!angle && audit==null && !(axial && endSize && largeSize))
-                    angle=TryShaftConeAngle(preferred.G,cone,tip,root,half);
                 var key=g.View.GetName2()+" · D237 "+owner.Name+" · 大端 Ø"+Millimetres(root.Diameter)+" · ";
                 audit?.Coverage.Set(key+"直径",largeSize?true:null);
                 audit?.Coverage.Set(key+"轴长",axial?true:null);
@@ -704,6 +705,8 @@ internal sealed partial class DrawingDimensioner
                     profiles.Any(p=>p.View==parent) && CutPasses(parent,cut,axis))
                     CheckCylinderAxis(v,axis,findings);
             ReviewShaftEnvelope(profiles,axis,findings);
+            var primary=profiles.FirstOrDefault(g=>g.View.GetBaseView()==null && AxialProjection(g.View,axis,out _,out _));
+            if(primary!=null) ReviewAxialEndDatum(primary,axis,findings);
         }
     }
 

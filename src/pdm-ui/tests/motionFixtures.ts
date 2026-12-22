@@ -1,3 +1,4 @@
+import { copy } from '../src/designTools/motion'
 import { calculationModes, newDemand } from '../src/designTools/motionDemand'
 import { adviseAxes, applyAdvice, axisControls, newVerification } from '../src/designTools/motionVerification'
 
@@ -9,11 +10,15 @@ export function beltVerification() {
   return s
 }
 
-// X 轴按额定转速运行，用于核对减速建议和参考限速不足的场景。
+// 用原方案的各轴负载和 750 W 电机验证减速建议，X 轴按额定转速运行。
 export function ratedSpeedVerification() {
   const s=newVerification()
   s.payload=10
   s.tool=2
+  s.axes.X.motor=copy(s.axes.Y.motor)
+  s.axes.X.mass=12
+  s.axes.Y.mass=4
+  s.axes.Z.mass=1
   applyAdvice(s,adviseAxes(s,axisControls()))
   return s
 }

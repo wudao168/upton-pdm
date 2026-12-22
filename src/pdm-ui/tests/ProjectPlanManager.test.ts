@@ -175,6 +175,20 @@ describe('项目计划审批和配置', () => {
     expect(api.saveProjectPlan).not.toHaveBeenCalled()
   })
 
+  it('主子项目都没有计划时不生成甘特图占位行，保留编辑入口', async () => {
+    api.readProjectPlan.mockResolvedValue(null)
+    api.readProjectPlanPortfolio.mockResolvedValue({ rootProjectId: 'root', projects: [
+      { projectId: 'root', projectCode: 'P1', isRoot: true, hasPlan: false },
+      { projectId: 'child', projectCode: 'P1-1', hasPlan: false },
+    ] })
+    const wrapper = render(root)
+    await flushPromises()
+    expect(wrapper.find('.pdm-gantt-shell').exists()).toBe(false)
+    expect(wrapper.get('.pdm-plan-empty').text()).toContain('尚未建立项目计划')
+    expect(wrapper.get('.pdm-plan-toolbar').text()).toContain('编辑主计划')
+    wrapper.unmount()
+  })
+
   it('汇总筛选自动展开命中的项目，按项目隔离重复任务ID并在切换项目时清空筛选', async () => {
     api.readProjectPlanPortfolio.mockResolvedValue({ rootProjectId: 'root', currentStage: 'custom-review', completionPercent: 0, projects: [
       { projectId: 'root', projectCode: 'P1', projectName: '主项目', isRoot: true, hasPlan: false },

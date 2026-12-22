@@ -145,7 +145,7 @@ public sealed class ValidationPlanServiceTests
         Assert.Equal(configured.Steps, restored.ApprovalWorkflows.ValidationPlan!.Steps);
         Assert.Equal(settings.ApprovalWorkflows.Standard!.Version, restored.ApprovalWorkflows.Standard!.Version);
         Assert.Equal(settings.ApprovalWorkflows.Standard.Steps, restored.ApprovalWorkflows.Standard.Steps);
-        Assert.Equal(settings.ApprovalWorkflows.Electrical.Steps, restored.ApprovalWorkflows.Electrical.Steps);
+        Assert.Equivalent(settings.ApprovalWorkflows.Electrical.Steps, restored.ApprovalWorkflows.Electrical.Steps, strict: true);
         var plan = await service.SavePlanAsync(project.Id, new("编制人", new DateOnly(2026, 10, 15),
             [new(null, "检查配置审批", "内部评审", null, null, null, null, null, 1)]), "admin", UserRole.Administrator, default);
         var submitted = await service.SubmitAsync(project.Id, plan.RowVersion, "admin", UserRole.Administrator, default);

@@ -27,7 +27,8 @@ public sealed partial class PdmWorkflowService(
     IProductionTrackingObserver? productionTrackingObserver = null,
     ProjectOplService? projectOplService = null,
     WorkflowNotificationService? workflowNotifications = null,
-    BomFileService? bomFiles = null)
+    BomFileService? bomFiles = null,
+    ProjectFileService? projectFileService = null)
 {
 
     private const string ReconcileAutoAdded = "AutoAdded";
@@ -505,7 +506,8 @@ public sealed partial class PdmWorkflowService(
     {
         current = ReleaseApprovalSettings.UseOrganizationHierarchy(current);
         if (input is not null)
-            input = input with { Standard = input.Standard ?? current.Standard, NonStandard = input.NonStandard ?? current.NonStandard };
+            input = input with { Standard = input.Standard ?? current.Standard, NonStandard = input.NonStandard ?? current.NonStandard,
+                ElectricalDrawing = input.ElectricalDrawing ?? current.ElectricalDrawing };
         input = ReleaseApprovalSettings.UseOrganizationHierarchy(input ?? current);
         ApprovalWorkflowTemplate Normalize(
             ApprovalWorkflowTemplate template,
@@ -581,9 +583,7 @@ public sealed partial class PdmWorkflowService(
             Normalize(input.Mechanical, current.Mechanical, "mechanical-release", "机械发布审批",
                 [ApprovalStage.MechanicalEngineer, ApprovalStage.MainDesigner, ApprovalStage.MechanicalSupervisor],
                 [ApprovalAssigneeSource.Submitter, ApprovalAssigneeSource.ProjectDesignLead, ApprovalAssigneeSource.PrimaryUnitManager]),
-            Normalize(input.Electrical, current.Electrical, "electrical-release", "电气发布审批",
-                [ApprovalStage.HardwareEngineer, ApprovalStage.HardwareSupervisor, ApprovalStage.StandardizationSupervisor],
-                [ApprovalAssigneeSource.Submitter, ApprovalAssigneeSource.PrimaryUnitManager, ApprovalAssigneeSource.ParentUnitManager], configurable: true),
+            NormalizeElectrical(input.Electrical, current.Electrical),
             UserRole.BusinessUnitManager.ToString(),
             Normalize(input.ValidationPlan ?? input.Mechanical, current.ValidationPlan ?? ReleaseApprovalSettings.Default.ValidationPlan!, "validation-plan", "验证计划审批",
                 [ApprovalStage.MechanicalEngineer], [], configurable: true),
@@ -595,10 +595,21 @@ public sealed partial class PdmWorkflowService(
                 : Normalize(input.MaterialCodeApplication ?? current.MaterialCodeApplication!, current.MaterialCodeApplication ?? MaterialCodeWorkflowDefaults.Template(),
                     "material-code-application", "料号申请审批", [ApprovalStage.MechanicalEngineer], [], configurable: true))
         {
+            ElectricalDrawing = NormalizeElectrical(input.ElectricalDrawing!, current.ElectricalDrawing!),
             Expense = NormalizeUnifiedExpense(input.Expense ?? current.Expense),
             ExpenseProcurement = input.Expense is not null || current.Expense is not null ? current.ExpenseProcurement : NormalizeExpense(input.ExpenseProcurement ?? current.ExpenseProcurement, current.ExpenseProcurement, false),
             ExpenseSupplyChain = input.Expense is not null || current.Expense is not null ? current.ExpenseSupplyChain : NormalizeExpense(input.ExpenseSupplyChain ?? current.ExpenseSupplyChain, current.ExpenseSupplyChain, true)
         };
+
+        ApprovalWorkflowTemplate NormalizeElectrical(ApprovalWorkflowTemplate template, ApprovalWorkflowTemplate previous)
+        {
+            var normalized = Normalize(template, previous, previous.Code, previous.Name,
+                [ApprovalStage.HardwareEngineer], [], configurable: true);
+            if (!ElectricalReleaseWorkflow.IsTwoStep(normalized))
+                throw new PdmRuleException("电气发布须依次配置发布人员自审和标准化主管终审。");
+            ElectricalApprovalPolicy.Validate(normalized);
+            return normalized;
+        }
 
         ApprovalWorkflowTemplate? NormalizeUnifiedExpense(ApprovalWorkflowTemplate? template)
         {
@@ -623,7 +634,7 @@ public sealed partial class PdmWorkflowService(
 
     private async Task ValidateApprovalWorkflowTargetsAsync(ReleaseApprovalSettings settings, CancellationToken cancellationToken)
     {
-        var flows = new[] { settings.Standard!, settings.NonStandard!, settings.Electrical, settings.ValidationPlan!, settings.MaterialCodeApplication,
+        var flows = new[] { settings.Standard!, settings.NonStandard!, settings.Electrical, settings.ElectricalDrawing, settings.ValidationPlan!, settings.MaterialCodeApplication,
             settings.Expense, settings.Expense is null ? settings.ExpenseProcurement : null, settings.Expense is null ? settings.ExpenseSupplyChain : null }.Where(flow => flow is not null).Select(flow => flow!).ToArray();
         var allowedRoles = (await repository.GetRolePermissionDirectoryAsync(cancellationToken)).Roles.Select(item => item.Role).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var parallelDepartments = flows.SelectMany(f => f.Steps).SelectMany(s => s.ParallelDepartments ?? []).ToArray();
@@ -3301,6 +3312,7 @@ public sealed partial class PdmWorkflowService(
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
         await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, "release.delete", cancellationToken);
+        RequireElectricalDrawingPublisher(package, actor);
         if (package.State != ReleasePackageState.Draft)
             throw new PdmConflictException("只有草稿发布包可以删除，请刷新后重试。");
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
@@ -5393,6 +5405,8 @@ public sealed partial class PdmWorkflowService(
             ? await BuildApprovalTasksAsync(package.Id, ElectricalApprovalPolicy.FrozenTemplate(package), project, actor, cancellationToken,
                 frozenTasks: package.ApprovalTasks)
             : null;
+        if (package.Scope == ReleaseScope.ElectricalDrawing)
+            return await SubmitElectricalDrawingReleaseAsync(package, project, actor, role, electricalTasks!, cancellationToken);
         try { await EnsureReleaseMaterialRelationsAsync(package, cancellationToken); }
         catch (PdmRuleException) when (!access.Allows("release.submit"))
         {
@@ -5531,6 +5545,9 @@ public sealed partial class PdmWorkflowService(
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
         await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, "release.withdraw", cancellationToken);
+        RequireElectricalDrawingPublisher(package, actor);
+        if (package is { Scope: ReleaseScope.ElectricalDrawing, State: ReleasePackageState.PublishFailed })
+            throw new PdmConflictException("本单已通过终审，请重试发布以完成归档。");
         if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, actor, role, cancellationToken))
             throw new UnauthorizedAccessException("当前用户没有该项目的操作权限。");
         var withdrawn = await repository.WithdrawReleasePackageAsync(releasePackageId, actor, cancellationToken);
@@ -5752,7 +5769,7 @@ public sealed partial class PdmWorkflowService(
     /// <summary>按本次选择、删除项及旧发布包冻结范围核对关联主料。</summary>
     private Task EnsureReleaseMaterialRelationsAsync(ReleasePackage package, CancellationToken ct)
     {
-        if (materialRelationReleaseGuard is null) return Task.CompletedTask;
+        if (materialRelationReleaseGuard is null || package.Scope == ReleaseScope.ElectricalDrawing) return Task.CompletedTask;
         return materialRelationReleaseGuard.EnsureCompleteAsync(package.ProjectId, MaterialRelationService.ReleaseItemIds(package), ct);
     }
 
@@ -5762,6 +5779,8 @@ public sealed partial class PdmWorkflowService(
         ReleasePublishingProgress.Set(package.Id, "读取项目配置");
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包对应的项目不存在。 ");
+        if (package.Scope == ReleaseScope.ElectricalDrawing)
+            return await PublishElectricalDrawingReleaseAsync(package, project, actor, cancellationToken);
         if (ReleasePreviewPolicy.RequiresConversion(package) && package.PreviewAttempts >= ReleasePreviewService.MaxAttempts)
             return await RecordReleaseConversionFailureAsync(package, project, actor,
                 package.PreviewError ?? "转图多次未完成，请检查转图服务器后重试。", package.PreviewAttempts, cancellationToken);
@@ -7509,6 +7528,12 @@ public sealed partial class PdmWorkflowService(
     private async Task<AuthorizationPolicy.ProjectGrantSnapshot> RequireReleaseScopeAsync(Guid projectId, ReleaseScope scope, string actor, string? operation, CancellationToken cancellationToken)
     {
         var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (scope == ReleaseScope.ElectricalDrawing)
+        {
+            var permission = operation is null ? ElectricalDrawingReleasePermissions.View : ElectricalDrawingReleasePermissions.Submit;
+            return (operation is null or "release.submit" or "release.withdraw" or "release.delete") && access?.Allows(permission) == true
+                ? access : throw new UnauthorizedAccessException("当前账号没有该项目的电气图纸发布操作权限。");
+        }
         // 授权基于发布包所属项目及实际类别。专用权限不能用于旧合并包、重试、铭牌或机械发布。
         var dedicated = ElectricalReleasePermissions.IsElectrical(scope) ? ElectricalReleasePermissions.ForOperation(operation) : null;
         if (access is null || !(access.Allows(PermissionCodes.ReleaseManage) && (operation is null || access.Allows(operation))
@@ -7626,7 +7651,8 @@ public sealed partial class PdmWorkflowService(
         }
 
         var assignedElectrical = ElectricalApprovalPolicy.UsesAssignedNodes(workflow);
-        var authorization = peerRoles is not null ? await repository.GetAuthorizationSettingsAsync(cancellationToken) : null;
+        var drawingWorkflow = workflow.Code == ElectricalReleaseWorkflow.DrawingCode;
+        var authorization = peerRoles is not null || drawingWorkflow ? await repository.GetAuthorizationSettingsAsync(cancellationToken) : null;
         var tasks = new List<ApprovalTask>(workflow.Steps.Count);
         for (var index = 0; index < workflow.Steps.Count; index++)
         {
@@ -7656,6 +7682,17 @@ public sealed partial class PdmWorkflowService(
                 throw new PdmRuleException($"审批节点“{step.Name}”的指定人员不属于项目公司，请重新选择。");
             if (assignedElectrical && index > 0)
             {
+                if (drawingWorkflow)
+                {
+                    var names = (group?.Members ?? [assignee]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var eligible = project.OrganizationId is Guid company
+                        ? users.Where(user => user.IsActive && user.CompanyId == company && names.Contains(user.Username)
+                            && AuthorizationPolicy.GlobalAllows(authorization!, user, company, ElectricalDrawingReleasePermissions.Final))
+                            .Select(user => user.Username).Order(StringComparer.OrdinalIgnoreCase).ToArray() : [];
+                    if (eligible.Length == 0)
+                        throw new PdmRuleException("当前公司没有具备电气图纸终审权限的有效审批人，请检查流程和权限中心。");
+                    group = new ApprovalGroup(eligible, group?.RequireAll ?? false, []);
+                }
                 group = ElectricalApprovalPolicy.AssignedGroup(step, group, assignee, actor)
                     with { NoteHistory = frozen?.Participants?.NoteHistory ?? [] };
                 assignee = group.Members[0];
@@ -7766,7 +7803,8 @@ public sealed partial class PdmWorkflowService(
         var active = packages.FirstOrDefault(package =>
             package.State != ReleasePackageState.Published
             && (package.Scope == ReleaseScope.LegacyCombined && PackageBomVersionIds(package).Length == 3
-                || package.Scope != ReleaseScope.LegacyCombined && !IsLongLeadScope(package.Scope) && ReleaseScopeBomKind(package.Scope) == targetKind));
+                || package.Scope is not (ReleaseScope.LegacyCombined or ReleaseScope.Nameplate or ReleaseScope.ElectricalDrawing)
+                    && !IsLongLeadScope(package.Scope) && ReleaseScopeBomKind(package.Scope) == targetKind));
         if (active is not null)
             throw new PdmConflictException($"发布包{active.Number}正在审批或发布，{BomName(targetKind)}暂时锁定。");
     }
@@ -7830,8 +7868,12 @@ public sealed partial class PdmWorkflowService(
         BlocksBom(package, [BomKind.Standard, BomKind.NonStandard]);
 
     private static bool BlocksBom(BomReleaseLock package, IReadOnlyCollection<BomKind> kinds) =>
-        package.Scope == ReleaseScope.LegacyCombined ? package.HasAllBomVersions
-            : !IsLongLeadScope(package.Scope) && (kinds.Count == 0 || kinds.Contains(ReleaseScopeBomKind(package.Scope)));
+        package.Scope switch
+        {
+            ReleaseScope.LegacyCombined => package.HasAllBomVersions,
+            ReleaseScope.ElectricalDrawing or ReleaseScope.Nameplate => false,
+            _ => !IsLongLeadScope(package.Scope) && (kinds.Count == 0 || kinds.Contains(ReleaseScopeBomKind(package.Scope)))
+        };
 
     private async Task EnsureBomChangeAllowedAsync(Guid projectId, CancellationToken cancellationToken, params BomKind[] changedKinds)
     {

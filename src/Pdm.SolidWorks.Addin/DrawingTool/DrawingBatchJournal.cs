@@ -23,17 +23,11 @@ internal sealed class DrawingBatchJournal : IDisposable
         public string VerifiedSource { get; set; }
         public string VerifiedConfiguration { get; set; }
         public Dictionary<string,string> Components { get; set; }
-        // 只在本次继续出图界面使用。成功件证据过期时提示选择，不自动重复生成。
-        internal string Review { get; set; }
-        internal bool CollisionReleased { get; set; }
-        internal bool Pending => Status is not ("success" or "warning" or "skipped") ||
-            (Status!="skipped" ? !File.Exists(Output) : SkipReason=="unreadable" || CollisionReleased ||
-                SkipReason=="excluded" && Review!=null);
+        internal bool CanContinue => !Input.NeedsChoice && DrawingToolEvent.CanContinueGeneration(Status,SkipReason);
         internal void Reset()
         {
-            Status=Output=SourceVersion=OutputVersion=VerifiedSource=VerifiedConfiguration=SkipReason=Review=null;
+            Status=Output=SourceVersion=OutputVersion=VerifiedSource=VerifiedConfiguration=SkipReason=null;
             Components=null;
-            CollisionReleased=false;
         }
         internal void Accept(Entry result)
         {
@@ -50,6 +44,7 @@ internal sealed class DrawingBatchJournal : IDisposable
 
     private readonly string file;
     private readonly JavaScriptSerializer json=new();
+    private Dictionary<string,Entry> rowsByPath;
     private FileStream lease;
     private readonly (long Length,DateTime Time) snapshot;
     private (long,DateTime) Identity()
@@ -60,6 +55,7 @@ internal sealed class DrawingBatchJournal : IDisposable
     internal Entry[] Rows { get; private set; } = Array.Empty<Entry>();
     internal string Document { get; }
     internal string Scope { get; }
+    internal string Key => file;
     internal static bool Same(DrawingToolInput a,DrawingToolInput b) =>
         string.Equals(a.Path,b.Path,StringComparison.OrdinalIgnoreCase) &&
         string.Equals(a.Configuration??"",b.Configuration??"",StringComparison.OrdinalIgnoreCase) &&
@@ -99,30 +95,6 @@ internal sealed class DrawingBatchJournal : IDisposable
         Rows=rows;
     }
 
-    internal bool Matches(DrawingToolInput[] files)
-    {
-        if(Rows.Length==0) return false;
-        if(files.Length==0) return true;
-        if(files.Length!=Rows.Length) return false;
-        // 取消多余实例会改变勾选顺序。只允许把原冲突收敛到当时列明的一个配置。
-        var selected=files.ToDictionary(f=>f.Path,StringComparer.OrdinalIgnoreCase);
-        foreach(var row in Rows)
-        {
-            if(!selected.TryGetValue(row.Input.Path,out var next)) return false;
-            if(Same(row.Input,next)) continue;
-            if(next.NeedsChoice || row.Input.ConfigurationChoices is not { Length: > 0 } choices ||
-                !choices.Contains(next.Configuration,StringComparer.OrdinalIgnoreCase)) return false;
-        }
-        foreach(var row in Rows)
-        {
-            var next=selected[row.Input.Path];
-            if(Same(row.Input,next)) continue;
-            row.Input=next;
-            row.Reset();
-        }
-        return true;
-    }
-
     internal void Begin(DrawingToolInput[] files,bool resume)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(file));
@@ -134,7 +106,7 @@ internal sealed class DrawingBatchJournal : IDisposable
         {
             var requested=files.ToDictionary(f=>f.Path,StringComparer.OrdinalIgnoreCase);
             foreach(var row in Rows)
-                if(requested.TryGetValue(row.Input.Path,out var input) && Same(input,row.Input))
+                if(row.CanContinue && requested.TryGetValue(row.Input.Path,out var input) && Same(input,row.Input))
                 {
                     row.Reset();
                     requested.Remove(input.Path);
@@ -148,6 +120,7 @@ internal sealed class DrawingBatchJournal : IDisposable
             File.WriteAllText(temp,json.Serialize(Rows)+"\n",Encoding.UTF8);
             if(File.Exists(file)) File.Replace(temp,file,null);
             else File.Move(temp,file);
+            rowsByPath=Rows.ToDictionary(row=>row.Input.Path,StringComparer.OrdinalIgnoreCase);
         }
         finally { if(File.Exists(temp)) File.Delete(temp); }
     }
@@ -177,73 +150,15 @@ internal sealed class DrawingBatchJournal : IDisposable
         }
     }
 
-    // 只比较已经由 RequireSource 逐个视图确认过的版本。在后台读取文件，不访问 COM。
-    internal void ReviewResults(CancellationToken stop)
-    {
-        var folder=Path.GetDirectoryName(Document);
-        foreach(var row in Rows)
-        {
-            stop.ThrowIfCancellationRequested();
-            try
-            {
-                row.CollisionReleased=false;
-                row.Review=Review(row);
-            }
-            catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or
-                NotSupportedException or System.Security.SecurityException)
-            {
-                PluginDiagnosticLog.Record("出图续做核对",e.ToString());
-                row.Review="上次结果来源待核实";
-            }
-        }
-
-        string Review(Entry row)
-        {
-            if(row.Status=="skipped")
-            {
-                if(row.SkipReason=="unreadable") return "分类未读全，待重试";
-                if(row.SkipReason=="excluded")
-                    return row.SourceVersion!=null && row.SourceVersion==Version(row.Input.Path,stop)?null:"出图范围需重核";
-                if(row.SkipReason is "sameName" or "different" or "occupied" or "unverified" &&
-                    !File.Exists(Path.Combine(folder,Path.ChangeExtension(Path.GetFileName(row.Input.Path),".SLDDRW"))))
-                {
-                    row.CollisionReleased=true;
-                    return "同名文件已移除或未找到";
-                }
-                return row.SkipReason switch {
-                    "different"=>"同名图来源不同","occupied"=>"上次同名占用","sameName"=>"同名图配置与版本待核实",
-                    _=>"上次跳过，来源待核实"};
-            }
-            if(row.Status is not ("success" or "warning" or "incomplete")) return null;
-            if(!File.Exists(row.Output)) return "未找到结果";
-            if(row.OutputVersion==null || row.SourceVersion==null ||
-                !string.Equals(row.VerifiedConfiguration,row.Input.Configuration,StringComparison.OrdinalIgnoreCase) ||
-                !DrawingEngine.SamePath(row.VerifiedSource,row.Input.Path) ||
-                !DrawingToolProtocol.IsDrawing(row.Output) ||
-                !string.Equals(Path.GetDirectoryName(Path.GetFullPath(row.Output)),folder,StringComparison.OrdinalIgnoreCase))
-                return "上次来源或配置待核实";
-            if(Version(row.Input.Path,stop)!=row.SourceVersion) return "源文件变化或未能读取";
-            if(Version(row.Output,stop)!=row.OutputVersion) return "图纸变化，需复核引用";
-            if(row.Components!=null)
-                foreach(var pair in row.Components)
-                {
-                    stop.ThrowIfCancellationRequested();
-                    if(!Path.IsPathRooted(pair.Key) || !DrawingToolProtocol.IsSource(pair.Key)) return "组件引用待核实";
-                    var file=new FileInfo(pair.Key);
-                    if(!file.Exists || Stamp(file.Length,file.LastWriteTimeUtc.Ticks)!=pair.Value) return "引用组件已变化或未能读取";
-                }
-            return null;
-        }
-    }
-
     internal void Record(DrawingToolInput input,DrawingToolEvent result)
     {
+        var row=new Entry {Input=input,Status=result.Status,Output=result.Output,SkipReason=result.SkipReason,
+            SourceVersion=result.SourceVersion,OutputVersion=result.OutputVersion,VerifiedSource=result.VerifiedSource,
+            VerifiedConfiguration=result.VerifiedConfiguration,Components=result.Components};
+        rowsByPath[input.Path].Accept(row);
         try
         {
-            var row=new Entry {Input=input,Status=result.Status,Output=result.Output,SkipReason=result.SkipReason,
-                SourceVersion=result.SkipReason=="excluded"?Version(input.Path,CancellationToken.None):result.SourceVersion,
-                OutputVersion=result.OutputVersion,VerifiedSource=result.VerifiedSource,VerifiedConfiguration=result.VerifiedConfiguration,
-                Components=result.Components};
+            if(result.SkipReason=="excluded") row.SourceVersion=Version(input.Path,CancellationToken.None);
             File.AppendAllText(file,json.Serialize(row)+"\n",Encoding.UTF8);
         }
         catch(Exception error) when(error is IOException or UnauthorizedAccessException or InvalidOperationException)

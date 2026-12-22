@@ -16,6 +16,7 @@ internal sealed partial class DrawingDimensioner
         internal (ProjectedArc First,ProjectedArc Second,ProjectedEdge Left,ProjectedEdge Right)[] MeasuredSlots;
         internal Anchor[] RoutedHoles;
         internal readonly List<(bool Horizontal,double Origin,double Point)> SlotPositions=new();
+        internal readonly HashSet<(bool Horizontal,double Point)> SymmetricSlotStations=new();
         internal readonly HashSet<(IEdge Edge,int Axis)> CenteredSlots=new();
     }
 
@@ -244,6 +245,8 @@ internal sealed partial class DrawingDimensioner
             known.AddRange(main);
             foreach(var position in view.SlotPositions)
                 if(position.Horizontal==h && Math.Abs(position.Origin-origin)<=tolerance) known.Add(position.Point);
+            // 已核实的对称轴和两槽中心距独立确定这一方向的位置，无需再从板边标到槽心。
+            known.AddRange(view.SymmetricSlotStations.Where(p=>p.Horizontal==h).Select(p=>p.Point));
             var middle=h?bounds.X:bounds.Y;
             if(points.Any(p=>Math.Abs(Coordinate(p,h)-middle)<=tolerance) && HasFullAxis(view.View,!h,middle))
                 known.Add(middle);
@@ -826,6 +829,9 @@ internal sealed partial class DrawingDimensioner
         if (slots.Length==0) return;
         var tolerance=Rules.StationTolerance*view.Scale;
         var bodyBox=view.Bounds.Inset(view.Border);
+        var exact=StraightProfileBounds(view);
+        if(exact.Valid && Math.Abs(exact.Width-bodyBox.Width)<=EntityTolerance &&
+            Math.Abs(exact.Height-bodyBox.Height)<=EntityTolerance) bodyBox=exact;
         var symmetry=new bool[2];
         var marks=new List<double[]>();
         if(inspect)
@@ -953,6 +959,71 @@ internal sealed partial class DrawingDimensioner
                 if(Rules.LocationCovered(Coordinate(point,h),proven,view.Scale))
                     view.Located.Add((h,StationKey(point,h)));
         }
+        // 两个平行槽整体镜像时，同端圆心在横向的间距即槽轴全距。另向保留实际槽长与定位。
+        var mirroredSlots=new List<(bool H,Anchor[] Ends)>();
+        var sameFacePair=false;
+        // H81 两条槽共面且成镜像即可核实中心距。合注数量仍独立核对孔壁、深度、公差与工艺。
+        var pairs=Enumerable.Range(0,slots.Length).Where(k=>slotFamilies.ContainsKey((view,slots[k].First.Edge)))
+            .GroupBy(k=>slotFamilies[(view,slots[k].First.Edge)]).Where(f=>f.Key.Count==2 && f.Count()==2)
+            .Select(f=>(First:f.First(),Last:f.Last())).ToList();
+        if(slots.Length==2 && pairs.Count==0 && !SeparateBodies(view.View) &&
+            EquivalentValue(slots[0].First.Radius,slots[1].First.Radius) &&
+            view.View.ModelToViewTransform?.ArrayData is double[] slotMatrix)
+        {
+            var ends=slots.SelectMany(s=>new[]{s.First,s.Second}).ToArray();
+            var mouths=ends.Select(arc=>AdjacentFaces(arc.Edge)
+                .Where(f=>f.Normal is double[] n && Rules.FacesOpening(n,slotMatrix)).ToArray()).ToArray();
+            sameFacePair=mouths.All(group=>group.Length>0) &&
+                ends.All(arc=>arc.Center.Length>2 && Math.Abs(arc.Center[2]-ends[0].Center[2])<=tolerance);
+            if(sameFacePair) pairs.Add((0,1));
+        }
+        if(!view.LinkedLocations && bodyBox.Valid && !dimensions.Any(IsOrdinate) && DesignOrigin(view)==null)
+        foreach(var family in pairs)
+        {
+            var firstPair=endpoints[family.First];
+            var otherPair=endpoints[family.Last];
+            var h=Math.Abs(firstPair.A.X-firstPair.B.X)<=tolerance;
+            var mid=h?bodyBox.X:bodyBox.Y;
+            var members=new[]{firstPair.A,firstPair.B,otherPair.A,otherPair.B};
+            var x=Coordinate(firstPair.A,h);
+            var y=Coordinate(otherPair.A,h);
+            if(Math.Abs(Coordinate(firstPair.B,h)-x)>tolerance || Math.Abs(Coordinate(otherPair.B,h)-y)>tolerance ||
+                Math.Abs(x-y)<=tolerance || Math.Abs(x+y-2*mid)>tolerance) continue;
+            var a=firstPair.A;
+            var b=Math.Abs(Coordinate(otherPair.A,!h)-Coordinate(a,!h))<=tolerance?otherPair.A:otherPair.B;
+            var otherEnd=Equals(b.Entity,otherPair.A.Entity)?otherPair.B:otherPair.A;
+            if(Math.Abs(Coordinate(a,!h)-Coordinate(b,!h))>tolerance ||
+                Math.Abs(Coordinate(firstPair.B,!h)-Coordinate(otherEnd,!h))>tolerance ||
+                !EquivalentValue(a.Diameter,b.Diameter)) continue;
+            // 内部切线可能把整图分段为不等数量的边。镜像槽及两侧真实外轮廓可核实这个方向的对称，
+            // 不要求无关内特征也成镜像。必须是同一加工面上的槽组。
+            var low=h?bodyBox.Left:bodyBox.Bottom;
+            var high=h?bodyBox.Right:bodyBox.Top;
+            var index=h?0:1;
+            bool At(ProjectedEdge edge,double at)=>edge.Entity is IEdge && edge.Aligned(!h) &&
+                Math.Abs(edge.Start[index]-at)<=tolerance && edge.Length>tolerance;
+            var outerMirrored=view.Lines.Any(left=>At(left,low) &&
+                view.Lines.Any(right=>At(right,high) && left.MatchesMirror(right,bodyBox,!h)));
+            if(!outerMirrored && !MirrorProfile(view,bodyBox,!h)) continue;
+            var axis=HasFullAxis(view.View,!h,mid) ||
+                !inspect && InsertFullViewCenterline(view,!h,mid) && HasFullAxis(view.View,!h,mid);
+            bool AddPitch(Anchor one,Anchor two)=>AddLinear(view,one.Entity,two.Entity,Math.Abs(y-x)/view.Scale,
+                h,-2*Offset,fromDatum:true,midpoint:mid,verify:d=>HasHoleReference(d,one,view) && HasHoleReference(d,two,view));
+            var proven=axis && (slotSpans.Any(s=>PairedSpan(view,s,h,a,b) || PairedSpan(view,s,h,firstPair.B,otherEnd)) ||
+                !inspect && (AddPitch(a,b) || AddPitch(firstPair.B,otherEnd)));
+            if(!proven)
+            {
+                findings.Add(label+" · H81 对称双槽的中心线和两槽中心距未完整关联，请复核两向定位。");
+                continue;
+            }
+            foreach(var p in members)
+            {
+                view.Located.Add((h,StationKey(p,h)));
+                view.SymmetricSlotStations.Add((h,Coordinate(p,h)));
+            }
+            mirroredSlots.Add((h,members));
+            PluginDiagnosticLog.Record("H81 对称槽中心距",label+" · "+Millimetres(Math.Abs(y-x)/view.Scale));
+        }
         if(!inspect) LocateSlotRows(view,zeros,dimensions,findings);
         var groups=Enumerable.Range(0,slots.Length).Select(i=>new[]{i}).ToArray();
         var byFamily=Enumerable.Range(0,slots.Length).Where(i=>slotFamilies.ContainsKey((view,slots[i].First.Edge)))
@@ -961,6 +1032,13 @@ internal sealed partial class DrawingDimensioner
         {
             var members=family.ToArray();
             foreach(var i in members) groups[i]=members;
+        }
+        // 共用槽形规格与位置无关。左右槽无需关于零件镜像，仍各自核对定位。
+        if(sameFacePair && groups[0].Length==1 && groups[1].Length==1 &&
+            SameSlotSpecification(slots[0].First,slots[0].Second,slots[1].First,slots[1].Second))
+        {
+            var members=new[]{0,1};
+            groups[0]=groups[1]=members;
         }
         var sharedWidths=new HashSet<int>();
         var sharedPitches=new HashSet<int>();
@@ -971,7 +1049,8 @@ internal sealed partial class DrawingDimensioner
             var members=groups[index];
             var key=members[0];
             slotFamilies.TryGetValue((view,first.Edge),out var family);
-            var prefix=Rules.RepeatedSizePrefix(family?.Count??members.Length);
+            var count=Math.Max(family?.Count??0,members.Length);
+            var prefix=Rules.RepeatedSizePrefix(count);
             var ends=inspect?null:new[]{targets[2*index],targets[2*index+1]};
             var a=first.Center;
             var b=second.Center;
@@ -1054,6 +1133,19 @@ internal sealed partial class DrawingDimensioner
             }
             if (inspect)
             {
+                if(members.Length>1)
+                {
+                    bool AppliesToMember((object[] Pair,double Value,swDimensionType_e Kind,IDisplayDimension Dim) item,bool widthCheck)
+                    {
+                        return members.Any(i=>widthCheck
+                            ? item.Pair.Contains(slots[i].Left.Entity) && item.Pair.Contains(slots[i].Right.Entity)
+                            : item.Pair.Contains(slots[i].First.Edge) && item.Pair.Contains(slots[i].Second.Edge));
+                    }
+                    hasWidth|=evidence.Any(e=>AppliesToMember(e,true) && EquivalentValue(e.Value,width) &&
+                        Rules.FilletCountMatches(audit.Prefix(e.Dim),count));
+                    if(evidence.Any(e=>AppliesToMember(e,false) && EquivalentValue(e.Value,pitch) &&
+                        string.IsNullOrWhiteSpace(audit.Prefix(e.Dim)))) needPitch=false;
+                }
                 if(boundWidths.Contains(first.Edge))
                 {
                     if(hasWidth) findings.Add(label+" · H34 同一腰形孔槽宽已在原生孔标注中表达，请核对重复尺寸。");
@@ -1121,9 +1213,9 @@ internal sealed partial class DrawingDimensioner
                 }
                 if(original!=null && (!original.IsReferenceDim() || !PlainLinearCandidate(original)))
                 {
-                    if(!centers && prefix.Length>0 && !Rules.FilletCountMatches(original.GetText(TextPrefix),family?.Count??members.Length))
+                    if(!centers && prefix.Length>0 && !Rules.FilletCountMatches(original.GetText(TextPrefix),count))
                     {
-                        findings.Add(label+" · H82 已保留独立槽宽控制，请核对同组数量 "+(family?.Count??members.Length)+"。");
+                        findings.Add(label+" · H82 已保留独立槽宽控制，请核对同组数量 "+count+"。");
                         return true;
                     }
                     marked.Add(key);
@@ -1177,14 +1269,17 @@ internal sealed partial class DrawingDimensioner
                     Math.Abs(Coordinate(e,direction)-station)<=tolerance;
                 if(aligned && !Rules.NeedsSlotLocation(true,Located(ends[0]),Located(ends[1]),pitchDefined)) continue;
                 // 斜槽保留原有角度和圆心距，选择同一端作两向定位，不拼接不同端点的坐标。
-                var near=ends[preferred];
+                var near=Located(ends[preferred]) && !Located(ends[1-preferred]) ? ends[1-preferred] : ends[preferred];
                 var point=Coordinate(near,direction);
                 var value=Math.Abs(point-station)/view.Scale;
                 if(value<=Rules.StationTolerance || Located(near)) continue;
+                if(!view.CenteredSlots.Contains((first.Edge,direction?0:1)) &&
+                    QueueLocations(view,new[]{near},origin,direction,findings)) continue;
                 var level=Offset*(2+row%3);
                 var outward=Coordinate(near,!direction)>=(direction?view.Bounds.Y:view.Bounds.X);
                 if(AddLinear(view,origin.Entity,near.Entity,value,direction,direction==outward?level:-level,fromDatum:true,
-                    midpoint:(station+point)/2))
+                    midpoint:(station+point)/2,verify:d=>ReadLinearSpans(view.View,new[]{d}).Any(s=>
+                        DatumHoleSpan(view,new[]{near},s,direction,station))))
                 {
                     RememberStation(view.View,direction,station);
                     view.Located.Add((direction,StationKey(near,direction)));
@@ -1192,6 +1287,21 @@ internal sealed partial class DrawingDimensioner
                 else findings.Add(label+" · 腰形孔未能关联"+(direction?"水平":"竖直")+"定位基准。");
             }
             row++;
+        }
+        foreach(var pair in mirroredSlots)
+        {
+            bool h=pair.H;
+            var origin=h?bodyBox.Bottom:bodyBox.Left;
+            bool LocatedEnd(Anchor p)=>view.Located.Contains((!h,StationKey(p,!h))) ||
+                slotSpans.Any(s=>DatumHoleSpan(view,new[]{p},s,!h,origin) ||
+                    DatumHoleSpan(view,new[]{p},s,!h,h?bodyBox.Top:bodyBox.Right));
+            // 中心距和中心线已经独立核实。是否能将两个槽合并规格，与横向定位去重无关。
+            bool ready=symmetry[h?1:0] || pair.Ends.Take(2).Any(LocatedEnd) && pair.Ends.Skip(2).Any(LocatedEnd);
+            foreach(var s in slotSpans.Where(s=>s.Horizontal==h && !ChainControl(s) &&
+                (DatumHoleSpan(view,pair.Ends,s,h,h?bodyBox.Left:bodyBox.Bottom) ||
+                 DatumHoleSpan(view,pair.Ends,s,h,h?bodyBox.Right:bodyBox.Top))))
+                if(inspect) findings.Add(label+" · H81 对称双槽已有中心距，请核实同向边距是否重复。");
+                else if(ready && CanReplacePlainDimension(s.Dimension)) HideRedundantDimension(s.Dimension);
         }
         if(inspect || sharedPitches.Count==0) return;
         var gap=WitnessGap();
@@ -1213,5 +1323,30 @@ internal sealed partial class DrawingDimensioner
             HideDimension(span.Dimension);
             PluginDiagnosticLog.Record("工程图槽规格",label+" · 归并同槽界线 "+span.Dimension.GetNameForSelection());
         }
+    }
+
+    private bool SameSlotSpecification(ProjectedArc first,ProjectedArc second,
+        ProjectedArc otherFirst,ProjectedArc otherSecond)
+    {
+        var arcs=new[]{first,second,otherFirst,otherSecond};
+        var axes=arcs.Select(arc=>arc.Rim.Axis).ToArray();
+        if(axes.Any(axis=>axis==null) || !Rules.ParallelSlots(axes[0],axes[1],axes[2],axes[3]) ||
+            arcs.Any(arc=>Math.Abs(arc.Radius-first.Radius)>Rules.StationTolerance)) return false;
+        var walls=arcs.Select(a=>AdjacentFaces(a.Edge).FirstOrDefault(face=>
+            face.GetSurface() is ISurface surface && surface.IsCylinder())).ToArray();
+        var owners=walls.Select(w=>w?.GetFeature() as IFeature).ToArray();
+        if(owners[0]==null || owners.Any(o=>o==null || o.Name!=owners[0].Name) ||
+            Rules.IndependentHoleRequirement(owners[0].Name)) return false;
+        var depths=new List<double>();
+        for(int i=0;i<arcs.Length;i++)
+        {
+            var mouth=axes[i];
+            var exits=CircleEdges(walls[i],false).Where(e=>!Equals(e.Edge,arcs[i].Edge) &&
+                SameAxis(mouth,e.Circle) && EquivalentValue(e.Circle[6],mouth[6]))
+                .Select(e=>Math.Abs(AxisDistance(mouth,e.Circle))).Where(x=>x>Rules.StationTolerance).ToArray();
+            if(exits.Length==0 || exits.Any(x=>!EquivalentValue(x,exits[0]))) return false;
+            depths.Add(exits[0]);
+        }
+        return depths.All(x=>EquivalentValue(x,depths[0]));
     }
 }

@@ -108,9 +108,8 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
         var settings = tenant is not null && tenant.CompanyId == company && string.Equals(tenant.Username, actor, StringComparison.OrdinalIgnoreCase)
             ? tenant.Authorization : null;
         settings ??= await repository.GetAuthorizationSettingsAsync(ct);
-        var (view, edit, divisionManager) = AuthorizationPolicy.ProjectApplicationBudget(settings, user, company, financial.Directory);
-        var required = edit && divisionManager;
-        return new(financial, new(view, edit, required));
+        var (view, edit, _) = AuthorizationPolicy.ProjectApplicationBudget(settings, user, company, financial.Directory);
+        return new(financial, new(view, edit));
     }
 
     private async Task<BudgetAccess> GetBudgetAccessAsync(ProjectApplication value, string actor, CancellationToken ct,

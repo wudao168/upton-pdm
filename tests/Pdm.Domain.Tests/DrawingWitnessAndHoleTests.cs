@@ -51,6 +51,21 @@ public class DrawingWitnessAndHoleTests
         Assert.Equal(imported,model);
     }
 
+    [Theory]
+    [InlineData("D1@倒角1","倒角1","D1@倒角1")]
+    [InlineData("壁厚@抽壳1@阀体.SLDPRT","抽壳1","壁厚@抽壳1")]
+    [InlineData("D1@倒角12@零件1","倒角1",null)]
+    [InlineData("D1@倒角1@零件1@工程图视图1","倒角1",null)]
+    [InlineData("D1@倒角1@","倒角1",null)]
+    [InlineData("RD5@工程图视图2","切除1",null)]
+    [InlineData("@凸台1","凸台1",null)]
+    [InlineData("D2@@零件","",null)]
+    [InlineData(null,"拉伸1",null)]
+    public void ModelParametersRequireTheExactFeatureOwner(string? selection,string feature,string? expected)
+    {
+        Assert.Equal(expected,R.FeatureParameterKey(selection,feature));
+    }
+
     [Fact]
     public void CounterboreShouldersNeedAllStationsAndAClosingAngle()
     {

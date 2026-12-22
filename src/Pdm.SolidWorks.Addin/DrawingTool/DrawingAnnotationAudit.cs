@@ -53,6 +53,8 @@ internal sealed partial class DrawingDimensioner
         throughGroups.Clear();
         var sectionIndex = audit.SectionParents();
         var main=orthographic?.Front;
+        var outlines=new Lazy<(IView View,DrawingBounds Body)[]>(()=>views
+            .Select(v=>(v,DrawingBounds.Read(v).Inset(viewBorder))).ToArray());
         // 与生成顺序一致。侧视图的 X 可能是俯视图反向的 Y，不依赖文件中的枚举顺序。
         foreach (var view in views.Where(view => !DrawingSheetLayout.Isometric(view))
             .OrderBy(v=>DatumViewOrder(v,orthographic)))
@@ -67,6 +69,7 @@ internal sealed partial class DrawingDimensioner
                     if(audit.SlotCallouts.ContainsKey(view))
                         ProcessThroughSlotCounterbores(geometry,null,new());
                     RegisterBoundary(geometry,DatumViewOrder(view,orthographic)<3,findings);
+                    if(!Auxiliary(view)) PrepareMirrorLocations(geometry,findings);
                     CaptureRaisedProfile(geometry);
                     if(ReferenceEquals(view,main))
                     {
@@ -82,17 +85,19 @@ internal sealed partial class DrawingDimensioner
                     CheckChamferGroups(geometry,sheet+" · "+view.GetName2(),findings);
                     patterns.Add(geometry);
                 }
-                if(mandatoryOnly) continue;
                 foreach (var dimension in AuditDimensions(view) ?? Dimensions(view))
                 {
                     if (audit.Annotation(dimension) is not IAnnotation visible ||
                         visible.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
+                    if(audit.Kind(dimension)==swDimensionType_e.swChamferDimension && !audit.Dangling(visible) &&
+                        ReadChamfer(dimension,out var leg,out var angle,audit))
+                    {
+                        geometry ??= ReadGeometry(view,includeCircles:true,tableOnly:true);
+                        CheckChamferTip(geometry,dimension,visible,leg,angle,outlines.Value,sheet,findings);
+                    }
+                    if(mandatoryOnly) continue;
                     if(!audit.Dangling(visible) && ModelSketchSource(view,dimension,visible,audit))
                         findings.Add(sheet+" · "+view.GetName2()+" · D188 请核对模型草图标注，按成品实体重新关联。");
-                    if(geometry!=null && audit.Kind(dimension)==swDimensionType_e.swChamferDimension &&
-                        audit.Annotation(dimension) is IAnnotation ch && ch.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
-                        ReadChamfer(dimension,out var leg,out var angle,audit))
-                        CheckChamferTip(geometry,dimension,ch,leg,angle,sheet,findings);
                     if (NeedsChamferStyle(dimension))
                         findings.Add(sheet + " · " + view.GetName2() + " · " + DrawingAnnotationRules.ChamferStyleFinding);
                     if (listed) continue;
@@ -113,6 +118,10 @@ internal sealed partial class DrawingDimensioner
         var standardViews=projected.ToArray();
         ReviewCrossCuts(patterns.ToArray(),findings,views);
         ReviewLinearViews(standardViews,main,findings);
+        ReviewLocalChamferSpans(profiles.ToArray(),main,findings);
+        if(standardViews.FirstOrDefault(g=>g.View==main) is ViewGeometry primaryShape)
+            PreferMainBaseThickness(standardViews,primaryShape,findings);
+        ReviewProjectedSegments(standardViews,main,findings);
         ReviewShortCuts(standardViews,findings);
         pitchRays.Clear();
         CollectSlots(patterns);

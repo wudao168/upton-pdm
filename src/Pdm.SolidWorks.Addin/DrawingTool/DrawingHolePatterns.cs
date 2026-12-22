@@ -110,7 +110,9 @@ internal sealed partial class DrawingDimensioner
     private static bool SameSpec(HoleProfile a, HoleProfile b) =>
         a != null && b != null && DrawingAnnotationRules.SameControl(a.Control,b.Control) && a.Face!=null && ReferenceEquals(a.Face,b.Face) && a.End == b.End &&
         DrawingAnnotationRules.CompatibleMachining(a.Family,b.Family,a.Scope,b.Scope,
-            a.Independent || b.Independent,a.Source!=null && ReferenceEquals(a.Source,b.Source)) &&
+            (a.Independent || b.Independent) && !(a.Independent && b.Independent && !string.IsNullOrEmpty(a.Control) &&
+                !DrawingAnnotationRules.IndependentHoleRequirement(a.Control) && !DrawingAnnotationRules.PreserveChainControl(a.Control)),
+            a.Source!=null && ReferenceEquals(a.Source,b.Source)) &&
         (a.End != End.Through || a.Reverse.HasValue || ReferenceEquals(a.Exit,b.Exit) && a.Extent == b.Extent) &&
         Math.Abs(a.Rim.Diameter-b.Rim.Diameter) <= DrawingAnnotationRules.StationTolerance &&
         Math.Abs(a.Depth-b.Depth) <= DrawingAnnotationRules.StationTolerance &&
@@ -398,6 +400,7 @@ internal sealed partial class DrawingDimensioner
     private bool LocateAndAnnotateHoles(ViewGeometry geometry,Anchor[] interior,Anchor? axis,List<string> findings)
     {
         var profiles=HoleGroups(geometry,interior).ToArray();
+        foreach(var group in profiles) ReuseThroughIndex(geometry,group,findings);
         CollectPlainRows(geometry,profiles);
         // 先定位已核实的节圆。孔径/通盲、沉孔剖视仍对原始孔集独立处理。
         if (axis.HasValue && interior.Length>=3)
@@ -413,10 +416,31 @@ internal sealed partial class DrawingDimensioner
         return hasDatum;
     }
 
+    private void ReuseThroughIndex(ViewGeometry g,HoleProfile[] group,List<string> findings)
+    {
+        if(group.Length<3 || measuredRings.Count==0 || g.View.ReferencedDocument is not IModelDoc2 model ||
+            !CoveredThrough(model,g.View.ReferencedConfiguration,group)) return;
+        var rims=group.Select(p=>p.Rim).ToArray();
+        var axes=rims.Select(r=>r.Axis).ToArray();
+        if(!measuredRings.Any(r=>ReferenceEquals(model,r.Model) && r.Configuration==g.View.ReferencedConfiguration &&
+            DrawingAnnotationRules.SameRingExits(r.Exits,axes))) return;
+        g.Indexed.AddRange(rims);
+        var body=g.Bounds.Inset(g.Border);
+        foreach(var span in ReadLinearSpans(g.View,g.OriginalDimensions))
+        {
+            var h=span.Horizontal;
+            if(ChainControl(span) || ModelControl(g.View,span.Dimension) || !rims.Any(r=>HasHoleReference(span.Dimension,r,g))) continue;
+            if(!DatumHoleSpan(g,rims,span,h,h?body.Left:body.Bottom) && !DatumHoleSpan(g,rims,span,h,h?body.Right:body.Top) &&
+                !(g.AxisStation[h?0:1] is double center && DatumHoleSpan(g,rims,span,h,center))) continue;
+            if(audit==null) HideDimension(span.Dimension);
+            else findings.Add(g.View.GetName2()+" · D119 主投影已完整定位同一节圆孔组，请核对背面重复定位。");
+        }
+    }
+
     private void AnnotateProfiles(ViewGeometry view, HoleProfile[][] profiles, List<string> findings)
     {
         var row = 0;
-        foreach (var group in profiles)
+        foreach (var group in profiles.OrderByDescending(p=>p[0].Rim.Diameter))
         {
             var rims = group.Select(p => p.Rim).ToArray();
             var first = group[0];
@@ -457,6 +481,16 @@ internal sealed partial class DrawingDimensioner
             }
             else if (!AddHoleQuantity(view,rims,first.Termination+(first.Diagonal ? "（对角）" : ""),row++,findings,first.Scope))
             {
+                if(rims.Length>1 && !first.Diagonal && !Auxiliary(view.View))
+                {
+                    var filled=true;
+                    foreach(var rim in rims)
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        if(!AddHoleQuantity(view,new[]{rim},first.Termination,row++,findings,first.Scope)) filled=false;
+                    }
+                    if(filled) { AddPatternNote(view,rims,findings); continue; }
+                }
                 var name=view.View.GetName2();
                 var message=name+" · CL04 ⌀"+Millimetres(first.Rim.Diameter)+" "+first.Termination+" 的数量或终止标注需核实。";
                 PluginDiagnosticLog.Record("H30 分组",name+" · "+rims.Length+" · "+first.End+" · "+first.Extent+" · "+first.Scope);
@@ -470,11 +504,16 @@ internal sealed partial class DrawingDimensioner
                 }
                 else findings.Add(message);
             }
+            AddPatternNote(view,rims,findings);
             if(source!=null && !Auxiliary(view.View) && nativeProof.Skip(priorProof).Any(p=>p.Spec.Count==group.Length &&
                 p.Spec.Thread.Length==0 && p.Spec.Mouth==0 && DrawingAnnotationRules.InlineThrough(p.Spec.End) &&
                 rims.Any(r=>DrawingAnnotationRules.SameOpening(p.Axis,r.Axis))))
+            {
                 RememberThrough(source,config,group);
-            AddPatternNote(view,rims,findings);
+                if(rims.Length>=3 && rims.All(r=>view.Indexed.Any(i=>SameCenter(i,r))) &&
+                    nativeProof.Skip(priorProof).Any(p=>p.Spec.Uniform && p.Spec.Count==rims.Length))
+                    measuredRings.Add((source,config,group.Select(p=>p.OppositeRim??p.ExitCircle).ToArray()));
+            }
         }
     }
 }

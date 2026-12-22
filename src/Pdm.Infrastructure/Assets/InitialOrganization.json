@@ -1461,7 +1461,20 @@
         "key": "Approver",
         "name": "标准化主管",
         "description": "负责标准化审批和批准结论。",
-        "grants": [],
+        "grants": [
+          {
+            "permission": "design-tools.use",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "release.electrical-drawing.approve",
+            "scopes": [
+              "company"
+            ]
+          }
+        ],
         "roleCode": "Approver",
         "isActive": true,
         "projectAssignable": false,
@@ -3774,7 +3787,7 @@
           {
             "permission": "financial.budget.maintain",
             "scopes": [
-              "role-project.assigned"
+              "company"
             ]
           },
           {
@@ -3797,6 +3810,36 @@
           },
           {
             "permission": "project.customer-factory.select",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "project.file.electrical-drawing.upload",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "project.member-todo.view",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "release.electrical-drawing.view",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "release.electrical-drawing.submit",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "release.electrical-drawing.approve",
             "scopes": [
               "company"
             ]
@@ -5527,18 +5570,6 @@
             ]
           },
           {
-            "permission": "purchase-analysis.view",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
-            "permission": "purchase-analysis.cost.view",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
             "permission": "account.dingtalk.bind",
             "scopes": [
               "company"
@@ -6009,6 +6040,12 @@
           },
           {
             "permission": "project.summary.adoption.confirm",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "design-tools.use",
             "scopes": [
               "company"
             ]
@@ -8563,6 +8600,30 @@
             "scopes": [
               "company"
             ]
+          },
+          {
+            "permission": "design-tools.use",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "project.file.electrical-drawing.upload",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "release.electrical-drawing.view",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "release.electrical-drawing.submit",
+            "scopes": [
+              "company"
+            ]
           }
         ],
         "roleCode": "HardwareEngineer",
@@ -9596,36 +9657,6 @@
             ]
           },
           {
-            "permission": "purchase-analysis.view",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
-            "permission": "purchase-analysis.cost.view",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
-            "permission": "purchase-analysis.export",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
-            "permission": "purchase-analysis.synchronize",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
-            "permission": "purchase-analysis.settings.manage",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
             "permission": "project.tab.overview.view",
             "scopes": [
               "company"
@@ -9982,6 +10013,12 @@
           },
           {
             "permission": "notifications.business.receive",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "purchase-analysis.synchronize",
             "scopes": [
               "company"
             ]
@@ -12403,6 +12440,12 @@
             "scopes": [
               "company"
             ]
+          },
+          {
+            "permission": "design-tools.use",
+            "scopes": [
+              "company"
+            ]
           }
         ],
         "roleCode": "QualityManager",
@@ -12623,18 +12666,6 @@
           },
           {
             "permission": "stock.view",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
-            "permission": "purchase-analysis.view",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
-            "permission": "purchase-analysis.cost.view",
             "scopes": [
               "company"
             ]
@@ -13442,6 +13473,12 @@
           },
           {
             "permission": "workbench.view.engineer",
+            "scopes": [
+              "company"
+            ]
+          },
+          {
+            "permission": "design-tools.use",
             "scopes": [
               "company"
             ]
@@ -14289,12 +14326,6 @@
           },
           {
             "permission": "stock.synchronize",
-            "scopes": [
-              "company"
-            ]
-          },
-          {
-            "permission": "reporting.company.view",
             "scopes": [
               "company"
             ]
@@ -15313,6 +15344,12 @@
             "scopes": [
               "company"
             ]
+          },
+          {
+            "permission": "design-tools.use",
+            "scopes": [
+              "company"
+            ]
           }
         ],
         "roleCode": "GeneralManager",
@@ -15680,6 +15717,12 @@
             "scopes": [
               "company"
             ]
+          },
+          {
+            "permission": "design-tools.use",
+            "scopes": [
+              "company"
+            ]
           }
         ],
         "roleCode": "GeneralManagerAssistant",
@@ -15815,6 +15858,9 @@
     "projectReportingDefaultsApplied": true,
     "grrPermissionRetired": true,
     "projectRiskPermissionsRetired": true,
-    "productionLabelPermissionsUnified": true
+    "productionLabelPermissionsUnified": true,
+    "projectMemberTodoDefaultsApplied": true,
+    "electricalDrawingUploadDefaultsApplied": true,
+    "electricalDrawingReleaseDefaultsApplied": true
   }
 }

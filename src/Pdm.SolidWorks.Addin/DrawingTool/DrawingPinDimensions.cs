@@ -191,7 +191,8 @@ internal sealed partial class DrawingDimensioner
         {
             if(!annotation.Select3(false,null)) return false;
             const int copy=1;
-            ((IDrawingDoc)document).DragModelDimension(name,copy,body.X,y,0);
+            DrawingSheetLayout.PlaceNativeAnnotation(document,
+                ()=>((IDrawingDoc)document).DragModelDimension(name,copy,body.X,y,0));
             foreach(var d in Dimensions(view).Where(Same).ToArray())
             {
                 var a=d.GetAnnotation() as IAnnotation;
@@ -211,11 +212,19 @@ internal sealed partial class DrawingDimensioner
         var v=front.View;
         var y=front.Bounds.Top+Offset;
         if(!CanPlace(body.X,y)) return false;
-        var outlines=ProfileOutlines(v);
-        foreach(var rim in front.Rims.Where(r=>SameAxis(axis,r.Axis) && EquivalentValue(r.Diameter,size) &&
-            ExteriorCylinderRim(r) && CylinderRim(r)))
+        var rims=front.Rims.Where(r=>SameAxis(axis,r.Axis) && EquivalentValue(r.Diameter,size) &&
+            ExteriorCylinderRim(r) && CylinderRim(r)).ToArray();
+        var faces=new Dictionary<IFace2,bool>();
+        bool HasProfile(IFace2 face)
         {
-            if(!AdjacentFaces(rim.Entity).Any(face=>ProfilePair(outlines,face,false,body.X,size,front.Scale))) continue;
+            if(!faces.TryGetValue(face,out var ready))
+                faces[face]=ready=face.GetSurface() is ISurface cylinder &&
+                    cylinder.IsCylinder() && HasCylinderProfile(front,rims,face,false,body.X,size,out _,out _);
+            return ready;
+        }
+        foreach(var rim in rims)
+        {
+            if(!AdjacentFaces(rim.Entity).Any(HasProfile)) continue;
             if(TryCreate(front,rim.Entity,null,size,swDimensionType_e.swDiameterDimension,
                 ()=>document.AddDiameterDimension2(body.X,y,0) as IDisplayDimension,
                 prepare:d=>d.DisplayAsLinear=true,

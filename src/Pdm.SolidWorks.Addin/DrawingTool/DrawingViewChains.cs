@@ -67,6 +67,95 @@ internal sealed partial class DrawingDimensioner
     private bool ChainControl(LinearSpan s)=>!PlainLinearCandidate(s.Dimension) ||
         Rules.PreserveChainControl(s.Dimension.GetNameForSelection());
 
+    // 孔口、螺纹及轮廓分阶段识别。只缓存实体计划，真正成功的站位由原生读回登记。
+    private readonly Dictionary<(IView View,bool Horizontal),(Anchor Zero,List<Anchor> Holes)> locationPlans=new();
+
+    private bool QueueLocations(ViewGeometry g,Anchor[] holes,Anchor zero,bool h,List<string> findings)
+    {
+        // 局部孔表只接管已选孔，其余站位必须和槽、台阶、外缘一起分排。
+        if(!g.LinkedLocations || tableParent==g.View && !localTablePlan) return false;
+        var key=(g.View,h);
+        if(!locationPlans.TryGetValue(key,out var plan))
+            locationPlans[key]=plan=(zero,new List<Anchor>());
+        if(!Rules.DatumStation(Coordinate(plan.Zero,h),Coordinate(zero,h),g.Scale))
+        {
+            if(DesignOrigin(g) is Anchor declared && (declared.Entity==null ||
+                !Rules.DatumStation(Coordinate(plan.Zero,h),Coordinate(declared,h),g.Scale)))
+            {
+                findings.Add(g.View.GetName2()+" · D225 同向定位基准与指定设计基准不一致，请核对孔位。");
+                return false;
+            }
+            PluginDiagnosticLog.Record("工程图共同零点",g.View.GetName2()+" · "+(h?"X":"Y")+" · 后续站位沿用已核实基准");
+        }
+        plan.Holes.AddRange(holes);
+        return true;
+    }
+
+    private void FlushLocationPlan(ViewGeometry g,List<string> findings)
+    {
+        if(!g.LinkedLocations || tableParent==g.View && !localTablePlan) return;
+        var body=g.Bounds.Inset(g.Border);
+        var spans=ReadLinearSpans(g.View);
+        var eligible=ViewChainSpans(g.View,body,spans,0);
+        var required=RequiredStations(g.View,spans);
+        var openings=InteriorCircles(g,FindMainCircle(g)).Where(c=>g.InternalCircle(c) || CounterboreCircle(g,c) ||
+            g.OpeningFor(c).Wall!=null).ToArray();
+        foreach(var h in new[]{true,false})
+        {
+            stop.ThrowIfCancellationRequested();
+            if(!locationPlans.TryGetValue((g.View,h),out var plan))
+            {
+                if(LocationOrigin(g,h,FindMainCircle(g)??CornerDatum(g)) is not Anchor fallback) continue;
+                plan=(fallback,new List<Anchor>());
+            }
+            locationPlans.Remove((g.View,h));
+            var origin=Coordinate(plan.Zero,h);
+            var low=h?body.Left:body.Bottom;
+            var high=h?body.Right:body.Top;
+            var circles=openings.Where(a=>!g.Indexed.Any(i=>SameCenter(i,a)) && !TableContains(g,a)).ToArray();
+            var points=plan.Holes.Concat(PendingStations(g,circles,h,plan.Zero)).Where(a=>
+                !g.Indexed.Any(i=>SameCenter(i,a)) && !TableContains(g,a)).ToList();
+            var targets=eligible.Where(s=>s.Horizontal==h).SelectMany(s=>new[]{s.Start,s.End})
+                .Concat(required.Where(s=>s.Horizontal==h).SelectMany(s=>new[]{s.Low,s.High})).Concat(new[]{low,high});
+            foreach(var at in targets.Distinct())
+            {
+                if(Rules.DatumStation(at,origin,g.Scale) ||
+                    points.Any(a=>Rules.DatumStation(Coordinate(a,h),at,g.Scale))) continue;
+                foreach(var side in new[]{false,true})
+                    if(ProfileStation(g,h,at,side) is Anchor point && point.Entity!=null &&
+                        Rules.DatumStation(Coordinate(point,h),at,g.Scale)) points.Add(point);
+            }
+            if(points.Count==0) continue;
+            var direction=(int)(h?swDimensionType_e.swHorOrdinateDimension:swDimensionType_e.swVertOrdinateDimension);
+            var name=g.View.GetName2();
+            if(attemptedDenseLocationAxes.Contains((g.View,h)))
+            {
+                // 保留成功的原生组，只把后发现的缺站增补到同一原点的已核实分排。
+                var rows=Enumerable.Range(0,verifiedOrdinateAxes.Count).Where(i=>
+                    verifiedOrdinateAxes[i].View==name && verifiedOrdinateAxes[i].Direction==direction &&
+                    Rules.DatumStation(verifiedOrdinateAxes[i].Origin,origin,g.Scale)).ToList();
+                if(rows.Count==0) continue;
+                var known=rows.SelectMany(i=>verifiedOrdinateAxes[i].Stations).Append(origin).Distinct().ToList();
+                var confirmed=known.ToArray();
+                var pending=points.Where(a=>!Rules.LocationCovered(Coordinate(a,h),confirmed,g.Scale))
+                    .Select(a=>(Target:a,High:Coordinate(a,!h)>=(h?body.Y:body.X))).ToList();
+                if(pending.Count>0)
+                {
+                    var obstacles=Dimensions(g.View).Where(d=>!IsOrdinate(d))
+                        .Select(d=>DrawingDimensionLabel.Read(g.View,d,d.GetAnnotation() as IAnnotation))
+                        .OfType<DrawingDimensionLabel>().ToArray();
+                    ExtendViewRows(g,h,rows,pending,known,obstacles);
+                }
+            }
+            else if(AddLocations(g,points.ToArray(),plan.Zero,h,findings:findings))
+                RememberStation(g.View,h,origin);
+            var actual=verifiedOrdinateAxes.Where(a=>a.View==name && a.Direction==direction &&
+                Rules.DatumStation(a.Origin,origin,g.Scale)).SelectMany(a=>a.Stations).Append(origin).ToArray();
+            foreach(var hole in plan.Holes.Where(a=>Rules.LocationCovered(Coordinate(a,h),actual,g.Scale)))
+                g.Located.Add((h,StationKey(hole,h)));
+        }
+    }
+
     private (bool Horizontal,double Low,double High)[] RequiredStations(IView view,LinearSpan[] spans)
     {
         if(!featureSpans.TryGetValue(view,out var edges) || !witnessGeometry.TryGetValue(view,out var g))
@@ -236,7 +325,7 @@ internal sealed partial class DrawingDimensioner
             {
                 if(Known(at) || pending.Any(x=>Rules.DatumStation(Coordinate(x.Target,h),at,g.Scale))) continue;
                 var side=at>(low+high)/2;
-                if(EdgeDatum(g,h,at,side) is Anchor edge) pending.Add((edge,side));
+                if(ProfileStation(g,h,at,side) is Anchor edge) pending.Add((edge,side));
             }
             var before=verifiedOrdinateAxes.Count;
             if(pending.Count>0 && rows.Count>0 && !(g.LinkedLocations && known.Count>=2*Rules.ChainPair))
@@ -250,7 +339,12 @@ internal sealed partial class DrawingDimensioner
                 .OrderBy(p=>Coordinate(p,h)).ToArray();
             if(missing.Length>0 && datum is Anchor anchor && Math.Abs(Coordinate(anchor,h)-origin)<=tolerance)
             {
-                if(rows.Count==0) AddOrdinateAxis(g,anchor,missing,h);
+                if(attemptedDenseLocationAxes.Contains((view,h)))
+                {
+                    // 孔位阶段已确定本轴的分排。轮廓阶段保留独立控制尺寸，不再重复建组。
+                    PluginDiagnosticLog.Record("D208 保留关联轮廓尺寸",name+" · "+(h?"X":"Y")+" · 已完成本轴的坐标链创建尝试");
+                }
+                else if(rows.Count==0) AddOrdinateAxis(g,anchor,missing,h);
                 else if (missing.Length==1 && known.Count>=Rules.ChainPair &&
                     Rules.OverallChainEnd(low,high,origin,tolerance) is double end &&
                     Math.Abs(Coordinate(missing[0],h)-end)<=tolerance)
@@ -290,6 +384,7 @@ internal sealed partial class DrawingDimensioner
     private void ExtendViewRows(ViewGeometry g,bool h,List<int> rows,List<(Anchor Target,bool High)> pending,List<double> known,
         DrawingDimensionLabel[] obstacles)
     {
+        if(EndedWithoutOrdinate(g.View,h) || !document.Visible || document.ActiveView is not IModelView canvas) return;
         var current=Dimensions(g.View).Where(IsOrdinate).ToDictionary(d=>Rules.OrdinateKey(d.GetDimension2(0)?.FullName));
         var plans=new List<(int Index,IAnnotation Label,bool High,double Rail,List<double> At,List<Anchor> Added)>();
         foreach(var i in rows)
@@ -320,20 +415,39 @@ internal sealed partial class DrawingDimensioner
         foreach(var plan in plans.Where(p=>p.Added.Count>0))
         {
             var row=verifiedOrdinateAxes[plan.Index];
-            document.ClearSelection2(true);
+            stop.ThrowIfCancellationRequested();
+            DrawingSheetLayout.FinishPlacement(document);
+            var restoreGraphics=!canvas.EnableGraphicsUpdate;
             try
             {
+                if(restoreGraphics) canvas.EnableGraphicsUpdate=true;
                 var mgr=(ISelectionMgr)document.SelectionManager;
                 var data=(SelectData)mgr.CreateSelectData();
                 data.View=(View)g.View;
-                if(!plan.Label.Select3(false,null) ||
+                if(!plan.Label.Select3(false,data) ||
                     plan.Added.Any(s=>s.Entity is not IEntity e || !e.Select4(true,data)) ||
                     mgr.GetSelectedObjectCount2(-1)!=plan.Added.Count+1) continue;
-                document.EditOrdinate();
+                if(!Equals(mgr.GetSelectedObjectsDrawingView2(1,-1),g.View) ||
+                    !Enumerable.Range(0,plan.Added.Count).All(i=>
+                        MatchesSelectedOrdinate(plan.Added[i],mgr.GetSelectedObject6(i+2,-1)) &&
+                        Equals(mgr.GetSelectedObjectsDrawingView2(i+2,-1),g.View))) continue;
+                DrawingSheetLayout.PlaceNativeAnnotation(document,document.EditOrdinate,
+                    g.View.GetName2()+" · "+(h?"X":"Y")+" 向坐标补 "+plan.Added.Count+" 站");
             }
-            finally { document.SetPickMode(); document.ClearSelection2(true); }
+            finally
+            {
+                try { document.ClearSelection2(true); }
+                finally { if(restoreGraphics) canvas.EnableGraphicsUpdate=false; }
+            }
             var after=Dimensions(g.View).Where(IsOrdinate).ToDictionary(d=>Rules.OrdinateKey(d.GetDimension2(0)?.FullName));
             var added=after.Keys.Except(current.Keys).ToArray();
+            if(added.Length==0 && current.Keys.All(after.ContainsKey))
+            {
+                ordinateAxesWithoutNativeResult.Add((g.View,h));
+                PluginDiagnosticLog.Record("工程图坐标待人工标注",g.View.GetName2()+" · "+(h?"X":"Y")+
+                    " 向既有坐标组未返回新增项，保留原组并停止重试。");
+                break;
+            }
             var stations=plan.Added.Select(s=>Coordinate(s,h)).ToArray();
             var distances=row.Distances.Concat(stations.Select(x=>Math.Abs(x-row.Origin)/g.Scale)).ToArray();
             var names=new HashSet<string>(row.Names.Concat(added));

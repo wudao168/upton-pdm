@@ -42,7 +42,10 @@ public sealed record ProjectFileUploadReceipt(Guid ProjectId, ProjectFile File)
 }
 
 /// <summary>发布成品归档项：文件已经存在于发布目录，这里只登记它的名称、位置、长度和指纹。</summary>
-public sealed record ReleaseArchiveFile(string FileName, string StorageRelativePath, long FileLength, string Sha256);
+public sealed record ReleaseArchiveFile(string FileName, string StorageRelativePath, long FileLength, string Sha256)
+{
+    public static string CommentFor(string releaseNumber) => $"发布成品 · {releaseNumber}";
+}
 
 public interface IProjectFileRepository
 {
@@ -54,6 +57,7 @@ public interface IProjectFileRepository
     Task<ProjectFile?> FindAsync(Guid fileId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectFileVersion>> ListVersionsAsync(Guid fileId, CancellationToken cancellationToken);
     Task<ProjectFileVersion?> FindVersionAsync(Guid fileId, Guid versionId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ProjectFile>> ListArchivedReleaseFilesAsync(Guid rootProjectId, Guid folderId, string releaseNumber, CancellationToken cancellationToken);
     Task<ProjectFile> AddVersionAsync(StoredProjectFileUpload upload, string actor, string? comment, CancellationToken cancellationToken);
     Task<ProjectFileUploadReceipt?> FindUploadReceiptAsync(Guid sessionId, string actor, CancellationToken cancellationToken);
     Task<ProjectFile> CommitUploadAsync(StoredProjectFileUpload upload, string actor, string? comment, CancellationToken cancellationToken);

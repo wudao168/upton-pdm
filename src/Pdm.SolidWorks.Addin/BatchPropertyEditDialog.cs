@@ -532,7 +532,7 @@ internal sealed class PropertyWritebackPreviewItem
     public string RequestedAt { get; }
 }
 
-internal sealed class BatchPropertyEditDialog : Form
+internal sealed partial class BatchPropertyEditDialog : Form
 {
     private const int StandardControlWidth = 120;
     private const int StandardControlHeight = 30;
@@ -601,6 +601,7 @@ internal sealed class BatchPropertyEditDialog : Form
     private bool operationPaused;
     private bool operationStopRequested;
     private bool thumbnailLoadingStarted;
+    private bool showWithoutActivation;
 
     public BatchPropertyEditDialog(
         IReadOnlyList<BatchPropertyEditItem> items,
@@ -640,10 +641,21 @@ internal sealed class BatchPropertyEditDialog : Form
         };
         Shown += (_, _) =>
         {
-            BringToFront();
-            Activate();
+            if (Modal)
+            {
+                BringToFront();
+                Activate();
+            }
             if (rows != null) StartThumbnailLoading();
         };
+    }
+
+    protected override bool ShowWithoutActivation => showWithoutActivation;
+
+    internal void ShowAfterLoading(IntPtr owner)
+    {
+        showWithoutActivation = !DialogWindowSizing.IsForeground(owner);
+        Show(new DialogWindowSizing.NativeWindowOwner(owner));
     }
 
     internal void InitializeContents(
@@ -1008,13 +1020,18 @@ internal sealed class BatchPropertyEditDialog : Form
         }
 
 
+        ExecutePropertyCardRead(selectedItems, button);
+    }
+
+    private void ExecutePropertyCardRead(BatchPropertyEditItem[] selectedItems, Button button = null)
+    {
         operationRunning = true;
         operationPaused = false;
         operationStopRequested = false;
         propertyWorkspaceHost.Enabled = false;
         close.Enabled = false;
         execute.Enabled = false;
-        button.Enabled = false;
+        if (button != null) button.Enabled = false;
         UseWaitCursor = true;
         executionPanel.Visible = true;
         pause.Text = "暂停";
@@ -1025,7 +1042,7 @@ internal sealed class BatchPropertyEditDialog : Form
         try
         {
             UpdateExecutionProgress("准备读取当前属性卡", 0, selectedItems.Length);
-            ReloadCardSelectors();
+            if (button != null) RefreshChangedPropertyCardSources(true);
             var readCount = readCurrentPropertyCardValues(selectedItems, UpdateExecutionProgress);
             executionStatus.Text = string.Concat(
                 "当前属性卡读取完成：",
@@ -1048,7 +1065,8 @@ internal sealed class BatchPropertyEditDialog : Form
             PluginDiagnosticLog.Record("异常", exception.ToString());
             executionStatus.Text = "读取当前属性卡失败，请重试；详情已记录到插件诊断日志。";
             executionStatus.ForeColor = Color.FromArgb(190, 55, 55);
-            TopMostMessageBox.Show(this, executionStatus.Text, "UPLM", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (button != null)
+                TopMostMessageBox.Show(this, executionStatus.Text, "UPLM", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {
@@ -1060,7 +1078,8 @@ internal sealed class BatchPropertyEditDialog : Form
             pause.Visible = false;
             stop.Visible = false;
             UseWaitCursor = false;
-            button.Enabled = true;
+            if (button != null) button.Enabled = true;
+            pendingCardReads.ExceptWith(selectedItems);
             rows.ResetBindings();
             RefreshGridComboBoxValues();
             UpdateSummary();
@@ -2087,6 +2106,9 @@ internal sealed class BatchPropertyEditDialog : Form
     {
         if (disposing && !IsDisposed)
         {
+            propertyCardRefreshTimer.Dispose();
+            foreach (var watcher in propertyCardWatchers.Values) watcher.Dispose();
+            propertyCardWatchers.Clear();
             fillResultToolTip.Dispose();
             thumbnailCancellation.Cancel();
             foreach (var image in thumbnails.Values.Concat(fallbackThumbnails.Values))
@@ -2546,7 +2568,7 @@ internal sealed class BatchPropertyEditDialog : Form
             CancelValidation("勾选的图档均有未读字段，请先重新读取属性卡。");
             return;
         }
-        ReloadCardSelectors();
+        RefreshChangedPropertyCardSources(true);
         var templates = new Dictionary<CadDocumentKind, NativePropertyCardTemplate>();
         foreach (var kind in assignable.Select(item => item.OperationItem.Node.Kind).Distinct())
         {

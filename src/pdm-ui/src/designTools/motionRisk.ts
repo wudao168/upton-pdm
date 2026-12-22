@@ -9,6 +9,7 @@ export type Risk = {
   need: string
   limit: string
   ratio?: number
+  referenceBasis?: string
   advice: string
 }
 
@@ -51,12 +52,6 @@ function rule(label: string): Rule {
 
 export function checkPart(label: string): Risk['part'] {
   return rule(label)[0]
-}
-
-export function confirmationAdvice(label: string) {
-  if (label === '丝杠临界转速') return '按丝杠样本与装配图确认螺纹底径、支撑方式和有效跨距。'
-  if (label === '丝杠轴向承载力') return '确认螺纹底径和最不利受压长度，按实际支撑方式复算。'
-  return rule(label)[1]
 }
 
 const missingLimits: Record<string, string> = {

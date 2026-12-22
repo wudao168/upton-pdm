@@ -10,10 +10,37 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 
 internal sealed partial class DrawingDimensioner
 {
+    private static string ConeAngleText(double half)=>"锥面半角 "+Rules.PatternNumber(half*180/Math.PI)+"°";
+
+    private bool ConeAngleNote(ViewGeometry view,Anchor tip,Anchor root,double half)
+    {
+        var notes=audit!=null ? audit.Notes(view.View) :
+            (view.View.GetNotes() as object[]??Array.Empty<object>()).OfType<INote>();
+        return notes.Any(n=>Rules.NoteText(n.GetText())==ConeAngleText(half) &&
+            n.GetAnnotation() is IAnnotation a && !a.IsDangling() &&
+            a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
+            (audit?.Attached(a)??a.GetAttachedEntities3() as object[]) is object[] refs &&
+            (refs.Contains(tip.Entity) || refs.Contains(root.Entity)));
+    }
+
+    private bool AddConeAngleNote(ViewGeometry g,Anchor tip,Anchor root,double half,bool horizontal)
+    {
+        if(Is45Degrees(half)) return false;
+        var body=g.Bounds;
+        var at=(Coordinate(tip,horizontal)+Coordinate(root,horizontal))/2;
+        foreach(var high in new[]{true,false})
+        {
+            var x=horizontal?at:high?body.Right+Offset:body.Left-Offset;
+            var y=horizontal?(high?body.Top+Offset:body.Bottom-Offset):at;
+            if(CanPlace(x,y) && InsertVerifiedHoleNote(g,tip,ConeAngleText(half),x,y,exactAttachment:true)) return true;
+        }
+        return false;
+    }
+
     // D237 只选同一完整外锥的两条真形母线。尺寸必须返回完整锥角及两个原生引用。
     private bool TryShaftConeAngle(ViewGeometry g,IFace2 cone,Anchor small,Anchor large,double half)
     {
-        if(audit!=null || failedContourPick || ChamferSession==null ||
+        if(audit!=null ||
             g.View.ModelToViewTransform?.ArrayData is not double[] m ||
             Rules.ProjectPoint(small.Axis,m) is not double[] a || Rules.ProjectPoint(large.Axis,m) is not double[] b) return false;
         var length=AxisDistance(small.Axis,large.Axis)*g.Scale;
@@ -21,28 +48,38 @@ internal sealed partial class DrawingDimensioner
         var x=b[0]+(b[0]-a[0])*Offset/length;
         var y=b[1]+(b[1]-a[1])*Offset/length;
         if(!CanPlace(x,y)) return false;
-        using var ready=OpenOutlineCanvas();
-        if(ready==null) return false;
-        var lines=ViewSegments(g.View,g.Scale);
-        OutlinePick Pick(int sign)
+        var edges=new HashSet<object>((cone.GetEdges() as object[]??Array.Empty<object>()).OfType<IEdge>());
+        var lines=g.Lines.Where(l=>edges.Contains(l.Entity)).ToArray();
+        object Pick(IEnumerable<ProjectedEdge> candidates,int sign)
         {
             if(!Rules.ConeSideProjection(a,b,small.Diameter/2,large.Diameter/2,g.Scale,sign,EntityTolerance,
                out var from,out var to)) return null;
-            foreach(var l in lines)
-                if(Rules.SameSegment(from,to,l.Start,l.End,Rules.StationTolerance*g.Scale) &&
-                   l.Entity is ISilhouetteEdge edge && Equals(edge.GetFace(),cone))
+            foreach(var l in candidates)
+            {
+                if(!Rules.SameSegment(from,to,l.Start,l.End,Rules.StationTolerance*g.Scale)) continue;
+                if(l.Entity is IEdge) return l.Entity;
+                if(l.Entity is ISilhouetteEdge edge)
                     return new OutlinePick{Edge=edge,X=(from[0]+to[0])/2,Y=(from[1]+to[1])/2};
+            }
             return null;
         }
-        var one=Pick(1);
-        var two=Pick(-1);
-        if(one==null || two==null || Equals(one.Edge,two.Edge)) return false;
+        var one=Pick(lines,1);
+        var two=Pick(lines,-1);
+        if((one==null || two==null) && CanReadOutline)
+        {
+            var silhouettes=FaceSilhouettes(g.View,cone,m).ToArray();
+            one??=Pick(silhouettes,1);
+            two??=Pick(silhouettes,-1);
+        }
+        var first=one is OutlinePick firstPick?firstPick.Edge:one;
+        var second=two is OutlinePick secondPick?secondPick.Edge:two;
+        if(first==null || second==null || Equals(first,second)) return false;
         stop.ThrowIfCancellationRequested();
         return TryCreate(g,one,two,2*half,swDimensionType_e.swAngularDimension,
             ()=>document.AddDimension2(x,y,0) as IDisplayDimension,
             verify:d=>!d.GetOverride() && d.ShowDimensionValue && d.GetAnnotation() is IAnnotation note &&
                 note.GetAttachedEntities3() is object[] refs && refs.Length==2 &&
-                refs.All(r=>r is ISilhouetteEdge e && Equals(e.GetFace(),cone)));
+                refs.Contains(first) && refs.Contains(second));
     }
 
     private void ReviewOffsetAndCenters(ViewGeometry[] scope,
@@ -54,6 +91,7 @@ internal sealed partial class DrawingDimensioner
         var centers=new List<ShaftCenter>();
         var axial=profiles.Select(p=>p.G).ToArray();
         var endViews=scope.Except(axial).Where(g=>g.Circles.Count>0).ToArray();
+        ReviewShaftEndHoleOffsets(endViews,axis,findings);
         foreach(var rim in skins.OrderByDescending(r=>r.Diameter))
         foreach(var face in AdjacentFaces(rim.Entity))
         {
@@ -185,6 +223,41 @@ internal sealed partial class DrawingDimensioner
         {
             RecordNativeAnnotation("中心孔剖视核对",scope[0].View,ex);
             findings.Add("D239 未能读全中心孔规格或过轴剖视，请核对原生标注。");
+        }
+    }
+
+    private void ReviewShaftEndHoleOffsets(ViewGeometry[] endViews,double[] axis,List<string> findings)
+    {
+        var located=new HashSet<IEdge>();
+        foreach(var g in endViews.OrderByDescending(g=>g==layoutSide))
+        {
+            var outer=g.Circles.Where(r=>SameAxis(r.Axis,axis) && ExteriorCylinderRim(r) && CircleFillsBody(g,r))
+                .OrderByDescending(r=>r.Diameter).FirstOrDefault();
+            if(outer.Entity==null) continue;
+            foreach(var hole in g.Circles.Where(r=>r.Entity is IEdge && !SameAxis(r.Axis,axis) &&
+                Rules.EccentricOffset(axis,r.Axis)>Rules.StationTolerance &&
+                AdjacentFaces(r.Entity).Any(f=>IsInternalCylinder(f,r.Axis,r.Diameter))))
+            {
+                stop.ThrowIfCancellationRequested();
+                if(!located.Add((IEdge)hole.Entity)) continue;
+                foreach(var horizontal in new[]{true,false})
+                {
+                    var from=Coordinate(outer,horizontal);
+                    var to=Coordinate(hole,horizontal);
+                    var low=Math.Min(from,to);
+                    var high=Math.Max(from,to);
+                    if(Rules.DatumStation(low,high,g.Scale)) continue;
+                    bool Match(LinearSpan span)=>span.Horizontal==horizontal &&
+                        Rules.MeasuredExtremes(span.Start,span.End,low,high,g.Scale) &&
+                        SheetRefs(span.Dimension) is {Length:2} refs && refs.Contains(outer.Entity) && refs.Contains(hole.Entity);
+                    var shown=ReadLinearSpans(g.View).Any(Match);
+                    if(!shown && audit==null)
+                        shown=AddLinear(g,outer.Entity,hole.Entity,(high-low)/g.Scale,horizontal,Offset,true,
+                            midpoint:(low+high)/2,prepare:UseArcCenters,
+                            verify:d=>ReadLinearSpans(g.View,new[]{d}).Any(Match));
+                    if(!shown) findings.Add(g.View.GetName2()+" · 请核对轴端偏置孔相对中心轴线的定位。");
+                }
+            }
         }
     }
 

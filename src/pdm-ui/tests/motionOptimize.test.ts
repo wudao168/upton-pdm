@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { copy, demoUnit, makeSteps, setMode } from '../src/designTools/motion'
+import { copy, demoUnit, isLimitFailure, makeSteps, setMode } from '../src/designTools/motion'
 import { catalog } from '../src/designTools/motionCatalog'
 import { optimizeMotion } from '../src/designTools/motionOptimize'
 import { analyze } from '../src/designTools/motionSizing'
@@ -123,8 +123,7 @@ describe('工况优化', () => {
     expect(row.after.motor).toEqual(catalog.find(p=>p.model===row.after.motor?.model))
     expect(c.review.map(row=>row.axis)).toEqual(['X'])
     expect(c.review[0].checks).toContainEqual(expect.objectContaining({
-      label:'丝杠临界转速',calculated:expect.arrayContaining([expect.stringContaining('21.5 mm · THK SBK')]),
-      confirmation:expect.stringContaining('装配图'),
+      label:'丝杠临界转速',value:expect.stringMatching(/参考 .* rpm/),source:'丝杠轴身估算',
     }))
     expect(c.assumptions.join('；')).toContain('供电')
     expect(s).toEqual(original)
@@ -179,7 +178,8 @@ describe('工况优化', () => {
     for (const {axis,after} of c.axes) Object.assign(s.axes[axis],after)
     const final=analyze(s)
     for (const row of c.review) expect(row.checks.map(check=>check.label)).toEqual(final.byAxis[row.axis].checks
-      .filter(check=>check.state==='待核实').map(check=>check.label))
+      .filter(check=>check.state!=='满足'&&!isLimitFailure(check)).map(check=>check.label))
+    expect(c.issues).toContainEqual(expect.objectContaining({label:'丝杠轴向承载力',reference:true}))
   })
 })
 

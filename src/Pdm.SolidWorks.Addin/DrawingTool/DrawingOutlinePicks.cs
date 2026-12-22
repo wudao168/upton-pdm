@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using Rules = Upton.Pdm.SolidWorks.Drawing.DrawingAnnotationRules;
 
 namespace Upton.Pdm.SolidWorks.Drawing;
 
@@ -14,135 +15,213 @@ internal sealed partial class DrawingDimensioner
     {
         internal ISilhouetteEdge Edge;
         internal double X,Y;
-        internal string Owner;
+        internal ConeSelection Cone;
+        internal bool NeedsBoundRim;
     }
 
     // 完整锥面直接核对两端圆。截断锥面只在本面参数范围内取样，
     // 不调用整幅视图的轮廓枚举。样点不能用作标注的几何引用。
-    private static List<(double[] Small,double[] Large,bool Whole)> ConeRims(IFeature source)
+    private static (double[] Small,double[] Large,bool Whole,bool Inner) ConeFaceRims(IFace2 face)
     {
-        var result=new List<(double[],double[],bool)>();
-        if(source?.GetFaces() is not object[] faces) return result;
-        foreach(var obj in faces)
+        if(face?.GetSurface() is not ISurface surface || !surface.IsCone()) return default;
+        var rims=CircleEdges(face,false).OrderBy(t=>t.Circle[6]).ToArray();
+        var inner=face.FaceInSurfaceSense();
+        if(rims.Length>=2 && SameAxis(rims[0].Circle,rims[rims.Length-1].Circle) &&
+            rims[0].Circle[6]>0 && rims[rims.Length-1].Circle[6]-rims[0].Circle[6]>DrawingAnnotationRules.StationTolerance)
         {
-            if(obj is not IFace2 face || face.GetSurface() is not ISurface surface || !surface.IsCone()) continue;
-            var rims=CircleEdges(face,false).OrderBy(t=>t.Circle[6]).ToArray();
-            if(rims.Length>=2 && SameAxis(rims[0].Circle,rims[rims.Length-1].Circle) &&
-               rims[0].Circle[6]>0 && rims[rims.Length-1].Circle[6]-rims[0].Circle[6]>DrawingAnnotationRules.StationTolerance)
-            {
-                var whole=rims.Length==2 && face.GetEdgeCount()==2 &&
-                    rims.All(t=>t.Edge.GetCurveParams3() is ICurveParamData range &&
-                        DrawingAnnotationRules.WholeConeRim(range.UMaxValue-range.UMinValue));
-                result.Add((rims[0].Circle,rims[rims.Length-1].Circle,whole));
-                continue;
-            }
-            if(face.GetUVBounds() is not double[] uv || uv.Length<4 || surface.ConeParams2 is not double[] cone) continue;
-            double[] Ring(double fraction)=>DrawingAnnotationRules.ConeProbeRing(cone,
-                surface.Evaluate(uv[0]+fraction*(uv[1]-uv[0]),uv[2]+fraction*(uv[3]-uv[2]),0,0) as double[]);
-            // 取整个轴向区间。两处内部样本只覆盖半条母线，不能与完整设计边长比较。
-            var a=Ring(0);
-            var b=Ring(1);
-            if(a==null || b==null || Math.Abs(a[6]-b[6])<=DrawingAnnotationRules.StationTolerance) continue;
-            result.Add(a[6]<b[6]?(a,b,false):(b,a,false));
+            // The periodic seam can be a third edge even when both ends are full circles.
+            var whole=rims.Length==2 && face.GetEdgeCount()<=3 &&
+                rims.All(t=>t.Edge.GetCurveParams3() is ICurveParamData range &&
+                    DrawingAnnotationRules.WholeConeRim(range.UMaxValue-range.UMinValue));
+            return (rims[0].Circle,rims[rims.Length-1].Circle,whole,inner);
         }
-        return result;
+        if(face.GetUVBounds() is not double[] uv || uv.Length<4 || surface.ConeParams2 is not double[] cone) return default;
+        double[] Ring(double fraction)=>DrawingAnnotationRules.ConeProbeRing(cone,
+            surface.Evaluate(uv[0]+fraction*(uv[1]-uv[0]),uv[2]+fraction*(uv[3]-uv[2]),0,0) as double[]);
+        // 取整个轴向区间。两处内部样本只覆盖半条母线，不能与完整设计边长比较。
+        var a=Ring(0);
+        var b=Ring(1);
+        if(a==null || b==null || Math.Abs(a[6]-b[6])<=DrawingAnnotationRules.StationTolerance) return default;
+        return a[6]<b[6]?(a,b,false,inner):(b,a,false,inner);
     }
 
-    // SW 返回视图局部未缩放的点。通过数组筛选，避免逐条跨进程求临时剪影的无界曲线。
-    private static List<ProjectedEdge> ViewSegments(IView view,double scale)
+    // 可见剪影按零件面筛选。只解析已知所属面的有限线段，避免原生整幅图形数据重算。
+    private static IEnumerable<ProjectedEdge> FaceSilhouettes(IView view,IFace2 face,double[] matrix)
     {
-        var result=new List<ProjectedEdge>();
-        if(!(scale>0) || view.Position is not double[] center || center.Length<2 ||
-            view.GetPolylines7(1,out var poly) is not object[] entities || entities.Length>EntityLimit ||
-            poly is not double[] data || DrawingAnnotationRules.StraightSegments(data,entities.Length) is not int[] indices)
-            return result;
-        double[] Point(int at)=>new[]{center[0]+scale*data[at],center[1]+scale*data[at+1],scale*data[at+2]};
-        for(int i=0;i<indices.Length;i++)
+        if(face==null || matrix==null) yield break;
+        foreach(var (edge,owner) in VisibleSilhouetteFaces(view))
         {
-            var at=indices[i];
-            if(at<0 || entities[i] is not ISilhouetteEdge edge) continue;
-            result.Add(new ProjectedEdge(edge,Point(at),Point(at+3)));
+            if(!Equals(owner,face) || edge.GetCurve() is not ICurve curve || !curve.IsLine() ||
+                edge.GetStartPoint()?.ArrayData is not double[] {Length:>=3} a ||
+                edge.GetEndPoint()?.ArrayData is not double[] {Length:>=3} b ||
+                Rules.ProjectPoint(a,matrix) is not double[] first ||
+                Rules.ProjectPoint(b,matrix) is not double[] last) continue;
+            yield return new ProjectedEdge(edge,first,last);
         }
-        return result;
     }
 
-    private bool PickCone(ViewGeometry g,string feature,double length,double angle,
-        List<(double[] Small,double[] Large,bool Whole)> rims)
+    private sealed class ConeTarget
     {
-        var v=g.View;
-        if(v.ModelToViewTransform?.ArrayData is not double[] m || !(g.Scale>0)) return false;
-        var segments=ViewSegments(v,g.Scale);
-        stop.ThrowIfCancellationRequested();
-        int matches=0;
-        foreach(var (a,b,whole) in rims)
+        internal IFace2 Face;
+        internal ConeSelection Cone;
+        internal double[] Start,End;
+        internal double X,Y;
+        internal ProjectedEdge Reference;
+    }
+
+    // 先从已核实的模型面和投影端点找第二引用。没有合法组合时无需激活图面或枚举临时剪影。
+    // 同一锥面被分割时实际剪影可能属于另一片，保留按实际归属面复核的路径。
+    private IEnumerable<ConeTarget> ConeTargets(ViewGeometry g,string feature,double[] m,
+        (IFace2 Face,double[] Small,double[] Large,bool Whole,bool Inner)[] rims,bool completeStation,
+        HashSet<(double X,double Y,object Reference)> attempted)
+    {
+        foreach(var (source,a,b,_,inner) in rims)
         {
-            var p=DrawingAnnotationRules.ProjectPoint(a,m);
-            var q=DrawingAnnotationRules.ProjectPoint(b,m);
+            stop.ThrowIfCancellationRequested();
+            var p=Rules.ProjectPoint(a,m);
+            var q=Rules.ProjectPoint(b,m);
             if(p==null || q==null) continue;
+            var split=rims.Any(r=>!Equals(r.Face,source) && r.Inner==inner &&
+                Rules.SameOpening(r.Small,a) && Rules.SameOpening(r.Large,b));
             foreach(var sign in new[]{-1,1})
             {
-                if(!DrawingAnnotationRules.ConeSideProjection(p,q,a[6],b[6],g.Scale,sign,EntityTolerance,
+                if(!Rules.ConeSideProjection(p,q,a[6],b[6],g.Scale,sign,EntityTolerance,
                     out var start,out var end)) continue;
                 var x=(start[0]+end[0])/2;
                 var y=(start[1]+end[1])/2;
                 if(!g.Bounds.Contains(x,y)) continue;
-                foreach(var line in segments)
-                {
-                    if(!DrawingAnnotationRules.SameSegment(start,end,line.Start,line.End,
-                        DrawingAnnotationRules.StationTolerance*g.Scale)) continue;
-                    matches++;
-                    stop.ThrowIfCancellationRequested();
-                    var edge=(ISilhouetteEdge)line.Entity;
-                    if(edge.GetFace() is not IFace2 face || face.GetSurface() is not ISurface surface ||
-                        !surface.IsCone() || face.GetFeature() is not IFeature f || f.Name!=feature ||
-                        f.GetTypeName2()!="Chamfer" || !whole && !OnTrimmedFace(face,m,start,end)) continue;
-                    var pick=new OutlinePick{Edge=edge,Owner=feature,X=x,Y=y};
-                    var hit=new ProjectedEdge(pick,start,end);
-                    if(!ChamferLeader(g,hit).Valid) continue;
-                    document.ClearSelection2(true);
-                    try
-                    {
-                        if(!SelectInView(v,pick,false)) continue;
-                        stop.ThrowIfCancellationRequested();
-                        failedContourPick=true;
-                        var ok=TryConeLeader(g,hit,feature,length,angle);
-                        failedContourPick=!ok;
-                        PluginDiagnosticLog.Record("C30 母线",feature+" · 模型与可见边匹配 · 原生倒角 "+ok);
-                        return ok;
-                    }
-                    finally { document.ClearSelection2(true); }
-                }
+                // 一次只创建一个原生标注。重试重新解析排除上次引用的首个组合。
+                var reference=ConeReferences(g,new ProjectedEdge(null,start,end),source,m,a)
+                    .FirstOrDefault(r=>!attempted.Contains((x,y,r.Entity)));
+                if(reference.Entity==null && !split) continue;
+                yield return new ConeTarget{Face=source,Cone=new ConeSelection(feature,a,b,sign,inner,completeStation),
+                    X=x,Y=y,Start=start,End=end,Reference=reference};
             }
         }
-        PluginDiagnosticLog.Record("C30 母线",feature+" · 可见直线 "+segments.Count+" · 端点符合 "+matches+" · 未选取");
-        return false;
     }
 
-    private static bool OnTrimmedFace(IFace2 face,double[] m,double[] p,double[] q)
+    private (bool Made,bool Attempted) PickCone(ViewGeometry g,string feature,double length,double angle,
+        ConeTarget[] targets,double[] m,HashSet<(double X,double Y,object Reference)> attempted)
     {
-        // 轮廓直线可能无界。两端及中间均需回落到本片修剪后的实体面。
-        if(m.Length<13 || !(m[12]>0)) return false;
-        foreach(var t in new[]{0d,.5,1d})
+        var v=g.View;
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        var silhouettes=VisibleSilhouetteFaces(v).ToArray();
+        var projected=clock.ElapsedMilliseconds;
+        var plans=new List<(OutlinePick Pick,ProjectedEdge Slope,IFace2 ReferenceFace,bool Direct,
+            (bool Valid,double X,double Y,double Score) Leader,ProjectedEdge Reference)>();
+        stop.ThrowIfCancellationRequested();
+        int matches=0,confirmed=0,references=0,selections=0;
+        foreach(var target in targets)
         {
-            double Coord(int i)=>(p[i]+(q[i]-p[i])*t-m[9+i])/m[12];
-            double Model(int j)=>m[j]*Coord(0)+m[j+1]*Coord(1)+m[j+2]*Coord(2);
-            var x=Model(0); var y=Model(3); var z=Model(6);
-            if(face.GetClosestPointOn(x,y,z) is not double[] {Length:>=3} hit ||
-                !(Math.Abs(hit[0]-x)<=DrawingAnnotationRules.StationTolerance &&
-                  Math.Abs(hit[1]-y)<=DrawingAnnotationRules.StationTolerance &&
-                  Math.Abs(hit[2]-z)<=DrawingAnnotationRules.StationTolerance)) return false;
+            var start=target.Start;
+            var end=target.End;
+            var source=target.Face;
+            var slope=new ProjectedEdge(null,start,end);
+            foreach(var (edge,face) in silhouettes)
+            {
+                stop.ThrowIfCancellationRequested();
+                // 必须能核实剪影归属面、实体端点和可见斜边。无法绑定的剪影交给已有的其他投影或内部诊断。
+                var same=Equals(face,source);
+                if(!same && !SameConeFace(face,target.Cone)) continue;
+                matches++;
+                if(!SameNativeChamferSilhouette(edge,slope,m,g.Scale)) continue;
+                confirmed++;
+                var pick=new OutlinePick{Edge=edge,X=target.X,Y=target.Y,Cone=target.Cone,NeedsBoundRim=!same};
+                var hit=new ProjectedEdge(pick,start,end);
+                var available=same ? target.Reference :
+                    ConeReferences(g,hit,face,m,target.Cone.Small).FirstOrDefault(r=>!attempted.Contains((pick.X,pick.Y,r.Entity)));
+                if(available.Entity==null) continue;
+                references++;
+                var leader=ChamferLeader(g,hit);
+                if(leader.Valid) plans.Add((pick,hit,face,same,leader,available));
+            }
         }
-        return true;
+        var planned=clock.ElapsedMilliseconds;
+        string Timing()=>" · 轮廓读取 "+projected+" 毫秒 · 落位核实 "+(planned-projected)+
+            " 毫秒 · 选取及创建 "+(clock.ElapsedMilliseconds-planned)+" 毫秒";
+        if(document.SelectionManager is not ISelectionMgr selection) return default;
+        foreach(var plan in plans.OrderByDescending(p=>p.Direct).ThenBy(p=>p.Leader.Score))
+        {
+            var pick=plan.Pick;
+            var original=pick.Edge;
+            try
+            {
+                document.ClearSelection2(true);
+                if(!SelectInView(v,pick,false) ||
+                    selection.GetSelectedObjectCount2(-1)!=1 ||
+                    selection.GetSelectedObject6(1,-1) is not ISilhouetteEdge chosen ||
+                    !Equals((selection.GetSelectedObjectsDrawingView2(1,-1) as IView)??chosen.GetView(),v) ||
+                    !Equals(chosen,original) && (!Equals(chosen.GetFace(),plan.ReferenceFace) ||
+                        !SameNativeChamferSilhouette(chosen,plan.Slope,m,g.Scale))) continue;
+                var reference=plan.Reference;
+                selections++;
+                pick.Edge=chosen;
+                stop.ThrowIfCancellationRequested();
+                attempted.Add((pick.X,pick.Y,reference.Entity));
+                var ok=MakeChamfer(g,plan.Slope,reference,length,leader:plan.Leader,selected:true,expectedAngle:angle);
+                PluginDiagnosticLog.Record("C30 母线",feature+" · "+v.GetName2()+" · 原生倒角 "+ok+Timing());
+                return (ok,true);
+            }
+            finally { document.ClearSelection2(true); }
+        }
+        PluginDiagnosticLog.Record("C30 母线",feature+" · 有归属面的剪影 "+silhouettes.Length+" · 同面 "+matches+
+            " · 实体核实 "+confirmed+" · 可落位 "+plans.Count+" · 可用引用 "+references+" · 原生选取 "+selections+Timing());
+        return default;
     }
 
-    private ISilhouetteEdge PickSilhouette(IView v,double x,double y)
+    // 当前实例优先使用可选择的真实斜边，避免原生图形线程临时展开剪影。
+    private (bool Made,bool Attempted) PickConeFromEdges(ViewGeometry g,double length,double angle,
+        ConeTarget[] targets,HashSet<(double X,double Y,object Reference)> attempted)
     {
-        // 避免按屏幕射线拾取。只接受本视图的真实轮廓对象。
-        if (!document.Extension.SelectByID2("","SILHOUETTE",x,y,0,false,0,null,0)) return null;
-        if (document.SelectionManager is not ISelectionMgr sel ||
-            sel.GetSelectedObject6(1,-1) is not ISilhouetteEdge edge ||
-            edge.GetView()?.GetName2()!=v.GetName2()) return null;
-        return edge;
+        var plans=from target in targets
+            where target.Reference.Entity!=null
+            from edge in g.Lines
+            where edge.Entity is IEdge &&
+                Rules.SameSegment(edge.Start,edge.End,target.Start,target.End,Rules.StationTolerance*g.Scale) &&
+                AdjacentFaces(edge.Entity).Contains(target.Face)
+            let leader=ChamferLeader(g,edge)
+            where leader.Valid
+            orderby leader.Score
+            select (target,edge,leader);
+        foreach(var (target,edge,leader) in plans)
+        {
+            stop.ThrowIfCancellationRequested();
+            if(!attempted.Add((target.X,target.Y,target.Reference.Entity))) continue;
+            var ok=MakeChamfer(g,edge,target.Reference,length,leader:leader,expectedAngle:angle,accepted:d=>
+            {
+                var id=d.GetNameForSelection();
+                if(!string.IsNullOrEmpty(id)) generatedConeChamfers[(g.View.GetName2(),id)]=target.Cone;
+            });
+            return (ok,true);
+        }
+        return default;
+    }
+
+    private static IEnumerable<(ISilhouetteEdge Edge,IFace2 Face)> VisibleSilhouetteFaces(IView view)
+    {
+        var remaining=EntityLimit;
+        var type=(int)swViewEntityType_e.swViewEntityType_SilhouetteEdge;
+        foreach(var component in (view.GetVisibleComponents() as object[]??Array.Empty<object>()).OfType<Component2>())
+        {
+            var count=view.GetVisibleEntityCount2(component,type);
+            if(count<=0) continue;
+            if(count>remaining) yield break;
+            if(view.GetVisibleEntities2(component,type) is not object[] edges || edges.Length!=count) continue;
+            remaining-=edges.Length;
+            foreach(var edge in edges.OfType<ISilhouetteEdge>())
+                if(edge.GetFace() is IFace2 face) yield return (edge,face);
+        }
+    }
+
+    private static bool SameNativeChamferSilhouette(ISilhouetteEdge edge,ProjectedEdge slope,double[] frame,double scale)
+    {
+        if(edge.GetCurve() is not ICurve curve || !curve.IsLine() ||
+            edge.GetStartPoint()?.ArrayData is not double[] {Length:>=3} a ||
+            edge.GetEndPoint()?.ArrayData is not double[] {Length:>=3} b) return false;
+        var tolerance=Rules.StationTolerance*scale;
+        return Rules.SameSegment(slope.Start,slope.End,a,b,tolerance) ||
+            Rules.ProjectPoint(a,frame) is double[] p && Rules.ProjectPoint(b,frame) is double[] q &&
+            Rules.SameSegment(slope.Start,slope.End,p,q,tolerance);
     }
 
     private bool SelectInView(IView view,object obj,bool append)
@@ -161,87 +240,127 @@ internal sealed partial class DrawingDimensioner
         data.X=pick.X;
         data.Y=pick.Y;
         try { return pick.Edge.Select2(append,data); }
-        catch(COMException error)
+        catch(COMException error) when(!Rules.IsDraftDisconnect(error.ErrorCode))
         {
             RecordNativeAnnotation("临时轮廓选取",view,error);
             return false;
         }
     }
 
-    private bool TryConeLeader(ViewGeometry g,ProjectedEdge edge,string feature,double length,double angle)
+    private IEnumerable<ProjectedEdge> ConeReferences(ViewGeometry g,ProjectedEdge edge,IFace2 face,double[] matrix,double[] axis)
     {
-        if(((OutlinePick)edge.Entity).Owner!=feature ||
-            !DrawingAnnotationRules.ConeGenerator(edge.Dx/g.Scale,edge.Dy/g.Scale,(edge.End[2]-edge.Start[2])/g.Scale,angle) ||
-            Is45Degrees(angle) && !EquivalentValue(edge.Dx/g.Scale,length)) return false;
-        if(document.SelectionManager is not ISelectionMgr selected || selected.GetSelectedObjectCount2(-1)!=1 ||
-            selected.GetSelectedObject6(1,-1) is not ISilhouetteEdge chosen ||
-            !Equals(chosen.GetFace(),((OutlinePick)edge.Entity).Edge.GetFace())) return false;
-        var leader=ChamferLeader(g,edge);
-        if(!leader.Valid) return false;
-        // 圆边在纵向投影为直线。核实所属锥面和母线端点，再作为第二条原生参照边。
-        var known=new HashSet<string>(StringComparer.OrdinalIgnoreCase){feature};
-        foreach(var rim in g.Rims.Concat(g.EndArcs))
+        HashSet<object> boundary=null;
+        var seen=new HashSet<object>();
+        bool OnFace(object entity)
         {
-            if(!AxialProjection(g.View,rim.Axis,out var h,out var center)) continue;
+            boundary??=new HashSet<object>((face.GetEdges() as object[]??Array.Empty<object>()).OfType<IEdge>());
+            return boundary.Contains(entity) || AdjacentFaces(entity).Contains(face);
+        }
+        // 核实同一锥面和母线端点。截断锥面也可用相接的真实垂直于轴的边作为第二引用。
+        foreach(var rim in g.Rims.Concat(g.EndArcs).Concat(g.Arcs.Select(a=>a.Rim)))
+        {
+            if(!Rules.AxialProjection(rim.Axis,matrix,out var h,out var center)) continue;
             bool Joined(double[] p)=>Close(p[h?0:1],Coordinate(rim,h)) &&
                 Close(Math.Abs(p[h?1:0]-center),rim.Diameter*g.Scale/2);
-            if(!(Joined(edge.Start)||Joined(edge.End)) || ChamferOwner(rim.Entity,known)==null) continue;
-            var reference=new ProjectedEdge(rim.Entity,edge.Start,edge.End);
-            return MakeChamfer(g,edge,reference,length,leader:leader,selected:true,expectedAngle:angle);
+            if((Joined(edge.Start)||Joined(edge.End)) && !seen.Contains(rim.Entity) && OnFace(rim.Entity) && seen.Add(rim.Entity))
+                yield return new ProjectedEdge(rim.Entity,edge.Start,edge.End);
         }
-        return false;
+        if(!Rules.AxialProjection(axis,matrix,out var axial,out _)) yield break;
+        foreach(var line in g.Lines)
+            if(line.Aligned(!axial) && SharedChamferEnd(edge,line,g.Scale) &&
+                !seen.Contains(line.Entity) && OnFace(line.Entity) && seen.Add(line.Entity)) yield return line;
+        // An end circle can be drawn edge-on under another rim. Match its two actual projected extent points.
+        foreach(var (ring,circle) in CircleEdges(face,false))
+        {
+            if(seen.Contains(ring) || !SameAxis(circle,axis) ||
+                DrawingAnnotationRules.ProjectPoint(circle,matrix) is not double[] center) continue;
+            var along=axial?0:1;
+            var across=1-along;
+            bool AtRim(double[] p)=>Close(p[along],center[along]) &&
+                Close(Math.Abs(p[across]-center[across]),circle[6]*g.Scale);
+            if(AtRim(edge.Start) || AtRim(edge.End)) yield return new ProjectedEdge(ring,edge.Start,edge.End);
+        }
     }
 
-    // 每个投影的同一倒角只尝试一次。只在重新选取时检查原生对象，
-    // 不读取不稳定的轮廓端点，不跨尺寸插入持有句柄。
-    private readonly HashSet<string> triedCones=new(StringComparer.OrdinalIgnoreCase);
-    private bool failedContourPick;
+    // 每个特征在一个投影仅尝试有限的真实参照组合。其他特征独立核对。
+    private readonly HashSet<(string Feature,IView View)> triedCones=new();
+    private const int ConeAttemptsPerView=2;
     private bool ConeLeader(ViewGeometry[] views,string feature,double length,double angle)
     {
-        if(ChamferSession==null || document is not IDrawingDoc drawing || views.Length==0 || length<=0) return false;
-        if(!DrawingAnnotationRules.AllowConePick(angle,failedContourPick,triedCones.Contains(feature))) return false;
+        if(!DrawingAnnotationRules.AllowConePick(angle,audit!=null,false) ||
+            document is not IDrawingDoc || views.Length==0 || length<=0 ||
+            views.All(g=>triedCones.Contains((feature,g.View)))) return false;
         var part=views[0].View.ReferencedDocument as IPartDoc;
         var source=part?.FeatureByName(feature) as IFeature;
-        List<(double[] Small,double[] Large,bool Whole)> rims;
-        try { rims=ConeRims(source); }
-        catch(COMException ex)
+        (IFace2 Face,double[] Small,double[] Large,bool Whole,bool Inner)[] rims;
+        object[] faces;
+        try
+        {
+            faces=source?.GetFaces() as object[]??Array.Empty<object>();
+            rims=faces.OfType<IFace2>().Select(face=>(face,Profile:ConeFaceRims(face)))
+                .Where(r=>r.Profile.Small!=null)
+                .Select(r=>(r.face,r.Profile.Small,r.Profile.Large,r.Profile.Whole,r.Profile.Inner)).ToArray();
+        }
+        catch(COMException ex) when(!DrawingAnnotationRules.IsDraftDisconnect(ex.ErrorCode))
         {
             RecordNativeAnnotation("倒角圆边",views[0].View,ex);
             return false;
         }
-        if(rims.Count==0) return false;
+        if(rims.Length==0) return false;
         var clock=System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            var owners=new HashSet<string>(StringComparer.OrdinalIgnoreCase){feature};
-            var candidates=views.Select(g=>(View:g,Matrix:g.View.ModelToViewTransform?.ArrayData as double[]))
+            var first=rims[0];
+            // 铣平把同一回转加工面截成几片时，只有全部面处于相同轴向站位和半径才合注。
+            var completeStation=faces.Length==rims.Length &&
+                rims.All(r=>r.Inner==first.Inner && DrawingAnnotationRules.SameOpening(r.Small,first.Small) &&
+                    DrawingAnnotationRules.SameOpening(r.Large,first.Large));
+            var candidates=views.Where(g=>!triedCones.Contains((feature,g.View)))
+                .Select(g=>(View:g,Matrix:g.View.ModelToViewTransform?.ArrayData as double[]))
                 .Select(c=>(c.View,Axial:rims.Where(r=>DrawingAnnotationRules.AxialProjection(r.Small,c.Matrix,out _,out _) &&
-                    DrawingAnnotationRules.ConeLegMatches(r.Large[6]-r.Small[6],Math.Abs(AxisDistance(r.Small,r.Large)),angle,length)).ToList()))
-                .Where(c=>c.Axial.Count!=0 && c.View.Rims.Concat(c.View.EndArcs).Any(r=>ChamferOwner(r.Entity,owners)!=null));
+                    DrawingAnnotationRules.ConeLegMatches(r.Large[6]-r.Small[6],Math.Abs(AxisDistance(r.Small,r.Large)),angle,length)).ToArray()))
+                .Where(c=>c.Axial.Length!=0)
+                .OrderByDescending(c=>c.View==layoutSide && first.Whole && !first.Inner &&
+                    AxialProjection(c.View.View,first.Small,out var horizontal,out _) &&
+                    c.View.View.ModelToViewTransform?.ArrayData is double[] matrix &&
+                    SolidExtent(c.View.View,matrix,horizontal?0:1,out var low,out var high) &&
+                    Rules.ProjectPoint(first.Small,matrix) is double[] p &&
+                    (Rules.DatumStation(p[horizontal?0:1],low,c.View.Scale) ||
+                     Rules.DatumStation(p[horizontal?0:1],high,c.View.Scale)) &&
+                    Math.Min(c.View.Bounds.Width,c.View.Bounds.Height)>first.Large[6]*2*c.View.Scale+Rules.ContactTolerance);
             foreach(var (g,axial) in candidates)
             {
                 stop.ThrowIfCancellationRequested();
                 var name=g.View.GetName2();
-                using var ready=OpenOutlineCanvas();
-                if(ready==null) return false;
-                var previous=(drawing.ActiveDrawingView as IView)?.GetName2() ??
-                    (drawing.GetCurrentSheet() as ISheet)?.GetName();
-                if(string.IsNullOrEmpty(previous)) continue;
                 ReportStage?.Invoke("正在核对倒角中点 · "+feature+" · "+name);
                 stop.ThrowIfCancellationRequested();
                 var started=clock.ElapsedMilliseconds;
                 try
                 {
-                    if(previous!=name && !drawing.ActivateView(name)) continue;
-                    stop.ThrowIfCancellationRequested();
-                    // 不跨视图重试。上一次试建失败后，其他视图的临时轮廓也可能已经失效。
-                    triedCones.Add(feature);
-                    PluginDiagnosticLog.Record("C31 倒角",feature+" · "+name+" · 单投影核对");
-                    return PickCone(g,feature,length,angle,axial);
+                    triedCones.Add((feature,g.View));
+                    var attempted=new HashSet<(double,double,object)>();
+                    for(int attempt=0;attempt<ConeAttemptsPerView;attempt++)
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        if(!(g.Scale>0) || g.View.ModelToViewTransform?.ArrayData is not double[] m) break;
+                        var targets=ConeTargets(g,feature,m,axial,completeStation,attempted).ToArray();
+                        PluginDiagnosticLog.Record("C31 倒角",feature+" · "+name+" · 候选 "+targets.Length+
+                            " · 累计 "+(clock.ElapsedMilliseconds-started)+" 毫秒");
+                        if(targets.Length==0) break;
+                        // SelectData.View 和第二实体的 SelectEntity 明确指定投影，实际选中视图仍逐项回读。
+                        var result=PickConeFromEdges(g,length,angle,targets,attempted);
+                        if(!result.Attempted && CanReadOutline)
+                            result=PickCone(g,feature,length,angle,targets,m,attempted);
+                        if(result.Made) return true;
+                        if(!result.Attempted) break;
+                    }
+                }
+                catch(COMException ex) when(!DrawingAnnotationRules.IsDraftDisconnect(ex.ErrorCode))
+                {
+                    RecordNativeAnnotation("倒角轮廓核对",g.View,ex);
                 }
                 finally
                 {
-                    if(previous!=name) drawing.ActivateView(previous);
                     PluginDiagnosticLog.Record("C29 中点选取",feature+" · "+name+" · 用时 "+(clock.ElapsedMilliseconds-started));
                 }
             }
@@ -249,9 +368,11 @@ internal sealed partial class DrawingDimensioner
         }
         finally
         {
-            PluginDiagnosticLog.Record("工程图轮廓定点",feature+" · 锥面 "+rims.Count+" · 用时 "+clock.ElapsedMilliseconds);
+            PluginDiagnosticLog.Record("工程图轮廓定点",feature+" · 锥面 "+rims.Length+" · 用时 "+clock.ElapsedMilliseconds);
         }
     }
+
+    private bool CanReadOutline=>audit==null && ChamferSession!=null;
 
     private IDisposable OpenOutlineCanvas()
     {
@@ -289,7 +410,7 @@ internal sealed partial class DrawingDimensioner
             try
             {
                 if(!ReferenceEquals(session.Application.IActiveDoc2,draft) || !ReferenceEquals(draft.ActiveView,canvas))
-                    throw new DrawingToolException("轮廓选取期间工程图窗口发生变化，已停止本次草稿。");
+                    throw new DrawingSessionException("轮廓选取期间工程图窗口发生变化，已停止本次草稿。");
                 canvas.EnableGraphicsUpdate=false;
             }
             finally { scope.Dispose(); }
@@ -301,7 +422,6 @@ internal sealed partial class DrawingDimensioner
     // D190 由真实旋转体轮廓确定远端。只沿圆柱轴量取，不用中心到端面的距离替代总长。
     private bool CrownedOverall(ViewGeometry g,double[] matrix,int axis,double low,double high,double station,Anchor[] anchors)
     {
-        if(failedContourPick) return false;
         var key=(g.View,axis);
         if(confirmedCrowns.TryGetValue(key,out var proof) && !string.IsNullOrEmpty(proof.Name) &&
             DrawingAnnotationRules.SameLinearExtent(proof.Low,proof.High,low,high,DrawingAnnotationRules.StationTolerance*g.Scale))
@@ -381,12 +501,16 @@ internal sealed partial class DrawingDimensioner
                 var ok=Measure(endpoint,pick);
                 if(!ok)
                 {
-                    // 丢弃旧轮廓，在真实切点重新拾取并确认同一圆弧，反向试选端面边。
+                    // 使用当前视图唯一的原生圆弧引用，反向试选端面边。
                     document.ClearSelection2(true);
-                    var fresh=PickSilhouette(g.View,pick.X,pick.Y);
-                    if(fresh?.GetCurve() is ICurve other && other.IsCircle() &&
-                        other.CircleParams is double[] round && DrawingAnnotationRules.SameOpening(round,c))
-                        ok=Measure(new OutlinePick{Edge=fresh,X=pick.X,Y=pick.Y},endpoints[0].Entity);
+                    var owner=edge.GetFace() as IFace2;
+                    var current=VisibleSilhouetteFaces(g.View)
+                        .Where(e=>owner!=null && Equals(e.Face,owner)).Select(e=>e.Edge)
+                        .Where(e=>e.GetCurve() is ICurve other && other.IsCircle() &&
+                            other.CircleParams is double[] round && DrawingAnnotationRules.SameOpening(round,c))
+                        .Take(2).ToArray();
+                    if(current.Length==1)
+                        ok=Measure(new OutlinePick{Edge=current[0],X=pick.X,Y=pick.Y},endpoints[0].Entity);
                     document.ClearSelection2(true);
                 }
                 PluginDiagnosticLog.Record("D190 圆顶",g.View.GetName2()+" · 远端总长 "+Millimetres(length)+" · 关联 "+ok);

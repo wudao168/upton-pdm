@@ -298,8 +298,8 @@ public sealed class ProjectCenterPermissionApiTests
         Assert.True(view.CanEditBonus);
         Assert.True(view.CanAddNote);
         var settled = await client.PutAsJsonAsync(url + "/settlement", settlement);
-        Assert.Equal(HttpStatusCode.BadRequest, settled.StatusCode);
-        Assert.Contains("预算页仅供查看", await settled.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Forbidden, settled.StatusCode);
+        Assert.Contains("需要立项申请权限", await settled.Content.ReadAsStringAsync());
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(url + "/notes", note with { ExpectedRowVersion = view.RowVersion })).StatusCode);
         assessment = (await client.GetFromJsonAsync<BudgetAssessmentDirectory>(url + "/assessments"))!;
         Assert.True(assessment.CanEditLaborRates);

@@ -105,6 +105,24 @@ public sealed class ProjectApplicationApiTests
         var approvalElapsed = clock.ElapsedMilliseconds;
         var projectId = approved.ProjectId!.Value;
         Authenticate(client);
+        var budgetPath = $"/api/projects/{projectId}/budget";
+        var empty = (await client.GetFromJsonAsync<ProjectBudgetView>(budgetPath))!;
+        Assert.True(empty.CanEditSettlement);
+        Assert.Null(empty.BonusAmount);
+        var supplement = new SaveProjectSettlementCommand([new("设备", "套", 2, 150000)], empty.RowVersion);
+        var denied = await peer.PutAsJsonAsync(budgetPath + "/settlement", supplement);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var attempts = await Task.WhenAll(client.PutAsJsonAsync(budgetPath + "/settlement", supplement),
+            client.PutAsJsonAsync(budgetPath + "/settlement", supplement));
+        var ok = Assert.Single(attempts, result => result.IsSuccessStatusCode);
+        Assert.Single(attempts, result => result.StatusCode == HttpStatusCode.Conflict);
+        var supplemented = (await ok.Content.ReadFromJsonAsync<ProjectBudgetView>())!;
+        Assert.Equal(300000m, supplemented.SettlementAmount);
+        Assert.Equal(1500m, supplemented.BonusAmount);
+        Assert.False(supplemented.CanEditSettlement);
+        Assert.False(supplemented.SettlementFromApplication);
+        Assert.Empty((await client.GetFromJsonAsync<ProjectApplicationDetail>($"{applications}/{draft.Id}"))!.Application.Data.Input.SettlementLines ?? []);
+
         var folders = await repository.ListProjectFoldersAsync(projectId, "admin", UserRole.Administrator, default);
         var folder = Assert.Single(folders, item => item.TemplateKey == ProjectApplicationPresales.FolderKey);
         var files = await factory.Services.GetRequiredService<IProjectFileRepository>().ListAsync(projectId, folder.Id, false, default);
@@ -179,10 +197,12 @@ public sealed class ProjectApplicationApiTests
         await repository.SetOrganizationUnitManagersAsync(division.Id, "admin", [], default);
         var view = (await client.GetFromJsonAsync<ProjectApplicationView>(path))!;
         Assert.True(view.CanApply); Assert.True(view.CanApprove);
-        Assert.True(view.RequiresBudget);
+        Assert.False(view.RequiresBudget);
         var missingBudget = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(withoutBudget, 0, true));
-        Assert.Equal(HttpStatusCode.BadRequest, missingBudget.StatusCode);
-        Assert.Contains("请补齐物料成本和人工成本预算", (await missingBudget.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+        Assert.Equal(HttpStatusCode.OK, missingBudget.StatusCode);
+        var deferred = (await missingBudget.Content.ReadFromJsonAsync<ProjectApplication>())!;
+        Assert.Empty(deferred.Data.Input.SettlementLines ?? []);
+        Assert.DoesNotContain(deferred.Data.Input.BudgetAmounts?.Values ?? [], amount => amount.HasValue);
         var person = view.People.First();
         var input = new ProjectApplicationInput(null, "提前启动新客户", "HTTP特殊立项", null, new(2026, 12, 30), person.Username, [person.Username], "合同未签", true)
         {
@@ -261,6 +281,7 @@ public sealed class ProjectApplicationApiTests
         Assert.Equal(123.45m, budget.Lines.Sum(line => line.BudgetAmount));
         Assert.Equal(360.75m, ProjectApplicationSettlements.Total(budget.SettlementLines));
         var budgetView = (await client.GetFromJsonAsync<ProjectBudgetView>($"/api/projects/{approved.ProjectId}/budget"))!;
+        Assert.False(budgetView.CanEditSettlement);
         Assert.Equal(360.75m, budgetView.SettlementAmount);
         Assert.Equal("批准结算", budgetView.SettlementLines![0].Note);
         var project = Assert.Single((await client.GetFromJsonAsync<List<Project>>("/api/projects"))!, x => x.Id == approved.ProjectId);

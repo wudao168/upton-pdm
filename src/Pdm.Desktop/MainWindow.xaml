@@ -158,8 +158,9 @@
                             </Style>
                         </Image.Style>
                     </Image>
-                    <TextBlock Canvas.Top="158" Canvas.Left="-48" Width="240"
+                    <TextBlock x:Name="LoadingStatus" Canvas.Top="158" Canvas.Left="-148" Width="440"
                                TextAlignment="Center" FontSize="14" Foreground="#536781" Text="正在加载…" />
+                    <Button x:Name="ConnectionSettings" Canvas.Top="190" Canvas.Left="22" Width="100" Height="28" Visibility="Collapsed" Click="OnConnectionSettingsClick" Content="服务器设置" />
                 </Canvas>
             </Grid>
         </Border>

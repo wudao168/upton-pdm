@@ -13,12 +13,13 @@ internal sealed partial class DrawingDimensioner
     // PF01～14。只在本次、同模型配置内按实体去重。读图与出图共用选图和关联判定。
     private void ReviewComplexProfiles(IEnumerable<ViewGeometry> views,List<string> findings)
     {
-        foreach(var scope in views.Where(g=>g.CurvedEdges.Count>0 || g.Arcs.Count>1)
+        foreach(var scope in views.Where(g=>g.CurvedEdges.Count>0 || g.Arcs.Count>0)
             .Where(g=>g.Scale>0 && g.View.ReferencedDocument is IPartDoc && !g.View.IsFlatPatternView() &&
                 !g.View.IsBroken() && !g.View.IsCropped() && g.View.GetSection()==null &&
                 g.View.GetDetail()==null && !DrawingSheetLayout.Isometric(g.View))
             .GroupBy(g=>(g.View.ReferencedDocument,g.View.ReferencedConfiguration)))
         {
+            ReviewCurvedSteps(scope,findings);
             var seen=new HashSet<IEdge>();
             var walls=new HashSet<IFace2>();
             var pending=new Dictionary<IEdge,string>();

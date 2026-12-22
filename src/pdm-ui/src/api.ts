@@ -1315,9 +1315,12 @@ export function validateBomMaterialCodes(projectId: string, items: BomItem[], to
   })) }) }, token)
 }
 
-export function getFormalReleaseIssues(projectId: string, kind: BomKind, token: string, draftId?: string): Promise<Record<string, string[]>> {
-  const query = draftId ? `?draftId=${encodeURIComponent(draftId)}` : ''
-  return requestJson(`/api/projects/${projectId}/release-packages/formal-issues/${kind}${query}`, {}, token)
+export function getReleaseItemIssues(projectId: string, kind: BomKind, token: string, draftId?: string, longLead = false): Promise<Record<string, string[]>> {
+  const query = new URLSearchParams()
+  if (draftId) query.set('draftId', draftId)
+  if (longLead) query.set('longLead', 'true')
+  const suffix = query.size ? `?${query}` : ''
+  return requestJson(`/api/projects/${projectId}/release-packages/formal-issues/${kind}${suffix}`, {}, token)
 }
 
 export function applyForBomMaterialCodes(projectId: string, bomItemIds: string[], token: string): Promise<MaterialCodeResolution[]> {
@@ -1554,6 +1557,14 @@ export async function readReleaseDrawingPreview(packageId: string, documentId: s
   const response = await fetch(`${apiBase}/api/release-packages/${packageId}/drawing-review/${documentId}/preview`, { headers: authenticatedHeaders(token), cache: 'no-store' })
   if (!response.ok) throw new PdmApiError(response.status === 403 ? '当前账号没有查看此审批图纸的权限。' : '此版本的PDF预览尚未就绪，可生成审核预览后重试。', response.status)
   return response.blob()
+}
+
+export async function downloadElectricalApprovalDrawing(taskId: string, versionId: string, fileName: string, token: string) {
+  const response = await fetch(`${apiBase}/api/electrical-approval-tasks/${taskId}/drawings/${versionId}`, {
+    headers: authenticatedHeaders(token), cache: 'no-store',
+  })
+  if (!response.ok) throw new PdmApiError('无法读取本次审批的图纸，请刷新审批后重试。', response.status)
+  await downloadGeneratedFile(await response.blob(), fileName)
 }
 
 export async function readDocumentPreviewFile(documentId: string, versionId: string, token: string, download = false): Promise<Blob> {
@@ -2362,6 +2373,10 @@ export function readReleaseChangeOverview(projectId: string, token: string, sign
   return requestJson<import('./types').ReleaseChangeOverviewGroup[]>('/api/projects/' + projectId + '/release-packages/change-overview', { signal }, token)
 }
 
+export function readProjectMemberWorkload(projectId: string, token: string, signal: AbortSignal) {
+  return requestJson<import('./types').ProjectMemberWorkloadRow[]>(`/api/projects/${projectId}/member-workload`, { signal }, token)
+}
+
 export async function listReleasePackages(projectId: string, token: string, permissions: readonly string[] = []): Promise<ReleasePackageSummary[]> {
   const records = await requestJson<ApiReleasePackage[]>(`/api/projects/${projectId}/release-packages`, {}, token)
   return visibleReleasePackages(records.map(mapReleasePackage), permissions)
@@ -2979,8 +2994,9 @@ export function restoreProjectFile(projectId: string, fileId: string, token: str
 export function listProjectFileVersions(projectId: string, fileId: string, token: string): Promise<ProjectFileVersion[]> {
   return requestJson(`/api/projects/${projectId}/files/${fileId}/versions`, {}, token)
 }
-export async function readProjectFileContent(projectId: string, fileId: string, token: string): Promise<Blob> {
-  const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${fileId}/preview`, { headers: authenticatedHeaders(token) })
+export async function readProjectFileContent(projectId: string, fileId: string, token: string, versionId?: string): Promise<Blob> {
+  const versionQuery = versionId ? `?${new URLSearchParams({ versionId })}` : ''
+  const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${fileId}/preview${versionQuery}`, { headers: authenticatedHeaders(token) })
   if (!response.ok) throw new PdmApiError(`项目文件读取失败（${response.status}）`, response.status)
   return response.blob()
 }
@@ -3680,6 +3696,9 @@ export function postDesktopMessage(type: string, payload?: unknown): void {
   window.chrome?.webview?.postMessage({ type, payload })
 }
 
+export function supplementProjectSettlement(projectId: string, input: { lines: import('./projectBudget').SettlementLine[]; expectedRowVersion: number }, token: string): Promise<ProjectBudget> {
+  return requestJson<ProjectBudget>(`/api/projects/${projectId}/budget/settlement`, { method: 'PUT', body: JSON.stringify(input) }, token)
+}
 export function saveProjectBonusRate(projectId: string, input: { rate: number; expectedRowVersion: number }, token: string): Promise<ProjectBudget> {
   return requestJson<ProjectBudget>(`/api/projects/${projectId}/budget/bonus-rate`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }

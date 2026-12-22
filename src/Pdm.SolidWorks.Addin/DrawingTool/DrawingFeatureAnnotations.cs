@@ -275,7 +275,8 @@ internal sealed partial class DrawingDimensioner
         try
         {
             if (!view.SelectEntity(center.Entity, false)) return false;
-            var mark = ((IDrawingDoc)document).InsertCenterMark3((int)swCenterMarkStyle_e.swCenterMark_Single, false, false);
+            var mark = DrawingSheetLayout.PlaceNativeAnnotation(document,
+                ()=>((IDrawingDoc)document).InsertCenterMark3((int)swCenterMarkStyle_e.swCenterMark_Single,false,false));
             if (mark == null) return false;
             mark.UseDocDisplaySettings = true;
             return true;
@@ -318,7 +319,7 @@ internal sealed partial class DrawingDimensioner
         try
         {
             return view.SelectEntity(first, false) && (second == null || view.SelectEntity(second, true))
-                && drawing.InsertCenterLine2() != null;
+                && DrawingSheetLayout.PlaceNativeAnnotation(document,()=>drawing.InsertCenterLine2()) != null;
         }
         catch (COMException error) { RecordNativeAnnotation("中心线", view, error); return false; }
         finally { document.ClearSelection2(true); }

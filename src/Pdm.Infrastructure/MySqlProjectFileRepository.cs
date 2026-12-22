@@ -55,6 +55,17 @@ public sealed partial class MySqlProjectFileRepository : IProjectFileRepository
         return MapVersion(await connection.QuerySingleOrDefaultAsync<ProjectFileVersionRow>(new CommandDefinition(VersionSelect + " WHERE v.project_file_id=@FileId AND v.id=@VersionId", new { FileId = fileId, VersionId = versionId }, cancellationToken: cancellationToken)));
     }
 
+    public async Task<IReadOnlyList<ProjectFile>> ListArchivedReleaseFilesAsync(Guid rootProjectId, Guid folderId, string releaseNumber, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        var rows = await connection.QueryAsync<ProjectFileRow>(new CommandDefinition(FileVersionProjection + """
+             INNER JOIN project_file_version v ON v.project_file_id=f.id AND v.comment=@Comment
+             WHERE f.root_project_id=@RootProjectId AND f.folder_id=@FolderId
+               AND f.deleted_at IS NULL AND f.reset_snapshot_id IS NULL
+            """, new { RootProjectId = rootProjectId, FolderId = folderId, Comment = ReleaseArchiveFile.CommentFor(releaseNumber) }, cancellationToken: cancellationToken));
+        return rows.Select(row => Map(row)!).ToArray();
+    }
+
     public async Task<ProjectFile> AddVersionAsync(StoredProjectFileUpload upload, string actor, string? comment, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -178,7 +189,7 @@ public sealed partial class MySqlProjectFileRepository : IProjectFileRepository
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        var comment = $"发布成品 · {releaseNumber}";
+        var comment = ReleaseArchiveFile.CommentFor(releaseNumber);
         var archived = 0;
         foreach (var entry in files)
         {

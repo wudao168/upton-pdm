@@ -34,7 +34,7 @@ const categoryNotes = (category: string) => (budget.value?.notes ?? []).filter(n
 const latestNote = (category: string) => categoryNotes(category)[0]?.content ?? draft.value.find(line => line.category === category)?.note ?? ''
 function openNotes(category: string) { noteCategory.value = category }
 function settlementUpdated(result: ProjectBudget) {
-  if (budget.value && props.project.id === result.projectId) budget.value = { ...budget.value, settlementLines: result.settlementLines, settlementAmount: result.settlementAmount, bonusRate: result.bonusRate, bonusAmount: result.bonusAmount }
+  if (budget.value && props.project.id === result.projectId) budget.value = { ...budget.value, canEditSettlement: result.canEditSettlement, settlementFromApplication: result.settlementFromApplication, settlementLines: result.settlementLines, settlementAmount: result.settlementAmount, bonusRate: result.bonusRate, bonusAmount: result.bonusAmount }
   notesAdded(result)
 }
 function notesAdded(result: ProjectBudget) {

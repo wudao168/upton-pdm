@@ -361,6 +361,7 @@ public sealed record ReleaseApprovalSettings(
     public ApprovalWorkflowTemplate? ExpenseProcurement { get; init; }
     public ApprovalWorkflowTemplate? ExpenseSupplyChain { get; init; }
     public ApprovalWorkflowTemplate? Expense { get; init; }
+    public ApprovalWorkflowTemplate? ElectricalDrawing { get; init; }
     public static ReleaseApprovalSettings Default { get; } = new(
         new ApprovalWorkflowTemplate(
             "mechanical-release",
@@ -376,9 +377,8 @@ public sealed record ReleaseApprovalSettings(
             "电气发布审批",
             1,
             [
-                new(ApprovalStage.HardwareEngineer, "硬件工程师自检", ApprovalAssigneeSource.Submitter),
-                new(ApprovalStage.HardwareSupervisor, "硬件主管审核", ApprovalAssigneeSource.PrimaryUnitManager),
-                new(ApprovalStage.StandardizationSupervisor, "标准化主管批准", ApprovalAssigneeSource.ParentUnitManager)
+                new(ApprovalStage.HardwareEngineer, "发布人员自审", ApprovalAssigneeSource.Submitter),
+                ElectricalReleaseWorkflow.DefaultFinal
             ]),
         UserRole.BusinessUnitManager.ToString(),
         new ApprovalWorkflowTemplate(
@@ -416,16 +416,17 @@ public sealed record ReleaseApprovalSettings(
         {
             [ApprovalStage.MechanicalSupervisor] = ApprovalAssigneeSource.PrimaryUnitManager
         });
+        var electrical = settings.ElectricalDrawing is null ? ElectricalReleaseWorkflow.Simplify(settings.Electrical) : settings.Electrical;
         return settings with
         {
             Mechanical = mechanical,
             Standard = settings.Standard ?? mechanical with { Code = "standard-release", Name = "标准件BOM审批" },
             NonStandard = settings.NonStandard ?? mechanical with { Code = "nonstandard-release", Name = "非标件BOM与图纸审批" },
-            Electrical = settings.Standard is not null || settings.NonStandard is not null ? settings.Electrical : Upgrade(settings.Electrical, new Dictionary<ApprovalStage, ApprovalAssigneeSource>
+            Electrical = electrical,
+            ElectricalDrawing = settings.ElectricalDrawing ?? electrical with
             {
-                [ApprovalStage.HardwareSupervisor] = ApprovalAssigneeSource.PrimaryUnitManager,
-                [ApprovalStage.StandardizationSupervisor] = ApprovalAssigneeSource.ParentUnitManager
-            }, fixedUsersOnly: true),
+                Code = ElectricalReleaseWorkflow.DrawingCode, Name = "电气图纸发布审批", Version = 1
+            },
             ValidationPlan = settings.Standard is not null || settings.NonStandard is not null
                 ? settings.ValidationPlan ?? Default.ValidationPlan!
                 : Upgrade(settings.ValidationPlan ?? Default.ValidationPlan!, new Dictionary<ApprovalStage, ApprovalAssigneeSource>
@@ -915,6 +916,7 @@ public sealed record PendingApprovalTask(
     public string? SubmittedBy { get; init; }
     public ApprovalGroup? Participants { get; init; }
     public bool ElectricalApproval { get; init; }
+    public ReleaseScope Scope { get; init; }
 }
 
 /// <summary>发布预览（转图）状态：转图是发布之后的独立事项，失败不影响发布结果。</summary>
@@ -994,6 +996,7 @@ public sealed record ReleasePackage(
     public DateTimeOffset? PreviewUpdatedAt { get; init; }
 
     public ReleaseScope Scope { get; init; } = ReleaseScope.LegacyCombined;
+    public IReadOnlyList<ElectricalDrawingReleaseFile> ElectricalDrawingFiles { get; init; } = [];
 
     public string? WorkflowCode { get; init; }
 
