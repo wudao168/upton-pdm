@@ -2981,14 +2981,24 @@ test('work hours calendar, weekly entry and reports preserve data and export on 
 test('standard library category icon can be searched, saved and restored', async ({ page }) => {
   const category = { id: 'icon-category', name: '传动零件', code: 'UTJ-01', parentId: null, isActive: true, sortOrder: 1, rowVersion: 1, iconKey: null as string | null }
   const child = { ...category, id: 'icon-child', name: '丝杆配件', parentId: category.id, iconKey: 'fan' }
-  const pneumatic = { ...category, id: 'inferred-icon', name: '气动标准件', code: 'UTJ-02' }
-  const vacuum = { ...category, id: 'inferred-vacuum-icon', name: '真空元器件', code: 'UTJ-03' }
+  const pneumatic = { ...category, id: 'inferred-icon', name: '气动标准件', code: 'UTJ-02', sortOrder: 2 }
+  const vacuum = { ...category, id: 'inferred-vacuum-icon', name: '真空元器件', code: 'UTJ-03', sortOrder: 3 }
+  const reserved = { ...category, id: 'reserved-category', name: '未分类', code: null, sortOrder: -2147483648 }
   const edits: unknown[] = []
   const childEdits: unknown[] = []
   const listRequests: string[] = []
   await page.route(/\/api\/standard-library\/categories(?:\?.*)?$/, route => {
     listRequests.push(route.request().method())
-    return route.fulfill({ json: [category, child, pneumatic, vacuum] })
+    return route.fulfill({ json: [reserved, category, child, pneumatic, vacuum] })
+  })
+  await page.route('**/api/standard-library/categories/reorder', route => {
+    const { parentId, order } = route.request().postDataJSON()
+    const siblings = [pneumatic, category, vacuum]
+    expect(route.request().method()).toBe('PUT')
+    expect(parentId).toBeNull()
+    expect(order).toEqual(siblings.map(({ id, rowVersion }) => ({ id, rowVersion })))
+    for (const [index, item] of siblings.entries()) item.sortOrder = (index + 1) * 10
+    return route.fulfill({ status: 204 })
   })
   await page.route('**/api/standard-library/categories/icon-category', route => {
     expect(route.request().method()).toBe('PUT')
@@ -3027,6 +3037,16 @@ test('standard library category icon can be searched, saved and restored', async
   const loadsBeforeEdit = listRequests.length
   await sidebar.getByRole('button', { name: '分类维护', exact: true }).click()
   const manager = page.getByRole('dialog', { name: '标准分类维护', exact: true })
+  const childRow = manager.locator('.category-manager__row').filter({ hasText: child.name })
+  await expect(childRow).toHaveCount(0)
+  await manager.getByRole('button', { name: `展开${category.name}` }).click()
+  await expect(childRow).toBeVisible()
+  const rows = manager.locator('.category-manager__rows')
+  await page.setViewportSize({ width: 1518, height: 950 })
+  const tallHeight = (await rows.boundingBox())!.height
+  await page.setViewportSize({ width: 1518, height: 610 })
+  expect((await rows.boundingBox())!.height).toBeLessThan(tallHeight - 200)
+  await page.setViewportSize({ width: 1518, height: 950 })
   await manager.locator('.category-manager__row').filter({ hasText: category.name })
     .getByRole('button', { name: '编辑', exact: true }).click()
   const picker = manager.getByRole('combobox', { name: '图标', exact: true })
@@ -3041,18 +3061,31 @@ test('standard library category icon can be searched, saved and restored', async
   expect(edits).toEqual([expect.objectContaining({ name: category.name, iconKey: 'cog', expectedRowVersion: 1 })])
   expect(listRequests.slice(loadsBeforeEdit)).toEqual(['GET'])
 
-  await manager.getByRole('button', { name: '关闭', exact: true }).click()
+  const closeButton = manager.locator('.pdm-panel-header-actions').getByRole('button', { name: '关闭', exact: true })
+  const deleteButton = manager.getByRole('button', { name: '删除', exact: true }).first()
+  await expect(closeButton).toHaveAttribute('data-pdm-button-kind', 'delete')
+  await expect(closeButton).toHaveCSS('background-color', await deleteButton.evaluate(button => getComputedStyle(button).backgroundColor))
+  await closeButton.click()
   await sidebar.getByRole('button', { name: '分类维护', exact: true }).click()
   await manager.locator('.category-manager__row').filter({ hasText: category.name })
     .getByRole('button', { name: '编辑', exact: true }).click()
   await expect(manager.locator('.el-select').filter({ hasText: '齿轮' })).toBeVisible()
-  const childRow = manager.locator('.category-manager__row').filter({ hasText: child.name })
+  await expect(childRow).toBeVisible()
   await expect(childRow.locator('svg[data-category-icon]')).toHaveCount(0)
   await childRow.getByRole('button', { name: '编辑', exact: true }).click()
   await expect(picker).toHaveCount(0)
   await manager.getByRole('button', { name: '保存', exact: true }).click()
   await expect.poll(() => childEdits.length).toBe(1)
   expect(childEdits[0]).not.toHaveProperty('iconKey')
+  const rootRows = manager.locator('.category-manager__row:not(.is-child)')
+  await expect(rootRows.first()).toContainText(category.name)
+  await expect(rootRows.first().getByRole('button', { name: '上移', exact: true })).toBeDisabled()
+  await rootRows.first().getByRole('button', { name: '下移', exact: true }).click()
+  await expect(rootRows.first()).toContainText(pneumatic.name)
+  await expect(childRow).toBeVisible()
+  await page.reload()
+  await sidebar.getByRole('button', { name: '分类维护', exact: true }).click()
+  await expect(childRow).toBeVisible()
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
 })
 
@@ -6240,6 +6273,7 @@ test('project overview renders five-stage progress and shipping countdown', asyn
       ] },
       { memberId: 'reviewer', name: '审核人员', count: 1, canViewDetails: true,
         todos: [{ ...todo, id: 'workload-release', source: '发布审批', title: '核对发布包' }] },
+      { memberId: 'empty', name: '无待办成员', count: 0, canViewDetails: true, todos: [] },
     ] })
   })
   await page.route('**/api/projects/*/release-packages', route => route.fulfill({ json: [] }))
@@ -6431,6 +6465,7 @@ test('project overview renders five-stage progress and shipping countdown', asyn
   await workload.getByRole('button', { name: '审核人员，1 项待办' }).click()
   await expect(overview.getByRole('tab', { name: '待办详情' })).toHaveAttribute('aria-selected', 'true')
   await expect(overview.getByLabel('筛选待办成员')).toHaveValue('reviewer')
+  await expect(overview.getByLabel('筛选待办成员').getByRole('option', { name: '无待办成员' })).toHaveCount(0)
   await expect(overview.getByRole('table', { name: '成员待办明细' })).toContainText('核对发布包')
   await expect(overview.getByRole('table', { name: '成员待办明细' })).not.toContainText('完成装配检查')
   expect(workloadReads).toBe(readsBeforeFilter)
@@ -10044,6 +10079,96 @@ test('controlled folders expose selection controls without recycle permission', 
   expect(consoleErrors).toEqual([])
 })
 
+test('project file templates download from large cards and project information uses a shared header background', async ({ page }, testInfo) => {
+  const templates = [
+    ['sample-demand', '样件需求计划'], ['customer-change', '客户需求变更单'],
+    ['pre-acceptance', '预验收单'], ['final-acceptance', '终验收单'],
+  ]
+  const permissions = ['project.view', 'project.content.view', 'project.tab.files.view', 'project.tab.information.view', 'project.file.view',
+    ...templates.map(([kind]) => `project.file.${kind}.view`)]
+  await page.route(`**/api/projects/${projectId}`, route => route.fulfill({ json: {
+    id: projectId, code: 'PRJ-REAL-001', name: '真实装配项目', owner: 'engineer', isActive: true, canReadContent: true,
+    organizationId: 'org-ks', vaultLocation: 'D:/PDM/PRJ-REAL-001', releaseLocation: 'D:/Release/PRJ-REAL-001',
+    quantity: 1, serialNumbers: [], designers: [],
+    permissionSchemaVersion: 2, effectiveProjectPermissions: permissions,
+  } }))
+  await page.route(`**/api/projects/${projectId}/folders`, route => route.fulfill({ json: [{
+    id: 'file-root', rootProjectId: projectId, targetProjectId: projectId, folderKey: 'root', templateKey: 'root',
+    name: 'PRJ-REAL-001', purpose: 'Root', sortOrder: 0, isSystem: true, inheritPermissions: true, effectiveAccess: 1, permissions: [],
+  }] }))
+  let allowExport = true
+  let downloads = 0
+  for (const [kind] of templates) {
+    const endpoint = `**/api/projects/${projectId}/files/${kind}`
+    await page.route(endpoint, route => route.fulfill({ json: {
+      folderId: 'project-files', projectCode: 'PRJ-REAL-001', projectName: '真实装配项目', company: '测试公司',
+      customer: '', canEdit: true, canArchive: false, canExport: allowExport, forms: [],
+    } }))
+    await page.route(endpoint + '/template', route => {
+      downloads++
+      expect(route.request().method()).toBe('GET')
+      return route.fulfill({ contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'template' })
+    })
+  }
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  const tabs = page.getByRole('navigation', { name: '项目功能' })
+  await tabs.getByRole('button', { name: '信息', exact: true }).click()
+  const contactHeader = page.getByRole('form', { name: '客户及发货信息' }).getByRole('columnheader').first()
+  const staffHeader = page.getByLabel('项目人员信息列表').getByRole('columnheader').first()
+  await expect(contactHeader).toBeVisible()
+  const headerBackground = await staffHeader.evaluate(el => getComputedStyle(el).backgroundColor)
+  expect(headerBackground).not.toBe('rgba(0, 0, 0, 0)')
+  await expect(contactHeader).toHaveCSS('background-color', headerBackground)
+  await tabs.getByRole('button', { name: '文件', exact: true }).click()
+  const toolbar = page.locator('.project-file-form-actions')
+  await expect(toolbar.getByRole('button')).toHaveText(['文件模板'])
+  await toolbar.getByRole('button', { name: '文件模板' }).click()
+  const drawer = page.getByRole('dialog', { name: '文件模板', exact: true })
+  const cards = drawer.locator('.project-template-card')
+  await expect(cards).toHaveCount(4)
+  for (const card of await cards.all()) await expect(card).toHaveCSS('height', '100px')
+  expect(downloads).toBe(0)
+  for (const [, title] of templates) {
+    const download = page.waitForEvent('download')
+    await drawer.getByRole('button', { name: `下载${title}模板` }).click()
+    const result = await download
+    expect(result.suggestedFilename()).toBe(`PRJ-REAL-001_${title}_模板.xlsx`)
+    expect(await result.failure()).toBeNull()
+  }
+  expect(downloads).toBe(4)
+  await drawer.screenshot({ path: testInfo.outputPath('file-template-drawer.png') })
+  await page.setViewportSize({ width: 460, height: 840 })
+  for (const card of await cards.all()) await expect(card).toHaveCSS('height', '100px')
+  const firstCard = (await cards.first().boundingBox())!
+  const secondCard = (await cards.nth(1).boundingBox())!
+  expect(secondCard.x).toBeCloseTo(firstCard.x)
+  expect(secondCard.y).toBeGreaterThan(firstCard.y + firstCard.height)
+  await drawer.getByRole('button', { name: '查看样件需求计划单据' }).click()
+  const editor = page.getByRole('dialog', { name: '样件需求计划', exact: true })
+  await expect(editor.getByRole('button', { name: '保存草稿' })).toBeVisible()
+  const textClose = editor.getByRole('button', { name: '关闭', exact: true })
+  const iconClose = editor.locator('.el-drawer__close-btn')
+  await expect(textClose).toHaveAttribute('data-pdm-button-kind', 'delete')
+  const red = await textClose.evaluate(button => getComputedStyle(button).backgroundColor)
+  const buttonBackground = await iconClose.evaluate(button => getComputedStyle(button).backgroundColor)
+  expect(buttonBackground).not.toBe(red)
+  await expect(iconClose).not.toHaveAttribute('data-pdm-button-kind', 'delete')
+  await textClose.click()
+  await expect(editor).toBeHidden()
+  await page.setViewportSize({ width: 1280, height: 820 })
+  allowExport = false
+  await tabs.getByRole('button', { name: '信息', exact: true }).click()
+  await tabs.getByRole('button', { name: '文件', exact: true }).click()
+  await toolbar.getByRole('button', { name: '文件模板' }).click()
+  for (const card of await cards.all()) await expect(card).toBeDisabled()
+  expect(downloads).toBe(4)
+})
+
 test('electrical drawing root uses the dedicated upload permission and keeps its existing child', async ({ page }) => {
   const folderId = 'electrical-folder'
   const root = { id: 'main-folder', rootProjectId: projectId, targetProjectId: projectId, folderKey: 'root', templateKey: 'root',
@@ -10487,6 +10612,8 @@ test('material badge matches ordinary pending work and stays clear after refresh
   await materialNav.click()
   await page.getByRole('tab', {name:/料号审批/}).click()
   const workflow = page.getByLabel('料号审批与U9C同步', {exact:true})
+  await expect(workflow.locator(':scope > :first-child')).toHaveClass(/material-code-workflow-toolbar/)
+  await expect(workflow.getByLabel('审批与同步状态及结果')).toHaveCount(0)
   await expect(workflow.locator('tbody')).not.toContainText('P-HEADER')
   await expect(materialNav.locator('em')).toHaveCount(0)
   await sidebar.getByRole('button', {name:/我的待办/}).click()
@@ -10516,6 +10643,8 @@ test('material badge matches ordinary pending work and stays clear after refresh
   await expect(workflow.getByRole('button', { name: /批量同步/ })).toBeEnabled()
   await page.getByRole('tab', { name: '非标件审批 1', exact: true }).click()
   const nonstandard = page.getByLabel('非标件料号审批与U9C同步', { exact: true })
+  await expect(nonstandard.locator(':scope > :first-child')).toHaveClass(/material-code-workflow-toolbar/)
+  await expect(nonstandard.getByLabel('审批与同步状态及结果')).toHaveCount(0)
   await expect(nonstandard).toContainText('下机架')
   await expect(nonstandard).not.toContainText('待处理普通料品')
   await expect(nonstandard.getByRole('button', { name: /批量同步/ })).toBeDisabled()
@@ -11151,6 +11280,8 @@ test('engineer can read a material rejection reason without approval controls', 
   await page.getByRole('tab', { name: /料号审批/ }).click()
   await page.getByRole('tab', { name: /审批\/同步历史/ }).click()
   const history = page.getByLabel('料号审批与U9C同步历史')
+  await expect(history.locator(':scope > :first-child').getByRole('button', { name: '刷新审批同步历史' })).toBeVisible()
+  await expect(history).not.toContainText('已完成记录按当前处理的字段统一展示，只读。')
   await expect(history).toContainText('已退回')
   await expect(history).toContainText('说明')
   await expect(history).toContainText('型号资料不完整')
@@ -13447,7 +13578,9 @@ test('project gallery uses cover-only pages and restores its position after imag
 test('electrical drawing release creates a draft and submits selected frozen PDFs', async ({ page }, testInfo) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  page.on('console', message => {
+    if (message.type() === 'error' && !(message.location().url.includes('/files/published-pdf/content?') && message.text().includes('403'))) errors.push(message.text())
+  })
   await mockPlanCompanionPanels(page)
   await mockBomHierarchySummary(page)
   const project = {
@@ -13490,6 +13623,7 @@ test('electrical drawing release creates a draft and submits selected frozen PDF
     updatedAt: '2026-12-22T05:30:00Z', currentVersion: { id: 'published-v1', versionNumber: 1, fileLength: 1024, uploadedBy: 'admin' } }
   let locationRequests = 0
   let fileIndexRequests = 0
+  let denyDownload = false
   await page.route('**/api/projects/*/electrical-drawing-releases/draft-1/drawings', route => {
     locationRequests++
     return route.fulfill({ json: { projectId, folderId: 'electrical-release', files: [file] } })
@@ -13504,7 +13638,10 @@ test('electrical drawing release creates a draft and submits selected frozen PDF
   const preview = `**/api/projects/${projectId}/files/published-pdf/preview?versionId=published-v1`
   await page.route(preview, route => route.fulfill({ contentType: 'application/pdf', body: samplePdf() }))
   await page.route(`**/api/projects/${projectId}/files/published-pdf/content?*`, route => {
-    expect(new URL(route.request().url()).searchParams.get('versionId')).toBe('published-v1')
+    const query = new URL(route.request().url()).searchParams
+    expect(query.get('versionId')).toBe('published-v1')
+    expect(query.get('download')).toBe('true')
+    if (denyDownload) return route.fulfill({ status: 403 })
     return route.fulfill({ contentType: 'application/pdf', body: samplePdf() })
   })
   await page.setViewportSize({ width: 1787, height: 982 })
@@ -13558,14 +13695,31 @@ test('electrical drawing release creates a draft and submits selected frozen PDF
   await withdraw.click()
   await expect(drawer.getByLabel('撤回原因')).toBeVisible()
   await expect(drawer.getByRole('button', { name: '确认', exact: true })).toBeDisabled()
-  await expect(drawer.getByRole('button', { name: '查看图纸', exact: true })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '下载', exact: true })).toHaveCount(0)
   await drawer.locator('.el-drawer__close-btn').click()
   await expect(drawer).toBeHidden()
   state = 'Published'
   await page.setViewportSize({ width: 1787, height: 982 })
   await panel.getByRole('button', { name: '刷新', exact: true }).click()
   const originalFileIndexRequests = fileIndexRequests
-  await panel.getByRole('button', { name: '查看图纸', exact: true }).click()
+  const directDownload = panel.getByRole('button', { name: '下载', exact: true })
+  await expect(directDownload).toBeVisible()
+  await expect(directDownload).toHaveAttribute('data-pdm-button-kind', 'confirm')
+  const primaryButtonColor = await newRelease.evaluate(button => getComputedStyle(button).backgroundColor)
+  await expect(directDownload).toHaveCSS('background-color', primaryButtonColor)
+  denyDownload = true
+  await directDownload.click()
+  await expect(panel.getByRole('alert')).toHaveText('当前账号没有该发布目录的下载权限。')
+  denyDownload = false
+  const directDownloadEvent = page.waitForEvent('download')
+  await directDownload.click()
+  expect((await directDownloadEvent).suggestedFilename()).toBe('控制柜接线图.pdf')
+  await expect(panel).toBeVisible()
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  expect(locationRequests).toBe(2)
+  expect(fileIndexRequests).toBe(originalFileIndexRequests)
+  await panel.getByRole('button', { name: /ED-001/ }).click()
+  await drawer.getByRole('button', { name: '查看图纸', exact: true }).click()
   const fileLibrary = page.getByRole('region', { name: '项目文件夹' })
   const releaseFiles = fileLibrary.getByRole('region', { name: '本次发布图纸' })
   await expect(fileLibrary.getByRole('heading', { name: '电气发布', exact: true })).toBeVisible()
@@ -13573,7 +13727,7 @@ test('electrical drawing release creates a draft and submits selected frozen PDF
   const table = fileLibrary.getByRole('table', { name: '项目资料文件' })
   await expect(table.getByRole('row', { name: /控制柜接线图\.pdf/ })).toContainText('V1')
   await expect(table.getByText('其他批次.pdf', { exact: true })).toHaveCount(0)
-  expect(locationRequests).toBe(1)
+  expect(locationRequests).toBe(3)
   expect(fileIndexRequests).toBe(originalFileIndexRequests)
   const previewResponse = page.waitForResponse(preview)
   await table.getByRole('button', { name: '控制柜接线图.pdf', exact: true }).click()

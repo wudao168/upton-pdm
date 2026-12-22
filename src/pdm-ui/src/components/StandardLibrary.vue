@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StandardLibrarySpreadsheetDialog from './StandardLibrarySpreadsheetDialog.vue'
 import SearchField from './SearchField.vue'
 import { ElMessage } from '../statusMessage'
 import { Box, Folder } from '@lucide/vue'
@@ -155,6 +156,7 @@ const selectedAddCategoryIds = ref<string[]>([])
 const eligibleSelectionTable = ref<MaterialSelectionTable | null>(null)
 const addCategoryTree = ref<CategorySelectionTree | null>(null)
 const adding = ref(false)
+const excelDialogOpen = ref(false)
 const importDialogOpen = ref(false), importing = ref(false), importText = ref(''), importError = ref('')
 const importResult = ref<StandardLibraryImportResult | null>(null)
 const importFileInput = ref<HTMLInputElement | null>(null)
@@ -703,7 +705,8 @@ onBeforeUnmount(() => {
         <div class="standard-library__toolbar pdm-toolbar">
           <el-button :loading="loading" @click="load(true)">刷新</el-button>
           <el-button class="add-material-button" type="primary" :disabled="!canManage" :title="canManage ? undefined : '需要标准物料管理权限'" @click="openAddDialog">新增物料</el-button>
-          <el-button class="import-material-button" :disabled="!canManage" :title="canManage ? undefined : '需要标准物料管理权限'" @click="openImport">导入</el-button>
+          <el-button class="import-material-button" :disabled="!canManage" :title="canManage ? undefined : '需要标准物料管理权限'" @click="openImport">ERP导入</el-button>
+          <el-button :disabled="!canManage" @click="excelDialogOpen = true">Excel导入</el-button>
           <el-button class="maintain-material-button" :disabled="!canMaintainSelected" @click="openSelectedMaintenance">维护</el-button>
           <el-button class="remove-material-button" type="danger" plain :disabled="!!removeDisabledReason || loading || removing" :title="removeDisabledReason || '移除标准库收录关系，保留料品主档及BOM引用'" :loading="removing" @click="removeSelectedMaterials">移除</el-button>
           <div class="filters"><el-checkbox v-model="recommendedOnly">仅看推荐</el-checkbox><el-checkbox v-model="showInactive" title="勾选后包含已停用的物料和套件" @change="searchMaterials">已停用</el-checkbox><el-select v-model="brand" aria-label="筛选标准物料品牌" clearable filterable placeholder="品牌"><el-option v-for="item in brands" :key="item" :label="item" :value="item" /></el-select><SearchField @search="searchMaterials"><input v-model="query" type="search" aria-label="搜索标准物料" placeholder="名称/料号/型号/品牌" @keydown.enter.prevent="searchMaterials" /></SearchField></div>
@@ -715,7 +718,7 @@ onBeforeUnmount(() => {
           <el-table-column label="料号" min-width="105" prop="material.materialCode" show-overflow-tooltip ><template #default="{ row }"><button v-if="row.relation" type="button" class="pdm-text-action" v-stocked-material.highlight="row.material.materialCode" :aria-label="`查看 ${row.material.materialCode} 的关联配置`" @click.stop="detailRelation = row.relation">{{ row.material.materialCode }} <el-tag size="small">关联</el-tag></button><span v-else v-stocked-material.highlight="row.material.materialCode">{{ row.material.materialCode }}</span></template></el-table-column>
           <el-table-column label="型号" min-width="120" show-overflow-tooltip><template #default="{ row }">{{ row.material.specification || '—' }}</template></el-table-column>
           <el-table-column label="品牌" min-width="78" show-overflow-tooltip><template #default="{ row }">{{ row.material.brand || '—' }}</template></el-table-column>
-          <el-table-column label="备注" min-width="100" show-overflow-tooltip><template #default="{ row }">{{ row.material.remark || '—' }}</template></el-table-column>
+          <el-table-column label="备注" min-width="100" show-overflow-tooltip><template #default="{ row }">{{ row.libraryRemark || row.material.remark || '—' }}</template></el-table-column>
           <el-table-column label="选型建议" min-width="115" show-overflow-tooltip><template #default="{ row }">{{ row.material.selectionAdvice || '—' }}</template></el-table-column>
           <el-table-column label="2D图纸" width="92"><template #default="{ row }"><el-button v-if="!row.kit && (canManage || row.material.drawing2DAttachmentCount)" link type="primary" :aria-label="`${row.material.materialCode} · 2D图纸版本`" @click="drawingMaterial = { id: row.material.id, code: row.material.materialCode, kind: 'Drawing2D' }">{{ row.material.enabledDrawing2DVersion ? fileVersion(row.material.enabledDrawing2DVersion) : row.material.drawing2DAttachmentCount ? '未启用' : '维护' }}</el-button><span v-else>—</span></template></el-table-column>
           <el-table-column label="3D" width="82"><template #default="{ row }"><el-button v-if="row.kit && row.material.model3DAttachmentCount > 0" link type="primary" :aria-label="`${row.material.materialCode} · ${row.material.model3DAttachmentCount} 个3D文件`" @click="openAttachments(row, 'Model3D')"><Box :size="16" aria-hidden="true" /></el-button><el-button v-else-if="!row.kit && (canManage || row.material.model3DAttachmentCount)" link type="primary" :aria-label="`${row.material.materialCode} · 3D模型版本`" @click="drawingMaterial = { id: row.material.id, code: row.material.materialCode, kind: 'Model3D' }">{{ row.material.enabledModel3DVersion ? fileVersion(row.material.enabledModel3DVersion) : row.material.model3DAttachmentCount ? '未启用' : '维护' }}</el-button><span v-else>—</span></template></el-table-column>
@@ -727,6 +730,7 @@ onBeforeUnmount(() => {
       </main>
     </div>
 
+    <StandardLibrarySpreadsheetDialog v-if="canManage" v-model="excelDialogOpen" :token="token" :can-edit="canEdit" @saved="load(true)" />
     <el-dialog v-model="importDialogOpen" title="按料号从ERP导入标准物料" width="min(900px, calc(100vw - 32px))" :close-on-click-modal="!importing" :close-on-press-escape="!importing" :show-close="!importing">
       <div class="standard-library-import">
         <p>只需提供料号，名称、型号、品牌、单位等信息从ERP料品资料读取。新加入的物料归入“未分类”；已在标准库的物料保留原分类。</p>

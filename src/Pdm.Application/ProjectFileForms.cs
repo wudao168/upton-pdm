@@ -36,7 +36,7 @@ public interface IProjectFileFormRepository
 public interface IProjectFileFormWorkbook
 {
     byte[] Build(string kind, ProjectFileForm form, Project project, Project root, OrganizationDirectory directory,
-        string actor, DateTimeOffset now, string? evidenceFileName);
+        string actor, DateTimeOffset now, string? evidenceFileName, bool isTemplate = false);
 }
 
 public static class ProjectFileFormIdentity

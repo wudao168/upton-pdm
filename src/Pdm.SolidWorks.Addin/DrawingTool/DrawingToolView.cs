@@ -508,6 +508,7 @@ internal sealed class DrawingToolView : UserControl
             foreach(var f in groups[i]) Add(DrawingAnnotationRules.ReviewGroups[i],f);
         foreach(var evidence in item.Coverage??Array.Empty<string>()) Add("必标清单",evidence);
         var close=Button("关闭");
+        ArchiveCommandAppearance.Apply(close);
         close.DialogResult=DialogResult.Cancel;
         var locate=Button("定位");
         locate.Enabled=false;

@@ -110,7 +110,8 @@ watch([() => activeProject.value.id, () => props.token, canReadMemberWorkload, (
     try {
       const members = await readProjectMemberWorkload(projectId, token, request.signal)
       if (request.signal.aborted) return
-      workload.value = [...members].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN') || a.memberId.localeCompare(b.memberId))
+      workload.value = members.filter(member => member.count > 0)
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN') || a.memberId.localeCompare(b.memberId))
       if (selectedMemberId.value && !selectedMember.value) selectedMemberId.value = ''
     } catch {
       if (!request.signal.aborted) {
@@ -559,7 +560,7 @@ const overviewAlerts = computed(() => [
               @click="openMemberTodos(member.memberId)">
               <span class="member-workload-name" :title="member.name">{{ member.name }}</span>
               <span class="member-workload-track" aria-hidden="true">
-                <span v-if="member.count > 0" class="member-workload-fill"
+                <span class="member-workload-fill"
                   :style="{ width: `${member.count / workloadMax * 100}%`, backgroundColor: reportChartColors[index % reportChartColors.length], '--member-workload-delay': `${Math.min(index, 7) * 40}ms` }"></span>
               </span>
               <strong>{{ member.count }}</strong>

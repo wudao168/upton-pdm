@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
@@ -13,15 +14,16 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class DingTalkOfficeTests
 {
-    private sealed class Handler : HttpMessageHandler
+    private sealed class Handler(HttpStatusCode tokenStatus = HttpStatusCode.OK) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.RequestUri!.AbsolutePath == "/v1.0/oauth2/accessToken")
-                return new(HttpStatusCode.OK) { Content = new StringContent("{\"accessToken\":\"private-token\"}") };
+                return new(tokenStatus) { Content = new StringContent("{\"accessToken\":\"private-token\"}") };
             var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var code = body.RootElement.GetProperty("code").GetString();
-            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { errcode = code == "invalid" ? 40029 : 0,
+            var error = code switch { "invalid" => 40029, "blocked-ip" => 60020, _ => 0 };
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { errcode = error,
                 result = new { userid = code == "unbound" ? "unbound-id" : "employee-id", name = "与UPLM姓名不同的钉钉姓名" } }) };
         }
     }
@@ -35,6 +37,27 @@ public sealed class DingTalkOfficeTests
     private static string AdminToken(string username = "admin", string role = "Administrator") => new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("upton-pdm", "upton-pdm-clients",
         [new(ClaimTypes.Name, username), new(ClaimTypes.Role, role)], expires: DateTime.UtcNow.AddMinutes(10),
         signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")), SecurityAlgorithms.HmacSha256)));
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "核对 AppKey 和 AppSecret")]
+    [InlineData(HttpStatusCode.Forbidden, "服务器出口 IP 白名单")]
+    public async Task IdentityTokenFailureReportsActionableCauseWithoutLeakingCredentials(HttpStatusCode status, string expected)
+    {
+        using var client = new HttpClient(new Handler(status));
+        var options = Options.Create(new DingTalkOplOptions
+        {
+            Enabled = true,
+            CompanyId = Guid.NewGuid(),
+            CorpId = "office-corp",
+            AppKey = "office-key",
+            AppSecret = "private-secret"
+        });
+        var integration = new DingTalkOplIntegration(client, options, TimeProvider.System);
+        var exception = await Assert.ThrowsAsync<PdmRuleException>(() => integration.ResolveVisitorAsync(null, "auth-code", default));
+        Assert.Contains(expected, exception.Message);
+        Assert.DoesNotContain("private-token", exception.Message);
+        Assert.DoesNotContain("private-secret", exception.Message);
+    }
 
     [Fact]
     public async Task EmployeeLoginUsesVerifiedBindingAndNormalCompanyPermissionsAndSessions()
@@ -226,6 +249,10 @@ public sealed class DingTalkOfficeTests
         Assert.DoesNotContain("private-secret", data);
         Assert.Equal(HttpStatusCode.BadRequest, (await phone.PostAsJsonAsync(proof, new DingTalkPairingProof(company, code, "valid"))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await phone.PostAsJsonAsync(proof, new DingTalkPairingProof(company, code, "invalid", true))).StatusCode);
+        using var blocked = await phone.PostAsJsonAsync(proof, new DingTalkPairingProof(company, code, "blocked-ip", true));
+        Assert.Equal(HttpStatusCode.BadRequest, blocked.StatusCode);
+        var rejected = await blocked.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("服务器出口 IP 白名单", rejected.GetProperty("detail").GetString());
         Assert.Equal(HttpStatusCode.NoContent, (await phone.PostAsJsonAsync(proof, new DingTalkPairingProof(company, code, "valid", true))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await phone.PostAsJsonAsync(proof, new DingTalkPairingProof(company, code, "valid", true))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await other.PostAsJsonAsync(self + "/confirm", new { code })).StatusCode);

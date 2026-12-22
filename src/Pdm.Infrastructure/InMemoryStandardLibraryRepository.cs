@@ -11,16 +11,23 @@ public sealed class InMemoryStandardLibraryRepository : IStandardLibraryReposito
     private readonly ConcurrentDictionary<Guid, StandardLibraryCategory> categories = new();
     private readonly ConcurrentDictionary<(Guid CategoryId, Guid MaterialId), StandardLibraryMembership> memberships = new();
 
-    public InMemoryStandardLibraryRepository()
+    private readonly InMemoryMaterialRepository? materialStore;
+    private readonly ConcurrentDictionary<Guid, string> notes = new();
+
+    public InMemoryStandardLibraryRepository(IMaterialRepository? materials = null)
     {
+        materialStore = materials as InMemoryMaterialRepository;
         var now = DateTimeOffset.UtcNow;
         var category = new StandardLibraryCategory(StandardLibraryDefaults.UncategorizedId, "未分类", null, int.MinValue, true, "system", now, "system", now, 1);
         categories[category.Id] = category;
     }
 
-    public Task<IReadOnlyList<StandardLibraryCategory>> ListCategoriesAsync(bool includeInactive, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<StandardLibraryCategory>>(categories.Values.Where(item => includeInactive || item.IsActive)
-            .OrderBy(item => item.SortOrder).ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray());
+    public Task<IReadOnlyList<StandardLibraryCategory>> ListCategoriesAsync(bool includeInactive, CancellationToken cancellationToken)
+    {
+        lock (gate)
+            return Task.FromResult<IReadOnlyList<StandardLibraryCategory>>(categories.Values.Where(item => includeInactive || item.IsActive)
+                .OrderBy(item => item.SortOrder).ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray());
+    }
 
     public Task<StandardLibraryCategory?> FindCategoryAsync(Guid categoryId, CancellationToken cancellationToken) =>
         Task.FromResult(categories.GetValueOrDefault(categoryId));
@@ -45,6 +52,18 @@ public sealed class InMemoryStandardLibraryRepository : IStandardLibraryReposito
             var saved = AssignCategoryCode(category with { Code = current.Code, RowVersion = expectedRowVersion + 1 });
             categories[category.Id] = saved;
             return Task.FromResult(saved);
+        }
+    }
+
+    public Task<int> ReorderCategoriesAsync(Guid? parentId, IReadOnlyList<StandardLibraryCategoryOrder> order, string actor,
+        DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var changes = StandardLibraryCategoryOrdering.Changes(categories.Values.Where(item => item.ParentId == parentId), order, actor, now);
+            foreach (var item in changes) categories[item.Id] = item;
+            return Task.FromResult(changes.Length);
         }
     }
 
@@ -86,6 +105,25 @@ public sealed class InMemoryStandardLibraryRepository : IStandardLibraryReposito
         return Task.CompletedTask;
     }
 
+    public Task<IReadOnlyDictionary<Guid, string>> ListMaterialNotesAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyDictionary<Guid, string>>(ids.Where(notes.ContainsKey).Distinct().ToDictionary(id => id, id => notes[id]));
+
+    public Task ApplySpreadsheetRowAsync(StandardLibrarySpreadsheetUpdate update, CancellationToken cancellationToken)
+    {
+        if (materialStore is null) throw new InvalidOperationException("标准物料导入仓储尚未配置。");
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            if (update.Category is { } target && (!categories.TryGetValue(target.Id, out var current)
+                || !current.IsActive || current.RowVersion != target.RowVersion))
+                throw new PdmConflictException("标准分类已修改，请重新预览。");
+            materialStore.ApplyStandardLibrarySpreadsheetMaterial(update);
+            if (update.Remark is not null) notes[update.Material.Id] = update.Remark;
+            return update.Category is { } category
+                ? AddMembershipsAsync([new(category.Id, update.Material.Id, update.Actor, update.At)], cancellationToken)
+                : Task.CompletedTask;
+        }
+    }
     public Task RemoveMembershipAsync(Guid categoryId, Guid materialId, CancellationToken cancellationToken)
     {
         memberships.TryRemove((categoryId, materialId), out _);

@@ -104,10 +104,7 @@ internal sealed class BatchProgressDialog : Form
         PluginDiagnosticLog.Record(hasFailures ? "失败" : "结果", status.Text + "\r\n" + message);
         currentFile.Text = string.Empty;
         details.Text = message ?? string.Empty;
-        canClose = true;
-        close.Text = "关闭";
-        close.Enabled = true;
-        close.Focus();
+        EnableClose();
         Invalidate(true);
         BringToFront();
         Activate();
@@ -126,11 +123,20 @@ internal sealed class BatchProgressDialog : Form
         PluginDiagnosticLog.Record("失败", status.Text + "\r\n" + message);
         currentFile.Text = string.Empty;
         details.Text = message ?? string.Empty;
-        canClose = true;
-        close.Text = "关闭";
+        EnableClose();
+        Invalidate(true);
+    }
+
+    private void EnableClose()
+    {
+        if (!canClose)
+        {
+            canClose = true;
+            close.Text = "关闭";
+            ArchiveCommandAppearance.Apply(close);
+        }
         close.Enabled = true;
         close.Focus();
-        Invalidate(true);
     }
 
     public new void Show(IWin32Window owner) { if (session != null) session.BringToFront(); else base.Show(owner); }

@@ -42,6 +42,7 @@ const props = withDefaults(defineProps<{
   onTestCrmIntegration: () => Promise<CrmConnectionTestResult>
   onSyncCrmCustomers: () => Promise<CrmCustomerSyncResult>
   onSaveSettings: (settings: PdmSystemSettings) => Promise<PdmSystemSettings>
+  onSetEquipmentTypesActive?: (codes: number[], isActive: boolean) => Promise<void>
   onSaveEquipmentType: (input: EquipmentTypeDefinition) => Promise<EquipmentTypeDefinition>
   onUpdateCounters: (organizationId: string, currentProjectSequence: number, currentSerialSequence: number) => Promise<ProjectNumberingOptions>
   onSaveOrganization: (input: SaveProjectOrganizationInput) => Promise<ProjectOrganization>
@@ -121,7 +122,7 @@ defineExpose({ canLeave })
     <AiProviderSettings v-else-if="activeTab === 'ai'" :key="activeOrganizationId" :token="token" />
     <ProductionScanSettings v-else-if="activeTab === 'production-scan'" :key="activeOrganizationId" :token="token" />
     <WorkHoursSettings v-else-if="activeTab === 'work-hours' && availableTabs.includes('work-hours')" ref="workHoursSettings" :token="token" :company-id="companyId || activeOrganizationId" @changed="$emit('workHoursSettingsChanged')" />
-    <StorageSettings :active="active" :administrator="administrator || platformAdministrator" v-else-if="activeTab === 'settings'" :settings="settings" :token="token" :company-id="activeOrganizationId" :equipment-types="equipmentTypes" :numbering-options="numberingOptions" :pending="pending" :on-save-settings="onSaveSettings" :on-save-equipment-type="onSaveEquipmentType" :on-update-counters="onUpdateCounters" :can-manage-storage="hasPermission('settings.storage.manage')" :can-manage-folders="hasPermission('settings.folder.manage')">
+    <StorageSettings :active="active" :administrator="administrator || platformAdministrator" v-else-if="activeTab === 'settings'" :settings="settings" :token="token" :company-id="activeOrganizationId" :equipment-types="equipmentTypes" :numbering-options="numberingOptions" :pending="pending" :on-save-settings="onSaveSettings" :on-save-equipment-type="onSaveEquipmentType" :on-set-equipment-types-active="onSetEquipmentTypesActive" :on-update-counters="onUpdateCounters" :can-manage-storage="hasPermission('settings.storage.manage')" :can-manage-folders="hasPermission('settings.folder.manage')">
       <template #folders>
         <FolderTemplateSettings :nodes="folderTemplate" :users="organizationDirectory.users" :roles="rolePermissionDirectory.roles" :pending="pending" :on-save="onSaveFolderTemplate" />
       </template>

@@ -1119,6 +1119,10 @@ export function saveStandardLibraryCategory(input: { name: string; code?: string
   }, token)
 }
 
+export function reorderStandardLibraryCategories(parentId: string | null, order: Array<Pick<StandardLibraryCategory, 'id' | 'rowVersion'>>, token: string) {
+  return requestJson<void>('/api/standard-library/categories/reorder', { method: 'PUT', body: JSON.stringify({ parentId, order }) }, token)
+}
+
 export function deleteStandardLibraryCategory(categoryId: string, expectedRowVersion: number, token: string): Promise<void> {
   return requestJson<void>(`/api/standard-library/categories/${categoryId}?expectedRowVersion=${expectedRowVersion}`, { method: 'DELETE' }, token)
 }
@@ -1141,6 +1145,28 @@ export function addStandardLibraryMaterials(categoryIds: string[], materialIds: 
 
 export function importStandardLibraryMaterials(materialCodes: string[], token: string) {
   return requestJson<import('./types').StandardLibraryImportResult>('/api/standard-library/imports', { method: 'POST', body: JSON.stringify({ materialCodes }) }, token)
+}
+
+const standardLibraryExcelRoute = '/api/standard-library/imports/excel'
+
+export async function downloadStandardLibraryTemplate(token: string) {
+  const response = await fetch(`${apiBase}${standardLibraryExcelRoute}/template`, {
+    headers: authenticatedHeaders(token), cache: 'no-store',
+  })
+  if (!response.ok) throw new PdmApiError('标准物料导入模板下载失败，请检查权限后重试。', response.status)
+  const encodedName = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') ?? '')?.[1]
+  const fileName = encodedName ? decodeURIComponent(encodedName) : '标准物料导入模板.xlsx'
+  await downloadGeneratedFile(await response.blob(), fileName)
+}
+
+export function previewStandardLibraryExcel(file: File, token: string) {
+  const form = new FormData()
+  form.append('file', file)
+  return requestJson<import('./types').StandardLibraryExcelPreview>(`${standardLibraryExcelRoute}/preview`, { method: 'POST', body: form }, token)
+}
+
+export function commitStandardLibraryExcel(previewId: string, token: string) {
+  return requestJson<import('./types').StandardLibraryExcelRow[]>(`${standardLibraryExcelRoute}/${previewId}/commit`, { method: 'POST' }, token)
 }
 
 export function readStandardLibraryImportFile(file: File, token: string) {
@@ -2065,6 +2091,13 @@ export function saveEquipmentType(input: EquipmentTypeDefinition, token: string)
   return requestJson(`/api/system-settings/equipment-types/${input.code}`, {
     method: 'PUT',
     body: JSON.stringify({ name: input.name, isActive: input.isActive !== false }),
+  }, token)
+}
+
+export function setEquipmentTypesActive(codes: number[], isActive: boolean, token: string): Promise<EquipmentTypeDefinition[]> {
+  return requestJson('/api/system-settings/equipment-types/active-status', {
+    method: 'PUT',
+    body: JSON.stringify({ codes, isActive }),
   }, token)
 }
 
@@ -3000,12 +3033,14 @@ export async function readProjectFileContent(projectId: string, fileId: string, 
   if (!response.ok) throw new PdmApiError(`项目文件读取失败（${response.status}）`, response.status)
   return response.blob()
 }
-export async function downloadProjectFile(projectId: string, file: ProjectFile, token: string, versionId?: string, preview = false): Promise<void> {
+export async function downloadProjectFile(projectId: string, file: ProjectFile, token: string, versionId?: string, preview = false, signal?: AbortSignal): Promise<void> {
   const query = new URLSearchParams({ download: preview ? 'false' : 'true' })
   if (versionId) query.set('versionId', versionId)
-  const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${file.id}/content?${query}`, { headers: authenticatedHeaders(token) })
+  const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${file.id}/content?${query}`, { headers: authenticatedHeaders(token), signal })
   if (!response.ok) throw new PdmApiError(`项目文件读取失败（${response.status}）`, response.status)
-  const url = URL.createObjectURL(await response.blob())
+  const blob = await response.blob()
+  if (signal?.aborted) return
+  const url = URL.createObjectURL(blob)
   if (preview) window.open(url, '_blank', 'noopener,noreferrer')
   else { const link = document.createElement('a'); link.href = url; link.download = file.fileName; link.click() }
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
@@ -3794,6 +3829,16 @@ export const readProjectReporting = (token: string, signal?: AbortSignal, refres
 
 const projectFileFormPath = (projectId: string, kind: import('./projectFileForms').ProjectFileFormKind, id?: string) =>
   '/api/projects/' + projectId + '/files/' + kind + (id ? '/' + id : '')
+
+export async function downloadProjectFileFormTemplate(projectId: string, kind: import('./projectFileForms').ProjectFileFormKind, fileName: string, token: string, signal?: AbortSignal) {
+  const response = await fetch(`${apiBase}${projectFileFormPath(projectId, kind)}/template`, { headers: authenticatedHeaders(token), signal })
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null)
+    throw new PdmApiError(problem?.detail || '单据模板下载失败，请核对项目导出权限后重试。', response.status)
+  }
+  const blob = await response.blob()
+  if (!signal?.aborted) await saveDownload(blob, fileName, null)
+}
 
 export async function downloadProjectAcceptanceExcel(projectId: string, kind: import('./projectFileForms').ProjectFileFormKind, id: string, fileName: string, token: string) {
   const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${kind}/${id}/excel`, { headers: authenticatedHeaders(token) })

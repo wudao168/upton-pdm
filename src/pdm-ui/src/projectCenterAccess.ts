@@ -85,6 +85,8 @@ export function useProjectCenterAccess() {
     electricalReleases: computed(() => canReadElectricalReleases(permissions.value)),
     electricalDrawingReleases: computed(() => canReadElectricalDrawingReleases(permissions.value)),
     projectFiles: computed(() => canViewProjectTab(permissions.value, 'files') && permissions.value.includes('project.file.view')),
+    projectFileDownload: computed(() => allows('download') && (!permissions.value.includes(projectCenterSchema)
+      || permissions.value.includes('project.file.download'))),
     planReadable: computed(() => canViewProjectTab(permissions.value, 'project-plan')
       && (!permissions.value.includes(projectCenterSchema) || permissions.value.includes('project.plan.view'))),
     canExportBom: (kind: BomKind) => canAccessBomRows(permissions.value, kind, 'export'),

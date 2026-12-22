@@ -641,23 +641,31 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         try
         {
             var saved = material with { CategoryCode = category.Code };
-            await connection.ExecuteAsync(new CommandDefinition(
-                """
-                INSERT INTO material_master(
-                    id,material_code,name,material_kind,supply_mode,unit_code,specification,material,remark,brand,surface_treatment,purchase_link,selection_advice,reference_price,model_3d_link,document_link,is_recommended,
-                    weight,weight_unit,source_bom_item_id,approval_status,approved_by,approved_at,u9_category_code,u9_item_id,u9_item_code,u9_sync_confirmed,
-                    source_system,master_owner,last_u9_synced_at,sync_status,created_by,created_at,updated_by,updated_at,row_version,category_code,is_archived,archived_by,archived_at)
-                VALUES(
-                    @Id,@MaterialCode,@Name,@MaterialKind,@SupplyMode,@UnitCode,@Specification,@Material,@Remark,@Brand,@SurfaceTreatment,@PurchaseLink,@SelectionAdvice,@ReferencePrice,@Model3DLink,@DocumentLink,@IsRecommended,
-                    @Weight,@WeightUnit,@SourceBomItemId,@ApprovalStatus,@ApprovedBy,@ApprovedAt,@U9CategoryCode,@U9ItemId,@U9ItemCode,@U9SyncConfirmed,
-                    @SourceSystem,@MasterOwner,@LastU9SyncedAt,@SyncStatus,@CreatedBy,@CreatedAt,@UpdatedBy,@UpdatedAt,@RowVersion,@CategoryCode,@IsArchived,@ArchivedBy,@ArchivedAt)
-                """, MaterialParameters(saved), cancellationToken: cancellationToken));
+            await InsertMaterialAsync(connection, null, saved, cancellationToken);
             return saved;
         }
         catch (MySqlException exception) when (exception.Number == 1062)
         {
             throw new PdmConflictException("预留的PLM物料编码已被占用，请重试。");
         }
+    }
+
+    internal static async Task InsertMaterialAsync(MySqlConnection connection, MySqlTransaction? transaction,
+        PdmMaterial material, CancellationToken cancellationToken)
+    {
+        var parameters = new DynamicParameters(MaterialParameters(material));
+        parameters.Add("U9IsEffective", material.U9IsEffective);
+        await connection.ExecuteAsync(new CommandDefinition(
+            """
+            INSERT INTO material_master(
+                id,material_code,name,material_kind,supply_mode,unit_code,specification,material,remark,brand,surface_treatment,purchase_link,selection_advice,reference_price,model_3d_link,document_link,is_recommended,
+                weight,weight_unit,source_bom_item_id,approval_status,approved_by,approved_at,u9_category_code,u9_item_id,u9_item_code,u9_sync_confirmed,
+                source_system,master_owner,last_u9_synced_at,sync_status,created_by,created_at,updated_by,updated_at,row_version,category_code,is_archived,archived_by,archived_at,u9_is_effective)
+            VALUES(
+                @Id,@MaterialCode,@Name,@MaterialKind,@SupplyMode,@UnitCode,@Specification,@Material,@Remark,@Brand,@SurfaceTreatment,@PurchaseLink,@SelectionAdvice,@ReferencePrice,@Model3DLink,@DocumentLink,@IsRecommended,
+                @Weight,@WeightUnit,@SourceBomItemId,@ApprovalStatus,@ApprovedBy,@ApprovedAt,@U9CategoryCode,@U9ItemId,@U9ItemCode,@U9SyncConfirmed,
+                @SourceSystem,@MasterOwner,@LastU9SyncedAt,@SyncStatus,@CreatedBy,@CreatedAt,@UpdatedBy,@UpdatedAt,@RowVersion,@CategoryCode,@IsArchived,@ArchivedBy,@ArchivedAt,@U9IsEffective)
+            """, parameters, transaction, cancellationToken: cancellationToken));
     }
 
     public async Task<IReadOnlyList<PdmMaterial>> CreateMaterialsAsync(IReadOnlyList<MaterialCreation> creations, CancellationToken cancellationToken)

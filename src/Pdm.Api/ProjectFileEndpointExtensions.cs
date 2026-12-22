@@ -9,6 +9,7 @@ public static class ProjectFileEndpointExtensions
     public static void MapProjectFileEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api").RequireAuthorization();
+        const string workbookMimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         foreach (var kind in ProjectFileFormPermissions.Kinds)
         {
             var path = "/projects/{projectId:guid}/files/" + kind;
@@ -16,6 +17,13 @@ public static class ProjectFileEndpointExtensions
             {
                 var (actor, role) = CurrentUser(context.User);
                 return Results.Ok(await service.ListAsync(projectId, kind, actor, role, ct));
+            });
+            api.MapGet(path + "/template", async (Guid projectId, HttpContext context, ProjectFileFormService service, CancellationToken ct) =>
+            {
+                var (actor, role) = CurrentUser(context.User);
+                var result = await service.DownloadTemplateAsync(projectId, kind, actor, role, ct);
+                context.Response.Headers.CacheControl = "no-store";
+                return Results.File(result.Content, workbookMimeType, result.FileName);
             });
             api.MapGet(path + "/{formId:guid}", async (Guid projectId, Guid formId, HttpContext context, ProjectFileFormService service, CancellationToken ct) =>
             {
@@ -33,7 +41,7 @@ public static class ProjectFileEndpointExtensions
                 {
                     var (actor, role) = CurrentUser(context.User);
                     var result = await service.ExportAcceptanceAsync(projectId, kind, formId, actor, role, ct);
-                    return Results.File(result.Content, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", result.FileName);
+                    return Results.File(result.Content, workbookMimeType, result.FileName);
                 });
             }
             api.MapPost(path + "/{formId:guid}/archive", async (Guid projectId, Guid formId, ArchiveProjectFileFormRequest input, HttpContext context, ProjectFileFormService service, CancellationToken ct) =>

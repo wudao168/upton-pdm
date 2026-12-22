@@ -259,6 +259,21 @@ public sealed partial class PdmWorkflowService(
         return equipmentType;
     }
 
+    public async Task<IReadOnlyList<EquipmentTypeDefinition>> SetEquipmentTypesActiveAsync(
+        IReadOnlyList<int>? codes, bool? isActive, string actor, UserRole role, CancellationToken cancellationToken)
+    {
+        await RequirePermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, cancellationToken);
+        if (codes is null || codes.Count is < 1 or > 100 || codes.Any(code => code is < 0 or > 99))
+            throw new PdmRuleException("请选择1至100项设备类型，编码范围为00至99。");
+        if (isActive is null) throw new PdmRuleException("请选择启用或停用。");
+        var selected = codes.Distinct().Order().ToArray();
+        var action = isActive.Value ? "启用" : "停用";
+        var detail = $"批量{action}设备类型 {string.Join("、", selected.Select(code => code.ToString("D2")))}";
+        var audit = new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "equipment-type.status.batch",
+            nameof(EquipmentTypeDefinition), "batch", detail);
+        return await repository.SetEquipmentTypesActiveAsync(selected, isActive.Value, audit, cancellationToken);
+    }
+
     public async Task<PdmSystemSettings> UpdateSystemSettingsAsync(PdmSystemSettings input, string actor, UserRole role, CancellationToken cancellationToken,
         bool preservePreviewConversion = false, IReadOnlyList<string>? releaseAssessmentReasonTypes = null)
     {

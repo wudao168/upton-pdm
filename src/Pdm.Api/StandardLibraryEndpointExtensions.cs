@@ -10,6 +10,7 @@ public static class StandardLibraryEndpointExtensions
     public static void MapStandardLibraryEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/standard-library").RequireAuthorization();
+        StandardLibrarySpreadsheetEndpoints.Map(api, CurrentUser);
 
         api.MapPost("/imports/parse", async (HttpContext context, StandardLibraryService service, CancellationToken ct) =>
         {
@@ -57,6 +58,13 @@ public static class StandardLibraryEndpointExtensions
             return Results.Ok(await service.SaveCategoryAsync(categoryId, request.ToCommand(), actor, role, cancellationToken));
         });
 
+        api.MapPut("/categories/reorder", async (ReorderStandardLibraryCategoriesRequest request, HttpContext context, StandardLibraryService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            await service.ReorderCategoriesAsync(request.ParentId, request.Order, actor, role, cancellationToken);
+            return Results.NoContent();
+        });
+
         api.MapDelete("/categories/{categoryId:guid}", async (Guid categoryId, long expectedRowVersion, HttpContext context, StandardLibraryService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -74,6 +82,7 @@ public static class StandardLibraryEndpointExtensions
                 {
                     Material = MaterialEndpointExtensions.MapMaterial(item.Material),
                     item.Categories,
+                    item.LibraryRemark,
                     item.Kit,
                     item.Relation,
                     CoverImage = item.CoverImage is null ? null : MaterialEndpointExtensions.MapAttachment(item.CoverImage)
@@ -122,5 +131,6 @@ public sealed record SaveStandardLibraryCategoryRequest(string Name, Guid? Paren
 }
 
 public sealed record AddStandardLibraryMaterialsRequest(IReadOnlyList<Guid> CategoryIds, IReadOnlyList<Guid> MaterialIds);
+public sealed record ReorderStandardLibraryCategoriesRequest(Guid? ParentId, IReadOnlyList<StandardLibraryCategoryOrder>? Order);
 public sealed record StandardLibraryImportRequest(IReadOnlyList<string> MaterialCodes);
 public sealed record SetStandardLibraryRecommendationRequest(bool IsRecommended, long ExpectedRowVersion);

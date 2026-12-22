@@ -21,7 +21,11 @@ const api = vi.hoisted(() => ({
   reactivateMaterial: vi.fn(),
   importStandardLibraryMaterials: vi.fn(),
   readStandardLibraryImportFile: vi.fn(),
+  downloadStandardLibraryTemplate: vi.fn(),
+  previewStandardLibraryExcel: vi.fn(),
+  commitStandardLibraryExcel: vi.fn(),
   saveStandardLibraryCategory: vi.fn(),
+  reorderStandardLibraryCategories: vi.fn(),
   deleteStandardLibraryCategory: vi.fn(),
   setStandardLibraryRecommendation: vi.fn(),
   listMaterialAttachments: vi.fn(),
@@ -339,7 +343,7 @@ describe('StandardLibrary', () => {
     await flushPromises()
 
     const toolbar = wrapper.find('.standard-library__toolbar')
-    expect(toolbar.findAll('button').map(button => button.text().trim())).toEqual(['刷新', '新增物料', '导入', '维护', '移除', '搜索'])
+    expect(toolbar.findAll('button').map(button => button.text().trim())).toEqual(['刷新', '新增物料', 'ERP导入', 'Excel导入', '维护', '移除', '搜索'])
     expect(wrapper.find('.standard-library__tree').findAll('button').map(button => button.text().trim())).not.toContain('配套物料模板')
     expect(wrapper.find('.standard-library__header').exists()).toBe(false)
     expect(wrapper.find('.scope-label').exists()).toBe(false)
@@ -361,7 +365,7 @@ describe('StandardLibrary', () => {
 
     const addButton = wrapper.findAll('button').find(button => button.text() === '新增物料')!
     expect((addButton.element as HTMLButtonElement).disabled).toBe(true)
-    expect((wrapper.findAll('button').find(button => button.text() === '导入')!.element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.findAll('button').find(button => button.text() === 'ERP导入')!.element as HTMLButtonElement).disabled).toBe(true)
     expect((wrapper.findAll('button').find(button => button.text() === '维护')!.element as HTMLButtonElement).disabled).toBe(true)
     await addButton.trigger('click')
     expect(api.listMaterials).not.toHaveBeenCalled()
@@ -725,11 +729,14 @@ describe('StandardLibrary', () => {
     expect(document.body.textContent).toContain('上移')
     expect(document.body.textContent).toContain('下移')
     expect(document.body.textContent).toContain('排序号由系统自动维护')
-    expect(document.body.querySelectorAll('.category-manager__row.is-child')).toHaveLength(1)
-    expect(document.body.querySelector('.category-manager__row.is-child')?.textContent).toContain('真空元器件')
+    expect(document.body.querySelectorAll('.category-manager__row.is-child')).toHaveLength(0)
     expect(wrapper.findComponent({ name: 'ElInputNumber' }).exists()).toBe(false)
     const rootRow = document.body.querySelector('.category-manager__row:not(.is-child)')!
     expect(rootRow.textContent).toContain('UTJ-01')
+    expect([...rootRow.querySelectorAll('button')].find(button => button.textContent?.trim() === '上移')?.disabled).toBe(true)
+    rootRow.querySelector<HTMLButtonElement>('button[aria-label="展开内部标准件"]')!.click()
+    await flushPromises()
+    expect(document.body.querySelector('.category-manager__row.is-child')?.textContent).toContain('真空元器件')
     const addChild = [...rootRow.querySelectorAll('button')].find(button => button.textContent?.trim() === '添加子级')!
     addChild.click()
     await flushPromises()
@@ -772,6 +779,7 @@ describe('StandardLibrary', () => {
       await wrapper.setProps({ canManage: true })
       await sidebar.findAll('button').find(button => button.text() === '分类维护')!.trigger('click')
       const manager = wrapper.get('.category-manager')
+      await manager.get('button[aria-label="展开内部标准件"]').trigger('click')
       const categoryRow = (name: string) => manager.findAll('.category-manager__row').find(row => row.text().includes(name))!
       const invokeCategoryAction = (name: string, action: string) => categoryRow(name).findAll('button')
         .find(button => button.text() === action)!.trigger('click')
@@ -828,7 +836,7 @@ describe('StandardLibrary', () => {
     expect(wrapper.text()).toContain('未分类')
     wrapper.findAllComponents({ name: 'ElTree' })[0].vm.$emit('node-click', { id: 'uncategorized' }); await flushPromises()
     expect(api.listStandardLibraryMaterials).toHaveBeenLastCalledWith('token', expect.objectContaining({ categoryId: 'uncategorized' }))
-    await wrapper.findAll('button').find(button => button.text() === '导入')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === 'ERP导入')!.trigger('click'); await flushPromises()
     await wrapper.get('textarea[aria-label="待导入料号"]').setValue('料号\n01020000001,01020000001\nmissing')
     await wrapper.findAll('button').find(button => button.text() === '从ERP导入')!.trigger('click'); await flushPromises()
     expect(api.importStandardLibraryMaterials).toHaveBeenCalledWith(['01020000001', 'missing'], 'token')
@@ -861,11 +869,36 @@ describe('StandardLibrary', () => {
     wrapper.unmount()
   })
 
+  it('downloads the template and saves the selected Excel preview', async () => {
+    const row = { input: { line: 2, materialCode: '00001234', name: 'ERP物料', category: '一级/二级', remark: '库内备注' }, status: 'New', message: '加入标准分类。' }
+    api.previewStandardLibraryExcel.mockResolvedValue({ id: 'preview-id', rows: [row] })
+    api.commitStandardLibraryExcel.mockResolvedValue([{ ...row, status: 'Saved' }])
+    const wrapper = mount(StandardLibrary, { attachTo: document.body, props: { token: 'token', canManage: true, canEdit: true }, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === 'Excel导入')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '下载模板')!.trigger('click')
+    expect(api.downloadStandardLibraryTemplate).toHaveBeenCalledWith('token')
+    await flushPromises()
+    const file = new File(['sheet'], '标准物料.xlsx')
+    const input = wrapper.get('input[aria-label="选择标准物料 Excel 文件"]')
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+    expect(api.previewStandardLibraryExcel).toHaveBeenCalledWith(file, 'token')
+    expect(wrapper.text()).toContain('待保存 1 行')
+    expect(api.commitStandardLibraryExcel).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(button => button.text() === '确认导入')!.trigger('click')
+    await flushPromises()
+    expect(api.commitStandardLibraryExcel).toHaveBeenCalledWith('preview-id', 'token')
+    expect(wrapper.text()).toContain('已保存 1 行')
+    wrapper.unmount()
+  })
+
   it('reads code-only Excel through the parser and preserves text after an import error', async () => {
     api.readStandardLibraryImportFile.mockResolvedValue({ materialCodes: ['00001234'] })
     api.importStandardLibraryMaterials.mockRejectedValue(new Error('ERP暂时无法连接，请稍后重试。'))
     const wrapper = mount(StandardLibrary, { attachTo: document.body, props: { token: 'token', canManage: true, canEdit: true }, global: { plugins: [ElementPlus] } }); await flushPromises()
-    await wrapper.findAll('button').find(button => button.text() === '导入')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === 'ERP导入')!.trigger('click'); await flushPromises()
     const input = wrapper.get('input[type="file"][aria-label="选择料号文件"]'), file = new File(['test'], '料号.xlsx')
     Object.defineProperty(input.element, 'files', { value: [file], configurable: true }); await input.trigger('change'); await flushPromises()
     expect(api.readStandardLibraryImportFile).toHaveBeenCalledWith(file, 'token')

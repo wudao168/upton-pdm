@@ -100,6 +100,31 @@ it('keeps deletion confirmations red and standard-library inclusion green', () =
   expect([...document.querySelectorAll('button')].map(button => button.dataset.pdmButtonKind)).toEqual(['delete', 'delete', 'add', 'confirm', 'add'])
 })
 
+it('统一抽屉和弹窗的关闭文字按钮，图标及页面操作保持原样', async () => {
+  install(`
+    <div class="el-dialog"><button aria-label="关闭此对话框" class="el-dialog__headerbtn">×</button><button disabled><span>关闭</span></button></div>
+    <div class="el-drawer"><button class="el-drawer__close-btn"><svg><title>关闭</title></svg></button><button>关闭</button></div>
+    <div role="dialog"><button aria-label="关闭"><svg><title>关闭</title></svg></button><button class="pdm-secondary-action">关闭</button></div>
+    <dialog><button>关闭</button></dialog><div role="alertdialog"><button>关闭</button></div>
+    <div class="el-message-box"><button class="el-message-box__headerbtn">×</button><button data-pdm-primary>关闭</button></div>
+    <button id="page-close">关闭</button>
+  `)
+  const buttons = [...document.querySelectorAll('button')]
+  expect(buttons.map(button => button.dataset.pdmButtonKind)).toEqual([undefined, 'delete', undefined, 'delete', 'outline', 'delete', 'delete', 'delete', undefined, 'delete', 'outline'])
+  for (const button of buttons.filter(item => item.dataset.pdmButtonKind === 'delete')) {
+    expect(button.dataset.pdmButtonLabel).toBe('关闭')
+    expect(button.dataset.pdmTextOnly).toBe('true')
+  }
+  expect(buttons[1]!.disabled).toBe(true)
+  const moved = document.getElementById('page-close')!
+  document.querySelector('dialog')!.append(moved)
+  await settle()
+  expect(moved.dataset.pdmButtonKind).toBe('delete')
+  moved.textContent = '取消'
+  await settle()
+  expect(moved.dataset.pdmButtonKind).toBe('outline')
+})
+
 it('识别删除、编辑和更多操作，保留原有文字及可访问名称', async () => {
   install('<button>批量删除</button><table><tbody><tr><td><button class="pdm-text-action">编辑</button><details class="pdm-more-actions"><summary>更多操作</summary></details></td></tr></tbody></table><button aria-expanded="false">更多操作</button><div class="pdm-row-actions"><button class="pdm-project-action-trigger" aria-label="操作项目P1">操作</button><button>更多操作</button></div><button>清空筛选</button><button>编辑子计划</button><div class="pdm-row-actions"><button>删除</button></div><details class="pdm-more-actions"><summary>更多操作</summary></details>')
   const buttons = [...document.querySelectorAll('button')]

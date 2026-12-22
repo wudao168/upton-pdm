@@ -83,21 +83,11 @@ public sealed class StandardLibraryImportService(IStandardLibraryRepository libr
             try
             {
                 if (row.Item is not { } item) throw new PdmRuleException(row.Error!);
-                if (StockedMaterialPolicy.ManagementOnlyCategory(item.U9CategoryCode)) throw new PdmRuleException("该分类仅用于常备件管理，不能导入通用料品或标准库。");
-                var category = categories.FirstOrDefault(value => value.Code.Equals(item.U9CategoryCode, StringComparison.OrdinalIgnoreCase) && value.IsActive && value.PdmKind.HasValue);
-                if (category is null) throw new PdmRuleException("ERP分类尚未配置对应的物料类型，请先维护料品分类。");
                 var existing = await materials.FindMaterialByCodeAsync(row.Code, ct);
                 if (existing is not null && (existing.ApprovalStatus != MaterialApprovalStatus.Approved || !existing.U9SyncConfirmed))
                     throw new PdmRuleException("同号料品主档尚未批准或确认ERP同步，请先处理原料品。");
                 var now = clock.GetUtcNow();
-                var supply = item.U9ItemFormAttribute switch { 9 => MaterialSupplyMode.Purchase, 2 => MaterialSupplyMode.Manufacture, _ => category.DefaultSupplyMode };
-                var candidate = new PdmMaterial(Guid.NewGuid(), row.Code, item.U9ItemName!.Trim(), category.PdmKind!.Value, supply,
-                    U9UnitCatalog.NormalizeInbound(item.U9UnitCode!), item.U9Specification, item.U9Material, item.U9Description, item.U9Brand, item.U9SurfaceTreatment,
-                    item.U9Weight, item.U9WeightUnitCode, null, MaterialApprovalStatus.Approved, actor, now, category.Code,
-                    item.U9ItemId, row.Code, MaterialSyncStatus.Succeeded, actor, now, actor, now, 1, category.Code,
-                    IsArchived: U9MaterialContract.EffectiveState(item) == false,
-                    U9SyncConfirmed: true, SourceSystem: MaterialDataSource.U9C, MasterOwner: MaterialMasterOwner.Pdm, LastU9SyncedAt: now, PurchaseLink: item.U9PurchaseLink)
-                { U9IsEffective = U9MaterialContract.EffectiveState(item) };
+                var candidate = BuildErpMaterial(row.Code, item, categories, actor, now);
                 var saved = await materials.UpsertU9MaterialAsync(candidate, ct);
                 if (saved.IsArchived) throw new PdmRuleException("PLM料品已停用，已记录U9C对账结果；请在料品管理中确认启用后再使用。");
                 var alreadyMember = !members.Add(saved.Id);
@@ -110,5 +100,21 @@ public sealed class StandardLibraryImportService(IStandardLibraryRepository libr
         await repository.AppendAuditAsync(new(Guid.NewGuid(), clock.GetUtcNow(), actor, "standard-library.import", nameof(PdmMaterial), "ERP",
             $"按料号只读导入ERP料品：新增{imported.ImportedCount}，已存在{imported.ExistingCount}，失败{imported.FailedCount}；未向ERP写入。"), ct);
         return imported;
+    }
+
+    internal static PdmMaterial BuildErpMaterial(string code, U9ItemReference item,
+        IReadOnlyList<MaterialCategory> categories, string actor, DateTimeOffset now)
+    {
+        if (StockedMaterialPolicy.ManagementOnlyCategory(item.U9CategoryCode)) throw new PdmRuleException("该分类仅用于常备件管理，不能导入通用料品或标准库。");
+        var category = categories.FirstOrDefault(value => value.Code.Equals(item.U9CategoryCode, StringComparison.OrdinalIgnoreCase) && value.IsActive && value.PdmKind.HasValue);
+        if (category is null) throw new PdmRuleException("ERP分类尚未配置对应的物料类型，请先维护料品分类。");
+        var supply = item.U9ItemFormAttribute switch { 9 => MaterialSupplyMode.Purchase, 2 => MaterialSupplyMode.Manufacture, _ => category.DefaultSupplyMode };
+        return new PdmMaterial(Guid.NewGuid(), code, item.U9ItemName!.Trim(), category.PdmKind!.Value, supply,
+            U9UnitCatalog.NormalizeInbound(item.U9UnitCode!), item.U9Specification, item.U9Material, item.U9Description, item.U9Brand, item.U9SurfaceTreatment,
+            item.U9Weight, item.U9WeightUnitCode, null, MaterialApprovalStatus.Approved, actor, now, category.Code,
+            item.U9ItemId, code, MaterialSyncStatus.Succeeded, actor, now, actor, now, 1, category.Code,
+            IsArchived: U9MaterialContract.EffectiveState(item) == false,
+            U9SyncConfirmed: true, SourceSystem: MaterialDataSource.U9C, MasterOwner: MaterialMasterOwner.Pdm, LastU9SyncedAt: now, PurchaseLink: item.U9PurchaseLink)
+        { U9IsEffective = U9MaterialContract.EffectiveState(item) };
     }
 }

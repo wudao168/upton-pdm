@@ -78,6 +78,24 @@ public sealed class MySqlStandardLibraryRepository : IStandardLibraryRepository
         return (await FindCategoryAsync(category.Id, cancellationToken))!;
     }
 
+    public async Task<int> ReorderCategoriesAsync(Guid? parentId, IReadOnlyList<StandardLibraryCategoryOrder> order, string actor,
+        DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var siblings = await connection.QueryAsync<CategoryRow>(new CommandDefinition(
+            CategorySelect + " WHERE parent_id <=> @ParentId ORDER BY id FOR UPDATE",
+            new { ParentId = parentId }, transaction, cancellationToken: cancellationToken));
+        var changes = StandardLibraryCategoryOrdering.Changes(siblings.Select(MapCategory), order, actor, now);
+        if (changes.Length > 0)
+            await connection.ExecuteAsync(new CommandDefinition("""
+                UPDATE standard_library_category SET sort_order=@SortOrder, updated_by=@UpdatedBy, updated_at=@UpdatedAt, row_version=@RowVersion
+                WHERE id=@Id
+                """, changes.Select(item => new { item.Id, item.SortOrder, item.UpdatedBy, item.UpdatedAt, item.RowVersion }), transaction, cancellationToken: cancellationToken));
+        await transaction.CommitAsync(cancellationToken);
+        return changes.Length;
+    }
+
     private static async Task<StandardLibraryCategory> AssignCategoryCodeAsync(MySqlConnection connection, MySqlTransaction transaction, StandardLibraryCategory category, CancellationToken cancellationToken)
     {
         if (category.ParentId is not null || category.Code is not null || StandardLibraryDefaults.IsUncategorized(category)) return category;
@@ -121,6 +139,13 @@ public sealed class MySqlStandardLibraryRepository : IStandardLibraryRepository
         if (memberships.Count == 0) return;
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await AddMembershipsAsync(connection, transaction, memberships, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task AddMembershipsAsync(MySqlConnection connection, MySqlTransaction transaction,
+        IReadOnlyList<StandardLibraryMembership> memberships, CancellationToken cancellationToken)
+    {
         var uncategorized = await connection.QuerySingleAsync<Guid>(new CommandDefinition(
             "SELECT id FROM standard_library_category WHERE parent_id IS NULL AND name='未分类'", transaction: transaction, cancellationToken: cancellationToken));
         foreach (var group in memberships.GroupBy(item => item.MaterialId))
@@ -136,7 +161,66 @@ public sealed class MySqlStandardLibraryRepository : IStandardLibraryRepository
                 VALUES(@CategoryId,@MaterialId,@AddedBy,@AddedAt)
                 """, classified.Length > 0 ? classified : group.ToArray(), transaction, cancellationToken: cancellationToken));
         }
-        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyDictionary<Guid, string>> ListMaterialNotesAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken)
+    {
+        if (ids.Count == 0) return new Dictionary<Guid, string>();
+        await using var connection = await OpenAsync(cancellationToken);
+        var rows = await connection.QueryAsync<(Guid Id, string Remark)>(new CommandDefinition(
+            "SELECT material_id,remark FROM standard_library_material_note WHERE material_id IN @Ids",
+            new { Ids = ids }, cancellationToken: cancellationToken));
+        return rows.ToDictionary(row => row.Id, row => row.Remark);
+    }
+
+    public async Task ApplySpreadsheetRowAsync(StandardLibrarySpreadsheetUpdate update, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var material = update.Material;
+        try
+        {
+            if (update.CreateMaster)
+            {
+                var categoryCode = await connection.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
+                    "SELECT category_code FROM material_category WHERE category_code=@CategoryCode AND is_active=1 AND pdm_kind IS NOT NULL FOR SHARE",
+                    new { material.CategoryCode }, transaction, cancellationToken: cancellationToken));
+                if (categoryCode is null) throw new PdmConflictException("ERP分类已调整，请重新预览。");
+                await MySqlMaterialRepository.InsertMaterialAsync(connection, transaction,
+                    material with { SelectionAdvice = update.SelectionAdvice, UpdatedAt = update.At }, cancellationToken);
+            }
+            else
+            {
+                var affected = await connection.ExecuteAsync(new CommandDefinition("""
+                    UPDATE material_master SET selection_advice=COALESCE(@SelectionAdvice,selection_advice),
+                        updated_by=@Actor,updated_at=@At,row_version=row_version+1
+                    WHERE id=@Id AND row_version=@RowVersion AND is_archived=0
+                        AND approval_status='Approved' AND u9_sync_confirmed=1 AND COALESCE(u9_is_effective,1)=1
+                    """, new { material.Id, material.RowVersion, update.SelectionAdvice, update.Actor, At = update.At.UtcDateTime },
+                    transaction, cancellationToken: cancellationToken));
+                if (affected != 1) throw new PdmConflictException("料品状态或资料已修改，请重新预览。");
+            }
+
+            if (update.Category is { } category)
+            {
+                var version = await connection.QuerySingleOrDefaultAsync<long?>(new CommandDefinition(
+                    "SELECT row_version FROM standard_library_category WHERE id=@Id AND is_active=1 FOR SHARE",
+                    new { category.Id }, transaction, cancellationToken: cancellationToken));
+                if (version != category.RowVersion) throw new PdmConflictException("标准分类已修改，请重新预览。");
+                await AddMembershipsAsync(connection, transaction,
+                    [new(category.Id, material.Id, update.Actor, update.At)], cancellationToken);
+            }
+            if (update.Remark is not null)
+                await connection.ExecuteAsync(new CommandDefinition("""
+                    INSERT INTO standard_library_material_note(material_id,remark) VALUES(@Id,@Remark) AS incoming
+                    ON DUPLICATE KEY UPDATE remark=incoming.remark
+                    """, new { material.Id, update.Remark }, transaction, cancellationToken: cancellationToken));
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (MySqlException error) when (error.Number is 1062 or 1205 or 1213)
+        {
+            throw new PdmConflictException("料号或分类发生并发更新，请重新预览。");
+        }
     }
 
     public async Task RemoveMembershipAsync(Guid categoryId, Guid materialId, CancellationToken cancellationToken)

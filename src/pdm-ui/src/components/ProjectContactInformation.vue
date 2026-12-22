@@ -116,7 +116,7 @@ watch(() => [props.projectId, props.token], () => { void load() }, { immediate: 
 @media(max-width:1100px){.project-contacts__customer{grid-template-columns:repeat(2,minmax(0,1fr))}.project-contacts__customer>div:first-child{grid-column:1/-1}}
 .project-contacts__table-wrap{overflow:auto;max-height:240px}.project-contacts__table{width:100%;min-width:1250px;border-collapse:collapse;table-layout:fixed}
 .project-contacts th,.project-contacts td{height:32px;padding:4px 8px;text-align:center;border-right:1px solid var(--pdm-border-soft);border-bottom:1px solid var(--pdm-border-soft);overflow-wrap:anywhere}
-.project-contacts th{background:var(--pdm-panel-muted,var(--pdm-bg));font-weight:500}.project-contacts th:first-child{width:40px}.project-contacts th:nth-child(7){width:500px}
+.project-contacts th{background:var(--pdm-panel-muted,var(--pdm-table-header));font-weight:500}.project-contacts th:first-child{width:40px}.project-contacts th:nth-child(7){width:500px}
 .project-contacts tbody tr:nth-child(even){background:var(--pdm-row-stripe,var(--pdm-surface-muted))}.project-contacts .is-shipping{background:var(--pdm-blue-soft,var(--pdm-theme-accent-soft))!important}
 .project-contacts input:not([type=checkbox]),.project-contacts select{box-sizing:border-box;width:100%;min-width:0;height:26px;padding:0 6px;font:inherit;text-align:center;text-align-last:center;color:var(--pdm-text);border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-panel,#fff)}
 .project-contacts__row-actions{display:flex;align-items:center;justify-content:center;gap:5px}

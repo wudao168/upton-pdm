@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import '../styles/category-manager.css'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, inject, reactive, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
-import { deleteStandardLibraryCategory, saveStandardLibraryCategory } from '../api'
+import { ChevronRight } from '@lucide/vue'
+import { deleteStandardLibraryCategory, reorderStandardLibraryCategories, saveStandardLibraryCategory } from '../api'
+import { pagePreferenceScopeKey, readPagePreference, writePagePreference } from '../pagePreference'
 import { ElMessage } from '../statusMessage'
 import { standardCategoryIcon, standardCategoryIconGroups } from '../standardCategoryIcons'
 import { isUncategorized, standardCategoryCode, standardCategoryRevision, standardCategoryTree } from '../standardLibraryCategories'
@@ -18,23 +20,41 @@ const editingCategoryId = ref<string | null>(null)
 const categoryForm = reactive({ name: '', code: '', iconKey: standardCategoryIcon().key, parentId: '' as string, sortOrder: 0, isActive: true, expectedRowVersion: null as number | null })
 const saving = ref(false)
 const busy = computed(() => saving.value || categorySorting.value)
+const scope = inject(pagePreferenceScopeKey, undefined)
+const branchPreference = computed(() => scope?.value ? `upton-plm-standard-category-branches:v1:${scope.value}` : '')
+const expanded = ref(new Set<string>())
+watch(branchPreference, key => {
+  expanded.value = new Set()
+  if (!key) return
+  try {
+    const saved: unknown = JSON.parse(readPagePreference(key) ?? '[]')
+    if (Array.isArray(saved)) expanded.value = new Set(saved.filter((id): id is string => typeof id === 'string'))
+  } catch { /* 损坏的浏览器偏好沿用默认折叠状态。 */ }
+}, { immediate: true })
+
+const managedCategories = computed(() => props.categories.filter(category => !isUncategorized(category)))
+
+function toggleBranch(id: string) {
+  if (expanded.value.has(id)) expanded.value.delete(id)
+  else expanded.value.add(id)
+  if (branchPreference.value) writePagePreference(branchPreference.value, JSON.stringify([...expanded.value]))
+}
 
 const flatCategoryRows = computed(() => {
-  const categoriesById = new Map(props.categories.map(category => [category.id, category]))
-  const rows: { category: StandardLibraryCategory; depth: number }[] = []
+  const categoriesById = new Map(managedCategories.value.map(category => [category.id, category]))
+  const rows: { category: StandardLibraryCategory; depth: number; hasChildren: boolean }[] = []
   function visit(nodes: ReturnType<typeof standardCategoryTree>, depth: number) {
     for (const node of nodes) {
-      const category = categoriesById.get(node.id)!
-      if (!isUncategorized(category)) rows.push({ category, depth })
-      visit(node.children, depth + 1)
+      rows.push({ category: categoriesById.get(node.id)!, depth, hasChildren: node.children.length > 0 })
+      if (expanded.value.has(node.id)) visit(node.children, depth + 1)
     }
   }
-  visit(standardCategoryTree(props.categories, true), 0)
+  visit(standardCategoryTree(managedCategories.value, true), 0)
   return rows
 })
 const categoryPositions = computed(() => {
   const groups = new Map<string, StandardLibraryCategory[]>()
-  for (const category of props.categories) {
+  for (const category of managedCategories.value) {
     const parentId = category.parentId ?? ''
     const siblings = groups.get(parentId) ?? []
     siblings.push(category)
@@ -57,7 +77,7 @@ async function refresh(removedId?: string) {
 
 function openCategoryEditor(category?: StandardLibraryCategory, parentId?: string) {
   const effectiveParentId = category?.parentId ?? parentId ?? ''
-  const siblings = props.categories.filter(item => (item.parentId ?? '') === effectiveParentId)
+  const siblings = managedCategories.value.filter(item => (item.parentId ?? '') === effectiveParentId)
   editingCategoryId.value = category?.id ?? null
   Object.assign(categoryForm, { name: category?.name ?? '', code: category?.code ?? '', iconKey: standardCategoryIcon(category?.iconKey, category?.name).key, parentId: effectiveParentId, sortOrder: category?.sortOrder ?? Math.max(0, ...siblings.map(item => item.sortOrder)) + 10, isActive: category?.isActive ?? true, expectedRowVersion: category?.rowVersion ?? null })
   categoryFormOpen.value = true
@@ -75,7 +95,7 @@ async function saveCategory() {
     const parentId = categoryForm.parentId || null
     const existing = props.categories.find(item => item.id === editingCategoryId.value)
     const parentChanged = existing && existing.parentId !== parentId
-    const siblings = props.categories.filter(item => item.id !== editingCategoryId.value && item.parentId === parentId)
+    const siblings = managedCategories.value.filter(item => item.id !== editingCategoryId.value && (item.parentId ?? null) === parentId)
     const sortOrder = !existing || parentChanged ? Math.max(0, ...siblings.map(item => item.sortOrder)) + 10 : categoryForm.sortOrder
     const { iconKey, ...fields } = categoryForm
     const nextIconKey = !parentId && (!existing || iconKey !== standardCategoryIcon(existing.iconKey, existing.name).key)
@@ -116,11 +136,7 @@ async function moveCategory(category: StandardLibraryCategory, direction: -1 | 1
   ;[reordered[index], reordered[index + direction]] = [reordered[index + direction], reordered[index]]
   categorySorting.value = true
   try {
-    for (const [orderIndex, item] of reordered.entries()) {
-      const nextSortOrder = (orderIndex + 1) * 10
-      if (item.sortOrder === nextSortOrder) continue
-      await saveStandardLibraryCategory({ name: item.name, code: item.code, parentId: item.parentId, sortOrder: nextSortOrder, isActive: item.isActive, expectedRowVersion: item.rowVersion }, props.token, item.id)
-    }
+    await reorderStandardLibraryCategories(category.parentId ?? null, reordered.map(({ id, rowVersion }) => ({ id, rowVersion })), props.token)
     await refresh()
     ElMessage.success('分类顺序已更新')
   } catch (error) {
@@ -133,14 +149,21 @@ async function moveCategory(category: StandardLibraryCategory, direction: -1 | 1
 </script>
 
 <template>
-  <el-dialog v-model="open" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" title="标准分类维护" width="min(860px, calc(100vw - 32px))">
-    <div class="category-manager">
+  <el-dialog v-model="open" body-class="standard-category-manager-body" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" title="标准分类维护" width="min(860px, calc(100vw - 32px))">
+    <div class="category-manager" :class="{ 'is-editing': categoryFormOpen }">
       <section class="category-manager__list">
         <header class="category-manager__header"><div><strong>多级分类</strong><span>使用上下箭头调整同级顺序</span></div><el-button type="primary" size="small" :disabled="busy" @click="openCategoryEditor()">新增顶级分类</el-button></header>
         <div class="category-manager__rows">
           <div v-if="!flatCategoryRows.length" class="category-manager__empty">暂无标准分类</div>
           <div v-for="item in flatCategoryRows" :key="item.category.id" class="category-manager__row" :class="{ 'is-child': item.depth > 0 }">
-            <div class="category-manager__name" :style="{ paddingLeft: `${item.depth * 20}px` }"><span v-if="item.depth" class="category-branch">└</span><StandardCategoryIcon v-if="!item.category.parentId" :icon-key="item.category.iconKey" :category-name="item.category.name" /><strong>{{ item.category.name }}</strong><span v-if="!item.depth">{{ item.category.code }}</span><el-tag size="small" :type="item.category.isActive ? 'success' : 'info'">{{ item.category.isActive ? '启用' : '停用' }}</el-tag></div>
+            <div class="category-manager__name" :style="{ paddingLeft: `${item.depth * 20}px` }">
+              <button v-if="item.hasChildren" type="button" class="category-toggle" :aria-expanded="expanded.has(item.category.id)"
+                :aria-label="`${expanded.has(item.category.id) ? '折叠' : '展开'}${item.category.name}`" @click="toggleBranch(item.category.id)"><ChevronRight :size="14" aria-hidden="true" /></button>
+              <span v-else class="category-toggle-placeholder" aria-hidden="true"></span>
+              <StandardCategoryIcon v-if="!item.category.parentId" :icon-key="item.category.iconKey" :category-name="item.category.name" />
+              <strong :title="item.category.name">{{ item.category.name }}</strong><span v-if="!item.depth">{{ item.category.code }}</span>
+              <el-tag size="small" :type="item.category.isActive ? 'success' : 'info'">{{ item.category.isActive ? '启用' : '停用' }}</el-tag>
+            </div>
             <div class="category-manager__actions">
               <el-button link :disabled="busy || !canMoveCategory(item.category, -1)" @click="moveCategory(item.category, -1)">上移</el-button>
               <el-button link :disabled="busy || !canMoveCategory(item.category, 1)" @click="moveCategory(item.category, 1)">下移</el-button>
@@ -157,7 +180,7 @@ async function moveCategory(category: StandardLibraryCategory, direction: -1 | 1
           <el-form label-position="top" :disabled="busy">
             <el-form-item label="名称" required><el-input v-model="categoryForm.name" /></el-form-item>
             <el-form-item label="分类编号"><el-input :model-value="categoryForm.parentId ? standardCategoryCode(categories, categoryForm.parentId) : categoryForm.code" readonly :placeholder="categoryForm.parentId ? '沿用所属一级分类编号' : '保存时自动生成，如 UTJ-01'" /></el-form-item>
-            <el-form-item label="上级分类"><el-select v-model="categoryForm.parentId" clearable placeholder="顶级分类"><el-option v-for="item in categories.filter(value => value.id !== editingCategoryId && !isUncategorized(value))" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
+            <el-form-item label="上级分类"><el-select v-model="categoryForm.parentId" clearable placeholder="顶级分类"><el-option v-for="item in managedCategories.filter(value => value.id !== editingCategoryId)" :key="item.id" :label="item.name" :value="item.id" /></el-select></el-form-item>
             <el-form-item v-if="!categoryForm.parentId" label="图标">
               <el-select v-model="categoryForm.iconKey" aria-label="图标" placeholder="选择图标" filterable>
                 <template #label="{ value, label }">
@@ -177,11 +200,26 @@ async function moveCategory(category: StandardLibraryCategory, direction: -1 | 1
         <div v-else class="category-manager__placeholder"><strong>分类编辑</strong><p>在左侧新增顶级分类、添加子级或选择“编辑”。排序号由系统自动维护。</p></div>
       </section>
     </div>
-    <template #footer><el-button :disabled="busy" @click="open = false">关闭</el-button></template>
+    <template #footer><el-button class="pdm-danger-action" :disabled="busy" @click="open = false">关闭</el-button></template>
   </el-dialog>
 </template>
 
 <style scoped>
+:global(.el-overlay-dialog .el-dialog .el-dialog__body.standard-category-manager-body) { overflow: hidden; }
+.category-manager { height: 100%; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.category-manager__list { display: flex; flex-direction: column; min-height: 0; }
+.category-manager__header { flex: none; }
+.category-manager__rows { flex: 1; min-height: 0; max-height: none; }
+.category-manager__editor { min-height: 0; overflow: auto; }
+.category-toggle, .category-toggle-placeholder { flex: 0 0 18px; width: 18px; }
+.category-toggle { display: inline-grid; place-items: center; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--pdm-muted); cursor: pointer; }
+.category-toggle:hover { color: var(--pdm-theme-accent); }
+.category-toggle:focus-visible { outline: 2px solid var(--pdm-theme-accent); }
+.category-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
 .category-icon-option { display: inline-flex; align-items: center; gap: 8px; }
 .category-icon-option > svg, .category-manager__name > svg { flex: 0 0 auto; }
+@media (max-width: 1000px) {
+  .category-manager.is-editing { grid-template-rows: repeat(2, minmax(0, 1fr)); }
+  .category-manager:not(.is-editing) .category-manager__editor { display: none; }
+}
 </style>

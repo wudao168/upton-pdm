@@ -135,12 +135,17 @@ public static class MaterialImportWorkbook
     }
     private static bool Boolean(IReadOnlyDictionary<int, string> cells, int column) => Value(cells, column).ToUpperInvariant() is "是" or "TRUE" or "1" or "Y" or "YES";
     private static string CategoryCode(string value) => value.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
-    private static int ColumnIndex(string reference)
+    internal static int ColumnIndex(string reference)
     {
         var letters = new string(reference.TakeWhile(char.IsLetter).ToArray());
         if (letters.Length == 0) return -1;
         var result = 0;
-        foreach (var letter in letters.ToUpperInvariant()) result = result * 26 + letter - 'A' + 1;
+        foreach (var letter in letters.ToUpperInvariant())
+        {
+            if (letter is < 'A' or > 'Z') return -1;
+            result = result * 26 + letter - 'A' + 1;
+            if (result > 16384) return -1;
+        }
         return result - 1;
     }
 }

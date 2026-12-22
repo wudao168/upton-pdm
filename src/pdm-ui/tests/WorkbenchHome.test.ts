@@ -540,6 +540,7 @@ describe('WorkbenchHome', () => {
       { memberId: 'engineer', name: '工程师丁', count: 1, canViewDetails: true, todos: [{ id: 'plan-1', source: '项目计划', title: '核对调试计划', projectCode: childProject.code, status: '进行中' }] },
       { memberId: 'manager', name: '项目负责甲', count: 3, canViewDetails: true, todos: [{ id: 'opl-1', source: 'OPL', title: '确认装配问题', projectCode: project.code, status: '待处理' }] },
       { memberId: 'private', name: '查看权限测试', count: 2, canViewDetails: false, todos: [] },
+      { memberId: 'empty', name: '无待办成员', count: 0, canViewDetails: true, todos: [] },
     ])
     await vi.advanceTimersByTimeAsync(300_000)
     await flushPromises()
@@ -547,6 +548,7 @@ describe('WorkbenchHome', () => {
     expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('项目总览')
     await workload.get('button[aria-label="项目负责甲，3 项待办"]').trigger('click')
     const tasks = wrapper.get('[aria-label="待办详情"]')
+    expect(wrapper.get('[aria-label="筛选待办成员"]').findAll('option').map(option => option.element.value)).not.toContain('empty')
     expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('待办详情')
     expect(tasks.text()).toContain('确认装配问题')
     expect(tasks.text()).not.toContain('核对调试计划')
@@ -554,6 +556,14 @@ describe('WorkbenchHome', () => {
     expect(tasks.text()).toContain('当前账号没有该成员待办的明细权限')
     await workload.get('button[aria-label="工程师丁，1 项待办"]').trigger('click')
     expect(tasks.text()).toContain('核对调试计划')
+
+    apiMocks.readProjectMemberWorkload.mockResolvedValueOnce([
+      { memberId: 'engineer', name: '工程师丁', count: 0, canViewDetails: true, todos: [] },
+    ])
+    await vi.advanceTimersByTimeAsync(300_000)
+    await flushPromises()
+    expect(workload.text()).toContain('暂无项目成员待办')
+    expect(tasks.text()).not.toContain('核对调试计划')
 
     await wrapper.setProps({ project: childProject })
     await flushPromises()

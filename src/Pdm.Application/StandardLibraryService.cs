@@ -76,6 +76,19 @@ public sealed class StandardLibraryService(
         return saved;
     }
 
+    public async Task ReorderCategoriesAsync(Guid? parentId, IReadOnlyList<StandardLibraryCategoryOrder>? order,
+        string actor, UserRole role, CancellationToken cancellationToken)
+    {
+        await RequireAsync(actor, role, PermissionCodes.StandardLibraryManage, cancellationToken);
+        if (order is null || order.Count < 2 || order.Any(item => item.Id == Guid.Empty || item.RowVersion < 1)
+            || order.Select(item => item.Id).Distinct().Count() != order.Count)
+            throw new PdmRuleException("分类顺序无效，请刷新后重试。");
+
+        var count = await standardLibrary.ReorderCategoriesAsync(parentId, order, actor, timeProvider.GetUtcNow(), cancellationToken);
+        if (count > 0)
+            await AuditAsync(actor, "standard-library.category.reorder", parentId ?? order[0].Id, $"调整同级标准分类顺序，更新 {count} 项", cancellationToken);
+    }
+
     public async Task DeleteCategoryAsync(Guid categoryId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequireAsync(actor, role, PermissionCodes.StandardLibraryManage, cancellationToken);
@@ -169,7 +182,9 @@ public sealed class StandardLibraryService(
         var kitCoverIds = pageRows.Where(row => row.Kit is not null).Select(row => row.Material.CoverImageAttachmentId).OfType<Guid>().ToArray();
         var materialCovers = (await materials.FindMaterialAttachmentsByIdsAsync(materialCoverIds, cancellationToken)).ToDictionary(item => item.Id);
         var kitCovers = kits is null ? null : (await kits.FindLibraryAttachmentsByIdsAsync(kitCoverIds, cancellationToken)).ToDictionary(item => item.Id);
-        return new(pageRows.Select(row => row.Material.CoverImageAttachmentId is Guid id
+        var notes = await standardLibrary.ListMaterialNotesAsync(pageRows.Where(row => row.Kit is null).Select(row => row.Material.Id).ToArray(), cancellationToken);
+        return new(pageRows.Select(row => row with { LibraryRemark = notes.GetValueOrDefault(row.Material.Id) })
+            .Select(row => row.Material.CoverImageAttachmentId is Guid id
             ? row with { CoverImage = row.Kit is null ? materialCovers.GetValueOrDefault(id) : kitCovers?.GetValueOrDefault(id) }
             : row).ToArray(), ordered.Length, page, pageSize);
     }

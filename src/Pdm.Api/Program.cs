@@ -250,6 +250,8 @@ builder.Services.AddScoped<StockedMaterialService>();
 builder.Services.AddScoped<StockedMaterialQueryService>();
 builder.Services.AddHostedService<StockedMaterialSyncHostedService>();
 builder.Services.AddScoped<StandardLibraryImportService>();
+builder.Services.AddMemoryCache();
+builder.Services.AddScoped<StandardLibrarySpreadsheetService>();
 builder.Services.AddScoped<StandardStructureService>();
 builder.Services.AddSingleton<BrowserCadArchiveQueue>();
 builder.Services.AddSingleton<IBrowserCadReader, FileBrowserCadReader>();

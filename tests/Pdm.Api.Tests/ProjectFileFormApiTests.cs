@@ -94,6 +94,7 @@ public sealed class ProjectFileFormApiTests
         await repository.SaveCompanyBusinessDetailsAsync(company, "receiving", new(Receiving: receiving), default);
         Login(client, "form-manager");
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(samplePath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(samplePath + "/template")).StatusCode);
         var catalog = await Read<JsonElement>(await client.GetAsync("/api/role-permissions"));
         Assert.All(permissions, permission => Assert.Contains(catalog.GetProperty("permissions").EnumerateArray(),
             item => item.GetProperty("code").GetString() == permission.Code));
@@ -112,6 +113,27 @@ public sealed class ProjectFileFormApiTests
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{child.Id}/files/sample-demand")).StatusCode);
 
         Login(client, "form-lead");
+        var templateTimings = new List<(string Kind, long Milliseconds, int Bytes)>();
+        foreach (var (kind, field) in new[] { ("sample-demand", "物料名称"), ("customer-change", "变更前内容"),
+            ("pre-acceptance", "整改要求"), ("final-acceptance", "验收约定") })
+        {
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            using var download = await client.GetAsync($"{prefix}/{kind}/template");
+            download.EnsureSuccessStatusCode();
+            var content = await download.Content.ReadAsByteArrayAsync();
+            templateTimings.Add((kind, started.ElapsedMilliseconds, content.Length));
+            Assert.Equal($"{project.Code}_{ProjectFileFormPermissions.Title(kind)}_模板.xlsx", download.Content.Headers.ContentDisposition?.FileNameStar);
+            Assert.Equal("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", download.Content.Headers.ContentType?.MediaType);
+            using var zip = new ZipArchive(new MemoryStream(content));
+            var sheet = ReadXml(zip, "xl/worksheets/sheet1.xml").Value;
+            Assert.Contains(field, sheet);
+            Assert.Contains(project.Code, sheet);
+            Assert.Contains("模板", sheet);
+            Assert.DoesNotContain(receiving.Address!, sheet);
+            Assert.Empty((await Read<ProjectFileFormIndex>(await client.GetAsync($"{prefix}/{kind}"))).Forms);
+        }
+        Console.WriteLine(string.Join(", ", templateTimings.Select(t => $"{t.Kind}: {t.Milliseconds} ms, {t.Bytes} bytes")));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{other.Id}/files/sample-demand/template")).StatusCode);
         var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWwAAAABJRU5ErkJggg==");
         var id = Guid.NewGuid();
         var sample = new ProjectFileFormData(Recipient: "收货姓名", Contact: "0512-00000000", Address: "样件测试地址",
@@ -223,6 +245,8 @@ public sealed class ProjectFileFormApiTests
             Grants = grants.Where(grant => grant.Permission is not (AuthorizationActions.FolderUpload or ProjectCenterPermissions.Export)).ToArray()
         }] }, settings.Revision, default);
         Assert.False((await Read<ProjectFileFormIndex>(await client.GetAsync(changePath))).CanArchive);
+        Assert.False((await Read<ProjectFileFormIndex>(await client.GetAsync(changePath))).CanExport);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(changePath + "/template")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"{changePath}/{second.Summary.Id}/archive", new { expectedRowVersion = 1 })).StatusCode);
         foreach (var excelPath in exports)
             Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(excelPath)).StatusCode);

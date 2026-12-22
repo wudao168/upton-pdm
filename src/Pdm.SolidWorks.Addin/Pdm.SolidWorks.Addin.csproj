@@ -45,6 +45,7 @@
   <ItemGroup>
     <Compile Include="..\Pdm.LocalSettings\WorkspaceSettingsStore.cs" Link="WorkspaceSettingsStore.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientBootstrap.cs" Link="ClientBootstrap.cs" />
+    <Compile Include="..\Pdm.Client.Shared\ClientActionColors.cs" Link="ClientActionColors.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientUpdateState.cs" Link="ClientUpdateState.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientPackageUpdater.cs" Link="ClientPackageUpdater.cs" />
     <Compile Include="..\Pdm.Client.Shared\ClientDiagnostics.cs" Link="ClientDiagnostics.cs" />

@@ -613,6 +613,31 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         }
     }
 
+    internal void ApplyStandardLibrarySpreadsheetMaterial(StandardLibrarySpreadsheetUpdate update)
+    {
+        lock (gate)
+        {
+            var material = update.Material;
+            if (update.CreateMaster)
+            {
+                if (materials.Values.Any(value => value.MaterialCode.Equals(material.MaterialCode, StringComparison.OrdinalIgnoreCase)))
+                    throw new PdmConflictException("料号已由其他操作建立，请重新预览。");
+                materials[material.Id] = material with { SelectionAdvice = update.SelectionAdvice, UpdatedAt = update.At };
+                return;
+            }
+            if (!materials.TryGetValue(material.Id, out var current) || current.RowVersion != material.RowVersion)
+                throw new PdmConflictException("料品资料已修改，请重新预览。");
+            StandardLibrarySpreadsheetRules.RequireEligible(current);
+            materials[material.Id] = current with
+            {
+                SelectionAdvice = update.SelectionAdvice ?? current.SelectionAdvice,
+                UpdatedBy = update.Actor,
+                UpdatedAt = update.At,
+                RowVersion = current.RowVersion + 1
+            };
+        }
+    }
+
     public Task<PdmMaterial> UpdatePlmMetadataAsync(PdmMaterial material, long expectedRowVersion, CancellationToken cancellationToken)
     {
         lock (gate)

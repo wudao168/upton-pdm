@@ -183,17 +183,7 @@ const historyWorkflowPage = ref(1)
 const decidingApplicationId = ref<string | null>(null)
 const selectedCodeApplications = ref<MaterialCodeApprovalRow[]>([])
 const batchDecidingApplications = ref(false)
-const approvalProgressText = ref('')
-const syncProgressText = ref('')
 type WorkflowResultLevel = 'success' | 'warning' | 'error'
-interface WorkflowResult {
-  level: WorkflowResultLevel
-  title: string
-  summary: string
-  details: string[]
-}
-const approvalResult = ref<WorkflowResult | null>(null)
-const syncResult = ref<WorkflowResult | null>(null)
 const query = ref('')
 const brandFilter = ref('')
 const brandFilterOptions = ref<string[]>([])
@@ -1106,8 +1096,8 @@ function changePendingApprovalPage(page: number) {
   clearWorkflowSelection()
 }
 
-function showSyncResult(level: WorkflowResultLevel, title: string, summary: string, details: string[] = []) {
-  syncResult.value = { level, title, summary, details }
+function showWorkflowResult(level: WorkflowResultLevel, title: string, summary: string, details: string[] = []) {
+  ElMessage[level]([title, summary, ...details].join(' '))
 }
 
 function showApprovalResult(
@@ -1122,10 +1112,10 @@ function showApprovalResult(
   const level: WorkflowResultLevel = failures.length > 0
     ? succeeded > 0 ? 'warning' : 'error'
     : automationWarnings.length > 0 ? 'warning' : 'success'
-  approvalResult.value = { level, title: failures.length || automationWarnings.length ? `审批${succeeded ? '部分完成' : '失败'}` : '审批完成', summary, details: [
+  showWorkflowResult(level, failures.length || automationWarnings.length ? `审批${succeeded ? '部分完成' : '失败'}` : '审批完成', summary, [
     ...automationWarnings.map(message => `待处理：${message}`),
     ...failures.map(message => `失败：${message}`),
-  ] }
+  ])
 }
 
 async function decideCodeApplication(application: MaterialCodeApprovalRow, approved: boolean) {
@@ -1164,9 +1154,9 @@ async function decideCodeApplication(application: MaterialCodeApprovalRow, appro
   try {
     for (const [index, target] of targets.entries()) {
       try {
-        approvalProgressText.value = approved
+        ElMessage.info(approved
           ? `正在处理第 ${index + 1}/${targets.length} 项：处理当前审批节点，末节点通过后分配料号并排队同步U9C。`
-          : `正在退回第 ${index + 1}/${targets.length} 项料号申请。`
+          : `正在退回第 ${index + 1}/${targets.length} 项料号申请。`)
         const result = await processApprovalRow(target, approved, comment)
         succeeded++
         if (approved && (result.automation?.stage === 'ItemSyncFailed' || result.automation?.stage === 'BomSyncFailed'))
@@ -1181,7 +1171,6 @@ async function decideCodeApplication(application: MaterialCodeApprovalRow, appro
     showApprovalResult(approved, targets.length, succeeded, failures, automationWarnings)
   } finally {
     decidingApplicationId.value = null
-    approvalProgressText.value = ''
   }
 }
 
@@ -1258,9 +1247,9 @@ async function decideSelectedCodeApplications(approved: boolean) {
   try {
     for (const [index, application] of targets.entries()) {
       try {
-        approvalProgressText.value = approved
+        ElMessage.info(approved
           ? `正在批量处理第 ${index + 1}/${targets.length} 项：处理当前审批节点，末节点通过后分配料号并排队同步U9C。`
-          : `正在批量退回第 ${index + 1}/${targets.length} 项料号申请。`
+          : `正在批量退回第 ${index + 1}/${targets.length} 项料号申请。`)
         const result = await processApprovalRow(application, approved, comment)
         succeeded++
         if (approved && (result.automation?.stage === 'ItemSyncFailed' || result.automation?.stage === 'BomSyncFailed'))
@@ -1276,7 +1265,6 @@ async function decideSelectedCodeApplications(approved: boolean) {
     showApprovalResult(approved, targets.length, succeeded, failures, automationWarnings)
   } finally {
     batchDecidingApplications.value = false
-    approvalProgressText.value = ''
   }
 }
 
@@ -1681,21 +1669,20 @@ async function executeTask(task: MaterialSyncTask) {
       { type: 'warning', confirmButtonText: '确认同步', cancelButtonText: '取消' },
     )
     syncingTaskId.value = task.id
-    syncProgressText.value = `正在同步 ${task.materialCode || task.materialName || '该料品'} 到U9C。`
+    ElMessage.info(`正在同步 ${task.materialCode || task.materialName || '该料品'} 到U9C。`)
     const result = await executeMaterialSyncTask(task.id, props.token)
     await load()
-    showSyncResult(
+    showWorkflowResult(
       result.completed ? 'success' : 'warning',
       result.completed ? '同步完成' : '同步部分完成',
       result.message || (result.completed ? '料号审批与U9C同步流程已完成。' : 'U9C料品已同步，A1 BOM仍待后续条件满足。'),
     )
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    showSyncResult('error', '同步失败', error instanceof Error ? error.message : 'U9C料品同步失败')
+    showWorkflowResult('error', '同步失败', error instanceof Error ? error.message : 'U9C料品同步失败')
     await load()
   } finally {
     syncingTaskId.value = null
-    syncProgressText.value = ''
   }
 }
 
@@ -1757,21 +1744,25 @@ async function executeSelectedTasks() {
     const batch = await createMaterialSyncBatch(targets.map(task => task.id), props.token)
     await monitorMaterialSyncBatch(batch)
   } catch (error) {
-    showSyncResult('error', '同步批次提交失败', error instanceof Error ? error.message : 'U9C批量同步任务提交失败')
+    showWorkflowResult('error', '同步批次提交失败', error instanceof Error ? error.message : 'U9C批量同步任务提交失败')
   } finally {
     batchSyncingTasks.value = false
     selectedSyncTasks.value = []
     syncTaskSelectionTables.value[0]?.clearSelection()
-    syncProgressText.value = ''
   }
 }
 
 async function monitorMaterialSyncBatch(initial: MaterialSyncBatch) {
   let batch = initial
+  let displayedProgress = ''
   while (batch.status === 'Queued' || batch.status === 'Running') {
-    syncProgressText.value = batch.status === 'Queued'
+    const progress = batch.status === 'Queued'
       ? `批次已提交，等待后台执行（${batch.completedCount}/${batch.totalCount}）。`
       : `正在按料号升序同步第 ${Math.min(batch.completedCount + 1, batch.totalCount)}/${batch.totalCount} 项：${batch.currentMaterialCode || '正在读取任务'}。`
+    if (progress !== displayedProgress) {
+      ElMessage.info(progress)
+      displayedProgress = progress
+    }
     await new Promise(resolve => window.setTimeout(resolve, 1000))
     batch = await getMaterialSyncBatch(batch.id, props.token)
   }
@@ -1782,7 +1773,7 @@ async function monitorMaterialSyncBatch(initial: MaterialSyncBatch) {
     .map(item => `${item.status === 'Waiting' ? '待处理' : '失败'}：${item.message || item.taskId}`)
   const level: WorkflowResultLevel = batch.status === 'Succeeded' ? 'success'
     : batch.status === 'Failed' ? 'error' : 'warning'
-  showSyncResult(
+  showWorkflowResult(
     level,
     batch.status === 'Succeeded' ? '同步完成' : batch.status === 'Failed' ? '同步失败' : '同步部分完成',
     `共 ${batch.totalCount} 项，完成 ${batch.succeededCount} 项，等待A1 BOM ${batch.waitingCount} 项，失败 ${batch.failedCount} 项。`,
@@ -1799,10 +1790,9 @@ async function resumeMaterialSyncBatch() {
     batchSyncingTasks.value = true
     await monitorMaterialSyncBatch(active)
   } catch (error) {
-    showSyncResult('error', '同步状态读取失败', error instanceof Error ? error.message : 'U9C批量同步状态读取失败')
+    showWorkflowResult('error', '同步状态读取失败', error instanceof Error ? error.message : 'U9C批量同步状态读取失败')
   } finally {
     batchSyncingTasks.value = false
-    syncProgressText.value = ''
   }
 }
 
@@ -1910,15 +1900,8 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
           <el-tab-pane v-for="tab in codeApprovalWorkTabs" :key="tab.name" :name="tab.name">
             <template #label><span class="material-code-approval-subtab-label">{{ tab.label }} <em v-if="canReceiveNotices">{{ currentCodeWorkflowRowsByTab[tab.name].length }}</em></span></template>
             <section v-if="codeApprovalView === tab.name" class="material-code-workflow-stage material-code-workflow-stage--unified" :aria-label="tab.title">
-              <div class="material-code-workflow-stage__title"><strong>{{ tab.title }}</strong><span>每条申请仅显示一次；批准后可在同一行同步或重试。</span></div>
-              <p class="material-code-approval-note">表头料号的进度与失败原因见项目BOM多级总览。</p>
-              <section class="material-step-feedback material-code-workflow-feedback material-approval-feedback material-sync-feedback" aria-label="审批与同步状态及结果">
-                <div class="material-step-feedback__status" role="status" aria-live="polite"><strong>运行状态</strong><span :class="{ 'is-running': approvalProgressText || syncProgressText }">{{ approvalProgressText || syncProgressText || '空闲' }}</span></div>
-                <div class="material-step-feedback__result" role="status" aria-live="polite"><header><strong>审批结果</strong><span>{{ approvalResult ? approvalResult.title : '暂无结果' }}</span></header><p>{{ approvalResult ? approvalResult.summary : '批准或退回后，结果将在此显示。' }}</p><ul v-if="approvalResult?.details.length"><li v-for="detail in approvalResult.details" :key="detail">{{ detail }}</li></ul></div>
-                <div class="material-step-feedback__result" role="status" aria-live="polite"><header><strong>同步结果</strong><span>{{ syncResult ? syncResult.title : '暂无结果' }}</span></header><p>{{ syncResult ? syncResult.summary : '批准后可在同一行执行U9C同步。' }}</p><ul v-if="syncResult?.details.length"><li v-for="detail in syncResult.details" :key="detail">{{ detail }}</li></ul></div>
-              </section>
               <div class="material-code-workflow-toolbar material-code-approval-toolbar material-sync-toolbar">
-                <div class="material-code-approval-toolbar__actions"><template v-if="showCodeDecisions"><el-button type="primary" :disabled="selectedCodeApplications.length === 0 || decidingApplicationId !== null" :loading="batchDecidingApplications" @click="decideSelectedCodeApplications(true)">批量批准</el-button><el-button type="danger" plain :disabled="selectedCodeApplications.length === 0 || batchDecidingApplications || decidingApplicationId !== null" @click="decideSelectedCodeApplications(false)">批量退回</el-button><el-button v-if="canDecideMaterialCode || canApprove" type="primary" plain :disabled="selectedExecutableSyncTasks.length === 0 || batchSyncingTasks || syncingTaskId !== null" :loading="batchSyncingTasks" @click="executeSelectedTasks">{{ batchSyncActionLabel }}</el-button></template><el-button aria-label="刷新料号审批" :loading="codeApplicationsLoading" :disabled="batchDecidingApplications || decidingApplicationId !== null || !!syncProgressText" @click="loadCodeApplications">刷新</el-button></div>
+                <div class="material-code-approval-toolbar__actions"><template v-if="showCodeDecisions"><el-button type="primary" :disabled="selectedCodeApplications.length === 0 || decidingApplicationId !== null" :loading="batchDecidingApplications" @click="decideSelectedCodeApplications(true)">批量批准</el-button><el-button type="danger" plain :disabled="selectedCodeApplications.length === 0 || batchDecidingApplications || decidingApplicationId !== null" @click="decideSelectedCodeApplications(false)">批量退回</el-button><el-button v-if="canDecideMaterialCode || canApprove" type="primary" plain :disabled="selectedExecutableSyncTasks.length === 0 || batchSyncingTasks || syncingTaskId !== null" :loading="batchSyncingTasks" @click="executeSelectedTasks">{{ batchSyncActionLabel }}</el-button></template><el-button aria-label="刷新料号审批" :loading="codeApplicationsLoading" :disabled="batchDecidingApplications || decidingApplicationId !== null || syncingTaskId !== null || batchSyncingTasks" @click="loadCodeApplications">刷新</el-button></div>
                 <span v-if="showCodeDecisions">已选 {{ selectedCodeApplications.length }} 项待审批<template v-if="canDecideMaterialCode || canApprove">、{{ selectedExecutableSyncTasks.length }} 项可同步</template></span>
               </div>
               <div class="material-code-approval-table-shell">
@@ -1949,8 +1932,7 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
           <el-tab-pane name="history">
             <template #label><span class="material-code-approval-subtab-label">审批/同步历史 <em>{{ historyWorkCount }}</em></span></template>
             <section class="material-code-workflow-stage material-code-workflow-stage--unified" aria-label="料号审批与U9C同步历史">
-              <div class="material-code-workflow-stage__title"><strong>审批与同步历史</strong><span>已完成记录按当前处理的字段统一展示，只读。</span></div>
-              <div class="material-code-workflow-toolbar"><el-button aria-label="刷新审批同步历史" :loading="codeApplicationsLoading" :disabled="batchDecidingApplications || decidingApplicationId !== null || !!syncProgressText" @click="loadCodeApplications">刷新</el-button></div>
+              <div class="material-code-workflow-toolbar"><el-button aria-label="刷新审批同步历史" :loading="codeApplicationsLoading" :disabled="batchDecidingApplications || decidingApplicationId !== null || syncingTaskId !== null || batchSyncingTasks" @click="loadCodeApplications">刷新</el-button></div>
               <div class="material-code-approval-table-shell">
                 <el-table class="material-code-approval-table material-code-approval-table--history material-code-workflow-table" :data="pagedHistoryCodeWorkflowRows" row-key="id" stripe table-layout="fixed" :fit="true" empty-text="尚无审批或同步历史">
                   <el-table-column label="申请类型" width="76"><template #default="{ row }">{{ workflowRowTypeLabel(row) }}</template></el-table-column>
@@ -2150,10 +2132,9 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
 .material-tab-label{display:inline-flex;align-items:center;gap:5px}.material-tab-label em{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--pdm-blue);color:var(--pdm-surface);font-size:11px;font-style:normal;font-weight:600;line-height:18px;text-align:center}
 .material-table :deep(.el-table__body tr.el-table__row){height:30px}.material-table :deep(.el-table__body td.el-table__cell){height:30px;padding:0}.material-table :deep(.el-table__body .el-tag){height:20px;padding-top:0;padding-bottom:0;line-height:18px}
 .material-code-approval-workflow{height:100%;min-height:0;overflow:auto;padding-right:2px}.material-code-approval-subtabs{min-height:0}.material-code-approval-subtabs :deep(.el-tabs__content),.material-code-approval-subtabs :deep(.el-tab-pane){height:auto;min-height:0;overflow:visible}.material-code-approval-subtabs :deep(.el-tabs__header){margin:0 0 8px}.material-code-approval-subtabs :deep(.el-tabs__item){height:var(--pdm-tab-secondary);font-size:11px;font-weight:600}.material-code-approval-subtab-label{display:inline-flex;align-items:center;gap:5px}.material-code-approval-subtab-label em{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--pdm-theme-accent-soft-strong); color:var(--pdm-text);font-size:11px;font-style:normal;line-height:18px;text-align:center}
-.material-step-feedback{position:sticky;top:0;z-index:4;min-height:82px;max-height:132px;margin-bottom:8px;overflow:auto;padding:7px 9px;border:1px solid var(--pdm-border);border-radius:6px;background:var(--pdm-table-header);color:var(--pdm-text-soft);font-size:11px}.material-step-feedback__status,.material-step-feedback__result header{display:flex;align-items:flex-start;gap:8px}.material-step-feedback__status{padding-bottom:5px;border-bottom:1px solid var(--pdm-border-soft)}.material-step-feedback__status>strong,.material-step-feedback__result header>strong{flex:0 0 auto;color:var(--pdm-text);font-size:11px}.material-step-feedback__status>span,.material-step-feedback__result header>span{min-width:0;font-weight:600;line-height:1.4}.material-step-feedback__status>span.is-running{ color:var(--pdm-text)}.material-step-feedback__result{padding-top:5px}.material-step-feedback__result p{margin:3px 0 0;line-height:1.4}.material-step-feedback__result ul{margin:4px 0 0;padding-left:18px;line-height:1.4}.material-step-feedback.is-success{border-color:var(--pdm-green-border);background:var(--pdm-green-soft)}.material-step-feedback.is-success .material-step-feedback__result header>span{color:var(--pdm-green)}.material-step-feedback.is-warning{border-color:var(--pdm-orange-border);background:var(--pdm-orange-soft)}.material-step-feedback.is-warning .material-step-feedback__result header>span{color:var(--pdm-orange)}.material-step-feedback.is-error{border-color:var(--pdm-danger-border);background:var(--pdm-danger-soft)}.material-step-feedback.is-error .material-step-feedback__result header>span{color:var(--pdm-danger)}.material-step-feedback.is-empty .material-step-feedback__result header>span,.material-step-feedback.is-empty .material-step-feedback__result p{color:var(--pdm-muted)}
-.material-code-workflow-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:10px;min-width:0}.material-code-workflow-stage{min-width:0;overflow:hidden;padding:10px;border:1px solid var(--pdm-border);border-radius:8px;background:var(--pdm-surface)}.material-code-workflow-stage__title{display:flex;align-items:center;gap:8px;margin-bottom:8px;color:var(--pdm-text-soft)}.material-code-workflow-stage__title strong{color:var(--pdm-green);font-size:12px;white-space:nowrap}.material-code-workflow-stage__title span{overflow:hidden;color:var(--pdm-muted);text-overflow:ellipsis;white-space:nowrap}
+.material-code-workflow-stage{min-width:0;overflow:hidden;padding:10px;border:1px solid var(--pdm-border);border-radius:8px;background:var(--pdm-surface)}
 .material-sync-toolbar{display:flex;align-items:center;gap:8px;margin-bottom:8px}.material-sync-toolbar :deep(.el-button){min-width:100px;height:var(--pdm-button-default);margin-left:0;font-size:11px}.material-sync-toolbar>span{color:var(--pdm-muted);font-size:11px}
-.material-code-workflow-stage--unified{width:100%}.material-code-workflow-feedback{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:14px}.material-code-workflow-feedback .material-step-feedback__status{grid-column:1 / -1}.material-code-workflow-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}.material-code-workflow-toolbar>span{color:var(--pdm-muted);font-size:11px}.material-code-workflow-toolbar :deep(.el-button){min-width:80px;height:var(--pdm-button-default);margin-left:0;font-size:11px}
+.material-code-workflow-stage--unified{width:100%}.material-code-workflow-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}.material-code-workflow-toolbar>span{color:var(--pdm-muted);font-size:11px}.material-code-workflow-toolbar :deep(.el-button){min-width:80px;height:var(--pdm-button-default);margin-left:0;font-size:11px}
 .material-sync-table{width:100%;min-width:0;max-width:100%}.material-sync-table :deep(.el-table__cell){padding-left:0;padding-right:0;text-align:center}.material-sync-table :deep(.cell){overflow:hidden;padding:0 4px;text-overflow:ellipsis;white-space:nowrap}.material-sync-table :deep(.el-button){margin-left:0;padding:2px 3px;font-size:11px}
 .material-code-approval-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}.material-code-approval-toolbar__actions{display:flex;align-items:center;gap:6px}.material-code-approval-toolbar :deep(.el-button){min-width:80px;height:var(--pdm-button-default);margin-left:0;font-size:11px}.material-code-approval-toolbar>span{color:var(--pdm-muted);font-size:11px}
 .material-code-approval-table-shell{width:100%;min-width:0;max-width:100%;overflow:hidden}.material-code-approval-table{width:100%;min-width:0;max-width:100%}.material-code-approval-table :deep(.el-table__inner-wrapper),.material-code-approval-table :deep(.el-scrollbar),.material-code-approval-table :deep(.el-scrollbar__wrap){max-width:100%}.material-code-approval-table :deep(.el-table__cell){padding-left:0;padding-right:0;text-align:center}.material-code-approval-table :deep(.cell){overflow:hidden;padding:0 4px;text-overflow:ellipsis;white-space:nowrap}.material-code-approval-table :deep(.el-button){margin-left:0;padding:2px 3px;font-size:11px}.material-code-approval-table :deep(.el-tag){max-width:100%;padding:0 5px;font-size:11px}
@@ -2161,7 +2142,6 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
 .material-workflow-pagination{justify-content:flex-end;margin-top:8px}.material-workflow-pagination :deep(.el-pagination__total),.material-workflow-pagination :deep(button),.material-workflow-pagination :deep(.number){font-size:11px}
 .material-editor-grid{grid-template-columns:repeat(3,minmax(0,200px));gap:0 12px}.material-editor-grid :deep(.el-form-item){margin-bottom:10px}.material-editor-grid__wide{grid-column:span 2}.material-weight-input{display:flex;min-width:0}.material-weight-input :deep(.el-input-number){min-width:0;flex:1}.material-recommend-button{width:100%}.material-attachment-field{display:flex;min-width:0;width:100%;align-items:center;flex-wrap:wrap;gap:4px}.material-attachment-input{display:none}.material-attachment-field>.el-button{width:100%;margin-left:0}.material-upload-progress{color:var(--pdm-muted);font-size:11px}.material-attachment-list{display:flex;max-height:44px;min-width:0;width:100%;overflow:auto;align-items:flex-start;flex-direction:column}.material-attachment-list :deep(.el-button){display:block;max-width:100%;height:20px;margin-left:0;overflow:hidden;padding:0;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:700px){.material-master-layout{grid-template-columns:1fr}.material-master-layout.is-category-collapsed{grid-template-columns:34px minmax(0,1fr)}.material-category-nav{max-height:190px}}
-@media(max-width:1100px){.material-code-workflow-columns{grid-template-columns:1fr}}
 @media(max-width:1000px){.material-editor-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:1000px){.material-toolbar__actions :deep(.el-button:not(.is-link):not(.is-circle):not(.el-button--text):not([aria-label])){min-width:48px!important}}
 @media(max-width:760px){.material-editor-grid{grid-template-columns:1fr}.material-editor-grid__wide{grid-column:auto}}

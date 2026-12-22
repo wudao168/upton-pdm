@@ -31,15 +31,15 @@ public static class ProjectFileFormPermissions
             var path = $"/api/projects/{{projectId}}/files/{kind}";
             var view = Code(kind, "view");
             var edit = Code(kind, "edit");
-            yield return new(view, $"查看{title}", "项目文件", "按实际项目和项目文件目录查看单据。", Sensitive: true)
+            yield return new(view, $"查看{title}", "项目文件", "按实际项目和项目文件目录查看单据。下载模板还需项目导出权限。", Sensitive: true)
             {
                 Scope = "project", Action = "view", ProjectAuthorization = "position",
                 Dependencies = IsAcceptance(kind)
                     ? ["project.file.view", ProjectCenterPermissions.Tab("files"), ProjectCenterPermissions.Tab("validation-plan")]
                     : ["project.file.view", ProjectCenterPermissions.Tab("files")],
                 Routes = IsAcceptance(kind)
-                    ? [new("GET", path), new("GET", path + "/{formId}"), new("GET", path + "/{formId}/excel")]
-                    : [new("GET", path), new("GET", path + "/{formId}")]
+                    ? [new("GET", path), new("GET", path + "/template"), new("GET", path + "/{formId}"), new("GET", path + "/{formId}/excel")]
+                    : [new("GET", path), new("GET", path + "/template"), new("GET", path + "/{formId}")]
             };
             yield return new(edit, $"编制{title}", "项目文件", "按授权项目岗位维护单据草稿。", Sensitive: true)
             {

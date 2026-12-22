@@ -323,7 +323,7 @@ public sealed record StandardLibraryMaterial(
     IReadOnlyList<StandardLibraryCategory> Categories,
     MaterialAttachment? CoverImage,
     EngineeringKit? Kit = null,
-    MaterialRelationTemplate? Relation = null);
+    MaterialRelationTemplate? Relation = null, string? LibraryRemark = null);
 
 public sealed record StandardLibraryMaterialPage(
     IReadOnlyList<StandardLibraryMaterial> Items,

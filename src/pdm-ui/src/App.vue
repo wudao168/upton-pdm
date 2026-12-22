@@ -1784,6 +1784,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
           :on-sync-crm-customers="workspace.syncCrmCustomers"
           :on-save-settings="workspace.saveSystemSettings"
           :on-save-equipment-type="workspace.saveEquipmentType"
+          :on-set-equipment-types-active="workspace.setEquipmentTypesActive"
           :on-update-counters="workspace.updateOrganizationCounters"
           :on-save-organization="workspace.saveProjectOrganization"
           :on-save-unit="workspace.saveOrganizationUnit"

@@ -216,7 +216,8 @@ public static class RolePermissionCatalog
         new(PermissionCodes.ProgramTemplateApprove, "批准程序模板", "程序模板", "处理集团标准化主管池中的最终批准任务。", Sensitive: true),
         new(PermissionCodes.ProgramTemplateManage, "管理程序模板", "程序模板", "停用、恢复和维护集团程序模板。", Sensitive: true),
         new(PermissionCodes.StandardLibraryView, "查看标准库", "标准库", "浏览推荐料品并下载受控的3D和产品资料。"),
-        new(PermissionCodes.StandardLibraryManage, "管理标准库", "标准库", "维护标准分类、成员、封面及推荐属性。", Sensitive: true),
+        new(PermissionCodes.StandardLibraryManage, "管理标准库", "标准库", "维护标准分类及顺序、成员、封面和推荐属性。", Sensitive: true)
+        { Routes = [new("PUT", "/api/standard-library/categories/reorder")] },
         new(PermissionCodes.MaterialRelationView, "查看关联物料", "料品管理", "查看已生效的主物料关联配置及BOM完整性。"),
         new(PermissionCodes.MaterialRelationManage, "维护关联物料", "料品管理", "由标准化部门按具体物料维护配件组和候选物料。", Sensitive: true),
         new(PermissionCodes.MaterialRelationPublish, "发布关联配置", "料品管理", "发布关联物料配置并使其对工程师生效。", Sensitive: true),

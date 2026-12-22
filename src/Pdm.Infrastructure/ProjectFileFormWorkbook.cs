@@ -17,7 +17,7 @@ public sealed class ProjectFileFormWorkbook : IProjectFileFormWorkbook
     private static readonly XNamespace Art = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
     public byte[] Build(string kind, ProjectFileForm form, Project project, Project root, OrganizationDirectory directory,
-        string actor, DateTimeOffset now, string? evidenceFileName)
+        string actor, DateTimeOffset now, string? evidenceFileName, bool isTemplate = false)
     {
         var title = ProjectFileFormPermissions.Title(kind);
         var rows = new XElement(Sheet + "sheetData");
@@ -73,6 +73,7 @@ public sealed class ProjectFileFormWorkbook : IProjectFileFormWorkbook
             AddRow(36, 1, "收货地址", data.Address); Merge('B', 'H');
             AddRow(27, 2, "序号", "物料名称", "数量", "单位", "图片", "需求日期", "适用阶段", "备注");
             headerRow = rowNumber;
+            if (isTemplate) AddRow(45, 1, 1);
             var sequence = 0;
             foreach (var item in data.Items ?? [])
             {
@@ -104,7 +105,7 @@ public sealed class ProjectFileFormWorkbook : IProjectFileFormWorkbook
             Section(pre ? "验收人意见" : "验收人意见或建议", acceptance.Comments);
             AddRow(50, 1, "需方确认", null, null, null, "供方确认"); Merge('B', 'D'); Merge('F', 'H');
             Pairs("验收日期", null, "验收日期", null);
-            if (!string.IsNullOrWhiteSpace(acceptance.Terms)) Section("验收约定", acceptance.Terms);
+            if (isTemplate || !string.IsNullOrWhiteSpace(acceptance.Terms)) Section("验收约定", acceptance.Terms);
         }
         else
         {
@@ -115,7 +116,7 @@ public sealed class ProjectFileFormWorkbook : IProjectFileFormWorkbook
             Section("变更原因", data.Reason);
             Section("变更前内容", data.Before);
             Section("变更后内容", data.After);
-            AddRow(28, 1, "是否付费", data.Paid == true ? "是" : "否"); Merge('B', 'H');
+            AddRow(28, 1, "是否付费", isTemplate ? null : data.Paid == true ? "是" : "否"); Merge('B', 'H');
             Section("备注", data.Note);
             if (data.Evidence is { Count: > 0 })
                 Section("客户确认附件", $"随单据存档：{evidenceFileName}\n" + string.Join("、", data.Evidence.Select(file => file.FileName)));
@@ -127,7 +128,7 @@ public sealed class ProjectFileFormWorkbook : IProjectFileFormWorkbook
         var cols = new XElement(Sheet + "cols", widths.Select((width, index) => new XElement(Sheet + "col",
             new XAttribute("min", index + 1), new XAttribute("max", index + 1), new XAttribute("width", width), new XAttribute("customWidth", 1))));
         var sheet = new XElement(Sheet + "worksheet", cols, rows, merges);
-        var version = form.Summary.FileVersion == 0 ? "草稿" : $"V{form.Summary.FileVersion}";
+        var version = isTemplate ? "模板" : form.Summary.FileVersion == 0 ? "草稿" : $"V{form.Summary.FileVersion}";
         var metadata = ProjectWorkbookMetadata.ForProject(project, root, directory, title, "版本", version, now, actor);
         var bytes = ProjectWorkbookHeader.Apply(Package(title, sheet), metadata, originalHeaderRow: headerRow);
         return images.Count == 0 ? bytes : EmbedImages(bytes, images);

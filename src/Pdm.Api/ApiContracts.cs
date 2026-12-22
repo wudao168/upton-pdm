@@ -100,6 +100,7 @@ public sealed record UpdateCrmIntegrationRequest(
     int AutoSyncIntervalMinutes = 60);
 
 public sealed record SaveEquipmentTypeRequest(string Name, bool IsActive = true);
+public sealed record SetEquipmentTypesActiveRequest(IReadOnlyList<int>? Codes, bool? IsActive);
 
 public sealed record UpdateSystemSettingsRequest(
     string VaultRoot,

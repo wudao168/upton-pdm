@@ -49,6 +49,16 @@ public sealed class ProjectFileFormService(IPdmRepository repository, IProjectFi
         return (content, FileName($"{form.Summary.Number}_{ProjectFileFormPermissions.Title(kind)}", ".xlsx"));
     }
 
+    public async Task<(byte[] Content, string FileName)> DownloadTemplateAsync(Guid projectId, string kind, string actor, UserRole role, CancellationToken ct)
+    {
+        var access = await RequireAsync(projectId, kind, "view", actor, role, ct);
+        if (!access.CanExport) throw new UnauthorizedAccessException("当前项目未授权下载单据模板。");
+        var (project, root) = (access.Context.Project, access.Context.Root);
+        var form = new ProjectFileForm(new(Guid.Empty, "", 0, 0, null, 0, null, default), new());
+        var content = workbook.Build(kind, form, project, root, access.Context.Directory, actor, clock.GetUtcNow(), null, isTemplate: true);
+        return (content, FileName($"{project.Code}_{ProjectFileFormPermissions.Title(kind)}_模板", ".xlsx"));
+    }
+
     public async Task<ProjectFileFormSummary> ArchiveAsync(Guid projectId, string kind, Guid id, long revision,
         string actor, UserRole role, CancellationToken ct)
     {
@@ -134,7 +144,7 @@ public sealed class ProjectFileFormService(IPdmRepository repository, IProjectFi
             throw new UnauthorizedAccessException("当前项目的项目文件目录不可查看，请核对目录权限及模板。");
         var canArchive = !ProjectFileFormPermissions.IsAcceptance(kind) && Allows("archive") && folder.EffectiveAccess.HasFlag(FolderAccess.Upload);
         if (action == "archive" && !canArchive) throw new UnauthorizedAccessException("生成存档需要项目文件目录的上传权限。");
-        var canExport = ProjectFileFormPermissions.IsAcceptance(kind) && decisions.Any(d => d.Permission == ProjectCenterPermissions.Export && d.Allowed);
+        var canExport = Allows("view") && decisions.Any(d => d.Permission == ProjectCenterPermissions.Export && d.Allowed);
         return new(context, folder, Allows("edit"), canArchive, canExport);
     }
 

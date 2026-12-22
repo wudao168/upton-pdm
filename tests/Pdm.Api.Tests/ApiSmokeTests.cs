@@ -2530,6 +2530,44 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
     private sealed record CrmConnectionTestResponse(int CustomerCount, int SkippedCount, DateTimeOffset TestedAt);
     private sealed record CrmCustomerSyncResponse(int CustomerCount, int SkippedCount, DateTimeOffset SyncedAt, CrmIntegrationSettingsResponse Settings, IReadOnlyList<CustomerResponse> Customers);
     private sealed record SystemSettingsResponse(string VaultRoot, string ReleaseRoot);
+    [Fact]
+    public async Task EquipmentTypesBatchUpdatesOnlyStatusAndRequiresStoragePermission()
+    {
+        using var isolated = new PdmApiFactory();
+        using var http = isolated.CreateClient();
+        const string route = "/api/system-settings/equipment-types/active-status";
+        const string options = "/api/project-numbering/options";
+        var codes = new[] { 1, 2 };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await http.PutAsJsonAsync(route, new { codes, isActive = false })).StatusCode);
+        http.DefaultRequestHeaders.Authorization = new("Bearer", CreateToken("engineer", "Engineer"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.PutAsJsonAsync(route, new { codes, isActive = false })).StatusCode);
+        http.DefaultRequestHeaders.Authorization = new("Bearer", CreateToken("admin", "Administrator"));
+        var before = (await http.GetFromJsonAsync<EquipmentTypeResponse[]>("/api/system-settings/equipment-types"))!.ToDictionary(item => item.Code);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.PutAsJsonAsync(route, new { codes = new[] { 1, 100 }, isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.PutAsJsonAsync(route, new { codes })).StatusCode);
+        var current = (await http.GetFromJsonAsync<NumberingOptionsResponse>(options))!.EquipmentTypes;
+        Assert.Contains(current, item => item.Code == 1);
+
+        var disabled = await http.PutAsJsonAsync(route, new { codes = new[] { 1, 1, 2 }, isActive = false });
+        disabled.EnsureSuccessStatusCode();
+        var changed = (await disabled.Content.ReadFromJsonAsync<EquipmentTypeResponse[]>())!;
+        Assert.Equal(codes, changed.Select(item => item.Code));
+        Assert.All(changed, item =>
+        {
+            Assert.False(item.IsActive);
+            Assert.Equal(before[item.Code].Name, item.Name);
+        });
+        current = (await http.GetFromJsonAsync<NumberingOptionsResponse>(options))!.EquipmentTypes;
+        Assert.DoesNotContain(current, item => codes.Contains(item.Code));
+        Assert.Contains(current, item => item.Code == 3);
+        (await http.PutAsJsonAsync(route, new { codes, isActive = true })).EnsureSuccessStatusCode();
+        current = (await http.GetFromJsonAsync<NumberingOptionsResponse>(options))!.EquipmentTypes;
+        Assert.All(codes, code => Assert.Contains(current, item => item.Code == code && item.Name == before[code].Name));
+        var repo = isolated.Services.GetRequiredService<IPdmRepository>();
+        var audits = await repo.ListAuditAsync("admin", UserRole.Administrator, 20, default);
+        Assert.Equal(2, audits.Count(entry => entry.Action == "equipment-type.status.batch"));
+    }
+
     private sealed record EquipmentTypeResponse(int Code, string Name, bool IsActive);
     private sealed record NumberingOptionsResponse(IReadOnlyList<EquipmentTypeResponse> EquipmentTypes);
     private sealed record BomPropertyMappingResponse(string PdmPropertyKey, string SolidWorksProperty);

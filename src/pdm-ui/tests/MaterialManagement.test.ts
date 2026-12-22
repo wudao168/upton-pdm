@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { ElMessage } from '../src/statusMessage'
+import { clearGlobalStatus, ElMessage, globalStatus, registerStatusHost } from '../src/statusMessage'
 import ElementPlus, { ElMessageBox } from 'element-plus'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MaterialManagement from '../src/components/MaterialManagement.vue'
 import { PdmApiError } from '../src/api'
 import type { PdmMaterial } from '../src/types'
@@ -87,7 +87,11 @@ describe('MaterialManagement', () => {
     expect(wrapper.findComponent({ name: 'ElTabs' }).props('modelValue')).toBe('materials')
     wrapper.unmount()
   })
+  let unregisterStatusHost: () => void
+  afterEach(() => unregisterStatusHost())
   beforeEach(() => {
+    clearGlobalStatus()
+    unregisterStatusHost = registerStatusHost()
     vi.clearAllMocks()
     api.listMaterialRelationCategories.mockResolvedValue([])
     api.getMaterialRelationCategories.mockResolvedValue([])
@@ -1175,7 +1179,7 @@ describe('MaterialManagement', () => {
 
     const table = wrapper.get('.material-code-workflow-table')
     expect(wrapper.findAll('.material-code-workflow-table')).toHaveLength(2)
-    expect(wrapper.get('.material-code-approval-note').text()).toContain('项目BOM多级总览')
+    expect(wrapper.find('.material-code-approval-note').exists()).toBe(false)
     expect(wrapper.find('.material-code-refresh-toolbar').exists()).toBe(false)
     expect(wrapper.get('.material-code-approval-toolbar__actions').findAll('button').at(-1)?.attributes('aria-label')).toBe('刷新料号审批')
     expect(table.text()).toContain('待审批')
@@ -1244,12 +1248,8 @@ describe('MaterialManagement', () => {
     const nestedTabs = wrapper.findAll('[role="tab"]').filter(tab => ['当前处理 1', '非标件审批 0', '审批/同步历史 3'].includes(tab.text().trim()))
     expect(nestedTabs.map(tab => tab.text().trim())).toEqual(['当前处理 1', '非标件审批 0', '审批/同步历史 3'])
     expect(wrapper.find('.material-workflow-result').exists()).toBe(false)
-    expect(wrapper.get('.material-approval-feedback').text()).toContain('运行状态空闲')
-    expect(wrapper.get('.material-approval-feedback').text()).toContain('批准或退回后，结果将在此显示。')
-    expect(wrapper.get('.material-sync-feedback').text()).toContain('运行状态空闲')
-    expect(wrapper.get('.material-sync-feedback').text()).toContain('批准后可在同一行执行U9C同步。')
-    expect(wrapper.get('.material-approval-feedback').findAll('strong').map(item => item.text())).toEqual(['运行状态', '审批结果', '同步结果'])
-    expect(wrapper.get('.material-sync-feedback').findAll('strong').map(item => item.text())).toEqual(['运行状态', '审批结果', '同步结果'])
+    expect(wrapper.find('.material-step-feedback').exists()).toBe(false)
+    expect(wrapper.get('[aria-label="料号审批与U9C同步"]').element.firstElementChild?.classList.contains('material-code-workflow-toolbar')).toBe(true)
     expect(wrapper.findAll('.material-code-workflow-stage').map(stage => stage.attributes('aria-label')))
       .toEqual(['料号审批与U9C同步', '料号审批与U9C同步历史'])
   })
@@ -1316,9 +1316,8 @@ describe('MaterialManagement', () => {
 
     expect(api.executeMaterialSyncTask).toHaveBeenCalledWith('task-master', 'token')
     expect(wrapper.get('.material-code-approval-table--history').text()).toContain('03020005425')
-    expect(wrapper.get('.material-sync-feedback').text()).toContain('同步完成')
-    expect(wrapper.get('.material-sync-feedback').text()).toContain('料号审批与U9C同步流程已完成')
-    expect(wrapper.get('.material-approval-feedback').text()).toContain('暂无结果')
+    expect(globalStatus.value?.message).toContain('同步完成')
+    expect(globalStatus.value?.message).toContain('料号审批与U9C同步流程已完成')
     confirm.mockRestore()
   })
 
@@ -1346,7 +1345,7 @@ describe('MaterialManagement', () => {
     await flushPromises()
     expect(wrapper.get('.material-sync-toolbar').text()).toContain('已选 0 项待审批、0 项可同步')
     expect(wrapper.get('.material-sync-table').text()).not.toContain('03021000002')
-    expect(wrapper.get('.material-code-approval-note').text()).toContain('表头料号的进度与失败原因见项目BOM多级总览')
+    expect(wrapper.find('.material-code-approval-note').exists()).toBe(false)
     expect(api.executeMaterialSyncTask).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -1384,8 +1383,6 @@ describe('MaterialManagement', () => {
     await flushPromises()
     expect(api.decideMaterialCodeApplication).not.toHaveBeenCalled()
     expect(api.continueProjectBomU9Automation).not.toHaveBeenCalled()
-    expect(wrapper.get('.material-approval-feedback').text()).toContain('暂无结果')
-    expect(wrapper.get('.material-sync-feedback').text()).toContain('暂无结果')
   })
 
   it('批量批准逐项处理并显示失败原因', async () => {
@@ -1425,7 +1422,7 @@ describe('MaterialManagement', () => {
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('2 项料号申请'), '批量批准料号申请', expect.any(Object))
     expect(api.decideMaterialCodeApplication).toHaveBeenNthCalledWith(1, 'application-1', 3, true, '', 'token', '0201')
     expect(api.decideMaterialCodeApplication).toHaveBeenNthCalledWith(2, 'application-2', 5, true, '', 'token', '0201')
-    expect(wrapper.get('.material-approval-feedback').text()).toContain('失败：P700003：料品型号和品牌与现有主档重复')
+    expect(globalStatus.value?.message).toContain('失败：P700003：料品型号和品牌与现有主档重复')
     confirm.mockRestore()
   })
 
@@ -1459,7 +1456,7 @@ describe('MaterialManagement', () => {
 
     expect(api.listMaterialCodeApplications).toHaveBeenCalledTimes(2)
     expect(pendingTable.text()).not.toContain('已删除来源物料')
-    expect(wrapper.get('.material-approval-feedback').text()).toContain(reason)
+    expect(globalStatus.value?.message).toContain(reason)
     const history = wrapper.get('.material-code-approval-table--history')
     expect(history.text()).toContain('已删除来源物料')
     expect(history.text()).toContain('已撤回')
@@ -1488,10 +1485,10 @@ describe('MaterialManagement', () => {
     await table.findAll('.el-table__body-wrapper tbody tr')[0].findAll('button').find(button => button.text() === '批准')!.trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('.material-approval-feedback .material-step-feedback__status').text()).toContain('处理当前审批节点，末节点通过后分配料号并排队同步U9C')
+    expect(globalStatus.value?.message).toContain('处理当前审批节点，末节点通过后分配料号并排队同步U9C')
     finishDecision({ application: { ...application, status: 'Approved' } })
     await flushPromises()
-    expect(wrapper.get('.material-approval-feedback .material-step-feedback__status').text()).toContain('空闲')
+    expect(globalStatus.value?.message).toContain('审批完成')
     confirm.mockRestore()
   })
 
@@ -1532,8 +1529,8 @@ describe('MaterialManagement', () => {
     expect(inputValidator('资料不完整')).toBe(true)
     expect(api.decideMaterialCodeApplication).toHaveBeenNthCalledWith(1, 'application-1', 7, false, '资料不完整', 'token', undefined)
     expect(api.decideMaterialCodeApplication).toHaveBeenNthCalledWith(2, 'application-2', 9, false, '资料不完整', 'token', undefined)
-    expect(wrapper.get('.material-approval-feedback').text()).toContain('审批完成')
-    expect(wrapper.get('.material-approval-feedback').text()).toContain('共 2 项，已退回 2 项，失败 0 项')
+    expect(globalStatus.value?.message).toContain('审批完成')
+    expect(globalStatus.value?.message).toContain('共 2 项，已退回 2 项，失败 0 项')
     prompt.mockRestore()
   })
 
@@ -1562,7 +1559,7 @@ describe('MaterialManagement', () => {
     await flushPromises()
 
     expect(api.rejectMaterial).toHaveBeenCalledWith('master-pending', 6, '型号资料不完整', 'token')
-    expect(wrapper.get('.material-approval-feedback').text()).toContain('共 1 项，已退回 1 项，失败 0 项')
+    expect(globalStatus.value?.message).toContain('共 1 项，已退回 1 项，失败 0 项')
     prompt.mockRestore()
   })
 
@@ -2238,7 +2235,7 @@ describe('MaterialManagement', () => {
     })
     await flushPromises()
     expect(wrapper.findAll('[role="tab"]').some(tab => tab.text().includes('同步任务'))).toBe(false)
-    expect(wrapper.get('.material-code-approval-note').text()).toContain('表头料号的进度与失败原因见项目BOM多级总览')
+    expect(wrapper.find('.material-code-approval-note').exists()).toBe(false)
     expect(wrapper.find('.material-sync-table').text()).not.toContain('已废止')
   })
 
@@ -2303,11 +2300,10 @@ describe('MaterialManagement', () => {
     expect(api.createMaterialSyncBatch).toHaveBeenCalledWith(['task-ready', 'task-failed'], 'token')
     expect(api.getMaterialSyncBatch).toHaveBeenCalledWith('batch-1', 'token')
     expect(api.executeMaterialSyncTask).not.toHaveBeenCalled()
-    const result = wrapper.get('.material-sync-feedback')
-    expect(result.text()).toContain('同步部分完成')
-    expect(result.text()).toContain('共 2 项，完成 1 项，等待A1 BOM 0 项，失败 1 项')
-    expect(result.text()).toContain('02010000102：U9C参数校验失败')
-    expect(wrapper.get('.material-approval-feedback').text()).toContain('暂无结果')
+    const result = globalStatus.value?.message
+    expect(result).toContain('同步部分完成')
+    expect(result).toContain('共 2 项，完成 1 项，等待A1 BOM 0 项，失败 1 项')
+    expect(result).toContain('02010000102：U9C参数校验失败')
     confirm.mockRestore()
     vi.useRealTimers()
   })
@@ -2426,8 +2422,7 @@ describe('MaterialManagement', () => {
     })
     await flushPromises()
     expect(api.listMaterialSyncBatches).not.toHaveBeenCalled()
-    expect(wrapper.get('.material-sync-feedback').text()).toContain('暂无结果')
-    expect(wrapper.get('.material-sync-feedback').text()).not.toContain('读取失败')
+    expect(globalStatus.value).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -2452,13 +2447,13 @@ describe('MaterialManagement', () => {
     await flushPromises()
 
     expect(api.listMaterialSyncBatches).toHaveBeenCalledWith('token')
-    expect(wrapper.text()).toContain('正在按料号升序同步第 2/3 项：01020000002')
+    expect(globalStatus.value?.message).toContain('正在按料号升序同步第 2/3 项：01020000002')
     await vi.advanceTimersByTimeAsync(1000)
     await flushPromises()
 
     expect(api.getMaterialSyncBatch).toHaveBeenCalledWith('batch-resume', 'token')
-    expect(wrapper.get('.material-sync-feedback').text()).toContain('同步完成')
-    expect(wrapper.get('.material-sync-feedback').text()).toContain('共 3 项，完成 3 项')
+    expect(globalStatus.value?.message).toContain('同步完成')
+    expect(globalStatus.value?.message).toContain('共 3 项，完成 3 项')
     vi.useRealTimers()
   })
 })

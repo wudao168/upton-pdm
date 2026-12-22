@@ -77,9 +77,10 @@ public sealed class PdmBootstrapHostedService(
             UserRole.PlatformAdministrator,
             true,
             RoleCode: "platform_admin",
-            CompanyId: primaryCompanyId), cancellationToken);
+            CompanyId: primaryCompanyId,
+            RoleCodes: [nameof(UserRole.Administrator)]), cancellationToken);
         await repository.GetAuthorizationSettingsAsync(cancellationToken);
-        logger.LogInformation("Created the initial PLM platform administrator account.");
+        logger.LogInformation("Created the initial PLM account with platform administrator and system administrator roles.");
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

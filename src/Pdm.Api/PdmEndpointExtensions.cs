@@ -605,6 +605,13 @@ public static class PdmEndpointExtensions
             return Results.Ok(await repository.ListEquipmentTypesAsync(true, cancellationToken));
         });
 
+        api.MapPut("/system-settings/equipment-types/active-status", async (SetEquipmentTypesActiveRequest request,
+            HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await workflow.SetEquipmentTypesActiveAsync(request.Codes, request.IsActive, actor, role, cancellationToken));
+        });
+
         api.MapPut("/system-settings/equipment-types/{code:int}", async (int code, SaveEquipmentTypeRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);

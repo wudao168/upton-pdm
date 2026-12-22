@@ -106,6 +106,7 @@ internal sealed class ThumbnailPreviewDialog : Form
             FlatStyle = FlatStyle.System
         };
         close.Click += (_, _) => Close();
+        ArchiveCommandAppearance.Apply(close);
         header.Controls.Add(hint);
         header.Controls.Add(close);
         return header;

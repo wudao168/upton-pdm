@@ -2,8 +2,9 @@
 import CompanyNameField from './CompanyNameField.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
+import { Download, FileSpreadsheet } from '@lucide/vue'
 import { ElMessage } from '../statusMessage'
-import { PdmApiError, archiveProjectFileForm, downloadProjectAcceptanceExcel, listProjectFileForms, readProjectFileForm, saveProjectFileForm } from '../api'
+import { PdmApiError, archiveProjectFileForm, downloadProjectAcceptanceExcel, downloadProjectFileFormTemplate, listProjectFileForms, readProjectFileForm, saveProjectFileForm } from '../api'
 import { createClientUuid } from '../clientId'
 import { acceptanceDefaults, fileFormKinds } from '../projectFileForms'
 import type { ProjectFileForm, ProjectFileFormIndex, ProjectFileFormKind, ProjectFileFormSummary, ProjectFormAttachment, ProjectSampleItem } from '../projectFileForms'
@@ -14,6 +15,8 @@ const emit = defineEmits<{ archived: [folderId: string, fileId: string] }>()
 const indexes = ref<Partial<Record<ProjectFileFormKind, ProjectFileFormIndex>>>({})
 const active = ref<ProjectFileFormKind | null>(null)
 const drawer = ref(false)
+const templatesOpen = ref(false)
+const downloading = ref(new Set<ProjectFileFormKind>())
 const draft = ref<ProjectFileForm | null>(null)
 const busy = ref(false)
 const loading = ref(false)
@@ -79,6 +82,8 @@ async function refreshIndexes() {
   controller = new AbortController()
   indexes.value = {}
   drawer.value = false
+  templatesOpen.value = false
+  downloading.value.clear()
   active.value = null
   busy.value = false
   loading.value = false
@@ -95,8 +100,21 @@ async function refreshIndexes() {
     }
   }))
 }
-watch([() => props.projectId, () => Boolean(props.token), () => props.onlyKind, () => props.permissions.join('|')], refreshIndexes, { immediate: true })
+watch([() => props.projectId, () => props.token, () => props.onlyKind, () => props.permissions.join('|')], refreshIndexes, { immediate: true })
 onBeforeUnmount(() => { generation++; controller?.abort() })
+
+async function downloadTemplate(entry: (typeof fileFormKinds)[number]) {
+  const formIndex = indexes.value[entry.kind]
+  if (!formIndex?.canExport || downloading.value.has(entry.kind)) return
+  const current = generation
+  const projectCode = formIndex.projectCode.replace(/[<>:"/\\|?*]/g, '-') || '无项目号'
+  downloading.value.add(entry.kind)
+  try {
+    await downloadProjectFileFormTemplate(props.projectId, entry.kind, `${projectCode}_${entry.title}_模板.xlsx`, props.token, controller?.signal)
+  } catch (cause) {
+    if (current === generation) ElMessage.error(errorText(cause, '单据模板下载失败，请稍后重试。'))
+  } finally { if (current === generation) downloading.value.delete(entry.kind) }
+}
 
 async function choose(id: string) {
   if (!active.value) return
@@ -111,6 +129,7 @@ async function choose(id: string) {
   } finally { if (current === generation) loading.value = false }
 }
 async function open(kind: ProjectFileFormKind) {
+  templatesOpen.value = false
   active.value = kind
   error.value = ''
   drawer.value = true
@@ -233,12 +252,29 @@ function locateQualityArchive() {
 
 <template>
   <div v-if="entries.length" class="project-file-form-actions">
-    <button v-for="entry in entries" :key="entry.kind" type="button" class="pdm-secondary-action project-form-entry"
-      :class="{ 'project-form-entry--pending': entryStatus(entry.kind) !== '已存档', 'project-form-entry--long': entry.kind === 'customer-change' }"
-      :title="entry.title + ' · ' + entryStatus(entry.kind)" @click="open(entry.kind)">{{ entry.button }}</button>
+    <button v-if="!onlyKind" type="button" class="pdm-secondary-action" aria-haspopup="dialog" @click="templatesOpen = true">文件模板</button>
+    <button v-else type="button" class="pdm-secondary-action project-form-entry"
+      :class="{ 'project-form-entry--pending': entryStatus(entries[0].kind) !== '已存档' }"
+      :title="entries[0].title + ' · ' + entryStatus(entries[0].kind)" @click="open(entries[0].kind)">{{ entries[0].button }}</button>
     <button v-if="showArchiveLink && qualityArchive?.fileId" type="button" class="pdm-secondary-action"
       :title="qualityArchive.number + ' · V' + qualityArchive.fileVersion" @click="locateQualityArchive">查看归档</button>
   </div>
+  <el-drawer v-if="!onlyKind" v-model="templatesOpen" title="文件模板" size="min(700px, 100vw)" append-to-body destroy-on-close>
+    <div class="project-template-grid">
+      <div v-for="entry in entries" :key="entry.kind" class="project-template-item">
+        <button type="button" class="pdm-stat-card project-template-card" :aria-label="'下载' + entry.title + '模板'"
+          :disabled="!indexes[entry.kind]?.canExport || downloading.has(entry.kind)"
+          :aria-busy="downloading.has(entry.kind)" @click="downloadTemplate(entry)">
+          <span class="pdm-stat-card__label"><i class="pdm-stat-card__icon" aria-hidden="true"><FileSpreadsheet :size="15" /></i>{{ entry.button }}</span>
+          <em class="pdm-stat-card__detail project-template-card__download">
+            <Download :size="16" aria-hidden="true" />
+            {{ !indexes[entry.kind]?.canExport ? '无项目导出权限' : downloading.has(entry.kind) ? '正在下载…' : '下载 Excel 模板' }}
+          </em>
+        </button>
+        <button type="button" class="pdm-secondary-action" :aria-label="'查看' + entry.title + '单据'" @click="open(entry.kind)">查看单据</button>
+      </div>
+    </div>
+  </el-drawer>
   <el-drawer v-model="drawer" :title="title" size="min(1000px, 100vw)" append-to-body destroy-on-close :before-close="close">
     <div class="project-form-editor" v-loading="loading || busy">
       <p v-if="error" class="pdm-inline-error" role="alert">{{ error }}</p>
@@ -348,9 +384,15 @@ function locateQualityArchive() {
 
 <style scoped>
 .project-file-form-actions,.project-form-switch,.project-form-context{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-:root body .project-file-form-actions .project-form-entry.project-form-entry--long{width:112px!important;min-width:112px!important;max-width:112px!important}
 :root body .project-file-form-actions .project-form-entry.project-form-entry--pending{color:#9a4b00!important;border-color:#e2a14f!important;background:#fff4df!important}
 :root body .project-file-form-actions .project-form-entry.project-form-entry--pending:hover{background:#ffe8bb!important}
+.project-template-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:20px;padding:4px 5px 16px}
+.project-template-item{display:grid;gap:12px;min-width:0}
+.project-template-item>.pdm-secondary-action{justify-self:end}
+.project-template-card.pdm-stat-card{width:100%;height:100px;min-height:100px;cursor:pointer}
+.project-template-card:hover:not(:disabled),.project-template-card:focus-visible{outline:2px solid var(--pdm-theme-accent);outline-offset:2px}
+.project-template-card:disabled{cursor:not-allowed}
+.project-template-card__download{display:flex;align-items:center;gap:8px}
 .project-form-editor{display:grid;gap:12px;min-width:0}
 .project-form-context{justify-content:space-between;padding:10px 12px;background:var(--pdm-surface-soft);border-radius:10px}
 .project-form-context span,.project-form-meta,.project-form-evidence small{color:var(--pdm-muted)}

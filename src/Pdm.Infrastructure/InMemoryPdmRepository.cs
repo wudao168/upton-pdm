@@ -317,14 +317,37 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
-    public Task<IReadOnlyList<EquipmentTypeDefinition>> ListEquipmentTypesAsync(bool includeInactive, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<EquipmentTypeDefinition>>(equipmentTypes.Values.Where(item => includeInactive || item.IsActive).OrderBy(item => item.Code).ToArray());
+    public Task<IReadOnlyList<EquipmentTypeDefinition>> ListEquipmentTypesAsync(bool includeInactive, CancellationToken cancellationToken)
+    {
+        lock (gate)
+            return Task.FromResult<IReadOnlyList<EquipmentTypeDefinition>>(equipmentTypes.Values.Where(item => includeInactive || item.IsActive).OrderBy(item => item.Code).ToArray());
+    }
 
     public Task<EquipmentTypeDefinition> SaveEquipmentTypeAsync(int code, string name, bool isActive, CancellationToken cancellationToken)
     {
-        var item = new EquipmentTypeDefinition(code, name, isActive);
-        equipmentTypes[code] = item;
-        return Task.FromResult(item);
+        lock (gate)
+        {
+            var item = new EquipmentTypeDefinition(code, name, isActive);
+            equipmentTypes[code] = item;
+            return Task.FromResult(item);
+        }
+    }
+
+    public Task<IReadOnlyList<EquipmentTypeDefinition>> SetEquipmentTypesActiveAsync(
+        IReadOnlyList<int> codes, bool isActive, AuditEntry audit, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var rows = codes.Select(code => equipmentTypes.GetValueOrDefault(code)
+                ?? throw new PdmRuleException("所选设备类型已变化，请刷新后重试。")).ToArray();
+            if (rows.Any(row => row.IsActive != isActive))
+            {
+                foreach (var row in rows) equipmentTypes[row.Code] = row with { IsActive = isActive };
+                audits.Enqueue(audit);
+            }
+            return Task.FromResult<IReadOnlyList<EquipmentTypeDefinition>>(rows.Select(row => row with { IsActive = isActive }).ToArray());
+        }
     }
 
     public Task<PdmSystemSettings> GetSystemSettingsAsync(CancellationToken cancellationToken) =>

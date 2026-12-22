@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import CompanyName from './CompanyName.vue'
 import { ElMessage } from '../statusMessage'
-import { reactive, ref, useId, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
+import { computed, reactive, ref, useId, watch } from 'vue'
+import { userErrorMessage } from '../userErrorMessage'
 import StorageDirectoryList from './StorageDirectoryList.vue'
 import PreviewConversionSettings from './PreviewConversionSettings.vue'
 import StandardStructureStorageSettings from './StandardStructureStorageSettings.vue'
@@ -22,6 +24,7 @@ const props = withDefaults(defineProps<{
   numberingOptions: ProjectNumberingOptions
   pending: boolean
   onSaveSettings: (settings: PdmSystemSettings) => Promise<PdmSystemSettings>
+  onSetEquipmentTypesActive?: (codes: number[], isActive: boolean) => Promise<void>
   onSaveEquipmentType: (input: EquipmentTypeDefinition) => Promise<EquipmentTypeDefinition>
   onUpdateCounters: (organizationId: string, currentProjectSequence: number, currentSerialSequence: number) => Promise<ProjectNumberingOptions>
 }>(), { canManageStorage: true, active: true })
@@ -161,6 +164,54 @@ async function saveValidationRules() {
   }
 }
 
+const selectedEquipmentCodes = ref<number[]>([])
+const updatingEquipmentStatus = ref(false)
+const selectedEquipment = computed(() => {
+  const codes = new Set(selectedEquipmentCodes.value)
+  return props.equipmentTypes.filter(item => codes.has(item.code))
+})
+const allEquipmentSelected = computed(() => props.equipmentTypes.length > 0
+  && selectedEquipment.value.length === props.equipmentTypes.length)
+const equipmentSelectionDisabled = computed(() => props.pending || updatingEquipmentStatus.value || !props.onSetEquipmentTypesActive)
+const enableEquipmentCount = computed(() => selectedEquipment.value.filter(item => item.isActive === false).length)
+const disableEquipmentCount = computed(() => selectedEquipment.value.filter(item => item.isActive !== false).length)
+
+watch(() => props.equipmentTypes, items => {
+  const current = new Set(items.map(item => item.code))
+  selectedEquipmentCodes.value = selectedEquipmentCodes.value.filter(code => current.has(code))
+})
+
+function selectAllEquipment(event: Event) {
+  selectedEquipmentCodes.value = (event.target as HTMLInputElement).checked
+    ? props.equipmentTypes.map(item => item.code)
+    : []
+}
+
+async function updateEquipmentStatus(isActive: boolean) {
+  const update = props.onSetEquipmentTypesActive
+  if (!update || equipmentSelectionDisabled.value) return
+  const codes = selectedEquipment.value.filter(item => (item.isActive !== false) !== isActive).map(item => item.code)
+  if (codes.length === 0) return
+  updatingEquipmentStatus.value = true
+  try {
+    if (!isActive) {
+      try {
+        await ElMessageBox.confirm(`停用这 ${codes.length} 项设备类型后，新建项目将无法选择这些类型。是否继续？`,
+          '批量停用设备类型', { type: 'warning', confirmButtonText: '确认停用', cancelButtonText: '取消' })
+      } catch {
+        return
+      }
+    }
+    await update(codes, isActive)
+    selectedEquipmentCodes.value = []
+    ElMessage.success(`已保存 ${codes.length} 项设备类型的${isActive ? '启用' : '停用'}状态`)
+  } catch (error) {
+    ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '设备类型批量更新失败'))
+  } finally {
+    updatingEquipmentStatus.value = false
+  }
+}
+
 function editEquipmentType(item: EquipmentTypeDefinition) {
   Object.assign(equipmentDraft, item)
   equipmentDraft.isActive = item.isActive !== false
@@ -244,7 +295,32 @@ async function saveCounters(row: { id: string; project: number; serial: number }
       <el-tab-pane v-if="canManageStorage !== false" label="设备类型" name="equipment">
         <section class="pdm-panel pdm-project-list">
           <header class="pdm-panel-heading"><div><h2>设备类型设置</h2><small>编码固定为00–99；创建项目时只显示启用项。</small></div></header>
-          <div class="pdm-table-scroll pdm-equipment-table"><table class="pdm-project-table"><thead><tr><th>编码</th><th>设备类型名称</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="item in equipmentTypes" :key="item.code"><td><strong>{{ String(item.code).padStart(2, '0') }}</strong></td><td>{{ item.name }}</td><td>{{ item.isActive === false ? '停用' : '启用' }}</td><td><button type="button" class="pdm-text-action" @click="editEquipmentType(item)">编辑</button></td></tr></tbody></table></div>
+          <div class="pdm-toolbar pdm-equipment-actions">
+            <button type="button" class="pdm-primary-action" data-pdm-primary
+              :disabled="equipmentSelectionDisabled || enableEquipmentCount === 0" @click="updateEquipmentStatus(true)">批量启用</button>
+            <button type="button" class="pdm-danger-action"
+              :disabled="equipmentSelectionDisabled || disableEquipmentCount === 0" @click="updateEquipmentStatus(false)">批量停用</button>
+            <span role="status">已选 {{ selectedEquipment.length }} 项</span>
+          </div>
+          <div class="pdm-table-scroll pdm-equipment-table">
+            <table class="pdm-project-table" aria-label="设备类型列表">
+              <colgroup><col style="width: 44px"><col><col><col><col></colgroup>
+              <thead><tr>
+                <th scope="col"><input type="checkbox" aria-label="全选设备类型" :checked="allEquipmentSelected"
+                  :indeterminate.prop="selectedEquipment.length > 0 && !allEquipmentSelected"
+                  :disabled="equipmentSelectionDisabled || equipmentTypes.length === 0" @change="selectAllEquipment"></th>
+                <th scope="col">编码</th><th scope="col">设备类型名称</th><th scope="col">状态</th><th scope="col">操作</th>
+              </tr></thead>
+              <tbody><tr v-for="item in equipmentTypes" :key="item.code">
+                <td><input v-model="selectedEquipmentCodes" type="checkbox" :value="item.code"
+                  :aria-label="`选择设备类型 ${String(item.code).padStart(2, '0')}`" :disabled="equipmentSelectionDisabled"></td>
+                <td><strong>{{ String(item.code).padStart(2, '0') }}</strong></td>
+                <td class="pdm-equipment-name">{{ item.name }}</td>
+                <td>{{ item.isActive === false ? '停用' : '启用' }}</td>
+                <td><button type="button" class="pdm-text-action" :disabled="pending || updatingEquipmentStatus" @click="editEquipmentType(item)">编辑</button></td>
+              </tr></tbody>
+            </table>
+          </div>
         </section>
       </el-tab-pane>
       <el-tab-pane v-if="canManageStorage !== false" label="BOM属性映射" name="bom-properties">
@@ -309,4 +385,8 @@ async function saveCounters(row: { id: string; project: number; serial: number }
 .pdm-counter-input { text-align: center; }
 .pdm-storage-location-pane { overflow-y: auto; }
 .pdm-storage-location-pane :deep(.pdm-manager-panel) { height: auto; flex: 0 0 auto; overflow: visible; }
+.pdm-equipment-actions { flex-wrap: wrap; margin-bottom: 8px; }
+.pdm-equipment-table { max-height: calc(100vh - 286px); }
+.pdm-equipment-table th:first-child, .pdm-equipment-table td:first-child { text-align: center; }
+.pdm-equipment-table td.pdm-equipment-name { text-align: left; }
 </style>

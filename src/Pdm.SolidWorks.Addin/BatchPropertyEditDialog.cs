@@ -540,6 +540,9 @@ internal sealed partial class BatchPropertyEditDialog : Form
     private const int ThumbnailSize = 36;
     private const int ThumbnailPreviewSize = 512;
     private const string ThumbnailColumnName = "FileThumbnail";
+    private static readonly Color ResetButtonColor = Color.FromArgb(187, 89, 15);
+    private static readonly Color UnavailablePropertyBackground = Color.FromArgb(215, 219, 225);
+    private static readonly Color UnavailablePropertyForeground = Color.FromArgb(75, 83, 94);
     private IReadOnlyList<BatchPropertyEditItem> items = Array.Empty<BatchPropertyEditItem>();
     private IReadOnlyList<PropertyWritebackPreviewItem> writebackItems = Array.Empty<PropertyWritebackPreviewItem>();
     private int unavailableWritebackCount;
@@ -588,6 +591,7 @@ internal sealed partial class BatchPropertyEditDialog : Form
     private readonly ToolTip fillResultToolTip = new ToolTip();
     private readonly Button execute = new Button { Text = "执行批量编辑", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight) };
     private readonly Button setPropertyCard = new Button { Text = "设置属性卡", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight) };
+    private readonly Button resetItemFilters = new Button { Text = "重置", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight) };
     private readonly Button close = new Button { Text = "关闭", DialogResult = DialogResult.Cancel, AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight) };
     private readonly Button pause = new Button { Text = "暂停", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight), Visible = false };
     private readonly Button stop = new Button { Text = "停止", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight), Visible = false };
@@ -1137,9 +1141,8 @@ internal sealed partial class BatchPropertyEditDialog : Form
         setPropertyCard.Margin = Padding.Empty;
         panel.Controls.Add(setPropertyCard, 4, 0);
         panel.Controls.Add(CreateReadCurrentPropertyCardButton(StandardControlWidth), 5, 0);
-        var reset = new Button { Text = "重置", AutoSize = false, Size = new Size(StandardControlWidth, StandardControlHeight), Margin = Padding.Empty };
-        reset.Click += (_, _) => ResetItemFilters();
-        panel.Controls.Add(reset, 6, 0);
+        resetItemFilters.Click += (_, _) => ResetItemFilters();
+        panel.Controls.Add(resetItemFilters, 6, 0);
         return panel;
     }
 
@@ -1251,7 +1254,7 @@ internal sealed partial class BatchPropertyEditDialog : Form
         }
     }
 
-    private static void StyleButtons(Control root)
+    private void StyleButtons(Control root)
     {
         foreach (Control child in root.Controls)
         {
@@ -1264,17 +1267,28 @@ internal sealed partial class BatchPropertyEditDialog : Form
                 button.UseCompatibleTextRendering = false;
                 button.Padding = Padding.Empty;
                 button.Margin = new Padding(0, 0, StandardControlGap, 0);
-                button.EnabledChanged += (_, _) => ApplyButtonVisualState(button);
-                ApplyButtonVisualState(button);
+                if (button.Text == "关闭") ArchiveCommandAppearance.Apply(button);
+                else
+                {
+                    var isReset = button == resetItemFilters;
+                    var activeColor = isReset ? ResetButtonColor : (Color?)null;
+                    if (isReset)
+                    {
+                        button.FlatAppearance.MouseOverBackColor = ControlPaint.Dark(ResetButtonColor, 0.08F);
+                        button.FlatAppearance.MouseDownBackColor = ControlPaint.Dark(ResetButtonColor, 0.16F);
+                    }
+                    button.EnabledChanged += (_, _) => ApplyButtonVisualState(button, activeColor);
+                    ApplyButtonVisualState(button, activeColor);
+                }
             }
             StyleButtons(child);
         }
     }
 
-    private static void ApplyButtonVisualState(Button button)
+    private static void ApplyButtonVisualState(Button button, Color? activeColor = null)
     {
         button.BackColor = button.Enabled
-            ? Color.FromArgb(36, 112, 226)
+            ? activeColor ?? Color.FromArgb(36, 112, 226)
             : Color.FromArgb(224, 229, 236);
         button.ForeColor = button.Enabled
             ? Color.White
@@ -1875,8 +1889,8 @@ internal sealed partial class BatchPropertyEditDialog : Form
         cell.ToolTipText = item.IsPropertyUnread(propertyName) ? "字段未读取成功，已保留原值并跳过写入。"
             : field?.Options.Count > 0 && string.IsNullOrEmpty(value) && !string.IsNullOrWhiteSpace(raw)
                 ? "图档原值“" + raw + "”不在当前属性卡选项中。" : string.Empty;
-        cell.Style.BackColor = applicable ? Color.White : Color.FromArgb(242, 245, 248);
-        cell.Style.ForeColor = applicable ? grid.DefaultCellStyle.ForeColor : Color.FromArgb(145, 154, 166);
+        eventArgs.CellStyle.BackColor = applicable ? Color.White : UnavailablePropertyBackground;
+        eventArgs.CellStyle.ForeColor = applicable ? grid.DefaultCellStyle.ForeColor : UnavailablePropertyForeground;
         eventArgs.Value = value;
         eventArgs.FormattingApplied = true;
     }

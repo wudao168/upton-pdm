@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import { describe, expect, it, vi } from 'vitest'
 import * as api from '../src/api'
 import StorageSettings from '../src/components/StorageSettings.vue'
@@ -24,6 +24,52 @@ const settings: PdmSystemSettings = {
   validationRules: { standard: ['drawingNumber', 'name', 'unit', 'quantity', 'revision'], nonStandard: ['drawingNumber', 'name', 'unit', 'quantity', 'revision'], electrical: ['drawingNumber', 'name', 'unit', 'quantity', 'revision'] },
   drawingQrPolicy: { enabled: true, sourceProperty: '型号', ruleVersion: '1', sizeMillimeters: 20, marginMillimeters: 5, everySheet: true },
 }
+
+it('selects equipment types and sends only statuses that need changing', async () => {
+  const apply = vi.fn().mockResolvedValue(undefined)
+  const wrapper = mount(StorageSettings, {
+    props: {
+      settings, equipmentTypes: [{ code: 0, name: '类型00', isActive: false }, { code: 1, name: '类型01', isActive: true }],
+      numberingOptions: { organizations: [], projectTypes: [], equipmentTypes: [] }, pending: false,
+      onSaveSettings: vi.fn(), onSaveEquipmentType: vi.fn(), onSetEquipmentTypesActive: apply, onUpdateCounters: vi.fn(),
+    },
+    global: { plugins: [ElementPlus] },
+  })
+  try {
+    await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '设备类型')!.trigger('click')
+    const pane = wrapper.get('#pane-equipment')
+    const all = pane.get<HTMLInputElement>('[aria-label="全选设备类型"]')
+    const enable = pane.findAll('button').find(button => button.text() === '批量启用')!
+    const disable = pane.findAll('button').find(button => button.text() === '批量停用')!
+    expect(enable.attributes('disabled')).toBeDefined()
+    await pane.get('[aria-label="选择设备类型 00"]').setValue(true)
+    expect(all.element.indeterminate).toBe(true)
+    expect(disable.attributes('disabled')).toBeDefined()
+    await all.setValue(true)
+    expect(pane.get('[role="status"]').text()).toBe('已选 2 项')
+    expect(disable.attributes('disabled')).toBeUndefined()
+    await enable.trigger('click')
+    await flushPromises()
+    expect(apply).toHaveBeenCalledExactlyOnceWith([0], true)
+    expect(pane.get('[role="status"]').text()).toBe('已选 0 项')
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    try {
+      await pane.get('[aria-label="选择设备类型 01"]').setValue(true)
+      await disable.trigger('click')
+      await flushPromises()
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(pane.get('[role="status"]').text()).toBe('已选 1 项')
+      await disable.trigger('click')
+      await flushPromises()
+      expect(apply).toHaveBeenLastCalledWith([1], false)
+      expect(pane.get('[role="status"]').text()).toBe('已选 0 项')
+    } finally {
+      confirm.mockRestore()
+    }
+  } finally {
+    wrapper.unmount()
+  }
+})
 
 describe('StorageSettings BOM property mappings', () => {
   it('edits the long-held checkout reminder and grace period independently', async () => {

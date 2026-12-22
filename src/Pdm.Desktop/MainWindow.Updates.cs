@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Upton.Pdm.ClientShared;
+using Media = System.Windows.Media;
 
 namespace Upton.Pdm.Desktop;
 
@@ -63,20 +64,27 @@ public partial class MainWindow
         var check = new System.Windows.Controls.Button { Content = "检查更新" };
         var install = new System.Windows.Controls.Button { Content = "重启更新" };
         var close = new System.Windows.Controls.Button { Content = "关闭", IsCancel = true };
+        var brushConverter = new Media.BrushConverter();
+        close.Background = (Media.Brush)brushConverter.ConvertFromString(ClientActionColors.Red)!;
+        close.Foreground = Media.Brushes.White;
+        close.BorderBrush = close.Background;
+        close.Resources["UpdateButtonHoverBrush"] = (Media.Brush)brushConverter.ConvertFromString(ClientActionColors.RedHover)!;
         close.Click += (_, _) => dialog.Close();
         var buttonStyle = (Style)System.Windows.Markup.XamlReader.Parse(@"
-<Style xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" TargetType=""Button"">
+<Style xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"" TargetType=""Button"">
+  <Style.Resources><SolidColorBrush x:Key=""UpdateButtonHoverBrush"" Color=""#E3EBF3""/></Style.Resources>
   <Setter Property=""Width"" Value=""80""/><Setter Property=""Height"" Value=""28""/>
   <Setter Property=""Margin"" Value=""8,0,0,0""/><Setter Property=""Background"" Value=""#F4F6F8""/>
+  <Setter Property=""BorderBrush"" Value=""#8493A4""/>
   <Setter Property=""Template"">
     <Setter.Value>
       <ControlTemplate TargetType=""Button"">
         <Border x:Name=""surface"" xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml""
-                Background=""{TemplateBinding Background}"" BorderBrush=""#8493A4"" BorderThickness=""1"" CornerRadius=""14"">
+                Background=""{TemplateBinding Background}"" BorderBrush=""{TemplateBinding BorderBrush}"" BorderThickness=""1"" CornerRadius=""14"">
           <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
         </Border>
         <ControlTemplate.Triggers>
-          <Trigger Property=""IsMouseOver"" Value=""True""><Setter TargetName=""surface"" Property=""Background"" Value=""#E3EBF3""/></Trigger>
+          <Trigger Property=""IsMouseOver"" Value=""True""><Setter TargetName=""surface"" Property=""Background"" Value=""{DynamicResource UpdateButtonHoverBrush}""/></Trigger>
           <Trigger Property=""IsKeyboardFocused"" Value=""True""><Setter TargetName=""surface"" Property=""BorderBrush"" Value=""#1265AD""/><Setter TargetName=""surface"" Property=""BorderThickness"" Value=""2""/></Trigger>
           <Trigger Property=""IsEnabled"" Value=""False""><Setter TargetName=""surface"" Property=""Opacity"" Value=""0.45""/></Trigger>
         </ControlTemplate.Triggers>

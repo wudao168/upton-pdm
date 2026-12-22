@@ -1905,7 +1905,28 @@ export interface MaterialRelationCompleteness {
   publishedMainCodes?: string[] | null
 }
 
+export interface StandardLibraryExcelRow {
+  input: {
+    line: number
+    category: string
+    name: string
+    materialCode: string
+    model: string
+    brand: string
+    remark: string
+    selectionAdvice: string
+  }
+  status: 'New' | 'Update' | 'Unchanged' | 'Failed' | 'Saved'
+  message: string
+}
+
+export interface StandardLibraryExcelPreview {
+  id: string
+  rows: StandardLibraryExcelRow[]
+}
+
 export interface StandardLibraryMaterial {
+  libraryRemark?: string | null
   relation?: MaterialRelationTemplate | null
   kit?: EngineeringKit | null
   material: PdmMaterial

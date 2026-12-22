@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
-import { requestJson } from '../api'
+import { downloadProjectFile, PdmApiError, requestJson } from '../api'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 import { userErrorMessage } from '../userErrorMessage'
 import type { ElectricalDrawingReleaseFile, PublishedElectricalDrawings } from '../types'
 
 const props = defineProps<{ projectId: string; token: string }>()
 const emit = defineEmits<{ viewPublishedDrawings: [drawings: PublishedElectricalDrawings] }>()
-const { projectFiles } = useProjectCenterAccess()
+const { projectFiles, projectFileDownload } = useProjectCenterAccess()
 interface ReleaseRow {
   id: string
   number: string
@@ -33,6 +33,8 @@ const saving = ref(false)
 const loadError = ref('')
 const drawingsError = ref('')
 const viewingDrawingsId = ref('')
+const downloadingDrawingsId = ref('')
+let downloadController: AbortController | undefined
 const actionError = ref('')
 const drawerOpen = ref(false)
 const releaseId = ref('')
@@ -45,6 +47,11 @@ const url = () => `/api/projects/${props.projectId}/electrical-drawing-releases`
 const canCreate = computed(() => panel.value?.canSubmit && panel.value.canReadSource)
 const currentRelease = computed(() => panel.value?.packages.find(row => row.id === releaseId.value))
 const ownRelease = computed(() => panel.value?.canSubmit && currentRelease.value?.isPublisher)
+const canDownloadDrawings = computed(() => projectFiles.value && projectFileDownload.value)
+
+function readPublishedDrawings(row: ReleaseRow, signal?: AbortSignal) {
+  return requestJson<Omit<PublishedElectricalDrawings, 'releaseNumber'>>(`${url()}/${row.id}/drawings`, { cache: 'no-store', signal }, props.token)
+}
 
 let generation = 0
 let projectGeneration = 0
@@ -124,7 +131,7 @@ async function viewDrawings(row: ReleaseRow) {
   viewingDrawingsId.value = row.id
   drawingsError.value = ''
   try {
-    const result = await requestJson<Omit<PublishedElectricalDrawings, 'releaseNumber'>>(`${url()}/${row.id}/drawings`, { cache: 'no-store' }, props.token)
+    const result = await readPublishedDrawings(row)
     if (scope !== projectGeneration || !projectFiles.value) return
     drawerOpen.value = false
     emit('viewPublishedDrawings', { ...result, releaseNumber: row.number })
@@ -135,15 +142,47 @@ async function viewDrawings(row: ReleaseRow) {
   }
 }
 
+async function downloadDrawings(row: ReleaseRow) {
+  if (downloadingDrawingsId.value || row.state !== 'Published' || !canDownloadDrawings.value) return
+  const controller = new AbortController()
+  downloadController = controller
+  downloadingDrawingsId.value = row.id
+  drawingsError.value = ''
+  let downloaded = 0
+  try {
+    const result = await readPublishedDrawings(row, controller.signal)
+    if (controller.signal.aborted || !canDownloadDrawings.value) return
+    if (result.projectId !== props.projectId || !result.files.length || result.files.some(file => !file.currentVersion?.id)) {
+      throw new Error('本次发布的图纸版本不完整，请刷新后重试。')
+    }
+    for (const file of result.files) {
+      if (controller.signal.aborted || !canDownloadDrawings.value) return
+      await downloadProjectFile(result.projectId, file, props.token, file.currentVersion?.id, false, controller.signal)
+      downloaded++
+    }
+  } catch (cause) {
+    if (controller.signal.aborted) return
+    const detail = cause instanceof PdmApiError && cause.status === 403
+      ? '当前账号没有该发布目录的下载权限。'
+      : userErrorMessage(cause instanceof Error ? cause.message : '发布图纸下载失败，请重试。')
+    drawingsError.value = downloaded ? `已提交 ${downloaded} 份下载。${detail}` : detail
+  } finally {
+    if (downloadController === controller) {
+      downloadController = undefined
+      downloadingDrawingsId.value = ''
+    }
+  }
+}
+
 watch(() => [props.projectId, props.token], (_, __, onCleanup) => {
   panel.value = undefined
   saving.value = drawerOpen.value = false
   confirmAction.value = undefined
   note.value = reason.value = actionError.value = releaseId.value = ''
-  viewingDrawingsId.value = drawingsError.value = ''
+  viewingDrawingsId.value = downloadingDrawingsId.value = drawingsError.value = ''
   selected.value = []
   void load()
-  onCleanup(() => { generation++; projectGeneration++ })
+  onCleanup(() => { generation++; projectGeneration++; downloadController?.abort() })
 }, { immediate: true })
 </script>
 
@@ -164,8 +203,8 @@ watch(() => [props.projectId, props.token], (_, __, onCleanup) => {
           <span><strong>{{ row.number }}</strong><small>{{ row.drawingDocumentCount }} 份<template v-if="row.publishedAt"> · {{ row.publishedAt.slice(0, 10) }}</template></small></span>
           <em :class="{ 'is-published': row.state === 'Published', 'is-failed': row.state === 'PublishFailed' }">{{ states[row.state] }}</em>
         </button>
-        <button v-if="row.state === 'Published' && projectFiles" type="button" class="pdm-secondary-action"
-          :disabled="!!viewingDrawingsId" @click="viewDrawings(row)">{{ viewingDrawingsId === row.id ? '正在定位…' : '查看图纸' }}</button>
+        <button v-if="row.state === 'Published' && canDownloadDrawings" type="button" class="pdm-primary-action" data-pdm-primary
+          :disabled="!!downloadingDrawingsId" @click="downloadDrawings(row)">{{ downloadingDrawingsId === row.id ? '正在下载…' : '下载' }}</button>
       </div>
     </div>
   </section>

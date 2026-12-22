@@ -21,6 +21,52 @@ public sealed class StandardLibraryImportApiTests
         signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")), SecurityAlgorithms.HmacSha256)));
 
     [Fact]
+    public async Task CategoryReorderKeepsReservedAndOtherLevelsAndRejectsStaleVersions()
+    {
+        using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        const string categories = "/api/standard-library/categories";
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", "Administrator"));
+        var first = await Create("排序测试甲", null, 1);
+        var second = await Create("排序测试乙", null, 2);
+        var child = await Create("排序测试子项", first.Id, 17);
+        var initial = await Read();
+        var reserved = Assert.Single(initial, StandardLibraryDefaults.IsUncategorized);
+        var requested = new[] { second, first }.Concat(initial.Where(item => item.ParentId is null && item.Id != reserved.Id && item.Id != first.Id && item.Id != second.Id))
+            .Select(item => new StandardLibraryCategoryOrder(item.Id, item.RowVersion)).ToArray();
+
+        using var moved = await Update(requested);
+        Assert.Equal(HttpStatusCode.NoContent, moved.StatusCode);
+        var after = await Read();
+        Assert.Equal(reserved, Assert.Single(after, StandardLibraryDefaults.IsUncategorized));
+        Assert.Equal(child, Assert.Single(after, item => item.Id == child.Id));
+        Assert.Equal(requested.Select(item => item.Id), after.Where(item => item.ParentId is null && item.Id != reserved.Id).Select(item => item.Id));
+        Assert.Equal(first.RowVersion + 1, Assert.Single(after, item => item.Id == first.Id).RowVersion);
+
+        using var stale = await Update(requested.Reverse().ToArray());
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var current = after.Where(item => item.ParentId is null && item.Id != reserved.Id).Select(item => new StandardLibraryCategoryOrder(item.Id, item.RowVersion)).ToArray();
+        var invalid = current.ToArray();
+        invalid[^1] = new(reserved.Id, reserved.RowVersion);
+        using var blocked = await Update(invalid);
+        Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
+        Assert.Equal(after, await Read());
+
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("engineer", "Engineer"));
+        using var denied = await Update(current);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        async Task<StandardLibraryCategory[]> Read() => (await client.GetFromJsonAsync<StandardLibraryCategory[]>(categories + "?includeInactive=true"))!;
+        Task<HttpResponseMessage> Update(StandardLibraryCategoryOrder[] order) => client.PutAsJsonAsync(categories + "/reorder", new { parentId = (Guid?)null, order });
+        async Task<StandardLibraryCategory> Create(string name, Guid? parentId, int sortOrder)
+        {
+            using var created = await client.PostAsJsonAsync(categories, new { name, parentId, sortOrder, isActive = true });
+            created.EnsureSuccessStatusCode();
+            return (await created.Content.ReadFromJsonAsync<StandardLibraryCategory>())!;
+        }
+    }
+
+    [Fact]
     public async Task ImportExcelAndErpCodesWorksThroughAuthorizedApiWithoutErpWrites()
     {
         using var root = new PdmApiFactory();
@@ -95,11 +141,161 @@ public sealed class StandardLibraryImportApiTests
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
     }
 
+    [Fact]
+    public async Task SpreadsheetPreviewsAndSavesSevenFieldsWithoutChangingErpMaster()
+    {
+        using var root = new PdmApiFactory();
+        var erp = new ReadOnlyErp();
+        using var factory = root.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IU9OpenApiClient>();
+            services.AddSingleton<IU9OpenApiClient>(erp);
+        }));
+        using var client = factory.CreateClient();
+        const string route = "/api/standard-library/imports/excel";
+        var materials = factory.Services.GetRequiredService<IMaterialRepository>();
+        var configuration = await materials.GetIntegrationConfigurationAsync(default);
+        await materials.SaveIntegrationConfigurationAsync(configuration with
+        {
+            ClientSecretCiphertext = factory.Services.GetRequiredService<IU9SecretProtector>().Protect("test"),
+            ItemQueryPath = U9MaterialContract.QueryPath, WriteEnabled = false
+        }, default);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", "Administrator"));
+
+        var template = await client.GetAsync(route + "/template");
+        template.EnsureSuccessStatusCode();
+        Assert.Matches(@"标准物料导入模板_\d{4}-\d{2}-\d{2}\.xlsx", template.Content.Headers.ContentDisposition!.FileNameStar);
+        var bytes = await template.Content.ReadAsByteArrayAsync();
+        var categories = factory.Services.GetRequiredService<IStandardLibraryRepository>();
+        var at = DateTimeOffset.UtcNow;
+        var parent = await categories.CreateCategoryAsync(new(Guid.NewGuid(), "一级", null, 0, true, "admin", at, "admin", at, 1), default);
+        var child = await categories.CreateCategoryAsync(new(Guid.NewGuid(), "二级", parent.Id, 0, true, "admin", at, "admin", at, 1), default);
+
+        async Task<StandardLibrarySpreadsheetPreview> Preview(params string[][] values)
+        {
+            using var form = new MultipartFormDataContent();
+            form.Add(new ByteArrayContent(WithSheetRows(bytes, values)), "file", "标准物料.xlsx");
+            var response = await client.PostAsync(route + "/preview", form);
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<StandardLibrarySpreadsheetPreview>())!;
+        }
+
+        var pending = await Preview(
+            ["一级/二级", "ERP测试物料", "01020000001", "型号", "品牌", "库内备注", "优先选用"],
+            ["未知分类", "", "0002", "", "", "", ""]);
+        Assert.Equal(["New", "Failed"], pending.Rows.Select(row => row.Status));
+        Assert.Null(await materials.FindMaterialByCodeAsync("01020000001", default));
+
+        var commitRoute = $"{route}/{pending.Id}/commit";
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("engineer", "Engineer"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(route + "/template")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(commitRoute, null)).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", "Administrator"));
+        var commit = await client.PostAsync(commitRoute, null);
+        commit.EnsureSuccessStatusCode();
+        Assert.Equal(["Saved", "Failed"], (await commit.Content.ReadFromJsonAsync<StandardLibrarySpreadsheetResultRow[]>())!.Select(row => row.Status));
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsync(commitRoute, null)).StatusCode);
+
+        var master = (await materials.FindMaterialByCodeAsync("01020000001", default))!;
+        Assert.Equal("优先选用", master.SelectionAdvice);
+        Assert.NotEqual("库内备注", master.Remark);
+        var page = await client.GetFromJsonAsync<JsonElement>($"/api/standard-library/materials?categoryId={child.Id}");
+        Assert.Equal("库内备注", page.GetProperty("items")[0].GetProperty("libraryRemark").GetString());
+        Assert.Equal("Failed", Assert.Single((await Preview(["", "错误名称", "01020000001", "", "", "", ""])).Rows).Status);
+        var duplicate = await Preview(["", "", "01020000001", "", "", "", ""], ["", "", "01020000001", "", "", "", ""]);
+        Assert.All(duplicate.Rows, row => Assert.Equal("Failed", row.Status));
+
+        var update = await Preview(["", "", "01020000001", "", "", "新备注", ""]);
+        Assert.Equal("Update", Assert.Single(update.Rows).Status);
+        var committed = await client.PostAsync($"{route}/{update.Id}/commit", null);
+        committed.EnsureSuccessStatusCode();
+        var updated = await materials.FindMaterialByCodeAsync(master.MaterialCode, default);
+        Assert.Equal("优先选用", updated!.SelectionAdvice);
+        Assert.Equal("新备注", Assert.Single(await categories.ListMaterialNotesAsync([master.Id], default)).Value);
+        Assert.Contains(await categories.ListMembershipsAsync(default), item => item.MaterialId == master.Id && item.CategoryId == child.Id);
+        Assert.Equal(0, erp.Writes);
+    }
+
+    [Fact]
+    public async Task FullSpreadsheetBatchReusesErpLookupWhenSaving()
+    {
+        using var root = new PdmApiFactory();
+        var codes = Enumerable.Range(1, StandardLibrarySpreadsheetRules.MaxRows).Select(index => $"0102{index:0000000}").ToArray();
+        var erp = new ReadOnlyErp { Items = codes.Select(code => new U9ItemReference(code, code, "测试料品", "型号", "0102", "机械外购件", "001", 9, "品牌")).ToArray() };
+        using var factory = root.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IU9OpenApiClient>();
+            services.AddSingleton<IU9OpenApiClient>(erp);
+        }));
+        using var client = factory.CreateClient();
+        const string route = "/api/standard-library/imports/excel";
+        var materials = factory.Services.GetRequiredService<IMaterialRepository>();
+        var configuration = await materials.GetIntegrationConfigurationAsync(default);
+        await materials.SaveIntegrationConfigurationAsync(configuration with
+        {
+            ClientSecretCiphertext = factory.Services.GetRequiredService<IU9SecretProtector>().Protect("test"),
+            ItemQueryPath = U9MaterialContract.QueryPath, WriteEnabled = false
+        }, default);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", "Administrator"));
+        var template = await client.GetByteArrayAsync(route + "/template");
+        var workbook = WithSheetRows(template, codes.Select(code => new[] { "", "测试料品", code, "型号", "品牌", "测试备注", "" }).ToArray());
+        using var form = new MultipartFormDataContent();
+        form.Add(new ByteArrayContent(workbook), "file", "标准物料.xlsx");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var response = await client.PostAsync(route + "/preview", form);
+        response.EnsureSuccessStatusCode();
+        var preview = (await response.Content.ReadFromJsonAsync<StandardLibrarySpreadsheetPreview>())!;
+        var previewMs = watch.ElapsedMilliseconds;
+        Assert.Equal(codes.Length, preview.Rows.Count(row => row.Status == "New"));
+        Assert.Equal(4, erp.Reads);
+        watch.Restart();
+        var commit = await client.PostAsync($"{route}/{preview.Id}/commit", null);
+        commit.EnsureSuccessStatusCode();
+        var results = (await commit.Content.ReadFromJsonAsync<StandardLibrarySpreadsheetResultRow[]>())!;
+        Assert.Equal(codes.Length, results.Count(row => row.Status == "Saved"));
+        Assert.Equal(4, erp.Reads);
+        Assert.Equal(0, erp.Writes);
+        Console.WriteLine($"Excel {codes.Length} 行，{workbook.Length} 字节，预览 {previewMs} ms，提交 {watch.ElapsedMilliseconds} ms，ERP 查询 {erp.Reads} 次。");
+    }
+
+    private static byte[] WithSheetRows(byte[] template, IReadOnlyList<string[]> values)
+    {
+        using var output = new MemoryStream();
+        output.Write(template);
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Update, true))
+        {
+            var entry = archive.GetEntry("xl/worksheets/sheet1.xml")!;
+            System.Xml.Linq.XDocument document;
+            using (var input = entry.Open()) document = System.Xml.Linq.XDocument.Load(input);
+            var ns = document.Root!.Name.Namespace;
+            var data = document.Root.Element(ns + "sheetData")!;
+            for (var index = 0; index < values.Count; index++)
+            {
+                var line = index + 2;
+                data.Add(new System.Xml.Linq.XElement(ns + "row", new System.Xml.Linq.XAttribute("r", line),
+                    values[index].Select((value, column) => new System.Xml.Linq.XElement(ns + "c",
+                        new System.Xml.Linq.XAttribute("r", $"{(char)('A' + column)}{line}"), new System.Xml.Linq.XAttribute("t", "inlineStr"),
+                        new System.Xml.Linq.XElement(ns + "is", new System.Xml.Linq.XElement(ns + "t", value))))));
+            }
+            var path = entry.FullName;
+            entry.Delete();
+            using var stream = archive.CreateEntry(path).Open();
+            document.Save(stream);
+        }
+        return output.ToArray();
+    }
+
     private sealed class ReadOnlyErp : IU9OpenApiClient
     {
         public int Writes;
+        public int Reads;
+        public IReadOnlyList<U9ItemReference> Items { get; init; } = [new("test-id", "01020000001", "ERP测试物料", "型号", "0102", "机械外购件", "001", 9, "品牌")];
         public Task<U9AuthenticationResult> AuthenticateAsync(U9AuthenticationRequest request, CancellationToken ct) => Task.FromResult(new U9AuthenticationResult("test"));
-        public Task<U9ItemQueryResult> QueryItemsAsync(string url, string path, string token, string payload, CancellationToken ct) => Task.FromResult(new U9ItemQueryResult(0, null, [new("test-id", "01020000001", "ERP测试物料", "型号", "0102", "机械外购件", "001", 9, "品牌")]));
+        public Task<U9ItemQueryResult> QueryItemsAsync(string url, string path, string token, string payload, CancellationToken ct)
+        {
+            Reads++;
+            return Task.FromResult(new U9ItemQueryResult(0, null, Items));
+        }
         public Task<U9BusinessBatchResult> PostBatchAsync(string url, string path, string token, string payload, CancellationToken ct) { Writes++; throw new Exception("不应写ERP"); }
         public Task<U9UomQueryResult> QueryUomsAsync(string url, string token, string payload, CancellationToken ct) => throw new NotSupportedException();
         public Task<U9CustomerQueryResult> QueryCustomerReferencesAsync(string url, string path, string token, string payload, CancellationToken ct) => throw new NotSupportedException();

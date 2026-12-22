@@ -155,6 +155,26 @@ public sealed partial class MySqlPdmRepository
         return new(code, name, isActive);
     }
 
+    public async Task<IReadOnlyList<EquipmentTypeDefinition>> SetEquipmentTypesActiveAsync(
+        IReadOnlyList<int> codes, bool isActive, AuditEntry audit, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var rows = (await connection.QueryAsync<EquipmentTypeDefinitionRow>(new CommandDefinition(
+            "SELECT code,name,is_active IsActive FROM equipment_type_definition WHERE code IN @Codes ORDER BY code FOR UPDATE",
+            new { Codes = codes }, transaction, cancellationToken: cancellationToken))).AsList();
+        if (rows.Count != codes.Count) throw new PdmRuleException("所选设备类型已变化，请刷新后重试。");
+        if (rows.Any(row => row.IsActive != isActive))
+        {
+            await connection.ExecuteAsync(new CommandDefinition(
+                "UPDATE equipment_type_definition SET is_active=@IsActive WHERE code IN @Codes AND is_active<>@IsActive",
+                new { Codes = codes, IsActive = isActive }, transaction, cancellationToken: cancellationToken));
+            await InsertAuditAsync(connection, transaction, AuditParameters(audit), cancellationToken);
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return rows.Select(row => new EquipmentTypeDefinition(row.Code, row.Name, isActive)).ToArray();
+    }
+
     public async Task<PdmSystemSettings> GetSystemSettingsAsync(CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);

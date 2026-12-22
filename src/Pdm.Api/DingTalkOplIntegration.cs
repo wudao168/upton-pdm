@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
@@ -58,6 +59,8 @@ public sealed partial class DingTalkOplIntegration(HttpClient http, IOptions<Din
     {
         if (!ApplicationEnabled || projectId is Guid id && !SubmissionEnabled(id)) throw new PdmRuleException("钉钉提交尚未配置，请联系管理员完成应用与项目绑定。");
         if (string.IsNullOrWhiteSpace(code) || code.Length > 512) throw new PdmRuleException("钉钉授权码无效，请重新打开群内入口。");
+        const string tokenStep = "获取应用凭证";
+        var step = tokenStep;
         try
         {
             using var tokenResponse = await http.PostAsJsonAsync("https://api.dingtalk.com/v1.0/oauth2/accessToken", new { appKey = Settings.AppKey, appSecret = Settings.AppSecret }, ct);
@@ -65,26 +68,63 @@ public sealed partial class DingTalkOplIntegration(HttpClient http, IOptions<Din
             using var token = JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync(ct));
             var accessToken = token.RootElement.GetProperty("accessToken").GetString();
             if (string.IsNullOrWhiteSpace(accessToken)) throw new JsonException();
+
+            step = "验证免登授权码";
             using var userResponse = await http.PostAsJsonAsync("https://oapi.dingtalk.com/topapi/v2/user/getuserinfo?access_token=" + Uri.EscapeDataString(accessToken), new { code }, ct);
             userResponse.EnsureSuccessStatusCode();
             using var user = JsonDocument.Parse(await userResponse.Content.ReadAsStringAsync(ct));
-            if (user.RootElement.GetProperty("errcode").GetInt32() != 0) throw new PdmRuleException("钉钉授权已失效，请重新打开群内入口。");
+            var userError = user.RootElement.GetProperty("errcode").GetInt32();
+            if (userError != 0) throw IdentityRejected(step, userError, "钉钉授权已失效，请重新打开入口。");
             var identity = user.RootElement.GetProperty("result");
             var userId = identity.GetProperty("userid").GetString();
             var name = identity.TryGetProperty("name", out var nameValue) ? nameValue.GetString() : null;
             if (string.IsNullOrWhiteSpace(userId)) throw new PdmRuleException("未能识别钉钉账户，请重新打开群入口。");
             if (string.IsNullOrWhiteSpace(name))
             {
+                step = "读取钉钉姓名";
                 using var detailResponse = await http.PostAsJsonAsync("https://oapi.dingtalk.com/topapi/v2/user/get?access_token=" + Uri.EscapeDataString(accessToken), new { userid = userId }, ct);
                 detailResponse.EnsureSuccessStatusCode();
                 using var detail = JsonDocument.Parse(await detailResponse.Content.ReadAsStringAsync(ct));
-                if (detail.RootElement.GetProperty("errcode").GetInt32() != 0) throw new PdmRuleException("未能读取钉钉姓名，请联系管理员检查应用的成员信息读取权限。");
+                var detailError = detail.RootElement.GetProperty("errcode").GetInt32();
+                if (detailError != 0) throw IdentityRejected(step, detailError, "未能读取钉钉姓名，请联系管理员检查应用的成员信息读取权限。");
                 name = detail.RootElement.GetProperty("result").GetProperty("name").GetString();
             }
             if (string.IsNullOrWhiteSpace(name) || name.Length > 200) throw new PdmRuleException("未能读取有效钉钉姓名，请重新打开群入口。");
             return new(userId, name.Trim());
         }
-        catch (Exception error) when (error is HttpRequestException or JsonException or KeyNotFoundException || error is OperationCanceledException && !ct.IsCancellationRequested)
-        { throw new PdmRuleException("钉钉身份验证暂时不可用，请稍后重试或联系管理员检查应用配置。"); }
+        catch (HttpRequestException error)
+        {
+            logger?.LogWarning("钉钉身份验证失败，公司 {CompanyId}，步骤 {Step}，HTTP 状态 {StatusCode}，原因 {RequestError}。",
+                Settings.CompanyId, step, (int?)error.StatusCode, error.HttpRequestError);
+            var message = error.StatusCode switch
+            {
+                null => "UPLM 服务器无法连接钉钉，请联系管理员检查服务器的网络、代理和 HTTPS 出站设置。",
+                HttpStatusCode.BadRequest when step == tokenStep => "钉钉应用凭证校验失败，请联系管理员核对 AppKey 和 AppSecret。",
+                HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "钉钉拒绝了身份验证请求，请联系管理员核对应用凭证、接口权限和服务器出口 IP 白名单。",
+                _ => "钉钉身份接口暂时不可用，请稍后重试。"
+            };
+            throw new PdmRuleException(message);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            logger?.LogWarning("钉钉身份验证超时，公司 {CompanyId}，步骤 {Step}。", Settings.CompanyId, step);
+            throw new PdmRuleException("UPLM 服务器连接钉钉超时，请稍后重试或联系管理员检查服务器网络。");
+        }
+        catch (Exception error) when (error is not PdmRuleException
+            && error is (JsonException or KeyNotFoundException or InvalidOperationException or FormatException))
+        {
+            logger?.LogWarning("钉钉身份接口响应异常，公司 {CompanyId}，步骤 {Step}，原因类型 {ErrorType}。",
+                Settings.CompanyId, step, error.GetType().Name);
+            throw new PdmRuleException($"钉钉在「{step}」时返回异常，请联系管理员检查应用配置。");
+        }
+    }
+
+    private PdmRuleException IdentityRejected(string step, int errorCode, string message)
+    {
+        logger?.LogWarning("钉钉拒绝了身份验证，公司 {CompanyId}，步骤 {Step}，错误码 {ErrorCode}。",
+            Settings.CompanyId, step, errorCode);
+        return new(errorCode == 60020
+            ? "钉钉拒绝了服务器出口 IP，请联系管理员检查应用的服务器出口 IP 白名单。"
+            : message);
     }
 }

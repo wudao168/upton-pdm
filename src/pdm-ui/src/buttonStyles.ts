@@ -63,6 +63,7 @@ const compactLabels: Record<string, string> = {
 }
 const generatedTitles = new WeakMap<HTMLButtonElement, string>()
 const rowActionContext = 'td, [role="cell"], [role="gridcell"], .pdm-row-actions'
+const dialogContext = 'dialog, [role="dialog"], [role="alertdialog"], .el-dialog, .el-drawer, .el-message-box, .pdm-custom-drawer'
 
 function updateLeadingIcons(control: HTMLElement) {
   if (control.closest('.layout-phone')) return
@@ -125,8 +126,9 @@ function updateButton(button: HTMLButtonElement) {
   } else clearActionIcon()
   if (/^(?:(?:立即|全量|正在|手动))*刷新/.test(action)) button.dataset.pdmButtonRefresh = 'true'
   else delete button.dataset.pdmButtonRefresh
+  const closesDialog = text === '关闭' && button.dataset.pdmTextOnly === 'true' && button.closest(dialogContext)
   let kind = 'outline'
-  if (icon === 'delete' || button.matches('.pdm-danger-action') || /^(?:确认|永久|彻底)?(?:删除|移除|清空)/.test(action)) kind = 'delete'
+  if (closesDialog || icon === 'delete' || button.matches('.pdm-danger-action') || /^(?:确认|永久|彻底)?(?:删除|移除|清空)/.test(action)) kind = 'delete'
   else if (/^(?:新增|新建|添加|增加|创建|加入)/.test(action)) kind = 'add'
   else if (button.hasAttribute('data-pdm-primary') || /^(?:确认|确定|保存|提交|同意|通过|批准)/.test(action)) kind = 'confirm'
   else if (button.disabled && /^(?:正在|处理中|请稍候)|中[.…]*$/.test(label)) kind = button.dataset.pdmButtonKind ?? kind
