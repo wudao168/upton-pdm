@@ -10,3 +10,10 @@ export const applicationBudgetTotal = (amounts: ApplicationBudgetAmounts, labor?
     .map(category => amounts[category.key]).filter((value): value is number => value != null && Number.isFinite(value))
   return values.length ? values.reduce((sum, value) => sum + Math.round(value * 100), 0) / 100 : null
 }
+
+export function applicationApprovalReserve(submitted: ApplicationBudgetAmounts | null | undefined, adjusted: ApplicationBudgetAmounts) {
+  const baseline = applicationBudgetTotal(submitted ?? {})
+  if (baseline == null) return null
+  const allocated = applicationBudgetTotal({ ...adjusted, RiskReserve: null }) ?? 0
+  return (Math.round(baseline * 100) - Math.round(allocated * 100)) / 100
+}

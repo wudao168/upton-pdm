@@ -9,13 +9,15 @@ import PersonName from './PersonName.vue'
 import ProjectStaffingDialog from './ProjectStaffingDialog.vue'
 import { canManageMainProjectStaffing } from '../projectStaffing'
 import ProjectDetailsDialog from './ProjectDetailsDialog.vue'
+import ChildProjectBatchPaste from './ChildProjectBatchPaste.vue'
+import { useChildProjectCodePreview } from '../composables/useChildProjectCodePreview'
 import ProjectExecutionUnitDialog from './ProjectExecutionUnitDialog.vue'
 import SearchField from './SearchField.vue'
 import UserSelect from './UserSelect'
-import { PdmApiError, previewChildProjectCodes } from '../api'
+import { downloadProjectDetails, PdmApiError } from '../api'
 import { ElMessage } from '../statusMessage'
 import { useDirectoryDisplayName } from '../userDisplay'
-import { bomRootNodeTypes, canEditProjectDetails, maxChildProjects, maxProjectQuantity, parseChildProjectPaste, projectDetailLabels, validProjectQuantity } from '../projectDetails'
+import { bomRootNodeTypes, canCreateProjectChildren, canEditProjectDetails, maxProjectQuantity, projectDetailLabels, validProjectQuantity } from '../projectDetails'
 import { ElMessageBox } from 'element-plus'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, FolderKanban, FolderPlus, Search, X } from '@lucide/vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
@@ -113,95 +115,30 @@ const projectFormElement = ref<HTMLFormElement>()
 let nextChildRowId = 0
 type ChildProjectDraft = { id: number; name: string; projectAlias: string; quantity: number | '' }
 const childRows = ref<ChildProjectDraft[]>([])
-const childCodes = ref<string[]>([])
-const childCodePending = ref(false)
-const childCodeError = ref('')
-const childPreviewRetry = ref(0)
 const pasteOpen = ref(false)
 const pastedChildRows = ref(false)
-const pasteText = ref('')
-const pasteErrors = ref<string[]>([])
-const pasteDuplicates = ref<string[]>([])
-const pasteDuplicateConfirmed = ref(false)
-const pasteInput = ref<HTMLTextAreaElement>()
+const filledChildRows = computed(() => childRows.value.filter(row => row.name.trim() || row.projectAlias.trim() || row.quantity !== 1))
+const pasteOccupiedNames = computed(() => [...existingChildProjects.value, ...filledChildRows.value].map(row => row.name))
+const { codes: childCodes, pending: childCodePending, error: childCodeError, refresh: refreshChildCodes } = useChildProjectCodePreview(() => {
+  const token = props.token
+  const count = childRows.value.length
+  if (!dialogOpen.value || !token || !props.canCreateSubproject || !count) return
+  const parentProjectId = childParent.value?.id
+  const { organizationId, projectTypeCode } = form
+  if (!parentProjectId && (!organizationId || !projectTypeCode)) return
+  return { scope: parentProjectId ? { parentProjectId } : { organizationId, projectTypeCode }, count, token }
+})
 const waitingForPastedCodes = computed(() => pastedChildRows.value && childRows.value.length > 0
   && (childCodePending.value || childCodes.value.length !== childRows.value.length))
 
-function resetChildPaste() {
-  pasteOpen.value = false
-  pasteText.value = ''
-  pasteErrors.value = []
-  pasteDuplicates.value = []
-  pasteDuplicateConfirmed.value = false
-}
-
-async function openChildPaste() {
-  resetChildPaste()
-  pasteOpen.value = true
-  await nextTick()
-  pasteInput.value?.focus()
-}
-
-function insertPastedChildren() {
-  if (props.pending || !props.canCreateSubproject) return
-  const { rows, errors } = parseChildProjectPaste(pasteText.value)
-  pasteErrors.value = errors
-  if (errors.length) return
-  if (!rows.length) {
-    pasteErrors.value = ['请粘贴名称和数量。']
-    return
-  }
-  const drafts = childRows.value.filter(row => row.name.trim() || row.projectAlias.trim() || row.quantity !== 1)
-  if (drafts.length + rows.length > maxChildProjects) {
-    pasteErrors.value = [`一批最多填写 ${maxChildProjects} 个子项目，请减少行数。`]
-    return
-  }
-  const names = new Set([...existingChildProjects.value, ...drafts].map(row => row.name.trim().toLocaleLowerCase('zh-CN')))
-  const duplicates = new Set<string>()
-  for (const row of rows) {
-    const key = row.name.toLocaleLowerCase('zh-CN')
-    if (names.has(key)) duplicates.add(row.name)
-    names.add(key)
-  }
-  pasteDuplicates.value = [...duplicates]
-  if (duplicates.size && !pasteDuplicateConfirmed.value) return
-  childRows.value = [...drafts, ...rows.map(row => ({ ...blankChildRow(), ...row }))]
+function insertPastedChildren(rows: Array<Pick<CreateSubprojectInput, 'name' | 'quantity'>>) {
+  childRows.value = [...filledChildRows.value, ...rows.map(row => ({ ...blankChildRow(), ...row }))]
   pastedChildRows.value = true
-  resetChildPaste()
+  pasteOpen.value = false
 }
 function blankChildRow(): ChildProjectDraft {
   return { id: ++nextChildRowId, name: '', projectAlias: '', quantity: 1 }
 }
-
-watch(
-  () => [dialogOpen.value, props.token, props.canCreateSubproject, childParent.value?.id,
-    form.organizationId, form.projectTypeCode, childRows.value.length, childPreviewRetry.value] as const,
-  ([open, token, canCreateChild, parentProjectId, organizationId, projectTypeCode, count], _, onCleanup) => {
-    childCodes.value = []
-    childCodeError.value = ''
-    childCodePending.value = false
-    if (!open || !token || !canCreateChild || !count || (!parentProjectId && (!organizationId || !projectTypeCode))) return
-    const scope = parentProjectId ? { parentProjectId } : { organizationId, projectTypeCode }
-    const controller = new AbortController()
-    childCodePending.value = true
-    const timer = window.setTimeout(async () => {
-      try {
-        const codes = await previewChildProjectCodes(scope, count, token, controller.signal)
-        if (!controller.signal.aborted) childCodes.value = codes
-      } catch (error) {
-        if (!controller.signal.aborted)
-          childCodeError.value = error instanceof PdmApiError && error.status === 400 ? error.message : '暂时无法预览子项目号'
-      } finally {
-        if (!controller.signal.aborted) childCodePending.value = false
-      }
-    }, 120)
-    onCleanup(() => {
-      window.clearTimeout(timer)
-      controller.abort()
-    })
-  },
-)
-
 
 const userDisplayName = useDirectoryDisplayName(() => props.organizationDirectory.users)
 
@@ -297,6 +234,41 @@ const visibleRootProjects = computed(() => rootProjects.value.filter(parent => {
 const projectPage = ref(1), projectPageSize = ref(50)
 const projectTableScroll = ref<HTMLElement>()
 const pagedRootProjects = computed(() => visibleRootProjects.value.slice((projectPage.value - 1) * projectPageSize.value, projectPage.value * projectPageSize.value))
+const selectedExportIds = ref(new Set<string>())
+const exportingDetails = ref(false)
+function canExportDetails(project: ProjectSummary) {
+  return !!props.token && project.canReadContent && project.effectiveProjectPermissions?.includes('project.content.export') === true
+}
+const showProjectExport = computed(() => rootProjects.value.some(canExportDetails))
+const exportablePage = computed(() => pagedRootProjects.value.filter(canExportDetails))
+const selectedOnPage = computed(() => exportablePage.value.filter(project => selectedExportIds.value.has(project.id)).length)
+const allPageSelected = computed(() => selectedOnPage.value > 0 && selectedOnPage.value === exportablePage.value.length)
+watch(() => props.activeCompanyId, () => { selectedExportIds.value.clear() })
+watch(visibleRootProjects, projects => {
+  if (!selectedExportIds.value.size) return
+  const allowed = new Set(projects.filter(canExportDetails).map(project => project.id))
+  selectedExportIds.value = new Set([...selectedExportIds.value].filter(id => allowed.has(id)))
+})
+function selectExportProjects(ids: string[], selected: boolean) {
+  for (const id of ids) {
+    if (selected) selectedExportIds.value.add(id)
+    else selectedExportIds.value.delete(id)
+  }
+}
+async function exportProjectDetails() {
+  const token = props.token
+  if (!token || exportingDetails.value) return
+  const ids = visibleRootProjects.value.filter(project => selectedExportIds.value.has(project.id) && canExportDetails(project)).map(project => project.id)
+  if (!ids.length) return
+  exportingDetails.value = true
+  try {
+    await downloadProjectDetails(ids, token)
+  } catch (error) {
+    ElMessage.error(error instanceof PdmApiError ? error.message : '项目明细导出失败，请稍后重试。')
+  } finally {
+    exportingDetails.value = false
+  }
+}
 watch(projectPageSize, () => { projectPage.value = 1 })
 watch(() => Math.max(1, Math.ceil(visibleRootProjects.value.length / projectPageSize.value)), count => { if (projectPage.value > count) projectPage.value = count })
 watch([projectPage, projectPageSize], () => { void nextTick(() => { if (projectTableScroll.value) projectTableScroll.value.scrollTop = 0 }) })
@@ -336,12 +308,12 @@ function openCreateDialog() {
   childParent.value = null
   childRows.value = []
   pastedChildRows.value = false
-  resetChildPaste()
+  pasteOpen.value = false
   form.organizationId = props.numberingOptions.organizations[0]?.id ?? ''
   form.projectTypeCode = props.numberingOptions.projectTypes.find(item => item.isActive !== false && item.code.trim().toUpperCase() === projectTypeFilter.value)?.code
     ?? props.numberingOptions.projectTypes.find(item => item.isActive !== false)?.code ?? ''
   form.equipmentTypeCode = props.numberingOptions.equipmentTypes[0]?.code ?? 0
-  form.customerId = activeCustomers.value[0]?.id ?? ''
+  form.customerId = ''
   form.name = ''
   form.projectAlias = ''
   form.signedDate = ''
@@ -363,12 +335,8 @@ function openChildDialog(parent: ProjectSummary) {
   fillProjectDetails(parent)
   childRows.value = [blankChildRow()]
   pastedChildRows.value = false
-  resetChildPaste()
+  pasteOpen.value = false
   dialogOpen.value = true
-}
-
-function canWriteProject(project: ProjectSummary) {
-  return project.canReadContent && project.effectiveProjectPermissions?.includes('project.content.write') === true
 }
 
 function canEditProject(project: ProjectSummary) {
@@ -376,8 +344,7 @@ function canEditProject(project: ProjectSummary) {
 }
 
 function canAppendChildProject(project: ProjectSummary) {
-  return props.canCreateSubproject && !project.parentProjectId && !!project.deviceModel && canWriteProject(project)
-    && project.effectiveProjectPermissions?.includes('project.child.create') === true
+  return props.canCreateSubproject && canCreateProjectChildren(project)
 }
 
 function openEditDialog(project: ProjectSummary) {
@@ -519,6 +486,10 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
         <div class="pdm-project-list-toolbar" aria-label="项目筛选">
           <button v-if="canCreate" type="button" class="pdm-primary-action pdm-project-create-action" @click="openCreateDialog"><FolderPlus :size="16" />创建主项目</button>
           <button v-if="canCreate && canImportHistory && activeCompanyId && token" type="button" class="pdm-secondary-action" @click="historyImportOpen = true">导入历史项目</button>
+          <button v-if="showProjectExport" type="button" class="pdm-secondary-action"
+            :disabled="!selectedExportIds.size || exportingDetails" :aria-busy="exportingDetails"
+            :title="selectedExportIds.size ? `已选 ${selectedExportIds.size} 个主项目` : '请先勾选主项目'"
+            @click="exportProjectDetails">{{ exportingDetails ? '正在导出…' : '导出 Excel' }}</button>
           <button type="button" class="pdm-secondary-action pdm-project-collapse-action" :aria-label="`${allProjectDetailsExpanded ? '折叠' : '展开'}全部项目明细`" :disabled="expandableProjectIds.length === 0" @click="toggleAllProjectDetails"><ChevronDown v-if="allProjectDetailsExpanded" :size="15" /><ChevronRight v-else :size="15" />{{ allProjectDetailsExpanded ? '折叠明细' : '展开明细' }}</button>
           <div class="pdm-project-filters">
             <label class="pdm-inline-search"><SearchField><input v-model="projectSearchDraft" @keyup.enter="projectQuery = projectSearchDraft" type="search" aria-label="搜索项目" placeholder="搜索项目号、名称、客户或项目人员"><template #action><button type="button" class="pdm-secondary-action" @click="projectQuery = projectSearchDraft">搜索</button></template></SearchField></label>
@@ -531,10 +502,22 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
         </div>
         <div v-if="visibleRootProjects.length" ref="projectTableScroll" class="pdm-table-scroll pdm-project-number-scroll">
         <table class="pdm-project-table pdm-project-number-table" data-pdm-min-width="1040">
-          <colgroup><col v-for="(weight, index) in [2, 2, 2, 2, 2, 2, 1.75, 1, 1, 1, 1, 1, 1]" :key="index" :style="{ width: `${weight / 19.75 * 100}%` }"></colgroup>
-          <thead><tr><th>项目号</th><th>项目名称</th><th>别名</th><th>型号</th><th>序列号</th><th>客户</th><th>事业部</th><th>项目经理</th><th>主设计</th><th>状态</th><th>订单日期</th><th>铭牌</th><th>操作</th></tr></thead>
+          <colgroup><col v-if="showProjectExport" style="width: 32px"><col v-for="(weight, index) in [2, 2, 2, 2, 2, 2, 1.75, 1, 1, 1, 1, 1, 1]" :key="index" :style="{ width: `${weight / 19.75 * 100}%` }"></colgroup>
+          <thead><tr>
+            <th v-if="showProjectExport" class="pdm-project-selection-cell">
+              <input type="checkbox" aria-label="全选本页可导出主项目" :checked="allPageSelected"
+                :indeterminate.prop="selectedOnPage > 0 && !allPageSelected" :disabled="!exportablePage.length || exportingDetails"
+                @change="selectExportProjects(exportablePage.map(project => project.id), ($event.target as HTMLInputElement).checked)">
+            </th>
+            <th>项目号</th><th>项目名称</th><th>别名</th><th>型号</th><th>序列号</th><th>客户</th><th>事业部</th><th>项目经理</th><th>主设计</th><th>状态</th><th>订单日期</th><th>铭牌</th><th>操作</th>
+          </tr></thead>
           <tbody>
             <tr v-for="row in visibleProjectRows" :key="row.project.id" :class="{ 'is-child': row.depth > 0 }">
+              <td v-if="showProjectExport" class="pdm-project-selection-cell">
+                <input v-if="!row.depth" type="checkbox" :aria-label="`选择主项目 ${row.project.code}`"
+                  :checked="selectedExportIds.has(row.project.id)" :disabled="!canExportDetails(row.project) || exportingDetails"
+                  @change="selectExportProjects([row.project.id], ($event.target as HTMLInputElement).checked)">
+              </td>
               <td><div class="pdm-project-code-cell" :class="{ 'is-child-code': row.depth > 0 }" :style="{ transform: `translateX(${row.depth * 2}ch)` }"><button v-if="filteredChildrenByParent.has(row.project.id)" type="button" class="pdm-tree-toggle" :aria-label="`${isEffectivelyExpanded(row.project.id) ? '折叠' : '展开'}${row.project.code}的子项目`" @click="toggle(row.project.id)"><ChevronDown v-if="isEffectivelyExpanded(row.project.id)" :size="15" /><ChevronRight v-else :size="15" /></button><span v-else class="pdm-project-code-spacer"></span><button type="button" class="pdm-project-code-link" :aria-label="`进入项目 ${row.project.code}`" @click="emit('open', row.project.id)">{{ row.project.code }}</button><button v-if="canAppendChildProject(row.project)" type="button" class="pdm-project-add-child" :aria-label="`为${row.project.code}创建子项目`" title="创建子项目" @click.stop="openChildDialog(row.project)"><FolderPlus :size="14" /></button><span v-else class="pdm-project-code-spacer"></span></div></td>
               <td><span v-if="row.project.isSpecialInitiation" class="pdm-status is-remind" style="margin-right:4px">特殊立项</span>{{ row.project.name }}</td>
               <td>{{ row.project.projectAlias || '—' }}</td>
@@ -639,33 +622,21 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
           </table>
           <div class="pdm-child-project-list-actions">
             <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="pending" @click="addChildRow">新增行</button>
-            <button v-if="!pasteOpen" type="button" class="pdm-secondary-action" :disabled="pending" @click="openChildPaste">批量粘贴</button>
+            <button v-if="!pasteOpen" type="button" class="pdm-secondary-action" :disabled="pending" @click="pasteOpen = true">批量粘贴</button>
             <span v-if="childRows.length" aria-live="polite">{{ existingChildProjects.length ? '待创建' : '共' }} {{ childRows.length }} 个子项目</span>
           </div>
-          <div v-if="pasteOpen" class="pdm-child-project-paste">
-            <label>粘贴名称和数量
-              <textarea ref="pasteInput" v-model="pasteText" rows="4" aria-label="粘贴名称和数量" placeholder="从 Excel 复制名称和数量两列"
-                @input="pasteErrors = []; pasteDuplicates = []; pasteDuplicateConfirmed = false"></textarea>
-            </label>
-            <ul v-if="pasteErrors.length" class="pdm-child-project-code-error" role="alert"><li v-for="error in pasteErrors" :key="error">{{ error }}</li></ul>
-            <label v-if="pasteDuplicates.length" class="pdm-child-project-paste-confirm">
-              <input v-model="pasteDuplicateConfirmed" type="checkbox">确认保留同名项（{{ pasteDuplicates.join('、') }}）
-            </label>
-            <div class="pdm-child-project-list-actions">
-              <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="pending || !pasteText.trim() || (!!pasteDuplicates.length && !pasteDuplicateConfirmed)" @click="insertPastedChildren">识别并填入</button>
-              <button type="button" class="pdm-secondary-action" :disabled="pending" @click="resetChildPaste">取消粘贴</button>
-            </div>
-          </div>
+          <ChildProjectBatchPaste v-if="pasteOpen" :disabled="pending" :pending-count="filledChildRows.length"
+            :occupied-names="pasteOccupiedNames" @add="insertPastedChildren" @cancel="pasteOpen = false" />
           <p v-if="pastedChildRows && childCodes.length" class="pdm-muted">请核对子项目号、名称和数量后创建。实际号码以创建结果为准。</p>
           <p v-if="childCodeError" class="pdm-child-project-code-error" role="status">{{ childCodeError }}</p>
-          <button v-if="pastedChildRows && childCodeError" type="button" class="pdm-secondary-action" :disabled="pending" @click="childPreviewRetry++">重试预览</button>
+          <button v-if="pastedChildRows && childCodeError" type="button" class="pdm-secondary-action" :disabled="pending" @click="refreshChildCodes">重试预览</button>
         </section>
       </form>
       <template #footer><button type="button" class="pdm-secondary-action" :disabled="pending" @click="dialogOpen=false">取消</button><button type="submit" form="pdm-project-creation-form" class="pdm-primary-action" :disabled="pending || pasteOpen || waitingForPastedCodes" @click.prevent="submitProject">{{ projectDialogAction }}</button></template>
     </el-dialog>
 
     <ProjectDetailsDialog ref="detailsDialog" :projects="projects" :directory="organizationDirectory"
-      :customers="customers" :numbering-options="numberingOptions" :pending="pending" :on-save="onUpdateProject" />
+      :customers="customers" :numbering-options="numberingOptions" :pending="pending" :token="token" :can-create-subproject="canCreateSubproject" :on-save="onUpdateProject" />
     <ProjectExecutionUnitDialog ref="executionDialog" :projects="projects" :directory="organizationDirectory"
       :pending="pending" :on-save="onUpdateExecutionUnit" />
 
@@ -695,10 +666,6 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
 .pdm-child-project-row-actions .pdm-tree-toggle:disabled { opacity: .35; cursor: default; background: transparent; }
 .pdm-child-project-remove { display: inline-grid; width: 24px; height: 24px; place-items: center; padding: 0; }
 .pdm-child-project-list-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--pdm-muted); font-size: 12px; }
-.pdm-child-project-paste { display: grid; gap: 8px; padding: 8px 0; }
-.pdm-child-project-paste textarea { width: 100%; box-sizing: border-box; resize: vertical; }
-.pdm-child-project-paste .pdm-child-project-paste-confirm { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
-.pdm-child-project-paste ul { margin: 0; max-height: 110px; overflow: auto; }
 @media (max-width: 600px) {
   .pdm-child-project-code-column { width: 20%; }
   .pdm-child-project-quantity-column { width: 14%; }

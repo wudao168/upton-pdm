@@ -7,7 +7,7 @@ import { sessionKey } from '../src/plmStorage'
 const release = '/api/approval-tasks/mine'
 const validation = '/api/validation-plan-approval-tasks/mine'
 const quality = '/api/quality/validation-plan-approval-tasks/mine'
-const messages = '/api/notifications/mine?take=200'
+const messages = '/api/notifications/mine?take=200&includePopups=true'
 const permission = '/api/materials/notification-permission'
 const codes = '/api/material-code/applications?status=Pending'
 const sync = '/api/material-sync-tasks?ordinaryOnly=true'
@@ -43,6 +43,7 @@ beforeEach(async () => {
     const response = override.get(path)
     if (response) return response()
     if (path === permission) return json({ enabled: true })
+    if (path === messages) return json({ notifications: [{ id: revision + path, category: 'System' }], popupNotificationIds: [] })
     if (routes.includes(path)) return json([{ id: revision + path, canDecide: true }])
     if (path === '/api/organization-directory') return json({ users: [], units: [] })
     if (path === '/api/auth/me') return json({ username: 'first' })

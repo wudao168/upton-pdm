@@ -7,7 +7,8 @@ public sealed record NotificationReminderPreference(long RowVersion = 0, Notific
 public sealed record NotificationReminderType(string Code, string Name);
 public sealed record NotificationReminderSettings(Guid CompanyId, IReadOnlyList<NotificationReminderType> MessageTypes,
     NotificationReminderPreference Company, NotificationReminderPreference Personal);
-public sealed record NotificationInboxWithPopups(IReadOnlyList<UserNotification> Notifications, IReadOnlyList<Guid> PopupNotificationIds);
+public sealed record NotificationInboxWithPopups(IReadOnlyList<UserNotification> Notifications, IReadOnlyList<Guid> PopupNotificationIds,
+    IReadOnlyList<NotificationPopupDetails>? PopupDetails = null);
 
 public static class NotificationReminderRules
 {
@@ -38,14 +39,13 @@ public static class NotificationReminderRules
         return rule with { MessageTypes = Types.Where(type => selected.Contains(type.Code)).Select(type => type.Code).ToArray() };
     }
 
-    public static IReadOnlyList<Guid> PopupNotificationIds(IReadOnlyList<UserNotification> notifications, NotificationReminderRule rule)
+    public static IReadOnlyList<UserNotification> PopupNotifications(IReadOnlyList<UserNotification> notifications, NotificationReminderRule rule)
     {
         if (!rule.Enabled || rule.MessageTypes.Count == 0) return [];
 
         var selected = rule.MessageTypes.ToHashSet(StringComparer.Ordinal);
         return notifications
             .Where(notice => IsPopupCandidate(notice) && selected.Contains(MessageType(notice.Category)))
-            .Select(notice => notice.Id)
             .ToArray();
     }
 
@@ -53,7 +53,7 @@ public static class NotificationReminderRules
         notice.ReadAt is null && notice.ResolvedAt is null && !notice.IsSenderReceipt
         && !notice.IsPlanOverdueReminder && notice.Category != "work-hours";
 
-    private static string MessageType(string category) => category switch
+    internal static string MessageType(string category) => category switch
     {
         "ReleaseApprovalPending" or ReleaseDrawingReworkNotifications.ResubmittedCategory => "release-approval",
         "ReleaseApprovalRejected" or "DrawingReviewChangesRequested" or ReleaseDrawingReworkNotifications.Category => "drawing-rework",

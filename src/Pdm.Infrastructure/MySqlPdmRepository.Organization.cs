@@ -133,20 +133,37 @@ public sealed partial class MySqlPdmRepository
         {
             var (settings, accounts) = await ReadUserAdministrationStateAsync(connection, transaction, cancellationToken);
             var target = ManagedAccountAccess.FindTarget(accounts, username);
-            new ManagedAccountAccess(settings, accounts, actor.Username, actor.CompanyId).RequireMembershipEdit(target);
-            var valid = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
-                "SELECT COUNT(*) FROM organization_unit WHERE id IN @UnitIds AND organization_id=@CompanyId AND is_active=1",
-                new { UnitIds = unitIds, target.CompanyId }, transaction, cancellationToken: cancellationToken));
-            if (valid != unitIds.Count || !unitIds.Contains(primaryUnitId))
-                throw new PdmRuleException("部门状态或所属公司已变化，请刷新后重试。");
+            var access = new ManagedAccountAccess(settings, accounts, actor.Username, actor.CompanyId);
+            username = target.Username;
+            if (unitIds.Count == 0 && primaryUnitId == Guid.Empty)
+            {
+                access.RequireMembershipClear(target);
+                var references = await ReadUserOrganizationReferencesAsync(connection, transaction, [username], cancellationToken);
+                if (UserAccountAdministration.OrganizationClearBlocker(target.CompanyId, references[username].ToArray()) is { } blocker)
+                    throw new PdmRuleException(blocker);
+            }
+            else
+            {
+                access.RequireMembershipEdit(target);
+                var valid = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+                    "SELECT COUNT(*) FROM organization_unit WHERE id IN @UnitIds AND organization_id=@CompanyId AND is_active=1",
+                    new { UnitIds = unitIds, target.CompanyId }, transaction, cancellationToken: cancellationToken));
+                if (valid != unitIds.Count || !unitIds.Contains(primaryUnitId))
+                    throw new PdmRuleException("部门状态或所属公司已变化，请刷新后重试。");
+            }
         }
-        await connection.ExecuteAsync(new CommandDefinition("DELETE FROM organization_membership WHERE username=@Username", new { Username = username }, transaction, cancellationToken: cancellationToken));
-        await connection.ExecuteAsync(new CommandDefinition(
-            "INSERT INTO organization_membership(unit_id,username,is_primary,assigned_at) VALUES(@UnitId,@Username,@IsPrimary,@Now)",
-            unitIds.Select(unitId => new { UnitId = unitId, Username = username, IsPrimary = unitId == primaryUnitId, Now = now }), transaction, cancellationToken: cancellationToken));
+        await DeleteUserMembershipsAsync(connection, transaction, username, cancellationToken);
+        if (unitIds.Count > 0)
+            await connection.ExecuteAsync(new CommandDefinition(
+                "INSERT INTO organization_membership(unit_id,username,is_primary,assigned_at) VALUES(@UnitId,@Username,@IsPrimary,@Now)",
+                unitIds.Select(unitId => new { UnitId = unitId, Username = username, IsPrimary = unitId == primaryUnitId, Now = now }), transaction, cancellationToken: cancellationToken));
         await transaction.CommitAsync(cancellationToken);
         return await GetOrganizationDirectoryAsync(cancellationToken);
     }
+
+    private static Task<int> DeleteUserMembershipsAsync(MySqlConnection connection, MySqlTransaction transaction, string username, CancellationToken ct) =>
+        connection.ExecuteAsync(new CommandDefinition("DELETE FROM organization_membership WHERE username=@Username",
+            new { Username = username }, transaction, cancellationToken: ct));
 
     private sealed class UserCompanyAccessRow
     {

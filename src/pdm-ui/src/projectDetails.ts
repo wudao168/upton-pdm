@@ -40,6 +40,12 @@ export function canEditProjectDetails(project: ProjectSummary) {
   return project.canReadContent && !!permissions?.includes('project.content.write') && permissions.includes('project.edit')
 }
 
+export function canCreateProjectChildren(project: ProjectSummary) {
+  const permissions = project.effectiveProjectPermissions
+  return !project.parentProjectId && !!project.deviceModel && project.canReadContent
+    && !!permissions?.includes('project.content.write') && permissions.includes('project.child.create')
+}
+
 export function projectDetailLabels(project: ProjectSummary, options: ProjectNumberingOptions | undefined,
   organization: ProjectOrganization | undefined, customers: PdmCustomer[]) {
   const projectType = options?.projectTypes.find(item => item.code === project.projectTypeCode)

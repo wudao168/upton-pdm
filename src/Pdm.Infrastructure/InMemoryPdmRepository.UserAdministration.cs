@@ -5,15 +5,18 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class InMemoryPdmRepository
 {
-    public Task<IReadOnlyDictionary<string, string>> GetUserDeletionReferencesAsync(IReadOnlyList<UserAccount> candidates, CancellationToken ct)
+    public Task<IReadOnlyDictionary<string, UserDeletionReadiness>> GetUserDeletionReadinessAsync(IReadOnlyList<UserAccount> candidates,
+        bool canClearMemberships, bool checkMembershipReferences, CancellationToken ct)
     {
         lock (gate)
         {
-            IReadOnlyDictionary<string, string> references = candidates
-                .Select(user => (user.Username, Reason: FindUserDeletionReference(user)))
-                .Where(item => item.Reason is not null)
-                .ToDictionary(item => item.Username, item => item.Reason!, StringComparer.OrdinalIgnoreCase);
-            return Task.FromResult(references);
+            IReadOnlyDictionary<string, UserDeletionReadiness> readiness = candidates.ToDictionary(user => user.Username, user =>
+            {
+                var organization = UserAccountAdministration.OrganizationDeletionReadiness(user, canClearMemberships, ReadUserOrganizationReferences(user.Username), checkMembershipReferences);
+                return organization.Reason is null && !organization.NeedsReferenceCheck && FindUserDeletionReference(user) is { } reason
+                    ? UserDeletionReadiness.Blocked(reason) : organization;
+            }, StringComparer.OrdinalIgnoreCase);
+            return Task.FromResult(readiness);
         }
     }
 
@@ -31,18 +34,43 @@ public sealed partial class InMemoryPdmRepository
         }
     }
 
-    public async Task DeleteUnreferencedUserAsync(string username, string actor, Guid? companyId, CancellationToken ct)
+    public async Task DeleteUnreferencedUserAsync(string username, string actor, Guid? companyId, CancellationToken ct,
+        IReadOnlyList<Guid>? confirmedUnitIds = null)
     {
         await GetAuthorizationSettingsAsync(ct);
         lock (gate)
         {
-            var target = UserAccountAdministration.RequireOperation(authorizationSettings!, users.Values.ToArray(), actor, username, companyId, true);
+            var accounts = users.Values.ToArray();
+            var target = UserAccountAdministration.RequireOperation(authorizationSettings!, accounts, actor, username, companyId, true);
+            var actorAccount = ManagedAccountAccess.FindTarget(accounts, actor);
+            var canClear = UserAccountAdministration.Allows(authorizationSettings!, actorAccount, companyId, PermissionCodes.OrganizationSettingsManage);
+            var detach = confirmedUnitIds is { Count: > 0 };
+            if (detach) new ManagedAccountAccess(authorizationSettings!, accounts, actor, companyId).RequireMembershipClear(target);
+            var readiness = UserAccountAdministration.OrganizationDeletionReadiness(target, canClear, ReadUserOrganizationReferences(target.Username));
+            UserAccountAdministration.RequireConfirmedMemberships(readiness, confirmedUnitIds);
             if (FindUserDeletionReference(target) is { } reason) throw new PdmRuleException(reason);
+            if (detach) organizationMemberships.TryRemove(target.Username, out _);
             users.TryRemove(target.Id, out _);
             userProfiles.TryRemove(target.Username, out _);
             userCompanyAccess.TryRemove(target.Id, out _);
-            RecordUserAdministrationAudit(target, actor, "user.delete", "删除未被引用的账号");
+            var description = detach ? $"解除部门归属并删除账号 · {string.Join("、", readiness.Memberships.Select(item => item.Name))}" : "删除未被引用的账号";
+            RecordUserAdministrationAudit(target, actor, "user.delete", description);
         }
+    }
+
+    private UserOrganizationReference[] ReadUserOrganizationReferences(string username)
+    {
+        bool Matches(string? manager) => string.Equals(manager, username, StringComparison.OrdinalIgnoreCase);
+        var managers = organizationManagers.Values.Where(item => Matches(item.PrimaryManager) || item.CollaborativeManagers.Any(Matches))
+            .Select(item => (item.UnitId, IsManager: true, IsPrimary: Matches(item.PrimaryManager)));
+        var membership = organizationMemberships.GetValueOrDefault(username);
+        var units = (membership.UnitIds ?? []).Select(id => (UnitId: id, IsManager: false, IsPrimary: id == membership.PrimaryUnitId));
+        return managers.Concat(units).Select(item =>
+        {
+            var unit = organizationUnits.GetValueOrDefault(item.UnitId);
+            return new UserOrganizationReference(item.UnitId, unit?.Name ?? "组织名称待补充", unit?.OrganizationId ?? Guid.Empty,
+                item.IsManager, item.IsPrimary);
+        }).OrderByDescending(item => item.IsManager).ThenByDescending(item => item.IsPrimary).ThenBy(item => item.Name).ThenBy(item => item.UnitId).ToArray();
     }
 
     private void RecordUserAdministrationAudit(UserAccount target, string actor, string action, string description) =>
@@ -53,9 +81,6 @@ public sealed partial class InMemoryPdmRepository
     {
         bool Matches(string? username) => string.Equals(username, user.Username, StringComparison.OrdinalIgnoreCase);
 
-        if (organizationMemberships.TryGetValue(user.Username, out var membership) && membership.UnitIds.Count > 0
-            || organizationManagers.Values.Any(item => Matches(item.PrimaryManager) || item.CollaborativeManagers.Any(Matches)))
-            return "该账号仍被组织关系引用，无法删除。";
         if (userCompanyAccess.TryGetValue(user.Id, out var companies) && companies.Count > 0)
             return "该账号仍与跨公司授权有关，无法删除。";
         if (projectResponsibles.Values.Any(items => items.Any(Matches)) || projects.Values.Any(project =>

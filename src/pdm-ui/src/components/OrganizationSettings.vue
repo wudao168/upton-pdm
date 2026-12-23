@@ -27,11 +27,13 @@ const props = defineProps<{
   pending: boolean
   userRoleNames?: (user: PdmUser) => string
   canEditUserMemberships: (username: string) => boolean
+  canClearUserMemberships?: (username: string) => boolean
+  onClearMemberships?: (user: PdmUser) => Promise<boolean>
   canDeleteUnit?: boolean
   onSaveOrganization: (input: SaveProjectOrganizationInput) => Promise<ProjectOrganization>
   onSaveUnit: (input: SaveOrganizationUnitInput) => Promise<OrganizationUnit>
   onDeleteUnit?: (unitId: string) => Promise<void>
-  onUpdateMemberships: (username: string, unitIds: string[], primaryUnitId: string) => Promise<OrganizationDirectory>
+  onUpdateMemberships: (username: string, unitIds: string[], primaryUnitId: string | null) => Promise<OrganizationDirectory>
   onUpdateManagers: (unitId: string, primaryManager: string, collaborativeManagers: string[]) => Promise<OrganizationDirectory>
 }>()
 const emit = defineEmits<{ 'update:activeCompanyId': [companyId: string] }>()
@@ -145,6 +147,13 @@ const editableMembershipUsernames = computed(() => {
     return inCompany && props.canEditUserMemberships(user.username)
   }).map(user => user.username))
 })
+function canClearMembership(user: PdmUser) {
+  return Boolean(props.onClearMemberships && currentCompanyId.value === effectiveCompanyId(user)
+    && props.canClearUserMemberships?.(user.username))
+}
+function canOpenMembership(user: PdmUser) {
+  return editableMembershipUsernames.value.has(user.username) || canClearMembership(user)
+}
 const addableUsers = computed(() => {
   const selectedUsernames = new Set(selectedMembers.value.map(user => user.username))
   return props.directory.users.filter(user => editableMembershipUsernames.value.has(user.username) && !selectedUsernames.has(user.username))
@@ -153,6 +162,8 @@ const addableUsernames = computed(() => new Set(addableUsers.value.map(user => u
 const canEditMembershipDraft = computed(() => activeView.value === 'organization'
   && membershipCompanyId.value === currentCompanyId.value
   && Boolean(selectedUser.value && editableMembershipUsernames.value.has(selectedUser.value.username)))
+const canClearMembershipDraft = computed(() => activeView.value === 'organization'
+  && membershipCompanyId.value === currentCompanyId.value && Boolean(selectedUser.value && canClearMembership(selectedUser.value)))
 const addMemberTarget = computed(() => activeView.value === 'organization' && currentUnit.value?.isActive
   && currentUnit.value.id === addMemberUnitId.value ? currentUnit.value : undefined)
 const invalidMembersToAdd = computed(() => membersToAdd.value.some(username => !addableUsernames.value.has(username)))
@@ -347,7 +358,7 @@ function nextSortOrder(parentUnitId?: string) {
   return companyUnits.value.filter(unit => unit.parentUnitId === parentUnitId).reduce((maximum, unit) => Math.max(maximum, unit.sortOrder), -1) + 1
 }
 function openMembership(user: PdmUser) {
-  if (membershipsBusy.value || !editableMembershipUsernames.value.has(user.username)) return
+  if (membershipsBusy.value || !canOpenMembership(user)) return
   selectedUser.value = user
   membershipCompanyId.value = currentCompanyId.value
   const memberships = userMemberships(user.username)
@@ -422,6 +433,15 @@ async function saveMemberships() {
     }
   } catch {
     if (membershipCompanyId.value === companyId) ElMessage.error('人员归属保存失败，请确认账号权限及网络后重试。')
+  } finally { submittingMemberships.value = false }
+}
+async function clearMemberships() {
+  const user = selectedUser.value
+  const companyId = membershipCompanyId.value
+  if (membershipsBusy.value || !user || !canClearMembershipDraft.value || !props.onClearMemberships) return
+  submittingMemberships.value = true
+  try {
+    if (await props.onClearMemberships(user) && membershipCompanyId.value === companyId) membershipDialog.value = false
   } finally { submittingMemberships.value = false }
 }
 async function saveManagers() {
@@ -514,7 +534,7 @@ async function addMember() {
             <dl class="org-unit-summary"><div><dt>所属公司</dt><dd><CompanyName :name="companyName(currentUnit.organizationId)" /></dd></div><div><dt>组织类型</dt><dd>{{ kindName(currentUnit.kind) }}</dd></div><div><dt>上级组织</dt><dd><DepartmentName plain :name="currentUnit.parentUnitId ? unitName(currentUnit.parentUnitId) : '公司直属'" /></dd></div><div><dt>状态</dt><dd><span class="pdm-status" :class="currentUnit.isActive ? 'is-ok' : 'is-warn'">{{ currentUnit.isActive ? '启用' : '停用' }}</span></dd></div></dl>
             <section class="org-manager-summary"><div><small>主负责人</small><strong>{{ userName(currentManagers?.primaryManager) }}</strong></div><div><small>协同负责人</small><strong>{{ currentManagers?.collaborativeManagers.map(userName).join('、') || '未设置' }}</strong></div></section>
             <header class="org-members-heading"><div><h3>本组织及下级人员</h3><small>{{ selectedMembers.length }} 人；一个账号可有多个归属，但仅有一个主组织</small></div><button type="button" class="pdm-primary-action" :disabled="membershipsBusy || currentUnit.isActive === false || !addableUsers.length" @click="openAddMember">添加人员</button></header>
-            <div class="org-table-scroll"><table class="pdm-project-table" data-pdm-min-width="680"><thead><tr><th>姓名</th><th>系统角色</th><th>主组织</th><th>其他组织</th><th>操作</th></tr></thead><tbody><tr v-for="user in selectedMembers" :key="user.username"><td :title="user.displayName || '姓名待补充'">{{ user.displayName || '姓名待补充' }}</td><td>{{ userRoleNames?.(user) || '角色名称待补充' }}</td><td><DepartmentName plain :name="primaryUnitName(user.username)" /></td><td><DepartmentName plain :names="otherUnitNames(user.username)" /></td><td><button class="pdm-text-action" type="button" :disabled="membershipsBusy || !editableMembershipUsernames.has(user.username)" @click="openMembership(user)">设置归属</button></td></tr></tbody></table></div>
+            <div class="org-table-scroll"><table class="pdm-project-table" data-pdm-min-width="680"><thead><tr><th>姓名</th><th>系统角色</th><th>主组织</th><th>其他组织</th><th>操作</th></tr></thead><tbody><tr v-for="user in selectedMembers" :key="user.username"><td :title="user.displayName || '姓名待补充'">{{ user.displayName || '姓名待补充' }}</td><td>{{ userRoleNames?.(user) || '角色名称待补充' }}</td><td><DepartmentName plain :name="primaryUnitName(user.username)" /></td><td><DepartmentName plain :names="otherUnitNames(user.username)" /></td><td><button class="pdm-text-action" type="button" :disabled="membershipsBusy || !canOpenMembership(user)" @click="openMembership(user)">设置归属</button></td></tr></tbody></table></div>
             <p v-if="!selectedMembers.length" class="pdm-empty-info">该组织及下级尚未分配人员。可从“未分配人员”开始设置。</p>
           </template>
 
@@ -591,10 +611,12 @@ async function addMember() {
             <el-option v-for="unitId in membershipUnits" :key="unitId" :label="unitPath(unitId)" :aria-label="unitPath(unitId)" :value="unitId"><DepartmentName plain :names="unitPathNames(unitId)" separator=" / " /></el-option>
           </el-select>
         </label>
-        <small v-if="!canEditMembershipDraft" class="org-form-note" role="status">当前无权修改该人员的组织归属。请确认公司及权限后重试。</small>
-        <small v-else class="org-form-note">组织关系仅在用户主公司内维护；可加入多个组织，但必须指定一个主组织。</small>
+        <small v-if="canEditMembershipDraft" class="org-form-note">可加入主公司内的多个组织。已分配组织时须指定一个主组织。</small>
+        <small v-else-if="canClearMembershipDraft" class="org-form-note">可清除该账号的现有部门归属。</small>
+        <small v-else class="org-form-note" role="status">当前无权修改该人员的组织归属。请确认公司及权限后重试。</small>
       </div>
       <template #footer>
+        <button v-if="canClearMembershipDraft" class="pdm-danger-action" type="button" :disabled="membershipsBusy" @click="clearMemberships">清除部门归属</button>
         <button class="pdm-secondary-action" type="button" :disabled="membershipsBusy" @click="membershipDialog=false">取消</button>
         <button class="pdm-primary-action" type="button" :disabled="membershipsBusy || !canEditMembershipDraft" @click="saveMemberships">保存</button>
       </template>

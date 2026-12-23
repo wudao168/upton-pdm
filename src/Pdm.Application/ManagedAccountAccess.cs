@@ -5,6 +5,7 @@ namespace Upton.Pdm.Application;
 public sealed record ManagedAccountAccessRow(string Username, bool CanViewAccount, bool CanEditAccount, bool CanResetPassword, bool CanEditMemberships)
 {
     public IReadOnlyList<string>? RoleNames { get; init; }
+    public bool CanClearMemberships { get; init; }
 }
 public sealed record ManagedAccountAccessDirectory(Guid CompanyId, bool CanCreateAccount, IReadOnlyList<string> AssignableRoleCodes,
     IReadOnlyList<ManagedAccountAccessRow> Accounts, IReadOnlyList<Guid> ManageableCompanyIds, IReadOnlyList<Guid> AdjustableScopeCompanyIds);
@@ -85,7 +86,8 @@ public sealed class ManagedAccountAccess
             .Where(row => row.Access.CanViewAccount)
             .Select(row => row.Access with
             {
-                RoleNames = row.Account.EffectiveRoleCodes.Select(code => names.GetValueOrDefault(code, "角色名称待补充")).ToArray()
+                RoleNames = row.Account.EffectiveRoleCodes.Select(code => names.GetValueOrDefault(code, "角色名称待补充")).ToArray(),
+                CanClearMemberships = organization
             })
             .ToArray();
     }
@@ -120,5 +122,11 @@ public sealed class ManagedAccountAccess
     public void RequireMembershipEdit(UserAccount target)
     {
         if (!For(target).CanEditMemberships) throw new UnauthorizedAccessException("当前账号无权维护该用户的组织关系。");
+    }
+
+    public void RequireMembershipClear(UserAccount target)
+    {
+        if (!organization || !For(target).CanViewAccount)
+            throw new UnauthorizedAccessException("当前账号无权清除此用户的组织归属。");
     }
 }

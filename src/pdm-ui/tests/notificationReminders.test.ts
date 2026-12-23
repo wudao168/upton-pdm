@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import NotificationPopup from '../src/components/NotificationPopup.vue'
 import { useNotificationPopups } from '../src/notificationReminders'
 import type { UserNotification } from '../src/types'
 
@@ -15,22 +17,20 @@ describe('notification popups', () => {
     const second = notice('second')
     const muted = notice('muted')
     popups.receive({ notifications: [previous], popupNotificationIds: [previous.id] })
-    expect(popups.active.value).toBeUndefined()
+    expect(popups.messages.value).toEqual([])
 
     const notifications = [muted, second, first, previous]
     popups.receive({ notifications, popupNotificationIds: [second.id, first.id, previous.id] })
-    expect(popups.active.value).toBe(first)
-    expect(popups.remaining.value).toBe(1)
+    expect(popups.messages.value).toEqual([first, second])
     popups.dismiss(first.id)
     expect(first.readAt).toBeUndefined()
-    expect(popups.active.value).toBe(second)
+    expect(popups.messages.value).toEqual([second])
 
     // Changing settings or refreshing does not replay observed messages.
     popups.receive({ notifications, popupNotificationIds: notifications.map(message => message.id) })
-    expect(popups.active.value).toBe(second)
-    expect(popups.remaining.value).toBe(0)
+    expect(popups.messages.value).toEqual([second])
     popups.receive({ notifications, popupNotificationIds: [] })
-    expect(popups.active.value).toBeUndefined()
+    expect(popups.messages.value).toEqual([])
   })
 
   it('starts a fresh baseline after switching accounts or companies', () => {
@@ -38,11 +38,33 @@ describe('notification popups', () => {
     popups.receive({ notifications: [], popupNotificationIds: [] })
     const firstCompany = notice('first-company')
     popups.receive({ notifications: [firstCompany], popupNotificationIds: [firstCompany.id] })
-    expect(popups.active.value).toBe(firstCompany)
+    expect(popups.messages.value).toEqual([firstCompany])
     popups.reset()
     const secondCompany = notice('second-company')
     popups.receive({ notifications: [secondCompany], popupNotificationIds: [secondCompany.id] })
-    expect(popups.active.value).toBeUndefined()
+    expect(popups.messages.value).toEqual([])
+  })
+
+  it('shows new messages alongside existing ones and keeps important messages on top', () => {
+    const popups = useNotificationPopups()
+    popups.receive({ notifications: [], popupNotificationIds: [] })
+    const active = notice('active')
+    popups.receive({ notifications: [active], popupNotificationIds: [active.id] })
+    const urgent = notice('handoff')
+    const approval = notice('approval')
+    const detail = {
+      notificationId: urgent.id, title: '图档交接', important: true,
+      emphasis: '5 分钟内', requirement: '获取最新版本并编辑',
+      fields: [{ label: '图档', value: 'P100.SLDPRT' }], viewLabel: '查看图档',
+    }
+
+    popups.receive({
+      notifications: [urgent, approval, active], popupNotificationIds: [urgent.id, approval.id, active.id],
+      popupDetails: [detail],
+    })
+    expect(popups.messages.value).toEqual([{ ...urgent, popup: detail }, active, approval])
+    popups.dismiss(urgent.id)
+    expect(popups.messages.value).toEqual([active, approval])
   })
 
   it('does not replay messages already shown by the minimized desktop client', () => {
@@ -52,7 +74,30 @@ describe('notification popups', () => {
     popups.receive({ notifications: [], popupNotificationIds: [] })
     popups.suppress([shownOnDesktop.id])
     popups.receive({ notifications: [next, shownOnDesktop], popupNotificationIds: [next.id, shownOnDesktop.id] })
-    expect(popups.active.value).toBe(next)
-    expect(popups.remaining.value).toBe(0)
+    expect(popups.messages.value).toEqual([next])
+  })
+
+  it('renders every card and waits for the user when several messages are shown', async () => {
+    const first = { ...notice('first'), title: '图档交接' }
+    const second = { ...notice('second'), title: '发布待审' }
+    vi.useFakeTimers()
+    const wrapper = mount(NotificationPopup, {
+      props: { notifications: [first, second] },
+      global: { stubs: { Teleport: true } },
+    })
+    try {
+      expect(wrapper.findAll('article').map(card => card.attributes('aria-label'))).toEqual(['图档交接', '发布待审'])
+      await vi.advanceTimersByTimeAsync(9000)
+      expect(wrapper.emitted('dismiss')).toBeUndefined()
+
+      await wrapper.findAll('article')[1].get('footer button').trigger('click')
+      expect(wrapper.emitted('open')).toEqual([[second]])
+      await wrapper.setProps({ notifications: [first] })
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(wrapper.emitted('dismiss')).toEqual([[first.id]])
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 })

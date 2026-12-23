@@ -14,7 +14,7 @@ public sealed class ProjectTeamPermissionTests
         var workflow = new PdmWorkflowService(repository, null!, null!, TimeProvider.System);
         var error = await Assert.ThrowsAsync<PdmRuleException>(() => workflow.SetOrganizationMembershipsAsync(
             "admin", null!, Guid.Empty, "admin", UserRole.Administrator, default));
-        Assert.Contains("人员至少需要一个所属组织", error.Message);
+        Assert.Contains("请提供所属组织", error.Message);
     }
 
     [Fact]

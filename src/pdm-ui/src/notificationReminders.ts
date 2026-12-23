@@ -23,43 +23,67 @@ export interface NotificationReminderSettings {
 export interface NotificationInboxWithPopups {
   notifications: UserNotification[]
   popupNotificationIds: string[]
+  popupDetails?: NotificationPopupDetails[] | null
 }
 
+export interface NotificationPopupDetails {
+  notificationId: string
+  title: string
+  important: boolean
+  emphasis?: string | null
+  requirement?: string | null
+  fields: { label: string; value: string }[]
+  viewLabel: string
+}
+
+export type NotificationPopupItem = UserNotification & { popup?: NotificationPopupDetails }
+
 export function useNotificationPopups() {
-  const queue = shallowRef<UserNotification[]>([])
+  const displayed = shallowRef<NotificationPopupItem[]>([])
   const seen = new Set<string>()
   let initialized = false
 
-  function receive({ notifications, popupNotificationIds }: NotificationInboxWithPopups) {
+  function receive({ notifications, popupNotificationIds, popupDetails }: NotificationInboxWithPopups) {
     const eligible = new Set(popupNotificationIds)
-    const visible = new Map(notifications.filter(message => eligible.has(message.id)).map(message => [message.id, message]))
-    const pending: UserNotification[] = []
-    for (const message of queue.value) {
+    const details = new Map((popupDetails ?? []).map(detail => [detail.notificationId, detail]))
+    const visible = new Map<string, NotificationPopupItem>()
+    for (const message of notifications) {
+      if (!eligible.has(message.id)) continue
+      const popup = details.get(message.id)
+      visible.set(message.id, popup ? { ...message, popup } : message)
+    }
+    const next: NotificationPopupItem[] = []
+    for (const message of displayed.value) {
       const current = visible.get(message.id)
-      if (current) pending.push(current)
+      if (current) next.push(current)
     }
 
-    for (const message of [...visible.values()].reverse()) {
-      if (initialized && !seen.has(message.id)) pending.push(message)
+    if (initialized) {
+      // Use the server's order in this batch and keep the old arrival order for messages without details.
+      const orderedIds = new Set([...details.keys(), ...[...visible.keys()].reverse()])
+      for (const id of orderedIds) {
+        const message = visible.get(id)
+        if (message && !seen.has(id)) next.push(message)
+      }
     }
     for (const message of notifications) seen.add(message.id)
 
     initialized = true
-    queue.value = pending
+    displayed.value = next.sort((a, b) => Number(b.popup?.important === true) - Number(a.popup?.important === true))
   }
 
   function dismiss(id: string) {
-    queue.value = queue.value.filter(message => message.id !== id)
+    displayed.value = displayed.value.filter(message => message.id !== id)
   }
 
   function suppress(ids: string[]) {
-    const displayed = new Set(ids)
-    for (const id of displayed) seen.add(id)
-    queue.value = queue.value.filter(message => !displayed.has(message.id))
+    const handled = new Set(ids)
+    for (const id of handled) seen.add(id)
+    displayed.value = displayed.value.filter(message => !handled.has(message.id))
   }
 
   function clear() {
-    queue.value = []
+    displayed.value = []
   }
 
   function reset() {
@@ -69,8 +93,7 @@ export function useNotificationPopups() {
   }
 
   return {
-    active: computed(() => queue.value[0]),
-    remaining: computed(() => Math.max(0, queue.value.length - 1)),
+    messages: computed(() => displayed.value),
     receive,
     dismiss,
     suppress,

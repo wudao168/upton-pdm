@@ -188,6 +188,70 @@ public sealed class EmbeddedSubprojectCreationApiTests
         Assert.Equal(savedMain.SignedDate, savedSecond.SignedDate);
     }
 
+    [Fact]
+    public async Task FamilySaveAddsConfirmedChildrenAndRollsBackForStalePreviewOrInvalidRows()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", UserRole.Administrator));
+        var created = await client.PostAsJsonAsync("/api/projects", Body("批量编辑主项目", [new { name = "已有子项目", quantity = 1 }]));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var root = (await created.Content.ReadFromJsonAsync<Project>())!;
+        var child = Assert.Single(await repository.ListProjectsAsync(default), item => item.ParentProjectId == root.Id);
+        var previewPath = $"/api/projects/{root.Id}/children/numbering/preview?childCount=2";
+        var preview = (await client.GetFromJsonAsync<ProjectCodePreview>(previewPath))!;
+        var added = new[] { new CreateSubprojectItem("检测 工位", null, 2), new CreateSubprojectItem("装配工位", null, 1) };
+        var updated = new
+        {
+            organizationId = root.OrganizationId, projectTypeCode = root.ProjectTypeCode, equipmentTypeCode = root.EquipmentTypeCode,
+            name = "更新主项目", quantity = root.Quantity, signedDate = new DateOnly(2026, 12, 26), expected = Snapshot(root),
+            children = new[] { new ChildProjectDetailsEdit(child.Id, "更新已有子项目", "新别名", 3, Snapshot(child)) },
+            newChildren = new NewChildProjectsInEdit(added, preview.ChildCodes)
+        };
+        var endpoint = $"/api/projects/{root.Id}/details";
+        var competing = await repository.CreateSubprojectAsync(new(root.Id, "并发创建", null, 1), default);
+        Assert.Equal(preview.ChildCodes[0], competing.Code);
+        var stale = await client.PutAsJsonAsync(endpoint, updated);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Contains("子项目号预览已变化", await stale.Content.ReadAsStringAsync());
+        Assert.Equal(child.Name, (await repository.FindProjectAsync(child.Id, default))!.Name);
+        Assert.Equal(root.Name, (await repository.FindProjectAsync(root.Id, default))!.Name);
+
+        var current = (await client.GetFromJsonAsync<ProjectCodePreview>(previewPath))!;
+        var valid = updated with { newChildren = new(added, current.ChildCodes) };
+        var invalid = valid with { newChildren = new([added[0], added[1] with { Quantity = 0 }], current.ChildCodes) };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(endpoint, invalid)).StatusCode);
+        Assert.Equal(2, (await repository.ListProjectsAsync(default)).Count(item => item.ParentProjectId == root.Id));
+        Assert.Equal(child.SerialNumbers, (await repository.FindProjectAsync(child.Id, default))!.SerialNumbers);
+
+        var saved = await client.PutAsJsonAsync(endpoint, valid);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(endpoint, valid)).StatusCode);
+        var children = (await repository.ListProjectsAsync(default)).Where(item => item.ParentProjectId == root.Id).OrderBy(item => item.ChildSequence).ToArray();
+        Assert.Equal(4, children.Length);
+        Assert.Equal(child.Code, children[0].Code);
+        Assert.Equal("更新已有子项目", children[0].Name);
+        Assert.Equal("新别名", children[0].ProjectAlias);
+        Assert.Equal(3, children[0].SerialNumbers.Count);
+        Assert.Equal(current.ChildCodes, children.Skip(2).Select(item => item.Code));
+        Assert.Equal(added.Select(item => item.Name), children.Skip(2).Select(item => item.Name));
+        Assert.All(children, item => Assert.Equal(new DateOnly(2026, 12, 26), item.SignedDate));
+        var folders = await repository.ListProjectFoldersAsync(root.Id, "admin", UserRole.Administrator, default);
+        Assert.All(children.Skip(2), item => Assert.Contains(folders, folder => folder.TargetProjectId == item.Id));
+        var savedRoot = (await repository.FindProjectAsync(root.Id, default))!;
+        var nextPath = $"/api/projects/{root.Id}/children/numbering/preview?childCount=1";
+        var next = (await client.GetFromJsonAsync<ProjectCodePreview>(nextPath))!;
+        var addOnly = valid with
+        {
+            name = savedRoot.Name, quantity = savedRoot.Quantity, expected = Snapshot(savedRoot),
+            children = [], newChildren = new([new("只新增子项目", null, 1)], next.ChildCodes)
+        };
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(endpoint, addOnly)).StatusCode);
+        Assert.Contains(await repository.ListProjectsAsync(default), item => item.ParentProjectId == root.Id
+            && item.Code == next.ChildCodes[0] && item.Name == "只新增子项目");
+    }
+
     private static ProjectDetailsSnapshot Snapshot(Project project) =>
         new(project.Code, project.Name, project.ProjectAlias, project.Quantity, project.SignedDate);
 

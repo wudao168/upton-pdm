@@ -81,8 +81,11 @@ public static class ReleaseDrawingReworkNotifications
             && (!requireApproval || WorkflowApprovalPolicy.Allows(permissions, PermissionCodes.ReleaseNodeApprove));
     }
 
-    public static bool IsPending(UserNotification notice, ReleasePackage? package)
+    public static bool IsPending(UserNotification notice, ReleasePackage? package) => IsPending(notice, package, out _);
+
+    internal static bool IsPending(UserNotification notice, ReleasePackage? package, out ReleaseDrawingReviewNote? activeReturn)
     {
+        activeReturn = null;
         if (package?.DrawingReview is not { } review || ReleaseDrawingRevision.CurrentTask(package) is not { } task
             || notice.ProjectId != package.ProjectId) return false;
         if (notice.Category == ResubmittedCategory)
@@ -94,8 +97,14 @@ public static class ReleaseDrawingReworkNotifications
                 && !ReleaseDrawingReviewService.IsDrawingConfirmed(review, item, task.Id, notice.Recipient));
         }
 
-        return review.Items.Any(item => ReleaseDrawingRevision.ActiveReturn(package, item) is { } issue
-            && notice.SourceKey == SourceKey(package, item, issue));
+        foreach (var item in review.Items)
+        {
+            if (ReleaseDrawingRevision.ActiveReturn(package, item) is not { } issue
+                || notice.SourceKey != SourceKey(package, item, issue)) continue;
+            activeReturn = issue;
+            return true;
+        }
+        return false;
     }
 
     private static bool NeedsRecheck(ReleasePackage package, ReleaseDrawingReview review, ReleaseDrawingReviewItem item, ApprovalTask task)

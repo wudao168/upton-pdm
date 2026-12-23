@@ -79,7 +79,7 @@ const SystemManagement = defineAsyncComponent(() => import('./components/SystemM
 const WorkbenchHome = defineAsyncComponent(() => import('./components/WorkbenchHome.vue'))
 
 const workspace = usePdmWorkspace()
-const activeNotificationPopup = workspace.notificationPopups.active
+const notificationPopupItems = workspace.notificationPopups.messages
 const workHoursSettingsRevision = ref(0)
 const systemManagement = ref<{ canLeave(): boolean }>()
 const workHoursReminder = useWorkHoursReminder(() => ({
@@ -902,15 +902,8 @@ async function openProjectActivity(item: import('./projectActivity').ProjectActi
   else await openManagedProject(item.projectId, item.target === 'project-plan' ? 'project-plan' : 'overview')
 }
 
-function dismissNotificationPopup() {
-  const notification = activeNotificationPopup.value
-  if (notification) workspace.notificationPopups.dismiss(notification.id)
-}
-
-async function openNotificationPopup() {
-  const notification = activeNotificationPopup.value
-  if (!notification) return
-  dismissNotificationPopup()
+async function openNotificationPopup(notification: UserNotification) {
+  workspace.notificationPopups.dismiss(notification.id)
   await openReminderNotification(notification)
 }
 
@@ -1622,8 +1615,8 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
           />
         </el-drawer>
         <NotificationPopup
-          v-if="activeNotificationPopup" :key="activeNotificationPopup.id" :notification="activeNotificationPopup"
-          :remaining="workspace.notificationPopups.remaining.value" @open="openNotificationPopup" @dismiss="dismissNotificationPopup"
+          v-if="notificationPopupItems.length" :notifications="notificationPopupItems"
+          @open="openNotificationPopup" @dismiss="workspace.notificationPopups.dismiss"
         />
         <main :key="navigationContextKey" class="pdm-main" :class="{ 'is-project-workspace': activeView === 'workspace' }">
         <section v-if="workspace.loading.value && !activePageReady" class="pdm-panel pdm-workspace-state pdm-loading-page" aria-live="polite">

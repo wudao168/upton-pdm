@@ -10,10 +10,10 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
 {
     private static readonly HashSet<string> ReleaseCategories = ["ReleasePreviewPending", "ReleasePreviewResult", "ReleaseDeliveryResult", "ReleaseApprovalPending", "ReleaseApprovalRejected", "ReleaseManagementRisk"];
 
-    public async Task<int> ReconcileAsync(string? recipient, CancellationToken ct)
+    public async Task<int> ReconcileAsync(string? recipient, CancellationToken ct, Dictionary<Guid, string>? popupReturnComments = null)
     {
         var notices = await repository.ListUnreadUserNotificationsAsync(recipient, ct);
-        var decisions = await ReviewAsync(notices, ct);
+        var decisions = await ReviewAsync(notices, ct, popupReturnComments);
         var now = clock.GetUtcNow();
         foreach (var decision in decisions)
             if (decision.Resolved) await repository.ResolveUserNotificationAsync(decision.Notification.Id, decision.Notification.Recipient, now, ct);
@@ -23,7 +23,8 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
         return decisions.Count;
     }
 
-    public async Task<IReadOnlyList<NotificationCleanupDecision>> ReviewAsync(IReadOnlyList<UserNotification> notices, CancellationToken ct)
+    public async Task<IReadOnlyList<NotificationCleanupDecision>> ReviewAsync(IReadOnlyList<UserNotification> notices, CancellationToken ct,
+        Dictionary<Guid, string>? popupReturnComments = null)
     {
         if (notices.Count == 0) return [];
         var stopped = workGate is null ? new Dictionary<Guid, string>() : await workGate.ReadAsync(
@@ -57,9 +58,11 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
             {
                 if (!reworkPackages.TryGetValue(packageId, out var package))
                     reworkPackages[packageId] = package = await repository.FindReleasePackageAsync(packageId, ct);
-                if (!ReleaseDrawingReworkNotifications.IsPending(notice, package))
+                if (!ReleaseDrawingReworkNotifications.IsPending(notice, package, out var activeReturn))
                     decisions[notice.Id] = new(notice, true, notice.Category == ReleaseDrawingReworkNotifications.ResubmittedCategory
                         ? "该图纸已复审、再次退回或审批节点已变化" : "图纸已存档复审、已撤回退回或审批已结束");
+                else if (activeReturn is not null && !string.IsNullOrWhiteSpace(activeReturn.Comment))
+                    popupReturnComments?.TryAdd(notice.Id, activeReturn.Comment);
             }
             else if (notice.Category.StartsWith("DrawingReview", StringComparison.Ordinal) && TryId(key, 1, out var drawingId))
             {

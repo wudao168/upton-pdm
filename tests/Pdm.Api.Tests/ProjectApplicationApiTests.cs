@@ -206,10 +206,12 @@ public sealed class ProjectApplicationApiTests
         var person = view.People.First();
         var input = new ProjectApplicationInput(null, "提前启动新客户", "HTTP特殊立项", null, new(2026, 12, 30), person.Username, [person.Username], "合同未签", true)
         {
-            BudgetAmounts = ProjectBudgetCategories.All.ToDictionary(category => category, category => (decimal?)(category == "Standard" ? 123.45m : 0m)),
+            BudgetAmounts = ProjectBudgetCategories.All.ToDictionary(category => category,
+                category => (decimal?)(category == "Standard" ? 123.45m : category == ProjectBudgetCategories.Reserve ? 10m : 0m)),
             SettlementLines = [new("申请设备款", "台", 2, 123.45m), new("免费配件", "套", 1, 0)]
         };
         var request = JsonSerializer.SerializeToNode(new SaveProjectApplicationInput(input, 0, true), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        request["data"]!.AsObject().Remove("presalesUsernames");
         request["data"]!["settlementAmount"] = 999999m;
         request["data"]!["settlementLines"]![0]!["subtotal"] = 999999m;
         var createdResponse = await client.PostAsJsonAsync(path, request);
@@ -217,6 +219,7 @@ public sealed class ProjectApplicationApiTests
         var created = (await createdResponse.Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.Matches("^LX[0-9]{8}-[0-9]{4}$", created.Number);
         Assert.Null(created.Data.Input.OrderDate);
+        Assert.Empty(created.Data.Input.PresalesUsernames);
         Assert.Equal(246.90m, created.Data.Input.SettlementAmount);
         using (var responseJson = JsonDocument.Parse(await createdResponse.Content.ReadAsStringAsync()))
             Assert.Equal(246.90m, responseJson.RootElement.GetProperty("data").GetProperty("input").GetProperty("settlementAmount").GetDecimal());
@@ -230,6 +233,8 @@ public sealed class ProjectApplicationApiTests
         Assert.Equal(2, revised.Revision);
         var finalInput = revisedInput with { ProjectName = "HTTP审批后最终项目", OrderDate = new(2026, 11, 2), Remarks = "审批修改的备注", IsSpecial = false,
             Contract = new("HT-2026-01", "约定交付设备一套"),
+            PresalesUsernames = [],
+            BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 100m, ["MechanicalDesign"] = 4m, [ProjectBudgetCategories.Reserve] = 0m },
             SettlementLines = [new("批准设备款", "台", 3, 120.25m, "批准结算"), new("免费配件", "套", 1, 0)] };
         var approval = new ProjectApplicationApprovalInput(revised.RowVersion, view.Customers.First().Id, "P", 2, 1, "0301", null, "批准提前立项", finalInput);
         var ownDetail = (await client.GetFromJsonAsync<ProjectApplicationDetail>($"{path}/{created.Id}"))!;
@@ -248,6 +253,15 @@ public sealed class ProjectApplicationApiTests
         Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync($"{path}/{created.Id}/approve", approval with { ExpectedRowVersion = created.RowVersion })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync($"{path}/{created.Id}/return", new ProjectApplicationActionInput(revised.RowVersion, ""))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync($"{path}/{created.Id}/approve", approval with { ProjectData = finalInput with { Contract = null } })).StatusCode);
+        var overrun = await client.PostAsJsonAsync($"{path}/{created.Id}/approve", approval with
+        {
+            ProjectData = finalInput with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 134m } }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, overrun.StatusCode);
+        Assert.Contains("0.55 元", (await overrun.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+        var afterOverrun = (await client.GetFromJsonAsync<ProjectApplicationDetail>($"{path}/{created.Id}"))!.Application;
+        Assert.Null(afterOverrun.ProjectId);
+        Assert.Equal(revised.RowVersion, afterOverrun.RowVersion);
         var approvedAt = clock.Now;
         var approveResponse = await client.PostAsJsonAsync($"{path}/{created.Id}/approve", approval);
         Assert.Equal(HttpStatusCode.OK, approveResponse.StatusCode);
@@ -278,7 +292,8 @@ public sealed class ProjectApplicationApiTests
         var legacyContract = await client.GetFromJsonAsync<ProjectApplicationContractLookup>($"{path}/projects/{approved.ProjectId}/contract");
         Assert.Equal(finalInput.Contract, legacyContract!.Contract);
         var budget = (await factory.Services.GetRequiredService<IProjectBudgetRepository>().FindAsync(approved.ProjectId.Value, default))!;
-        Assert.Equal(123.45m, budget.Lines.Sum(line => line.BudgetAmount));
+        Assert.Equal(133.45m, budget.Lines.Sum(line => line.BudgetAmount));
+        Assert.Equal(29.45m, budget.Lines.Single(line => line.Category == ProjectBudgetCategories.Reserve).BudgetAmount);
         Assert.Equal(360.75m, ProjectApplicationSettlements.Total(budget.SettlementLines));
         var budgetView = (await client.GetFromJsonAsync<ProjectBudgetView>($"/api/projects/{approved.ProjectId}/budget"))!;
         Assert.False(budgetView.CanEditSettlement);
@@ -309,7 +324,10 @@ public sealed class ProjectApplicationApiTests
         Assert.True(detail.Application.Data.CanViewBudget);
         Assert.False(detail.Application.Data.CanEditBudget);
         Assert.False(detail.Application.Data.RequiresBudget);
-        Assert.Equal(123.45m, detail.History.Last().ApprovedData!.Input.BudgetAmounts!["Standard"]);
+        Assert.Equal(123.45m, detail.Application.Data.Input.BudgetAmounts!["Standard"]);
+        Assert.Equal(10m, detail.Application.Data.Input.BudgetAmounts[ProjectBudgetCategories.Reserve]);
+        Assert.Equal(100m, detail.History.Last().ApprovedData!.Input.BudgetAmounts!["Standard"]);
+        Assert.Equal(29.45m, detail.History.Last().ApprovedData!.Input.BudgetAmounts![ProjectBudgetCategories.Reserve]);
         Assert.False(detail.History.Last().ApprovedData!.CanEditBudget);
     }
 

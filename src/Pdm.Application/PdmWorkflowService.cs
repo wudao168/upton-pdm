@@ -180,6 +180,10 @@ public sealed partial class PdmWorkflowService(
         => (await CreateSubprojectsAsync(command.ToBatch(), actor, role, cancellationToken)).Single();
 
     public async Task<IReadOnlyList<Project>> CreateSubprojectsAsync(CreateSubprojectsCommand command, string actor, UserRole role, CancellationToken cancellationToken)
+        => await repository.CreateSubprojectsAsync(await PrepareSubprojectCreationAsync(command, actor, role, cancellationToken), actor, cancellationToken);
+
+    private async Task<CreateSubprojectsCommand> PrepareSubprojectCreationAsync(
+        CreateSubprojectsCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequireExistingSubprojectCreationPermissionAsync(command.ParentProjectId, actor, role, cancellationToken);
         if (command.Items.Count == 0) throw new PdmRuleException("请至少填写一行子项目。");
@@ -187,12 +191,12 @@ public sealed partial class PdmWorkflowService(
         var options = await repository.GetProjectNumberingOptionsAsync(cancellationToken);
         var items = NormalizeSubprojectItems(command.Items, options, includeRowNumber: command.Items.Count > 1);
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
-        return await repository.CreateSubprojectsAsync(command with
+        return command with
         {
             Items = items,
             VaultRoot = StorageLocationPolicy.Normalize(settings.VaultRoot),
             ReleaseRoot = StorageLocationPolicy.Normalize(settings.ReleaseRoot)
-        }, actor, cancellationToken);
+        };
     }
 
     private async Task RequireExistingSubprojectCreationPermissionAsync(Guid parentProjectId, string actor, UserRole role,
@@ -924,8 +928,17 @@ public sealed partial class PdmWorkflowService(
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.OrganizationSettingsManage, cancellationToken);
         username = username?.Trim() ?? string.Empty;
-        var distinctUnitIds = (unitIds ?? []).Distinct().ToArray();
-        if (distinctUnitIds.Length == 0 || !distinctUnitIds.Contains(primaryUnitId)) throw new PdmRuleException("人员至少需要一个所属组织，且主组织必须包含在所选组织中。");
+        if (unitIds is null) throw new PdmRuleException("请提供所属组织。");
+        var distinctUnitIds = unitIds.Distinct().ToArray();
+        var editActor = new ManagedUserEditActor(actor, UserAccountAdministration.ManagedCompanyId);
+        if (distinctUnitIds.Length == 0)
+        {
+            if (primaryUnitId != Guid.Empty) throw new PdmRuleException("清除部门归属时不能保留主部门。");
+            var cleared = await repository.SetManagedMembershipsAsync(username, distinctUnitIds, primaryUnitId, editActor, cancellationToken);
+            await AuditAsync(actor, "organization.memberships.clear", nameof(OrganizationMembership), username, "清除全部部门归属", cancellationToken);
+            return cleared;
+        }
+        if (!distinctUnitIds.Contains(primaryUnitId)) throw new PdmRuleException("主组织必须包含在所选组织中。");
         var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
         if (!directory.Users.Any(user => user.IsActive && string.Equals(user.Username, username, StringComparison.OrdinalIgnoreCase)))
             throw new PdmRuleException("账号不存在或已停用。");
@@ -935,8 +948,7 @@ public sealed partial class PdmWorkflowService(
         var user = await repository.FindUserAsync(username, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
         if (user.CompanyId is Guid companyId && companyId != units[0].OrganizationId) throw new PdmRuleException("组织关系必须属于用户的主公司。");
         if (TenantContext.Current?.IsPlatformAdministrator != true) RequirePrimaryCompany(units[0].OrganizationId);
-        var saved = await repository.SetManagedMembershipsAsync(username, distinctUnitIds, primaryUnitId,
-            new(actor, UserAccountAdministration.ManagedCompanyId), cancellationToken);
+        var saved = await repository.SetManagedMembershipsAsync(username, distinctUnitIds, primaryUnitId, editActor, cancellationToken);
         await AuditAsync(actor, "organization.memberships.update", nameof(OrganizationMembership), username, $"主组织：{primaryUnitId}；共{distinctUnitIds.Length}个组织", cancellationToken);
         return saved;
     }
@@ -993,8 +1005,8 @@ public sealed partial class PdmWorkflowService(
         ValidateProjectDetails(command.Name, command.ProjectAlias, command.Quantity);
         if (command.SignedDate == DateOnly.MinValue) throw new PdmRuleException("订单日期无效，请重新选择或清空。");
 
-        if (command.Children is { Count: > 0 })
-            return await UpdateProjectFamilyDetailsAsync(project, command, actor, cancellationToken);
+        if (command.Children is { Count: > 0 } || command.NewChildren is not null)
+            return await UpdateProjectFamilyDetailsAsync(project, command, actor, role, cancellationToken);
 
         if (project.ParentProjectId is null)
         {

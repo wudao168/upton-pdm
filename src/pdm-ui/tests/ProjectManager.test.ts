@@ -369,6 +369,7 @@ describe('ProjectManager', () => {
 
     const customerSelect = wrapper.findAllComponents({ name: 'ElSelect' }).find(select => select.classes().includes('pdm-project-customer-select'))!
     expect(customerSelect.props('filterable')).toBe(true)
+    expect(customerSelect.props('modelValue')).toBe('')
     expect(customerSelect.props('placeholder')).toBe('输入客户名称或编码筛选')
     expect(customerSelect.findAllComponents({ name: 'ElOption' }).map(item => item.props('label'))).toEqual([
       '测试客户（C001）',
@@ -386,6 +387,8 @@ describe('ProjectManager', () => {
     const form = wrapper.get('[aria-label="创建PLM项目"]')
     expect((form.get('[name="signedDate"]').element as HTMLInputElement).value).toBe('')
     await form.get('[name="projectName"]').setValue('未签合同项目')
+    wrapper.findAllComponents({ name: 'ElSelect' }).find(select => select.classes().includes('pdm-project-customer-select'))!
+      .vm.$emit('update:modelValue', 'customer-1')
     await wrapper.findAll('button').find(item => item.text() === '创建并取号')!.trigger('click')
     await flushPromises()
     expect(wrapper.props('onCreate')).toHaveBeenCalledWith(expect.objectContaining({ name: '未签合同项目', signedDate: null }))
@@ -420,6 +423,8 @@ describe('ProjectManager', () => {
     expect(form.text()).not.toContain('0301产线通常包含多台0302设备')
     expect(form.find('input[name="childProjectName"]').exists()).toBe(false)
     await form.get('input[name="projectName"]').setValue('装配产线')
+    wrapper.findAllComponents({ name: 'ElSelect' }).find(select => select.classes().includes('pdm-project-customer-select'))!
+      .vm.$emit('update:modelValue', 'customer-1')
     await form.get('button[data-pdm-primary]').trigger('click')
     await form.get('input[name="childProjectName"]').setValue('装配检测机')
     await form.get('input[name="childProjectAlias"]').setValue('检测')

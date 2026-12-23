@@ -1861,6 +1861,22 @@ export async function listProjects(token: string): Promise<ProjectSummary[]> {
   return projects.map(mapProject)
 }
 
+export async function downloadProjectDetails(mainProjectIds: string[], token: string): Promise<void> {
+  const headers = authenticatedHeaders(token)
+  headers.set('Content-Type', 'application/json')
+  const response = await fetch(`${apiBase}/api/projects/details/export`, {
+    method: 'POST', headers, body: JSON.stringify({ mainProjectIds }), cache: 'no-store',
+  })
+  if (!response.ok) {
+    const message = response.status === 403 ? '所选主项目的导出权限已变化，请刷新项目列表后重新选择。'
+      : response.status === 401 ? '登录已失效，请重新登录后导出。'
+      : '项目明细导出失败，请刷新后重试。'
+    throw new PdmApiError(message, response.status)
+  }
+  const encodedName = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') ?? '')?.[1]
+  await saveDownload(await response.blob(), encodedName ? decodeURIComponent(encodedName) : '项目明细.xlsx', null)
+}
+
 export function importHistoricalProjects(organizationId: string, file: File, preview: boolean, token: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ organizationId, preview: String(preview) })
   const body = new FormData()
@@ -1900,9 +1916,10 @@ export function readUserManagementAccess(token: string, companyId: string, signa
   return requestJson<import('./types').UserManagementAccess>(`/api/users/management-access?${query}`, { signal }, token, 15000, '账号维护权限读取超时，请重试。')
 }
 
-export function listUserAccountOperations(token: string, checkDeleteReferences: boolean, signal: AbortSignal): Promise<import('./types').ManagedPdmUser[]> {
+export function listUserAccountOperations(token: string, checkDeleteReferences: boolean, signal: AbortSignal, username?: string): Promise<import('./types').ManagedPdmUser[]> {
   const path = checkDeleteReferences ? '/api/users?includeAccountOperations=true' : '/api/users?includeAccountOperations=true&checkDeleteReferences=false'
-  return requestJson(path, { signal }, token, checkDeleteReferences ? 65_000 : 15_000, '请求超时，请重新打开用户设置后重试。')
+  return requestJson(username ? `${path}&deletionUsername=${encodeURIComponent(username)}` : path,
+    { signal }, token, checkDeleteReferences ? 65_000 : 15_000, '请求超时，请重新打开用户设置后重试。')
 }
 
 export function createUser(input: SavePdmUserInput, token: string): Promise<PdmUser> {
@@ -1925,8 +1942,9 @@ export function deactivateUser(username: string, token: string): Promise<PdmUser
   return requestJson(`/api/users/${encodeURIComponent(username)}/deactivate`, { method: 'PUT' }, token)
 }
 
-export function deleteUser(username: string, token: string): Promise<void> {
-  return requestJson(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' }, token)
+export function deleteUser(username: string, token: string, detachUnitIds: string[] = []): Promise<void> {
+  const query = new URLSearchParams(detachUnitIds.map(id => ['detachUnitIds', id]))
+  return requestJson(`/api/users/${encodeURIComponent(username)}${query.size ? `?${query}` : ''}`, { method: 'DELETE' }, token)
 }
 
 export async function getOrganizationDirectory(token: string, signal?: AbortSignal): Promise<OrganizationDirectory> {
@@ -1998,7 +2016,7 @@ export function saveCompanyBusinessDetails(companyId: string, kind: import('./co
   return requestJson<import('./companyBusinessDetails').CompanyBusinessDetails>(`/api/organizations/${companyId}/business-details/${kind}`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }
 
-export function updateOrganizationMemberships(username: string, unitIds: string[], primaryUnitId: string, token: string): Promise<OrganizationDirectory> {
+export function updateOrganizationMemberships(username: string, unitIds: string[], primaryUnitId: string | null, token: string): Promise<OrganizationDirectory> {
   return requestJson(`/api/organization-users/${encodeURIComponent(username)}/memberships`, {
     method: 'PUT', body: JSON.stringify({ unitIds, primaryUnitId }),
   }, token)

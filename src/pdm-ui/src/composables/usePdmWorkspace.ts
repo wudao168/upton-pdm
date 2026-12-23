@@ -2003,7 +2003,7 @@ export function usePdmWorkspace() {
     } finally { operationPending.value = false }
   }
 
-  async function updateOrganizationMemberships(username: string, unitIds: string[], primaryUnitId: string) {
+  async function updateOrganizationMemberships(username: string, unitIds: string[], primaryUnitId: string | null) {
     operationPending.value = true
     try {
       organizationDirectory.value = await updateOrganizationMembershipsRequest(username, unitIds, primaryUnitId, accessToken)
@@ -2038,12 +2038,14 @@ export function usePdmWorkspace() {
     } finally { operationPending.value = false }
   }
 
-  async function deleteUser(username: string) {
+  async function deleteUser(username: string, detachUnitIds?: string[]) {
     operationPending.value = true
     try {
-      await deleteUserRequest(username, accessToken)
-      const updated = organizationDirectory.value.users.filter(user => user.username !== username)
-      organizationDirectory.value = { ...organizationDirectory.value, users: updated }
+      await deleteUserRequest(username, accessToken, detachUnitIds)
+      const removed = username.toLowerCase()
+      const updated = organizationDirectory.value.users.filter(user => user.username.toLowerCase() !== removed)
+      const memberships = organizationDirectory.value.memberships.filter(item => item.username.toLowerCase() !== removed)
+      organizationDirectory.value = { ...organizationDirectory.value, users: updated, memberships }
       users.value = updated
     } finally { operationPending.value = false }
   }

@@ -11,7 +11,7 @@ import ProjectApplicationSnapshot from './ProjectApplicationSnapshot.vue'
 import ProjectApplicationBudget from './ProjectApplicationBudget.vue'
 import ProjectApplicationSettlement from './ProjectApplicationSettlement.vue'
 import ProjectApplicationContractFields from './ProjectApplicationContractFields.vue'
-import { completeApplicationBudget, copyApplicationBudget } from '../applicationBudget'
+import { applicationApprovalReserve, completeApplicationBudget, copyApplicationBudget } from '../applicationBudget'
 import { applicationSettlementError, copyApplicationSettlement, newApplicationSettlementLine } from '../applicationSettlement'
 import { PdmApiError, readProjectApplications, readProjectApplication, saveProjectApplication, actProjectApplication, approveProjectApplication, supplementProjectApplicationContract, uploadProjectApplicationPresalesFile, cancelProjectApplicationPresalesUpload } from '../api'
 import { contractDraftError, copyContractDraft, maxProjectApplicationPresalesFiles, pendingApplicationContract, type ProjectApplication, type ProjectApplicationInput, type ProjectApplicationDetail, type ProjectApplicationView, type ProjectApplicationApprovalInput, type ProjectApplicationContractDraft, type ProjectApplicationPresalesFile } from '../projectApplications'
@@ -47,6 +47,15 @@ const customerChoice = ref('')
 const blank = (): ProjectApplicationInput & { contract: ProjectApplicationContractDraft } => ({ customerId: null, customerName: '', projectName: '', orderDate: null, deliveryDate: null, salesUsername: '', presalesUsernames: [], remarks: '', isSpecial: false, budgetAmounts: copyApplicationBudget(), settlementLines: [], contract: copyContractDraft() })
 const form = reactive(blank())
 const approvalData = reactive(blank())
+const approvalReserve = computed(() => canEditApprovalBudget.value
+  ? applicationApprovalReserve(detail.value?.application.data.input.budgetAmounts, approvalData.budgetAmounts ?? {})
+  : null)
+const approvalOverrun = computed(() => {
+  const reserve = approvalReserve.value ?? 0
+  return reserve < 0
+    ? `执行预算已超出原立项预算 ${(-reserve).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} 元，请调整费用后再批准。`
+    : ''
+})
 const contractSupplement = ref(copyContractDraft())
 const approval = reactive<ProjectApplicationApprovalInput>({ expectedRowVersion: 0, customerId: '', projectTypeCode: '', equipmentTypeCode: 0, quantity: 1, bomItemCategoryCode: '0301', projectAlias: '', comment: '' })
 const returnReason = ref('')
@@ -92,7 +101,7 @@ async function show(id: string) {
 }
 function copyApplicationDraft({ data }: ProjectApplication) {
   const input = data.input
-  return { ...input, presalesUsernames: [...input.presalesUsernames],
+  return { ...input, presalesUsernames: [...(input.presalesUsernames ?? [])],
     budgetAmounts: copyApplicationBudget(data.canViewBudget ? input.budgetAmounts : null),
     settlementLines: copyApplicationSettlement(input.settlementLines), contract: copyContractDraft(input.contract) }
 }
@@ -192,8 +201,8 @@ async function save(submit: boolean) {
   const customer = view.value?.customers.find(x => x.id === customerChoice.value)
   const data: ProjectApplicationInput = { ...form, projectName: form.projectName.trim(), customerId: customer?.id ?? null, customerName: customer?.name ?? customerChoice.value.trim(),
     orderDate: form.orderDate || null, deliveryDate: form.deliveryDate || null, presalesUsernames: [...form.presalesUsernames], settlementLines: copyApplicationSettlement(form.settlementLines?.filter(line => line.content.trim() || line.quantity != null || line.unitPrice != null || line.note?.trim())) }
-  if (submit && (!data.customerName || !data.projectName || !data.deliveryDate || !data.salesUsername || !data.presalesUsernames.length))
-    return warnOnFormTab('info', '请填写客户、项目名称、交货日期、销售经理和售前工程师；订单日期可不填。')
+  if (submit && (!data.customerName || !data.projectName || !data.deliveryDate || !data.salesUsername))
+    return warnOnFormTab('info', '请填写客户、项目名称、交货日期和销售经理。')
   const contractError = contractDraftError(form.contract, submit && !data.isSpecial)
   if (contractError) return warnOnFormTab('info', contractError)
   const settlementError = applicationSettlementError(data.settlementLines, submit)
@@ -239,13 +248,15 @@ async function act(action: 'withdraw' | 'return' | 'approve') {
   if (contractError) return warnOnDetailTab('detail-info', contractError)
   const settlementError = action === 'approve' ? applicationSettlementError(approvalData.settlementLines, true) : null
   if (settlementError) return warnOnDetailTab('detail-budget', settlementError)
-  if (action === 'approve' && canEditApprovalBudget.value && approvalBudgetAccess.value?.requiresBudget === true && !completeApplicationBudget(approvalData.budgetAmounts))
+  if (action === 'approve' && approvalOverrun.value) return warnOnDetailTab('detail-budget', approvalOverrun.value)
+  const budgetAmounts = approvalReserve.value == null ? approvalData.budgetAmounts : { ...approvalData.budgetAmounts, RiskReserve: approvalReserve.value }
+  if (action === 'approve' && canEditApprovalBudget.value && approvalBudgetAccess.value?.requiresBudget === true && !completeApplicationBudget(budgetAmounts))
     return warnOnDetailTab('detail-budget', '请补齐物料成本和人工成本预算；无费用的项目请填写0。')
   pending.value = true
   try {
     const app = detail.value.application
     if (action === 'approve') {
-      const projectData: ProjectApplicationInput = { ...approvalData, projectName, customerId: approval.customerId,
+      const projectData: ProjectApplicationInput = { ...approvalData, budgetAmounts, projectName, customerId: approval.customerId,
         orderDate: approvalData.orderDate || null, deliveryDate: approvalData.deliveryDate || null, presalesUsernames: [...approvalData.presalesUsernames], settlementLines: copyApplicationSettlement(approvalData.settlementLines) }
       if (!canEditApprovalBudget.value) delete projectData.budgetAmounts
       const saved = await approveProjectApplication(app.id, { ...approval, projectData }, props.token)
@@ -330,7 +341,7 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
               <label>订单日期（选填）<input v-model="form.orderDate" aria-label="订单日期" type="date"></label>
               <label>交货日期 <em>*</em><input v-model="form.deliveryDate" aria-label="交货日期" type="date"></label>
               <label>销售经理 <em>*</em><UserSelect v-model="form.salesUsername" aria-label="销售经理" filterable placeholder="请选择销售经理"><el-option v-for="person in view?.people" :key="person.username" :value="person.username" :label="person.displayName" /></UserSelect></label>
-              <label>售前工程师 <em>*</em><UserSelect v-model="form.presalesUsernames" aria-label="售前工程师" multiple filterable placeholder="可选择多位工程师"><el-option v-for="person in view?.people" :key="person.username" :value="person.username" :label="person.displayName" /></UserSelect></label>
+              <label>售前工程师（选填）<UserSelect v-model="form.presalesUsernames" aria-label="售前工程师" multiple filterable placeholder="可选择多位工程师"><el-option v-for="person in view?.people" :key="person.username" :value="person.username" :label="person.displayName" /></UserSelect></label>
               <label class="application-wide">备注<textarea v-model="form.remarks" aria-label="备注" maxlength="2000" rows="2" placeholder="特殊立项可在此说明提前启动原因"></textarea></label>
             </div>
           </el-tab-pane>
@@ -410,7 +421,7 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
                     <label>订单日期（选填）<input v-model="approvalData.orderDate" aria-label="审批订单日期" type="date"></label>
                     <label>交货日期 <em>*</em><input v-model="approvalData.deliveryDate" aria-label="审批交货日期" type="date"></label>
                     <label>销售经理 <em>*</em><UserSelect v-model="approvalData.salesUsername" aria-label="审批销售经理" filterable placeholder="请选择销售经理"><el-option v-for="person in view?.people" :key="person.username" :value="person.username" :label="person.displayName" /></UserSelect></label>
-                    <label>售前工程师 <em>*</em><UserSelect v-model="approvalData.presalesUsernames" aria-label="审批售前工程师" multiple filterable placeholder="可选择多位工程师"><el-option v-for="person in view?.people" :key="person.username" :value="person.username" :label="person.displayName" /></UserSelect></label>
+                    <label>售前工程师（选填）<UserSelect v-model="approvalData.presalesUsernames" aria-label="审批售前工程师" multiple filterable placeholder="可选择多位工程师"><el-option v-for="person in view?.people" :key="person.username" :value="person.username" :label="person.displayName" /></UserSelect></label>
                     <label class="application-wide">备注<textarea v-model="approvalData.remarks" aria-label="审批备注" maxlength="2000" rows="2"></textarea></label>
                     <label class="application-half">项目类型<select v-model="approval.projectTypeCode" aria-label="项目类型"><option v-for="item in view?.numberingOptions.projectTypes.filter(x => x.isActive)" :key="item.code" :value="item.code">{{ item.code }} · {{ item.name }}</option></select></label>
                     <label class="application-half">设备类型<select v-model.number="approval.equipmentTypeCode" aria-label="设备类型"><option v-for="item in view?.numberingOptions.equipmentTypes.filter(x => x.isActive)" :key="item.code" :value="item.code">{{ item.code }} · {{ item.name }}</option></select></label>
@@ -437,12 +448,13 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
               <section v-if="approvedData" aria-label="最终建项结算预算">
                 <h3>最终建项资料</h3>
                 <ProjectApplicationSettlement :model-value="approvedData.input.settlementLines" readonly />
-                <ProjectApplicationBudget v-if="approvedData.canViewBudget === true" :model-value="approvedData.input.budgetAmounts" readonly />
+                <ProjectApplicationBudget v-if="approvedData.canViewBudget === true" :model-value="approvedData.input.budgetAmounts" title="执行预算" readonly />
               </section>
               <section v-if="canReviewDetail && approvalOpen" aria-label="审批结算预算">
                 <h3>审批结算预算</h3>
                 <ProjectApplicationSettlement v-model="approvalData.settlementLines" :disabled="pending" />
-                <ProjectApplicationBudget v-if="canViewApprovalBudget" v-model="approvalData.budgetAmounts" :readonly="!canEditApprovalBudget" />
+                <ProjectApplicationBudget v-if="canViewApprovalBudget" v-model="approvalData.budgetAmounts" title="执行预算" :readonly="!canEditApprovalBudget" :auto-reserve="approvalReserve" />
+                <p v-if="approvalOverrun" class="pdm-inline-warning" role="status">{{ approvalOverrun }}</p>
               </section>
             </div>
           </el-tab-pane>

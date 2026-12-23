@@ -30,14 +30,14 @@ const props = withDefaults(defineProps<{
   onSaveUser: (input: SavePdmUserInput, creating: boolean) => Promise<PdmUser>
   onResetPassword: (username: string) => Promise<PdmUser>
   onDeactivateUser: (username: string) => Promise<void>
-  onDeleteUser: (username: string) => Promise<void>
+  onDeleteUser: (username: string, detachUnitIds?: string[]) => Promise<void>
   onSaveRolePermissions: (role: string, permissions: string[]) => Promise<RolePermissionDirectory>
   onCreateRole: (input: CreateRoleInput) => Promise<RolePermissionDirectory>
   onDeleteRole: (role: string) => Promise<RolePermissionDirectory>
   onSaveOrganization: (input: SaveProjectOrganizationInput) => Promise<ProjectOrganization>
   onSaveUnit: (input: SaveOrganizationUnitInput) => Promise<OrganizationUnit>
   onDeleteUnit?: (unitId: string) => Promise<void>
-  onUpdateMemberships: (username: string, unitIds: string[], primaryUnitId: string) => Promise<OrganizationDirectory>
+  onUpdateMemberships: (username: string, unitIds: string[], primaryUnitId: string | null) => Promise<OrganizationDirectory>
   onUpdateManagers: (unitId: string, primaryManager: string, collaborativeManagers: string[]) => Promise<OrganizationDirectory>
 }>(), { active: true })
 const emit = defineEmits<{ updateActiveOrganizationId: [organizationId: string] }>()
@@ -47,6 +47,7 @@ const activeSection = ref<Section>('users')
 const query = ref('')
 const userDialog = ref(false)
 const membershipDialog = ref(false)
+const clearingMemberships = ref(false)
 const editingUsername = ref('')
 const selectedUser = ref<PdmUser | null>(null)
 const membershipUnits = ref<string[]>([])
@@ -122,6 +123,13 @@ const canSubmitUser = computed(() => canSaveEditedAccount.value && formAccess.va
 function canEditUserMemberships(username: string) {
   return canManageOrganization.value && accountAccess.value.get(username.toLowerCase())?.canEditMemberships === true
 }
+function canClearUserMemberships(username: string) {
+  return canManageOrganization.value && accountAccess.value.get(username.toLowerCase())?.canClearMemberships === true
+    && memberships(username).length > 0
+}
+function canOpenMembership(user: PdmUser) {
+  return canClearUserMemberships(user.username) || (user.isActive && activeUnits.value.length > 0 && canEditUserMemberships(user.username))
+}
 const accessibleCompanyOptions = computed(() => {
   const options = props.directory.organizations.filter(company => company.id !== userForm.companyId
     && (company.isActive !== false && adjustableCompanies.value.has(company.id) || lockedScope.value.includes(company.id)))
@@ -183,7 +191,7 @@ async ([needed, token, companyId, username], previous, onCleanup) => {
     if (access.companyId !== companyId) throw new Error('返回的维护范围与当前公司不一致，请重试。')
     managementAccess.value = access
     if (userDialog.value && !canSaveEditedAccount.value) userDialog.value = false
-    if (membershipDialog.value && !canEditUserMemberships(selectedUser.value?.username ?? '')) membershipDialog.value = false
+    if (membershipDialog.value && (!selectedUser.value || !canOpenMembership(selectedUser.value))) membershipDialog.value = false
   } catch (error) {
     if (controller.signal.aborted) return
     if (error instanceof PdmApiError && (error.status === 401 || error.status === 403)) {
@@ -249,7 +257,9 @@ watch([visibleSection, () => props.token, () => props.activeOrganizationId, hasD
         const confirmed = userCapabilities.value
         userCapabilities.value = new Map(scoped.map(account => {
           const previous = account.deleteReason ? undefined : confirmed.get(account.username)
-          return [account.username, { ...account, canDelete: previous?.canDelete === true, deleteReason: account.deleteReason ?? previous?.deleteReason }]
+          return [account.username, { ...account, canDelete: previous?.canDelete === true,
+            deleteReason: account.deleteReason ?? previous?.deleteReason, deleteMemberships: previous?.deleteMemberships,
+            canCheckDelete: previous?.canCheckDelete }]
         }))
       }
     } catch (error) {
@@ -257,7 +267,7 @@ watch([visibleSection, () => props.token, () => props.activeOrganizationId, hasD
       const reason = error instanceof Error ? userErrorMessage(error.message) : '请重新打开用户设置后重试。'
       if (checkDeleteReferences) {
         deleteLoadError.value = `无法检查账号的删除引用。${reason}`
-        for (const [username, account] of userCapabilities.value) userCapabilities.value.set(username, { ...account, canDelete: false })
+        for (const [username, account] of userCapabilities.value) userCapabilities.value.set(username, { ...account, canDelete: false, canCheckDelete: false })
       } else {
         deactivateLoadError.value = `无法读取账号的停用状态。${reason}`
         for (const [username, account] of userCapabilities.value) userCapabilities.value.set(username, { ...account, canDeactivate: false })
@@ -321,7 +331,7 @@ async function saveUser() {
 }
 
 function openMembership(user: PdmUser) {
-  if (!user.isActive || !canEditUserMemberships(user.username)) return
+  if (!canOpenMembership(user)) return
   selectedUser.value = user
   const current = memberships(user.username)
   membershipUnits.value = current.map(item => item.unitId)
@@ -341,6 +351,28 @@ async function saveMemberships() {
   } catch (error) { ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '组织关系保存失败')) }
 }
 
+async function clearMemberships(user: PdmUser) {
+  if (clearingMemberships.value || props.pending || !canClearUserMemberships(user.username)) return false
+  const { token, activeOrganizationId } = props
+  clearingMemberships.value = true
+  try {
+    await ElMessageBox.confirm(`确认清除“${user.displayName || '姓名待补充'}”的全部部门归属？该账号将显示为未分配。`, '清除部门归属',
+      { type: 'warning', confirmButtonText: '确认清除', cancelButtonText: '取消', confirmButtonClass: 'pdm-danger-confirm' })
+    if (props.pending || props.token !== token || props.activeOrganizationId !== activeOrganizationId || !canClearUserMemberships(user.username)) return false
+    await props.onUpdateMemberships(user.username, [], null)
+    statusRefresh.value++
+    ElMessage.success('部门归属已清除')
+    return true
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '部门归属清除失败'))
+    return false
+  } finally { clearingMemberships.value = false }
+}
+
+async function clearSelectedMemberships() {
+  if (selectedUser.value && await clearMemberships(selectedUser.value)) membershipDialog.value = false
+}
+
 async function resetPassword(user: PdmUser) {
   if (!canManageUsers.value || isCurrentUser(user) || !accountAccess.value.get(user.username.toLowerCase())?.canResetPassword) return
   try {
@@ -356,25 +388,50 @@ async function resetPassword(user: PdmUser) {
 
 async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') {
   const isDelete = action === 'delete'
-  const allowed = () => {
+  const { token, activeOrganizationId } = props
+  const allowed = (allowPrecheck = false) => {
     const capability = userCapabilities.value.get(user.username)
-    return accountAccess.value.has(user.username.toLowerCase()) && !isCurrentUser(user)
-      && (isDelete ? hasDeletePermission.value && capability?.canDelete : hasDeactivatePermission.value && capability?.canDeactivate)
+    return props.active && activeSection.value === 'users' && props.token === token && props.activeOrganizationId === activeOrganizationId
+      && accountAccess.value.has(user.username.toLowerCase()) && !isCurrentUser(user)
+      && (isDelete ? hasDeletePermission.value && (capability?.canDelete || allowPrecheck && capability?.canCheckDelete)
+        : hasDeactivatePermission.value && capability?.canDeactivate)
   }
-  if (props.pending || statusActionPending.value || !allowed()) return
+  if (props.pending || statusActionPending.value || !allowed(true)) return
   const actionName = isDelete ? '删除' : '停用'
   const name = user.displayName || '姓名待补充'
-  const explanation = isDelete
-    ? '该账号及其角色分配、账号偏好将一并删除，无法恢复。'
-    : '该账号将无法登录，已登录的会话将失效，角色和授权配置将保留。'
   statusActionPending.value = true
   try {
+    if (isDelete && token && userCapabilities.value.get(user.username)?.canCheckDelete) {
+      const [checked] = await listUserAccountOperations(token, true, new AbortController().signal, user.username)
+      if (!allowed(true)) return
+      if (!checked || checked.username.toLowerCase() !== user.username.toLowerCase() || checked.companyId !== activeOrganizationId)
+        throw new Error('无法核对该账号的删除条件，请刷新后重试。')
+      userCapabilities.value.set(user.username, checked)
+      if (!checked.canDelete) {
+        ElMessage.warning(checked.deleteReason || '当前无法删除此账号，请刷新后重试。')
+        return
+      }
+    }
+    if (!allowed()) return
+    const deleteMemberships = isDelete ? userCapabilities.value.get(user.username)?.deleteMemberships ?? [] : []
+    const confirmedIds = deleteMemberships.map(item => item.unitId)
+    const explanation = isDelete
+      ? (confirmedIds.length ? `将解除以下部门归属：${deleteMemberships.map(item => unitById(item.unitId) ? unitPath(item.unitId) : item.name).join('、')}。该账号及其角色分配、账号偏好将一并删除，无法恢复。`
+        : '该账号及其角色分配、账号偏好将一并删除，无法恢复。')
+      : '该账号将无法登录，已登录的会话将失效，角色和授权配置将保留。'
     await ElMessageBox.confirm(`确认${actionName}“${name}”的账号？${explanation}`, `${actionName}用户`, {
-      type: 'warning', confirmButtonText: `确认${actionName}`, cancelButtonText: '取消', confirmButtonClass: 'pdm-danger-confirm',
+      type: 'warning', confirmButtonText: confirmedIds.length ? '解除并删除' : `确认${actionName}`, cancelButtonText: '取消', confirmButtonClass: 'pdm-danger-confirm',
     })
     if (!allowed()) return
-    const apply = isDelete ? props.onDeleteUser : props.onDeactivateUser
-    await apply(user.username)
+    if (isDelete) {
+      const currentIds = userCapabilities.value.get(user.username)?.deleteMemberships?.map(item => item.unitId) ?? []
+      if (currentIds.length !== confirmedIds.length || confirmedIds.some(id => !currentIds.includes(id))) {
+        ElMessage.warning('部门归属已变化，请重新确认删除。')
+        return
+      }
+      if (confirmedIds.length) await props.onDeleteUser(user.username, confirmedIds)
+      else await props.onDeleteUser(user.username)
+    } else await props.onDeactivateUser(user.username)
     ElMessage.success(`用户已${actionName}`)
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
@@ -439,7 +496,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
                     <span v-else-if="hasDeactivatePermission && user.isActive && capability?.deactivateReason" :title="capability.deactivateReason">
                       <button type="button" class="pdm-text-action" disabled :aria-label="`停用不可用。${capability.deactivateReason}`">停用</button>
                     </span>
-                    <button v-if="hasDeletePermission && capability?.canDelete" type="button" class="pdm-text-action pdm-danger-action" :disabled="pending || statusActionPending" @click="changeUserStatus(user, 'delete')">删除</button>
+                    <button v-if="hasDeletePermission && (capability?.canDelete || capability?.canCheckDelete)" type="button" class="pdm-text-action pdm-danger-action" :disabled="pending || statusActionPending" @click="changeUserStatus(user, 'delete')">删除</button>
                     <span v-else-if="hasDeletePermission && capability?.deleteReason" :title="capability.deleteReason">
                       <button type="button" class="pdm-text-action pdm-danger-action" disabled :aria-label="`删除不可用。${capability.deleteReason}`">删除</button>
                     </span>
@@ -448,7 +505,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
               </td>
               <td><div class="user-row-actions">
                 <button v-if="canManageUsers && access?.canEditAccount" type="button" class="pdm-text-action" @click="openUser(user)">编辑</button>
-                <button v-if="canManageOrganization && access?.canEditMemberships" type="button" class="pdm-text-action" :disabled="!user.isActive || !activeUnits.length" @click="openMembership(user)">组织关系</button>
+                <button v-if="canOpenMembership(user)" type="button" class="pdm-text-action" @click="openMembership(user)">组织关系</button>
                 <button v-if="canManageUsers && access?.canResetPassword && !isCurrentUser(user)" type="button" class="pdm-text-action" @click="resetPassword(user)">重置密码</button>
               </div></td>
             </tr>
@@ -463,6 +520,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
     <slot v-else-if="activeSection === 'roles'" name="permissions" />
 
     <OrganizationSettings v-else-if="activeSection === 'organization'" :can-edit-user-memberships="canEditUserMemberships" :user-role-names="roleNames" embedded mode="organization"
+      :can-clear-user-memberships="canClearUserMemberships" :on-clear-memberships="clearMemberships"
       :active-company-id="activeOrganizationId" :directory="directory" :token="token" :pending="pending" :can-delete-unit="canDeleteOrganizationUnit"
       :on-save-organization="onSaveOrganization" :on-save-unit="onSaveUnit" :on-delete-unit="onDeleteUnit"
       :on-update-memberships="onUpdateMemberships" :on-update-managers="onUpdateManagers" @update:active-company-id="emit('updateActiveOrganizationId', $event)" />
@@ -491,8 +549,8 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
     </el-dialog>
 
     <el-dialog v-model="membershipDialog" :title="`组织关系 · ${selectedUser?.displayName ?? ''}`" width="620px">
-      <div class="user-form"><label>所属部门<el-select v-model="membershipUnits" multiple filterable style="width:100%"><template #label="{ value }"><DepartmentName :names="unitPathNames(String(value))" separator=" / " /></template><el-option v-for="unit in activeUnits" :key="unit.id" :label="`${companyName(unit.organizationId)} / ${unitPath(unit.id)}`" :value="unit.id"><CompanyName :name="companyName(unit.organizationId)" /> / <DepartmentName :names="unitPathNames(unit.id)" separator=" / " /></el-option></el-select></label><label>主部门<el-select v-model="primaryUnitId" style="width:100%"><template #label="{ value }"><DepartmentName :names="unitPathNames(String(value))" separator=" / " /></template><el-option v-for="unitId in membershipUnits" :key="unitId" :label="unitPath(unitId)" :aria-label="unitPath(unitId)" :value="unitId"><DepartmentName :names="unitPathNames(unitId)" separator=" / " /></el-option></el-select></label><small>可加入同一公司的多个部门，但必须指定一个主部门。</small></div>
-      <template #footer><button type="button" class="pdm-secondary-action" @click="membershipDialog=false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending || !canEditUserMemberships(selectedUser?.username ?? '')" @click="saveMemberships">保存</button></template>
+      <div class="user-form"><label>所属部门<el-select v-model="membershipUnits" :disabled="clearingMemberships || !selectedUser || !canEditUserMemberships(selectedUser.username)" multiple filterable style="width:100%"><template #label="{ value }"><DepartmentName :names="unitPathNames(String(value))" separator=" / " /></template><el-option v-for="unit in activeUnits" :key="unit.id" :label="`${companyName(unit.organizationId)} / ${unitPath(unit.id)}`" :value="unit.id"><CompanyName :name="companyName(unit.organizationId)" /> / <DepartmentName :names="unitPathNames(unit.id)" separator=" / " /></el-option></el-select></label><label>主部门<el-select v-model="primaryUnitId" :disabled="clearingMemberships || !selectedUser || !canEditUserMemberships(selectedUser.username)" style="width:100%"><template #label="{ value }"><DepartmentName :names="unitPathNames(String(value))" separator=" / " /></template><el-option v-for="unitId in membershipUnits" :key="unitId" :label="unitPath(unitId)" :aria-label="unitPath(unitId)" :value="unitId"><DepartmentName :names="unitPathNames(unitId)" separator=" / " /></el-option></el-select></label><small>已分配部门时须指定一个主部门。</small></div>
+      <template #footer><button v-if="selectedUser && canClearUserMemberships(selectedUser.username)" type="button" class="pdm-danger-action" :disabled="pending || clearingMemberships" @click="clearSelectedMemberships">清除部门归属</button><button type="button" class="pdm-secondary-action" @click="membershipDialog=false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending || clearingMemberships || !canEditUserMemberships(selectedUser?.username ?? '')" @click="saveMemberships">保存</button></template>
     </el-dialog>
   </section>
 </template>

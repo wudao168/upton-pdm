@@ -2,7 +2,14 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
-public sealed record UserAccountOperations(bool CanDeactivate, string? DeactivateReason, bool CanDelete, string? DeleteReason);
+public sealed record UserDeletionMembership(Guid UnitId, string Name);
+public sealed record UserOrganizationReference(Guid UnitId, string Name, Guid CompanyId, bool IsManager, bool IsPrimary);
+public sealed record UserDeletionReadiness(string? Reason, IReadOnlyList<UserDeletionMembership> Memberships, bool NeedsReferenceCheck = false)
+{
+    public static UserDeletionReadiness Blocked(string reason) => new(reason, []);
+}
+public sealed record UserAccountOperations(bool CanDeactivate, string? DeactivateReason, bool CanDelete, string? DeleteReason,
+    IReadOnlyList<UserDeletionMembership>? DeleteMemberships = null, bool CanCheckDelete = false);
 public sealed record ManagedAccountCompanyScope(Guid CompanyId, bool CrossCompanyView, IReadOnlyList<Guid> AccessibleCompanyIds);
 public sealed record ManagedUserEditActor(string Username, Guid? CompanyId)
 {
@@ -12,6 +19,35 @@ public sealed record ManagedUserEditActor(string Username, Guid? CompanyId)
 public static class UserAccountAdministration
 {
     public static Guid? ManagedCompanyId => TenantContext.CompanyId;
+
+    public static string? OrganizationClearBlocker(Guid? companyId, IReadOnlyList<UserOrganizationReference> references)
+    {
+        if (references.Any(reference => reference.CompanyId != companyId))
+            return "该账号仍被其他公司的组织关系引用，请先核对人员归属。";
+        var manager = references.FirstOrDefault(reference => reference.IsManager);
+        return manager is null ? null : $"该账号仍是「{manager.Name}」的{(manager.IsPrimary ? "主负责人" : "协同负责人")}，请先在组织关系中完成交接。";
+    }
+
+    public static UserDeletionReadiness OrganizationDeletionReadiness(UserAccount target, bool canClearMemberships,
+        IReadOnlyList<UserOrganizationReference> references, bool checkMembershipReferences = true)
+    {
+        if (OrganizationClearBlocker(target.CompanyId, references) is { } blocker) return UserDeletionReadiness.Blocked(blocker);
+        if (!canClearMemberships && references.Count > 0)
+            return UserDeletionReadiness.Blocked("该账号仍有部门归属，请由有权限的人员先清除部门归属。");
+        if (!checkMembershipReferences && references.Count > 0) return new(null, [], NeedsReferenceCheck: true);
+        return new(null, references.Select(reference => new UserDeletionMembership(reference.UnitId, reference.Name)).ToArray());
+    }
+
+    public static void RequireConfirmedMemberships(UserDeletionReadiness readiness, IReadOnlyList<Guid>? confirmedUnitIds)
+    {
+        if (readiness.Reason is { } blocker) throw new PdmRuleException(blocker);
+        if (confirmedUnitIds is null || confirmedUnitIds.Count == 0)
+        {
+            if (readiness.Memberships.Count > 0) throw new PdmRuleException("确认解除部门归属后才能删除此账号。");
+        }
+        else if (!readiness.Memberships.Select(membership => membership.UnitId).ToHashSet().SetEquals(confirmedUnitIds))
+            throw new PdmConflictException("部门归属已变化，请刷新并重新确认。");
+    }
 
     public static bool Allows(AuthorizationSettings settings, UserAccount actor, Guid? companyId, string permission) =>
         companyId is Guid company
@@ -62,23 +98,29 @@ public static class UserAccountAdministration
 
     public static async Task<IReadOnlyDictionary<string, UserAccountOperations>> ListOperationsAsync(IPdmRepository repository,
         AuthorizationSettings settings, IReadOnlyList<UserAccount> accounts, UserAccount actor, Guid? companyId,
-        bool checkDeleteReferences, CancellationToken ct)
+        bool checkDeleteReferences, CancellationToken ct, string? deletionUsername = null)
     {
         var canDeactivate = Allows(settings, actor, companyId, PermissionCodes.UserDeactivate);
         var canDelete = Allows(settings, actor, companyId, PermissionCodes.UserDelete);
+        var canClearMemberships = Allows(settings, actor, companyId, PermissionCodes.OrganizationSettingsManage);
         if (!canDeactivate && !canDelete) return new Dictionary<string, UserAccountOperations>();
 
-        var users = accounts.Where(user => user.CompanyId == companyId).ToArray();
+        var users = accounts.Where(user => user.CompanyId == companyId
+            && (deletionUsername is null || string.Equals(deletionUsername, user.Username, StringComparison.OrdinalIgnoreCase))).ToArray();
         var deleteReasons = canDelete ? users.ToDictionary(user => user.Username, user => GetBlockReason(settings, accounts, actor, user, true), StringComparer.OrdinalIgnoreCase) : null;
-        var references = checkDeleteReferences && deleteReasons is not null
-            ? await repository.GetUserDeletionReferencesAsync(users.Where(user => deleteReasons[user.Username] is null).ToArray(), ct)
-            : new Dictionary<string, string>();
+        var readiness = checkDeleteReferences && deleteReasons is not null
+            ? await repository.GetUserDeletionReadinessAsync(users.Where(user => deleteReasons[user.Username] is null).ToArray(),
+                canClearMemberships, deletionUsername is not null, ct)
+            : new Dictionary<string, UserDeletionReadiness>();
         return users.ToDictionary(user => user.Username, user =>
         {
             var deactivateReason = canDeactivate ? GetBlockReason(settings, accounts, actor, user, false) : null;
-            var deleteReason = deleteReasons?.GetValueOrDefault(user.Username) ?? references.GetValueOrDefault(user.Username);
+            var userReadiness = readiness.GetValueOrDefault(user.Username);
+            var deleteReason = deleteReasons?.GetValueOrDefault(user.Username) ?? userReadiness?.Reason;
+            var needsCheck = userReadiness?.NeedsReferenceCheck == true && deleteReason is null;
             return new UserAccountOperations(canDeactivate && deactivateReason is null, deactivateReason,
-                canDelete && checkDeleteReferences && deleteReason is null, deleteReason);
+                canDelete && userReadiness is not null && deleteReason is null && !needsCheck, deleteReason,
+                needsCheck ? null : userReadiness?.Memberships, needsCheck);
         }, StringComparer.OrdinalIgnoreCase);
     }
 

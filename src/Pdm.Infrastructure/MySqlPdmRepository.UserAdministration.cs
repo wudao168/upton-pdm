@@ -8,20 +8,30 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class MySqlPdmRepository
 {
-    public async Task<IReadOnlyDictionary<string, string>> GetUserDeletionReferencesAsync(IReadOnlyList<UserAccount> candidates, CancellationToken ct)
+    public async Task<IReadOnlyDictionary<string, UserDeletionReadiness>> GetUserDeletionReadinessAsync(IReadOnlyList<UserAccount> candidates,
+        bool canClearMemberships, bool checkMembershipReferences, CancellationToken ct)
     {
-        if (candidates.Count == 0) return new Dictionary<string, string>();
+        if (candidates.Count == 0) return new Dictionary<string, UserDeletionReadiness>();
         using var lookupBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         lookupBudget.CancelAfter(TimeSpan.FromSeconds(60));
         try
         {
             await using var connection = await OpenAsync(lookupBudget.Token);
-            return await ReadUserDeletionReferencesAsync(connection, null, candidates.Select(user => user.Username).ToArray(), lookupBudget.Token,
-                optimizePreview: true);
+            var organizations = await ReadUserOrganizationReferencesAsync(connection, null, candidates.Select(user => user.Username).ToArray(), lookupBudget.Token);
+            var readiness = candidates.ToDictionary(user => user.Username,
+                user => UserAccountAdministration.OrganizationDeletionReadiness(user, canClearMemberships, organizations[user.Username].ToArray(), checkMembershipReferences),
+                StringComparer.OrdinalIgnoreCase);
+            var eligible = readiness.Where(row => row.Value.Reason is null && !row.Value.NeedsReferenceCheck).Select(row => row.Key).ToArray();
+            if (eligible.Length > 0)
+            {
+                var references = await ReadUserDeletionReferencesAsync(connection, null, eligible, lookupBudget.Token, optimizePreview: true);
+                foreach (var (username, reason) in references) readiness[username] = UserDeletionReadiness.Blocked(reason);
+            }
+            return readiness;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && lookupBudget.IsCancellationRequested)
         {
-            return candidates.ToDictionary(user => user.Username, _ => "暂时无法核对账号引用，请稍后刷新重试。", StringComparer.OrdinalIgnoreCase);
+            return candidates.ToDictionary(user => user.Username, _ => UserDeletionReadiness.Blocked("暂时无法核对账号引用，请稍后刷新重试。"), StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -47,16 +57,26 @@ public sealed partial class MySqlPdmRepository
         }
     }
 
-    public async Task DeleteUnreferencedUserAsync(string username, string actor, Guid? companyId, CancellationToken ct)
+    public async Task DeleteUnreferencedUserAsync(string username, string actor, Guid? companyId, CancellationToken ct,
+        IReadOnlyList<Guid>? confirmedUnitIds = null)
     {
         await using var connection = await OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
-            var target = await RequireManagedUserAsync(connection, transaction, username, actor, companyId, true, ct);
+            var (settings, accounts) = await ReadUserAdministrationStateAsync(connection, transaction, ct);
+            var target = UserAccountAdministration.RequireOperation(settings, accounts, actor, username, companyId, true);
+            var actorAccount = ManagedAccountAccess.FindTarget(accounts, actor);
+            var canClear = UserAccountAdministration.Allows(settings, actorAccount, companyId, PermissionCodes.OrganizationSettingsManage);
+            var detach = confirmedUnitIds is { Count: > 0 };
+            if (detach) new ManagedAccountAccess(settings, accounts, actor, companyId).RequireMembershipClear(target);
+            var organizations = await ReadUserOrganizationReferencesAsync(connection, transaction, [target.Username], ct);
+            var readiness = UserAccountAdministration.OrganizationDeletionReadiness(target, canClear, organizations[target.Username].ToArray());
+            UserAccountAdministration.RequireConfirmedMemberships(readiness, confirmedUnitIds);
             var references = await ReadUserDeletionReferencesAsync(connection, transaction, [target.Username], ct);
             if (references.TryGetValue(target.Username, out var reason)) throw new PdmRuleException(reason);
 
+            if (detach) await DeleteUserMembershipsAsync(connection, transaction, target.Username, ct);
             await connection.ExecuteAsync(new CommandDefinition(
                 "DELETE FROM pdm_user WHERE id=@Id",
                 new { target.Id }, transaction, cancellationToken: ct));
@@ -66,13 +86,42 @@ public sealed partial class MySqlPdmRepository
             await connection.ExecuteAsync(new CommandDefinition(
                 "DELETE FROM login_security_state WHERE state_key=CONCAT('user:',LOWER(@Username))",
                 new { target.Username }, transaction, cancellationToken: ct));
-            await WriteUserAdministrationAuditAsync(connection, transaction, target, actor, "user.delete", "删除未被引用的账号", ct);
+            var description = detach ? $"解除部门归属并删除账号 · {string.Join("、", readiness.Memberships.Select(item => item.Name))}" : "删除未被引用的账号";
+            await WriteUserAdministrationAuditAsync(connection, transaction, target, actor, "user.delete", description, ct);
             await transaction.CommitAsync(ct);
         }
         catch (MySqlException error) when (error.Number is 1451 or 1213 or 1205)
         {
             throw new PdmConflictException("账号或相关业务记录已变化，请刷新后重新核对能否删除。");
         }
+    }
+
+    private static async Task<ILookup<string, UserOrganizationReference>> ReadUserOrganizationReferencesAsync(MySqlConnection connection,
+        MySqlTransaction? transaction, IReadOnlyList<string> usernames, CancellationToken ct)
+    {
+        var rows = await connection.QueryAsync<UserOrganizationReferenceRow>(new CommandDefinition("""
+            SELECT membership.username Username, unit.id UnitId, unit.name Name, unit.organization_id CompanyId,
+                   FALSE IsManager, membership.is_primary IsPrimary
+            FROM organization_membership membership JOIN organization_unit unit ON unit.id=membership.unit_id
+            WHERE membership.username IN @Usernames
+            UNION ALL
+            SELECT manager.username, unit.id, unit.name, unit.organization_id, TRUE, manager.is_primary
+            FROM organization_unit_manager manager JOIN organization_unit unit ON unit.id=manager.unit_id
+            WHERE manager.username IN @Usernames
+            ORDER BY IsManager DESC, IsPrimary DESC, Name, UnitId
+            """, new { Usernames = usernames }, transaction, cancellationToken: ct));
+        return rows.ToLookup(row => row.Username,
+            row => new UserOrganizationReference(row.UnitId, row.Name, row.CompanyId, row.IsManager, row.IsPrimary), StringComparer.OrdinalIgnoreCase);
+    }
+
+    private sealed class UserOrganizationReferenceRow
+    {
+        public string Username { get; init; } = "";
+        public Guid UnitId { get; init; }
+        public string Name { get; init; } = "";
+        public Guid CompanyId { get; init; }
+        public bool IsManager { get; init; }
+        public bool IsPrimary { get; init; }
     }
 
     private async Task<UserAccount> RequireManagedUserAsync(MySqlConnection connection, MySqlTransaction transaction,
@@ -130,7 +179,7 @@ public sealed partial class MySqlPdmRepository
                    AND reference.COLUMN_NAME=source.COLUMN_NAME AND reference.REFERENCED_TABLE_NAME='pdm_user'
                    AND reference.REFERENCED_TABLE_SCHEMA=source.TABLE_SCHEMA
             WHERE source.TABLE_SCHEMA=DATABASE()
-              AND source.TABLE_NAME NOT IN ('pdm_user','pdm_user_role','user_table_preference','login_security_state')
+              AND source.TABLE_NAME NOT IN ('pdm_user','pdm_user_role','user_table_preference','login_security_state','organization_membership','organization_unit_manager')
               AND (reference.REFERENCED_COLUMN_NAME IS NOT NULL
                 OR (source.DATA_TYPE IN ('varchar','char') AND (source.COLUMN_NAME IN (
                     'username','actor','owner','master_owner','assignee','reviewer','model_reviewer','drawing_reviewer','recipient',
@@ -282,7 +331,6 @@ public sealed partial class MySqlPdmRepository
 
     private static string UserReferenceReason(string table) => table switch
     {
-        "organization_membership" or "organization_unit_manager" => "该账号仍被组织关系引用，无法删除。",
         "project_assignment" or "project_responsible" or "project" => "该账号仍被项目职责或人员分工引用，无法删除。",
         "user_company_access" => "该账号仍与跨公司授权有关，无法删除。",
         "project_user_access" or "document_user_access" or "folder_template_permission" or "project_folder_permission" => "该账号仍有项目、图档或目录授权，无法删除。",

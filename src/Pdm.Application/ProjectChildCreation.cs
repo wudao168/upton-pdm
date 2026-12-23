@@ -25,6 +25,15 @@ public static class ProjectChildCreation
 
     private static string ChildCode(string parentCode, int sequence) => $"{parentCode}-{sequence}";
 
+    public static int[] ConfirmSequences(Project parent, IEnumerable<int> usedSequences, IReadOnlyList<string> previewCodes)
+    {
+        RequireParentNumberingData(parent);
+        var sequences = AllocateSequences(usedSequences, previewCodes.Count);
+        if (!sequences.Select(sequence => ChildCode(parent.Code, sequence)).SequenceEqual(previewCodes, StringComparer.Ordinal))
+            throw new PdmConflictException("子项目号预览已变化，请重新预览并确认后保存。");
+        return sequences;
+    }
+
     public static int[] AllocateSequences(IEnumerable<int> usedSequences, int count)
     {
         if (count == 0) throw new PdmRuleException("请至少填写一行子项目。");

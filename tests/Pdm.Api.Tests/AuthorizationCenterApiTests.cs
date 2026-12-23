@@ -218,6 +218,72 @@ public sealed class AuthorizationCenterApiTests
     }
 
     [Fact]
+    public async Task UserMembershipCleanupAllowsInactiveAccountsAndRequiresConfirmedDepartmentsForDeletion()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var admin = (await repository.FindUserAsync("admin", default))!;
+        var company = admin.CompanyId!.Value;
+        Login(client, admin.Username, nameof(UserRole.Administrator));
+        var first = await repository.SaveOrganizationUnitAsync(new(null, company, null, "QA-CLEAR-A", "清理测试部",
+            OrganizationUnitKind.BusinessDivision, true, 100), default);
+        var second = await repository.SaveOrganizationUnitAsync(new(null, company, null, "QA-CLEAR-B", "清理测试二部",
+            OrganizationUnitKind.BusinessDivision, true, 101), default);
+        const string inactive = "qa-membership-inactive";
+        const string manager = "qa-membership-manager";
+        const string removable = "qa-membership-removable";
+        const string history = "qa-membership-history";
+        foreach (var name in new[] { inactive, manager, removable, history })
+        {
+            await repository.CreateUserAsync(new(Guid.NewGuid(), name, name, "unused", UserRole.Engineer, name != inactive, CompanyId: company), default);
+            await repository.SetOrganizationMembershipsAsync(name, [first.Id], first.Id, default);
+        }
+        await repository.SetOrganizationUnitManagersAsync(first.Id, manager, [], default);
+        await repository.AppendAuditAsync(new(Guid.NewGuid(), DateTimeOffset.UtcNow, history, "qa.inspect", "Project", "qa", "保留审计"), default);
+        var access = await client.GetFromJsonAsync<ManagedAccountAccessDirectory>($"/api/users/management-access?companyId={company}");
+        Assert.True(access!.Accounts.Single(row => row.Username == inactive).CanClearMemberships);
+        Assert.False(access.Accounts.Single(row => row.Username == inactive).CanEditMemberships);
+
+        var users = await client.GetFromJsonAsync<JsonElement>("/api/users?includeAccountOperations=true");
+        JsonElement Row(string name) => users.EnumerateArray().Single(user => user.GetProperty("username").GetString() == name);
+        Assert.False(Row(removable).GetProperty("canDelete").GetBoolean());
+        Assert.True(Row(removable).GetProperty("canCheckDelete").GetBoolean());
+        async Task<JsonElement> CheckDeletion(string name) => (await client.GetFromJsonAsync<JsonElement>(
+            $"/api/users?includeAccountOperations=true&deletionUsername={name}"))[0];
+        var checkedRemovable = await CheckDeletion(removable);
+        Assert.True(checkedRemovable.GetProperty("canDelete").GetBoolean());
+        Assert.Equal(first.Id, checkedRemovable.GetProperty("deleteMemberships")[0].GetProperty("unitId").GetGuid());
+        Assert.Contains("主负责人", Row(manager).GetProperty("deleteReason").GetString());
+        Assert.Contains(first.Name, Row(manager).GetProperty("deleteReason").GetString());
+        Assert.Contains("审计", (await CheckDeletion(history)).GetProperty("deleteReason").GetString());
+
+        Task<HttpResponseMessage> Clear(string name) => client.PutAsJsonAsync($"/api/organization-users/{name}/memberships",
+            new { unitIds = Array.Empty<Guid>(), primaryUnitId = (Guid?)null });
+        using var blockedClear = await Clear(manager);
+        Assert.False(blockedClear.IsSuccessStatusCode);
+        var problem = await blockedClear.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("主负责人", string.Join(" ", problem.EnumerateObject().Where(property => property.Value.ValueKind == JsonValueKind.String).Select(property => property.Value.GetString())));
+        using var cleared = await Clear(inactive);
+        Assert.True(cleared.IsSuccessStatusCode, await cleared.Content.ReadAsStringAsync());
+        var after = await repository.GetOrganizationDirectoryAsync(default);
+        Assert.DoesNotContain(after.Memberships, membership => membership.Username == inactive);
+        Assert.False((await repository.FindUserAsync(inactive, default))!.IsActive);
+
+        Assert.False((await client.DeleteAsync($"/api/users/{removable}")).IsSuccessStatusCode);
+        await repository.SetOrganizationMembershipsAsync(removable, [first.Id, second.Id], first.Id, default);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.DeleteAsync($"/api/users/{removable}?detachUnitIds={first.Id}")).StatusCode);
+        Assert.False((await client.DeleteAsync($"/api/users/{history}?detachUnitIds={first.Id}")).IsSuccessStatusCode);
+        after = await repository.GetOrganizationDirectoryAsync(default);
+        Assert.Equal(2, after.Memberships.Count(item => item.Username == removable));
+        Assert.Contains(after.Memberships, membership => membership.Username == history);
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await client.DeleteAsync($"/api/users/{removable}?detachUnitIds={first.Id}&detachUnitIds={second.Id}")).StatusCode);
+        Assert.Null(await repository.FindUserAsync(removable, default));
+        Assert.DoesNotContain((await repository.GetOrganizationDirectoryAsync(default)).Memberships, item => item.Username == removable);
+    }
+
+    [Fact]
     public async Task AccountActionsEnforceCompanyGrantAndReferencesAtTheEndpoint()
     {
         await using var factory = new PdmApiFactory();
@@ -541,7 +607,14 @@ public sealed class AuthorizationCenterApiTests
             companyId = company, role = code, roles = new[] { code }
         });
         Assert.True(assigned.IsSuccessStatusCode, await assigned.Content.ReadAsStringAsync());
-        Login(client, "new-role-reader", "ProductionViewer");
+        client.DefaultRequestHeaders.Authorization = null;
+        using var firstLogin = await client.PostAsJsonAsync("/api/auth/login", new
+        {
+            username = "new-role-reader", password = "test1234", newPassword = "RoleReaderTest42"
+        });
+        Assert.True(firstLogin.IsSuccessStatusCode, await firstLogin.Content.ReadAsStringAsync());
+        var session = await firstLogin.Content.ReadFromJsonAsync<JsonElement>();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", session.GetProperty("accessToken").GetString());
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/authorization-center")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/authorization-center", saved)).StatusCode);
         Login(client, "role-owner", "Administrator");

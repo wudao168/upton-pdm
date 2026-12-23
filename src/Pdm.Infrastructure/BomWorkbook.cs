@@ -504,7 +504,7 @@ public static class BomWorkbook
         var sanitized = string.Concat(value.Select(character => "[]:*?/\\".Contains(character) ? '_' : character)).Trim();
         return string.IsNullOrWhiteSpace(sanitized) ? "BOM" : sanitized[..Math.Min(31, sanitized.Length)];
     }
-    private static string SanitizeFileNameSegment(string value) => string.Concat((value ?? string.Empty).Trim().Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character));
+    internal static string SanitizeFileNameSegment(string value) => string.Concat((value ?? string.Empty).Trim().Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character));
     private static string EscapeXml(string value) => System.Security.SecurityElement.Escape(value) ?? string.Empty;
 
     private const string ExportStylesXml = """

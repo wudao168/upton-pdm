@@ -83,17 +83,23 @@ public sealed class ProjectApplicationServiceTests
         var partial = Input() with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 120.25m } };
         var draft = await service.SaveAsync(null, new(partial, 0), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(120.25m, draft.Data.Input.BudgetAmounts!["Standard"]);
-        var submitted = await service.SaveAsync(draft.Id, new(partial, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
+        Assert.Null(draft.Data.Input.BudgetAmounts.GetValueOrDefault("MechanicalDesign"));
+        var planned = partial with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 120.25m, ["MechanicalDesign"] = 700m } };
+        var submitted = await service.SaveAsync(draft.Id, new(planned, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(120.25m, submitted.Data.Input.BudgetAmounts!["Standard"]);
-        Assert.Null(submitted.Data.Input.BudgetAmounts.GetValueOrDefault("MechanicalDesign"));
+        Assert.Equal(700m, submitted.Data.Input.BudgetAmounts["MechanicalDesign"]);
         var final = submitted.Data.Input.BudgetAmounts.ToDictionary(pair => pair.Key, pair => pair.Value);
         final["Standard"] = 150.25m;
         final["MechanicalDesign"] = 600m;
+        var overBudget = new Dictionary<string, decimal?>(final) { ["MechanicalDesign"] = 700m };
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.ApproveAsync(submitted.Id,
+            Approval(submitted) with { ProjectData = submitted.Data.Input with { BudgetAmounts = overBudget } }, "planner", UserRole.PlanningManager, default));
         var approved = await service.ApproveAsync(submitted.Id, Approval(submitted) with { ProjectData = submitted.Data.Input with { BudgetAmounts = final } }, "planner", UserRole.PlanningManager, default);
         var division = (await repository.GetOrganizationDirectoryAsync(default)).Units.Single(unit => unit.Code == "QA-BUDGET");
         await repository.SetProjectExecutionUnitAsync(approved.ProjectId!.Value, division.Id, "planner", default);
         var saved = (await budgets.FindAsync(approved.ProjectId!.Value, default))!;
-        Assert.Equal(750.25m, saved.Lines.Sum(line => line.BudgetAmount));
+        Assert.Equal(820.25m, saved.Lines.Sum(line => line.BudgetAmount));
+        Assert.Equal(70m, saved.Lines.Single(line => line.Category == ProjectBudgetCategories.Reserve).BudgetAmount);
         Assert.Equal(150.25m, saved.Lines.Single(line => line.Category == "Standard").BudgetAmount);
         var history = (await service.DetailAsync(submitted.Id, "assistant", UserRole.ProductionViewer, default)).History;
         Assert.Equal(120.25m, history[1].Data.Input.BudgetAmounts!["Standard"]);
@@ -113,7 +119,7 @@ public sealed class ProjectApplicationServiceTests
         var mainBudget = await budgetService.GetAsync(project.Id, "planner", UserRole.PlanningManager, default);
         Assert.True(mainBudget.CanViewOriginalBudget);
         Assert.Null(mainBudget.OriginalBudgetSourceProjectCode);
-        Assert.Equal(120.25m, mainBudget.OriginalBudgetAmount);
+        Assert.Equal(820.25m, mainBudget.OriginalBudgetAmount);
         Assert.Equal(120.25m, mainBudget.Rows.Single(row => row.Input.Category == "Standard").OriginalBudgetAmount);
         var childBudget = await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default);
         Assert.True(childBudget.CanViewOriginalBudget);
@@ -143,7 +149,7 @@ public sealed class ProjectApplicationServiceTests
         {
             Assignments = [..settings.Assignments, childAssignment with { Id = Guid.NewGuid(), TargetId = project.Id }]
         }, settings.Revision, default);
-        Assert.Equal(120.25m, (await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default)).OriginalBudgetAmount);
+        Assert.Equal(820.25m, (await budgetService.GetAsync(child.Id, "planner", UserRole.PlanningManager, default)).OriginalBudgetAmount);
     }
 
     [Theory]
@@ -488,7 +494,7 @@ public sealed class ProjectApplicationServiceTests
     {
         var (repository, service, _) = await Setup();
         var app = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
-        foreach (var invalid in new[] { Input() with { ProjectName = "" }, Input() with { DeliveryDate = null }, Input() with { PresalesUsernames = [] },
+        foreach (var invalid in new[] { Input() with { ProjectName = "" }, Input() with { DeliveryDate = null }, Input() with { SalesUsername = "" },
             Input() with { SalesUsername = "missing-person" }, Input() with { OrderDate = new(2027, 1, 1) } })
             await Assert.ThrowsAsync<PdmRuleException>(() => service.ApproveAsync(app.Id, Approval(app) with { ProjectData = invalid }, "planner", UserRole.PlanningManager, default));
         Assert.Equal("待审批", (await service.DetailAsync(app.Id, "assistant", UserRole.ProductionViewer, default)).Application.Status);

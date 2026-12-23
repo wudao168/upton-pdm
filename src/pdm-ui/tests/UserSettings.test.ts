@@ -278,6 +278,46 @@ describe('UserSettings', () => {
     expect(saveUser).toHaveBeenCalledWith(expect.objectContaining({ username: 'new-user', displayName: '新用户', role: 'Engineer', roles: ['Engineer', 'PlanningManager'], password: '11111111' }), true)
   })
 
+  it('停用账号可清除归属，删除确认列出预检所核对的部门', async () => {
+    const user = { ...directory.users[0], isActive: false, companyId: 'org-1' }
+    const access = accessFor('org-1')
+    access.accounts[0]!.canEditMemberships = false
+    access.accounts[0]!.canClearMemberships = true
+    vi.mocked(readUserManagementAccess).mockResolvedValue(access)
+    vi.mocked(listUserAccountOperations).mockImplementation(async (_token, check, _signal, username) => [{
+      ...user, canDeactivate: false, canDelete: Boolean(username), canCheckDelete: check && !username,
+      deleteMemberships: username ? [{ unitId: 'unit-1', name: '设计部' }] : [],
+    }])
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockReturnValue(Promise.resolve('confirm') as ReturnType<typeof ElMessageBox.confirm>)
+    const update = vi.fn().mockResolvedValue({ ...directory, memberships: [] })
+    const remove = vi.fn().mockResolvedValue(undefined)
+    const wrapper = mountForAccess({ ...directory, users: [user] })
+    await wrapper.setProps({
+      permissions: [...wrapper.props('permissions'), userAccountPermissions.delete],
+      onUpdateMemberships: update,
+      onDeleteUser: remove,
+    })
+    try {
+      await flushPromises()
+      await wrapper.get('.user-status-actions .pdm-danger-action').trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('设计部'), '删除用户', expect.objectContaining({ confirmButtonText: '解除并删除' }))
+      expect(remove).toHaveBeenCalledWith('engineer', ['unit-1'])
+      expect(listUserAccountOperations).toHaveBeenCalledWith('test-session', true, expect.any(AbortSignal), 'engineer')
+      await wrapper.findAll('.user-directory tbody button').find(button => button.text() === '组织关系')!.trigger('click')
+      await flushPromises()
+      const clear = Array.from(document.querySelectorAll<HTMLButtonElement>('.el-dialog button'))
+        .find(button => button.textContent?.trim() === '清除部门归属')!
+      expect(clear.disabled).toBe(false)
+      clear.click()
+      await flushPromises()
+      expect(update).toHaveBeenCalledWith('engineer', [], null)
+    } finally {
+      wrapper.unmount()
+      confirm.mockRestore()
+    }
+  })
+
   it('在状态列按授权和账号引用提供停用与删除，并在确认后提交', async () => {
     const accounts = [
       { ...directory.users[0], companyId: 'org-1', canDeactivate: true, canDelete: false, deleteReason: '用户已被组织关系引用。' },

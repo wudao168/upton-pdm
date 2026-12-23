@@ -256,14 +256,14 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
 
     private async Task<ProjectApplicationData> Normalize(ProjectApplicationInput input, bool submit, Guid companyId, ApplicationContext context, CancellationToken ct)
     {
-        if (input is null || input.PresalesUsernames is null) throw new PdmRuleException("申请资料不完整，请重新填写。");
+        if (input is null) throw new PdmRuleException("申请资料不完整，请重新填写。");
         var budgetAmounts = context.Budget.Edit
             ? ProjectApplicationBudgets.Normalize(input.BudgetAmounts, submit && context.Budget.Required)
             : input.BudgetAmounts;
         var settlementLines = ProjectApplicationSettlements.Normalize(input.SettlementLines, submit);
         var contract = ProjectApplicationContract.Normalize(input.Contract, submit && !input.IsSpecial);
         var data = input with { CustomerName = input.CustomerName?.Trim() ?? "", ProjectName = input.ProjectName?.Trim() ?? "",
-            SalesUsername = input.SalesUsername?.Trim() ?? "", PresalesUsernames = input.PresalesUsernames.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), Remarks = input.Remarks?.Trim() ?? "",
+            SalesUsername = input.SalesUsername?.Trim() ?? "", PresalesUsernames = (input.PresalesUsernames ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), Remarks = input.Remarks?.Trim() ?? "",
             BudgetAmounts = budgetAmounts, SettlementLines = settlementLines, Contract = contract };
         if (data.CustomerName.Length > 200 || data.ProjectName.Length > 200 || data.Remarks.Length > 2000 || data.SalesUsername.Length > 100 || data.PresalesUsernames.Count > 50)
             throw new PdmRuleException("客户和项目名称最多200字，备注最多2000字，售前工程师最多50人。");
@@ -277,8 +277,8 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
         if (data.OrderDate.HasValue && data.DeliveryDate < data.OrderDate) throw new PdmRuleException("交货日期不能早于订单日期。");
         var users = context.Financial.Directory.Users.Where(x => x.IsActive &&
             (x.CompanyId == companyId || x.CompanyId is null || x.CrossCompanyView || x.AccessibleCompanyIds?.Contains(companyId) == true)).ToArray();
-        if (submit && (data.CustomerName.Length == 0 || data.ProjectName.Length == 0 || !data.DeliveryDate.HasValue || data.SalesUsername.Length == 0 || data.PresalesUsernames.Count == 0))
-            throw new PdmRuleException("请填写客户、项目名称、交货日期、销售经理和售前工程师；订单日期可不填。");
+        if (submit && (data.CustomerName.Length == 0 || data.ProjectName.Length == 0 || !data.DeliveryDate.HasValue || data.SalesUsername.Length == 0))
+            throw new PdmRuleException("请填写客户、项目名称、交货日期和销售经理。");
         var selected = data.PresalesUsernames.Prepend(data.SalesUsername).Where(x => x.Length > 0).ToArray();
         if (selected.Any(username => !users.Any(x => x.Username.Equals(username, StringComparison.OrdinalIgnoreCase)))) throw new PdmRuleException("所选人员已停用或不属于当前公司，请重新选择。");
         return new(data, users.FirstOrDefault(x => x.Username.Equals(data.SalesUsername, StringComparison.OrdinalIgnoreCase))?.DisplayName ?? "",
@@ -344,6 +344,11 @@ public sealed class ProjectApplicationService(IPdmRepository repository, IProjec
         var approvalInput = command.ProjectData is null ? value.Data.Input : PreserveBudget(command.ProjectData, value, context.Budget.Edit);
         var approvedData = await Normalize(approvalInput with { CustomerId = command.CustomerId,
             Contract = ProjectApplicationContract.PreserveStructure(approvalInput.Contract, value.Data.Input.Contract) }, true, value.CompanyId, context, ct);
+        if (context.Budget.Edit)
+            approvedData = approvedData with { Input = approvedData.Input with
+            {
+                BudgetAmounts = ProjectApplicationBudgets.BalanceApproval(value.Data.Input.BudgetAmounts, approvedData.Input.BudgetAmounts)
+            } };
         var input = approvedData.Input;
         var approval = new ProjectApplicationApproval(id, command.ExpectedRowVersion, new(Guid.NewGuid(), value.Revision, "批准并创建主项目", actor, DisplayName(context.Financial.User?.DisplayName), timeProvider.GetUtcNow(), value.Data, command.Comment?.Trim(), command with { ProjectData = input }, ApprovedCustomerName: customer.Name, ApprovedData: approvedData));
         await workflow.CreateApprovedApplicationProjectAsync(new(value.CompanyId, command.ProjectTypeCode, command.EquipmentTypeCode, command.CustomerId,

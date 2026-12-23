@@ -68,19 +68,81 @@ public sealed class NotificationReminderApiTests
 
         var inherited = await ReadInbox();
         Assert.Equal(own.Id, Assert.Single(inherited.PopupNotificationIds));
+        var popup = Assert.Single(inherited.PopupDetails!);
+        Assert.Equal(own.Id, popup.NotificationId);
+        Assert.Null(popup.Requirement);
+        Assert.Equal(own.Content, Assert.Single(inherited.Notifications, notice => notice.Id == own.Id).Content);
         Assert.Equal(2, inherited.Notifications.Count);
         Assert.DoesNotContain(inherited.Notifications, message => message.Id == addressedElsewhere.Id);
         Assert.Equal(2, (await employee.GetFromJsonAsync<UserNotification[]>(Inbox))!.Length);
 
         var personalChange = new SaveNotificationReminderSettings(primary, 0, new(false, ["system"]));
         (await employee.PutAsJsonAsync(Settings + "/personal", personalChange)).EnsureSuccessStatusCode();
-        Assert.Empty((await ReadInbox()).PopupNotificationIds);
-        Assert.Equal(2, (await ReadInbox()).Notifications.Count);
+        var muted = await ReadInbox();
+        Assert.Empty(muted.PopupNotificationIds);
+        Assert.Empty(muted.PopupDetails!);
+        Assert.Equal(2, muted.Notifications.Count);
         Assert.True((await admin.GetFromJsonAsync<NotificationReminderSettings>(Settings))!.Company.Rule!.Enabled);
         Assert.Null((await admin.GetFromJsonAsync<NotificationReminderSettings>(Settings))!.Personal.Rule);
 
         (await employee.PutAsJsonAsync(Settings + "/personal", personalChange with { ExpectedRowVersion = 1, Rule = null }))
             .EnsureSuccessStatusCode();
         Assert.Equal(own.Id, Assert.Single((await ReadInbox()).PopupNotificationIds));
+    }
+
+    [Fact]
+    public async Task HandoffProjectRowsFollowCurrentProjectGrantsAndCompany()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var primary = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var secondary = (await repository.GetOrganizationDirectoryAsync(default)).Organizations.First(company => company.Id != primary).Id;
+        var passwords = factory.Services.GetRequiredService<IPasswordService>();
+        const string username = "handoff-fixture";
+        const string password = "ReminderFixture2";
+        await repository.CreateUserAsync(new(Guid.NewGuid(), username, "交接验收人员", passwords.Hash(password),
+            UserRole.Engineer, true, CompanyId: primary), default);
+        await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.Engineer), PermissionCodes.ProjectContentView,
+            AuthorizationActions.BusinessNotifications);
+        var project = await ApiTestAuthorization.CreateProjectAsync(repository, new("POPUP-LOCAL", "交接验收", "admin", "", ""), "admin", default);
+        const string otherUser = "handoff-other-company";
+        await repository.CreateUserAsync(new(Guid.NewGuid(), otherUser, "其他公司验收人员", passwords.Hash(password),
+            UserRole.Engineer, true, CompanyId: secondary), default);
+        var external = await ApiTestAuthorization.CreateProjectAsync(repository, new("POPUP-EXTERNAL", "交接验收", otherUser, "", ""), otherUser, default);
+
+        var now = DateTimeOffset.UtcNow;
+        UserNotification Notice(string category, string content, Guid? projectId, DateTimeOffset at) =>
+            new(Guid.NewGuid(), username, category, "提醒验收", content, projectId, null, Guid.NewGuid().ToString("N"), at, null);
+        var handoff = Notice("EditLockHandoff", "张三已将A.SLDPRT存档并交接给您，请在5分钟内从PLM获取最新版本并编辑。", project.Id, now);
+        var otherHandoff = handoff with { Id = Guid.NewGuid(), SourceKey = Guid.NewGuid().ToString("N"), ProjectId = external.Id };
+        var approval = Notice("ReleaseApprovalPending", "POPUP-LOCAL · REL-1 待您审批，请查看发布包并处理。", project.Id, now.AddSeconds(-1));
+        await repository.CreateUserNotificationsAsync([approval, handoff, otherHandoff], default);
+        using var login = await client.PostAsJsonAsync("/api/auth/login", new { username, password, clientType = "web", clientInstanceId = "handoff-fixture" });
+        login.EnsureSuccessStatusCode();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", (await login.Content.ReadFromJsonAsync<LoginResponse>())!.AccessToken);
+
+        async Task<IReadOnlyList<NotificationPopupDetails>> Popups() =>
+            (await client.GetFromJsonAsync<NotificationInboxWithPopups>(Inbox + "&includePopups=true"))!.PopupDetails!;
+
+        var allowed = await Popups();
+        var own = Assert.Single(allowed, item => item.NotificationId == handoff.Id);
+        Assert.Contains(new NotificationPopupField("项目", project.Code), own.Fields);
+        Assert.Equal(approval.Id, allowed.Last().NotificationId);
+        Assert.DoesNotContain(allowed.SelectMany(item => item.Fields), field => field.Value == external.Code);
+
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var projectPermissions = RolePermissionCatalog.Permissions.Where(permission => permission.Scope == "project")
+            .Select(permission => permission.Code).ToHashSet();
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(role => role.RoleCode == nameof(UserRole.Engineer)
+                ? role with { Grants = role.Grants.Where(grant => !projectPermissions.Contains(grant.Permission)).ToArray() }
+                : role).ToArray()
+        }, settings.Revision, default);
+        Assert.False(await AuthorizationPolicy.CanAsync(repository, project.Id, username, PermissionCodes.ProjectContentView, default));
+        var revoked = Assert.Single(await Popups(), item => item.NotificationId == handoff.Id);
+        Assert.DoesNotContain(revoked.Fields, field => field.Label == "项目");
+        Assert.Contains(new NotificationPopupField("图档", "A.SLDPRT"), revoked.Fields);
     }
 }

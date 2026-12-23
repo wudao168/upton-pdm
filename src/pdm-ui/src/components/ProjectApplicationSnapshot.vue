@@ -22,7 +22,7 @@ defineProps<{ data: ProjectApplicationData; informationOnly?: boolean }>()
   <ProjectApplicationContractFields :model-value="data.input.contract" readonly />
   <template v-if="!informationOnly">
     <ProjectApplicationSettlement :model-value="data.input.settlementLines" readonly />
-    <ProjectApplicationBudget v-if="data.canViewBudget === true" :model-value="data.input.budgetAmounts" readonly />
+    <ProjectApplicationBudget v-if="data.canViewBudget === true" :model-value="data.input.budgetAmounts" title="执行预算" readonly />
   </template>
 </template>
 

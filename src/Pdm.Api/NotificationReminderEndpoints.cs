@@ -37,20 +37,50 @@ public sealed class NotificationReminderService(
         return await ReadPopupSettingsAsync(tenant, ct);
     }
 
-    public async Task<IReadOnlyList<Guid>> PopupNotificationIdsAsync(CurrentTenant? tenant,
-        IReadOnlyList<UserNotification> visibleNotifications, CancellationToken ct)
+    public async Task<NotificationInboxWithPopups> PopupInboxAsync(CurrentTenant? tenant,
+        IReadOnlyList<UserNotification> visibleNotifications, IReadOnlyDictionary<Guid, string> returnComments, CancellationToken ct)
     {
-        if (tenant is null || !visibleNotifications.Any(NotificationReminderRules.IsPopupCandidate)) return [];
+        if (tenant is null || !visibleNotifications.Any(NotificationReminderRules.IsPopupCandidate))
+            return new(visibleNotifications, [], []);
 
+        IReadOnlyList<UserNotification> selected;
         try
         {
             var (company, personal) = await store.ReadAsync(tenant.CompanyId, NotificationReminderRules.PopupChannel, tenant.UserId, ct);
-            return NotificationReminderRules.PopupNotificationIds(visibleNotifications,
+            selected = NotificationReminderRules.PopupNotifications(visibleNotifications,
                 personal.Rule ?? company.Rule ?? NotificationReminderRules.DefaultPopup);
         }
         catch (Exception error) when (!ct.IsCancellationRequested && error is (DbException or DataException or JsonException))
         {
             logger.LogWarning(error, "读取弹窗设置失败，公司 {CompanyId}", tenant.CompanyId);
+            return new(visibleNotifications, [], []);
+        }
+
+        var codes = await ReadHandoffProjectCodesAsync(tenant, selected, ct);
+        return new(visibleNotifications, selected.Select(notice => notice.Id).ToArray(),
+            NotificationPopupDetails.ForInbox(selected, codes, returnComments));
+    }
+
+    private async Task<Dictionary<Guid, string>> ReadHandoffProjectCodesAsync(CurrentTenant tenant,
+        IReadOnlyList<UserNotification> notifications, CancellationToken ct)
+    {
+        var projects = notifications.Where(notice => notice.Category == "EditLockHandoff")
+            .Select(notice => notice.ProjectId).OfType<Guid>().Distinct().ToArray();
+        if (projects.Length == 0) return [];
+
+        try
+        {
+            var resources = (await repository.FindProjectsAsync(projects, ct))
+                .Where(project => project.OrganizationId == tenant.CompanyId).ToArray();
+            if (resources.Length == 0) return [];
+            var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, resources.Select(project => project.Id).ToArray(),
+                resources, tenant.Username, ct);
+            return resources.Where(project => grants.GetValueOrDefault(project.Id)?.Allows(PermissionCodes.ProjectContentView) == true)
+                .ToDictionary(project => project.Id, project => project.Code);
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested && error is (DbException or DataException or JsonException))
+        {
+            logger.LogWarning(error, "读取消息提醒关联项目失败，公司 {CompanyId}", tenant.CompanyId);
             return [];
         }
     }

@@ -90,7 +90,8 @@ public sealed record UpdateProjectDetailsRequest(
     DateOnly? SignedDate,
     int Quantity,
     ProjectDetailsSnapshot? Expected = null,
-    IReadOnlyList<ChildProjectDetailsEdit?>? Children = null);
+    IReadOnlyList<ChildProjectDetailsEdit?>? Children = null,
+    NewChildProjectsInEdit? NewChildren = null);
 
 public sealed record UpdateOrganizationCountersRequest(int CurrentProjectSequence, int CurrentSerialSequence);
 
@@ -223,7 +224,7 @@ public sealed record SaveOrganizationUnitRequest(
     bool CanManufacture = false,
     bool CanArchiveStandardLibrary = false);
 
-public sealed record UpdateOrganizationMembershipsRequest(IReadOnlyList<Guid> UnitIds, Guid PrimaryUnitId);
+public sealed record UpdateOrganizationMembershipsRequest(IReadOnlyList<Guid> UnitIds, Guid? PrimaryUnitId);
 
 public sealed record UpdateOrganizationUnitManagersRequest(string PrimaryManager, IReadOnlyList<string> CollaborativeManagers);
 

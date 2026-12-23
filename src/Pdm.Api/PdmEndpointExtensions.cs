@@ -262,6 +262,8 @@ public static class PdmEndpointExtensions
             return Results.Ok(await repository.ListProjectsForUserAsync(actor, role, cancellationToken));
         }).AddEndpointFilter<DatabaseReadFilter>();
 
+        api.MapPost("/projects/details/export", ProjectDetailsExport.HandleAsync);
+
         api.MapGet("/project-numbering/options", async (IPdmRepository repository, CancellationToken cancellationToken) =>
         {
             var options = await repository.GetProjectNumberingOptionsAsync(cancellationToken);
@@ -324,7 +326,7 @@ public static class PdmEndpointExtensions
             return Results.Ok(access.Directory(accounts, roles, rolesOnly == true, companies));
         });
 
-        api.MapGet("/users", async (bool? includeAccountOperations, bool? checkDeleteReferences, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
+        api.MapGet("/users", async (bool? includeAccountOperations, bool? checkDeleteReferences, string? deletionUsername, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var companyId = TenantContext.Current?.IsPlatformAdministrator == true ? TenantContext.CompanyId : TenantContext.Current?.PrimaryCompanyId;
@@ -338,10 +340,11 @@ public static class PdmEndpointExtensions
                 && !UserAccountAdministration.Allows(settings, actorAccount, operationCompanyId, PermissionCodes.UserDeactivate)
                 && !UserAccountAdministration.Allows(settings, actorAccount, operationCompanyId, PermissionCodes.UserDelete)) return Results.Forbid();
             var management = new ManagedAccountAccess(settings, accounts, actor, companyId);
-            var users = accounts.Where(user => management.For(user).CanViewAccount);
+            var users = accounts.Where(user => (deletionUsername is null || string.Equals(user.Username, deletionUsername, StringComparison.OrdinalIgnoreCase))
+                && management.For(user).CanViewAccount);
             var operations = includeAccountOperations == true
                 ? await UserAccountAdministration.ListOperationsAsync(repository, settings, accounts, actorAccount,
-                    operationCompanyId, checkDeleteReferences != false, cancellationToken)
+                    operationCompanyId, checkDeleteReferences != false, cancellationToken, deletionUsername)
                 : null;
             var mapped = new List<object>();
             foreach (var user in users)
@@ -385,10 +388,10 @@ public static class PdmEndpointExtensions
             return Results.Ok(MapManagedUser(saved, scope));
         });
 
-        api.MapDelete("/users/{username}", async (string username, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
+        api.MapDelete("/users/{username}", async (string username, Guid[]? detachUnitIds, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
         {
             var (actor, _) = CurrentUser(context.User);
-            await repository.DeleteUnreferencedUserAsync(username, actor, UserAccountAdministration.ManagedCompanyId, cancellationToken);
+            await repository.DeleteUnreferencedUserAsync(username, actor, UserAccountAdministration.ManagedCompanyId, cancellationToken, detachUnitIds);
             return Results.NoContent();
         });
 
@@ -504,7 +507,8 @@ public static class PdmEndpointExtensions
         api.MapPut("/organization-users/{username}/memberships", async (string username, UpdateOrganizationMembershipsRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await workflow.SetOrganizationMembershipsAsync(username, request.UnitIds, request.PrimaryUnitId, actor, role, cancellationToken));
+            return Results.Ok(ScopeOrganizationDirectory(await workflow.SetOrganizationMembershipsAsync(username, request.UnitIds,
+                request.PrimaryUnitId ?? Guid.Empty, actor, role, cancellationToken)));
         });
 
         api.MapGet("/organization-units/{unitId:guid}/deletion-readiness", async (Guid unitId, HttpContext context, PdmWorkflowService workflow, CancellationToken ct) =>
@@ -771,7 +775,7 @@ public static class PdmEndpointExtensions
                 request.Name,
                 request.ProjectAlias,
                 request.SignedDate,
-                request.Quantity) { Expected = request.Expected, Children = request.Children }, actor, role, cancellationToken));
+                request.Quantity) { Expected = request.Expected, Children = request.Children, NewChildren = request.NewChildren }, actor, role, cancellationToken));
         });
 
         api.MapDelete("/projects/{projectId:guid}", async (Guid projectId, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
@@ -2422,7 +2426,8 @@ public static class PdmEndpointExtensions
         api.MapGet("/notifications/mine", async (int? take, bool? includePopups, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            await inbox.ReconcileAsync(actor, cancellationToken);
+            var returnComments = includePopups == true ? new Dictionary<Guid, string>() : null;
+            await inbox.ReconcileAsync(actor, cancellationToken, returnComments);
             var notifications = await repository.ListUserNotificationsAsync(actor, take ?? 100, cancellationToken);
             notifications = await workGate.ExcludeStoppedNoticesAsync(notifications, cancellationToken);
             notifications = await quality.FilterNotificationsAsync(notifications, actor, cancellationToken);
@@ -2440,9 +2445,8 @@ public static class PdmEndpointExtensions
                 || item.ProjectId is Guid projectId && oplProjects.Contains(projectId)).ToArray(), actor, role, cancellationToken);
             var visible = notifications.Select(item => item.Category is "ExpenseApprovalPending" or "ExpenseApprovalResult" or "ExpenseApprovalCopy"
                 ? item with { Content = "费用申请状态已更新，请进入费用申请查看并处理。金额按当前权限显示。" } : item).ToArray();
-            if (includePopups != true) return Results.Ok(visible);
-            var popupIds = await reminders.PopupNotificationIdsAsync(TenantContext.Current, visible, cancellationToken);
-            return Results.Ok(new NotificationInboxWithPopups(visible, popupIds));
+            if (returnComments is null) return Results.Ok(visible);
+            return Results.Ok(await reminders.PopupInboxAsync(TenantContext.Current, visible, returnComments, cancellationToken));
         });
 
         api.MapPost("/notifications/{notificationId:guid}/read", async (Guid notificationId, HttpContext context, IPdmRepository repository, TimeProvider timeProvider, CancellationToken cancellationToken) =>
@@ -2715,7 +2719,9 @@ public static class PdmEndpointExtensions
         CanDeactivate = operations?.CanDeactivate ?? false,
         DeactivateReason = operations?.DeactivateReason,
         CanDelete = operations?.CanDelete ?? false,
-        DeleteReason = operations?.DeleteReason
+        DeleteReason = operations?.DeleteReason,
+        DeleteMemberships = operations?.DeleteMemberships,
+        CanCheckDelete = operations?.CanCheckDelete ?? false
     };
 
     private static object MapRolePermissionDirectory(RolePermissionDirectory directory) => new

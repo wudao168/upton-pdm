@@ -369,7 +369,10 @@ public sealed record UpdateProjectDetailsCommand(
 {
     public ProjectDetailsSnapshot? Expected { get; init; }
     public IReadOnlyList<ChildProjectDetailsEdit?>? Children { get; init; }
+    public NewChildProjectsInEdit? NewChildren { get; init; }
 }
+
+public sealed record NewChildProjectsInEdit(IReadOnlyList<CreateSubprojectItem?>? Items, IReadOnlyList<string>? PreviewCodes);
 
 public sealed record ProjectDetailsSnapshot(string Code, string Name, string? ProjectAlias, int Quantity, DateOnly? SignedDate)
 {
@@ -381,7 +384,12 @@ public sealed record ProjectDetailsSnapshot(string Code, string Name, string? Pr
 public sealed record ChildProjectDetailsEdit(
     Guid ProjectId, string Name, string? ProjectAlias, int Quantity, ProjectDetailsSnapshot? Expected);
 
-public sealed record ProjectFamilyDetailsEdit(Project Parent, UpdateProjectDetailsCommand Details, IReadOnlyList<ChildProjectDetailsEdit> Children);
+public sealed record ProjectFamilyDetailsEdit(Project Parent, UpdateProjectDetailsCommand Details, IReadOnlyList<ChildProjectDetailsEdit> Children)
+{
+    public ConfirmedChildCreation? ChildCreation { get; init; }
+}
+
+public sealed record ConfirmedChildCreation(CreateSubprojectsCommand Command, IReadOnlyList<string> PreviewCodes);
 
 public sealed record SaveProjectOrganizationCommand(
     Guid? Id,
@@ -1046,9 +1054,11 @@ public interface IPdmRepository : IGageRecords
     Task CreateUserAsync(UserAccount user, CancellationToken cancellationToken);
     Task CreateManagedAccountAsync(UserAccount user, ManagedUserEditActor actor, CancellationToken cancellationToken);
     Task<UserAccount> UpdateUserAsync(string username, string displayName, UserRole role, string roleCode, IReadOnlyList<string> roleCodes, bool isActive, CancellationToken cancellationToken, ManagedUserEditActor? editActor = null);
-    Task<IReadOnlyDictionary<string, string>> GetUserDeletionReferencesAsync(IReadOnlyList<UserAccount> candidates, CancellationToken cancellationToken);
+    Task<IReadOnlyDictionary<string, UserDeletionReadiness>> GetUserDeletionReadinessAsync(IReadOnlyList<UserAccount> candidates,
+        bool canClearMemberships, bool checkMembershipReferences, CancellationToken cancellationToken);
     Task<UserAccount> DeactivateManagedUserAsync(string username, string actor, Guid? companyId, CancellationToken cancellationToken);
-    Task DeleteUnreferencedUserAsync(string username, string actor, Guid? companyId, CancellationToken cancellationToken);
+    Task DeleteUnreferencedUserAsync(string username, string actor, Guid? companyId, CancellationToken cancellationToken,
+        IReadOnlyList<Guid>? confirmedUnitIds = null);
     Task AppendAuditAsync(AuditEntry entry, CancellationToken cancellationToken);
     Task<bool> MatchesProjectManagerNoteAsync(Guid noteId, Guid projectId, string actor, string content, CancellationToken ct);
     Task<DateTimeOffset> SaveLinkedProjectTodoAsync(AuditEntry audit, IReadOnlyList<UserNotification> notifications, CancellationToken ct);

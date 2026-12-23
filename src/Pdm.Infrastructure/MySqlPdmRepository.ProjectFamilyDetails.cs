@@ -20,11 +20,20 @@ public sealed partial class MySqlPdmRepository
             var parentRow = await connection.QuerySingleOrDefaultAsync<ProjectRow>(
                 Query(columns + "WHERE id=@Id FOR UPDATE", new { Id = parentId }))
                 ?? throw new PdmNotFoundException("主项目不存在。");
-            var rows = await connection.QueryAsync<ProjectRow>(
+            var rows = edit.Children.Count == 0 ? [] : await connection.QueryAsync<ProjectRow>(
                 Query(columns + "WHERE parent_project_id=@Id AND id IN @Ids ORDER BY child_sequence,id FOR UPDATE",
                     new { Id = parentId, Ids = edit.Children.Select(child => child.ProjectId).ToArray() }));
             var parent = MapProject(parentRow);
             var changes = ProjectFamilyDetailsRules.Plan(parent, rows.Select(row => MapProject(row)).ToDictionary(child => child.Id), edit);
+            var creation = edit.ChildCreation;
+            var sequences = creation is null ? [] : ProjectChildCreation.ConfirmSequences(edit.Parent,
+                await connection.QueryAsync<int>(Query(UsedSubprojectSequencesSql + " FOR UPDATE", new { ParentProjectId = parentId })),
+                creation.PreviewCodes);
+            async Task<ProjectOrganizationRow> ReadOrganizationAsync() =>
+                await connection.QuerySingleOrDefaultAsync<ProjectOrganizationRow>(Query(
+                    "SELECT id,name,project_company_code,model_company_code,crm_company_name,is_active FROM project_organization WHERE id=@Id FOR UPDATE",
+                    new { Id = parent.OrganizationId })) ?? throw new PdmRuleException("项目缺少所属公司，不能分配设备序列号。");
+            ProjectOrganizationRow? organization = null;
             var quantities = changes.Where(change => change.QuantityChanged).ToArray();
             if (quantities.Length > 0)
             {
@@ -47,9 +56,7 @@ public sealed partial class MySqlPdmRepository
                 foreach (var change in quantities)
                     ProjectFamilyDetailsRules.RequireQuantityEditable(change, withRelease.Contains(change.Original.Id), withDocuments.Contains(change.Original.Id));
 
-                var organization = await connection.QuerySingleOrDefaultAsync<ProjectOrganizationRow>(Query(
-                    "SELECT id,name,project_company_code,model_company_code,crm_company_name,is_active FROM project_organization WHERE id=@Id FOR UPDATE",
-                    new { Id = parent.OrganizationId })) ?? throw new PdmRuleException("项目缺少所属公司，不能分配设备序列号。");
+                organization = await ReadOrganizationAsync();
                 var serials = (await connection.QueryAsync<(Guid ProjectId, string Serial)>(Query(
                     "SELECT project_id,serial_number FROM project_serial_number WHERE project_id IN @Ids ORDER BY project_id,sequence_no",
                     new { Ids = quantityIds }))).ToLookup(serial => serial.ProjectId, serial => serial.Serial);
@@ -74,6 +81,14 @@ public sealed partial class MySqlPdmRepository
                     new { SignedDate = edit.Details.SignedDate?.ToDateTime(TimeOnly.MinValue), Now = now.UtcDateTime, Id = parentId }));
             var saved = await FindProjectAsync(connection, transaction, parentId, ct)
                 ?? throw new PdmNotFoundException("主项目不存在。");
+            if (creation is not null)
+            {
+                ProjectChildCreation.RequireParentNumberingData(saved);
+                organization ??= await ReadOrganizationAsync();
+                await InsertSubprojectsAsync(connection, transaction, saved with { RootProjectId = parentId },
+                    saved.Code, organization, creation.Command, sequences, actor, now, ct);
+                await EnsureProjectFolderTreeAsync(connection, transaction, parentId, ct);
+            }
             await transaction.CommitAsync(ct);
             return saved;
         }

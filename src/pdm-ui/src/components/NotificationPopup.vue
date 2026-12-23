@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { Bell, X } from '@lucide/vue'
-import { onMounted, onUnmounted, ref } from 'vue'
-import type { UserNotification } from '../types'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
+import type { NotificationPopupItem } from '../notificationReminders'
 
-defineProps<{ notification: UserNotification; remaining: number }>()
-const emit = defineEmits<{ open: []; dismiss: [] }>()
-const card = ref<HTMLElement>()
+const props = defineProps<{ notifications: NotificationPopupItem[] }>()
+const emit = defineEmits<{ open: [notification: NotificationPopupItem]; dismiss: [id: string] }>()
+const region = ref<HTMLElement>()
+const requirement = (notification: NotificationPopupItem) => notification.popup?.requirement ?? notification.content
 const displayDurationMs = 8000
 let timer: number | undefined
 
@@ -16,73 +17,135 @@ function pause() {
 
 function resume() {
   pause()
-  if (!card.value?.matches(':hover, :focus-within')) {
-    timer = window.setTimeout(() => emit('dismiss'), displayDurationMs)
+  const [notification] = props.notifications
+  if (props.notifications.length === 1 && notification && !region.value?.matches(':hover, :focus-within')) {
+    timer = window.setTimeout(() => emit('dismiss', notification.id), displayDurationMs)
   }
 }
 
+watch(() => props.notifications.length === 1 ? props.notifications[0]?.id : undefined, resume, { flush: 'post' })
 onMounted(resume)
 onUnmounted(pause)
 </script>
 
 <template>
   <Teleport to="body">
-    <aside
-      ref="card" class="pdm-notification-popup" aria-label="新消息提醒"
+    <section
+      ref="region" class="pdm-notification-popups" role="complementary" aria-label="新消息提醒"
       @mouseenter="pause" @mouseleave="resume" @focusin="pause" @focusout="resume"
-      @keydown.esc.stop="emit('dismiss')"
     >
-      <Bell class="pdm-notification-popup__icon" :size="18" aria-hidden="true" />
-      <div class="pdm-notification-popup__body">
-        <div role="status">
-          <strong>{{ notification.title }}</strong>
-          <p v-if="notification.content">{{ notification.content }}</p>
+      <article
+        v-for="message in notifications" :key="message.id" class="pdm-notification-popup"
+        :class="{ 'pdm-notification-popup--important': message.popup?.important }"
+        :aria-label="message.popup?.title ?? message.title" @keydown.esc.stop="emit('dismiss', message.id)"
+      >
+        <header class="pdm-notification-popup__header">
+          <span class="pdm-notification-popup__source">
+            <span class="pdm-notification-popup__icon"><Bell :size="15" aria-hidden="true" /></span>
+            UPLM
+          </span>
+          <button type="button" class="pdm-notification-popup__close" aria-label="关闭消息提醒" @click="emit('dismiss', message.id)">
+            <X :size="16" aria-hidden="true" />
+          </button>
+        </header>
+        <div class="pdm-notification-popup__body" role="status">
+          <strong class="pdm-notification-popup__title">{{ message.popup?.title ?? message.title }}</strong>
+          <p
+            v-if="message.popup?.emphasis || requirement(message)" class="pdm-notification-popup__requirement"
+            :title="[message.popup?.emphasis, requirement(message)].filter(Boolean).join(' ')"
+          >
+            <strong v-if="message.popup?.emphasis">{{ message.popup.emphasis }}</strong>{{ message.popup?.emphasis && requirement(message) ? ' ' : '' }}{{ requirement(message) }}
+          </p>
+          <dl v-if="message.popup?.fields.length" class="pdm-notification-popup__fields">
+            <div v-for="field in message.popup.fields" :key="field.label">
+              <dt>{{ field.label }}</dt>
+              <dd :title="field.value">{{ field.value }}</dd>
+            </div>
+          </dl>
         </div>
         <footer>
-          <button type="button" class="pdm-secondary-action" @click="emit('open')">查看</button>
-          <span v-if="remaining">另有 {{ remaining }} 条消息</span>
+          <button type="button" class="pdm-secondary-action" @click="emit('open', message)">{{ message.popup?.viewLabel ?? '查看' }}</button>
         </footer>
-      </div>
-      <button type="button" class="pdm-notification-popup__close" aria-label="关闭消息提醒" @click="emit('dismiss')">
-        <X :size="16" aria-hidden="true" />
-      </button>
-    </aside>
+      </article>
+    </section>
   </Teleport>
 </template>
 
 <style scoped>
-.pdm-notification-popup {
+.pdm-notification-popups {
+  --popup-shadow-space: 12px;
+  --popup-inset: calc(16px - var(--popup-shadow-space));
   position: fixed;
   z-index: 1980;
-  inset-inline-end: max(16px, env(safe-area-inset-right));
-  inset-block-end: max(16px, env(safe-area-inset-bottom));
-  width: min(380px, calc(100vw - 32px));
+  inset-inline-end: max(var(--popup-inset), calc(env(safe-area-inset-right) - var(--popup-shadow-space)));
+  inset-block-end: max(var(--popup-inset), calc(env(safe-area-inset-bottom) - var(--popup-shadow-space)));
+  width: min(404px, calc(100% - 2 * var(--popup-inset)));
+  max-height: calc(100dvh - var(--popup-inset) - max(var(--popup-inset), env(safe-area-inset-top)));
+  padding: var(--popup-shadow-space);
   box-sizing: border-box;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--pdm-border);
-  border-radius: 16px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
-  background: var(--pdm-surface);
-  color: var(--pdm-text);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.pdm-notification-popup__icon { color: var(--pdm-primary, currentColor); margin-block-start: 2px; }
-.pdm-notification-popup__body strong { display: block; overflow-wrap: anywhere; }
-.pdm-notification-popup__body p {
-  margin: 4px 0 0;
+.pdm-notification-popup {
+  flex: 0 0 auto;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  color: var(--pdm-text);
+  font-size: var(--pdm-font-size-body);
+}
+.pdm-notification-popup__header,
+.pdm-notification-popup__source { display: flex; align-items: center; gap: 8px; }
+.pdm-notification-popup__header { justify-content: space-between; }
+.pdm-notification-popup__source { font-weight: 650; }
+.pdm-notification-popup__icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--pdm-primary) 12%, var(--pdm-surface));
+  color: var(--pdm-primary);
+}
+.pdm-notification-popup--important .pdm-notification-popup__icon {
+  background: var(--pdm-orange-soft);
+  color: var(--pdm-orange);
+}
+.pdm-notification-popup__body { display: grid; min-width: 0; gap: 8px; }
+.pdm-notification-popup__title { font-size: 14px; line-height: 20px; }
+.pdm-notification-popup__title,
+.pdm-notification-popup__requirement {
+  margin: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
   overflow-wrap: anywhere;
   white-space: pre-line;
-  color: var(--pdm-muted);
 }
-.pdm-notification-popup__body footer { display: flex; align-items: center; gap: 12px; margin-block-start: 10px; }
-.pdm-notification-popup__body footer span { color: var(--pdm-muted); }
+.pdm-notification-popup--important .pdm-notification-popup__requirement {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--pdm-orange-soft);
+  line-height: 18px;
+  -webkit-line-clamp: unset;
+  max-height: 68px;
+  overflow: auto;
+}
+.pdm-notification-popup--important .pdm-notification-popup__requirement strong { margin-inline-end: 4px; }
+.pdm-notification-popup__fields { margin: 0; display: grid; gap: 4px; }
+.pdm-notification-popup__fields > div { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; }
+.pdm-notification-popup__fields dt { color: var(--pdm-muted); }
+.pdm-notification-popup__fields dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pdm-notification-popup footer button { width: 80px; height: 28px; }
 .pdm-notification-popup__close {
   display: grid;
   place-items: center;

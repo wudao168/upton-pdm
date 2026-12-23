@@ -549,10 +549,21 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         {
             var accounts = users.Values.ToArray();
             var target = ManagedAccountAccess.FindTarget(accounts, username);
-            new ManagedAccountAccess(authorizationSettings!, accounts, actor.Username, actor.CompanyId).RequireMembershipEdit(target);
-            if (!unitIds.Contains(primaryUnitId) || unitIds.Any(id => !organizationUnits.TryGetValue(id, out var unit) || !unit.IsActive || unit.OrganizationId != target.CompanyId))
-                throw new PdmRuleException("部门状态或所属公司已变化，请刷新后重试。");
-            organizationMemberships[username] = (unitIds.ToArray(), primaryUnitId);
+            var access = new ManagedAccountAccess(authorizationSettings!, accounts, actor.Username, actor.CompanyId);
+            if (unitIds.Count == 0 && primaryUnitId == Guid.Empty)
+            {
+                access.RequireMembershipClear(target);
+                if (UserAccountAdministration.OrganizationClearBlocker(target.CompanyId, ReadUserOrganizationReferences(target.Username)) is { } blocker)
+                    throw new PdmRuleException(blocker);
+                organizationMemberships.TryRemove(target.Username, out _);
+            }
+            else
+            {
+                access.RequireMembershipEdit(target);
+                if (!unitIds.Contains(primaryUnitId) || unitIds.Any(id => !organizationUnits.TryGetValue(id, out var unit) || !unit.IsActive || unit.OrganizationId != target.CompanyId))
+                    throw new PdmRuleException("部门状态或所属公司已变化，请刷新后重试。");
+                organizationMemberships[target.Username] = (unitIds.ToArray(), primaryUnitId);
+            }
         }
         return await GetOrganizationDirectoryAsync(cancellationToken);
     }

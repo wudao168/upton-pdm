@@ -375,6 +375,7 @@ export interface UpdateProjectInput {
   quantity: number
   expected?: ProjectDetailsSnapshot
   children?: Array<{ projectId: string; name: string; projectAlias: string; quantity: number; expected: ProjectDetailsSnapshot }>
+  newChildren?: { items: CreateSubprojectInput[]; previewCodes: string[] }
 }
 
 export interface ProjectOrganization {
@@ -432,6 +433,8 @@ export interface ManagedPdmUser extends PdmUser {
   deactivateReason?: string | null
   canDelete: boolean
   deleteReason?: string | null
+  deleteMemberships?: { unitId: string; name: string }[] | null
+  canCheckDelete?: boolean
 }
 export interface UserManagementAccountAccess {
   username: string
@@ -439,6 +442,7 @@ export interface UserManagementAccountAccess {
   canEditAccount: boolean
   canResetPassword: boolean
   canEditMemberships: boolean
+  canClearMemberships?: boolean
   roleNames?: string[]
 }
 export interface UserManagementAccess {

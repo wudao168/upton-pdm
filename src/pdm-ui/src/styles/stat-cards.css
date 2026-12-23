@@ -5,8 +5,9 @@
   --pdm-stat-card-shadow: 0 10px 15px -3px rgb(0 0 0 / 10%), 0 4px 6px -2px rgb(0 0 0 / 5%);
 }
 
-/* Content panes share the project overview card surface. */
-:root body .pdm-bom-release-workspace .pdm-bom-release-pane {
+/* Content panes and reminders share the project overview card surface. */
+:root body .pdm-bom-release-workspace .pdm-bom-release-pane,
+:root body .pdm-notification-popup {
   box-sizing: border-box;
   padding: 16px;
   border: 0;
