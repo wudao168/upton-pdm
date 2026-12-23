@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { requestJson, exportPurchaseAnalysis } from '../api'
+import { requestJson, exportPurchaseAnalysis, startPurchaseCollection } from '../api'
 import { defaultPurchaseFilter, type PurchaseAnalysis, type PurchaseFilter, type PurchaseMetric } from '../purchaseAnalysis'
 import SquareLoader from './SquareLoader.vue'
 import QuantityInputNumber from './QuantityInputNumber.vue'
@@ -22,7 +22,7 @@ const rows = computed(() => data.value?.[active.value] ?? [])
 const scopes = [{ key: 'organizations', label: 'U9C组织' }, { key: 'categories', label: '物料分类' },
   { key: 'suppliers', label: '供应商' }, { key: 'buyers', label: '采购员' }, { key: 'projects', label: '项目／子项目' }] as const
 const number = (n?: number | null, digits = 2) => n == null ? '—' : n.toLocaleString('zh-CN', { maximumFractionDigits: digits })
-const time = (s?: string) => s ? new Date(s).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '尚未同步'
+const time = (s?: string | null) => s ? new Date(s).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '尚未同步'
 const amounts = computed(() => Object.entries(data.value?.amounts ?? {}))
 const quantityView = computed(() => active.value !== 'suppliers' && !(active.value === 'spend' && applied.value.dimension !== 'material'))
 const trendMax = computed(() => Math.max(1, ...(detail.value?.trend ?? data.value?.trend ?? []).map(t => t.orders)))
@@ -45,7 +45,12 @@ async function load(apply = true) {
 function reset() { Object.assign(filter, defaultPurchaseFilter()); void load() }
 async function synchronize() {
   busy.value = true; error.value = ''
-  try { await requestJson('/api/purchase-analysis/synchronize', { method: 'POST' }, props.token); running.value = true; message.value = '采集任务已进入后台，完成后自动刷新。'; await load(false) }
+  try {
+    const { started } = await startPurchaseCollection(props.token)
+    running.value = true
+    message.value = started ? '采集任务已进入后台，完成后自动刷新。' : '当前已有采购采集任务，完成后自动刷新。'
+    await load(false)
+  }
   catch { error.value = '采集启动失败，请核对采集组织、同步权限及U9C设置。' } finally { busy.value = false }
 }
 async function showDetail(row?: PurchaseMetric) {

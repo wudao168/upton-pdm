@@ -31,7 +31,7 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
         var today = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).Date);
         var options = catalog.Settings.Cycle ?? new();
         if (!settings.Organizations.Contains(scope.OrganizationCode, StringComparer.OrdinalIgnoreCase))
-            return new(options, today, scope.OrganizationCode, new(new(), []), "当前组织不在采购分析采集范围，请先配置并同步。");
+            return new(options, today, scope.OrganizationCode, new(new(), []), "当前组织不在采购采集范围，请先在「采购采集设置」中配置并同步。");
         var snapshot = await purchaseStore.ReadAsync(scope.CompanyId, ct);
         var stale = snapshot.Status.Through < today.AddDays(-1) ||
             snapshot.Status.LastSuccess < now.AddMinutes(-Math.Max(1440, settings.IntervalMinutes * 2));
@@ -567,8 +567,8 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
             var pending = recipients.Except(item.NotifiedRecipients ?? [], StringComparer.OrdinalIgnoreCase).ToArray();
             var material = managed.Single(row => row.Id == item.MaterialId);
             await repository.CreateUserNotificationsAsync(pending.Select(username => new UserNotification(Guid.NewGuid(), username,
-                "stocked-material", "常备件低于安全库存", $"{material.MaterialCode} · {material.Name}：现存量{item.StockQuantity}，安全库存量{item.Plan!.SafetyStockQuantity}，缺口{item.Plan.SafetyStockQuantity - item.StockQuantity}，再订货量{item.Plan.ReorderQuantity}（{item.Plan.UnitName ?? item.Plan.UnitCode}）。请在常备件页面核对并安排补货。",
-                null, null, $"stocked-low:{catalog.Scope.CompanyId:N}:{item.LowStockEpisode:N}", clock.GetUtcNow(), null)).ToArray(), ct);
+                StockAlertNotifications.Category, "常备件低于安全库存", $"{material.MaterialCode}{StockAlertNotifications.MaterialSeparator}{material.Name}：现存量{item.StockQuantity}，安全库存量{item.Plan!.SafetyStockQuantity}，缺口{item.Plan.SafetyStockQuantity - item.StockQuantity}，再订货量{item.Plan.ReorderQuantity}（{item.Plan.UnitName ?? item.Plan.UnitCode}）。请在常备件页面核对并安排补货。",
+                null, null, $"{StockAlertNotifications.CompanyPrefix(catalog.Scope.CompanyId)}{item.LowStockEpisode:N}", clock.GetUtcNow(), null)).ToArray(), ct);
             snapshots[index] = item with { NotifiedRecipients = (item.NotifiedRecipients ?? []).Union(pending, StringComparer.OrdinalIgnoreCase).ToArray() };
         }
         await SaveAsync(catalog with { Snapshots = snapshots }, ct);

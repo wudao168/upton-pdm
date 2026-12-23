@@ -35,8 +35,45 @@ describe('原图与冻结BOM联合审核',()=>{
  });
  it('没有送审图纸的发布仍可填写意见并完成节点',async()=>{
    const release=fixture();release.drawingReview!.items=[];const w=render(release);await flushPromises();expect(w.findAll('textarea')).toHaveLength(1);
+   expect(w.get('.review-drawing-position').text()).toBe('共 0 张')
    vi.mocked(api.decideReleaseDrawingNode).mockResolvedValue(release);await w.get('textarea').setValue('仅移除旧BOM，已核对');await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(api.decideReleaseDrawingNode).toHaveBeenCalledWith('package',expect.objectContaining({decision:'Approved',comment:'仅移除旧BOM，已核对'}),'login',false);w.unmount()
  });
+ it('翻图、外部选择和更换发布包都更新当前位置及图纸总数', async () => {
+   const release = fixture()
+   const first = release.drawingReview!.items[0]!
+   release.drawingReview!.items = [first, ...Array.from({ length: 34 }, (_, index) => ({
+     ...first, documentId: `drawing${index + 2}`, fileName: `M${index + 2}.SLDDRW`,
+   }))]
+   const w = render(release)
+   const [next, previous] = w.findAll('.review-navigation button')
+   const position = () => w.get('.review-drawing-position').text()
+
+   expect(position()).toBe('第 1 张 / 共 35 张')
+   expect(previous!.attributes('disabled')).toBeDefined()
+   await next!.trigger('click')
+   expect(position()).toBe('第 2 张 / 共 35 张')
+   await previous!.trigger('click')
+   expect(position()).toBe('第 1 张 / 共 35 张')
+   await w.setProps({ selectedDocumentId: 'drawing35' })
+   expect(position()).toBe('第 35 张 / 共 35 张')
+   expect(next!.attributes('disabled')).toBeDefined()
+   await w.setProps({ release: { ...fixture(), id: 'other-package' }, selectedDocumentId: 'drawing' })
+   expect(position()).toBe('第 1 张 / 共 1 张')
+   w.unmount()
+ })
+ it('独立审核筛选后按可翻阅列表显示位置', async () => {
+   const release = fixture()
+   release.drawingReview!.items.push({ ...release.drawingReview!.items[0]!, documentId: 'drawing2', fileName: 'M2.SLDDRW' })
+   const w = mount(ReleaseDrawingReviewPanel, { props: { release, token: 'login', editable: false } })
+   const position = () => w.get('.review-drawing-position').text()
+   await w.get('[aria-label="搜索审核图纸"]').setValue('M2')
+   expect(position()).toBe('共 1 张')
+   await w.get('.review-navigation button').trigger('click')
+   expect(position()).toBe('第 1 张 / 共 1 张')
+   await w.get('[aria-label="搜索审核图纸"]').setValue('无匹配')
+   expect(position()).toBe('共 0 张')
+   w.unmount()
+ })
  it('BOM明细与图纸分别计数，同图多明细不合并或丢失数量',()=>{
    const release=fixture();release.nonStandardBomSnapshot.push({...release.nonStandardBomSnapshot[0]!,id:'bom2',quantity:4});release.drawingReview!.items[0]!.bomItemIds.push('bom2');
    const w=render(release);expect(w.text()).toContain('冻结BOM（2条明细／1张图纸）');
@@ -75,7 +112,7 @@ describe('原图与冻结BOM联合审核',()=>{
    const release=fixture();release.drawingReview!.items.push({...release.drawingReview!.items[0]!,documentId:'drawing2',versionId:'v2',token:'token2',notes:[]});
    const w=render(release);await flushPromises();expect(w.findAll('.review-actions button').map(b=>b.text())).toEqual(['通过','退回','下一张','上一张']);
    const saved=JSON.parse(JSON.stringify(release));saved.drawingReview.revision++;saved.drawingReview.items[0].notes=[{approvalTaskId:'main',roundId:'round',token:'token',actor:'admin',status:'Confirmed'}];vi.mocked(api.decideReleaseDrawing).mockResolvedValue(saved);
-   await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(w.emitted('selectDocument')?.at(-1)).toEqual(['drawing2']);expect(api.decideReleaseDrawingNode).not.toHaveBeenCalled();w.unmount()
+   await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(w.emitted('selectDocument')?.at(-1)).toEqual(['drawing2']);expect(w.get('.review-drawing-position').text()).toBe('第 2 张 / 共 2 张');expect(api.decideReleaseDrawingNode).not.toHaveBeenCalled();w.unmount()
  });
  it('退回当前图纸保留原因，同一节点可继续审核其他图纸', async () => {
    const release = fixture()

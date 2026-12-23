@@ -11,6 +11,12 @@ public sealed record MaterialCodeSynchronizationResult(
     bool Completed,
     string Message);
 
+public sealed class U9MaterialTemporaryException(string message) : PdmRuleException(message)
+{
+    internal static bool IsTransportFailure(Exception error) => error is TimeoutException or OperationCanceledException or IOException
+        || error is HttpRequestException http && (http.StatusCode is null || (int)http.StatusCode is 408 or 429 or >= 500);
+}
+
 public sealed class MaterialCodeSynchronizationService(
     IMaterialRepository materials,
     IPdmRepository repository,
@@ -20,7 +26,10 @@ public sealed class MaterialCodeSynchronizationService(
     PdmWorkflowService workflow,
     TimeProvider timeProvider)
 {
+    public const string SyncPermissionDenied = "当前角色无权执行料号同步。";
+    public const string BomHeaderTransientPrefix = "U9C临时故障，后台将退避重试：";
     private U9MaterialExecutionSession? executionSession;
+    private readonly Dictionary<Guid, IReadOnlyList<ReleasePackage>> publishedByProject = new();
 
     public async Task<MaterialCodeSynchronizationResult> SynchronizeTaskAsync(
         Guid taskId,
@@ -30,14 +39,133 @@ public sealed class MaterialCodeSynchronizationService(
     {
         if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ApprovalDecide, cancellationToken)
             && !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialManage, cancellationToken))
-            throw new UnauthorizedAccessException("当前角色无权执行料号同步。");
+            throw new UnauthorizedAccessException(SyncPermissionDenied);
 
+        return await SynchronizeAuthorizedTaskAsync(taskId, actor, role, cancellationToken);
+    }
+
+    public async Task<MaterialCodeSynchronizationResult> SynchronizeBomHeaderAsync(Guid applicationId, Guid taskId, string actor, CancellationToken ct)
+    {
+        var application = await materials.FindMaterialCodeApplicationAsync(applicationId, ct);
+        var task = await materials.FindSyncTaskAsync(taskId, ct);
+        if (application is not { Status: MaterialCodeApplicationStatus.Approved, BomHeaderKind: { } kind, BomItemId: null, DecidedAt: not null }
+            || task is not { Operation: MaterialSyncOperation.Create } || application.SyncTaskId != task.Id || application.MaterialId != task.MaterialId)
+            throw new PdmConflictException("表头批准记录或原同步任务已经变化，请核对后重试。");
+
+        var bindings = await repository.ListProjectBomHeaderBindingsAsync(application.ProjectId, ct);
+        var latest = (await materials.ListMaterialCodeApplicationsAsync(application.ProjectId, null, ct))
+            .Where(item => item.BomHeaderKind == kind && item.BomItemId is null).MaxBy(item => item.RequestedAt);
+        var material = await materials.FindMaterialAsync(task.MaterialId, ct);
+        if (bindings.SingleOrDefault(item => item.Kind == kind)?.MaterialId != task.MaterialId || latest?.Id != application.Id
+            || material is not { Kind: MaterialKind.Product, ApprovalStatus: MaterialApprovalStatus.Approved, MasterOwner: MaterialMasterOwner.Pdm, IsArchived: false }
+            || !string.Equals(material.MaterialCode, application.MaterialCode, StringComparison.OrdinalIgnoreCase))
+            throw new PdmConflictException("项目表头绑定、批准料号或申请已变化，请核对后重试。");
+
+        return await SynchronizeAuthorizedTaskAsync(task.Id, actor, null, ct);
+    }
+
+    public async Task<MaterialCodeSynchronizationResult> SynchronizeAutomaticTaskAsync(Guid taskId, string actor, CancellationToken ct)
+    {
+        var task = await materials.FindSyncTaskAsync(taskId, ct)
+            ?? throw new PdmNotFoundException("U9C同步任务不存在。");
+        var material = await materials.FindMaterialAsync(task.MaterialId, ct)
+            ?? throw new PdmNotFoundException("同步任务对应的料品已不存在。");
+        if (task.BomHeaderKind is not null || task.Status == MaterialSyncStatus.Superseded
+            || material.MasterOwner != MaterialMasterOwner.Pdm
+            || task.Operation != MaterialSyncOperation.SetAvailability
+                && (material.ApprovalStatus != MaterialApprovalStatus.Approved || material.IsArchived))
+            throw new PdmConflictException("料品或同步任务已变化，请核对当前有效的PLM决定。");
+
+        if (task.Operation == MaterialSyncOperation.Create && material.SourceBomItemId is Guid bomItemId)
+        {
+            var projectId = await materials.FindMaterialSourceProjectAsync(bomItemId, ct);
+            if (!projectId.HasValue || await repository.FindProjectAsync(projectId.Value, ct) is null)
+                throw new PdmConflictException("料品来源项目已不存在，已停止自动同步。");
+            var approvedApplications = await materials.ListMaterialCodeApplicationsAsync(
+                projectId, MaterialCodeApplicationStatus.Approved, ct);
+            var applicationApproved = approvedApplications.Any(application =>
+                application.BomItemId == bomItemId && application.BomHeaderKind is null
+                && application.SyncTaskId == task.Id && application.MaterialId == material.Id
+                && application.DecidedAt is not null
+                && string.Equals(application.MaterialCode, material.MaterialCode, StringComparison.OrdinalIgnoreCase));
+            if (!applicationApproved && await FindPublishedSourceAsync(task, material, ct) is null)
+                throw new PdmConflictException("来源BOM未找到与此任务匹配的有效批准或正式发布记录，已停止自动同步。");
+        }
+
+        return await SynchronizeAuthorizedTaskAsync(task.Id, actor, null, ct);
+    }
+
+    public async Task RecordAutomaticBlockAsync(Guid taskId, string actor, string message, DateTimeOffset? previousClaimAt, CancellationToken ct)
+    {
+        var task = await materials.FindSyncTaskAsync(taskId, ct);
+        var status = task?.Status switch
+        {
+            MaterialSyncStatus.PreviewReady => MaterialSyncStatus.Failed,
+            MaterialSyncStatus.Pending when previousClaimAt.HasValue && task.UpdatedAt < previousClaimAt =>
+                MaterialSyncStatus.NeedsReview,
+            _ => (MaterialSyncStatus?)null
+        };
+        if (!status.HasValue) return;
+        try
+        {
+            await materials.FailSyncTaskAsync(taskId, status.Value, message, null,
+                new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "u9.material.sync.automatic-blocked",
+                    nameof(MaterialSyncTask), taskId.ToString(), message), ct);
+        }
+        catch (PdmConflictException) { /* A completed or superseded task keeps its actual result. */ }
+    }
+
+    // The background seeder may recover only a creation task approved through the frozen publication.
+    // Manual synchronization continues to require the caller's current permission.
+    public async Task<Guid?> TrySynchronizePublishedMaterialAsync(MaterialSyncTask task, PdmMaterial material, string actor, CancellationToken ct)
+    {
+        if (task.Status != MaterialSyncStatus.PreviewReady || task.AttemptCount != 0 || material.U9SyncConfirmed) return null;
+        var package = await FindPublishedSourceAsync(task, material, ct);
+        if (package is null) return null;
+        await SynchronizeAuthorizedTaskAsync(task.Id, actor, null, ct);
+        return package.ProjectId;
+    }
+
+    private async Task<ReleasePackage?> FindPublishedSourceAsync(MaterialSyncTask task, PdmMaterial material, CancellationToken ct)
+    {
+        if (task.MaterialId != material.Id || task.Operation != MaterialSyncOperation.Create
+            || material.Kind != MaterialKind.NonStandard || material.MasterOwner != MaterialMasterOwner.Pdm
+            || material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved
+            || material.SourceBomItemId is not Guid sourceId || string.IsNullOrWhiteSpace(material.ApprovedBy)
+            || material.ApprovedAt != task.CreatedAt) return null;
+        var projectId = await materials.FindMaterialSourceProjectAsync(sourceId, ct);
+        if (!projectId.HasValue) return null;
+        if (!publishedByProject.TryGetValue(projectId.Value, out var published))
+        {
+            published = (await repository.ListReleasePackagesAsync(projectId.Value, ct))
+                .Where(package => package.State == ReleasePackageState.Published && package.PublishedAt.HasValue).ToArray();
+            publishedByProject[projectId.Value] = published;
+        }
+        foreach (var package in published.Where(release => IsApprovedSource(release, material, task.CreatedAt, sourceId)))
+        {
+            var decidedAt = package.ApprovalTasks.MaxBy(approval => approval.StepOrder)!.DecidedAt!.Value;
+            if (!await materials.HasReleaseMaterialSyncEvidenceAsync(package.Id, material.Id, decidedAt, task.CreatedAt, ct)) continue;
+            return package;
+        }
+        return null;
+    }
+
+    private static bool IsApprovedSource(ReleasePackage package, PdmMaterial material, DateTimeOffset taskCreatedAt, Guid sourceId)
+        => taskCreatedAt <= package.PublishedAt
+            && MaterialService.HasApprovedReleaseDecision(package, material.ApprovedBy!)
+            && taskCreatedAt >= package.ApprovalTasks.MaxBy(task => task.StepOrder)!.DecidedAt
+            && PdmWorkflowService.NonStandardReleaseMaterialRows(package).Any(row => row.Id == sourceId && row.ProjectId == package.ProjectId
+                && string.Equals(row.DrawingNumber, material.MaterialCode, StringComparison.OrdinalIgnoreCase));
+
+    private async Task<MaterialCodeSynchronizationResult> SynchronizeAuthorizedTaskAsync(Guid taskId, string actor,
+        UserRole? role, CancellationToken cancellationToken)
+    {
         try
         {
             var session = executionSession ??= await integration.CreateExecutionSessionAsync(cancellationToken);
             return await SynchronizeTaskCoreAsync(taskId, actor, role, session, cancellationToken);
         }
-        catch (Exception error) when (error is not OperationCanceledException)
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             var task = await materials.FindSyncTaskAsync(taskId, CancellationToken.None);
             if (task?.Status == MaterialSyncStatus.PreviewReady)
@@ -46,6 +174,7 @@ public sealed class MaterialCodeSynchronizationService(
                 await materials.FailSyncTaskAsync(taskId, MaterialSyncStatus.Failed, message, null,
                     new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "u9.material.sync.preflight-failed",
                         nameof(MaterialSyncTask), taskId.ToString(), error.ToString()), CancellationToken.None);
+                if (U9MaterialTemporaryException.IsTransportFailure(error)) throw new U9MaterialTemporaryException(message);
                 throw new PdmRuleException(message);
             }
             throw;
@@ -55,7 +184,7 @@ public sealed class MaterialCodeSynchronizationService(
     private async Task<MaterialCodeSynchronizationResult> SynchronizeTaskCoreAsync(
         Guid taskId,
         string actor,
-        UserRole role,
+        UserRole? role,
         U9MaterialExecutionSession session,
         CancellationToken cancellationToken)
     {
@@ -84,12 +213,12 @@ public sealed class MaterialCodeSynchronizationService(
                         task = itemSync.Task;
                         break;
                     }
-                    catch (PdmRuleException exception) when (previewRefreshes < 1 && IsStaleSyncPreview(exception))
+                    catch (PdmRuleException exception) when (role.HasValue && previewRefreshes < 1 && IsStaleSyncPreview(exception))
                     {
                         // 请求预览是在旧规则/旧单位编码下生成的：按当前规则重新生成预览与SHA-256后自动重试，
                         // 不再要求人工先点“重试”。仍失败时按普通失败暴露给第二步列表。
                         previewRefreshes++;
-                        task = await materialService.RetrySyncTaskAsync(task.Id, actor, role, cancellationToken);
+                        task = await materialService.RetrySyncTaskAsync(task.Id, actor, role.Value, cancellationToken);
                         material = await materials.FindMaterialAsync(task.MaterialId, cancellationToken)
                             ?? throw new PdmNotFoundException("同步任务对应的料品主档不存在。");
                     }

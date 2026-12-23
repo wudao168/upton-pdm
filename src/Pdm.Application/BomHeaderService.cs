@@ -52,6 +52,8 @@ public sealed partial class BomHeaderService(
     private const string AutomaticFailurePrefix = "自动处理失败：";
     // 队列和失败原因持久化在现有工作流中；重启后重新登记失败申请的重试时间。
     private const string AutomaticQueuePrefix = "自动审批后台队列：";
+    private const string ExplicitRetryQueuePrefix = "确认重试BOM表头队列：";
+    private static readonly TimeSpan[] SyncRetryBackoff = [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(30)];
 
     public async Task<IReadOnlyList<ProjectBomHeader>> ListAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
     {
@@ -85,7 +87,8 @@ public sealed partial class BomHeaderService(
             var legacyFailure = legacyAudits.FirstOrDefault(audit => audit.Action == "bom.header.application.auto-trigger-failed"
                 && application is not null && audit.OccurredAt >= application.RequestedAt
                 && (kind == ProjectBomHeaderKind.Master || audit.Detail.StartsWith($"{kind}BOM", StringComparison.Ordinal)));
-            var automatic = AutomaticState(material, application, legacyFailure?.Detail);
+            var batch = material?.U9SyncConfirmed == true ? null : await CurrentHeaderSyncBatchAsync(application, cancellationToken);
+            var automatic = AutomaticState(material, application, legacyFailure?.Detail, batch);
             result.Add(new ProjectBomHeader(
                 projectId, kind, kind == ProjectBomHeaderKind.Master ? null : ProjectBomHeaderKind.Master,
                 material?.Id, VisibleMaterialCode(material, application), material?.Name, material?.CategoryCode,
@@ -347,18 +350,18 @@ public sealed partial class BomHeaderService(
             applications.Select(application => (application.Id, application.RowVersion)).ToArray(),
             actor,
             cancellationToken);
-        var taskIds = approved
-            .Where(result => result.Task is not null)
-            .Select(result => result.Task!.Id)
-            .Distinct()
-            .ToArray();
-        if (taskIds.Length == 0) return (approved.Count, 0, null);
-        var batch = await syncBatches.CreateAutomaticAsync(taskIds, actor, cancellationToken);
-        foreach (var item in approved)
+        var processed = 0;
+        Guid? batchId = null;
+        foreach (var item in approved.Where(result => result.Task is not null))
+        {
+            var batch = await syncBatches.CreateBomHeaderAsync(item.Application.Id, item.Task!.Id, actor, cancellationToken);
+            batchId ??= batch.Id;
+            processed++;
             await materials.RecordMaterialCodeApplicationWorkflowAsync(item.Application.Id,
                 MaterialCodeWorkflowState.PendingMaterialSync, actor, timeProvider.GetUtcNow(),
                 "料号已自动批准，已进入U9C同步队列", cancellationToken);
-        return (approved.Count, taskIds.Length, batch.Id);
+        }
+        return (approved.Count, processed, batchId);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -377,14 +380,21 @@ public sealed partial class BomHeaderService(
     }
 
     private static (string Status, string Message, bool Retry) AutomaticState(
-        PdmMaterial? material, MaterialCodeApplication? application, string? legacyFailure)
+        PdmMaterial? material, MaterialCodeApplication? application, string? legacyFailure, MaterialSyncBatchItem? batch)
     {
         if (application is null) return ("NotRequested", "待BOM发布后生成料号", false);
         if (RunningApplications.ContainsKey(application.Id)) return ("Running", "正在自动批准并准备同步任务", false);
-        if (IsQueued(application)) return ("ApprovalQueued", "已加入自动审批后台队列，可离开页面；失败原因将在此保留", false);
+        if (IsQueued(application)) return application.Status == MaterialCodeApplicationStatus.Approved
+            ? ("Queued", "已批准，等待后台重新领取同步任务", false)
+            : ("ApprovalQueued", "已加入自动审批后台队列，可离开页面；失败原因将在此保留", false);
         if (application.Status == MaterialCodeApplicationStatus.Rejected)
             return ("Rejected", application.DecisionComment ?? "申请已退回", false);
         if (material?.U9SyncConfirmed == true) return ("Completed", "U9C正式料号已回查确认", false);
+        if (batch is { Status: MaterialSyncBatchItemStatus.Queued or MaterialSyncBatchItemStatus.Running })
+            return batch.Status == MaterialSyncBatchItemStatus.Running
+                ? ("Running", "正在同步U9C并回查正式料号", false) : ("Queued", "料号已批准，正在等待后台领取同步任务", false);
+        if (batch is { Status: MaterialSyncBatchItemStatus.Failed, Message: { } message })
+            return IsTemporaryBatch(batch) ? ("WaitingRetry", message, true) : ("Failed", message, true);
         if (application.SyncStatus is MaterialSyncStatus.Failed or MaterialSyncStatus.NeedsReview)
             return ("Failed", application.SyncError ?? "U9C料品同步失败，请核对后重试", true);
         if (application.WorkflowMessage?.StartsWith(AutomaticFailurePrefix, StringComparison.Ordinal) == true)
@@ -397,6 +407,17 @@ public sealed partial class BomHeaderService(
             return ("WaitingRetry", "自动批准后未找到同步任务，请检查处理记录", false);
         return ("Queued", "料号已批准，等待U9C同步或回查；尚未取得正式料号", false);
     }
+
+    private async Task<MaterialSyncBatchItem?> CurrentHeaderSyncBatchAsync(MaterialCodeApplication? application, CancellationToken ct) =>
+        application?.SyncTaskId is Guid taskId ? CurrentHeaderSyncBatch(await materials.ListSyncBatchItemsForTaskAsync(taskId, ct)) : null;
+
+    private static MaterialSyncBatchItem? CurrentHeaderSyncBatch(IReadOnlyList<MaterialSyncBatchItem> batches) =>
+        batches.FirstOrDefault(item => item.Status is MaterialSyncBatchItemStatus.Queued or MaterialSyncBatchItemStatus.Running)
+        ?? batches.MaxBy(item => item.CompletedAt ?? item.StartedAt);
+
+    private static bool IsTemporaryBatch(MaterialSyncBatchItem item) =>
+        item.Status == MaterialSyncBatchItemStatus.Failed
+        && item.Message?.StartsWith(MaterialCodeSynchronizationService.BomHeaderTransientPrefix, StringComparison.Ordinal) == true;
 
     public async Task<ProjectBomHeader> RetryAutomaticAsync(Guid projectId, ProjectBomHeaderKind kind,
         Guid applicationId, long expectedRowVersion, string confirmation, string actor, UserRole role,
@@ -420,25 +441,28 @@ public sealed partial class BomHeaderService(
             await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor,
                 "bom.header.application.retry", nameof(MaterialCodeApplication), application.Id.ToString(),
                 "确认重试原BOM料号申请；复用原草稿和同步任务，不重新生成申请。"), cancellationToken);
-            await QueueAutomaticAsync([application], actor, cancellationToken);
+            await QueueAutomaticAsync([application], actor, cancellationToken, explicitRetry: true);
             return (await ListAsync(projectId, actor, role, cancellationToken)).Single(item => item.Kind == kind);
         }
         finally { gate.Release(); }
     }
 
-    private static bool IsQueued(MaterialCodeApplication application) =>
-        application.WorkflowMessage?.StartsWith(AutomaticQueuePrefix, StringComparison.Ordinal) == true;
+    private static bool IsQueued(MaterialCodeApplication application) => IsExplicitRetry(application)
+        || application.WorkflowMessage?.StartsWith(AutomaticQueuePrefix, StringComparison.Ordinal) == true;
+
+    private static bool IsExplicitRetry(MaterialCodeApplication application) =>
+        application.WorkflowMessage?.StartsWith(ExplicitRetryQueuePrefix, StringComparison.Ordinal) == true;
 
     private async Task<int> QueueAutomaticAsync(IReadOnlyList<MaterialCodeApplication> applications,
-        string actor, CancellationToken cancellationToken)
+        string actor, CancellationToken cancellationToken, bool explicitRetry = false)
     {
         var count = 0;
         foreach (var application in applications.DistinctBy(item => item.Id))
         {
-            if (IsQueued(application)) continue;
+            if (IsQueued(application) && (!explicitRetry || IsExplicitRetry(application))) continue;
             await materials.RecordMaterialCodeApplicationWorkflowAsync(application.Id,
                 MaterialCodeWorkflowState.PendingApproval, actor, timeProvider.GetUtcNow(),
-                AutomaticQueuePrefix + actor, cancellationToken);
+                (explicitRetry ? ExplicitRetryQueuePrefix : AutomaticQueuePrefix) + actor, cancellationToken);
             count++;
         }
         return count;
@@ -451,14 +475,7 @@ public sealed partial class BomHeaderService(
         {
             var package = await repository.FindReleasePackageAsync(packageId, cancellationToken);
             if (package is null || package.State != ReleasePackageState.Published) continue;
-            ProjectBomHeaderKind[] kinds = package.Scope switch
-            {
-                ReleaseScope.StandardLongLead or ReleaseScope.StandardFormal or ReleaseScope.StandardSupplement => [ProjectBomHeaderKind.Standard],
-                ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardLongLead or ReleaseScope.NonStandardSupplement => [ProjectBomHeaderKind.NonStandard],
-                ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalLongLead or ReleaseScope.ElectricalSupplement => [ProjectBomHeaderKind.Electrical],
-                ReleaseScope.LegacyCombined => [ProjectBomHeaderKind.Standard, ProjectBomHeaderKind.NonStandard, ProjectBomHeaderKind.Electrical],
-                _ => []
-            };
+            var kinds = ReleasedHeaderKinds(package.Scope);
             var actor = package.ApprovalTasks.OrderBy(task => task.StepOrder)
                 .FirstOrDefault(task => task.Decision == ApprovalDecision.Approved)?.DecisionBy ?? "system";
             foreach (var kind in kinds)
@@ -479,6 +496,47 @@ public sealed partial class BomHeaderService(
         }
     }
 
+    private static ProjectBomHeaderKind[] ReleasedHeaderKinds(ReleaseScope scope) => scope switch
+    {
+        ReleaseScope.StandardLongLead or ReleaseScope.StandardFormal or ReleaseScope.StandardSupplement => [ProjectBomHeaderKind.Standard],
+        ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardLongLead or ReleaseScope.NonStandardSupplement => [ProjectBomHeaderKind.NonStandard],
+        ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalLongLead or ReleaseScope.ElectricalSupplement => [ProjectBomHeaderKind.Electrical],
+        ReleaseScope.LegacyCombined => [ProjectBomHeaderKind.Standard, ProjectBomHeaderKind.NonStandard, ProjectBomHeaderKind.Electrical],
+        _ => []
+    };
+
+    public async Task RecoverOriginalReleaseHeaderSyncAsync(Guid releasePackageId, CancellationToken ct)
+    {
+        var package = await repository.FindReleasePackageAsync(releasePackageId, ct);
+        if (package is not { State: ReleasePackageState.Published, PublishedAt: { } publishedAt }
+            || package.ApprovalTasks.Count == 0 || package.ApprovalTasks.Any(task => task.Decision != ApprovalDecision.Approved)) return;
+        var project = await repository.FindProjectAsync(package.ProjectId, ct);
+        if (project is null) return;
+
+        var newer = (await repository.ListReleasePackagesAsync(project.Id, ct))
+            .Where(item => item.State == ReleasePackageState.Published && item.PublishedAt > publishedAt)
+            .SelectMany(item => ReleasedHeaderKinds(item.Scope)).ToHashSet();
+        var gate = AutomaticApplicationLocks.GetOrAdd(project.RootProjectId ?? project.Id, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            var applications = await materials.ListMaterialCodeApplicationsAsync(project.Id, null, ct);
+            var bindings = await repository.ListProjectBomHeaderBindingsAsync(project.Id, ct);
+            foreach (var kind in ReleasedHeaderKinds(package.Scope).Where(kind => !newer.Contains(kind)))
+            {
+                var app = LatestHeaderApplication(applications, kind);
+                if (app is not { Status: MaterialCodeApplicationStatus.Approved, SyncTaskId: { } taskId }
+                    || app.RequestedAt < publishedAt || bindings.SingleOrDefault(item => item.Kind == kind)?.MaterialId != app.MaterialId) continue;
+                var task = await materials.FindSyncTaskAsync(taskId, ct);
+                if (task is not { Operation: MaterialSyncOperation.Create, Status: MaterialSyncStatus.PreviewReady, AttemptCount: 0 }) continue;
+                var batch = await CurrentHeaderSyncBatchAsync(app, ct);
+                if (batch is not { Status: MaterialSyncBatchItemStatus.Failed, Message: MaterialCodeSynchronizationService.SyncPermissionDenied }) continue;
+                await QueueAutomaticAsync([app], app.RequestedBy, ct, explicitRetry: true);
+            }
+        }
+        finally { gate.Release(); }
+    }
+
     public async Task<bool> ProcessAutomaticQueueAsync(CancellationToken cancellationToken)
     {
         await QueueFailedAutomaticAsync(cancellationToken);
@@ -495,7 +553,9 @@ public sealed partial class BomHeaderService(
             {
                 var current = await materials.FindMaterialCodeApplicationAsync(application.Id, cancellationToken);
                 if (current is null || !IsQueued(current)) continue;
-                var actor = current.WorkflowMessage![AutomaticQueuePrefix.Length..];
+                var explicitRetry = IsExplicitRetry(current);
+                var prefix = explicitRetry ? ExplicitRetryQueuePrefix : AutomaticQueuePrefix;
+                var actor = current.WorkflowMessage![prefix.Length..];
                 var binding = (await repository.ListProjectBomHeaderBindingsAsync(project.Id, cancellationToken))
                     .SingleOrDefault(item => item.Kind == current.BomHeaderKind);
                 var latest = LatestHeaderApplication(await materials.ListMaterialCodeApplicationsAsync(project.Id, null, cancellationToken), current.BomHeaderKind!.Value);
@@ -511,10 +571,20 @@ public sealed partial class BomHeaderService(
                     else if (current.Status == MaterialCodeApplicationStatus.Approved && current.SyncTaskId is Guid taskId)
                     {
                         // 中断恢复或重试复用原任务；已有批次则等待其完成，避免重复入队。
-                        var active = (await materials.ListSyncBatchItemsForTaskAsync(taskId, cancellationToken))
-                            .Any(item => item.Status is MaterialSyncBatchItemStatus.Queued or MaterialSyncBatchItemStatus.Running);
-                        if (!active && current.SyncStatus != MaterialSyncStatus.Succeeded)
-                            await syncBatches.CreateAutomaticAsync([taskId], actor, cancellationToken);
+                        var currentBatch = await CurrentHeaderSyncBatchAsync(current, cancellationToken);
+                        if (currentBatch is { Status: MaterialSyncBatchItemStatus.Failed } && !explicitRetry && !IsTemporaryBatch(currentBatch))
+                        {
+                            await RecordHeaderSyncFailureAsync(current, currentBatch, cancellationToken);
+                            continue;
+                        }
+                        if (current.SyncStatus == MaterialSyncStatus.Succeeded)
+                        {
+                            await materials.RecordMaterialCodeApplicationWorkflowAsync(current.Id, MaterialCodeWorkflowState.PendingBomSync,
+                                actor, timeProvider.GetUtcNow(), "U9C料品已回查确认，等待BOM同步结果", cancellationToken);
+                            continue;
+                        }
+                        if (currentBatch?.Status is not (MaterialSyncBatchItemStatus.Queued or MaterialSyncBatchItemStatus.Running))
+                            await syncBatches.CreateBomHeaderAsync(current.Id, taskId, actor, cancellationToken);
                         await materials.RecordMaterialCodeApplicationWorkflowAsync(current.Id,
                             MaterialCodeWorkflowState.PendingMaterialSync, actor, timeProvider.GetUtcNow(),
                             "原任务已进入同步流程，请查看U9C同步结果", cancellationToken);
@@ -547,15 +617,22 @@ public sealed partial class BomHeaderService(
                 continue;
             }
             if (IsQueued(application)) continue;
-            var failed = application.WorkflowMessage?.StartsWith(AutomaticFailurePrefix, StringComparison.Ordinal) == true
-                || application.Status == MaterialCodeApplicationStatus.Approved
-                    && application.SyncTaskId is not null
-                    && (application.SyncStatus is MaterialSyncStatus.Failed or MaterialSyncStatus.NeedsReview);
+            var failed = application.WorkflowMessage?.StartsWith(AutomaticFailurePrefix, StringComparison.Ordinal) == true;
+            var syncRetryDue = false;
             if (application.Status == MaterialCodeApplicationStatus.Approved && application.SyncTaskId is Guid taskId)
             {
                 var items = await materials.ListSyncBatchItemsForTaskAsync(taskId, cancellationToken);
-                if (items.Any(item => item.Status is MaterialSyncBatchItemStatus.Queued or MaterialSyncBatchItemStatus.Running)) continue;
-                failed |= items.Any(item => item.Status is MaterialSyncBatchItemStatus.Failed or MaterialSyncBatchItemStatus.Waiting);
+                var batch = CurrentHeaderSyncBatch(items);
+                if (batch is { Status: MaterialSyncBatchItemStatus.Queued or MaterialSyncBatchItemStatus.Running }) continue;
+                if (batch is { Status: MaterialSyncBatchItemStatus.Failed })
+                {
+                    if (!IsTemporaryBatch(batch) || application.SyncStatus != MaterialSyncStatus.Failed) continue;
+                    var consecutive = items.OrderByDescending(item => item.CompletedAt).TakeWhile(IsTemporaryBatch).Count();
+                    var delay = SyncRetryBackoff[Math.Clamp(consecutive - 1, 0, SyncRetryBackoff.Length - 1)];
+                    if (batch.CompletedAt is null || batch.CompletedAt.Value + delay > timeProvider.GetUtcNow()) continue;
+                    syncRetryDue = failed = true;
+                }
+                else syncRetryDue = failed = batch is null && application.SyncStatus == MaterialSyncStatus.PreviewReady;
             }
             if (!failed && application.Status == MaterialCodeApplicationStatus.Pending
                 && string.IsNullOrWhiteSpace(application.WorkflowMessage))
@@ -566,8 +643,7 @@ public sealed partial class BomHeaderService(
             }
             if (!failed) continue;
             var now = timeProvider.GetUtcNow();
-            var due = AutomaticRetryDue.GetOrAdd(application.Id, now.AddMinutes(1));
-            if (due > now) continue;
+            if (!syncRetryDue && AutomaticRetryDue.GetOrAdd(application.Id, now.AddMinutes(1)) > now) continue;
             var project = await repository.FindProjectAsync(application.ProjectId, cancellationToken);
             if (project is null) continue;
             var gate = AutomaticApplicationLocks.GetOrAdd(project.RootProjectId ?? project.Id, static _ => new SemaphoreSlim(1, 1));
@@ -586,6 +662,14 @@ public sealed partial class BomHeaderService(
             }
             finally { gate.Release(); }
         }
+    }
+
+    private async Task RecordHeaderSyncFailureAsync(MaterialCodeApplication application, MaterialSyncBatchItem batch, CancellationToken ct)
+    {
+        var message = string.IsNullOrWhiteSpace(batch.Message) ? "U9C表头料号同步失败，请核对同步记录。" : batch.Message;
+        if (application.WorkflowState != MaterialCodeWorkflowState.MaterialSyncFailed || application.WorkflowMessage != message)
+            await materials.RecordMaterialCodeApplicationWorkflowAsync(application.Id, MaterialCodeWorkflowState.MaterialSyncFailed,
+                application.RequestedBy, timeProvider.GetUtcNow(), message, ct);
     }
 
     private async Task<MaterialCodeApplication> CreateHeaderApplicationAsync(

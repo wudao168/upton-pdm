@@ -50,8 +50,9 @@ public sealed class BomU9AutomationRetryHostedService(
     {
         var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
         var materials = scope.ServiceProvider.GetRequiredService<IMaterialRepository>();
+        var retries = scope.ServiceProvider.GetRequiredService<IBomU9AutomationRetryStore>();
         var scheduled = 0;
-        var projects = await repository.ListProjectsAsync(cancellationToken);
+        var projects = await repository.ListProjectHeadersAsync(cancellationToken);
         foreach (var project in projects)
         {
             var bindings = await repository.ListProjectBomHeaderBindingsAsync(project.Id, cancellationToken);
@@ -59,8 +60,8 @@ public sealed class BomU9AutomationRetryHostedService(
             {
                 var material = await materials.FindMaterialAsync(binding.MaterialId, cancellationToken);
                 if (material?.U9SyncConfirmed != true) continue;
-                BomU9AutomationRetryQueue.Schedule(project.Id, binding.Kind, "启动自检：重新评估U9C BOM自动创建",
-                    timeProvider.GetUtcNow().AddSeconds(scheduled * 5), immediate: true);
+                await retries.ScheduleAsync(project.Id, binding.Kind, "启动自检：重新评估U9C BOM自动创建",
+                    timeProvider.GetUtcNow().AddSeconds(scheduled * 5), cancellationToken);
                 scheduled++;
             }
         }
@@ -69,7 +70,8 @@ public sealed class BomU9AutomationRetryHostedService(
 
     private async Task RetryDueAsync(AsyncServiceScope scope, CancellationToken cancellationToken)
     {
-        var due = BomU9AutomationRetryQueue.TakeDue(timeProvider.GetUtcNow(), 3);
+        var retries = scope.ServiceProvider.GetRequiredService<IBomU9AutomationRetryStore>();
+        var due = await retries.TakeDueAsync(timeProvider.GetUtcNow(), 3, cancellationToken);
         if (due.Count == 0) return;
         var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
         var automation = scope.ServiceProvider.GetRequiredService<ApprovalU9AutomationService>();
@@ -78,7 +80,8 @@ public sealed class BomU9AutomationRetryHostedService(
             if (cancellationToken.IsCancellationRequested) return;
             try
             {
-                var result = await automation.ContinueAfterMaterialSyncAsync(retry.ProjectId, SystemActor, cancellationToken);
+                var result = await automation.ContinueAfterMaterialSyncAsync(retry.ProjectId, SystemActor, cancellationToken,
+                    retry.Kind, retry.Attempt);
                 await repository.AppendAuditAsync(new AuditEntry(
                     Guid.NewGuid(), timeProvider.GetUtcNow(), SystemActor, "u9.bom-auto-retry",
                     nameof(ProjectBomHeaderBinding), $"{retry.ProjectId}:{retry.Kind}",

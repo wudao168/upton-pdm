@@ -16,8 +16,17 @@ export interface PurchaseLine {
   supplierCode: string; supplierName: string; buyerCode: string; buyerName: string; projectCode: string; subprojectCode: string
   unitCode: string; unitName: string; quantity: number; currency: string; netAmount?: number | null; unitPrice?: number | null
 }
+export interface PurchaseCollectionStatus {
+  lastAttempt?: string | null; lastSuccess?: string | null; from?: string | null; through?: string | null
+  error?: string | null; sourceCount: number
+}
+export interface PurchaseCollectionActivity {
+  status: PurchaseCollectionStatus
+  running: boolean
+  canSynchronize: boolean
+}
 export interface PurchaseAnalysis {
-  status: { lastAttempt?: string; lastSuccess?: string; from?: string; through?: string; error?: string; sourceCount: number }
+  status: PurchaseCollectionStatus
   from: string; through: string; options: Record<string, { value: string; label: string }[]>
   frequent: PurchaseMetric[]; volume: PurchaseMetric[]; spend: PurchaseMetric[]; prices: PurchaseMetric[]; fragmented: PurchaseMetric[]; suppliers: PurchaseMetric[]
   trend: { month: string; orders: number; quantity: number; amount?: number | null; averagePrice?: number | null }[]

@@ -946,6 +946,7 @@ public sealed record ReleasePackage(
     [System.Text.Json.Serialization.JsonIgnore]
     public long RowVersion { get; init; }
     public bool CanResumePreviewRetry => ReleasePreviewPolicy.CanResumeFailedPackage(this);
+    public string? ExecutionPhase { get; init; }
 
     public PdfTitleBlockSnapshot? PdfTitleBlockSnapshot { get; init; }
     public ReleaseDrawingReview? DrawingReview { get; init; }

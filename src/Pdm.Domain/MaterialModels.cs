@@ -84,7 +84,8 @@ public enum MaterialCodeResolutionStatus
     ApplicationApproved = 4,
     Verified = 5,
     ValidationFailed = 6,
-    CodeNotFound = 7
+    CodeNotFound = 7,
+    ApplicationBlocked = 8
 }
 
 public sealed record MaterialCodeResolution(
@@ -95,6 +96,7 @@ public sealed record MaterialCodeResolution(
     MaterialCodeApplication? Application)
 {
     public IReadOnlyList<string> Issues { get; init; } = [];
+    public bool HasArchivedDuplicate { get; init; }
 }
 
 public enum MaterialSyncStatus
@@ -164,14 +166,18 @@ public sealed record MaterialSyncBatch(
 
 public sealed record MaterialSyncBatchClaim(
     MaterialSyncBatch Batch,
-    MaterialSyncBatchItem Item);
+    MaterialSyncBatchItem Item,
+    Guid? BomHeaderApplicationId = null,
+    bool Automatic = false,
+    bool Reclaimed = false);
 
 public enum U9MaterialFullSyncStatus
 {
     Running = 0,
     Succeeded = 1,
     PartiallySucceeded = 2,
-    Failed = 3
+    Failed = 3,
+    Interrupted = 4
 }
 
 public enum MaterialDataSource

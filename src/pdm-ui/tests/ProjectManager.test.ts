@@ -89,6 +89,22 @@ function mountProjectManager(directory = emptyDirectory, sourceProjects = [paren
 }
 
 describe('ProjectManager', () => {
+  it('仅按历史导入权限显示入口，撤销权限后关闭已打开的导入窗口', async () => {
+    const wrapper = mountProjectManager()
+    const action = () => wrapper.findAll('button').find(button => button.text() === '导入历史项目')
+    try {
+      await wrapper.setProps({ canCreate: true, canImportHistory: false, activeCompanyId: 'org-1', token: 'test-session' })
+      expect(action()).toBeUndefined()
+      await wrapper.setProps({ canCreate: false, canImportHistory: true })
+      await action()!.trigger('click')
+      expect(wrapper.getComponent({ name: 'HistoricalProjectImportDialog' }).props('modelValue')).toBe(true)
+      await wrapper.setProps({ canImportHistory: false })
+      expect(action()).toBeUndefined()
+      await wrapper.setProps({ canImportHistory: true })
+      expect(wrapper.getComponent({ name: 'HistoricalProjectImportDialog' }).props('modelValue')).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('主项目人员配置只认服务返回的当前项目范围和写入权限，撤销后立即收起操作', async () => {
     const project = { ...parent, executionUnitId: 'division-1', canManageMainStaffing: true, canReassignPrimaryManager: false }
     const wrapper = mountProjectManager(emptyDirectory, [project], true)

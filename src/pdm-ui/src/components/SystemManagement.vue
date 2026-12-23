@@ -99,6 +99,7 @@ defineExpose({ canLeave })
     </header>
     <U9IntegrationManagement
       v-if="activeTab === 'u9'"
+      :active="active"
       :token="token"
       :company-id="activeOrganizationId"
       :customers="customers"

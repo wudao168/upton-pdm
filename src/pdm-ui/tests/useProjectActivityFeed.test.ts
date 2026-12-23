@@ -13,11 +13,11 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); read.mockReset(); 
 afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.restoreAllMocks() })
 it('polls and notifies only new important events once, keeping the initial visit quiet', async () => {
   read.mockResolvedValue([item('old')])
-  let feed!: ReturnType<typeof useProjectActivityFeed>
   const open = vi.fn()
-  wrapper = mount(defineComponent({ setup() { feed = useProjectActivityFeed(() => 'token', () => 'company:user', open); return () => null } }))
+  wrapper = mount(defineComponent({ setup() { useProjectActivityFeed(() => 'token', () => 'company:user', open); return () => null } }))
   await flushPromises()
-  expect(feed.items.value).toHaveLength(1); expect(notify).not.toHaveBeenCalled()
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(notify).not.toHaveBeenCalled()
   read.mockResolvedValue([item('new')])
   await vi.advanceTimersByTimeAsync(30000); await flushPromises()
   expect(notify).toHaveBeenCalledTimes(1)
@@ -26,26 +26,30 @@ it('polls and notifies only new important events once, keeping the initial visit
   await vi.advanceTimersByTimeAsync(30000); await flushPromises()
   expect(notify).toHaveBeenCalledTimes(1)
 })
-it('discards an in-flight response from the old company and clears on logout', async () => {
+it('discards an in-flight response from the old company and stops polling on logout', async () => {
   const token = ref('token'), scope = ref('A')
   let resolveOld!: (items: ProjectActivity[]) => void
   read.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve })).mockResolvedValue([item('B')])
-  let feed!: ReturnType<typeof useProjectActivityFeed>
-  wrapper = mount(defineComponent({ setup() { feed = useProjectActivityFeed(() => token.value, () => scope.value, vi.fn()); return () => null } }))
+  wrapper = mount(defineComponent({ setup() { useProjectActivityFeed(() => token.value, () => scope.value, vi.fn()); return () => null } }))
+  const oldRequest = read.mock.calls[0]![1] as AbortSignal
   scope.value = 'B'; await flushPromises()
-  expect(feed.items.value[0]?.id).toBe('B')
+  expect(oldRequest.aborted).toBe(true)
   resolveOld([item('A')]); await flushPromises()
-  expect(feed.items.value[0]?.id).toBe('B')
+  expect(sessionStorage.getItem('plm.project-activity.seen:B')).toBe('["B"]')
+  expect(notify).not.toHaveBeenCalled()
   token.value = ''; await flushPromises()
-  expect(feed.items.value).toEqual([])
+  await vi.advanceTimersByTimeAsync(30000)
+  expect(read).toHaveBeenCalledTimes(2)
 })
-it('clears stale feed on failure and expires entries locally', async () => {
-  read.mockResolvedValue([{ ...item('old'), expiresAt: new Date(now + 10000).toISOString() }])
-  let feed!: ReturnType<typeof useProjectActivityFeed>
-  wrapper = mount(defineComponent({ setup() { feed = useProjectActivityFeed(() => 'token', () => 'company:user', vi.fn()); return () => null } }))
+it('recovers after a failed poll and ignores activities that expired during it', async () => {
+  read.mockResolvedValue([])
+  wrapper = mount(defineComponent({ setup() { useProjectActivityFeed(() => 'token', () => 'company:user', vi.fn()); return () => null } }))
   await flushPromises()
-  read.mockRejectedValue(new Error('network'))
+  read.mockRejectedValueOnce(new Error('network'))
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   await vi.advanceTimersByTimeAsync(30000); await flushPromises()
-  expect(feed.items.value).toEqual([])
+  read.mockResolvedValue([{ ...item('expired'), expiresAt: new Date(now + 10000).toISOString() }])
+  await vi.advanceTimersByTimeAsync(30000); await flushPromises()
+  expect(read).toHaveBeenCalledTimes(3)
+  expect(notify).not.toHaveBeenCalled()
 })

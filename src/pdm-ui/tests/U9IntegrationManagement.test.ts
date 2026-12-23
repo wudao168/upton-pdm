@@ -99,7 +99,7 @@ describe('U9IntegrationManagement', () => {
 
     expect(wrapper.find('.u9-integration-page > .pdm-pagebar').exists()).toBe(false)
     const tabs = wrapper.findAll('[role="tab"]')
-    expect(tabs.map(tab => tab.text())).toEqual(['基础设置', '接口设置', '客户查询', '料品同步', '采购分析采集'])
+    expect(tabs.map(tab => tab.text())).toEqual(['基础设置', '接口设置', '客户查询', '料品同步', '采购采集'])
     expect(tabs.find(tab => tab.text().includes('基础设置'))?.attributes('aria-selected')).toBe('true')
     expect(wrapper.get('input[name="u9BaseUrl"]').element).toHaveProperty('value', settings.baseUrl)
 

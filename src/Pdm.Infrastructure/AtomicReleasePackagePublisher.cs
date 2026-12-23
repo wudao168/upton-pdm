@@ -217,7 +217,10 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
         var releaseRoot = StorageLocationPolicy.Normalize(project.ReleaseLocation);
         var finalDirectory = StorageLocationPolicy.ResolveUnder(releaseRoot, package.Number);
         if (Directory.Exists(finalDirectory))
+        {
+            ReleasePublishingProgress.Set(package.Id, "复核生产资料投放");
             return await RestorePublicationAsync(package, vaultRoot, finalDirectory, previewSources, cancellationToken);
+        }
         var stagingDirectory = StorageLocationPolicy.ResolveUnder(vaultRoot, Path.Combine(".release-staging", package.Number));
         if (!Directory.Exists(stagingDirectory))
         {
@@ -245,7 +248,7 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
 
         // 核对审批冻结的工程图，原文件直接作为正式版本和PDF转换来源。
         Dictionary<Guid, FormalDrawingSource> formalDrawings;
-        ReleasePublishingProgress.Set(package.Id, "核对审批冻结工程图");
+        ReleasePublishingProgress.Set(package.Id, "核对冻结图纸并转换 STEP/PDF");
         try
         {
             var workSources = previewSources.Where(source => package.LocksDocuments && !source.AlreadyReleased).ToArray();
@@ -310,6 +313,7 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
             var path = ReleaseDeliveryFiles.PreviewPath(stagingDirectory, preview);
             return File.Exists(path) ? path : Path.Combine(stagingDirectory, "previews", Path.GetFileName(preview.StorageRelativePath));
         }).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        ReleasePublishingProgress.Set(package.Id, "投放生产资料");
         var sourceFiles = package.Scope == ReleaseScope.ElectricalDrawing
             ? package.ElectricalDrawingFiles.Select(file => ElectricalDrawingPath(stagingDirectory, file)).ToArray()
             : Directory.GetFiles(stagingDirectory, "*", SearchOption.AllDirectories)

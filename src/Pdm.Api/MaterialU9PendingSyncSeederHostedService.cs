@@ -5,7 +5,7 @@ namespace Upton.Pdm.Api;
 
 /// <summary>
 /// 持续补排队：料品批准与批次创建之间中断，或非标发布仅生成预览时，自动恢复首次同步。
-/// 已有批次、执行失败及属性修改任务仍走各自的重试或人工确认流程。
+/// 已发布的冻结非标件可恢复未执行过的权限拒绝任务，其余失败及属性修改走各自的重试或人工确认流程。
 /// </summary>
 public sealed class MaterialU9PendingSyncSeederHostedService(
     IServiceScopeFactory scopeFactory,
@@ -38,18 +38,59 @@ public sealed class MaterialU9PendingSyncSeederHostedService(
         await using var scope = scopeFactory.CreateAsyncScope();
         var materials = scope.ServiceProvider.GetRequiredService<IMaterialRepository>();
         var batches = scope.ServiceProvider.GetRequiredService<MaterialSyncBatchService>();
-
         var candidates = new List<Guid>();
+        var recoveredProjects = new HashSet<Guid>();
         foreach (var task in await materials.ListSyncTasksAsync(cancellationToken))
         {
+            if (task.BomHeaderKind is not null) continue;
             if (task.Status != MaterialSyncStatus.PreviewReady || task.AttemptCount != 0) continue;
             var material = await materials.FindMaterialAsync(task.MaterialId, cancellationToken);
             if (material is null) continue;
             if (task.Operation == MaterialSyncOperation.Create && (material.IsArchived || material.U9SyncConfirmed)) continue;
             if (task.Operation != MaterialSyncOperation.SetAvailability && (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved)) continue;
             if (task.Operation != MaterialSyncOperation.Create && material.MasterOwner != MaterialMasterOwner.Pdm) continue;
-            if ((await materials.ListSyncBatchItemsForTaskAsync(task.Id, cancellationToken)).Count > 0) continue;
+            var attempted = await materials.ListSyncBatchItemsForTaskAsync(task.Id, cancellationToken);
+            if (attempted.Count > 0)
+            {
+                if (!attempted.All(item => item.Status == MaterialSyncBatchItemStatus.Failed
+                    && item.Message == MaterialCodeSynchronizationService.SyncPermissionDenied)) continue;
+                var synchronization = scope.ServiceProvider.GetRequiredService<MaterialCodeSynchronizationService>();
+                try
+                {
+                    if (await synchronization.TrySynchronizePublishedMaterialAsync(task, material, SystemActor, cancellationToken) is Guid projectId)
+                    {
+                        recoveredProjects.Add(projectId);
+                        logger.LogInformation("Recovered U9C creation task {TaskId} from an approved publication.", task.Id);
+                    }
+                    else
+                    {
+                        await synchronization.RecordAutomaticBlockAsync(task.Id, SystemActor,
+                            "此前批次在权限校验时中止，未执行U9C写入。缺少可核实的原发布依据，待核对后恢复。",
+                            null, cancellationToken);
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception exception)
+                {
+                    logger.LogWarning(exception, "U9C creation task {TaskId} could not be recovered from its publication.", task.Id);
+                }
+                continue;
+            }
             candidates.Add(task.Id);
+        }
+
+        foreach (var projectId in recoveredProjects)
+        {
+            var automation = scope.ServiceProvider.GetRequiredService<ApprovalU9AutomationService>();
+            try { await automation.ContinueAfterMaterialSyncAsync(projectId, SystemActor, cancellationToken); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception exception)
+            {
+                var retries = scope.ServiceProvider.GetRequiredService<IBomU9AutomationRetryStore>();
+                await retries.ScheduleAsync(projectId, ProjectBomHeaderKind.NonStandard,
+                    "料品已回查，BOM后续处理待重试。", timeProvider.GetUtcNow(), cancellationToken);
+                logger.LogWarning(exception, "Unable to continue U9C BOM synchronization after recovering published materials for {ProjectId}.", projectId);
+            }
         }
 
         if (candidates.Count == 0) return;

@@ -111,7 +111,7 @@ public sealed partial class InMemoryPdmRepository
             .OrderByDescending(item => item.CreatedAt).ToArray());
     }
 
-    public Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken, bool excludeStockAlerts = false)
     {
         lock (gate)
         {
@@ -124,6 +124,7 @@ public sealed partial class InMemoryPdmRepository
                 .Where(item => !item.SourceKey.StartsWith("calendar-todo:", StringComparison.Ordinal) || TenantContext.CompanyId is Guid company && item.SourceKey.StartsWith($"calendar-todo:{company:N}:", StringComparison.Ordinal))
                 .Where(item => item.Category is not ("work-hours" or "work-hours-correction") || TenantContext.CompanyId is not Guid hoursCompany || item.SourceKey.StartsWith($"{item.Category}:{hoursCompany:N}:", StringComparison.Ordinal))
                 .Where(item => item.Category != "stocked-material" || TenantContext.CompanyId is not Guid stockedCompany || item.SourceKey.StartsWith($"stocked-low:{stockedCompany:N}:", StringComparison.Ordinal))
+                .Where(item => !excludeStockAlerts || !StockAlertNotifications.IsStockAlert(item))
                 .Where(item => !item.IsPlanOverdueReminder && !item.Category.StartsWith(ProjectActivityFeed.Prefix, StringComparison.Ordinal))
                 .OrderByDescending(item => item.CreatedAt)
                 .ThenByDescending(item => item.Id)
@@ -135,6 +136,42 @@ public sealed partial class InMemoryPdmRepository
                 .Take(Math.Clamp(take, 1, 200))
                 .ToArray());
         }
+    }
+
+    private IEnumerable<UserNotification> StockAlerts(string recipient, Guid company) => userNotifications.Values.Where(item =>
+        item.Recipient.Equals(recipient, StringComparison.OrdinalIgnoreCase) && StockAlertNotifications.IsStockAlert(item)
+        && item.SourceKey.StartsWith(StockAlertNotifications.CompanyPrefix(company), StringComparison.Ordinal));
+
+    public Task<IReadOnlyList<StockAlertGroup>> ListStockAlertGroupsAsync(string recipient, Guid company, int take, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            var groups = StockAlerts(recipient, company).GroupBy(n => StockAlertNotifications.Day(n.CreatedAt))
+                .Select(group => StockAlertNotifications.Summarize(group.Key, group.ToArray())).OrderByDescending(group => group.LatestAt).ToArray();
+            return Task.FromResult<IReadOnlyList<StockAlertGroup>>(groups.Where(group => group.UnreadCount > 0)
+                .Concat(groups.Where(group => group.UnreadCount == 0).Take(take)).OrderByDescending(group => group.LatestAt).ToArray());
+        }
+    }
+
+    public Task<IReadOnlyList<UserNotification>> ListStockAlertsForDayAsync(string recipient, Guid company, DateOnly day, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (gate) return Task.FromResult<IReadOnlyList<UserNotification>>(StockAlerts(recipient, company)
+            .Where(n => StockAlertNotifications.Day(n.CreatedAt) == day).OrderByDescending(n => n.CreatedAt).ThenByDescending(n => n.Id).ToArray());
+    }
+
+    public Task MarkStockAlertsReadAsync(string recipient, Guid company, DateOnly day, DateTimeOffset through, string? materialKey, DateTimeOffset readAt, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            foreach (var item in StockAlerts(recipient, company).Where(n => n.ReadAt is null && n.CreatedAt <= through
+                && StockAlertNotifications.Day(n.CreatedAt) == day
+                && (materialKey is null || materialKey.Equals(StockAlertNotifications.MaterialKey(n), StringComparison.OrdinalIgnoreCase))).ToArray())
+                userNotifications[item.Id] = item with { ReadAt = readAt };
+        }
+        return Task.CompletedTask;
     }
 
     public async Task CreateUserNotificationsAsync(IReadOnlyList<UserNotification> notifications, CancellationToken cancellationToken)

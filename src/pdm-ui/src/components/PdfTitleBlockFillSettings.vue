@@ -57,7 +57,15 @@ async function save() {
 
 <template>
   <section class="pdm-panel pdm-manager-panel pdf-title-block-settings">
-    <header class="pdm-manager-heading"><div><h2>PDF 属性自动填写</h2><p>勾选后自动填写 PDF 原图框的对应位置。找不到图框标签时跳过该字段，继续发布。默认全部关闭。</p></div></header>
+    <header class="pdm-manager-heading">
+      <div>
+        <h2>PDF 属性自动填写</h2>
+        <p>勾选后自动填写 PDF 原图框的对应位置。找不到图框标签时跳过该字段，继续发布。默认全部关闭。</p>
+      </div>
+      <button type="button" class="pdm-primary-action pdf-settings-save" :disabled="!administrator || pending || saving" @click="save">
+        {{ saving ? '正在保存…' : '保存 PDF 填写设置' }}
+      </button>
+    </header>
     <p>系统字段表示 PLM 数据来源，图框标签用于定位 PDF 中对应的填写位置。两行设计人员分别对应“设计”和“制图”，均取该图纸送审版本的存档工程师姓名，存档日期取该版本的存档日期；合并发布流程的主设审核、机械主管批准取本发布包实际审核、批准人员及通过日期，提交时允许待签字，最终批准后填写并冻结。历史在途包沿用原图纸审核记录。物料信息取发布 BOM，数量取本次下发数量，项目与版本取发布记录。这里只填写PDF，不修改原生图档。</p>
     <fieldset class="pdf-field-list" :disabled="!administrator || pending || saving">
       <table class="pdf-mapping-table" aria-label="PDF 图框字段映射">
@@ -77,12 +85,12 @@ async function save() {
     </fieldset>
     <p class="pdm-inline-info">配置随发布包提交审批时冻结。修改仅影响新提交的发布包，历史发布包重转沿用原配置和数据。</p>
     <p v-if="!administrator">需要「编号与存储」管理权限才能修改此设置。</p>
-    <div class="pdm-settings-actions"><button type="button" class="pdm-primary-action" :disabled="!administrator || pending || saving" @click="save">{{ saving ? '正在保存…' : '保存 PDF 填写设置' }}</button></div>
   </section>
 </template>
 
 <style scoped>
 .pdf-title-block-settings { overflow-x: hidden; overflow-y: auto; }
+.pdf-settings-save { flex: 0 0 auto; white-space: nowrap; }
 .pdf-field-list { flex: 0 0 auto; min-width: 0; max-width: 620px; margin: 8px 0; padding: 0; border: 0; }
 .pdf-mapping-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .pdf-mapping-table th, .pdf-mapping-table td { text-align: center; vertical-align: middle; padding: 3px 8px; border-bottom: 1px solid var(--pdm-border); }

@@ -51,6 +51,7 @@ public static class InventoryEndpointExtensions
         api.MapGet("/u9-inventory-sync/status", async (
             HttpContext context,
             U9InventoryService service,
+            Upton.Pdm.Infrastructure.U9ScheduledSyncRuns runs,
             CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -59,6 +60,7 @@ public static class InventoryEndpointExtensions
             return Results.Ok(new
             {
                 Settings = MapSettings(settings),
+                LastSuccessAt = await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Inventory, cancellationToken),
                 LatestRun = latestRun is null ? null : MapRun(latestRun)
             });
         });

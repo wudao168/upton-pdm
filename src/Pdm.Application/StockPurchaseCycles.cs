@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
@@ -19,7 +20,8 @@ public sealed record StockCycleSettings(int MinDays = 60, int MaxDays = 120, int
 public sealed record StockPurchaseDay(DateOnly Date, decimal Quantity, int Orders, decimal ExcludedQuantity);
 public sealed record StockPurchaseCycle(string Rating, bool Idle, int? DaysSince, int? LastInterval, decimal? AverageDays,
     int? AnnualCount, int SampleCount, int SampleMonths, decimal? MonthlyEstimate, decimal? SuggestedQuantity,
-    int DifferentUnitLines, IReadOnlyList<StockPurchaseDay> History)
+    int DifferentUnitLines, IReadOnlyList<StockPurchaseDay> History,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InsufficientReason = null)
 {
     public bool Matches(string? filter) => filter switch
     {
@@ -32,11 +34,13 @@ public sealed record StockPurchaseCycle(string Rating, bool Idle, int? DaysSince
     };
 }
 public sealed record StockCycleSummary(StockCycleSettings Settings, DateOnly Today, DateOnly? From, DateOnly? Through,
-    string? Notice, Dictionary<string, int> Counts);
+    string? Notice, Dictionary<string, int> Counts,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InsufficientReason = null);
 
 // 输入为已按公司授权的有效采购订单快照，不含请购、到货或实时 U9C 调用。
 public sealed class StockPurchaseCycles
 {
+    private const int MinimumRatingDays = 3;
     // 快照发布后内容不可变。仅复用原始料号索引，每次查看分别核对公司、组织、日期及权限。
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<PurchaseAnalysisLine>,
         ILookup<string, PurchaseAnalysisLine>> Indexes = new();
@@ -56,14 +60,20 @@ public sealed class StockPurchaseCycles
         var from = asOf.AddMonths(-settings.HistoryMonths).AddDays(1);
         if (status.From > from) from = status.From.Value;
         var through = status.Through > today ? today : status.Through;
-        var ready = unavailable == null && status.LastSuccess.HasValue && status.From.HasValue && through >= from;
-        canEstimate = ready && string.IsNullOrWhiteSpace(status.Error);
-        var notice = unavailable ?? (!ready ? "尚无采购历史，请在采购分析中同步当前组织。"
-            : !canEstimate ? "采购同步未完成，保留上次统计，暂停数量估算。请先同步采购分析。"
+        // Older snapshots recorded company-level success only. New snapshots record successful scope even for empty organizations.
+        var covered = status.CollectedOrganizations?.Contains(organization, StringComparer.OrdinalIgnoreCase) ?? true;
+        var ready = unavailable == null && covered && status.LastSuccess.HasValue && status.From.HasValue && through >= from;
+        var failed = !string.IsNullOrWhiteSpace(status.Error);
+        canEstimate = ready && !failed;
+        var insufficientReason = unavailable ?? (failed ? $"最近一次采购采集失败。{status.Error}"
+            : !ready ? "当前组织尚未完成采购采集，请在「采购采集设置」中执行「立即采集」。" : null);
+        var notice = !ready ? insufficientReason
+            : failed ? "采购采集未完成，保留上次统计，暂停数量估算。请在「采购采集设置」中重新采集。"
             : stale ? "采购数据有延迟，间隔与用量按截止日统计。调整前请核对后续订单。"
-            : status.From > asOf.AddMonths(-settings.HistoryMonths).AddDays(1) ? "采购历史未覆盖完整查询期，按已同步范围展示。" : null);
+            : status.From > asOf.AddMonths(-settings.HistoryMonths).AddDays(1) ? "采购历史未覆盖完整查询期，按已同步范围展示。" : null;
         Summary = new(settings, today, ready ? from : null, ready ? through : null, notice,
-            new() { ["all"] = 0, ["frequent"] = 0, ["normal"] = 0, ["long"] = 0, ["idle"] = 0, ["insufficient"] = 0, ["review"] = 0 });
+            new() { ["all"] = 0, ["frequent"] = 0, ["normal"] = 0, ["long"] = 0, ["idle"] = 0, ["insufficient"] = 0, ["review"] = 0 },
+            insufficientReason);
         since = asOf.AddMonths(-settings.UsageMonths).AddDays(1);
         annual = asOf.AddYears(-1).AddDays(1);
         byMaterial = Indexes.GetValue(ready ? snapshot.Lines : Array.Empty<PurchaseAnalysisLine>(),
@@ -88,22 +98,25 @@ public sealed class StockPurchaseCycles
                 .Select(p => p.Sum(l => l.Quantity)).Where(q => q / 2 > typical).Sum())).ToArray();
         var s = Summary.Settings;
         var recent = history.Where(d => d.Date >= since).ToArray();
-        var sample = recent.Length >= 3 ? recent : history;
+        var sample = recent.Length >= MinimumRatingDays ? recent : history;
         int? elapsed = history.Length == 0 ? null : Summary.Today.DayNumber - history[0].Date.DayNumber;
         int? last = history.Length < 2 ? null : history[0].Date.DayNumber - history[1].Date.DayNumber;
         decimal? average = sample.Length < 2 ? null : (sample[0].Date.DayNumber - sample[^1].Date.DayNumber) / (decimal)(sample.Length - 1);
         var idle = other == 0 && (history.FirstOrDefault()?.Date ?? Summary.From) <= Summary.Through?.AddDays(-s.IdleDays);
-        var rating = other != 0 || sample.Length < 3 ? "insufficient"
+        var rating = other != 0 || sample.Length < MinimumRatingDays ? "insufficient"
             : average < s.MinDays / 2m ? "veryFrequent" : average < s.MinDays ? "frequent"
             : average <= s.MaxDays ? "normal" : average <= s.IdleDays ? "long" : "veryLong";
         // 仅按已覆盖的用量统计期估算采购量，不把缺失的历史或一次性采购当作稳定消耗。
         decimal? monthly = canEstimate && rating != "insufficient" && !idle && Summary.From <= since &&
             recent.Count(d => d.Quantity > d.ExcludedQuantity) >= 3
             ? recent.Sum(d => d.Quantity - d.ExcludedQuantity) / s.UsageMonths : null;
+        var insufficientReason = rating != "insufficient" || Summary.From is null ? null
+            : other != 0 ? $"该料号有 {other} 行采购记录的单位与库存单位不一致，请核对单位。"
+            : $"该料号在统计期内只有 {sample.Length} 个有效采购日期，至少需要 {MinimumRatingDays} 个。";
         var result = new StockPurchaseCycle(rating, idle, elapsed, last, average.HasValue ? decimal.Round(average.Value, 2) : null,
             Summary.From <= annual ? history.Count(d => d.Date >= annual) : null, sample.Length,
-            recent.Length >= 3 ? s.UsageMonths : s.HistoryMonths, monthly.HasValue ? decimal.Round(monthly.Value, 9) : null,
-            monthly.HasValue ? decimal.Ceiling(decimal.Round(monthly.Value * s.TargetMonths, 9)) : null, other, history);
+            recent.Length >= MinimumRatingDays ? s.UsageMonths : s.HistoryMonths, monthly.HasValue ? decimal.Round(monthly.Value, 9) : null,
+            monthly.HasValue ? decimal.Ceiling(decimal.Round(monthly.Value * s.TargetMonths, 9)) : null, other, history, insufficientReason);
         foreach (var key in Summary.Counts.Keys)
             if (key == "all" || result.Matches(key)) Summary.Counts[key]++;
         return result;

@@ -107,10 +107,11 @@ public partial class MainWindow
             var desktopState = ClientPackageUpdater.GetStatus(ClientUpdateState.Desktop, DesktopTarget);
             var addinState = ClientPackageUpdater.GetStatus(ClientUpdateState.Addin, plugin);
             var activeServer = ClientBootstrapLoader.GetServerAddress();
+            var availableReleases = updateConfiguration ?? bootstrapConfiguration;
             var currentReleases = checkedReleases != null
                 && string.Equals(releaseServer, activeServer, StringComparison.OrdinalIgnoreCase)
-                && !ClientPackageUpdater.IsUpdateAvailable(checkedReleases.ConfigurationVersion, bootstrapConfiguration.ConfigurationVersion)
-                ? checkedReleases : bootstrapConfiguration;
+                && !ClientPackageUpdater.IsUpdateAvailable(checkedReleases.ConfigurationVersion, availableReleases.ConfigurationVersion)
+                ? checkedReleases : availableReleases;
             SetVersionRow(desktop, LoadedDesktopVersion, currentReleases.Desktop.Version, desktopState);
             SetVersionRow(addin, ClientPackageUpdater.GetInstalledVersion(plugin), currentReleases.SolidWorksAddin.Version, addinState);
             install.IsEnabled = desktopState?.Phase == ClientUpdateState.Ready || desktopState?.Phase == ClientUpdateState.Waiting;

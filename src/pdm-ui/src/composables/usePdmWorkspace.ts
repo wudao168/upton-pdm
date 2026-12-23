@@ -17,7 +17,8 @@ import { canAccessBomRows, canReadGeneralReleases, canViewProjectTab, projectCen
 import { copyProjectContent as copyProjectContentRequest, previewProjectCopy as previewProjectCopyRequest } from '../api'
 import { transferApproval } from '../api'
 import { useNotificationPopups } from '../notificationReminders'
-import { listUserNotificationInbox, markAllUserNotificationsRead as markAllUserNotificationsReadRequest, markUserNotificationRead as markUserNotificationReadRequest } from '../api'
+import { listStockAlertsForDay, listUserNotificationInbox, markAllUserNotificationsRead as markAllUserNotificationsReadRequest, markStockAlertsRead as markStockAlertsReadRequest, markUserNotificationRead as markUserNotificationReadRequest } from '../api'
+import { isStockAlert, stockAlertDay, updateStockAlertGroups, type StockAlertGroup } from '../stockAlertNotifications'
 import { abandonDrawingReviewWritebacks as abandonDrawingReviewWritebacksRequest, addDrawingReviewMarkup as addDrawingReviewMarkupRequest, createDrawingReview as createDrawingReviewRequest, decideDrawingReviewSupervisor as decideDrawingReviewSupervisorRequest, decideDrawingReviewTarget as decideDrawingReviewTargetRequest, listDrawingReviewCandidates, listDrawingReviewers, listDrawingReviews, resolveDrawingReviewMarkup as resolveDrawingReviewMarkupRequest, resubmitDrawingReviewItem as resubmitDrawingReviewItemRequest, withdrawDrawingReview as withdrawDrawingReviewRequest } from '../api'
 import { batchUpdateBomItems as batchUpdateBomItemsRequest, changeMyPassword as changeMyPasswordRequest, checkHealth, compareDocumentVersions, createProject as createProjectRequest, createRole as createRoleRequest, createSubproject as createSubprojectRequest, createReleasePackage, createUser as createUserRequest, decideApproval, deleteProject as deleteProjectRequest, deleteReleasePackageDraft as deleteReleasePackageDraftRequest, deleteRole as deleteRoleRequest, emergencyDecideApproval, exportBom, exportWearPartBom, forceReleaseEditLock as forceReleaseEditLockRequest, generateMechanicalBom, getBomValidationRules, getCrmIntegrationSettings, getMyProfile, getOrganizationDirectory, getProjectNumberingOptions, getRolePermissionDirectory, getStorageStatus, getSystemSettings, importBom, listAudit, listBomBaselines, listBomVersions, listCustomers, listDocumentVersions, listDocumentWhereUsed, listEditLocks, listEquipmentTypes, listFolderTemplate, listMaterialCodeApplications, listMaterialSyncTasks, listMyApprovalTasks, listPasswordResetTasks, listProgramTemplateTasks, listProjects, loadProjectDocumentWorkspace, loadProjectWorkspace, loadBomSourceData, login as apiLogin, obsoleteDocument as obsoleteDocumentRequest, PdmApiError, postDesktopMessage, readDocumentVersionFile, readProjectRecordAudits, requestEditLockRelease as requestEditLockReleaseRequest, resetRequestedPassword as resetRequestedPasswordRequest, resetUserPassword as resetUserPasswordRequest, resolveBomItem as resolveBomItemRequest, restoreDocumentVersion, resumeSession as apiResumeSession, retryLongLeadU9 as retryLongLeadU9Request, listU9SyncBlockers as listU9SyncBlockersRequest, retryReleasePreview as retryReleasePreviewRequest, saveBom, saveEquipmentType as saveEquipmentTypeRequest, saveFolderTemplate as saveFolderTemplateRequest, saveOrganizationUnit as saveOrganizationUnitRequest, saveProjectOrganization as saveProjectOrganizationRequest, setBomEmptyDeclaration as setBomEmptyDeclarationRequest, submitReleasePackage, syncCrmCustomers as syncCrmCustomersRequest, testCrmIntegration as testCrmIntegrationRequest, updateChildProjectDesigners as updateChildProjectDesignersRequest, updateChildProjectManager as updateChildProjectManagerRequest, updateCrmIntegrationSettings as updateCrmIntegrationSettingsRequest, updateMainProjectStaffing as updateMainProjectStaffingRequest, updateMyProfile as updateMyProfileRequest, updateOrganizationCounters as updateOrganizationCountersRequest, updateOrganizationMemberships as updateOrganizationMembershipsRequest, updateOrganizationUnitManagers as updateOrganizationUnitManagersRequest, updateProject as updateProjectRequest, updateProjectExecutionUnit as updateProjectExecutionUnitRequest, updateProjectFolderPermissions as updateProjectFolderPermissionsRequest, updateProjectPhaseOwners as updateProjectPhaseOwnersRequest, updateReleasePackageDraft as updateReleasePackageDraftRequest, updateRolePermissions as updateRolePermissionsRequest, updateSystemSettings as updateSystemSettingsRequest, updateUser as updateUserRequest, uploadReleaseFile, withdrawReleasePackage } from '../api'
 import { setEquipmentTypesActive as setEquipmentTypesActiveRequest } from '../api'
@@ -323,6 +324,8 @@ export function usePdmWorkspace() {
   const auditEntries = ref<AuditEntry[]>([])
   const myApprovalTasks = ref<MyApprovalTask[]>([])
   const notifications = ref<UserNotification[]>([])
+  const stockAlertGroups = ref<StockAlertGroup[] | null>(null)
+  let stockAlertRevision = 0
   const notificationPopups = useNotificationPopups()
   let desktopNotificationBackground = false
   const materialCodeApprovalTasks = ref<MaterialCodeApplication[]>([])
@@ -1275,11 +1278,21 @@ export function usePdmWorkspace() {
   }
 
   async function markNotificationRead(notificationId: string) {
-    await markUserNotificationReadRequest(notificationId, accessToken)
+    const token = accessToken, company = activeCompanyId.value
+    const notice = notifications.value.find(item => item.id === notificationId)
+    await markUserNotificationReadRequest(notificationId, token)
+    if (token !== accessToken || company !== activeCompanyId.value) return
     notificationPopups.dismiss(notificationId)
     notifications.value = notifications.value.map(item => item.id === notificationId
       ? { ...item, readAt: item.readAt || new Date().toISOString() }
       : item)
+    if (notice && !notice.readAt && stockAlertGroups.value && isStockAlert(notice)) {
+      const day = stockAlertDay(notice.createdAt)
+      try {
+        const records = await readStockAlertDay(day)
+        if (token === accessToken && company === activeCompanyId.value) updateStockAlertGroup(day, records)
+      } catch { /* 下次消息刷新会重新读取该组计数。 */ }
+    }
   }
 
   async function markAllNotificationsRead() {
@@ -1289,6 +1302,31 @@ export function usePdmWorkspace() {
     notificationPopups.clear()
     const readAt = new Date().toISOString()
     notifications.value = notifications.value.map(item => ({ ...item, readAt: item.readAt || readAt }))
+    stockAlertRevision++
+    if (stockAlertGroups.value) stockAlertGroups.value = stockAlertGroups.value.map(group => ({ ...group, unreadCount: 0 }))
+  }
+
+  async function readStockAlertDay(day: string) {
+    const token = accessToken, company = activeCompanyId.value
+    const notices = await listStockAlertsForDay(day, token)
+    return token === accessToken && company === activeCompanyId.value ? notices : []
+  }
+
+  async function markStockAlertDayRead(day: string, through: string, materialKey?: string) {
+    const token = accessToken, company = activeCompanyId.value
+    const notices = await markStockAlertsReadRequest(day, through, materialKey, token)
+    if (token !== accessToken || company !== activeCompanyId.value) return []
+    const read = new Map(notices.filter(notice => notice.readAt).map(notice => [notice.id, notice.readAt]))
+    notifications.value = notifications.value.map(notice => read.has(notice.id) ? { ...notice, readAt: read.get(notice.id) } : notice)
+    notificationPopups.suppress([...read.keys()])
+    updateStockAlertGroup(day, notices)
+    return notices
+  }
+
+  function updateStockAlertGroup(day: string, notices: UserNotification[]) {
+    if (!stockAlertGroups.value || !notices.length) return
+    stockAlertRevision++
+    stockAlertGroups.value = updateStockAlertGroups(stockAlertGroups.value, day, notices)
   }
 
   async function requestEditLocks() {
@@ -1306,6 +1344,8 @@ export function usePdmWorkspace() {
     extraInboxFailures.value = []
     myApprovalTasks.value = []
     notifications.value = []
+    stockAlertGroups.value = null
+    stockAlertRevision++
     notificationPopups.reset()
     materialCodeApprovalTasks.value = []
     materialSyncTasks.value = []
@@ -1339,10 +1379,12 @@ export function usePdmWorkspace() {
       return update(target, readInboxList(label, request, target.value, name => errors.push(name)))
     }
     try {
+      const readingStockAlertRevision = stockAlertRevision
       const eligibility = requestMaterialNotificationEligibility(scope.token, current, unavailable)
       await Promise.all([
         update(myApprovalTasks, listMyApprovalTasks(scope.token, myApprovalTasks.value, unavailable)),
         read(notifications, '系统消息', listUserNotificationInbox(scope.token).then(snapshot => {
+          if (current() && readingStockAlertRevision === stockAlertRevision) stockAlertGroups.value = snapshot.stockAlertGroups ?? null
           if (current() && !document.hidden && !desktopNotificationBackground) {
             notificationPopups.receive(snapshot)
             postDesktopMessage('notification-inbox-observed', {
@@ -2657,6 +2699,9 @@ export function usePdmWorkspace() {
     refreshApprovalInbox,
     refreshNotificationReminders,
     markNotificationRead,
+    stockAlertGroups,
+    readStockAlertDay,
+    markStockAlertDayRead,
     markAllNotificationsRead,
     requestEditLockRelease,
     forceReleaseEditLock,

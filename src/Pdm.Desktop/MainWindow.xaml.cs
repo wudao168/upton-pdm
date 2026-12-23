@@ -89,12 +89,11 @@ public partial class MainWindow : Window
     private string localUiHostName = UiHostName;
     private bool hideAfterStartupNavigation;
     private ClientBootstrapConfiguration bootstrapConfiguration = new();
+    private ClientBootstrapConfiguration? updateConfiguration;
     private bool usingServerUi;
     private CancellationTokenSource? connectionAttempt;
     private int connectionFailures;
     private ulong latestNavigation;
-    private string appliedConfigurationVersion = string.Empty;
-    private string appliedUiBaseUrl = string.Empty;
     private bool showingServerSettings;
     private WorkspaceStateRequestContext? workspaceStateRequest;
     private WorkspaceLocalStateSnapshot? workspaceStateSnapshot;
@@ -180,7 +179,15 @@ public partial class MainWindow : Window
         await WorkspaceView.EnsureCoreWebView2Async(environment);
         ConfigureLocalUiRequests(WorkspaceView.CoreWebView2, uiFolder);
         WorkspaceView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
-        WorkspaceView.NavigationStarting += (_, args) => latestNavigation = args.NavigationId;
+        WorkspaceView.NavigationStarting += (_, args) =>
+        {
+            latestNavigation = args.NavigationId;
+            previewBounds = null;
+            reviewOverlayBounds = null;
+            reviewOverlayVisible = false;
+            HideEmbeddedPreview(true);
+            HideReviewOverlay();
+        };
         WorkspaceView.NavigationCompleted += async (_, args) =>
         {
             if (bootstrapLifetime.IsCancellationRequested || args.NavigationId != latestNavigation) return;
@@ -204,7 +211,7 @@ public partial class MainWindow : Window
                 workspaceNavigationReady = true;
                 connectionFailures = 0;
                 ReportDesktopStartup(true);
-                AppendClientDiagnostic($"服务器界面加载完成：url={WorkspaceView.Source} configuration={appliedConfigurationVersion}");
+                AppendClientDiagnostic($"服务器界面加载完成：url={WorkspaceView.Source} configuration={bootstrapConfiguration.ConfigurationVersion}");
                 if (hideAfterStartupNavigation)
                 {
                     hideAfterStartupNavigation = false;
@@ -241,8 +248,7 @@ public partial class MainWindow : Window
                 token => ClientBootstrapLoader.LoadAsync(token, allowCache: false),
                 latest =>
                 {
-                    bootstrapConfiguration = latest;
-                    if (!ApplyServerUiConfiguration(latest, automatic: false))
+                    if (!NavigateToServerUi(latest))
                         throw new InvalidOperationException("服务器界面地址无效。");
                 },
                 (failures, error) =>
@@ -270,25 +276,15 @@ public partial class MainWindow : Window
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(Math.Max(5, bootstrapConfiguration.PollSeconds)), bootstrapLifetime.Token);
+                var pollSeconds = (updateConfiguration ?? bootstrapConfiguration).PollSeconds;
+                await Task.Delay(TimeSpan.FromSeconds(Math.Max(5, pollSeconds)), bootstrapLifetime.Token);
                 if (!workspaceNavigationReady || showingServerSettings) continue;
                 var requestedServerAddress = ClientBootstrapLoader.GetServerAddress();
                 var latest = await ClientBootstrapLoader.LoadAsync(bootstrapLifetime.Token, allowCache: false);
                 if (!workspaceNavigationReady || showingServerSettings || bootstrapLifetime.IsCancellationRequested) continue;
                 if (!string.Equals(requestedServerAddress, ClientBootstrapLoader.GetServerAddress(), StringComparison.OrdinalIgnoreCase)) continue;
-                bootstrapConfiguration = latest;
-
-                // 客户端界面必须与网页端一致：先按服务器版本刷新界面，再处理程序自更新。
-                // 自更新包下载/暂存失败不能挡住界面切换，否则客户端会一直停在旧版界面。
-                if (!string.Equals(appliedConfigurationVersion, latest.ConfigurationVersion, StringComparison.Ordinal)
-                    || !string.Equals(appliedUiBaseUrl, latest.UiBaseUrl, StringComparison.OrdinalIgnoreCase))
-                {
-                    var applied = ApplyServerUiConfiguration(latest, automatic: true);
-                    if (applied)
-                    {
-                        AppendClientDiagnostic($"已请求从服务器加载界面：configuration={latest.ConfigurationVersion} ui={latest.UiBaseUrl}");
-                    }
-                }
+                // 后台只检查和暂存更新。当前界面及业务接口地址沿用本次连接的配置。
+                updateConfiguration = latest;
 
                 try
                 {
@@ -301,7 +297,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception exception)
                 {
-                    AppendClientDiagnostic($"自更新包处理失败（不影响界面刷新）：{exception.GetType().Name}: {exception.Message}");
+                    AppendClientDiagnostic($"后台更新包处理失败：{exception.GetType().Name}: {exception.Message}");
                 }
             }
             catch (OperationCanceledException) when (bootstrapLifetime.IsCancellationRequested)
@@ -315,27 +311,22 @@ public partial class MainWindow : Window
         }
     }
 
-    private bool ApplyServerUiConfiguration(ClientBootstrapConfiguration latest, bool automatic)
+    private bool NavigateToServerUi(ClientBootstrapConfiguration latest)
     {
-        // 登录页保持当前文档和输入不变。版本轮询及服务器恢复均不得自动导航；
-        // 后台仍检查配置和更新，手动保存服务器设置继续立即生效。
-        if (automatic && string.IsNullOrWhiteSpace(accessToken)) return false;
-
         if (WorkspaceView.CoreWebView2 == null || !Uri.TryCreate(latest.UiBaseUrl, UriKind.Absolute, out var uiUrl)
             || (uiUrl.Scheme != Uri.UriSchemeHttp && uiUrl.Scheme != Uri.UriSchemeHttps))
         {
-            // 界面还没准备好时不要记录为已应用，下一次轮询继续尝试，避免客户端永久停在旧界面。
             return false;
         }
 
         usingServerUi = true;
         workspaceNavigationReady = false;
-        appliedConfigurationVersion = latest.ConfigurationVersion;
-        appliedUiBaseUrl = latest.UiBaseUrl;
+        bootstrapConfiguration = latest;
+        updateConfiguration = latest;
         // 同一地址失败后再次赋值 Source 不一定触发导航。
         latestNavigation = 0;
         WorkspaceView.CoreWebView2.Navigate(ServerUiRecovery.Address(uiUrl.AbsoluteUri, latest.ConfigurationVersion));
-        // 审核浮层同样跟随服务器版本刷新，避免客户端停留在旧审核界面。
+        // 同一次连接中，主界面与审核浮层使用同一个服务器版本。
         reviewOverlay?.UseConfiguration(latest.UiBaseUrl, latest.ConfigurationVersion);
         return true;
     }
@@ -1197,14 +1188,12 @@ public partial class MainWindow : Window
             }
             ClientServerSettingsStore.Save(normalizedAddress);
             ClientDiagnostics.Pause();
-            HideEmbeddedPreview(true);
-            HideReviewOverlay();
             accessToken = string.Empty;
             activeCompanyId = string.Empty;
             ResetDesktopReminders();
-            bootstrapConfiguration = latest;
             showingServerSettings = false;
-            ApplyServerUiConfiguration(latest, automatic: false);
+            if (!NavigateToServerUi(latest))
+                throw new InvalidOperationException("服务器界面地址无效。");
         }
         catch (OperationCanceledException) when (bootstrapLifetime.IsCancellationRequested) { }
         catch (Exception exception)

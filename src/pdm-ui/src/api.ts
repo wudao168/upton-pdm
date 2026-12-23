@@ -205,6 +205,10 @@ export function confirmProjectNameplate(value: ProjectNameplate, token: string) 
 }
 export const apiBase = (import.meta.env.VITE_PLM_API_BASE ?? import.meta.env.VITE_PDM_API_BASE ?? (import.meta.env.MODE === 'test' ? 'http://127.0.0.1:5080' : '')).replace(/\/$/, '')
 
+export function startPurchaseCollection(token: string, signal?: AbortSignal) {
+  return requestJson<{ started: boolean }>('/api/purchase-analysis/synchronize', { method: 'POST', signal }, token)
+}
+
 export async function exportPurchaseAnalysis(filter: import('./purchaseAnalysis').PurchaseFilter, token: string): Promise<void> {
   const headers = authenticatedHeaders(token)
   headers.set('Content-Type', 'application/json')
@@ -614,6 +618,7 @@ interface ApiReleasePackage {
   publishedAt?: string | null
   publishedPath?: string | null
   publishError?: string | null
+  executionPhase?: string | null
   previewState?: string | null
   previewError?: string | null
   previewAttempts?: number
@@ -1335,8 +1340,8 @@ export function resolveBomMaterialCodes(projectId: string, bomItemIds: string[],
   return requestJson('/api/material-code/resolve', { method: 'POST', body: JSON.stringify({ projectId, bomItemIds }) }, token)
 }
 
-export function validateBomMaterialCodes(projectId: string, items: BomItem[], token: string): Promise<MaterialCodeResolution[]> {
-  return requestJson('/api/material-code/validate', { method: 'POST', body: JSON.stringify({ projectId, items: items.map(item => ({
+export function validateBomMaterialCodes(projectId: string, items: BomItem[], token: string, kind: 'Standard' | 'Electrical'): Promise<MaterialCodeResolution[]> {
+  return requestJson('/api/material-code/validate', { method: 'POST', body: JSON.stringify({ projectId, kind, items: items.map(item => ({
     id: item.id, sequence: item.sequence, drawingNumber: item.drawingNumber, name: item.name,
     quantity: item.quantity, unit: item.unit, material: item.material, specification: item.specification,
     revision: item.revision, isComplete: item.complete, brand: item.brand,
@@ -2693,8 +2698,8 @@ export function saveNotificationReminderSettings(
   }, token)
 }
 
-export async function listUserNotificationInbox(token: string): Promise<NotificationInboxWithPopups> {
-  const data = await requestJson<UserNotification[] | NotificationInboxWithPopups>('/api/notifications/mine?take=200&includePopups=true', {}, token)
+export async function listUserNotificationInbox(token: string, includePopups = true): Promise<NotificationInboxWithPopups> {
+  const data = await requestJson<UserNotification[] | NotificationInboxWithPopups>(`/api/notifications/mine?take=200&includePopups=${includePopups}&groupStockAlerts=true`, {}, token)
   if (Array.isArray(data)) return { notifications: data, popupNotificationIds: [] }
   if (!Array.isArray(data?.notifications) || !Array.isArray(data.popupNotificationIds)) {
     throw new PdmApiError('系统消息返回格式无效。', 502)
@@ -2702,12 +2707,18 @@ export async function listUserNotificationInbox(token: string): Promise<Notifica
   return data
 }
 
-export function listUserNotifications(token: string): Promise<UserNotification[]> {
-  return requestJson('/api/notifications/mine?take=200', {}, token)
-}
-
 export function markUserNotificationRead(notificationId: string, token: string): Promise<void> {
   return requestJson(`/api/notifications/${notificationId}/read`, { method: 'POST' }, token)
+}
+
+export function listStockAlertsForDay(day: string, token: string): Promise<UserNotification[]> {
+  return requestJson(`/api/notifications/stock-alerts/${encodeURIComponent(day)}`, {}, token)
+}
+
+export function markStockAlertsRead(day: string, through: string, materialKey: string | undefined, token: string): Promise<UserNotification[]> {
+  return requestJson(`/api/notifications/stock-alerts/${encodeURIComponent(day)}/read`, {
+    method: 'POST', body: JSON.stringify({ through, materialKey }),
+  }, token)
 }
 
 export function markAllUserNotificationsRead(token: string): Promise<void> {
@@ -3647,6 +3658,14 @@ function mapDrawingReviewPackage(review: ApiDrawingReviewPackage): DrawingReview
   }
 }
 
+export async function readAssignedBomRelease(task: MyApprovalTask, token: string) {
+  const path = task.electricalApproval ? `/api/electrical-approval-tasks/${encodeURIComponent(task.id)}`
+    : `/api/assigned-approvals/release/${encodeURIComponent(task.releasePackageId ?? '')}/${encodeURIComponent(task.id)}`
+  const detail = await requestJson<{ release?: ApiReleasePackage; version?: number; removedItems?: ApiBomItem[] }>(path, { cache: 'no-store' }, token)
+  if (!detail.release || detail.release.id !== task.releasePackageId) throw new Error('当前审批单已变化，请刷新待办。')
+  return { path, version: detail.version, release: mapReleasePackage(detail.release), removedItems: (detail.removedItems ?? []).map(mapBomItem) }
+}
+
 function mapReleasePackage(releasePackage: ApiReleasePackage): ReleasePackageSummary {
   const state = releaseState(releasePackage.state)
   const approvalTasks = [...(releasePackage.approvalTasks ?? [])].sort((left, right) => (left.stepOrder ?? 0) - (right.stepOrder ?? 0))
@@ -3694,6 +3713,7 @@ function mapReleasePackage(releasePackage: ApiReleasePackage): ReleasePackageSum
     id: releasePackage.id, number: releasePackage.number, state, steps,
     rootDocumentId: releasePackage.rootDocumentId,
     publishedPath: releasePackage.publishedPath ?? undefined, publishError: releasePackage.publishError ?? undefined,
+    executionPhase: releasePackage.executionPhase ?? undefined,
     previewState: releasePackage.previewState ?? undefined, previewError: releasePackage.previewError ?? undefined,
     previewAttempts: releasePackage.previewAttempts ?? 0, previewUpdatedAt: releasePackage.previewUpdatedAt ?? undefined,
     canResumePreviewRetry: releasePackage.canResumePreviewRetry === true,

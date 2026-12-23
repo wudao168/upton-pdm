@@ -1,3 +1,5 @@
+using Upton.Pdm.Domain;
+
 namespace Upton.Pdm.Api;
 
 public sealed record SetMaterialCoverRequest(Guid? AttachmentId, long ExpectedRowVersion);
@@ -78,7 +80,7 @@ public sealed record LinkBomMaterialsRequest(Guid ProjectId, IReadOnlyList<Guid>
 public sealed record LinkBomMaterialRequest(Guid ProjectId, Guid BomItemId, Guid MaterialId);
 
 public sealed record ResolveMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Guid> BomItemIds);
-public sealed record ValidateBomMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Upton.Pdm.Application.BomItemInput> Items);
+public sealed record ValidateBomMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Upton.Pdm.Application.BomItemInput> Items, BomKind? Kind = null);
 
 public sealed record ApplyMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Guid> BomItemIds);
 

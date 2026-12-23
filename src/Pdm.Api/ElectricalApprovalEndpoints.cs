@@ -23,8 +23,8 @@ internal static class ElectricalApprovalEndpoints
                 i.Id, i.Kind, i.Sequence, i.DrawingNumber, i.Name, i.Material, i.Specification,
                 i.Brand, i.Quantity, i.Unit, i.Revision, i.Remark
             };
-            var items = package.ElectricalBomSnapshot.Where(i => i.Kind == BomKind.Electrical && i.ProjectId == package.ProjectId
-                && (ids.Count > 0 ? ids.Contains(i.Id) : package.ConfirmedRemovedBomItemIds.Count == 0)).Select(Line).ToArray();
+            var frozen = package.ElectricalBomSnapshot.Where(i => i.Kind == BomKind.Electrical && i.ProjectId == package.ProjectId
+                && (ids.Count > 0 ? ids.Contains(i.Id) : package.ConfirmedRemovedBomItemIds.Count == 0)).ToArray();
             object[] removedItems = [];
             if (package.ConfirmedRemovedBomItemIds.Count > 0 && package.ElectricalBomVersionId is Guid versionId
                 && await repository.FindBomVersionAsync(package.ProjectId, versionId, ct) is { Kind: BomKind.Electrical, BaseVersionId: Guid baseId } bound
@@ -44,7 +44,8 @@ internal static class ElectricalApprovalEndpoints
                 SubmitterName = string.IsNullOrWhiteSpace(submitter?.DisplayName) ? "姓名待补充" : submitter.DisplayName,
                 package.CreatedAt, Scope = package.Scope.ToString(), package.ChangeReason, package.WholeSetMultiplier,
                 package.DrawingRequiredOn, package.DrawingPriority, package.ConfirmedRemovedBomItemIds,
-                RequireOpinion = task.Participants.Policy?.RequireOpinion == true, items, removedItems,
+                RequireOpinion = task.Participants.Policy?.RequireOpinion == true, items = frozen.Select(Line).ToArray(), removedItems,
+                Release = package.Scope == ReleaseScope.ElectricalDrawing ? null : AssignedApprovalEndpoints.BomApprovalRelease(package, task, frozen),
                 DrawingFiles = package.ElectricalDrawingFiles
             });
         });

@@ -25,7 +25,21 @@ const notificationStatus = computed(() => {
   if (progress.value.deliveries.some(item => item.state !== 'Succeeded')) return '待发送'
   return progress.value.deliveries.length ? '已发送，请查看部门回执' : '等待通知时机'
 })
-const u9Status = computed(() => !progress.value ? '发布后处理' : Object.values(progress.value.u9).length > 0 && Object.values(progress.value.u9).every(item => item.state === 'Succeeded') ? '已回查确认' : Object.values(progress.value.u9).some(item => item.state === 'Failed') ? '同步未完成' : '等待同步回查')
+const bomNames: Record<string, string> = { Standard: '标准件 BOM', NonStandard: '非标件 BOM', Electrical: '电气件 BOM' }
+const u9Labels: Record<string, string> = {
+  Failed: '同步失败', WaitingRetry: '失败待重试', Unknown: '结果待核对', WaitingForDependencies: '等待前置条件',
+  AwaitingApproval: '等待审核', Running: '同步中', Pending: '等待同步回查', Succeeded: '已回查确认',
+}
+const u9Results = computed(() => Object.entries(progress.value?.u9 ?? {}))
+const u9Status = computed(() => {
+  const states = u9Results.value.map(([, item]) => item.state)
+  if (view.value?.state === 'PublishFailed') return '发布失败，已停止'
+  if (!states.length) return '发布后处理'
+  if (states.every(state => state === 'Succeeded')) return u9Labels.Succeeded
+  const status = ['Failed', 'Unknown', 'WaitingRetry', 'Running', 'WaitingForDependencies', 'AwaitingApproval', 'Pending']
+    .find(state => states.includes(state))
+  return status ? u9Labels[status] : '等待同步回查'
+})
 let revision = 0
 async function load() {
   const current = ++revision
@@ -57,9 +71,14 @@ const eventLabel = (event: string) => notificationEvents[event as keyof typeof n
     <template v-if="view">
       <div class="execution-statuses">
         <div><span>发布</span><strong>{{ labels[view.state] ?? view.state }}</strong></div><div v-if="progress?.requiresU9 !== false"><span>U9同步</span><strong>{{ u9Status }}</strong></div>
-        <div v-if="previewApplicable && (!progress || progress.previewRequired)"><span>生产图纸</span><strong>{{ !progress ? '发布后处理' : labels[progress.previewState] ?? progress.previewState }}</strong></div>
+        <div v-if="previewApplicable && (!progress || progress.previewRequired)"><span>生产图纸</span><strong>{{ view.state === 'PublishFailed' ? '发布失败，已停止' : !progress ? '发布后处理' : labels[progress.previewState] ?? progress.previewState }}</strong></div>
         <div><span>部门通知</span><strong>{{ notificationStatus }}</strong></div>
       </div>
+      <ul v-if="u9Results.length" class="execution-hint">
+        <li v-for="[kind, item] in u9Results" :key="kind">
+          {{ bomNames[kind] ?? 'BOM' }} · {{ u9Labels[item.state] ?? '等待确认' }}<template v-if="item.message"> · {{ userErrorMessage(item.message) }}</template>
+        </li>
+      </ul>
       <details v-if="view.versionBindings?.length"><summary>本次固定的图纸版本（{{ view.versionBindings.filter(item => item.publish).length }} 项发布，其余仅用于完整打开）</summary><div class="execution-table"><table><thead><tr><th>图档</th><th>上一正式版</th><th>本次源版本 / 发布版</th><th>本次处理</th></tr></thead><tbody><tr v-for="item in view.versionBindings" :key="item.documentId"><td>{{ item.fileName || item.documentId }}</td><td>{{ item.previousReleasedRevision || '—' }}</td><td>{{ item.revision }}{{ item.targetRevision ? ` / ${item.targetRevision}` : '' }}</td><td>{{ item.publish ? item.requiresPromotion === false ? '复用已审核正式图纸' : '发布该版本' : '保留引用，不随本次升版' }}</td></tr></tbody></table></div></details>
       <p v-if="view.confirmedRemovedBomItemIds.length" class="execution-hint">本次已明确确认删除 {{ view.confirmedRemovedBomItemIds.length }} 项；未确认的删除项保留上一正式值。</p>
       <div v-if="progress?.departments.length" class="execution-table"><table><thead><tr><th>通知部门 / 事件</th><th>接收情况</th><th>执行情况</th><th>部门确认</th></tr></thead><tbody>

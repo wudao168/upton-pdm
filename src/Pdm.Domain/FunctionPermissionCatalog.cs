@@ -85,7 +85,7 @@ public static class FunctionPermissionCatalog
             new(PermissionCodes.BomEntryOptionsManage, "维护BOM属性候选项", "标准件／非标件BOM", "维护当前公司的材质、表面处理和热处理候选项。", Sensitive: true)
                 { Scope = "company", Action = "edit", Dependencies = [PermissionCodes.ProjectView], Routes = [new("PUT", "/api/bom-entry-options/{projectId:guid}")] },
             new(PermissionCodes.ProjectHistoricalImport, "导入历史项目", "项目管理", "在当前公司按原项目号、设备型号和序列号整批导入项目。", Sensitive: true)
-                { Scope = "company", Action = "create", Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectCreate], Routes = [new("POST", "/api/projects/history/import")] },
+                { Scope = "company", Action = "create", Dependencies = [PermissionCodes.ProjectView], Routes = [new("POST", "/api/projects/history/import")] },
             new(PermissionCodes.ProjectExpenseView, "查看费用申请", "费用申请", "按申请人、审批或抄送关系及财务数据范围显示。", Sensitive: true)
                 { Scope = "project", Action = "view", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("budget")] },
             new(PermissionCodes.ProjectExpenseSubmit, "发起费用申请", "费用申请", "预览、保存、提交及撤回本人申请。", Sensitive: true)

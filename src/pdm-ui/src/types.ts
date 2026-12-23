@@ -1316,6 +1316,7 @@ export interface ReleasePackageSummary {
   steps: ApprovalStep[]
   publishedPath?: string
   publishError?: string
+  executionPhase?: string
   /** 转图（发布预览生成）状态：与发布解耦，后台单独重试。 */
   previewState?: string | null
   previewError?: string | null
@@ -1510,6 +1511,9 @@ export interface DrawingReviewCandidate {
   bomItemId?: string | null
   modelDocumentId?: string | null
   drawingDocumentId?: string | null
+  drawingVersionId?: string | null
+  drawingReleasedFromVersionId?: string | null
+  drawingReleasedPackageId?: string | null
   drawingNumber: string
   name: string
   configuration?: string | null
@@ -2032,10 +2036,11 @@ export interface MaterialCodeApplication {
   syncError?: string | null
   workflowMessage?: string | null
 }
-export type MaterialCodeResolutionStatus = 'Matched' | 'NoMatch' | 'Ambiguous' | 'ApplicationPending' | 'ApplicationApproved' | 'Verified' | 'ValidationFailed' | 'CodeNotFound'
+export type MaterialCodeResolutionStatus = 'Matched' | 'NoMatch' | 'Ambiguous' | 'ApplicationPending' | 'ApplicationApproved' | 'Verified' | 'ValidationFailed' | 'CodeNotFound' | 'ApplicationBlocked'
 export interface MaterialCodeResolution {
   bomItemId: string
   status: MaterialCodeResolutionStatus
+  hasArchivedDuplicate?: boolean
   material?: PdmMaterial | null
   candidates: PdmMaterial[]
   application?: MaterialCodeApplication | null
@@ -2478,7 +2483,7 @@ export interface U9MaterialFullSyncCategoryResult {
 export interface U9MaterialFullSyncRun {
   id: string
   triggerKind: string
-  status: 'Running' | 'Succeeded' | 'PartiallySucceeded' | 'Failed'
+  status: 'Running' | 'Succeeded' | 'PartiallySucceeded' | 'Failed' | 'Interrupted'
   categoryCodes: string[]
   categoryResults: U9MaterialFullSyncCategoryResult[]
   categoryCount: number
@@ -2503,6 +2508,7 @@ export interface U9MaterialFullSyncSettings {
 
 export interface U9MaterialFullSyncStatusResponse {
   settings: U9MaterialFullSyncSettings
+  lastSuccessAt?: string | null
   nextRunAt?: string | null
   categories: U9MaterialFullSyncCategory[]
   latestRun?: U9MaterialFullSyncRun | null
@@ -2554,7 +2560,7 @@ export interface U9InventorySyncSettings {
 export interface U9InventorySyncRun {
   id: string
   triggerKind: string
-  status: 'Running' | 'Succeeded' | 'Failed'
+  status: 'Running' | 'Succeeded' | 'Failed' | 'Interrupted'
   sourceRowCount: number
   storedRowCount: number
   materialCount: number
@@ -2565,6 +2571,7 @@ export interface U9InventorySyncRun {
 
 export interface U9InventorySyncStatusResponse {
   settings: U9InventorySyncSettings
+  lastSuccessAt?: string | null
   latestRun?: U9InventorySyncRun | null
 }
 
@@ -2682,7 +2689,7 @@ export interface U9ProcurementSyncSettings {
 export interface U9ProcurementSyncRun {
   id: string
   triggerKind: string
-  status: 'Running' | 'Succeeded' | 'Failed'
+  status: 'Running' | 'Succeeded' | 'Failed' | 'Interrupted'
   sourceRowCount: number
   storedRowCount: number
   projectCount: number
@@ -2693,6 +2700,7 @@ export interface U9ProcurementSyncRun {
 
 export interface U9ProcurementSyncStatusResponse {
   settings: U9ProcurementSyncSettings
+  lastSuccessAt?: string | null
   latestRun?: U9ProcurementSyncRun | null
 }
 

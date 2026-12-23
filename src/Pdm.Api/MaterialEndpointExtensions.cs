@@ -241,7 +241,7 @@ public static class MaterialEndpointExtensions
         {
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok((await service.ValidateStandardBomMaterialCodesAsync(request.ProjectId, request.Items,
-                actor, role, cancellationToken)).Select(MapResolution));
+                actor, role, cancellationToken, request.Kind)).Select(MapResolution));
         });
 
         api.MapPost("/material-code/resolve", async (ResolveMaterialCodesRequest request, HttpContext context, MaterialService service, PdmWorkflowService workflow, IPdmRepository repository, CancellationToken cancellationToken) =>
@@ -535,6 +535,7 @@ public static class MaterialEndpointExtensions
             HttpContext context,
             IPdmRepository repository,
             U9MaterialFullSyncService service,
+            Upton.Pdm.Infrastructure.U9ScheduledSyncRuns runs,
             TimeProvider timeProvider,
             CancellationToken cancellationToken) =>
         {
@@ -554,6 +555,7 @@ public static class MaterialEndpointExtensions
                 Settings = MapMaterialFullSyncSettings(settings),
                 NextRunAt = settings.NextRunAt(latestRun, timeProvider.GetUtcNow()),
                 Categories = categories,
+                LastSuccessAt = await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Materials, cancellationToken),
                 LatestRun = latestRun is null ? null : new
                 {
                     latestRun.Id,
@@ -942,7 +944,8 @@ public static class MaterialEndpointExtensions
         Material = resolution.Material is null ? null : MapMaterial(resolution.Material),
         Candidates = resolution.Candidates.Select(MapMaterial),
         Application = resolution.Application is null ? null : MapApplication(resolution.Application),
-        resolution.Issues
+        resolution.Issues,
+        resolution.HasArchivedDuplicate
     };
 
     private static T Parse<T>(string value, string field) where T : struct, Enum =>

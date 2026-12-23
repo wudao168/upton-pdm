@@ -38,7 +38,7 @@ public sealed partial class BomHeaderService
                     && (link.Kind == ProjectBomHeaderKind.Master || a.Detail.StartsWith($"{link.Kind}BOM", StringComparison.Ordinal)))?.Detail;
                 var automatic = material.U9SyncConfirmed ? (Status: "Completed", Message: "U9C正式料号已回查确认", Retry: false)
                     : application is null ? (Status: "NotRequested", Message: "尚未进入自动流程，请到项目BOM多级总览核对发布及表头状态；无需人工审批。", Retry: false)
-                    : AutomaticState(material, application, legacyFailure);
+                    : AutomaticState(material, application, legacyFailure, await CurrentHeaderSyncBatchAsync(application, cancellationToken));
                 var rootCode = projects.TryGetValue(project.RootProjectId ?? project.Id, out var root) ? root.Code : "—";
                 result.Add(new(material.Id, project.Id, rootCode, project.ParentProjectId is null ? "—" : project.Code,
                     project.Name, link.Kind, material.MaterialCode, material.Name, automatic.Status, automatic.Message, material.IsArchived));

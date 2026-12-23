@@ -36,7 +36,8 @@ public sealed class PurchaseAnalysisApiTests
         var now = DateTimeOffset.UtcNow; var day = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).Date);
         PurchaseAnalysisLine Line(string id, string project, string org = "ORG1") => new(id, org, id, "PO-" + id, 1, day, "PO01", "标准采购", "M-" + id,
             "物料" + id, "规格", "品牌", "0102", "外购件", "S-" + id, "供应商" + id, "B1", "姓名待补充", project, "", "001", "个", 10, "人民币", 200);
-        await store.ReplaceAsync(company, 1, new(new(now, now, day.AddYears(-2), day), [Line("1", first.Code), Line("2", second.Code), Line("3", "")]), default);
+        await store.ReplaceAsync(company, 1, new(new(now, now, day.AddYears(-2), day, CollectedOrganizations: ["ORG1"]),
+            [Line("1", first.Code), Line("2", second.Code), Line("3", "")]), default);
         await store.ReplaceAsync(other, 1, new(new(now, now, day.AddYears(-2), day), [Line("FOREIGN", "", "ORG2")]), default);
         client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
         var token = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("upton-pdm", "upton-pdm-clients", [new(ClaimTypes.Name, actor), new(ClaimTypes.Role, "Engineer")],
@@ -52,6 +53,7 @@ public sealed class PurchaseAnalysisApiTests
         var assignment = new AuthorizationAssignment(Guid.NewGuid(), actor, template.Key, company, "project", first.Id);
         settings = await repo.SaveAuthorizationSettingsAsync(settings with { Templates = [..settings.Templates, template], Assignments = [..settings.Assignments, assignment] }, settings.Revision, default);
         var result = await Query(); var line = Assert.Single(result.Details); Assert.Equal("M-1", line.MaterialCode); Assert.Null(line.NetAmount);
+        Assert.Null(result.Status.CollectedOrganizations);
         Assert.Empty(result.Amounts); Assert.Empty(result.Spend); Assert.Single(result.Options["suppliers"]);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + "/query", filter with { MinAmount = 1 })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path + "/settings")).StatusCode);
@@ -73,11 +75,13 @@ public sealed class PurchaseAnalysisApiTests
         Assert.Equal(3, (await Query()).DetailCount);
         client.DefaultRequestHeaders.Remove("X-Company-Id"); client.DefaultRequestHeaders.Add("X-Company-Id", other.ToString());
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(path + "/query", filter)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(path + "/status")).StatusCode);
         client.DefaultRequestHeaders.Remove("X-Company-Id"); client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
         await repo.SaveAuthorizationSettingsAsync(settings with { Assignments = settings.Assignments.Where(a => a.Id != assignment.Id).ToArray() }, settings.Revision, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + "/query", filter)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + "/export", filter)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(path + "/settings", new PurchaseAnalysisSettings(1, ["ORG3"]))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path + "/status")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/u9-material-full-sync/status")).StatusCode);
 
         settings = await repo.GetAuthorizationSettingsAsync(default);
@@ -89,6 +93,11 @@ public sealed class PurchaseAnalysisApiTests
         }, settings.Revision, default);
         var configuration = await client.GetFromJsonAsync<PurchaseAnalysisSettings>(path + "/settings");
         Assert.Equal(new[] { "ORG1" }, configuration!.Organizations);
+        var activity = await client.GetFromJsonAsync<JsonElement>(path + "/status");
+        Assert.False(activity.GetProperty("canSynchronize").GetBoolean());
+        Assert.True(activity.GetProperty("status").TryGetProperty("lastSuccess", out _));
+        Assert.False(activity.TryGetProperty("lines", out _));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(path + "/synchronize", null)).StatusCode);
         var save = await client.PutAsJsonAsync(path + "/settings", configuration with { HistoryMonths = 12 });
         Assert.Equal(HttpStatusCode.OK, save.StatusCode);
         var saved = await save.Content.ReadFromJsonAsync<PurchaseAnalysisSettings>();
@@ -123,7 +132,8 @@ public sealed class PurchaseAnalysisApiTests
         await repository.CreateUserAsync(new(Guid.NewGuid(), actor, "采购采集验收", "unused", UserRole.Engineer, true, RoleCode: role, CompanyId: company), default);
         await repository.SetUserCompanyScopeAsync(actor, company, false, [], "admin", default);
         var authorization = await repository.GetAuthorizationSettingsAsync(default);
-        var template = new AuthorizationTemplate(role, "采购采集验收", "", Grants(PurchaseAnalysisPermissions.View, PurchaseAnalysisPermissions.Synchronize), role);
+        var template = new AuthorizationTemplate(role, "采购采集验收", "",
+            Grants(PurchaseAnalysisPermissions.View, PurchaseAnalysisPermissions.Synchronize, PermissionCodes.StorageSettingsManage), role);
         await repository.SaveAuthorizationSettingsAsync(authorization with { Templates = [..authorization.Templates, template] }, authorization.Revision, default);
         var store = scope.ServiceProvider.GetRequiredService<IPurchaseAnalysisStore>();
         await store.SaveSettingsAsync(company, new(0, ["7"], HistoryMonths: 1, AutoSync: false), default);
@@ -152,22 +162,41 @@ public sealed class PurchaseAnalysisApiTests
         var start = await client.PostAsync("/api/purchase-analysis/synchronize", null);
         Assert.True(start.IsSuccessStatusCode, await start.Content.ReadAsStringAsync());
         Assert.True((await start.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("started").GetBoolean());
+        const string statusPath = "/api/purchase-analysis/status";
+        try
+        {
+            var activity = await client.GetFromJsonAsync<JsonElement>(statusPath);
+            Assert.True(activity.GetProperty("canSynchronize").GetBoolean());
+            Assert.True(activity.GetProperty("running").GetBoolean());
+            Assert.Equal(previousAt, activity.GetProperty("status").GetProperty("lastSuccess").GetDateTimeOffset());
+            using var duplicate = await client.PostAsync("/api/purchase-analysis/synchronize", null);
+            duplicate.EnsureSuccessStatusCode();
+            Assert.False((await duplicate.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("started").GetBoolean());
+        }
+        finally { handler.Release(); }
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        PurchaseAnalysisSnapshot completed;
+        JsonElement finished;
         while (true)
         {
-            completed = await store.ReadAsync(company, timeout.Token);
-            if (completed.Status.LastAttempt != previousAt) break;
+            var activity = await client.GetFromJsonAsync<JsonElement>(statusPath, timeout.Token);
+            if (!activity.GetProperty("running").GetBoolean())
+            {
+                finished = activity.GetProperty("status");
+                break;
+            }
             await Task.Delay(20, timeout.Token);
         }
+        var completed = await store.ReadAsync(company, timeout.Token);
+        Assert.Equal(completed.Status.SourceCount, finished.GetProperty("sourceCount").GetInt32());
         Assert.Equal(2, handler.Logins);
         Assert.Equal(handler.Bodies[0], handler.Bodies[1]);
         var line = Assert.Single(completed.Lines);
         if (expiresAgain)
         {
             Assert.Equal(2, handler.Bodies.Count);
-            Assert.Contains("采购采集未完成", completed.Status.Error);
+            Assert.Contains("U9C认证在续期后仍已过期", finished.GetProperty("error").GetString());
+            Assert.Equal(completed.Status.Error, finished.GetProperty("error").GetString());
             Assert.Equal(previousAt, completed.Status.LastSuccess);
             Assert.Equal(previousLine, line);
         }
@@ -181,11 +210,14 @@ public sealed class PurchaseAnalysisApiTests
 
     private sealed class ExpiringPurchaseHandler(bool expiresAgain) : HttpMessageHandler
     {
+        private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Logins { get; private set; }
         public List<string> Bodies { get; } = [];
+        public void Release() => ready.TrySetResult();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            await ready.Task.WaitAsync(ct);
             if (request.Method == HttpMethod.Get)
             {
                 Assert.EndsWith("/webapi/OAuth2/AuthLogin", request.RequestUri!.AbsolutePath);

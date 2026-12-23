@@ -892,8 +892,8 @@ button.pdm-header-clock:hover { color: var(--pdm-text); }
 .pdm-overview-summary>.pdm-overview-team .pdm-overview-team__table :is(th,td) { height:var(--pdm-detail-row-height); box-sizing:border-box; text-align:center; vertical-align:middle; }
 
 .pdm-overview-risk { flex-direction:column; }
-.pdm-overview-risk>header>span { width:30px; height:30px; display:grid; flex:0 0 30px; place-items:center; border-radius:7px; background:var(--pdm-theme-accent-soft); color:var(--pdm-text); }
-.pdm-overview-risk>header h2 { margin:0; color:var(--pdm-text); font-size:12px; font-weight:600; }
+.pdm-overview-risk>header>span,.member-workload>.member-workload-heading>span { width:30px; height:30px; display:grid; flex:0 0 30px; place-items:center; border-radius:7px; background:var(--pdm-theme-accent-soft); color:var(--pdm-text); }
+.pdm-overview-risk>header h2,.member-workload>.member-workload-heading h2 { margin:0; color:var(--pdm-text); font-size:var(--pdm-font-size-heading); font-weight:600; }
 .pdm-overview-risk .pdm-overview-alerts { flex:1; min-height:0; }
 
 /* Project budget: budget and actual costs share aligned columns. */

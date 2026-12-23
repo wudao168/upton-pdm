@@ -2,12 +2,14 @@
 import '../styles/opl-board.css'
 import { copyText } from '../copyText'
 import PanelActions from './PanelActions.vue'
+import StockAlertDetails from './StockAlertDetails.vue'
 import { computed, ref, watch, type FunctionalComponent } from 'vue'
 import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
 import { ArrowRight, CalendarClock, Copy, ClipboardCheck, KeyRound, RotateCw as RefreshCw, UserRound } from '@lucide/vue'
 import type { EditLockSummary, MaterialCodeApplication, MyApprovalTask, PasswordResetTask, ProgramTemplateTask, UserNotification } from '../types'
 import { useUserDisplayName } from '../userDisplay'
+import { isStockAlert, type StockAlertGroup } from '../stockAlertNotifications'
 import { assignedTaskForNotification, isProjectTodo, isTaskCenterNotification, oplResponseCategory, releaseApprovalTaskForNotification, releaseDrawingResubmittedCategory, releaseDrawingReworkCategory } from '../taskNotifications'
 
 const displayUserName = useUserDisplayName()
@@ -19,6 +21,7 @@ function passwordApplicantName(task: PasswordResetTask) {
 const props = withDefaults(defineProps<{
   tasks: MyApprovalTask[]
   notifications?: UserNotification[]
+  stockAlertGroups?: StockAlertGroup[] | null
   materialCodeTasks: MaterialCodeApplication[]
   programTemplateTasks?: ProgramTemplateTask[]
   locks: EditLockSummary[]
@@ -31,14 +34,19 @@ const props = withDefaults(defineProps<{
   onEmergencyRelease?: (documentId: string, sessionId: string, checkedOutAt: string, reason: string) => Promise<void>
   onResetPassword: (taskId: string) => Promise<void>
   onMarkAllNotificationsRead?: () => Promise<void>
+  onLoadStockAlertDay?: (day: string) => Promise<UserNotification[]>
+  onMarkStockAlertDayRead?: (day: string, through: string, materialKey?: string) => Promise<UserNotification[]>
 }>(), {
   notifications: () => [],
   programTemplateTasks: () => [],
   onMarkAllNotificationsRead: async () => {},
   displayModes: true,
 })
-defineEmits<{ assigned: [id: string]; open: [projectId: string, releasePackageId: string]; openValidationPlan: [projectId: string, qualityAcceptance?: boolean]; openNotification: [notification: UserNotification]; openMaterialApprovals: []; openProgramTemplate: [templateId: string]; refresh: [] }>()
-const visibleNotifications = computed(() => props.notifications.filter(isTaskCenterNotification).filter(n => !assignedTaskForNotification(n, props.tasks)))
+defineEmits<{ assigned: [id: string]; open: [projectId: string, releasePackageId: string]; openValidationPlan: [projectId: string, qualityAcceptance?: boolean]; openNotification: [notification: UserNotification]; openStockedMaterials: []; openMaterialApprovals: []; openProgramTemplate: [templateId: string]; refresh: [] }>()
+const visibleNotifications = computed(() => props.notifications.filter(isTaskCenterNotification)
+  .filter(n => (!props.stockAlertGroups || !isStockAlert(n)) && !assignedTaskForNotification(n, props.tasks)))
+const selectedStockAlertDay = ref('')
+const selectedStockAlert = computed(() => props.stockAlertGroups?.find(group => group.day === selectedStockAlertDay.value))
 const approvalNotifications = computed(() => {
   const notifications = new Map<string, UserNotification>()
   for (const notification of visibleNotifications.value) {
@@ -72,6 +80,7 @@ type TaskCenterRow = {
   content: string
   createdAt: string
   notification?: UserNotification
+  stockAlert?: StockAlertGroup
   approval?: MyApprovalTask
   material?: MaterialCodeApplication
   program?: ProgramTemplateTask
@@ -146,7 +155,7 @@ const selectedViewMode = ref<'type' | 'list'>('type')
 const viewMode = computed(() => props.displayModes ? selectedViewMode.value : 'list')
 const typeGroups = computed<Array<Exclude<TaskFilter, 'all'>>>(() => {
   const groups: Array<Exclude<TaskFilter, 'all'>> = ['todo', 'approval', 'material', 'lock']
-  if (props.showSystemMessagesInType) groups.push('notification')
+  if (props.showSystemMessagesInType || props.stockAlertGroups?.length) groups.push('notification')
   return groups
 })
 const FlatRows: FunctionalComponent = (_, { slots }) => slots.default?.()
@@ -234,6 +243,11 @@ function formatDateTime(value: string) {
 }
 
 const rows = computed<TaskCenterRow[]>(() => [
+  ...(props.stockAlertGroups ?? []).map(group => ({
+    key: `stock-alert-${group.day}`, kind: 'notification' as const, status: group.unreadCount ? '未读' : '已读',
+    statusClass: group.unreadCount ? 'is-alert' : 'is-ok', title: `常备件低于安全库存 · ${group.materialCount} 个料号`,
+    content: `${group.day} · ${group.unreadCount} 个料号未读`, createdAt: group.latestAt, stockAlert: group,
+  })),
   ...visibleNotifications.value.filter(isProjectTodo).map(notification => ({
     key: `notification-${notification.id}`,
     kind: 'todo' as const,
@@ -323,7 +337,7 @@ function cardInfo(row: TaskCenterRow) {
   let title = row.title
   let detail = notification?.content ?? row.content
   let number = ''
-  let action = '查看详情'
+  let action = row.stockAlert ? '展开明细' : '查看详情'
   if (approval || material) {
     if (code && title.startsWith(code + ' ')) title = title.slice(code.length).trim()
     if (approval) {
@@ -373,7 +387,9 @@ function cardInfo(row: TaskCenterRow) {
 }
 
 const pendingBusinessTask = (row: TaskCenterRow) => ['ExpenseApprovalPending', 'ProjectBonusPending', oplResponseCategory].includes(row.notification?.category ?? '') && !row.notification?.resolvedAt
-const pendingRows = computed(() => rows.value.filter(row => row.approval || pendingBusinessTask(row) || !row.notification?.readAt))
+const isPendingRow = (row: TaskCenterRow) => row.stockAlert ? row.stockAlert.unreadCount > 0
+  : row.approval || pendingBusinessTask(row) || !row.notification?.readAt
+const pendingRows = computed(() => rows.value.filter(isPendingRow))
 const taskGroupForRow = (row: TaskCenterRow) => row.kind === 'password' ? 'notification' : row.kind
 const includeInAll = (row: TaskCenterRow) => row.kind !== 'lock' &&
   (viewMode.value === 'list' || typeGroups.value.includes(taskGroupForRow(row)))
@@ -389,8 +405,7 @@ const filterCounts = computed(() => ({
   lock: lockGroups.value.length,
 }))
 const filteredRows = computed(() => rows.value.filter(row =>
-  (showHistory.value || row.approval || pendingBusinessTask(row) || !row.notification?.readAt)
-  && matchesTaskFilter(row)))
+  (showHistory.value || isPendingRow(row)) && matchesTaskFilter(row)))
 const pagedRows = computed(() => filteredRows.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value))
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / pageSize.value)))
 const displayGroups = computed(() => {
@@ -529,14 +544,14 @@ async function resetPassword(task: PasswordResetTask) {
       <button type="button" role="tab" :aria-selected="taskFilter === 'material'" @click="setTaskFilter('material')">{{ taskGroupLabels.material }}（{{ filterCounts.material }}）</button>
       <button v-if="viewMode === 'list' && programTemplateTasks.length" type="button" role="tab" :aria-selected="taskFilter === 'program'" @click="setTaskFilter('program')">{{ taskGroupLabels.program }}（{{ filterCounts.program }}）</button>
       <button type="button" role="tab" :aria-selected="taskFilter === 'lock'" @click="setTaskFilter('lock')">{{ taskGroupLabels.lock }}（{{ filterCounts.lock }}）</button>
-      <button v-if="viewMode === 'list' || showSystemMessagesInType" type="button" role="tab" :aria-selected="taskFilter === 'notification'" @click="setTaskFilter('notification')">{{ taskGroupLabels.notification }}（{{ filterCounts.notification }}）</button>
+      <button v-if="viewMode === 'list' || typeGroups.includes('notification')" type="button" role="tab" :aria-selected="taskFilter === 'notification'" @click="setTaskFilter('notification')">{{ taskGroupLabels.notification }}（{{ filterCounts.notification }}）</button>
     </nav>
     <section class="pdm-panel pdm-task-message-panel" aria-label="消息中心">
       <div class="pdm-task-toolbar" :class="{ 'pdm-task-toolbar--switchable': displayModes }">
         <button type="button" class="pdm-secondary-action" :disabled="pending" @click="$emit('refresh')"><RefreshCw :size="14" />刷新</button>
         <label class="pdm-history-toggle"><input v-model="showHistory" type="checkbox">显示已读记录</label>
         <div class="pdm-task-status-host" data-pdm-dialog-status-host></div>
-        <PanelActions><button v-if="viewMode === 'list' && visibleNotifications.some(item => !item.readAt)" type="button" class="pdm-secondary-action" :disabled="pending" @click="onMarkAllNotificationsRead">全部已读</button></PanelActions>
+        <PanelActions><button v-if="viewMode === 'list' && (visibleNotifications.some(item => !item.readAt) || stockAlertGroups?.some(group => group.unreadCount))" type="button" class="pdm-secondary-action" :disabled="pending" @click="onMarkAllNotificationsRead">全部已读</button></PanelActions>
         <div v-if="displayModes" class="opl-view-switch pdm-task-view-switch" role="group" aria-label="待办显示方式">
           <button type="button" :aria-pressed="viewMode === 'type'" @click="setViewMode('type')">类型</button>
           <button type="button" :aria-pressed="viewMode === 'list'" @click="setViewMode('list')">列表</button>
@@ -561,7 +576,7 @@ async function resetPassword(task: PasswordResetTask) {
           :data-pdm-column-layout="displayModes && viewMode === 'list' ? 'custom' : undefined">
           <thead v-if="viewMode === 'list'"><tr><th>状态</th><th>标题</th><th>内容</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="row in group.rows" :key="row.key" :class="{ 'opl-board-card': viewMode === 'type', 'is-task-actionable': row.kind === 'todo' || row.kind === 'notification' || row.kind === 'approval' || row.kind === 'material' || row.kind === 'program' }" @click="row.approval?.assignedKind ? $emit('assigned', row.approval.id) : row.notification ? $emit('openNotification', row.notification) : row.approval?.kind === 'validationPlan' ? $emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance) : row.approval ? $emit('open', row.approval.projectId, row.approval.releasePackageId!) : row.material ? $emit('openMaterialApprovals') : row.program ? $emit('openProgramTemplate', row.program.templateId) : undefined">
+            <tr v-for="row in group.rows" :key="row.key" :class="{ 'opl-board-card': viewMode === 'type', 'is-task-actionable': row.kind === 'todo' || row.kind === 'notification' || row.kind === 'approval' || row.kind === 'material' || row.kind === 'program' }" @click="row.stockAlert ? selectedStockAlertDay = row.stockAlert.day : row.approval?.assignedKind ? $emit('assigned', row.approval.id) : row.notification ? $emit('openNotification', row.notification) : row.approval?.kind === 'validationPlan' ? $emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance) : row.approval ? $emit('open', row.approval.projectId, row.approval.releasePackageId!) : row.material ? $emit('openMaterialApprovals') : row.program ? $emit('openProgramTemplate', row.program.templateId) : undefined">
               <template v-if="viewMode === 'type'">
                 <template v-for="card in [cardInfo(row)]" :key="row.key">
                   <td class="task-head">
@@ -591,7 +606,8 @@ async function resetPassword(task: PasswordResetTask) {
               </template>
               <td v-if="viewMode === 'list' || row.password || row.locks">
                 <div class="pdm-task-actions">
-                <button v-if="row.approval?.assignedKind" type="button" class="pdm-text-action" @click.stop="$emit('assigned', row.approval.id)">查看</button>
+                <button v-if="row.stockAlert" type="button" class="pdm-text-action" @click.stop="selectedStockAlertDay = row.stockAlert.day">展开明细</button>
+                <button v-else-if="row.approval?.assignedKind" type="button" class="pdm-text-action" @click.stop="$emit('assigned', row.approval.id)">查看</button>
                 <button v-else-if="row.notification" type="button" class="pdm-text-action" @click.stop="$emit('openNotification', row.notification)">{{ notificationActionLabel(row.notification) }}</button>
                 <button v-else-if="row.approval?.kind === 'validationPlan'" type="button" class="pdm-text-action" @click.stop="$emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance)">查看</button>
                 <button v-else-if="row.approval" type="button" class="pdm-text-action" @click.stop="$emit('open', row.approval.projectId, row.approval.releasePackageId!)">查看</button>
@@ -621,6 +637,10 @@ async function resetPassword(task: PasswordResetTask) {
         <button type="button" :disabled="currentPage >= totalPages" aria-label="下一页" @click="currentPage++">›</button>
       </footer>
     </section>
+
+    <StockAlertDetails v-if="selectedStockAlert && onLoadStockAlertDay && onMarkStockAlertDayRead"
+      :group="selectedStockAlert" :load="onLoadStockAlertDay" :mark-read="onMarkStockAlertDayRead" show-stock-action
+      @close="selectedStockAlertDay = ''" @view-stock="selectedStockAlertDay = ''; $emit('openStockedMaterials')" />
 
     <el-dialog v-if="forceReleaseDialogOpen" v-model="forceReleaseDialogOpen" class="pdm-force-release-dialog" modal-class="pdm-force-release-overlay" :title="emergencyRelease ? '紧急接管编辑权限' : '批量强制释放超时权限'" width="520px" :close-on-click-modal="!pending && !forceReleaseSubmitting" append-to-body>
       <div class="pdm-force-release-form">

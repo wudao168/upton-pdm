@@ -428,7 +428,8 @@ function headerCodeText(header?: ProjectBomHeader, eligible = true) {
   if (header.materialCode) return header.materialCode
   if (header.automaticStatus === 'Failed' || header.automaticStatus === 'WaitingRetry') return automaticText(header)
   if (header.applicationStatus === 'Rejected') return '自动处理失败'
-  if (header.applicationStatus === 'Approved') return '自动同步中'
+  if (header.applicationStatus === 'Approved')
+    return header.automaticStatus === 'Running' ? '自动同步中' : '等待料号同步'
   return header.automaticStatus === 'Running' ? '自动处理中' : '待自动处理'
 }
 

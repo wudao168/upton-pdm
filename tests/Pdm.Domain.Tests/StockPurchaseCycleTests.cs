@@ -41,12 +41,14 @@ public sealed class StockPurchaseCycleTests
         Assert.Equal(2,c.AnnualCount); Assert.Null(c.MonthlyEstimate);
         var rare = Engine(Line(12),Line(80)).Evaluate("M1","001");
         Assert.Equal("insufficient",rare.Rating); Assert.Null(rare.SuggestedQuantity);
+        Assert.Contains("只有 2 个有效采购日期", rare.InsufficientReason);
         Assert.False(rare.Idle);
         var none = Engine().Evaluate("M1","001");
         Assert.True(none.Idle); Assert.Null(none.DaysSince);
         var other = Engine(Line(12),Line(45),Line(88),Line(46,unit:"BOX")).Evaluate("M1","001");
         Assert.Equal(1,other.DifferentUnitLines); Assert.Null(other.MonthlyEstimate);
         Assert.Equal("insufficient",other.Rating);
+        Assert.Contains("1 行采购记录的单位与库存单位不一致", other.InsufficientReason);
     }
 
     [Fact]

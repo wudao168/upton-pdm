@@ -4,7 +4,7 @@ import { ElMessageBox } from 'element-plus'
 import { maintainStockedMaterial } from '../api'
 import { userErrorMessage } from '../userErrorMessage'
 import type { StockCycleSummary, StockedMaterialRow } from '../stockedMaterials'
-import { adjustmentError, cycleAdvice, cycleLabels, daysLabel, makeAdjustment, maxStock, recommendations, trend, unitLabel, type Adjustment } from '../stockCycle'
+import { adjustmentError, cycleAdvice, cycleInsufficientReason, cycleLabels, daysLabel, makeAdjustment, maxStock, recommendations, trend, unitLabel, type Adjustment } from '../stockCycle'
 import QuantityInputNumber from './QuantityInputNumber.vue'
 
 const props = defineProps<{ token: string; summary: StockCycleSummary; canManage: boolean }>()
@@ -85,8 +85,11 @@ async function submit() {
       <strong>{{ history.material.materialCode }} · {{ history.material.name }}（{{ unitLabel(history) }}）</strong>
       <p>{{ cycleLabels[detail.rating] }} · {{ cycleAdvice(history) }}　近 {{ detail.sampleMonths }} 个月 {{ detail.sampleCount }} 次，平均间隔 {{ daysLabel(detail.averageDays) }}，目标 {{ settings.minDays }}～{{ settings.maxDays }} 天</p>
       <p>上次采购 {{ detail.history[0]?.date ?? '—' }}　距今 {{ daysLabel(detail.daysSince) }}　上次间隔 {{ daysLabel(detail.lastInterval) }}　近一年 {{ detail.annualCount ?? '—' }} 次</p>
-      <p v-if="summary.notice">{{ summary.notice }}</p>
-      <p v-if="detail.differentUnitLines">另有 {{ detail.differentUnitLines }} 行采购单位不一致，未合计，请核对单位。</p>
+      <p v-if="detail.rating === 'insufficient' && (summary.insufficientReason || detail.insufficientReason)">{{ cycleInsufficientReason(detail, summary) }}</p>
+      <template v-else>
+        <p v-if="summary.notice">{{ summary.notice }}</p>
+        <p v-if="detail.differentUnitLines">另有 {{ detail.differentUnitLines }} 行采购单位不一致，未合计，请核对单位。</p>
+      </template>
       <p v-if="detail.idle">已达到 {{ settings.idleDays }} 天未采购提醒，请先核对是否仍需常备。</p>
       <p v-if="detail.monthlyEstimate != null">近 {{ settings.usageMonths }} 个月月均采购 {{ +detail.monthlyEstimate.toFixed(4) }} × {{ settings.targetMonths }} 个月，参考再订货量 {{ detail.suggestedQuantity }}。采购量仅作估算，未扣除库存变化。</p>
       <p v-else>历史或有效用量样本不足时不自动推算再订货量。实际用量和交期可在库存参数优化中核算。</p>

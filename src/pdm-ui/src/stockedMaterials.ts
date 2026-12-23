@@ -22,14 +22,14 @@ export interface StockCycleSettings {
 }
 export interface StockCycleSummary {
   settings: StockCycleSettings; today: string; from: string | null; through: string | null
-  notice: string | null; counts: Record<string, number>
+  notice: string | null; counts: Record<string, number>; insufficientReason?: string | null
 }
 export interface StockPurchaseDay { date: string; quantity: number; orders: number; excludedQuantity: number }
 export interface StockPurchaseCycle {
   rating: 'veryFrequent' | 'frequent' | 'normal' | 'long' | 'veryLong' | 'insufficient'
   idle: boolean; daysSince: number | null; lastInterval: number | null; averageDays: number | null
   annualCount: number | null; sampleCount: number; sampleMonths: number; monthlyEstimate: number | null
-  suggestedQuantity: number | null; differentUnitLines: number; history: StockPurchaseDay[]
+  suggestedQuantity: number | null; differentUnitLines: number; history: StockPurchaseDay[]; insufficientReason?: string | null
 }
 export interface StockedMaterialRow {
   cycle?: StockPurchaseCycle | null

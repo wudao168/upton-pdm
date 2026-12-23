@@ -493,6 +493,9 @@ public sealed class U9MaterialIntegrationService(
                 $"U9C料品同步{(status == MaterialSyncStatus.NeedsReview ? "结果不确定，需先回查" : "失败")}：{sourceMaterial.MaterialCode}；{exception.Message}");
             const string message = "U9C连接或处理结果未能确认，PLM资料已保留；请核对同步状态后重试。";
             await materials.FailSyncTaskAsync(task.Id, status, message, null, audit, CancellationToken.None);
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested) throw;
+            if (status == MaterialSyncStatus.Failed && U9MaterialTemporaryException.IsTransportFailure(exception))
+                throw new U9MaterialTemporaryException("U9C连接暂时不可用，本次未发出料品写入请求。");
             if (exception is OperationCanceledException) throw;
             throw new PdmRuleException(message);
         }

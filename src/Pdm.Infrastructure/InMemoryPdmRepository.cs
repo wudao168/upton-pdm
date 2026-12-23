@@ -2824,11 +2824,14 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         {
             cancellationToken.ThrowIfCancellationRequested();
             var stuck = packages.Values
-                .Where(package => package.State == ReleasePackageState.Published && package.PreviewState == ReleasePreviewState.Running
+                .Where(package => (package.State is ReleasePackageState.Published or ReleasePackageState.PublishFailed)
+                    && package.PreviewState == ReleasePreviewState.Running
                     && (package.PreviewUpdatedAt is null || package.PreviewUpdatedAt < startedBefore))
                 .ToArray();
             foreach (var package in stuck)
-                packages[package.Id] = package with { PreviewState = ReleasePreviewState.Pending, PreviewError = reason, PreviewUpdatedAt = timeProvider.GetUtcNow() };
+                packages[package.Id] = package.State == ReleasePackageState.PublishFailed
+                    ? CloseFailedPublicationPreview(package)
+                    : package with { PreviewState = ReleasePreviewState.Pending, PreviewError = reason, PreviewUpdatedAt = timeProvider.GetUtcNow() };
             return Task.FromResult(stuck.Length);
         }
     }
@@ -3002,10 +3005,16 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 throw new PdmNotFoundException("发布包不存在。 ");
             }
 
-            packages[releasePackageId] = package with { State = ReleasePackageState.PublishFailed, PublishError = error };
+            packages[releasePackageId] = CloseFailedPublicationPreview(package with { State = ReleasePackageState.PublishFailed, PublishError = error });
             return Task.CompletedTask;
         }
     }
+
+    private ReleasePackage CloseFailedPublicationPreview(ReleasePackage package) =>
+        package.PreviewState is ReleasePreviewState.Pending or ReleasePreviewState.WaitingForServer or ReleasePreviewState.Running
+            ? package with { PreviewState = ReleasePreviewState.Failed,
+                PreviewError = "本次发布已失败，后台转图已停止。请查看实际失败环节。", PreviewUpdatedAt = timeProvider.GetUtcNow() }
+            : package;
 
     public Task<UserAccount?> FindUserAsync(string username, CancellationToken cancellationToken)
     {

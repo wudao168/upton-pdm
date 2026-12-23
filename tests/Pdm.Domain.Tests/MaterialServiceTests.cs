@@ -1472,6 +1472,52 @@ public sealed partial class MaterialServiceTests
     }
 
     [Fact]
+    public async Task StandardBomMaterialCode_IdentifiesArchivedDuplicateRowsInBatchAndProcessesValidRows()
+    {
+        var service = CreateService(out var materials, out var repository, out _);
+        var existing = await service.CreateAsync(new(null, "已停用接头", MaterialKind.Standard, MaterialSupplyMode.Purchase, "001",
+            "OLD-MODEL", null, null, "AIRTAC", null, null, null, CategoryCode: "0102"),
+            "admin", UserRole.Administrator, default);
+        var approval = await service.ApproveAsync(existing.Id, existing.RowVersion, "admin", UserRole.Administrator, default);
+        await service.ArchiveAsync(existing.Id, approval.Material.RowVersion, "admin", UserRole.Administrator, default);
+
+        var workflow = new PdmWorkflowService(repository, null!, null!, TimeProvider.System);
+        var bom = await workflow.ReplaceBomAsync(ProjectId, BomKind.Standard,
+        [
+            new BomItemInput(1, "", "接头", 1, "001", null, "OLD-MODEL", "W1", true, Brand: "AIRTAC"),
+            new BomItemInput(2, "", "新接头", 1, "001", null, "NEW-MODEL", "W1", true, Brand: "AIRTAC"),
+        ], "admin", UserRole.Administrator, default);
+        var command = new ApplyMaterialCodesCommand(ProjectId, bom.Select(item => item.Id).ToArray());
+        var precheck = await service.ResolveStandardBomMaterialsAsync(new(ProjectId, command.BomItemIds),
+            "admin", UserRole.Administrator, default);
+        var flagged = Assert.Single(precheck, item => item.Status == MaterialCodeResolutionStatus.ApplicationBlocked);
+        Assert.Equal(bom[0].Id, flagged.BomItemId);
+        Assert.True(flagged.HasArchivedDuplicate);
+        Assert.Contains(existing.MaterialCode, Assert.Single(flagged.Issues));
+        Assert.Contains("已停用", Assert.Single(flagged.Issues));
+        var draftId = Guid.NewGuid();
+        var draft = Assert.Single(await service.ValidateStandardBomMaterialCodesAsync(ProjectId,
+            [new BomItemInput(1, "", "接头", 1, "001", null, "OLD-MODEL", "W1", true, Brand: "AIRTAC", Id: draftId)],
+            "admin", UserRole.Administrator, default, BomKind.Standard));
+        Assert.Equal(draftId, draft.BomItemId);
+        Assert.Equal(MaterialCodeResolutionStatus.ApplicationBlocked, draft.Status);
+        Assert.Empty(await materials.ListMaterialCodeApplicationsAsync(ProjectId, MaterialCodeApplicationStatus.Pending, default));
+        var first = await service.ApplyForMaterialCodesAsync(command, "admin", UserRole.Administrator, default);
+        var blocked = Assert.Single(first, item => item.Status == MaterialCodeResolutionStatus.ApplicationBlocked);
+        Assert.Equal(bom[0].Id, blocked.BomItemId);
+        Assert.Null(blocked.Application);
+        var reason = Assert.Single(blocked.Issues);
+        Assert.Contains(existing.MaterialCode, reason);
+        Assert.Contains("已停用", reason);
+        var pending = Assert.Single(first, item => item.Status == MaterialCodeResolutionStatus.ApplicationPending);
+        Assert.Equal(bom[1].Id, pending.BomItemId);
+
+        var retry = await service.ApplyForMaterialCodesAsync(command, "admin", UserRole.Administrator, default);
+        Assert.Equal(pending.Application?.Id, Assert.Single(retry, item => item.BomItemId == pending.BomItemId).Application?.Id);
+        Assert.Single(await materials.ListMaterialCodeApplicationsAsync(ProjectId, MaterialCodeApplicationStatus.Pending, default));
+    }
+
+    [Fact]
     public async Task StandardBomMaterialCode_ReusesPendingApplicationAcrossProjects()
     {
         var service = CreateService(out var materials, out var repository, out _);
@@ -1546,8 +1592,9 @@ public sealed partial class MaterialServiceTests
         await PermissionTestUsers.Ensure(repository, (approvalActor, approvalRole));
         if (approvalRole == UserRole.Approver)
         {
-            await repository.SetRolePermissionsAsync("Approver", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ApprovalDecide], default);
+            await repository.SetRolePermissionsAsync("Approver", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView], default);
             Assert.False(await repository.HasUserPermissionAsync(approvalActor, approvalRole, PermissionCodes.BomEdit, default));
+            Assert.False(await repository.HasUserPermissionAsync(approvalActor, approvalRole, PermissionCodes.ApprovalDecide, default));
         }
         var publisher = new MaterialPreparationPublisher();
         var workflow = new PdmWorkflowService(repository, null!, publisher, TimeProvider.System,
@@ -1578,6 +1625,7 @@ public sealed partial class MaterialServiceTests
             .GetValue(repository)!;
         packages[package.Id] = package;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => workflow.ResumePublishAsync(package.Id, default));
+        Assert.Contains("准备非标件料号", (await repository.FindReleasePackageAsync(package.Id, default))!.PublishError);
         package = package with { ApprovalTasks = [new(Guid.NewGuid(), package.Id, ApprovalStage.Approval, approvalActor, approvalActor, ApprovalDecision.Approved, "冻结批准", DateTimeOffset.UtcNow)] };
         packages[package.Id] = package;
         Assert.Null(await materials.FindMaterialBySourceBomItemAsync(bom[0].Id, default));

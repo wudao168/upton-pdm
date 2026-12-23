@@ -7,7 +7,15 @@ namespace Upton.Pdm.Application;
 /// 记录"依赖尚未满足"的 U9C BOM 自动同步项，供后台按退避间隔重试。
 /// 自动创建原先只在发布与料号同步两个时点触发，依赖晚于触发时点就绪时不会再次执行。
 /// </summary>
-public static class BomU9AutomationRetryQueue
+public interface IBomU9AutomationRetryStore
+{
+    Task ScheduleAsync(Guid projectId, ProjectBomHeaderKind kind, string message, DateTimeOffset now,
+        CancellationToken ct, bool immediate = false);
+    Task ClearAsync(Guid projectId, ProjectBomHeaderKind kind, DateTimeOffset checkedAt, CancellationToken ct);
+    Task<IReadOnlyList<BomU9AutomationRetry>> TakeDueAsync(DateTimeOffset now, int maximum, CancellationToken ct);
+}
+
+public sealed class BomU9AutomationRetryQueue : IBomU9AutomationRetryStore
 {
     private static readonly TimeSpan[] Backoff =
     [
@@ -25,26 +33,31 @@ public static class BomU9AutomationRetryQueue
         public string Message { get; set; } = string.Empty;
     }
 
-    private static readonly ConcurrentDictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), Entry> Entries = new();
+    private readonly ConcurrentDictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), Entry> entries = new();
 
-    public static int PendingCount => Entries.Count;
+    internal static IBomU9AutomationRetryStore Fallback { get; } = new BomU9AutomationRetryQueue();
 
-    public static void Schedule(Guid projectId, ProjectBomHeaderKind kind, string message, DateTimeOffset now, bool immediate = false)
+    public Task ScheduleAsync(Guid projectId, ProjectBomHeaderKind kind, string message, DateTimeOffset now, CancellationToken ct, bool immediate = false)
     {
-        var entry = Entries.GetOrAdd((projectId, kind), _ => new Entry { DueAt = immediate ? now : now + Backoff[0] });
+        var entry = entries.GetOrAdd((projectId, kind), _ => new Entry { DueAt = immediate ? now : now + Backoff[0] });
         lock (entry)
         {
             entry.Message = message;
             if (immediate) entry.DueAt = now;
         }
+        return Task.CompletedTask;
     }
 
-    public static void Clear(Guid projectId, ProjectBomHeaderKind kind) => Entries.TryRemove((projectId, kind), out _);
+    public Task ClearAsync(Guid projectId, ProjectBomHeaderKind kind, DateTimeOffset checkedAt, CancellationToken ct)
+    {
+        entries.TryRemove((projectId, kind), out _);
+        return Task.CompletedTask;
+    }
 
-    public static IReadOnlyList<BomU9AutomationRetry> TakeDue(DateTimeOffset now, int maximum)
+    public Task<IReadOnlyList<BomU9AutomationRetry>> TakeDueAsync(DateTimeOffset now, int maximum, CancellationToken ct)
     {
         var due = new List<BomU9AutomationRetry>();
-        foreach (var pair in Entries)
+        foreach (var pair in entries)
         {
             if (due.Count >= maximum) break;
             var entry = pair.Value;
@@ -57,7 +70,7 @@ public static class BomU9AutomationRetryQueue
                 due.Add(new BomU9AutomationRetry(pair.Key.ProjectId, pair.Key.Kind, attempt + 1, entry.Message));
             }
         }
-        return due;
+        return Task.FromResult<IReadOnlyList<BomU9AutomationRetry>>(due);
     }
 }
 

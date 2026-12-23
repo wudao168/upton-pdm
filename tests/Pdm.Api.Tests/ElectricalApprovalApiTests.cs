@@ -113,6 +113,12 @@ public sealed class ElectricalApprovalApiTests
             Assert.Equal("HardwareSupervisor",detail.GetProperty("stage").GetString());
             Assert.Equal("硬件主管",detail.GetProperty("submitterName").GetString());
             Assert.False(detail.TryGetProperty("standardBomSnapshot",out _));
+            var release = detail.GetProperty("release");
+            Assert.Equal(packageId, release.GetProperty("id").GetGuid());
+            var frozen = Assert.Single(release.GetProperty("electricalBomSnapshot").EnumerateArray());
+            Assert.Equal(line.Id, frozen.GetProperty("id").GetGuid());
+            Assert.Empty(release.GetProperty("standardBomSnapshot").EnumerateArray());
+            Assert.False(release.TryGetProperty("versionBindings", out _));
             Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync($"/api/projects/{project.Id}/release-packages")).StatusCode);
         }
         var approve=new{decision="Approved",comment="符合要求"};

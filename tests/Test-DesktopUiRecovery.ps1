@@ -68,3 +68,82 @@ foreach ($ready in 0,29098,25604,27377,600000) {
     "模拟服务就绪 $ready ms，发起导航 $elapsed ms"
 }
 if ([Upton.Pdm.Desktop.DesktopRecoveryTests]::Replay(0,1).GetAwaiter().GetResult() -ne 2000) { throw '导航重试间隔异常' }
+
+# 回放客户端实际轮询方法，使用虚拟时间和模拟服务器。当前连接由主窗口持有。
+$windowSource = Get-Content (Join-Path $root 'MainWindow.xaml.cs') -Raw
+$monitor = [regex]::Match($windowSource, '(?ms)^    private async Task MonitorBootstrapAsync\(\)\s*\{.*?^    \}').Value
+if (!$monitor.Contains('Task.Delay(')) { throw '未找到客户端后台轮询入口' }
+$monitor = $monitor.Replace('Task.Delay(', 'WaitAsync(')
+Add-Type -TypeDefinition (@"
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class DesktopBootstrapPollingTests
+{
+    private sealed record Configuration(string Version, string UiBaseUrl, string ApiBaseUrl, int PollSeconds);
+
+    private sealed class BootstrapLoader
+    {
+        private string address = "https://original/";
+        private int reads;
+        public string GetServerAddress() => address;
+
+        public Task<Configuration> LoadAsync(CancellationToken token, bool allowCache)
+        {
+            token.ThrowIfCancellationRequested();
+            if (allowCache) throw new InvalidOperationException("轮询应读取在线配置");
+            if (++reads == 2) throw new InvalidOperationException("模拟网络故障");
+            if (reads == 3) address = "https://changed/";
+            return Task.FromResult(new Configuration("v" + reads, "https://new-ui/", "https://new-api/", reads + 6));
+        }
+    }
+
+    private readonly CancellationTokenSource bootstrapLifetime = new();
+    private readonly BootstrapLoader ClientBootstrapLoader = new();
+    private readonly List<int> pollIntervals = new();
+    private readonly List<string> queuedVersions = new();
+    private readonly bool workspaceNavigationReady = true;
+    private readonly bool showingServerSettings = false;
+    private Configuration bootstrapConfiguration = new("old", "https://original-ui/", "https://original-api/", 30);
+    private Configuration? updateConfiguration;
+    private int failures;
+
+    private Task WaitAsync(TimeSpan interval, CancellationToken token)
+    {
+        pollIntervals.Add((int)interval.TotalSeconds);
+        if (pollIntervals.Count <= 4) return Task.CompletedTask;
+        bootstrapLifetime.Cancel();
+        return Task.FromCanceled(token);
+    }
+
+    private void QueueClientUpdates(Configuration latest, bool automatic)
+    {
+        if (!automatic) throw new InvalidOperationException("轮询应使用后台更新模式");
+        queuedVersions.Add(latest.Version);
+        if (latest.Version == "v1") throw new InvalidOperationException("模拟更新包下载失败");
+    }
+
+    private void AppendClientDiagnostic(string message) => failures++;
+
+$monitor
+
+    public static async Task VerifyAsync()
+    {
+        var window = new DesktopBootstrapPollingTests();
+        var active = window.bootstrapConfiguration;
+        await window.MonitorBootstrapAsync();
+        if (!ReferenceEquals(active, window.bootstrapConfiguration)
+            || window.updateConfiguration?.Version != "v4"
+            || !window.queuedVersions.SequenceEqual(new[] { "v1", "v4" })
+            || !window.pollIntervals.SequenceEqual(new[] { 30, 7, 7, 7, 10 })
+            || window.failures != 1)
+            throw new InvalidOperationException("后台更新改变了当前连接、误用了已切换服务器的响应或中断后续轮询");
+    }
+}
+"@)
+[DesktopBootstrapPollingTests]::VerifyAsync().GetAwaiter().GetResult() | Out-Null
+'后台检查版本、网络或下载失败、读取期间切换服务器：当前会话配置保持一致'

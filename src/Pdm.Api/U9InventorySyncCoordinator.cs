@@ -1,11 +1,13 @@
 using Upton.Pdm.Application;
+using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Api;
 
 public sealed class U9InventorySyncCoordinator(
     IServiceScopeFactory scopeFactory,
     ILogger<U9InventorySyncCoordinator> logger,
-    IHostApplicationLifetime applicationLifetime)
+    IHostApplicationLifetime applicationLifetime,
+    U9ScheduledSyncRuns runs)
 {
     private static readonly TimeSpan MaximumRunDuration = TimeSpan.FromMinutes(15);
     private readonly object gate = new();
@@ -25,14 +27,17 @@ public sealed class U9InventorySyncCoordinator(
     {
         try
         {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var service = scope.ServiceProvider.GetRequiredService<U9InventoryService>();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(applicationLifetime.ApplicationStopping);
             timeout.CancelAfter(MaximumRunDuration);
-            var run = await service.SynchronizeAsync(actor, triggerKind, timeout.Token);
-            logger.LogInformation(
-                "U9C inventory synchronization completed: {Status}; source rows {SourceRows}; stored rows {StoredRows}; materials {Materials}.",
-                run.Status, run.SourceRowCount, run.StoredRowCount, run.MaterialCount);
+            await runs.WithRunAsync(U9ScheduledSyncKind.Inventory, async ct =>
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var service = scope.ServiceProvider.GetRequiredService<U9InventoryService>();
+                var run = await service.SynchronizeAsync(actor, triggerKind, ct);
+                logger.LogInformation(
+                    "U9C inventory synchronization completed: {Status}; source rows {SourceRows}; stored rows {StoredRows}; materials {Materials}.",
+                    run.Status, run.SourceRowCount, run.StoredRowCount, run.MaterialCount);
+            }, timeout.Token);
         }
         catch (OperationCanceledException) when (applicationLifetime.ApplicationStopping.IsCancellationRequested)
         {

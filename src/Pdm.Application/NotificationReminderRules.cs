@@ -8,7 +8,10 @@ public sealed record NotificationReminderType(string Code, string Name);
 public sealed record NotificationReminderSettings(Guid CompanyId, IReadOnlyList<NotificationReminderType> MessageTypes,
     NotificationReminderPreference Company, NotificationReminderPreference Personal);
 public sealed record NotificationInboxWithPopups(IReadOnlyList<UserNotification> Notifications, IReadOnlyList<Guid> PopupNotificationIds,
-    IReadOnlyList<NotificationPopupDetails>? PopupDetails = null);
+    IReadOnlyList<NotificationPopupDetails>? PopupDetails = null)
+{
+    public IReadOnlyList<StockAlertGroup>? StockAlertGroups { get; init; }
+}
 
 public static class NotificationReminderRules
 {

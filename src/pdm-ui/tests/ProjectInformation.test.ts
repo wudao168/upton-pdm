@@ -11,6 +11,7 @@ vi.mock('../src/api', async importOriginal => ({
   getOrganizationDirectory: vi.fn(),
   readProjectNameplate: vi.fn(async () => ({ nameplate: { enabled: false }, canEdit: false })),
   getProjectPositionMembers: vi.fn(async () => ({ positions: [], members: {} })),
+  updateProjectPositionMembers: vi.fn(),
 }))
 const users = [
   { username: 'pm', displayName: '项目经理甲', role: 'ProjectManager', roles: [] },
@@ -103,14 +104,18 @@ it('未获授权时空缺人员只显示未分配', async () => {
   expect(wrapper.get('.project-information__people tbody').text()).toContain('未分配')
   expect(wrapper.find('button[aria-label^="分配设计人员"]').exists()).toBe(false)
 })
-it('基本信息中的设计人员和自定义岗位分别分配，设计人员对话框无需读取岗位', async () => {
+it('由人员信息的分配入口维护当前子项目的自定义岗位', async () => {
   const { root, child, table, save, saveDesigners } = setup()
   const editable = Object.assign(child, { canAssignCustomProjectPositions: true, effectiveProjectPermissions: [...child.effectiveProjectPermissions!, 'project.tab.information.view'] })
   vi.mocked(api.getProjectPositionMembers).mockClear()
+  vi.mocked(api.updateProjectPositionMembers).mockClear().mockResolvedValue(editable)
   await wrapper.setProps({ projects: [root, editable] })
   const design = table.get('button[aria-label="分配设计人员 P1-1"]')
-  const custom = table.get('button[aria-label="配置自定义岗位 P1-1"]')
-  expect(design.element.closest('td')).not.toBe(custom.element.closest('td'))
+  const customEntry = 'button[aria-label="配置自定义岗位 P1-1"]'
+  expect(table.findAll('thead th')).toHaveLength(16)
+  expect(table.findAll('tbody tr').every(row => row.findAll('td').length === 16)).toBe(true)
+  expect(table.find(customEntry).exists()).toBe(false)
+  expect(wrapper.find(customEntry).exists()).toBe(false)
   await design.trigger('click')
   await flushPromises()
   expect(wrapper.find('[aria-label^="自定义岗位"]').exists()).toBe(false)
@@ -121,10 +126,23 @@ it('基本信息中的设计人员和自定义岗位分别分配，设计人员�
   expect(saveDesigners).toHaveBeenCalledExactlyOnceWith('child', ['electrical'])
   expect(design.text()).toContain('电气员')
   expect(save).not.toHaveBeenCalled()
-  await custom.trigger('click')
+  await wrapper.setProps({ project: editable })
+  vi.mocked(api.getProjectPositionMembers).mockResolvedValueOnce({
+    positions: [{ key: 'coordination', name: '协调员', description: '', scope: 'self', isActive: true, isSystem: false, sortOrder: 1 }],
+    members: { coordination: ['mechanical'] },
+  })
+  await wrapper.get('[aria-label="项目人员信息列表"]').get('button[aria-label="分配团队人员"]').trigger('click')
   await flushPromises()
-  expect(wrapper.find('select[aria-label="设计人员"]').exists()).toBe(false)
+  expect(wrapper.find(customEntry).exists()).toBe(false)
+  expect(wrapper.get('[role="dialog"]').text()).toContain('自定义岗位 · P1-1')
+  expect(wrapper.find('select[aria-label="设计人员"]').exists()).toBe(true)
   expect(api.getProjectPositionMembers).toHaveBeenCalledExactlyOnceWith('child', 'test')
+  await wrapper.get('select[aria-label="自定义岗位协调员"]').setValue(['electrical'])
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
+  await flushPromises()
+  expect(api.updateProjectPositionMembers).toHaveBeenCalledExactlyOnceWith('child', { coordination: ['electrical'] }, 'test')
+  expect(save).not.toHaveBeenCalled()
+  expect(saveDesigners).toHaveBeenCalledTimes(1)
 })
 it('项目族铭牌状态只请求一次，并按各项目保留编辑状态', async () => {
   vi.mocked(api.readProjectNameplate).mockClear()

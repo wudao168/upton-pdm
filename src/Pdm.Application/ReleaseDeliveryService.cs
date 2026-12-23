@@ -69,6 +69,7 @@ public sealed class ReleaseDeliveryService(IPdmRepository repository, IReleaseDe
         {
             var before = await store.FindAsync(id, ct) ?? throw new PdmNotFoundException("发布执行记录不存在。");
             var after = change(before);
+            if (ReferenceEquals(before, after)) return before;
             if (await store.SaveAsync(after, before.RowVersion, ct)) return after with { RowVersion = before.RowVersion + 1 };
         }
         throw new PdmConflictException("发布执行状态正在更新，请刷新后重试。");
@@ -136,16 +137,42 @@ public sealed class ReleaseDeliveryService(IPdmRepository repository, IReleaseDe
             var package = await repository.FindReleasePackageAsync(id, ct);
             if (package?.ProjectId == projectId && package.State == ReleasePackageState.Published) await EnsureAsync(id, ct);
         }
-        foreach (var record in await store.ListProjectAsync(projectId, ct))
+        var records = await store.ListProjectAsync(projectId, ct);
+        var succeeded = outcome is "Created" or "Modified" or "UpToDate";
+        var state = outcome switch
         {
-            if (!sourceScope.ReleasePackageIds.Contains(record.State.ReleasePackageId)
-                && (!sourceScope.BomVersionId.HasValue || !record.State.BomVersionIds.TryGetValue(kind.ToString(), out var expected) || expected != sourceScope.BomVersionId)) continue;
-            var succeeded = outcome is "Created" or "Modified" or "UpToDate";
-            await MutateAsync(record.State.ReleasePackageId, value => value with { NextCheckAt = clock.GetUtcNow(), State = value.State with
-            {
-                U9 = new(value.State.U9) { [kind.ToString()] = new(succeeded ? "Succeeded" : outcome == "Failed" ? "Failed" : "Pending", message, succeeded ? clock.GetUtcNow() : null) }
-            } }, ct);
+            "Created" or "Modified" or "UpToDate" => "Succeeded",
+            "Failed" or "WaitingForDependencies" or "WaitingRetry" or "AwaitingApproval" or "Running" => outcome,
+            _ => "Unknown"
+        };
+        var matched = records.Where(record => sourceScope.ReleasePackageIds.Contains(record.State.ReleasePackageId)
+            || sourceScope.BomVersionId.HasValue && record.State.BomVersionIds.TryGetValue(kind.ToString(), out var expected)
+                && expected == sourceScope.BomVersionId).ToArray();
+        foreach (var record in matched)
+        {
+            await RecordU9StateAsync(record, kind, state, message, ct);
         }
+        if (!succeeded || matched.Length == 0) return;
+
+        // A newer accepted version gives no proof that an earlier BOM was ever written.
+        var justConfirmedAt = matched.Min(record => record.State.PublishedAt);
+        foreach (var record in records.Where(record => record.State.PublishedAt < justConfirmedAt
+                     && record.State.U9.TryGetValue(kind.ToString(), out var status) && status.State == "Pending"))
+            await RecordU9StateAsync(record, kind, "Unknown", "更新的发布版本已回查确认，本历史版本缺少独立回执，需按原版本核对。", ct);
+    }
+
+    private async Task RecordU9StateAsync(ReleaseDeliveryRecord record, ProjectBomHeaderKind kind, string state, string message, CancellationToken ct)
+    {
+        var key = kind.ToString();
+        bool HasResult(ReleaseDeliveryState value) => value.U9.TryGetValue(key, out var current)
+            && current.State != "Succeeded" && (current.State != state || current.Message != message);
+        if (!HasResult(record.State)) return;
+        var now = clock.GetUtcNow();
+        await MutateAsync(record.State.ReleasePackageId, value => !HasResult(value.State) ? value : value with
+        {
+            NextCheckAt = now,
+            State = value.State with { U9 = new(value.State.U9) { [key] = new(state, message, state == "Succeeded" ? now : null) } }
+        }, ct);
     }
 
     public async Task ProcessAsync(ReleaseDeliveryClaim claim, CancellationToken ct)
@@ -214,8 +241,12 @@ public sealed class ReleaseDeliveryService(IPdmRepository repository, IReleaseDe
                     ProviderReceipt = result.Receipt, SentAt = result.State == "Succeeded" ? clock.GetUtcNow() : null,
                     NextAttemptAt = result.State == "Failed" ? clock.GetUtcNow().AddMinutes(Math.Min(60, 1 << Math.Min(value.Attempts, 6))) : null }, ct);
             }
-            await MutateAsync(package.Id, value => value with { NextCheckAt = Ready(value.State)
-                && (!settings.Enabled || value.State.Deliveries.All(item => item.State is "Succeeded" or "Unknown" or "Cancelled" || item.Attempts >= 5)) ? null : clock.GetUtcNow().AddMinutes(1) }, ct);
+            await MutateAsync(package.Id, value => value with
+            {
+                NextCheckAt = Ready(value.State) && value.State.ReadyEventCreated
+                    && (!settings.Enabled || value.State.Deliveries.All(item => item.State is "Succeeded" or "Unknown" or "Cancelled" || item.Attempts >= 5))
+                    ? null : clock.GetUtcNow().AddMinutes(1)
+            }, ct);
         }
         finally { await store.ReleaseClaimAsync(claim, CancellationToken.None); }
     }

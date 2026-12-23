@@ -52,6 +52,14 @@ public sealed class MySqlU9InventoryRepository : IU9InventoryRepository
     public async Task<U9InventorySyncRun> SaveRunAsync(U9InventorySyncRun run, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        if (run.Status is U9InventorySyncStatus.Failed or U9InventorySyncStatus.Interrupted)
+        {
+            await connection.ExecuteAsync(new CommandDefinition("""
+                UPDATE u9_inventory_sync_run SET status=@Status,last_error=@LastError,completed_at=@CompletedAt
+                WHERE id=@Id AND status='Running'
+                """, new { run.Id, Status = run.Status.ToString(), run.LastError, run.CompletedAt }, cancellationToken: cancellationToken));
+            return run;
+        }
         await connection.ExecuteAsync(new CommandDefinition("""
             INSERT INTO u9_inventory_sync_run(
                 id,trigger_kind,status,source_row_count,stored_row_count,material_count,last_error,started_at,completed_at)
@@ -89,12 +97,22 @@ public sealed class MySqlU9InventoryRepository : IU9InventoryRepository
         Guid snapshotRunId,
         IReadOnlyList<U9InventorySourceRow> rows,
         DateTimeOffset refreshedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        U9InventorySyncRun? completedRun = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (completedRun is not null)
+            {
+                var updated = await connection.ExecuteAsync(new CommandDefinition("""
+                    UPDATE u9_inventory_sync_run SET status='Succeeded',source_row_count=@SourceRowCount,
+                        stored_row_count=@StoredRowCount,material_count=@MaterialCount,completed_at=@CompletedAt,last_error=NULL
+                    WHERE id=@Id AND status='Running'
+                    """, completedRun, transaction, cancellationToken: cancellationToken));
+                if (updated != 1) throw new PdmConflictException("库存刷新已不在运行，已保留最近完整快照。");
+            }
             await InsertRowsAsync(connection, transaction, snapshotRunId, rows, refreshedAt, cancellationToken);
             await connection.ExecuteAsync(new CommandDefinition(
                 "UPDATE u9_inventory_sync_setting SET current_snapshot_run_id=@SnapshotRunId WHERE id=1",

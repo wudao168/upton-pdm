@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { drawingsForMaterial } from '../drawingReviewLabels'
+import { drawingsForMaterial, indexReleaseDrawingReviews, releaseDrawingApprovalForMaterial } from '../drawingReviewLabels'
 import { bomMaterialKey, readBomEntryOptions, saveBomEntryOptions } from '../bomEntryOptions'
 import type { BomEntryOptions, BomTreatmentField } from '../bomEntryOptions'
 import BomEntryOptionsEditor from './BomEntryOptionsEditor.vue'
@@ -538,6 +538,9 @@ const duplicateMaterialChoiceCandidates = ref<PdmMaterial[]>([])
 const duplicateMaterialChoiceReason = ref('')
 const pendingMaterialLink = ref<PendingMaterialLink | null>(null)
 const materialCodeResolutions = ref<Record<string, MaterialCodeResolution>>({})
+const materialApplicationIssues = shallowReactive(new Map<string, { identity?: string; label: string; reason: string; code?: string }>())
+const materialCodeApplying = ref(false)
+let materialApplicationScope = 0
 const materialCodeResolving = ref(false)
 const withdrawingMaterialCodeApplicationId = ref<string | null>(null)
 const relationCompleteness = ref<MaterialRelationCompleteness | null>(null)
@@ -576,6 +579,9 @@ const resolvedMaterialSignatures = new Map<string, string>()
 watch([() => props.token, () => props.projectId], () => {
   resolvedMaterialSignatures.clear()
   materialCodeResolutions.value = {}
+  materialApplicationIssues.clear()
+  materialCodeApplying.value = false
+  materialApplicationScope += 1
 }, { flush: 'sync' })
 const autoLinkedDraftRows = new Set<string>()
 const unconfirmedDuplicateDraftRows = new Set<string>()
@@ -1415,7 +1421,8 @@ const selectedStandardItemsNeedingMaterialCode = computed(() => supportsMaterial
   ? selectedRows.value.filter(item => {
       const resolution = materialResolution(item)
       const status = resolution?.status
-      if (status === 'ApplicationPending' || status === 'ApplicationApproved') return false
+      if (status === 'ApplicationPending' || status === 'ApplicationApproved'
+        || materialApplicationProblems(item).some(problem => problem.label !== '料号申请受阻')) return false
       const masterStateIssue = Boolean(resolution?.issues?.length)
         && (resolution!.issues ?? []).every(issue => issue === '料品主档已归档' || issue === '料品主档尚未批准')
       return Boolean(item.id) && (!item.drawingNumber.trim() || status === 'CodeNotFound' || (status === 'ValidationFailed' && masterStateIssue))
@@ -1662,16 +1669,18 @@ async function withdrawMaterialCodeRequest(row: EditableBomRow) {
 }
 
 function materialCodeSignature(row: BomItem) {
-  return [row.drawingNumber, row.brand, row.specification, row.summaryFingerprint, ...(row.summaryItemIds ?? [])]
+  return [row.drawingNumber, row.name, row.brand, row.specification, row.summaryFingerprint, ...(row.summaryItemIds ?? [])]
     .map(value => value?.trim().toLocaleLowerCase() ?? '').join('|')
 }
 
 async function resolveMissingStandardMaterialCodes(force = false) {
-  if (!props.token || !props.projectId || !supportsMaterialCodes.value || materialCodeResolving.value) return
+  const category = kind.value
+  if (!props.token || !props.projectId || (category !== 'Standard' && category !== 'Electrical') || materialCodeResolving.value) return
   const checkRows = canEditCurrentView.value
     ? [...rawSourceRows.value, ...rows.value.filter(row => !row.id && !row._quickEntry && !row.manuallyExcluded)]
     : rawSourceRows.value
-  const targets = checkRows.filter(row => row.id || (row as EditableBomRow)._clientKey && row.drawingNumber.trim()).filter(row => {
+  const targets = checkRows.filter(row => row.id || (row as EditableBomRow)._clientKey
+    && (row.drawingNumber.trim() || force && materialCodeIdentityFields.some(field => hasValidationValue(row, field)))).filter(row => {
     return force || resolvedMaterialSignatures.get(rowSelectionKey(row as EditableBomRow)!) !== materialCodeSignature(row)
   })
   if (targets.length === 0) {
@@ -1688,31 +1697,58 @@ async function resolveMissingStandardMaterialCodes(force = false) {
   materialCodeResolving.value = true
   try {
     const persisted = targets.filter(row => row.id)
+    const edited = force && editableAtStart && stagedEditKeys.value.size ? rows.value.flatMap(row => {
+      if (!row.id || row._quickEntry || row._configurationChild || row.manuallyExcluded) return []
+      const ids = operationItemIds(row)
+      return ids.some(id => ['drawingNumber', ...materialCodeIdentityFields].some(field => stagedEditKeys.value.has(`${id}:${field}`)))
+        ? [{ row, ids }] : []
+    }) : []
+    const editedIds = new Set(edited.flatMap(item => item.ids))
     const persistedIds = [...new Set(persisted.flatMap(row => row.summaryItemIds?.length ? row.summaryItemIds : [row.id!]))]
+      .filter(id => !editedIds.has(id))
     const checkedCodes = new Map(persisted.flatMap(row => (row.summaryItemIds?.length ? row.summaryItemIds : [row.id!])
       .map(id => [id, row.drawingNumber] as const)))
-    const drafts = targets.filter(row => !row.id).map(row => ({ row, id: createClientUuid(), signature: materialCodeSignature(row) }))
+    const checkedIdentities = new Map(persisted.flatMap(row => (row.summaryItemIds?.length ? row.summaryItemIds : [row.id!])
+      .map(id => [id, materialApplicationIdentity(row)] as const)))
+    const localOverrides = [...targets.filter(row => !row.id).map(row => ({ row, ids: [rowSelectionKey(row as EditableBomRow)!] })), ...edited]
+      .map(item => ({ ...item, id: createClientUuid(), signature: materialCodeSignature(item.row) }))
     const [savedResolutions, draftResolutions] = await Promise.all([
       persistedIds.length ? resolveBomMaterialCodes(props.projectId, persistedIds, props.token) : Promise.resolve([]),
-      drafts.length ? validateBomMaterialCodes(props.projectId, drafts.map(({ row, id }) => ({ ...row, id })), props.token) : Promise.resolve([]),
+      localOverrides.length ? validateBomMaterialCodes(props.projectId, localOverrides.map(({ row, id }) => ({ ...row, id })), props.token, category) : Promise.resolve([]),
     ])
     if (!isCurrent()) return
     const resolutions = [...savedResolutions]
     const draftResults = new Map(draftResolutions.map(result => [result.bomItemId, result]))
-    for (const { row, id, signature } of drafts) {
+    for (const { row, ids, id, signature } of localOverrides) {
       const result = draftResults.get(id)
       if (result && materialCodeSignature(row) === signature && rows.value.includes(row)) {
-        const key = rowSelectionKey(row as EditableBomRow)!
-        checkedCodes.set(key, row.drawingNumber)
-        resolutions.push({ ...result, bomItemId: key })
-        resolvedMaterialSignatures.set(key, signature)
+        for (const key of ids) {
+          checkedCodes.set(key, row.drawingNumber)
+          checkedIdentities.set(key, materialApplicationIdentity(row))
+          resolutions.push({ ...result, bomItemId: key })
+          resolvedMaterialSignatures.set(key, signature)
+        }
       }
     }
     const byId = new Map(resolutions.map(result => [result.bomItemId, result]))
-    for (const result of resolutions) materialCodeResolutions.value[result.bomItemId] = result
+    for (const result of resolutions) {
+      materialCodeResolutions.value[result.bomItemId] = result
+      const id = result.bomItemId
+      const identity = checkedIdentities.get(id)
+      const code = checkedCodes.get(id)
+      const reason = result.issues?.join('；')
+      if (code && result.material?.isArchived) {
+        materialApplicationIssues.set(id, { label: '料品已停用', code,
+          reason: `料号 ${result.material.materialCode} 已停用，请启用后复用或改用有效料号。` })
+      } else if (identity !== undefined && (result.status === 'Ambiguous' || result.status === 'ApplicationBlocked')) {
+        const candidates = result.candidates.map(item => item.materialCode).join('、')
+        materialApplicationIssues.set(id, { identity, label: result.hasArchivedDuplicate ? '料品已停用' : '料品重复', code,
+          reason: reason || `查到多个可用料号：${candidates}。请核对后引用正确料品。` })
+      } else materialApplicationIssues.delete(id)
+    }
     for (const row of persisted) {
       const ids = row.summaryItemIds?.length ? row.summaryItemIds : [row.id!]
-      if (ids.every(id => byId.has(id))) resolvedMaterialSignatures.set(row.id!, materialCodeSignature(row))
+      if (ids.every(id => byId.has(id) && !editedIds.has(id))) resolvedMaterialSignatures.set(row.id!, materialCodeSignature(row))
     }
     if (editableAtStart && canEditCurrentView.value) {
       // 汇总行必须由本次核对覆盖所有来源，且核对期间料号未被编辑。
@@ -1763,19 +1799,35 @@ function reportMaterialCodeResolution(resolutions: MaterialCodeResolution[]) {
   }
   const reasons = new Map<string, number>()
   for (const item of problems) {
-    const label = item.status === 'CodeNotFound' ? '料号不存在于料品主档'
-      : item.status === 'Ambiguous' ? '存在多个同品牌同型号料号'
+    const label = item.material?.isArchived || item.hasArchivedDuplicate ? '料品已停用'
+      : item.status === 'CodeNotFound' ? '料号不存在于料品主档'
+      : item.status === 'Ambiguous' || item.status === 'ApplicationBlocked' ? '料品重复'
         : item.status === 'NoMatch' ? '未匹配到料品主档'
           : item.issues?.length ? item.issues.join('、') : '料品主档校验失败'
     reasons.set(label, (reasons.get(label) ?? 0) + 1)
   }
   const summary = [...reasons.entries()].map(([label, count]) => `${label} ${count} 项`).join('；')
   ElMessage.warning(`已核对 ${resolutions.length} 行：通过 ${resolutions.length - problems.length} 项，需人工维护 ${problems.length} 项（${summary}）。`
-    + '请按需手工勾选物料：料号不存在或主档已归档/未批准可点“申请料号”，存在多个候选可点“引用物料”，型号/品牌不一致请修改BOM属性或引用正确料号。')
+    + '请在 BOM 状态列查看原因。重复料品请核对后引用，停用料品请启用后复用或改用有效料号。')
+}
+
+function materialApplicationIdentity(row: BomItem) {
+  return JSON.stringify([row.name, row.specification, row.brand].map(materialLookupValue))
+}
+
+function materialApplicationProblems(row: EditableBomRow) {
+  if (selectedVersionId.value !== 'current') return []
+  const identity = materialApplicationIdentity(row)
+  const ids = row.id ? operationItemIds(row) : row._clientKey ? [row._clientKey] : []
+  return ids.flatMap(id => {
+    const issue = materialApplicationIssues.get(id)
+    return issue && (issue.identity === undefined || issue.identity === identity)
+      && (issue.code === undefined || materialLookupValue(issue.code) === materialLookupValue(row.drawingNumber)) ? [issue] : []
+  })
 }
 
 async function applyForMaterialCodes(itemIds: string[]) {
-  if (!props.token || !props.projectId || itemIds.length === 0) return
+  if (!props.token || !props.projectId || !itemIds.length || materialCodeApplying.value) return
   const itemById = new Map(rawSourceRows.value.flatMap(item => item.id ? [[item.id, item] as const] : []))
   const invalidItems = itemIds.flatMap(itemId => {
     const item = itemById.get(itemId)
@@ -1784,6 +1836,8 @@ async function applyForMaterialCodes(itemIds: string[]) {
     return missing.length ? [{ item, missing }] : []
   })
   if (invalidItems.length) {
+    for (const { item, missing } of invalidItems)
+      materialApplicationIssues.set(item.id!, { identity: materialApplicationIdentity(item), label: '料号申请受阻', reason: `申请料号前请补全${missing.join('、')}。` })
     const details = invalidItems.slice(0, 5)
       .map(({ item, missing }) => `第 ${item.sequence} 行缺少${missing.join('、')}`)
       .join('；')
@@ -1791,10 +1845,26 @@ async function applyForMaterialCodes(itemIds: string[]) {
     ElMessage.error(`BOM料号申请前必须补全物料名称、型号、品牌；${details}${suffix}`)
     return
   }
+  const scope = materialApplicationScope
+  const identities = new Map(itemIds.flatMap(id => {
+    const item = itemById.get(id)
+    return item ? [[id, materialApplicationIdentity(item)] as const] : []
+  }))
+  materialCodeApplying.value = true
   try {
     const resolutions = await applyForBomMaterialCodes(props.projectId, itemIds, props.token)
+    if (scope !== materialApplicationScope) return
     let linked = false
+    let blocked = 0
     for (const resolution of resolutions) {
+      const id = resolution.bomItemId
+      if (resolution.status === 'ApplicationBlocked') {
+        const identity = identities.get(id)
+        if (identity !== undefined) materialApplicationIssues.set(id, { identity, label: '料号申请受阻', reason: resolution.issues?.join('；') || '该物料的料号申请未通过校验。' })
+        blocked += 1
+        continue
+      }
+      materialApplicationIssues.delete(id)
       materialCodeResolutions.value[resolution.bomItemId] = resolution
       if (resolution.status === 'Matched' && resolution.material) linked = true
     }
@@ -1806,9 +1876,12 @@ async function applyForMaterialCodes(itemIds: string[]) {
       ? `${pendingCount} 项同型号物料已合并为 ${pendingApplicationCount} 个料号申请，等待任意标准化角色处理`
       : `已提交 ${pendingCount} 项料号申请，等待任意标准化角色处理`)
     if (ambiguousCount) ElMessage.warning(`${ambiguousCount} 项存在多个同品牌同型号料品，请先核对后引用`)
+    if (blocked) ElMessage.warning(`${blocked} 行料号申请未通过，请在 BOM 状态列查看原因。`)
     if (linked) emit('materialCodeChanged')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '提交料号申请失败')
+    if (scope === materialApplicationScope) ElMessage.error(error instanceof Error ? userErrorMessage(error.message) : '提交料号申请失败，请重试。')
+  } finally {
+    if (scope === materialApplicationScope) materialCodeApplying.value = false
   }
 }
 
@@ -2784,6 +2857,11 @@ function bomRowStatuses(row: EditableBomRow) {
 function collectBomRowStatuses(row: EditableBomRow): BomRowStatus[] {
   if (row._quickEntry) return []
   const statuses: BomRowStatus[] = []
+  const materialProblems = materialApplicationProblems(row)
+  for (const label of new Set(materialProblems.map(problem => problem.label))) {
+    const reasons = materialProblems.filter(problem => problem.label === label).map(problem => problem.reason)
+    statuses.push({ label, description: [...new Set(reasons)].join('；'), tone: 'is-critical' })
+  }
   const reconciliation = reconciliationIssueLabel(row)
   const tone = reconciliationIssueTone(row)
   if (reconciliation && tone === 'is-critical') {
@@ -3216,6 +3294,8 @@ function drawingsFor(row: BomItem) {
   return drawingsForMaterial(currentDrawingReviewCandidates.value, operationItemIds(row), row.sourceDocumentId)
 }
 
+const releaseDrawingReviewIndex = computed(() => indexReleaseDrawingReviews(props.releasePackages))
+
 function drawingProgress(candidates: DrawingReviewCandidate[]): DrawingApprovalStatus | undefined {
   if (candidates.length < 2) return
   const approved = candidates.filter(c => c.state === 'ApprovedCurrent' || c.currentDrawingApproved).length
@@ -3226,6 +3306,8 @@ function drawingProgress(candidates: DrawingReviewCandidate[]): DrawingApprovalS
 
 function drawingApprovalStatus(row: BomItem): DrawingApprovalStatus {
   const candidates = drawingsFor(row)
+  const releaseApproval = releaseDrawingApprovalForMaterial(releaseDrawingReviewIndex.value, candidates, operationItemIds(row))
+  if (releaseApproval) return releaseApproval
   const progress = drawingProgress(candidates)
   if (progress) return progress
   const candidate = candidates[0]
@@ -3238,6 +3320,8 @@ function drawingApprovalStatus(row: BomItem): DrawingApprovalStatus {
 
 function currentDrawingStatus(row: BomItem): DrawingApprovalStatus {
   const candidates = drawingsFor(row)
+  const releaseApproval = releaseDrawingApprovalForMaterial(releaseDrawingReviewIndex.value, candidates, operationItemIds(row))
+  if (releaseApproval) return releaseApproval
   const progress = drawingProgress(candidates)
   if (progress) return progress
   const candidate = candidates[0]
@@ -4772,16 +4856,16 @@ watch([searchQuery, kindFilter, assemblyScope, brandFilter, materialFilter, show
 watch(() => displayEntries.value.length, () => {
   bomPage.value = Math.min(bomPage.value, bomPageCount.value)
 })
-watch(() => props.requestedReleasePackageId, releasePackageId => {
+watch([() => props.requestedReleasePackageId, () => props.releasePackages], async ([releasePackageId]) => {
   if (!releasePackageId) return
   const release = props.releasePackages.find(item => item.id === releasePackageId)
   if (!release) return
-  kind.value = release.scope.startsWith('Electrical') ? 'Electrical'
-    : release.scope.startsWith('NonStandard') ? 'NonStandard' : 'Standard'
-  emit('kindChange', kind.value)
-  openReleaseDrawer(release.id)
-  emit('releaseRequestHandled')
-}, { immediate: true })
+  await nextTick()
+  if (props.requestedReleasePackageId !== releasePackageId) return
+  kind.value = bomKindForReleaseScope(release.scope) ?? 'Standard'
+  await openReleaseDrawer(release.id)
+  if (props.requestedReleasePackageId === releasePackageId) emit('releaseRequestHandled')
+}, { immediate: true, flush: 'post' })
 watch([() => props.projectId, () => props.projects.length], ([projectId, projectCount], previous) => {
   if (projectId && projectCount > 0 && (!previous || previous[0] !== projectId)) {
     kind.value = 'Overview'
@@ -5893,7 +5977,7 @@ async function submitBatchUpdate() {
           <button v-if="!isSourceView" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || selectedIds.length > 1 || !token || !projectId" @click="openMaterialReference">引用物料</button>
           <button v-if="kind === 'Standard' || kind === 'Electrical'" type="button" class="pdm-secondary-action pdm-bom-relation-action pdm-bom-material-code-toolbar-action" :class="{ 'is-warning': !relationReviewComplete, 'is-complete': relationReviewComplete }" :title="relationReviewTitle" :disabled="pending || !token || !projectId || selectedVersionId !== 'current'" @click="openMaterialRelations()">关联物料</button>
           <button v-if="supportsMaterialCodes" type="button" class="pdm-primary-action pdm-bom-material-code-toolbar-action pdm-bom-code-check-action" :disabled="pending || materialCodeResolving || !token || !projectId" @click="resolveMissingStandardMaterialCodes(true)">核对料号</button>
-          <template v-if="isSourceView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))])">申请料号</button>
+          <template v-if="isSourceView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || materialCodeApplying || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))])">申请料号</button>
           <button v-if="hasRetainableSelection" type="button" class="pdm-secondary-action" :disabled="pending || !canRetainSelected" :title="!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : ''" @click="retainSelected">{{ selectedIds.length > 1 ? '批量确认保留' : '确认保留' }}</button>
           <button type="button" class="pdm-secondary-action pdm-bom-no-publish-action" :disabled="pending || !(canSetNoPublish || canRestorePublish)" :title="mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示'" @click="setSelectedReleaseExclusion(!selectedPublishConfirmed)">{{ selectedPublishConfirmed ? '恢复发布' : '暂不发布' }}</button>
           <button v-if="canRestoreLegacyExclusion" type="button" class="pdm-secondary-action" :disabled="pending" @click="restoreLegacyExclusion">恢复旧的不发布设置</button>
@@ -5905,7 +5989,7 @@ async function submitBatchUpdate() {
         <span v-if="canSelectSpareParts && sparePartMessage" role="status">{{ sparePartMessage }}</span>
         <template v-if="!isSourceView"><template v-if="canEditCurrentView"><button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="deleteItems(selectedPersistedIds)">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button></template><div class="pdm-bom-operation-menu"><MoreActions><label v-if="kind === 'Standard' || kind === 'NonStandard' || kind === 'Electrical'" class="pdm-bom-multiplier-control" :title="'整套倍率：单套数量乘以此倍率得到发布总量，历史版本保留冻结值。' + (selectedVersion ? '版本冻结' : categoryVersions[0]?.isMultiplierOverridden ? '手动设置' : '项目默认')">
         <span>倍率</span><input ref="multiplierInput" class="pdm-bom-multiplier" type="number" min="1" max="1000" step="1" aria-label="BOM整套倍率" :value="selectedVersion?.wholeSetMultiplier ?? currentBomMultiplier" :readonly="!multiplierEditEnabled" :disabled="pending || !canOperateCurrentView || hasStagedEdits" :title="canOperateCurrentView ? multiplierEditEnabled ? '修改后离开输入框保存；按Esc取消' : '点击确认后修改整套倍率' : undefined" @click="requestMultiplierEdit" @keydown.enter.prevent="multiplierEditEnabled ? ($event.target as HTMLInputElement).blur() : requestMultiplierEdit()" @keydown.esc.stop.prevent="lockMultiplierEdit" @blur="lockMultiplierEdit" @change="saveMultiplier">
-      </label><button v-if="activeReleasePackages.length" type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id)">处理审批 {{ activeReleasePackages.length }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))])">申请料号</button>
+      </label><button v-if="activeReleasePackages.length" type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id)">处理审批 {{ activeReleasePackages.length }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || materialCodeApplying || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))])">申请料号</button>
           <button v-if="hasRetainableSelection" type="button" class="pdm-secondary-action" :disabled="pending || !canRetainSelected" :title="!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : ''" @click="retainSelected">{{ selectedIds.length > 1 ? '批量确认保留' : '确认保留' }}</button>
           <button type="button" class="pdm-secondary-action pdm-bom-no-publish-action" :disabled="pending || !(canSetNoPublish || canRestorePublish)" :title="mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示'" @click="setSelectedReleaseExclusion(!selectedPublishConfirmed)">{{ selectedPublishConfirmed ? '恢复发布' : '暂不发布' }}</button>
           <button v-if="canRestoreLegacyExclusion" type="button" class="pdm-secondary-action" :disabled="pending" @click="restoreLegacyExclusion">恢复旧的不发布设置</button>
@@ -6080,7 +6164,7 @@ async function submitBatchUpdate() {
               <button v-else-if="supportsMaterialCodes && canEditCurrentView && row.id && !row.drawingNumber.trim()
                 && ['NoMatch', 'CodeNotFound'].includes(materialResolution(row)?.status ?? '')"
                 type="button" class="pdm-bom-code-request-action pdm-material-code-apply" aria-label="申请料号"
-                :disabled="pending" @click.stop="applyForMaterialCodes(operationItemIds(row))">申请</button>
+                :disabled="pending || materialCodeApplying" @click.stop="applyForMaterialCodes(operationItemIds(row))">申请</button>
               <span v-else-if="supportsMaterialCodes && row.id && !row.drawingNumber.trim() && materialCodeResolving" class="pdm-material-code-state">核对中…</span>
               <button v-stocked-material.highlight="row.drawingNumber" v-else-if="row.id && (canEditCurrentView && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.drawingNumber || '点击编辑物料编码'" aria-label="编辑物料编码" @click="beginInlineEdit(row, 'drawingNumber')"><span class="pdm-bom-code-text">{{ displayValue(row.drawingNumber) }}</span></button>
               <input v-stocked-material.highlight="row.drawingNumber" v-else-if="(canEditCurrentView && !row._configurationChild) && !isSourceView" v-model.trim="row.drawingNumber" required aria-label="物料编码" @blur="autofillDraftFromMaterialMaster(row, 'drawingNumber')" @keydown.enter.prevent="autofillDraftFromMaterialMaster(row, 'drawingNumber')">

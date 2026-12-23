@@ -55,10 +55,12 @@ public sealed class InMemoryU9InventoryRepository(IMaterialRepository? materials
         lock (gate) return rows.Select(row => row.MaterialCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
-    public Task ReplaceSnapshotAsync(Guid snapshotRunId, IReadOnlyList<U9InventorySourceRow> sourceRows, DateTimeOffset refreshedAt, CancellationToken cancellationToken)
+    public Task ReplaceSnapshotAsync(Guid snapshotRunId, IReadOnlyList<U9InventorySourceRow> sourceRows, DateTimeOffset refreshedAt,
+        CancellationToken cancellationToken, U9InventorySyncRun? completedRun = null)
     {
         lock (gate)
         {
+            if (completedRun is not null) latestRun = completedRun;
             rows.Clear();
             rows.AddRange(sourceRows.Select(row => Map(snapshotRunId, row, refreshedAt)));
             settings = settings with { CurrentSnapshotRunId = snapshotRunId };

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import libraryJson from '../src/data/globalStatusContent.json'
 import {
   festivalForDate,
+  globalStatusRotationMs,
   holidayForDate,
   resolveGlobalStatusContent,
   selectGlobalStatusContent,
@@ -19,7 +20,7 @@ describe('global status content library', () => {
     expect(library.sources.poetry.license).toBe('MIT')
   })
 
-  it('keeps a greeting for every festival the status bar can show', () => {
+  it('retains greetings for all festivals in the existing content library', () => {
     const holidayKeys = new Set(library.items.filter(item => item.category === 'holiday').map(item => item.holidayKey))
     expect(holidayKeys.size).toBe(19)
     for (const key of ['元旦', '春节', '除夕', '元宵节', '清明节', '劳动节', '端午节', '七夕节', '中秋节', '重阳节', '腊八节', '妇女节', '植树节', '青年节', '儿童节', '建党节', '建军节', '教师节', '国庆节']) {
@@ -40,10 +41,6 @@ describe('global status content library', () => {
   it('uses official holiday dates from 15:00 on the preceding day', () => {
     expect(holidayForDate(library, new Date(2025, 11, 31, 14, 59))).toBeUndefined()
     expect(holidayForDate(library, new Date(2025, 11, 31, 15, 0))).toBe('元旦')
-    const selected = selectGlobalStatusContent(library, new Date(2026, 0, 1, 9, 0))
-    expect(selected.item.category).toBe('holiday')
-    expect(selected.item.holidayKey).toBe('元旦')
-    expect(selected.sourceName).toBe('系统原创')
   })
 
   it('greets lunar festivals that the official holiday list does not cover', () => {
@@ -53,10 +50,6 @@ describe('global status content library', () => {
     expect(holidayForDate(library, new Date(2026, 9, 18, 9, 0))).toBe('重阳节')
     expect(festivalForDate(new Date(2026, 1, 16, 9, 0))).toBe('除夕')
     expect(festivalForDate(new Date(2026, 1, 17, 9, 0))).toBe('春节')
-    const selected = selectGlobalStatusContent(library, new Date(2026, 2, 3, 9, 0))
-    expect(selected.item.category).toBe('holiday')
-    expect(selected.item.holidayKey).toBe('元宵节')
-    expect(selected.attribution).toBe('系统原创·元宵节祝福')
   })
 
   it('greets solar festivals on their fixed dates', () => {
@@ -73,9 +66,10 @@ describe('global status content library', () => {
     expect(holidayForDate(library, new Date(2026, 4, 4, 9, 0))).toBe('劳动节')
   })
 
-  it('rotates the four normal categories once per minute', () => {
-    const baseMinute = Math.ceil(new Date(2026, 6, 15, 12, 0).getTime() / 60_000 / 4) * 4
-    const categories = [0, 1, 2, 3].map(offset => selectGlobalStatusContent(library, new Date((baseMinute + offset) * 60_000)).item.category)
-    expect(categories).toEqual(['tang', 'quote', 'songci', 'slogan'])
+  it.each([new Date(2026, 6, 15, 12, 0), new Date(2026, 0, 1, 9, 0)])('alternates Tang poems and Song lyrics on %s', date => {
+    const base = Math.ceil(date.getTime() / globalStatusRotationMs / 2) * 2 * globalStatusRotationMs
+    const selected = [0, 1, 2, 3].map(offset => selectGlobalStatusContent(library, new Date(base + offset * globalStatusRotationMs)).item)
+    expect(selected.map(item => item.category)).toEqual(['tang', 'songci', 'tang', 'songci'])
+    expect(new Set(selected.map(item => item.id)).size).toBe(4)
   })
 })

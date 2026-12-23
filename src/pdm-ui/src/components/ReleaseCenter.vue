@@ -51,6 +51,7 @@ const props = withDefaults(defineProps<{
   canManage: boolean
   canManageAction?: (action: ReleasePackageAction) => boolean
   canDecide: boolean
+  assignedApprovalTaskId?: string
   canEmergencyDecide?: boolean
   allowedScopes?: Array<Exclude<ReleaseScope, 'LegacyCombined'>>
   preferredScope?: Exclude<ReleaseScope, 'LegacyCombined'>
@@ -670,7 +671,9 @@ const requiresDrawingFiles = computed(() => props.releasePackage?.locksDocuments
 const isCurrentTaskAssignee = computed(() => Boolean(currentTask.value
   && canSignNode(currentTask.value, props.username)))
 const electricalInboxApproval = computed(() => !!props.releasePackage?.steps.some(step => step.participants?.electricalApproval))
-const canHandleCurrentTask = computed(() => !electricalInboxApproval.value && projectWritable.value && props.canDecide && isCurrentTaskAssignee.value)
+const canHandleCurrentTask = computed(() => props.assignedApprovalTaskId
+  ? props.assignedApprovalTaskId === currentTask.value?.id
+  : !electricalInboxApproval.value && projectWritable.value && props.canDecide && isCurrentTaskAssignee.value)
 const filteredTransferCandidates = computed(() => {
   const query = transferQuery.value.trim().toLocaleLowerCase()
   if (!query) return transferCandidates.value
@@ -678,6 +681,8 @@ const filteredTransferCandidates = computed(() => {
 })
 const frozenItems = computed(() => {
   if (!props.releasePackage) return []
+  if (props.assignedApprovalTaskId && props.releasePackage.scope === 'LegacyCombined')
+    return [...props.releasePackage.standardBomSnapshot, ...props.releasePackage.nonStandardBomSnapshot, ...props.releasePackage.electricalBomSnapshot]
   if (props.releasePackage.scope.startsWith('Electrical')) return props.releasePackage.electricalBomSnapshot
   if (isNonStandardScope(props.releasePackage.scope)) return props.releasePackage.nonStandardBomSnapshot
   return props.releasePackage.standardBomSnapshot
@@ -703,9 +708,9 @@ const frozenSummaryRows = computed<FrozenDisplayRow[]>(() => {
 const isFrozenSupplement = computed(() => Boolean(props.releasePackage && isSupplementScope(props.releasePackage.scope)))
 const isFrozenFormal = computed(() => Boolean(props.releasePackage && ['StandardFormal', 'NonStandardWithDrawing', 'ElectricalFormal'].includes(props.releasePackage.scope)))
 const supportsFrozenExport = computed(() => isFrozenSupplement.value || isFrozenFormal.value || Boolean(props.releasePackage && isLongLeadScope(props.releasePackage.scope)))
-const canExportFrozen = computed(() => projectExport.value && supportsFrozenExport.value
+const canExportFrozen = computed(() => !props.assignedApprovalTaskId && projectExport.value && supportsFrozenExport.value
   && canExportBom(props.releasePackage?.scope.startsWith('Electrical') ? 'Electrical' : 'Standard'))
-const showFrozenChanges = computed(() => isFrozenSupplement.value && !frozenShowFullBom.value)
+const showFrozenChanges = computed(() => !props.assignedApprovalTaskId && isFrozenSupplement.value && !frozenShowFullBom.value)
 // 导出比较实际发布总量，分别使用两次发布的倍率，不读取当前工作区或分页行。
 const frozenExportChanges = computed(() => props.releasePackage
   ? frozenBomChanges(props.releasePackage, frozenItems.value, props.previousVersionItems, props.previousVersionMultiplier ?? 1) : [])
@@ -811,7 +816,7 @@ watch([() => currentTask.value?.id, () => props.token, () => props.canEmergencyD
     if (check === emergencyCheck) canEmergencyCurrent.value = result.canDecide
   } catch { if (check === emergencyCheck) canEmergencyCurrent.value = props.canEmergencyDecide }
 }, { immediate: true })
-const canAddItemComment = computed(() => !electricalInboxApproval.value && Boolean(currentTask.value && (canHandleCurrentTask.value || props.canEmergencyDecide)))
+const canAddItemComment = computed(() => !props.assignedApprovalTaskId && !electricalInboxApproval.value && Boolean(currentTask.value && (canHandleCurrentTask.value || props.canEmergencyDecide)))
 const selectedItemComments = computed(() => itemCommentTarget.value
   ? releaseItemComments.value.filter(item => normalizeCommentMaterialKey(item.materialKey) === itemCommentTarget.value!.materialKey)
   : [])
@@ -1200,10 +1205,12 @@ async function saveItemComment() {
   <section class="release-center" :class="{ 'pdm-panel pdm-manager-panel': !canShowReleaseForm }" aria-label="审批与生产发包">
     <div v-if="releasePackage" class="pdm-release-overview-strip">
       <p v-if="releasePackage && requiresReleasePreview(releasePackage) && (releasePackage.state === '发布失败' || releasePackage.previewState && releasePackage.previewState !== 'None')" class="pdm-release-preview-state" :class="{ 'is-attention': releasePreviewNeedsAttention(releasePackage) }" :role="releasePreviewNeedsAttention(releasePackage) ? 'alert' : 'status'">
-        <strong>图纸转换（STEP/PDF）：{{ releasePreviewStateLabel(releasePackage) }}</strong>
-        <ConversionDetails v-if="generalReleases && projectId && token" :project-id="projectId" :package-id="releasePackage.id" :token="token" :can-manage="canManage && projectWritable" />
-        <span v-if="releasePackage.previewError && releasePackage.previewState !== 'Running'">{{ releaseFailureMessage(releasePackage.previewError) }}</span>
-        <button v-if="canManage && canRetryReleasePreview(releasePackage)" type="button" class="pdm-secondary-action" :disabled="pending" @click="emit('retryPreview', releasePackage.id)">重试转图</button>
+        <strong v-if="releasePackage.state === '发布失败'">{{ releaseFailureMessage(releasePackage.publishError) }}</strong>
+        <strong v-else-if="releasePackage.state === '发布中' && releasePackage.executionPhase">{{ releasePublishingMessage(releasePackage) }}</strong>
+        <strong v-else>图纸转换（STEP/PDF）：{{ releasePreviewStateLabel(releasePackage) }}</strong>
+        <ConversionDetails v-if="generalReleases && projectId && token && (releasePackage.state !== '发布失败' || releasePackage.previewAttempts || releasePackage.previewState === 'Succeeded')" :project-id="projectId" :package-id="releasePackage.id" :token="token" :can-manage="canManage && projectWritable" />
+        <span v-if="releasePackage.previewError && releasePackage.previewState !== 'Running' && !releasePackage.executionPhase">{{ releaseFailureMessage(releasePackage.previewError) }}</span>
+        <button v-if="canManage && canRetryReleasePreview(releasePackage)" type="button" class="pdm-secondary-action" :disabled="pending" @click="emit('retryPreview', releasePackage.id)">{{ releasePackage.state === '发布失败' ? '续跑发布' : '重试转图' }}</button>
         <small v-if="releasePreviewNeedsAttention(releasePackage) && !canManage">请联系项目经理处理。</small>
       </p>
       <ReleaseExecutionPanel v-if="generalReleases && releasePackage && token" :package-id="releasePackage.id" :token="token" :can-manage="canManage" :preview-applicable="requiresReleasePreview(releasePackage)" />
@@ -1240,13 +1247,13 @@ async function saveItemComment() {
             <progress v-if="pending && progress > 0" :value="progress" max="100">{{ progress }}%</progress>
           </div>
 
-          <p v-if="electricalInboxApproval && currentTask && isCurrentTaskAssignee" class="pdm-inline-info">请在“我的待办”中核对本单电气清单并审批。</p>
-          <ApprovalNoteEditor v-if="releasePackage" v-model="businessNote" label="发布备注" :identity="releasePackage.id + (currentTask?.id ?? '')" :nodes="releasePackage.steps.map(step => step.participants)" :editable="!!(!releasePackage.drawingReview && canHandleCurrentTask && currentTask?.participants?.policy?.editBusinessNote)" />
+          <p v-if="electricalInboxApproval && !assignedApprovalTaskId && currentTask && isCurrentTaskAssignee" class="pdm-inline-info">请从“我的待办”打开本单审批。</p>
+          <ApprovalNoteEditor v-if="releasePackage" v-model="businessNote" label="发布备注" :identity="releasePackage.id + (currentTask?.id ?? '')" :nodes="releasePackage.steps.map(step => step.participants)" :editable="!!(!assignedApprovalTaskId && !releasePackage.drawingReview && canHandleCurrentTask && currentTask?.participants?.policy?.editBusinessNote)" />
           <div v-if="canHandleCurrentTask && currentTask && !releasePackage.drawingReview" class="pdm-decision-box">
             <label>审批意见<textarea v-model="comment" rows="3" maxlength="1000" placeholder="通过可不填；退回必须填写原因" @input="approvalCommentError = ''" /><small v-if="approvalCommentError" class="pdm-inline-error">{{ approvalCommentError }}</small></label>
             <PanelActions><div class="pdm-manager-actions">
               <button type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="submitDecision('Rejected')">退回</button>
-              <button v-if="!currentTask.participants?.policy?.disableTransfer && (currentTask.participants?.members.length ?? 1) === 1" type="button" class="pdm-secondary-action" :disabled="pending" @click="openTransfer">转交</button>
+              <button v-if="!assignedApprovalTaskId && !currentTask.participants?.policy?.disableTransfer && (currentTask.participants?.members.length ?? 1) === 1" type="button" class="pdm-secondary-action" :disabled="pending" @click="openTransfer">转交</button>
               <button type="button" class="pdm-primary-action" :disabled="pending" @click="submitDecision('Approved')">通过</button>
             </div></PanelActions>
           </div>
@@ -1424,7 +1431,7 @@ async function saveItemComment() {
             <div class="pdm-frozen-view-actions">
               <span>{{ frozenDisplayRows.length }} 项<span v-if="!showFrozenChanges && frozenItems.length !== frozenDisplayRows.length"> · {{ frozenItems.length }} 个实例</span></span>
               <button v-if="canExportFrozen" type="button" class="pdm-secondary-action" :disabled="frozenExporting || !frozenExportRowCount || !projectId || !token" :title="isFrozenSupplement ? '导出全部变更；增加为正数，减少和删除为负数' : '导出本发布包的全部冻结BOM，不受分页和显示方式影响'" @click="exportFrozenBom">{{ frozenExporting ? '导出中…' : '导出BOM' }}</button>
-              <button v-if="isFrozenSupplement" type="button" class="pdm-secondary-action" @click="frozenShowFullBom = !frozenShowFullBom">{{ showFrozenChanges ? '查看完整BOM' : '仅看本次变更' }}</button>
+              <button v-if="isFrozenSupplement && !assignedApprovalTaskId" type="button" class="pdm-secondary-action" @click="frozenShowFullBom = !frozenShowFullBom">{{ showFrozenChanges ? '查看完整BOM' : '仅看本次变更' }}</button>
             </div>
           </header>
           <div class="pdm-release-snapshot-stats">

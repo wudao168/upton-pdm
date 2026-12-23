@@ -92,13 +92,26 @@ public sealed class StockedMaterialApiTests
             items.Select(m=>new StandardLibraryMembership(StandardLibraryDefaults.UncategorizedId,m.Id,actor,now)).ToArray(),
             items.Select(m=>new StockedMaterialSnapshot(m.Id,new(scope.EnterpriseCode,scope.OrganizationCode,m.MaterialCode,15,50,true,"001","个",now), StockQuantity:10)).ToArray(),
             ManagementMaterials:items),0,default));
-        await purchases.SaveSettingsAsync(company,new(0,[scope.OrganizationCode, "another"]),default);
+        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        Authenticate(client,actor,"Engineer");
+        const string listRoute = "/api/stocked-materials/?pageSize=1";
+        async Task<JsonElement> ReadList() => await client.GetFromJsonAsync<JsonElement>(listRoute);
+        async Task<string?> Reason() => (await ReadList()).GetProperty("cycles").GetProperty("insufficientReason").GetString();
+        Assert.Contains("当前组织不在采购采集范围", await Reason());
+        await purchases.SaveSettingsAsync(company,new(0,["another"]),default);
+        await purchases.ReplaceAsync(company,1,new(new(now,now,day.AddYears(-2),day,CollectedOrganizations:["another"]),[]),default);
+        await purchases.SaveSettingsAsync(company,new(1,[scope.OrganizationCode, "another"]),default);
+        Assert.Contains("当前组织尚未完成采购采集", await Reason());
+        await purchases.FailureAsync(company, now, "无法连接U9C，请检查服务器网络和U9C服务状态。", default);
+        Assert.Contains("最近一次采购采集失败。无法连接U9C", await Reason());
+        await purchases.ReplaceAsync(company,2,new(new(now,now,day.AddYears(-2),day,CollectedOrganizations:[scope.OrganizationCode,"another"]),[]),default);
+        var empty = await ReadList();
+        Assert.False(empty.GetProperty("cycles").TryGetProperty("insufficientReason", out _));
+        Assert.Contains("只有 0 个有效采购日期，至少需要 3 个", empty.GetProperty("items")[0].GetProperty("cycle").GetProperty("insufficientReason").GetString());
         var lines = items.SelectMany(m=>Enumerable.Range(0,24).Select(i=>new PurchaseAnalysisLine(Guid.NewGuid().ToString(),
             scope.OrganizationCode, i.ToString(),"PO",1,day.AddDays(-30*i),"PO","采购",m.MaterialCode,"材料","","","","","","保密供应商",
             "","姓名待补充","","","001","个",10,"CNY",99999))).ToArray();
-        await purchases.ReplaceAsync(company,1,new(new(now,now,day.AddYears(-2),day),[..lines,lines[0] with {Organization="another",Quantity=1000}]),default);
-        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
-        Authenticate(client,actor,"Engineer");
+        await purchases.ReplaceAsync(company,2,new(new(now,now,day.AddYears(-2),day),[..lines,lines[0] with {Organization="another",Quantity=1000}]),default);
         const string route = "/api/stocked-materials/?cycle=frequent&page=2&pageSize=50";
         var response = await client.GetAsync(route);
         var text = await response.Content.ReadAsStringAsync();

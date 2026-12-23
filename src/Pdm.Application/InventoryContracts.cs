@@ -4,7 +4,8 @@ public enum U9InventorySyncStatus
 {
     Running,
     Succeeded,
-    Failed
+    Failed,
+    Interrupted
 }
 
 public sealed record U9InventorySourceRow(
@@ -121,7 +122,8 @@ public interface IU9InventoryRepository
     Task<U9InventorySyncRun?> GetLatestRunAsync(CancellationToken cancellationToken);
     Task<U9InventorySyncRun> SaveRunAsync(U9InventorySyncRun run, CancellationToken cancellationToken);
     Task<IReadOnlySet<string>> ListActiveMaterialCodesAsync(CancellationToken cancellationToken);
-    Task ReplaceSnapshotAsync(Guid snapshotRunId, IReadOnlyList<U9InventorySourceRow> rows, DateTimeOffset refreshedAt, CancellationToken cancellationToken);
+    Task ReplaceSnapshotAsync(Guid snapshotRunId, IReadOnlyList<U9InventorySourceRow> rows, DateTimeOffset refreshedAt,
+        CancellationToken cancellationToken, U9InventorySyncRun? completedRun = null);
     Task RefreshMaterialAsync(string materialCode, IReadOnlyList<U9InventorySourceRow> rows, DateTimeOffset refreshedAt, CancellationToken cancellationToken);
     Task<U9InventoryPage> ListAsync(U9InventoryFilters filters, CancellationToken cancellationToken);
 }

@@ -4,6 +4,8 @@ import { requiresReleasePreview } from './releasePreviewState'
 
 export function releaseFailureMessage(error?: string | null): string {
   const message = error?.trim() ?? ''
+  const phase = /^失败环节：([^。]+)。(.*)$/s.exec(message)
+  if (phase) return `${phase[1]}失败：${releaseFailureMessage(phase[2])}`
   if (message.startsWith('逐项转图结果：')) {
     const reasons = new Map<string, number>()
     for (const line of message.split(/\r?\n/).slice(1)) {
@@ -29,11 +31,16 @@ export function releaseFailureMessage(error?: string | null): string {
   if (/Out of sort memory/i.test(message)) {
     return '数据库读取发布数据时排序内存不足，本次发布未完成。可退回草稿处理，或联系管理员核对数据库后重试。'
   }
+  if (/Command Timeout expired|query.*timed out/i.test(message)) {
+    return '数据库执行超时，本次发布未完成。请管理员核对发布记录和数据库负载后重试。'
+  }
   return message ? userErrorMessage(message) : '服务端未返回失败原因，请打开发布单查看详情。'
 }
 
 export function releasePublishingMessage(release: ReleasePackageSummary): string {
   if (release.state !== '发布中') return ''
+  if (release.executionPhase && !['WaitingForServer', 'Failed'].includes(release.previewState ?? ''))
+    return `当前环节：${release.executionPhase}。`
   if (!requiresReleasePreview(release)) return '当前状态：后台正在生成BOM发布资料。'
   const phase = release.previewState === 'Failed' ? '图纸转换失败，自动重试已暂停。恢复转图服务器后请重试转图，无需重新审批。'
     : release.previewState === 'WaitingForServer' ? '当前环节：等待转图服务器恢复或空闲，不消耗失败次数。'

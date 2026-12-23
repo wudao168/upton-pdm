@@ -1,4 +1,4 @@
-import type { DrawingReviewBadge, DrawingReviewCandidate, DrawingReviewPackage } from './types'
+import type { DrawingReviewBadge, DrawingReviewCandidate, DrawingReviewPackage, ReleasePackageSummary } from './types'
 
 export function drawingReviewCandidateBadge(candidate: DrawingReviewCandidate, packages: DrawingReviewPackage[]): DrawingReviewBadge {
   if (candidate.isReferenceOnly) return { label: '装配引用', tone: 'neutral' }
@@ -105,4 +105,40 @@ export function drawingsForMaterial(candidates: DrawingReviewCandidate[], ids: s
   const matches = candidates.filter(c => (c.bomItemId && ids.includes(c.bomItemId))
     || (modelId && c.modelDocumentId === modelId))
   return [...new Map(matches.map(c => [c.drawingDocumentId || c.candidateId, c])).values()]
+}
+
+export function indexReleaseDrawingReviews(packages: ReleasePackageSummary[]) {
+  const byDrawing = new Map<string, Array<{ release: ReleasePackageSummary; item: NonNullable<ReleasePackageSummary['drawingReview']>['items'][number] }>>()
+  const ordered = packages.filter(packageValue => packageValue.drawingReview && packageValue.state !== '草稿')
+    .sort((left, right) => (right.createdAt ?? '').localeCompare(left.createdAt ?? ''))
+  for (const release of ordered) {
+    for (const item of release.drawingReview!.items) {
+      if (!byDrawing.has(item.documentId)) byDrawing.set(item.documentId, [])
+      byDrawing.get(item.documentId)!.push({ release, item })
+    }
+  }
+  return byDrawing
+}
+
+export function releaseDrawingApprovalForMaterial(index: ReturnType<typeof indexReleaseDrawingReviews>, candidates: DrawingReviewCandidate[], ids: string[]) {
+  if (!candidates.length || !ids.length) return
+  const reviews = candidates.flatMap(candidate => {
+    const matches = candidate.drawingDocumentId ? index.get(candidate.drawingDocumentId) : undefined
+    const review = matches?.find(({ release, item }) => item.bomItemIds.some(id => ids.includes(id))
+      && (candidate.drawingVersionId === item.versionId || release.state === '已发布'
+        && candidate.drawingReleasedPackageId === release.id && candidate.drawingReleasedFromVersionId === item.versionId))
+    return review ? [{ ...review, drawingNumber: candidate.drawingNumber }] : []
+  })
+  if (reviews.length !== candidates.length) return
+  const title = reviews.map(({ release, item, drawingNumber }) => `${drawingNumber} · ${release.number} · ${item.status === 'Confirmed' ? '图纸已确认' : item.status === 'Issue' ? '图纸有待处理问题' : '图纸待确认'} · ${release.state}`).join('\n')
+  if (reviews.some(({ release, item }) => item.status === 'Issue' || release.state === '已退回'))
+    return { label: '图纸审核已退回', title, tone: 'danger' as const }
+  if (reviews.every(({ release }) => release.state === '已发布'))
+    return { label: '2D已批准', title, tone: 'success' as const }
+  if (reviews.every(({ release, item }) => (!item.required || item.status === 'Confirmed') && ['发布中', '发布失败', '已发布'].includes(release.state))) {
+    if (reviews.some(({ release }) => release.state === '发布失败'))
+      return { label: '已审核 · 发布失败', title, tone: 'danger' as const }
+    return { label: '已审核 · 发布中', title, tone: 'success' as const }
+  }
+  return { label: '发布图纸审核中', title, tone: 'warning' as const }
 }

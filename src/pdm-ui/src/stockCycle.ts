@@ -1,4 +1,4 @@
-import type { StockedMaterialRow, StockPurchaseCycle } from './stockedMaterials'
+import type { StockCycleSummary, StockedMaterialRow, StockPurchaseCycle } from './stockedMaterials'
 import { isFractionalCount, requiresWholeQuantity, u9UnitName } from './u9Units'
 
 export const cycleLabels = {
@@ -9,6 +9,11 @@ export const cycleFilters = [
   ['all', '全部常备件'], ['frequent', '采购频繁'], ['normal', '周期合理'],
   ['long', '间隔偏长'], ['idle', '长期未采购'], ['insufficient', '数据不足'],
 ] as const
+export function cycleInsufficientReason(cycle: StockPurchaseCycle, summary?: StockCycleSummary | null) {
+  if (summary?.insufficientReason && cycle.insufficientReason)
+    return `${summary.insufficientReason}按上次有效快照统计，${cycle.insufficientReason}`
+  return summary?.insufficientReason || cycle.insufficientReason || '查看采购明细与趋势'
+}
 export function cycleAdvice(row: StockedMaterialRow) {
   const c = row.cycle
   if (!c) return '—'

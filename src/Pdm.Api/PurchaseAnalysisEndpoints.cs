@@ -17,9 +17,19 @@ public static class PurchaseAnalysisEndpoints
         api.MapPut("/settings", async (PurchaseAnalysisSettings input, HttpContext context, PurchaseAnalysisService service, CancellationToken ct) =>
             Results.Ok(await service.SaveSettingsAsync(input, Actor(context), ct)))
             .WithMetadata(interfaceManagement);
+        api.MapGet("/status", async (HttpContext context, IPurchaseAnalysisStore store, IPdmRepository repository,
+            PurchaseAnalysisSyncCoordinator sync, CancellationToken ct) =>
+        {
+            var company = Company();
+            var running = sync.Running(company);
+            var status = await store.ReadStatusAsync(company, ct);
+            var (actor, role) = PdmEndpointExtensions.CurrentUser(context.User);
+            var canSynchronize = await repository.HasUserPermissionAsync(actor, role, PurchaseAnalysisPermissions.Synchronize, ct);
+            return Results.Ok(new { status, running = running || sync.Running(company), canSynchronize });
+        }).WithMetadata(interfaceManagement).AddEndpointFilter<DatabaseReadFilter>();
         api.MapPost("/synchronize", async (HttpContext context, PurchaseAnalysisService service, PurchaseAnalysisSyncCoordinator sync, CancellationToken ct) => {
             var settings = await service.SettingsAsync(ct);
-            if (settings.Organizations.Length == 0) throw new PdmRuleException("请先配置当前公司的U9C组织编码。");
+            if (settings.Organizations.Length == 0) throw new PdmRuleException(PurchaseAnalysisService.MissingOrganizationSettingsMessage);
             return Results.Ok(new { started = sync.TryStart(Company(), Actor(context)) });
         });
         api.MapPost("/export", async (PurchaseAnalysisFilter filter, HttpContext context, PurchaseAnalysisService service, IPdmRepository repository, TimeProvider clock, CancellationToken ct) => {

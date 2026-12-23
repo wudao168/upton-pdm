@@ -5090,6 +5090,9 @@ public sealed partial class PdmWorkflowService(
                     BomItemId = source.BomKinds.Count > 0 ? source.ReviewSourceId : null,
                     ModelDocumentId = model.Id,
                     DrawingDocumentId = drawing?.Id,
+                    DrawingVersionId = drawingVersion?.Id,
+                    DrawingReleasedFromVersionId = drawingVersion?.Status == DocumentVersionStatus.Released ? drawingVersion.SourceVersionId : null,
+                    DrawingReleasedPackageId = drawingVersion?.Status == DocumentVersionStatus.Released ? drawingVersion.ReleasePackageId : null,
                     IsReferenceOnly = referenceOnlyModels.Contains(model.Id),
                     DrawingNumber = drawing?.DrawingNumber ?? model.DrawingNumber,
                     Name = source.Name,
@@ -5517,6 +5520,7 @@ public sealed partial class PdmWorkflowService(
                 var detail = missing.Length == 0 ? string.Empty : $" 缺项：{string.Join("；", missing)}。";
                 throw new PdmRuleException($"三个独立BOM中仍有待处理或资料不完整的物料，不能提交设变审批。{detail}");
             }
+            await RequireNonStandardReleaseMaterialReadinessAsync(nonStandard, cancellationToken);
             var standardVersion = await ResolveBomVersionForReleaseAsync(package.ProjectId, BomKind.Standard, standard, actor, changeNumber, changeReason, effectiveSerialFrom, package.EffectiveSerialTo, validationRules, cancellationToken);
             var nonStandardVersion = await ResolveBomVersionForReleaseAsync(package.ProjectId, BomKind.NonStandard, nonStandard, actor, changeNumber, changeReason, effectiveSerialFrom, package.EffectiveSerialTo, validationRules, cancellationToken);
             var electricalVersion = await ResolveBomVersionForReleaseAsync(package.ProjectId, BomKind.Electrical, electrical, actor, changeNumber, changeReason, effectiveSerialFrom, package.EffectiveSerialTo, validationRules, cancellationToken);
@@ -5560,6 +5564,7 @@ public sealed partial class PdmWorkflowService(
             if (await CurrentNonStandardReleaseItemsAsync(package, cancellationToken) is {} currentNonStandard
                 && !BomSnapshotsEqual(package.NonStandardBomSnapshot, currentNonStandard))
                 throw new PdmConflictException("非标件BOM在发布草稿创建后已变化，请更新草稿并重新提交。");
+            await RequireNonStandardReleaseMaterialReadinessAsync(NonStandardReleaseMaterialRows(package), cancellationToken);
             var review = await ReleaseDrawingReviewService.CaptureAsync(repository, package, cancellationToken);
             package = await repository.SaveReleaseDrawingReviewAsync(package.Id, review,
                 package.DrawingReview?.Revision ?? 0, null, cancellationToken);
@@ -5810,6 +5815,8 @@ public sealed partial class PdmWorkflowService(
                 && await CurrentNonStandardReleaseItemsAsync(pendingPackage, cancellationToken) is {} currentNonStandard
                 && !BomSnapshotsEqual(pendingPackage.NonStandardBomSnapshot, currentNonStandard))
                 throw new PdmConflictException("非标件BOM与本次冻结审核内容不一致，请退回修改后重新提交。");
+            if (pendingPackage.ApprovalTasks.All(task => task.Id == activeNode.Id || task.Decision == ApprovalDecision.Approved))
+                await RequireNonStandardReleaseMaterialReadinessAsync(NonStandardReleaseMaterialRows(pendingPackage), cancellationToken);
         }
         if (decision == ApprovalDecision.Approved && pendingPackage.DrawingReview is null
             && (pendingPackage.Scope == ReleaseScope.LegacyCombined
@@ -5874,25 +5881,24 @@ public sealed partial class PdmWorkflowService(
             if (materialService is not null && (package.Scope == ReleaseScope.LegacyCombined || IsNonStandardScope(package.Scope)))
             {
                 // 最终审批已保存；料号准备随后台发布续跑，逐行保存以支持中断恢复。
-                var selectedIds = package.SelectedBomItemIds.Count > 0
-                    ? package.SelectedBomItemIds
-                    : package.NonStandardBomSnapshot.Select(item => item.Id).ToArray();
-                var materialItems = selectedIds.Distinct().ToArray();
+                ReleasePublishingProgress.Set(package.Id, "准备非标件料号");
+                var materialItems = NonStandardReleaseMaterialRows(package);
+                await RequireNonStandardReleaseMaterialReadinessAsync(materialItems, cancellationToken);
                 var preparedItems = 0;
-                foreach (var itemId in materialItems)
+                foreach (var frozen in materialItems)
                 {
-                    ReleasePublishingProgress.Set(package.Id, $"核对非标料号 {++preparedItems}/{materialItems.Length} 项");
+                    var itemId = frozen.Id;
+                    ReleasePublishingProgress.Set(package.Id, $"准备非标件料号 {++preparedItems}/{materialItems.Length} 项（第{frozen.Sequence}行）");
                     var item = await repository.FindBomItemAsync(package.ProjectId, itemId, cancellationToken);
-                    if (item is not { Kind: BomKind.NonStandard }) continue;
+                    if (item is not { Kind: BomKind.NonStandard }) throw new PdmConflictException("冻结非标件已删除或分类已变化，请核对发布范围。");
                     var linked = materialRepository is null ? null
                         : await materialRepository.FindMaterialBySourceBomItemAsync(itemId, cancellationToken);
                     if (!string.IsNullOrWhiteSpace(item.DrawingNumber) && linked is not null
-                        && linked.ApprovalStatus == MaterialApprovalStatus.Approved
+                        && linked is { ApprovalStatus: MaterialApprovalStatus.Approved, IsArchived: false }
                         && string.Equals(item.DrawingNumber, linked.MaterialCode, StringComparison.OrdinalIgnoreCase)
                         && package.NonStandardBomSnapshot.Where(row => row.Id == itemId)
                             .All(row => string.Equals(row.DrawingNumber, linked.MaterialCode, StringComparison.OrdinalIgnoreCase))) continue;
-                    var material = (await materialService.EnsureNonStandardMaterialsAsync(
-                        package.ProjectId, [itemId], actor, UserRole.Administrator, cancellationToken)).Single();
+                    var material = await materialService.PrepareApprovedReleaseMaterialAsync(package, item, actor, cancellationToken);
                     await ApplyMaterialCodeToBomAsync(package.ProjectId, itemId, material.MaterialCode, actor, cancellationToken);
                     package = await repository.ApplyReleasePackageMaterialCodesAsync(package.Id,
                         new Dictionary<Guid, string> { [itemId] = material.MaterialCode }, actor, cancellationToken);
@@ -5918,7 +5924,10 @@ public sealed partial class PdmWorkflowService(
         }
         catch (ReleaseConversionPendingException exception)
         {
-            return await RecordReleaseConversionFailureAsync(package, project, actor, exception.Message,
+            var reason = exception.InnerException is TimeoutException
+                ? "图纸转换超时，已结束本次尝试。请查看转图服务及文件处理记录。"
+                : exception.InnerException?.Message ?? exception.Message;
+            return await RecordReleaseConversionFailureAsync(package, project, actor, reason,
                 package.PreviewAttempts + 1, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -5927,8 +5936,7 @@ public sealed partial class PdmWorkflowService(
         }
         catch (Exception exception)
         {
-            await repository.MarkPublishFailedAsync(package.Id, exception.Message, cancellationToken);
-            await AuditAsync(actor, "release-package.publish-failed", nameof(ReleasePackage), package.Id.ToString(), exception.Message, cancellationToken);
+            await RecordPublishFailureAsync(package.Id, actor, exception, cancellationToken);
             throw;
         }
 
@@ -5936,6 +5944,7 @@ public sealed partial class PdmWorkflowService(
         var publishedPath = publication.PublishedPath;
         var finalApprovalTask = package.ApprovalTasks.OrderBy(task => task.StepOrder).Last(task => task.Decision == ApprovalDecision.Approved);
         IReadOnlyList<DocumentVersion> releasedVersions;
+        ReleasePublishingProgress.Set(package.Id, "登记正式图纸版本");
         try
         {
             releasedVersions = package.LocksDocuments
@@ -5945,8 +5954,7 @@ public sealed partial class PdmWorkflowService(
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            await repository.MarkPublishFailedAsync(package.Id, exception.Message, cancellationToken);
-            await AuditAsync(actor, "release-package.publish-failed", nameof(ReleasePackage), package.Id.ToString(), exception.Message, cancellationToken);
+            await RecordPublishFailureAsync(package.Id, actor, exception, cancellationToken);
             throw;
         }
         // STEP belongs to the frozen model binding even when PDF title-block filling is disabled.
@@ -6103,6 +6111,13 @@ public sealed partial class PdmWorkflowService(
         if (package.State != ReleasePackageState.Publishing || ReleasePreviewPolicy.RequiresConversion(package) && package.PreviewState == ReleasePreviewState.Failed) return package;
         var approver = package.ApprovalTasks.OrderBy(task => task.StepOrder).LastOrDefault(task => task.Decision == ApprovalDecision.Approved)?.DecisionBy ?? "system";
         return await PublishApprovedPackageAsync(package, approver, cancellationToken);
+    }
+
+    private async Task RecordPublishFailureAsync(Guid packageId, string actor, Exception exception, CancellationToken ct)
+    {
+        var detail = $"失败环节：{ReleasePublishingProgress.Phase(packageId)}。{exception.Message}";
+        await repository.MarkPublishFailedAsync(packageId, detail, ct);
+        await AuditAsync(actor, "release-package.publish-failed", nameof(ReleasePackage), packageId.ToString(), detail, ct);
     }
 
     private async Task<ReleasePackage> RecordReleaseConversionFailureAsync(ReleasePackage package, Project project,
@@ -7128,6 +7143,7 @@ public sealed partial class PdmWorkflowService(
 
     private async Task ValidateFailedReleaseRetryAsync(ReleasePackage package, CancellationToken ct)
     {
+        await RequireNonStandardReleaseMaterialReadinessAsync(NonStandardReleaseMaterialRows(package), ct);
         foreach (var versionId in PackageBomVersionIds(package))
         {
             var version = await repository.FindBomVersionAsync(package.ProjectId, versionId, ct);

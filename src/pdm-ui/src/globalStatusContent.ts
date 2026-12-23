@@ -47,14 +47,18 @@ export interface ResolvedGlobalStatusContent {
 
 export const fallbackGlobalStatusContent: ResolvedGlobalStatusContent = {
   item: {
-    id: 'fallback-system-original',
-    category: 'slogan',
-    text: '确认需求，让执行更准确。',
+    id: 'tang-f7cdb8e6b98fea80',
+    category: 'tang',
+    text: '瀚海经年到，交河出塞流。',
+    author: '王维',
+    work: '送平澹然判官',
   },
-  attribution: '系统原创',
-  sourceName: '系统原创',
-  license: '系统原创',
+  attribution: '唐·王维《送平澹然判官》',
+  sourceName: '全唐诗',
+  license: '公版',
 }
+
+export const globalStatusRotationMs = 10 * 60_000
 
 let libraryPromise: Promise<GlobalStatusContentLibrary> | undefined
 
@@ -164,20 +168,12 @@ export function resolveGlobalStatusContent(library: GlobalStatusContentLibrary, 
 }
 
 export function selectGlobalStatusContent(library: GlobalStatusContentLibrary, now: Date): ResolvedGlobalStatusContent {
-  const holiday = holidayForDate(library, now)
-  if (holiday) {
-    const holidayItems = library.items.filter(item => item.category === 'holiday' && item.holidayKey === holiday)
-    if (holidayItems.length) {
-      const dayIndex = Math.floor(new Date(localDateKey(now)).getTime() / 86_400_000)
-      return resolveGlobalStatusContent(library, holidayItems[Math.abs(dayIndex) % holidayItems.length])
-    }
-  }
-  const categories: GlobalStatusContentCategory[] = ['tang', 'quote', 'songci', 'slogan']
-  const minute = Math.floor(now.getTime() / 60_000)
-  const category = categories[Math.abs(minute) % categories.length]
+  const categories = ['tang', 'songci'] as const
+  const slot = Math.abs(Math.floor(now.getTime() / globalStatusRotationMs))
+  const category = categories[slot % categories.length]
   const items = library.items.filter(item => item.category === category)
   if (!items.length) return fallbackGlobalStatusContent
-  const occurrence = Math.floor(Math.abs(minute) / categories.length)
+  const occurrence = Math.floor(slot / categories.length)
   return resolveGlobalStatusContent(library, items[occurrence % items.length])
 }
 

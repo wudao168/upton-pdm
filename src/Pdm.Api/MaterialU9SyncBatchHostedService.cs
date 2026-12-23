@@ -38,6 +38,7 @@ public sealed class MaterialU9SyncBatchHostedService(
         var repository = scope.ServiceProvider.GetRequiredService<IMaterialRepository>();
         var synchronizer = scope.ServiceProvider.GetRequiredService<MaterialCodeSynchronizationService>();
         var automation = scope.ServiceProvider.GetRequiredService<ApprovalU9AutomationService>();
+        var retries = scope.ServiceProvider.GetRequiredService<IBomU9AutomationRetryStore>();
         var processedAny = false;
         for (var index = 0; index < 50; index++)
         {
@@ -45,13 +46,14 @@ public sealed class MaterialU9SyncBatchHostedService(
             var claim = await repository.ClaimNextSyncBatchItemAsync(now, now.Add(ItemLease), cancellationToken);
             if (claim is null) break;
             processedAny = true;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(ItemLease - TimeSpan.FromMinutes(1));
             try
             {
-                var result = await synchronizer.SynchronizeTaskAsync(
-                    claim.Item.TaskId,
-                    claim.Batch.RequestedBy,
-                    claim.Batch.RequestedRole,
-                    cancellationToken);
+                if (claim.Reclaimed
+                    && await repository.FindSyncTaskAsync(claim.Item.TaskId, timeout.Token) is { Status: MaterialSyncStatus.Pending })
+                    throw new PdmRuleException("上次同步已中断，U9C写入结果待核对，请先回查原料号。");
+                var result = await SynchronizeAsync(synchronizer, claim, timeout.Token);
                 await repository.CompleteSyncBatchItemAsync(
                     claim.Batch.Id,
                     claim.Item.Id,
@@ -59,8 +61,8 @@ public sealed class MaterialU9SyncBatchHostedService(
                     result.Message,
                     timeProvider.GetUtcNow(),
                     CancellationToken.None);
-                if (result.Completed)
-                    await ContinueHeaderBomSynchronizationAsync(repository, automation, claim.Item.TaskId,
+                if (result.Completed && claim.BomHeaderApplicationId is null)
+                    await ContinueHeaderBomSynchronizationAsync(repository, automation, retries, claim.Item.TaskId,
                         claim.Batch.RequestedBy, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -70,11 +72,23 @@ public sealed class MaterialU9SyncBatchHostedService(
             catch (Exception exception)
             {
                 logger.LogWarning(exception, "U9C material sync batch item {BatchItemId} failed.", claim.Item.Id);
+                var message = exception switch
+                {
+                    U9MaterialTemporaryException when claim.BomHeaderApplicationId.HasValue =>
+                        MaterialCodeSynchronizationService.BomHeaderTransientPrefix + exception.Message,
+                    PdmRuleException or PdmConflictException or PdmNotFoundException or UnauthorizedAccessException
+                        or U9MaterialTemporaryException => exception.Message,
+                    OperationCanceledException => "本次料品同步已超时，请核对U9C回执后再试。",
+                    _ => "料品同步执行失败，请查看同步记录并联系系统管理员。"
+                };
+                if (claim.Automatic || claim.BomHeaderApplicationId.HasValue || claim.Reclaimed)
+                    await synchronizer.RecordAutomaticBlockAsync(claim.Item.TaskId, claim.Batch.RequestedBy, message,
+                        claim.Reclaimed ? now : null, CancellationToken.None);
                 await repository.CompleteSyncBatchItemAsync(
                     claim.Batch.Id,
                     claim.Item.Id,
                     MaterialSyncBatchItemStatus.Failed,
-                    exception.Message,
+                    message,
                     timeProvider.GetUtcNow(),
                     CancellationToken.None);
             }
@@ -82,9 +96,32 @@ public sealed class MaterialU9SyncBatchHostedService(
         return processedAny;
     }
 
+    private async Task<MaterialCodeSynchronizationResult> SynchronizeAsync(MaterialCodeSynchronizationService synchronizer,
+        MaterialSyncBatchClaim claim, CancellationToken ct)
+    {
+        if (claim.BomHeaderApplicationId is Guid applicationId)
+            return await synchronizer.SynchronizeBomHeaderAsync(applicationId, claim.Item.TaskId, claim.Batch.RequestedBy, ct);
+        if (!claim.Automatic)
+            return await synchronizer.SynchronizeTaskAsync(claim.Item.TaskId, claim.Batch.RequestedBy, claim.Batch.RequestedRole, ct);
+
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await synchronizer.SynchronizeAutomaticTaskAsync(claim.Item.TaskId, claim.Batch.RequestedBy, ct);
+            }
+            catch (U9MaterialTemporaryException) when (attempt < 2)
+            {
+                // 只有确认未发起写入的临时异常允许在当前租约内重试。
+                await Task.Delay(TimeSpan.FromSeconds(attempt == 0 ? 2 : 6), timeProvider, ct);
+            }
+        }
+    }
+
     private async Task ContinueHeaderBomSynchronizationAsync(
         IMaterialRepository materials,
         ApprovalU9AutomationService automation,
+        IBomU9AutomationRetryStore retries,
         Guid syncTaskId,
         string actor,
         CancellationToken cancellationToken)
@@ -103,8 +140,8 @@ public sealed class MaterialU9SyncBatchHostedService(
         }
         catch (Exception exception)
         {
-            BomU9AutomationRetryQueue.Schedule(application.ProjectId, application.BomHeaderKind!.Value,
-                exception.Message, timeProvider.GetUtcNow());
+            await retries.ScheduleAsync(application.ProjectId, application.BomHeaderKind!.Value,
+                "表头料品已回查，BOM后续处理待重试。", timeProvider.GetUtcNow(), cancellationToken);
             logger.LogWarning(exception, "BOM表头料号 {ApplicationId} 已同步，但自动续跑 U9C BOM 失败。", application.Id);
         }
     }

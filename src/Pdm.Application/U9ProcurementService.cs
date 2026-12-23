@@ -163,7 +163,7 @@ public sealed class U9ProcurementService(
     public async Task<U9ProcurementSyncRun?> GetLatestRunAsync(CancellationToken cancellationToken)
     {
         var run = await procurement.GetLatestRunAsync(cancellationToken);
-        return run?.LastError is null ? run : run with { LastError = FailureHint(run.LastError) };
+        return run is not { Status: U9InventorySyncStatus.Failed, LastError: not null } ? run : run with { LastError = FailureHint(run.LastError) };
     }
 
     public async Task<U9ProcurementSyncSettings> UpdateSettingsAsync(
@@ -265,7 +265,7 @@ public sealed class U9ProcurementService(
         {
             await procurement.SaveRunAsync(run with
             {
-                Status = U9InventorySyncStatus.Failed,
+                Status = exception is OperationCanceledException ? U9InventorySyncStatus.Interrupted : U9InventorySyncStatus.Failed,
                 LastError = exception switch
                 {
                     OperationCanceledException => Interrupted,

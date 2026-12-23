@@ -110,6 +110,8 @@ watch([() => props.projectId, () => props.token, () => props.active, () => props
   padding: 12px var(--pdm-content-inset) 18px;
   overflow: auto;
 }
+.release-overview-content .release-count { height: 100px; min-height: 100px; gap: 4px; }
+.release-overview-content .release-count > strong { margin: 0; }
 .release-reasons { margin-top: 16px; }
 .release-reason-chart { display: grid; gap: 8px; list-style: none; padding: 0; margin: 8px 0 0; }
 .release-reason-chart li {

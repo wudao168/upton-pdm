@@ -41,6 +41,7 @@ public sealed partial class MySqlPdmRepository
             if (stored.RolesUnified && stored.DingTalkSelfBindingDefaultsApplied && stored.AiWebDefaultsApplied
                 && stored.UserManagementDefaultsApplied && stored.DocumentReleaseDefaultsApplied
                 && stored.MaterialValidationDefaultsApplied && stored.HistoricalProjectImportDefaultsApplied
+                && stored.HistoricalProjectImportPlanningDefaultsApplied
                 && stored.OriginalBudgetViewDefaultsApplied && stored.BudgetSummaryAmountEditDefaultsApplied && stored.ProjectBudgetExecutionEditDefaultsApplied
                 && stored.GalleryViewDefaultsApplied && stored.GalleryPinDefaultsApplied && stored.GalleryAssistantDefaultsApplied
                 && stored.OrganizationDeleteDefaultsApplied && stored.DesignToolsUnifiedApplied && stored.ValidationPlanExportDefaultsApplied
@@ -143,6 +144,7 @@ public sealed partial class MySqlPdmRepository
             DocumentReleaseDefaultsApplied = previous.DocumentReleaseDefaultsApplied || settings.DocumentReleaseDefaultsApplied,
             MaterialValidationDefaultsApplied = previous.MaterialValidationDefaultsApplied || settings.MaterialValidationDefaultsApplied,
             HistoricalProjectImportDefaultsApplied = previous.HistoricalProjectImportDefaultsApplied || settings.HistoricalProjectImportDefaultsApplied,
+            HistoricalProjectImportPlanningDefaultsApplied = previous.HistoricalProjectImportPlanningDefaultsApplied || settings.HistoricalProjectImportPlanningDefaultsApplied,
             OriginalBudgetViewDefaultsApplied = previous.OriginalBudgetViewDefaultsApplied || settings.OriginalBudgetViewDefaultsApplied,
             BudgetSummaryAmountEditDefaultsApplied = previous.BudgetSummaryAmountEditDefaultsApplied || settings.BudgetSummaryAmountEditDefaultsApplied,
             ProjectBudgetExecutionEditDefaultsApplied = previous.ProjectBudgetExecutionEditDefaultsApplied || settings.ProjectBudgetExecutionEditDefaultsApplied,

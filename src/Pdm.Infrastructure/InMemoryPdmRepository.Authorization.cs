@@ -74,6 +74,7 @@ public sealed partial class InMemoryPdmRepository
                 DocumentReleaseDefaultsApplied = authorizationSettings.DocumentReleaseDefaultsApplied,
                 MaterialValidationDefaultsApplied = authorizationSettings.MaterialValidationDefaultsApplied,
                 HistoricalProjectImportDefaultsApplied = authorizationSettings.HistoricalProjectImportDefaultsApplied,
+                HistoricalProjectImportPlanningDefaultsApplied = authorizationSettings.HistoricalProjectImportPlanningDefaultsApplied,
                 OriginalBudgetViewDefaultsApplied = authorizationSettings.OriginalBudgetViewDefaultsApplied,
                 BudgetSummaryAmountEditDefaultsApplied = authorizationSettings.BudgetSummaryAmountEditDefaultsApplied,
                 ProjectBudgetExecutionEditDefaultsApplied = authorizationSettings.ProjectBudgetExecutionEditDefaultsApplied,

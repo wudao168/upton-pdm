@@ -76,10 +76,10 @@ async function save() {
 
 <template>
   <component :is="canEdit || loadError ? 'button' : 'div'" class="pdm-stat-card pdm-stat-card--compact wr-metric-card wr-goal-card" :type="canEdit || loadError ? 'button' : undefined"
-    :aria-label="loadError ? '重试读取短期目标' : canEdit ? '设置短期目标' : '短期目标'"
+    :aria-label="loadError ? '重试读取短期目标' : canEdit ? '短期目标设置' : '短期目标'"
     :aria-busy="loading" :disabled="canEdit && loading" @click="open">
     <span class="pdm-stat-card__heading">
-      <span class="wr-goal-card__content" :title="goal?.content">{{ loadError ? '读取失败，点击重试' : loading ? '正在读取…' : goal?.content || '待设置' }}</span>
+      <span class="wr-goal-card__content" :title="goal?.content">{{ loadError ? '读取失败，点击重试' : loading ? '正在读取…' : goal?.content || '短期目标设置' }}</span>
     </span>
     <strong v-if="goal"><time :datetime="goal.dueDate">{{ goal.dueDate }}</time></strong>
   </component>

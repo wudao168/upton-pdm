@@ -19,36 +19,31 @@ public sealed class MaterialSyncBatchService(
         return await CreateCoreAsync(taskIds, actor, role, cancellationToken);
     }
 
-    public async Task<MaterialSyncBatch> CreateAutomaticAsync(
+    public Task<MaterialSyncBatch> CreateAutomaticAsync(
         IReadOnlyList<Guid> taskIds,
         string actor,
-        CancellationToken cancellationToken)
-    {
-        var batch = await CreateCoreAsync(taskIds, actor, UserRole.Administrator, cancellationToken);
-        await repository.AppendAuditAsync(new AuditEntry(
-            Guid.NewGuid(),
-            timeProvider.GetUtcNow(),
-            actor,
-            "u9.material-sync.batch.auto-create",
-            nameof(MaterialSyncBatch),
-            batch.Id.ToString(),
-            $"系统自动创建料品同步批次：{batch.TotalCount}项。"), cancellationToken);
-        return batch;
-    }
+        CancellationToken cancellationToken) =>
+        CreateCoreAsync(taskIds, actor, UserRole.ProductionViewer, cancellationToken, automatic: true);
+
+    internal Task<MaterialSyncBatch> CreateBomHeaderAsync(Guid applicationId, Guid taskId, string actor, CancellationToken ct) =>
+        CreateCoreAsync([taskId], actor, UserRole.Administrator, ct, applicationId);
 
     private async Task<MaterialSyncBatch> CreateCoreAsync(
         IReadOnlyList<Guid> taskIds,
         string actor,
         UserRole role,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? bomHeaderApplicationId = null, bool automatic = false)
     {
 
         var selectedIds = taskIds.Distinct().ToArray();
         if (selectedIds.Length == 0) throw new PdmRuleException("请至少选择一个U9C同步任务。");
         if (selectedIds.Length > 500) throw new PdmRuleException("单次批量同步最多允许500项。");
 
-        var available = (await materials.ListSyncTasksAsync(cancellationToken))
-            .Where(task => selectedIds.Contains(task.Id))
+        var tasks = selectedIds.Length == 1
+            ? new[] { await materials.FindSyncTaskAsync(selectedIds[0], cancellationToken) }.OfType<MaterialSyncTask>()
+            : (await materials.ListSyncTasksAsync(cancellationToken)).Where(task => selectedIds.Contains(task.Id));
+        var available = tasks
             .ToDictionary(task => task.Id);
         if (available.Count != selectedIds.Length)
             throw new PdmRuleException("部分U9C同步任务不存在，请刷新后重试。");
@@ -67,7 +62,7 @@ public sealed class MaterialSyncBatchService(
         var batch = new MaterialSyncBatch(
             batchId, MaterialSyncBatchStatus.Queued, actor, role, items.Length,
             0, 0, 0, 0, null, null, null, now, null, null, items);
-        return await materials.CreateSyncBatchAsync(batch, cancellationToken);
+        return await materials.CreateSyncBatchAsync(batch, cancellationToken, bomHeaderApplicationId, automatic);
     }
 
     public async Task<IReadOnlyList<MaterialSyncBatch>> ListRecentAsync(

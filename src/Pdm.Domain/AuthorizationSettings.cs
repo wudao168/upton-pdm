@@ -36,6 +36,7 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool DocumentReleaseDefaultsApplied { get; init; }
     public bool MaterialValidationDefaultsApplied { get; init; }
     public bool HistoricalProjectImportDefaultsApplied { get; init; }
+    public bool HistoricalProjectImportPlanningDefaultsApplied { get; init; }
     public bool OriginalBudgetViewDefaultsApplied { get; init; }
     public bool BudgetSummaryAmountEditDefaultsApplied { get; init; }
     public bool ProjectBudgetExecutionEditDefaultsApplied { get; init; }

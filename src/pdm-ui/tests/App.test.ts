@@ -1480,14 +1480,17 @@ describe('PLM client workspace', () => {
 
   it('replays the current review state when the overlay becomes ready', async () => {
     const postMessage = vi.fn()
-    let receive: (event: MessageEvent) => void = () => {}
-    Object.defineProperty(window, 'chrome', { configurable: true, value: { webview: { postMessage, addEventListener: vi.fn((_event, handler) => { receive = handler }), removeEventListener: vi.fn() } } })
+    const listeners = new Set<(event: MessageEvent) => void>()
+    Object.defineProperty(window, 'chrome', { configurable: true, value: { webview: {
+      postMessage, addEventListener: vi.fn((_event, handler) => listeners.add(handler)), removeEventListener: vi.fn((_event, handler) => listeners.delete(handler)),
+    } } })
     window.localStorage.setItem('pdm_theme', 'c')
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises()
       postMessage.mockClear()
-      receive(new MessageEvent('message', { data: { type: 'review-overlay-action', payload: { action: 'state-ready' } } }))
+      const ready = new MessageEvent('message', { data: { type: 'review-overlay-action', payload: { action: 'state-ready' } } })
+      listeners.forEach(receive => receive(ready))
       await flushPromises()
       expect(postMessage).toHaveBeenCalledWith({ type: 'review-overlay-state', payload: expect.objectContaining({ theme: 'c' }) })
     } finally { wrapper.unmount(); delete window.chrome }

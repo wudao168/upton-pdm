@@ -266,6 +266,27 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     }
     private sealed record BomMaterialCodeRow(Guid BomItemId, string Code);
 
+    public async Task<Guid?> FindMaterialSourceProjectAsync(Guid bomItemId, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition(
+            "SELECT project_id FROM bom_item WHERE id=@BomItemId AND bom_kind='NonStandard'",
+            new { BomItemId = bomItemId }, cancellationToken: cancellationToken));
+    }
+
+    public async Task<bool> HasReleaseMaterialSyncEvidenceAsync(Guid packageId, Guid materialId, DateTimeOffset approvedAt,
+        DateTimeOffset taskCreatedAt, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        return await connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+            SELECT EXISTS(SELECT 1 FROM audit_entry WHERE entity_id=@MaterialId AND action_name='material.release.approve'
+                          AND occurred_at=@TaskCreatedAt AND JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.detail'))=@PackageId)
+                OR EXISTS(SELECT 1 FROM audit_entry WHERE entity_id=@PackageId AND action_name='release-package.preview.retry'
+                          AND occurred_at>=@ApprovedAt AND occurred_at<=@TaskCreatedAt)
+            """, new { PackageId = packageId.ToString(), MaterialId = materialId.ToString(),
+                ApprovedAt = approvedAt.UtcDateTime, TaskCreatedAt = taskCreatedAt.UtcDateTime }, cancellationToken: cancellationToken));
+    }
+
     public async Task<PdmMaterial?> FindMaterialBySourceBomItemAsync(Guid bomItemId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -1356,7 +1377,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return (await FindSyncTaskAsync(taskId, cancellationToken))!;
     }
 
-    public async Task<MaterialSyncBatch> CreateSyncBatchAsync(MaterialSyncBatch batch, CancellationToken cancellationToken)
+    public async Task<MaterialSyncBatch> CreateSyncBatchAsync(MaterialSyncBatch batch, CancellationToken cancellationToken,
+        Guid? bomHeaderApplicationId = null, bool automatic = false)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1397,6 +1419,13 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                     VALUES(@Id,@BatchId,@TaskId,@Ordinal,@Status,@Message,@StartedAt,@CompletedAt,@LeaseExpiresAt)
                     """, BatchItemParameters(item), transaction, cancellationToken: cancellationToken));
             }
+            if (bomHeaderApplicationId is Guid applicationId)
+                await InsertAuditAsync(connection, transaction, new AuditEntry(Guid.NewGuid(), batch.CreatedAt, batch.RequestedBy,
+                    BomHeaderSyncBatchAction, nameof(MaterialSyncBatch), batch.Id.ToString(), applicationId.ToString()), cancellationToken);
+            else if (automatic)
+                await InsertAuditAsync(connection, transaction, new AuditEntry(Guid.NewGuid(), batch.CreatedAt, batch.RequestedBy,
+                    AutomaticSyncBatchAction, nameof(MaterialSyncBatch), batch.Id.ToString(), $"系统自动创建料品同步批次：{batch.TotalCount}项。"),
+                    cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
         catch
@@ -1406,6 +1435,9 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         }
         return (await FindSyncBatchAsync(batch.Id, cancellationToken))!;
     }
+
+    private const string BomHeaderSyncBatchAction = "u9.material-sync.batch.bom-header";
+    private const string AutomaticSyncBatchAction = "u9.material-sync.batch.auto-create";
 
     public async Task<MaterialSyncBatch?> FindSyncBatchAsync(Guid batchId, CancellationToken cancellationToken)
     {
@@ -1495,8 +1527,17 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             var allItems = await connection.QueryAsync<SyncBatchItemRow>(new CommandDefinition(
                 "SELECT * FROM u9_material_sync_batch_item WHERE batch_id=@BatchId ORDER BY ordinal_no",
                 new { item.BatchId }, transaction, cancellationToken: cancellationToken));
+            var source = await connection.QuerySingleOrDefaultAsync<(string Action, string Detail)>(new CommandDefinition("""
+                SELECT action_name, JSON_UNQUOTE(JSON_EXTRACT(detail_json,'$.detail')) FROM audit_entry
+                WHERE entity_type=@EntityType AND entity_id=@EntityId AND action_name IN (@Header,@Automatic)
+                ORDER BY action_name DESC LIMIT 1
+                """, new { Header = BomHeaderSyncBatchAction, Automatic = AutomaticSyncBatchAction,
+                    EntityType = nameof(MaterialSyncBatch), EntityId = item.BatchId.ToString() },
+                transaction, cancellationToken: cancellationToken));
             await transaction.CommitAsync(cancellationToken);
-            return new MaterialSyncBatchClaim(MapBatch(batchRow, allItems), MapBatchItem(claimedItem));
+            return new MaterialSyncBatchClaim(MapBatch(batchRow, allItems), MapBatchItem(claimedItem),
+                source.Action == BomHeaderSyncBatchAction ? Guid.Parse(source.Detail) : null,
+                source.Action == AutomaticSyncBatchAction, item.Status == nameof(MaterialSyncBatchItemStatus.Running));
         }
         catch
         {

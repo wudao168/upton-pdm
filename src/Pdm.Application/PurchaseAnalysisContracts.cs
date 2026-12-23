@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Upton.Pdm.Application;
 
 public sealed record PurchaseAnalysisSettings(long Revision, string[] Organizations, int HistoryMonths = 24,
@@ -11,12 +13,14 @@ public sealed record PurchaseAnalysisLine(string Id, string Organization, string
     public decimal? UnitPrice => Quantity > 0 ? NetAmount / Quantity : null;
 }
 public sealed record PurchaseAnalysisStatus(DateTimeOffset? LastAttempt = null, DateTimeOffset? LastSuccess = null,
-    DateOnly? From = null, DateOnly? Through = null, string? Error = null, int SourceCount = 0);
+    DateOnly? From = null, DateOnly? Through = null, string? Error = null, int SourceCount = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? CollectedOrganizations = null);
 public sealed record PurchaseAnalysisSnapshot(PurchaseAnalysisStatus Status, IReadOnlyList<PurchaseAnalysisLine> Lines);
 public interface IPurchaseAnalysisStore
 {
     Task<PurchaseAnalysisSettings> SettingsAsync(Guid company, CancellationToken ct);
     Task SaveSettingsAsync(Guid company, PurchaseAnalysisSettings settings, CancellationToken ct);
+    Task<PurchaseAnalysisStatus> ReadStatusAsync(Guid company, CancellationToken ct);
     Task<PurchaseAnalysisSnapshot> ReadAsync(Guid company, CancellationToken ct);
     Task ReplaceAsync(Guid company, long revision, PurchaseAnalysisSnapshot snapshot, CancellationToken ct);
     Task FailureAsync(Guid company, DateTimeOffset at, string message, CancellationToken ct);

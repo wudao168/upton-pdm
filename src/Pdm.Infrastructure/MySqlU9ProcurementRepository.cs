@@ -50,13 +50,13 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
     public async Task<U9ProcurementSyncRun> SaveRunAsync(U9ProcurementSyncRun run, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        if (run.Status == U9InventorySyncStatus.Failed)
+        if (run.Status is U9InventorySyncStatus.Failed or U9InventorySyncStatus.Interrupted)
         {
             // 提交回执丢失时，不能将已经成功切换的批次覆盖为失败。
             await connection.ExecuteAsync(new CommandDefinition("""
-                UPDATE u9_procurement_sync_run SET status='Failed',last_error=@LastError,completed_at=@CompletedAt
+                UPDATE u9_procurement_sync_run SET status=@Status,last_error=@LastError,completed_at=@CompletedAt
                 WHERE id=@Id AND status='Running'
-                """, run, cancellationToken: cancellationToken));
+                """, new { run.Id, Status = run.Status.ToString(), run.LastError, run.CompletedAt }, cancellationToken: cancellationToken));
             return run;
         }
         await connection.ExecuteAsync(new CommandDefinition("""

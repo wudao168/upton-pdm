@@ -16,7 +16,6 @@ public sealed partial class PdmWorkflowService
     {
         RequireActiveCompany(organizationId);
         await RequirePermissionAsync(actor, role, PermissionCodes.ProjectHistoricalImport, ct);
-        await RequirePermissionAsync(actor, role, PermissionCodes.ProjectCreate, ct);
         var user = await repository.FindUserAsync(actor, ct);
         if (user is null || !user.IsActive || !await AuthorizationPolicy.CanAccessProjectCompanyAsync(repository, user, organizationId, ct))
             throw new UnauthorizedAccessException("当前账号没有该公司的项目导入权限。");
@@ -33,12 +32,6 @@ public sealed partial class PdmWorkflowService
         var settings = await repository.GetSystemSettingsAsync(ct);
         var projects = PrepareHistoricalProjects(rows, organization, options,
             StorageLocationPolicy.Normalize(settings.VaultRoot), StorageLocationPolicy.Normalize(settings.ReleaseRoot), actor);
-        if (projects.Any(item => item.ParentProjectId.HasValue))
-        {
-            var authorize = await RequireNumberedProjectCreationPermissionAsync(organizationId, 1, actor, role, ct);
-            var rootsWithChildren = projects.Where(item => item.ParentProjectId.HasValue).Select(item => item.RootProjectId).ToHashSet();
-            foreach (var root in projects.Where(item => rootsWithChildren.Contains(item.Id))) authorize!(root);
-        }
         return await repository.ImportHistoricalProjectsAsync(projects, organization, preview, ct);
     }
 

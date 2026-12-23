@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { drawingReviewCandidateBadge, drawingReviewTreeBadges } from '../src/drawingReviewLabels'
-import type { DrawingReviewCandidate, DrawingReviewPackage } from '../src/types'
+import { drawingReviewCandidateBadge, drawingReviewTreeBadges, indexReleaseDrawingReviews, releaseDrawingApprovalForMaterial } from '../src/drawingReviewLabels'
+import type { DrawingReviewCandidate, DrawingReviewPackage, ReleasePackageSummary } from '../src/types'
 
 function candidate(index: number, state: DrawingReviewCandidate['state']): DrawingReviewCandidate {
   return { candidateId: `${index}`, modelDocumentId: `model-${index}`, drawingDocumentId: `drawing-${index}`, drawingNumber: `7002541.00-0${index}`, name: '', bomKinds: [], modelRevision: 'A', drawingRevision: state === 'Ready' ? 'A-W1' : 'A', state, selectable: state === 'Ready' }
@@ -34,4 +34,18 @@ describe('drawingReviewTreeBadges', () => {
     const approved = { ...candidate(1, 'ApprovedCurrent'), modelDocumentId: ready.modelDocumentId }
     expect(drawingReviewTreeBadges([ready, approved], [])['model-4']?.label).toBe('待发起审核')
   })
+})
+
+it('发布失败保留本单冻结图纸的审核结果，换版后不沿用', () => {
+  const release = { id: 'release-id', number: 'RP-1', state: '发布失败', drawingReview: {
+    revision: 1, items: [{ documentId: 'drawing-1', versionId: 'frozen', required: true, status: 'Confirmed', bomItemIds: ['part-id'] }],
+  } } as ReleasePackageSummary
+  const drawing = { ...candidate(1, 'Ready'), drawingVersionId: 'frozen' }
+  const failed = indexReleaseDrawingReviews([release])
+  expect(releaseDrawingApprovalForMaterial(failed, [drawing], ['part-id'])).toMatchObject({ label: '已审核 · 发布失败', tone: 'danger' })
+  expect(releaseDrawingApprovalForMaterial(failed, [{ ...drawing, drawingVersionId: 'new' }], ['part-id'])).toBeUndefined()
+  expect(releaseDrawingApprovalForMaterial(failed, [drawing], ['other-part'])).toBeUndefined()
+  const published = indexReleaseDrawingReviews([{ ...release, state: '已发布' }])
+  const promoted = { ...drawing, drawingVersionId: 'formal', drawingReleasedFromVersionId: 'frozen', drawingReleasedPackageId: release.id }
+  expect(releaseDrawingApprovalForMaterial(published, [promoted], ['part-id'])?.label).toBe('2D已批准')
 })

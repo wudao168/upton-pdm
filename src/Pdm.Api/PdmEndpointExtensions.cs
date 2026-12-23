@@ -1838,7 +1838,8 @@ public static class PdmEndpointExtensions
             var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
             var visible = (await repository.ListReleasePackagesAsync(projectId, cancellationToken)).Where(access.CanReadRelease).ToArray();
             var packages = await workflow.IncludeReleaseAssessmentAsync(visible, cancellationToken);
-            return Results.Ok(packages.Select(access.VisibleSnapshot));
+            return Results.Ok(packages.Select(access.VisibleSnapshot).Select(package => package.State == ReleasePackageState.Publishing
+                ? package with { ExecutionPhase = ReleasePublishingProgress.Phase(package.Id) } : package));
         });
 
         api.MapPut("/projects/{projectId:guid}/boms/{kind}/multiplier", async (Guid projectId, string kind, UpdateBomMultiplierRequest request,
@@ -2158,7 +2159,7 @@ public static class PdmEndpointExtensions
             if (package.State == ReleasePackageState.Publishing)
             {
                 publishingCoordinator.TryStart("ManualConversionRetry");
-                return Results.Accepted($"/api/projects/{package.ProjectId}/release-packages", new { Message = "已重新排队转图，完成后继续发布，无需重新审批。" });
+                return Results.Accepted($"/api/projects/{package.ProjectId}/release-packages", new { Message = "原发布单已重新排队，无需重新审批。" });
             }
             if (!coordinator.TryStart("Manual"))
                 return Results.Ok(new { Message = "转图任务已在后台运行，本次重试已排队。", Package = package.Number });
@@ -2423,12 +2424,26 @@ public static class PdmEndpointExtensions
             return Results.Ok(await ProjectActivityFeed.ReadAsync(repository, actor, role, clock.GetUtcNow(), ct));
         });
 
-        api.MapGet("/notifications/mine", async (int? take, bool? includePopups, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
+        api.MapGet("/notifications/mine", async (int? take, bool? includePopups, bool? groupStockAlerts, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var returnComments = includePopups == true ? new Dictionary<Guid, string>() : null;
             await inbox.ReconcileAsync(actor, cancellationToken, returnComments);
-            var notifications = await repository.ListUserNotificationsAsync(actor, take ?? 100, cancellationToken);
+            var limit = Math.Clamp(take ?? 100, 1, 200);
+            var notifications = await repository.ListUserNotificationsAsync(actor, limit, cancellationToken,
+                excludeStockAlerts: groupStockAlerts == true && includePopups != true && TenantContext.CompanyId.HasValue);
+            IReadOnlyList<StockAlertGroup>? stockAlerts = null;
+            if (groupStockAlerts == true && TenantContext.CompanyId is Guid company
+                && await NotificationRecipientPolicy.CanReceiveAsync(repository, actor, cancellationToken))
+            {
+                stockAlerts = await repository.ListStockAlertGroupsAsync(actor, company, limit, cancellationToken);
+                // Raw reminders still drive configured popups. Keep their volume from crowding other messages out of the list.
+                if (notifications.Count == limit && notifications.Any(StockAlertNotifications.IsStockAlert))
+                {
+                    var ordinary = await repository.ListUserNotificationsAsync(actor, limit, cancellationToken, excludeStockAlerts: true);
+                    notifications = notifications.Where(StockAlertNotifications.IsStockAlert).Concat(ordinary).ToArray();
+                }
+            }
             notifications = await workGate.ExcludeStoppedNoticesAsync(notifications, cancellationToken);
             notifications = await quality.FilterNotificationsAsync(notifications, actor, cancellationToken);
             var reworkProjects = new HashSet<Guid>();
@@ -2445,8 +2460,33 @@ public static class PdmEndpointExtensions
                 || item.ProjectId is Guid projectId && oplProjects.Contains(projectId)).ToArray(), actor, role, cancellationToken);
             var visible = notifications.Select(item => item.Category is "ExpenseApprovalPending" or "ExpenseApprovalResult" or "ExpenseApprovalCopy"
                 ? item with { Content = "费用申请状态已更新，请进入费用申请查看并处理。金额按当前权限显示。" } : item).ToArray();
-            if (returnComments is null) return Results.Ok(visible);
-            return Results.Ok(await reminders.PopupInboxAsync(TenantContext.Current, visible, returnComments, cancellationToken));
+            if (returnComments is null && groupStockAlerts != true) return Results.Ok(visible);
+            var popupInbox = returnComments is null ? new NotificationInboxWithPopups(visible, [])
+                : await reminders.PopupInboxAsync(TenantContext.Current, visible, returnComments, cancellationToken);
+            return Results.Ok(popupInbox with { StockAlertGroups = stockAlerts });
+        });
+
+        api.MapGet("/notifications/stock-alerts/{day}", async (DateOnly day, HttpContext context, IPdmRepository repository, CancellationToken ct) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            if (TenantContext.CompanyId is not Guid company || !await NotificationRecipientPolicy.CanReceiveAsync(repository, actor, ct))
+                return Results.Forbid();
+            if (day == DateOnly.MaxValue || day == DateOnly.MinValue) throw new PdmRuleException("提醒日期无效，请刷新消息后重试。");
+            return Results.Ok(await repository.ListStockAlertsForDayAsync(actor, company, day, ct));
+        }).AddEndpointFilter<DatabaseReadFilter>();
+
+        api.MapPost("/notifications/stock-alerts/{day}/read", async (DateOnly day, StockAlertReadRequest request, HttpContext context,
+            IPdmRepository repository, TimeProvider clock, CancellationToken ct) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            if (TenantContext.CompanyId is not Guid company || !await NotificationRecipientPolicy.CanReceiveAsync(repository, actor, ct))
+                return Results.Forbid();
+            var now = clock.GetUtcNow();
+            if (day == DateOnly.MaxValue || day == DateOnly.MinValue || request.Through > now || StockAlertNotifications.Day(request.Through) != day
+                || request.MaterialKey is { } key && (string.IsNullOrWhiteSpace(key) || key.Length > 400))
+                throw new PdmRuleException("提醒记录已变化，请刷新消息后重试。");
+            await repository.MarkStockAlertsReadAsync(actor, company, day, request.Through, request.MaterialKey, now, ct);
+            return Results.Ok(await repository.ListStockAlertsForDayAsync(actor, company, day, ct));
         });
 
         api.MapPost("/notifications/{notificationId:guid}/read", async (Guid notificationId, HttpContext context, IPdmRepository repository, TimeProvider timeProvider, CancellationToken cancellationToken) =>

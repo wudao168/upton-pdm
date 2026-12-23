@@ -538,8 +538,10 @@ public sealed class BomHeaderServiceTests
         var initialBatchCount = (await materials.ListRecentSyncBatchesAsync("admin", 100, default)).Count;
         var claim = await materials.ClaimNextSyncBatchItemAsync(time.Now, time.Now.AddMinutes(15), default);
         Assert.NotNull(claim);
+        await materials.FailSyncTaskAsync(claim.Item.TaskId, MaterialSyncStatus.Failed, "U9C暂时不可达", null,
+            new AuditEntry(Guid.NewGuid(), time.Now, "admin", "u9.material.sync.failed", nameof(MaterialSyncTask), claim.Item.TaskId.ToString(), "U9C暂时不可达"), default);
         await materials.CompleteSyncBatchItemAsync(claim.Batch.Id, claim.Item.Id, MaterialSyncBatchItemStatus.Failed,
-            "U9暂时不可达", time.Now, default);
+            MaterialCodeSynchronizationService.BomHeaderTransientPrefix + "U9C暂时不可达", time.Now, default);
         Assert.False(await service.ProcessAutomaticQueueAsync(default));
         time.Now = time.Now.AddMinutes(1);
         Assert.True(await service.ProcessAutomaticQueueAsync(default));
@@ -550,6 +552,36 @@ public sealed class BomHeaderServiceTests
         time.Now = time.Now.AddMinutes(2);
         Assert.False(await service.ProcessAutomaticQueueAsync(default));
         Assert.Equal(initialBatchCount + 1, (await materials.ListRecentSyncBatchesAsync("admin", 100, default)).Count);
+    }
+
+    [Fact]
+    public async Task HeaderBatchScope_UsesItsApprovedApplicationAndStopsPermanentFailures()
+    {
+        var time = new RetryTimeProvider();
+        var service = CreateService(out var materials, out var repository, out var client, time);
+        const string submitter = "submitter-without-material-permissions";
+        await service.EnsureApplicationsAfterBomApprovalAsync(ProjectId, ProjectBomHeaderKind.Standard, submitter, default);
+        await service.ProcessAutomaticQueueAsync(default);
+        var claim = (await materials.ClaimNextSyncBatchItemAsync(time.Now, time.Now.AddMinutes(15), default))!;
+        var application = (await materials.FindMaterialCodeApplicationAsync(claim.BomHeaderApplicationId!.Value, default))!;
+        Assert.Equal(claim.Item.TaskId, application.SyncTaskId);
+        var remaining = Assert.Single(await materials.ListSyncTasksAsync(default), task => task.Id != claim.Item.TaskId);
+        var integration = new U9MaterialIntegrationService(materials, repository, new TestProtector(), client, time);
+        var synchronization = new MaterialCodeSynchronizationService(materials, repository, null!, integration, null!, null!, time);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => synchronization.SynchronizeTaskAsync(claim.Item.TaskId, submitter, UserRole.Engineer, default));
+        await Assert.ThrowsAsync<PdmConflictException>(() => synchronization.SynchronizeBomHeaderAsync(application.Id, remaining.Id, submitter, default));
+        var writeDisabled = await Assert.ThrowsAsync<PdmRuleException>(() => synchronization.SynchronizeBomHeaderAsync(application.Id, claim.Item.TaskId, submitter, default));
+        Assert.Contains("真实写入尚未启用", writeDisabled.Message);
+
+        await materials.CompleteSyncBatchItemAsync(claim.Batch.Id, claim.Item.Id, MaterialSyncBatchItemStatus.Failed,
+            MaterialCodeSynchronizationService.SyncPermissionDenied, time.Now, default);
+        time.Now = time.Now.AddMinutes(40);
+        Assert.False(await service.ProcessAutomaticQueueAsync(default));
+        var header = (await service.ListAsync(ProjectId, "admin", UserRole.Administrator, default)).Single(item => item.ApplicationId == application.Id);
+        Assert.Equal("Failed", header.AutomaticStatus);
+        Assert.Equal(MaterialCodeSynchronizationService.SyncPermissionDenied, header.AutomaticMessage);
+        Assert.True(header.CanRetryAutomatic);
+        Assert.Single(await materials.ListSyncBatchItemsForTaskAsync(claim.Item.TaskId, default));
     }
 
     [Fact]

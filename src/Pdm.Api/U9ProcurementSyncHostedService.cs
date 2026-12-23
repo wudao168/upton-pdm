@@ -1,10 +1,12 @@
 using Upton.Pdm.Application;
+using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Api;
 
 public sealed class U9ProcurementSyncHostedService(
     IServiceProvider serviceProvider,
     U9ProcurementSyncCoordinator coordinator,
+    U9ScheduledSyncRuns runs,
     ILogger<U9ProcurementSyncHostedService> logger,
     TimeProvider timeProvider) : BackgroundService
 {
@@ -14,11 +16,14 @@ public sealed class U9ProcurementSyncHostedService(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await Task.Delay(TimeSpan.FromSeconds(35), stoppingToken);
+        var recovered = false;
         using var timer = new PeriodicTimer(CheckInterval);
         do
         {
             try
             {
+                if (!recovered)
+                    recovered = await runs.WithRunAsync(U9ScheduledSyncKind.Procurement, null, stoppingToken);
                 await RunIfDueAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

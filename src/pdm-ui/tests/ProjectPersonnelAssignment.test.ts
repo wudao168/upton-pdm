@@ -143,6 +143,23 @@ it('只读项目可查看岗位且撤销写权限后不能提交自定义岗位�
   expect(assignment.get('[role="alert"]').text()).toContain('当前账号无权修改此项目的自定义岗位人员')
 })
 
+it('只有子项目自定义岗位权限时，统一入口可用且切换项目后禁止保存原草稿', async () => {
+  const { assignment, root, updateDesigners, updateOwners, updateStaffing } = mountAssignment([information])
+  const child = { ...root, id: 'child', code: 'PROJECT-1', parentProjectId: root.id, canAssignCustomProjectPositions: true }
+  await assignment.setProps({ selectedProject: child, projects: [root, child], canMaintainTeam: false })
+  await assignment.vm.configure()
+  expect(getProjectPositionMembers).toHaveBeenCalledExactlyOnceWith('child', 'fixture-only')
+  expect(assignment.find('select[aria-label="项目经理"]').exists()).toBe(false)
+  await assignment.get('select[aria-label="自定义岗位自定义协调员"]').setValue(['quality'])
+  await assignment.setProps({ selectedProject: root })
+  expect(assignment.get('[role="alert"]').text()).toContain('当前选中的项目已变化')
+  await assignment.get('button[aria-label="保存人员分配"]').trigger('click')
+  expect(updateProjectPositionMembers).not.toHaveBeenCalled()
+  expect(updateDesigners).not.toHaveBeenCalled()
+  expect(updateOwners).not.toHaveBeenCalled()
+  expect(updateStaffing).not.toHaveBeenCalled()
+})
+
 it('刷新后两个设计岗位均可选择同公司所有启用人员，项目经理仍按执行事业部筛选', async () => {
   const { assignment, updateDesigners, updateStaffing } = mountAssignment([write, information])
   const refreshed = {

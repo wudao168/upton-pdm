@@ -36,7 +36,7 @@ export function releasePreviewNeedsAttention(release: ReleasePackageSummary) {
 export function releasePreviewStateLabel(releasePackage: ReleasePackageSummary) {
   if (!requiresReleasePreview(releasePackage)) return ''
   if (releasePackage.state === '发布失败')
-    return releasePackage.canResumePreviewRetry ? '发布已中断，可重试转图并继续发布' : '发布失败，自动转图已停止'
+    return releasePackage.canResumePreviewRetry ? '发布已中断，可续跑原发布单' : '发布失败'
   if (releasePackage.previewState !== 'Succeeded' && (releasePackage.previewAttempts ?? 0) >= 5)
     return `自动重试已暂停（已尝试 ${releasePackage.previewAttempts}/5 次）`
   return ({
@@ -52,6 +52,7 @@ export function releasePreviewStateLabel(releasePackage: ReleasePackageSummary) 
 /** 列表里的转图状态短标签；不需要转图时返回空串。 */
 export function releasePreviewStateTag(releasePackage: ReleasePackageSummary) {
   if (!requiresReleasePreview(releasePackage)) return ''
+  if (releasePackage.state === '发布失败') return '发布失败'
   if (releasePreviewNeedsAttention(releasePackage)) return '转图失败'
   const state = releasePackage.previewState ?? 'None'
   if (state === 'None') return ''

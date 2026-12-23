@@ -793,8 +793,12 @@ public sealed partial class MySqlPdmRepository
         var before = startedBefore.UtcDateTime.AddTicks(-(startedBefore.UtcTicks % TimeSpan.TicksPerMicrosecond));
         return await connection.ExecuteAsync(new CommandDefinition(
             """
-            UPDATE release_package SET preview_state='Pending',preview_error=@Reason,preview_updated_at=@UpdatedAt,row_version=row_version+1
-            WHERE state='Published' AND preview_state='Running' AND (preview_updated_at IS NULL OR preview_updated_at<@BeforeUtc)
+            UPDATE release_package
+            SET preview_state=IF(state='PublishFailed','Failed','Pending'),
+                preview_error=IF(state='PublishFailed','本次发布已失败，后台转图已停止。请查看实际失败环节。',@Reason),
+                preview_updated_at=@UpdatedAt,row_version=row_version+1
+            WHERE state IN ('Published','PublishFailed') AND preview_state='Running'
+                AND (preview_updated_at IS NULL OR preview_updated_at<@BeforeUtc)
             """,
             new { Reason = reason, UpdatedAt = timeProvider.GetUtcNow().UtcDateTime, BeforeUtc = before }, cancellationToken: cancellationToken));
     }

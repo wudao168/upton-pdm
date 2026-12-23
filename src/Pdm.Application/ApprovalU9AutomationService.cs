@@ -32,8 +32,10 @@ public sealed class ApprovalU9AutomationService(
     U9MaterialIntegrationService materialIntegration,
     ProjectBomU9SyncService bomSync,
     TimeProvider timeProvider,
-    IReleaseDeliveryObserver? releaseDeliveryObserver = null)
+    IReleaseDeliveryObserver? releaseDeliveryObserver = null,
+    IBomU9AutomationRetryStore? retryStore = null)
 {
+    private readonly IBomU9AutomationRetryStore retries = retryStore ?? BomU9AutomationRetryQueue.Fallback;
     private static readonly ProjectBomHeaderKind[] SyncOrder =
     [
         ProjectBomHeaderKind.Standard,
@@ -101,14 +103,16 @@ public sealed class ApprovalU9AutomationService(
     public async Task<ApprovalU9AutomationResult> ContinueAfterMaterialSyncAsync(
         Guid projectId,
         string actor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ProjectBomHeaderKind? retryKind = null,
+        int attempt = 0)
     {
         var targets = new List<(Project Project, bool MasterOnly)>();
         var current = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("同步任务对应的项目不存在。");
         targets.Add((current, false));
         var visited = new HashSet<Guid> { current.Id };
-        while (current.ParentProjectId is Guid parentId && visited.Add(parentId))
+        while (!retryKind.HasValue && current.ParentProjectId is Guid parentId && visited.Add(parentId))
         {
             current = await repository.FindProjectAsync(parentId, cancellationToken)
                 ?? throw new PdmNotFoundException("上级项目不存在。");
@@ -123,34 +127,38 @@ public sealed class ApprovalU9AutomationService(
                 project.Id, MaterialCodeApplicationStatus.Pending, cancellationToken)).Any(application => application.BomHeaderKind is not null);
             var bindings = await repository.ListProjectBomHeaderBindingsAsync(project.Id, cancellationToken);
 
-            foreach (var kind in SyncOrder.Where(kind => !masterOnly || kind == ProjectBomHeaderKind.Master))
+            foreach (var kind in SyncOrder.Where(kind => (!masterOnly || kind == ProjectBomHeaderKind.Master)
+                && (!retryKind.HasValue || retryKind == kind)))
             {
+                var checkedAt = timeProvider.GetUtcNow();
                 var binding = bindings.SingleOrDefault(item => item.Kind == kind);
-                if (binding is null)
-                {
-                    // 尚未申请本级BOM料号：登记重试，等料号就绪后自动续跑。
-                    BomU9AutomationRetryQueue.Schedule(project.Id, kind, "尚未申请本级BOM料号", timeProvider.GetUtcNow());
-                    continue;
-                }
-                // 只要本级BOM料号已取得U9C正式料号就可以自动串联，不再依赖申请单的中间状态，
-                // 避免"料号已回写但BOM仍停在待自动创建"。
-                var headerMaterial = await materials.FindMaterialAsync(binding.MaterialId, cancellationToken);
-                if (headerMaterial?.U9SyncConfirmed != true || string.IsNullOrWhiteSpace(headerMaterial.U9ItemCode))
-                {
-                    BomU9AutomationRetryQueue.Schedule(project.Id, kind, "本级BOM料号尚未取得U9C正式料号", timeProvider.GetUtcNow());
-                    continue;
-                }
-
                 try
                 {
-                    var synchronized = await bomSync.SynchronizeApprovedAsync(project.Id, kind, actor, cancellationToken);
+                    var headerMaterial = binding is null ? null : await materials.FindMaterialAsync(binding.MaterialId, cancellationToken);
+                    if (headerMaterial?.U9SyncConfirmed != true || string.IsNullOrWhiteSpace(headerMaterial.U9ItemCode))
+                    {
+                        var source = await bomSync.FindApprovedSourceAsync(project.Id, kind, cancellationToken);
+                        var message = binding is null ? "等待生成本级BOM表头料号。" : "等待本级BOM表头料号在U9C回写。";
+                        if (source is not null)
+                        {
+                            outcomes.Add(new(project.Id, project.Code, kind, ProjectBomU9AutomaticState.WaitingForDependencies, message));
+                            await RecordDeliveryOutcomeAsync(project.Id, kind, source, "WaitingForDependencies", message, cancellationToken);
+                        }
+                        if (source is not null || binding is not null)
+                            await retries.ScheduleAsync(project.Id, kind, message, timeProvider.GetUtcNow(), cancellationToken);
+                        else
+                            await retries.ClearAsync(project.Id, kind, checkedAt, cancellationToken);
+                        continue;
+                    }
+
+                    var synchronized = await bomSync.SynchronizeApprovedAsync(project.Id, kind, actor, cancellationToken, checkedAt);
                     outcomes.Add(new(project.Id, project.Code, kind, synchronized.State, synchronized.Message));
                     if (synchronized.SourceScope is not null)
                         await RecordDeliveryOutcomeAsync(project.Id, kind, synchronized.SourceScope, synchronized.State.ToString(), synchronized.Message, cancellationToken);
                     if (synchronized.State is ProjectBomU9AutomaticState.WaitingForDependencies or ProjectBomU9AutomaticState.AwaitingApproval)
-                        BomU9AutomationRetryQueue.Schedule(project.Id, kind, synchronized.Message, timeProvider.GetUtcNow());
+                        await retries.ScheduleAsync(project.Id, kind, synchronized.Message, timeProvider.GetUtcNow(), cancellationToken);
                     else
-                        BomU9AutomationRetryQueue.Clear(project.Id, kind);
+                        await retries.ClearAsync(project.Id, kind, checkedAt, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -158,8 +166,23 @@ public sealed class ApprovalU9AutomationService(
                 }
                 catch (Exception exception)
                 {
-                    outcomes.Add(new(project.Id, project.Code, kind, null, exception.Message, Failed: true));
-                    BomU9AutomationRetryQueue.Schedule(project.Id, kind, exception.Message, timeProvider.GetUtcNow());
+                    var message = exception is PdmRuleException or PdmConflictException or UnauthorizedAccessException
+                        ? exception.Message : "U9C BOM同步或回查未完成，请查看集成日志。";
+                    outcomes.Add(new(project.Id, project.Code, kind, null, message, Failed: true));
+                    var ambiguous = exception is PdmRuleException && (message.Contains("回查不一致", StringComparison.Ordinal)
+                        || message.Contains("人工复核", StringComparison.Ordinal) || message.Contains("无法确认成功", StringComparison.Ordinal));
+                    var shouldRetry = !ambiguous && attempt < 5 && exception is not UnauthorizedAccessException
+                        && exception is not HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden };
+                    if (shouldRetry)
+                        await retries.ScheduleAsync(project.Id, kind, message, timeProvider.GetUtcNow(), cancellationToken);
+                    else
+                        await retries.ClearAsync(project.Id, kind, checkedAt, cancellationToken);
+                    await repository.AppendAuditAsync(new(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "u9.bom-auto-failed",
+                        nameof(ProjectBomHeaderBinding), $"{project.Id}:{kind}", exception.ToString()), cancellationToken);
+                    var source = await bomSync.FindApprovedSourceAsync(project.Id, kind, cancellationToken);
+                    if (source is not null)
+                        await RecordDeliveryOutcomeAsync(project.Id, kind, source,
+                            ambiguous ? "Unknown" : shouldRetry ? "WaitingRetry" : "Failed", message, cancellationToken);
                 }
             }
         }

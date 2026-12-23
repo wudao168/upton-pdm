@@ -1459,6 +1459,71 @@ describe('BomManager', () => {
     wrapper.unmount()
   })
 
+  it.each(['Standard', 'Electrical'] as const)('shows %s material application failures on the affected BOM row', async kind => {
+    const blocked: BomItem = { id: 'blocked', kind, sequence: 1, drawingNumber: '', name: '停用候选物料',
+      specification: 'STOP-A', brand: '品牌', quantity: 1, unit: '001', revision: 'W1', complete: true }
+    const unaffected = { ...blocked, id: 'unaffected', sequence: 2, name: '其他物料', specification: 'OTHER-B' }
+    const reason = '已存在料品：01020000232（分类 0102，已停用）。请先启用后复用。'
+    materialApi.resolveBomMaterialCodes.mockResolvedValue([blocked, unaffected].map(item => ({
+      bomItemId: item.id, status: 'NoMatch', material: null, candidates: [], issues: [],
+    })))
+    materialApi.applyForBomMaterialCodes.mockResolvedValueOnce([
+      { bomItemId: 'blocked', status: 'ApplicationBlocked', material: null, candidates: [], issues: [reason] },
+    ])
+    const items = [blocked, unaffected]
+    const wrapper = mount(BomManager, { props: { standard: kind === 'Standard' ? items : [], nonStandard: [],
+      electrical: kind === 'Electrical' ? items : [], declarations: [], pending: false, editable: true, token: 'token', projectId: 'project' } })
+    await wrapper.findAll('button[role="tab"]')[kind === 'Standard' ? 1 : 3]!.trigger('click')
+    await flushPromises()
+    const row = (model: string) => wrapper.findAll('.pdm-bom-table tbody tr').find(entry => entry.text().includes(model))!
+    await row('STOP-A').get('.pdm-material-code-apply').trigger('click')
+    await flushPromises()
+    const marker = 'button[aria-label="查看问题详情：料号申请受阻"]'
+    expect(row('STOP-A').get(marker).attributes('title')).toBe(reason)
+    expect(row('OTHER-B').find(marker).exists()).toBe(false)
+    const filter = wrapper.get('select[aria-label="筛选异常类型"]')
+    await filter.setValue('料号申请受阻')
+    expect(row('OTHER-B')).toBeUndefined()
+    await row('STOP-A').get(marker).trigger('click')
+    expect(wrapper.get('.pdm-bom-issue-dialog').text()).toContain(reason)
+    wrapper.unmount()
+  })
+
+  it.each(['Standard', 'Electrical'] as const)('flags %s duplicates and archived codes when checking materials', async kind => {
+    const duplicate: BomItem = { id: 'duplicate', kind, sequence: 1, drawingNumber: '', name: '重复物料',
+      specification: 'DUPLICATE-MODEL', brand: '常用品牌', quantity: 1, unit: '001', revision: 'W1', complete: true }
+    const archived = { ...duplicate, id: 'archived', sequence: 2, drawingNumber: kind === 'Standard' ? '01020000232' : '', name: '停用物料', specification: 'ARCHIVED-MODEL' }
+    const ordinary = { ...duplicate, id: 'ordinary', sequence: 3, name: '普通物料', specification: 'ORDINARY-MODEL' }
+    const reason = '按全局查重规则（型号+品牌）已存在料品：01020000231（已批准）、01020000233（已批准）。请核对后引用。'
+    materialApi.resolveBomMaterialCodes.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { bomItemId: 'duplicate', status: 'Ambiguous', material: null, candidates: [], issues: [reason] },
+      kind === 'Standard'
+        ? { bomItemId: 'archived', status: 'ValidationFailed', material: { materialCode: archived.drawingNumber, isArchived: true, approvalStatus: 'Approved' }, candidates: [], issues: ['料品主档已归档'] }
+        : { bomItemId: 'archived', status: 'ApplicationBlocked', hasArchivedDuplicate: true, material: null, candidates: [], issues: ['重复料品 01020000232 已停用，请启用后复用。'] },
+      { bomItemId: 'ordinary', status: 'NoMatch', material: null, candidates: [], issues: [] },
+    ])
+    materialApi.applyForBomMaterialCodes.mockClear()
+    const items = [duplicate, archived, ordinary]
+    const wrapper = mount(BomManager, { props: { standard: kind === 'Standard' ? items : [], nonStandard: [],
+      electrical: kind === 'Electrical' ? items : [], declarations: [], pending: false, editable: true, token: 'token', projectId: 'project' } })
+    await wrapper.findAll('button[role="tab"]')[kind === 'Standard' ? 1 : 3]!.trigger('click')
+    await flushPromises()
+    await wrapper.get('.pdm-bom-code-check-action').trigger('click')
+    await flushPromises()
+    const row = (model: string) => wrapper.findAll('.pdm-bom-table tbody tr').find(entry => entry.text().includes(model))!
+    const duplicateMarker = row('DUPLICATE-MODEL').get('button[aria-label="查看问题详情：料品重复"]')
+    expect(duplicateMarker.classes()).toContain('is-critical')
+    expect(duplicateMarker.attributes('title')).toBe(reason)
+    const archivedMarker = row('ARCHIVED-MODEL').get('button[aria-label="查看问题详情：料品已停用"]')
+    expect(archivedMarker.classes()).toContain('is-critical')
+    expect(archivedMarker.attributes('title')).toContain('01020000232 已停用')
+    await archivedMarker.trigger('click')
+    expect(wrapper.get('.pdm-bom-issue-dialog').text()).toContain('请启用后复用')
+    expect(row('ORDINARY-MODEL').find('.is-critical').exists()).toBe(false)
+    expect(materialApi.applyForBomMaterialCodes).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it.each(['切换项目', '撤销编辑权限', '主档校验失败'])('%s时保留原始料号', async scenario => {
     let finish!: () => void
     materialApi.resolveBomMaterialCodes.mockImplementationOnce(() => new Promise(resolve => {
@@ -3078,10 +3143,11 @@ describe('BomManager', () => {
     const wrapper = mount(BomManager, { props: { standard: [], nonStandard: [], electrical: [], ...items,
       declarations: [], pending: false, editable: true, token: 'token', projectId: 'project-1', requestedBomKind: kind } })
     await flushPromises()
-    expect(wrapper.find('button[aria-label="查看问题详情：物料编码不一致"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="查看问题详情：料品已停用"]').exists()).toBe(true)
     materialApi.resolveBomMaterialCodes.mockResolvedValue(resolve(false))
     await wrapper.findAll('button').find(button => button.text() === '核对料号')!.trigger('click')
     await flushPromises()
+    expect(wrapper.find('button[aria-label="查看问题详情：料品已停用"]').exists()).toBe(false)
     expect(wrapper.find('button[aria-label="查看问题详情：物料编码不一致"]').exists()).toBe(false)
     expect(wrapper.get('button[aria-label="编辑物料编码"]').text()).toBe(material.materialCode)
     expect(wrapper.emitted('save')).toBeUndefined()
@@ -3126,18 +3192,18 @@ describe('BomManager', () => {
     } })
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
     await flushPromises()
-    await wrapper.get('button[aria-label="查看问题详情：物料编码等3项不一致"]').trigger('click')
+    await wrapper.get('button[aria-label="查看问题详情：料品已停用"]').trigger('click')
     const dialog = wrapper.get('.pdm-bom-issue-dialog')
     await dialog.findAll('button').find(button => button.text() === '填入主档信息')!.trigger('click')
     await flushPromises()
-    expect(wrapper.find('button[aria-label="查看问题详情：物料编码不一致"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="查看问题详情：料品已停用"]').exists()).toBe(true)
     await wrapper.get('.pdm-bom-save-action').trigger('click')
     const saved = (wrapper.emitted('save')?.[0]?.[1] as BomItem[])[0]!
     expect(saved).toMatchObject({ drawingNumber: '01020012220', specification: 'GD-150F', brand: '福鸟', quantity: 2 })
     // 保存后服务器返回历史提示时，也应依据当前值判断。
     await wrapper.setProps({ standard: [{ ...saved }] })
     await flushPromises()
-    expect(wrapper.find('button[aria-label="查看问题详情：物料编码不一致"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="查看问题详情：料品已停用"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -5053,7 +5119,7 @@ describe('BomManager', () => {
     await draft.get('input[aria-label="物料编码"]').setValue('01030000968')
     await wrapper.get('.pdm-bom-code-check-action').trigger('click')
     await flushPromises()
-    expect(materialApi.validateBomMaterialCodes).toHaveBeenCalledWith('project-1', [expect.objectContaining({ drawingNumber: '01030000968' })], 'token')
+    expect(materialApi.validateBomMaterialCodes).toHaveBeenCalledWith('project-1', [expect.objectContaining({ drawingNumber: '01030000968' })], 'token', 'Standard')
     expect((draft.get('input[aria-label="物料编码"]').element as HTMLInputElement).value).toBe('')
     expect(warning).toHaveBeenCalledWith(expect.stringContaining('需人工维护 1 项'))
     expect(success).not.toHaveBeenCalledWith(expect.stringContaining('全部通过'))

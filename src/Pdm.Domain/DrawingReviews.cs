@@ -117,6 +117,12 @@ public sealed record DrawingReviewCandidate
 
     public Guid? DrawingDocumentId { get; init; }
 
+    public Guid? DrawingVersionId { get; init; }
+
+    public Guid? DrawingReleasedFromVersionId { get; init; }
+
+    public Guid? DrawingReleasedPackageId { get; init; }
+
     public required string DrawingNumber { get; init; }
 
     public required string Name { get; init; }

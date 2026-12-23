@@ -54,7 +54,8 @@ public sealed class ProjectBomU9SyncService(
     IMaterialRepository materials,
     U9BomWriteService u9BomWriteService,
     TimeProvider timeProvider,
-    IReleaseDeliveryObserver? releaseDeliveryObserver = null)
+    IReleaseDeliveryObserver? releaseDeliveryObserver = null,
+    IBomU9AutomationRetryStore? retryStore = null)
 {
     private static readonly ConcurrentDictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), SemaphoreSlim> AutomationLocks = new();
     private sealed record CommandBuild(U9BomWriteCommand Command, bool ComponentsApproved, U9ReleaseScope? SourceScope);
@@ -115,7 +116,8 @@ public sealed class ProjectBomU9SyncService(
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
-                BomU9AutomationRetryQueue.Schedule(projectId, kind, "U9已处理，发布回执等待重新回查", timeProvider.GetUtcNow());
+                await (retryStore ?? BomU9AutomationRetryQueue.Fallback).ScheduleAsync(projectId, kind,
+                    "U9已处理，发布回执等待重新回查", timeProvider.GetUtcNow(), cancellationToken);
                 await repository.AppendAuditAsync(new(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "release.u9-receipt.pending", "Project",
                     projectId.ToString(), "手动U9同步已完成，发布回执将在后台回查后补齐。"), cancellationToken);
             }
@@ -130,7 +132,8 @@ public sealed class ProjectBomU9SyncService(
         Guid projectId,
         ProjectBomHeaderKind kind,
         string actor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DateTimeOffset? checkedAt = null)
     {
         if (kind != ProjectBomHeaderKind.Master && await HasDirectChildrenAsync(projectId, cancellationToken))
             return new(projectId, kind, ProjectBomU9AutomaticState.UpToDate, null,
@@ -147,14 +150,23 @@ public sealed class ProjectBomU9SyncService(
             }
             catch (PdmRuleException exception)
             {
-                return new(projectId, kind, ProjectBomU9AutomaticState.WaitingForDependencies, null, exception.Message);
+                return new(projectId, kind, ProjectBomU9AutomaticState.WaitingForDependencies, null, exception.Message,
+                    SourceScope: await FindApprovedSourceAsync(projectId, kind, cancellationToken));
             }
 
             var command = build.Command;
+            if (releaseDeliveryObserver is not null && build.SourceScope is not null)
+            {
+                await (retryStore ?? BomU9AutomationRetryQueue.Fallback).ScheduleAsync(projectId, kind,
+                    "U9C BOM同步已开始，等待写入及回查结果。", checkedAt ?? timeProvider.GetUtcNow(), cancellationToken);
+                await releaseDeliveryObserver.U9ResultAsync(projectId, kind, build.SourceScope, "Running",
+                    "表头料号已就绪，正在核对U9C已有BOM和子件。", cancellationToken);
+            }
             var preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
             if (preview.Operation == U9BomWriteOperation.Create && command.Components.Count == 0)
                 return new(projectId, kind, ProjectBomU9AutomaticState.WaitingForDependencies, command.ItemCode,
-                    "U9C不接受零子件BOM；BOM料号已就绪，等待BOM审核产生首个正式子件后自动创建A1 BOM。");
+                    "U9C不接受零子件BOM；BOM料号已就绪，等待BOM审核产生首个正式子件后自动创建A1 BOM。",
+                    SourceScope: build.SourceScope);
             if (!build.ComponentsApproved && preview.Operation == U9BomWriteOperation.Modify)
                 return new(projectId, kind, ProjectBomU9AutomaticState.AwaitingApproval, command.ItemCode,
                     "U9C A1 BOM档案已存在；未写入工作区子件，等待BOM审核发布后再同步。");
@@ -181,6 +193,12 @@ public sealed class ProjectBomU9SyncService(
         {
             syncLock.Release();
         }
+    }
+
+    internal async Task<U9ReleaseScope?> FindApprovedSourceAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken ct)
+    {
+        if (kind == ProjectBomHeaderKind.Master || await HasDirectChildrenAsync(projectId, ct)) return null;
+        return (await ApprovedCategoryItemsAsync(projectId, kind, ct)).SourceScope;
     }
 
     private async Task<CommandBuild> BuildCommandAsync(

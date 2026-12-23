@@ -5,7 +5,7 @@ const { write: projectWritable, canViewTab } = useProjectCenterAccess()
 import ProjectTodoFields from './ProjectTodoFields.vue'
 import { projectRecordLogRows } from '../projectRecordLog'
 import { reportChartColors } from '../reportCharts'
-import { ArrowDownWideNarrow, CheckCircle2, ChevronRight, FolderTree, ListTodo } from '@lucide/vue'
+import { ArrowDownWideNarrow, CheckCircle2, ChevronRight, FolderTree, ListTodo, Users } from '@lucide/vue'
 import { addProjectManagerNote, createProjectTodo, getMaterialRelationCompleteness, readProjectMemberWorkload, readProjectOverviewRecords, readProjectOpl, listProjectPlanVersions, readProjectPlanPortfolio, readProjectValidationPlanSummaries } from '../api'
 import OverviewTimeline from './OverviewTimeline.vue'
 import { ElMessage } from '../statusMessage'
@@ -552,8 +552,10 @@ const overviewAlerts = computed(() => [
       </section>
 
       <div v-if="canReadMemberWorkload" class="pdm-overview-summary" aria-label="项目核心业务概览">
-        <article class="pdm-stat-card member-workload" :class="{ 'is-active': active }" aria-label="成员待办压力" :aria-busy="workloadPending">
-          <header class="member-workload-heading"><h2>成员待办压力</h2><span>任务数</span></header>
+        <article class="pdm-panel member-workload" :class="{ 'is-active': active }" aria-label="成员待办压力" :aria-busy="workloadPending">
+          <header class="pdm-overview-panel-heading member-workload-heading">
+            <span aria-hidden="true"><Users :size="18" /></span><h2>成员待办压力</h2><small>任务数</small>
+          </header>
           <div v-if="workload.length" class="member-workload-list">
             <button v-for="(member, index) in workload" :key="member.memberId" type="button" class="pdm-chart-row-button member-workload-row"
               :aria-label="`${member.name}，${member.count} 项待办`" :aria-pressed="overviewTab === 'todos' && selectedMemberId === member.memberId"
@@ -677,16 +679,17 @@ const overviewAlerts = computed(() => [
 </style>
 
 <style scoped>
-.pdm-project-portfolio .pc-heading { display:flex; align-items:center; flex-wrap:wrap; height:auto; min-height:46px; gap:6px; padding-block:5px }
+.pdm-project-portfolio .pc-heading { display:flex; align-items:center; flex-wrap:wrap; height:auto; min-height:47px; gap:6px; padding-block:5px }
+.pdm-project-portfolio .pc-heading:has(> button) {
+  /* 标题分隔线延伸到公共按钮留白的外沿。 */
+  border-image:linear-gradient(var(--pdm-border-soft), var(--pdm-border-soft)) 1 / 0 0 1px / 0 var(--pdm-content-inset);
+}
 .pc-heading h2 { flex:none }
 .pc-heading .pdm-overview-link { margin-left:auto }
 .overview-workload-tabs { flex:none; min-width:0; }
-.pdm-overview-summary { overflow:visible; }
-.member-workload { align-self:start; max-height:100%; min-width:0; }
-.member-workload-heading { display:flex; flex:none; align-items:center; justify-content:space-between; gap:8px; padding-inline:6px; }
-.member-workload-heading h2 { margin:0; font-size:var(--pdm-font-size-heading); font-weight:650; }
-.member-workload-heading > span { color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); white-space:nowrap; }
-.member-workload-list { min-height:0; overflow:auto; }
+.member-workload { display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; }
+.member-workload-heading > small { margin-inline-start:auto; color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); white-space:nowrap; }
+.member-workload-list { min-height:0; overflow:auto; padding:0 var(--pdm-content-inset) var(--pdm-content-inset); }
 .member-workload-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(36px,3fr) 5ch; align-items:center; gap:8px; width:100%; min-height:34px; border:0; border-radius:8px; padding:4px 6px; color:var(--pdm-text); background:transparent; text-align:left; font-size:var(--pdm-font-size-body); cursor:pointer; }
 .member-workload-row:hover,.member-workload-row[aria-pressed="true"] { background:var(--pdm-theme-accent-soft); }
 .member-workload-row:focus-visible { outline:2px solid var(--pdm-theme-accent); outline-offset:-2px; }

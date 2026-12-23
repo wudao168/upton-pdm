@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Text;
 using System.Text.Json;
 using Dapper;
@@ -28,6 +29,21 @@ public sealed partial class MySqlPdmRepository : IPurchaseAnalysisStore
             json = JsonSerializer.Serialize(settings with { Revision = settings.Revision + 1 }) }, cancellationToken: ct)) != 1)
             throw new PdmConflictException("采集设置已变化，请重新加载后保存。");
     }
+    async Task<PurchaseAnalysisStatus> IPurchaseAnalysisStore.ReadStatusAsync(Guid company, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(ct);
+        return await ReadPurchaseStatusAsync(db, company, null, ct);
+    }
+
+    private static async Task<PurchaseAnalysisStatus> ReadPurchaseStatusAsync(DbConnection db, Guid company,
+        DbTransaction? transaction, CancellationToken ct, bool forUpdate = false)
+    {
+        var sql = "SELECT payload_json FROM purchase_analysis_status WHERE company_id=@company";
+        if (forUpdate) sql += " FOR UPDATE";
+        var json = await db.QuerySingleOrDefaultAsync<string>(new CommandDefinition(sql, new { company }, transaction, cancellationToken: ct));
+        return json is null ? new() : JsonSerializer.Deserialize<PurchaseAnalysisStatus>(json)!;
+    }
+
     async Task<PurchaseAnalysisSnapshot> IPurchaseAnalysisStore.ReadAsync(Guid company, CancellationToken ct)
     {
         var key = (connectionString, company);
@@ -36,8 +52,7 @@ public sealed partial class MySqlPdmRepository : IPurchaseAnalysisStore
         try {
         await using var db = await OpenAsync(ct);
         await using var transaction = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-        var json = await db.QuerySingleOrDefaultAsync<string>(new CommandDefinition("SELECT payload_json FROM purchase_analysis_status WHERE company_id=@company", new { company }, transaction, cancellationToken: ct));
-        var status = json is null ? new() : JsonSerializer.Deserialize<PurchaseAnalysisStatus>(json)!;
+        var status = await ReadPurchaseStatusAsync(db, company, transaction, ct);
         if (purchaseRows.TryGetValue(key, out var cached) && cached.Version == status.LastSuccess) {
             await transaction.CommitAsync(ct);
             return new(status, cached.Rows);
@@ -73,10 +88,12 @@ public sealed partial class MySqlPdmRepository : IPurchaseAnalysisStore
     }
     async Task IPurchaseAnalysisStore.FailureAsync(Guid company, DateTimeOffset at, string message, CancellationToken ct)
     {
-        var previous = await ((IPurchaseAnalysisStore)this).ReadAsync(company, ct);
         await using var db = await OpenAsync(ct);
+        await using var transaction = await db.BeginTransactionAsync(ct);
+        var previous = await ReadPurchaseStatusAsync(db, company, transaction, ct, forUpdate: true);
         await db.ExecuteAsync(new CommandDefinition("INSERT INTO purchase_analysis_status VALUES(@company,@json) ON DUPLICATE KEY UPDATE payload_json=@json",
-            new { company, json = JsonSerializer.Serialize(previous.Status with { LastAttempt = at, Error = message }) }, cancellationToken: ct));
+            new { company, json = JsonSerializer.Serialize(previous with { LastAttempt = at, Error = message }) }, transaction, cancellationToken: ct));
+        await transaction.CommitAsync(ct);
     }
     async Task<IReadOnlyList<Guid>> IPurchaseAnalysisStore.CompaniesAsync(CancellationToken ct)
     {
@@ -100,6 +117,8 @@ public sealed partial class InMemoryPdmRepository : IPurchaseAnalysisStore
     }
     Task<PurchaseAnalysisSnapshot> IPurchaseAnalysisStore.ReadAsync(Guid company, CancellationToken ct)
     { lock (gate) return Task.FromResult(purchaseAnalysisSnapshots.GetValueOrDefault(company) ?? new(new(), [])); }
+    Task<PurchaseAnalysisStatus> IPurchaseAnalysisStore.ReadStatusAsync(Guid company, CancellationToken ct)
+    { lock (gate) return Task.FromResult(purchaseAnalysisSnapshots.GetValueOrDefault(company)?.Status ?? new()); }
     Task IPurchaseAnalysisStore.ReplaceAsync(Guid company, long revision, PurchaseAnalysisSnapshot snapshot, CancellationToken ct)
     {
         lock (gate) {

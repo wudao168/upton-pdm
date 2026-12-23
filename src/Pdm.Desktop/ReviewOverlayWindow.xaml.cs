@@ -48,7 +48,7 @@ public partial class ReviewOverlayWindow : Window
 
     public Task InitializeAsync() => initializationTask ??= InitializeCoreAsync();
 
-    /// <summary>服务器发布新版本时同步刷新审核浮层，避免客户端沿用启动时的旧界面。</summary>
+    /// <summary>主界面建立连接时，审核浮层使用同一版本。</summary>
     public void UseConfiguration(string? uiBaseUrl, string version)
     {
         if (string.Equals(serverUiBaseUrl, uiBaseUrl, StringComparison.OrdinalIgnoreCase)
@@ -58,6 +58,7 @@ public partial class ReviewOverlayWindow : Window
         }
         serverUiBaseUrl = uiBaseUrl;
         configurationVersion = version ?? string.Empty;
+        pendingStateJson = null;
         failures = 0;
         retry.Stop();
         if (initializationTask is null) return;

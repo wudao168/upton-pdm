@@ -52,6 +52,10 @@ public sealed partial class PdmWorkflowService
         if (kind == BomKind.Standard)
             foreach (var (item, failures) in await ReadStandardMaterialMasterIssuesAsync(included, cancellationToken))
                 foreach (var failure in failures) AddFormalReleaseIssue(issues, item.Id, failure);
+        if (kind == BomKind.NonStandard && materialService is not null)
+            foreach (var (itemId, issue) in await materialService.ReadReleaseMaterialIssuesAsync(
+                draft is null ? included : NonStandardReleaseMaterialRows(draft), cancellationToken))
+                AddFormalReleaseIssue(issues, itemId, $"准备非标件料号：{issue}");
 
         if (kind != BomKind.Electrical && included.Any(row => row.SourceDocumentId.HasValue))
         {
@@ -67,5 +71,22 @@ public sealed partial class PdmWorkflowService
     {
         if (!issues.TryGetValue(itemId, out var itemIssues)) issues[itemId] = itemIssues = [];
         if (!itemIssues.Contains(issue)) itemIssues.Add(issue);
+    }
+
+    internal static BomItem[] NonStandardReleaseMaterialRows(ReleasePackage package)
+    {
+        var selected = package.SelectedBomItemIds.ToHashSet();
+        return package.NonStandardBomSnapshot.Where(row => row.Kind == BomKind.NonStandard && IsPublishableBomItem(row)
+            && (selected.Count == 0 || selected.Contains(row.Id))).DistinctBy(row => row.Id).ToArray();
+    }
+
+    private async Task RequireNonStandardReleaseMaterialReadinessAsync(IReadOnlyList<BomItem> rows, CancellationToken ct)
+    {
+        if (materialService is null || rows.Count == 0) return;
+        var issues = await materialService.ReadReleaseMaterialIssuesAsync(rows, ct);
+        if (issues.Count == 0) return;
+        var details = rows.Where(item => issues.ContainsKey(item.Id)).DistinctBy(item => item.Id)
+            .Take(10).Select(item => $"第{item.Sequence}行「{item.Specification ?? item.Name}」{issues[item.Id]}");
+        throw new PdmRuleException($"非标件料号预检有 {issues.Count} 项未通过。{string.Join("；", details)}");
     }
 }

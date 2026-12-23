@@ -22,9 +22,9 @@ it('非标件长交期不锁图档也显示转图状态', () => {
 it('发布失败以服务端恢复能力为准，残留排队状态不显示为自动排队', () => {
   const failed = { ...release(), state: '发布失败' }
   expect(canRetryReleasePreview(failed)).toBe(false)
-  expect(releasePreviewStateLabel(failed)).toBe('发布失败，自动转图已停止')
+  expect(releasePreviewStateLabel(failed)).toBe('发布失败')
   expect(canRetryReleasePreview({ ...failed, canResumePreviewRetry: true })).toBe(true)
-  expect(releasePreviewStateLabel({ ...failed, canResumePreviewRetry: true })).toContain('可重试转图')
+  expect(releasePreviewStateLabel({ ...failed, canResumePreviewRetry: true })).toContain('可续跑原发布单')
   expect(canRetryReleasePreview({ ...failed, state: '审批中', canResumePreviewRetry: true })).toBe(false)
   expect(canRetryReleasePreview({ ...failed, state: '发布中' })).toBe(true)
 })

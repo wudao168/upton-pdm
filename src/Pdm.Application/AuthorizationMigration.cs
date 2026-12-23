@@ -225,11 +225,19 @@ public static class AuthorizationMigration
 
     public static AuthorizationSettings EnableHistoricalProjectImportDefaults(AuthorizationSettings settings)
     {
-        if (settings.HistoricalProjectImportDefaultsApplied) return settings;
+        if (settings.HistoricalProjectImportDefaultsApplied && settings.HistoricalProjectImportPlanningDefaultsApplied) return settings;
         return settings with
         {
             HistoricalProjectImportDefaultsApplied = true,
-            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectHistoricalImport)
+            HistoricalProjectImportPlanningDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode switch
+            {
+                nameof(UserRole.Administrator) when !settings.HistoricalProjectImportDefaultsApplied =>
+                    AddCompanyDefaults(role, PermissionCodes.ProjectHistoricalImport),
+                nameof(UserRole.PlanningManager) when !settings.HistoricalProjectImportPlanningDefaultsApplied =>
+                    AddCompanyDefaults(role, PermissionCodes.ProjectHistoricalImport),
+                _ => role
+            }).ToArray()
         };
     }
 

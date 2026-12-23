@@ -4,17 +4,24 @@ namespace Upton.Pdm.Api;
 
 public sealed class BomHeaderAutomaticHostedService(
     IServiceScopeFactory scopeFactory,
+    IConfiguration configuration,
     ILogger<BomHeaderAutomaticHostedService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var nextRecovery = DateTimeOffset.MinValue;
+        var resumeConfiguredRelease = Guid.TryParse(configuration["Pdm:BomHeaderAutomatic:RecoverReleasePackageId"], out var releaseId);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var service = scope.ServiceProvider.GetRequiredService<BomHeaderService>();
+                if (resumeConfiguredRelease)
+                {
+                    await service.RecoverOriginalReleaseHeaderSyncAsync(releaseId, stoppingToken);
+                    resumeConfiguredRelease = false;
+                }
                 if (DateTimeOffset.UtcNow >= nextRecovery)
                 {
                     nextRecovery = DateTimeOffset.UtcNow.AddMinutes(1);

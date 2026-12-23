@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { u9UnitName } from '../u9Units'
 import StockCycleDialog from './StockCycleDialog.vue'
-import { cycleAdvice, cycleFilters, cycleLabels, daysLabel } from '../stockCycle'
+import { cycleAdvice, cycleFilters, cycleInsufficientReason, cycleLabels, daysLabel } from '../stockCycle'
 import SearchField from './SearchField.vue'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
@@ -247,7 +247,11 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
           <el-table-column label="平均间隔" width="76"><template #default="{ row }">{{ daysLabel(row.cycle?.averageDays) }}</template></el-table-column>
           <el-table-column label="年采购次数" width="78"><template #default="{ row }">{{ row.cycle?.annualCount ?? '—' }}</template></el-table-column>
           <el-table-column label="采购周期评价" width="100"><template #default="{ row }">
-            <button v-if="row.cycle" type="button" class="cycle-link" :data-rating="row.cycle.rating" title="查看采购明细与趋势" @click.stop="cycleDialog?.show(row)"><span>{{ ratingLabel(row) }}</span></button>
+            <el-tooltip v-if="row.cycle?.rating === 'insufficient'" :content="cycleInsufficientReason(row.cycle, result?.cycles)"
+              :trigger="['hover', 'focus']" :show-after="180" :persistent="false" placement="top" popper-class="stock-cycle-reason-tooltip">
+              <button type="button" class="cycle-link" data-rating="insufficient" @click.stop="cycleDialog?.show(row)"><span>{{ ratingLabel(row) }}</span></button>
+            </el-tooltip>
+            <button v-else-if="row.cycle" type="button" class="cycle-link" :data-rating="row.cycle.rating" title="查看采购明细与趋势" @click.stop="cycleDialog?.show(row)"><span>{{ ratingLabel(row) }}</span></button>
             <span v-else>—</span>
           </template></el-table-column>
           <el-table-column label="调整建议" width="116" show-overflow-tooltip><template #default="{ row }">{{ cycleAdvice(row) }}</template></el-table-column>
@@ -296,6 +300,7 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
 .cycle-notice { margin:0 0 8px; }
 .cycle-link { cursor:pointer; height:24px; border:none; background:none; color:var(--pdm-link); text-decoration:none; }
 .cycle-link span { text-decoration:underline; text-underline-offset:3px; }
+:global(.stock-cycle-reason-tooltip) { max-width:min(360px,calc(100vw - 24px)); overflow-wrap:anywhere; }
 .cycle-link[data-rating=normal] span { color:var(--el-color-success-dark-2); }
 .cycle-link:is([data-rating=frequent],[data-rating=long]) span { color:var(--el-color-warning-dark-2); }
 .cycle-link:is([data-rating=veryFrequent],[data-rating=veryLong]) span,.cycle-overdue { color:var(--el-color-danger-dark-2); }

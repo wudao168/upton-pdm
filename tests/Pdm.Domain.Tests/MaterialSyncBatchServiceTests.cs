@@ -36,10 +36,22 @@ public sealed class MaterialSyncBatchServiceTests
         var firstClaim = await materials.ClaimNextSyncBatchItemAsync(
             timeProvider.GetUtcNow(), timeProvider.GetUtcNow().AddMinutes(15), default);
         Assert.Equal(first.Task.Id, firstClaim?.Item.TaskId);
+        Assert.False(firstClaim!.Automatic);
         var progressed = await materials.CompleteSyncBatchItemAsync(
             batch.Id, firstClaim!.Item.Id, MaterialSyncBatchItemStatus.Succeeded, "完成", timeProvider.GetUtcNow(), default);
         Assert.Equal(1, progressed.CompletedCount);
         Assert.Equal(MaterialSyncBatchStatus.Running, progressed.Status);
+
+        var secondClaim = await materials.ClaimNextSyncBatchItemAsync(
+            timeProvider.GetUtcNow(), timeProvider.GetUtcNow().AddMinutes(15), default);
+        await materials.CompleteSyncBatchItemAsync(batch.Id, secondClaim!.Item.Id, MaterialSyncBatchItemStatus.Failed,
+            "前一批次已失败", timeProvider.GetUtcNow(), default);
+        var automatic = await service.CreateAutomaticAsync([second.Task.Id], "system:u9-material-sync", default);
+        var recovered = await materials.ClaimNextSyncBatchItemAsync(
+            timeProvider.GetUtcNow(), timeProvider.GetUtcNow().AddMinutes(15), default);
+        Assert.Equal(automatic.Id, recovered?.Batch.Id);
+        Assert.True(recovered!.Automatic);
+        Assert.False(recovered.Reclaimed);
     }
 
     private sealed class NoOpClient : IU9OpenApiClient

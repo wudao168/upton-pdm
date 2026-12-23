@@ -80,7 +80,7 @@ public sealed partial class U9ProcurementServiceTests
         });
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fixture.RunAsync(cancel.Token));
         Assert.Single(fixture.Handler.Pages);
-        await fixture.AssertUnchangedAsync();
+        await fixture.AssertUnchangedAsync(U9InventorySyncStatus.Interrupted);
     }
 
     [Fact]
@@ -165,12 +165,12 @@ public sealed partial class U9ProcurementServiceTests
         public Task<U9ProcurementSyncRun> RunAsync(CancellationToken token = default) =>
             Service.SynchronizeAsync("fixture", "Scheduled", token);
 
-        public async Task AssertUnchangedAsync()
+        public async Task AssertUnchangedAsync(U9InventorySyncStatus expected = U9InventorySyncStatus.Failed)
         {
             Assert.Equal(originalId, (await Store.GetSettingsAsync(default)).CurrentSnapshotRunId);
             Assert.Equal("OLD", Assert.Single(await Store.ListForProjectAsync("P1", null, default)).MaterialCode);
             var run = Assert.IsType<U9ProcurementSyncRun>(await Service.GetLatestRunAsync(default));
-            Assert.Equal(U9InventorySyncStatus.Failed, run.Status);
+            Assert.Equal(expected, run.Status);
             Assert.DoesNotContain("sensitive", run.LastError);
             Assert.Matches("[\\u4e00-\\u9fff]", run.LastError);
             Assert.Equal(0, Projects.Audits);

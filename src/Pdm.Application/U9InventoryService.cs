@@ -121,7 +121,6 @@ public sealed class U9InventoryService(
                 .Where(row => activeCodes.Contains(row.MaterialCode) && row.StockQuantity != 0m)
                 .ToArray();
             var completedAt = timeProvider.GetUtcNow();
-            await inventory.ReplaceSnapshotAsync(run.Id, scopedRows, completedAt, cancellationToken);
             run = run with
             {
                 Status = U9InventorySyncStatus.Succeeded,
@@ -130,17 +129,13 @@ public sealed class U9InventoryService(
                 MaterialCount = scopedRows.Select(row => row.MaterialCode).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
                 CompletedAt = completedAt
             };
-            await inventory.SaveRunAsync(run, cancellationToken);
-            await repository.AppendAuditAsync(new AuditEntry(
-                Guid.NewGuid(), completedAt, actor, "u9.inventory.full-sync", nameof(U9InventorySyncRun), run.Id.ToString(),
-                $"U9C库存全量只读刷新：源明细{run.SourceRowCount}，PLM范围内明细{run.StoredRowCount}，料号{run.MaterialCount}；完整成功后切换快照，未执行U9C写入。"), cancellationToken);
-            return run;
+            await inventory.ReplaceSnapshotAsync(run.Id, scopedRows, completedAt, cancellationToken, run);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             run = run with
             {
-                Status = U9InventorySyncStatus.Failed,
+                Status = U9InventorySyncStatus.Interrupted,
                 LastError = "刷新被服务停止或超时中断；已保留上一份完整快照。",
                 CompletedAt = timeProvider.GetUtcNow()
             };
@@ -158,6 +153,11 @@ public sealed class U9InventoryService(
             await inventory.SaveRunAsync(run, CancellationToken.None);
             throw;
         }
+        await repository.AppendAuditAsync(new AuditEntry(
+            Guid.NewGuid(), run.CompletedAt!.Value, actor, "u9.inventory.full-sync", nameof(U9InventorySyncRun), run.Id.ToString(),
+            $"U9C库存全量只读刷新：源明细{run.SourceRowCount}，PLM范围内明细{run.StoredRowCount}，料号{run.MaterialCount}；完整成功后切换快照，未执行U9C写入。"),
+            CancellationToken.None);
+        return run;
     }
 
     private async Task<U9InventoryQueryResult> QueryAsync(

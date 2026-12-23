@@ -97,6 +97,7 @@ if (authenticationOptions.SigningKey.Length < 32)
 }
 
 builder.Services.AddSingleton<IOptions<PdmDatabaseOptions>>(Options.Create(databaseOptions));
+builder.Services.AddSingleton<U9ScheduledSyncRuns>();
 builder.Services.AddSingleton<IOptions<PdmStorageOptions>>(Options.Create(storageOptions));
 builder.Services.AddSingleton<IServerStoragePaths>(storageOptions);
 builder.Services.AddSingleton<ServerStorageSettingsStore>();
@@ -123,6 +124,7 @@ if (string.Equals(databaseOptions.Provider, "MySql", StringComparison.OrdinalIgn
     builder.Services.AddScoped<IMaterialRepository, MySqlMaterialRepository>();
     builder.Services.AddScoped<IU9InventoryRepository, MySqlU9InventoryRepository>();
     builder.Services.AddScoped<IU9ProcurementRepository, MySqlU9ProcurementRepository>();
+    builder.Services.AddScoped<IBomU9AutomationRetryStore, MySqlBomU9AutomationRetryStore>();
     builder.Services.AddScoped<IStandardLibraryRepository, MySqlStandardLibraryRepository>();
     builder.Services.AddScoped<IStockedMaterialStore, MySqlStockedMaterialStore>();
     builder.Services.AddScoped<IBomFileStore, MySqlBomFileStore>();
@@ -162,6 +164,7 @@ else
     builder.Services.AddSingleton<IMaterialRepository, InMemoryMaterialRepository>();
     builder.Services.AddSingleton<IU9InventoryRepository, InMemoryU9InventoryRepository>();
     builder.Services.AddSingleton<IU9ProcurementRepository, InMemoryU9ProcurementRepository>();
+    builder.Services.AddSingleton<IBomU9AutomationRetryStore, BomU9AutomationRetryQueue>();
     builder.Services.AddSingleton<IStandardLibraryRepository, InMemoryStandardLibraryRepository>();
     builder.Services.AddSingleton<IStockedMaterialStore, InMemoryStockedMaterialStore>();
     builder.Services.AddSingleton<IBomFileStore, InMemoryBomFileStore>();

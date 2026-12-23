@@ -956,12 +956,21 @@ public sealed partial class MySqlPdmRepository
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await connection.ExecuteAsync(new CommandDefinition(
-            "UPDATE release_package SET state = @State, publish_error = @Error, row_version = row_version + 1 WHERE id = @PackageId AND state = @ExpectedState",
+            """
+            UPDATE release_package SET state=@State, publish_error=@Error,
+                preview_error=IF(preview_state IN ('Pending','WaitingForServer','Running'),
+                    '本次发布已失败，后台转图已停止。请查看实际失败环节。',preview_error),
+                preview_updated_at=IF(preview_state IN ('Pending','WaitingForServer','Running'),@Now,preview_updated_at),
+                preview_state=IF(preview_state IN ('Pending','WaitingForServer','Running'),'Failed',preview_state),
+                row_version=row_version+1
+            WHERE id=@PackageId AND state=@ExpectedState
+            """,
             new
             {
                 State = ReleasePackageState.PublishFailed.ToString(),
                 PackageId = releasePackageId,
                 ExpectedState = ReleasePackageState.Publishing.ToString(),
+                Now = timeProvider.GetUtcNow().UtcDateTime,
                 Error = error.Length <= 2000 ? error : error[..2000]
             },
             transaction,

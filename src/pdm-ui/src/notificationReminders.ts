@@ -1,5 +1,6 @@
 import { computed, shallowRef } from 'vue'
 import type { UserNotification } from './types'
+import type { StockAlertGroup } from './stockAlertNotifications'
 
 export const notificationRemindersManagePermission = 'notifications.reminders.manage'
 
@@ -24,6 +25,7 @@ export interface NotificationInboxWithPopups {
   notifications: UserNotification[]
   popupNotificationIds: string[]
   popupDetails?: NotificationPopupDetails[] | null
+  stockAlertGroups?: StockAlertGroup[] | null
 }
 
 export interface NotificationPopupDetails {

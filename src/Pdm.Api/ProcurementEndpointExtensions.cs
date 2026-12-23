@@ -56,6 +56,7 @@ public static class ProcurementEndpointExtensions
         api.MapGet("/u9-procurement-sync/status", async (
             HttpContext context,
             U9ProcurementService service,
+            Upton.Pdm.Infrastructure.U9ScheduledSyncRuns runs,
             CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -64,6 +65,7 @@ public static class ProcurementEndpointExtensions
             return Results.Ok(new
             {
                 Settings = MapSettings(settings),
+                LastSuccessAt = await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Procurement, cancellationToken),
                 LatestRun = latestRun is null ? null : MapRun(latestRun)
             });
         });

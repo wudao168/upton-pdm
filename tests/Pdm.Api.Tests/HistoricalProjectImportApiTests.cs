@@ -105,8 +105,10 @@ public sealed class HistoricalProjectImportApiTests(ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.Forbidden, (await Post(client, workbook, false, outsideCompany)).StatusCode);
         var settings = await repository.GetAuthorizationSettingsAsync(default);
         Assert.True(settings.HistoricalProjectImportDefaultsApplied);
-        Assert.Single(settings.Templates.Where(template => template.Grants.Any(grant => grant.Permission == PermissionCodes.ProjectHistoricalImport)),
-            template => template.RoleCode == nameof(UserRole.Administrator));
+        Assert.True(settings.HistoricalProjectImportPlanningDefaultsApplied);
+        Assert.Equal(new[] { nameof(UserRole.Administrator), nameof(UserRole.PlanningManager) },
+            settings.Templates.Where(template => template.Grants.Any(grant => grant.Permission == PermissionCodes.ProjectHistoricalImport))
+                .Select(template => template.RoleCode).Order().ToArray());
         var revoked = settings with
         {
             Templates = settings.Templates.Select(template => template with
@@ -118,6 +120,53 @@ public sealed class HistoricalProjectImportApiTests(ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.Forbidden, (await Post(client, workbook, false)).StatusCode);
         Assert.DoesNotContain(AuthorizationMigration.EnableHistoricalProjectImportDefaults(revoked).Templates.SelectMany(role => role.Grants),
             grant => grant.Permission == PermissionCodes.ProjectHistoricalImport);
+        var upgraded = AuthorizationMigration.EnableHistoricalProjectImportDefaults(revoked with { HistoricalProjectImportPlanningDefaultsApplied = false });
+        Assert.Single(upgraded.Templates.Where(template => template.Grants.Any(grant => grant.Permission == PermissionCodes.ProjectHistoricalImport)),
+            template => template.RoleCode == nameof(UserRole.PlanningManager));
+    }
+
+    [Fact]
+    public async Task PlanningDefaultImportsCompleteWorkbookWithoutGrantingOrdinaryProjectCreation()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        const string planner = "qa-historical-planner";
+        await repository.CreateUserAsync(new(Guid.NewGuid(), planner, "计划管理验收", "fixture", UserRole.PlanningManager,
+            true, CompanyId: Company), default);
+        await repository.SetUserCompanyScopeAsync(planner, Company, false, [], "admin", default);
+        Authenticate(client, planner, UserRole.PlanningManager);
+        Assert.True(await repository.HasUserPermissionAsync(planner, UserRole.PlanningManager, PermissionCodes.ProjectHistoricalImport, default));
+        Assert.False(await repository.HasUserPermissionAsync(planner, UserRole.PlanningManager, PermissionCodes.ProjectCreate, default));
+        Assert.False(await repository.HasUserPermissionAsync(planner, UserRole.PlanningManager, PermissionCodes.ProjectChildCreate, default));
+        var workbook = Workbook([
+            Row("P702229", "历史主设备", "AK-1-C00465-765-00", "70006483", ""),
+            Row("P702229-1", "历史从设备", "AK-1-C00465-765-01", "70006484", "")
+        ]);
+        Assert.Equal(HttpStatusCode.OK, (await Post(client, workbook, true)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await Post(client, workbook, false, Guid.Parse("30000000-0000-0000-0000-000000000001"))).StatusCode);
+        using var committed = await Post(client, workbook, false);
+        Assert.True(committed.IsSuccessStatusCode, await committed.Content.ReadAsStringAsync());
+        var projects = await repository.ListProjectsAsync(default);
+        Assert.Equal(Assert.Single(projects, p => p.Code == "P702229").Id,
+            Assert.Single(projects, p => p.Code == "P702229-1").ParentProjectId);
+
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var engineer = settings.Templates.Single(template => template.RoleCode == nameof(UserRole.Engineer));
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(template => template.Key == engineer.Key
+                ? template with { Grants = [..template.Grants, new(PermissionCodes.ProjectHistoricalImport, ["company"])] } : template).ToArray()
+        }, settings.Revision, default);
+        Authenticate(client, "engineer", UserRole.Engineer);
+        var another = Workbook([Row("P702230", "手工授权验收", "AK-1-C00465-766-00", "70006485", "")]);
+        Assert.Equal(HttpStatusCode.OK, (await Post(client, another, true)).StatusCode);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(template => template.Key == engineer.Key ? engineer : template).ToArray()
+        }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(client, another, true)).StatusCode);
     }
 
     [Fact]

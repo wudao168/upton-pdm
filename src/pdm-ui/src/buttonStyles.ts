@@ -25,7 +25,7 @@ export const buttonContentSelector = [
   '.pdm-search-field__action > button', '.pdm-search-submit',
   '.pdm-command-results button', '.opl-board-card__open', '.opl-view-switch button',
   '[role="tab"]', '[role="treeitem"]', '[role="option"]', '[role="menuitem"]', '[role="checkbox"]', '[role="switch"]',
-  '.pdm-project-activity button', '.pdm-global-status', '.pdm-company-switcher', '.pdm-project-code-link', '.pdm-project-switcher__display', '.pdm-project-switcher__search-icon',
+  '.pdm-global-status', '.pdm-company-switcher', '.pdm-project-code-link', '.pdm-project-switcher__display', '.pdm-project-switcher__search-icon',
   '.pdm-release-package-row', '.pdm-titlebar__sidebar-toggle',
   '.wr-next', '.pdm-plan-summary-action', '.bom-overview__link',
   '.drawing-review-candidate',

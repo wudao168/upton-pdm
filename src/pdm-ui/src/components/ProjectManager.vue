@@ -54,6 +54,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{ open: [projectId: string]; imported: [] }>()
 const historyImportOpen = ref(false)
+const historicalImportAvailable = computed(() => Boolean(props.canImportHistory && props.activeCompanyId && props.token))
+watch(historicalImportAvailable, available => { if (!available) historyImportOpen.value = false })
 type ProjectAction = 'edit' | 'delete' | 'create-child'
 const staffingDialog = ref<InstanceType<typeof ProjectStaffingDialog>>()
 const detailsDialog = ref<InstanceType<typeof ProjectDetailsDialog>>()
@@ -485,7 +487,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
         </el-tabs>
         <div class="pdm-project-list-toolbar" aria-label="项目筛选">
           <button v-if="canCreate" type="button" class="pdm-primary-action pdm-project-create-action" @click="openCreateDialog"><FolderPlus :size="16" />创建主项目</button>
-          <button v-if="canCreate && canImportHistory && activeCompanyId && token" type="button" class="pdm-secondary-action" @click="historyImportOpen = true">导入历史项目</button>
+          <button v-if="historicalImportAvailable" type="button" class="pdm-secondary-action" @click="historyImportOpen = true">导入历史项目</button>
           <button v-if="showProjectExport" type="button" class="pdm-secondary-action"
             :disabled="!selectedExportIds.size || exportingDetails" :aria-busy="exportingDetails"
             :title="selectedExportIds.size ? `已选 ${selectedExportIds.size} 个主项目` : '请先勾选主项目'"
@@ -553,7 +555,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
     </section>
 
 
-    <HistoricalProjectImportDialog v-if="canCreate && canImportHistory && activeCompanyId && token"
+    <HistoricalProjectImportDialog v-if="historicalImportAvailable && activeCompanyId && token"
       v-model="historyImportOpen" :company-id="activeCompanyId" :company-name="activeCompanyName || '当前公司'"
       :token="token" @imported="emit('imported')" />
     <el-dialog v-model="dialogOpen" :title="projectDialogTitle" width="800px" :close-on-click-modal="!pending">

@@ -5,6 +5,9 @@ namespace Upton.Pdm.Application;
 public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRepository repository,
     IMaterialRepository materials, IU9OpenApiClient u9, IU9SecretProtector secrets, TimeProvider clock)
 {
+    public const string MissingOrganizationSettingsMessage = "请先在「采购采集设置」中配置当前公司的U9C组织编码。";
+    public const string MissingConnectionSettingsMessage = "请先完善U9C接口设置。";
+
     public async Task<PurchaseAnalysisResult> QueryAsync(PurchaseAnalysisFilter filter, string actor, bool export, CancellationToken ct)
     {
         var company = Company();
@@ -53,7 +56,7 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
             do { changed = false; foreach (var category in categories) if (category.ParentCode is not null && selected.Contains(category.ParentCode)) changed |= selected.Add(category.Code); } while (changed);
             filter = filter with { Categories = selected.ToArray() };
         }
-        var result = PurchaseAnalysisEngine.Build(allowed, snapshot.Status with { SourceCount = allowed.Length }, filter,
+        var result = PurchaseAnalysisEngine.Build(allowed, snapshot.Status with { SourceCount = allowed.Length, CollectedOrganizations = null }, filter,
             DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8)).Date), canCost,
             Global(PurchaseAnalysisPermissions.Export) || permissions.Values.Any(p => p.Contains(PurchaseAnalysisPermissions.Export)),
             Global(PurchaseAnalysisPermissions.Synchronize), false, export);
@@ -78,16 +81,16 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
             throw new PdmRuleException("请填写1至20个U9C组织编码；历史范围为1至120个月，同步间隔为15至1440分钟且按15分钟递增。");
         var settings = input with { Organizations = input.Organizations.Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() };
         await store.SaveSettingsAsync(Company(), settings, ct);
-        await AuditAsync(actor, "purchase-analysis.settings", Company(), "更新采购分析组织和历史采集范围。", ct);
+        await AuditAsync(actor, "purchase-analysis.settings", Company(), "更新采购采集设置中的组织和历史范围。", ct);
         return settings with { Revision = settings.Revision + 1 };
     }
 
-    public async Task SynchronizeAsync(Guid company, string actor, CancellationToken ct)
+    public async Task<PurchaseAnalysisStatus> SynchronizeAsync(Guid company, CancellationToken ct)
     {
         var settings = await store.SettingsAsync(company, ct);
-        if (settings.Organizations.Length == 0) throw new PdmRuleException("请先配置当前公司的U9C组织编码。");
+        if (settings.Organizations.Length == 0) throw new PdmRuleException(MissingOrganizationSettingsMessage);
         var config = await materials.GetIntegrationConfigurationAsync(ct);
-        if (string.IsNullOrWhiteSpace(config.ClientSecretCiphertext)) throw new PdmRuleException("请先完善U9C接口设置。");
+        if (string.IsNullOrWhiteSpace(config.ClientSecretCiphertext)) throw new PdmRuleException(MissingConnectionSettingsMessage);
         var start = clock.GetUtcNow(); var through = DateOnly.FromDateTime(start.ToOffset(TimeSpan.FromHours(8)).Date);
         var from = through.AddMonths(-settings.HistoryMonths).AddDays(1);
         var rows = new List<PurchaseAnalysisLine>();
@@ -101,8 +104,10 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
         if (rows.Any(r => !settings.Organizations.Contains(r.Organization) || r.Date < from || r.Date > through)
             || rows.Select(r => (r.Organization, r.Id)).Distinct().Count() != rows.Count)
             throw new PdmRuleException("采购源数据存在重复或范围不一致，已保留上次完整快照。");
-        await store.ReplaceAsync(company, settings.Revision, new(new(start, clock.GetUtcNow(), from, through, null, rows.Count), rows), ct);
-        await AuditAsync(actor, "purchase-analysis.synchronize", company, $"只读采集{rows.Count}行采购记录，范围{from:yyyy-MM-dd}至{through:yyyy-MM-dd}。", ct);
+        var status = new PurchaseAnalysisStatus(start, clock.GetUtcNow(), from, through, SourceCount: rows.Count,
+            CollectedOrganizations: settings.Organizations);
+        await store.ReplaceAsync(company, settings.Revision, new(status, rows), ct);
+        return status;
     }
     private Task AuditAsync(string actor, string action, Guid company, string text, CancellationToken ct) =>
         repository.AppendAuditAsync(new(Guid.NewGuid(), clock.GetUtcNow(), actor, action, "PurchaseAnalysis", company.ToString(), text), ct);

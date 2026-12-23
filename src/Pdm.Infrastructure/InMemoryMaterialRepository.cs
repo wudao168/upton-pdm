@@ -11,6 +11,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
     private readonly ConcurrentDictionary<Guid, PdmMaterial> materials = new();
     private readonly ConcurrentDictionary<Guid, MaterialSyncTask> tasks = new();
     private readonly ConcurrentDictionary<Guid, MaterialSyncBatch> syncBatches = new();
+    private readonly Dictionary<Guid, Guid> bomHeaderSyncApplications = new();
     private readonly ConcurrentDictionary<Guid, MaterialAttachment> attachments = new();
     private readonly ConcurrentDictionary<Guid, Guid> bomLinks = new();
     private readonly ConcurrentDictionary<Guid, MaterialCodeApplication> applications = new();
@@ -968,7 +969,10 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         }
     }
 
-    public Task<MaterialSyncBatch> CreateSyncBatchAsync(MaterialSyncBatch batch, CancellationToken cancellationToken)
+    private readonly HashSet<Guid> automaticSyncBatches = [];
+
+    public Task<MaterialSyncBatch> CreateSyncBatchAsync(MaterialSyncBatch batch, CancellationToken cancellationToken,
+        Guid? bomHeaderApplicationId = null, bool automatic = false)
     {
         lock (gate)
         {
@@ -985,6 +989,8 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
                     && item.Status is MaterialSyncBatchItemStatus.Queued or MaterialSyncBatchItemStatus.Running);
             if (duplicate) throw new PdmConflictException("选中的任务已存在于运行中的批次，请刷新后查看进度。");
             if (!syncBatches.TryAdd(batch.Id, batch)) throw new PdmConflictException("U9C批量同步批次已经存在。");
+            if (bomHeaderApplicationId is Guid applicationId) bomHeaderSyncApplications.Add(batch.Id, applicationId);
+            else if (automatic) automaticSyncBatches.Add(batch.Id);
             return Task.FromResult(batch);
         }
     }
@@ -1041,7 +1047,9 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
                 Items = items
             };
             syncBatches[updatedBatch.Id] = updatedBatch;
-            return Task.FromResult<MaterialSyncBatchClaim?>(new(updatedBatch, claimedItem));
+            return Task.FromResult<MaterialSyncBatchClaim?>(new(updatedBatch, claimedItem,
+                bomHeaderSyncApplications.TryGetValue(updatedBatch.Id, out var applicationId) ? applicationId : null,
+                automaticSyncBatches.Contains(updatedBatch.Id), candidate.Item.Status == MaterialSyncBatchItemStatus.Running));
         }
     }
 

@@ -211,6 +211,7 @@ onUnmounted(() => {
     <div class="pdm-titlebar__actions">
       <template v-if="props.userName">
         <GlobalStatusBar :key="(props.username || props.userName) + props.activeCompanyId" :token="props.activityToken" :scope="JSON.stringify([props.username, props.activeCompanyId])" @open-activity="emit('openActivity', $event)" />
+        <slot name="quick-actions" />
         <button v-if="canOpenCalendar" class="pdm-header-clock" type="button" aria-label="打开项目日历" title="打开项目日历" @click="emit('openCalendar')">
           <time :datetime="headerNow.toISOString()">{{ headerDateTime }}</time>
         </button>
@@ -220,7 +221,6 @@ onUnmounted(() => {
           <span>消息</span>
           <em>{{ props.notificationCount }}</em>
         </button>
-        <slot name="quick-actions" />
         <button type="button" class="pdm-header-control pdm-theme-trigger" aria-label="切换深浅色主题" title="切换深浅色主题" @click="toggleTheme">
           <Sun class="pdm-theme-icon--light" :size="17" aria-hidden="true" />
           <Moon class="pdm-theme-icon--dark" :size="17" aria-hidden="true" />

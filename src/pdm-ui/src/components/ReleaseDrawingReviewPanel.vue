@@ -30,6 +30,7 @@ const all = computed(() => (review.value?.items ?? []).map(item => {
 watch([() => props.release.id, () => review.value?.roundId, () => currentTask.value?.id, () => props.emergency], () => { comment.value = '' })
 const items = computed(() => all.value.filter(i => (!query.value || i.fileName.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))
   && (filter.value === 'all' || (filter.value === 'Issue' ? i.hasIssue : i.status === filter.value))))
+const selectedIndex = computed(() => items.value.findIndex(i => i.documentId === selectedId.value))
 const selected = computed(() => all.value.find(i => i.documentId === selectedId.value))
 const supplement = computed(() => props.release.scope === 'NonStandardSupplement')
 const previous = computed(() => previousReleaseBaseline('NonStandard', props.release, props.history ?? []))
@@ -129,8 +130,7 @@ async function completeNode(emergencyReason?: string) {
 }
 function move(offset: number) {
   if (pending.value) return
-  const index = items.value.findIndex(i => i.documentId === selectedId.value)
-  const next = items.value[index + offset]
+  const next = items.value[selectedIndex.value + offset]
   if (next) selectedId.value = next.documentId
 }
 </script>
@@ -140,7 +140,14 @@ function move(offset: number) {
     <p v-if="['草稿','已退回'].includes(release.state)" class="review-hint">以下为上一轮冻结图纸及审核记录；重新提交时会更新审核范围，变更内容须重新确认。</p>
     <p v-if="release.state === '发布失败'" class="review-error" role="alert">{{ userErrorMessage(release.publishError || release.previewError || '发布未完成，请在发布记录中查看原因并重试。') }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
-    <p class="review-package-heading"><span>发布包：{{ release.number }}</span><span v-if="currentTask && inReview">当前节点：{{ currentTask.stage }}</span><span v-else>状态：{{ release.state }}</span></p>
+    <p class="review-package-heading">
+      <span>发布包：{{ release.number }}</span>
+      <span v-if="currentTask && inReview">当前节点：{{ currentTask.stage }}</span>
+      <span v-else>状态：{{ release.state }}</span>
+      <strong aria-live="polite" aria-atomic="true" class="review-drawing-position">
+        {{ selectedIndex < 0 ? '' : `第 ${selectedIndex + 1} 张 / ` }}共 {{ items.length }} 张
+      </strong>
+    </p>
     <ApprovalNoteEditor v-model="businessNote" label="发布备注" :identity="release.id + currentTask?.id" :nodes="release.steps.map(s => s.participants)" :editable="!!(editable && !emergency && currentTask?.participants?.policy?.editBusinessNote)" />
     <p v-if="error" class="review-error" role="alert">{{ error }}</p>
     <div class="review-decision">
@@ -148,7 +155,10 @@ function move(offset: number) {
       <div class="review-actions">
         <button type="button" class="pdm-primary-action" :disabled="!!cannotApprove" :title="cannotApprove" @click="approve">{{ emergency ? '紧急代批' : '通过' }}</button>
         <button type="button" :disabled="!canReturn" @click="returnDrawing">{{ canUndo ? '撤回退回' : emergency ? '代批退回' : '退回' }}</button>
-        <span class="review-navigation"><button type="button" :disabled="pending || !selected || items.findIndex(i => i.documentId === selectedId) >= items.length - 1" @click="move(1)">下一张</button><button type="button" :disabled="pending || !selected || items.findIndex(i => i.documentId === selectedId) <= 0" @click="move(-1)">上一张</button></span>
+        <span class="review-navigation">
+          <button type="button" :disabled="pending || !selected || selectedIndex >= items.length - 1" @click="move(1)">下一张</button>
+          <button type="button" :disabled="pending || !selected || selectedIndex <= 0" @click="move(-1)">上一张</button>
+        </span>
       </div>
     </div>
     <p v-if="selected?.hasIssue" class="review-hint">待修改，存档新版本后自动复审。</p>
@@ -180,6 +190,7 @@ function move(offset: number) {
 .release-drawing-review header,.review-preview-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .release-drawing-review header span,.review-hint{font-size:12px;color:var(--pdm-muted,#64748b)}.review-error{color:var(--pdm-danger,#d22)}
 .review-package-heading{display:grid;gap:4px;overflow-wrap:anywhere}
+.review-drawing-position{font-variant-numeric:tabular-nums}
 .review-workspace{display:grid;grid-template-columns:minmax(240px,30%) minmax(0,1fr);gap:12px}.review-workspace aside,.review-workspace main{min-width:0}
 .review-filters{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:6px}.review-filters input,.review-filters select{width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--pdm-border);background:var(--pdm-surface);color:var(--pdm-text);padding:0 8px;font:inherit}
 .review-drawing-list{max-height:340px;overflow:auto;margin:8px 0}.review-drawing-list button{display:flex;flex-direction:column;gap:4px;width:100%;height:auto;min-height:54px;padding:8px;text-align:left;border:0;border-radius:8px;background:transparent;align-items:flex-start}.review-drawing-list button.active{background:var(--pdm-accent-soft,#e5f8f1);color:var(--pdm-accent,#009e76)}.review-drawing-list strong{overflow-wrap:anywhere}.review-drawing-list span{font-size:12px}

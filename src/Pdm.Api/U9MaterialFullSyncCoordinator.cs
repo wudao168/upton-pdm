@@ -1,4 +1,5 @@
 using Upton.Pdm.Application;
+using Upton.Pdm.Infrastructure;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Api;
@@ -6,7 +7,8 @@ namespace Upton.Pdm.Api;
 public sealed class U9MaterialFullSyncCoordinator(
     IServiceScopeFactory scopeFactory,
     ILogger<U9MaterialFullSyncCoordinator> logger,
-    IHostApplicationLifetime applicationLifetime)
+    IHostApplicationLifetime applicationLifetime,
+    U9ScheduledSyncRuns runs)
 {
     private static readonly TimeSpan MaximumRunDuration = TimeSpan.FromHours(2);
     private readonly object gate = new();
@@ -26,14 +28,17 @@ public sealed class U9MaterialFullSyncCoordinator(
     {
         try
         {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var synchronization = scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(applicationLifetime.ApplicationStopping);
             timeout.CancelAfter(MaximumRunDuration);
-            var run = await synchronization.SynchronizeAsync(actor, triggerKind, timeout.Token, settings);
-            logger.LogInformation(
-                "U9C material full synchronization completed: {Status}; categories {Completed}/{Total}; created {Created}; refreshed {Refreshed}; skipped {Skipped}.",
-                run.Status, run.CompletedCategoryCount, run.CategoryCount, run.CreatedCount, run.RefreshedCount, run.SkippedCount);
+            await runs.WithRunAsync(U9ScheduledSyncKind.Materials, async ct =>
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var synchronization = scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>();
+                var run = await synchronization.SynchronizeAsync(actor, triggerKind, ct, settings);
+                logger.LogInformation(
+                    "U9C material full synchronization completed: {Status}; categories {Completed}/{Total}; created {Created}; refreshed {Refreshed}; skipped {Skipped}.",
+                    run.Status, run.CompletedCategoryCount, run.CategoryCount, run.CreatedCount, run.RefreshedCount, run.SkippedCount);
+            }, timeout.Token);
         }
         catch (OperationCanceledException) when (applicationLifetime.ApplicationStopping.IsCancellationRequested)
         {

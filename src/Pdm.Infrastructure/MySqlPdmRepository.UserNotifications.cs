@@ -133,7 +133,7 @@ public sealed partial class MySqlPdmRepository
         return rows.Select(MapUserNotification).ToArray();
     }
 
-    public async Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken, bool excludeStockAlerts = false)
     {
         var systemOnly = !await NotificationRecipientPolicy.CanReceiveAsync(this, recipient, cancellationToken);
         await using var connection = await OpenAsync(cancellationToken);
@@ -150,6 +150,7 @@ public sealed partial class MySqlPdmRepository
               AND (n.source_key NOT LIKE 'calendar-todo:%' OR n.source_key LIKE @CalendarPrefix)
               AND (n.category NOT IN ('work-hours','work-hours-correction') OR n.source_key LIKE @HoursPrefix OR n.source_key LIKE @CorrectionPrefix)
               AND (n.category<>'stocked-material' OR n.source_key LIKE @StockedPrefix)
+              AND (@ExcludeStockAlerts=0 OR n.category<>'stocked-material' OR n.source_key NOT LIKE 'stocked-low:%')
               AND NOT (category='project-plan' AND source_key LIKE '%:overdue:%')
               AND (n.category<>'project-plan' OR n.source_key NOT LIKE 'project-plan:%' OR NOT EXISTS (
                   SELECT 1 FROM user_notification newer
@@ -161,12 +162,58 @@ public sealed partial class MySqlPdmRepository
             ORDER BY (read_at IS NULL) DESC,created_at DESC,id DESC
             LIMIT @Take
             """,
-            new { Recipient = recipient, SystemOnly = systemOnly, Take = Math.Clamp(take, 1, 200), CalendarPrefix = $"calendar-todo:{TenantContext.CompanyId:N}:%",
+            new { Recipient = recipient, SystemOnly = systemOnly, ExcludeStockAlerts = excludeStockAlerts, Take = Math.Clamp(take, 1, 200), CalendarPrefix = $"calendar-todo:{TenantContext.CompanyId:N}:%",
                 HoursPrefix = TenantContext.CompanyId is Guid company ? $"work-hours:{company:N}:%" : "work-hours:%",
                 CorrectionPrefix = TenantContext.CompanyId is Guid correctionCompany ? $"work-hours-correction:{correctionCompany:N}:%" : "work-hours-correction:%",
                 StockedPrefix = TenantContext.CompanyId is Guid stockedCompany ? $"stocked-low:{stockedCompany:N}:%" : "stocked-low:%" },
             cancellationToken: cancellationToken));
         return rows.Select(MapUserNotification).ToArray();
+    }
+
+    private const string StockAlertScope = "recipient_username=@Recipient AND category=@Category AND source_key LIKE @CompanyPrefix";
+    private const string StockAlertMaterialKey = "COALESCE(NULLIF(CASE WHEN LOCATE(@Separator,content)>1 THEN TRIM(SUBSTRING_INDEX(content,@Separator,1)) END,''),source_key)";
+
+    public async Task<IReadOnlyList<StockAlertGroup>> ListStockAlertGroupsAsync(string recipient, Guid company, int take, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<(DateTime Day, DateTime LatestAt, int Materials, int Unread)>(new CommandDefinition($"""
+            WITH daily AS (
+                SELECT DATE(DATE_ADD(created_at, INTERVAL @UtcOffset HOUR)) AS stock_day, MAX(created_at) AS latest_at,
+                    COUNT(DISTINCT {StockAlertMaterialKey}) AS material_count,
+                    COUNT(DISTINCT CASE WHEN read_at IS NULL THEN {StockAlertMaterialKey} END) AS unread_count
+                FROM user_notification WHERE {StockAlertScope} GROUP BY stock_day
+            ), ranked AS (
+                SELECT daily.*, ROW_NUMBER() OVER (PARTITION BY unread_count > 0 ORDER BY stock_day DESC) AS day_rank FROM daily
+            )
+            SELECT stock_day,latest_at,material_count,unread_count FROM ranked
+            WHERE unread_count > 0 OR day_rank <= @Take ORDER BY latest_at DESC
+            """, new { Recipient = recipient, Category = StockAlertNotifications.Category, CompanyPrefix = StockAlertNotifications.CompanyPrefix(company) + "%",
+                Separator = StockAlertNotifications.MaterialSeparator, UtcOffset = StockAlertNotifications.BusinessUtcOffsetHours, Take = take }, cancellationToken: ct));
+        return rows.Select(row => new StockAlertGroup(DateOnly.FromDateTime(row.Day), AsUtc(row.LatestAt), row.Materials, row.Unread)).ToArray();
+    }
+
+    public async Task<IReadOnlyList<UserNotification>> ListStockAlertsForDayAsync(string recipient, Guid company, DateOnly day, CancellationToken ct)
+    {
+        var start = StockAlertNotifications.Start(day);
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<UserNotificationRow>(new CommandDefinition($"""
+            SELECT id,recipient_username,category,title,content,project_id,release_package_id,source_key,created_at,read_at,due_date,resolved_at,is_sender_receipt
+            FROM user_notification WHERE {StockAlertScope} AND created_at>=@Start AND created_at<@End
+            ORDER BY created_at DESC,id DESC
+            """, new { Recipient = recipient, Category = StockAlertNotifications.Category, CompanyPrefix = StockAlertNotifications.CompanyPrefix(company) + "%",
+                Start = start.UtcDateTime, End = start.AddDays(1).UtcDateTime }, cancellationToken: ct));
+        return rows.Select(MapUserNotification).ToArray();
+    }
+
+    public async Task MarkStockAlertsReadAsync(string recipient, Guid company, DateOnly day, DateTimeOffset through, string? materialKey, DateTimeOffset readAt, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await connection.ExecuteAsync(new CommandDefinition($"""
+            UPDATE user_notification SET read_at=@ReadAt WHERE {StockAlertScope} AND read_at IS NULL AND created_at>=@Start AND created_at<=@Through
+                AND (@MaterialKey IS NULL OR {StockAlertMaterialKey}=@MaterialKey)
+            """, new { Recipient = recipient, Category = StockAlertNotifications.Category, CompanyPrefix = StockAlertNotifications.CompanyPrefix(company) + "%",
+                Start = StockAlertNotifications.Start(day).UtcDateTime, Through = through.UtcDateTime, MaterialKey = materialKey,
+                Separator = StockAlertNotifications.MaterialSeparator, ReadAt = readAt.UtcDateTime }, cancellationToken: ct));
     }
 
     public async Task CreateUserNotificationsAsync(IReadOnlyList<UserNotification> notifications, CancellationToken cancellationToken)

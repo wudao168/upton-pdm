@@ -774,6 +774,29 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task RestartRecovery_ClosesFailedPublicationPreviewWithoutRequeue()
+    {
+        var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        var now = DateTimeOffset.UtcNow;
+        var package = new ReleasePackage(Guid.NewGuid(), ProjectId, $"RP-{Guid.NewGuid():N}", ReleasePackageState.PublishFailed,
+            null, string.Empty, string.Empty, [], now.AddDays(-1), null, null)
+        {
+            PreviewState = ReleasePreviewState.Running,
+            PreviewUpdatedAt = now.AddMinutes(-20),
+            PublishError = "数据库超时",
+            Scope = ReleaseScope.NonStandardWithDrawing,
+        };
+        await repository.CreateReleasePackageAsync(package, default);
+
+        Assert.Equal(1, await repository.RecoverInterruptedPreviewRunsAsync("已重新排队", now, default));
+        var recovered = (await repository.FindReleasePackageAsync(package.Id, default))!;
+        Assert.Equal(ReleasePackageState.PublishFailed, recovered.State);
+        Assert.Equal(ReleasePreviewState.Failed, recovered.PreviewState);
+        Assert.Equal(package.PublishError, recovered.PublishError);
+        Assert.Equal(0, await repository.RecoverInterruptedPreviewRunsAsync("重复恢复", now, default));
+    }
+
+    [Fact]
     public async Task CurrentApprovalAssignee_RequiresProjectApprovalAndCanRejectWithReleaseOnly()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);

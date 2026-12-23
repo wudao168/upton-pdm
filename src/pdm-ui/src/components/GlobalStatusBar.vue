@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   fallbackGlobalStatusContent,
+  globalStatusRotationMs,
   loadGlobalStatusContent,
   selectGlobalStatusContent,
   type GlobalStatusContentLibrary,
@@ -9,12 +10,11 @@ import {
 } from '../globalStatusContent'
 import { globalStatus, registerStatusHost } from '../statusMessage'
 
-import ProjectActivityTicker from './ProjectActivityTicker.vue'
 import { useProjectActivityFeed } from '../composables/useProjectActivityFeed'
 import type { ProjectActivity } from '../projectActivity'
 const props = withDefaults(defineProps<{ token?: string; scope?: string }>(), { token: '', scope: '' })
 const emit = defineEmits<{ openActivity: [item: ProjectActivity] }>()
-const { items: activities } = useProjectActivityFeed(() => props.token, () => props.scope, item => emit('openActivity', item))
+useProjectActivityFeed(() => props.token, () => props.scope, item => emit('openActivity', item))
 
 let unregister: (() => void) | undefined
 let rotationTimer: ReturnType<typeof setInterval> | undefined
@@ -38,7 +38,7 @@ onMounted(() => {
   }).catch(() => {
     idleContent.value = fallbackGlobalStatusContent
   })
-  rotationTimer = setInterval(refreshIdleContent, 10 * 60_000)
+  rotationTimer = setInterval(refreshIdleContent, globalStatusRotationMs)
 })
 
 onUnmounted(() => {
@@ -48,8 +48,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <ProjectActivityTicker v-if="!globalStatus && activities.length" :items="activities" @open="emit('openActivity', $event)" />
-  <el-popover v-else-if="!globalStatus" placement="bottom-start" trigger="click" :width="440" popper-class="pdm-global-status-detail">
+  <el-popover v-if="!globalStatus" placement="bottom-start" trigger="click" :width="440" popper-class="pdm-global-status-detail">
     <template #reference>
       <button type="button" class="pdm-global-status is-idle" :title="idleTitle" :aria-label="idleTitle">
         <span class="pdm-global-status__text">{{ idleContent.item.text }}</span>

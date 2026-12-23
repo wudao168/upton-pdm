@@ -6,7 +6,7 @@ import PersonName from './PersonName.vue'
 import PlmCubeIcon from './PlmCubeIcon.vue'
 import SearchField from './SearchField.vue'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
-import { heartbeatSession, inboxRefreshNotice, listMyApprovalTasks, listProjects, listUserNotifications, loginDingTalkOffice, logoutSession, markUserNotificationRead, readDingTalkOfficeBootstrap, readInboxList, readProjectPlan, readWorkHours, readPublishedMobileOfficeLayout } from '../api'
+import { heartbeatSession, inboxRefreshNotice, listMyApprovalTasks, listProjects, listStockAlertsForDay, listUserNotificationInbox, loginDingTalkOffice, logoutSession, markStockAlertsRead, markUserNotificationRead, readDingTalkOfficeBootstrap, readInboxList, readProjectPlan, readWorkHours, readPublishedMobileOfficeLayout } from '../api'
 import type { AuthSession } from '../api'
 import type { MyApprovalTask, ProjectPlan, ProjectSummary, UserNotification } from '../types'
 import { dingTalkOfficeAuthCode } from '../dingtalkOffice'
@@ -17,6 +17,7 @@ import { getOrganizationDirectory, requestJson } from '../api'
 import type { OrganizationDirectory } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
 import { assignedTaskForNotification, isTaskCenterNotification, oplResponseCategory, oplResponseIssueId } from '../taskNotifications'
+import { isStockAlert, updateStockAlertGroups, type StockAlertGroup } from '../stockAlertNotifications'
 import { chinaToday } from '../projectCalendar'
 import { defaultMobileOfficeLayout, mobileOfficeInitialPage, mobileOfficeNavigation, type MobileOfficePage } from '../mobileOfficeLayout'
 import MobileOfficeHome from './MobileOfficeHome.vue'
@@ -27,7 +28,9 @@ import '../styles/mobile-office-layout.css'
 const WorkHoursManager = defineAsyncComponent(() => import('./WorkHoursManager.vue'))
 const ProjectOplManager = defineAsyncComponent(() => import('./ProjectOplManager.vue'))
 const ElectricalApprovalTask = defineAsyncComponent(() => import('./ElectricalApprovalTask.vue'))
+const AssignedBomRelease = defineAsyncComponent(() => import('./AssignedBomRelease.vue'))
 const MobileApproval = defineAsyncComponent(() => import('./MobileApproval.vue'))
+const StockAlertDetails = defineAsyncComponent(() => import('./StockAlertDetails.vue'))
 type Page = MobileOfficePage
 type Guard = { canLeave: () => boolean; prefill?: (projectId: string) => void }
 const query = new URLSearchParams(window.location.search)
@@ -35,6 +38,9 @@ const session = ref<AuthSession>(), pending = ref(false), refreshing = ref(false
 const bindingCode = ref('')
 const people = ref<OrganizationDirectory['users']>([])
 const page = ref<Page>('home'), projects = ref<ProjectSummary[]>([]), tasks = ref<MyApprovalTask[]>([]), notifications = ref<UserNotification[]>([])
+const stockAlertGroups = ref<StockAlertGroup[] | null>(null), stockAlertDay = ref('')
+const selectedStockAlert = computed(() => stockAlertGroups.value?.find(group => group.day === stockAlertDay.value))
+let stockAlertRevision = 0
 const projectId = ref(''), projectSection = ref<'overview' | 'opl'>('overview'), plan = ref<ProjectPlan | null>(null), projectLoading = ref(false), projectError = ref('')
 const requestedOplIssueId = ref<string>()
 const search = ref(''), taskFilter = ref<'pending' | 'read'>('pending'), selectedTask = ref<MyApprovalTask>()
@@ -45,11 +51,19 @@ const token = computed(() => session.value?.accessToken ?? '')
 const permissions = computed(() => session.value?.permissions ?? [])
 const selectedProject = computed(() => projects.value.find(project => project.id === projectId.value))
 const visibleProjects = computed(() => projects.value.filter(project => `${project.code} ${project.name} ${project.customerName || ''}`.toLowerCase().includes(search.value.trim().toLowerCase())))
-const visibleNotifications = computed(() => notifications.value.filter(isTaskCenterNotification).filter(item => {
+const individualNotifications = computed(() => notifications.value.filter(isTaskCenterNotification)
+  .filter(item => !stockAlertGroups.value || !isStockAlert(item)))
+const visibleNotifications = computed(() => individualNotifications.value.filter(item => {
   const handled = item.category === oplResponseCategory ? !!item.resolvedAt : !!item.readAt
   return taskFilter.value === 'read' ? handled : !handled
 }))
-const unread = computed(() => notifications.value.filter(item => isTaskCenterNotification(item) && !item.readAt).length)
+const entries = computed(() => [
+  ...visibleNotifications.value.map(notification => ({ key: notification.id, createdAt: notification.createdAt, notification, group: undefined })),
+  ...(stockAlertGroups.value ?? []).filter(group => taskFilter.value === 'read' ? !group.unreadCount : group.unreadCount > 0)
+    .map(group => ({ key: `stock-alert-${group.day}`, createdAt: group.latestAt, notification: undefined, group })),
+].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)))
+const unread = computed(() => individualNotifications.value.filter(item => !item.readAt).length
+  + (stockAlertGroups.value?.filter(group => group.unreadCount > 0).length ?? 0))
 const reminder = useWorkHoursReminder(() => ({ token: token.value, companyId: session.value?.activeCompanyId ?? '', username: session.value?.username ?? '' }))
 provide(projectCenterAccessKey, permissions)
 const directoryName = useDirectoryDisplayName(() => people.value)
@@ -74,7 +88,7 @@ function canLeave() {
 function navigate(target: Page) {
   if (target === 'projects' && !canViewProjects.value) return
   if (!canLeave()) return
-  selectedTask.value = undefined; page.value = target; error.value = ''; notice.value = ''
+  selectedTask.value = undefined; stockAlertDay.value = ''; page.value = target; error.value = ''; notice.value = ''
   if (target === 'work-hours') workHoursVisited.value = true
   window.scrollTo(0, 0)
 }
@@ -91,12 +105,17 @@ async function refresh() {
   if (!session.value || refreshing.value) return
   refreshing.value = true; error.value = ''
   const current = ++generation, currentToken = token.value
+  const currentStockAlertRevision = stockAlertRevision
+  let stockAlerts: StockAlertGroup[] | null | undefined
   const unavailable: string[] = []
   const missing = (label: string) => unavailable.push(label)
   const results = await Promise.allSettled([
     canViewProjects.value ? listProjects(currentToken) : Promise.resolve([]),
     listMyApprovalTasks(currentToken, tasks.value, missing),
-    readInboxList('业务待办', listUserNotifications(currentToken), notifications.value, missing),
+    readInboxList('业务待办', listUserNotificationInbox(currentToken, false).then(inbox => {
+      stockAlerts = inbox.stockAlertGroups ?? null
+      return inbox.notifications
+    }), notifications.value, missing),
   ])
   if (current !== generation || disposed || currentToken !== token.value) return
   const [projectResult, taskResult, notificationResult] = results
@@ -112,8 +131,10 @@ async function refresh() {
     }
   }
   else { tasks.value = []; failures.push(failure(taskResult.reason, '审批待办读取失败。')) }
-  if (notificationResult.status === 'fulfilled') notifications.value = notificationResult.value
-  else { notifications.value = []; failures.push(failure(notificationResult.reason, '业务待办读取失败。')) }
+  if (notificationResult.status === 'fulfilled') {
+    notifications.value = notificationResult.value
+    if (stockAlerts !== undefined && stockAlertRevision === currentStockAlertRevision) stockAlertGroups.value = stockAlerts
+  } else { notifications.value = []; stockAlertGroups.value = null; failures.push(failure(notificationResult.reason, '业务待办读取失败。')) }
   error.value = [...new Set(failures)].join('；'); refreshing.value = false
   void refreshHours()
 }
@@ -156,7 +177,7 @@ async function signIn() {
     if (disposed) return
     window.localStorage.setItem(activeCompanyKey, result.activeCompanyId)
     generation++; projectGeneration++; refreshing.value = false
-    projects.value = []; tasks.value = []; notifications.value = []; selectedTask.value = undefined; projectId.value = ''; plan.value = null; workHoursVisited.value = false; todayHours.value = null
+    projects.value = []; tasks.value = []; notifications.value = []; stockAlertGroups.value = null; stockAlertDay.value = ''; selectedTask.value = undefined; projectId.value = ''; plan.value = null; workHoursVisited.value = false; todayHours.value = null
     session.value = result
     people.value = []
     void getOrganizationDirectory(result.accessToken).then(directory => {
@@ -222,6 +243,19 @@ async function openNotification(notification: UserNotification) {
     } else if (notification.projectId) await openProject(notification.projectId)
   } catch (cause) { error.value = failure(cause, '待办打开失败，请重试。') }
 }
+async function readStockAlertDay(day: string) {
+  const current = token.value
+  const records = await listStockAlertsForDay(day, current)
+  return !disposed && current === token.value ? records : []
+}
+async function markStockAlertDay(day: string, through: string, materialKey?: string) {
+  const current = token.value
+  const records = await markStockAlertsRead(day, through, materialKey, current)
+  if (disposed || current !== token.value) return []
+  stockAlertRevision++
+  stockAlertGroups.value = updateStockAlertGroups(stockAlertGroups.value, day, records)
+  return records
+}
 function projectHours() {
   if (!canLeave()) return
   if (workHours.value?.prefill) workHours.value.prefill(projectId.value)
@@ -238,7 +272,7 @@ async function signOut() {
   pending.value = true
   try {
     await logoutSession(token.value)
-    generation++; projectGeneration++; refreshing.value = false; session.value = undefined; projects.value = []; tasks.value = []; notifications.value = []; workHoursVisited.value = false; todayHours.value = null; projectId.value = ''; selectedTask.value = undefined; page.value = 'home'; notice.value = '已退出，可点击重新进入识别当前钉钉账号。'
+    generation++; projectGeneration++; refreshing.value = false; session.value = undefined; projects.value = []; tasks.value = []; notifications.value = []; stockAlertGroups.value = null; stockAlertDay.value = ''; workHoursVisited.value = false; todayHours.value = null; projectId.value = ''; selectedTask.value = undefined; page.value = 'home'; notice.value = '已退出，可点击重新进入识别当前钉钉账号。'
   } catch (cause) { error.value = failure(cause, '退出未完成，请检查网络后重试。') }
   finally { pending.value = false }
 }
@@ -291,14 +325,21 @@ onBeforeUnmount(() => { disposed = true; generation++; projectGeneration++; docu
       <template v-else>
         <MobileOfficeHome v-if="page === 'home'" :layout="layout" :display-name="session.displayName" :today="chinaToday()" :tasks="tasks" :projects="projects" :unread="unread" :today-hours="todayHours" :today-hours-error="todayHoursError" :refreshing="refreshing" :can-view-projects="canViewProjects" @navigate="navigate" @open-task="id => { const task = tasks.find(item => item.id === id); if (task) openTask(task) }" @open-project="openProject" />
         <section v-if="page === 'tasks'" aria-label="我的待办">
-          <ElectricalApprovalTask v-if="selectedTask?.electricalApproval || selectedTask?.assignedKind" ref="approval" :key="selectedTask.id" :task="selectedTask" :token="token"
+          <AssignedBomRelease v-if="selectedTask && (selectedTask.assignedKind === 'release' || selectedTask.electricalApproval && !selectedTask.electricalDrawingApproval)"
+            ref="approval" :key="selectedTask.id" :task="selectedTask" :token="token" :username="session.username" show-project-heading
+            @done="approvalDone" @invalid="approvalInvalid" @back="navigate('tasks')" />
+          <ElectricalApprovalTask v-else-if="selectedTask?.electricalApproval || selectedTask?.assignedKind" ref="approval" :key="selectedTask.id" :task="selectedTask" :token="token"
             @done="approvalDone" @invalid="approvalInvalid" @back="navigate('tasks')" />
           <MobileApproval v-else-if="selectedTask" ref="approval" :key="selectedTask.id" :task="selectedTask" :token="token" :username="session.username" :permissions="permissions" @done="approvalDone" @back="navigate('tasks')" />
           <template v-else><div class="mobile-tabs"><button :aria-pressed="taskFilter === 'pending'" @click="taskFilter = 'pending'">待处理</button><button :aria-pressed="taskFilter === 'read'" @click="taskFilter = 'read'">已读事项</button></div>
             <template v-if="taskFilter === 'pending'"><h2>待审批（{{ tasks.length }}）</h2><button v-for="task in tasks" :key="task.id" class="mobile-record mobile-record-button" @click="openTask(task)"><strong>{{ task.projectCode }} · {{ task.projectName }}</strong><span>{{ task.releasePackageNumber || '验证 / 验收计划' }} · {{ task.stepName || task.stage }}</span><small>{{ task.createdAt.slice(0, 10) }}</small></button></template>
-            <h2>{{ taskFilter === 'read' ? '已读' : '业务' }}事项（{{ visibleNotifications.length }}）</h2>
-            <article v-for="notification in visibleNotifications" :key="notification.id" class="mobile-record"><strong>{{ notification.title }}</strong><p>{{ notification.content }}</p><footer class="mobile-record-footer"><small>{{ notification.dueDate ? `截止 ${notification.dueDate} · ` : '' }}{{ notification.createdAt.slice(0, 10) }}</small><button @click="openNotification(notification)">{{ notification.projectId ? '查看事项' : '标记已读' }}</button></footer></article>
-            <p v-if="!refreshing && !visibleNotifications.length && (taskFilter === 'read' || !tasks.length)">暂无符合条件的事项。</p>
+            <h2>{{ taskFilter === 'read' ? '已读' : '业务' }}事项（{{ entries.length }}）</h2>
+            <article v-for="entry in entries" :key="entry.key" class="mobile-record">
+              <template v-if="entry.group"><strong>常备件低于安全库存 · {{ entry.group.materialCount }} 个料号</strong><p>{{ entry.group.day }} · {{ entry.group.unreadCount }} 个料号未读</p><footer class="mobile-record-footer"><button type="button" @click="stockAlertDay = entry.group.day">展开明细</button></footer></template>
+              <template v-else-if="entry.notification"><strong>{{ entry.notification.title }}</strong><p>{{ entry.notification.content }}</p><footer class="mobile-record-footer"><small>{{ entry.notification.dueDate ? `截止 ${entry.notification.dueDate} · ` : '' }}{{ entry.createdAt.slice(0, 10) }}</small><button @click="openNotification(entry.notification)">{{ entry.notification.projectId ? '查看事项' : '标记已读' }}</button></footer></template>
+            </article>
+            <p v-if="!refreshing && !entries.length && (taskFilter === 'read' || !tasks.length)">暂无符合条件的事项。</p>
+            <StockAlertDetails v-if="selectedStockAlert" :group="selectedStockAlert" :load="readStockAlertDay" :mark-read="markStockAlertDay" @close="stockAlertDay = ''" />
           </template>
         </section>
         <section v-if="page === 'projects' && canViewProjects" aria-label="移动项目">

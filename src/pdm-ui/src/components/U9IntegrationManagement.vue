@@ -17,10 +17,12 @@ import type {
   UpdateCrmIntegrationInput,
 } from '../types'
 import CustomerManagement from './CustomerManagement.vue'
+import PurchaseCollectionActivity from './PurchaseCollectionActivity.vue'
 import SquareLoader from './SquareLoader.vue'
 import U9BomQuery from './U9BomQuery.vue'
 
 const props = defineProps<{
+  active?: boolean
   token: string
   companyId: string
   customers: PdmCustomer[]
@@ -36,6 +38,7 @@ const props = defineProps<{
 
 type U9Tab = 'base' | 'interfaces' | 'customers' | 'material-sync' | 'purchase-collection' | 'dingtalk'
 
+const purchaseSettingsTitle = '采购采集设置'
 const activeTab = ref<U9Tab | 'stocked-materials'>(props.canViewU9 === false ? 'stocked-materials' : 'base')
 const loading = ref(false)
 const savingBase = ref(false)
@@ -152,7 +155,7 @@ watch([activeTab, () => props.companyId], async ([tab, company], [, previousComp
     purchaseSettings.value = settings
     purchaseOrganizations.value = settings.organizations.join('、')
   } catch (error) {
-    if (current) purchaseSettingsError.value = error instanceof Error ? error.message : '采购分析采集设置加载失败。'
+    if (current) purchaseSettingsError.value = error instanceof Error ? error.message : `${purchaseSettingsTitle}加载失败。`
   } finally {
     if (current) purchaseSettingsLoading.value = false
   }
@@ -170,9 +173,9 @@ async function savePurchaseSettings() {
       purchaseSettings.value = saved
       purchaseOrganizations.value = saved.organizations.join('、')
     }
-    ElMessage.success('采购分析采集设置已保存')
+    ElMessage.success(`${purchaseSettingsTitle}已保存`)
   } catch (error) {
-    if (company === props.companyId) purchaseSettingsError.value = error instanceof Error ? error.message : '采购分析采集设置保存失败。'
+    if (company === props.companyId) purchaseSettingsError.value = error instanceof Error ? error.message : `${purchaseSettingsTitle}保存失败。`
   } finally {
     purchaseSettingsSaving.value = false
   }
@@ -414,6 +417,7 @@ const fullSyncStatusText = computed(() => {
     case 'Running': return '同步中'
     case 'Succeeded': return '已完成'
     case 'PartiallySucceeded': return '部分完成'
+    case 'Interrupted': return '已中断'
     case 'Failed': return '失败'
     default: return '尚未运行'
   }
@@ -424,6 +428,7 @@ const fullSyncTagType = computed(() => {
     case 'Running': return 'primary'
     case 'Succeeded': return 'success'
     case 'PartiallySucceeded': return 'warning'
+    case 'Interrupted': return 'warning'
     case 'Failed': return 'danger'
     default: return 'info'
   }
@@ -450,21 +455,23 @@ const inventorySyncStatusText = computed(() => {
   if (status === 'Running') return '刷新中'
   if (status === 'Succeeded') return '最近刷新成功'
   if (status === 'Failed') return '最近刷新失败'
+  if (status === 'Interrupted') return '最近刷新已中断'
   return '尚未刷新'
 })
 const inventorySyncTagType = computed(() => inventorySyncStatus.value?.latestRun?.status === 'Succeeded' ? 'success'
   : inventorySyncStatus.value?.latestRun?.status === 'Failed' ? 'danger'
-    : inventorySyncStatus.value?.latestRun?.status === 'Running' ? 'warning' : 'info')
+    : ['Running', 'Interrupted'].includes(inventorySyncStatus.value?.latestRun?.status ?? '') ? 'warning' : 'info')
 const procurementSyncStatusText = computed(() => {
   const status = procurementSyncStatus.value?.latestRun?.status
   if (status === 'Running') return '刷新中'
   if (status === 'Succeeded') return '最近刷新成功'
   if (status === 'Failed') return '最近刷新失败'
+  if (status === 'Interrupted') return '最近刷新已中断'
   return '尚未刷新'
 })
 const procurementSyncTagType = computed(() => procurementSyncStatus.value?.latestRun?.status === 'Succeeded' ? 'success'
   : procurementSyncStatus.value?.latestRun?.status === 'Failed' ? 'danger'
-    : procurementSyncStatus.value?.latestRun?.status === 'Running' ? 'warning' : 'info')
+    : ['Running', 'Interrupted'].includes(procurementSyncStatus.value?.latestRun?.status ?? '') ? 'warning' : 'info')
 
 function formatSyncTime(value?: string | null, timeZone?: string) {
   return value ? new Date(value).toLocaleString('zh-CN', { hour12: false, timeZone }) : '—'
@@ -595,6 +602,7 @@ onMounted(() => {
             <div><dt>下次预计执行（北京时间）</dt><dd>{{ fullSyncStatus?.latestRun?.status === 'Running' ? '本轮执行中' : formatSyncTime(fullSyncStatus?.nextRunAt, 'Asia/Shanghai') }}</dd></div>
             <div><dt>最近开始</dt><dd>{{ formatSyncTime(fullSyncStatus?.latestRun?.startedAt) }}</dd></div>
             <div><dt>最近完成</dt><dd>{{ formatSyncTime(fullSyncStatus?.latestRun?.completedAt) }}</dd></div>
+            <div><dt>最近成功</dt><dd>{{ formatSyncTime(fullSyncStatus?.lastSuccessAt) }}</dd></div>
             <div><dt>分类进度</dt><dd>{{ fullSyncStatus?.latestRun?.completedCategoryCount ?? 0 }} / {{ fullSyncStatus?.latestRun?.categoryCount ?? fullSyncStatus?.categories.length ?? 0 }}</dd></div>
             <div><dt>本轮对账（新建＋刷新）</dt><dd>{{ fullSyncProcessedCount }}</dd></div>
             <div><dt>PLM处理</dt><dd>新建 {{ fullSyncStatus?.latestRun?.createdCount ?? 0 }} · 刷新 {{ fullSyncStatus?.latestRun?.refreshedCount ?? 0 }} · 停用 {{ fullSyncInactivatedCount }} · 冲突 {{ fullSyncConflictCount }} · 跳过 {{ fullSyncStatus?.latestRun?.skippedCount ?? 0 }}</dd></div>
@@ -637,6 +645,7 @@ onMounted(() => {
             <div><dt>执行计划</dt><dd>{{ inventorySyncForm.autoSyncEnabled ? `每 ${inventorySyncForm.syncIntervalMinutes} 分钟` : '已关闭' }}</dd></div>
             <div><dt>最近开始</dt><dd>{{ formatSyncTime(inventorySyncStatus?.latestRun?.startedAt) }}</dd></div>
             <div><dt>最近完成</dt><dd>{{ formatSyncTime(inventorySyncStatus?.latestRun?.completedAt) }}</dd></div>
+            <div><dt>最近成功</dt><dd>{{ formatSyncTime(inventorySyncStatus?.lastSuccessAt) }}</dd></div>
             <div><dt>U9C源明细</dt><dd>{{ inventorySyncStatus?.latestRun?.sourceRowCount ?? 0 }}</dd></div>
             <div><dt>库存快照明细</dt><dd>{{ inventorySyncStatus?.latestRun?.storedRowCount ?? 0 }}</dd></div>
             <div><dt>覆盖料号</dt><dd>{{ inventorySyncStatus?.latestRun?.materialCount ?? 0 }}</dd></div>
@@ -660,6 +669,7 @@ onMounted(() => {
             <div><dt>执行计划</dt><dd>{{ procurementSyncForm.autoSyncEnabled ? `每 ${procurementSyncForm.syncIntervalMinutes} 分钟` : '已关闭' }}</dd></div>
             <div><dt>最近开始</dt><dd>{{ formatSyncTime(procurementSyncStatus?.latestRun?.startedAt) }}</dd></div>
             <div><dt>最近完成</dt><dd>{{ formatSyncTime(procurementSyncStatus?.latestRun?.completedAt) }}</dd></div>
+            <div><dt>最近成功</dt><dd>{{ formatSyncTime(procurementSyncStatus?.lastSuccessAt) }}</dd></div>
             <div><dt>U9C源明细</dt><dd>{{ procurementSyncStatus?.latestRun?.sourceRowCount ?? 0 }}</dd></div>
             <div><dt>快照明细</dt><dd>{{ procurementSyncStatus?.latestRun?.storedRowCount ?? 0 }}</dd></div>
             <div><dt>项目范围</dt><dd>{{ procurementSyncStatus?.latestRun?.projectCount ?? 0 }}</dd></div>
@@ -668,11 +678,11 @@ onMounted(() => {
         </section>
         <U9BomQuery class="u9-inventory-sync-card" :token="token" :organization-code="integration.organizationCode" :write-enabled="integration.writeEnabled" />
       </el-tab-pane>
-      <el-tab-pane v-if="canManageBase" label="采购分析采集" name="purchase-collection" lazy>
-        <section class="pdm-panel u9-settings-card pdm-loading-host" aria-label="采购分析采集设置">
-          <SquareLoader v-if="purchaseSettingsLoading" overlay label="正在加载采购分析采集设置" />
+      <el-tab-pane v-if="canManageBase" label="采购采集" name="purchase-collection" lazy>
+        <section class="pdm-panel u9-settings-card pdm-loading-host" :aria-label="purchaseSettingsTitle">
+          <SquareLoader v-if="purchaseSettingsLoading" overlay :label="`正在加载${purchaseSettingsTitle}`" />
           <header class="u9-card-heading">
-            <div><h2>采购分析采集设置</h2><p>配置当前公司的U9C组织与历史范围。所选组织全部采集成功后更新采购快照。</p></div>
+            <div><h2>{{ purchaseSettingsTitle }}</h2><p>配置当前公司的U9C组织与历史范围。所选组织全部采集成功后更新采购快照。</p></div>
           </header>
           <el-alert v-if="purchaseSettingsError" :title="purchaseSettingsError" type="error" :closable="false" show-icon />
           <el-form v-if="purchaseSettings && !purchaseSettingsLoading" label-position="top" class="u9-settings-form" :disabled="purchaseSettingsSaving" @submit.prevent="savePurchaseSettings">
@@ -684,6 +694,8 @@ onMounted(() => {
             </div>
             <el-button type="primary" native-type="submit" :loading="purchaseSettingsSaving" :disabled="!purchaseOrganizations.trim() || !purchaseSettings.historyMonths || !purchaseSettings.intervalMinutes">保存采集设置</el-button>
           </el-form>
+          <PurchaseCollectionActivity v-if="active !== false && activeTab === 'purchase-collection'" :key="companyId"
+            :token="token" :configured="!!purchaseSettings?.organizations.length" :settings-busy="purchaseSettingsLoading || purchaseSettingsSaving" />
         </section>
       </el-tab-pane>
 

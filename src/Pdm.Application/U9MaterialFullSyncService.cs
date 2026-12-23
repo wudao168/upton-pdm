@@ -107,15 +107,15 @@ public sealed class U9MaterialFullSyncService(
             }
             run = Aggregate(run, results, completed: true);
             await materials.SaveU9MaterialFullSyncRunAsync(run, cancellationToken);
-            await repository.AppendAuditAsync(new AuditEntry(
-                Guid.NewGuid(), run.CompletedAt!.Value, actor, "u9.material.full-sync", nameof(U9MaterialFullSyncRun), run.Id.ToString(),
-                $"U9C料品自动全量同步：分类{run.CategoryCount}，完成{run.CompletedCategoryCount}，失败{run.FailedCategoryCount}；" +
-                $"发现{run.DiscoveredCount}，新建{run.CreatedCount}，刷新{run.RefreshedCount}，停用{run.CategoryResults.Sum(item => item.InactivatedCount)}，" +
-                $"冲突{run.CategoryResults.Sum(item => item.ConflictCount)}，跳过{run.SkippedCount}；未执行U9C写入。"), cancellationToken);
-            return run;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            await materials.SaveU9MaterialFullSyncRunAsync(run with
+            {
+                Status = U9MaterialFullSyncStatus.Interrupted,
+                LastError = "本轮料品对账已中断或超时，已保留完成的分类记录。",
+                CompletedAt = timeProvider.GetUtcNow()
+            }, CancellationToken.None);
             throw;
         }
         catch (Exception exception)
@@ -129,6 +129,12 @@ public sealed class U9MaterialFullSyncService(
             await materials.SaveU9MaterialFullSyncRunAsync(run, CancellationToken.None);
             throw;
         }
+        await repository.AppendAuditAsync(new AuditEntry(
+            Guid.NewGuid(), run.CompletedAt!.Value, actor, "u9.material.full-sync", nameof(U9MaterialFullSyncRun), run.Id.ToString(),
+            $"U9C料品自动全量同步：分类{run.CategoryCount}，完成{run.CompletedCategoryCount}，失败{run.FailedCategoryCount}；" +
+            $"发现{run.DiscoveredCount}，新建{run.CreatedCount}，刷新{run.RefreshedCount}，停用{run.CategoryResults.Sum(item => item.InactivatedCount)}，" +
+            $"冲突{run.CategoryResults.Sum(item => item.ConflictCount)}，跳过{run.SkippedCount}；未执行U9C写入。"), CancellationToken.None);
+        return run;
     }
 
     private async Task<U9MaterialFullSyncCategoryResult> SynchronizeCategoryAsync(
