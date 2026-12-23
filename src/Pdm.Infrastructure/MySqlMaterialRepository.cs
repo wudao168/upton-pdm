@@ -1300,17 +1300,18 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         }
     }
 
-    public async Task<IReadOnlyList<MaterialSyncTask>> ListSyncTasksAsync(CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<MaterialSyncTask>> ListSyncTasksAsync(CancellationToken cancellationToken, bool includeCompletedBy = false)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        var rows = await connection.QueryAsync<SyncTaskRow>(new CommandDefinition(SyncTaskSelect + " ORDER BY created_at DESC", cancellationToken: cancellationToken));
+        var select = includeCompletedBy ? SyncTaskSelectWithCompletedBy : SyncTaskSelect;
+        var rows = await connection.QueryAsync<SyncTaskRow>(new CommandDefinition(select + " ORDER BY created_at DESC", cancellationToken: cancellationToken));
         return rows.Select(MapTask).ToArray();
     }
 
     public async Task<MaterialSyncTask?> FindSyncTaskAsync(Guid taskId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        var row = await connection.QuerySingleOrDefaultAsync<SyncTaskRow>(new CommandDefinition(SyncTaskSelect + " WHERE id=@TaskId", new { TaskId = taskId }, cancellationToken: cancellationToken));
+        var row = await connection.QuerySingleOrDefaultAsync<SyncTaskRow>(new CommandDefinition(SyncTaskSelectWithCompletedBy + " WHERE id=@TaskId", new { TaskId = taskId }, cancellationToken: cancellationToken));
         return row is null ? null : MapTask(row);
     }
 
@@ -1752,7 +1753,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             var row = await connection.QuerySingleAsync<SyncTaskRow>(new CommandDefinition(
                 SyncTaskSelect + " WHERE id=@TaskId", new { TaskId = taskId }, transaction, cancellationToken: cancellationToken));
             await transaction.CommitAsync(cancellationToken);
-            return (material, MapTask(row));
+            return (material, MapTask(row) with { CompletedBy = audit.Actor });
         }
         catch
         {
@@ -2141,7 +2142,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             ProjectName = row.ProjectName,
             BomHeaderKind = string.IsNullOrWhiteSpace(row.BomHeaderKind) ? null : Enum.Parse<ProjectBomHeaderKind>(row.BomHeaderKind),
             RequestedBy = row.RequestedBy,
-            RequestedAt = Utc(row.RequestedAt)
+            RequestedAt = Utc(row.RequestedAt),
+            CompletedBy = row.CompletedBy
         };
 
     private static MaterialSyncBatch MapBatch(SyncBatchRow row, IEnumerable<SyncBatchItemRow> items) => new(
@@ -2323,7 +2325,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         LEFT JOIN material_code_counter AS counter ON counter.u9_category_code=mc.counter_scope
         """;
 
-    private const string SyncTaskSelect = """
+    private const string SyncTaskColumns = """
         SELECT id,material_id,operation,status,correlation_id,payload_json,payload_sha256,attempt_count,next_attempt_at,last_error,
                response_preview,u9_item_id,u9_item_code,created_at,updated_at,
                (SELECT material_code FROM material_master WHERE material_master.id=u9_material_sync_task.material_id) material_code,
@@ -2343,6 +2345,20 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                COALESCE(
                    (SELECT requested_at FROM material_code_application WHERE material_code_application.material_id=u9_material_sync_task.material_id ORDER BY requested_at DESC LIMIT 1),
                    (SELECT created_at FROM material_master WHERE material_master.id=u9_material_sync_task.material_id)) requested_at
+        """;
+    private const string SyncTaskSelect = SyncTaskColumns + "\nFROM u9_material_sync_task";
+
+    // Successful transitions and their audit entries share the same transaction and timestamp.
+    private const string SyncTaskSelectWithCompletedBy = SyncTaskColumns + """
+        , CASE WHEN status='Succeeded' THEN (
+            SELECT MIN(audit.actor)
+            FROM audit_entry AS audit FORCE INDEX (ix_audit_entity_recent)
+            WHERE audit.entity_type='PdmMaterial'
+              AND audit.entity_id=BIN_TO_UUID(u9_material_sync_task.material_id)
+              AND audit.occurred_at=u9_material_sync_task.updated_at
+              AND audit.action_name IN ('u9.material.sync.created','u9.material.sync.updated','u9.material.sync.idempotent-hit')
+            HAVING COUNT(DISTINCT audit.actor)=1
+        ) END completed_by
         FROM u9_material_sync_task
         """;
 
@@ -2500,6 +2516,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         public string? BomHeaderKind { get; init; }
         public string? RequestedBy { get; init; }
         public DateTime? RequestedAt { get; init; }
+        public string? CompletedBy { get; init; }
     }
 
     private sealed class SyncBatchRow

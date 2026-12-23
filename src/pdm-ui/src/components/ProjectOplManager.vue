@@ -15,6 +15,7 @@ import { Download, Plus, RotateCw as RefreshCw } from '@lucide/vue'
 import { completeProjectOpl, getProjectExportMetadata, markProjectOplViewed, PdmApiError, readOplAttachment, readProjectOpl, saveProjectOpl, transcribeProjectOpl } from '../api'
 import type { ProjectSummary } from '../types'
 import type { OplAttachment, OplInput, OplReleaseRecord, OplRow, OplView } from '../projectOpl'
+import { oplProjectWorkLabel } from '../projectOpl'
 import { useUserDisplayName } from '../userDisplay'
 import { downloadOplWorkbook } from '../oplWorkbook'
 import { oplOrderKey, readTablePreference, refreshTablePreferences, tablePreferenceVersion, writeTablePreference } from '../plmTablePreferences'
@@ -84,7 +85,7 @@ function canCreateIn(projectId: string) {
   return ['project.tab.opl.view', 'project.opl.view', 'project.content.write', 'project.opl.create']
     .every(permission => target?.effectiveProjectPermissions?.includes(permission) === true)
 }
-const canCreate = computed(() => canCreateIn(props.project.id))
+const canCreate = computed(() => !view.value.projectWorkStage && canCreateIn(props.project.id))
 const canCreateDraft = computed(() => canCreate.value && canCreateIn(draft.value.relatedProjectId ?? rootProject.value.id))
 const canUseSpeech = computed(() => projectWritable.value && !readonly.value && (editing.value
   ? props.project.permissionSchemaVersion !== 2 || props.project.effectiveProjectPermissions?.includes('project.opl.edit')
@@ -97,8 +98,8 @@ const snapshot = () => JSON.stringify({ draft: draft.value, attachments: retaine
 const dirty = computed(() => drawer.value && !readonly.value && (snapshot() !== baseline.value || files.value.length > 0))
 const closed = (state: string) => ['已完成', '已作废'].includes(state)
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
-const overdue = (row: OplRow) => !closed(row.issue.status) && Boolean(row.issue.dueDate && row.issue.dueDate < today())
-const activeCount = computed(() => scopedRows.value.filter(row => !closed(row.issue.status)).length)
+const overdue = (row: OplRow) => !row.projectWorkStage && !closed(row.issue.status) && Boolean(row.issue.dueDate && row.issue.dueDate < today())
+const activeCount = computed(() => scopedRows.value.filter(row => !row.projectWorkStage && !closed(row.issue.status)).length)
 const overdueCount = computed(() => scopedRows.value.filter(overdue).length)
 const filtered = computed(() => props.embeddedRows ?? scopedRows.value.filter(({ issue }) =>
   (!query.value.trim() || `${issue.number} ${issue.description} ${issue.solution}`.toLowerCase().includes(query.value.trim().toLowerCase()))
@@ -401,7 +402,7 @@ void load()
     <OplBoard :order="boardOrder" @reorder="reorder" v-if="viewMode === 'board'" :rows="filtered" :busy="loading || saving || !!completing || !!moving" :moving-id="moving" :name="name" :overdue="overdue" @open="open" @move="moveIssue" />
     <div v-else-if="mobile" class="mobile-opl-list" v-loading="loading">
       <article v-for="row in visible" :key="row.issue.id" class="mobile-opl-card">
-        <header><strong>#{{ row.issue.number }}</strong><span>{{ row.issue.status }} · {{ row.issue.priority }}</span><span v-if="overdue(row)" class="opl-overdue">已逾期</span></header>
+        <header><strong>#{{ row.issue.number }}</strong><span>{{ oplProjectWorkLabel(row.projectWorkStage) || row.issue.status }} · {{ row.issue.priority }}</span><span v-if="overdue(row)" class="opl-overdue">已逾期</span></header>
         <p>{{ row.issue.description }}</p><p v-if="row.issue.solution">解决措施：{{ row.issue.solution }}</p>
         <small>{{ relatedProject(row.issue.relatedProjectId) }} · 负责人 <PersonName :name="name(row.issue.owner)" /> · 需求日期 {{ row.issue.dueDate || '未设置' }}</small>
         <footer><el-button @click="open(row)">{{ row.canEdit ? '查看 / 编辑' : '查看详情' }}</el-button><el-button v-if="!closed(row.issue.status) && row.canComplete" :disabled="loading || saving || !!completing" @click="complete(row)">确认完成</el-button><el-button v-for="file in row.issue.attachments" :key="file.id" @click="attachment(row, file)">{{ file.name }}</el-button></footer>
@@ -413,7 +414,7 @@ void load()
       <el-table-column label="序号" width="100" fixed><template #default="{ row }">{{ row.issue.number }}</template></el-table-column>
       <el-table-column label="子项目" width="200" show-overflow-tooltip><template #default="{ row }">{{ relatedProject(row.issue.relatedProjectId) }}</template></el-table-column>
       <el-table-column label="优先级" width="100"><template #default="{ row }"><el-tag :type="['紧急', '高'].includes(row.issue.priority) ? 'danger' : 'info'" size="small">{{ row.issue.priority }}</el-tag></template></el-table-column>
-      <el-table-column label="实施状态" width="100"><template #default="{ row }"><el-tag :type="row.issue.status === '已完成' ? 'success' : row.issue.status === '处理中' ? 'warning' : 'info'" size="small">{{ row.issue.status }}</el-tag></template></el-table-column>
+      <el-table-column label="实施状态" width="100"><template #default="{ row }"><el-tag :type="row.projectWorkStage ? 'info' : row.issue.status === '已完成' ? 'success' : row.issue.status === '处理中' ? 'warning' : 'info'" size="small">{{ oplProjectWorkLabel(row.projectWorkStage) || row.issue.status }}</el-tag></template></el-table-column>
       <el-table-column prop="issue.description" label="问题描述" width="300"><template #default="{ row }"><span class="opl-description" :title="row.issue.description">{{ row.issue.description }}</span></template></el-table-column>
       <el-table-column v-if="!embeddedView" label="附件" width="200"><template #default="{ row }"><div class="opl-attachments"><button v-for="file in row.issue.attachments.slice(0, 2)" :key="file.id" :title="file.name" :aria-label="`查看附件 ${file.name}`" @click.stop="attachment(row, file)"><img v-if="thumbnails[file.id]" :src="thumbnails[file.id]" :alt="file.name"><span v-else>{{ file.name }}</span></button><button v-if="row.issue.attachments.length > 2" @click.stop="openFromList(row)">+{{ row.issue.attachments.length - 2 }}</button></div><span v-if="!row.issue.attachments.length">—</span></template></el-table-column>
       <el-table-column prop="issue.solution" label="解决措施" width="300" show-overflow-tooltip />
@@ -439,7 +440,7 @@ void load()
         <div class="opl-detail__creator">提交者：<strong><PersonName :name="editing.issue.createdByDisplayName || name(editing.issue.createdBy)" /></strong></div>
         <h2 class="opl-detail__description">{{ editing.issue.description }}</h2>
         <OplVoiceAttachments :key="editing.issue.id" :files="voiceAttachments" :load="loadVoiceAttachment" :active="drawer && drawerTab === 'issue'" />
-        <div class="opl-detail__properties"><span class="opl-board-priority" :data-priority="editing.issue.priority">{{ editing.issue.priority }}</span><span>{{ editing.issue.status }}</span><span class="opl-board-owner"><PersonName :name="name(editing.issue.owner)" /></span></div>
+        <div class="opl-detail__properties"><span class="opl-board-priority" :data-priority="editing.issue.priority">{{ editing.issue.priority }}</span><span>{{ oplProjectWorkLabel(editing.projectWorkStage) || editing.issue.status }}</span><span class="opl-board-owner"><PersonName :name="name(editing.issue.owner)" /></span></div>
         <dl class="opl-detail__dates"><div><dt>提交日期</dt><dd>{{ date(editing.issue.createdAt) }}</dd></div><div><dt>需求完成日期</dt><dd :class="{ 'opl-overdue': overdue(editing) }">{{ editing.issue.dueDate || '未设置' }}</dd></div><div><dt>预计完成日期</dt><dd>{{ editing.issue.expectedCompletionDate || '未设置' }}</dd></div></dl>
         <section class="opl-detail__solution"><h3>解决措施</h3><p>{{ editing.issue.solution || '尚未填写解决措施' }}</p></section>
       </section>

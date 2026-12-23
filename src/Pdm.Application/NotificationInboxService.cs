@@ -6,7 +6,7 @@ namespace Upton.Pdm.Application;
 public sealed record NotificationCleanupDecision(UserNotification Notification, bool Resolved, string Reason);
 
 public sealed class NotificationInboxService(IPdmRepository repository, IProjectPlanningRepository plans,
-    IProjectApplicationRepository applications, IValidationPlanRepository validations, TimeProvider clock)
+    IProjectApplicationRepository applications, IValidationPlanRepository validations, TimeProvider clock, ProjectWorkGate? workGate = null)
 {
     private static readonly HashSet<string> ReleaseCategories = ["ReleasePreviewPending", "ReleasePreviewResult", "ReleaseDeliveryResult", "ReleaseApprovalPending", "ReleaseApprovalRejected", "ReleaseManagementRisk"];
 
@@ -26,6 +26,8 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
     public async Task<IReadOnlyList<NotificationCleanupDecision>> ReviewAsync(IReadOnlyList<UserNotification> notices, CancellationToken ct)
     {
         if (notices.Count == 0) return [];
+        var stopped = workGate is null ? new Dictionary<Guid, string>() : await workGate.ReadAsync(
+            notices.Where(ProjectWorkGate.IsTaskNotice).Select(item => item.ProjectId!.Value), ct);
         var decisions = (await ReleaseManagementNotifications.ReviewLegacyAsync(repository,
             notices.Where(item => ReleaseCategories.Contains(item.Category) && item.ReleasePackageId is not null).ToArray(), ct)).ToDictionary(item => item.Notification.Id);
         var directory = await repository.GetOrganizationDirectoryAsync(ct);
@@ -38,6 +40,12 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
         IReadOnlyList<EditHandoff>? handoffs = null;
         foreach (var notice in notices)
         {
+            if (ProjectWorkGate.IsTaskNotice(notice) && stopped.TryGetValue(notice.ProjectId!.Value, out var stop))
+            {
+                if (ProjectWorkGate.IsClosed(stop)) decisions[notice.Id] = new(notice, true, "项目已取消或终止");
+                else decisions.Remove(notice.Id);
+                continue;
+            }
             if (decisions.ContainsKey(notice.Id)) continue;
             if (notice.IsSenderReceipt) { decisions[notice.Id] = new(notice, false, "发送回执属于发起记录"); continue; }
             if (!userCache.TryGetValue(notice.Recipient, out var user)) userCache[notice.Recipient] = user = await repository.FindUserAsync(notice.Recipient, ct);

@@ -2,6 +2,7 @@
 import PersonName from './PersonName.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { OplRow } from '../projectOpl'
+import { oplProjectWorkLabel } from '../projectOpl'
 import { canMoveOpl, oplBoardState, oplBoardStates } from '../oplBoard'
 import '../styles/opl-board.css'
 const props = defineProps<{ rows: OplRow[]; order?: Record<string, string[]>; busy: boolean; movingId: string | null; name: (username: string) => string; overdue: (row: OplRow) => boolean }>()
@@ -201,6 +202,7 @@ onBeforeUnmount(clearPointer)
             <button type="button" class="opl-board-card__open" :aria-label="`查看问题 #${row.issue.number} ${row.issue.description}`" :disabled="busy" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" @keydown="keyboardMove($event, row)" @click="openCard(row)">
               <span class="opl-board-card__meta"><span class="opl-board-priority" :data-priority="row.issue.priority">{{ row.issue.priority }}</span><span class="opl-board-owner" :title="name(row.issue.owner)"><PersonName :name="name(row.issue.owner)" /></span></span>
               <span class="opl-board-card__description">{{ row.issue.description }}</span>
+              <span v-if="row.projectWorkStage">{{ oplProjectWorkLabel(row.projectWorkStage) }}</span>
               <span class="opl-board-card__dates"><span><small>提交</small><time>{{ new Date(row.issue.createdAt).toLocaleDateString('sv-SE') }}</time></span><span :class="{ 'opl-overdue': overdue(row) }"><small>需求</small><time>{{ row.issue.dueDate || '未设置' }}</time></span></span>
             </button>
           </article>

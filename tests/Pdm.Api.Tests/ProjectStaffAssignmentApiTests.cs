@@ -38,7 +38,12 @@ public sealed class ProjectStaffAssignmentApiTests
         }, default);
         var authorization = await repository.GetAuthorizationSettingsAsync(default);
         await repository.SaveAuthorizationSettingsAsync(authorization with { Templates = authorization.Templates.Select(t => t.RoleCode == "Engineer"
-            ? t with { Grants = t.Grants.Select(g => g.Permission == "project.phase-owners.manage" ? g with { Scopes = ["root-primary-manager"] } : g).ToArray() } : t).ToArray() }, authorization.Revision, default);
+            ? t with { Grants = t.Grants.Select(g => g.Permission switch
+            {
+                AuthorizationActions.ProjectPhaseOwnersManage => g with { Scopes = ["root-primary-manager"] },
+                PermissionCodes.ProjectDesignerAssign => g with { Scopes = ["root-primary-manager", "MainDesigner"] },
+                _ => g
+            }).ToArray() } : t).ToArray() }, authorization.Revision, default);
         void Authenticate(string username) {
             var jwt = new JwtSecurityToken("upton-pdm", "upton-pdm-clients", [new(ClaimTypes.Name, username), new(ClaimTypes.Role, "Engineer")], expires: DateTime.UtcNow.AddMinutes(10), signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")), SecurityAlgorithms.HmacSha256));
             client.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(jwt));
@@ -74,7 +79,20 @@ public sealed class ProjectStaffAssignmentApiTests
         Assert.Equal("staff-worker", afterClear.PhaseOwners["ElectricalHardware"]);
         Assert.Equal("staff-pm", afterClear.PhaseOwners["Acceptance"]);
         Assert.Equal("staff-pm", (await repository.FindProjectAsync(root.Id, default))!.PhaseOwners["MechanicalAssembly"]);
+        var patch = $"/api/projects/{child.Id}/phase-owners";
+        var selected = new { phaseOwners = new Dictionary<string, string> { ["MECHANICALASSEMBLY"] = "staff-pm", ["ElectricalAssembly"] = "" } };
+        Assert.Equal(HttpStatusCode.OK, (await client.PatchAsJsonAsync(patch, selected)).StatusCode);
+        var afterPatch = (await repository.FindProjectAsync(child.Id, default))!;
+        Assert.Equal("staff-pm", afterPatch.PhaseOwners["MechanicalAssembly"]);
+        Assert.False(afterPatch.PhaseOwners.ContainsKey("ElectricalAssembly"));
+        Assert.Equal("staff-worker", afterPatch.PhaseOwners["ElectricalHardware"]);
+        Assert.Equal("staff-pm", afterPatch.PhaseOwners["Acceptance"]);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PatchAsJsonAsync(patch, new { phaseOwners = new Dictionary<string, string>() })).StatusCode);
+        var invalid = new { phaseOwners = new Dictionary<string, string> { ["ElectricalHardware"] = "", ["Unknown"] = "" } };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PatchAsJsonAsync(patch, invalid)).StatusCode);
+        Assert.Equal("staff-worker", (await repository.FindProjectAsync(child.Id, default))!.PhaseOwners["ElectricalHardware"]);
         Authenticate("staff-outsider");
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PatchAsJsonAsync(patch, selected)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(scope, clear)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{root.Id}/phase-owners", new { phaseOwners = childOwners })).StatusCode);
 
@@ -91,9 +109,12 @@ public sealed class ProjectStaffAssignmentApiTests
         Assert.True(accessible.CanAssignExecutionUnit);
         Assert.True(accessible.CanManageMainStaffing);
         Assert.False(accessible.CanReassignPrimaryManager);
-        Assert.False(accessible.CanAssignDesigners);
+        Assert.True(accessible.CanAssignDesigners);
         Assert.True(accessible.CanManagePhaseOwners);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "staff-outsider" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/projects/{root.Id}/designers", new { designers = new[] { "staff-worker" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "staff-outsider" } })).StatusCode);
+        Assert.Equal(["staff-worker"], (await repository.FindProjectAsync(root.Id, default))!.Designers);
+        Assert.Equal(["staff-outsider"], (await repository.FindProjectAsync(child.Id, default))!.Designers);
         var nonLeadChild = (await client.GetFromJsonAsync<Project>($"/api/projects/{child.Id}"))!;
         Assert.True(nonLeadChild.CanAssignChildProjectManager);
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/manager", new { projectManager = "staff-pm" })).StatusCode);

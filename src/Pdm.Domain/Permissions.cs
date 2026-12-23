@@ -4,6 +4,7 @@ public static class PermissionCodes
 {
     public const string WorkHoursReportView = "work-hours.report.view";
     public const string WorkHoursSettingsManage = "work-hours.settings.manage";
+    public const string NotificationRemindersManage = "notifications.reminders.manage";
     public const string ProjectBudgetView = "project.budget.view";
     public const string ProjectOriginalBudgetView = "project.budget.original.view";
     public const string ProjectGalleryPin = "project.gallery.pin";
@@ -176,7 +177,7 @@ public static class RolePermissionCatalog
         new(PermissionCodes.ProjectStaffingManage, "配置项目经理与设计负责人", "项目分工", "在授权范围内维护主项目的项目经理、协同经理及主设计。转让本人职务须另获转让权限，协同经理不能仅凭协同身份更换主经理。", Sensitive: true),
         new(PermissionCodes.ProjectChildManagerAssign, "分配子项目负责人", "项目分工", "仅调整获授权子项目的负责人，不含主项目经理和设计人员。", Sensitive: true) { Scope = "project" },
         new(PermissionCodes.ProjectCustomPositionAssign, "分配自定义岗位", "项目分工", "在项目信息页维护已指定执行单位的项目自定义岗位人员，不含设计人员和阶段负责人。", Sensitive: true) { Scope = "project" },
-        new(PermissionCodes.ProjectDesignerAssign, "分配设计人员", "项目分工", "仅当前项目或所属主项目的主设计可在获准的项目范围内分配设计人员。"),
+        new(PermissionCodes.ProjectDesignerAssign, "分配设计人员", "项目分工", "在授权范围内分配项目设计人员，须有项目写入权限且主项目已分配执行事业部。"),
         new(PermissionCodes.ProjectContentView, "查看项目图档与业务内容", "项目内容", "拥有此权限的角色可查看所属公司内项目的图档、BOM、发布和版本内容。"),
         new(PermissionCodes.ProjectContentReset, "重置项目内容", "项目内容", "仅管理员可在项目从未发布且未同步外部系统时，将项目内容整体重置并保留30天恢复快照。", Sensitive: true),
         new(PermissionCodes.DocumentEdit, "登记、签出和存档图档", "项目内容", Sensitive: true),

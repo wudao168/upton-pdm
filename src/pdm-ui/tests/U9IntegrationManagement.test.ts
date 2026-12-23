@@ -41,7 +41,7 @@ const customerSettings = {
 function mountPage() {
   return mount(U9IntegrationManagement, {
     props: {
-      token: 'token', customers: [{ id: 'customer-1', code: 'C001', name: '测试客户', isActive: true }], customerSettings,
+      token: 'token', companyId: 'org-ks', customers: [{ id: 'customer-1', code: 'C001', name: '测试客户', isActive: true }], customerSettings,
       pending: false, canViewU9: true, canManageBase: true, canManageCustomers: true,
       onSaveCustomerSettings: vi.fn(async input => ({ ...customerSettings, ...input, passwordConfigured: true })),
       onTestCustomerConnection: vi.fn(async () => ({ customerCount: 1, skippedCount: 0, testedAt: '2026-08-20T00:00:00Z' })),
@@ -56,7 +56,7 @@ describe('U9IntegrationManagement', () => {
     vi.clearAllMocks()
     api.getU9MaterialIntegration.mockResolvedValue({ ...settings })
     api.getU9MaterialFullSyncStatus.mockResolvedValue({
-      scheduleTime: '02:00', checkIntervalMinutes: 30,
+      settings: { autoSyncEnabled: true, scheduleTime: '02:00', syncIntervalHours: 24, referencePageSize: 1000, detailBatchSize: 50 },
       categories: [{ code: '0101', name: '电气外购件' }, { code: '0302', name: '设备' }],
       latestRun: {
         id: 'run-1', triggerKind: 'Scheduled', status: 'Succeeded', categoryCodes: ['0101', '0302'],
@@ -99,7 +99,7 @@ describe('U9IntegrationManagement', () => {
 
     expect(wrapper.find('.u9-integration-page > .pdm-pagebar').exists()).toBe(false)
     const tabs = wrapper.findAll('[role="tab"]')
-    expect(tabs.map(tab => tab.text())).toEqual(['基础设置', '接口设置', '客户查询', '料品同步'])
+    expect(tabs.map(tab => tab.text())).toEqual(['基础设置', '接口设置', '客户查询', '料品同步', '采购分析采集'])
     expect(tabs.find(tab => tab.text().includes('基础设置'))?.attributes('aria-selected')).toBe('true')
     expect(wrapper.get('input[name="u9BaseUrl"]').element).toHaveProperty('value', settings.baseUrl)
 
@@ -119,6 +119,7 @@ describe('U9IntegrationManagement', () => {
     await wrapper.findAll('[role="tab"]').find(tab => tab.text().includes('接口设置'))!.trigger('click')
     await flushPromises()
     const interfacePage = wrapper.get('[aria-label="U9C接口设置"]')
+    expect(interfacePage.find('.u9-card-heading, .el-alert').exists()).toBe(false)
     expect(interfacePage.text()).toContain('客户接口')
     expect(interfacePage.text()).toContain('料品接口')
     expect(interfacePage.text()).toContain('库存与采购接口')
@@ -137,9 +138,9 @@ describe('U9IntegrationManagement', () => {
     await flushPromises()
 
     const panel = wrapper.get('[aria-label="U9C料品自动全量同步"]')
-    expect(panel.text()).toContain('每日 02:00，每 30 分钟检查')
+    expect(panel.text()).toContain('每日 02:00')
     expect(panel.text()).toContain('0302 设备')
-    expect(panel.text()).toContain('发现料品120')
+    expect(panel.text()).toContain('本轮对账（新建＋刷新）118')
     expect(panel.text()).toContain('最大流水')
     expect(panel.text()).toContain('立即全量同步')
     expect(panel.text()).not.toContain('每类最多10条')

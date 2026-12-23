@@ -3,7 +3,7 @@ import '../styles/category-manager.css'
 import { computed, inject, reactive, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { ChevronRight } from '@lucide/vue'
-import { deleteStandardLibraryCategory, reorderStandardLibraryCategories, saveStandardLibraryCategory } from '../api'
+import { deleteStandardLibraryCategory, PdmApiError, reorderStandardLibraryCategories, saveStandardLibraryCategory } from '../api'
 import { pagePreferenceScopeKey, readPagePreference, writePagePreference } from '../pagePreference'
 import { ElMessage } from '../statusMessage'
 import { standardCategoryIcon, standardCategoryIconGroups } from '../standardCategoryIcons'
@@ -122,6 +122,26 @@ async function deleteCategory(category: StandardLibraryCategory) {
   finally { saving.value = false }
 }
 
+async function toggleCategoryVisibility(category: StandardLibraryCategory) {
+  if (busy.value) return
+  const isHidden = !category.isHidden
+  const { name, parentId, sortOrder, isActive, rowVersion } = category
+  saving.value = true
+  try {
+    const saved = await saveStandardLibraryCategory({ name, parentId, sortOrder, isActive, isHidden, expectedRowVersion: rowVersion }, props.token, category.id)
+    if (editingCategoryId.value === category.id && categoryForm.expectedRowVersion === rowVersion) {
+      categoryForm.expectedRowVersion = saved.rowVersion
+    }
+    await refresh()
+    ElMessage.success(isHidden ? '标准分类已从左侧隐藏' : '标准分类已恢复显示')
+  } catch (error) {
+    if (error instanceof PdmApiError && error.status === 409) await refresh()
+    ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '标准分类显示状态更新失败'))
+  } finally {
+    saving.value = false
+  }
+}
+
 function canMoveCategory(category: StandardLibraryCategory, direction: -1 | 1) {
   const position = categoryPositions.value.get(category.id)
   if (!position) return false
@@ -162,13 +182,16 @@ async function moveCategory(category: StandardLibraryCategory, direction: -1 | 1
               <span v-else class="category-toggle-placeholder" aria-hidden="true"></span>
               <StandardCategoryIcon v-if="!item.category.parentId" :icon-key="item.category.iconKey" :category-name="item.category.name" />
               <strong :title="item.category.name">{{ item.category.name }}</strong><span v-if="!item.depth">{{ item.category.code }}</span>
-              <el-tag size="small" :type="item.category.isActive ? 'success' : 'info'">{{ item.category.isActive ? '启用' : '停用' }}</el-tag>
+              <el-tag size="small" :type="item.category.isActive && !item.category.isHidden && !item.category.isHiddenInNavigation ? 'success' : 'info'">
+                {{ item.category.isHidden ? '已隐藏' : item.category.isHiddenInNavigation ? '随上级隐藏' : item.category.isActive ? '启用' : '停用' }}
+              </el-tag>
             </div>
             <div class="category-manager__actions">
               <el-button link :disabled="busy || !canMoveCategory(item.category, -1)" @click="moveCategory(item.category, -1)">上移</el-button>
               <el-button link :disabled="busy || !canMoveCategory(item.category, 1)" @click="moveCategory(item.category, 1)">下移</el-button>
               <el-button link type="primary" :disabled="busy" @click="openCategoryEditor(undefined, item.category.id)">添加子级</el-button>
               <el-button link :disabled="busy" @click="openCategoryEditor(item.category)">编辑</el-button>
+              <el-button link :disabled="busy" @click="toggleCategoryVisibility(item.category)">{{ item.category.isHidden ? '恢复显示' : '隐藏' }}</el-button>
               <el-button link type="danger" :disabled="busy" @click="deleteCategory(item.category)">删除</el-button>
             </div>
           </div>

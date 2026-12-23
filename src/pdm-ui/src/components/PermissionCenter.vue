@@ -38,7 +38,6 @@ const resultFilters = [
   { key: 'denied', label: '未授权' },
 ] as const
 const projectDownloadPermission = 'project.content.download'
-const assignProjectDesigners = 'project.designer.assign'
 const data = ref<AuthorizationDirectory>()
 const draft = ref<AuthorizationSettings>()
 const loading = ref(false)
@@ -240,7 +239,7 @@ const historicalScopes = computed(() => {
     data.value?.roleProjectPositions?.find(position => position.key === key)?.name ?? '已停用分工') ?? []
   const descriptions = new Map<string, string>()
   for (const current of template.value?.grants ?? []) {
-    if (current.permission === assignProjectDesigners || permissionByCode.value.get(current.permission)?.scope !== 'project') continue
+    if (permissionByCode.value.get(current.permission)?.scope !== 'project') continue
     const text = historicalScopeDescription(current.scopes, positions, scopes.value)
     if (text) descriptions.set(current.permission, text)
   }
@@ -1091,7 +1090,6 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
                     </td>
                     <td data-label="适用关系">
                       <span v-if="template.automaticRelationship && grant(p.code)?.scopes.length">{{ scopeLabel(template.automaticRelationship, p.scope) }}</span>
-                      <span v-else-if="p.code === assignProjectDesigners && grant(p.code)?.scopes.length" :title="p.description || undefined">仅主设计</span>
                       <el-button v-else-if="grant(p.code)" link type="primary" aria-haspopup="dialog"
                         :aria-label="p.name + '适用关系'" :title="displayedScopes(p.code, p.scope).map(key => scopeLabel(key, p.scope)).join('、')"
                         class="authorization-scope-trigger" @click="openRelations(p.code)">

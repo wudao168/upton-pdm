@@ -310,6 +310,8 @@ public sealed record StandardLibraryCategory(
     string? Code = null)
 {
     public string? IconKey { get; init; }
+    public bool IsHidden { get; init; }
+    public bool IsHiddenInNavigation { get; init; }
 }
 
 public sealed record StandardLibraryMembership(
@@ -366,6 +368,7 @@ public sealed record MaterialSyncTask(
     public ProjectBomHeaderKind? BomHeaderKind { get; init; }
     public string? RequestedBy { get; init; }
     public DateTimeOffset? RequestedAt { get; init; }
+    public string? CompletedBy { get; init; }
 }
 
 public sealed record U9MaterialFullSyncCategoryResult(
@@ -379,7 +382,9 @@ public sealed record U9MaterialFullSyncCategoryResult(
     bool Succeeded,
     string? Error,
     int InactivatedCount = 0,
-    int ConflictCount = 0);
+    int ConflictCount = 0,
+    int? ReferencePageSize = null,
+    int? DetailBatchSize = null);
 
 public sealed record U9MaterialFullSyncRun(
     Guid Id,

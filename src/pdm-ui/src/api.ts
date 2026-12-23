@@ -234,7 +234,7 @@ export async function readStructurePreview(revisionId: string, fileKey: string, 
 }
 
 export class PdmApiError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(message: string, public readonly status: number, public readonly code?: string) {
     super(message)
   }
 }
@@ -736,14 +736,16 @@ async function performJsonRequest<T>(path: string, init: RequestInit, token?: st
       throw new PdmApiError(message, response.status)
     }
     let message = `PLM API请求失败（${response.status}）`
+    let code: string | undefined
     try {
-      const problem = await response.json() as { title?: string; detail?: string; message?: string; errors?: Record<string, string[]> }
+      const problem = await response.json() as { title?: string; detail?: string; message?: string; code?: string; errors?: Record<string, string[]> }
       const validation = problem.errors ? Object.values(problem.errors).flat().join('；') : ''
       message = problem.detail || problem.message || validation || problem.title || message
+      code = problem.code
     } catch {
       // Keep the status-based message when the response has no JSON body.
     }
-    throw new PdmApiError(message, response.status)
+    throw new PdmApiError(message, response.status, code)
   }
 
   if (response.status === 204) return undefined as T
@@ -1113,7 +1115,7 @@ export function listStandardLibraryCategories(token: string, includeInactive = f
   return requestJson<StandardLibraryCategory[]>(`/api/standard-library/categories${includeInactive ? '?includeInactive=true' : ''}`, {}, token)
 }
 
-export function saveStandardLibraryCategory(input: { name: string; code?: string | null; iconKey?: string | null; parentId?: string | null; sortOrder: number; isActive: boolean; expectedRowVersion?: number | null }, token: string, categoryId?: string): Promise<StandardLibraryCategory> {
+export function saveStandardLibraryCategory(input: { name: string; code?: string | null; iconKey?: string | null; parentId?: string | null; sortOrder: number; isActive: boolean; isHidden?: boolean; expectedRowVersion?: number | null }, token: string, categoryId?: string): Promise<StandardLibraryCategory> {
   return requestJson<StandardLibraryCategory>(categoryId ? `/api/standard-library/categories/${categoryId}` : '/api/standard-library/categories', {
     method: categoryId ? 'PUT' : 'POST', body: JSON.stringify(input),
   }, token)
@@ -1447,6 +1449,10 @@ export function getU9MaterialFullSyncStatus(token: string): Promise<U9MaterialFu
   return requestJson<U9MaterialFullSyncStatusResponse>('/api/u9-material-full-sync/status', {}, token)
 }
 
+export function updateU9MaterialFullSyncSettings(settings: U9MaterialFullSyncStatusResponse['settings'], token: string): Promise<U9MaterialFullSyncStatusResponse['settings']> {
+  return requestJson('/api/u9-material-full-sync/settings', { method: 'PUT', body: JSON.stringify(settings) }, token)
+}
+
 export function listMaterialInventory(filters: U9InventoryFilters, token: string, signal?: AbortSignal): Promise<U9InventoryPage> {
   const params = new URLSearchParams()
   if (filters.similarSpecification !== undefined) params.set('similarSpecification', filters.similarSpecification.trim())
@@ -1747,10 +1753,10 @@ export async function checkHealth(signal?: AbortSignal): Promise<boolean> {
   }
 }
 
-export function login(username: string, password: string): Promise<AuthSession> {
+export function login(username: string, password: string, newPassword?: string): Promise<AuthSession> {
   return requestJson<AuthSession>('/api/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ username: username.trim(), password, clientInstanceId: browserLoginInstance(), clientType: window.chrome?.webview ? 'desktop' : 'web' }),
+    body: JSON.stringify({ username: username.trim(), password, newPassword, clientInstanceId: browserLoginInstance(), clientType: window.chrome?.webview ? 'desktop' : 'web' }),
   })
 }
 
@@ -2020,8 +2026,10 @@ export async function updateChildProjectDesigners(projectId: string, designers: 
   return mapProject(await requestJson<ApiProject>(`/api/projects/${projectId}/designers`, { method: 'PUT', body: JSON.stringify({ designers }) }, token))
 }
 
-export async function updateProjectPhaseOwners(projectId: string, phaseOwners: import('./types').ProjectPhaseOwners, token: string, phase?: keyof import('./types').ProjectPhaseOwners): Promise<ProjectSummary> {
-  return mapProject(await requestJson<ApiProject>(`/api/projects/${projectId}/phase-owners${phase ? '/' + encodeURIComponent(phase) : ''}`, { method: 'PUT', body: JSON.stringify({ phaseOwners }) }, token))
+export async function updateProjectPhaseOwners(projectId: string, phaseOwners: import('./types').ProjectPhaseOwners, token: string, scope?: import('./types').ProjectPhaseOwnerUpdateScope): Promise<ProjectSummary> {
+  const selected = scope === 'selected'
+  const url = `/api/projects/${projectId}/phase-owners${scope && !selected ? '/' + encodeURIComponent(scope) : ''}`
+  return mapProject(await requestJson<ApiProject>(url, { method: selected ? 'PATCH' : 'PUT', body: JSON.stringify({ phaseOwners }) }, token))
 }
 
 export async function updateChildProjectManager(projectId: string, projectManager: string, token: string): Promise<ProjectSummary> {
@@ -2649,6 +2657,33 @@ export async function listMyApprovalTasks(token: string, previous: readonly MyAp
   return groups.flat()
 }
 
+type NotificationInboxWithPopups = import('./notificationReminders').NotificationInboxWithPopups
+type NotificationReminderRule = import('./notificationReminders').NotificationReminderRule
+type NotificationReminderSettings = import('./notificationReminders').NotificationReminderSettings
+
+export function getNotificationReminderSettings(token: string, companyId: string): Promise<NotificationReminderSettings> {
+  return requestJson('/api/notification-reminders/popup', { headers: { 'X-Company-Id': companyId } }, token)
+}
+
+export function saveNotificationReminderSettings(
+  token: string, companyId: string, scope: 'company' | 'personal', expectedRowVersion: number, rule: NotificationReminderRule | null,
+): Promise<NotificationReminderSettings> {
+  return requestJson('/api/notification-reminders/popup/' + scope, {
+    method: 'PUT',
+    headers: { 'X-Company-Id': companyId },
+    body: JSON.stringify({ companyId, expectedRowVersion, rule }),
+  }, token)
+}
+
+export async function listUserNotificationInbox(token: string): Promise<NotificationInboxWithPopups> {
+  const data = await requestJson<UserNotification[] | NotificationInboxWithPopups>('/api/notifications/mine?take=200&includePopups=true', {}, token)
+  if (Array.isArray(data)) return { notifications: data, popupNotificationIds: [] }
+  if (!Array.isArray(data?.notifications) || !Array.isArray(data.popupNotificationIds)) {
+    throw new PdmApiError('系统消息返回格式无效。', 502)
+  }
+  return data
+}
+
 export function listUserNotifications(token: string): Promise<UserNotification[]> {
   return requestJson('/api/notifications/mine?take=200', {}, token)
 }
@@ -2753,8 +2788,12 @@ export function updateProjectPlanTaskProgress(projectId: string, taskId: string,
   return requestJson(`/api/projects/${projectId}/plan/tasks/${taskId}/progress`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }
 
-export function setProjectPlanStage(projectId: string, input: { stage?: import('./types').ProjectPlanStage; reason: string; expectedRowVersion: number }, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/stage`, { method: 'PUT', body: JSON.stringify(input) }, token)
+export function readProjectWorkControl(projectId: string, token: string, signal?: AbortSignal): Promise<import('./types').ProjectWorkControl> {
+  return requestJson(`/api/projects/${projectId}/work-control`, { signal }, token)
+}
+
+export function setProjectWorkControl(projectId: string, input: { stage: import('./types').ProjectPlanStage | null; reason: string; expectedRowVersion: number; notifyGroup?: boolean }, token: string): Promise<import('./types').ProjectWorkControl> {
+  return requestJson(`/api/projects/${projectId}/work-control`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }
 
 export function reuseProjectPlan(rootProjectId: string, input: { sourceProjectId: string; targetProjectIds: string[]; replaceExisting: boolean; changeReason: string }, token: string): Promise<import('./types').ProjectPlan[]> {

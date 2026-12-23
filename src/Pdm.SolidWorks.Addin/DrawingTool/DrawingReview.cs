@@ -47,7 +47,7 @@ internal sealed partial class DrawingToolRunner
             {
                 if(!result.CanOpenGenerated || isReadOnlyPreview(path))
                     throw new DrawingToolException("请先在当前实例打开对应工程图，再点击定位。");
-                openGenerated(path);
+                openDrawing(path, false);
                 for(int i=0;i<40;i++)
                 {
                     await Task.Delay(200);

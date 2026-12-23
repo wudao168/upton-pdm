@@ -74,10 +74,12 @@ const AiAssistant = defineAsyncComponent(() => import('./components/AiAssistant.
 const DesignTools = defineAsyncComponent(() => import('./components/DesignTools.vue'))
 const QualityReviewWorkbench = defineAsyncComponent(() => import('./components/QualityReviewWorkbench.vue'))
 const ProjectRetrospective = defineAsyncComponent(() => import('./components/ProjectRetrospective.vue'))
+const NotificationPopup = defineAsyncComponent(() => import('./components/NotificationPopup.vue'))
 const SystemManagement = defineAsyncComponent(() => import('./components/SystemManagement.vue'))
 const WorkbenchHome = defineAsyncComponent(() => import('./components/WorkbenchHome.vue'))
 
 const workspace = usePdmWorkspace()
+const activeNotificationPopup = workspace.notificationPopups.active
 const workHoursSettingsRevision = ref(0)
 const systemManagement = ref<{ canLeave(): boolean }>()
 const workHoursReminder = useWorkHoursReminder(() => ({
@@ -900,7 +902,43 @@ async function openProjectActivity(item: import('./projectActivity').ProjectActi
   else await openManagedProject(item.projectId, item.target === 'project-plan' ? 'project-plan' : 'overview')
 }
 
-async function openNotification(notification: UserNotification) {
+function dismissNotificationPopup() {
+  const notification = activeNotificationPopup.value
+  if (notification) workspace.notificationPopups.dismiss(notification.id)
+}
+
+async function openNotificationPopup() {
+  const notification = activeNotificationPopup.value
+  if (!notification) return
+  dismissNotificationPopup()
+  await openReminderNotification(notification)
+}
+
+async function openReminderNotification(notification: UserNotification) {
+  try {
+    await openNotification(notification, true)
+  } catch (error) {
+    messageDrawerOpen.value = true
+    ElMessage.error(error instanceof Error ? error.message : '打开消息失败，请从消息列表重试。')
+  }
+}
+
+async function handleDesktopNotificationOpen(event: MessageEvent) {
+  const message = event.data as { type?: string; payload?: { id?: string; companyId?: string; username?: string } } | undefined
+  if (message?.type !== 'desktop-notification-open' || !message.payload?.id) return
+  const { id, companyId, username } = message.payload
+  const sameAccount = () => workspace.authenticated.value && workspace.activeCompanyId.value === companyId
+    && workspace.currentUsername.value.toLowerCase() === username?.toLowerCase()
+  if (!sameAccount()) return
+
+  const refreshed = await workspace.loadMyApprovalTasks()
+  if (!sameAccount()) return
+  const notification = refreshed ? workspace.notifications.value.find(item => item.id === id) : undefined
+  if (notification) await openReminderNotification(notification)
+  else messageDrawerOpen.value = true
+}
+
+async function openNotification(notification: UserNotification, showMessageFallback = false) {
   const assigned = assignedTaskForNotification(notification, workspace.myApprovalTasks.value)
   if (assigned) { electricalTaskId.value = assigned.id; return }
   if (notification.category === 'QualityReviewPending') {
@@ -951,7 +989,12 @@ async function openNotification(notification: UserNotification) {
     return
   }
   if (notification.category.startsWith('EditLock') && notification.projectId) {
-    await openManagedProject(notification.projectId, 'documents')
+    const opened = await openManagedProject(notification.projectId, 'documents')
+    if (opened && notification.category === 'EditLockHandoff') {
+      const sourceDocumentId = notification.sourceKey.split(':')[1]?.replaceAll('-', '').toLowerCase()
+      const document = workspace.managedDocuments.value.find(item => item.id.replaceAll('-', '').toLowerCase() === sourceDocumentId)
+      if (document) workspace.selectDocument(document.id)
+    }
     return
   }
   if (notification.category === 'MaterialCodeApplicationRejected') {
@@ -988,7 +1031,9 @@ async function openNotification(notification: UserNotification) {
   }
   if (notification.projectId && notification.releasePackageId) {
     await openReleasePackage(notification.projectId, notification.releasePackageId, releaseDrawingReworkDocumentId(notification))
+    return
   }
+  if (showMessageFallback) messageDrawerOpen.value = true
 }
 
 async function openProgramTemplate(templateId: string) {
@@ -1201,6 +1246,7 @@ onMounted(() => {
   window.addEventListener(clientVersionEvent, handleClientVersion)
   window.addEventListener(legacyClientVersionEvent, handleClientVersion)
   window.chrome?.webview?.addEventListener('message', handleReviewOverlayAction)
+  window.chrome?.webview?.addEventListener('message', handleDesktopNotificationOpen)
   if (desktopAvailable) postDesktopMessage('client-version-request', clientVersionEvent)
   if (desktopAvailable) {
     void refreshWorkspaceEditLock()
@@ -1217,14 +1263,15 @@ onBeforeUnmount(() => {
   window.removeEventListener(clientVersionEvent, handleClientVersion)
   window.removeEventListener(legacyClientVersionEvent, handleClientVersion)
   window.chrome?.webview?.removeEventListener?.('message', handleReviewOverlayAction)
+  window.chrome?.webview?.removeEventListener?.('message', handleDesktopNotificationOpen)
   window.clearInterval(workspaceEditLockTimer)
   workspaceEditLockRequest?.abort()
   stopSystemThemeWatch()
   if (document.documentElement.dataset.pdmTheme === theme.value) delete document.documentElement.dataset.pdmTheme
 })
 
-async function login(username: string, password: string, rememberCredentials: boolean) {
-  await workspace.login(username, password, rememberCredentials)
+async function login(username: string, password: string, rememberCredentials: boolean, newPassword?: string) {
+  await workspace.login(username, password, rememberCredentials, newPassword)
 }
 
 async function switchProject(projectId: string) {
@@ -1466,8 +1513,7 @@ async function loadAdminSettings() {
   adminSettingsPending.value = true
   adminSettingsError.value = ''
   try {
-    await workspace.loadAdminSettings()
-    adminSettingsReady.value = true
+    adminSettingsReady.value = await workspace.loadAdminSettings()
   } catch {
     adminSettingsError.value = '系统设置读取失败，请重试。'
   } finally {
@@ -1504,7 +1550,9 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
       :pending="workspace.loginPending.value"
       :error="workspace.loginError.value"
       :online="workspace.serviceOnline.value"
+      :initial-password-change-required="workspace.initialPasswordChangeRequired.value"
       @submit="login"
+      @cancel-initial-password-change="workspace.cancelInitialPasswordChange"
     />
     <div v-else class="pdm-app-body" :class="{ 'is-sidebar-collapsed': sidebarCollapsed }">
       <SideNav
@@ -1543,6 +1591,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
           :desktop-available="desktopAvailable"
           @logout="workspace.logout"
           @notifications="messageDrawerOpen = true"
+          @notification-reminders-changed="workspace.refreshNotificationReminders"
         @company="workspace.switchCompany"
         @theme="selectTheme"
         @toggle-sidebar="toggleSidebar"
@@ -1572,6 +1621,10 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
             @open-program-template="templateId => { messageDrawerOpen = false; openProgramTemplate(templateId) }"
           />
         </el-drawer>
+        <NotificationPopup
+          v-if="activeNotificationPopup" :key="activeNotificationPopup.id" :notification="activeNotificationPopup"
+          :remaining="workspace.notificationPopups.remaining.value" @open="openNotificationPopup" @dismiss="dismissNotificationPopup"
+        />
         <main :key="navigationContextKey" class="pdm-main" :class="{ 'is-project-workspace': activeView === 'workspace' }">
         <section v-if="workspace.loading.value && !activePageReady" class="pdm-panel pdm-workspace-state pdm-loading-page" aria-live="polite">
           <SquareLoader label="正在加载权限内项目和待办任务" />
@@ -1801,6 +1854,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
           :on-delete-role="workspace.deleteRole"
           @update-active-organization-id="setSystemOrganizationId"
           @work-hours-settings-changed="workHoursSettingsRevision++; workHoursReminder.refresh()"
+          @notification-reminders-changed="workspace.refreshNotificationReminders"
           @refresh-audit="runOperation(workspace.loadAuditEntries, '全局审计已刷新')"
         >
           <template #version>

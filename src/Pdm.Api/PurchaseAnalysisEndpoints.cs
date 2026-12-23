@@ -1,4 +1,5 @@
 using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Api;
@@ -8,12 +9,14 @@ public static class PurchaseAnalysisEndpoints
     public static void MapPurchaseAnalysisEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/purchase-analysis").RequireAuthorization();
+        var interfaceManagement = RolePermissionCatalog.Permissions.Single(permission => permission.Code == PermissionCodes.StorageSettingsManage);
         api.MapPost("/query", async (PurchaseAnalysisFilter filter, HttpContext context, PurchaseAnalysisService service, PurchaseAnalysisSyncCoordinator sync, CancellationToken ct) =>
             Results.Ok(new { data = await service.QueryAsync(filter, Actor(context), false, ct), running = sync.Running(Company()) }));
-        api.MapGet("/settings", async (PurchaseAnalysisService service, CancellationToken ct) => Results.Ok(await service.SettingsAsync(ct)));
-        api.MapPut("/settings", async (PurchaseAnalysisSettings input, HttpContext context, PurchaseAnalysisService service, CancellationToken ct) => {
-            await service.SaveSettingsAsync(input, Actor(context), ct); return Results.NoContent();
-        });
+        api.MapGet("/settings", async (PurchaseAnalysisService service, CancellationToken ct) => Results.Ok(await service.SettingsAsync(ct)))
+            .WithMetadata(interfaceManagement);
+        api.MapPut("/settings", async (PurchaseAnalysisSettings input, HttpContext context, PurchaseAnalysisService service, CancellationToken ct) =>
+            Results.Ok(await service.SaveSettingsAsync(input, Actor(context), ct)))
+            .WithMetadata(interfaceManagement);
         api.MapPost("/synchronize", async (HttpContext context, PurchaseAnalysisService service, PurchaseAnalysisSyncCoordinator sync, CancellationToken ct) => {
             var settings = await service.SettingsAsync(ct);
             if (settings.Organizations.Length == 0) throw new PdmRuleException("请先配置当前公司的U9C组织编码。");

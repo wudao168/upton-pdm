@@ -25,6 +25,7 @@ public sealed record SaveStandardLibraryCategoryCommand(
     string? Code = null)
 {
     public string? IconKey { get; init; }
+    public bool? IsHidden { get; init; }
 }
 
 public readonly record struct StandardLibraryCategoryOrder(Guid Id, long RowVersion);

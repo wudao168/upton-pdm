@@ -4,7 +4,7 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Api;
 
-public sealed record LoginRequest(string Username, string Password, string? ClientInstanceId = null, string? ClientType = null);
+public sealed record LoginRequest(string Username, string Password, string? ClientInstanceId = null, string? ClientType = null, string? NewPassword = null);
 
 public sealed record ResumeSessionRequest(string ResumeToken, string? ClientInstanceId = null, bool DesktopHandoff = false, string? ClientType = null);
 
@@ -88,7 +88,9 @@ public sealed record UpdateProjectDetailsRequest(
     string Name,
     string? ProjectAlias,
     DateOnly? SignedDate,
-    int Quantity);
+    int Quantity,
+    ProjectDetailsSnapshot? Expected = null,
+    IReadOnlyList<ChildProjectDetailsEdit?>? Children = null);
 
 public sealed record UpdateOrganizationCountersRequest(int CurrentProjectSequence, int CurrentSerialSequence);
 

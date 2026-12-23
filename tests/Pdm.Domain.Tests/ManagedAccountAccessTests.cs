@@ -77,6 +77,25 @@ public sealed class ManagedAccountAccessTests
     }
 
     [Fact]
+    public void VisibleAccountRoleNamesComeFromCurrentTemplatesWithBuiltInFallbacks()
+    {
+        var actor = User("qa-editor", "editor");
+        var target = User("qa-target", "GeneralManager") with { RoleCodes = ["SalesManager", "unmapped-role"] };
+        var protectedUser = User("qa-platform", "platform_admin");
+        var otherCompany = User("qa-other", "GeneralManager", Other);
+        var settings = Settings(Editor,
+            Template("gm", "generalmanager") with { Name = "总经理" },
+            Template("platform", "platform_admin", AuthorizationActions.PlatformManage));
+        var accounts = new[] { actor, target, protectedUser, otherCompany };
+        var access = new ManagedAccountAccess(settings, accounts, actor.Username, Home);
+        var directory = access.Directory(accounts, []);
+        Assert.Equal(["总经理", "销售经理", "角色名称待补充"],
+            Assert.Single(directory.Accounts, row => row.Username == target.Username).RoleNames);
+        Assert.DoesNotContain(directory.Accounts, row => row.Username == protectedUser.Username || row.Username == otherCompany.Username);
+        Assert.Empty(access.Directory(accounts, [], rolesOnly: true).Accounts);
+    }
+
+    [Fact]
     public void SelfAndDestinationAreEvaluatedAtTheActualCompany()
     {
         var actor = User("qa-editor", "editor");

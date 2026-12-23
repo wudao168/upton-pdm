@@ -5,6 +5,7 @@ import { productionSettingsLabel, systemManagementTabs, type SystemTab } from '.
 import AuditLog from './AuditLog.vue'
 import ClientLogManagement from './ClientLogManagement.vue'
 import LoginSecuritySettings from './LoginSecuritySettings.vue'
+import NotificationReminderSettings from './NotificationReminderSettings.vue'
 import U9IntegrationManagement from './U9IntegrationManagement.vue'
 import StorageSettings from './StorageSettings.vue'
 import AiProviderSettings from './AiProviderSettings.vue'
@@ -59,7 +60,7 @@ const props = withDefaults(defineProps<{
   onCreateRole: (input: CreateRoleInput) => Promise<RolePermissionDirectory>
   onDeleteRole: (role: string) => Promise<RolePermissionDirectory>
 }>(), { active: true })
-defineEmits<{ refreshAudit: []; updateActiveOrganizationId: [organizationId: string]; workHoursSettingsChanged: [] }>()
+defineEmits<{ refreshAudit: []; updateActiveOrganizationId: [organizationId: string]; workHoursSettingsChanged: []; notificationRemindersChanged: [] }>()
 
 const WorkHoursSettings = defineAsyncComponent(() => import('./WorkHoursSettings.vue'))
 const workHoursSettings = ref<{ canLeave(): boolean }>()
@@ -87,6 +88,7 @@ defineExpose({ canLeave })
       <button v-if="availableTabs.includes('users')" type="button" :class="{ 'is-active': activeTab === 'users' }" @click="selectTab('users')">用户设置</button>
       <button v-if="availableTabs.includes('settings')" type="button" :class="{ 'is-active': activeTab === 'settings' }" @click="selectTab('settings')">编号与存储</button>
       <button v-if="availableTabs.includes('approval')" type="button" :class="{ 'is-active': activeTab === 'approval' }" @click="selectTab('approval')">审批流程</button>
+      <button v-if="availableTabs.includes('notification-reminders')" type="button" :class="{ 'is-active': activeTab === 'notification-reminders' }" @click="selectTab('notification-reminders')">消息提醒</button>
       <button v-if="availableTabs.includes('work-hours')" type="button" :class="{ 'is-active': activeTab === 'work-hours' }" @click="selectTab('work-hours')">工时设置</button>
       <button v-if="availableTabs.includes('production-scan')" type="button" :class="{ 'is-active': activeTab === 'production-scan' }" @click="selectTab('production-scan')">{{ productionSettingsLabel }}</button>
       <button v-if="availableTabs.includes('audit')" type="button" :class="{ 'is-active': activeTab === 'audit' }" @click="selectTab('audit')">全局审计</button>
@@ -98,6 +100,7 @@ defineExpose({ canLeave })
     <U9IntegrationManagement
       v-if="activeTab === 'u9'"
       :token="token"
+      :company-id="activeOrganizationId"
       :customers="customers"
       :customer-settings="crmIntegrationSettings"
       :pending="pending"
@@ -130,6 +133,11 @@ defineExpose({ canLeave })
     <ClientLogManagement v-else-if="activeTab === 'client-logs'" :key="activeOrganizationId" :token="token" />
     <LoginSecuritySettings v-else-if="activeTab === 'login-security'" :key="activeOrganizationId" :token="token" />
     <ApprovalWorkflowSettings v-else-if="activeTab === 'approval'" :token="token" :company-id="activeOrganizationId" :settings="settings" :directory="organizationDirectory" :roles="rolePermissionDirectory.roles" :pending="pending" :on-save="onSaveSettings" />
+    <NotificationReminderSettings
+      v-else-if="activeTab === 'notification-reminders' && availableTabs.includes('notification-reminders')"
+      class="pdm-panel" :key="companyId || activeOrganizationId" :token="token"
+      :company-id="companyId || activeOrganizationId" scope="company" @changed="$emit('notificationRemindersChanged')"
+    />
     <section v-else-if="activeTab === 'audit'" class="pdm-project-manager"><AuditLog :entries="auditEntries" title="全局操作记录" description="查看所有项目的存档、审批、发布和系统管理操作。" @refresh="$emit('refreshAudit')" /></section>
     <slot v-else-if="activeTab === 'system-info' && availableTabs.includes('system-info')" name="version" />
   </section>

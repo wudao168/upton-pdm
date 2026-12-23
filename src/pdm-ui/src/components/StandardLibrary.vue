@@ -56,6 +56,7 @@ type CategorySelectionTree = { filter: (value: string) => void; setCheckedKeys: 
 
 const loading = ref(false)
 const categories = ref<StandardLibraryCategory[]>([])
+const navigationCategories = computed(() => categories.value.filter(category => !category.isHidden && !category.isHiddenInNavigation))
 const materialCategories = ref<MaterialCategory[]>([])
 const rows = ref<StandardLibraryMaterial[]>([])
 const drawingMaterial = ref<{ id: string; code: string; kind: 'Drawing2D' | 'Model3D' } | null>(null)
@@ -252,7 +253,7 @@ async function load(refreshCategories = true) {
       if (!isCurrentListLoad(sequence, token)) return
       categories.value = loaded
       loadedCategoryRevision = revision
-      if (selectedCategoryId.value && !categories.value.some(item => item.id === selectedCategoryId.value)) {
+      if (selectedCategoryId.value && !navigationCategories.value.some(item => item.id === selectedCategoryId.value)) {
         selectedCategoryId.value = ''
         page.value = 1
       }
@@ -700,7 +701,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="standard-library" aria-label="标准库">
     <div class="standard-library__body pdm-project-list-layout">
-      <StandardCategoryFilter :categories="categories" :model-value="selectedCategoryId" include-inactive @update:model-value="selectCategory(categories.find(category => category.id === $event))"><template v-if="canManage" #actions><el-button size="small" type="primary" @click="categoryManagerOpen = true">分类维护</el-button></template></StandardCategoryFilter>
+      <StandardCategoryFilter :categories="navigationCategories" :model-value="selectedCategoryId" include-inactive @update:model-value="selectCategory(navigationCategories.find(category => category.id === $event))"><template v-if="canManage" #actions><el-button size="small" type="primary" @click="categoryManagerOpen = true">分类维护</el-button></template></StandardCategoryFilter>
       <main class="standard-library__content pdm-panel pdm-project-table-panel">
         <div class="standard-library__toolbar pdm-toolbar">
           <el-button :loading="loading" @click="load(true)">刷新</el-button>

@@ -45,7 +45,7 @@ public sealed class AuthorizationCenterTests
     public void StaffingOperationsAreIndependentAndCheckTheActualResource()
     {
         var actor = User();
-        var root = Project() with { ExecutionUnitId = Guid.NewGuid(), DesignLead = actor.Username };
+        var root = Project() with { ExecutionUnitId = Guid.NewGuid(), DesignLead = "另一个人" };
         var child = Project(root.Id);
         var template = Template("access", PermissionCodes.ProjectView, PermissionCodes.ProjectContentView,
             ProjectCenterPermissions.Write, ProjectCenterPermissions.Tab("information")) with { RoleCode = "custom-designer" };
@@ -54,6 +54,7 @@ public sealed class AuthorizationCenterTests
                 new(actor, project, root, Directory));
         var lead = Access(child, PermissionCodes.ProjectDesignerAssign);
         Assert.True(lead.CanAssignDesigners);
+        Assert.False(Access(child, PermissionCodes.ProjectDesignerAssign, "MainDesigner").CanAssignDesigners);
         Assert.False(lead.CanAssignChildProjectManager);
         Assert.False(lead.CanAssignCustomProjectPositions);
         Assert.False(lead.CanManagePhaseOwners);

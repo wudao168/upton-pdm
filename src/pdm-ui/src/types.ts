@@ -6,6 +6,7 @@ export type PreviewMode = 'model' | 'drawing'
 export type SolidWorksOpenMode = 'LatestReadOnly' | 'LatestReleased' | 'LatestEdit' | 'SpecificReadOnly' | 'PropertyWriteback'
 export type ProjectPhaseOwnerKey = 'ElectricalEngineer' | 'ElectricalHardware' | 'StandardProcurement' | 'NonStandardProcurement' | 'NonStandardProduction' | 'MechanicalAssembly' | 'ElectricalAssembly' | 'ElectricalCommissioning' | 'Acceptance'
 export type ProjectPhaseOwners = Partial<Record<ProjectPhaseOwnerKey, string>>
+export type ProjectPhaseOwnerUpdateScope = ProjectPhaseOwnerKey | 'selected'
 
 export interface ProjectSummary {
   permissionSchemaVersion?: number
@@ -231,6 +232,8 @@ export interface ProjectPlanTask {
 export interface ProjectPlanHoliday { date: string; name: string; isOffDay: boolean }
 
 export interface ProjectPlan {
+  workNoticeMessage?: string | null
+  closePendingWork?: boolean
   holidayOverrides?: ProjectPlanHoliday[]
   changeRequest?: {
     id: string; tasks: Array<{ taskId: string; plannedStart: string; plannedFinish: string; assignee?: string | null }>
@@ -268,6 +271,20 @@ export interface ProjectPlan {
   updatedBy: string
   updatedAt: string
   rowVersion: number
+}
+
+export interface ProjectWorkImpact {
+  projects: { id: string; code: string; name: string; currentStop?: ProjectPlanStage | null; planTasks: number; oplTasks: number; approvalTasks: number; recordTasks: number }[]
+  restrictedProjectCount: number
+  rowVersion: number
+}
+
+export interface ProjectWorkControl {
+  stage?: ProjectPlanStage | null
+  effectiveStage?: ProjectPlanStage | null
+  reason?: string | null
+  impact: ProjectWorkImpact
+  notice?: string | null
 }
 
 export interface ProjectPlanVersion {
@@ -339,6 +356,14 @@ export interface CreateSubprojectInput {
   equipmentTypeCode?: number
 }
 
+export interface ProjectDetailsSnapshot {
+  code: string
+  name: string
+  projectAlias: string
+  signedDate: string | null
+  quantity: number
+}
+
 export interface UpdateProjectInput {
   organizationId?: string
   projectTypeCode?: string
@@ -348,6 +373,8 @@ export interface UpdateProjectInput {
   projectAlias?: string
   signedDate: string | null
   quantity: number
+  expected?: ProjectDetailsSnapshot
+  children?: Array<{ projectId: string; name: string; projectAlias: string; quantity: number; expected: ProjectDetailsSnapshot }>
 }
 
 export interface ProjectOrganization {
@@ -412,6 +439,7 @@ export interface UserManagementAccountAccess {
   canEditAccount: boolean
   canResetPassword: boolean
   canEditMemberships: boolean
+  roleNames?: string[]
 }
 export interface UserManagementAccess {
   companyId: string
@@ -1742,6 +1770,8 @@ export interface StandardLibraryCategory {
   parentId?: string | null
   sortOrder: number
   isActive: boolean
+  isHidden?: boolean
+  isHiddenInNavigation?: boolean
   createdBy: string
   createdAt: string
   updatedBy: string
@@ -2129,6 +2159,7 @@ export interface MaterialSyncTask {
   bomHeaderKind?: BomHeaderKind | null
   requestedBy?: string | null
   requestedAt?: string | null
+  completedBy?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -2436,6 +2467,8 @@ export interface U9MaterialFullSyncCategoryResult {
   error?: string | null
   inactivatedCount: number
   conflictCount: number
+  referencePageSize?: number | null
+  detailBatchSize?: number | null
 }
 
 export interface U9MaterialFullSyncRun {
@@ -2456,9 +2489,17 @@ export interface U9MaterialFullSyncRun {
   completedAt?: string | null
 }
 
-export interface U9MaterialFullSyncStatusResponse {
+export interface U9MaterialFullSyncSettings {
+  autoSyncEnabled: boolean
   scheduleTime: string
-  checkIntervalMinutes: number
+  syncIntervalHours: number
+  referencePageSize: number
+  detailBatchSize: number
+}
+
+export interface U9MaterialFullSyncStatusResponse {
+  settings: U9MaterialFullSyncSettings
+  nextRunAt?: string | null
   categories: U9MaterialFullSyncCategory[]
   latestRun?: U9MaterialFullSyncRun | null
 }

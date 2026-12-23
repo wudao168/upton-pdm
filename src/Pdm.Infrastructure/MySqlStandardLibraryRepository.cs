@@ -42,8 +42,8 @@ public sealed class MySqlStandardLibraryRepository : IStandardLibraryRepository
         {
             category = await AssignCategoryCodeAsync(connection, transaction, category, cancellationToken);
             await connection.ExecuteAsync(new CommandDefinition("""
-                INSERT INTO standard_library_category(id,name,parent_id,sort_order,is_active,created_by,created_at,updated_by,updated_at,row_version,code,icon_key)
-                VALUES(@Id,@Name,@ParentId,@SortOrder,@IsActive,@CreatedBy,@CreatedAt,@UpdatedBy,@UpdatedAt,@RowVersion,@Code,@IconKey)
+                INSERT INTO standard_library_category(id,name,parent_id,sort_order,is_active,created_by,created_at,updated_by,updated_at,row_version,code,icon_key,is_hidden)
+                VALUES(@Id,@Name,@ParentId,@SortOrder,@IsActive,@CreatedBy,@CreatedAt,@UpdatedBy,@UpdatedAt,@RowVersion,@Code,@IconKey,@IsHidden)
                 """, category, transaction, cancellationToken: cancellationToken));
             await transaction.CommitAsync(cancellationToken);
             return category;
@@ -64,10 +64,10 @@ public sealed class MySqlStandardLibraryRepository : IStandardLibraryRepository
             category = await AssignCategoryCodeAsync(connection, transaction, category, cancellationToken);
             affected = await connection.ExecuteAsync(new CommandDefinition("""
                 UPDATE standard_library_category
-                SET name=@Name,code=@Code,icon_key=@IconKey,parent_id=@ParentId,sort_order=@SortOrder,is_active=@IsActive,
+                SET name=@Name,code=@Code,icon_key=@IconKey,parent_id=@ParentId,sort_order=@SortOrder,is_active=@IsActive,is_hidden=@IsHidden,
                     updated_by=@UpdatedBy,updated_at=@UpdatedAt,row_version=row_version+1
                 WHERE id=@Id AND row_version=@ExpectedRowVersion
-                """, new { category.Id, category.Name, category.Code, category.IconKey, category.ParentId, category.SortOrder, category.IsActive, category.UpdatedBy, category.UpdatedAt, ExpectedRowVersion = expectedRowVersion }, transaction, cancellationToken: cancellationToken));
+                """, new { category.Id, category.Name, category.Code, category.IconKey, category.ParentId, category.SortOrder, category.IsActive, category.IsHidden, category.UpdatedBy, category.UpdatedAt, ExpectedRowVersion = expectedRowVersion }, transaction, cancellationToken: cancellationToken));
         }
         catch (MySqlException exception) when (exception.Number == 1062)
         {
@@ -242,7 +242,8 @@ public sealed class MySqlStandardLibraryRepository : IStandardLibraryRepository
         row.Id, row.Name, row.ParentId, row.SortOrder, row.IsActive, row.CreatedBy, Utc(row.CreatedAt),
         row.UpdatedBy, Utc(row.UpdatedAt), row.RowVersion, row.Code)
     {
-        IconKey = row.IconKey
+        IconKey = row.IconKey,
+        IsHidden = row.IsHidden
     };
 
     private static StandardLibraryMembership MapMembership(MembershipRow row) => new(
@@ -253,7 +254,7 @@ public sealed class MySqlStandardLibraryRepository : IStandardLibraryRepository
 
     private const string CategorySelect = """
         SELECT id Id,name Name,code Code,icon_key IconKey,parent_id ParentId,sort_order SortOrder,is_active IsActive,
-               created_by CreatedBy,created_at CreatedAt,updated_by UpdatedBy,updated_at UpdatedAt,row_version RowVersion
+               created_by CreatedBy,created_at CreatedAt,updated_by UpdatedBy,updated_at UpdatedAt,row_version RowVersion,is_hidden IsHidden
         FROM standard_library_category
         """;
 
@@ -266,6 +267,7 @@ public sealed class MySqlStandardLibraryRepository : IStandardLibraryRepository
         public Guid? ParentId { get; init; }
         public int SortOrder { get; init; }
         public bool IsActive { get; init; }
+        public bool IsHidden { get; init; }
         public string CreatedBy { get; init; } = string.Empty;
         public DateTime CreatedAt { get; init; }
         public string UpdatedBy { get; init; } = string.Empty;

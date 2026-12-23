@@ -13,7 +13,8 @@ public sealed record UserAccount(
     string? RoleCode = null,
     Guid? CompanyId = null,
     bool CrossCompanyView = false,
-    IReadOnlyList<string>? RoleCodes = null)
+    IReadOnlyList<string>? RoleCodes = null,
+    bool InitialPasswordChangeRequired = false)
 {
     public string EffectiveRoleCode => string.IsNullOrWhiteSpace(RoleCode) ? Role.ToString() : RoleCode;
     public IReadOnlyList<string> EffectiveRoleCodes => (RoleCodes ?? [])
@@ -364,7 +365,23 @@ public sealed record UpdateProjectDetailsCommand(
     string Name,
     string? ProjectAlias,
     DateOnly? SignedDate,
-    int Quantity);
+    int Quantity)
+{
+    public ProjectDetailsSnapshot? Expected { get; init; }
+    public IReadOnlyList<ChildProjectDetailsEdit?>? Children { get; init; }
+}
+
+public sealed record ProjectDetailsSnapshot(string Code, string Name, string? ProjectAlias, int Quantity, DateOnly? SignedDate)
+{
+    public bool Matches(Project project) =>
+        Code == project.Code && Name == project.Name && (ProjectAlias ?? "") == (project.ProjectAlias ?? "")
+        && Quantity == project.Quantity && SignedDate == project.SignedDate;
+}
+
+public sealed record ChildProjectDetailsEdit(
+    Guid ProjectId, string Name, string? ProjectAlias, int Quantity, ProjectDetailsSnapshot? Expected);
+
+public sealed record ProjectFamilyDetailsEdit(Project Parent, UpdateProjectDetailsCommand Details, IReadOnlyList<ChildProjectDetailsEdit> Children);
 
 public sealed record SaveProjectOrganizationCommand(
     Guid? Id,
@@ -390,7 +407,7 @@ public sealed record SetMainProjectStaffingCommand(
     IReadOnlyList<string> CollaborativeProjectManagers,
     IReadOnlyList<string> DesignLeads);
 
-public sealed record SetProjectPhaseOwnersCommand(IReadOnlyDictionary<string, string> PhaseOwners, string? Phase = null);
+public sealed record SetProjectPhaseOwnersCommand(IReadOnlyDictionary<string, string> PhaseOwners, string? Phase = null, bool ModifySelected = false);
 
 public sealed record BomItemInput(
     int Sequence,
@@ -652,11 +669,12 @@ public interface IPdmRepository : IGageRecords
         ManagedUserEditActor actor, CancellationToken cancellationToken);
     Task<OrganizationDirectory> SetOrganizationUnitManagersAsync(Guid unitId, string primaryManager, IReadOnlyList<string> collaborativeManagers, CancellationToken cancellationToken);
     Task<Project> UpdateProjectDetailsAsync(Guid projectId, UpdateProjectDetailsCommand command, CancellationToken cancellationToken);
+    Task<Project> UpdateProjectFamilyDetailsAsync(ProjectFamilyDetailsEdit edit, string actor, CancellationToken cancellationToken);
     Task<Project> SetProjectExecutionUnitAsync(Guid projectId, Guid executionUnitId, string actor, CancellationToken cancellationToken);
     Task<Project> SetMainProjectStaffingAsync(Guid projectId, SetMainProjectStaffingCommand command, string actor, CancellationToken cancellationToken);
     Task<Project> SetChildProjectManagerAsync(Guid projectId, string projectManager, string actor, CancellationToken cancellationToken);
     Task<Project> SetChildProjectDesignersAsync(Guid projectId, IReadOnlyList<string> designers, string actor, CancellationToken cancellationToken);
-    Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken, string? phase = null);
+    Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken, IReadOnlyCollection<string>? selectedPhases = null);
     Task<Project> CreateNumberedProjectAsync(CreateNumberedProjectCommand command, CancellationToken cancellationToken, Action<Project>? authorizeChildren = null);
     Task<string> PreviewNextProjectCodeAsync(Guid organizationId, string projectTypeCode, CancellationToken cancellationToken);
     Task<IReadOnlyList<int>> ListUsedChildProjectSequencesAsync(Guid parentProjectId, CancellationToken cancellationToken);
@@ -1019,6 +1037,7 @@ public interface IPdmRepository : IGageRecords
     Task<UserProfile?> FindUserProfileAsync(string username, CancellationToken cancellationToken);
     Task<UserProfile> UpdateUserProfileAsync(string username, string? nickname, string gender, string? landline, string? mobilePhone, string? email, string? theme, CancellationToken cancellationToken);
     Task<UserAccount> UpdateUserPasswordAsync(string username, string passwordHash, CancellationToken cancellationToken);
+    Task<bool> CompleteInitialPasswordChangeAsync(Guid userId, long expectedTokenVersion, string passwordHash, CancellationToken cancellationToken);
     Task<UserAccount> ResetManagedPasswordAsync(string username, string passwordHash, ManagedUserEditActor actor, CancellationToken cancellationToken);
     Task CreatePasswordResetRequestAsync(UserAccount user, DateTimeOffset requestedAt, CancellationToken cancellationToken);
     Task<IReadOnlyList<PasswordResetTask>> ListPasswordResetTasksAsync(CancellationToken cancellationToken);

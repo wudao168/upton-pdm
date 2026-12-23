@@ -335,6 +335,11 @@ public sealed partial class ProjectReportingApiTests
     public Task<ProjectPlanTemplate?> FindTemplateAsync(Guid id, CancellationToken ct) => inner.FindTemplateAsync(id, ct);
     public Task<ProjectPlanTemplate> SaveTemplateAsync(ProjectPlanTemplate template, long? expected, CancellationToken ct) => inner.SaveTemplateAsync(template, expected, ct);
     public Task<ProjectPlan?> FindPlanAsync(Guid projectId, CancellationToken ct, bool includeDeleted = false) => inner.FindPlanAsync(projectId, ct, includeDeleted);
+    public Task<IReadOnlyDictionary<Guid, string>> ListStoppedStagesAsync(IReadOnlyCollection<Guid> ids, CancellationToken ct) => inner.ListStoppedStagesAsync(ids, ct);
+    public Task<ProjectWorkControl?> FindWorkControlAsync(Guid projectId, CancellationToken ct) => inner.FindWorkControlAsync(projectId, ct);
+    public Task<ProjectWorkControl> SaveWorkControlAsync(ProjectWorkControl control, CancellationToken ct) => inner.SaveWorkControlAsync(control, ct);
+    public Task<IReadOnlyList<ProjectWorkControl>> ListPendingWorkControlsAsync(CancellationToken ct) => inner.ListPendingWorkControlsAsync(ct);
+    public Task CompleteWorkControlEffectsAsync(Guid projectId, long rowVersion, CancellationToken ct) => inner.CompleteWorkControlEffectsAsync(projectId, rowVersion, ct);
     public Task<ProjectPlan> SavePlanAsync(ProjectPlan plan, long? expected, ProjectPlanVersion? version, CancellationToken ct) => inner.SavePlanAsync(plan, expected, version, ct);
     public Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken ct) => inner.SavePlansAsync(writes, ct);
     public Task DeletePlansAsync(IReadOnlyDictionary<Guid, long> expected, CancellationToken ct) => inner.DeletePlansAsync(expected, ct);

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { requestJson, exportPurchaseAnalysis } from '../api'
-import { defaultPurchaseFilter, type PurchaseAnalysis, type PurchaseFilter, type PurchaseMetric, type PurchaseSettings } from '../purchaseAnalysis'
+import { defaultPurchaseFilter, type PurchaseAnalysis, type PurchaseFilter, type PurchaseMetric } from '../purchaseAnalysis'
 import SquareLoader from './SquareLoader.vue'
 import QuantityInputNumber from './QuantityInputNumber.vue'
 
@@ -12,8 +12,7 @@ const data = ref<PurchaseAnalysis>()
 const detail = ref<PurchaseAnalysis>()
 const busy = ref(false), loading = ref(false), detailLoading = ref(false), running = ref(false)
 const error = ref(''), message = ref(''), drawerError = ref('')
-const advanced = ref(false), settingsOpen = ref(false), detailOpen = ref(false)
-const settings = ref<PurchaseSettings>(), organizationText = ref('')
+const advanced = ref(false), detailOpen = ref(false)
 const focused = ref<PurchaseMetric>(), detailPage = ref(1)
 const active = ref<'frequent' | 'volume' | 'spend' | 'prices' | 'fragmented' | 'suppliers'>('frequent')
 const tabs = [{ key: 'frequent', label: '高频采购' }, { key: 'volume', label: '大批量采购' }, { key: 'spend', label: '高金额采购', cost: true },
@@ -44,19 +43,6 @@ async function load(apply = true) {
   finally { if (current === serial && !disposed) loading.value = false }
 }
 function reset() { Object.assign(filter, defaultPurchaseFilter()); void load() }
-async function showSettings() {
-  error.value = ''; busy.value = true
-  try { settings.value = await requestJson<PurchaseSettings>('/api/purchase-analysis/settings', {}, props.token); organizationText.value = settings.value.organizations.join('、'); settingsOpen.value = true }
-  catch { error.value = '采集设置读取失败，请核对配置权限后重试。' } finally { busy.value = false }
-}
-async function saveSettings() {
-  if (!settings.value) return
-  busy.value = true; drawerError.value = ''
-  try {
-    await requestJson('/api/purchase-analysis/settings', { method: 'PUT', body: JSON.stringify({ ...settings.value, organizations: organizationText.value.split(/[,，、\s]+/).filter(Boolean) }) }, props.token)
-    settingsOpen.value = false; message.value = '采集设置已保存。'; await load(false)
-  } catch { drawerError.value = '保存失败，请核对组织编码、历史月份和同步间隔，或重新打开设置后重试。' } finally { busy.value = false }
-}
 async function synchronize() {
   busy.value = true; error.value = ''
   try { await requestJson('/api/purchase-analysis/synchronize', { method: 'POST' }, props.token); running.value = true; message.value = '采集任务已进入后台，完成后自动刷新。'; await load(false) }
@@ -98,7 +84,6 @@ onBeforeUnmount(() => { disposed = true; serial++; detailSerial++; clearTimeout(
         <el-button :disabled="loading" @click="load(false)">刷新</el-button>
         <el-button v-if="data?.canExport" :disabled="busy || loading" @click="download()">导出</el-button>
         <el-button v-if="data?.canSync" :disabled="busy || running" @click="synchronize">{{ running ? '同步中' : '同步' }}</el-button>
-        <el-button v-if="data?.canConfigure" :disabled="busy" @click="showSettings">采集设置</el-button>
         <el-button @click="advanced = !advanced">分析条件</el-button>
       </div>
       <div v-if="advanced" class="purchase-analysis__advanced">
@@ -149,15 +134,6 @@ onBeforeUnmount(() => { disposed = true; serial++; detailSerial++; clearTimeout(
         <SquareLoader v-if="detailLoading" overlay label="正在读取采购明细" />
       </div>
     </el-drawer>
-    <el-dialog v-model="settingsOpen" title="采购分析采集设置" width="min(560px, 94vw)">
-      <el-form v-if="settings" label-position="top"><el-alert title="组织编码须对应当前公司。只读采集已核准采购订单；不同组织整批成功后更新快照。" type="info" :closable="false" />
-        <el-form-item label="U9C组织编码（多个用顿号或逗号分隔）"><el-input v-model="organizationText" aria-label="采集组织编码" /></el-form-item>
-        <el-form-item label="历史范围（月）"><el-input-number v-model="settings.historyMonths" :min="1" :max="120" :step="1" :precision="0" /></el-form-item>
-        <el-form-item label="同步间隔（分钟）"><el-input-number v-model="settings.intervalMinutes" :min="15" :max="1440" :step="15" :precision="0" /></el-form-item>
-        <el-form-item label="自动同步"><el-switch v-model="settings.autoSync" /></el-form-item><p>当前U9C接口使用按日期分批全量核对。数据量较大时可延长同步间隔。</p>
-        <p v-if="drawerError" role="alert">{{ drawerError }}</p></el-form>
-      <template #footer><el-button :disabled="busy" @click="settingsOpen = false">取消</el-button><el-button type="primary" :loading="busy" @click="saveSettings">保存</el-button></template>
-    </el-dialog>
   </section>
 </template>
 

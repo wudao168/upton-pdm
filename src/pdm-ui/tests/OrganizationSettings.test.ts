@@ -63,16 +63,18 @@ describe('OrganizationSettings', () => {
   beforeEach(() => { localStorage.clear(); readDeletion.mockReset() })
   afterEach(() => { document.body.innerHTML = '' })
 
-  it('组织树、成员和负责人选择使用纯文字，保留公司标识', async () => {
+  it('组织树仅给一级部门名称加底色，成员和负责人使用纯文字，保留公司标识', async () => {
     const wrapper = mountMembershipPanel()
     await flushPromises()
     expect(wrapper.get('.org-tree-panel').text()).toContain('昆山自动化事业部')
-    expect(wrapper.findAll('.org-tree-node .org-root-department').map(label => label.text()))
+    expect(wrapper.findAll('.org-tree-node .pdm-department-name').map(label => label.text()))
       .toEqual(['昆山自动化事业部', '昆山其他部门'])
     expect(wrapper.get('.org-tree-panel').text()).toContain('昆山设计部')
+    expect(wrapper.get('.org-tree-panel h2').text()).toBe('昆山阿普顿自动化系统有限公司')
+    expect(wrapper.find('.org-company-root').exists()).toBe(false)
     expect(wrapper.get('.org-table-scroll').text()).toContain('昆山设计员')
     expect(wrapper.find('.pdm-company-name .pdm-person-initial').exists()).toBe(true)
-    expect(wrapper.find('.org-table-scroll .pdm-person-initial, .pdm-department-name').exists()).toBe(false)
+    expect(wrapper.get('.org-table-scroll').find('.pdm-person-initial, .pdm-department-name').exists()).toBe(false)
     await buttonByText(wrapper, '设置负责人').trigger('click')
     await flushPromises()
     expect(document.querySelector('.el-dialog .pdm-user-select')?.textContent).toContain('昆山设计员')
@@ -102,7 +104,7 @@ describe('OrganizationSettings', () => {
     wrapper.unmount()
   })
 
-  it('取消跨公司当前检查，忽略旧结果，撤销权限或选择公司根时不显示入口', async () => {
+  it('取消跨公司当前检查，忽略旧结果，撤销权限或查看未分配人员时不显示入口', async () => {
     let deliver!: (result: OrganizationUnitDeletionReadiness) => void
     readDeletion.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve }))
     const remove = vi.fn()
@@ -118,7 +120,7 @@ describe('OrganizationSettings', () => {
     await flushPromises()
     expect(document.body.querySelector('.org-deletion')).toBeNull()
     expect(wrapper.get('[aria-label="组织详情"] h2').text()).toBe('广州自动化事业部')
-    await wrapper.get('.org-company-root').trigger('click')
+    await wrapper.get('.org-unassigned-button').trigger('click')
     expect(wrapper.findAll('button').some(button => button.text() === '删除组织')).toBe(false)
     await wrapper.get('.org-tree-node').trigger('click')
     readDeletion.mockResolvedValueOnce({ unitId: 'gz-division', unitName: '广州自动化事业部', canDelete: true, blockers: [] })
@@ -158,7 +160,7 @@ describe('OrganizationSettings', () => {
       expect(wrapper.get('[aria-label="组织详情"]').text()).toContain(name === '空团队' ? '昆山自动化事业部' : '昆山阿普顿自动化系统有限公司')
     }
     expect(remove.mock.calls).toEqual([['empty-child'], ['empty-root']])
-    expect(wrapper.get('.org-company-root').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('.org-detail-empty').text()).toContain('从左侧组织树选择部门或团队。')
     expect(wrapper.findAll('button').some(button => button.text() === '删除组织')).toBe(false)
     wrapper.unmount()
   })

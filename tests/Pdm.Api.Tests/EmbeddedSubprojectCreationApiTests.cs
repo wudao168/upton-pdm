@@ -132,6 +132,65 @@ public sealed class EmbeddedSubprojectCreationApiTests
         Assert.Equal(HttpStatusCode.Created, allowed.StatusCode);
     }
 
+    [Fact]
+    public async Task ParentAndChildrenDetailsAreSavedTogetherWithStableCodesAndQuantityProtections()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", UserRole.Administrator));
+        var created = await client.PostAsJsonAsync("/api/projects", Body("待编辑主项目",
+            [new { name = "子一", quantity = 1 }, new { name = "子二", quantity = 2 }]));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var main = (await created.Content.ReadFromJsonAsync<Project>())!;
+        var children = (await repository.ListProjectsAsync(default)).Where(item => item.ParentProjectId == main.Id)
+            .OrderBy(item => item.ChildSequence).ToArray();
+        var first = children[0];
+        var second = children[1];
+        await repository.RegisterDocumentAsync(new(second.Id, "PART", "归档零件", "part.SLDPRT", DocumentKind.Part), "admin", default);
+        var endpoint = $"/api/projects/{main.Id}/details";
+        var firstEdit = new ChildProjectDetailsEdit(first.Id, "更新子一", "别名一", 3, Snapshot(first));
+        var secondEdit = new ChildProjectDetailsEdit(second.Id, "更新子二", null, 1, Snapshot(second));
+        var body = new
+        {
+            organizationId = main.OrganizationId, projectTypeCode = main.ProjectTypeCode, equipmentTypeCode = main.EquipmentTypeCode,
+            name = "更新主项目", quantity = main.Quantity, signedDate = new DateOnly(2026, 12, 25),
+            expected = Snapshot(main), children = new[] { firstEdit, secondEdit }
+        };
+        var protectedUpdate = await client.PutAsJsonAsync(endpoint, body);
+        Assert.Equal(HttpStatusCode.Conflict, protectedUpdate.StatusCode);
+        Assert.Contains(second.Code, await protectedUpdate.Content.ReadAsStringAsync());
+        Assert.Equal(main.Name, (await repository.FindProjectAsync(main.Id, default))!.Name);
+        Assert.Equal(first.SerialNumbers, (await repository.FindProjectAsync(first.Id, default))!.SerialNumbers);
+
+        var otherMain = (await (await client.PostAsJsonAsync("/api/projects", Body("另一主项目", null))).Content.ReadFromJsonAsync<Project>())!;
+        var outsider = await repository.CreateSubprojectAsync(new(otherMain.Id, "其他子项目", null, 1), default);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(endpoint, body with
+        {
+            children = [firstEdit, secondEdit with { ProjectId = outsider.Id, Expected = Snapshot(outsider) }]
+        })).StatusCode);
+        Assert.Equal(first.Name, (await repository.FindProjectAsync(first.Id, default))!.Name);
+
+        var valid = body with { children = [firstEdit, secondEdit with { Quantity = second.Quantity }] };
+        var attempts = await Task.WhenAll(client.PutAsJsonAsync(endpoint, valid), client.PutAsJsonAsync(endpoint, valid));
+        Assert.Equal(new[] { HttpStatusCode.OK, HttpStatusCode.Conflict }, attempts.Select(response => response.StatusCode).OrderBy(status => status));
+        var savedMain = (await repository.FindProjectAsync(main.Id, default))!;
+        var savedFirst = (await repository.FindProjectAsync(first.Id, default))!;
+        var savedSecond = (await repository.FindProjectAsync(second.Id, default))!;
+        Assert.Equal("更新主项目", savedMain.Name);
+        Assert.Equal(new[] { main.Code, first.Code, second.Code }, new[] { savedMain.Code, savedFirst.Code, savedSecond.Code });
+        Assert.Equal("更新子一", savedFirst.Name);
+        Assert.Equal("别名一", savedFirst.ProjectAlias);
+        Assert.Equal(3, savedFirst.SerialNumbers.Count);
+        Assert.Equal(first.SerialNumbers[0], savedFirst.SerialNumbers[0]);
+        Assert.Equal(second.SerialNumbers, savedSecond.SerialNumbers);
+        Assert.Equal(savedMain.SignedDate, savedFirst.SignedDate);
+        Assert.Equal(savedMain.SignedDate, savedSecond.SignedDate);
+    }
+
+    private static ProjectDetailsSnapshot Snapshot(Project project) =>
+        new(project.Code, project.Name, project.ProjectAlias, project.Quantity, project.SignedDate);
+
     private static object Body(string name, object[]? children) => new
     {
         organizationId = OrganizationId, projectTypeCode = "P", equipmentTypeCode = 2,

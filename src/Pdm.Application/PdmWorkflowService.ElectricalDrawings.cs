@@ -61,6 +61,7 @@ public sealed partial class PdmWorkflowService
         Guid projectId, IReadOnlyList<Guid>? versionIds, string? note, string actor, UserRole role, CancellationToken ct)
     {
         var grant = await RequireReleaseScopeAsync(projectId, ReleaseScope.ElectricalDrawing, actor, "release.submit", ct);
+        await RequireProjectWorkAsync(projectId, ct);
         var project = grant.Resource.Project;
         var ids = versionIds?.ToHashSet() ?? [];
         if (ids.Count == 0) throw new PdmRuleException("请至少选择一份电气图纸。");
@@ -128,6 +129,7 @@ public sealed partial class PdmWorkflowService
 
     public async Task QueueElectricalDrawingReleaseRetryAsync(ReleasePackage package, string actor, CancellationToken ct)
     {
+        await RequireProjectWorkAsync(package.ProjectId, ct);
         await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, "release.submit", ct);
         RequireElectricalDrawingPublisher(package, actor);
         await repository.QueueElectricalDrawingReleaseRetryAsync(package.Id, package.RowVersion, ct);

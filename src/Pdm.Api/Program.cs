@@ -280,6 +280,8 @@ builder.Services.AddKeyedScoped<ValidationPlanService>("quality", (provider, _) 
     new ValidationPlanFileArchive(provider.GetRequiredService<IPdmRepository>(), provider.GetRequiredService<IProjectFileRepository>(), true),
     provider.GetRequiredService<TimeProvider>(), true));
 builder.Services.AddScoped<ProjectPlanningService>();
+builder.Services.AddScoped<ProjectWorkGate>();
+builder.Services.AddHostedService<ProjectWorkClosureHostedService>();
 builder.Services.AddScoped<ProjectWorkbenchService>(provider => new ProjectWorkbenchService(
     provider.GetRequiredService<IPdmRepository>(), provider.GetRequiredService<IProjectPlanningRepository>(),
     provider.GetRequiredService<ProjectBudgetService>(),
@@ -353,6 +355,8 @@ builder.Services.AddScoped<ReleaseDeliveryArchiveService>();
 builder.Services.AddScoped<ReleaseNotificationSettingsService>();
 builder.Services.AddScoped<WorkflowNotificationService>();
 builder.Services.AddScoped<NotificationInboxService>();
+builder.Services.AddSingleton<NotificationReminderSettingsStore>();
+builder.Services.AddScoped<NotificationReminderService>();
 builder.Services.AddHostedService<WorkflowNotificationHostedService>();
 builder.Services.AddScoped<IReleaseNotificationConfigurationProvider>(provider => provider.GetRequiredService<ReleaseNotificationSettingsService>());
 builder.Services.AddScoped<IReleaseNotificationSender, ReleaseNotificationSender>();
@@ -442,6 +446,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 if (versionText is not null && (account is null || !account.IsActive || !long.TryParse(versionText, out var version) || version != account.TokenVersion))
                 {
                     context.Fail("登录状态已失效，请重新登录。");
+                    return;
+                }
+                if (account?.InitialPasswordChangeRequired == true)
+                {
+                    context.HttpContext.Items["LoginSecurityError"] = "首次登录须修改初始密码，请在网页版或桌面客户端完成。";
+                    context.Fail("首次登录须修改初始密码。");
                     return;
                 }
                 var security = context.HttpContext.RequestServices.GetRequiredService<LoginSecurityService>();
@@ -573,6 +583,7 @@ app.UseMiddleware<FunctionPermissionMiddleware>();
 app.UseRateLimiter();
 app.MapClientLogs();
 app.MapUserTablePreferences();
+app.MapNotificationReminderSettings();
 app.MapLoginSecurity();
 app.MapDocumentOperationRules();
 app.MapArchiveWarningPolicy();

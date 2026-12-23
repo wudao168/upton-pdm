@@ -2,7 +2,10 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
-public sealed record ManagedAccountAccessRow(string Username, bool CanViewAccount, bool CanEditAccount, bool CanResetPassword, bool CanEditMemberships);
+public sealed record ManagedAccountAccessRow(string Username, bool CanViewAccount, bool CanEditAccount, bool CanResetPassword, bool CanEditMemberships)
+{
+    public IReadOnlyList<string>? RoleNames { get; init; }
+}
 public sealed record ManagedAccountAccessDirectory(Guid CompanyId, bool CanCreateAccount, IReadOnlyList<string> AssignableRoleCodes,
     IReadOnlyList<ManagedAccountAccessRow> Accounts, IReadOnlyList<Guid> ManageableCompanyIds, IReadOnlyList<Guid> AdjustableScopeCompanyIds);
 
@@ -61,8 +64,30 @@ public sealed class ManagedAccountAccess
         var assignable = edit ? roles.Where(r => platform || !AuthorizationPolicy.GlobalAllows(settings, [r.Role], null, company, AuthorizationActions.PlatformManage))
             .Select(r => r.Role).ToArray() : [];
         var manageable = (activeCompanies ?? [company]).Where(CanManageCompany).ToArray();
-        return new(company, edit, assignable, rolesOnly ? [] : accounts.Where(a => a.CompanyId == company).Select(For).Where(a => a.CanViewAccount).ToArray(),
+        return new(company, edit, assignable, rolesOnly ? [] : VisibleAccounts(accounts, roles),
             manageable, platform ? manageable : []);
+    }
+
+    private ManagedAccountAccessRow[] VisibleAccounts(IReadOnlyList<UserAccount> accounts, IReadOnlyList<RolePermissionSettings> roles)
+    {
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var template in settings.Templates)
+            if (template.RoleCode is { Length: > 0 } code && !string.IsNullOrWhiteSpace(template.Name))
+                names.TryAdd(code, template.Name);
+        foreach (var role in roles)
+            if (!string.IsNullOrWhiteSpace(role.Name))
+                names.TryAdd(role.Role, role.Name);
+        foreach (var role in RolePermissionCatalog.Roles)
+            names.TryAdd(role.RoleCode, role.Name);
+
+        return accounts.Where(account => account.CompanyId == company)
+            .Select(account => (Account: account, Access: For(account)))
+            .Where(row => row.Access.CanViewAccount)
+            .Select(row => row.Access with
+            {
+                RoleNames = row.Account.EffectiveRoleCodes.Select(code => names.GetValueOrDefault(code, "角色名称待补充")).ToArray()
+            })
+            .ToArray();
     }
 
     public bool RequireSave(UserAccount? current, UserAccount proposed, ManagedAccountCompanyScope? scope, IReadOnlyCollection<Guid>? previousScope = null)

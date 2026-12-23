@@ -20,8 +20,18 @@ const users = [
   { username: 'fitter', displayName: '装配员', role: 'AssemblyFitter', roles: [] },
   { username: 'electrician', displayName: '接线员', role: 'AssemblyElectrician', roles: [] },
 ].map(user => ({ ...user, companyId: 'org', isActive: true, canBeDesigner: user.role === 'Engineer' })) as PdmUser[]
-const Select = defineComponent({ methods: { blur() { (this.$el as HTMLSelectElement).blur() } }, props: { modelValue: {}, multiple: Boolean }, emits: ['update:modelValue'], template: '<select :value="modelValue" :multiple="multiple" @change="$emit(\'update:modelValue\', multiple ? Array.from($event.target.selectedOptions).map(option => option.value) : $event.target.value)"><slot /></select>' })
+const Select = defineComponent({
+  methods: { blur() { (this.$el as HTMLSelectElement).blur() } },
+  props: { modelValue: {}, multiple: Boolean },
+  emits: ['update:modelValue'],
+  computed: { selection: {
+    get() { return this.modelValue ?? (this.multiple ? [] : '') },
+    set(value: string | string[]) { this.$emit('update:modelValue', value) },
+  } },
+  template: '<select v-model="selection" :multiple="multiple"><slot /></select>',
+})
 const Dialog = defineComponent({ props: ['modelValue'], template: '<div v-if="modelValue" role="dialog"><slot /><slot name="footer" /></div>' })
+const Tooltip = defineComponent({ props: { disabled: Boolean }, template: '<div><slot /><slot v-if="!disabled" name="content" /></div>' })
 let wrapper: ReturnType<typeof mount>
 function setup(allow = true) {
   const root = { id: 'root', code: 'P1', name: '主项目', organizationId: 'org', executionUnitId: 'unit', primaryProjectManager: 'pm', quantity: 1, serialNumbers: [], designers: ['mechanical'], collaborativeProjectManagers: [], canReadContent: true, canAssignDesigners: allow, effectiveProjectPermissions: allow ? ['project.content.write', 'project.phase-owners.manage'] : [], phaseOwners: { ElectricalEngineer: 'electrical', ElectricalHardware: 'hardware', MechanicalAssembly: 'fitter', ElectricalAssembly: 'electrician', Acceptance: 'mechanical' } } as unknown as ProjectSummary
@@ -32,7 +42,7 @@ function setup(allow = true) {
   const saveDesigners = vi.fn(async (id, designers) => ({ ...projects.find(item => item.id === id)!, designers }))
   const directory = { users, units: [{ id: 'unit', organizationId: 'org', isActive: true }], memberships: users.map(user => ({ unitId: 'unit', username: user.username })), managers: [] } as unknown as OrganizationDirectory
   vi.mocked(api.getOrganizationDirectory).mockResolvedValue(directory)
-  wrapper = mount(ProjectInformation, { props: { project: root, projects, users, directory, token: 'test', currentUsername: 'pm', onUpdateMainStaffing: vi.fn(), onUpdateDesigners: saveDesigners, onUpdatePhaseOwners: save }, global: { provide: { [userDisplayNameKey as symbol]: (username: string) => resolveUserDisplayName(users, username) }, stubs: { ProjectNameplateDialog: true, ProjectContactInformation: { template: '<div><slot :staff="{salesPeople: \'\',presalesPeople: \'\'}" :can-edit="false" :save="async () => true" /></div>' }, 'el-dialog': Dialog, 'el-select': Select, 'el-option': { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' }, 'el-button': { template: '<button><slot /></button>' } } } })
+  wrapper = mount(ProjectInformation, { props: { project: root, projects, users, directory, token: 'test', currentUsername: 'pm', onUpdateMainStaffing: vi.fn(), onUpdateDesigners: saveDesigners, onUpdatePhaseOwners: save }, global: { provide: { [userDisplayNameKey as symbol]: (username: string) => resolveUserDisplayName(users, username) }, stubs: { ProjectNameplateDialog: true, ProjectContactInformation: { template: '<div><slot :staff="{salesPeople: \'\',presalesPeople: \'\'}" :can-edit="false" :save="async () => true" /></div>' }, 'el-dialog': Dialog, 'el-tooltip': Tooltip, 'el-select': Select, 'el-option': { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' }, 'el-button': { template: '<button><slot /></button>' } } } })
   const table = wrapper.find('[aria-label="项目基本信息列表"] table')
   const rows = () => table.findAll('tbody tr').map(row => row.findAll('td').slice(1).map(cell => cell.text()))
   return { table, rows, save, saveDesigners, root, child, projects }
@@ -88,10 +98,33 @@ it('团队分配包含设计人员，回填并保存到当前主项目且同步�
   expect(root.designers).toEqual(['electrical'])
   expect(wrapper.get('.project-information__people').text()).toContain('电气员')
 })
-it('人员空缺显示分配，未获授权时隐藏操作入口', async () => {
+it('未获授权时空缺人员只显示未分配', async () => {
   setup(false)
-  expect(wrapper.get('.project-information__people tbody').text()).not.toContain('待分配')
-  expect(wrapper.get('.project-information__people tbody').text()).not.toContain('—')
+  expect(wrapper.get('.project-information__people tbody').text()).toContain('未分配')
+  expect(wrapper.find('button[aria-label^="分配设计人员"]').exists()).toBe(false)
+})
+it('基本信息中的设计人员和自定义岗位分别分配，设计人员对话框无需读取岗位', async () => {
+  const { root, child, table, save, saveDesigners } = setup()
+  const editable = Object.assign(child, { canAssignCustomProjectPositions: true, effectiveProjectPermissions: [...child.effectiveProjectPermissions!, 'project.tab.information.view'] })
+  vi.mocked(api.getProjectPositionMembers).mockClear()
+  await wrapper.setProps({ projects: [root, editable] })
+  const design = table.get('button[aria-label="分配设计人员 P1-1"]')
+  const custom = table.get('button[aria-label="配置自定义岗位 P1-1"]')
+  expect(design.element.closest('td')).not.toBe(custom.element.closest('td'))
+  await design.trigger('click')
+  await flushPromises()
+  expect(wrapper.find('[aria-label^="自定义岗位"]').exists()).toBe(false)
+  expect(api.getProjectPositionMembers).not.toHaveBeenCalled()
+  await wrapper.get('select[aria-label="设计人员"]').setValue(['electrical'])
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
+  await flushPromises()
+  expect(saveDesigners).toHaveBeenCalledExactlyOnceWith('child', ['electrical'])
+  expect(design.text()).toContain('电气员')
+  expect(save).not.toHaveBeenCalled()
+  await custom.trigger('click')
+  await flushPromises()
+  expect(wrapper.find('select[aria-label="设计人员"]').exists()).toBe(false)
+  expect(api.getProjectPositionMembers).toHaveBeenCalledExactlyOnceWith('child', 'test')
 })
 it('项目族铭牌状态只请求一次，并按各项目保留编辑状态', async () => {
   vi.mocked(api.readProjectNameplate).mockClear()
@@ -192,7 +225,7 @@ it('assigns multiple engineers only to checked projects and leaves other positio
   await wrapper.get('input[aria-label="选择项目 P1-1"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
-  expect(wrapper.get('[role="alert"]').text()).toBe('请选择至少一名人员。')
+  expect(wrapper.get('[role="alert"]').text()).toBe('暂无需要保存的人员变更。')
   expect(saveDesigners).not.toHaveBeenCalled()
   await wrapper.get('select[aria-label="设计人员"]').setValue(['mechanical', 'electrical'])
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click'); await flushPromises()
@@ -203,33 +236,82 @@ it('assigns multiple engineers only to checked projects and leaves other positio
   expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
 })
 
+it('单个项目打开批量分配时显示已分配人员，只提交主动清空的岗位', async () => {
+  const { save, saveDesigners, root } = setup()
+  await wrapper.get('input[aria-label="选择项目 P1"]').setValue(true)
+  await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
+  const selected = (label: string) => Array.from(wrapper.get<HTMLSelectElement>(`select[aria-label="${label}"]`).element.selectedOptions, option => option.value)
+  expect(selected('设计人员')).toEqual(['mechanical'])
+  expect(selected('硬件工程师')).toEqual(['hardware'])
+  expect(selected('机械装配')).toEqual(['fitter'])
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
+  expect(save).not.toHaveBeenCalled()
+  expect(saveDesigners).not.toHaveBeenCalled()
+  await wrapper.get('select[aria-label="硬件工程师"]').setValue([])
+  expect(wrapper.text()).toContain('保存后将清空已移除全部人员的岗位')
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
+  await flushPromises()
+  expect(save.mock.calls).toEqual([['root', { ElectricalHardware: '' }, 'selected']])
+  expect(saveDesigners).not.toHaveBeenCalled()
+  expect(root.phaseOwners?.MechanicalAssembly).toBe('fitter')
+})
+
+it('相同的人员回填，混合人员默认保留，统一时跳过已匹配项目和改回原值的岗位', async () => {
+  const { save, saveDesigners, root, child } = setup()
+  child.name = '子项目'
+  root.designers = ['mechanical', 'electrical']
+  child.designers = ['ELECTRICAL', 'mechanical']
+  child.phaseOwners = { ElectricalHardware: 'mechanical', MechanicalAssembly: 'fitter' }
+  await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
+  await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
+  const designers = wrapper.get<HTMLSelectElement>('select[aria-label="设计人员"]')
+  const hardware = wrapper.get<HTMLSelectElement>('select[aria-label="硬件工程师"]')
+  const assembly = wrapper.get<HTMLSelectElement>('select[aria-label="机械装配"]')
+  expect(Array.from(designers.element.selectedOptions, option => option.value)).toEqual(['mechanical', 'electrical'])
+  expect(hardware.attributes('placeholder')).toBe('人员不一致')
+  const roster = wrapper.get('[aria-label="硬件工程师各项目分配情况"]')
+  expect(roster.findAll('dt').map(item => item.text())).toEqual(['P1 · 主项目', 'P1-1 · 子项目'])
+  expect(roster.findAll('dd').map(item => item.text())).toEqual(['硬件员', '机械员'])
+  expect(hardware.element.selectedOptions).toHaveLength(0)
+  await hardware.setValue(['electrical'])
+  await hardware.setValue([])
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
+  expect(save).not.toHaveBeenCalled()
+  await assembly.setValue(['electrician'])
+  await assembly.setValue(['fitter'])
+  await hardware.setValue(['hardware'])
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
+  await flushPromises()
+  expect(save.mock.calls).toEqual([['child', { ElectricalHardware: 'hardware' }, 'selected']])
+  expect(saveDesigners).not.toHaveBeenCalled()
+  expect(child.phaseOwners).toEqual({ ElectricalHardware: 'hardware', MechanicalAssembly: 'fitter' })
+})
+
 it('keeps batch phase assignment available when none of the selected projects allows designer assignment', async () => {
   const { root, child, save, saveDesigners } = setup()
   root.canAssignDesigners = child.canAssignDesigners = false
   await wrapper.setProps({ project: { ...root }, projects: [{ ...root }, { ...child }] })
   await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
-  const roles = wrapper.get('select[aria-label="批量分配岗位"]')
-  expect(roles.find('option[value="designers"]').exists()).toBe(false)
-  await roles.setValue('MechanicalAssembly')
+  expect(wrapper.find('select[aria-label="设计人员"]').exists()).toBe(false)
+  expect(wrapper.findAll('select[multiple]')).toHaveLength(4)
   await wrapper.get('select[aria-label="机械装配"]').setValue(['fitter'])
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click'); await flushPromises()
-  expect(save.mock.calls.map(call => call[0])).toEqual(['root', 'child'])
+  expect(save.mock.calls.map(call => call[0])).toEqual(['child'])
   expect(saveDesigners).not.toHaveBeenCalled()
 })
 
 it.each([
-  ['ElectricalEngineer', 'electrical'], ['ElectricalHardware', 'hardware'],
-  ['MechanicalAssembly', 'fitter'], ['ElectricalAssembly', 'electrician'],
-] as const)('assigns %s to all selected projects while preserving each project’s other positions', async (key, username) => {
+  ['ElectricalEngineer', '电气工程师', 'electrical'], ['ElectricalHardware', '硬件工程师', 'hardware'],
+  ['MechanicalAssembly', '机械装配', 'fitter'], ['ElectricalAssembly', '电气装配', 'electrician'],
+] as const)('assigns %s to all selected projects while preserving each project’s other positions', async (key, label, username) => {
   const { save, root, child } = setup()
   const before = { ...root.phaseOwners }
   await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
-  await wrapper.get('select[aria-label="批量分配岗位"]').setValue(key)
-  await wrapper.get('select[multiple]').setValue([username])
+  await wrapper.get(`select[aria-label="${label}"]`).setValue([username])
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click'); await flushPromises()
-  expect(save.mock.calls).toEqual([['root', { [key]: username }, key], ['child', { [key]: username }, key]])
+  expect(save.mock.calls).toEqual([['child', { [key]: username }, 'selected']])
   expect(root.phaseOwners).toEqual({ ...before, [key]: username })
   expect(child.phaseOwners?.[key]).toBe(username)
   expect(root.designers).toEqual(['mechanical'])
@@ -240,10 +322,9 @@ it('reports partial completion and retries only the unsaved projects', async () 
   save.mockResolvedValueOnce({ ...root, phaseOwners: { ...root.phaseOwners, MechanicalAssembly: 'electrician' } }).mockRejectedValueOnce(new Error('private failure'))
   await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
-  await wrapper.get('select[aria-label="批量分配岗位"]').setValue('MechanicalAssembly')
   await wrapper.get('select[aria-label="机械装配"]').setValue(['electrician'])
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click'); await flushPromises()
-  expect(wrapper.get('[role="alert"]').text()).toContain('已保存 1 个项目，剩余 1 个未保存（从 P1-1 开始）')
+  expect(wrapper.get('[role="alert"]').text()).toContain('已保存 1 个项目，剩余 1 个项目待完成（从 P1-1 开始）')
   expect(wrapper.text()).not.toContain('private failure')
   expect(root.phaseOwners?.MechanicalAssembly).toBe('electrician')
   expect(child.phaseOwners).toEqual({})
@@ -253,13 +334,34 @@ it('reports partial completion and retries only the unsaved projects', async () 
   expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
 })
 
+it('同时分配设计人员和多个岗位，仅重试未完成的阶段岗位写入', async () => {
+  const { save, saveDesigners, root, child } = setup()
+  const owners = { ElectricalEngineer: 'hardware', MechanicalAssembly: 'electrician' }
+  save.mockRejectedValueOnce(new Error('network interrupted'))
+  await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
+  await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
+  await wrapper.get('select[aria-label="设计人员"]').setValue(['electrical'])
+  await wrapper.get('select[aria-label="电气工程师"]').setValue(['hardware'])
+  await wrapper.get('select[aria-label="机械装配"]').setValue(['electrician'])
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
+  await flushPromises()
+  expect(saveDesigners.mock.calls).toEqual([['root', ['electrical']]])
+  expect(wrapper.get('[role="alert"]').text()).toContain('当前项目的设计人员已保存')
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
+  await flushPromises()
+  expect(saveDesigners.mock.calls).toEqual([['root', ['electrical']], ['child', ['electrical']]])
+  expect(save.mock.calls).toEqual([['root', owners, 'selected'], ['root', owners, 'selected'], ['child', owners, 'selected']])
+  expect(root.phaseOwners).toMatchObject({ ...owners, ElectricalHardware: 'hardware', Acceptance: 'mechanical' })
+  expect(child.phaseOwners).toEqual(owners)
+})
+
 it('clears selection when changing project family and limits batch positions to existing permissions', async () => {
   const { root, child, save, saveDesigners } = setup()
   const designOnlyRoot = { ...root, canManagePhaseOwners: false, effectiveProjectPermissions: ['project.content.write'] }
   await wrapper.setProps({ project: designOnlyRoot, projects: [designOnlyRoot, child], currentUsername: 'mechanical' })
   await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
-  expect(wrapper.get('select[aria-label="批量分配岗位"]').findAll('option').map(option => option.text())).toEqual(['设计人员'])
+  expect(wrapper.findAll('select[multiple]').map(option => option.attributes('aria-label'))).toEqual(['设计人员'])
   await wrapper.get('button[aria-label="取消人员分配"]').trigger('click')
   expect(save).not.toHaveBeenCalled(); expect(saveDesigners).not.toHaveBeenCalled()
   const other = { ...root, id: 'other', code: 'P2' }
@@ -274,10 +376,9 @@ it('系统管理员不必是项目经理即可单项和批量分配岗位人员'
   expect(wrapper.find('button[aria-label="分配电气工程师 P1-1"]').exists()).toBe(true)
   await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
-  await wrapper.get('select[aria-label="批量分配岗位"]').setValue('ElectricalEngineer')
   await wrapper.get('select[aria-label="电气工程师"]').setValue(['electrical'])
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click'); await flushPromises()
-  expect(save.mock.calls.map(call => call[0])).toEqual(['root', 'child'])
+  expect(save.mock.calls.map(call => call[0])).toEqual(['child'])
 })
 
 it.each([
@@ -320,27 +421,32 @@ it.each([
   expect(child.phaseOwners).toEqual({})
 })
 
-it.each(['MechanicalAssembly', 'designers'])('clears only %s on checked projects after explicit confirmation', async key => {
+it.each([
+  { keys: ['MechanicalAssembly', 'ElectricalAssembly'], designers: false },
+  { keys: ['designers'], designers: true },
+])('clears only checked positions after explicit confirmation: $keys', async ({ keys, designers }) => {
   const { root, child, save, saveDesigners } = setup()
   const before = { ...root.phaseOwners }
   await wrapper.get('input[aria-label="选择项目 P1"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
-  await wrapper.get('select[aria-label="批量分配岗位"]').setValue(key)
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
   expect(save).not.toHaveBeenCalled()
   expect(saveDesigners).not.toHaveBeenCalled()
   await wrapper.get('input[value="clear"]').setValue()
   expect(wrapper.find('select[multiple]').exists()).toBe(false)
   await wrapper.get('button[aria-label="确认取消分配"]').trigger('click')
+  expect(wrapper.get('[role="alert"]').text()).toBe('请勾选要取消分配的岗位。')
+  for (const key of keys) await wrapper.get(`input[type="checkbox"][value="${key}"]`).setValue(true)
+  await wrapper.get('button[aria-label="确认取消分配"]').trigger('click')
   await flushPromises()
-  if (key === 'designers') {
+  if (designers) {
     expect(saveDesigners.mock.calls).toEqual([['root', []]])
     expect(save).not.toHaveBeenCalled()
     expect(root.designers).toEqual([])
   } else {
-    expect(save.mock.calls).toEqual([['root', { MechanicalAssembly: '' }, key]])
+    expect(save.mock.calls).toEqual([['root', { MechanicalAssembly: '', ElectricalAssembly: '' }, 'selected']])
     expect(saveDesigners).not.toHaveBeenCalled()
-    Reflect.deleteProperty(before, key)
+    for (const key of keys) Reflect.deleteProperty(before, key)
     expect(root.designers).toEqual(['mechanical'])
   }
   expect(root.phaseOwners).toEqual(before)

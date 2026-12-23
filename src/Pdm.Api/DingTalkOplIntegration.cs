@@ -37,7 +37,7 @@ public sealed record DingTalkNotificationResult(bool Sent, string Message);
 public sealed record DingTalkVisitor(string UserId, string Name);
 
 // 请求地址固定为钉钉官方域名；配置与响应中均不向浏览器暴露应用密钥或机器人密钥。
-public sealed partial class DingTalkOplIntegration(HttpClient http, IOptions<DingTalkOplOptions> options, TimeProvider clock, DingTalkConfigurationService? configuration = null, IPdmRepository? projects = null, ILogger<DingTalkOplIntegration>? logger = null, IProjectOplStorage? storage = null)
+public sealed partial class DingTalkOplIntegration(HttpClient http, IOptions<DingTalkOplOptions> options, TimeProvider clock, DingTalkConfigurationService? configuration = null, IPdmRepository? projects = null, ILogger<DingTalkOplIntegration>? logger = null, IProjectOplStorage? storage = null, ProjectWorkGate? workGate = null)
 {
     private DingTalkOplOptions? loaded;
     public DingTalkOplOptions Settings => loaded ?? options.Value;

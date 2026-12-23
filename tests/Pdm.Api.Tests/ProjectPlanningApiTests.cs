@@ -18,6 +18,150 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
     public ProjectPlanningApiTests(PdmApiFactory factory) => this.factory = factory;
 
     [Fact]
+    public async Task ProjectWorkStateSuppressesChildWorkAndRestoresOnlyInheritedStops()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var client = isolated.CreateClient();
+        var repository = isolated.Services.GetRequiredService<IPdmRepository>();
+        var planning = isolated.Services.GetRequiredService<IProjectPlanningRepository>();
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Administrator", AuthorizationActions.BusinessNotifications);
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var customer = (await repository.ListCustomersAsync(true, default))[0];
+        var root = await AssignProjectManager(repository, await repository.CreateNumberedProjectAsync(new(
+            company, "P", 0, customer.Id, "项目停办验收", null, null, 1, "admin", @"C:\qa-vault", @"C:\qa-release"), default));
+        var inherited = await repository.CreateSubprojectAsync(new(root.Id, "跟随主项目停办", null, 1), default);
+        var independentlyPaused = await repository.CreateSubprojectAsync(new(root.Id, "已单独暂停", null, 1), default);
+        var other = await AssignProjectManager(repository, await repository.CreateNumberedProjectAsync(new(
+            company, "P", 0, customer.Id, "其他项目不受影响", null, null, 1, "admin", @"C:\qa-vault", @"C:\qa-release"), default));
+        var now = DateTimeOffset.UtcNow;
+        var date = DateOnly.FromDateTime(now.DateTime);
+        var rootPlan = await AddPlan(root);
+        var childPlan = await AddPlan(inherited);
+        await AddPlan(independentlyPaused, ProjectPlanStage.Paused);
+        var records = new[] { inherited, independentlyPaused, other }.Select(project => new UserNotification(
+            Guid.NewGuid(), "admin", "ProjectTodo", "项目记录待办", project.Code, project.Id, null,
+            $"project-todo:{project.Id:N}:{Guid.NewGuid():N}", now, null, date)).ToArray();
+        await repository.CreateUserNotificationsAsync(records, default);
+        var packageId = Guid.NewGuid();
+        var approvalId = Guid.NewGuid();
+        await repository.CreateReleasePackageAsync(new(packageId, inherited.Id, "QA-停办", ReleasePackageState.Approval, null, "", "",
+            [new(approvalId, packageId, ApprovalStage.Approval, "admin", null, null, null, null) { StepOrder = 1 }], now, null, null)
+        {
+            Scope = ReleaseScope.StandardFormal,
+            LocksDocuments = false
+        }, default);
+
+        var rootUrl = $"/api/projects/{root.Id}/plan";
+        var childUrl = $"/api/projects/{inherited.Id}/plan";
+        using var anonymous = isolated.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync($"{rootUrl}/stage-impact")).StatusCode);
+        AuthorizeAdmin(client);
+        var impact = (await client.GetFromJsonAsync<ProjectWorkImpact>($"{rootUrl}/stage-impact"))!;
+        Assert.Equal(3, impact.Projects.Count);
+        Assert.Contains(impact.Projects, item => item.Id == inherited.Id && item.RecordTasks == 1 && item.ApprovalTasks == 1);
+        Assert.DoesNotContain(impact.Projects, item => item.Id == other.Id);
+        var paused = await SetStage(ProjectPlanStage.Paused, rootPlan.RowVersion);
+        Assert.Equal(ProjectPlanStage.Paused, (await client.GetFromJsonAsync<ProjectPlan>(childUrl))!.CurrentStage);
+        Assert.Null((await planning.FindPlanAsync(inherited.Id, default))!.ManualStage);
+        Assert.Equal(ReleasePackageState.Approval, (await repository.FindReleasePackageAsync(packageId, default))!.State);
+        Assert.Contains(await Notices(), item => item.Id == records[2].Id);
+        Assert.DoesNotContain(await Notices(), item => item.Id == records[0].Id || item.Id == records[1].Id);
+        var activities = (await client.GetFromJsonAsync<ProjectActivityItem[]>("/api/project-activities/mine"))!;
+        Assert.Single(activities, item => item.Title == "项目已暂停" && item.Content.Contains(inherited.Code));
+        var denied = await client.PostAsJsonAsync($"/api/projects/{inherited.Id}/todos", new { content = "暂停期间派发", recipientUsernames = new[] { "admin" } });
+        Assert.Equal(HttpStatusCode.Conflict, denied.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"{rootUrl}/stage",
+            new SetProjectPlanStageCommand(null, "过期版本恢复", rootPlan.RowVersion))).StatusCode);
+
+        var restored = await SetStage(null, paused.RowVersion);
+        Assert.Contains(await Notices(), item => item.Id == records[0].Id);
+        Assert.DoesNotContain(await Notices(), item => item.Id == records[1].Id);
+        Assert.Equal(childPlan.RowVersion, (await planning.FindPlanAsync(inherited.Id, default))!.RowVersion);
+        await SetStage(ProjectPlanStage.Cancelled, restored.RowVersion);
+        Assert.Equal(ReleasePackageState.Draft, (await repository.FindReleasePackageAsync(packageId, default))!.State);
+        Assert.DoesNotContain(await Notices(), item => item.Id == records[0].Id);
+        var cancelled = (await planning.FindPlanAsync(root.Id, default))!;
+        Assert.False(cancelled.ClosePendingWork);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"{rootUrl}/stage",
+            new SetProjectPlanStageCommand(null, "尝试直接恢复旧任务", cancelled.RowVersion))).StatusCode);
+
+        Task<ProjectPlan> AddPlan(Project project, string? stage = null) => planning.SavePlanAsync(new(
+            Guid.NewGuid(), project.Id, Guid.NewGuid(), "停办验收", stage ?? ProjectPlanStage.Design, stage, null, date, date, date,
+            1, [], "admin", now, "admin", now, 0) { ApprovalStatus = ProjectPlanApprovalStatus.Approved }, null, null, default);
+
+        async Task<ProjectPlan> SetStage(string? stage, long version)
+        {
+            using var response = await client.PutAsJsonAsync($"{rootUrl}/stage", new SetProjectPlanStageCommand(stage, "停办验收", version));
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return (await response.Content.ReadFromJsonAsync<ProjectPlan>())!;
+        }
+
+        async Task<UserNotification[]> Notices() =>
+            (await client.GetFromJsonAsync<UserNotification[]>("/api/notifications/mine?take=200"))!;
+    }
+
+    [Fact]
+    public async Task SettingsStopUnplannedProjectsAndCloseUnapprovedChildPlans()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var client = isolated.CreateClient();
+        var repository = isolated.Services.GetRequiredService<IPdmRepository>();
+        var planning = isolated.Services.GetRequiredService<IProjectPlanningRepository>();
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Administrator", AuthorizationActions.BusinessNotifications);
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var customer = (await repository.ListCustomersAsync(true, default))[0];
+        var root = await AssignProjectManager(repository, await repository.CreateNumberedProjectAsync(new(
+            company, "P", 0, customer.Id, "无计划项目停办", null, null, 1, "admin", @"C:\qa-vault", @"C:\qa-release"), default));
+        var child = await repository.CreateSubprojectAsync(new(root.Id, "计划未生效", null, 1), default);
+        var draftChild = await repository.CreateSubprojectAsync(new(root.Id, "计划草稿", null, 1), default);
+        var now = DateTimeOffset.UtcNow;
+        var date = DateOnly.FromDateTime(now.DateTime);
+        await AddPlan(child.Id, ProjectPlanApprovalStatus.Pending);
+        await AddPlan(draftChild.Id, ProjectPlanApprovalStatus.Draft);
+        var record = new UserNotification(Guid.NewGuid(), "admin", "ProjectTodo", "未排期项目待办", child.Code, child.Id, null,
+            $"project-todo:{child.Id:N}:{Guid.NewGuid():N}", now, null, date);
+        await repository.CreateUserNotificationsAsync([record], default);
+        var url = $"/api/projects/{root.Id}/work-control";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(url)).StatusCode);
+        AuthorizeAdmin(client);
+        var preview = (await client.GetFromJsonAsync<ProjectWorkControlView>(url))!;
+        Assert.Null(preview.Stage);
+        Assert.Equal(3, preview.Impact.Projects.Count);
+        Assert.Contains(preview.Impact.Projects, item => item.Id == child.Id && item.RecordTasks == 1);
+        var paused = await Adjust(ProjectPlanStage.Paused, 0);
+        Assert.Equal(ProjectPlanStage.Paused, paused.EffectiveStage);
+        Assert.Null(await planning.FindPlanAsync(root.Id, default));
+        Assert.Equal(ProjectPlanApprovalStatus.Pending, (await planning.FindPlanAsync(child.Id, default))!.ApprovalStatus);
+        Assert.DoesNotContain((await client.GetFromJsonAsync<UserNotification[]>("/api/notifications/mine?take=200"))!, item => item.Id == record.Id);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(url,
+            new SetProjectPlanStageCommand(null, "过期提交", 0))).StatusCode);
+        var restored = await Adjust(null, paused.Impact.RowVersion);
+        Assert.Null(restored.EffectiveStage);
+        Assert.Contains((await client.GetFromJsonAsync<UserNotification[]>("/api/notifications/mine?take=200"))!, item => item.Id == record.Id);
+        var cancelled = await Adjust(ProjectPlanStage.Cancelled, restored.Impact.RowVersion);
+        Assert.Equal(ProjectPlanStage.Cancelled, cancelled.Stage);
+        Assert.Null(await planning.FindPlanAsync(root.Id, default));
+        Assert.Equal(ProjectPlanApprovalStatus.Rejected, (await planning.FindPlanAsync(child.Id, default))!.ApprovalStatus);
+        Assert.Equal(ProjectPlanApprovalStatus.Draft, (await planning.FindPlanAsync(draftChild.Id, default))!.ApprovalStatus);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(url,
+            new SetProjectPlanStageCommand(null, "尝试恢复已取消的项目", cancelled.Impact.RowVersion))).StatusCode);
+        Assert.Empty(await planning.ListPendingWorkControlsAsync(default));
+        var activities = (await client.GetFromJsonAsync<ProjectActivityItem[]>("/api/project-activities/mine"))!;
+        Assert.Single(activities, item => item.Title == "项目已取消" && item.Content.Contains(child.Code));
+
+        Task<ProjectPlan> AddPlan(Guid id, ProjectPlanApprovalStatus status) => planning.SavePlanAsync(new(
+            Guid.NewGuid(), id, Guid.NewGuid(), "计划未生效验收", ProjectPlanStage.Design, null, null, date, date, date,
+            0, [], "admin", now, "admin", now, 0) { ApprovalStatus = status }, null, null, default);
+
+        async Task<ProjectWorkControlView> Adjust(string? stage, long version)
+        {
+            using var response = await client.PutAsJsonAsync(url, new SetProjectPlanStageCommand(stage, "执行状态验收", version));
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return (await response.Content.ReadFromJsonAsync<ProjectWorkControlView>())!;
+        }
+    }
+
+    [Fact]
     public async Task CompletedPlanTaskAppearsInItsProjectsRecentAuditWindow()
     {
         await using var isolated = new PdmApiFactory();

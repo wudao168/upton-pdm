@@ -30,10 +30,14 @@ public sealed record OplReleaseRecord(Guid ReleasePackageId, Guid ProjectId, str
     int DrawingCount, DateTimeOffset PublishedAt);
 public sealed record OplRow(OplIssue Issue, bool CanEdit, bool CanComplete)
 {
+    public string? ProjectWorkStage { get; init; }
     public IReadOnlyList<OplReleaseRecord> Releases { get; init; } = [];
 }
 public sealed record OplProject(Guid Id, string Code, string Name);
-public sealed record OplView(IReadOnlyList<OplRow> Rows, IReadOnlyList<OplPerson> People, OplProject RootProject, IReadOnlyList<OplProject> Subprojects);
+public sealed record OplView(IReadOnlyList<OplRow> Rows, IReadOnlyList<OplPerson> People, OplProject RootProject, IReadOnlyList<OplProject> Subprojects)
+{
+    public string? ProjectWorkStage { get; init; }
+}
 public interface IProjectOplRepository
 {
     Task<IReadOnlyList<OplIssue>> ListAsync(Guid projectId, CancellationToken ct);
@@ -47,7 +51,7 @@ public interface IProjectOplStorage
     void Delete(string vaultRoot, Guid projectId, Guid attachmentId);
 }
 
-public sealed class ProjectOplService(IPdmRepository projects, IProjectOplRepository issues, IProjectOplStorage storage, TimeProvider clock, IServerStoragePaths? paths = null, IQualityIssueGate? qualityGate = null)
+public sealed class ProjectOplService(IPdmRepository projects, IProjectOplRepository issues, IProjectOplStorage storage, TimeProvider clock, IServerStoragePaths? paths = null, IQualityIssueGate? qualityGate = null, ProjectWorkGate? workGate = null)
 {
     public const int MaxFileLength = 10 * 1024 * 1024;
     public const string AssignmentCategory = "OplResponsePending";
@@ -133,12 +137,18 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
                 && await AuthorizationPolicy.CanAsync(projects, target, actor, ProjectCenterPermissions.Write, ct)) completableProjects.Add(target);
         }
         var rows = new OplRow[records.Length];
+        var stopped = workGate is null ? new Dictionary<Guid, string>() : await workGate.ReadAsync(readableProjects.Append(projectId), ct);
         for (var index = 0; index < records.Length; index++)
         {
             var issue = records[index];
-            var canComplete = Open(issue) && completableProjects.Contains(issue.RelatedProjectId ?? root.Id)
+            var target = issue.RelatedProjectId ?? root.Id;
+            var stage = stopped.GetValueOrDefault(target);
+            var canComplete = stage is null && Open(issue) && completableProjects.Contains(target)
                 && qualityGate is not null && await qualityGate.CanTransitionAsync(issue, "已完成", actor, ct);
-            rows[index] = new(issue, editableProjects.Contains(issue.RelatedProjectId ?? root.Id), canComplete);
+            rows[index] = new(issue, stage is null && editableProjects.Contains(target), canComplete)
+            {
+                ProjectWorkStage = Open(issue) ? stage : null
+            };
         }
         var people = new List<OplPerson>();
         if (includePeople)
@@ -189,7 +199,7 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
             rows = rows.Select(row => row with { Releases = histories.GetValueOrDefault(row.Issue.Id, [])
                 .OrderByDescending(item => item.PublishedAt).ThenBy(item => item.ReleasePackageId).ToArray() }).ToArray();
         }
-        return new(rows, people, new(root.Id, root.Code, root.Name), subprojects);
+        return new(rows, people, new(root.Id, root.Code, root.Name), subprojects) { ProjectWorkStage = stopped.GetValueOrDefault(projectId) };
     }
     public async Task<IReadOnlyList<Guid>> ValidateReleaseLinksAsync(Guid projectId, IReadOnlyList<Guid> ids,
         string actor, UserRole role, CancellationToken ct)
@@ -227,6 +237,12 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
                 throw new UnauthorizedAccessException("无权将该问题转到所选子项目。");
         }
         await RequireOperationAsync(input.RelatedProjectId ?? root.Id, actor, existing is null ? "project.opl.create" : "project.opl.edit", ct);
+        if (workGate is not null)
+        {
+            await workGate.RequireRunningAsync(input.RelatedProjectId ?? root.Id, ct);
+            if (existing is not null && existing.RelatedProjectId != input.RelatedProjectId)
+                await workGate.RequireRunningAsync(existing.RelatedProjectId ?? root.Id, ct);
+        }
         if (string.IsNullOrWhiteSpace(input.Description) || input.Description.Length > 2000) throw new PdmRuleException("请填写问题描述，最多2000个字符。");
         if (!Priorities.Contains(input.Priority) || !States.Contains(input.Status)) throw new PdmRuleException("请选择有效的优先级和实施状态。");
         if (input.Status == "已完成" && existing?.Status == "已作废") throw new PdmRuleException("已作废的问题不能标记为完成，请先重开问题。");
@@ -321,6 +337,7 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
             var child = await projects.FindProjectAsync(childId, ct);
             if (child is null || !child.IsActive || child.ParentProjectId is null || (child.RootProjectId ?? child.ParentProjectId) != root.Id || child.OrganizationId != root.OrganizationId) throw new PdmRuleException("请选择当前项目下的有效子项目。");
         }
+        if (workGate is not null) await workGate.RequireRunningAsync(input.RelatedProjectId ?? root.Id, ct);
         if (uploads.Count > 10 || uploads.Any(x => x.Content.Length == 0 || x.Content.Length > MaxFileLength || string.IsNullOrWhiteSpace(x.Name) || x.Name.Length > 200)) throw new PdmRuleException("最多10个附件，单个附件应为1字节至10MB，文件名最多200个字符。");
         if (uploads.Sum(x => (long)x.Content.Length) > 30 * 1024 * 1024) throw new PdmRuleException("单次上传附件总大小不能超过30MB。");
         var now = clock.GetUtcNow();
@@ -347,6 +364,7 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
         if (projectId != root.Id && issue.RelatedProjectId != projectId)
             throw new UnauthorizedAccessException("当前问题不属于此项目范围。");
         await RequireOperationAsync(issue.RelatedProjectId ?? root.Id, actor, "project.opl.complete", ct);
+        if (workGate is not null) await workGate.RequireRunningAsync(issue.RelatedProjectId ?? root.Id, ct);
         if (issue.RowVersion != expectedRowVersion) throw new PdmConflictException("问题已被其他人修改，请刷新后重试。");
         if (issue.Status == "已作废") throw new PdmRuleException("已作废的问题不能标记为完成。");
         if (issue.Status == "已完成") return issue;

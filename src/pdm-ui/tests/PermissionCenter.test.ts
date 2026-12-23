@@ -252,9 +252,9 @@ describe('统一权限中心', () => {
       for (const label of ['分配子项目负责人', '分配自定义岗位', '分配项目阶段负责人']) {
         await wrapper.get('[aria-label="授权' + label + '"]').setValue(true)
       }
-      expect((wrapper.get('[aria-label="授权分配设计人员（仅主设计）"]').element as HTMLInputElement).checked).toBe(false)
+      expect((wrapper.get('[aria-label="授权分配设计人员"]').element as HTMLInputElement).checked).toBe(false)
       for (const action of actions) {
-        const label = action === 'update' ? '编辑计划内容及节假日' : '计划' + action
+        const label = action === 'update' ? '编辑计划内容及节假日' : action === 'stage' ? '调整项目执行状态' : '计划' + action
         await wrapper.get('[aria-label="授权' + label + '"]').setValue(true)
         expect(wrapper.get('[aria-label="' + label + '适用关系"]').text()).toContain('按项目分工限制')
       }
@@ -266,7 +266,7 @@ describe('统一权限中心', () => {
       expect(api.saveAuthorization).not.toHaveBeenCalled()
     } finally { wrapper.unmount() }
   })
-  it('分配设计人员固定显示仅主设计，已有适用关系不再提供范围编辑', async () => {
+  it('分配设计人员显示现有适用关系并提供范围编辑', async () => {
     const directory = fixture()
     const code = 'project.designer.assign'
     directory.permissions.push({ code, name: '分配设计人员', module: '项目分工', sensitive: true, scope: 'project' })
@@ -275,9 +275,9 @@ describe('统一权限中心', () => {
     const wrapper = mount(PermissionCenter, { props: { token: 'token', companyId: 'company' }, global: { plugins: [ElementPlus] } })
     try {
       await flushPromises()
-      const row = wrapper.findAll('tr').find(item => item.find('[aria-label="授权分配设计人员（仅主设计）"]').exists())!
-      expect(row.get('[data-label="适用关系"]').text()).toBe('仅主设计')
-      expect(row.find('[aria-label="分配设计人员（仅主设计）适用关系"]').exists()).toBe(false)
+      const row = wrapper.findAll('tr').find(item => item.find('[aria-label="授权分配设计人员"]').exists())!
+      expect(row.find('[aria-label="分配设计人员适用关系"]').exists()).toBe(true)
+      expect(row.get('[data-label="适用关系"]').text()).not.toBe('仅主设计')
       expect(wrapper.find('[aria-label="查看项目清单及基本信息适用关系"]').exists()).toBe(true)
     } finally { wrapper.unmount() }
   })

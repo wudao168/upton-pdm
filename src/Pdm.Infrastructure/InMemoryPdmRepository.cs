@@ -720,14 +720,15 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
-    public Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken, string? phase = null)
+    public Task<Project> SetProjectPhaseOwnersAsync(Guid projectId, IReadOnlyDictionary<string, string> phaseOwners, string actor, CancellationToken cancellationToken, IReadOnlyCollection<string>? selectedPhases = null)
     {
         lock (gate)
         {
             if (!projects.TryGetValue(projectId, out var project)) throw new PdmNotFoundException("项目不存在。");
-            var updated = phase is null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            var updated = selectedPhases is null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 : new Dictionary<string, string>(project.PhaseOwners, StringComparer.OrdinalIgnoreCase);
-            if (phase is not null) updated.Remove(phase);
+            if (selectedPhases is not null)
+                foreach (var phase in selectedPhases) updated.Remove(phase);
             foreach (var item in phaseOwners) updated[item.Key] = item.Value;
             project = project with { PhaseOwners = updated };
             projects[projectId] = project;
@@ -3030,6 +3031,18 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             var updated = user with { PasswordHash = passwordHash, TokenVersion = user.TokenVersion + 1 };
             users[user.Id] = updated;
             return Task.FromResult(updated);
+        }
+    }
+
+    public Task<bool> CompleteInitialPasswordChangeAsync(Guid userId, long expectedTokenVersion, string passwordHash, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!users.TryGetValue(userId, out var user) || !user.IsActive || !user.InitialPasswordChangeRequired || user.TokenVersion != expectedTokenVersion)
+                return Task.FromResult(false);
+            users[userId] = user with { PasswordHash = passwordHash, InitialPasswordChangeRequired = false, TokenVersion = user.TokenVersion + 1 };
+            return Task.FromResult(true);
         }
     }
 

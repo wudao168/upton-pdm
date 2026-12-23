@@ -103,7 +103,11 @@ Get-ChildItem -LiteralPath $appTarget -File -Filter 'appsettings*.json' | ForEac
 }
 if ($serverOnly) {
     $nextWebRoot = Join-Path $appNext 'wwwroot'
-    Copy-Item -LiteralPath $previousBootstrapPath -Destination $nextWebRoot -Force
+    . (Join-Path $serverRoot 'SystemReleaseHistory.ps1')
+    Set-UplmServerReleaseMetadata -Bootstrap $previousBootstrap -Version $manifest.version `
+        -ReleaseNote $manifest.releaseNote -ReleasedAt $manifest.createdAt
+    $nextBootstrapPath = Join-Path $nextWebRoot 'client-bootstrap.json'
+    [IO.File]::WriteAllText($nextBootstrapPath, ($previousBootstrap | ConvertTo-Json -Depth 24), [Text.UTF8Encoding]::new($false))
     $previousUpdates = Join-Path $appTarget 'wwwroot\updates'
     if (Test-Path -LiteralPath $previousUpdates -PathType Container) {
         Copy-Item -LiteralPath $previousUpdates -Destination $nextWebRoot -Recurse -Force
@@ -226,8 +230,11 @@ try {
 
     $bootstrap = Invoke-RestMethod 'http://127.0.0.1:5173/client-bootstrap.json' -TimeoutSec 5
     if ($serverOnly) {
-        if ($bootstrap.ConfigurationVersion -ne $previousBootstrap.ConfigurationVersion -or
-            $bootstrap.Desktop.Version -ne $previousBootstrap.Desktop.Version -or
+        if ($bootstrap.ConfigurationVersion -ne $manifest.version -or
+            $bootstrap.ReleaseHistory[0].Version -ne $manifest.version) {
+            throw '服务器升级后的网页版本或更新日志与升级包不一致。'
+        }
+        if ($bootstrap.Desktop.Version -ne $previousBootstrap.Desktop.Version -or
             $bootstrap.SolidWorksAddin.Version -ne $previousBootstrap.SolidWorksAddin.Version) {
             throw '仅服务器升级后客户端版本发生变化，已停止升级。'
         }

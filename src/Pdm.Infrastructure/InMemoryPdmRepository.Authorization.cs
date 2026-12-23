@@ -32,6 +32,7 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableProjectDingTalkBindingDefaults(unified);
             unified = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(unified);
             unified = AuthorizationMigration.EnableWorkHoursSettingsDefaults(unified);
+            unified = AuthorizationMigration.EnableNotificationReminderDefaults(unified);
             unified = AuthorizationMigration.EnableProjectMemberTodoDefaults(unified);
             unified = AuthorizationMigration.EnableBomEntryOptionsDefaults(unified);
             unified = AuthorizationMigration.EnableProductionFlowControlDefaults(unified);
@@ -87,6 +88,7 @@ public sealed partial class InMemoryPdmRepository
                 IndependentStaffingApplied = authorizationSettings.IndependentStaffingApplied,
                 ValidationPlanExportDefaultsApplied = authorizationSettings.ValidationPlanExportDefaultsApplied,
                 WorkHoursSettingsDefaultsApplied = authorizationSettings.WorkHoursSettingsDefaultsApplied,
+                NotificationReminderDefaultsApplied = authorizationSettings.NotificationReminderDefaultsApplied,
                 ProjectMemberTodoDefaultsApplied = authorizationSettings.ProjectMemberTodoDefaultsApplied,
                 BomEntryOptionsDefaultsApplied = authorizationSettings.BomEntryOptionsDefaultsApplied,
                 ProductionFlowControlDefaultsApplied = authorizationSettings.ProductionFlowControlDefaultsApplied,

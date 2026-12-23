@@ -93,22 +93,14 @@ internal sealed partial class DrawingEngine
         if (finding != null) findings.Add(finding);
     }
 
-    internal DrawingToolModel Inspect(string source)
-    {
-        var path = Path.GetFullPath(source);
-        var type = DrawingToolProtocol.IsAssembly(path) ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocPART;
-        if (!DrawingToolProtocol.IsAssembly(path) && !DrawingToolProtocol.IsPart(path))
-            throw new DrawingToolException("请选择原生 SOLIDWORKS 零件或装配体。");
-        return InspectModel(documents.Open(path, type, string.Empty));
-    }
-
     internal static DrawingToolModel InspectModel(IModelDoc2 model)
     {
         var path = model?.GetPathName();
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
-            throw new DrawingToolException("请先打开已保存的零件或装配体，也可添加本地文件。");
+            throw new DrawingToolException("请先打开已保存的零件、装配体或工程图。");
+        if (DrawingToolProtocol.IsDrawing(path)) return new DrawingToolModel { Path = path };
         if (!DrawingToolProtocol.IsPart(path) && !DrawingToolProtocol.IsAssembly(path))
-            throw new DrawingToolException("请切换到要出图的零件或装配体，再读取当前设计树。");
+            throw new DrawingToolException("请切换到 SOLIDWORKS 零件、装配体或工程图。");
         var active = model.ConfigurationManager.ActiveConfiguration;
         var result = new DrawingToolModel { Path = path, Configuration = active?.Name };
         (result.Configuration,result.Classification)=DrawingChoice(model,active?.Name);
@@ -330,7 +322,7 @@ internal sealed partial class DrawingEngine
         var sourceConfig=model.ConfigurationManager.ActiveConfiguration?.Name;
         if(string.IsNullOrWhiteSpace(sourceConfig) ||
             originalConfiguration==null && !string.Equals(input.Configuration,sourceConfig,StringComparison.OrdinalIgnoreCase))
-            throw new DrawingToolException("CF06 无法确认模型的活动配置，请重新读取设计树。");
+            throw new DrawingToolException("CF06 无法确认模型的活动配置，请重新打开「选择图档」。");
         void ProtectDraft(IModelDoc2 draft)
         {
             stop.ThrowIfCancellationRequested();
@@ -348,7 +340,7 @@ internal sealed partial class DrawingEngine
         stop.ThrowIfCancellationRequested();
         var config = input.Configuration;
         if (string.IsNullOrWhiteSpace(config) || model.GetConfigurationByName(config) == null)
-            throw new DrawingToolException("找不到指定模型配置，请重新读取设计树并选择配置。");
+            throw new DrawingToolException("找不到指定模型配置，请重新打开「选择图档」并选择配置。");
         // EX01 旧批次、手动添加、轻化引用及读取设计树后改变的分类须在建图前重新判定。
         var category=DrawingSourcePolicy.Read(model,config);
         if(DrawingSourcePolicy.Reason(category) is string reason)

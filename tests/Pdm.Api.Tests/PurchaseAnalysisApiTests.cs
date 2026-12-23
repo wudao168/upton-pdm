@@ -6,9 +6,11 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
+using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Api.Tests;
 
@@ -75,10 +77,144 @@ public sealed class PurchaseAnalysisApiTests
         await repo.SaveAuthorizationSettingsAsync(settings with { Assignments = settings.Assignments.Where(a => a.Id != assignment.Id).ToArray() }, settings.Revision, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + "/query", filter)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + "/export", filter)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(path + "/settings", new PurchaseAnalysisSettings(1, ["ORG3"]))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/u9-material-full-sync/status")).StatusCode);
+
+        settings = await repo.GetAuthorizationSettingsAsync(default);
+        await repo.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(t => t.Key == role
+                ? t with { Grants = [..t.Grants, new(PermissionCodes.StorageSettingsManage, ["company"])] }
+                : t).ToArray()
+        }, settings.Revision, default);
+        var configuration = await client.GetFromJsonAsync<PurchaseAnalysisSettings>(path + "/settings");
+        Assert.Equal(new[] { "ORG1" }, configuration!.Organizations);
+        var save = await client.PutAsJsonAsync(path + "/settings", configuration with { HistoryMonths = 12 });
+        Assert.Equal(HttpStatusCode.OK, save.StatusCode);
+        var saved = await save.Content.ReadFromJsonAsync<PurchaseAnalysisSettings>();
+        Assert.Equal(configuration.Revision + 1, saved!.Revision);
+        Assert.Equal(12, (await store.SettingsAsync(company, default)).HistoryMonths);
+        Assert.Equal(new[] { "ORG2" }, (await store.SettingsAsync(other, default)).Organizations);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + "/query", filter)).StatusCode);
         async Task<PurchaseAnalysisResult> Query() {
             var response = await client.PostAsJsonAsync(path + "/query", filter); Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             var json = await response.Content.ReadFromJsonAsync<JsonElement>(); return json.GetProperty("data").Deserialize<PurchaseAnalysisResult>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         }
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SynchronizePublishesOnlyAfterTokenRenewalAndCompleteRead(bool expiresAgain)
+    {
+        using var handler = new ExpiringPurchaseHandler(expiresAgain);
+        using var mockU9Http = new HttpClient(handler);
+        await using var baseFactory = new PdmApiFactory();
+        await using var factory = baseFactory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IU9OpenApiClient>();
+            services.AddSingleton<IU9OpenApiClient>(new U9OpenApiClient(mockU9Http));
+        }));
+        using var client = factory.CreateClient();
+        using var scope = factory.Services.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
+        var company = (await repository.GetOrganizationDirectoryAsync(default)).Organizations[0].Id;
+        const string actor = "purchase-renewal-qa";
+        const string role = "purchase-renewal-role";
+        await repository.CreateUserAsync(new(Guid.NewGuid(), actor, "采购采集验收", "unused", UserRole.Engineer, true, RoleCode: role, CompanyId: company), default);
+        await repository.SetUserCompanyScopeAsync(actor, company, false, [], "admin", default);
+        var authorization = await repository.GetAuthorizationSettingsAsync(default);
+        var template = new AuthorizationTemplate(role, "采购采集验收", "", Grants(PurchaseAnalysisPermissions.View, PurchaseAnalysisPermissions.Synchronize), role);
+        await repository.SaveAuthorizationSettingsAsync(authorization with { Templates = [..authorization.Templates, template] }, authorization.Revision, default);
+        var store = scope.ServiceProvider.GetRequiredService<IPurchaseAnalysisStore>();
+        await store.SaveSettingsAsync(company, new(0, ["7"], HistoryMonths: 1, AutoSync: false), default);
+        var settings = await store.SettingsAsync(company, default);
+        var previousAt = DateTimeOffset.UtcNow.AddHours(-1);
+        var previousDay = DateOnly.FromDateTime(previousAt.ToOffset(TimeSpan.FromHours(8)).Date);
+        var previousLine = new PurchaseAnalysisLine("old", "7", "old-po", "PO-OLD", 1, previousDay,
+            "PO01", "标准采购", "M-OLD", "原有物料", "", "", "", "", "", "", "", "", "", "", "001", "个", 1, "CNY", 1);
+        await store.ReplaceAsync(company, settings.Revision, new(
+            new(previousAt, previousAt, previousDay, previousDay, null, 1), [previousLine]), default);
+
+        var materials = scope.ServiceProvider.GetRequiredService<IMaterialRepository>();
+        var configuration = await materials.GetIntegrationConfigurationAsync(default);
+        await materials.SaveIntegrationConfigurationAsync(configuration with
+        {
+            BaseUrl = "http://u9.test/U9", EnterpriseCode = "1", UserCode = "test", ClientId = "test",
+            ClientSecretCiphertext = scope.ServiceProvider.GetRequiredService<IU9SecretProtector>().Protect("test-secret")
+        }, default);
+
+        var token = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken("upton-pdm", "upton-pdm-clients",
+            [new(ClaimTypes.Name, actor), new(ClaimTypes.Role, "Engineer")],
+            expires: DateTime.UtcNow.AddMinutes(10),
+            signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")), SecurityAlgorithms.HmacSha256)));
+        client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        var start = await client.PostAsync("/api/purchase-analysis/synchronize", null);
+        Assert.True(start.IsSuccessStatusCode, await start.Content.ReadAsStringAsync());
+        Assert.True((await start.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("started").GetBoolean());
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        PurchaseAnalysisSnapshot completed;
+        while (true)
+        {
+            completed = await store.ReadAsync(company, timeout.Token);
+            if (completed.Status.LastAttempt != previousAt) break;
+            await Task.Delay(20, timeout.Token);
+        }
+        Assert.Equal(2, handler.Logins);
+        Assert.Equal(handler.Bodies[0], handler.Bodies[1]);
+        var line = Assert.Single(completed.Lines);
+        if (expiresAgain)
+        {
+            Assert.Equal(2, handler.Bodies.Count);
+            Assert.Contains("采购采集未完成", completed.Status.Error);
+            Assert.Equal(previousAt, completed.Status.LastSuccess);
+            Assert.Equal(previousLine, line);
+        }
+        else
+        {
+            Assert.Null(completed.Status.Error);
+            Assert.True(completed.Status.LastSuccess > previousAt);
+            Assert.Equal("new", line.Id);
+        }
+    }
+
+    private sealed class ExpiringPurchaseHandler(bool expiresAgain) : HttpMessageHandler
+    {
+        public int Logins { get; private set; }
+        public List<string> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                Assert.EndsWith("/webapi/OAuth2/AuthLogin", request.RequestUri!.AbsolutePath);
+                Assert.Contains("orgcode=7", request.RequestUri.Query);
+                return Reply(JsonSerializer.Serialize(new { ResCode = 0, Data = "token-" + ++Logins }));
+            }
+
+            Assert.EndsWith("/webapi/CommonEntity/Query", request.RequestUri!.AbsolutePath);
+            var body = await request.Content!.ReadAsStringAsync(ct);
+            Bodies.Add(body);
+            Assert.Equal(Bodies.Count == 1 ? "token-1" : "token-2", request.Headers.GetValues("token").Single());
+            if (Bodies.Count == 1 || expiresAgain) return Reply("""{"ResCode":402,"ResMsg":"token 已过期"}""");
+            if (Bodies.Count > 2) return Reply("""{"ResCode":0,"Data":[]}""");
+            using var parsed = JsonDocument.Parse(body);
+            var date = parsed.RootElement.GetProperty("Filters")[1].GetProperty("Value").GetString()!.Split(',')[0];
+            return Reply(JsonSerializer.Serialize(new {
+                ResCode = 0,
+                Data = new[] { new
+                {
+                    ID = "new", PurchaseOrder = new { ID = "PO-NEW", Org = new { Code = "7" }, BusinessDate = date },
+                    Status = "已核准", ItemInfo = new { ItemCode = "M-NEW" }, PurQtyTU = 1, TradeUOM = new { Code = "001" }
+                } }
+            }));
+        }
+
+        private static HttpResponseMessage Reply(string body) =>
+            new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+    }
+
+
     private static AuthorizationGrant[] Grants(params string[] permissions) => permissions.Select(p => new AuthorizationGrant(p, ["company"])).ToArray();
 }

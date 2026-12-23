@@ -1,18 +1,29 @@
 <script setup lang="ts">
 import { Eye, EyeOff, LockKeyhole, UserRound } from '@lucide/vue'
 import { ElMessage } from '../statusMessage'
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { postDesktopMessage, requestPasswordReset } from '../api'
 import companyLogo from '../assets/company-logo-white.png'
 import PdmGalaxyScene from './PdmGalaxyScene.vue'
 
 
-const props = withDefaults(defineProps<{ pending: boolean; error: string; online: boolean; compact?: boolean }>(), { compact: false })
-const emit = defineEmits<{ submit: [username: string, password: string, rememberCredentials: boolean] }>()
+const props = withDefaults(defineProps<{ pending: boolean; error: string; online: boolean; compact?: boolean; initialPasswordChangeRequired?: boolean }>(), { compact: false })
+const emit = defineEmits<{ submit: [username: string, password: string, rememberCredentials: boolean, newPassword?: string]; cancelInitialPasswordChange: [] }>()
 
 const desktopCredentialStorageAvailable = Boolean(window.chrome?.webview)
 const username = ref('')
 const password = ref('')
+const newPassword = ref('')
+const confirmPassword = ref('')
+const newPasswordInput = ref<HTMLInputElement>()
+const passwordMismatch = ref(false)
+watch(() => props.initialPasswordChangeRequired, async required => {
+  if (required) {
+    showPassword.value = false
+    await nextTick()
+    newPasswordInput.value?.focus()
+  }
+})
 const rememberCredentials = ref(desktopCredentialStorageAvailable)
 const showPassword = ref(false)
 const passwordHelpVisible = ref(false)
@@ -36,7 +47,20 @@ onBeforeUnmount(() => window.removeEventListener('pdm-remembered-credentials', r
 
 function submit() {
   if (!username.value.trim() || !password.value) return
-  emit('submit', username.value.trim(), password.value, rememberCredentials.value)
+  passwordMismatch.value = Boolean(props.initialPasswordChangeRequired && newPassword.value !== confirmPassword.value)
+  if (passwordMismatch.value) return
+  const account = username.value.trim()
+  if (props.initialPasswordChangeRequired) {
+    emit('submit', account, password.value, rememberCredentials.value, newPassword.value)
+  } else {
+    emit('submit', account, password.value, rememberCredentials.value)
+  }
+}
+
+function cancelInitialPasswordChange() {
+  password.value = newPassword.value = confirmPassword.value = ''
+  passwordMismatch.value = false
+  emit('cancelInitialPasswordChange')
 }
 
 function openPasswordReset() {
@@ -86,6 +110,7 @@ async function submitPasswordReset() {
               <input
                 id="pdm-login-username"
                 v-model="username"
+                :readonly="pending || initialPasswordChangeRequired"
                 class="pdm-login-input"
                 name="username"
                 autocomplete="username"
@@ -96,12 +121,13 @@ async function submitPasswordReset() {
           </label>
 
           <label class="pdm-login-field" for="pdm-login-password">
-            <span>密码</span>
+            <span>{{ initialPasswordChangeRequired ? '初始密码' : '密码' }}</span>
             <span class="pdm-login-input-frame pdm-login-password">
               <LockKeyhole class="pdm-login-input-icon" :size="19" aria-hidden="true" />
               <input
                 id="pdm-login-password"
                 v-model="password"
+                :readonly="pending || initialPasswordChangeRequired"
                 class="pdm-login-input"
                 name="password"
                 :type="showPassword ? 'text' : 'password'"
@@ -121,19 +147,33 @@ async function submitPasswordReset() {
             </span>
           </label>
 
+          <template v-if="initialPasswordChangeRequired">
+            <p class="pdm-login-warning" role="status">首次登录须修改密码。新密码至少 8 位，须同时包含字母和数字，不得包含 upton（不区分大小写）。</p>
+            <label class="pdm-login-field">
+              <span>新密码</span>
+              <span class="pdm-login-input-frame"><input ref="newPasswordInput" v-model="newPassword" class="pdm-login-input" type="password" autocomplete="new-password" :disabled="pending" @input="passwordMismatch = false"></span>
+            </label>
+            <label class="pdm-login-field">
+              <span>确认新密码</span>
+              <span class="pdm-login-input-frame"><input v-model="confirmPassword" class="pdm-login-input" type="password" autocomplete="new-password" :disabled="pending" @input="passwordMismatch = false"></span>
+            </label>
+          </template>
+
           <div class="pdm-login-options">
-            <button type="button" class="pdm-login-forgot" @click="openPasswordReset">忘记密码？</button>
+            <button v-if="initialPasswordChangeRequired" type="button" class="pdm-login-forgot" :disabled="pending" @click="cancelInitialPasswordChange">返回登录</button>
+            <button v-else type="button" class="pdm-login-forgot" @click="openPasswordReset">忘记密码？</button>
             <label class="pdm-login-remember" :class="{ 'is-disabled': !desktopCredentialStorageAvailable }">
               <input v-model="rememberCredentials" name="rememberCredentials" type="checkbox" :disabled="!desktopCredentialStorageAvailable">
               <span>保存账号和密码</span>
             </label>
           </div>
 
-          <p v-if="error" class="pdm-login-error" role="alert">{{ error }}</p>
+          <p v-if="passwordMismatch" class="pdm-login-error" role="alert">两次输入的新密码不一致。</p>
+          <p v-else-if="error" class="pdm-login-error" role="alert">{{ error }}</p>
           <p v-else-if="!online" class="pdm-login-warning">PLM服务当前未连接，登录可能失败。</p>
 
-          <button type="submit" class="pdm-login-submit" :disabled="pending || !username.trim() || !password">
-            {{ pending ? '登录中...' : '登录' }}
+          <button type="submit" class="pdm-login-submit" :disabled="pending || !username.trim() || !password || (initialPasswordChangeRequired && (!newPassword || !confirmPassword))">
+            {{ pending ? (initialPasswordChangeRequired ? '正在设置密码…' : '登录中...') : initialPasswordChangeRequired ? '设置密码并登录' : '登录' }}
           </button>
 
           <small v-if="desktopCredentialStorageAvailable">账号和密码仅加密保存在当前Windows用户下。</small>

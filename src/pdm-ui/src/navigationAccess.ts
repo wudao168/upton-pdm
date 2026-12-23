@@ -1,3 +1,5 @@
+import { notificationRemindersManagePermission } from './notificationReminders'
+
 export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'workshop-layout' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'design-tools' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'tasks' | 'admin'
 type PermissionCheck = (permission: string) => boolean
 
@@ -17,6 +19,7 @@ const systemTabs = {
   users: ['settings.organization.manage', 'system.role.view', ...Object.values(userAccountPermissions)],
   settings: ['settings.storage.manage', 'settings.folder.manage'],
   approval: ['settings.storage.manage'],
+  'notification-reminders': [notificationRemindersManagePermission],
   'work-hours': [workHoursSettingsPermission],
   'production-scan': ['production.scan.manage'],
   audit: ['audit.view'],

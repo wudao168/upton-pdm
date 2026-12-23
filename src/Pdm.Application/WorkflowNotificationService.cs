@@ -3,7 +3,8 @@
 namespace Upton.Pdm.Application;
 
 public sealed class WorkflowNotificationService(IPdmRepository repository, IWorkflowNotificationStore store,
-    IMaterialRepository materials, IValidationPlanRepository validationPlans, TimeProvider clock, IExpenseRequestRepository? expenses = null)
+    IMaterialRepository materials, IValidationPlanRepository validationPlans, TimeProvider clock, IExpenseRequestRepository? expenses = null,
+    ProjectWorkGate? workGate = null)
 {
     private async Task<Guid> RequireAdminAsync(string actor, UserRole role, CancellationToken ct)
     {
@@ -150,6 +151,20 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
         TenantContext.Set(new(Guid.Empty, job.CompanyId, job.CompanyId, "workflow-notification", "System", false, new HashSet<string>()));
         try
         {
+            if (job.BusinessKind == "Release" && workGate is not null)
+            {
+                var stage = (await workGate.ReadAsync([job.ProjectId], ct)).GetValueOrDefault(job.ProjectId);
+                if (ProjectWorkGate.IsStopped(stage))
+                {
+                    await store.SaveJobAsync(job with
+                    {
+                        State = ProjectWorkGate.IsClosed(stage) ? "Cancelled" : job.State,
+                        Message = ProjectWorkGate.IsClosed(stage) ? "项目已取消或终止" : "项目暂停期间暂缓通知",
+                        NextCheckAt = clock.GetUtcNow().AddMinutes(5)
+                    }, job.RowVersion, ct);
+                    return;
+                }
+            }
             if (job.State != "Ready")
             {
                 var prepared = await PrepareAsync(job, ct);

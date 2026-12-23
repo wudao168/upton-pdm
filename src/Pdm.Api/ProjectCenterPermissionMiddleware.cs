@@ -101,7 +101,7 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         return first switch
         {
             "risk-overview" or "short-term-goal" or "member-workload" => "overview",
-            "contact-information" or "nameplate" or "position-members" or "dingtalk" => "information",
+            "contact-information" or "nameplate" or "position-members" or "dingtalk" or "work-control" => "information",
             "files" or "folders" => "files",
             "plan" => "project-plan", "opl" => "opl", "budget" => "budget", ProjectCenterPermissions.GalleryKey => ProjectCenterPermissions.GalleryKey,
             "validation-plan" or "quality-acceptance" or "quality-inspections" or "quality-upload-access" or "quality-inspection-uploads" => "validation-plan",

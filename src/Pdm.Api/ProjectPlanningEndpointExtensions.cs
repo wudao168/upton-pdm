@@ -124,10 +124,67 @@ public static class ProjectPlanningEndpointExtensions
             return Results.Ok(await service.UpdateProgressAsync(projectId, taskId, request.ToCommand(), actor, role, cancellationToken));
         });
 
-        api.MapPut("/projects/{projectId:guid}/plan/stage", async (Guid projectId, SetProjectPlanStageRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
+        api.MapGet("/projects/{projectId:guid}/plan/stage-impact", async (Guid projectId, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            return Results.Ok(await service.PreviewWorkImpactAsync(projectId, actor, ct));
+        });
+
+        api.MapGet("/projects/{projectId:guid}/work-control", async (Guid projectId, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            return Results.Ok(await service.GetWorkControlAsync(projectId, actor, ct));
+        });
+
+        api.MapPut("/projects/{projectId:guid}/work-control", async (Guid projectId, SetProjectPlanStageRequest request, HttpContext context,
+            ProjectPlanningService service, PdmWorkflowService workflow, IPdmRepository repository, DingTalkOplIntegration dingTalk,
+            ILogger<ProjectPlanningService> logger, CancellationToken ct) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            var saved = await service.SetWorkControlAsync(projectId, request.ToCommand(), actor, ct);
+            string? notice = null;
+            if (request.NotifyGroup && saved.RowVersion != request.ExpectedRowVersion &&
+                await repository.FindProjectAsync(projectId, ct) is { } project)
+            {
+                var result = await dingTalk.NotifyProjectStageAsync(project, ProjectPlanningService.StageNoticeTitle(saved.Stage), request.Reason, ct);
+                notice = result.Message;
+            }
+            if (saved.ClosePendingWork || saved.PendingNotice is not null)
+            {
+                try { await service.CompleteWorkControlAsync(saved, workflow, ct); }
+                catch (Exception error) when (!ct.IsCancellationRequested)
+                {
+                    logger.LogWarning(error, "项目 {ProjectId} 的停办收尾将继续处理。", projectId);
+                    notice = string.Join(" ", new[] { notice, "项目状态已保存，待办及通知将在后台继续处理。" }.Where(message => !string.IsNullOrEmpty(message)));
+                }
+            }
+            return Results.Ok((await service.GetWorkControlAsync(projectId, actor, ct)) with { Notice = notice });
+        });
+
+        api.MapPut("/projects/{projectId:guid}/plan/stage", async (Guid projectId, SetProjectPlanStageRequest request, HttpContext context,
+            ProjectPlanningService service, PdmWorkflowService workflow, IPdmRepository repository, DingTalkOplIntegration dingTalk,
+            ILogger<ProjectPlanningService> logger, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await service.SetStageAsync(projectId, request.ToCommand(), actor, role, cancellationToken));
+            var saved = await service.SetStageAsync(projectId, request.ToCommand(), actor, role, cancellationToken);
+            string? notice = null;
+            if (request.NotifyGroup && saved.RowVersion != request.ExpectedRowVersion &&
+                await repository.FindProjectAsync(projectId, cancellationToken) is { } project)
+            {
+                var result = await dingTalk.NotifyProjectStageAsync(project, ProjectPlanningService.StageNoticeTitle(saved.ManualStage), request.Reason, cancellationToken);
+                notice = result.Message;
+            }
+            if (saved.ClosePendingWork || saved.PendingWorkNotice is not null)
+            {
+                try { saved = await service.CompleteWorkClosureAsync(saved, workflow, cancellationToken); }
+                catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogWarning(error, "项目 {ProjectId} 停办后仍有发布单待撤回。", projectId);
+                    var pending = saved.ClosePendingWork ? "未完成审批将在后台继续撤回。" : "站内知会将在后台继续发送。";
+                    notice = string.Join(" ", new[] { notice, "项目状态已保存，" + pending }.Where(message => !string.IsNullOrEmpty(message)));
+                }
+            }
+            return Results.Ok(saved with { WorkNoticeMessage = notice, PendingWorkNotice = null });
         });
 
         api.MapPost("/projects/{projectId:guid}/plan/reuse", async (Guid projectId, ReuseProjectPlanRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
@@ -177,7 +234,7 @@ public sealed record UpdateProjectPlanTaskProgressRequest(int CompletionPercent,
     public UpdateProjectPlanTaskProgressCommand ToCommand() => new(CompletionPercent, ActualStart, ActualFinish, ExpectedRowVersion);
 }
 
-public sealed record SetProjectPlanStageRequest(string? Stage, string Reason, long ExpectedRowVersion)
+public sealed record SetProjectPlanStageRequest(string? Stage, string Reason, long ExpectedRowVersion, bool NotifyGroup = false)
 {
     public SetProjectPlanStageCommand ToCommand() => new(Stage, Reason, ExpectedRowVersion);
 }

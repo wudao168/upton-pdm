@@ -283,8 +283,7 @@ public sealed record U9ConnectionTestResult(
 
 public interface IU9OpenApiClient
 {
-    Task<IReadOnlyList<PurchaseAnalysisLine>> QueryPurchaseAnalysisAsync(string baseUrl, string token,
-        string organization, DateOnly from, DateOnly through, CancellationToken ct) => throw new NotSupportedException();
+    Task<IReadOnlyList<PurchaseAnalysisLine>> QueryPurchaseAnalysisAsync(U9AuthenticationRequest authentication, DateOnly from, DateOnly through, CancellationToken ct) => throw new NotSupportedException();
     Task<IReadOnlyList<SparePurchasePrice>> QuerySparePurchasePricesAsync(string baseUrl, string token,
         string organizationCode, IReadOnlyList<string> materialCodes, DateTimeOffset synchronizedAt, CancellationToken ct) =>
         throw new NotSupportedException();
@@ -425,7 +424,7 @@ public interface IMaterialRepository
         MaterialSyncTask task,
         AuditEntry audit,
         CancellationToken cancellationToken);
-    Task<IReadOnlyList<MaterialSyncTask>> ListSyncTasksAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<MaterialSyncTask>> ListSyncTasksAsync(CancellationToken cancellationToken, bool includeCompletedBy = false);
     Task<MaterialSyncTask?> FindSyncTaskAsync(Guid taskId, CancellationToken cancellationToken);
     Task<MaterialSyncTask> RetrySyncTaskAsync(
         Guid taskId,
@@ -470,6 +469,8 @@ public interface IMaterialRepository
         AuditEntry audit,
         CancellationToken cancellationToken);
     Task<U9MaterialFullSyncRun?> GetLatestU9MaterialFullSyncRunAsync(CancellationToken cancellationToken);
+    Task<U9MaterialFullSyncSettings> GetU9MaterialFullSyncSettingsAsync(CancellationToken cancellationToken);
+    Task<U9MaterialFullSyncSettings> SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings settings, CancellationToken cancellationToken);
     Task<U9MaterialFullSyncRun> SaveU9MaterialFullSyncRunAsync(U9MaterialFullSyncRun run, CancellationToken cancellationToken);
     Task<U9MaterialIntegrationConfiguration> GetIntegrationConfigurationAsync(CancellationToken cancellationToken);
     Task<U9MaterialIntegrationConfiguration> SaveIntegrationConfigurationAsync(U9MaterialIntegrationConfiguration configuration, CancellationToken cancellationToken);

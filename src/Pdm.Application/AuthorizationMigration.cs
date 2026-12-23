@@ -46,6 +46,13 @@ public static class AuthorizationMigration
             }).ToArray()
         };
 
+    public static AuthorizationSettings EnableNotificationReminderDefaults(AuthorizationSettings settings) =>
+        settings.NotificationReminderDefaultsApplied ? settings : settings with
+        {
+            NotificationReminderDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.NotificationRemindersManage)
+        };
+
     public static AuthorizationSettings EnableWorkHoursSettingsDefaults(AuthorizationSettings settings) =>
         settings.WorkHoursSettingsDefaultsApplied ? settings : settings with
         {

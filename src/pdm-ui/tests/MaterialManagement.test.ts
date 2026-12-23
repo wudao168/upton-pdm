@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MaterialManagement from '../src/components/MaterialManagement.vue'
 import { PdmApiError } from '../src/api'
 import type { PdmMaterial } from '../src/types'
+import { userDisplayNameKey } from '../src/userDisplay'
 
 const api = vi.hoisted(() => ({
   listMaterials: vi.fn(),
@@ -1205,23 +1206,40 @@ describe('MaterialManagement', () => {
       {
         id: 'approved-1', applicationType: 'StandardBomItem' as const, bomItemId: 'approved-item', bomHeaderKind: 'Standard' as const,
         projectId: 'project-2', projectCode: 'P700004', projectName: '氦检设备', categoryCode: '0302', applicationName: '已批准主BOM',
-        status: 'Approved' as const, workflowState: 'Completed' as const, requestedBy: 'developer', requestedAt: '2026-08-26T11:00:00Z', decidedBy: 'standardizer', materialCode: '03020005424', rowVersion: 2,
+        status: 'Approved' as const, workflowState: 'Completed' as const, requestedBy: 'developer', requestedAt: '2026-08-26T11:00:00Z',
+        decidedBy: 'standardizer', decidedAt: '2026-08-26T11:02:00Z', materialId: 'material-history-2', materialCode: '03020005424', rowVersion: 2,
       },
       {
         id: 'rejected-1', applicationType: 'StandardBomItem' as const, bomItemId: 'rejected-item', bomHeaderKind: 'Standard' as const,
         projectId: 'project-2', projectCode: 'P700004', projectName: '氦检设备', categoryCode: '0201', applicationName: '已退回电气件BOM',
-        status: 'Rejected' as const, workflowState: 'Rejected' as const, requestedBy: 'developer', requestedAt: '2026-08-26T11:01:00Z', decidedBy: 'standardizer', rowVersion: 3,
+        status: 'Rejected' as const, workflowState: 'Rejected' as const, requestedBy: 'developer', requestedAt: '2026-08-26T11:01:00Z',
+        decidedBy: 'standardizer', decidedAt: '2026-08-26T20:04:00+09:00', rowVersion: 3,
+      },
+      {
+        id: 'legacy', applicationType: 'StandardBomItem' as const, bomItemId: 'legacy-item', projectId: 'project-2',
+        applicationName: '历史未记录完成时间', status: 'Withdrawn' as const, workflowState: 'Withdrawn' as const,
+        requestedBy: 'developer', requestedAt: '2026-09-01T11:10:00Z', rowVersion: 2,
       },
     ]
-    api.listMaterialSyncTasks.mockResolvedValue([{
+    const successfulSync = {
       id: 'sync-history-1', materialId: 'material-history-1', materialCode: '01020000065', materialName: '历史气缸',
       operation: 'Create' as const, status: 'Succeeded' as const, correlationId: 'history-v1', payloadJson: '{}', payloadSha256: 'HISTORY',
       attemptCount: 1, requestedBy: 'engineer', requestedAt: '2026-08-26T11:02:00Z', createdAt: '2026-08-26T11:02:00Z', updatedAt: '2026-08-26T11:03:00Z',
-    }])
+      completedBy: 'system:u9-material-sync',
+    }
+    api.listMaterialSyncTasks.mockResolvedValue([
+      successfulSync,
+      { ...successfulSync, id: 'sync-history-2', materialId: 'material-history-2', updatedAt: '2026-08-26T11:05:00Z', completedBy: 'sync-operator' },
+      { ...successfulSync, id: 'sync-history-older', materialId: 'material-history-2', updatedAt: '2026-08-26T11:02:30Z' },
+    ])
     api.listMaterialCodeApplications.mockResolvedValue(applications)
+    const names: Record<string, string> = { engineer: '申请工程师', standardizer: '标准化审批员', 'sync-operator': '同步执行员' }
     const wrapper = mount(MaterialManagement, {
       props: { token: 'token', canEdit: true, canApprove: true, canDecideMaterialCode: true, canManageIntegration: false, canReceiveNotices: true, requestedTab: 'code-approvals' },
-      global: { plugins: [ElementPlus] },
+      global: {
+        plugins: [ElementPlus],
+        provide: { [userDisplayNameKey as symbol]: (actor?: string | null) => actor ? names[actor] ?? '姓名待补充' : '—' },
+      },
     })
     await flushPromises()
 
@@ -1233,8 +1251,8 @@ describe('MaterialManagement', () => {
     expect(historyTable.text()).toContain('03020005424')
     expect(historyTable.text()).toContain('已退回')
     expect(historyTable.findAllComponents({ name: 'ElTableColumn' }).map((column: { props: (name: string) => unknown }) => column.props('label')))
-      .toEqual(['申请类型', '来源', 'BOM层级', '料号分类', 'PLM料号', '名称', '型号', '品牌', '申请人', '申请时间', '状态', '说明', '操作'])
-    for (const label of ['BOM层级', '料号分类', '名称']) {
+      .toEqual(['申请类型', '来源', 'BOM层级', '料号分类', 'PLM料号', '名称', '型号', '品牌', '处理人', '完成时间', '状态', '说明'])
+    for (const label of ['BOM层级', '料号分类', '名称', '申请人']) {
       expect(pendingTable.findAllComponents({ name: 'ElTableColumn' }).some((column: { props: (name: string) => unknown }) => column.props('label') === label)).toBe(true)
     }
     expect(historyTable.text()).not.toContain('待审批气缸')
@@ -1242,11 +1260,18 @@ describe('MaterialManagement', () => {
     expect(historyTable.findAll('button')).toHaveLength(0)
     expect(historyTable.text()).toContain('01020000065')
     expect(historyTable.text()).toContain('历史气缸')
+    const completedRows = historyTable.findAll('.el-table__body-wrapper tbody tr')
+    const formatTime = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
+    expect(completedRows.map(row => row.findAll('td')[5].text())).toEqual(['已批准主BOM', '已退回电气件BOM', '历史气缸', '历史未记录完成时间'])
+    expect(completedRows.map(row => row.findAll('td')[8].text())).toEqual(['同步执行员', '标准化审批员', '系统自动', '—'])
+    expect(completedRows.map(row => row.findAll('td')[9].text())).toEqual([
+      formatTime('2026-08-26T11:05:00Z'), formatTime('2026-08-26T11:04:00Z'), formatTime('2026-08-26T11:03:00Z'), '—',
+    ])
     const historyPaginators = wrapper.findAllComponents({ name: 'ElPagination' })
-    expect(historyPaginators.find(pagination => pagination.classes().includes('material-history-workflow-pagination'))?.props('total')).toBe(3)
+    expect(historyPaginators.find(pagination => pagination.classes().includes('material-history-workflow-pagination'))?.props('total')).toBe(4)
 
-    const nestedTabs = wrapper.findAll('[role="tab"]').filter(tab => ['当前处理 1', '非标件审批 0', '审批/同步历史 3'].includes(tab.text().trim()))
-    expect(nestedTabs.map(tab => tab.text().trim())).toEqual(['当前处理 1', '非标件审批 0', '审批/同步历史 3'])
+    const nestedTabs = wrapper.findAll('[role="tab"]').filter(tab => ['当前处理 1', '非标件审批 0', '审批/同步历史 4'].includes(tab.text().trim()))
+    expect(nestedTabs.map(tab => tab.text().trim())).toEqual(['当前处理 1', '非标件审批 0', '审批/同步历史 4'])
     expect(wrapper.find('.material-workflow-result').exists()).toBe(false)
     expect(wrapper.find('.material-step-feedback').exists()).toBe(false)
     expect(wrapper.get('[aria-label="料号审批与U9C同步"]').element.firstElementChild?.classList.contains('material-code-workflow-toolbar')).toBe(true)

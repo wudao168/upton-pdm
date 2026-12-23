@@ -202,7 +202,7 @@ public sealed class MaterialService(
     public async Task<IReadOnlyList<MaterialSyncTask>> ListSyncTasksAsync(string actor, UserRole role, CancellationToken cancellationToken, bool ordinaryOnly = false)
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.MaterialView, cancellationToken);
-        var tasks = await materials.ListSyncTasksAsync(cancellationToken);
+        var tasks = await materials.ListSyncTasksAsync(cancellationToken, includeCompletedBy: true);
         if (!ordinaryOnly) return tasks;
         var headers = (await materials.ListBomHeaderMaterialLinksAsync(cancellationToken)).Select(link => link.MaterialId).ToHashSet();
         return tasks.Where(task => !headers.Contains(task.MaterialId)).ToArray();

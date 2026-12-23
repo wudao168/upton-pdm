@@ -693,11 +693,19 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (type == "notification-inbox-observed")
+        {
+            ObserveForegroundReminders(message, e.Source);
+            return;
+        }
+
         if (type == "session-ready" && TryReadPayloadString(message, "accessToken", out var token))
         {
             accessToken = token;
             activeCompanyId = TryReadPayloadString(message, "activeCompanyId", out var companyId) ? companyId : string.Empty;
             ClientDiagnostics.Bind(bootstrapConfiguration.ApiBaseUrl, accessToken, activeCompanyId);
+            SetDesktopReminderSession(IsDesktopReminderUiOrigin(e.Source)
+                && TryReadPayloadString(message, "username", out var reminderUsername) ? reminderUsername : null);
             return;
         }
 
@@ -706,6 +714,7 @@ public partial class MainWindow : Window
             ClientDiagnostics.Pause();
             accessToken = string.Empty;
             activeCompanyId = string.Empty;
+            ResetDesktopReminders();
             HideEmbeddedPreview(true);
             HideReviewOverlay();
             return;
@@ -1192,6 +1201,7 @@ public partial class MainWindow : Window
             HideReviewOverlay();
             accessToken = string.Empty;
             activeCompanyId = string.Empty;
+            ResetDesktopReminders();
             bootstrapConfiguration = latest;
             showingServerSettings = false;
             ApplyServerUiConfiguration(latest, automatic: false);
@@ -1496,6 +1506,7 @@ public partial class MainWindow : Window
     {
         if (interactiveSurfacesSuspended) return;
         interactiveSurfacesSuspended = true;
+        StartBackgroundReminders();
         HideReviewOverlay();
         PreviewFrame.Visibility = Visibility.Collapsed;
         PreviewOverlay.IsHitTestVisible = false;
@@ -1508,11 +1519,12 @@ public partial class MainWindow : Window
     {
         if (interactiveSurfacesSuspended)
         {
+            interactiveSurfacesSuspended = false;
+            StopBackgroundReminders();
             RootGrid.IsHitTestVisible = true;
             WorkspaceView.Visibility = Visibility.Visible;
             WorkspaceView.IsHitTestVisible = true;
             PreviewOverlay.IsHitTestVisible = true;
-            interactiveSurfacesSuspended = false;
         }
 
         Dispatcher.BeginInvoke(new Action(ApplyPreviewSurfaces));
@@ -1544,6 +1556,7 @@ public partial class MainWindow : Window
     private void OnClosed(object? sender, EventArgs eventArgs)
     {
         System.Windows.Application.Current.SessionEnding -= OnSessionEnding;
+        ResetDesktopReminders();
         workspaceWatcher?.Dispose();
         workspaceWatcher = null;
         workspaceRefreshTimer?.Dispose();

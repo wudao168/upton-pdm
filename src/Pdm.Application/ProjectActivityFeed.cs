@@ -43,6 +43,36 @@ public static class ProjectActivityFeed
         await repository.CreateUserNotificationsAsync(notices, ct);
     }
 
+    public static async Task EmitStatusAsync(IPdmRepository repository, IReadOnlyList<Project> affected,
+        IReadOnlyDictionary<Guid, IEnumerable<string>> recipients, string title, string reason, string actor,
+        string eventKey, DateTimeOffset now, CancellationToken ct)
+    {
+        var candidates = affected.SelectMany(project => recipients[project.Id]
+                .Where(name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(name => (Name: name, Project: project)))
+            .ToLookup(item => item.Name, item => item.Project, StringComparer.OrdinalIgnoreCase);
+        var accounts = await repository.ListUsersAsync(ct);
+        var publisher = accounts.FirstOrDefault(user => user.Username.Equals(actor, StringComparison.OrdinalIgnoreCase))?.DisplayName;
+        var notices = new List<UserNotification>();
+        foreach (var user in accounts.Where(user => user.IsActive && candidates.Contains(user.Username)))
+        {
+            var scope = candidates[user.Username].ToArray();
+            if (!await NotificationRecipientPolicy.InBusinessCompanyAsync(repository, user, scope[0].OrganizationId, ct)
+                || !await NotificationRecipientPolicy.CanReceiveAsync(repository, user.Username, ct)) continue;
+            var readable = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, scope.Select(project => project.Id).ToArray(), scope, user.Username, ct);
+            var projects = scope.Where(project => readable.GetValueOrDefault(project.Id)?.Allows(PermissionCodes.ProjectContentView) == true).ToArray();
+            if (projects.Length == 0) continue;
+            var codes = string.Join("、", projects.Take(8).Select(project => project.Code));
+            if (projects.Length > 8) codes += $"等 {projects.Length} 个项目";
+            var outcome = title == "项目已恢复" ? "请核对未完成事项和排期。" : "所列项目的待办停止推送。";
+            var content = $"{codes}｜{now.ToOffset(TimeSpan.FromHours(8)):yyyy-MM-dd HH:mm}｜{reason}。{outcome}";
+            if (!string.IsNullOrWhiteSpace(publisher)) content += $" · {publisher}";
+            notices.Add(new(Guid.NewGuid(), user.Username, Prefix + "Status", title, content, projects[0].Id, null,
+                $"project-activity:{eventKey}", now, now));
+        }
+        await repository.CreateUserNotificationsAsync(notices, ct);
+    }
+
     public static async Task StaffingAsync(IPdmRepository repository, Project before, Project after, string actor, DateTimeOffset now, CancellationToken ct)
     {
         static string Signature(Project p) => string.Join("|", new[] { p.PrimaryProjectManager ?? "", string.Join("、", p.DesignLeads.Order()), string.Join("、", p.Designers.Order()),

@@ -16,7 +16,8 @@ import { loadBomSummary } from '../api'
 import { canAccessBomRows, canReadGeneralReleases, canViewProjectTab, projectCenterPermissions } from '../projectCenterAccess'
 import { copyProjectContent as copyProjectContentRequest, previewProjectCopy as previewProjectCopyRequest } from '../api'
 import { transferApproval } from '../api'
-import { listUserNotifications, markAllUserNotificationsRead as markAllUserNotificationsReadRequest, markUserNotificationRead as markUserNotificationReadRequest } from '../api'
+import { useNotificationPopups } from '../notificationReminders'
+import { listUserNotificationInbox, markAllUserNotificationsRead as markAllUserNotificationsReadRequest, markUserNotificationRead as markUserNotificationReadRequest } from '../api'
 import { abandonDrawingReviewWritebacks as abandonDrawingReviewWritebacksRequest, addDrawingReviewMarkup as addDrawingReviewMarkupRequest, createDrawingReview as createDrawingReviewRequest, decideDrawingReviewSupervisor as decideDrawingReviewSupervisorRequest, decideDrawingReviewTarget as decideDrawingReviewTargetRequest, listDrawingReviewCandidates, listDrawingReviewers, listDrawingReviews, resolveDrawingReviewMarkup as resolveDrawingReviewMarkupRequest, resubmitDrawingReviewItem as resubmitDrawingReviewItemRequest, withdrawDrawingReview as withdrawDrawingReviewRequest } from '../api'
 import { batchUpdateBomItems as batchUpdateBomItemsRequest, changeMyPassword as changeMyPasswordRequest, checkHealth, compareDocumentVersions, createProject as createProjectRequest, createRole as createRoleRequest, createSubproject as createSubprojectRequest, createReleasePackage, createUser as createUserRequest, decideApproval, deleteProject as deleteProjectRequest, deleteReleasePackageDraft as deleteReleasePackageDraftRequest, deleteRole as deleteRoleRequest, emergencyDecideApproval, exportBom, exportWearPartBom, forceReleaseEditLock as forceReleaseEditLockRequest, generateMechanicalBom, getBomValidationRules, getCrmIntegrationSettings, getMyProfile, getOrganizationDirectory, getProjectNumberingOptions, getRolePermissionDirectory, getStorageStatus, getSystemSettings, importBom, listAudit, listBomBaselines, listBomVersions, listCustomers, listDocumentVersions, listDocumentWhereUsed, listEditLocks, listEquipmentTypes, listFolderTemplate, listMaterialCodeApplications, listMaterialSyncTasks, listMyApprovalTasks, listPasswordResetTasks, listProgramTemplateTasks, listProjects, loadProjectDocumentWorkspace, loadProjectWorkspace, loadBomSourceData, login as apiLogin, obsoleteDocument as obsoleteDocumentRequest, PdmApiError, postDesktopMessage, readDocumentVersionFile, readProjectRecordAudits, requestEditLockRelease as requestEditLockReleaseRequest, resetRequestedPassword as resetRequestedPasswordRequest, resetUserPassword as resetUserPasswordRequest, resolveBomItem as resolveBomItemRequest, restoreDocumentVersion, resumeSession as apiResumeSession, retryLongLeadU9 as retryLongLeadU9Request, listU9SyncBlockers as listU9SyncBlockersRequest, retryReleasePreview as retryReleasePreviewRequest, saveBom, saveEquipmentType as saveEquipmentTypeRequest, saveFolderTemplate as saveFolderTemplateRequest, saveOrganizationUnit as saveOrganizationUnitRequest, saveProjectOrganization as saveProjectOrganizationRequest, setBomEmptyDeclaration as setBomEmptyDeclarationRequest, submitReleasePackage, syncCrmCustomers as syncCrmCustomersRequest, testCrmIntegration as testCrmIntegrationRequest, updateChildProjectDesigners as updateChildProjectDesignersRequest, updateChildProjectManager as updateChildProjectManagerRequest, updateCrmIntegrationSettings as updateCrmIntegrationSettingsRequest, updateMainProjectStaffing as updateMainProjectStaffingRequest, updateMyProfile as updateMyProfileRequest, updateOrganizationCounters as updateOrganizationCountersRequest, updateOrganizationMemberships as updateOrganizationMembershipsRequest, updateOrganizationUnitManagers as updateOrganizationUnitManagersRequest, updateProject as updateProjectRequest, updateProjectExecutionUnit as updateProjectExecutionUnitRequest, updateProjectFolderPermissions as updateProjectFolderPermissionsRequest, updateProjectPhaseOwners as updateProjectPhaseOwnersRequest, updateReleasePackageDraft as updateReleasePackageDraftRequest, updateRolePermissions as updateRolePermissionsRequest, updateSystemSettings as updateSystemSettingsRequest, updateUser as updateUserRequest, uploadReleaseFile, withdrawReleasePackage } from '../api'
 import { setEquipmentTypesActive as setEquipmentTypesActiveRequest } from '../api'
@@ -295,6 +296,7 @@ export function usePdmWorkspace() {
   let profileSaveQueue: Promise<void> = Promise.resolve()
   const loginPending = ref(false)
   const loginError = ref('')
+  const initialPasswordChangeRequired = ref(false)
   const loading = ref(false)
   const loadError = ref('')
   const moduleErrors = ref<ProjectWorkspaceData['moduleErrors']>([])
@@ -321,6 +323,8 @@ export function usePdmWorkspace() {
   const auditEntries = ref<AuditEntry[]>([])
   const myApprovalTasks = ref<MyApprovalTask[]>([])
   const notifications = ref<UserNotification[]>([])
+  const notificationPopups = useNotificationPopups()
+  let desktopNotificationBackground = false
   const materialCodeApprovalTasks = ref<MaterialCodeApplication[]>([])
   const materialSyncTasks = ref<MaterialSyncTask[]>([])
   const canReceiveMaterialNotifications = ref(false)
@@ -1272,13 +1276,17 @@ export function usePdmWorkspace() {
 
   async function markNotificationRead(notificationId: string) {
     await markUserNotificationReadRequest(notificationId, accessToken)
+    notificationPopups.dismiss(notificationId)
     notifications.value = notifications.value.map(item => item.id === notificationId
       ? { ...item, readAt: item.readAt || new Date().toISOString() }
       : item)
   }
 
   async function markAllNotificationsRead() {
-    await markAllUserNotificationsReadRequest(accessToken)
+    const scope = { token: accessToken, company: activeCompanyId.value }
+    await markAllUserNotificationsReadRequest(scope.token)
+    if (accessToken !== scope.token || activeCompanyId.value !== scope.company) return
+    notificationPopups.clear()
     const readAt = new Date().toISOString()
     notifications.value = notifications.value.map(item => ({ ...item, readAt: item.readAt || readAt }))
   }
@@ -1298,6 +1306,7 @@ export function usePdmWorkspace() {
     extraInboxFailures.value = []
     myApprovalTasks.value = []
     notifications.value = []
+    notificationPopups.reset()
     materialCodeApprovalTasks.value = []
     materialSyncTasks.value = []
     canReceiveMaterialNotifications.value = false
@@ -1309,10 +1318,15 @@ export function usePdmWorkspace() {
   function loadMyApprovalTasks() { return readApprovalInbox(true) }
   function refreshApprovalInbox() { return readApprovalInbox(false) }
 
-  async function readApprovalInbox(full: boolean) {
+  function refreshNotificationReminders() {
+    notificationPopups.clear()
+    return readApprovalInbox(false, true)
+  }
+
+  async function readApprovalInbox(full: boolean, replacePending = false) {
     if (!authenticated.value || !accessToken) return false
     const scope = { token: accessToken, company: activeCompanyId.value }
-    if (!full && inboxRead?.token === scope.token && inboxRead.company === scope.company) return false
+    if (!full && !replacePending && inboxRead?.token === scope.token && inboxRead.company === scope.company) return false
     inboxRead = scope
     const current = () => inboxRead === scope && authenticated.value && accessToken === scope.token && activeCompanyId.value === scope.company
     const failures: string[] = [], extraFailures: string[] = []
@@ -1328,7 +1342,19 @@ export function usePdmWorkspace() {
       const eligibility = requestMaterialNotificationEligibility(scope.token, current, unavailable)
       await Promise.all([
         update(myApprovalTasks, listMyApprovalTasks(scope.token, myApprovalTasks.value, unavailable)),
-        read(notifications, '系统消息', listUserNotifications(scope.token)),
+        read(notifications, '系统消息', listUserNotificationInbox(scope.token).then(snapshot => {
+          if (current() && !document.hidden && !desktopNotificationBackground) {
+            notificationPopups.receive(snapshot)
+            postDesktopMessage('notification-inbox-observed', {
+              username: currentUsername.value, companyId: scope.company,
+              notificationIds: snapshot.notifications.map(message => message.id),
+            })
+          }
+          return snapshot.notifications
+        }, error => {
+          if (current() && error instanceof PdmApiError && (error.status === 403 || error.status === 404)) notificationPopups.reset()
+          throw error
+        })),
         read(materialCodeApprovalTasks, '料号审批待办', requestMaterialCodeApprovalTasks(eligibility, scope.token)),
         read(materialSyncTasks, '料品同步任务', eligibility.then(enabled => enabled ? listMaterialSyncTasks(scope.token, true) : [])),
         ...(full ? [
@@ -1490,11 +1516,14 @@ export function usePdmWorkspace() {
   async function applySession(session: AuthSession) {
     if (currentUsername.value !== session.username || activeCompanyId.value !== (session.activeCompanyId ?? session.primaryCompanyId ?? '')) {
       authenticated.value = false
+      desktopNotificationBackground = false
       resetApprovalInbox()
     } else if (JSON.stringify(currentPermissions.value) !== JSON.stringify(session.permissions ?? [])) resetApprovalInbox()
     persistentSession = session
     accessToken = session.accessToken
-    postDesktopMessage('session-ready', { accessToken: session.accessToken, activeCompanyId: session.activeCompanyId })
+    postDesktopMessage('session-ready', {
+      accessToken: session.accessToken, activeCompanyId: session.activeCompanyId ?? session.primaryCompanyId, username: session.username,
+    })
     currentUser.value = (session.displayName?.trim() && session.displayName.trim().toLowerCase() !== session.username.toLowerCase() ? session.displayName.trim() : '姓名待补充')
     currentUsername.value = session.username
     currentRole.value = session.role
@@ -1518,12 +1547,14 @@ export function usePdmWorkspace() {
   }
 
   function clearSession() {
+    initialPasswordChangeRequired.value = false
     closeVersionComparison()
     clearTablePreferencesSession()
     reloadRequestSequence += 1
     globalLoadErrors = []
     loading.value = false
     accessToken = ''
+    desktopNotificationBackground = false
     postDesktopMessage('session-clear')
     authenticated.value = false
     currentUser.value = ''
@@ -1609,22 +1640,35 @@ export function usePdmWorkspace() {
       saveSessionLocally(persistentSession)
     }
     window.localStorage.setItem(activeCompanyKey, companyId)
-    postDesktopMessage('session-ready', { accessToken, activeCompanyId: companyId })
+    postDesktopMessage('session-ready', { accessToken, activeCompanyId: companyId, username: currentUsername.value })
     window.location.reload()
   }
 
   async function loadAdminSettings() {
-    const token = accessToken
-    if (!token) return
-    const [crm, folders, roles] = await Promise.all([
-      hasPermission('settings.customer.manage') ? getCrmIntegrationSettings(token) : { ...defaultCrmIntegrationSettings },
-      hasPermission('settings.folder.manage') ? listFolderTemplate(token) : [],
-      hasPermission('system.role.view') ? getRolePermissionDirectory(token) : { permissions: [], roles: [] },
-    ])
-    if (accessToken !== token) return
-    crmIntegrationSettings.value = crm
-    folderTemplate.value = folders
-    rolePermissionDirectory.value = roles
+    const username = currentUsername.value
+    const companyId = activeCompanyId.value
+    const sameScope = () => Boolean(accessToken) && currentUsername.value === username && activeCompanyId.value === companyId
+    for (let attempt = 0; attempt < 2 && sameScope(); attempt++) {
+      const token = accessToken
+      try {
+        const [crm, folders, roles] = await Promise.all([
+          hasPermission('settings.customer.manage') ? getCrmIntegrationSettings(token) : { ...defaultCrmIntegrationSettings },
+          hasPermission('settings.folder.manage') ? listFolderTemplate(token) : [],
+          hasPermission('system.role.view') ? getRolePermissionDirectory(token) : { permissions: [], roles: [] },
+        ])
+        if (!sameScope()) return false
+        if (accessToken !== token) continue
+        crmIntegrationSettings.value = crm
+        folderTemplate.value = folders
+        rolePermissionDirectory.value = roles
+        return true
+      } catch (error) {
+        if (!sameScope()) return false
+        if (accessToken === token) throw error
+      }
+    }
+    if (sameScope()) throw new Error('登录会话正在更新，请重试。')
+    return false
   }
 
   async function reload(projectId?: string, refreshGlobal = true, tabs?: readonly string[]) {
@@ -2049,10 +2093,10 @@ export function usePdmWorkspace() {
     } finally { operationPending.value = false }
   }
 
-  async function updateProjectPhaseOwners(projectId: string, phaseOwners: ProjectPhaseOwners, phase?: keyof ProjectPhaseOwners) {
+  async function updateProjectPhaseOwners(projectId: string, phaseOwners: ProjectPhaseOwners, scope?: import('../types').ProjectPhaseOwnerUpdateScope) {
     operationPending.value = true
     try {
-      const saved = await updateProjectPhaseOwnersRequest(projectId, phaseOwners, accessToken, phase)
+      const saved = await updateProjectPhaseOwnersRequest(projectId, phaseOwners, accessToken, scope)
       projects.value = projects.value.map(item => item.id === saved.id ? { ...item, phaseOwners: saved.phaseOwners } : item)
       if (project.value.id === saved.id) project.value = { ...project.value, phaseOwners: saved.phaseOwners }
       return projects.value.find(item => item.id === saved.id) ?? saved
@@ -2235,13 +2279,14 @@ export function usePdmWorkspace() {
     clearProjectWorkspace()
   }
 
-  async function login(username: string, password: string, rememberCredentials = false) {
+  async function login(username: string, password: string, rememberCredentials = false, newPassword?: string) {
     loginPending.value = true
     loginError.value = ''
     try {
-      const session = await apiLogin(username, password)
+      const session = await apiLogin(username, password, newPassword)
+      initialPasswordChangeRequired.value = false
       if (rememberCredentials) {
-        postDesktopMessage('credentials-save', { username: username.trim(), password })
+        postDesktopMessage('credentials-save', { username: username.trim(), password: newPassword ?? password })
       } else {
         postDesktopMessage('credentials-clear')
       }
@@ -2249,12 +2294,19 @@ export function usePdmWorkspace() {
       await reload()
     } catch (error) {
       clearSession()
+      const firstPasswordPrompt = error instanceof PdmApiError && error.code === 'initial_password_change_required'
+      initialPasswordChangeRequired.value = firstPasswordPrompt || newPassword !== undefined
       loginError.value = error instanceof PdmApiError && error.status === 401
         ? '用户名或密码错误。'
-        : messageFrom(error)
+        : firstPasswordPrompt ? '' : messageFrom(error)
     } finally {
       loginPending.value = false
     }
+  }
+
+  function cancelInitialPasswordChange() {
+    initialPasswordChangeRequired.value = false
+    loginError.value = ''
   }
 
   async function saveMyProfile(profile: Pick<PdmUserProfile, 'landline' | 'mobilePhone' | 'email' | 'gender' | 'nickname'> & { theme?: string }) {
@@ -2327,6 +2379,20 @@ export function usePdmWorkspace() {
     if (session && session.accessToken !== accessToken) await applySession(session)
   }
 
+  function handleDesktopNotificationState(event: MessageEvent) {
+    const message = event.data as {
+      type?: string; payload?: { background?: boolean; companyId?: string; username?: string; popupIds?: string[] }
+    } | undefined
+    if (message?.type !== 'desktop-notification-state' || !message.payload) return
+    const state = message.payload
+    if (state.companyId !== activeCompanyId.value || state.username?.toLowerCase() !== currentUsername.value.toLowerCase()) return
+    const wasInBackground = desktopNotificationBackground
+    desktopNotificationBackground = Boolean(state.background)
+    notificationPopups.suppress(state.popupIds ?? [])
+    if (desktopNotificationBackground) notificationPopups.clear()
+    else if (wasInBackground && !document.hidden) void refreshApprovalInbox()
+  }
+
   const refreshAuthorization = () => {
     resetApprovalInbox()
     void renewPersistentSession().then(() => reload())
@@ -2340,6 +2406,7 @@ export function usePdmWorkspace() {
     releaseStatusTimer = window.setInterval(() => void refreshReleaseStatus(), 5000)
     scheduleApprovalInboxPolling()
     document.addEventListener('visibilitychange', approvalInboxVisibilityChanged)
+    window.chrome?.webview?.addEventListener('message', handleDesktopNotificationState)
     projectSummaryTimer = window.setInterval(() => void refreshProjectSummaries(), 60_000)
     projectDocumentTimer = window.setInterval(() => void refreshOpenProjectDocuments(), 300_000)
 
@@ -2382,6 +2449,7 @@ export function usePdmWorkspace() {
     if (releaseStatusTimer !== undefined) window.clearInterval(releaseStatusTimer)
     if (approvalInboxTimer !== undefined) window.clearInterval(approvalInboxTimer)
     document.removeEventListener('visibilitychange', approvalInboxVisibilityChanged)
+    window.chrome?.webview?.removeEventListener?.('message', handleDesktopNotificationState)
     if (projectSummaryTimer !== undefined) window.clearInterval(projectSummaryTimer)
     if (projectDocumentTimer !== undefined) window.clearInterval(projectDocumentTimer)
     if (sessionRenewTimer !== undefined) window.clearTimeout(sessionRenewTimer)
@@ -2452,6 +2520,7 @@ export function usePdmWorkspace() {
     switchCompany,
     loginPending,
     loginError,
+    initialPasswordChangeRequired,
     loading,
     loadError,
     moduleErrors,
@@ -2479,6 +2548,7 @@ export function usePdmWorkspace() {
     auditEntries,
     myApprovalTasks,
     notifications,
+    notificationPopups,
     materialCodeApprovalTasks,
     materialSyncTasks,
     canReceiveMaterialNotifications,
@@ -2583,6 +2653,7 @@ export function usePdmWorkspace() {
     loadAuditEntries,
     loadMyApprovalTasks,
     refreshApprovalInbox,
+    refreshNotificationReminders,
     markNotificationRead,
     markAllNotificationsRead,
     requestEditLockRelease,
@@ -2593,6 +2664,7 @@ export function usePdmWorkspace() {
     loadProjectAuditEntries,
     loadStorageStatus,
     login,
+    cancelInitialPasswordChange,
     saveMyProfile,
     changeMyPassword,
     logout,

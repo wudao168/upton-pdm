@@ -15,7 +15,7 @@ import UserSelect from './UserSelect'
 import { PdmApiError, previewChildProjectCodes } from '../api'
 import { ElMessage } from '../statusMessage'
 import { useDirectoryDisplayName } from '../userDisplay'
-import { bomRootNodeTypes, canEditProjectDetails, maxProjectQuantity, projectDetailLabels, validProjectQuantity } from '../projectDetails'
+import { bomRootNodeTypes, canEditProjectDetails, maxChildProjects, maxProjectQuantity, parseChildProjectPaste, projectDetailLabels, validProjectQuantity } from '../projectDetails'
 import { ElMessageBox } from 'element-plus'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, FolderKanban, FolderPlus, Search, X } from '@lucide/vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
@@ -108,7 +108,7 @@ const projectFieldText = computed(() => {
   return projectDetailLabels(project, props.numberingOptions, formOrganization.value, props.customers)
 })
 const projectDialogTitle = computed(() => childParent.value ? `创建0302设备子项目 · ${childParent.value.code}` : '创建主项目')
-const projectDialogAction = computed(() => props.pending ? '正在创建…' : childParent.value ? '创建子项目' : '创建并取号')
+const projectDialogAction = computed(() => props.pending ? '正在创建…' : pastedChildRows.value ? '确认并创建' : childParent.value ? '创建子项目' : '创建并取号')
 const projectFormElement = ref<HTMLFormElement>()
 let nextChildRowId = 0
 type ChildProjectDraft = { id: number; name: string; projectAlias: string; quantity: number | '' }
@@ -116,13 +116,66 @@ const childRows = ref<ChildProjectDraft[]>([])
 const childCodes = ref<string[]>([])
 const childCodePending = ref(false)
 const childCodeError = ref('')
+const childPreviewRetry = ref(0)
+const pasteOpen = ref(false)
+const pastedChildRows = ref(false)
+const pasteText = ref('')
+const pasteErrors = ref<string[]>([])
+const pasteDuplicates = ref<string[]>([])
+const pasteDuplicateConfirmed = ref(false)
+const pasteInput = ref<HTMLTextAreaElement>()
+const waitingForPastedCodes = computed(() => pastedChildRows.value && childRows.value.length > 0
+  && (childCodePending.value || childCodes.value.length !== childRows.value.length))
+
+function resetChildPaste() {
+  pasteOpen.value = false
+  pasteText.value = ''
+  pasteErrors.value = []
+  pasteDuplicates.value = []
+  pasteDuplicateConfirmed.value = false
+}
+
+async function openChildPaste() {
+  resetChildPaste()
+  pasteOpen.value = true
+  await nextTick()
+  pasteInput.value?.focus()
+}
+
+function insertPastedChildren() {
+  if (props.pending || !props.canCreateSubproject) return
+  const { rows, errors } = parseChildProjectPaste(pasteText.value)
+  pasteErrors.value = errors
+  if (errors.length) return
+  if (!rows.length) {
+    pasteErrors.value = ['请粘贴名称和数量。']
+    return
+  }
+  const drafts = childRows.value.filter(row => row.name.trim() || row.projectAlias.trim() || row.quantity !== 1)
+  if (drafts.length + rows.length > maxChildProjects) {
+    pasteErrors.value = [`一批最多填写 ${maxChildProjects} 个子项目，请减少行数。`]
+    return
+  }
+  const names = new Set([...existingChildProjects.value, ...drafts].map(row => row.name.trim().toLocaleLowerCase('zh-CN')))
+  const duplicates = new Set<string>()
+  for (const row of rows) {
+    const key = row.name.toLocaleLowerCase('zh-CN')
+    if (names.has(key)) duplicates.add(row.name)
+    names.add(key)
+  }
+  pasteDuplicates.value = [...duplicates]
+  if (duplicates.size && !pasteDuplicateConfirmed.value) return
+  childRows.value = [...drafts, ...rows.map(row => ({ ...blankChildRow(), ...row }))]
+  pastedChildRows.value = true
+  resetChildPaste()
+}
 function blankChildRow(): ChildProjectDraft {
   return { id: ++nextChildRowId, name: '', projectAlias: '', quantity: 1 }
 }
 
 watch(
   () => [dialogOpen.value, props.token, props.canCreateSubproject, childParent.value?.id,
-    form.organizationId, form.projectTypeCode, childRows.value.length] as const,
+    form.organizationId, form.projectTypeCode, childRows.value.length, childPreviewRetry.value] as const,
   ([open, token, canCreateChild, parentProjectId, organizationId, projectTypeCode, count], _, onCleanup) => {
     childCodes.value = []
     childCodeError.value = ''
@@ -282,6 +335,8 @@ watch(() => props.projects.map(item => item.id).join(','), () => {
 function openCreateDialog() {
   childParent.value = null
   childRows.value = []
+  pastedChildRows.value = false
+  resetChildPaste()
   form.organizationId = props.numberingOptions.organizations[0]?.id ?? ''
   form.projectTypeCode = props.numberingOptions.projectTypes.find(item => item.isActive !== false && item.code.trim().toUpperCase() === projectTypeFilter.value)?.code
     ?? props.numberingOptions.projectTypes.find(item => item.isActive !== false)?.code ?? ''
@@ -307,6 +362,8 @@ function openChildDialog(parent: ProjectSummary) {
   childParent.value = parent
   fillProjectDetails(parent)
   childRows.value = [blankChildRow()]
+  pastedChildRows.value = false
+  resetChildPaste()
   dialogOpen.value = true
 }
 
@@ -362,7 +419,8 @@ function toggleAllProjectDetails() {
 }
 
 async function submitProject() {
-  if (props.pending) return
+  if (props.pending || pasteOpen.value) return
+  if (waitingForPastedCodes.value) return ElMessage.warning(childCodeError.value || '请先核对子项目号预览')
   const parent = childParent.value
   if (!parent && (!form.organizationId || !form.projectTypeCode || !form.customerId || !form.name.trim())) {
     ElMessage.warning('请完整填写项目资料并选择客户')
@@ -581,12 +639,29 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
           </table>
           <div class="pdm-child-project-list-actions">
             <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="pending" @click="addChildRow">新增行</button>
+            <button v-if="!pasteOpen" type="button" class="pdm-secondary-action" :disabled="pending" @click="openChildPaste">批量粘贴</button>
             <span v-if="childRows.length" aria-live="polite">{{ existingChildProjects.length ? '待创建' : '共' }} {{ childRows.length }} 个子项目</span>
           </div>
+          <div v-if="pasteOpen" class="pdm-child-project-paste">
+            <label>粘贴名称和数量
+              <textarea ref="pasteInput" v-model="pasteText" rows="4" aria-label="粘贴名称和数量" placeholder="从 Excel 复制名称和数量两列"
+                @input="pasteErrors = []; pasteDuplicates = []; pasteDuplicateConfirmed = false"></textarea>
+            </label>
+            <ul v-if="pasteErrors.length" class="pdm-child-project-code-error" role="alert"><li v-for="error in pasteErrors" :key="error">{{ error }}</li></ul>
+            <label v-if="pasteDuplicates.length" class="pdm-child-project-paste-confirm">
+              <input v-model="pasteDuplicateConfirmed" type="checkbox">确认保留同名项（{{ pasteDuplicates.join('、') }}）
+            </label>
+            <div class="pdm-child-project-list-actions">
+              <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="pending || !pasteText.trim() || (!!pasteDuplicates.length && !pasteDuplicateConfirmed)" @click="insertPastedChildren">识别并填入</button>
+              <button type="button" class="pdm-secondary-action" :disabled="pending" @click="resetChildPaste">取消粘贴</button>
+            </div>
+          </div>
+          <p v-if="pastedChildRows && childCodes.length" class="pdm-muted">请核对子项目号、名称和数量后创建。实际号码以创建结果为准。</p>
           <p v-if="childCodeError" class="pdm-child-project-code-error" role="status">{{ childCodeError }}</p>
+          <button v-if="pastedChildRows && childCodeError" type="button" class="pdm-secondary-action" :disabled="pending" @click="childPreviewRetry++">重试预览</button>
         </section>
       </form>
-      <template #footer><button type="button" class="pdm-secondary-action" :disabled="pending" @click="dialogOpen=false">取消</button><button type="submit" form="pdm-project-creation-form" class="pdm-primary-action" :disabled="pending" @click.prevent="submitProject">{{ projectDialogAction }}</button></template>
+      <template #footer><button type="button" class="pdm-secondary-action" :disabled="pending" @click="dialogOpen=false">取消</button><button type="submit" form="pdm-project-creation-form" class="pdm-primary-action" :disabled="pending || pasteOpen || waitingForPastedCodes" @click.prevent="submitProject">{{ projectDialogAction }}</button></template>
     </el-dialog>
 
     <ProjectDetailsDialog ref="detailsDialog" :projects="projects" :directory="organizationDirectory"
@@ -619,7 +694,11 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
 .pdm-child-project-row-actions .pdm-tree-toggle { width: 22px; height: 24px; }
 .pdm-child-project-row-actions .pdm-tree-toggle:disabled { opacity: .35; cursor: default; background: transparent; }
 .pdm-child-project-remove { display: inline-grid; width: 24px; height: 24px; place-items: center; padding: 0; }
-.pdm-child-project-list-actions { display: flex; align-items: center; gap: 10px; color: var(--pdm-muted); font-size: 12px; }
+.pdm-child-project-list-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--pdm-muted); font-size: 12px; }
+.pdm-child-project-paste { display: grid; gap: 8px; padding: 8px 0; }
+.pdm-child-project-paste textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.pdm-child-project-paste .pdm-child-project-paste-confirm { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.pdm-child-project-paste ul { margin: 0; max-height: 110px; overflow: auto; }
 @media (max-width: 600px) {
   .pdm-child-project-code-column { width: 20%; }
   .pdm-child-project-quantity-column { width: 14%; }

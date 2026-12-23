@@ -99,6 +99,7 @@ const formAccess = computed(() => {
   return destinationAccess.value?.companyId === userForm.companyId ? destinationAccess.value : null
 })
 const assignableCodes = computed(() => new Set(formAccess.value?.assignableRoleCodes.map(code => code.toLowerCase())))
+const roleLabels = computed(() => new Map(props.roleDirectory.roles.map(item => [item.role.toLowerCase(), item.name])))
 const assignableRoles = computed(() => props.roleDirectory.roles
   .filter(role => assignableCodes.value.has(role.role.toLowerCase()))
   .sort(compareRoleNames))
@@ -270,8 +271,11 @@ watch([visibleSection, () => props.token, () => props.activeOrganizationId, hasD
   if (canDelete) void load(true, token)
 }, { immediate: true })
 
-function roleName(role: string) { return props.roleDirectory.roles.find(item => item.role === role)?.name ?? role }
-function roleNames(user: PdmUser) { return (user.roles ?? [user.role]).map(roleName).join('、') }
+function roleName(role: string) { return roleLabels.value.get(role.toLowerCase()) || '角色名称待补充' }
+function roleNames(user: PdmUser) {
+  const names = accountAccess.value.get(user.username.toLowerCase())?.roleNames
+  return names?.length ? names.join('、') : (user.roles?.length ? user.roles : [user.role]).map(roleName).join('、')
+}
 function unitById(id?: string) { return props.directory.units.find(item => item.id === id) }
 function companyName(id?: string) { return props.directory.organizations.find(item => item.id === id)?.name ?? '—' }
 function unitPathNames(id: string) {
@@ -404,7 +408,13 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
     <section v-if="activeSection === 'users'" class="pdm-panel user-directory" data-pdm-native-scroll aria-label="用户列表">
       <header class="user-directory-heading">
         <div><h2>用户</h2><p>仅显示主公司为当前公司的账号；平台级账号可授权用户访问其他公司。</p></div>
-        <div class="user-directory-actions"><SearchField><input v-model="query" type="search" placeholder="搜索账号、姓名、角色或部门" aria-label="搜索用户"></SearchField><button v-if="canCreateAccount" type="button" class="pdm-primary-action" @click="openUser()">新建用户</button></div>
+        <div class="user-directory-actions">
+          <SearchField><input v-model="query" type="search" placeholder="搜索账号、姓名、角色或部门" aria-label="搜索用户"></SearchField>
+          <template v-if="canCreateAccount">
+            <el-checkbox :model-value="true" disabled>新用户首次登录须改密</el-checkbox>
+            <button type="button" class="pdm-primary-action" @click="openUser()">新建用户</button>
+          </template>
+        </div>
       </header>
       <div class="user-table-scroll">
         <table class="pdm-project-table" :class="{ 'user-table--status-actions': showStatusActions }" :data-pdm-min-width="showStatusActions ? 920 : 820">
@@ -452,7 +462,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
 
     <slot v-else-if="activeSection === 'roles'" name="permissions" />
 
-    <OrganizationSettings v-else-if="activeSection === 'organization'" :can-edit-user-memberships="canEditUserMemberships" embedded mode="organization"
+    <OrganizationSettings v-else-if="activeSection === 'organization'" :can-edit-user-memberships="canEditUserMemberships" :user-role-names="roleNames" embedded mode="organization"
       :active-company-id="activeOrganizationId" :directory="directory" :token="token" :pending="pending" :can-delete-unit="canDeleteOrganizationUnit"
       :on-save-organization="onSaveOrganization" :on-save-unit="onSaveUnit" :on-delete-unit="onDeleteUnit"
       :on-update-memberships="onUpdateMemberships" :on-update-managers="onUpdateManagers" @update:active-company-id="emit('updateActiveOrganizationId', $event)" />
@@ -475,7 +485,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
         </template>
         <label v-if="!editingUsername">初始密码<input v-model="userForm.password" type="password" minlength="8" autocomplete="new-password"></label>
         <label class="user-checkbox"><input v-model="userForm.isActive" type="checkbox" :disabled="!canToggleUserActive"> 启用账号</label>
-        <small v-if="!editingUsername">建议保留默认初始密码 11111111，并通知用户首次登录后立即修改。</small>
+        <small v-if="!editingUsername">默认初始密码为 11111111，账号首次登录须设置新密码。</small>
       </div>
       <template #footer><button type="button" class="pdm-secondary-action" @click="userDialog=false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending || !canSubmitUser" @click="saveUser">{{ pending ? '保存中…' : '保存' }}</button></template>
     </el-dialog>

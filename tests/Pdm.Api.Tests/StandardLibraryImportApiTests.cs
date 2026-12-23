@@ -142,6 +142,76 @@ public sealed class StandardLibraryImportApiTests
     }
 
     [Fact]
+    public async Task CategoryVisibilityHidesBranchesAndPreservesStandardLibraryMembership()
+    {
+        using var factory = new PdmApiFactory();
+        using var admin = factory.CreateClient();
+        using var viewer = factory.CreateClient();
+        admin.DefaultRequestHeaders.Authorization = new("Bearer", Token("admin", "Administrator"));
+        viewer.DefaultRequestHeaders.Authorization = new("Bearer", Token("engineer", "Engineer"));
+        const string categoriesPath = "/api/standard-library/categories";
+        var categories = factory.Services.GetRequiredService<IStandardLibraryRepository>();
+        var materials = factory.Services.GetRequiredService<IMaterialRepository>();
+        var now = DateTimeOffset.UtcNow;
+        var parent = await categories.CreateCategoryAsync(new(Guid.NewGuid(), "待隐藏父分类", null, 10, false, "admin", now, "admin", now, 1), default);
+        var child = await categories.CreateCategoryAsync(new(Guid.NewGuid(), "保留收录关系的子分类", parent.Id, 10, true, "admin", now, "admin", now, 1), default);
+        var code = $"QA{Guid.NewGuid():N}"[..14];
+        var material = await materials.CreateMaterialAsync(new(
+            Guid.NewGuid(), code, "分类隐藏验收料品", MaterialKind.Electrical, MaterialSupplyMode.Purchase,
+            "001", "M18", null, null, "TEST", null, null, null, null, MaterialApprovalStatus.Approved,
+            "admin", now, "0101", $"u9-{code}", code, MaterialSyncStatus.Succeeded, "admin", now, "admin", now, 1,
+            "0101", U9SyncConfirmed: true), (await materials.FindCategoryAsync("0101", default))!, default);
+        await categories.AddMembershipsAsync([new(child.Id, material.Id, "admin", now)], default);
+
+        using var denied = await ChangeVisibility(viewer, parent, true);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var hide = await ChangeVisibility(admin, parent, true);
+        hide.EnsureSuccessStatusCode();
+        var hiddenParent = (await hide.Content.ReadFromJsonAsync<StandardLibraryCategory>())!;
+        Assert.True(hiddenParent.IsHidden);
+        Assert.False(hiddenParent.IsActive);
+        using var stale = await ChangeVisibility(admin, parent, false);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var rename = await admin.PutAsJsonAsync($"{categoriesPath}/{parent.Id}", new
+        {
+            name = "隐藏期间更新名称", parent.SortOrder, parent.IsActive, expectedRowVersion = hiddenParent.RowVersion
+        });
+        rename.EnsureSuccessStatusCode();
+        hiddenParent = (await rename.Content.ReadFromJsonAsync<StandardLibraryCategory>())!;
+        Assert.True(hiddenParent.IsHidden);
+
+        var visibleCatalog = (await viewer.GetFromJsonAsync<StandardLibraryCategory[]>(categoriesPath))!;
+        Assert.DoesNotContain(visibleCatalog, category => category.Id == parent.Id);
+        var hiddenChild = Assert.Single(visibleCatalog, category => category.Id == child.Id);
+        Assert.True(hiddenChild.IsHiddenInNavigation);
+        Assert.False(hiddenChild.IsHidden);
+        var found = await viewer.GetFromJsonAsync<JsonElement>($"/api/standard-library/materials?query={code}");
+        var row = Assert.Single(found.GetProperty("items").EnumerateArray());
+        Assert.Equal(child.Id, Assert.Single(row.GetProperty("categories").EnumerateArray()).GetProperty("id").GetGuid());
+
+        using var childHide = await ChangeVisibility(admin, child, true);
+        childHide.EnsureSuccessStatusCode();
+        using var restore = await ChangeVisibility(admin, hiddenParent, false);
+        restore.EnsureSuccessStatusCode();
+        var restoredCatalog = (await admin.GetFromJsonAsync<StandardLibraryCategory[]>(categoriesPath + "?includeInactive=true"))!;
+        Assert.False(Assert.Single(restoredCatalog, category => category.Id == parent.Id).IsHiddenInNavigation);
+        var explicitlyHiddenChild = Assert.Single(restoredCatalog, category => category.Id == child.Id);
+        Assert.True(explicitlyHiddenChild.IsHiddenInNavigation);
+        using var restoreChild = await ChangeVisibility(admin, explicitlyHiddenChild, false);
+        restoreChild.EnsureSuccessStatusCode();
+        var restoredChildCatalog = (await viewer.GetFromJsonAsync<StandardLibraryCategory[]>(categoriesPath))!;
+        Assert.False(Assert.Single(restoredChildCatalog, category => category.Id == child.Id).IsHiddenInNavigation);
+        Assert.Contains(await categories.ListMembershipsAsync(default), link => link.CategoryId == child.Id && link.MaterialId == material.Id);
+
+        Task<HttpResponseMessage> ChangeVisibility(HttpClient client, StandardLibraryCategory category, bool hidden) =>
+            client.PutAsJsonAsync($"{categoriesPath}/{category.Id}", new
+            {
+                category.Name, category.ParentId, category.SortOrder, category.IsActive,
+                isHidden = hidden, expectedRowVersion = category.RowVersion
+            });
+    }
+
+    [Fact]
     public async Task SpreadsheetPreviewsAndSavesSevenFieldsWithoutChangingErpMaster()
     {
         using var root = new PdmApiFactory();

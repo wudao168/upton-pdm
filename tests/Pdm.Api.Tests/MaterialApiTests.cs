@@ -129,10 +129,28 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("02:00", result.RootElement.GetProperty("scheduleTime").GetString());
-        Assert.Equal(30, result.RootElement.GetProperty("checkIntervalMinutes").GetInt32());
+        Assert.Equal(1, result.RootElement.GetProperty("checkIntervalMinutes").GetInt32());
+        Assert.Equal(30, result.RootElement.GetProperty("retryIntervalMinutes").GetInt32());
         var categories = result.RootElement.GetProperty("categories").EnumerateArray().ToArray();
         Assert.Contains(categories, category => category.GetProperty("code").GetString() == "0102");
         Assert.DoesNotContain(categories, category => category.GetProperty("code").GetString() == "01");
+
+        const string statusPath = "/api/u9-material-full-sync/status";
+        const string settingsPath = "/api/u9-material-full-sync/settings";
+        var updated = new { autoSyncEnabled = false, scheduleTime = "04:15", syncIntervalHours = 6, referencePageSize = 300, detailBatchSize = 20 };
+        var saved = await client.PutAsJsonAsync(settingsPath, updated);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var configured = await client.GetFromJsonAsync<JsonElement>(statusPath);
+        Assert.Equal("04:15", configured.GetProperty("scheduleTime").GetString());
+        Assert.Equal(JsonValueKind.Null, configured.GetProperty("nextRunAt").ValueKind);
+        var current = configured.GetProperty("settings");
+        Assert.False(current.GetProperty("autoSyncEnabled").GetBoolean());
+        Assert.Equal(6, current.GetProperty("syncIntervalHours").GetInt32());
+        Assert.Equal(300, current.GetProperty("referencePageSize").GetInt32());
+        Assert.Equal(20, current.GetProperty("detailBatchSize").GetInt32());
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(settingsPath, updated with { detailBatchSize = 51 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(settingsPath, updated with { scheduleTime = "25:00" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(settingsPath, updated with { syncIntervalHours = 5 })).StatusCode);
     }
 
     [Fact]
@@ -590,12 +608,21 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
                 }
             }]));
         fake.BusinessResult = new U9BusinessBatchResult(0, null, [new(true, null, "u9-1001", materialCode)]);
-        var executeResponse = await client.PostAsync($"/api/material-sync-tasks/{taskId}/execute", null);
+        const string syncOperator = "sync-operator";
+        await ApiTestAuthorization.EnsureUserAsync(factory.Services.GetRequiredService<IPdmRepository>(),
+            new(Guid.NewGuid(), syncOperator, "同步执行员", "unused", Upton.Pdm.Domain.UserRole.Administrator, true), default);
+        using var operatorClient = factory.CreateClient();
+        operatorClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(syncOperator, "Administrator"));
+        var executeResponse = await operatorClient.PostAsync($"/api/material-sync-tasks/{taskId}/execute", null);
 
         Assert.Equal(HttpStatusCode.OK, executeResponse.StatusCode);
         using var result = JsonDocument.Parse(await executeResponse.Content.ReadAsStringAsync());
         Assert.True(result.RootElement.GetProperty("created").GetBoolean());
         Assert.Equal("Succeeded", result.RootElement.GetProperty("task").GetProperty("status").GetString());
+        Assert.Equal(syncOperator, result.RootElement.GetProperty("task").GetProperty("completedBy").GetString());
+        var history = await client.GetFromJsonAsync<JsonElement>("/api/material-sync-tasks?ordinaryOnly=true");
+        var completed = Assert.Single(history.EnumerateArray(), task => task.GetProperty("id").GetGuid() == taskId);
+        Assert.Equal(syncOperator, completed.GetProperty("completedBy").GetString());
         Assert.Equal("u9-1001", result.RootElement.GetProperty("material").GetProperty("u9ItemId").GetString());
         Assert.True(fake.QueryCallCount >= 2);
         Assert.True(fake.PostCallCount >= 1);

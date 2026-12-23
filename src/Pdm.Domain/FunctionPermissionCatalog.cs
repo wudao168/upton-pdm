@@ -30,7 +30,7 @@ public static class FunctionPermissionCatalog
         or PermissionCodes.ProjectGalleryPin
         or PermissionCodes.OrganizationDelete
         or DesignToolsPermissions.Use
-        or PermissionCodes.WorkHoursSettingsManage
+        or PermissionCodes.WorkHoursSettingsManage or PermissionCodes.NotificationRemindersManage
         or PermissionCodes.UserDeactivate or PermissionCodes.UserDelete or PermissionCodes.ProjectHistoricalImport
         or AuthorizationActions.ProjectDingTalkBindingManage
         || ProjectFileFormPermissions.RequiresExplicitGrant(code)
@@ -62,6 +62,9 @@ public static class FunctionPermissionCatalog
             ]
         });
         result.AddRange([
+            new(PermissionCodes.NotificationRemindersManage, "设置公司消息提醒", "系统设置",
+                "设置当前授权公司的默认提醒渠道和消息类型。", Sensitive: true)
+                { Scope = "company", Action = "edit", Routes = [new("PUT", "/api/notification-reminders/popup/company")] },
             new(PermissionCodes.WorkHoursSettingsManage, "维护工时设置", "系统设置",
                 "在当前授权公司设置参与填报部门、应填人员及生效规则，查看对应修改记录。", Sensitive: true)
                 { Scope = "company", Action = "edit", Routes = [
@@ -279,7 +282,7 @@ public static class FunctionPermissionCatalog
         if (item.Code == PermissionCodes.ProjectApplicationBudgetEdit) dependencies.Add(PermissionCodes.ProjectApplicationBudgetView);
         if (project && item.Code != PermissionCodes.ProjectView) dependencies.Add(PermissionCodes.ProjectView);
         if (project && item.Code != PermissionCodes.ProjectContentView && (item.Module is "项目内容" or "质量资料" or "图纸审核" or "审批发布" || item.Code == PermissionCodes.ProjectBudgetView)) dependencies.Add(PermissionCodes.ProjectContentView);
-        if (item.Code is PermissionCodes.ProjectContentReset or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign)
+        if (item.Code is PermissionCodes.ProjectContentReset or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign or PermissionCodes.ProjectDesignerAssign)
             dependencies.Add(ProjectCenterPermissions.Write);
         if (item.Code == PermissionCodes.ProjectCustomPositionAssign) dependencies.Add(ProjectCenterPermissions.Tab("information"));
         if (item.Code.StartsWith("project.budget.") && item.Code != PermissionCodes.ProjectBudgetView) dependencies.Add(PermissionCodes.ProjectBudgetView);

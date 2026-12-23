@@ -25,6 +25,7 @@ const props = defineProps<{
   activeCompanyId?: string
   token?: string
   pending: boolean
+  userRoleNames?: (user: PdmUser) => string
   canEditUserMemberships: (username: string) => boolean
   canDeleteUnit?: boolean
   onSaveOrganization: (input: SaveProjectOrganizationInput) => Promise<ProjectOrganization>
@@ -479,10 +480,15 @@ async function addMember() {
       <div class="org-workspace">
         <aside class="pdm-panel org-tree-panel" aria-label="公司组织树">
           <header class="pdm-panel-heading"><div><h2><CompanyName :name="currentCompany?.name || '请选择公司'" /></h2><small>{{ companyUnits.length }} 个组织单元</small></div></header>
-          <button type="button" class="org-company-root" :aria-pressed="showingCompanyRoot" :disabled="!currentCompany"
-            @click="selectCompanyRoot"><span class="org-node-kind is-company">公司</span><strong><CompanyName :name="currentCompany?.name || '—'" /></strong></button>
           <el-tree v-if="treeData.length" class="org-tree" :data="treeData" node-key="id" default-expand-all highlight-current :expand-on-click-node="false" :current-node-key="selectedUnitId" aria-label="组织架构树" @node-click="selectTreeNode">
-            <template #default="{ data }"><span class="org-tree-node"><span class="org-node-kind">{{ kindName(data.kind) }}</span><DepartmentName plain :name="data.name" :class="{ 'org-root-department': !data.parentUnitId }" /><em v-if="data.canManufacture" class="is-manufacturing">制造部门</em><em v-if="data.isActive === false">停用</em></span></template>
+            <template #default="{ data, node }">
+              <span class="org-tree-node">
+                <span class="org-node-kind">{{ kindName(data.kind) }}</span>
+                <DepartmentName :name="data.name" :plain="node.level !== 1" :highlight="node.level === 1" :class="{ 'org-root-department': node.level === 1 }" />
+                <em v-if="data.canManufacture" class="is-manufacturing">制造部门</em>
+                <em v-if="data.isActive === false">停用</em>
+              </span>
+            </template>
           </el-tree>
           <p v-else class="pdm-empty-info">当前公司尚未创建部门。</p>
           <button type="button" class="org-unassigned-button" :class="{ 'is-active': showingUnassigned }" @click="showUnassigned"><span>未分配人员</span><b>{{ unassignedUsers.length }}</b></button>
@@ -491,7 +497,7 @@ async function addMember() {
         <section class="pdm-panel org-detail-panel" aria-label="组织详情">
           <template v-if="showingUnassigned">
             <header class="org-detail-heading"><div><div class="org-detail-eyebrow">人员归属</div><h2>未分配人员</h2><p>仅显示主公司为当前公司、但尚未加入当前公司部门的账号。</p></div></header>
-            <div class="org-table-scroll"><table class="pdm-project-table" data-pdm-min-width="680"><thead><tr><th>姓名</th><th>系统角色</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="user in unassignedUsers" :key="user.username"><td :title="user.displayName || '姓名待补充'">{{ user.displayName || '姓名待补充' }}</td><td>{{ user.role }}</td><td><span class="pdm-status" :class="user.isActive ? 'is-ok' : 'is-warn'">{{ user.isActive ? '启用' : '停用' }}</span></td><td><button class="pdm-text-action" type="button" :disabled="membershipsBusy || !editableMembershipUsernames.has(user.username) || !companyUnits.length" @click="openMembership(user)">设置归属</button></td></tr></tbody></table></div>
+            <div class="org-table-scroll"><table class="pdm-project-table" data-pdm-min-width="680"><thead><tr><th>姓名</th><th>系统角色</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="user in unassignedUsers" :key="user.username"><td :title="user.displayName || '姓名待补充'">{{ user.displayName || '姓名待补充' }}</td><td>{{ userRoleNames?.(user) || '角色名称待补充' }}</td><td><span class="pdm-status" :class="user.isActive ? 'is-ok' : 'is-warn'">{{ user.isActive ? '启用' : '停用' }}</span></td><td><button class="pdm-text-action" type="button" :disabled="membershipsBusy || !editableMembershipUsernames.has(user.username) || !companyUnits.length" @click="openMembership(user)">设置归属</button></td></tr></tbody></table></div>
             <p v-if="!unassignedUsers.length" class="pdm-empty-info">所有账号均已分配组织。</p>
           </template>
 
@@ -508,7 +514,7 @@ async function addMember() {
             <dl class="org-unit-summary"><div><dt>所属公司</dt><dd><CompanyName :name="companyName(currentUnit.organizationId)" /></dd></div><div><dt>组织类型</dt><dd>{{ kindName(currentUnit.kind) }}</dd></div><div><dt>上级组织</dt><dd><DepartmentName plain :name="currentUnit.parentUnitId ? unitName(currentUnit.parentUnitId) : '公司直属'" /></dd></div><div><dt>状态</dt><dd><span class="pdm-status" :class="currentUnit.isActive ? 'is-ok' : 'is-warn'">{{ currentUnit.isActive ? '启用' : '停用' }}</span></dd></div></dl>
             <section class="org-manager-summary"><div><small>主负责人</small><strong>{{ userName(currentManagers?.primaryManager) }}</strong></div><div><small>协同负责人</small><strong>{{ currentManagers?.collaborativeManagers.map(userName).join('、') || '未设置' }}</strong></div></section>
             <header class="org-members-heading"><div><h3>本组织及下级人员</h3><small>{{ selectedMembers.length }} 人；一个账号可有多个归属，但仅有一个主组织</small></div><button type="button" class="pdm-primary-action" :disabled="membershipsBusy || currentUnit.isActive === false || !addableUsers.length" @click="openAddMember">添加人员</button></header>
-            <div class="org-table-scroll"><table class="pdm-project-table" data-pdm-min-width="680"><thead><tr><th>姓名</th><th>系统角色</th><th>主组织</th><th>其他组织</th><th>操作</th></tr></thead><tbody><tr v-for="user in selectedMembers" :key="user.username"><td :title="user.displayName || '姓名待补充'">{{ user.displayName || '姓名待补充' }}</td><td>{{ user.role }}</td><td><DepartmentName plain :name="primaryUnitName(user.username)" /></td><td><DepartmentName plain :names="otherUnitNames(user.username)" /></td><td><button class="pdm-text-action" type="button" :disabled="membershipsBusy || !editableMembershipUsernames.has(user.username)" @click="openMembership(user)">设置归属</button></td></tr></tbody></table></div>
+            <div class="org-table-scroll"><table class="pdm-project-table" data-pdm-min-width="680"><thead><tr><th>姓名</th><th>系统角色</th><th>主组织</th><th>其他组织</th><th>操作</th></tr></thead><tbody><tr v-for="user in selectedMembers" :key="user.username"><td :title="user.displayName || '姓名待补充'">{{ user.displayName || '姓名待补充' }}</td><td>{{ userRoleNames?.(user) || '角色名称待补充' }}</td><td><DepartmentName plain :name="primaryUnitName(user.username)" /></td><td><DepartmentName plain :names="otherUnitNames(user.username)" /></td><td><button class="pdm-text-action" type="button" :disabled="membershipsBusy || !editableMembershipUsernames.has(user.username)" @click="openMembership(user)">设置归属</button></td></tr></tbody></table></div>
             <p v-if="!selectedMembers.length" class="pdm-empty-info">该组织及下级尚未分配人员。可从“未分配人员”开始设置。</p>
           </template>
 
@@ -627,13 +633,10 @@ async function addMember() {
 .org-workspace { min-height: 0; display: grid; flex: 1 1 auto; grid-template-columns: 300px minmax(0, 1fr); gap: 12px; }
 .org-tree-panel, .org-detail-panel { min-width: 0; min-height: 0; padding: 15px; }
 .org-tree-panel { display: flex; flex-direction: column; overflow: hidden; }.org-tree-panel .pdm-panel-heading { margin-bottom: 10px; }.org-tree-panel .pdm-panel-heading small { color: var(--pdm-muted); }
-.org-company-root { display: flex; width: 100%; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--pdm-border); border-radius: 6px; background: var(--pdm-surface-muted); color: var(--pdm-text); font-size: 12px; text-align: start; cursor: pointer; }
-.org-company-root > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.org-company-root[aria-pressed='true'] { background: var(--pdm-selection-bg); }
 .org-tree { flex: 1 1 auto; min-height: 180px; margin: 7px 0; overflow: auto; background: transparent; --el-tree-node-hover-bg-color: var(--pdm-blue-soft); }
 .org-root-department { font-weight: 700; }
 .org-tree-node { min-width: 0; display: inline-flex; align-items: center; gap: 7px; }.org-tree-node > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.org-tree-node em { color: var(--pdm-danger); font-size: 11px; font-style: normal; }.org-tree-node em.is-manufacturing { color: var(--pdm-text-soft); }
-.org-node-kind { flex: 0 0 auto; min-width: 35px; padding: 2px 5px; border-radius: 4px; background: var(--pdm-surface-muted); color: var(--pdm-text-soft); font-size: 11px; text-align: center; }.org-node-kind.is-company { background: var(--pdm-theme-accent-soft); color:var(--pdm-text); }
+.org-node-kind { flex: 0 0 auto; min-width: 35px; padding: 2px 5px; border-radius: 4px; background: var(--pdm-surface-muted); color: var(--pdm-text-soft); font-size: 11px; text-align: center; }
 .org-unassigned-button { min-height: 38px; display: flex; align-items: center; justify-content: space-between; border: 1px solid var(--pdm-border); border-radius: 6px; padding: 0 11px; background: var(--pdm-surface); color: var(--pdm-text); cursor: pointer; }.org-unassigned-button:hover, .org-unassigned-button.is-active { border-color: var(--pdm-blue); background: var(--pdm-blue-soft); color:var(--pdm-text); }.org-unassigned-button b { min-width: 22px; padding: 2px 6px; border-radius: 10px; background: var(--pdm-surface-muted); }
 .org-detail-panel { display: flex; flex-direction: column; overflow: hidden; }.org-detail-heading { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--pdm-border); }.org-detail-heading h2 { margin: 3px 0; font-size: var(--pdm-font-size-heading); }.org-detail-heading p { margin: 0; color: var(--pdm-muted); font-size: 11px; }.org-detail-eyebrow { max-width: 620px; overflow: hidden; color:var(--pdm-text); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .org-unit-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }.org-unit-summary div, .org-manager-summary div { min-width: 0; padding: 10px; border-radius: 6px; background: var(--pdm-surface-muted); }.org-unit-summary dt, .org-manager-summary small { display: block; margin-bottom: 4px; color: var(--pdm-muted); font-size: 11px; }.org-unit-summary dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }

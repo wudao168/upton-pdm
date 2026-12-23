@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,6 +37,7 @@ public sealed partial class PdmAddin
             if (drawingToolView?.IsDisposed == false)
             {
                 pane.ShowDrawingTool(drawingToolView);
+                drawingToolView.RefreshActiveDocument(application?.IActiveDoc2?.GetPathName());
                 drawingToolView.RefreshSystemTemplate();
                 return;
             }
@@ -43,7 +45,7 @@ public sealed partial class PdmAddin
             if (owner == IntPtr.Zero) owner = DialogWindowSizing.ResolveNativeOwner(pane.Handle);
             var runner = new DrawingToolRunner(application, work => RunDrawingToolNative(owner, work),
                 path => IsReadOnlyPreviewPath(path) || IsHistoricalDerivedPath(path), AuthorizeDrawingOutputAsync, taskPaneContext, owner,
-                OpenGeneratedDrawing);
+                OpenDrawingFromTool);
             runner.BatchScope = () => (apiClient?.EditJournalScope ?? "") + "\0" + (authenticatedUsername ?? "");
             runner.ReadTitleMapping = async stop =>
             {
@@ -54,8 +56,10 @@ public sealed partial class PdmAddin
                 return (key, fallback) => MappedSolidWorksProperty(mappings, key, fallback);
             };
             var view = new DrawingToolView(runner);
+            view.ReadRelatedDrawingPaths = RelatedDrawingPathsForSelection;
             drawingToolView = view;
             pane.ShowDrawingTool(view);
+            view.RefreshActiveDocument(application?.IActiveDoc2?.GetPathName());
             view.RefreshSystemTemplate();
         }
         catch (Exception error)
@@ -66,15 +70,34 @@ public sealed partial class PdmAddin
         finally { openingDrawingTool = false; }
     }
 
-    private void OpenGeneratedDrawing(string path)
+    private string[] RelatedDrawingPathsForSelection(string document)
     {
+        var tree = currentTree;
+        if (tree == null || !DrawingEngine.SamePath(document, tree.FullPath)) return Array.Empty<string>();
+
+        // 复用当前设计树已取得的工程图关联，无需在筛选时扫描文件夹或重新打开模型。
+        return EnumerateTree(tree)
+            .Where(node => node.Kind == CadDocumentKind.Drawing &&
+                (node.ReferencedModels.Count > 0 || node.RelatedModelDocumentId.HasValue))
+            .Select(node => node.FullPath)
+            .Where(path => Path.IsPathRooted(path) && DrawingToolProtocol.IsDrawing(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(File.Exists).ToArray();
+    }
+
+    private void OpenDrawingFromTool(string path, bool readOnlyPreview)
+    {
+        if (readOnlyPreview && DrawingEngine.SamePath(application?.IActiveDoc2?.GetPathName(), path)) return;
         if (PdmDocumentIdentityStore.TryReadControlledMetadata(path, out var metadata))
         {
             if (metadata.ProjectId is not Guid project || metadata.VersionId is not Guid version)
                 throw new DrawingToolException("图纸已纳入管理，版本信息不完整，请从工作区打开。");
-            BeginControlledOpenCore(project, metadata.DocumentId, ControlledOpenMode.CurrentReference, version, null, null, path);
+            var mode = readOnlyPreview ? ControlledOpenMode.SpecificReadOnly : ControlledOpenMode.CurrentReference;
+            BeginControlledOpenCore(project, metadata.DocumentId, mode, version, null, null, readOnlyPreview ? null : path);
             return;
         }
+        if (readOnlyPreview)
+            throw new DrawingToolException("无法核实预览工程图的版本，请从工作区打开。");
         QueueOpenDocument(path, CadDocumentKind.Drawing, string.Empty);
     }
 

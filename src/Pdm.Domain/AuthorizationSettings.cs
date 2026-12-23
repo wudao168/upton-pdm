@@ -52,6 +52,7 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool ProjectDingTalkBindingDefaultsApplied { get; init; }
     public bool ProjectDingTalkBindingAdministratorDefaultsApplied { get; init; }
     public bool WorkHoursSettingsDefaultsApplied { get; init; }
+    public bool NotificationReminderDefaultsApplied { get; init; }
     public bool ProjectMemberTodoDefaultsApplied { get; init; }
     public bool BomEntryOptionsDefaultsApplied { get; init; }
     public bool ProductionFlowControlDefaultsApplied { get; init; }

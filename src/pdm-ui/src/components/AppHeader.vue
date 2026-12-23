@@ -5,6 +5,7 @@ import { ElMessage } from '../statusMessage'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import ClientSettings from './ClientSettings.vue'
 import DingTalkSelfBinding from './DingTalkSelfBinding.vue'
+import NotificationReminderSettings from './NotificationReminderSettings.vue'
 import type { PdmUserProfile } from '../types'
 import GlobalStatusBar from './GlobalStatusBar.vue'
 import type { ProjectActivity } from '../projectActivity'
@@ -44,7 +45,7 @@ const props = withDefaults(defineProps<{
   desktopAvailable: false,
 })
 
-const emit = defineEmits<{ openActivity: [item: ProjectActivity]; openCalendar: []; login: []; logout: []; notifications: []; theme: [theme: PdmTheme]; company: [companyId: string]; toggleSidebar: [] }>()
+const emit = defineEmits<{ openActivity: [item: ProjectActivity]; openCalendar: []; login: []; logout: []; notifications: []; notificationRemindersChanged: []; theme: [theme: PdmTheme]; company: [companyId: string]; toggleSidebar: [] }>()
 const headerNow = ref(new Date())
 const personalInfoVisible = ref(false)
 const personalSettingsTab = ref('profile')
@@ -253,13 +254,20 @@ onUnmounted(() => {
           </el-form>
           <div class="personal-settings-actions"><el-button type="primary" :loading="personalSettingsPending" @click="submitProfile">保存资料</el-button></div>
         </el-tab-pane>
+        <el-tab-pane v-if="props.activityToken && props.activeCompanyId" label="消息提醒" name="notification-reminders">
+          <NotificationReminderSettings
+            v-if="personalInfoVisible && personalSettingsTab === 'notification-reminders'"
+            :key="props.activeCompanyId" :token="props.activityToken" :company-id="props.activeCompanyId" scope="personal"
+            @changed="emit('notificationRemindersChanged')"
+          />
+        </el-tab-pane>
         <el-tab-pane v-if="props.canBindDingTalk && props.activityToken" label="绑定钉钉" name="dingtalk">
           <DingTalkSelfBinding v-if="personalInfoVisible && personalSettingsTab === 'dingtalk'" :key="props.activeCompanyId" :token="props.activityToken" />
         </el-tab-pane>
         <el-tab-pane label="修改密码" name="password">
           <el-form label-width="100px" class="personal-settings-form password-settings-form">
             <el-form-item label="当前密码" required><el-input v-model="passwordForm.currentPassword" type="password" show-password autocomplete="current-password" /></el-form-item>
-            <el-form-item label="新密码" required><el-input v-model="passwordForm.password" type="password" show-password autocomplete="new-password" placeholder="至少 8 位，包含字母和数字" /></el-form-item>
+            <el-form-item label="新密码" required><el-input v-model="passwordForm.password" type="password" show-password autocomplete="new-password" placeholder="至少 8 位，包含字母和数字" /><small>不得包含 upton（不区分大小写）。</small></el-form-item>
             <el-form-item label="确认新密码" required><el-input v-model="passwordForm.confirmPassword" type="password" show-password autocomplete="new-password" /></el-form-item>
           </el-form>
           <div class="personal-settings-actions"><el-button type="primary" :loading="personalSettingsPending" @click="submitPassword">修改密码</el-button></div>

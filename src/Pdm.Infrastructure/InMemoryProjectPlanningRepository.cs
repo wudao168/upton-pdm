@@ -8,6 +8,7 @@ public sealed class InMemoryProjectPlanningRepository : IProjectPlanningReposito
     private readonly object gate = new();
     private readonly Dictionary<Guid, ProjectPlanTemplate> templates = [];
     private readonly Dictionary<Guid, ProjectPlan> plans = [];
+    private readonly Dictionary<Guid, ProjectWorkControl> workControls = [];
     private readonly List<ProjectPlanVersion> versions = [];
 
     public Task<IReadOnlyList<ProjectPlanTemplate>> ListTemplatesAsync(bool includeInactive, CancellationToken cancellationToken)
@@ -44,6 +45,53 @@ public sealed class InMemoryProjectPlanningRepository : IProjectPlanningReposito
         {
             var filter = projectIds?.ToHashSet();
             return Task.FromResult<IReadOnlyList<ProjectPlan>>(plans.Values.Where(item => !item.IsDeleted && (filter is null || filter.Contains(item.ProjectId))).ToArray());
+        }
+    }
+
+    public Task<IReadOnlyDictionary<Guid, string>> ListStoppedStagesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        lock (gate)
+        {
+            var ids = projectIds.ToHashSet();
+            var stages = plans.Values.Where(plan => !plan.IsDeleted && ids.Contains(plan.ProjectId) &&
+                    !workControls.ContainsKey(plan.ProjectId) && ProjectWorkGate.IsStopped(plan.ManualStage))
+                .ToDictionary(plan => plan.ProjectId, plan => plan.ManualStage!);
+            foreach (var id in ids)
+                if (workControls.GetValueOrDefault(id)?.Stage is { } stage) stages[id] = stage;
+            return Task.FromResult<IReadOnlyDictionary<Guid, string>>(stages);
+        }
+    }
+
+    public Task<ProjectWorkControl?> FindWorkControlAsync(Guid projectId, CancellationToken ct)
+    {
+        lock (gate) return Task.FromResult(workControls.GetValueOrDefault(projectId));
+    }
+
+    public Task<ProjectWorkControl> SaveWorkControlAsync(ProjectWorkControl control, CancellationToken ct)
+    {
+        lock (gate)
+        {
+            var current = workControls.GetValueOrDefault(control.ProjectId);
+            if ((current?.RowVersion ?? 0) != control.RowVersion) throw new PdmConflictException("项目执行状态已更新，请刷新后重新确认。");
+            var saved = control with { RowVersion = control.RowVersion + 1 };
+            workControls[saved.ProjectId] = saved;
+            return Task.FromResult(saved);
+        }
+    }
+
+    public Task<IReadOnlyList<ProjectWorkControl>> ListPendingWorkControlsAsync(CancellationToken ct)
+    {
+        lock (gate) return Task.FromResult<IReadOnlyList<ProjectWorkControl>>(workControls.Values
+            .Where(control => control.ClosePendingWork || control.PendingNotice is not null).ToArray());
+    }
+
+    public Task CompleteWorkControlEffectsAsync(Guid projectId, long rowVersion, CancellationToken ct)
+    {
+        lock (gate)
+        {
+            if (workControls.GetValueOrDefault(projectId) is { } current && current.RowVersion == rowVersion)
+                workControls[projectId] = current with { ClosePendingWork = false, PendingNotice = null };
+            return Task.CompletedTask;
         }
     }
 

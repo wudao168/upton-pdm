@@ -44,6 +44,13 @@ public sealed record SetProjectPlanStageCommand(
     string Reason,
     long ExpectedRowVersion);
 
+public sealed record ProjectWorkImpactItem(Guid Id, string Code, string Name, string? CurrentStop, int PlanTasks, int OplTasks, int ApprovalTasks, int RecordTasks);
+public sealed record ProjectWorkImpact(IReadOnlyList<ProjectWorkImpactItem> Projects, int RestrictedProjectCount, long RowVersion);
+public sealed record ProjectWorkControl(Guid ProjectId, string? Stage, string? Reason, string UpdatedBy, DateTimeOffset UpdatedAt,
+    long RowVersion, ProjectWorkNotice? PendingNotice = null, bool ClosePendingWork = false);
+public sealed record ProjectWorkControlView(string? Stage, string? EffectiveStage, string? Reason, ProjectWorkImpact Impact,
+    string? Notice = null);
+
 public sealed record ReuseProjectPlanCommand(
     Guid SourceProjectId,
     IReadOnlyList<Guid> TargetProjectIds,
@@ -59,6 +66,13 @@ public interface IProjectPlanningRepository
     Task<ProjectPlanTemplate> SaveTemplateAsync(ProjectPlanTemplate template, long? expectedRowVersion, CancellationToken cancellationToken);
     Task<ProjectPlan?> FindPlanAsync(Guid projectId, CancellationToken cancellationToken, bool includeDeleted = false);
     Task<IReadOnlyList<ProjectPlan>> ListPlansAsync(IReadOnlyCollection<Guid>? projectIds, CancellationToken cancellationToken);
+    Task<IReadOnlyDictionary<Guid, string>> ListStoppedStagesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct);
+    Task<ProjectWorkControl?> FindWorkControlAsync(Guid projectId, CancellationToken ct);
+    Task<ProjectWorkControl> SaveWorkControlAsync(ProjectWorkControl control, CancellationToken ct);
+    Task<IReadOnlyList<ProjectWorkControl>> ListPendingWorkControlsAsync(CancellationToken ct);
+    Task CompleteWorkControlEffectsAsync(Guid projectId, long rowVersion, CancellationToken ct);
+    async Task<IReadOnlyList<ProjectPlan>> ListPendingWorkClosuresAsync(CancellationToken ct) =>
+        (await ListPlansAsync(null, ct)).Where(plan => plan.ClosePendingWork || plan.PendingWorkNotice is not null).ToArray();
     Task<ProjectPlan> SavePlanAsync(ProjectPlan plan, long? expectedRowVersion, ProjectPlanVersion? version, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken cancellationToken);
     Task DeletePlansAsync(IReadOnlyDictionary<Guid, long> expectedRowVersions, CancellationToken cancellationToken);

@@ -60,12 +60,33 @@ public static class PdmEndpointExtensions
                 return Results.Unauthorized();
             }
 
+            if (account.InitialPasswordChangeRequired)
+            {
+                if (request.NewPassword is null) return InitialPasswordChange.Required();
+                InitialPasswordChange.ValidateNewPassword(request.NewPassword);
+                if (string.Equals(request.Password, request.NewPassword, StringComparison.Ordinal))
+                    throw new PdmRuleException("新密码必须与初始密码不同。");
+            }
+            else if (request.NewPassword is not null)
+            {
+                return Results.Problem("该账号已完成首次改密，请直接使用当前密码登录。", statusCode: StatusCodes.Status409Conflict);
+            }
+
             var lifetime = TimeSpan.FromHours(authenticationOptions.Value.TokenLifetimeHours);
             var expiresAt = timeProvider.GetUtcNow().Add(lifetime);
             var company = await companySessions.ResolveAsync(account, context.Request.Headers["X-Company-Id"].FirstOrDefault(), cancellationToken);
             var peer = await loginSecurity.ResolvePeerAsync(context.Request, request.ClientInstanceId, request.ClientType, cancellationToken);
             var login = await loginSecurity.OpenAsync(account with { CompanyId = company.PrimaryCompanyId }, peer, null, false, cancellationToken);
             if (login.Error is not null) return Results.Problem(login.Error, statusCode: StatusCodes.Status409Conflict, title: "登录受限");
+            if (request.NewPassword is not null)
+            {
+                var hash = passwords.Hash(request.NewPassword);
+                if (!await repository.CompleteInitialPasswordChangeAsync(account.Id, account.TokenVersion, hash, cancellationToken))
+                    return Results.Problem("账号状态已变化，请重新登录。", statusCode: StatusCodes.Status409Conflict);
+                account = account with { PasswordHash = hash, InitialPasswordChangeRequired = false, TokenVersion = account.TokenVersion + 1 };
+                await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), account.Username,
+                    "user.password.initial-change", nameof(UserAccount), account.Id.ToString(), "用户完成首次登录改密"), cancellationToken);
+            }
             return Results.Ok(new LoginResponse(
                 tokenIssuer.Issue(account, lifetime, login.SessionId),
                 expiresAt,
@@ -97,6 +118,7 @@ public static class PdmEndpointExtensions
             if (!persistentSessions.TryRead(request.ResumeToken, out var ticket)) return Results.Unauthorized();
             var account = await repository.FindUserAsync(ticket.Username, cancellationToken);
             if (account is null || !account.IsActive || account.TokenVersion != ticket.TokenVersion) return Results.Unauthorized();
+            if (account.InitialPasswordChangeRequired) return InitialPasswordChange.Required();
 
             var lifetime = TimeSpan.FromHours(authenticationOptions.Value.TokenLifetimeHours);
             var expiresAt = timeProvider.GetUtcNow().Add(lifetime);
@@ -195,9 +217,7 @@ public static class PdmEndpointExtensions
             var (actor, _) = CurrentUser(context.User);
             var account = await repository.FindUserAsync(actor, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
             if (!passwords.Verify(request.CurrentPassword, account.PasswordHash)) throw new PdmRuleException("当前密码错误。");
-            if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 8
-                || !request.Password.Any(char.IsLetter) || !request.Password.Any(char.IsDigit))
-                throw new PdmRuleException("密码至少 8 位，且必须包含字母和数字。");
+            InitialPasswordChange.ValidateNewPassword(request.Password);
             var updatedAccount = await repository.UpdateUserPasswordAsync(actor, passwords.Hash(request.Password), cancellationToken);
             await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "user.password.change", nameof(UserAccount), account.Id.ToString(), "用户修改登录密码"), cancellationToken);
             var lifetime = TimeSpan.FromHours(authenticationOptions.Value.TokenLifetimeHours);
@@ -751,7 +771,7 @@ public static class PdmEndpointExtensions
                 request.Name,
                 request.ProjectAlias,
                 request.SignedDate,
-                request.Quantity), actor, role, cancellationToken));
+                request.Quantity) { Expected = request.Expected, Children = request.Children }, actor, role, cancellationToken));
         });
 
         api.MapDelete("/projects/{projectId:guid}", async (Guid projectId, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
@@ -796,6 +816,13 @@ public static class PdmEndpointExtensions
         {
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await workflow.SetProjectPhaseOwnersAsync(projectId, new(request.PhaseOwners, phase), actor, role, cancellationToken));
+        });
+
+        api.MapPatch("/projects/{projectId:guid}/phase-owners", async (Guid projectId, UpdateProjectPhaseOwnersRequest request,
+            HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await workflow.SetProjectPhaseOwnersAsync(projectId, new(request.PhaseOwners, ModifySelected: true), actor, role, cancellationToken));
         });
 
         api.MapPut("/projects/{projectId:guid}/manager", async (Guid projectId, UpdateChildProjectManagerRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
@@ -2345,21 +2372,23 @@ public static class PdmEndpointExtensions
             return Results.Ok(new { CanDecide = await workflow.CanEmergencyDecideAsync(taskId, actor, role, cancellationToken) });
         });
 
-        api.MapGet("/approval-tasks/mine", async (HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        api.MapGet("/approval-tasks/mine", async (HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, ProjectWorkGate workGate, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var user = await repository.FindUserAsync(actor, cancellationToken);
             if (user is not { IsActive: true }) return Results.Ok(Array.Empty<MyApprovalTaskResponse>());
             var projects = (await repository.ListProjectHeadersAsync(cancellationToken))
                 .Where(p => WorkflowApprovalPolicy.Eligible(user, p)).ToArray();
-            var pending = await repository.ListPendingApprovalTasksByProjectAsync(projects.Select(p => p.Id).ToArray(), cancellationToken);
+            var stopped = await workGate.ReadAsync(projects, cancellationToken);
+            var releaseProjects = projects.Where(project => !stopped.ContainsKey(project.Id)).ToArray();
+            var pending = await repository.ListPendingApprovalTasksByProjectAsync(releaseProjects.Select(p => p.Id).ToArray(), cancellationToken);
             var results = new List<MyApprovalTaskResponse>();
-            await ElectricalApprovalEndpoints.AppendPendingAsync(repository, actor, projects, pending, results, cancellationToken);
+            await ElectricalApprovalEndpoints.AppendPendingAsync(repository, actor, releaseProjects, pending, results, cancellationToken);
             await AssignedApprovalEndpoints.AppendAsync(context.RequestServices, repository, user, projects, results, cancellationToken);
             var notifications = TenantContext.Current?.HasPermission(AuthorizationActions.BusinessNotifications) == true;
             var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository,
                 pending.Where(group => group.Any(t => !t.ElectricalApproval)).Select(group => group.Key).ToArray(), projects, actor, cancellationToken);
-            foreach (var project in projects)
+            foreach (var project in releaseProjects)
             {
                 grants.TryGetValue(project.Id, out var grant);
                 var regular = notifications && grant is not null && grant.Allows(PermissionCodes.ProjectView)
@@ -2390,11 +2419,12 @@ public static class PdmEndpointExtensions
             return Results.Ok(await ProjectActivityFeed.ReadAsync(repository, actor, role, clock.GetUtcNow(), ct));
         });
 
-        api.MapGet("/notifications/mine", async (int? take, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, CancellationToken cancellationToken) =>
+        api.MapGet("/notifications/mine", async (int? take, bool? includePopups, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             await inbox.ReconcileAsync(actor, cancellationToken);
             var notifications = await repository.ListUserNotificationsAsync(actor, take ?? 100, cancellationToken);
+            notifications = await workGate.ExcludeStoppedNoticesAsync(notifications, cancellationToken);
             notifications = await quality.FilterNotificationsAsync(notifications, actor, cancellationToken);
             var reworkProjects = new HashSet<Guid>();
             foreach (var projectId in notifications.Where(item => ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(item.Category))
@@ -2408,8 +2438,11 @@ public static class PdmEndpointExtensions
                 if (await ProjectOplService.CanRespondAsync(repository, projectId, actor, cancellationToken)) oplProjects.Add(projectId);
             notifications = await ApprovalCopyPresentation.EnrichAsync(repository, notifications.Where(item => item.Category != ProjectOplService.AssignmentCategory
                 || item.ProjectId is Guid projectId && oplProjects.Contains(projectId)).ToArray(), actor, role, cancellationToken);
-            return Results.Ok(notifications.Select(item => item.Category is "ExpenseApprovalPending" or "ExpenseApprovalResult" or "ExpenseApprovalCopy"
-                ? item with { Content = "费用申请状态已更新，请进入费用申请查看并处理。金额按当前权限显示。" } : item));
+            var visible = notifications.Select(item => item.Category is "ExpenseApprovalPending" or "ExpenseApprovalResult" or "ExpenseApprovalCopy"
+                ? item with { Content = "费用申请状态已更新，请进入费用申请查看并处理。金额按当前权限显示。" } : item).ToArray();
+            if (includePopups != true) return Results.Ok(visible);
+            var popupIds = await reminders.PopupNotificationIdsAsync(TenantContext.Current, visible, cancellationToken);
+            return Results.Ok(new NotificationInboxWithPopups(visible, popupIds));
         });
 
         api.MapPost("/notifications/{notificationId:guid}/read", async (Guid notificationId, HttpContext context, IPdmRepository repository, TimeProvider timeProvider, CancellationToken cancellationToken) =>
@@ -2483,7 +2516,7 @@ public static class PdmEndpointExtensions
             return Results.Ok(note);
         });
 
-        api.MapPost("/projects/{projectId:guid}/todos", async (Guid projectId, CreateProjectTodoRequest request, HttpContext context, IPdmRepository repository, TimeProvider timeProvider, CancellationToken cancellationToken) =>
+        api.MapPost("/projects/{projectId:guid}/todos", async (Guid projectId, CreateProjectTodoRequest request, HttpContext context, IPdmRepository repository, TimeProvider timeProvider, ProjectWorkGate workGate, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var content = TrimToNull(request.Content, 1000, "待办内容");
@@ -2494,6 +2527,7 @@ public static class PdmEndpointExtensions
             var rootProject = rootProjectId == project.Id ? project : await repository.FindProjectAsync(rootProjectId, cancellationToken) ?? project;
             if (!await AuthorizationPolicy.CanAsync(repository, project.Id, actor, "project.record.manage", cancellationToken)) return Results.Forbid();
 
+            await workGate.RequireRunningAsync(project.Id, cancellationToken);
             var recipients = (request.RecipientUsernames ?? [])
                 .Select(username => username?.Trim())
                 .Where(username => !string.IsNullOrWhiteSpace(username))
@@ -2674,6 +2708,7 @@ public static class PdmEndpointExtensions
         Role = user.EffectiveRoleCode,
         Roles = user.EffectiveRoleCodes,
         user.IsActive,
+        user.InitialPasswordChangeRequired,
         CompanyId = scope?.PrimaryCompanyId ?? user.CompanyId,
         CrossCompanyView = scope?.CrossCompanyView ?? user.CrossCompanyView,
         AccessibleCompanyIds = scope?.AccessibleCompanyIds ?? Array.Empty<Guid>(),

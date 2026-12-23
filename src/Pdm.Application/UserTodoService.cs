@@ -3,14 +3,15 @@ namespace Upton.Pdm.Application;
 
 public sealed record CreateUserTodo(string Content, DateOnly? DueDate, IReadOnlyList<string> RecipientUsernames);
 
-public sealed class UserTodoService(IPdmRepository repository, TimeProvider timeProvider)
+public sealed class UserTodoService(IPdmRepository repository, TimeProvider timeProvider, ProjectWorkGate? workGate = null)
 {
     private static Guid Company(string actor) => TenantContext.Current is { } tenant && tenant.Username.Equals(actor, StringComparison.OrdinalIgnoreCase)
         ? tenant.CompanyId : throw new UnauthorizedAccessException("登录或公司信息已失效，请重新登录。");
-    public Task<IReadOnlyList<UserNotification>> ListAsync(string actor, DateOnly from, DateOnly to, CancellationToken ct)
+    public async Task<IReadOnlyList<UserNotification>> ListAsync(string actor, DateOnly from, DateOnly to, CancellationToken ct)
     {
         if (from > to || to.DayNumber - from.DayNumber > 366) throw new PdmRuleException("请选择一年以内的有效日期范围。");
-        return repository.ListDatedUserTodosAsync(actor, Company(actor), from, to, ct);
+        var todos = await repository.ListDatedUserTodosAsync(actor, Company(actor), from, to, ct);
+        return workGate is null ? todos : await workGate.ExcludeStoppedNoticesAsync(todos, ct);
     }
     public async Task<UserNotification> CreateAsync(CreateUserTodo command, string actor, CancellationToken ct)
     {

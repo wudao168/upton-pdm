@@ -66,6 +66,7 @@ public static class DingTalkOfficeEndpoints
             if (binding is null) throw new UnauthorizedAccessException("当前钉钉账号尚未绑定 UPLM。请在客户端打开「个人设置 → 绑定钉钉」扫码，或联系管理员协助绑定。");
             var account = await repository.FindUserAsync(binding.Username, ct);
             if (account is null || !account.IsActive) throw new UnauthorizedAccessException("绑定的UPLM账号不存在或已停用，请联系管理员。");
+            if (account.InitialPasswordChangeRequired) return InitialPasswordChange.Required();
             var company = await companies.ResolveAsync(account, input.CompanyId.ToString(), ct);
             var peer = await security.ResolvePeerAsync(context.Request, input.ClientInstanceId, "web", ct);
             var login = await security.OpenAsync(account with { CompanyId = company.PrimaryCompanyId }, peer, null, false, ct);

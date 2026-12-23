@@ -1001,8 +1001,8 @@ public sealed partial class MySqlPdmRepository
         }
         await connection.ExecuteAsync(new CommandDefinition(
             """
-            INSERT INTO pdm_user(id,username,display_name,password_hash,role,assigned_role_code,company_id,cross_company_view,is_active,token_version,row_version,created_at)
-            VALUES (@Id,@Username,@DisplayName,@PasswordHash,@Role,@RoleCode,@CompanyId,@CrossCompanyView,@IsActive,@TokenVersion,1,@CreatedAt)
+            INSERT INTO pdm_user(id,username,display_name,password_hash,role,assigned_role_code,company_id,cross_company_view,is_active,token_version,row_version,created_at,initial_password_change_required)
+            VALUES (@Id,@Username,@DisplayName,@PasswordHash,@Role,@RoleCode,@CompanyId,@CrossCompanyView,@IsActive,@TokenVersion,1,@CreatedAt,@InitialPasswordChangeRequired)
             """,
             new
             {
@@ -1016,6 +1016,7 @@ public sealed partial class MySqlPdmRepository
                 user.CrossCompanyView,
                 user.IsActive,
                 user.TokenVersion,
+                user.InitialPasswordChangeRequired,
                 CreatedAt = timeProvider.GetUtcNow().UtcDateTime
             },
             transaction,

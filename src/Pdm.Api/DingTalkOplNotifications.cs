@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Api;
 
@@ -84,6 +85,8 @@ public sealed partial class DingTalkOplIntegration
         var sent = 0; var warnings = new List<string>();
         try
         {
+            if (workGate is not null && (await workGate.ReadAsync([issue.RelatedProjectId ?? issue.ProjectId], ct)).Count > 0)
+                return new(false, "项目已停办，本轮问题通知已暂停。");
             await LoadAsync(TenantContext.CompanyId, ct);
             if (!NotificationEnabled(issue.ProjectId)) return new(false, "群通知尚未配置，问题已保存。");
             var group = Group(issue.ProjectId)!;
@@ -140,6 +143,28 @@ public sealed partial class DingTalkOplIntegration
         {
             logger?.LogWarning("钉钉通知未完成，问题 {IssueId}，已发送 {SentCount} 条，原因类型 {ErrorType}",issue.Id,sent,error.GetType().Name);
             return new(false,(sent>0 ? "部分群消息已发送，后续消息未完成" : "群通知未发送") + "，请检查企业机器人、群登记状态及互动卡片权限。问题已保存，无需重复提交。");
+        }
+    }
+
+    public async Task<DingTalkNotificationResult> NotifyProjectStageAsync(Project project, string title, string reason, CancellationToken ct)
+    {
+        try
+        {
+            await LoadAsync(TenantContext.CompanyId, ct);
+            if (!NotificationEnabled(project.Id))
+                return new(false, "项目状态已保存，当前项目群尚未配置通知。");
+            var token = await ApplicationTokenAsync(ct);
+            var time = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8));
+            var scope = project.ParentProjectId is null ? "当前主项目及所属子项目" : "当前子项目";
+            var content = $"{Markdown(project.Code)} · {Markdown(project.Name)}\n\n生效时间 {time:yyyy-MM-dd HH:mm}\n\n影响范围 {scope}\n\n原因 {Markdown(reason)}";
+            var link = Settings.PublicUrl.TrimEnd('/') + "/";
+            await SendApplicationCardAsync(Group(project.Id)!, token, title, content, [], link, ct);
+            return new(true, "项目状态已同步到钉钉项目群。");
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested)
+        {
+            logger?.LogWarning("钉钉项目状态知会未完成，项目 {ProjectId}，原因类型 {ErrorType}", project.Id, error.GetType().Name);
+            return new(false, "项目状态已保存，钉钉群消息发送结果未确认，请在群中核对。");
         }
     }
 }

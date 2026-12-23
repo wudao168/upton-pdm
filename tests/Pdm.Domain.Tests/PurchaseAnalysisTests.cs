@@ -47,7 +47,9 @@ public sealed class PurchaseAnalysisTests
         Assert.Throws<UnauthorizedAccessException>(() => Analyze([Line("1", "A", 1, amount: null)], new() { MinAmount = 1 }, false));
         var result = Analyze([Line("1", "A", 1, amount: null)], cost: false);
         Assert.Empty(result.Spend); Assert.Empty(result.Prices); Assert.Empty(result.Amounts);
-        var permissions = RolePermissionCatalog.Permissions.Where(p => p.Module == "采购分析").ToArray(); Assert.Equal(5, permissions.Length);
+        var permissions = RolePermissionCatalog.Permissions.Where(p => p.Module == "采购分析").ToArray();
+        Assert.Equal(new[] { PurchaseAnalysisPermissions.Cost, PurchaseAnalysisPermissions.Export,
+            PurchaseAnalysisPermissions.Synchronize, PurchaseAnalysisPermissions.View }.Order(), permissions.Select(p => p.Code).Order());
         Assert.All(permissions, p => Assert.True(FunctionPermissionCatalog.RequiresExplicitGrant(p.Code)));
         Assert.DoesNotContain(PurchaseAnalysisPermissions.View, RolePermissionCatalog.InitialPermissions("Administrator", UserRole.Administrator));
     }

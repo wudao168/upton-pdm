@@ -8,6 +8,44 @@ namespace Pdm.Domain.Tests;
 public sealed class U9MaterialFullSyncServiceTests
 {
     [Fact]
+    public void ConfiguredScheduleUsesBeijingTimeAndRetriesWithoutRepeatingSuccessfulSlots()
+    {
+        var settings = U9MaterialFullSyncSettings.Default with { ScheduleTime = new TimeOnly(4, 15), SyncIntervalHours = 6 };
+        var first = new DateTimeOffset(2026, 12, 23, 4, 15, 0, TimeSpan.FromHours(8));
+        var started = first.AddMinutes(1);
+        var run = new U9MaterialFullSyncRun(Guid.NewGuid(), "Scheduled", U9MaterialFullSyncStatus.Succeeded,
+            [], [], 0, 0, 0, 0, 0, 0, 0, null, started, started.AddMinutes(5));
+
+        Assert.Equal(first, settings.NextRunAt(null, first.AddMinutes(-1).ToUniversalTime()));
+        Assert.Equal(first, settings.NextRunAt(null, started.ToUniversalTime()));
+        Assert.Equal(first.AddHours(6), settings.NextRunAt(run, started.AddMinutes(10).ToUniversalTime()));
+        Assert.Equal(first.AddHours(6), settings.NextRunAt(run, first.AddHours(6).ToUniversalTime()));
+        Assert.Equal(first.AddMinutes(36), settings.NextRunAt(run with { Status = U9MaterialFullSyncStatus.Failed }, started.AddMinutes(10)));
+        Assert.Null((settings with { AutoSyncEnabled = false }).NextRunAt(run, started));
+    }
+
+    [Fact]
+    public async Task SynchronizeAsyncUsesSavedPageAndBatchLimitsWithoutCappingFullRun()
+    {
+        var clock = TimeProvider.System;
+        var materials = new InMemoryMaterialRepository(clock);
+        await materials.SaveIntegrationConfigurationAsync(new("http://u9.test", "01", "7", "pdm", "PDM",
+            "protected:secret", U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", clock.GetUtcNow()), default);
+        await materials.SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings.Default with
+        {
+            AutoSyncEnabled = false, ReferencePageSize = 150, DetailBatchSize = 1
+        }, default);
+        var client = new RecordingClient(failFirstReferenceRequest: true);
+        var service = new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(clock), new TestProtector(), client, clock);
+        var run = await service.SynchronizeAsync("admin", "Manual", default);
+        Assert.Equal(U9MaterialFullSyncStatus.Succeeded, run.Status);
+        Assert.Equal(2, run.CreatedCount);
+        Assert.All(client.QueriedPageSizes.Values.SelectMany(sizes => sizes), size => Assert.Equal(150, size));
+        Assert.Equal([1, 1], client.DetailBatchSizes);
+        Assert.All(run.CategoryResults, result => Assert.Equal(1, result.DetailBatchSize));
+    }
+
+    [Fact]
     public async Task SynchronizeAsync_RechecksMissingCodesAndNeverChangesPlmAvailability()
     {
         var now=DateTimeOffset.UtcNow;var materials=new InMemoryMaterialRepository(TimeProvider.System);var repository=new InMemoryPdmRepository(TimeProvider.System);
@@ -254,6 +292,7 @@ public sealed class U9MaterialFullSyncServiceTests
         public int AuthenticationCallCount { get; private set; }
         public int PostCallCount { get; private set; }
         public int ExpiredDetailResponseCount { get; private set; }
+        public List<int> DetailBatchSizes { get; } = [];
         public IReadOnlyList<MaterialStockPlan>? NonZeroStockPlans { get; init; }
         public Dictionary<string, MaterialStockPlan> RecheckedStockPlans { get; } = new();
         public Dictionary<string,U9ItemReference> ExtraItems { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -288,6 +327,7 @@ public sealed class U9MaterialFullSyncServiceTests
             }
 
             using var document = JsonDocument.Parse(payloadJson);
+            DetailBatchSizes.Add(document.RootElement.GetArrayLength());
             var items = document.RootElement.EnumerateArray()
                 .Select(element => element.GetProperty("ItemMaster").GetProperty("Code").GetString())
                 .Where(code => !string.IsNullOrWhiteSpace(code)

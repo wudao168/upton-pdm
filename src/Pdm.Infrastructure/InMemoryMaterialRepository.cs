@@ -895,7 +895,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         }
     }
 
-    public Task<IReadOnlyList<MaterialSyncTask>> ListSyncTasksAsync(CancellationToken cancellationToken) =>
+    public Task<IReadOnlyList<MaterialSyncTask>> ListSyncTasksAsync(CancellationToken cancellationToken, bool includeCompletedBy = false) =>
         Task.FromResult<IReadOnlyList<MaterialSyncTask>>(tasks.Values.OrderByDescending(task => task.CreatedAt).Select(EnrichTask).ToArray());
 
     public Task<MaterialSyncTask?> FindSyncTaskAsync(Guid taskId, CancellationToken cancellationToken) =>
@@ -1182,6 +1182,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
                 ResponsePreview = responsePreview,
                 U9ItemId = u9ItemId,
                 U9ItemCode = u9ItemCode,
+                CompletedBy = audit.Actor,
                 UpdatedAt = audit.OccurredAt
             };
             var completedMaterial = material with

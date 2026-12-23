@@ -53,6 +53,21 @@ describe('UserSettings', () => {
     })
   }
 
+  it('使用用户清单中的中文角色名，角色目录未就绪时仍可按角色名称查找', async () => {
+    const target = { ...directory.users[0], companyId: 'org-1', role: 'GeneralManager', roles: ['GeneralManager', 'SalesManager'] }
+    const access = accessFor('org-1')
+    access.accounts[0]!.roleNames = ['总经理', '销售经理']
+    vi.mocked(readUserManagementAccess).mockResolvedValue(access)
+    const wrapper = mountForAccess({ ...directory, users: [target] })
+    await wrapper.setProps({ roleDirectory: { permissions: [], roles: [] } })
+    await flushPromises()
+    const roleCell = () => wrapper.get('.user-directory tbody tr td:nth-child(3)')
+    expect(roleCell().text()).toBe('总经理、销售经理')
+    await wrapper.get('input[aria-label="搜索用户"]').setValue('销售经理')
+    expect(roleCell().text()).toBe('总经理、销售经理')
+    wrapper.unmount()
+  })
+
   it('按服务端逐目标结果展示按钮和可分配角色，并响应用户维护权限撤销', async () => {
     const revoked = { ...directory.users[0], role: 'developer', roles: ['developer'], companyId: 'org-1' }
     const custom = { ...revoked, username: 'custom', displayName: '自定义角色测试', role: 'custom-maintainer', roles: ['custom-maintainer'] }

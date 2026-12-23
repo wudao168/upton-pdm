@@ -1,5 +1,4 @@
 using Upton.Pdm.Application;
-using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Api;
 
@@ -9,14 +8,13 @@ public sealed class MaterialU9SyncHostedService(
     ILogger<MaterialU9SyncHostedService> logger,
     TimeProvider timeProvider) : BackgroundService
 {
-    private static readonly TimeSpan MaintenanceInterval = TimeSpan.FromMinutes(30);
-    private static readonly TimeSpan FullSyncStartTime = TimeSpan.FromHours(2);
+    internal const int CheckIntervalMinutes = 1;
     private const string SystemActor = "system:u9-material-full-sync";
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
-        using var timer = new PeriodicTimer(MaintenanceInterval);
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(CheckIntervalMinutes), timeProvider);
         do
         {
             try
@@ -39,17 +37,14 @@ public sealed class MaterialU9SyncHostedService(
     {
         await using var scope = serviceProvider.CreateAsyncScope();
         var synchronization = scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>();
-        var latest = await synchronization.GetLatestRunAsync(cancellationToken);
-        var now = timeProvider.GetLocalNow();
-        var latestLocal = latest?.StartedAt.ToLocalTime();
-        var alreadySucceededToday = latest?.Status == U9MaterialFullSyncStatus.Succeeded
-            && latestLocal?.Date == now.Date;
-        var recentRunning = latest?.Status == U9MaterialFullSyncStatus.Running
-            && latestLocal.HasValue
-            && now - latestLocal.Value < TimeSpan.FromHours(3);
-        if (now.TimeOfDay < FullSyncStartTime || alreadySucceededToday || recentRunning) return;
+        var settings = await synchronization.GetSettingsAsync(cancellationToken);
+        if (!settings.AutoSyncEnabled) return;
 
-        if (!coordinator.TryStart(SystemActor, "Scheduled"))
+        var latest = await synchronization.GetLatestRunAsync(cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        if (settings.NextRunAt(latest, now) > now) return;
+
+        if (!coordinator.TryStart(SystemActor, "Scheduled", settings))
             logger.LogInformation("Scheduled U9C material full synchronization was skipped because another run is active.");
     }
 }

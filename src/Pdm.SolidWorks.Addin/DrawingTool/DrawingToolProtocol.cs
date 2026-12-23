@@ -25,8 +25,9 @@ internal static class DrawingToolProtocol
     internal static bool MatchesType(string path, DrawingFileType type) => type switch
     {
         DrawingFileType.All => true,
-        DrawingFileType.Assembly or DrawingFileType.AssemblyDrawing => IsAssembly(path),
+        DrawingFileType.Assembly => IsAssembly(path),
         DrawingFileType.Part => IsPart(path),
+        DrawingFileType.Drawing => IsDrawing(path),
         _ => false
     };
     internal static bool HasExtension(string? path, string extension) =>
@@ -77,6 +78,7 @@ internal sealed class DrawingToolRequest
     public DrawingToolOptions? Options { get; set; }
     public DrawingToolInput[] Files { get; set; } = Array.Empty<DrawingToolInput>();
     internal bool StartNewDrawingBatch { get; set; }
+    internal Func<DrawingToolInput, bool>? ConfirmActivePart { get; set; }
     internal bool DrawingBatchStarted { get; set; }
     internal bool? CanContinueDrawingBatch { get; set; }
     internal string? DrawingBatchKey { get; set; }
@@ -184,7 +186,7 @@ internal sealed class DrawingToolInput
     internal bool NeedsChoice => ConfigurationChoices is { Length: > 0 } || string.IsNullOrWhiteSpace(Configuration);
     internal string SelectionHint => ConfigurationChoices is { Length: > 0 } choices
         ? "请在「选择图档」中仅勾选一个配置的实例。当前配置为 " + string.Join("、",choices.Select(c=>string.IsNullOrWhiteSpace(c)?"（未读取）":c)) + "。"
-        : "未读取到引用配置，请重新读取设计树并选择配置。";
+        : "未读取到引用配置，请重新打开「选择图档」并选择配置。";
 
     internal static DrawingToolInput FromSelection(IGrouping<string,DrawingToolModel> group)
     {
@@ -199,7 +201,7 @@ internal sealed class DrawingToolInput
         { Kind="item", Path=Path, Status="configuration", Message=SelectionHint };
 }
 
-internal enum DrawingFileType { All, Assembly, Part, AssemblyDrawing }
+internal enum DrawingFileType { All, Assembly, Part, Drawing }
 internal enum DrawingPartClassification { NonStandard = 1, Standard, Unclassified, Other, Purchased, Modified, Unreadable }
 
 internal sealed class DrawingToolModel

@@ -7,7 +7,7 @@ import UserSelect from './UserSelect'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { readProjectNameplate, saveApplicationProjectOrderDate, PdmApiError } from '../api'
 import { ElMessage } from '../statusMessage'
-import type { MainProjectStaffingInput, OrganizationDirectory, PdmCustomer, PdmUser, ProjectPhaseOwners, ProjectSummary } from '../types'
+import type { MainProjectStaffingInput, OrganizationDirectory, PdmCustomer, PdmUser, ProjectPhaseOwners, ProjectPhaseOwnerUpdateScope, ProjectSummary } from '../types'
 import { useUserDisplayName } from '../userDisplay'
 import ProjectNameplateDialog from './ProjectNameplateDialog.vue'
 import ProjectContactInformation from './ProjectContactInformation.vue'
@@ -29,7 +29,7 @@ const props = defineProps<{
   onUpdateExecutionUnit?: (id: string, unitId: string) => Promise<ProjectSummary>
   onUpdateMainStaffing: (id: string, input: MainProjectStaffingInput) => Promise<ProjectSummary>
   onUpdateDesigners: (id: string, users: string[]) => Promise<ProjectSummary>
-  onUpdatePhaseOwners: (id: string, owners: ProjectPhaseOwners, phase?: keyof ProjectPhaseOwners) => Promise<ProjectSummary>
+  onUpdatePhaseOwners: (id: string, owners: ProjectPhaseOwners, scope?: ProjectPhaseOwnerUpdateScope) => Promise<ProjectSummary>
   canEditApplicationOrderDate?: boolean
   canViewApplications?: boolean
   administrator?: boolean
@@ -103,6 +103,7 @@ const assignmentColumns = [
   { key: 'ElectricalEngineer', label: '电气工程师' }, { key: 'ElectricalHardware', label: '硬件工程师' },
   { key: 'MechanicalAssembly', label: '机械装配' }, { key: 'ElectricalAssembly', label: '电气装配' },
 ] as const
+const showCustomPositions = computed(() => familyProjects.value.some(canEditCustomProjectPositions))
 function phasePeople(project: ProjectSummary, phase: keyof ProjectPhaseOwners) { return (project.phaseOwners?.[phase] ?? '').split('、').filter(Boolean) }
 function teamCells(staff: { salesPeople: string; presalesPeople: string }, canEdit: boolean) {
   const root = rootProject.value
@@ -211,20 +212,24 @@ defineExpose({ refresh: loadNameplateAccess, refreshIfStale: () => !nameplateLoa
       <header><h2>基本信息</h2><span>共 {{ familyProjects.length }} 个主、子项目</span><div v-if="selectableProjects.length" class="project-information__batch-actions"><span>已选 {{ selectedProjects.length }} 项</span><el-button aria-label="批量分配人员" :disabled="!canBatchAssignSelection" :title="selectedProjects.length && !canBatchAssignSelection ? '所选项目没有共同可分配的岗位，请调整选择。' : undefined" @click="assignment?.configureMany(selectedProjects)">批量分配人员</el-button></div></header>
       <div class="project-information__table-wrap">
         <table class="project-information__table">
-          <colgroup><col style="width:36px"><col style="width:8%"><col style="width:16%"><col><col style="width:16%"><col span="11"></colgroup>
-          <thead><tr><th><input type="checkbox" aria-label="全选可分配项目" :checked="allProjectsSelected" :indeterminate.prop="selectedProjects.length > 0 && !allProjectsSelected" :disabled="!selectableProjects.length" @change="selectedProjectIds = ($event.target as HTMLInputElement).checked ? selectableProjects.map(item => item.id) : []"></th><th>项目号</th><th>项目名称</th><th>别名</th><th>型号</th><th>序列号</th><th>事业部</th><th>设计人员</th><th class="project-information__assignment">电气工程师</th><th class="project-information__assignment">硬件工程师</th><th class="project-information__assignment">机械装配</th><th class="project-information__assignment">电气装配</th><th>数量</th><th>状态</th><th>订单日期</th><th>铭牌</th></tr></thead>
+          <colgroup><col style="width:36px"><col style="width:8%"><col style="width:16%"><col><col style="width:16%"><col span="11"><col v-if="showCustomPositions" style="width:84px"></colgroup>
+          <thead><tr><th><input type="checkbox" aria-label="全选可分配项目" :checked="allProjectsSelected" :indeterminate.prop="selectedProjects.length > 0 && !allProjectsSelected" :disabled="!selectableProjects.length" @change="selectedProjectIds = ($event.target as HTMLInputElement).checked ? selectableProjects.map(item => item.id) : []"></th><th>项目号</th><th>项目名称</th><th>别名</th><th>型号</th><th>序列号</th><th>事业部</th><th class="project-information__assignment">设计人员</th><th class="project-information__assignment">电气工程师</th><th class="project-information__assignment">硬件工程师</th><th class="project-information__assignment">机械装配</th><th class="project-information__assignment">电气装配</th><th>数量</th><th>状态</th><th>订单日期</th><th>铭牌</th><th v-if="showCustomPositions">自定义岗位</th></tr></thead>
           <tbody><tr v-for="item in familyProjects" :key="item.id" :class="{ 'is-current': item.id === project.id }"><td><input type="checkbox" :aria-label="`选择项目 ${item.code}`" :checked="selectedProjectIds.includes(item.id)" :disabled="!canBatchAssignProjectPersonnel(item)" @change="selectProject(item.id, ($event.target as HTMLInputElement).checked)"></td><td>{{ item.code }}</td><td>{{ item.name }}</td><td>{{ item.projectAlias || '—' }}</td><td>{{ item.deviceModel || '—' }}</td><td>{{ item.serialNumbers.join('、') || '—' }}</td><td><DepartmentName :name="item.executionUnitName" /></td>
-            <td>
+            <td class="project-information__assignment">
               <ProjectStaffCell :name="people(item.designers)" :label="'设计人员 ' + item.code"
                 :action="canAssignProjectDesigners(item) ? () => assignment?.configure(item) : undefined" />
-              <button v-if="!canAssignProjectDesigners(item) && canEditCustomProjectPositions(item)" type="button" class="pdm-text-action"
-                :aria-label="'配置自定义岗位 ' + item.code" @click="assignment?.configure(item)">岗位</button>
             </td>
             <td v-for="column in assignmentColumns" :key="column.key" class="project-information__assignment">
               <ProjectStaffCell :name="people(phasePeople(item, column.key))" :label="column.label + ' ' + item.code"
                 :action="canManageProjectPhaseOwners(item) ? () => assignment?.configure(item, column.key) : undefined" />
             </td>
-            <td>{{ item.quantity }}</td><td>{{ item.businessStatus || item.stage }}</td><td>{{ item.signedDate || '—' }}</td><td><span v-if="nameplateAccess[item.id] && !nameplateAccess[item.id].nameplate.enabled && !nameplateAccess[item.id].canEdit">未启用</span><button v-else-if="nameplateAccess[item.id]" type="button" class="pdm-text-action" :class="{ 'is-nameplate-published': !!nameplateAccess[item.id].nameplate.releasePackageId }" :title="nameplateHint(nameplateAccess[item.id])" :aria-label="`${nameplateAccess[item.id].nameplate.enabled ? '查看铭牌' : '创建铭牌'} ${item.code}`" @click="openNameplate(item)">{{ nameplateAccess[item.id].nameplate.enabled ? nameplateStatus(nameplateAccess[item.id].nameplate).label : '创建' }}</button><span v-else>—</span></td></tr></tbody>
+            <td>{{ item.quantity }}</td><td>{{ item.businessStatus || item.stage }}</td><td>{{ item.signedDate || '—' }}</td><td><span v-if="nameplateAccess[item.id] && !nameplateAccess[item.id].nameplate.enabled && !nameplateAccess[item.id].canEdit">未启用</span><button v-else-if="nameplateAccess[item.id]" type="button" class="pdm-text-action" :class="{ 'is-nameplate-published': !!nameplateAccess[item.id].nameplate.releasePackageId }" :title="nameplateHint(nameplateAccess[item.id])" :aria-label="`${nameplateAccess[item.id].nameplate.enabled ? '查看铭牌' : '创建铭牌'} ${item.code}`" @click="openNameplate(item)">{{ nameplateAccess[item.id].nameplate.enabled ? nameplateStatus(nameplateAccess[item.id].nameplate).label : '创建' }}</button><span v-else>—</span></td>
+            <td v-if="showCustomPositions">
+              <button v-if="canEditCustomProjectPositions(item)" type="button" class="pdm-text-action"
+                :aria-label="'配置自定义岗位 ' + item.code" @click="assignment?.configureCustomPositions(item)">分配</button>
+              <span v-else>—</span>
+            </td>
+          </tr></tbody>
         </table>
       </div>
     </section>

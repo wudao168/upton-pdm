@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({
   generateProjectPlan: vi.fn(), deleteProjectPlan: vi.fn(), supplementProjectPlanStageSchedule: vi.fn(), submitProjectPlan: vi.fn(), submitProjectPlanChange: vi.fn(), completeProjectPlanChange: vi.fn(), abandonProjectPlanChange: vi.fn(), decideProjectPlan: vi.fn(),
   listProjectPlanTemplates: vi.fn(), getProjectPositionMembers: vi.fn().mockResolvedValue({ positions: [], members: {} }), listProjectPlanVersions: vi.fn(), readProjectPlan: vi.fn(), readProjectPlanPortfolio: vi.fn(),
   reuseProjectPlan: vi.fn(), saveProjectPlan: vi.fn(), saveProjectPlanHolidays: vi.fn(), saveProjectPlanTemplate: vi.fn(), setProjectPlanBaseline: vi.fn(),
-  setProjectPlanStage: vi.fn(), updateProjectPlanTaskProgress: vi.fn(), getProjectExportMetadata: vi.fn(),
+  updateProjectPlanTaskProgress: vi.fn(), getProjectExportMetadata: vi.fn(),
 }))
 vi.mock('../src/api', () => api)
 const statusContent = vi.hoisted(() => ({ loadGlobalStatusContent: vi.fn() }))
@@ -106,7 +106,7 @@ describe('项目计划审批和配置', () => {
     api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), approvalStatus: 'Approved' })
     const wrapper = render(authorized(child, 'stage'))
     await flushPromises()
-    expect(wrapper.text()).toContain('暂停/取消/终止')
+    expect(wrapper.text()).not.toContain('暂停/取消/终止')
     expect(wrapper.text()).not.toContain('变更计划')
     expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(false)
     await wrapper.setProps({ project: authorized(child, 'progress') })
@@ -1381,22 +1381,13 @@ describe('项目计划审批和配置', () => {
     expect(deleteMenuItem(wrapper).attributes('disabled')).toBeDefined()
   })
 
-  it('审批生效计划不显示单独设置基线并可填写原因恢复正常阶段', async () => {
-    const exceptionPlan = { ...structuredClone(draft), approvalStatus: 'Approved' as const, approvedBy: 'approver', baselineVersion: 1, manualStage: 'Paused' as const, manualStageReason: '客户暂停' }
-    api.readProjectPlan.mockResolvedValue(exceptionPlan)
-    api.setProjectPlanStage.mockResolvedValue({ ...exceptionPlan, currentStage: 'custom-review', manualStage: undefined, manualStageReason: undefined, rowVersion: 2 })
+  it('审批生效计划显示当前暂停状态，调整入口移至项目设置', async () => {
+    api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), approvalStatus: 'Approved', approvedBy: 'approver', baselineVersion: 1, currentStage: 'Paused', manualStage: 'Paused', manualStageReason: '客户暂停' })
     const wrapper = render()
     await flushPromises()
-
     expect(wrapper.text()).not.toContain('设置基线')
-    await clickText('恢复正常阶段')
-    expect(document.body.textContent).toContain('当前处于“暂停”状态')
-    const reason = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="恢复正常阶段原因"]')!
-    reason.value = '客户已确认恢复执行'
-    reason.dispatchEvent(new Event('input', { bubbles: true }))
-    await clickText('确认恢复')
-
-    expect(api.setProjectPlanStage).toHaveBeenCalledWith('child', { stage: undefined, reason: '客户已确认恢复执行', expectedRowVersion: 1 }, 'test')
+    expect(wrapper.text()).toContain('暂停')
+    expect(wrapper.text()).not.toContain('恢复或取消')
   })
 
   it('变更原因显示必填星号，未填写时在当前弹窗显示校验错误', async () => {

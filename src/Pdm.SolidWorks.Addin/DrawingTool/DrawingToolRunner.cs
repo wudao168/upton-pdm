@@ -19,19 +19,19 @@ internal sealed partial class DrawingToolRunner
     private readonly Func<Func<DrawingToolEvent>, DrawingToolEvent> runNative;
     private readonly Func<string, bool> isReadOnlyPreview;
     private readonly Func<string, CancellationToken, Task> authorizeOutput;
-    private readonly Action<string> openGenerated;
+    private readonly Action<string, bool> openDrawing;
     private readonly TaskPaneSynchronizationContext taskPaneContext;
     private readonly IntPtr owner;
 
     internal DrawingToolRunner(ISldWorks application, Func<Func<DrawingToolEvent>, DrawingToolEvent> runNative,
         Func<string, bool> isReadOnlyPreview, Func<string, CancellationToken, Task> authorizeOutput,
-        TaskPaneSynchronizationContext taskPaneContext, IntPtr owner, Action<string> openGenerated)
+        TaskPaneSynchronizationContext taskPaneContext, IntPtr owner, Action<string, bool> openDrawing)
     {
         this.application = application;
         this.runNative = runNative;
         this.isReadOnlyPreview = isReadOnlyPreview;
         this.authorizeOutput = authorizeOutput;
-        this.openGenerated = openGenerated;
+        this.openDrawing = openDrawing;
         this.taskPaneContext = taskPaneContext;
         this.owner = owner;
     }
@@ -63,12 +63,13 @@ internal sealed partial class DrawingToolRunner
     internal string ReadSystemTemplate() => RunOnHost(() =>
         new DrawingToolEvent { DefaultTemplate = DrawingEngine.ReadSystemTemplate(application) }).DefaultTemplate;
 
-    internal Task OpenGeneratedAsync(string path) => RunOnTaskPaneAsync(async () =>
+    internal Task OpenDrawingAsync(string path, bool fromSelection) => RunOnTaskPaneAsync(async () =>
     {
         await authorizeOutput(path, CancellationToken.None);
-        if (isReadOnlyPreview(path) || !DrawingToolProtocol.IsDrawing(path) || !File.Exists(path))
-            throw new DrawingToolException("无法打开生成的图纸，请核对文件是否已移动或删除。");
-        openGenerated(path);
+        var preview = isReadOnlyPreview(path);
+        if (!DrawingToolProtocol.IsDrawing(path) || !File.Exists(path) || preview && !fromSelection)
+            throw new DrawingToolException("无法打开工程图，请核对文件是否已移动或删除。");
+        openDrawing(path, preview);
     });
 
     private string GetCurrentOutputDocument()
@@ -140,17 +141,41 @@ internal sealed partial class DrawingToolRunner
             {
                 // 续做只取原批次可重试项。窗格仍勾着同一批时也不能把原清单当作新任务。
                 request.Files=journal.Rows.Where(row=>row.CanContinue).Select(row=>row.Input).ToArray();
-                request.CanContinueDrawingBatch=request.Files.Length>0;
-                if(request.Files.Length==0)
+                if (journal.Rows.Length == 0 && request.ConfirmActivePart != null && DrawingToolProtocol.IsPart(outputDocument))
                 {
-                    progress.Report(new DrawingToolEvent { Kind="status", Message=journal.Rows.Length==0
-                        ? "当前图档没有可继续的批次，请在「选择图档」中确认出图范围。"
-                        : "当前没有可继续的任务。需要重新出图时，请在「选择图档」中确认出图范围。" });
-                    return;
+                    var part = RunOnHost(() =>
+                    {
+                        RequireGenerationContext();
+                        return new DrawingToolEvent { Model = DrawingEngine.InspectModel(application.IActiveDoc2) };
+                    }).Model;
+                    var reason = part.Warning ?? DrawingSourcePolicy.Reason(part.Classification);
+                    if (reason != null) throw new DrawingToolException(reason + "。");
+                    var input = new DrawingToolInput { Path = outputDocument, Configuration = part.Configuration };
+                    if (input.NeedsChoice) throw new DrawingToolException("无法确认当前零件的活动配置，请检查配置后重试。");
+                    if (!request.ConfirmActivePart(input))
+                    {
+                        progress.Report(new DrawingToolEvent { Kind = "status", Message = "已取消生成图纸。" });
+                        return;
+                    }
+                    request.Files = new[] { input };
+                    request.StartNewDrawingBatch = true;
+                    resume = false;
+                }
+                else
+                {
+                    request.CanContinueDrawingBatch=request.Files.Length>0;
+                    if(request.Files.Length==0)
+                    {
+                        progress.Report(new DrawingToolEvent { Kind="status", Message=journal.Rows.Length==0
+                            ? "当前图档没有可继续的批次，请在「选择图档」中确认出图范围。"
+                            : "当前没有可继续的任务。需要重新出图时，请在「选择图档」中确认出图范围。" });
+                        return;
+                    }
                 }
             }
             else if(request.Files.Length==0)
                 throw new DrawingToolException("请在「选择图档」中确认至少一个出图图档。");
+            stop.ThrowIfCancellationRequested();
             options = await options.PrepareFilesAsync(systemTemplate, true,
                 detail => PluginDiagnosticLog.Record("工程图文件预检", detail), stop);
             stop.ThrowIfCancellationRequested();
@@ -159,15 +184,12 @@ internal sealed partial class DrawingToolRunner
 
         try
         {
-            if (request.Operation != "inspect")
-            {
-                stop.ThrowIfCancellationRequested();
-                var title = request.Operation == "generate" ? "生成图纸" : "检查图纸";
-                var bounds = DialogWindowSizing.CenteredBounds(Screen.FromHandle(owner).WorkingArea, new Size(520, 176));
-                window = CadOperationProgressSession.Start(owner, bounds, title, "正在准备" + title + "…",
-                    cancelOperation: cancellation.Cancel, stopText: DrawingToolProtocol.StopStatus, passive: true);
-                if (!await window.Ready) throw new DrawingSessionException("工程图进度窗口未能打开，请重新启动任务。");
-            }
+            stop.ThrowIfCancellationRequested();
+            var title = request.Operation == "generate" ? "生成图纸" : "检查图纸";
+            var bounds = DialogWindowSizing.CenteredBounds(Screen.FromHandle(owner).WorkingArea, new Size(520, 176));
+            window = CadOperationProgressSession.Start(owner, bounds, title, "正在准备" + title + "…",
+                cancelOperation: cancellation.Cancel, stopText: DrawingToolProtocol.StopStatus, passive: true);
+            if (!await window.Ready) throw new DrawingSessionException("工程图进度窗口未能打开，请重新启动任务。");
             using var onStop = stop.Register(() =>
             {
                 window?.MarkStopping();
@@ -310,7 +332,6 @@ internal sealed partial class DrawingToolRunner
                     {
                         return request.Operation switch
                         {
-                            "inspect" => new DrawingToolEvent { Kind = "model", Status = "success", Model = engine.Inspect(input.Path) },
                             "generate" => engine.Generate(input, options, outputDirectory),
                             "check" => engine.Check(input.Path,referenceFormats ??= engine.ReadFormats(options), options),
                             _ => throw new DrawingToolException("不支持本次工程图操作。")

@@ -820,12 +820,24 @@ public sealed partial class MySqlPdmRepository
         await using var connection = await OpenAsync(cancellationToken);
         return (await connection.QueryAsync<Guid>(new CommandDefinition(
             $"""
-            SELECT id FROM release_package WHERE state='Publishing'
+            SELECT release_package.id FROM release_package
+              JOIN project ON project.id=release_package.project_id
+            WHERE state='Publishing'
+              AND NOT EXISTS (
+                  SELECT 1 FROM project_work_control control
+                  WHERE control.project_id IN (project.id, COALESCE(project.root_project_id, project.parent_project_id, project.id))
+                    AND control.stage IN @StoppedStages)
+              AND NOT EXISTS (
+                  SELECT 1 FROM project_plan plan
+                  WHERE plan.project_id IN (project.id, COALESCE(project.root_project_id, project.parent_project_id, project.id))
+                    AND plan.current_stage IN @StoppedStages
+                    AND NOT EXISTS (SELECT 1 FROM project_work_control control WHERE control.project_id = plan.project_id)
+                    AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(plan.payload_json, '$.isDeleted')), 'false')='false')
               AND (preview_state<>'Failed' OR (release_scope NOT IN ('NonStandardLongLead','NonStandardWithDrawing','NonStandardSupplement') AND (release_scope<>'LegacyCombined' OR locks_documents=0)))
               AND (preview_state<>'Pending' OR {PreviewRetryDueSql})
-            ORDER BY preview_updated_at IS NULL DESC, preview_updated_at, created_at LIMIT @Limit
+            ORDER BY preview_updated_at IS NULL DESC, preview_updated_at, release_package.created_at LIMIT @Limit
             """,
-            new { Limit = limit }, cancellationToken: cancellationToken))).ToArray();
+            new { Limit = limit, StoppedStages = new[] { ProjectPlanStage.Paused, ProjectPlanStage.Cancelled, ProjectPlanStage.Terminated } }, cancellationToken: cancellationToken))).ToArray();
     }
 
     /// <summary>把转图结果补挂到发布包对应的正式版本（发布时缺预览的正式版本后补 STEP/PDF）。</summary>

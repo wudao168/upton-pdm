@@ -58,7 +58,7 @@ function mountAssignment(permissions: string[], owners: ProjectSummary['phaseOwn
       commercialStaff: { salesPeople: '', presalesPeople: '' }, canEditCommercial: false, onSaveCommercial: vi.fn(),
       onUpdateMainStaffing: updateStaffing, onUpdateDesigners: updateDesigners, onUpdatePhaseOwners: updateOwners,
     },
-    global: { stubs: { 'el-dialog': Dialog, 'el-select': Select, 'el-option': { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' }, 'el-button': { template: '<button><slot /></button>' } } },
+    global: { stubs: { 'el-dialog': Dialog, 'el-tooltip': { template: '<slot />' }, 'el-select': Select, 'el-option': { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' }, 'el-button': { template: '<button><slot /></button>' } } },
   })
   wrapper = assignment
   return { assignment, root, updateDesigners, updateOwners, updateStaffing }

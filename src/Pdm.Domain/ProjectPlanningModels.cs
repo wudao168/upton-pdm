@@ -133,6 +133,7 @@ public sealed record ProjectPlanChangeRequest(Guid Id, IReadOnlyList<ProjectPlan
     string? DecidedBy = null, DateTimeOffset? DecidedAt = null, string? Comment = null);
 
 public sealed record ProjectPlanHoliday(DateOnly Date, string Name, bool IsOffDay);
+public sealed record ProjectWorkNotice(Guid Id, Guid[] AffectedIds, string Title, string Reason, string Actor, DateTimeOffset CreatedAt);
 
 public sealed record ProjectPlan(
     Guid Id,
@@ -172,6 +173,9 @@ public sealed record ProjectPlan(
     public DateTimeOffset? ApprovedAt { get; init; }
     public string? ApprovalComment { get; init; }
     public bool IsDeleted { get; init; }
+    public bool ClosePendingWork { get; init; }
+    public ProjectWorkNotice? PendingWorkNotice { get; init; }
+    public string? WorkNoticeMessage { get; init; }
 }
 
 public sealed record ProjectPlanVersion(

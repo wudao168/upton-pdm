@@ -25,7 +25,6 @@ import {
   reuseProjectPlan,
   saveProjectPlan as requestPlanSave,
   saveProjectPlanHolidays,
-  setProjectPlanStage,
   updateProjectPlanTaskProgress as requestTaskProgress,
 } from '../api'
 import type { ProjectPlan, ProjectPlanHoliday, ProjectPlanPortfolio, ProjectPlanPortfolioItem, ProjectPlanStage, ProjectPlanStageDefinition, ProjectPlanTask, ProjectPlanTemplate, ProjectPlanVersion, ProjectSummary } from '../types'
@@ -155,8 +154,6 @@ const exportScope = ref<'root' | 'children'>('root')
 const exportChildIds = ref<string[]>([])
 const compareBaseKey = ref('')
 const compareTargetKey = ref('current')
-const stageDialogOpen = ref(false)
-const hasStageException = computed(() => Boolean(plan.value?.manualStage))
 const selectedTask = ref<ProjectPlanTask | null>(null)
 const saving = ref(false)
 const stagesDialogOpen = ref(false)
@@ -247,6 +244,8 @@ function canManageProject(projectId: string, action: PlanOperation) {
   const current = projectId === props.project.id
   const project = current ? props.project : projectsById.value.get(projectId)
   if (current && !projectWritable.value) return false
+  const stage = current ? plan.value?.currentStage : portfolio.value?.projects.find(item => item.projectId === projectId)?.currentStage
+  if (action !== 'stage' && (stage === 'Paused' || stage === 'Cancelled' || stage === 'Terminated')) return false
   return canPerformPlanOperation(project, action, current ? props.canEdit : undefined)
 }
 function canEditSchedule(owner?: ProjectPlan | null, action: PlanOperation = 'update') {
@@ -261,7 +260,6 @@ const canGeneratePlan = computed(() => canManageProject(props.project.id, 'creat
   && (plan.value ? ownsDisplayedPlan.value && canEditSchedule(plan.value) : !props.project.parentProjectId))
 const canGenerateTarget = computed(() => generateTargetProjectId.value === props.project.id ? canGeneratePlan.value
   : !!plan.value && managedChildPlans.value.some(item => item.projectId === generateTargetProjectId.value && !item.plan && canManageProject(item.projectId, 'create')))
-const canSetStage = computed(() => ownsDisplayedPlan.value && isEffective(plan.value) && canManageProject(props.project.id, 'stage'))
 const canSubmitPlan = computed(() => ownsDisplayedPlan.value && !isEffective(plan.value)
   && plan.value?.approvalStatus !== 'Pending' && canManageProject(props.project.id, 'submit'))
 const showGanttTaskActions = computed(() => Boolean(!portfolioMode.value && plan.value && canEditSchedule(plan.value)))
@@ -416,7 +414,6 @@ const taskForm = reactive({
   name: '', stage: 'Design' as ProjectPlanStage, assignee: '', plannedStart: '', plannedFinish: '',
   completionPercent: 0, actualStart: '', actualFinish: '', weight: 1, isRequired: true,
 })
-const stageForm = reactive<{ stage: ProjectPlanStage | ''; reason: string }>({ stage: '', reason: '' })
 const reuseForm = reactive({ sourceProjectId: '', targetProjectIds: [] as string[], replaceExisting: false, changeReason: '' })
 
 const stageOptions: Array<{ value: ProjectPlanStage; label: string }> = [
@@ -878,7 +875,7 @@ const resourceConflicts = computed(() => {
 })
 const activeStage = computed(() => portfolioMode.value ? portfolio.value?.currentStage : plan.value?.currentStage)
 const activeStageGroups = computed(() => {
-  if (!hasEffectivePlans.value || portfolioMode.value || plan.value?.manualStage || !plan.value) return []
+  if (!hasEffectivePlans.value || portfolioMode.value || !plan.value || ['Paused', 'Cancelled', 'Terminated'].includes(plan.value.currentStage)) return []
   return planStageGroups(plan.value).filter(stage => stage.tasks.some(task => task.status === 'InProgress'
     || (task.status !== 'Completed' && task.plannedStart <= todayDate.value && task.plannedFinish >= todayDate.value)))
 })
@@ -1490,29 +1487,6 @@ const comparisonRows = computed(() => {
   }).filter(row => row.state !== '未变')
 })
 
-function openStage() {
-  if (!canSetStage.value) return
-  stageForm.stage = hasStageException.value ? '' : (plan.value?.manualStage ?? '') as ProjectPlanStage | ''
-  stageForm.reason = ''
-  stageDialogOpen.value = true
-}
-
-async function saveStage() {
-  if (!canSetStage.value || saving.value) return
-  if (!plan.value || !stageForm.reason.trim()) return ElMessage.warning('请填写阶段调整原因')
-  saving.value = true
-  try {
-    await commitPlanUpdate(setProjectPlanStage(props.project.id, { stage: stageForm.stage || undefined, reason: stageForm.reason, expectedRowVersion: plan.value.rowVersion }, props.token))
-    stageDialogOpen.value = false
-    ElMessage.success(stageForm.stage ? '项目阶段状态已更新' : '已恢复按任务条件自动判断阶段')
-  } catch (reason) {
-    ElMessage.error(reason instanceof Error ? reason.message : '阶段调整失败')
-  } finally {
-    saving.value = false
-  }
-}
-
-
 const canReusePlan = computed(() => portfolioMode.value && canManageProject(rootProject.value.id, 'reuse'))
 function canReceivePlan(item: ProjectPlanPortfolioItem) {
   return canManageProject(item.projectId, 'reuse') && canManageProject(item.projectId, item.hasPlan ? 'update' : 'create')
@@ -1750,7 +1724,14 @@ function formatIsoWeek(value: string) {
 }
 
 watch(() => props.singlePlan, singlePlan => { masterPlanMode.value = singlePlan === true })
+watch(() => [props.project.id, props.token], () => {
+})
 watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value = null; holidayDialogOpen.value = false; clearTimelineFilters(); masterPlanMode.value = props.singlePlan === true; return load() }, { immediate: true })
+function refreshAfterWorkControl(event: Event) {
+  if ((event as CustomEvent<string>).detail === props.project.id) void load()
+}
+window.addEventListener('pdm-project-work-control-updated', refreshAfterWorkControl)
+onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updated', refreshAfterWorkControl))
 </script>
 
 <template>
@@ -1837,7 +1818,6 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
             <button v-if="!portfolioMode && canEditSchedule(plan)" type="button" class="pdm-secondary-action" @click="shiftPlan">批量调整</button>
             <button v-if="!portfolioMode && plan && canEditSchedule(plan) && !hasStageAllocation(plan.stages)" type="button" class="pdm-secondary-action" @click="openStageConfiguration">阶段配置</button>
             <button v-if="!portfolioMode && ownsDisplayedPlan" type="button" class="pdm-secondary-action" @click="openVersions"><History :size="14" />版本对比</button>
-            <button v-if="!portfolioMode && canSetStage" type="button" class="pdm-secondary-action" @click="openStage">{{ hasStageException ? '恢复正常阶段' : '暂停/取消/终止' }}</button>
           </div>
         </header>
 
@@ -2069,14 +2049,6 @@ watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value
         </div>
       </div>
       <template #footer><button type="button" class="pdm-secondary-action" @click="exportDialogOpen = false">取消</button><button type="button" class="pdm-secondary-action" :disabled="!selectedExportItems.length" @click="exportPlans('pdf')">导出 PDF</button><button type="button" class="pdm-primary-action" :disabled="!selectedExportItems.length" @click="exportPlans('excel')">导出 Excel</button></template>
-    </el-dialog>
-
-    <el-dialog v-model="stageDialogOpen" :title="hasStageException ? '恢复正常阶段' : '设置暂停、取消或终止'" width="520px" destroy-on-close>
-      <div class="pdm-plan-form">
-        <template v-if="hasStageException"><p>当前处于“{{ stageLabel(plan?.manualStage, plan) }}”状态。恢复后，系统将按第一个未完成的必需任务自动判断正常阶段。</p><label>恢复原因<el-input v-model="stageForm.reason" aria-label="恢复正常阶段原因" type="textarea" :rows="3" /></label></template>
-        <template v-else><p>将当前项目阶段标记为暂停、取消或终止，并记录调整原因。</p><label>阶段状态<el-select v-model="stageForm.stage" placeholder="请选择阶段状态"><el-option label="暂停" value="Paused" /><el-option label="取消" value="Cancelled" /><el-option label="终止" value="Terminated" /></el-select></label><label>原因<el-input v-model="stageForm.reason" aria-label="阶段状态调整原因" type="textarea" :rows="3" /></label><p>设计、备料、装配、调试等正常阶段由必需任务的完成条件自动判断，不能人工跳过。</p></template>
-      </div>
-      <template #footer><button type="button" class="pdm-secondary-action" @click="stageDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving || !canSetStage" @click="saveStage">{{ hasStageException ? '确认恢复' : '保存' }}</button></template>
     </el-dialog>
 
     <el-dialog v-model="manageDialogOpen" title="子项目计划" width="620px" destroy-on-close>

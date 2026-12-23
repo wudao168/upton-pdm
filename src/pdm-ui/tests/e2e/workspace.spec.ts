@@ -1,7 +1,7 @@
 import { exerciseAuthorizationCenter } from './authorizationCenterFlow'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { AssessmentGroup } from '../../src/projectBudget'
-import { activeCompanyKey, legacyPlmKey } from '../../src/plmStorage'
+import { activeCompanyKey, legacyPlmKey, sessionKey } from '../../src/plmStorage'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1125,6 +1125,41 @@ test('release quantity simulation displays first early credit and full frozen ta
   await page.screenshot({path:testInfo.outputPath('first-early-credit-compact.png')})
 })
 
+test('new users must set their first password before entering the workspace', async ({ page }) => {
+  const calls: unknown[] = []
+  await page.route('**/api/auth/login', async route => {
+    const payload = route.request().postDataJSON()
+    calls.push(payload.newPassword)
+    if (payload.newPassword === undefined) return route.fulfill({ status: 409, json: { code: 'initial_password_change_required' } })
+    if (payload.newPassword.toLowerCase().includes('upton')) return route.fulfill({ status: 400, json: { detail: '新密码不得包含 upton（不区分大小写）。' } })
+    return route.fallback()
+  })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号', exact: true }).fill('engineer')
+  await login.getByLabel('密码', { exact: true }).fill('11111111')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  const newPassword = login.getByLabel('新密码', { exact: true })
+  const confirm = login.getByLabel('确认新密码', { exact: true })
+  const save = login.getByRole('button', { name: '设置密码并登录', exact: true })
+  await expect(newPassword).toBeFocused()
+  await expect(page.getByRole('button', { name: '项目中心', exact: true })).toHaveCount(0)
+  await newPassword.fill('PassUpToN1')
+  await confirm.fill('PassUpToN')
+  await save.click()
+  await expect(login.getByRole('alert')).toHaveText('两次输入的新密码不一致。')
+  expect(calls).toEqual([undefined])
+  await confirm.fill('PassUpToN1')
+  await save.click()
+  await expect(login.getByRole('alert')).toContainText('不得包含 upton')
+  await newPassword.fill('Abc9!xyZ')
+  await confirm.fill('Abc9!xyZ')
+  await save.click()
+  await expect(login).toBeHidden()
+  await expect(page.getByRole('button', { name: '项目中心', exact: true })).toBeVisible()
+  expect(calls).toEqual([undefined, 'PassUpToN1', 'Abc9!xyZ'])
+})
+
 test('latest selected theme survives delayed profile saves and the older login profile response', async ({ page }, testInfo) => {
   await mockPlanCompanionPanels(page)
   const errors: string[] = []
@@ -1712,6 +1747,7 @@ test('manager inbox keeps one actionable risk and retains archived technical mes
 })
 
 test('personnel initials search and bulk assignment keep selected projects, permissions and dialog feedback consistent', async ({ page }, testInfo) => {
+  test.setTimeout(60_000)
   test.setTimeout(90000)
   await mockPlanCompanionPanels(page)
   const errors: string[] = []
@@ -1732,9 +1768,10 @@ test('personnel initials search and bulk assignment keep selected projects, perm
     designLead: 'admin', designLeads: ['admin'], designers: [] as string[], quantity: 1, serialNumbers: ['70000120'], rootProjectId: projectId,
     canReadContent: true, canAssignDesigners: true, canReassignPrimaryManager: false, canManagePhaseOwners: true, canManageMainStaffing: true, phaseOwners: { ElectricalHardware: 'hardware.01', ElectricalAssembly: 'engineer.02' },
     effectiveProjectPermissions: ['project.view', 'project.content.view', 'project.content.write', 'project.staffing.manage', 'project.tab.information.view', 'project.designer.assign', 'project.phase-owners.manage', 'project.edit'] }
+  const secondDeviceName = '设备二自动装配、测试与下料工作站项目验收用长名称'
   let projects = [root,
     { ...root, id: 'personnel-child-1', code: 'P700030-1', name: '设备一', parentProjectId: root.id, childSequence: 1, phaseOwners: { ...root.phaseOwners, ElectricalHardware: '' } },
-    { ...root, id: 'personnel-child-2', code: 'P700030-2', name: '设备二', parentProjectId: root.id, childSequence: 2, phaseOwners: { ...root.phaseOwners, ElectricalHardware: '' } },
+    { ...root, id: 'personnel-child-2', code: 'P700030-2', name: secondDeviceName, parentProjectId: root.id, childSequence: 2, phaseOwners: { ...root.phaseOwners, ElectricalHardware: 'engineer.02' } },
     { ...root, id: 'personnel-readonly', code: 'P700030-3', name: '无分配权限的设备', parentProjectId: root.id, childSequence: 3, canAssignDesigners: false, canManagePhaseOwners: false },
     { ...root, id: 'personnel-other', code: 'P700029', name: '另一经理的项目', rootProjectId: 'personnel-other', primaryProjectManager: 'engineer.02' },
   ]
@@ -1748,8 +1785,10 @@ test('personnel initials search and bulk assignment keep selected projects, perm
     return found ? route.fulfill({ json: found }) : route.fallback()
   })
   await page.route('**/api/projects/*/position-members', route => route.fulfill({ json: { positions: [], members: {} } }))
+  const designerRequests: string[] = []
   await page.route('**/api/projects/*/designers', route => {
     const id = new URL(route.request().url()).pathname.split('/')[3]
+    if (id) designerRequests.push(id)
     const input = route.request().postDataJSON() as { designers: string[] }
     projects = projects.map(project => project.id === id ? { ...project, designers: input.designers } : project)
     return route.fulfill({ json: projects.find(project => project.id === id) })
@@ -1757,13 +1796,16 @@ test('personnel initials search and bulk assignment keep selected projects, perm
   let heavyReads = 0
   page.on('request', request => { const path = new URL(request.url()).pathname; if (request.method() === 'GET' && (path === '/api/projects' || path.endsWith('/folder-documents') || path.endsWith('/document-relations') || path.endsWith('/boms/Standard'))) heavyReads++ })
   const ownerRequests: string[] = []
+  const batchOwnerChanges: unknown[] = []
   await page.route('**/api/projects/*/phase-owners**', route => {
     const id = new URL(route.request().url()).pathname.split('/')[3]!
     ownerRequests.push(id)
     const input = route.request().postDataJSON() as { phaseOwners: typeof root.phaseOwners }
     const phase = new URL(route.request().url()).pathname.split('/')[5]
     if (phase) expect(Object.keys(input.phaseOwners)).toEqual([phase])
-    projects = projects.map(project => project.id === id ? { ...project, phaseOwners: phase ? { ...project.phaseOwners, ...input.phaseOwners } : input.phaseOwners } : project)
+    const selected = route.request().method() === 'PATCH'
+    if (selected) batchOwnerChanges.push(input.phaseOwners)
+    projects = projects.map(project => project.id === id ? { ...project, phaseOwners: phase || selected ? { ...project.phaseOwners, ...input.phaseOwners } : input.phaseOwners } : project)
     return route.fulfill({ json: projects.find(project => project.id === id) })
   })
   await page.setViewportSize({ width: 1959, height: 1080 })
@@ -1826,25 +1868,50 @@ test('personnel initials search and bulk assignment keep selected projects, perm
   await batchAction.click()
   dialog = page.getByRole('dialog', { name: '批量分配人员 · 2 个项目', exact: true })
   await expect(dialog.locator('.pdm-dialog-status')).toHaveCount(0)
-  await dialog.locator('label').filter({ hasText: '分配岗位' }).locator('.el-select__wrapper').click()
-  await page.getByRole('option', { name: '硬件工程师', exact: true }).click()
-  await dialog.locator('.pdm-user-select .el-select__wrapper').click()
-  await dialog.getByRole('combobox', { name: '硬件工程师', exact: true }).fill('CK')
-  await page.getByRole('option', { name: '陈康', exact: true }).click()
-  await page.screenshot({ path: testInfo.outputPath('personnel-bulk-selected-hardware.png') })
+  await expect(dialog.getByRole('combobox', { name: '批量分配岗位' })).toHaveCount(0)
+  await expect(dialog.getByRole('combobox')).toHaveCount(5)
+  const roleRow = (role: string) => dialog.locator('label').filter({ has: page.getByRole('combobox', { name: role, exact: true }) })
+  await expect(roleRow('设计人员')).toContainText('人员不一致')
+  await expect(roleRow('电气装配')).toContainText('王一')
+  await roleRow('设计人员').locator('.el-select__wrapper').hover()
+  const designComparison = page.getByRole('tooltip').locator('[aria-label="设计人员各项目分配情况"]')
+  const projectLabels = ['P700030-1 · 设备一', `P700030-2 · ${secondDeviceName}`]
+  await expect(designComparison.locator('dt')).toHaveText(projectLabels)
+  await expect(designComparison.locator('dd')).toHaveText(['钟先鲁', '陈康'])
+  await dialog.getByRole('radio', { name: '分配／修改' }).hover()
+  await expect(designComparison).toBeHidden()
+  await dialog.getByRole('combobox', { name: '硬件工程师', exact: true }).focus()
+  const hardwareComparison = page.getByRole('tooltip').locator('[aria-label="硬件工程师各项目分配情况"]')
+  await expect(hardwareComparison.locator('dt')).toHaveText(projectLabels)
+  await expect(hardwareComparison.locator('dd')).toHaveText(['未分配', '王一'])
+  expect(await hardwareComparison.locator('dt').evaluateAll(items => items.every(item => item.scrollWidth <= item.clientWidth))).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('personnel-bulk-compare-projects.png'), animations: 'disabled' })
+  const chooseBulkPerson = async (role: string, search: string, name: string) => {
+    const field = dialog.getByRole('combobox', { name: role, exact: true })
+    await dialog.locator('.el-select__wrapper').filter({ has: page.getByRole('combobox', { name: role, exact: true }) }).click()
+    await field.fill(search)
+    const list = await field.getAttribute('aria-controls')
+    expect(list).toBeTruthy()
+    await page.locator(`[id="${list}"]`).getByRole('option', { name, exact: true }).click()
+  }
+  await chooseBulkPerson('硬件工程师', 'CK', '陈康')
+  await chooseBulkPerson('机械装配', 'WY', '王一')
+  await page.screenshot({ path: testInfo.outputPath('personnel-bulk-expanded-positions.png') })
   await dialog.getByRole('button', { name: '保存人员分配', exact: true }).click()
   await expect(dialog).not.toBeVisible()
   expect(ownerRequests).toEqual(['personnel-child-1', 'personnel-child-2'])
+  expect(batchOwnerChanges).toEqual(Array(2).fill({ ElectricalHardware: 'hardware.01', MechanicalAssembly: 'engineer.02' }))
   await expect(information).toContainText('已选 2 项')
   expect(projects.filter(project => ['personnel-child-1', 'personnel-child-2'].includes(project.id)).map(project => project.phaseOwners.ElectricalHardware)).toEqual(['hardware.01', 'hardware.01'])
   expect(projects.filter(project => 'parentProjectId' in project).every(project => project.phaseOwners.ElectricalAssembly === 'engineer.02')).toBe(true)
   await batchAction.click()
-  await dialog.locator('label').filter({ hasText: '分配岗位' }).locator('.el-select__wrapper').click()
-  await page.getByRole('option', { name: '硬件工程师', exact: true }).click()
   await dialog.getByRole('radio', { name: '取消分配' }).check()
+  await dialog.getByRole('checkbox', { name: '硬件工程师', exact: true }).check()
+  await dialog.getByRole('checkbox', { name: '机械装配', exact: true }).check()
   await dialog.getByRole('button', { name: '确认取消分配', exact: true }).click()
   await expect(dialog).not.toBeVisible()
   expect(ownerRequests.slice(2)).toEqual(['personnel-child-1', 'personnel-child-2'])
+  expect(batchOwnerChanges.slice(2)).toEqual(Array(2).fill({ ElectricalHardware: '', MechanicalAssembly: '' }))
   expect(projects.filter(project => ['personnel-child-1', 'personnel-child-2'].includes(project.id)).map(project => project.phaseOwners.ElectricalHardware)).toEqual(['', ''])
   expect(projects.filter(project => 'parentProjectId' in project).every(project => project.phaseOwners.ElectricalAssembly === 'engineer.02')).toBe(true)
   await information.getByRole('checkbox', { name: '全选可分配项目', exact: true }).check()
@@ -1854,13 +1921,12 @@ test('personnel initials search and bulk assignment keep selected projects, perm
   await batchAction.click()
   dialog = page.getByRole('dialog', { name: '批量分配人员 · 3 个项目', exact: true })
   const readsBeforeBatchSave = heavyReads
-  await dialog.locator('.pdm-user-select .el-select__wrapper').click()
-  await dialog.getByRole('combobox', { name: '设计人员', exact: true }).fill('ZXL')
-  await page.getByRole('option', { name: '钟先鲁', exact: true }).click()
+  await chooseBulkPerson('设计人员', 'ZXL', '钟先鲁')
   await dialog.getByRole('button', { name: '保存人员分配', exact: true }).click()
   await expect(dialog).not.toBeVisible()
   expect(projects.filter(project => project.canAssignDesigners && project.id !== 'personnel-other').map(project => project.designers)).toEqual([['engineer'], ['engineer'], ['engineer']])
   expect(projects.find(project => project.id === 'personnel-readonly')?.designers).toEqual([])
+  expect(designerRequests).toEqual(['personnel-child-1', 'personnel-child-2', projectId, 'personnel-child-2'])
   expect(heavyReads).toBe(readsBeforeBatchSave)
   await expect(page.locator('.pdm-global-status')).toContainText('已完成 3 个项目的人员分配')
   await expect(information).toContainText('已选 3 项')
@@ -2978,8 +3044,9 @@ test('work hours calendar, weekly entry and reports preserve data and export on 
   expectNoRuntimeErrors(errors)
 })
 
-test('standard library category icon can be searched, saved and restored', async ({ page }) => {
-  const category = { id: 'icon-category', name: '传动零件', code: 'UTJ-01', parentId: null, isActive: true, sortOrder: 1, rowVersion: 1, iconKey: null as string | null }
+test('standard library category icon and sidebar visibility can be saved and restored', async ({ page }) => {
+  test.setTimeout(60_000)
+  const category = { id: 'icon-category', name: '传动零件', code: 'UTJ-01', parentId: null, isActive: true, isHidden: false, sortOrder: 1, rowVersion: 1, iconKey: null as string | null }
   const child = { ...category, id: 'icon-child', name: '丝杆配件', parentId: category.id, iconKey: 'fan' }
   const pneumatic = { ...category, id: 'inferred-icon', name: '气动标准件', code: 'UTJ-02', sortOrder: 2 }
   const vacuum = { ...category, id: 'inferred-vacuum-icon', name: '真空元器件', code: 'UTJ-03', sortOrder: 3 }
@@ -2987,9 +3054,10 @@ test('standard library category icon can be searched, saved and restored', async
   const edits: unknown[] = []
   const childEdits: unknown[] = []
   const listRequests: string[] = []
+  const selectedCategoryRequests: Array<string | null> = []
   await page.route(/\/api\/standard-library\/categories(?:\?.*)?$/, route => {
     listRequests.push(route.request().method())
-    return route.fulfill({ json: [reserved, category, child, pneumatic, vacuum] })
+    return route.fulfill({ json: [reserved, category, { ...child, isHiddenInNavigation: category.isHidden }, pneumatic, vacuum] })
   })
   await page.route('**/api/standard-library/categories/reorder', route => {
     const { parentId, order } = route.request().postDataJSON()
@@ -3004,7 +3072,8 @@ test('standard library category icon can be searched, saved and restored', async
     expect(route.request().method()).toBe('PUT')
     const input = route.request().postDataJSON()
     edits.push(input)
-    category.iconKey = input.iconKey
+    if (input.iconKey !== undefined) category.iconKey = input.iconKey
+    if (input.isHidden !== undefined) category.isHidden = input.isHidden
     category.rowVersion++
     return route.fulfill({ json: category })
   })
@@ -3013,9 +3082,10 @@ test('standard library category icon can be searched, saved and restored', async
     childEdits.push(route.request().postDataJSON())
     return route.fulfill({ json: { ...child, rowVersion: child.rowVersion + 1 } })
   })
-  await page.route('**/api/standard-library/materials?*', route => route.fulfill({
-    json: { items: [], total: 0, page: 1, pageSize: 50 },
-  }))
+  await page.route('**/api/standard-library/materials?*', route => {
+    selectedCategoryRequests.push(new URL(route.request().url()).searchParams.get('categoryId'))
+    return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 50 } })
+  })
   await page.goto('/')
   const login = page.getByLabel('登录PLM')
   await login.getByRole('textbox', { name: '账号', exact: true }).fill('admin')
@@ -3086,6 +3156,28 @@ test('standard library category icon can be searched, saved and restored', async
   await page.reload()
   await sidebar.getByRole('button', { name: '分类维护', exact: true }).click()
   await expect(childRow).toBeVisible()
+  await closeButton.click()
+  await node.click()
+  await expect.poll(() => selectedCategoryRequests.at(-1)).toBe(category.id)
+  await sidebar.getByRole('button', { name: '分类维护', exact: true }).click()
+
+  const parentRow = rootRows.filter({ hasText: category.name })
+  await parentRow.getByRole('button', { name: '隐藏', exact: true }).click()
+  await expect(parentRow).toContainText('已隐藏')
+  await expect(childRow).toContainText('随上级隐藏')
+  await expect(node).toHaveCount(0)
+  await expect(childNode).toHaveCount(0)
+  await expect.poll(() => selectedCategoryRequests.at(-1)).toBeNull()
+  expect(edits.at(-1)).toMatchObject({ isActive: true, isHidden: true, expectedRowVersion: category.rowVersion - 1 })
+
+  await closeButton.click()
+  await page.reload()
+  await expect(sidebar.locator('.standard-library__category-label').filter({ hasText: pneumatic.name })).toBeVisible()
+  await expect(node).toHaveCount(0)
+  await sidebar.getByRole('button', { name: '分类维护', exact: true }).click()
+  await parentRow.getByRole('button', { name: '恢复显示', exact: true }).click()
+  await expect(node).toBeVisible()
+  await expect(parentRow.getByRole('button', { name: '隐藏', exact: true })).toBeEnabled()
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
 })
 
@@ -3215,6 +3307,7 @@ for (const canManageCategories of [true, false]) test(
 
       await editCategory('气动件验证')
       await expect(manager.locator('.category-manager__editor .el-select').filter({ hasText: '气缸' }).locator(cylinderIcon)).toBeVisible()
+      await manager.getByRole('button', { name: '展开气动件验证', exact: true }).click()
       await (await editCategory('气缸配件')).fill('气缸配件验证')
       await expect(manager.getByRole('combobox', { name: '图标', exact: true })).toHaveCount(0)
       await manager.getByRole('button', { name: '保存', exact: true }).click()
@@ -5089,23 +5182,28 @@ test('project list creates sorted child projects below read-only parent details'
     await expect(field).not.toBeEditable()
   }
   const table = dialog.getByRole('table', { name: '待创建子项目' })
-  const submit = dialog.getByRole('button', { name: '创建子项目', exact: true })
+  const submit = dialog.getByRole('button', { name: '确认并创建', exact: true })
   await expect(table.getByRole('columnheader')).toHaveText(['子项目号', '子项目名称', '子项目别名', '数量', '操作'])
   await expect(table.getByRole('button', { name: '删除第 1 行', exact: true })).toBeDisabled()
   const firstCode = table.getByRole('cell', { name: 'P700101-1', exact: true })
   await expect(firstCode).toBeVisible()
   await expect(firstCode.locator('input')).toHaveCount(0)
-  await table.getByLabel('第 1 行子项目名称').fill('装配设备')
+  await dialog.getByRole('button', { name: '批量粘贴', exact: true }).click()
+  const paste = dialog.getByRole('textbox', { name: '粘贴名称和数量', exact: true })
+  await paste.fill('子项目名称\t数量\n装配设备\t1\n检测设备\t0')
+  await dialog.getByRole('button', { name: '识别并填入', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('第 3 行')
+  expect(requests).toHaveLength(0)
+  await paste.fill('子项目名称\t数量\n装配设备\t1\n装配设备\t2')
+  await dialog.getByRole('button', { name: '识别并填入', exact: true }).click()
+  await expect(dialog.getByRole('checkbox', { name: /确认保留同名项/ })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '识别并填入', exact: true })).toBeDisabled()
+  await paste.fill('子项目名称\t数量\n装配设备\t1\n检测设备\t2')
+  await dialog.getByRole('button', { name: '识别并填入', exact: true }).click()
+  await expect(table.getByLabel('第 1 行子项目名称')).toHaveValue('装配设备')
+  await expect(table.getByLabel('第 2 行子项目名称')).toHaveValue('检测设备')
   await table.getByLabel('第 1 行子项目别名').fill('主机')
   await expect(table.getByLabel('第 1 行数量')).toHaveValue('1')
-  await dialog.getByRole('button', { name: '新增行', exact: true }).click()
-  await expect(table.getByLabel('第 2 行子项目名称')).toBeFocused()
-  await submit.click()
-  await expect(page.getByText('请填写第 2 行的子项目名称', { exact: true })).toBeVisible()
-  expect(requests).toHaveLength(0)
-  await dialog.getByRole('button', { name: '关闭提醒', exact: true }).click()
-  await table.getByLabel('第 2 行子项目名称').fill('检测设备')
-  await table.getByLabel('第 2 行数量').press('ArrowUp')
   await expect(table.getByLabel('第 2 行数量')).toHaveValue('2')
   await dialog.getByRole('button', { name: '新增行', exact: true }).click()
   await expect(table.getByRole('cell', { name: 'P700101-4', exact: true })).toBeVisible()
@@ -5128,7 +5226,7 @@ test('project list creates sorted child projects below read-only parent details'
   const removeBounds = (await remove.boundingBox())!
   expect(quantityBounds.x + quantityBounds.width).toBeLessThanOrEqual(removeBounds.x)
   expect(Math.abs(quantityBounds.y + quantityBounds.height / 2 - removeBounds.y - removeBounds.height / 2)).toBeLessThan(2)
-  await expect(page.getByText('请填写第 2 行的子项目名称', { exact: true })).toBeHidden()
+  expect(requests).toHaveLength(0)
   await dialog.screenshot({ path: testInfo.outputPath('child-projects-desktop.png') })
   await page.setViewportSize({ width: 540, height: 900 })
   await expect(table.getByLabel('第 2 行数量')).toBeInViewport()
@@ -5245,11 +5343,13 @@ test(projectDetailsEditTest, async ({ page }, testInfo) => {
   }
   const deniedId = '22222222-2222-2222-2222-222222222222'
   const denied = { ...editable, id: deniedId, rootProjectId: deniedId, code: 'P700105', name: '限定查看项目', effectiveProjectPermissions: ['project.view', 'project.child.create', 'project.content.write'] }
+  const editableChild = { ...editable, id: 'child-details-edit', parentProjectId: editable.id, code: 'P700104-1', name: '可编辑子项目', childSequence: 1 }
+  const readonlyChild = { ...denied, id: 'child-details-read', parentProjectId: editable.id, rootProjectId: editable.id, code: 'P700104-2', name: '只读子项目', childSequence: 2 }
   const requests: unknown[] = []
   await page.route('**/api/project-numbering/options', route => route.fulfill({ json: {
     organizations: [organization], projectTypes: [{ code: 'P', name: '标准项目' }], equipmentTypes: [{ code: 2, name: '类型02' }],
   } }))
-  await page.route('**/api/projects', route => route.fulfill({ json: [editable, denied] }))
+  await page.route('**/api/projects', route => route.fulfill({ json: [editable, denied, editableChild, readonlyChild] }))
   await page.route(`**/api/projects/${projectId}`, route => route.fulfill({ json: editable }))
   await page.route(`**/api/projects/${deniedId}`, route => route.fulfill({ json: denied }))
   await page.route(`**/api/projects/${projectId}/nameplate**`, route => route.fulfill({ json: [] }))
@@ -5258,7 +5358,11 @@ test(projectDetailsEditTest, async ({ page }, testInfo) => {
     expect(route.request().method()).toBe('PUT')
     const input = route.request().postDataJSON()
     requests.push(input)
-    Object.assign(editable, input)
+    const { children, expected, ...main } = input
+    Object.assign(editable, main)
+    expect(expected.code).toBe('P700104')
+    const [child] = children
+    Object.assign(editableChild, { name: child.name, projectAlias: child.projectAlias, quantity: child.quantity })
     return route.fulfill({ json: editable })
   })
   await page.goto('/')
@@ -5286,11 +5390,23 @@ test(projectDetailsEditTest, async ({ page }, testInfo) => {
   await form.locator('input[name="projectName"]').fill('已更新的项目')
   await form.locator('input[name="projectAlias"]').fill('新别名')
   await form.locator('input[name="quantity"]').press('ArrowUp')
+  const childTable = drawer.getByRole('table', { name: '子项目列表' })
+  await expect(childTable.getByRole('cell', { name: 'P700104-1', exact: true }).locator('input')).toHaveCount(0)
+  await expect(childTable.getByRole('row').filter({ hasText: 'P700104-2' }).locator('input')).toHaveCount(0)
+  await childTable.getByLabel('P700104-1 子项目名称').fill('更新子项目名称')
+  await childTable.getByLabel('P700104-1 子项目别名').fill('更新子项目别名')
+  await childTable.getByLabel('P700104-1 数量').fill('4')
+  await drawer.screenshot({ path: testInfo.outputPath('project-child-inline-edit.png') })
   await drawer.getByRole('button', { name: '保存', exact: true }).click()
   await expect(drawer).toBeHidden()
   expect(requests).toEqual([{
     organizationId: organization.id, projectTypeCode: 'P', equipmentTypeCode: 2,
     name: '已更新的项目', projectAlias: '新别名', signedDate: '2026-11-21', quantity: 3,
+    expected: { code: 'P700104', name: '可编辑项目', projectAlias: '原别名', signedDate: '2026-11-21', quantity: 2 },
+    children: [{
+      projectId: editableChild.id, name: '更新子项目名称', projectAlias: '更新子项目别名', quantity: 4,
+      expected: { code: 'P700104-1', name: '可编辑子项目', projectAlias: '原别名', signedDate: '2026-11-21', quantity: 2 },
+    }],
   }])
   await expect(list.getByText('已更新的项目', { exact: true })).toBeVisible()
   await list.getByRole('button', { name: '进入项目 P700104', exact: true }).click()
@@ -5583,7 +5699,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     if (path === '/api/organization-directory') return fulfill(organizationDirectory)
     if (path === '/api/crm-integration') return fulfill({ baseUrl: '', username: '', passwordConfigured: false, autoSyncEnabled: false, autoSyncIntervalMinutes: 60, lastSyncAt: null, lastSyncCount: 0, lastAutoSyncAttemptAt: null, lastAutoSyncError: null })
     if (path === '/api/u9-material-integration') return fulfill({ baseUrl: '', enterpriseCode: '', organizationCode: '', userCode: '', clientId: '', clientSecretConfigured: false, itemCreatePath: '', itemQueryPath: '', itemModifyPath: '', itemDeletePath: '', unitCodeMappings: {}, writeEnabled: false, updatedBy: null, updatedAt: null })
-    if (path === '/api/u9-material-full-sync/status') return fulfill({ scheduleTime: '02:00', checkIntervalMinutes: 30, categories: [], latestRun: null })
+    if (path === '/api/u9-material-full-sync/status') return fulfill({ settings: { autoSyncEnabled: true, scheduleTime: '02:00', syncIntervalHours: 24, referencePageSize: 1000, detailBatchSize: 50 }, categories: [], latestRun: null })
     if (path === '/api/u9-inventory-sync/status') return fulfill({ settings: { autoSyncEnabled: false, syncIntervalMinutes: 60, queryPath: '' }, latestRun: null })
     if (path === '/api/u9-procurement-sync/status') return fulfill({ settings: { autoSyncEnabled: false, syncIntervalMinutes: 60, queryPath: '' }, latestRun: null })
     if (path === '/api/role-permissions') return fulfill({ permissions: [], roles: [] })
@@ -7809,6 +7925,70 @@ test('project plan toolbar uses uniform buttons and shows actual completion date
   await page.screenshot({ path: testInfo.outputPath('project-plan-week-number-today-1285.png'), fullPage: false })
 })
 
+test('project settings controls an unplanned project and previews affected children', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await mockPlanCompanionPanels(page)
+  const project = { id: projectId, code: 'PRJ-REAL-001', name: '未排期项目', owner: 'admin', canReadContent: true, isActive: true, quantity: 1,
+    organizationId: 'org-ks', projectTypeCode: 'P', vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', designers: [], serialNumbers: [],
+    effectiveProjectPermissions: ['project.view', 'project.content.view', 'project.content.write', 'project.tab.overview.view', 'project.tab.information.view', 'project.plan.stage'] }
+  await page.route('**/api/projects', route => route.fulfill({ json: [project] }))
+  await page.route('**/api/projects/' + projectId, route => route.fulfill({ json: project }))
+  await page.route('**/api/projects/*/dingtalk', route => route.fulfill({ json: { canView: false, canManage: false } }))
+  let stage: string | null = null
+  let revision = 0
+  let planRequests = 0
+  let workReads = 0
+  await page.route(/\/api\/projects\/[^/]+\/plan(?:\?.*)?$/, route => { planRequests++; return route.fulfill({ json: null }) })
+  const updates: Record<string, unknown>[] = []
+  await page.route('**/api/projects/*/work-control', route => {
+    if (route.request().method() === 'PUT') {
+      const update = route.request().postDataJSON()
+      updates.push(update)
+      expect(update.expectedRowVersion).toBe(revision)
+      stage = update.stage
+      revision++
+    } else workReads++
+    return route.fulfill({ json: { stage, effectiveStage: stage, impact: { rowVersion: revision, restrictedProjectCount: 0, projects: [
+      { id: projectId, code: project.code, name: project.name, currentStop: stage, planTasks: 0, oplTasks: 1, approvalTasks: 0, recordTasks: 0 },
+      { id: 'affected-child', code: 'PRJ-REAL-001-1', name: '受影响子项目', currentStop: stage, planTasks: 0, oplTasks: 0, approvalTasks: 1, recordTasks: 1 },
+    ] } } })
+  })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('admin')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('button', { name: '项目设置', exact: true }).click()
+  const planReadsOnEntry = planRequests
+  expect(workReads).toBe(0)
+  await page.getByRole('tab', { name: '执行状态', exact: true }).click()
+  const panel = page.getByRole('region', { name: '项目执行状态', exact: true })
+  await expect(panel.getByText('PRJ-REAL-001-1 · 受影响子项目', { exact: true })).toBeVisible()
+  const confirm = panel.getByRole('button', { name: '确认调整', exact: true })
+  await expect(confirm).toBeDisabled()
+  for (const [option, reason, expected] of [
+    ['暂停', '等待客户确认', '已暂停'], ['恢复', '客户已确认', '正常执行'], ['取消', '客户取消订单', '已取消'],
+  ]) {
+    await panel.getByRole('combobox', { name: '项目状态操作' }).press('ArrowDown')
+    await page.getByRole('option', { name: option, exact: true }).click()
+    await panel.getByRole('textbox', { name: '状态调整原因' }).fill(reason)
+    await confirm.click()
+    await expect(panel.locator('strong')).toHaveText(expected)
+  }
+  await expect(confirm).toHaveCount(0)
+  expect(workReads).toBe(1)
+  expect(planRequests).toBe(planReadsOnEntry)
+  expect(updates).toEqual([
+    { stage: 'Paused', reason: '等待客户确认', expectedRowVersion: 0, notifyGroup: false },
+    { stage: null, reason: '客户已确认', expectedRowVersion: 1, notifyGroup: false },
+    { stage: 'Cancelled', reason: '客户取消订单', expectedRowVersion: 2, notifyGroup: false },
+  ])
+  expectNoRuntimeErrors(errors)
+  await panel.screenshot({ path: testInfo.outputPath('project-settings-work-control.png') })
+})
+
 test('project plan stages can overlap and moving one stage keeps unrelated stages unchanged', async ({ page }, testInfo) => {
   const project = { id: projectId, code: 'PRJ-REAL-001', name: '并行排期项目', owner: 'admin', primaryProjectManager: 'admin', collaborativeProjectManagers: [],
     vaultLocation: 'D:\\PDM\\PRJ-REAL-001', releaseLocation: 'D:\\Release\\PRJ-REAL-001', isActive: true, quantity: 1, serialNumbers: [], designers: [], canReadContent: true, effectiveProjectPermissions: ['project.plan.edit'] }
@@ -9836,8 +10016,41 @@ async function mockOrganizationUserAccess(page: Page) {
   })
 }
 
+test('role directory retries when the administrator session changes during loading', async ({ page }) => {
+  let finishFirstRequest!: () => void
+  const firstRequest = new Promise<void>(resolve => { finishFirstRequest = resolve })
+  const usedSessions: (string | undefined)[] = []
+  await page.route('**/api/role-permissions', async route => {
+    usedSessions.push(route.request().headers().authorization)
+    if (usedSessions.length === 1) await firstRequest
+    await route.fulfill({ json: { permissions: [], roles: [] } })
+  })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('admin')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+
+  const initialRequest = page.waitForRequest('**/api/role-permissions')
+  await page.getByRole('button', { name: '系统设置', exact: true }).click()
+  await initialRequest
+  try {
+    await page.evaluate(key => {
+      const previous = localStorage.getItem(key)!
+      const next = JSON.stringify({ ...JSON.parse(previous), accessToken: 'e2e-renewed-token' })
+      window.dispatchEvent(new StorageEvent('storage', { key, oldValue: previous, newValue: next }))
+    }, sessionKey)
+  } finally {
+    finishFirstRequest()
+  }
+
+  await expect.poll(() => usedSessions).toEqual(['Bearer e2e-token', 'Bearer e2e-renewed-token'])
+  await expect(page.getByRole('button', { name: '用户设置', exact: true })).toBeVisible()
+})
+
 test('administrator switches independent company organization trees', async ({ page }, testInfo) => {
   await mockOrganizationUserAccess(page)
+  await page.route('**/api/projects/*/member-workload', route => route.fulfill({ json: [] }))
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => {
@@ -9862,6 +10075,11 @@ test('administrator switches independent company organization trees', async ({ p
   await expect(page.locator('.org-embedded-heading').getByText('组织关系', { exact: true })).toBeVisible()
   const companyTree = page.getByLabel('公司组织树')
   await expect(companyTree).toContainText('昆山自动化事业部')
+  await expect(companyTree.locator('.org-company-root')).toHaveCount(0)
+  const topDepartmentName = companyTree.locator('.pdm-department-name').filter({ hasText: '昆山自动化事业部' })
+  await expect(topDepartmentName).toBeVisible()
+  await expect(topDepartmentName).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await companyTree.screenshot({ path: testInfo.outputPath('organization-tree.png') })
   await expect(companyTree).not.toContainText('广州自动化事业部')
   await expect(page.getByLabel('组织详情')).toContainText('真实工程师')
   await expect(page.getByLabel('组织详情').getByRole('button', { name: '删除组织', exact: true })).toHaveCount(0)
@@ -9989,7 +10207,7 @@ test('organization deletion explains blockers and confirms only an empty team ov
   const deleteAction = detail.getByRole('button', { name: '删除组织', exact: true })
   const dialog = page.getByRole('dialog', { name: '删除组织', exact: true })
   const confirm = dialog.getByRole('button', { name: '确认删除', exact: true })
-  await tree.locator('.org-company-root').click()
+  await tree.getByRole('button', { name: /未分配人员/ }).click()
   await expect(deleteAction).toHaveCount(0)
   await tree.getByText(blocked.name, { exact: true }).click()
   await expect(deleteAction).toHaveClass(/\bpdm-danger-action\b/)
@@ -11256,6 +11474,16 @@ test('material relation editor keeps confirmed columns inside the dialog and sav
 })
 
 test('engineer can read a material rejection reason without approval controls', async ({ page }, testInfo) => {
+  await page.route('**/api/organization-directory', route => route.fulfill({
+    json: {
+      ...organizationDirectory,
+      users: [...organizationDirectory.users, {
+        ...organizationDirectory.users[0],
+        username: 'standardizer',
+        displayName: '标准化审批员',
+      }],
+    },
+  }))
   materialCodeApplications = [{
     id: 'application-rejected', projectId, bomItemId: 'bom-standard-1', bomHeaderKind: 'Standard', applicationType: 'StandardBomItem',
     status: 'Rejected', requestedBy: 'engineer', requestedAt: '2026-09-04T01:00:00Z', decidedBy: 'standardizer',
@@ -11280,6 +11508,13 @@ test('engineer can read a material rejection reason without approval controls', 
   await page.getByRole('tab', { name: /料号审批/ }).click()
   await page.getByRole('tab', { name: /审批\/同步历史/ }).click()
   const history = page.getByLabel('料号审批与U9C同步历史')
+  await expect(history.getByRole('columnheader', { name: '操作', exact: true })).toHaveCount(0)
+  await expect(history.getByRole('columnheader', { name: '申请人', exact: true })).toHaveCount(0)
+  await expect(history.getByRole('columnheader', { name: '处理人', exact: true })).toBeVisible()
+  await expect(history.getByRole('cell', { name: '标准化审批员', exact: true })).toBeVisible()
+  await expect(history.getByRole('columnheader', { name: '完成时间', exact: true })).toBeVisible()
+  const completedTime = await page.evaluate(() => new Date('2026-09-04T02:00:00Z').toLocaleString('zh-CN', { hour12: false }))
+  await expect(history.getByRole('cell', { name: completedTime, exact: true })).toBeVisible()
   await expect(history.locator(':scope > :first-child').getByRole('button', { name: '刷新审批同步历史' })).toBeVisible()
   await expect(history).not.toContainText('已完成记录按当前处理的字段统一展示，只读。')
   await expect(history).toContainText('已退回')
@@ -12985,6 +13220,88 @@ test('global visual rules keep header controls contained and business tables cen
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
 })
 
+test('system interface configuration starts with the customer interface', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1787, height: 982 })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('admin')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await page.getByRole('button', { name: '系统设置', exact: true }).click()
+  await page.getByRole('button', { name: '系统接口', exact: true }).click()
+  await page.getByRole('tab', { name: '接口设置', exact: true }).click()
+  const settings = page.getByRole('region', { name: 'U9C接口设置', exact: true })
+  await expect(settings.locator('.u9-card-heading, .el-alert')).toHaveCount(0)
+  await expect(settings.locator('.u9-interface-group').first()).toHaveAccessibleName('客户接口')
+  await expect(settings.getByRole('button', { name: '保存接口设置' })).toBeEnabled()
+  await settings.screenshot({ path: testInfo.outputPath('interface-settings.png') })
+})
+
+test('system interfaces save material schedule and purchase collection settings', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.setViewportSize({ width: 1787, height: 982 })
+  let material = { autoSyncEnabled: true, scheduleTime: '02:00', syncIntervalHours: 24, referencePageSize: 1000, detailBatchSize: 50 }
+  const latestRun = { status: 'Succeeded', categoryCount: 1, completedCategoryCount: 1, createdCount: 10, refreshedCount: 108, categoryResults: [] }
+  await page.route('**/api/u9-material-full-sync/status', route => route.fulfill({ json: { settings: material, categories: [], latestRun } }))
+  await page.route('**/api/u9-material-full-sync/settings', route => {
+    material = route.request().postDataJSON()
+    return route.fulfill({ json: material })
+  })
+  let purchase = { revision: 2, organizations: ['7'], historyMonths: 24, intervalMinutes: 30, autoSync: true }
+  await page.route('**/api/purchase-analysis/settings', route => {
+    if (route.request().method() === 'PUT') {
+      const input = route.request().postDataJSON()
+      expect(input.revision).toBe(purchase.revision)
+      purchase = { ...input, revision: input.revision + 1 }
+    }
+    return route.fulfill({ json: purchase })
+  })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('admin')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await page.getByRole('button', { name: '系统设置', exact: true }).click()
+  await page.getByRole('button', { name: '系统接口', exact: true }).click()
+  await page.getByRole('tab', { name: '料品同步', exact: true }).click()
+  const sync = page.getByRole('region', { name: 'U9C料品自动全量同步' })
+  await expect(sync).toContainText('每日 02:00')
+  await expect(sync).toContainText('118')
+  const schedule = sync.getByLabel('执行时间', { exact: true })
+  await schedule.fill('03:15')
+  await schedule.press('Tab')
+  await sync.getByText('24 小时', { exact: true }).click()
+  await page.getByRole('option', { name: '6 小时', exact: true }).click()
+  await sync.locator('.el-switch').click()
+  await expect(sync.getByRole('switch', { name: '自动对账' })).not.toBeChecked()
+  const batch = sync.getByRole('spinbutton', { name: '明细每批上限' })
+  await batch.fill('25')
+  await batch.press('Tab')
+  await sync.getByRole('button', { name: '保存对账设置' }).click()
+  await expect(sync).toContainText('自动对账已关闭')
+  expect(material).toMatchObject({ autoSyncEnabled: false, scheduleTime: '03:15', syncIntervalHours: 6, detailBatchSize: 25 })
+  await expect(batch).toHaveValue('25')
+  await page.screenshot({ path: testInfo.outputPath('material-sync-settings.png') })
+
+  await page.getByRole('tab', { name: '采购分析采集', exact: true }).click()
+  const collection = page.getByRole('region', { name: '采购分析采集设置' })
+  const organizations = collection.getByRole('textbox', { name: '采集组织编码' })
+  await expect(organizations).toHaveValue('7')
+  await organizations.fill('7, 8')
+  await collection.getByRole('button', { name: '保存采集设置' }).click()
+  await expect(organizations).toHaveValue('7、8')
+  expect(purchase.organizations).toEqual(['7', '8'])
+  await organizations.fill('7')
+  await collection.getByRole('button', { name: '保存采集设置' }).click()
+  await expect.poll(() => purchase.revision).toBe(4)
+  await page.setViewportSize({ width: 834, height: 960 })
+  await expect(collection.getByRole('button', { name: '保存采集设置' })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('purchase-collection-settings.png') })
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  expectNoRuntimeErrors(errors)
+})
+
 test('purchase analysis navigation filters detail permissions and narrow LAN layout', async ({ page }) => {
   test.setTimeout(120_000)
   const errors: string[] = []
@@ -13030,7 +13347,7 @@ test('purchase analysis navigation filters detail permissions and narrow LAN lay
   await expect(panel.getByRole('combobox', { name: '计量单位', exact: true })).toHaveCount(0)
   await expect(panel.getByRole('combobox', { name: '币种', exact: true })).toHaveCount(0)
   const actions = panel.locator('.purchase-analysis__actions')
-  await expect(actions.getByRole('button')).toHaveText(['查询', '重置', '刷新', '导出', '同步', '采集设置', '分析条件'])
+  await expect(actions.getByRole('button')).toHaveText(['查询', '重置', '刷新', '导出', '同步', '分析条件'])
   const searchBox = (await panel.getByRole('textbox', { name: '采购关键词', exact: true }).boundingBox())!
   expect((await actions.boundingBox())!.y).toBeGreaterThanOrEqual(searchBox.y + searchBox.height)
   await expect(panel.locator('.purchase-analysis__amount strong')).toHaveText('486,000')
@@ -13047,7 +13364,8 @@ test('purchase analysis navigation filters detail permissions and narrow LAN lay
   await expect(drawer.getByRole('heading', { name: '同料供应商价格对比' })).toBeVisible()
   await page.screenshot({ path: join(tmpdir(), 'pdm-purchase-analysis-detail.png'), animations: 'disabled' })
   await drawer.getByRole('button', { name: /close|关闭/i }).click()
-  await panel.getByRole('button', { name: '采集设置', exact: true }).click(); const dialog = page.getByRole('dialog', { name: '采购分析采集设置' }); await expect(dialog).toBeVisible(); await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(panel.getByRole('button', { name: '采集设置', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '系统设置', exact: true })).toHaveCount(0)
   await panel.getByRole('textbox', { name: '采购关键词', exact: true }).fill('无匹配物料'); await panel.getByRole('button', { name: '查询', exact: true }).click(); await expect(panel.getByText('当前条件下暂无分析结果')).toBeVisible()
   await panel.getByRole('button', { name: '重置', exact: true }).click(); await expect.poll(() => requests.at(-1)?.categories).toEqual([])
   canCost = false; await panel.getByRole('button', { name: '刷新', exact: true }).click(); await expect(panel.getByRole('tab')).toHaveCount(3); await expect(panel.getByText('采购订单未税金额', { exact: true })).toHaveCount(0)

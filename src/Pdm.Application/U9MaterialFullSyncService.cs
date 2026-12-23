@@ -10,25 +10,44 @@ public sealed class U9MaterialFullSyncService(
     IU9OpenApiClient client,
     TimeProvider timeProvider)
 {
-    private const int ReferencePageSize = 1000;
     private const int FallbackReferencePageSize = 200;
-    private const int MaximumReferencePages = 100;
-    private const int DetailBatchSize = 50;
+    private const int MaximumReferenceRows = 100_000;
     private const int ExpiredTokenResponseCode = 402;
 
     public Task<U9MaterialFullSyncRun?> GetLatestRunAsync(CancellationToken cancellationToken) =>
         materials.GetLatestU9MaterialFullSyncRunAsync(cancellationToken);
 
-    public async Task<U9MaterialFullSyncRun> SynchronizeAsync(
-        string actor,
-        string triggerKind,
-        CancellationToken cancellationToken)
+    public Task<U9MaterialFullSyncSettings> GetSettingsAsync(CancellationToken cancellationToken) =>
+        materials.GetU9MaterialFullSyncSettingsAsync(cancellationToken);
+
+    public async Task<U9MaterialFullSyncSettings> SaveSettingsAsync(
+        U9MaterialFullSyncSettings settings, string actor, CancellationToken cancellationToken)
     {
-        var categories = (await materials.ListCategoriesAsync(true, cancellationToken))
-            .Where(category => category.AllowCreate && category.IsVisible && category.IsActive && category.PdmKind is not null)
-            .OrderBy(category => category.SortOrder)
-            .ThenBy(category => category.Code, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        if (settings.SyncIntervalHours is < 1 or > 24 || 24 % settings.SyncIntervalHours != 0)
+            throw new PdmRuleException("同步间隔请选择 1、2、3、4、6、8、12 或 24 小时。");
+        if (settings.ReferencePageSize is < 100 or > U9MaterialFullSyncSettings.MaximumReferencePageSize
+            || settings.DetailBatchSize is < 1 or > U9MaterialFullSyncSettings.MaximumDetailBatchSize)
+            throw new PdmRuleException("料号每页数量须为 100 至 1000，明细每批数量须为 1 至 50。");
+
+        var saved = await materials.SaveU9MaterialFullSyncSettingsAsync(settings, cancellationToken);
+        await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor,
+            "u9.material.full-sync.settings", nameof(U9MaterialFullSyncSettings), "u9c",
+            $"自动对账：{(saved.AutoSyncEnabled ? "启用" : "关闭")}，每日基准 {saved.ScheduleTime:HH:mm}，间隔 {saved.SyncIntervalHours} 小时，料号每页 {saved.ReferencePageSize}，明细每批 {saved.DetailBatchSize}。"), cancellationToken);
+        return saved;
+    }
+
+    public async Task<MaterialCategory[]> ListCategoriesAsync(CancellationToken cancellationToken) =>
+        (await materials.ListCategoriesAsync(true, cancellationToken))
+        .Where(category => category.AllowCreate && category.IsVisible && category.IsActive && category.PdmKind is not null)
+        .OrderBy(category => category.SortOrder)
+        .ThenBy(category => category.Code, StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+    public async Task<U9MaterialFullSyncRun> SynchronizeAsync(
+        string actor, string triggerKind, CancellationToken cancellationToken, U9MaterialFullSyncSettings? settings = null)
+    {
+        settings ??= await GetSettingsAsync(cancellationToken);
+        var categories = await ListCategoriesAsync(cancellationToken);
         var startedAt = timeProvider.GetUtcNow();
         var run = new U9MaterialFullSyncRun(
             Guid.NewGuid(), triggerKind.Trim(), U9MaterialFullSyncStatus.Running,
@@ -55,7 +74,7 @@ public sealed class U9MaterialFullSyncService(
                         configuration.ClientId,
                         clientSecret), cancellationToken);
                     result = await SynchronizeCategoryAsync(
-                        configuration, authentication.Token, clientSecret, category, actor, cancellationToken);
+                        configuration, authentication.Token, clientSecret, category, actor, settings, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -118,6 +137,7 @@ public sealed class U9MaterialFullSyncService(
         string clientSecret,
         MaterialCategory category,
         string actor,
+        U9MaterialFullSyncSettings settings,
         CancellationToken cancellationToken)
     {
         var discovered = 0;
@@ -129,9 +149,10 @@ public sealed class U9MaterialFullSyncService(
         var maximumSequence = category.CurrentSequence;
         var seenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? codeCursor = null;
-        var referencePageSize = ReferencePageSize;
+        var referencePageSize = settings.ReferencePageSize;
+        var referenceRows = 0;
 
-        for (var pageAttempt = 1; pageAttempt <= MaximumReferencePages; pageAttempt++)
+        while (true)
         {
             var referenceFilter = $"MainItemCategory.Code = '{category.Code}'";
             if (codeCursor is not null)
@@ -145,7 +166,7 @@ public sealed class U9MaterialFullSyncService(
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                referencePageSize = FallbackReferencePageSize;
+                referencePageSize = Math.Min(referencePageSize, FallbackReferencePageSize);
                 token = await AuthenticateAsync(configuration, clientSecret, cancellationToken);
                 payload = BuildReferencePayload(configuration, referenceFilter, referencePageSize);
                 page = await client.QueryCustomerReferencesAsync(
@@ -159,6 +180,9 @@ public sealed class U9MaterialFullSyncService(
             }
             if (page.ResponseCode != 0)
                 throw new PdmRuleException($"U9C分类 {category.Code} 全量查询失败（ResCode={page.ResponseCode}）：{page.ResponseMessage ?? "未返回错误说明"}。");
+            referenceRows += page.RawCount;
+            if (referenceRows > MaximumReferenceRows)
+                throw new PdmRuleException($"U9C分类 {category.Code} 超过最大安全分页范围，已停止本次同步。");
 
             var pageCodes = page.Customers
                 .Select(item => item.Code.Trim())
@@ -180,7 +204,7 @@ public sealed class U9MaterialFullSyncService(
 
             var existingByCode = (await materials.FindMaterialsByCodesAsync(pageCodes, cancellationToken))
                 .ToDictionary(item => item.MaterialCode, StringComparer.OrdinalIgnoreCase);
-            foreach (var codeBatch in pageCodes.Chunk(DetailBatchSize))
+            foreach (var codeBatch in pageCodes.Chunk(settings.DetailBatchSize))
             {
                 var detailResult = await QueryDetailsAsync(
                     configuration, token, clientSecret, category.Code, codeBatch, cancellationToken);
@@ -221,7 +245,7 @@ public sealed class U9MaterialFullSyncService(
             }
 
             if (page.RawCount == 0 || page.RawCount < referencePageSize) break;
-            if (pageAttempt == MaximumReferencePages)
+            if (referenceRows >= MaximumReferenceRows)
                 throw new PdmRuleException($"U9C分类 {category.Code} 超过最大安全分页范围，已停止本次同步。");
         }
 
@@ -230,7 +254,7 @@ public sealed class U9MaterialFullSyncService(
         // 参照列表可能漏料；逐号补充对账，不反向修改PLM研发资料或启停状态。
         var unobserved = (await materials.ListUnobservedU9MaterialsAsync(category.Code, categorySyncStartedAt, cancellationToken))
             .Where(item => !seenCodes.Contains(item.MaterialCode)).Select(item => item.MaterialCode).ToArray();
-        foreach (var batch in unobserved.Chunk(DetailBatchSize))
+        foreach (var batch in unobserved.Chunk(settings.DetailBatchSize))
         {
             var verification = await QueryDetailsAsync(configuration, token, clientSecret, category.Code, batch, cancellationToken);
             token = verification.Token;
@@ -248,7 +272,7 @@ public sealed class U9MaterialFullSyncService(
         var missing = await materials.RecordMissingU9MaterialsAsync(
             category.Code, categorySyncStartedAt, actor, timeProvider.GetUtcNow(), cancellationToken);
         return new(category.Code, category.Name, discovered, created, refreshed, skipped, maximumSequence, true, null,
-            0, conflicts + missing);
+            0, conflicts + missing, referencePageSize, settings.DetailBatchSize);
     }
 
     private PdmMaterial Incoming(U9ItemReference item, MaterialCategory category, string actor)

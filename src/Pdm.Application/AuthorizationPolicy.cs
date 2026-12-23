@@ -484,10 +484,9 @@ public static partial class AuthorizationPolicy
         var project = context.Project;
         var root = context.Root;
         var canWrite = Allows(ProjectCenterPermissions.Write, []);
-        var canAllocateStaff = canWrite && Allows(PermissionCodes.ProjectDesignerAssign, []);
         var hasExecutionUnit = (project.ExecutionUnitId ?? root.ExecutionUnitId) is not null;
-        var isLead = canAllocateStaff && ScopeMatches("MainDesigner", context, settings.Positions);
-        var assignDesigners = isLead && root.ExecutionUnitId is not null;
+        var assignDesigners = canWrite && root.ExecutionUnitId is not null && root.OrganizationId is not null
+            && Allows(PermissionCodes.ProjectDesignerAssign, []);
         var canManageMainStaffing = canWrite && project.ParentProjectId is null && project.ExecutionUnitId is not null
             && Allows(PermissionCodes.ProjectStaffingManage, []);
         var primary = Same(project.PrimaryProjectManager, context.User.Username);
@@ -501,13 +500,6 @@ public static partial class AuthorizationPolicy
         return definitions.Values.Where(p => onlyPermission is null || p.Code == onlyPermission).Select(p => {
             var allowed = Allows(p.Code, []);
             var reason = !context.User.IsActive ? "账号已停用" : allowed ? "授权允许；执行时仍须满足目录、锁定及流程状态条件" : sources.ContainsKey(p.Code) ? "缺少当前项目范围内的前置查看或功能权限" : "未在当前项目范围内获得此权限";
-            if (p.Code == PermissionCodes.ProjectDesignerAssign && allowed && !assignDesigners)
-            {
-                allowed = false;
-                reason = !canWrite ? "缺少当前项目范围内的业务操作权限。" : !isLead
-                    ? "仅当前项目或所属主项目的主设计可以分配设计人员。"
-                    : "请先为主项目分配执行事业部。";
-            }
             if (allowed)
             {
                 var blocked = p.Code switch
@@ -515,6 +507,7 @@ public static partial class AuthorizationPolicy
                     PermissionCodes.ProjectStaffingManage when !canManageMainStaffing => "仅可在已指定执行单位且有写入权限的主项目配置人员。",
                     "project.staffing.replace-self" when !primary || !access.ReassignPrimaryManager => "仅当前主项目经理可在有人员配置权限的项目转让本人职务。",
                     PermissionCodes.ProjectChildManagerAssign when !access.AssignChildProjectManager => "仅可在有写入权限的子项目分配负责人。",
+                    PermissionCodes.ProjectDesignerAssign when !access.AssignDesigners => "分配设计人员须有项目写入权限，并先指定主项目执行事业部。",
                     PermissionCodes.ProjectCustomPositionAssign when !access.AssignCustomPositions => "分配自定义岗位须有项目信息和写入权限，并先指定执行单位。",
                     AuthorizationActions.ProjectPhaseOwnersManage when !access.ManagePhaseOwners => "配置阶段负责人须有写入权限，并先指定主项目执行单位。",
                     _ => null

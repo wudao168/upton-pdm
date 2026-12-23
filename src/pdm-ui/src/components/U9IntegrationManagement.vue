@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
-import { computed, onMounted, reactive, ref } from 'vue'
-import { getU9InventorySyncStatus, getU9MaterialFullSyncStatus, getU9MaterialIntegration, getU9ProcurementSyncStatus, startU9InventoryFullSync, startU9MaterialFullSync, startU9ProcurementFullSync, testU9MaterialIntegration, updateU9InventorySyncSettings, updateU9MaterialIntegration, updateU9ProcurementSyncSettings } from '../api'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { getU9InventorySyncStatus, getU9MaterialFullSyncStatus, getU9MaterialIntegration, getU9ProcurementSyncStatus, requestJson, startU9InventoryFullSync, startU9MaterialFullSync, startU9ProcurementFullSync, testU9MaterialIntegration, updateU9InventorySyncSettings, updateU9MaterialFullSyncSettings, updateU9MaterialIntegration, updateU9ProcurementSyncSettings } from '../api'
+import type { PurchaseSettings } from '../purchaseAnalysis'
 import type {
   CrmConnectionTestResult,
   CrmCustomerSyncResult,
   CrmIntegrationSettings,
   PdmCustomer,
   U9MaterialFullSyncStatusResponse,
+  U9MaterialFullSyncSettings,
   U9MaterialIntegrationSettings,
   U9InventorySyncStatusResponse,
   U9ProcurementSyncStatusResponse,
@@ -20,6 +22,7 @@ import U9BomQuery from './U9BomQuery.vue'
 
 const props = defineProps<{
   token: string
+  companyId: string
   customers: PdmCustomer[]
   customerSettings: CrmIntegrationSettings
   pending: boolean
@@ -31,7 +34,7 @@ const props = defineProps<{
   onSyncCustomers: () => Promise<CrmCustomerSyncResult>
 }>()
 
-type U9Tab = 'base' | 'interfaces' | 'customers' | 'material-sync' | 'dingtalk'
+type U9Tab = 'base' | 'interfaces' | 'customers' | 'material-sync' | 'purchase-collection' | 'dingtalk'
 
 const activeTab = ref<U9Tab | 'stocked-materials'>(props.canViewU9 === false ? 'stocked-materials' : 'base')
 const loading = ref(false)
@@ -40,7 +43,17 @@ const savingInterfaces = ref(false)
 const testingConnection = ref(false)
 const fullSyncLoading = ref(false)
 const fullSyncStarting = ref(false)
+const fullSyncSaving = ref(false)
 const fullSyncStatus = ref<U9MaterialFullSyncStatusResponse | null>(null)
+const fullSyncForm = ref<U9MaterialFullSyncSettings>()
+const fullSyncIntervals = [1, 2, 3, 4, 6, 8, 12, 24]
+const fullSyncFormDirty = computed(() =>
+  Boolean(fullSyncForm.value && JSON.stringify(fullSyncForm.value) !== JSON.stringify(fullSyncStatus.value?.settings)))
+const purchaseSettings = ref<PurchaseSettings>()
+const purchaseOrganizations = ref('')
+const purchaseSettingsLoading = ref(false)
+const purchaseSettingsSaving = ref(false)
+const purchaseSettingsError = ref('')
 const inventorySyncLoading = ref(false)
 const inventorySyncSaving = ref(false)
 const inventorySyncStarting = ref(false)
@@ -97,14 +110,71 @@ async function loadIntegration() {
 }
 
 async function loadFullSyncStatus() {
-  if (!props.canManageBase) return
+  if (!props.canManageBase || fullSyncLoading.value) return
   fullSyncLoading.value = true
   try {
-    fullSyncStatus.value = await getU9MaterialFullSyncStatus(props.token)
+    const status = await getU9MaterialFullSyncStatus(props.token)
+    if (!fullSyncFormDirty.value) fullSyncForm.value = status.settings ? { ...status.settings } : undefined
+    fullSyncStatus.value = status
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : 'U9C料品自动同步状态加载失败')
   } finally {
     fullSyncLoading.value = false
+  }
+}
+
+async function saveFullSyncSettings() {
+  if (!props.canManageBase || !fullSyncForm.value || fullSyncSaving.value) return
+  fullSyncSaving.value = true
+  try {
+    const saved = await updateU9MaterialFullSyncSettings(fullSyncForm.value, props.token)
+    fullSyncForm.value = { ...saved }
+    if (fullSyncStatus.value) fullSyncStatus.value.settings = saved
+    ElMessage.success('料品对账设置已保存')
+    await loadFullSyncStatus()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '料品对账设置保存失败')
+  } finally {
+    fullSyncSaving.value = false
+  }
+}
+
+watch([activeTab, () => props.companyId], async ([tab, company], [, previousCompany], onCleanup) => {
+  if (tab !== 'purchase-collection' || !props.canManageBase) return
+  let current = true
+  onCleanup(() => { current = false })
+  if (company !== previousCompany) purchaseSettings.value = undefined
+  purchaseSettingsLoading.value = true
+  purchaseSettingsError.value = ''
+  try {
+    const settings = await requestJson<PurchaseSettings>('/api/purchase-analysis/settings', {}, props.token)
+    if (!current) return
+    purchaseSettings.value = settings
+    purchaseOrganizations.value = settings.organizations.join('、')
+  } catch (error) {
+    if (current) purchaseSettingsError.value = error instanceof Error ? error.message : '采购分析采集设置加载失败。'
+  } finally {
+    if (current) purchaseSettingsLoading.value = false
+  }
+})
+
+async function savePurchaseSettings() {
+  if (!props.canManageBase || !purchaseSettings.value || purchaseSettingsSaving.value) return
+  const company = props.companyId
+  purchaseSettingsSaving.value = true
+  purchaseSettingsError.value = ''
+  try {
+    const input = { ...purchaseSettings.value, organizations: purchaseOrganizations.value.split(/[,，、\s]+/).filter(Boolean) }
+    const saved = await requestJson<PurchaseSettings>('/api/purchase-analysis/settings', { method: 'PUT', body: JSON.stringify(input) }, props.token)
+    if (company === props.companyId) {
+      purchaseSettings.value = saved
+      purchaseOrganizations.value = saved.organizations.join('、')
+    }
+    ElMessage.success('采购分析采集设置已保存')
+  } catch (error) {
+    if (company === props.companyId) purchaseSettingsError.value = error instanceof Error ? error.message : '采购分析采集设置保存失败。'
+  } finally {
+    purchaseSettingsSaving.value = false
   }
 }
 
@@ -363,6 +433,18 @@ const fullSyncInactivatedCount = computed(() =>
   (fullSyncStatus.value?.latestRun?.categoryResults ?? []).reduce((total, item) => total + (item.inactivatedCount ?? 0), 0))
 const fullSyncConflictCount = computed(() =>
   (fullSyncStatus.value?.latestRun?.categoryResults ?? []).reduce((total, item) => total + (item.conflictCount ?? 0), 0))
+const fullSyncProcessedCount = computed(() => {
+  const run = fullSyncStatus.value?.latestRun
+  return run ? (run.createdCount + run.refreshedCount).toLocaleString('zh-CN') : '—'
+})
+const fullSyncPlan = computed(() => {
+  const settings = fullSyncStatus.value?.settings
+  if (!settings) return '—'
+  if (!settings.autoSyncEnabled) return '自动对账已关闭'
+  return settings.syncIntervalHours === 24
+    ? `每日 ${settings.scheduleTime}`
+    : `以 ${settings.scheduleTime} 为基准，每 ${settings.syncIntervalHours} 小时`
+})
 const inventorySyncStatusText = computed(() => {
   const status = inventorySyncStatus.value?.latestRun?.status
   if (status === 'Running') return '刷新中'
@@ -384,8 +466,8 @@ const procurementSyncTagType = computed(() => procurementSyncStatus.value?.lates
   : procurementSyncStatus.value?.latestRun?.status === 'Failed' ? 'danger'
     : procurementSyncStatus.value?.latestRun?.status === 'Running' ? 'warning' : 'info')
 
-function formatSyncTime(value?: string | null) {
-  return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
+function formatSyncTime(value?: string | null, timeZone?: string) {
+  return value ? new Date(value).toLocaleString('zh-CN', { hour12: false, timeZone }) : '—'
 }
 
 onMounted(() => {
@@ -428,11 +510,7 @@ onMounted(() => {
 
       <el-tab-pane v-if="canManageBase" label="接口设置" name="interfaces">
         <section class="pdm-panel u9-settings-card" aria-label="U9C接口设置">
-          <header class="u9-card-heading">
-            <div><h2>接口设置</h2><p>客户、料品、BOM及后续新增的U9C接口统一在此维护；OAuth参数来自“基础设置”。</p></div>
-          </header>
-          <el-alert title="接口路径按当前U9C OpenAPI合同校验。BOM删除已核准版本时，还会使用弃审和记录定位接口。" type="info" :closable="false" show-icon />
-          <el-form label-position="top" class="u9-settings-form">
+          <el-form label-position="top">
             <section class="u9-interface-group" aria-label="客户接口">
               <h3>客户接口</h3>
               <div class="u9-form-grid">
@@ -489,16 +567,36 @@ onMounted(() => {
         <section class="pdm-panel u9-settings-card pdm-loading-host" aria-label="U9C料品自动全量同步">
           <SquareLoader v-if="fullSyncLoading" overlay label="正在加载自动同步状态" />
           <header class="u9-card-heading">
-            <div><h2>U9C料品自动全量对账</h2><p>PLM主控研发资料及启停；每天按原料号核对U9C，保留PLM当前值并记录差异。PLM已生效的变更自动同步到U9C。</p></div>
+            <div><h2>U9C料品自动全量对账</h2><p>按原料号核对U9C，保留PLM当前值并记录差异。PLM已生效的变更自动同步到U9C。</p></div>
             <div class="u9-actions"><el-tag :type="fullSyncTagType">{{ fullSyncStatusText }}</el-tag><el-button type="primary" :loading="fullSyncStarting" @click="runFullSyncNow">立即全量同步</el-button><el-button :loading="fullSyncLoading" @click="loadFullSyncStatus">刷新</el-button></div>
           </header>
           <el-alert title="范围取自允许创建、启用且可见的分类。U9C未返回、停用或字段不一致时只记录对账差异，不覆盖PLM、不自动改变启停。库存、采购和财务数据继续由U9C主控。历史U9C来源物料经同号核对后由PLM接管。" type="info" :closable="false" show-icon />
+          <el-form v-if="fullSyncForm" label-position="top" class="u9-settings-form" :disabled="fullSyncSaving" @submit.prevent="saveFullSyncSettings">
+            <div class="u9-form-grid u9-full-sync-form">
+              <el-form-item label="自动对账"><el-switch v-model="fullSyncForm.autoSyncEnabled" aria-label="自动对账" /></el-form-item>
+              <el-form-item label="执行时间（北京时间）">
+                <el-input v-model="fullSyncForm.scheduleTime" aria-label="执行时间" type="time" required />
+              </el-form-item>
+              <el-form-item label="同步间隔（小时）">
+                <el-select v-model="fullSyncForm.syncIntervalHours" aria-label="同步间隔（小时）">
+                  <el-option v-for="hours in fullSyncIntervals" :key="hours" :label="`${hours} 小时`" :value="hours" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="料号每页上限"><el-input-number v-model="fullSyncForm.referencePageSize" aria-label="料号每页上限" :min="100" :max="1000" :precision="0" /></el-form-item>
+              <el-form-item label="明细每批上限"><el-input-number v-model="fullSyncForm.detailBatchSize" aria-label="明细每批上限" :min="1" :max="50" :precision="0" /></el-form-item>
+            </div>
+            <div class="u9-actions">
+              <el-button type="primary" native-type="submit" :loading="fullSyncSaving" :disabled="!fullSyncFormDirty || fullSyncLoading || !fullSyncForm.scheduleTime || !fullSyncForm.referencePageSize || !fullSyncForm.detailBatchSize">保存对账设置</el-button>
+              <span class="pdm-muted">每轮仍对账全部适用料品。批量设置在下一轮生效。</span>
+            </div>
+          </el-form>
           <dl class="full-sync-summary">
-            <div><dt>执行计划</dt><dd>每日 {{ fullSyncStatus?.scheduleTime ?? '02:00' }}，每 {{ fullSyncStatus?.checkIntervalMinutes ?? 30 }} 分钟检查</dd></div>
+            <div><dt>执行计划</dt><dd>{{ fullSyncPlan }}</dd></div>
+            <div><dt>下次预计执行（北京时间）</dt><dd>{{ fullSyncStatus?.latestRun?.status === 'Running' ? '本轮执行中' : formatSyncTime(fullSyncStatus?.nextRunAt, 'Asia/Shanghai') }}</dd></div>
             <div><dt>最近开始</dt><dd>{{ formatSyncTime(fullSyncStatus?.latestRun?.startedAt) }}</dd></div>
             <div><dt>最近完成</dt><dd>{{ formatSyncTime(fullSyncStatus?.latestRun?.completedAt) }}</dd></div>
             <div><dt>分类进度</dt><dd>{{ fullSyncStatus?.latestRun?.completedCategoryCount ?? 0 }} / {{ fullSyncStatus?.latestRun?.categoryCount ?? fullSyncStatus?.categories.length ?? 0 }}</dd></div>
-            <div><dt>发现料品</dt><dd>{{ fullSyncStatus?.latestRun?.discoveredCount ?? 0 }}</dd></div>
+            <div><dt>本轮对账（新建＋刷新）</dt><dd>{{ fullSyncProcessedCount }}</dd></div>
             <div><dt>PLM处理</dt><dd>新建 {{ fullSyncStatus?.latestRun?.createdCount ?? 0 }} · 刷新 {{ fullSyncStatus?.latestRun?.refreshedCount ?? 0 }} · 停用 {{ fullSyncInactivatedCount }} · 冲突 {{ fullSyncConflictCount }} · 跳过 {{ fullSyncStatus?.latestRun?.skippedCount ?? 0 }}</dd></div>
           </dl>
           <div class="full-sync-categories" aria-label="自动同步分类">
@@ -511,9 +609,10 @@ onMounted(() => {
             <el-table-column prop="categoryCode" label="分类" width="90" />
             <el-table-column prop="categoryName" label="分类名称" min-width="150" />
             <el-table-column prop="maximumSequence" label="最大流水" width="110" />
-            <el-table-column prop="discoveredCount" label="发现" width="80" />
+            <el-table-column prop="discoveredCount" label="参照发现" width="80" />
             <el-table-column prop="createdCount" label="新建" width="80" />
             <el-table-column prop="refreshedCount" label="刷新" width="80" />
+            <el-table-column label="每页／每批上限" width="112"><template #default="{ row }">{{ row.referencePageSize == null ? '—' : `${row.referencePageSize} / ${row.detailBatchSize}` }}</template></el-table-column>
             <el-table-column prop="inactivatedCount" label="停用" width="80" />
             <el-table-column prop="conflictCount" label="冲突" width="80" />
             <el-table-column prop="skippedCount" label="跳过" width="80" />
@@ -569,6 +668,24 @@ onMounted(() => {
         </section>
         <U9BomQuery class="u9-inventory-sync-card" :token="token" :organization-code="integration.organizationCode" :write-enabled="integration.writeEnabled" />
       </el-tab-pane>
+      <el-tab-pane v-if="canManageBase" label="采购分析采集" name="purchase-collection" lazy>
+        <section class="pdm-panel u9-settings-card pdm-loading-host" aria-label="采购分析采集设置">
+          <SquareLoader v-if="purchaseSettingsLoading" overlay label="正在加载采购分析采集设置" />
+          <header class="u9-card-heading">
+            <div><h2>采购分析采集设置</h2><p>配置当前公司的U9C组织与历史范围。所选组织全部采集成功后更新采购快照。</p></div>
+          </header>
+          <el-alert v-if="purchaseSettingsError" :title="purchaseSettingsError" type="error" :closable="false" show-icon />
+          <el-form v-if="purchaseSettings && !purchaseSettingsLoading" label-position="top" class="u9-settings-form" :disabled="purchaseSettingsSaving" @submit.prevent="savePurchaseSettings">
+            <div class="u9-form-grid">
+              <el-form-item label="U9C组织编码（多个用顿号或逗号分隔）"><el-input v-model="purchaseOrganizations" aria-label="采集组织编码" /></el-form-item>
+              <el-form-item label="历史范围（月）"><el-input-number v-model="purchaseSettings.historyMonths" aria-label="历史范围（月）" :min="1" :max="120" :precision="0" /></el-form-item>
+              <el-form-item label="同步间隔（分钟）"><el-input-number v-model="purchaseSettings.intervalMinutes" aria-label="同步间隔（分钟）" :min="15" :max="1440" :step="15" :precision="0" /></el-form-item>
+              <el-form-item label="自动同步"><el-switch v-model="purchaseSettings.autoSync" aria-label="自动同步" /></el-form-item>
+            </div>
+            <el-button type="primary" native-type="submit" :loading="purchaseSettingsSaving" :disabled="!purchaseOrganizations.trim() || !purchaseSettings.historyMonths || !purchaseSettings.intervalMinutes">保存采集设置</el-button>
+          </el-form>
+        </section>
+      </el-tab-pane>
 
       <el-tab-pane v-if="canManageBase && $slots.dingtalk" label="钉钉应用" name="dingtalk" lazy>
         <slot name="dingtalk" />
@@ -582,4 +699,7 @@ onMounted(() => {
 
 <style scoped>
 .u9-integration-page{min-width:0;min-height:0}.u9-interface-tabs{min-height:0;flex:1 1 auto;display:flex;flex-direction:column;overflow:hidden;margin-top:4px}.u9-interface-tabs :deep(.el-tabs__content){min-height:0;flex:1 1 auto;overflow:hidden}.u9-interface-tabs :deep(.el-tab-pane){min-height:0;height:100%;overflow:auto}.u9-settings-card{padding:24px}.u9-inventory-sync-card{margin-top:18px}.u9-card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:20px}.u9-card-heading h2{margin:0 0 6px;font-size:var(--pdm-font-size-heading)}.u9-card-heading p{margin:0;color:var(--pdm-muted);line-height:1.4}.u9-settings-form{margin-top:18px}.u9-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}.u9-interface-group{margin:0 0 16px;padding:16px 18px 4px;border:1px solid var(--pdm-border-soft);border-radius:8px;background:var(--pdm-table-header)}.u9-interface-group h3{margin:0 0 14px;font-size:var(--pdm-font-size-heading);color:var(--pdm-text)}.u9-actions{display:flex;align-items:center;gap:10px;margin-top:4px}.full-sync-summary{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:20px 0}.full-sync-summary div{padding:14px 16px;border:1px solid var(--pdm-border-soft);border-radius:8px;background:var(--pdm-table-header)}.full-sync-summary dt{margin-bottom:6px;color:var(--pdm-muted);font-size:12px}.full-sync-summary dd{margin:0;color:var(--pdm-text);font-weight:600}.full-sync-categories{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 16px}.full-sync-categories strong{margin-right:4px}.full-sync-table{width:100%}.u9-write-note{margin:6px 0 18px;color:var(--pdm-orange);font-size:12px}@media(max-width:900px){.u9-form-grid,.full-sync-summary{grid-template-columns:1fr}.u9-settings-card{padding:18px}}
+.u9-full-sync-form{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.full-sync-summary{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.u9-actions{flex-wrap:wrap}
 </style>

@@ -160,6 +160,7 @@ type MaterialCodeWorkflowRow = {
   approval?: MaterialCodeApprovalRow
   syncTask?: MaterialSyncTask
 }
+type MaterialCodeHistoryRow = MaterialCodeWorkflowRow & { completedAt: number }
 const codeApplications = ref<MaterialCodeApplication[]>([])
 const codeApplicationsLoading = ref(false)
 const codeApplicationsLoaded = ref(false)
@@ -321,21 +322,27 @@ const showCodeDecisions = computed(() => props.canApproveMaterialNode || props.c
 const codeApprovalNoticeCount = computed(() => codeApplications.value.filter(application => application.status === 'Pending' && application.applicationType !== 'BomHeader' && (application.canDecide ?? props.canDecideMaterialCode)).length + (props.canApprove ? masterApprovalMaterials.value.length : 0))
 const currentWorkCount = computed(() => currentCodeWorkflowRows.value.length)
 const historyCodeApplicationRows = computed(() => codeApplications.value.filter(application => application.applicationType !== 'BomHeader' && applicationWorkflowCompleted(application)))
-const synchronizationHistoryTasks = computed(() => tasks.value
-  .filter(task => task.status === 'Succeeded' && applicationsForSyncTask(task).length === 0)
-  .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)))
-const historyCodeWorkflowRows = computed<MaterialCodeWorkflowRow[]>(() => {
-  const syncTasksByMaterial = new Map(synchronizationHistoryTasks.value.map(task => [task.materialId, task]))
-  const rows: MaterialCodeWorkflowRow[] = [...historyCodeApplicationRows.value]
-    .sort((left, right) => (right.decidedAt || right.requestedAt).localeCompare(left.decidedAt || left.requestedAt))
-    .map(approval => {
-      const materialId = approval.materialId || ''
-      const syncTask = approval.status === 'Approved' && materialId ? syncTasksByMaterial.get(materialId) : undefined
-      if (syncTask) syncTasksByMaterial.delete(materialId)
-      return { id: `approval:${approval.id}`, approval, syncTask }
+const historyCodeWorkflowRows = computed<MaterialCodeHistoryRow[]>(() => {
+  const awaitingSync = new Set(approvedApplicationsAwaitingSync.value.map(application => application.materialId))
+  const syncTasksByMaterial = new Map<string, { syncTask: MaterialSyncTask; completedAt: number }>()
+  for (const task of tasks.value) {
+    if (task.status !== 'Succeeded' || awaitingSync.has(task.materialId)) continue
+    // The repository stamps UpdatedAt when the task transitions to Succeeded.
+    const completedAt = workflowTimestamp(task.updatedAt)
+    const previous = syncTasksByMaterial.get(task.materialId)
+    if (!previous || completedAt > previous.completedAt) syncTasksByMaterial.set(task.materialId, { syncTask: task, completedAt })
+  }
+  const rows: MaterialCodeHistoryRow[] = historyCodeApplicationRows.value
+    .map(approval => ({ approval, completedAt: workflowTimestamp(approval.decidedAt) }))
+    .sort((left, right) => right.completedAt - left.completedAt)
+    .map(({ approval, completedAt }) => {
+      const sync = approval.status === 'Approved' && approval.materialId ? syncTasksByMaterial.get(approval.materialId) : undefined
+      if (!sync) return { id: `approval:${approval.id}`, approval, completedAt }
+      syncTasksByMaterial.delete(sync.syncTask.materialId)
+      return { id: `approval:${approval.id}`, approval, syncTask: sync.syncTask, completedAt: Math.max(completedAt, sync.completedAt) }
     })
-  for (const task of syncTasksByMaterial.values()) rows.push({ id: `sync:${task.id}`, syncTask: task })
-  return rows.sort((left, right) => workflowRowHistoryTime(right).localeCompare(workflowRowHistoryTime(left)))
+  for (const sync of syncTasksByMaterial.values()) rows.push({ id: `sync:${sync.syncTask.id}`, ...sync })
+  return rows.sort((left, right) => right.completedAt - left.completedAt)
 })
 const historyWorkCount = computed(() => historyCodeWorkflowRows.value.length)
 const pagedHistoryCodeWorkflowRows = computed(() => historyCodeWorkflowRows.value.slice(
@@ -565,8 +572,14 @@ function workflowRowDescription(row: MaterialCodeWorkflowRow) {
   if (row.approval?.status === 'Rejected') return row.approval.decisionComment || '已退回。'
   return '已批准，等待同步任务。'
 }
-function workflowRowHistoryTime(row: MaterialCodeWorkflowRow) {
-  return row.syncTask?.updatedAt || row.approval?.decidedAt || row.approval?.requestedAt || ''
+function workflowTimestamp(value?: string | null) {
+  const timestamp = Date.parse(value ?? '')
+  return Number.isNaN(timestamp) ? Number.NEGATIVE_INFINITY : timestamp
+}
+function historyProcessorName(row: MaterialCodeHistoryRow) {
+  const actor = row.syncTask && workflowTimestamp(row.syncTask.updatedAt) >= workflowTimestamp(row.approval?.decidedAt)
+    ? row.syncTask.completedBy : row.approval?.decidedBy
+  return actor?.startsWith('system:') ? '系统自动' : displayUserName(actor)
 }
 function setWorkflowSelection(rows: MaterialCodeWorkflowRow[]) {
   selectedCodeApplications.value = rows.flatMap(row => row.approval && canSelectCodeApplication(row.approval) ? applicationsForApprovalRow(row.approval) : [])
@@ -592,7 +605,7 @@ const weightLabel = (item: PdmMaterial) => {
   return weight == null ? '—' : `${weight}${item.weightUnit ? ` ${item.weightUnit}` : ''}`
 }
 const referencePriceLabel = (item: PdmMaterial) => item.referencePrice == null ? '—' : item.referencePrice.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const dateTimeLabel = (value: string) => {
+const dateTimeLabel = (value: string | number) => {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { hour12: false })
 }
@@ -1943,15 +1956,14 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
                   <el-table-column label="名称" width="110" show-overflow-tooltip><template #default="{ row }"><span v-stocked-material="workflowRowMaterialCode(row)">{{ row.approval?.applicationName || row.approval?.bomItemName || row.syncTask?.materialName || '—' }}</span></template></el-table-column>
                   <el-table-column label="型号" width="90" show-overflow-tooltip><template #default="{ row }">{{ row.approval?.specification || row.syncTask?.specification || '—' }}</template></el-table-column>
                   <el-table-column label="品牌" width="72" show-overflow-tooltip><template #default="{ row }">{{ row.approval?.brand || row.syncTask?.brand || '—' }}</template></el-table-column>
-                  <el-table-column label="申请人" width="82" show-overflow-tooltip><template #default="{ row }"><PersonName :name="displayUserName(row.approval?.requestedBy || row.syncTask?.requestedBy || '')" /></template></el-table-column>
-                  <el-table-column label="申请时间" width="124" show-overflow-tooltip><template #default="{ row }">{{ row.approval?.requestedAt ? dateTimeLabel(row.approval.requestedAt) : row.syncTask?.requestedAt ? dateTimeLabel(row.syncTask.requestedAt) : '—' }}</template></el-table-column>
+                  <el-table-column label="处理人" width="82" show-overflow-tooltip><template #default="{ row }"><PersonName :name="historyProcessorName(row)" /></template></el-table-column>
+                  <el-table-column label="完成时间" width="124" show-overflow-tooltip><template #default="{ row }">{{ dateTimeLabel(row.completedAt) }}</template></el-table-column>
                   <el-table-column label="状态" width="100"><template #default="{ row }"><el-tag :type="workflowRowStatusType(row)">{{ workflowRowStatusLabel(row) }}</el-tag></template></el-table-column>
                   <el-table-column label="说明" min-width="180"><template #default="{ row }">{{ workflowRowDescription(row) }}
                     <ApprovalNoteEditor v-if="row.approval?.approvalWorkflow" v-model="approvalNotes[row.approval.id]" label="料号申请说明"
                       :identity="row.approval.id + ':' + row.approval.rowVersion" :nodes="row.approval.approvalWorkflow.nodes"
                       :editable="!!(row.approval.canDecide && pendingNode(row.approval)?.policy?.editBusinessNote)" />
                   </template></el-table-column>
-                  <el-table-column label="操作" width="150"><template #default>—</template></el-table-column>
                 </el-table>
               </div>
               <el-pagination v-model:current-page="historyWorkflowPage" class="material-workflow-pagination material-history-workflow-pagination" :page-size="workflowPageSize" :total="historyCodeWorkflowRows.length" layout="total, prev, pager, next" size="small" />

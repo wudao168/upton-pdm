@@ -25,9 +25,11 @@ public sealed class ProjectMemberWorkload(IPdmRepository repository, IProjectPla
             selected.Resource.Directory)).ToDictionary(pair => pair.Key, pair => pair.Value);
         grants[projectId] = selected;
         var readable = grants.Values.Where(CanReadOverview).ToDictionary(grant => grant.Resource.Project.Id);
+        var stopped = await new ProjectWorkGate(planning, repository).ReadAsync(family, ct);
 
         Guid[] Viewable(string tab, string? permission = null) => readable.Values
-            .Where(grant => grant.Allows(ProjectCenterPermissions.Tab(tab)) && (permission is null || grant.Allows(permission)))
+            .Where(grant => !stopped.ContainsKey(grant.Resource.Project.Id)
+                && grant.Allows(ProjectCenterPermissions.Tab(tab)) && (permission is null || grant.Allows(permission)))
             .Select(grant => grant.Resource.Project.Id).ToArray();
         var planIds = Viewable("project-plan", "project.plan.view");
         var oplIds = Viewable("opl", "project.opl.view").ToHashSet();
@@ -55,7 +57,7 @@ public sealed class ProjectMemberWorkload(IPdmRepository repository, IProjectPla
 
         void Add(Guid target, Guid id, string? assignees, string source, string title, string status, DateOnly? due = null)
         {
-            if (!readable.TryGetValue(target, out var grant)) return;
+            if (stopped.ContainsKey(target) || !readable.TryGetValue(target, out var grant)) return;
             var project = grant.Resource.Project;
             foreach (var member in MemberNames(assignees))
             {

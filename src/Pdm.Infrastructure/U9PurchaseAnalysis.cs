@@ -5,8 +5,7 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class U9OpenApiClient
 {
-    public async Task<IReadOnlyList<PurchaseAnalysisLine>> QueryPurchaseAnalysisAsync(string baseUrl, string token,
-        string organization, DateOnly from, DateOnly through, CancellationToken ct)
+    public async Task<IReadOnlyList<PurchaseAnalysisLine>> QueryPurchaseAnalysisAsync(U9AuthenticationRequest authentication, DateOnly from, DateOnly through, CancellationToken ct)
     {
         string[] fields = ["ID", "DocLineNo", "PurchaseOrder.ID", "PurchaseOrder.Org.Code", "PurchaseOrder.DocNo", "PurchaseOrder.BusinessDate",
             "PurchaseOrder.DocumentType.Code", "PurchaseOrder.DocumentType.Name", "PurchaseOrder.DocumentType.BusinessType",
@@ -15,13 +14,17 @@ public sealed partial class U9OpenApiClient
             "PurchaseOrder.PurOper.Code", "PurchaseOrder.PurOper.Name", "ItemInfo.ItemCode", "ItemInfo.ItemName", "ItemInfo.ItemID.SPECS",
             "ItemInfo.ItemID.DescFlexField.PubDescSeg3", "ItemInfo.ItemID.MainItemCategory.Code", "ItemInfo.ItemID.MainItemCategory.Name",
             "Project.Code", "SeiBanCode"];
+        async Task<string> Authenticate(CancellationToken token) =>
+            (await AuthenticateAsync(authentication, token)).Token;
+        var session = new ProcurementReadSession(await Authenticate(ct), Authenticate);
+        var organization = authentication.OrganizationCode;
         var result = new Dictionary<string, PurchaseAnalysisLine>();
         // The installed CommonEntity contract supports IN but not range predicates. Refresh bounded date windows
         // atomically so historical corrections and cancellations cannot survive an unreliable incremental cursor.
         for (var start = from; start <= through; start = start.AddDays(31)) {
             var end = start.AddDays(30) < through ? start.AddDays(30) : through;
             var dates = string.Join(',', Enumerable.Range(0, end.DayNumber - start.DayNumber + 1).Select(i => start.AddDays(i).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " 00:00:00"));
-            var rows = await QueryProcurementEntityPagesAsync(baseUrl, token, "UFIDA.U9.PM.PO.POLine", fields,
+            var rows = await QueryProcurementEntityPagesAsync(authentication.BaseUrl, session, "UFIDA.U9.PM.PO.POLine", fields,
                 [new { Field = "PurchaseOrder.Org.Code", Operator = "eq", Value = organization }, new { Field = "PurchaseOrder.BusinessDate", Operator = "in", Value = dates }], ct);
             foreach (var row in rows) {
                 string Text(string field) => EntityText(row, field)?.Trim() ?? "";

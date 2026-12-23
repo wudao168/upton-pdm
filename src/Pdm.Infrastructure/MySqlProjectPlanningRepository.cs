@@ -86,6 +86,82 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
         return rows.Select(row => Deserialize<ProjectPlan>(row) with { RowVersion = row.RowVersion }).Where(plan => !plan.IsDeleted).ToArray();
     }
 
+    public async Task<IReadOnlyDictionary<Guid, string>> ListStoppedStagesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        if (projectIds.Count == 0) return new Dictionary<Guid, string>();
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<(Guid ProjectId, string Stage)>(new CommandDefinition("""
+            SELECT project_id, stage FROM project_work_control WHERE project_id IN @ProjectIds AND stage IN @Stages
+            UNION ALL
+            SELECT plan.project_id, plan.current_stage FROM project_plan plan
+            WHERE plan.project_id IN @ProjectIds AND plan.current_stage IN @Stages
+              AND NOT EXISTS (SELECT 1 FROM project_work_control control WHERE control.project_id = plan.project_id)
+              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(plan.payload_json, '$.isDeleted')), 'false') = 'false'
+            """, new
+            {
+                ProjectIds = projectIds.ToArray(),
+                Stages = new[] { ProjectPlanStage.Paused, ProjectPlanStage.Cancelled, ProjectPlanStage.Terminated }
+            }, cancellationToken: ct));
+        return rows.ToDictionary(row => row.ProjectId, row => row.Stage);
+    }
+
+    public async Task<ProjectWorkControl?> FindWorkControlAsync(Guid projectId, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var row = await connection.QuerySingleOrDefaultAsync<PayloadRow>(new CommandDefinition(
+            "SELECT payload_json, row_version FROM project_work_control WHERE project_id=@ProjectId", new { ProjectId = projectId }, cancellationToken: ct));
+        return row is null ? null : Deserialize<ProjectWorkControl>(row) with { RowVersion = row.RowVersion };
+    }
+
+    public async Task<ProjectWorkControl> SaveWorkControlAsync(ProjectWorkControl control, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var saved = control with { RowVersion = control.RowVersion + 1 };
+        var sql = control.RowVersion == 0
+            ? "INSERT INTO project_work_control(project_id, stage, row_version, effects_pending, payload_json) VALUES(@ProjectId, @Stage, @Version, @Pending, @Payload)"
+            : """
+              UPDATE project_work_control SET stage=@Stage, row_version=@Version, effects_pending=@Pending, payload_json=@Payload
+              WHERE project_id=@ProjectId AND row_version=@ExpectedVersion
+              """;
+        var args = new { saved.ProjectId, saved.Stage, Version = saved.RowVersion, ExpectedVersion = control.RowVersion,
+            Pending = saved.ClosePendingWork || saved.PendingNotice is not null, Payload = Serialize(saved) };
+        try
+        {
+            if (await connection.ExecuteAsync(new CommandDefinition(sql, args, cancellationToken: ct)) == 1) return saved;
+        }
+        catch (MySqlException error) when (error.Number == 1062 && control.RowVersion == 0) { }
+        throw new PdmConflictException("项目执行状态已更新，请刷新后重新确认。");
+    }
+
+    public async Task<IReadOnlyList<ProjectWorkControl>> ListPendingWorkControlsAsync(CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<PayloadRow>(new CommandDefinition(
+            "SELECT payload_json, row_version FROM project_work_control WHERE effects_pending=1", cancellationToken: ct));
+        return rows.Select(row => Deserialize<ProjectWorkControl>(row) with { RowVersion = row.RowVersion }).ToArray();
+    }
+
+    public async Task CompleteWorkControlEffectsAsync(Guid projectId, long rowVersion, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE project_work_control SET effects_pending=0, payload_json=JSON_REMOVE(payload_json, '$.pendingNotice', '$.closePendingWork')
+            WHERE project_id=@ProjectId AND row_version=@RowVersion AND effects_pending=1
+            """, new { ProjectId = projectId, RowVersion = rowVersion }, cancellationToken: ct));
+    }
+
+    public async Task<IReadOnlyList<ProjectPlan>> ListPendingWorkClosuresAsync(CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<PayloadRow>(new CommandDefinition("""
+            SELECT payload_json, row_version FROM project_plan
+            WHERE (JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.closePendingWork')) = 'true'
+                OR JSON_TYPE(JSON_EXTRACT(payload_json, '$.pendingWorkNotice')) = 'OBJECT')
+              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.isDeleted')), 'false') = 'false'
+            """, cancellationToken: ct));
+        return rows.Select(row => Deserialize<ProjectPlan>(row) with { RowVersion = row.RowVersion }).ToArray();
+    }
+
     public async Task<ProjectPlan> SavePlanAsync(ProjectPlan plan, long? expectedRowVersion, ProjectPlanVersion? version, CancellationToken cancellationToken)
         => (await SavePlansAsync([new(plan, expectedRowVersion, version)], cancellationToken))[0];
 

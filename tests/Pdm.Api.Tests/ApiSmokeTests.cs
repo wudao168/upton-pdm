@@ -1058,6 +1058,58 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
     }
 
     [Fact]
+    public async Task ManagedAccountMustSetACompliantPasswordBeforeReceivingASession()
+    {
+        using var signup = factory.CreateClient();
+        signup.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("admin", "Administrator"));
+        var username = $"initial-password-{Guid.NewGuid():N}";
+        const string initialPassword = "11111111";
+        const string newPassword = "Abc9!xyZ";
+        using var created = await signup.PostAsJsonAsync("/api/users", new { username, displayName = "首次改密测试", password = initialPassword, role = nameof(UserRole.Engineer) });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.True((await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("initialPasswordChangeRequired").GetBoolean());
+
+        using var loginClient = factory.CreateClient();
+        async Task<HttpResponseMessage> SignIn(string password, string? replacement = null, string terminal = "web") =>
+            await loginClient.PostAsJsonAsync("/api/auth/login", new { username, password, newPassword = replacement, clientType = terminal });
+
+        foreach (var terminal in new[] { "web", "desktop", "solidworks" })
+        {
+            using var prompt = await SignIn(initialPassword, terminal: terminal);
+            Assert.Equal(HttpStatusCode.Conflict, prompt.StatusCode);
+            var body = await prompt.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("initial_password_change_required", body.GetProperty("code").GetString());
+            Assert.False(body.TryGetProperty("accessToken", out _));
+            Assert.False(body.TryGetProperty("resumeToken", out _));
+        }
+
+        using var wrong = await SignIn("Wrong112", newPassword);
+        Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+        foreach (var invalid in new[] { "12345678", "ABCDEFGH", "abc1234", "xxUPTON12", "AbupTon9" })
+        {
+            using var denied = await SignIn(initialPassword, invalid);
+            Assert.Equal(HttpStatusCode.BadRequest, denied.StatusCode);
+        }
+
+        var parallel = await Task.WhenAll(SignIn(initialPassword, newPassword), SignIn(initialPassword, newPassword));
+        using var signedIn = Assert.Single(parallel, result => result.StatusCode == HttpStatusCode.OK);
+        using var lost = Assert.Single(parallel, result => result != signedIn);
+        Assert.Contains(lost.StatusCode, new[] { HttpStatusCode.Conflict, HttpStatusCode.Unauthorized });
+        var session = (await signedIn.Content.ReadFromJsonAsync<LoginSessionResponse>())!;
+        Assert.False(string.IsNullOrWhiteSpace(session.ResumeToken));
+        loginClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
+        using var profile = await loginClient.GetAsync("/api/auth/me");
+        Assert.Equal(HttpStatusCode.OK, profile.StatusCode);
+        using var forbiddenChange = await loginClient.PutAsJsonAsync("/api/auth/password", new { currentPassword = newPassword, password = "NextUPTON42" });
+        Assert.Equal(HttpStatusCode.BadRequest, forbiddenChange.StatusCode);
+        loginClient.DefaultRequestHeaders.Authorization = null;
+        using var oldPassword = await SignIn(initialPassword);
+        Assert.Equal(HttpStatusCode.Unauthorized, oldPassword.StatusCode);
+        using var nextLogin = await SignIn(newPassword);
+        Assert.Equal(HttpStatusCode.OK, nextLogin.StatusCode);
+    }
+
+    [Fact]
     public async Task PersonalSettings_UpdateProfileAndChangePasswordLikeCrm()
     {
         var repository = factory.Services.GetRequiredService<IPdmRepository>();
@@ -1927,7 +1979,7 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         administratorProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
         administratorMain = Assert.Single(administratorProjects!, item => item.Id == project.Id);
         Assert.True(administratorMain.CanManageMainStaffing);
-        Assert.False(administratorMain.CanAssignDesigners);
+        Assert.True(administratorMain.CanAssignDesigners);
 
         var administratorStaffingResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/staffing", new
         {
@@ -1975,19 +2027,19 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         Assert.Equal(new[] { "design-lead", "design-lead-2" }, staffingProject!.DesignLeads);
 
         var divisionManagerProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
-        Assert.False(Assert.Single(divisionManagerProjects!, item => item.Id == project.Id).CanAssignDesigners);
-        Assert.False(Assert.Single(divisionManagerProjects!, item => item.Id == child.Id).CanAssignDesigners);
+        Assert.True(Assert.Single(divisionManagerProjects!, item => item.Id == project.Id).CanAssignDesigners);
+        Assert.True(Assert.Single(divisionManagerProjects!, item => item.Id == child.Id).CanAssignDesigners);
         var divisionManagerMainDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/designers", new { designers = new[] { "designer-own" } });
-        Assert.Equal(HttpStatusCode.Forbidden, divisionManagerMainDesignersResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, divisionManagerMainDesignersResponse.StatusCode);
         var divisionManagerDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "designer-own" } });
-        Assert.Equal(HttpStatusCode.Forbidden, divisionManagerDesignersResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, divisionManagerDesignersResponse.StatusCode);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("project-manager", "Engineer"));
         var projectManagerProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
-        Assert.False(Assert.Single(projectManagerProjects!, item => item.Id == project.Id).CanAssignDesigners);
-        Assert.False(Assert.Single(projectManagerProjects!, item => item.Id == child.Id).CanAssignDesigners);
+        Assert.True(Assert.Single(projectManagerProjects!, item => item.Id == project.Id).CanAssignDesigners);
+        Assert.True(Assert.Single(projectManagerProjects!, item => item.Id == child.Id).CanAssignDesigners);
         var projectManagerDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{child.Id}/designers", new { designers = new[] { "designer-own" } });
-        Assert.Equal(HttpStatusCode.Forbidden, projectManagerDesignersResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, projectManagerDesignersResponse.StatusCode);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("design-lead", "Engineer"));
         var mainDesignersResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/designers", new { designers = new[] { "staffing-no-membership" } });
         Assert.Equal(HttpStatusCode.OK, mainDesignersResponse.StatusCode);
@@ -2034,9 +2086,9 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("mechanical-supervisor", "Approver"));
         var mechanicalSupervisorProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
-        Assert.False(Assert.Single(mechanicalSupervisorProjects!, item => item.Id == project.Id).CanAssignDesigners);
+        Assert.True(Assert.Single(mechanicalSupervisorProjects!, item => item.Id == project.Id).CanAssignDesigners);
         var mechanicalSupervisorResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/designers", new { designers = new[] { "designer-own" } });
-        Assert.Equal(HttpStatusCode.Forbidden, mechanicalSupervisorResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, mechanicalSupervisorResponse.StatusCode);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("designer-own", "Engineer"));
         var unrelatedEngineerProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");

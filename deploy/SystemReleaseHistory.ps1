@@ -182,3 +182,32 @@ function Get-UplmReleaseHistory {
         return 0
     }; Descending = $true })
 }
+
+function Set-UplmServerReleaseMetadata {
+    param(
+        [Parameter(Mandatory = $true)][object]$Bootstrap,
+        [Parameter(Mandatory = $true)][string]$Version,
+        [string]$ReleaseNote,
+        [object]$ReleasedAt
+    )
+
+    $previousVersion = [string](Get-UplmPropertyValue -InputObject $Bootstrap -Name 'ConfigurationVersion')
+    $history = @((Get-UplmPropertyValue -InputObject $Bootstrap -Name 'ReleaseHistory') |
+        Where-Object { $null -ne $_ -and $_.Version -ne $Version })
+    $baseline = @()
+    if ($previousVersion -and $previousVersion -ne $Version -and $previousVersion -notin @($history.Version)) {
+        $baseline = @($Bootstrap)
+    }
+    $releases = @(Get-UplmReleaseHistory -CurrentVersion $Version -CurrentReleaseNote $ReleaseNote `
+        -CurrentDesktopVersion $Bootstrap.Desktop.Version -CurrentSolidWorksAddinVersion $Bootstrap.SolidWorksAddin.Version `
+        -SourceBootstraps $baseline)
+    $release = $releases | Where-Object Version -eq $Version | Select-Object -First 1
+    $missingPrevious = @($releases | Where-Object { $_.Version -eq $previousVersion -and $_.Version -ne $Version })
+    $release.ReleasedAt = Get-UplmReleasedAt -Version $Version -ReleasedAt $ReleasedAt
+    $Bootstrap | Add-Member -NotePropertyMembers ([ordered]@{
+        ConfigurationVersion = $Version
+        ReleasedAt = $release.ReleasedAt
+        ReleaseNote = $release.ReleaseNote
+        ReleaseHistory = @($release) + $missingPrevious + $history
+    }) -Force
+}

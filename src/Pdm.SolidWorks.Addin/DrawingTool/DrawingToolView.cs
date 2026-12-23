@@ -23,27 +23,25 @@ internal sealed class DrawingToolView : UserControl
     private Size actionButtonSize;
     private Font assemblyNodeFont;
     private readonly TreeView fileTree = new TreeView { Dock = DockStyle.Fill, CheckBoxes = true, HideSelection = false, ShowNodeToolTips = true };
+    private readonly Bitmap fileLabelSpacer = new Bitmap(1, 1);
+    private ImageList fileTreeSpacing;
+    private const int FileLabelGap = 10;
     private readonly TextBox filter = TextField("筛选文件名或配置");
     private readonly Label selection = new Label { AutoSize = true, Dock = DockStyle.Fill,
-        TextAlign = ContentAlignment.MiddleLeft, Text = "已选 0 个零件", Margin = new Padding(0, 0, 6, 0) };
+        TextAlign = ContentAlignment.MiddleLeft, Text = "已选 0 个图档", Margin = new Padding(0, 0, 6, 0) };
     private readonly CheckBox enabledTool = Check("启用工程图工具");
-    private readonly Button add = Button("添加文件");
-    private readonly Button readCurrent = Button("读取设计树");
-    private readonly Button remove = Button("移除勾选");
     private readonly Button generate = Button("生成图纸");
     private readonly Button check = Button("检查图纸");
     private readonly Button save = Button("保存方案");
     private readonly Button moreSettings = Button("更多设置");
     private readonly Button stop = Button("停止");
     private readonly Button selectFiles = Button("选择图档");
-    private readonly Button selectVisible = Button("勾选可见");
-    private readonly Button clearVisible = Button("取消可见");
+    private readonly Button selectVisible = Button("全部勾选");
     private readonly Button confirmFiles = Button("确定");
     private readonly Button cancelFiles = Button("取消");
-    private readonly ComboBox classification = SelectionFilter("物料分类");
     private readonly ComboBox fileType = SelectionFilter("图档类型");
     private readonly Label filterHint = Label("");
-    private readonly Dictionary<FileChoice, FileChoice[]> assemblyGroups = new();
+    private readonly List<TreeNode> visibleSelectableNodes = new();
     private readonly Label selectionStatus = Label("");
     private readonly Label dialogSelectionCount = Label("");
     private string systemTemplate;
@@ -52,6 +50,8 @@ internal sealed class DrawingToolView : UserControl
     private Form selectionDialog;
     private TableLayoutPanel selectionLayout;
     private int designEpoch;
+    private string activeDocumentPath;
+    private const int SelectionActionWidth = 100;
     private readonly ComboBox preset = Select("出图方案", true);
     private readonly TextBox backupTemplate = TextField("备用企业模板");
     private readonly TextBox template = TextField("工程图模板");
@@ -100,6 +100,7 @@ internal sealed class DrawingToolView : UserControl
     private bool allowRun;
     private bool readingCurrent;
     private FileChoice currentDesign;
+    internal Func<string, string[]> ReadRelatedDrawingPaths { get; set; }
 
     internal DrawingToolView(DrawingToolRunner runner)
     {
@@ -126,36 +127,34 @@ internal sealed class DrawingToolView : UserControl
         enabledTool.CheckedChanged += (_, _) => SetEnabled();
         annotate.CheckedChanged += (_, _) => UpdateDimensionMode();
         preset.SelectionChangeCommitted += (_, _) => ApplyPreset();
-        selectFiles.Click += (_, _) => ShowFileSelection();
-        classification.Items.AddRange(new object[] { "全部分类", "非标件", "标准件", "未归类", "其他分类", "外购件", "二次加工件" });
-        classification.SelectedIndex = 0;
-        classification.SelectedIndexChanged += (_, _) => RenderFiles();
-        fileType.Items.AddRange(new object[] { "全部类型", "ASM 装配体", "PRT 零件", "装配图" });
+        selectFiles.Click += async (_, _) => await runner.RunOnTaskPaneAsync(ShowFileSelectionAsync);
+        fileType.Items.AddRange(new object[] { "全部类型", "ASM 装配体", "PRT 零件", "DRW 工程图" });
         fileType.SelectedIndex = (int)DrawingFileType.All;
         fileType.SelectedIndexChanged += (_, _) => RenderFiles();
-        selectVisible.Click += (_, _) => SetVisibleSelection(null, true);
-        clearVisible.Click += (_, _) => SetVisibleSelection(null, false);
-        add.Click += async (_, _) => await runner.RunOnTaskPaneAsync(() => ChooseFilesAsync(false));
-        readCurrent.Click += (_, _) => ReadCurrentDesign();
-        check.Click += async (_, _) => await runner.RunOnTaskPaneAsync(() => ChooseFilesAsync(true));
+        selectVisible.Click += (_, _) => ToggleVisibleSelection();
+        check.Click += async (_, _) => await runner.RunOnTaskPaneAsync(ChooseDrawingsToCheckAsync);
+        check.Enabled = false;
         hints.SetToolTip(check, "只读检查已有工程图的图框、模型引用、视图布局和标注。点击结果状态查看详情。");
         generate.Click += async (_, _) => await runner.RunOnTaskPaneAsync(GenerateAsync);
         save.Click += (_, _) => SavePreset();
         stop.Click += (_, _) => RequestStop();
         SetActionButtonSize(new Size(80, 30));
         filter.TextChanged += (_, _) => RenderFiles();
+        fileTree.DpiChangedAfterParent += (_, _) => ApplyFileTreeLabelGap();
+        ApplyFileTreeLabelGap();
         fileTree.NodeMouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left && fileTree.Enabled && !synchronizing && !e.Node.Checked &&
+                e.Node.Tag is FileChoice item && InScope(item) &&
                 (fileTree.HitTest(e.Location).Location & TreeViewHitTestLocations.Label) != 0)
                 e.Node.Checked = true;
         };
-        fileTree.AfterCheck += (_, e) => ChangeCheck(e.Node);
-        remove.Click += (_, _) =>
+        fileTree.BeforeCheck += (_, e) =>
         {
-            RemoveSelected(files);
-            RenderFiles();
+            if (e.Node.Tag is FileChoice item && DrawingToolProtocol.IsDrawing(item.Model.Path))
+                e.Cancel = true;
         };
+        fileTree.AfterCheck += (_, e) => ChangeCheck(e.Node);
         UpdateCommands();
     }
 
@@ -262,27 +261,23 @@ internal sealed class DrawingToolView : UserControl
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 6, RowCount = 2, Margin = Padding.Empty };
-        toolbar.RowStyles.Add(ActionRow());
-        toolbar.RowStyles.Add(ActionRow());
-        for (var i = 0; i < 3; i++) toolbar.ColumnStyles.Add(ActionColumn());
-        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        toolbar.ColumnStyles.Add(ActionColumn());
-        toolbar.ColumnStyles.Add(ActionColumn());
-        toolbar.Controls.Add(readCurrent, 0, 0);
-        toolbar.Controls.Add(add, 1, 0);
-        toolbar.Controls.Add(remove, 2, 0);
-        toolbar.Controls.Add(cancelFiles, 4, 0);
-        toolbar.Controls.Add(confirmFiles, 5, 0);
-        layout.Controls.Add(toolbar, 0, 0);
-
+        var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5, RowCount = 1, Margin = Padding.Empty };
+        toolbar.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        for (var i = 0; i < toolbar.ColumnCount; i++)
+            toolbar.ColumnStyles.Add(i == 1 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.Absolute, SelectionActionWidth + 4));
+        PdmTaskPaneControl.ConfigurePrimaryToolbarButton(confirmFiles);
+        foreach (var button in new[] { selectVisible, cancelFiles, confirmFiles })
+        {
+            button.AutoSize = false;
+            button.Dock = DockStyle.Fill;
+        }
         SetTextHintOnHandleCreated(filter, "文件名或配置");
-        toolbar.Controls.Add(fileType, 0, 1);
-        toolbar.Controls.Add(classification, 1, 1);
-        toolbar.Controls.Add(filter, 2, 1);
-        toolbar.SetColumnSpan(filter, 2);
-        toolbar.Controls.Add(selectVisible, 4, 1);
-        toolbar.Controls.Add(clearVisible, 5, 1);
+        toolbar.Controls.Add(fileType, 0, 0);
+        toolbar.Controls.Add(filter, 1, 0);
+        toolbar.Controls.Add(selectVisible, 2, 0);
+        toolbar.Controls.Add(cancelFiles, 3, 0);
+        toolbar.Controls.Add(confirmFiles, 4, 0);
+        layout.Controls.Add(toolbar, 0, 0);
         layout.Controls.Add(fileTree, 0, 1);
         var feedback = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
         feedback.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -292,7 +287,6 @@ internal sealed class DrawingToolView : UserControl
         feedback.Controls.Add(dialogSelectionCount, 1, 0);
         layout.Controls.Add(feedback, 0, 2);
 
-        PdmTaskPaneControl.ConfigurePrimaryToolbarButton(confirmFiles);
         confirmFiles.DialogResult = DialogResult.OK;
         cancelFiles.DialogResult = DialogResult.Cancel;
         filterHint.AutoSize = true;
@@ -300,9 +294,9 @@ internal sealed class DrawingToolView : UserControl
         return layout;
     }
 
-    private void ShowFileSelection()
+    private async Task ShowFileSelectionAsync()
     {
-        if (selectionDialog != null || stopSource != null || readingCurrent || !allowRun) return;
+        if (selectionDialog != null || stopSource != null || readingCurrent || openingResult || !allowRun) return;
         var epoch = designEpoch;
         var savedDesignIndex = files.IndexOf(currentDesign);
         var savedType=fileType.SelectedIndex;
@@ -313,28 +307,31 @@ internal sealed class DrawingToolView : UserControl
             ShowInTaskbar = false, MinimizeBox = false, Font = Font,
             AutoScaleMode = AutoScaleMode.Dpi, AcceptButton = confirmFiles, CancelButton = cancelFiles
         };
-        var minWidth = Math.Max(540, 5 * (actionButtonSize.Width + 4) + 40);
+        var minWidth = 4 * (SelectionActionWidth + 4) + 140;
         DialogWindowSizing.FitPropertyDialog(dialog, Handle, minWidth, Math.Max(minWidth, 760));
         dialog.Controls.Add(selectionLayout);
         selectionDialog = dialog;
-        selectionStatus.Text = "";
+        selectionStatus.Text = currentDesign?.Model.Warning ?? "";
         dialog.Shown += (_, _) =>
         {
             if (currentDesign == null) ReadCurrentDesign();
         };
-        dialog.FormClosing += (_, args) =>
+        dialog.FormClosing += (_, _) => currentDesignRead?.Cancel();
+        string drawingToOpen = null;
+        void OpenDrawingOnDoubleClick(object sender, TreeNodeMouseClickEventArgs e)
         {
-            currentDesignRead?.Cancel();
-            if (!shuttingDown && stopSource != null)
-            {
-                args.Cancel = true;
-                RequestStop();
-            }
-        };
-        RenderFiles();
-        UpdateCommands();
+            if (e.Button != MouseButtons.Left || !fileTree.Enabled || e.Node.Tag is not FileChoice file ||
+                !DrawingToolProtocol.IsDrawing(file.Model.Path) ||
+                (fileTree.HitTest(e.Location).Location & TreeViewHitTestLocations.Label) == 0) return;
+
+            drawingToOpen = file.Model.Path;
+            dialog.DialogResult = DialogResult.Cancel;
+        }
+        fileTree.NodeMouseDoubleClick += OpenDrawingOnDoubleClick;
         try
         {
+            RenderFiles();
+            UpdateCommands();
             var confirmed = dialog.ShowDialog(this) == DialogResult.OK;
             if (!confirmed && !shuttingDown)
             {
@@ -354,15 +351,25 @@ internal sealed class DrawingToolView : UserControl
         catch (Exception error) { ReportFailure("无法打开图档选择窗口，请重试。", error); }
         finally
         {
+            fileTree.NodeMouseDoubleClick -= OpenDrawingOnDoubleClick;
             dialog.Controls.Remove(selectionLayout);
             selectionDialog = null;
             if (!IsDisposed) UpdateCommands();
         }
+        if (drawingToOpen != null && !IsDisposed && !shuttingDown)
+            await OpenDrawingAsync(drawingToOpen, fromSelection: true);
+    }
+
+    internal void RefreshActiveDocument(string document)
+    {
+        if (!string.Equals(activeDocumentPath,document,StringComparison.OrdinalIgnoreCase))
+            InvalidateCurrentDesign(document);
     }
 
     internal void InvalidateCurrentDesign(string document)
     {
         if (IsDisposed || shuttingDown) return;
+        activeDocumentPath=document;
         designEpoch++;
         if (stopSource==null && generationDocument!=null &&
             !string.Equals(generationDocument,document,StringComparison.OrdinalIgnoreCase))
@@ -374,10 +381,14 @@ internal sealed class DrawingToolView : UserControl
         if (readingCurrent)
         {
             currentDesignRead?.Cancel();
-            selectionStatus.Text = "当前图档已切换，请重新读取设计树。";
+            selectionStatus.Text = "当前图档已切换，正在更新列表。";
         }
         DropCurrentDesign();
-        if (selectionDialog != null) RenderFiles();
+        if (selectionDialog != null)
+        {
+            RenderFiles();
+            if (selectionDialog.Visible && !readingCurrent) ReadCurrentDesign();
+        }
         else
         {
             UpdateSelection();
@@ -388,7 +399,7 @@ internal sealed class DrawingToolView : UserControl
 
     private void DropCurrentDesign()
     {
-        if (currentDesign != null) files.Remove(currentDesign);
+        files.Clear();
         currentDesign = null;
     }
 
@@ -464,21 +475,26 @@ internal sealed class DrawingToolView : UserControl
                 results.Rows[args.RowIndex].Tag is not DrawingToolEvent { Kind: "item" } item) return;
             if (args.ColumnIndex == 1 && !item.CanOpenGenerated) await ShowResultDetails(item);
             if (args.ColumnIndex != 2 || !item.CanOpenGenerated || !allowRun) return;
-            openingResult = true;
-            UpdateCommands();
-            try { await runner.OpenGeneratedAsync(item.Output); }
-            catch (Exception error) { ReportFailure("无法打开生成的图纸，请核对文件路径及当前工作区。", error); }
-            finally
-            {
-                openingResult = false;
-                if (!IsDisposed) UpdateCommands();
-            }
+            await OpenDrawingAsync(item.Output);
         };
         results.CellDoubleClick += (_, args) =>
         {
             if (args.ColumnIndex == 0 && args.RowIndex >= 0 && results.Rows[args.RowIndex].Tag is DrawingToolEvent item && !string.IsNullOrWhiteSpace(item.Output))
                 RevealResultFile(item.Output);
         };
+    }
+
+    private async Task OpenDrawingAsync(string path, bool fromSelection = false)
+    {
+        openingResult = true;
+        UpdateCommands();
+        try { await runner.OpenDrawingAsync(path, fromSelection); }
+        catch (Exception error) { ReportFailure("无法打开工程图，请核对文件路径及当前工作区。", error); }
+        finally
+        {
+            openingResult = false;
+            if (!IsDisposed) UpdateCommands();
+        }
     }
 
     private async Task ShowResultDetails(DrawingToolEvent item)
@@ -609,24 +625,23 @@ internal sealed class DrawingToolView : UserControl
         catch (Exception error) { ReportFailure("无法保存工程图工具配置，请检查本机目录权限。", error); return false; }
     }
 
-    private async Task ChooseFilesAsync(bool drawings)
+    private async Task ChooseDrawingsToCheckAsync()
     {
         using var picker = new OpenFileDialog
         {
-            Multiselect = true, CheckFileExists = true, Title = drawings ? "选择要自检的本地工程图" : "选择要出图的本地零件或总装",
-            Filter = drawings ? "SOLIDWORKS 工程图|*.slddrw" : "SOLIDWORKS 零件和装配体|*.sldprt;*.sldasm"
+            Multiselect = true, CheckFileExists = true, Title = "选择要自检的本地工程图",
+            Filter = "SOLIDWORKS 工程图|*.slddrw"
         };
-        if (picker.ShowDialog((IWin32Window)selectionDialog ?? this) != DialogResult.OK) return;
-        var existing = new HashSet<string>(files.Select(file => file.Model.Path), StringComparer.OrdinalIgnoreCase);
-        var paths = picker.FileNames.Distinct(StringComparer.OrdinalIgnoreCase).Where(path => drawings || !existing.Contains(path)).ToArray();
-        if (paths.Length == 0) { selectionStatus.Text = "这些文件已在图档清单内。"; return; }
-        await RunAsync(drawings ? "check" : "inspect", paths.Select(path => new DrawingToolInput { Path = path }).ToArray(),
-            drawings ? ReadOptions() : null);
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        var inputs = picker.FileNames.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(path => new DrawingToolInput { Path = path }).ToArray();
+        await RunAsync("check", inputs, ReadOptions());
     }
 
     private async void ReadCurrentDesign()
     {
         if (readingCurrent || stopSource != null || IsDisposed) return;
+        var epoch = designEpoch;
         using var read = new CancellationTokenSource();
         currentDesignRead = read;
         readingCurrent = true;
@@ -635,7 +650,6 @@ internal sealed class DrawingToolView : UserControl
         try
         {
             if (IsDisposed || shuttingDown) return;
-            var epoch = designEpoch;
             await Task.Yield();
             var model = await runner.ReadCurrentDesignAsync(message =>
             {
@@ -644,11 +658,18 @@ internal sealed class DrawingToolView : UserControl
             if (read.IsCancellationRequested || IsDisposed || shuttingDown || epoch != designEpoch) return;
             DropCurrentDesign();
             currentDesign = new FileChoice(model);
-            files.Insert(0, currentDesign);
+            files.Add(currentDesign);
+            foreach (var drawing in ReadRelatedDrawingPaths?.Invoke(model.Path) ?? Array.Empty<string>())
+                if (!DrawingEngine.SamePath(drawing,model.Path))
+                    files.Add(new FileChoice(new DrawingToolModel { Path = drawing }));
             selectionStatus.Text = model.Warning ?? ("已读取 " + Path.GetFileName(model.Path) + " 的设计树。");
         }
         catch (OperationCanceledException) when (read.IsCancellationRequested) { }
-        catch (Exception error) { ReportFailure("无法读取设计树，请检查当前零件或装配体后重试。", error, selectionStatus); }
+        catch (Exception error)
+        {
+            if (!read.IsCancellationRequested && epoch == designEpoch)
+                ReportFailure("无法读取当前图档，请检查文件后重新打开「选择图档」。", error, selectionStatus);
+        }
         finally
         {
             currentDesignRead = null;
@@ -657,14 +678,15 @@ internal sealed class DrawingToolView : UserControl
             {
                 RenderFiles();
                 UpdateCommands();
+                if (!shuttingDown && epoch != designEpoch && selectionDialog?.Visible == true)
+                    ReadCurrentDesign();
             }
         }
     }
 
     // 预览和实际出图共用文件身份。不同目录的同名文件可分别显示，同一文件多配置仍须先消除冲突。
-    // 装配图按组件节点本身勾选，切换到原有筛选仍按下属零件出图。两个选择集互不混入。
-    private bool AssemblyMode => fileType.SelectedIndex==(int)DrawingFileType.AssemblyDrawing;
-    private bool InScope(FileChoice item)=>AssemblyMode ? item.AssemblyEligible : item.Eligible;
+    // 类型和关键词只影响显示，勾选的零件、装配体都可以作为出图源。
+    private static bool InScope(FileChoice item) => item.AssemblyEligible || item.Eligible;
 
     private DrawingToolInput[] SelectedInputs() =>
         Flatten(files).Where(file=>file.Selected && InScope(file)).OrderBy(file=>file.Order)
@@ -695,6 +717,14 @@ internal sealed class DrawingToolView : UserControl
         }
         await RunAsync("generate", inputs, ReadOptions(), startNewBatch);
     }
+
+    private bool CanConfirmActivePart => !string.IsNullOrWhiteSpace(activeDocumentPath) &&
+        Path.IsPathRooted(activeDocumentPath) && DrawingToolProtocol.IsPart(activeDocumentPath);
+
+    private bool ConfirmActivePart(DrawingToolInput input) =>
+        MessageBox.Show(this, "生成当前零件的工程图？" + Environment.NewLine + Environment.NewLine +
+            Path.GetFileName(input.Path) + Environment.NewLine + "配置 " + input.Configuration,
+            "确认生成工程图", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
 
     private void ShowPending(DrawingToolInput[] inputs, bool checking, bool retainCompleted = false)
     {
@@ -747,44 +777,39 @@ internal sealed class DrawingToolView : UserControl
     private async Task RunAsync(string operation, DrawingToolInput[] items, DrawingToolOptions options, bool startNewBatch = false)
     {
         if (stopSource != null || readingCurrent || !allowRun || items.Length == 0 && operation!="generate") return;
-        var inspecting = operation == "inspect";
         var generating = operation == "generate";
-        var request = new DrawingToolRequest { Operation = operation, Files = items, Options = options, StartNewDrawingBatch=startNewBatch };
+        var request = new DrawingToolRequest
+        {
+            Operation = operation, Files = items, Options = options, StartNewDrawingBatch = startNewBatch,
+            ConfirmActivePart = generating && !startNewBatch && CanConfirmActivePart
+                ? (Func<DrawingToolInput, bool>)ConfirmActivePart : null
+        };
         using var cancel = new CancellationTokenSource();
         stopSource = cancel;
         UpdateCommands();
         try
         {
             if (cancel.IsCancellationRequested || IsDisposed) return;
-            if (inspecting) selectionStatus.Text = "正在读取图档…";
-            else
-            {
-                batchSummary = compactBatchSummary = null;
-                if (!generating) progress.SetProgress(0, items.Length);
-                clock.StartClock();
-                status.Text = operation == "generate" ? "正在核对出图模板…" : "正在准备当前 SOLIDWORKS 会话中的任务。";
-            }
-            var previouslySelected = inspecting
-                ? new HashSet<string>(Flatten(files).Where(file => file.Selected).Select(SelectionKey), StringComparer.OrdinalIgnoreCase)
-                : null;
+            batchSummary = compactBatchSummary = null;
+            if (!generating) progress.SetProgress(0, items.Length);
+            clock.StartClock();
+            status.Text = generating ? "正在准备出图…" : "正在准备当前 SOLIDWORKS 会话中的任务。";
             // Runner 已在窗格 STA 上逐件回调。首件预检通过后再切换结果，取消重选模板保留原清单。
-            IProgress<DrawingToolEvent> observer = inspecting
-                ? new CallbackProgress<DrawingToolEvent>(item => ObserveSelection(item, previouslySelected))
-                : new CallbackProgress<DrawingToolEvent>(item =>
+            var observer = new CallbackProgress<DrawingToolEvent>(item =>
+            {
+                if (IsDisposed || shuttingDown) return;
+                if (item.Kind == "progress" && item.Completed == 0)
                 {
-                    if (IsDisposed || shuttingDown) return;
-                    if (item.Kind == "progress" && item.Completed == 0)
-                    {
-                        var retain = generating && !startNewBatch && resultBatchKey==request.DrawingBatchKey;
-                        ShowPending(request.Files, operation == "check", retain);
-                        resultBatchKey=request.DrawingBatchKey;
-                    }
-                    Observe(item);
-                });
+                    var retain = generating && !request.StartNewDrawingBatch && resultBatchKey==request.DrawingBatchKey;
+                    ShowPending(request.Files, !generating, retain);
+                    resultBatchKey=request.DrawingBatchKey;
+                }
+                Observe(item);
+            });
             await runner.RunAsync(request, observer, cancel);
         }
-        catch (OperationCanceledException) { if (!IsDisposed) (inspecting ? selectionStatus : status).Text = "任务已停止。"; }
-        catch (Exception error) { ReportFailure("工程图任务无法启动，请检查本机目录和 SOLIDWORKS 安装。", error, inspecting ? selectionStatus : null); }
+        catch (OperationCanceledException) { if (!IsDisposed) status.Text = "任务已停止。"; }
+        catch (Exception error) { ReportFailure("工程图任务无法启动，请检查本机目录和 SOLIDWORKS 安装。", error); }
         finally
         {
             if (request.DrawingBatchStarted) generationSelectionConfirmed=false;
@@ -796,8 +821,7 @@ internal sealed class DrawingToolView : UserControl
             stopSource = null;
             if (!IsDisposed)
             {
-                if (inspecting) RenderFiles();
-                else clock.StopClock();
+                clock.StopClock();
                 UpdateCommands();
             }
         }
@@ -878,29 +902,6 @@ internal sealed class DrawingToolView : UserControl
             ? batchSummary : compactBatchSummary;
     }
 
-    private static string SelectionKey(FileChoice file) => Path.GetFullPath(file.Model.Path)+"\0"+file.Model.Configuration;
-
-    private void ObserveSelection(DrawingToolEvent item, HashSet<string> selectedPaths)
-    {
-        if (IsDisposed || shuttingDown || selectionDialog == null) return;
-        if (item.Kind == "model" && item.Model != null)
-        {
-            var choice = new FileChoice(item.Model);
-            foreach(var assembly in Flatten(new[]{choice}).Where(file=>file.AssemblyEligible))
-                assembly.Selected=selectedPaths.Contains(SelectionKey(assembly));
-            foreach (var file in Flatten(new[] { choice }).Where(file => file.Eligible))
-                file.Selected = selectedPaths.Add(SelectionKey(file));
-            files.Add(choice);
-        }
-        else if (item.Kind == "error" || item.Status == "failed")
-            selectionStatus.Text = item.Message;
-        else if (item.Kind == "done")
-        {
-            if (item.Status == "stopped") selectionStatus.Text = "已停止读取图档。";
-            else if (selectionStatus.Text == "正在读取图档…") selectionStatus.Text = "图档已读取。";
-        }
-    }
-
     private void AddResult(DrawingToolEvent item)
     {
         var findings = item.Findings ?? Array.Empty<string>();
@@ -935,21 +936,19 @@ internal sealed class DrawingToolView : UserControl
             fileTree.Nodes.Clear();
             assemblyNodeFont?.Dispose();
             assemblyNodeFont = null;
-            assemblyGroups.Clear();
+            visibleSelectableNodes.Clear();
             var type = (DrawingFileType)fileType.SelectedIndex;
-            var category = classification.SelectedIndex;
+            fileTree.CheckBoxes = type != DrawingFileType.Drawing;
             var search = filter.Text.Trim();
             // 全部保留设计树，按类型筛选时仅平铺命中项，复用原实例的选择状态和配置。
             foreach (var item in type == DrawingFileType.All ? files : Flatten(files))
             {
                 if (!DrawingToolProtocol.MatchesType(item.Model.Path, type)) continue;
-                var node = CreateNode(item, search, category, type);
+                var node = CreateNode(item, search, type);
                 if (node != null) fileTree.Nodes.Add(node);
             }
             filterHint.Text = fileTree.Nodes.Count == 0 && files.Count > 0 ? "没有匹配的图档，请调整筛选条件。" :
-                type == DrawingFileType.AssemblyDrawing ? "仅生成勾选的装配图，零件勾选保留在原筛选中。" :
-                type == DrawingFileType.Assembly ? "勾选装配体将选中其下符合分类的可用零件，含子装配体。" :
-                type == DrawingFileType.Part ? "只显示零件，切换筛选保留已勾选项。" : "";
+                type == DrawingFileType.Drawing ? "双击工程图打开查看。" : "";
             fileTree.ExpandAll();
             fileTree.SelectedNode = FindNode(fileTree.Nodes, current) ?? (fileTree.Nodes.Count == 0 ? null : fileTree.Nodes[0]);
             var restoredTop = FindNode(fileTree.Nodes, firstVisible);
@@ -971,25 +970,18 @@ internal sealed class DrawingToolView : UserControl
         return null;
     }
 
-    private TreeNode CreateNode(FileChoice item, string search, int category, DrawingFileType type)
+    private TreeNode CreateNode(FileChoice item, string search, DrawingFileType type)
     {
         var children = type == DrawingFileType.All
-            ? item.Children.Select(child => CreateNode(child, search, category, type)).Where(node => node != null).ToArray()
+            ? item.Children.Select(child => CreateNode(child, search, type)).Where(node => node != null).ToArray()
             : Array.Empty<TreeNode>();
         var text = FileCaption(item.Model);
-        if (children.Length == 0 && text.IndexOf(search, StringComparison.OrdinalIgnoreCase) < 0) return null;
-        bool MatchesCategory(FileChoice choice) => category == 0 ||
-            DrawingToolProtocol.IsPart(choice.Model.Path) && category == (int)choice.Model.Classification;
-        if (type == DrawingFileType.Assembly)
-        {
-            var parts = Flatten(item.Children).Where(part => part.Eligible && MatchesCategory(part)).ToArray();
-            if (category != 0 && parts.Length == 0) return null;
-            assemblyGroups.Add(item, parts);
-        }
-        else if (!AssemblyMode && children.Length == 0 && !MatchesCategory(item)) return null;
-        var exclusion=DrawingToolProtocol.IsPart(item.Model.Path) || AssemblyMode ? item.Exclusion : null;
+        var matchesSearch = text.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0;
+        if (children.Length == 0 && !matchesSearch) return null;
+        var drawing = DrawingToolProtocol.IsDrawing(item.Model.Path);
+        var exclusion=drawing ? null : item.Exclusion;
         if(exclusion!=null) text+="  ["+exclusion+"]";
-        var hint = exclusion ?? item.Model.Warning ?? (item.Eligible ? item.Model.Classification switch
+        var hint = drawing ? "双击打开工程图。" : exclusion ?? item.Model.Warning ?? (item.Eligible ? item.Model.Classification switch
         {
             DrawingPartClassification.Standard => "标准件",
             DrawingPartClassification.NonStandard => "非标件",
@@ -1002,72 +994,56 @@ internal sealed class DrawingToolView : UserControl
         if (DrawingToolProtocol.IsAssembly(item.Model.Path))
             node.NodeFont = assemblyNodeFont ??= new Font(fileTree.Font, fileTree.Font.Style | FontStyle.Bold);
         node.Nodes.AddRange(children);
-        if (assemblyGroups.TryGetValue(item, out var group))
-            node.Checked = group.Length > 0 && group.All(part => part.Selected);
-        else if(!AssemblyMode) UpdateBranchCheck(node);
+        if (matchesSearch && InScope(item)) visibleSelectableNodes.Add(node);
         return node;
     }
 
     private static string FileCaption(DrawingToolModel item) =>
         Path.GetFileName(item.Path) + (string.IsNullOrWhiteSpace(item.Configuration) ? "" : "  [" + item.Configuration + "]");
 
+    private void ApplyFileTreeLabelGap()
+    {
+        var width = (FileLabelGap * fileTree.DeviceDpi + 48) / 96;
+        if (fileTreeSpacing?.ImageSize.Width == width) return;
+
+        // 透明图标占位让原生树控件同时计算文件名的位置、点击区间和横向滚动范围。
+        var previous = fileTreeSpacing;
+        fileTreeSpacing = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(width, 1) };
+        fileTreeSpacing.Images.Add(fileLabelSpacer);
+        fileTree.ImageList = fileTreeSpacing;
+        fileTree.ImageIndex = fileTree.SelectedImageIndex = 0;
+        previous?.Dispose();
+    }
+
     private void ChangeCheck(TreeNode node)
     {
         if (synchronizing || stopSource != null) return;
-        if(node.Checked && node.Tag is FileChoice file && file.Exclusion is string reason &&
-            (AssemblyMode || DrawingToolProtocol.IsPart(file.Model.Path)))
-            selectionStatus.Text=reason+"，已有工程图仍可单独检查。";
-        SetVisibleSelection(node, node.Checked);
+        if (node.Tag is FileChoice file && InScope(file)) file.Selected = node.Checked;
+        else if (node.Checked)
+        {
+            var item = (FileChoice)node.Tag;
+            selectionStatus.Text = item.Exclusion ?? item.Model.Warning ?? "请选择零件或装配体作为出图源。";
+            node.Checked = false;
+            return;
+        }
+        UpdateSelection();
     }
 
-    private void SetVisibleSelection(TreeNode node, bool selected)
+    private void ToggleVisibleSelection()
     {
-        var top = fileTree.TopNode;
+        var selected = visibleSelectableNodes.Any(node => !node.Checked);
         synchronizing = true;
         fileTree.BeginUpdate();
         try
         {
-            if (assemblyGroups.Count > 0)
+            foreach (var node in visibleSelectableNodes)
             {
-                var parts = node == null ? assemblyGroups.Values.SelectMany(group => group).Distinct() :
-                    assemblyGroups[(FileChoice)node.Tag];
-                foreach (var part in parts) part.Selected = selected;
-                // 父、子装配体可能同时显示，按同一批零件刷新勾选状态。
-                foreach (TreeNode root in fileTree.Nodes)
-                {
-                    var group = assemblyGroups[(FileChoice)root.Tag];
-                    root.Checked = group.Length > 0 && group.All(part => part.Selected);
-                }
+                ((FileChoice)node.Tag).Selected = selected;
+                if (node.Checked != selected) node.Checked = selected;
             }
-            else if (node == null)
-            {
-                foreach (TreeNode root in fileTree.Nodes) SetSubtreeSelection(root, selected);
-            }
-            else
-            {
-                SetSubtreeSelection(node, selected);
-                for (var parent = node.Parent; parent != null; parent = parent.Parent) UpdateBranchCheck(parent);
-            }
-            if (top != null && fileTree.TopNode != top) fileTree.TopNode = top;
         }
         finally { fileTree.EndUpdate(); synchronizing = false; }
         UpdateSelection();
-    }
-
-    private void SetSubtreeSelection(TreeNode node, bool selected)
-    {
-        foreach (TreeNode child in node.Nodes) SetSubtreeSelection(child, selected);
-        var item = (FileChoice)node.Tag;
-        if (InScope(item)) item.Selected = node.Checked = selected;
-        else if (node.Nodes.Count == 0) node.Checked = false;
-        else UpdateBranchCheck(node);
-    }
-
-    private static void UpdateBranchCheck(TreeNode node)
-    {
-        if (node.Nodes.Count == 0) return;
-        var selectable = node.Nodes.Cast<TreeNode>().Where(child => ((FileChoice)child.Tag).HasSelectableFiles).ToArray();
-        node.Checked = selectable.Length > 0 && selectable.All(child => child.Checked);
     }
 
     private void UpdateSelection()
@@ -1082,15 +1058,19 @@ internal sealed class DrawingToolView : UserControl
         }
         var count = eligible.Count;
         var picked = selected.Count;
-        dialogSelectionCount.Text = "已选 " + picked + "/" + count + (AssemblyMode?" 个装配体":" 个零件");
-        selection.Text = "已选 " + picked + (AssemblyMode?" 个装配体":" 个零件");
+        dialogSelectionCount.Text = "已选 " + picked + "/" + count + " 个图档";
+        selection.Text = "已选 " + picked + " 个图档";
         var idle = stopSource==null && !readingCurrent && !openingResult && allowRun;
         var newBatch = generationSelectionConfirmed && picked>0;
-        generate.Text=newBatch || canContinueDrawingBatch==false ? "生成图纸" : "继续出图";
+        var offersActivePart = canContinueDrawingBatch == null && CanConfirmActivePart;
+        generate.Text=newBatch || offersActivePart || canContinueDrawingBatch==false ? "生成图纸" : "继续出图";
         generate.Enabled = idle && selectionDialog==null && (newBatch || canContinueDrawingBatch!=false);
         hints.SetToolTip(generate, generate.Enabled || canContinueDrawingBatch!=false ? "" :
             "本批没有可继续的任务。重新出图请先在「选择图档」中确认范围。");
-        remove.Enabled = idle && picked>0;
+        var hasVisibleChoices = visibleSelectableNodes.Count > 0;
+        selectVisible.Text = hasVisibleChoices && visibleSelectableNodes.All(node => node.Checked) ? "取消勾选" : "全部勾选";
+        selectVisible.AccessibleName = selectVisible.Text;
+        selectVisible.Enabled = idle && hasVisibleChoices;
     }
 
     private static IEnumerable<FileChoice> Flatten(IEnumerable<FileChoice> collection)
@@ -1102,26 +1082,14 @@ internal sealed class DrawingToolView : UserControl
         }
     }
 
-    private void RemoveSelected(List<FileChoice> items)
-    {
-        if(AssemblyMode)
-        {
-            foreach(var choice in Flatten(items).Where(InScope)) choice.Selected=false;
-            return;
-        }
-        items.RemoveAll(item => item.Selected && item.Eligible);
-        foreach (var item in items) RemoveSelected(item.Children);
-    }
-
     private void UpdateDimensionMode() => dimensionMode.Enabled = stopSource==null && !readingCurrent && allowRun && annotate.Checked;
 
     private void UpdateCommands()
     {
         var idle = stopSource == null && !readingCurrent && !openingResult;
-        readCurrent.Enabled = idle;
         enabledTool.Enabled = idle;
-        foreach (var control in new Control[] { selectFiles, add, remove, check, save, fileTree, filter, fileType, classification,
-            selectVisible, clearVisible, confirmFiles, preset, template, backupTemplate,
+        foreach (var control in new Control[] { selectFiles, save, fileTree, filter, fileType,
+            confirmFiles, preset, template, backupTemplate,
             projection, scale, sameName, iso, autoLayout, annotate, draftingStandard, autoCheck }) control.Enabled = idle && allowRun;
         UpdateDimensionMode();
         foreach (var button in browseButtons) button.Enabled = idle && allowRun;
@@ -1156,6 +1124,8 @@ internal sealed class DrawingToolView : UserControl
         {
             foreach (var font in compactButtonFonts.Values) font.Dispose();
             compactButtonFonts.Clear();
+            fileTreeSpacing?.Dispose();
+            fileLabelSpacer.Dispose();
             assemblyNodeFont?.Dispose();
             assemblyNodeFont = null;
         }
@@ -1245,8 +1215,7 @@ internal sealed class DrawingToolView : UserControl
         SuspendLayout();
         try
         {
-            foreach (var button in new[] { selectFiles, add, readCurrent, remove, selectVisible, clearVisible, confirmFiles, cancelFiles,
-                generate, check, stop, moreSettings, save }.Concat(browseButtons))
+            foreach (var button in new[] { selectFiles, generate, check, stop, moreSettings, save }.Concat(browseButtons))
             {
                 button.AutoSize = false;
                 button.Size = size;
@@ -1254,8 +1223,6 @@ internal sealed class DrawingToolView : UserControl
             }
             foreach (var row in buttonRows) row.Height = size.Height + 2;
             foreach (var column in buttonColumns) column.Width = size.Width + 4;
-            foreach (var combo in new[] { fileType, classification })
-                combo.ItemHeight = Math.Max(1, combo.ItemHeight + size.Height - combo.Height);
             UpdateSettingsHeight();
         }
         finally { ResumeLayout(true); }
@@ -1347,7 +1314,6 @@ internal sealed class DrawingToolView : UserControl
         internal string Exclusion => DrawingSourcePolicy.Reason(Model.Classification);
         internal bool AssemblyEligible => Exclusion==null && string.IsNullOrWhiteSpace(Model.Warning) && DrawingToolProtocol.IsAssembly(Model.Path);
         internal bool Eligible => Exclusion==null && string.IsNullOrWhiteSpace(Model.Warning) && DrawingToolProtocol.IsPart(Model.Path);
-        internal bool HasSelectableFiles => Eligible || Children.Any(child => child.HasSelectableFiles);
         internal List<FileChoice> Children { get; }
         internal FileChoice(DrawingToolModel model)
         {

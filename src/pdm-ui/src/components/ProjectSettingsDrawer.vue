@@ -3,6 +3,7 @@ import { compareProjectsDescending } from '../projectOrder'
 import PersonName from './PersonName.vue'
 import PanelActions from './PanelActions.vue'
 import ProjectDingTalkBinding from './ProjectDingTalkBinding.vue'
+import ProjectWorkControlPanel from './ProjectWorkControlPanel.vue'
 import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
 import { computed, reactive, ref, watch } from 'vue'
@@ -43,8 +44,9 @@ const includeChildren = ref(false)
 const resetReason = ref('')
 const resetConfirmation = ref('')
 const forceReset = ref(false)
-type SettingsTab = 'copy' | 'reset' | 'dingtalk'
+type SettingsTab = 'copy' | 'reset' | 'dingtalk' | 'work-control'
 const activeSettingsTab = ref<SettingsTab>('dingtalk')
+const canControlWork = computed(() => Boolean(props.token && props.project.effectiveProjectPermissions?.includes('project.plan.stage')))
 
 const copySourceProjects = computed(() => props.projects
   .filter(item => item.id !== props.project.id && item.canReadContent)
@@ -250,6 +252,7 @@ async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSumma
     <section class="pdm-project-settings" aria-label="项目设置内容">
       <nav class="pdm-project-settings__tabs" role="tablist" aria-label="项目设置选项卡">
         <button type="button" role="tab" :aria-selected="activeSettingsTab === 'dingtalk'" @click="selectSettingsTab('dingtalk')">钉钉群绑定</button>
+        <button v-if="canControlWork" type="button" role="tab" :aria-selected="activeSettingsTab === 'work-control'" @click="selectSettingsTab('work-control')">执行状态</button>
         <button v-if="canCopyContent" type="button" role="tab" :aria-selected="activeSettingsTab === 'copy'" @click="selectSettingsTab('copy')">项目复制</button>
         <button v-if="canResetContent" type="button" role="tab" :aria-selected="activeSettingsTab === 'reset'" @click="selectSettingsTab('reset')">项目重置</button>
       </nav>
@@ -350,6 +353,7 @@ async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSumma
         </template>
       </section>
       <ProjectDingTalkBinding v-if="modelValue && activeSettingsTab === 'dingtalk'" :key="project.id" :project-id="project.id" :token="token ?? ''" />
+      <ProjectWorkControlPanel v-if="modelValue && canControlWork && activeSettingsTab === 'work-control'" :key="project.id" :project-id="project.id" :token="token ?? ''" />
     </section>
     <template #footer>
       <button type="button" class="pdm-secondary-action" :disabled="pending" @click="closeSettings">取消</button>

@@ -1,4 +1,5 @@
 using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Api;
 
@@ -11,17 +12,17 @@ public sealed class U9MaterialFullSyncCoordinator(
     private readonly object gate = new();
     private Task? activeRun;
 
-    public bool TryStart(string actor, string triggerKind)
+    public bool TryStart(string actor, string triggerKind, U9MaterialFullSyncSettings? settings = null)
     {
         lock (gate)
         {
             if (activeRun is { IsCompleted: false }) return false;
-            activeRun = RunAsync(actor, triggerKind);
+            activeRun = RunAsync(actor, triggerKind, settings);
             return true;
         }
     }
 
-    private async Task RunAsync(string actor, string triggerKind)
+    private async Task RunAsync(string actor, string triggerKind, U9MaterialFullSyncSettings? settings)
     {
         try
         {
@@ -29,7 +30,7 @@ public sealed class U9MaterialFullSyncCoordinator(
             var synchronization = scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(applicationLifetime.ApplicationStopping);
             timeout.CancelAfter(MaximumRunDuration);
-            var run = await synchronization.SynchronizeAsync(actor, triggerKind, timeout.Token);
+            var run = await synchronization.SynchronizeAsync(actor, triggerKind, timeout.Token, settings);
             logger.LogInformation(
                 "U9C material full synchronization completed: {Status}; categories {Completed}/{Total}; created {Created}; refreshed {Refreshed}; skipped {Skipped}.",
                 run.Status, run.CompletedCategoryCount, run.CategoryCount, run.CreatedCount, run.RefreshedCount, run.SkippedCount);

@@ -2,12 +2,14 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
-public sealed class ProjectPlanningService(
+public sealed partial class ProjectPlanningService(
     IProjectPlanningRepository plans,
     IPdmRepository repository,
     TimeProvider timeProvider,
-    IProjectContactInformationRepository? contacts = null)
+    IProjectContactInformationRepository? contacts = null,
+    IProjectOplRepository? opl = null)
 {
+    private readonly ProjectWorkGate work = new(plans, repository);
     public async Task<IReadOnlyList<ProjectPlanTemplate>> ListTemplatesAsync(bool includeInactive, string actor, UserRole role, CancellationToken cancellationToken, Guid? projectId = null)
     {
         var canManageSystem = await CanManageTemplatesAsync(actor, role, cancellationToken);
@@ -131,13 +133,16 @@ public sealed class ProjectPlanningService(
         var plan = await plans.FindPlanAsync(projectId, cancellationToken);
         if (plan is null) return null;
         var visible = await VisibleSyncProjectsAsync(access, [plan], actor, cancellationToken);
-        return WithTaskBounds(FilterSyncResults(VisiblePlan(plan, actor), visible));
+        var stopped = (await work.ReadAsync([access.Resource.Project], cancellationToken)).GetValueOrDefault(projectId);
+        var displayed = FilterSyncResults(VisiblePlan(plan, actor), visible);
+        return WithTaskBounds(WithWorkStage(displayed, stopped));
     }
 
     public async Task<ProjectPlan> GenerateAsync(Guid projectId, GenerateProjectPlanCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
         var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken, ProjectPlanPermissions.Create);
         var project = access.Resource.Project;
+        await work.RequireRunningAsync(projectId, cancellationToken);
         if (command.TotalDurationDays is < 1 or > 3650) throw new PdmRuleException("计划总工期必须为1至3650个自然日。");
         var template = await plans.FindTemplateAsync(command.TemplateId, cancellationToken)
             ?? (await EnsureDefaultTemplateAsync(false, actor, cancellationToken)).FirstOrDefault(item => item.Id == command.TemplateId)
@@ -468,6 +473,7 @@ public sealed class ProjectPlanningService(
     public async Task<ProjectPlan> UpdateProgressAsync(Guid projectId, Guid taskId, UpdateProjectPlanTaskProgressCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
         var project = await RequireManageAsync(projectId, actor, ProjectPlanPermissions.Progress, cancellationToken);
+        await work.RequireRunningAsync(projectId, cancellationToken);
         var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         RequireEffective(current);
         if (current.RowVersion != command.ExpectedRowVersion) throw new PdmConflictException("计划数据已更新，请重新确认后操作。");
@@ -513,6 +519,7 @@ public sealed class ProjectPlanningService(
 
     public async Task SyncReleasedBomProgressAsync(Guid projectId, CancellationToken cancellationToken)
     {
+        if ((await work.ReadAsync([projectId], cancellationToken)).ContainsKey(projectId)) return;
         var current = await plans.FindPlanAsync(projectId, cancellationToken);
         if (current?.ApprovalStatus != ProjectPlanApprovalStatus.Approved) return;
         var published = (await repository.ListReleasePackagesAsync(projectId, cancellationToken))
@@ -581,13 +588,25 @@ public sealed class ProjectPlanningService(
     public async Task<ProjectPlan> SetStageAsync(Guid projectId, SetProjectPlanStageCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
         var project = await RequireManageAsync(projectId, actor, ProjectPlanPermissions.Stage, cancellationToken);
+        if (await plans.FindWorkControlAsync(projectId, cancellationToken) is not null)
+            throw new PdmConflictException("请在项目设置中调整项目执行状态。");
         var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         RequireEffective(current);
         if (current.RowVersion != command.ExpectedRowVersion) throw new PdmConflictException("计划数据已更新，请重新确认后操作。");
         if (command.Stage is not null && command.Stage is not (ProjectPlanStage.Paused or ProjectPlanStage.Cancelled or ProjectPlanStage.Terminated))
             throw new PdmRuleException("人工状态仅用于暂停、取消或终止；正常阶段由任务完成条件自动判断。");
         var reason = Required(command.Reason, 300, "阶段调整原因");
+        if (ProjectWorkGate.IsClosed(current.ManualStage))
+            throw new PdmConflictException("项目已取消或终止，原待办不能直接恢复。");
+        if (current.ManualStage == command.Stage) return FilterSyncResults(current);
+        if (current.PendingWorkNotice is not null)
+        {
+            await SendPendingStageNoticeAsync(project, current.PendingWorkNotice, cancellationToken);
+        }
+        var family = await ReadWorkScopeAsync(project, cancellationToken);
         var now = timeProvider.GetUtcNow();
+        var changed = await ReadWorkChangesAsync(project, family, command.Stage, cancellationToken);
+        var notice = changed.Length == 0 ? null : new ProjectWorkNotice(Guid.NewGuid(), changed, StageNoticeTitle(command.Stage), reason, actor, now);
         var source = current.ChangeDraftSource is null ? null : current.ChangeDraftSource with
         {
             ManualStage = command.Stage, ManualStageReason = command.Stage is null ? null : reason,
@@ -600,17 +619,13 @@ public sealed class ProjectPlanningService(
             ManualStageReason = command.Stage is null ? null : reason,
             CurrentStage = EvaluateStage(current.Tasks, command.Stage, current.Stages),
             ChangeDraftSource = source,
+            ClosePendingWork = ProjectWorkGate.IsClosed(command.Stage),
+            PendingWorkNotice = notice,
             UpdatedBy = actor,
             UpdatedAt = now
         }, command.ExpectedRowVersion, NewVersion(EffectivePlan(current), reason, actor, now), cancellationToken);
         await AuditAsync(actor, "project-plan.stage", nameof(ProjectPlan), saved.Id, $"{project.Code}；{saved.CurrentStage}；{reason}", cancellationToken);
-        if (current.ManualStage != saved.ManualStage)
-            await ProjectActivityFeed.EmitAsync(repository, project, "Status",
-                saved.ManualStage == ProjectPlanStage.Paused ? "项目已暂停" : saved.ManualStage == ProjectPlanStage.Cancelled ? "项目已取消"
-                : saved.ManualStage == ProjectPlanStage.Terminated ? "项目已终止" : "项目已恢复",
-                reason, actor, $"stage:{saved.RowVersion}", now, cancellationToken,
-                extraRecipients: saved.Tasks.Select(task => task.Assignee ?? ""));
-        return FilterSyncResults(saved);
+        return FilterSyncResults(saved) with { PendingWorkNotice = saved.PendingWorkNotice };
     }
 
     public async Task<IReadOnlyList<ProjectPlan>> ReuseAsync(Guid rootProjectId, ReuseProjectPlanCommand command, string actor, UserRole role, CancellationToken cancellationToken)
@@ -698,36 +713,49 @@ public sealed class ProjectPlanningService(
         var visible = projects.Where(item => item.ParentProjectId == rootId).Select(item => item.Id).ToHashSet();
         var loaded = (await plans.ListPlansAsync(projects.Select(item => item.Id).ToArray(), cancellationToken))
             .Select(plan => WithTaskBounds(plan)!).ToDictionary(item => item.ProjectId);
+        var stopped = await work.ReadAsync(projects, cancellationToken);
         var today = DateOnly.FromDateTime(timeProvider.GetUtcNow().LocalDateTime);
         var items = projects.Select(project =>
         {
             loaded.TryGetValue(project.Id, out var plan);
             var effective = plan?.ApprovalStatus == ProjectPlanApprovalStatus.Approved;
-            var operational = plan is null ? null : EffectivePlan(plan);
+            var stop = stopped.GetValueOrDefault(project.Id);
+            var operational = plan is null ? null : WithWorkStage(EffectivePlan(plan), stop);
             var percent = effective ? CompletionPercent(operational!.Tasks, operational.Stages) : 0;
-            var lagging = effective && operational!.Tasks.Any(task => task.Status != ProjectPlanTaskStatus.Completed && task.PlannedFinish < today);
-            var atRisk = !lagging && effective && operational!.Tasks.Any(task => task.Status != ProjectPlanTaskStatus.Completed && task.PlannedFinish >= today && task.PlannedFinish <= today.AddDays(7));
-            return new ProjectPlanPortfolioItem(project.Id, project.Code, project.Name, project.Id == rootId, plan is not null, effective ? operational!.CurrentStage : null, percent,
+            var lagging = stop is null && effective && operational!.Tasks.Any(task => task.Status != ProjectPlanTaskStatus.Completed && task.PlannedFinish < today);
+            var atRisk = stop is null && !lagging && effective && operational!.Tasks.Any(task => task.Status != ProjectPlanTaskStatus.Completed && task.PlannedFinish >= today && task.PlannedFinish <= today.AddDays(7));
+            return new ProjectPlanPortfolioItem(project.Id, project.Code, project.Name, project.Id == rootId, plan is not null, stop ?? (effective ? operational!.CurrentStage : null), percent,
                 operational?.PlannedStart, operational?.PlannedFinish, operational?.ForecastFinish, lagging, atRisk,
-                plan is null ? null : FilterSyncResults(VisiblePlan(plan, actor), visible));
+                plan is null ? null : WithWorkStage(FilterSyncResults(VisiblePlan(plan, actor), visible), stop));
         }).ToArray();
         var active = items.Where(item => item.Plan?.ApprovalStatus == ProjectPlanApprovalStatus.Approved && item.CurrentStage is not (ProjectPlanStage.Cancelled or ProjectPlanStage.Terminated)).ToArray();
-        var stage = active.Any(item => item.CurrentStage == ProjectPlanStage.Paused)
+        var stage = stopped.GetValueOrDefault(rootId) ?? (active.Any(item => item.CurrentStage == ProjectPlanStage.Paused)
             ? ProjectPlanStage.Paused
-            : active.OrderBy(item => Array.FindIndex(item.Plan!.Stages.ToArray(), stage => stage.Code == item.CurrentStage)).Select(item => item.CurrentStage!).FirstOrDefault(ProjectPlanStage.Design);
+            : active.OrderBy(item => Array.FindIndex(item.Plan!.Stages.ToArray(), stage => stage.Code == item.CurrentStage)).Select(item => item.CurrentStage!).FirstOrDefault(ProjectPlanStage.Design));
         var weighted = active.Length == 0 ? 0 : (int)Math.Round(active.Average(item => item.CompletionPercent));
         return new ProjectPlanPortfolio(rootId, stage, weighted, items.Count(item => item.IsLagging), items.Count(item => item.IsAtRisk), active.MinOrDefault(item => item.PlannedStart), active.MaxOrDefault(item => item.PlannedFinish), items);
+    }
+
+    private static ProjectPlan WithWorkStage(ProjectPlan plan, string? stop)
+    {
+        if (stop is not null) return plan with { CurrentStage = stop };
+        return ProjectWorkGate.IsStopped(plan.ManualStage)
+            ? plan with { ManualStage = null, ManualStageReason = null, CurrentStage = EvaluateStage(plan.Tasks, null, plan.Stages) }
+            : plan;
     }
 
     public async Task SendDueRemindersAsync(CancellationToken cancellationToken)
     {
         var today = DateOnly.FromDateTime(timeProvider.GetUtcNow().LocalDateTime);
         var now = timeProvider.GetUtcNow();
-        foreach (var plan in await plans.ListPlansAsync(null, cancellationToken))
+        var approved = (await plans.ListPlansAsync(null, cancellationToken))
+            .Where(plan => plan.ApprovalStatus == ProjectPlanApprovalStatus.Approved).ToArray();
+        var projects = (await repository.FindProjectsAsync(approved.Select(plan => plan.ProjectId).ToArray(), cancellationToken))
+            .ToDictionary(project => project.Id);
+        var stopped = await work.ReadAsync(projects.Values, cancellationToken);
+        foreach (var plan in approved)
         {
-            if (plan.ApprovalStatus != ProjectPlanApprovalStatus.Approved) continue;
-            var project = await repository.FindProjectAsync(plan.ProjectId, cancellationToken);
-            if (project is null) continue;
+            if (stopped.ContainsKey(plan.ProjectId) || !projects.TryGetValue(plan.ProjectId, out var project)) continue;
             var impactedItems = new List<BomItem>();
             foreach (var kind in new[] { BomKind.Standard, BomKind.NonStandard, BomKind.Electrical })
                 impactedItems.AddRange((await repository.GetBomAsync(project.Id, kind, cancellationToken))
@@ -756,6 +784,7 @@ public sealed class ProjectPlanningService(
     {
         var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken, ProjectPlanPermissions.Change);
         var project = access.Resource.Project;
+        await work.RequireRunningAsync(projectId, cancellationToken);
         var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         RequireEffective(current);
         if (current.RowVersion != command.ExpectedRowVersion) throw new PdmConflictException("计划已被修改，请刷新后重新申请。");
@@ -901,6 +930,7 @@ public sealed class ProjectPlanningService(
     {
         var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken, ProjectPlanPermissions.Submit);
         var project = access.Resource.Project;
+        await work.RequireRunningAsync(projectId, cancellationToken);
         var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         if (current.RowVersion != expectedRowVersion) throw new PdmConflictException("计划已被修改，请刷新后重新提交。");
         if (current.ApprovalStatus is ProjectPlanApprovalStatus.Approved or ProjectPlanApprovalStatus.Pending) throw new PdmRuleException("仅草稿或已退回的首版计划可以提交审批。");
@@ -924,6 +954,7 @@ public sealed class ProjectPlanningService(
     {
         var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken, ProjectCenterPermissions.Write);
         var project = access.Resource.Project;
+        await work.RequireRunningAsync(projectId, cancellationToken);
         var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         if (current.RowVersion != expectedRowVersion) throw new PdmConflictException("计划已被修改，请刷新后重新审阅。");
         if (current.ApprovalStatus == ProjectPlanApprovalStatus.Approved && current.ChangeRequest?.Status == ProjectPlanApprovalStatus.Pending)
@@ -1364,8 +1395,8 @@ public sealed class ProjectPlanningService(
         var results = plan.ChildSyncResults;
         if (results.Count != 0 && (visible is null || results.Any(item => !visible.Contains(item.ProjectId))))
             results = visible is null ? [] : results.Where(item => visible.Contains(item.ProjectId)).ToArray();
-        return ReferenceEquals(results, plan.ChildSyncResults) && ReferenceEquals(source, plan.ChangeDraftSource)
-            ? plan : plan with { ChildSyncResults = results, ChangeDraftSource = source };
+        return ReferenceEquals(results, plan.ChildSyncResults) && ReferenceEquals(source, plan.ChangeDraftSource) && plan.PendingWorkNotice is null
+            ? plan : plan with { ChildSyncResults = results, ChangeDraftSource = source, PendingWorkNotice = null };
     }
 
     private async Task<IReadOnlySet<Guid>?> VisibleSyncProjectsAsync(AuthorizationPolicy.ProjectGrantSnapshot access,
@@ -1419,8 +1450,12 @@ public sealed class ProjectPlanningService(
         return access;
     }
 
-    private async Task<Project> RequireManageAsync(Guid projectId, string actor, string operation, CancellationToken cancellationToken) =>
-        (await RequirePlanAccessAsync(projectId, actor, cancellationToken, operation)).Resource.Project;
+    private async Task<Project> RequireManageAsync(Guid projectId, string actor, string operation, CancellationToken cancellationToken)
+    {
+        var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken, operation);
+        if (operation != ProjectPlanPermissions.Stage) await work.RequireRunningAsync(projectId, cancellationToken);
+        return access.Resource.Project;
+    }
 
     private Task<bool> CanManageTemplatesAsync(string actor, UserRole role, CancellationToken ct) =>
         repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectPlanTemplateManage, ct);

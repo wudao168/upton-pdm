@@ -500,7 +500,7 @@ public sealed partial class MySqlPdmRepository
     private async Task<IReadOnlyList<UserAccount>> ListUsersAsync(MySqlConnection connection, CancellationToken cancellationToken, MySqlTransaction? transaction = null)
     {
         var rows = await connection.QueryAsync<AdministrationUserRow>(new CommandDefinition(
-            "SELECT id,username,display_name DisplayName,password_hash PasswordHash,role,assigned_role_code RoleCode,company_id CompanyId,cross_company_view CrossCompanyView,is_active IsActive,token_version TokenVersion FROM pdm_user ORDER BY username"
+            "SELECT id,username,display_name DisplayName,password_hash PasswordHash,role,assigned_role_code RoleCode,company_id CompanyId,cross_company_view CrossCompanyView,is_active IsActive,token_version TokenVersion,initial_password_change_required InitialPasswordChangeRequired FROM pdm_user ORDER BY username"
                 + (transaction is null ? "" : " FOR UPDATE"),
             transaction: transaction,
             cancellationToken: cancellationToken));
@@ -510,7 +510,7 @@ public sealed partial class MySqlPdmRepository
             cancellationToken: cancellationToken))).GroupBy(item => item.UserId)
             .ToDictionary(group => group.Key, group => (IReadOnlyList<string>)group.Select(item => item.RoleCode).ToArray());
         return rows.Select(row => new UserAccount(row.Id, row.Username, row.DisplayName, row.PasswordHash, Enum.Parse<UserRole>(row.Role), row.IsActive, row.TokenVersion, row.RoleCode, row.CompanyId, row.CrossCompanyView,
-            roleCodes.GetValueOrDefault(row.Id, Array.Empty<string>()))).ToArray();
+            roleCodes.GetValueOrDefault(row.Id, Array.Empty<string>()), row.InitialPasswordChangeRequired)).ToArray();
     }
 
     public async Task<UserCompanyScope?> GetUserCompanyScopeAsync(string username, CancellationToken cancellationToken)
@@ -607,6 +607,7 @@ public sealed partial class MySqlPdmRepository
         public bool CrossCompanyView { get; init; }
         public bool IsActive { get; init; }
         public long TokenVersion { get; init; }
+        public bool InitialPasswordChangeRequired { get; init; }
     }
 
     private sealed class UserCompanyRow

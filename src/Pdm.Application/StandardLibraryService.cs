@@ -18,7 +18,24 @@ public sealed class StandardLibraryService(
         bool includeInactive, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequireAsync(actor, role, includeInactive ? PermissionCodes.StandardLibraryManage : PermissionCodes.StandardLibraryView, cancellationToken);
-        return await standardLibrary.ListCategoriesAsync(includeInactive, cancellationToken);
+        var categories = await standardLibrary.ListCategoriesAsync(true, cancellationToken);
+        var hidden = NavigationHiddenIds(categories);
+        return categories.Where(category => includeInactive || category.IsActive)
+            .Select(category => hidden.Contains(category.Id) ? category with { IsHiddenInNavigation = true } : category)
+            .ToArray();
+    }
+
+    private static HashSet<Guid> NavigationHiddenIds(IReadOnlyList<StandardLibraryCategory> categories)
+    {
+        var hidden = categories.Where(category => category.IsHidden).Select(category => category.Id).ToHashSet();
+        if (hidden.Count == 0) return hidden;
+
+        var children = categories.ToLookup(category => category.ParentId);
+        var remaining = new Queue<Guid>(hidden);
+        while (remaining.TryDequeue(out var id))
+            foreach (var child in children[id])
+                if (hidden.Add(child.Id)) remaining.Enqueue(child.Id);
+        return hidden;
     }
 
     public async Task<StandardLibraryCategory> SaveCategoryAsync(
@@ -53,7 +70,8 @@ public sealed class StandardLibraryService(
                 Guid.NewGuid(), name, command.ParentId, command.SortOrder, command.IsActive,
                 actor, now, actor, now, 1)
             {
-                IconKey = iconKey
+                IconKey = iconKey,
+                IsHidden = command.IsHidden ?? false
             }, cancellationToken);
         }
         else
@@ -67,12 +85,14 @@ public sealed class StandardLibraryService(
                 ParentId = command.ParentId,
                 SortOrder = command.SortOrder,
                 IsActive = command.IsActive,
+                IsHidden = command.IsHidden ?? existing.IsHidden,
                 UpdatedBy = actor,
                 UpdatedAt = now
             }, command.ExpectedRowVersion.Value, cancellationToken);
         }
-        await AuditAsync(actor, categoryId is null ? "standard-library.category.create" : "standard-library.category.update", saved.Id,
-            $"标准分类：{saved.Name}", cancellationToken);
+        var visibilityChanged = current is not null && current.IsHidden != saved.IsHidden;
+        var summary = visibilityChanged ? $"{(saved.IsHidden ? "隐藏" : "恢复显示")}标准分类：{saved.Name}" : $"标准分类：{saved.Name}";
+        await AuditAsync(actor, categoryId is null ? "standard-library.category.create" : "standard-library.category.update", saved.Id, summary, cancellationToken);
         return saved;
     }
 

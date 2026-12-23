@@ -143,38 +143,65 @@ public sealed partial class U9OpenApiClient
                 [new { Logic = "or", Filters = batch }], ct)) rows[EntityText(row, "ID")!] = row;
         return rows.Values.ToArray();
     }
-    private async Task<IReadOnlyList<JsonElement>> QueryProcurementEntityPagesAsync(string baseUrl, string token,
+    private sealed class ProcurementReadSession(string token, Func<CancellationToken, Task<string>>? renew = null)
+    {
+        public string Token { get; set; } = token;
+        public Func<CancellationToken, Task<string>>? Renew { get; } = renew;
+    }
+
+    private Task<IReadOnlyList<JsonElement>> QueryProcurementEntityPagesAsync(string baseUrl, string token,
+        string entity, string[] fields, object[] filters, CancellationToken cancellationToken) =>
+        QueryProcurementEntityPagesAsync(baseUrl, new ProcurementReadSession(token), entity, fields, filters, cancellationToken);
+
+    private async Task<IReadOnlyList<JsonElement>> QueryProcurementEntityPagesAsync(string baseUrl, ProcurementReadSession session,
         string entity, string[] fields, object[] filters, CancellationToken cancellationToken)
     {
         const int pageSize = 200;
+        const int expiredTokenCode = 402;
         var result = new List<JsonElement>();
         var ids = new HashSet<string>();
         for (var page = 1; ; page++)
         {
             var payload = JsonSerializer.Serialize(new { EntityFullName = entity, ReturnFields = fields,
                 PageIndex = page, PageSize = pageSize, Filters = filters });
-            using var response = await ReadProcurementPageAsync(baseUrl, token, payload, cancellationToken);
-            if (!response.IsSuccessStatusCode) throw new PdmRuleException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。");
-            using var document = ParseJson(await response.Content.ReadAsStringAsync(cancellationToken), "U9C采购实体查询响应不是有效JSON。");
-            var root = document.RootElement;
-            var code = ReadInt(root, "ResCode");
-            if (code != 0 || ReadBool(root, "Success") == false)
-                throw new PdmRuleException($"U9C采购实体查询失败（{entity}, ResCode={code}）：{ReadMessage(root)}。");
-            if (!TryGet(root, "Data", out var data) || data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
-                || data.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(data.GetString()))
-                throw new PdmRuleException("U9C采购实体查询未返回明细集合，无法确认是否为空。");
-            var rows = ReadDataRows(root);
-            foreach (var row in rows)
+            // 每页最多续期一次。续期只重发当前请求，之前已校验的行继续保留。
+            var renew = session.Renew;
+            while (true)
             {
-                var id = EntityText(row, "ID");
-                if (string.IsNullOrWhiteSpace(id) || !ids.Add(id)) throw new PdmRuleException($"U9C采购实体分页返回空或重复ID：{entity}；保留上一份快照。");
-                result.Add(row.Clone());
+                using var response = await ReadProcurementPageAsync(baseUrl, session.Token, payload, cancellationToken);
+                if (!response.IsSuccessStatusCode) throw new PdmRuleException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。");
+                using var document = ParseJson(await response.Content.ReadAsStringAsync(cancellationToken), "U9C采购实体查询响应不是有效JSON。");
+                var root = document.RootElement;
+                var code = ReadInt(root, "ResCode");
+                if (code == expiredTokenCode && renew is not null)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    session.Token = await renew(cancellationToken);
+                    renew = null;
+                    continue;
+                }
+
+                if (code == expiredTokenCode && session.Renew is not null)
+                    throw new PdmRuleException($"U9C令牌续期后仍然过期（{entity}，第{page}页，ResCode={code}），本次未更新采购快照。");
+                if (code != 0 || ReadBool(root, "Success") == false)
+                    throw new PdmRuleException($"U9C采购实体查询失败（{entity}, ResCode={code}）：{ReadMessage(root)}。");
+                if (!TryGet(root, "Data", out var data) || data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+                    || data.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(data.GetString()))
+                    throw new PdmRuleException("U9C采购实体查询未返回明细集合，无法确认是否为空。");
+                var rows = ReadDataRows(root);
+                foreach (var row in rows)
+                {
+                    var id = EntityText(row, "ID");
+                    if (string.IsNullOrWhiteSpace(id) || !ids.Add(id)) throw new PdmRuleException($"U9C采购实体分页返回空或重复ID：{entity}；保留上一份快照。");
+                    result.Add(row.Clone());
+                }
+                if (rows.Count < pageSize) return result;
+                break;
             }
-            if (rows.Count < pageSize) return result;
         }
     }
 
-    // 仅固定的实体读取允许重发当前页。登录、自定义接口、业务错误和快照写入不能跟随重发。
+    // 这里只处理固定实体读取的网络重试。令牌续期由上层根据 U9C 业务返回码发起。
     private async Task<HttpResponseMessage> ReadProcurementPageAsync(
         string baseUrl, string token, string payload, CancellationToken cancellationToken)
     {

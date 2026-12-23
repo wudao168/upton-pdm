@@ -62,7 +62,8 @@ public sealed partial class MySqlPdmRepository
             && stored.ProcessInspectionDefaultsApplied
             && stored.ApprovalNodePermissionsApplied
             && stored.IndependentStaffingApplied
-                && stored.WorkHoursSettingsDefaultsApplied && stored.ProjectMemberTodoDefaultsApplied) return stored;
+                && stored.WorkHoursSettingsDefaultsApplied && stored.ProjectMemberTodoDefaultsApplied
+                && stored.NotificationReminderDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableHistoricalProjectImportDefaults(
                 AuthorizationMigration.EnableMaterialValidationDefaults(AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
@@ -81,6 +82,7 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProjectDingTalkBindingDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectDingTalkBindingAdministratorDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableWorkHoursSettingsDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableNotificationReminderDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectMemberTodoDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBomEntryOptionsDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionFlowControlDefaults(upgraded);
@@ -157,6 +159,7 @@ public sealed partial class MySqlPdmRepository
             ProjectDingTalkBindingDefaultsApplied = previous.ProjectDingTalkBindingDefaultsApplied || settings.ProjectDingTalkBindingDefaultsApplied,
             ProjectDingTalkBindingAdministratorDefaultsApplied = previous.ProjectDingTalkBindingAdministratorDefaultsApplied || settings.ProjectDingTalkBindingAdministratorDefaultsApplied,
             WorkHoursSettingsDefaultsApplied = previous.WorkHoursSettingsDefaultsApplied || settings.WorkHoursSettingsDefaultsApplied,
+            NotificationReminderDefaultsApplied = previous.NotificationReminderDefaultsApplied || settings.NotificationReminderDefaultsApplied,
             ProjectMemberTodoDefaultsApplied = previous.ProjectMemberTodoDefaultsApplied || settings.ProjectMemberTodoDefaultsApplied,
             BomEntryOptionsDefaultsApplied = previous.BomEntryOptionsDefaultsApplied || settings.BomEntryOptionsDefaultsApplied,
             ProductionFlowControlDefaultsApplied = previous.ProductionFlowControlDefaultsApplied || settings.ProductionFlowControlDefaultsApplied,

@@ -56,7 +56,7 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
         var result = PurchaseAnalysisEngine.Build(allowed, snapshot.Status with { SourceCount = allowed.Length }, filter,
             DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8)).Date), canCost,
             Global(PurchaseAnalysisPermissions.Export) || permissions.Values.Any(p => p.Contains(PurchaseAnalysisPermissions.Export)),
-            Global(PurchaseAnalysisPermissions.Synchronize), Global(PurchaseAnalysisPermissions.Settings), export);
+            Global(PurchaseAnalysisPermissions.Synchronize), false, export);
         var byCategory = categories.ToDictionary(c => c.Code, StringComparer.OrdinalIgnoreCase);
         var optionMap = result.Options["categories"].ToDictionary(o => o.Value, StringComparer.OrdinalIgnoreCase);
         foreach (var option in optionMap.Values.ToArray()) {
@@ -70,7 +70,7 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
     }
 
     public Task<PurchaseAnalysisSettings> SettingsAsync(CancellationToken ct) => store.SettingsAsync(Company(), ct);
-    public async Task SaveSettingsAsync(PurchaseAnalysisSettings input, string actor, CancellationToken ct)
+    public async Task<PurchaseAnalysisSettings> SaveSettingsAsync(PurchaseAnalysisSettings input, string actor, CancellationToken ct)
     {
         if (input.Organizations is null || input.Organizations.Length is < 1 or > 20 || input.HistoryMonths is < 1 or > 120
             || input.IntervalMinutes is < 15 or > 1440 || input.IntervalMinutes % 15 != 0
@@ -79,6 +79,7 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
         var settings = input with { Organizations = input.Organizations.Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() };
         await store.SaveSettingsAsync(Company(), settings, ct);
         await AuditAsync(actor, "purchase-analysis.settings", Company(), "更新采购分析组织和历史采集范围。", ct);
+        return settings with { Revision = settings.Revision + 1 };
     }
 
     public async Task SynchronizeAsync(Guid company, string actor, CancellationToken ct)
@@ -90,11 +91,12 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
         var start = clock.GetUtcNow(); var through = DateOnly.FromDateTime(start.ToOffset(TimeSpan.FromHours(8)).Date);
         var from = through.AddMonths(-settings.HistoryMonths).AddDays(1);
         var rows = new List<PurchaseAnalysisLine>();
+        var clientSecret = secrets.Unprotect(config.ClientSecretCiphertext);
         foreach (var organization in settings.Organizations)
         {
-            var auth = await u9.AuthenticateAsync(new(config.BaseUrl, config.EnterpriseCode, organization, config.UserCode,
-                config.ClientId, secrets.Unprotect(config.ClientSecretCiphertext)), ct);
-            rows.AddRange(await u9.QueryPurchaseAnalysisAsync(config.BaseUrl, auth.Token, organization, from, through, ct));
+            var authentication = new U9AuthenticationRequest(config.BaseUrl, config.EnterpriseCode, organization,
+                config.UserCode, config.ClientId, clientSecret);
+            rows.AddRange(await u9.QueryPurchaseAnalysisAsync(authentication, from, through, ct));
         }
         if (rows.Any(r => !settings.Organizations.Contains(r.Organization) || r.Date < from || r.Date > through)
             || rows.Select(r => (r.Organization, r.Id)).Distinct().Count() != rows.Count)

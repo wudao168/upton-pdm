@@ -28,8 +28,11 @@ public sealed partial class PdmWorkflowService(
     ProjectOplService? projectOplService = null,
     WorkflowNotificationService? workflowNotifications = null,
     BomFileService? bomFiles = null,
-    ProjectFileService? projectFileService = null)
+    ProjectFileService? projectFileService = null,
+    ProjectWorkGate? projectWorkGate = null)
 {
+    private Task RequireProjectWorkAsync(Guid projectId, CancellationToken ct) =>
+        projectWorkGate?.RequireRunningAsync(projectId, ct) ?? Task.CompletedTask;
 
     private const string ReconcileAutoAdded = "AutoAdded";
     private const string ReconcileClassificationChanged = "ClassificationChanged";
@@ -797,7 +800,8 @@ public sealed partial class PdmWorkflowService(
         // 同名账号重新创建时，既有设备的旧登录票据必须保持失效。
         var initialTokenVersion = ((BitConverter.ToInt64(userId.ToByteArray()) & long.MaxValue) >> 1) | 1L;
         var user = new UserAccount(userId, username, displayName, command.PasswordHash, targetRole.BaseRole, command.IsActive,
-            TokenVersion: initialTokenVersion, RoleCode: targetRole.Role, CompanyId: companyId, CrossCompanyView: crossCompanyView, RoleCodes: roleCodes);
+            TokenVersion: initialTokenVersion, RoleCode: targetRole.Role, CompanyId: companyId, CrossCompanyView: crossCompanyView,
+            RoleCodes: roleCodes, InitialPasswordChangeRequired: true);
         var managedActor = new ManagedUserEditActor(actor, UserAccountAdministration.ManagedCompanyId)
             { Scope = new(companyId, crossCompanyView, accessibleCompanyIds) };
         await repository.CreateManagedAccountAsync(user, managedActor, cancellationToken);
@@ -989,6 +993,9 @@ public sealed partial class PdmWorkflowService(
         ValidateProjectDetails(command.Name, command.ProjectAlias, command.Quantity);
         if (command.SignedDate == DateOnly.MinValue) throw new PdmRuleException("订单日期无效，请重新选择或清空。");
 
+        if (command.Children is { Count: > 0 })
+            return await UpdateProjectFamilyDetailsAsync(project, command, actor, cancellationToken);
+
         if (project.ParentProjectId is null)
         {
             if (command.OrganizationId is null || string.IsNullOrWhiteSpace(command.ProjectTypeCode)
@@ -1086,7 +1093,7 @@ public sealed partial class PdmWorkflowService(
     {
         var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
         if (access is null || !access.Staffing.AssignDesigners)
-            throw new UnauthorizedAccessException("仅有该项目操作权限的主设计可以分配设计人员。请核对项目归属、主设计和执行事业部。");
+            throw new UnauthorizedAccessException("当前账号不能分配该项目的设计人员，请核对权限中心的授权范围及主项目的执行事业部。");
         var (project, root, directory) = (access.Resource.Project, access.Resource.Root, access.Resource.Directory);
         var normalized = NormalizeUsers(designers);
         if (root.OrganizationId is null || normalized.Any(username => !IsActiveAccountInCompany(directory, username, root.OrganizationId)))
@@ -1105,20 +1112,29 @@ public sealed partial class PdmWorkflowService(
         var (project, root, directory) = (access.Resource.Project, access.Resource.Root, access.Resource.Directory);
 
         var allowedKeys = new HashSet<string>(["ElectricalEngineer", "ElectricalHardware", "StandardProcurement", "NonStandardProcurement", "NonStandardProduction", "MechanicalAssembly", "ElectricalAssembly", "ElectricalCommissioning", "Acceptance"], StringComparer.OrdinalIgnoreCase);
+        if (command.PhaseOwners is null) throw new PdmRuleException("请提供要调整的项目岗位。");
         var phase = command.Phase;
         if (phase is not null && (command.PhaseOwners.Count != 1 ||
             !string.Equals(command.PhaseOwners.Keys.Single(), phase, StringComparison.Ordinal) ||
             !allowedKeys.Contains(phase, StringComparer.Ordinal)))
             throw new PdmRuleException("仅可修改指定的一个项目岗位。");
-        var normalized = command.PhaseOwners
-            .Where(item => !string.IsNullOrWhiteSpace(item.Value))
-            .ToDictionary(item => item.Key.Trim(), item => string.Join('、', NormalizeUsers(item.Value.Split('、'))), StringComparer.OrdinalIgnoreCase);
-        if (normalized.Keys.Any(key => !allowedKeys.Contains(key))) throw new PdmRuleException("包含未知的项目阶段。");
+        if (command.ModifySelected && (phase is not null || command.PhaseOwners.Count == 0))
+            throw new PdmRuleException("请指定要调整的项目岗位。");
+        var requested = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, rawValue) in command.PhaseOwners)
+        {
+            if (!command.ModifySelected && phase is null && string.IsNullOrWhiteSpace(rawValue)) continue;
+            if (!allowedKeys.TryGetValue(key.Trim(), out var canonicalKey)) throw new PdmRuleException("包含未知的项目阶段。");
+            var value = string.IsNullOrWhiteSpace(rawValue) ? "" : string.Join('、', NormalizeUsers(rawValue.Split('、')));
+            if (!requested.TryAdd(canonicalKey, value)) throw new PdmRuleException("同一项目岗位请只提交一次。");
+        }
+        var normalized = requested.Where(item => item.Value.Length > 0)
+            .ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase);
         if (normalized.Values.SelectMany(value => value.Split('、')).Any(username => !IsActiveMemberOfOrganization(directory, username, root.OrganizationId!.Value)))
             throw new PdmRuleException("阶段负责人必须是项目公司内的启用账号。");
-        var saved = await repository.SetProjectPhaseOwnersAsync(projectId, normalized, actor, cancellationToken, phase);
-        var change = phase is not null && normalized.Count == 0 ? $"{phase}:清空" :
-            string.Join('；', normalized.Select(item => $"{item.Key}:{item.Value}"));
+        var selectedPhases = phase is not null || command.ModifySelected ? requested.Keys.ToArray() : null;
+        var saved = await repository.SetProjectPhaseOwnersAsync(projectId, normalized, actor, cancellationToken, selectedPhases);
+        var change = string.Join('；', requested.Select(item => $"{item.Key}:{(item.Value.Length == 0 ? "清空" : item.Value)}"));
         await AuditAsync(actor, "project.phase-owners.update", nameof(Project), project.Id.ToString(), $"{project.Code} · {change}", cancellationToken);
         await ProjectActivityFeed.StaffingAsync(repository, project, saved, actor, timeProvider.GetUtcNow(), cancellationToken);
         return saved;
@@ -2891,6 +2907,7 @@ public sealed partial class PdmWorkflowService(
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.ReleaseManage, cancellationToken);
         await RequireReleaseScopeAsync(projectId, ReleaseScope.LegacyCombined, actor, "release.create", cancellationToken);
+        await RequireProjectWorkAsync(projectId, cancellationToken);
         var project = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。 ");
 
@@ -3019,6 +3036,7 @@ public sealed partial class PdmWorkflowService(
         if (confirmedRemovedBomItemIds?.Count > 0 && !IsSupplementScope(scope))
             throw new PdmRuleException("只有增补/变更发布可以确认删除正式物料。");
         await RequireReleaseScopeAsync(projectId, scope, actor, "release.create", cancellationToken);
+        await RequireProjectWorkAsync(projectId, cancellationToken);
         wholeSetMultiplier = NormalizeWholeSetMultiplier(scope, wholeSetMultiplier);
         var project = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。");
@@ -3190,6 +3208,7 @@ public sealed partial class PdmWorkflowService(
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
         await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, "release.edit", cancellationToken);
+        await RequireProjectWorkAsync(package.ProjectId, cancellationToken);
         if (package.State != ReleasePackageState.Draft)
             throw new PdmConflictException("只有草稿发布包可以编辑，请刷新后重试。");
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
@@ -5404,6 +5423,7 @@ public sealed partial class PdmWorkflowService(
         var package = await repository.FindReleasePackageAsync(releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
         var access = await RequireReleaseScopeAsync(package.ProjectId, package.Scope, actor, "release.submit", cancellationToken);
+        await RequireProjectWorkAsync(package.ProjectId, cancellationToken);
         if (package.State is not (ReleasePackageState.Draft or ReleasePackageState.Rejected or ReleasePackageState.PublishFailed))
             throw new PdmConflictException("只有草稿、已退回或发布失败的发布包可以提交。");
         if (IsLongLeadScope(package.Scope))
@@ -5565,11 +5585,16 @@ public sealed partial class PdmWorkflowService(
             throw new PdmConflictException("本单已通过终审，请重试发布以完成归档。");
         if (!await repository.HasProjectContentReadAccessAsync(package.ProjectId, actor, role, cancellationToken))
             throw new UnauthorizedAccessException("当前用户没有该项目的操作权限。");
-        var withdrawn = await repository.WithdrawReleasePackageAsync(releasePackageId, actor, cancellationToken);
+        return await WithdrawReleaseCoreAsync(package, actor, comment, false, cancellationToken);
+    }
+
+    private async Task<ReleasePackage> WithdrawReleaseCoreAsync(ReleasePackage package, string actor, string comment, bool projectClosed, CancellationToken cancellationToken)
+    {
+        var withdrawn = await repository.WithdrawReleasePackageAsync(package.Id, actor, cancellationToken);
         await repository.SetBomVersionStateAsync(await PackageBomVersionIdsInStateAsync(package, BomVersionState.InReview, cancellationToken), BomVersionState.Draft, actor, null, cancellationToken);
         var detail = $"{package.Number}；{comment}";
-        if (package.State == ReleasePackageState.PublishFailed)
-            detail += "；原失败及审批记录：" + JsonSerializer.Serialize(new { package.PublishError, package.ApprovalTasks });
+        if (package.State == ReleasePackageState.PublishFailed || projectClosed)
+            detail += "；撤回前状态及审批记录：" + JsonSerializer.Serialize(new { package.State, package.PublishError, package.ApprovalTasks });
         await AuditAsync(actor, "release-package.withdraw", nameof(ReleasePackage), package.Id.ToString(), detail, cancellationToken);
         if (package.State == ReleasePackageState.PublishFailed)
         {
@@ -5578,6 +5603,32 @@ public sealed partial class PdmWorkflowService(
             await publisher.DiscardDraftAsync(package, project, cancellationToken);
         }
         return withdrawn;
+    }
+
+    public async Task CloseStoppedReleaseApprovalsAsync(Guid projectId, string? stage, string actor, CancellationToken ct)
+    {
+        if (!ProjectWorkGate.IsClosed(stage) || projectWorkGate is null) return;
+        var owner = await repository.FindProjectAsync(projectId, ct);
+        if (owner is null) return;
+        var projects = owner.ParentProjectId is null ? await repository.ListProjectFamilyHeadersAsync(owner.Id, ct) : [owner];
+        var impacted = projects.Where(project => project.OrganizationId == owner.OrganizationId).ToArray();
+        var stopped = await projectWorkGate.ReadAsync(impacted, ct);
+        var closed = impacted.Where(project => ProjectWorkGate.IsClosed(stopped.GetValueOrDefault(project.Id))).Select(project => project.Id).ToArray();
+        var pending = await repository.ListPendingApprovalTasksByProjectAsync(closed, ct);
+        foreach (var packageId in pending.SelectMany(group => group).Select(task => task.ReleasePackageId).Distinct())
+        {
+            var package = await repository.FindReleasePackageAsync(packageId, ct);
+            if (package is not { State: ReleasePackageState.ProcessReview or ReleasePackageState.Approval }) continue;
+            try
+            {
+                await WithdrawReleaseCoreAsync(package, actor, $"{owner.Code} {ProjectPlanningService.StageNoticeTitle(stage)}", true, ct);
+            }
+            catch (PdmConflictException)
+            {
+                var previous = await repository.FindReleasePackageAsync(package.Id, ct);
+                if (previous is { State: ReleasePackageState.ProcessReview or ReleasePackageState.Approval }) throw;
+            }
+        }
     }
 
     public async Task<PdmDocument> ObsoleteDocumentAsync(Guid documentId, string actor, UserRole role, string comment, CancellationToken cancellationToken)
@@ -5660,6 +5711,7 @@ public sealed partial class PdmWorkflowService(
         Guid taskId, string actor, string targetUsername, string? comment, CancellationToken cancellationToken)
     {
         var package = await EnsureApprovalTaskActorAsync(taskId, actor, cancellationToken);
+        await RequireProjectWorkAsync(package.ProjectId, cancellationToken);
         if (ElectricalApprovalPolicy.IsManaged(package)) throw new PdmRuleException("电气互审流程由当前节点指定人员办理，不允许转交。");
         targetUsername = targetUsername?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(targetUsername)) throw new PdmRuleException("请选择转交人员。");
@@ -5707,6 +5759,7 @@ public sealed partial class PdmWorkflowService(
         bool publishImmediately,
         CancellationToken cancellationToken, string? businessNote = null)
     {
+        await RequireProjectWorkAsync(pendingPackage.ProjectId, cancellationToken);
         var originalComment = comment;
         comment = decision == ApprovalDecision.Rejected
             ? RequiredComment(comment, "退回原因")
@@ -5791,6 +5844,8 @@ public sealed partial class PdmWorkflowService(
     /// <summary>审批通过后的发布动作（可重入）：发布目录幂等、正式版本为单个数据库事务，服务重启后可续跑。</summary>
     private async Task<ReleasePackage> PublishApprovedPackageAsync(ReleasePackage package, string actor, CancellationToken cancellationToken)
     {
+        if (projectWorkGate is not null && (await projectWorkGate.ReadAsync([package.ProjectId], cancellationToken)).ContainsKey(package.ProjectId))
+            return package;
         ReleasePublishingProgress.Set(package.Id, "读取项目配置");
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包对应的项目不存在。 ");
