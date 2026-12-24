@@ -114,7 +114,7 @@ public sealed class LoginSecurityService(LoginSecurityStore store, TimeProvider 
         return peer;
     }
 
-    public async Task<LoginSecurityResult> OpenAsync(UserAccount account, LoginPeer peer, string? resumeId, bool resuming, CancellationToken ct, bool handoff = false, string? handoffFrom = null)
+    public async Task<LoginSecurityResult> OpenAsync(UserAccount account, LoginPeer peer, string? resumeId, bool resuming, CancellationToken ct, bool handoff = false, string? handoffFrom = null, bool requireLiveSession = false)
     {
         var policy = await PolicyAsync(ct);
         var now = clock.GetUtcNow();
@@ -133,6 +133,10 @@ public sealed class LoginSecurityService(LoginSecurityStore store, TimeProvider 
                     return new(null, "插件登录交接已失效，请在桌面客户端重新登录。");
             }
             var existing = resumeId is null ? null : state.Sessions.Find(s => s.Id == resumeId);
+            bool Online(LoginSession s) => !s.Revoked && s.Version == policy.Version && s.LastSeenAt > now - Lease;
+            if (requireLiveSession && (existing is null || !Online(existing) || existing.Instance != peer.Instance
+                || existing.Type != peer.Type || existing.DeviceId != peer.DeviceId))
+                return new(null, "此账号下次登录须修改密码，请重新输入账号和当前密码。");
             if (resuming && (existing is null || existing.Revoked || ((policy.SingleSessionEnabled || policy.DeviceBindingEnabled) && existing.Version != policy.Version)))
                 return new(null, "登录已失效，请重新输入账号密码登录。");
             if (existing is not null && (existing.Type != peer.Type || existing.DeviceId != peer.DeviceId))
@@ -155,7 +159,6 @@ public sealed class LoginSecurityService(LoginSecurityStore store, TimeProvider 
                 if (policy.DeviceBindingEnabled && !device.Approved)
                     return new(null, "当前电脑尚未绑定，已登记绑定申请，请联系管理员确认电脑后重试。");
             }
-            bool Online(LoginSession s) => !s.Revoked && s.Version == policy.Version && s.LastSeenAt > now - Lease;
             if (policy.SingleSessionEnabled)
             {
                 var occupied = state.Sessions.Find(s => s.Type == peer.Type && Online(s) && s.Id != existing?.Id && s.Instance != peer.Instance);

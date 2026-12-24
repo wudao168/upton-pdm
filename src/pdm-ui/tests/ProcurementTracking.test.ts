@@ -156,7 +156,7 @@ describe('ProcurementTracking', () => {
     expect(wrapper.get('[aria-label="筛选采购状态"]').text()).toBe('全部采购状态')
     expect(wrapper.get('[aria-label="筛选采购员"]').text()).toBe('全部采购员')
     expect(wrapper.find('[title="非标件显示已交检数量，尚不代表检验合格。"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('齐套率');expect(wrapper.text()).not.toContain('无PO')
+    expect(wrapper.text()).toContain('齐套进度');expect(wrapper.text()).not.toContain('无PO')
     await wrapper.get('[aria-label="查看接头制造明细"]').trigger('click');await flushPromises()
     expect(wrapper.text()).toContain('外协厂');expect(wrapper.text()).toContain('分批交检');expect(wrapper.text()).toContain('质检收料')
     await wrapper.findAll('button').find(b=>b.text()==='导出 Excel')!.trigger('click');await flushPromises()
@@ -212,52 +212,108 @@ describe('ProcurementTracking', () => {
     await flushPromises()
 
     const cards = wrapper.findAll('.procurement-stats-card')
-    expect(cards).toHaveLength(6)
-    expect(cards[0].text()).toContain('齐套率')
+    expect(cards).toHaveLength(4)
+    expect(cards[0].text()).toContain('齐套进度')
     // 第二行虽已买齐2件，但需求为4件，两行都未齐套。
     expect(cards[0].text()).toContain('0%')
     expect(cards[0].attributes('data-metric')).toBe('ready')
     expect(cards[0].classes()).toContain('is-warning')
-    expect(cards[1].text()).toContain('超期物料')
-    expect(cards[1].text()).toContain('2')
-    expect(cards[2].text()).toContain('交期不符')
-    expect(cards[2].text()).toContain('2')
-    expect(cards[3].text()).toContain('缺料风险')
-    expect(cards[4].text()).toContain('关键物料')
-    expect(cards[4].classes()).toContain('is-warning')
-    expect(cards[5].text()).toContain('待落实物料')
-    expect(cards[5].text()).toContain('1')
+    expect(cards.map(card => card.get('.procurement-stats-card__value').text())).toEqual(['0%', '1', '2', '1'])
+    expect(cards[2].text()).toContain('已超期 2 项')
+    expect(cards[2].text()).toContain('晚于需求 2 项')
     wrapper.unmount()
   })
 
-  it('混合BOM合并六项统计，排除明细和无效需求，切换类别保持同一口径', async () => {
+  it('混合BOM统计和卡片筛选共用需求范围，待确认单列显示', async () => {
     const base = await api.getProjectProcurementTracking()
     const purchased = { ...base.items[0], quantity: 4, arrivedQuantity: 4, impactStage: 'Assembly', assemblyStartDate: '2000-01-01' }
     const manufacturing = { receivedAt: null, assignedQuantity: 0, submittedQuantity: 100, qualifiedQuantity: 1, forecastOn: '2000-01-03', requiredOn: '2000-01-01', batches: [] }
-    const manufactured = { ...purchased, sequence: 2, bomKind: '非标件', manufacturing, arrivedQuantity: 999 }
-    const electrical = { ...purchased, sequence: 3, bomKind: '电气件', quantity: 10, purchaseQuantity: 0, arrivedQuantity: 0, purchaseOrderNumbers: [], purchaseRequisitionNumbers: [], latestDeliveryDate: null, purchaseDeliveryDate: null }
-    api.getProjectProcurementTracking.mockResolvedValue({ ...base, items: [purchased, manufactured, electrical, { ...purchased, quantity: 0 }, { ...manufactured, isWarehouseMovementRow: true }] })
+    const manufactured = { ...purchased, sequence: 2, materialName: '制造底板', bomKind: '非标件', manufacturing, arrivedQuantity: 999 }
+    const electrical = { ...purchased, sequence: 3, materialName: '采购电机', bomKind: '电气件', quantity: 10, purchaseQuantity: 0, arrivedQuantity: 0, purchaseOrderNumbers: [], purchaseRequisitionNumbers: [], latestDeliveryDate: null, purchaseDeliveryDate: null }
+    const commissioning = { ...purchased, sequence: 4, materialName: '调试轴承', arrivedQuantity: 2, impactStage: 'Commissioning', commissioningStartDate: '2099-01-02', latestDeliveryDate: '2099-01-03', purchaseRequisitionDeliveryDate: '2099-01-01' }
+    const overdueOnly = { ...purchased, sequence: 5, materialName: '逾期接头', arrivedQuantity: 2, impactStage: null, latestDeliveryDate: '2000-01-03', purchaseRequisitionDeliveryDate: '2000-01-04' }
+    const qualified = { ...manufactured, sequence: 6, materialName: '合格支架', arrivedQuantity: 0, manufacturing: { ...manufacturing, qualifiedQuantity: 4 } }
+    api.getProjectProcurementTracking.mockResolvedValue({ ...base, items: [purchased, manufactured, electrical, commissioning, overdueOnly, qualified, { ...purchased, quantity: 0 }, { ...manufactured, isWarehouseMovementRow: true }, { ...electrical, isDemandCanceled: true }] })
     const wrapper = mount(ProcurementTracking, { props: { projectId: 'project-1', token: 'token', username: 'engineer' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     const labels = () => wrapper.findAll('.procurement-stats-card__label').map(card => card.text())
     const values = () => wrapper.findAll('.procurement-stats-card__value').map(card => card.text())
-    const names = ['齐套率', '超期物料', '交期不符', '缺料风险', '关键物料', '待落实物料']
+    const names = ['齐套进度', '节点缺料风险', '交期异常', '待落实物料']
+    const card = (key: string) => wrapper.get(`[data-metric="${key}"]`)
+    const main = (key: string) => card(key).get('.procurement-stats-card__action')
+    const detailFilter = (key: string, label: string) => card(key).get(`button[aria-label^="筛选${label} "]`)
+    const riskFilter = (label: string) => detailFilter('risk', label)
+    const rows = () => wrapper.findAll('.el-table__body tbody tr')
     expect(labels()).toEqual(names)
-    expect(values()).toEqual(['33.3%', '1', '2', '1', '3', '2'])
-    expect(wrapper.get('[data-metric="critical"]').classes()).toContain('is-warning')
+    expect(values()).toEqual(['33.3%', '2', '3', '2'])
+    await detailFilter('ready', '已齐套').trigger('click')
+    expect(rows()).toHaveLength(2)
+    expect(rows()[0].text()).toContain('接头')
+    expect(rows()[1].text()).toContain('合格支架')
+    await detailFilter('ready', '未齐套').trigger('click')
+    expect(rows()).toHaveLength(4)
+    expect(rows().some(row => row.text().includes('合格支架'))).toBe(false)
+    await main('ready').trigger('click')
+    expect(main('ready').attributes('aria-pressed')).toBe('true')
+    expect(rows()).toHaveLength(6)
+    await main('ready').trigger('click')
+    expect(rows()).toHaveLength(6)
+    expect(card('risk').text()).toContain('待确认 1 项')
     // 未接收且未分配只计一行；交检数、采购快照999均不算制造齐套。
     await wrapper.get('select[aria-label="筛选物料分类"]').setValue('非标件')
     expect(labels()).toEqual(names)
-    expect(values()).toEqual(['0%', '1', '1', '1', '1', '1'])
+    expect(values()).toEqual(['50%', '1', '1', '1'])
     await wrapper.get('select[aria-label="筛选物料分类"]').setValue('标准件')
     expect(labels()).toEqual(names)
-    expect(values()).toEqual(['100%', '0', '1', '0', '1', '0'])
+    expect(values()).toEqual(['33.3%', '1', '2', '0'])
     await wrapper.get('select[aria-label="筛选物料分类"]').setValue('电气件')
     expect(labels()).toEqual(names)
-    expect(values()).toEqual(['0%', '0', '0', '0', '1', '1'])
+    expect(values()).toEqual(['0%', '待确认', '0', '1'])
+    await riskFilter('待确认').trigger('click')
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0].text()).toContain('采购电机')
+    expect(rows()[0].get('[title="缺少交期"]').text()).toBe('待确认')
+    expect((wrapper.get('select[aria-label="筛选物料分类"]').element as HTMLSelectElement).value).toBe('电气件')
+    await riskFilter('待确认').trigger('click')
+    expect(riskFilter('待确认').attributes('aria-pressed')).toBe('false')
     await wrapper.get('select[aria-label="筛选物料分类"]').setValue('')
     await wrapper.get('input[placeholder="搜索料号、名称、型号"]').setValue('不存在')
-    expect(values()).toEqual(['33.3%', '1', '2', '1', '3', '2'])
+    expect(values()).toEqual(['33.3%', '2', '3', '2'])
+    expect(rows()).toHaveLength(0)
+    const requests = api.getProjectProcurementTracking.mock.calls.length
+    for (const [label, material] of [['装配', '制造底板'], ['调试', '调试轴承'], ['待确认', '采购电机']]) {
+      await riskFilter(label).trigger('click')
+      expect(riskFilter(label).attributes('aria-pressed')).toBe('true')
+      expect(main('risk').attributes('aria-pressed')).toBe('false')
+      expect(rows()).toHaveLength(1)
+      expect(rows()[0].text()).toContain(material)
+    }
+    await main('risk').trigger('click')
+    expect(rows()).toHaveLength(3)
+    expect(riskFilter('待确认').attributes('aria-pressed')).toBe('false')
+    for (const [key, label, materials] of [
+      ['exception', '已超期', ['制造底板', '逾期接头']],
+      ['exception', '晚于需求', ['制造底板', '调试轴承']],
+      ['pending', '采购', ['采购电机']],
+      ['pending', '制造', ['制造底板']],
+    ] as const) {
+      const button = detailFilter(key, label)
+      expect(button.text()).toBe(`${label} ${materials.length} 项`)
+      await button.trigger('click')
+      expect(button.attributes('aria-pressed')).toBe('true')
+      expect(main(key).attributes('aria-pressed')).toBe('false')
+      expect(rows()).toHaveLength(materials.length)
+      materials.forEach((material, index) => expect(rows()[index].text()).toContain(material))
+    }
+    await detailFilter('pending', '制造').trigger('click')
+    expect(detailFilter('pending', '制造').attributes('aria-pressed')).toBe('false')
+    await main('exception').trigger('click')
+    expect(rows()).toHaveLength(3)
+    await main('pending').trigger('click')
+    expect(rows()).toHaveLength(2)
+    expect(card('pending').text()).toContain('采购 1 项')
+    expect(card('pending').text()).toContain('制造 1 项')
+    expect(api.getProjectProcurementTracking).toHaveBeenCalledTimes(requests)
     wrapper.unmount()
   })
 
@@ -581,10 +637,16 @@ describe('ProcurementTracking', () => {
     expect(wrapper.text()).toContain('2026/1/12')
     expect(wrapper.text()).toContain('孟丹')
     expect(wrapper.get('.procurement-tracking__heading').element.firstElementChild?.classList.contains('procurement-tracking__filters')).toBe(true)
-    expect(wrapper.findAll('.procurement-tracking__actions button').map(button => button.text())).toEqual(['列设置', '刷新', '库存设置', '导出 Excel'])
+    expect(wrapper.findAll('.procurement-tracking__actions > button').map(button => button.text())).toEqual(['刷新'])
+    const moreActions = wrapper.get('.procurement-tracking__actions .pdm-more-actions')
+    expect(moreActions.get('summary').text()).toBe('更多操作')
+    expect(moreActions.findAll('button').map(button => button.text())).toEqual(['列设置', '库存设置', '导出 Excel'])
     expect(wrapper.get('.procurement-tracking__heading').element.lastElementChild?.classList.contains('procurement-tracking__actions')).toBe(true)
-    expect(wrapper.get('[aria-label="采购跟踪筛选"]').element.nextElementSibling).toBe(wrapper.get('.procurement-tracking__updated').element)
-    expect(wrapper.get('.procurement-tracking__updated').element.nextElementSibling).toBe(wrapper.get('.procurement-tracking__actions').element)
+    expect(wrapper.get('[aria-label="采购跟踪筛选"]').element.nextElementSibling).toBe(wrapper.get('.procurement-tracking__actions').element)
+    const pagination = wrapper.get('[aria-label="备料明细分页"]')
+    expect(pagination.element.firstElementChild).toBe(wrapper.get('.procurement-tracking__updated').element)
+    expect(pagination.get('.procurement-tracking__updated').text()).toContain('刷新：2026/9/7')
+    expect(pagination.get('.procurement-tracking__updated').element.nextElementSibling?.textContent).toBe('共 1 条')
     expect(wrapper.findAll('.procurement-tracking__delay-filter').map(label => label.text())).toEqual(['延期'])
     expect(wrapper.get('[aria-label="筛选品牌"]').attributes('list')).toBe('procurement-brands-project-1')
     expect(wrapper.get('[aria-label="筛选物料分类"]').findAll('option').map(option => option.text())).toEqual(['全部分类', '标准件', '非标件', '电气件'])
@@ -801,7 +863,7 @@ describe('ProcurementTracking', () => {
     })
     await flushPromises()
     const readiness = wrapper.get('[data-metric="ready"]')
-    expect(readiness.classes()).toContain('is-success')
+    expect(readiness.classes()).not.toContain('is-success')
     expect(readiness.get('.procurement-stats-card__value').text()).toBe('—')
     expect(wrapper.findAll('.procurement-tracking__empty-tip')).toHaveLength(1)
     expect(wrapper.find('.el-table__empty-block').text()).toBe(hasPublishedBom

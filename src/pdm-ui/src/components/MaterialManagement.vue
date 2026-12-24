@@ -15,6 +15,7 @@ import { ElMessageBox } from 'element-plus'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import MaterialEditorDialog from './MaterialEditorDialog.vue'
 import { materialImageLimit } from '../materialImages'
+import { formatMaterialReferencePrice } from '../materialPrice'
 import MaterialInventory from './MaterialInventory.vue'
 import BomHeaderMaterialDirectory from './BomHeaderMaterialDirectory.vue'
 import MaterialRelationDirectory from './MaterialRelationDirectory.vue'
@@ -604,7 +605,6 @@ const weightLabel = (item: PdmMaterial) => {
   const weight = positiveWeight(item)
   return weight == null ? '—' : `${weight}${item.weightUnit ? ` ${item.weightUnit}` : ''}`
 }
-const referencePriceLabel = (item: PdmMaterial) => item.referencePrice == null ? '—' : item.referencePrice.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const dateTimeLabel = (value: string | number) => {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { hour12: false })
@@ -1841,7 +1841,7 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
             <div class="material-toolbar pdm-toolbar">
               <div class="material-toolbar__actions pdm-toolbar__group"><el-button :loading="loading" :disabled="loading || materialPageLoading" @click="load">刷新</el-button><el-button class="material-select-drafts" aria-label="勾选本页草稿" :disabled="!pageDrafts.length || loading || materialPageLoading || queryingInventory" @click="selectPageDrafts">勾选本页草稿</el-button><el-button v-if="canCreateMaterial" type="primary" @click="openCreate">新增料品</el-button><el-button v-if="canEdit || canManageValidation" :disabled="selectedMaterials.length > 1 ? !canEdit || !canBatchEditSelected : !canEditSelected" @click="selectedMaterials.length > 1 ? openBatchEdit() : openSelectedEdit()">{{ selectedMaterials.length > 1 ? '批量编辑' : '编辑' }}</el-button><el-button v-if="canApprove" :disabled="!canApproveSelected" @click="approveSelected">批准</el-button><el-button @click="brandLibraryOpen = true">品牌库</el-button><MoreActions><el-button v-if="canCreateMaterial" @click="openMaterialImport">批量导入</el-button><el-button :disabled="selectedMaterials.length === 0" :loading="queryingU9" @click="querySelected">查询U9C</el-button><el-button :loading="queryingInventory" :disabled="Object.values(rowInventoryLoading).some(Boolean)" @click="querySelectedInventory">库存查询</el-button><el-button v-if="canEdit" :disabled="!canArchiveSelected" @click="archiveSelected">停用</el-button><el-button v-if="canEdit" :loading="reactivatingMaterial" :disabled="!canReactivateSelected" @click="reactivateSelected">启用</el-button><el-button v-if="canEdit" type="danger" :disabled="!canDeleteSelected" @click="deleteSelected">删除</el-button></MoreActions></div>
               <div class="material-toolbar__filters pdm-toolbar__group"><el-checkbox v-model="showArchived" @change="searchMaterials">显示已停用</el-checkbox><el-select v-model="brandFilter" class="material-brand-filter" clearable filterable remote remote-show-suffix aria-label="筛选品牌" placeholder="筛选品牌" :remote-method="loadBrandFilterOptions" :loading="brandFilterLoading" @visible-change="openBrandFilter"><el-option v-for="brand in brandFilterOptions" :key="brand" :label="brand" :value="brand" /></el-select>
-              <SearchField><el-input v-model="query" class="material-toolbar__search" clearable placeholder="搜索编码、名称、规格或分类" @keyup.enter="searchMaterials" /><template #action><el-button type="primary" class="material-toolbar__search-button" :loading="materialPageLoading && !loading && query.trim() === appliedQuery" @click="searchMaterials">搜索</el-button></template></SearchField>
+              <SearchField><el-input v-model="query" class="material-toolbar__search" clearable maxlength="128" placeholder="名称/料号/型号/品牌" aria-label="搜索料品" @keyup.enter="searchMaterials" /><template #action><el-button type="primary" class="material-toolbar__search-button" :loading="materialPageLoading && !loading && query.trim() === appliedQuery" @click="searchMaterials">搜索</el-button></template></SearchField>
 
               </div>
             </div>
@@ -1860,7 +1860,7 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
           <el-table-column align="center" header-align="center" label="重量" min-width="54" show-overflow-tooltip><template #default="{ row }">{{ weightLabel(row) }}</template></el-table-column>
           <el-table-column align="center" header-align="center" label="备注" min-width="180" show-overflow-tooltip><template #default="{ row }">{{ row.remark || '—' }}</template></el-table-column>
           <el-table-column align="center" header-align="center" label="选型建议" min-width="100" show-overflow-tooltip><template #default="{ row }">{{ row.selectionAdvice || '—' }}</template></el-table-column>
-          <el-table-column align="center" header-align="center" label="参考价格" min-width="72" show-overflow-tooltip><template #default="{ row }">{{ referencePriceLabel(row) }}</template></el-table-column>
+          <el-table-column align="center" header-align="center" label="参考价格" min-width="72" show-overflow-tooltip><template #default="{ row }">{{ formatMaterialReferencePrice(row.referencePrice) }}</template></el-table-column>
           <el-table-column align="center" header-align="center" label="3D" min-width="48"><template #default="{ row }"><el-button link type="primary" :disabled="attachmentCount(row, 'Model3D') === 0" @click.stop="openAttachmentViewer(row, 'Model3D')">{{ attachmentCount(row, 'Model3D') || '—' }}</el-button></template></el-table-column>
           <el-table-column align="center" header-align="center" label="资料" min-width="48"><template #default="{ row }"><el-button link type="primary" :disabled="attachmentCount(row, 'Document') === 0" @click.stop="openAttachmentViewer(row, 'Document')">{{ attachmentCount(row, 'Document') || '—' }}</el-button></template></el-table-column>
           <el-table-column align="center" header-align="center" prop="createdBy" label="创建人" sortable="custom" :sort-orders="['ascending', 'descending', null]" min-width="70" show-overflow-tooltip><template #default="{ row }"><PersonName :name="displayUserName(row.createdBy)" /></template></el-table-column>

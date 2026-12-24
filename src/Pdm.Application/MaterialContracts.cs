@@ -105,7 +105,23 @@ public sealed record MaterialPage(
     IReadOnlyList<PdmMaterial> Items,
     int Total,
     int Page,
-    int PageSize);
+    int PageSize,
+    IReadOnlyList<string>? BrandOptions = null);
+
+public sealed record MaterialPickerFilter(MaterialKind? BomKind)
+{
+    public bool MatchesBrand(string? brand, string? filter) =>
+        string.IsNullOrEmpty(filter) || (BomKind.HasValue
+            ? brand?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true
+            : string.Equals(brand, filter, StringComparison.OrdinalIgnoreCase));
+
+    public static string[] SortBrandOptions(IEnumerable<string?> brands) => brands
+        .Where(brand => !string.IsNullOrWhiteSpace(brand))
+        .Select(brand => brand!.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .Order(StringComparer.Create(System.Globalization.CultureInfo.GetCultureInfo("zh-CN"), true))
+        .ToArray();
+}
 
 public sealed record LinkBomMaterialCommand(Guid ProjectId, Guid BomItemId, Guid MaterialId);
 
@@ -328,7 +344,7 @@ public interface IMaterialRepository
     Task<IReadOnlyList<string>> ListMaterialBrandsAsync(string? query, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<PdmMaterial>> ListMaterialsAsync(string? query, string? categoryCode, bool includeArchived, int limit, CancellationToken cancellationToken);
-    Task<MaterialPage> ListMaterialPageAsync(string? query, string? categoryCode, string? brand, bool includeArchived, int page, int pageSize, CancellationToken cancellationToken, string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null);
+    Task<MaterialPage> ListMaterialPageAsync(string? query, string? categoryCode, string? brand, bool includeArchived, int page, int pageSize, CancellationToken cancellationToken, string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null, MaterialPickerFilter? picker = null);
     Task<IReadOnlyList<PdmMaterial>> ListPendingMasterMaterialsAsync(CancellationToken cancellationToken);
     Task<PdmMaterial?> FindMaterialAsync(Guid materialId, CancellationToken cancellationToken);
     async Task<IReadOnlyList<PdmMaterial>> FindMaterialsByIdsAsync(IReadOnlyList<Guid> materialIds, CancellationToken cancellationToken)

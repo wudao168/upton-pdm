@@ -1058,16 +1058,15 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
     }
 
     [Fact]
-    public async Task ManagedAccountMustSetACompliantPasswordBeforeReceivingASession()
+    public async Task LegacyInitialPasswordRequirementStillApplies()
     {
-        using var signup = factory.CreateClient();
-        signup.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("admin", "Administrator"));
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var passwords = factory.Services.GetRequiredService<IPasswordService>();
         var username = $"initial-password-{Guid.NewGuid():N}";
         const string initialPassword = "11111111";
         const string newPassword = "Abc9!xyZ";
-        using var created = await signup.PostAsJsonAsync("/api/users", new { username, displayName = "首次改密测试", password = initialPassword, role = nameof(UserRole.Engineer) });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        Assert.True((await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("initialPasswordChangeRequired").GetBoolean());
+        await ApiTestAuthorization.CreateUserAsync(repository, new UserAccount(Guid.NewGuid(), username, "首次改密测试",
+            passwords.Hash(initialPassword), UserRole.Engineer, true, InitialPasswordChangeRequired: true), default);
 
         using var loginClient = factory.CreateClient();
         async Task<HttpResponseMessage> SignIn(string password, string? replacement = null, string terminal = "web") =>
@@ -1107,6 +1106,91 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         Assert.Equal(HttpStatusCode.Unauthorized, oldPassword.StatusCode);
         using var nextLogin = await SignIn(newPassword);
         Assert.Equal(HttpStatusCode.OK, nextLogin.StatusCode);
+    }
+
+    [Fact]
+    public async Task CompanyPasswordChangeScheduleAppliesOnceToExistingAccountsWithoutInterruptingLiveSessions()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var admin = isolated.CreateClient();
+        using var participant = isolated.CreateClient();
+        var repository = isolated.Services.GetRequiredService<IPdmRepository>();
+        var passwordService = isolated.Services.GetRequiredService<IPasswordService>();
+        var companyId = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var otherCompany = await repository.SaveProjectOrganizationAsync(new(null, "独立验收公司", "Z", "QA", true), default);
+        await repository.CreateUserAsync(new(Guid.NewGuid(), "other-user", "其他公司员工", "test", UserRole.Engineer, true,
+            CompanyId: otherCompany.Id), default);
+        await repository.CreateUserAsync(new(Guid.NewGuid(), "inactive-user", "停用账号", "test", UserRole.Engineer, false,
+            CompanyId: companyId), default);
+
+        admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("admin", "Administrator"));
+        admin.DefaultRequestHeaders.Add("X-Company-Id", companyId.ToString());
+        const string endpoint = "/api/users/password-change-schedule";
+        const string username = "schedule-user";
+        const string password = "Initial982";
+        const string newPassword = "Updated567";
+        async Task<HttpResponseMessage> Create(string name, string initialPassword) =>
+            await admin.PostAsJsonAsync("/api/users", new { username = name, displayName = "验收人员", password = initialPassword, role = "Engineer" });
+        async Task<HttpResponseMessage> SignIn(string currentPassword, Guid instance, string? replacement = null) =>
+            await participant.PostAsJsonAsync("/api/auth/login", new { username, password = currentPassword, newPassword = replacement,
+                clientInstanceId = instance, clientType = "web" });
+        async Task<HttpResponseMessage> Resume(string resumeToken, Guid instance) =>
+            await participant.PostAsJsonAsync("/api/auth/resume", new { resumeToken, clientInstanceId = instance, clientType = "web" });
+
+        using var unsuitable = await Create("weak-password", "11111111");
+        Assert.Equal(HttpStatusCode.BadRequest, unsuitable.StatusCode);
+        using var created = await Create(username, password);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        Assert.False((await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("initialPasswordChangeRequired").GetBoolean());
+
+        var directory = await admin.GetFromJsonAsync<ManagedAccountAccessDirectory>($"/api/users/management-access?companyId={companyId}");
+        var status = Assert.IsType<CompanyPasswordChangeSchedule>(directory!.PasswordChangeSchedule);
+        Assert.Equal(0L, status.PendingCount);
+        var liveInstance = Guid.NewGuid();
+        using var firstLogin = await SignIn(password, liveInstance);
+        Assert.Equal(HttpStatusCode.OK, firstLogin.StatusCode);
+        var session = (await firstLogin.Content.ReadFromJsonAsync<LoginSessionResponse>())!;
+        participant.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
+        var activation = new { companyId, enabled = true, expectedVersion = status.Version };
+        using var denied = await participant.PutAsJsonAsync(endpoint, activation);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var wrongCompany = await admin.PutAsJsonAsync(endpoint, new { companyId = otherCompany.Id, enabled = true, expectedVersion = 0 });
+        Assert.Equal(HttpStatusCode.Forbidden, wrongCompany.StatusCode);
+        using var enabled = await admin.PutAsJsonAsync(endpoint, activation);
+        Assert.Equal(HttpStatusCode.OK, enabled.StatusCode);
+        var scheduled = (await enabled.Content.ReadFromJsonAsync<CompanyPasswordChangeSchedule>())!;
+        Assert.Equal(status.AccountCount, scheduled.PendingCount);
+        Assert.False((await repository.FindUserAsync("other-user", default))!.NextLoginPasswordChangeRequired);
+        Assert.True((await repository.FindUserAsync("inactive-user", default))!.NextLoginPasswordChangeRequired);
+        using var stillActive = await participant.GetAsync("/api/auth/me");
+        Assert.Equal(HttpStatusCode.OK, stillActive.StatusCode);
+        using var renewed = await Resume(session.ResumeToken, liveInstance);
+        Assert.Equal(HttpStatusCode.OK, renewed.StatusCode);
+        using var otherInstance = await Resume(session.ResumeToken, Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.Unauthorized, otherInstance.StatusCode);
+
+        using var createdAfter = await Create("after-schedule", password);
+        Assert.Equal(HttpStatusCode.Created, createdAfter.StatusCode);
+        Assert.False((await repository.FindUserAsync("after-schedule", default))!.RequiresPasswordChangeAtSignIn);
+
+        using var prompt = await SignIn(password, Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.Conflict, prompt.StatusCode);
+        var problem = await prompt.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("initial_password_change_required", problem.GetProperty("code").GetString());
+        Assert.False(problem.TryGetProperty("accessToken", out _));
+        using var changed = await SignIn(password, Guid.NewGuid(), newPassword);
+        Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+        using var nextLogin = await SignIn(newPassword, Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.OK, nextLogin.StatusCode);
+        using var oldPassword = await SignIn(password, Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.Unauthorized, oldPassword.StatusCode);
+
+        using var duplicate = await admin.PutAsJsonAsync(endpoint, activation);
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        using var canceled = await admin.PutAsJsonAsync(endpoint, new { companyId, enabled = false, expectedVersion = scheduled.Version });
+        Assert.Equal(HttpStatusCode.OK, canceled.StatusCode);
+        Assert.Equal(0L, (await canceled.Content.ReadFromJsonAsync<CompanyPasswordChangeSchedule>())!.PendingCount);
+        Assert.False((await repository.FindUserAsync("inactive-user", default))!.RequiresPasswordChangeAtSignIn);
     }
 
     [Fact]

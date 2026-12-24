@@ -5,7 +5,7 @@ import { documentVersionSummary } from './drawingRevision'
 import { drawingReviewTreeBadges } from './drawingReviewLabels'
 import { executeDrawingReviewBatch } from './drawingReviewBatch'
 import { clearGlobalStatus, ElMessage } from './statusMessage'
-import { ElMessageBox } from 'element-plus'
+import { ElMessageBox, ElNotification } from 'element-plus'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import AppHeader from './components/AppHeader.vue'
 import AuditLog from './components/AuditLog.vue'
@@ -300,7 +300,10 @@ type SystemReleaseHistoryEntry = {
   SolidWorksAddinVersion?: string
 }
 
+const desktopUiVersion = desktopAvailable ? new URLSearchParams(window.location.search).get('configuration')?.trim() ?? '' : ''
 const productVersion = ref('')
+let uiVersionTimer: number | undefined
+let notifiedUiVersion = ''
 const productReleasedAt = ref('')
 const productReleaseNote = ref('')
 const productReleaseHistory = ref<SystemReleaseHistoryEntry[]>([])
@@ -425,6 +428,16 @@ async function loadServerVersion() {
     productReleaseHistory.value = Array.isArray(configuration.ReleaseHistory) ? configuration.ReleaseHistory : []
     publishedDesktopVersion.value = configuration.Desktop?.Version?.trim() ?? ''
     solidWorksAddinVersion.value = configuration.SolidWorksAddin?.Version?.trim() ?? ''
+    if (desktopUiVersion && productVersion.value && desktopUiVersion !== productVersion.value
+      && workspace.authenticated.value && !document.hidden && notifiedUiVersion !== productVersion.value) {
+      notifiedUiVersion = productVersion.value
+      ElNotification.info({
+        title: '服务器界面版本已更新',
+        message: '保存当前操作后，从托盘正常退出并重新打开客户端，即可使用新版界面。',
+        position: 'bottom-right',
+        duration: 9000,
+      })
+    }
   } catch {
     productVersion.value = ''
     productReleasedAt.value = ''
@@ -433,6 +446,10 @@ async function loadServerVersion() {
     publishedDesktopVersion.value = ''
     solidWorksAddinVersion.value = ''
   }
+}
+
+function checkDesktopUiVersion() {
+  if (desktopUiVersion && workspace.authenticated.value && !document.hidden) void loadServerVersion()
 }
 
 function handleClientVersion(event: Event) {
@@ -1287,6 +1304,10 @@ async function refreshDocumentTree() {
 }
 watch([() => workspace.project.value.id, () => workspace.root.value], () => requestWorkspaceLocalState(), { flush: 'post' })
 onMounted(() => {
+  if (desktopUiVersion) {
+    document.addEventListener('visibilitychange', checkDesktopUiVersion)
+    uiVersionTimer = window.setInterval(checkDesktopUiVersion, 120_000)
+  }
   window.addEventListener('pdm-refresh-current-bom', refreshCurrentBom)
   window.addEventListener('pdm-open-project', handleProjectNavigation)
   window.addEventListener('pdm-open-version-compare', handleVersionComparisonNavigation)
@@ -1303,7 +1324,10 @@ onMounted(() => {
   }
   requestWorkspaceLocalState()
 })
+watch(() => workspace.authenticated.value, checkDesktopUiVersion)
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', checkDesktopUiVersion)
+  window.clearInterval(uiVersionTimer)
   window.removeEventListener('pdm-refresh-current-bom', refreshCurrentBom)
   window.removeEventListener('pdm-open-project', handleProjectNavigation)
   window.removeEventListener('pdm-open-version-compare', handleVersionComparisonNavigation)
@@ -1919,6 +1943,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
               :release-note="productReleaseNote"
               :release-history="productReleaseHistory"
               :desktop-version="desktopClientVersion"
+              :desktop-ui-version="desktopUiVersion"
               :published-desktop-version="publishedDesktopVersion"
               :solid-works-addin-version="solidWorksAddinVersion"
               @refresh="loadServerVersion"
@@ -1987,9 +2012,9 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
               :project="workspace.project.value" :projects="workspace.projects.value" :token="workspace.getAccessToken()" :users="workspace.users.value"
               :current-username="workspace.currentUsername.value" :directory="workspace.organizationDirectory.value" :customers="workspace.customers.value"
               :pending="workspace.operationPending.value" :on-update-execution-unit="workspace.updateProjectExecutionUnit"
-              :on-update-main-staffing="workspace.updateMainProjectStaffing" :on-update-designers="workspace.updateChildProjectDesigners" :on-update-phase-owners="workspace.updateProjectPhaseOwners"
+              :on-update-main-staffing="workspace.updateMainProjectStaffing" :on-update-child-manager="workspace.updateChildProjectManager" :on-update-designers="workspace.updateChildProjectDesigners" :on-update-phase-owners="workspace.updateProjectPhaseOwners"
               :can-edit-application-order-date="workspace.hasPermission('project.application.approve')"
-              :can-view-applications="workspace.hasPermission('project.application.submit') || workspace.hasPermission('project.application.approve')"
+              :can-view-applications="canNavigate('project-applications')"
               @open-application="async id => { requestedApplicationId = id; await handleNavigation('project-applications') }" />
             <ProjectPlanManager :requested-task-id="requestedPlanTaskId" :single-plan="showSingleProjectPlan" @task-request-handled="requestedPlanTaskId = undefined" v-if="projectTab === 'project-plan'" :project="workspace.project.value" :projects="workspace.projects.value" :company-name="companyName" :token="workspace.getAccessToken()" :current-username="workspace.currentUsername.value" :current-role="workspace.currentRole.value" :developer="workspace.hasRole('developer')" :can-edit="canManageProjectPlan" :can-manage-system-templates="canManageProjectPlanTemplates" @switch-project="projectId => openManagedProject(projectId, 'project-plan')" />
             <QualityManager :show-company-review-entry="canOpenCompanyReview" :company-review-revision="qualityThemeRevision" @open-company-review="openCompanyReview" @open-issue="openQualityIssue" :form-permissions="bonusProjectPermissions ?? []" @locate-archive="openFormArchive" v-if="projectTab === 'validation-plan'" :project-id="workspace.project.value.id" :project-code="workspace.project.value.code" :project-name="workspace.project.value.name" :projects="workspace.projects.value" :token="workspace.getAccessToken()" :current-username="workspace.currentUsername.value" :current-display-name="workspace.currentUser.value" :can-grr="workspace.hasPermission(designToolsPermission) && workspace.project.value.organizationId === workspace.activeCompanyId.value" :can-edit="workspace.project.value.effectiveProjectPermissions?.includes('validation-plan.edit') === true" :can-manage-catalog="workspace.hasPermission('validation-catalog.manage')" :can-decide-approval="workspace.hasPermission('approval.decide') || workspace.hasPermission('validation-plan.edit')" :requested-project-id="requestedValidationPlanProjectId" :requested-quality-acceptance="requestedQualityAcceptance" :requested-section="requestedQualitySection" @request-handled="requestedValidationPlanProjectId = ''" />

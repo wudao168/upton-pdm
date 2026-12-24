@@ -22,10 +22,10 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
     {
         var scope = catalog.Scope;
         if (actor is null || purchaseStore is null || scope.CompanyId != TenantContext.CompanyId) return null;
-        // 库存参数面向整个组织，不能用仅限个别项目的采购明细推算全库需求。
+        // 采购周期统计覆盖当前公司配置的组织，按独立的公司级常备件权限校验。
         var user = await repository.FindUserAsync(actor, ct);
         if (user == null || !AuthorizationPolicy.GlobalAllows(await repository.GetAuthorizationSettingsAsync(ct),
-                user, scope.CompanyId, PurchaseAnalysisPermissions.View)) return null;
+                user, scope.CompanyId, PermissionCodes.StockPurchaseCycleView)) return null;
         var settings = await purchaseStore.SettingsAsync(scope.CompanyId, ct);
         var now = clock.GetUtcNow();
         var today = DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(8)).Date);
@@ -41,10 +41,11 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
     public async Task<StockedMaterialPage> ListAsync(StockedMaterialScope scope, Guid? categoryId, string? query,
         string? brand, int page, int pageSize, CancellationToken ct, string? actor = null, string? cycleFilter = null)
     {
+        var search = MaterialKeywordSearch.Parse(query);
         var catalog = await store.ReadAsync(scope, ct);
         var cycles = await PurchaseCyclesAsync(catalog, actor, ct);
         if (!string.IsNullOrEmpty(cycleFilter) && cycles == null)
-            throw new UnauthorizedAccessException("查看常备件采购周期需要当前公司范围的采购分析查看权限。");
+            throw new UnauthorizedAccessException("当前账号没有查看本公司常备件采购周期的权限。");
         if (!string.IsNullOrEmpty(cycleFilter) && !cycles!.Summary.Counts.ContainsKey(cycleFilter))
             throw new PdmRuleException("采购周期筛选条件无效，请重新选择。");
         var metrics = new Dictionary<Guid, StockPurchaseCycle>();
@@ -57,9 +58,8 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
         var masters = (await materials.FindMaterialsByIdsAsync(memberships.Select(group => group.Key).Where(id => !managed.ContainsKey(id)).ToArray(), ct))
             .ToDictionary(material => material.Id);
         var observedAt = catalog.LastSuccessAt ?? clock.GetUtcNow();
-        var search = query?.Trim();
         var brandFilter = brand?.Trim();
-        var rows = new List<(PdmMaterial Material, IGrouping<Guid, StandardLibraryMembership> Categories, StockedMaterialSnapshot Snapshot, bool ManagementOnly)>();
+        var rows = new List<(PdmMaterial Material, IGrouping<Guid, StandardLibraryMembership> Categories, StockedMaterialSnapshot Snapshot, bool ManagementOnly, int Rank)>();
         var lowStock = 0;
         var formal = 0;
         var managementOnly = 0;
@@ -70,25 +70,25 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
             var material = management?.Display(observedAt) ?? masters.GetValueOrDefault(group.Key);
             if (material is null || material.IsArchived) continue;
             if (!string.IsNullOrEmpty(brandFilter) && !string.Equals(material.Brand, brandFilter, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!string.IsNullOrEmpty(search) && !material.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
-                && !material.MaterialCode.Contains(search, StringComparison.OrdinalIgnoreCase)
-                && material.Specification?.Contains(search, StringComparison.OrdinalIgnoreCase) != true
-                && material.Brand?.Contains(search, StringComparison.OrdinalIgnoreCase) != true) continue;
+            var rank = search.Rank(material);
+            if (rank == MaterialKeywordSearch.NoMatch) continue;
             var snapshot = snapshots.GetValueOrDefault(group.Key) ?? new(group.Key);
             if (cycles != null && snapshot.IsFormal)
                 metrics[group.Key] = cycles.Evaluate(material.MaterialCode, string.IsNullOrWhiteSpace(snapshot.Plan!.UnitCode)
                     ? material.UnitCode : snapshot.Plan.UnitCode);
             if (!string.IsNullOrEmpty(cycleFilter) && cycleFilter != "all" && metrics.GetValueOrDefault(group.Key)?.Matches(cycleFilter) != true) continue;
             var managedOnly = management is not null || StockedMaterialPolicy.ManagementOnlyCategory(material.CategoryCode);
-            rows.Add((material, group, snapshot, managedOnly));
+            rows.Add((material, group, snapshot, managedOnly, rank));
             if (snapshot.IsLowStock) lowStock++;
             if (snapshot.IsFormal) formal++;
             if (managedOnly) managementOnly++;
         }
         page = Math.Max(1, page); pageSize = Math.Clamp(pageSize, 1, 100);
         var offset = (long)(page - 1) * pageSize;
-        var selected = offset >= rows.Count ? [] : rows.OrderByDescending(item => item.Snapshot.IsLowStock)
-            .ThenBy(item => item.Material.MaterialCode, StringComparer.OrdinalIgnoreCase).Skip((int)offset).Take(pageSize).ToArray();
+        var selected = offset >= rows.Count ? [] : rows.OrderByDescending(item => item.Rank)
+            .ThenByDescending(item => item.Snapshot.IsLowStock)
+            .ThenBy(item => item.Material.MaterialCode, StringComparer.OrdinalIgnoreCase).ThenBy(item => item.Material.Id)
+            .Skip((int)offset).Take(pageSize).ToArray();
         var coverIds = selected.Select(item => item.Material.CoverImageAttachmentId).OfType<Guid>().ToArray();
         var covers = (await materials.FindMaterialAttachmentsByIdsAsync(coverIds, ct)).ToDictionary(attachment => attachment.Id);
         var categoriesById = allCategories.Select((category, index) => (category, index)).ToDictionary(item => item.category.Id);

@@ -5,16 +5,18 @@ import PersonName from './PersonName.vue'
 import SearchField from './SearchField.vue'
 import UserSelect from './UserSelect'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { File, FolderCog, Plus, RefreshCw, Trash2, Upload, X } from '@lucide/vue'
+import { File, Plus, RefreshCw, Trash2, Upload, X } from '@lucide/vue'
 import { ElMessage } from '../statusMessage'
 import ProjectApplicationSnapshot from './ProjectApplicationSnapshot.vue'
 import ProjectApplicationBudget from './ProjectApplicationBudget.vue'
 import ProjectApplicationSettlement from './ProjectApplicationSettlement.vue'
 import ProjectApplicationContractFields from './ProjectApplicationContractFields.vue'
+import ProjectPresalesChecklist from './ProjectPresalesChecklist.vue'
+import { createClientUuid } from '../clientId'
 import { applicationApprovalReserve, completeApplicationBudget, copyApplicationBudget } from '../applicationBudget'
 import { applicationSettlementError, copyApplicationSettlement, newApplicationSettlementLine } from '../applicationSettlement'
-import { PdmApiError, readProjectApplications, readProjectApplication, saveProjectApplication, actProjectApplication, approveProjectApplication, supplementProjectApplicationContract, uploadProjectApplicationPresalesFile, cancelProjectApplicationPresalesUpload } from '../api'
-import { contractDraftError, copyContractDraft, maxProjectApplicationPresalesFiles, pendingApplicationContract, type ProjectApplication, type ProjectApplicationInput, type ProjectApplicationDetail, type ProjectApplicationView, type ProjectApplicationApprovalInput, type ProjectApplicationContractDraft, type ProjectApplicationPresalesFile } from '../projectApplications'
+import { PdmApiError, readProjectApplications, readProjectApplication, saveProjectApplication, actProjectApplication, approveProjectApplication, supplementProjectApplicationContract, uploadProjectApplicationPresalesFile, cancelProjectApplicationPresalesUpload, saveProjectApplicationPresales, supplementProjectApplicationPresales, downloadProjectApplicationPresalesFile } from '../api'
+import { contractDraftError, copyContractDraft, copyPresalesItems, maxProjectApplicationPresalesFiles, pendingApplicationContract, type ProjectApplication, type ProjectApplicationInput, type ProjectApplicationDetail, type ProjectApplicationView, type ProjectApplicationApprovalInput, type ProjectApplicationContractDraft, type ProjectApplicationPresalesFile, type ProjectApplicationPresalesItem } from '../projectApplications'
 
 const props = defineProps<{ token: string; currentUsername: string; active: boolean; requestedId?: string; canOpenProject?: (id: string, tab: 'budget' | 'files') => boolean; openProject?: (id: string, tab: 'budget' | 'files') => Promise<boolean> }>()
 const emit = defineEmits<{ open: [projectId: string]; changed: [] }>()
@@ -29,6 +31,16 @@ const approvalHeading = ref<HTMLHeadingElement | null>(null)
 const editing = ref<ProjectApplication | null>(null)
 const presalesPicker = ref<HTMLInputElement | null>(null)
 const presalesFiles = ref<ProjectApplicationPresalesFile[]>([])
+const presalesItems = ref(copyPresalesItems())
+const detailPresalesItems = ref(copyPresalesItems())
+const presalesReviewed = ref(false)
+const presalesMode = ref<'application' | 'collaborate' | 'supplement'>('application')
+const supplementItem = ref<ProjectApplicationPresalesItem | null>(null)
+const newSupplementName = ref<string | null>(null)
+const formSurface = ref<HTMLElement | null>(null)
+const formTitle = computed(() => presalesMode.value === 'supplement' ? '补充售前资料'
+  : presalesMode.value === 'collaborate' ? '确认售前资料' : editing.value ? '修改立项申请' : '新建立项申请')
+const detailPresalesFiles = computed(() => [...(detail.value?.application.presalesFiles ?? []), ...(detail.value?.application.presalesSupplementFiles ?? [])])
 const presalesChanged = ref(false)
 const presalesBusy = ref(false)
 const presalesUploadName = ref('')
@@ -62,6 +74,11 @@ const returnReason = ref('')
 const approvedData = computed(() => detail.value?.history.find(entry => entry.approvedData)?.approvedData)
 const hasSupplement = computed(() => detail.value?.history.some(entry => entry.supplementedContract))
 const currentAccount = computed(() => props.currentUsername.trim().toLowerCase())
+const formPresalesPeople = computed(() => {
+  if (presalesMode.value === 'collaborate') return detail.value?.presalesPeople ?? []
+  const allowed = new Set([props.currentUsername, ...form.presalesUsernames].map(account => account.toLowerCase()))
+  return (view.value?.people ?? []).filter(person => allowed.has(person.username.toLowerCase()))
+})
 function isApplicant(application: ProjectApplication) {
   return !!currentAccount.value && application.applicant.trim().toLowerCase() === currentAccount.value
 }
@@ -93,7 +110,8 @@ async function show(id: string) {
     const value = await readProjectApplication(id, props.token)
     if (generation !== detailGeneration) return
     detail.value = value
-    detailTab.value = 'detail-info'
+    detailPresalesItems.value = copyPresalesItems(value.application.presalesItems)
+    detailTab.value = value.application.presalesOnly ? 'detail-presales' : 'detail-info'
     contractSupplement.value = copyContractDraft(value.application.contract)
     returnReason.value = ''; approvalOpen.value = false; detailOpen.value = true
   }
@@ -124,14 +142,35 @@ async function supplement() {
   }
 }
 function edit(value?: ProjectApplication) {
+  presalesMode.value = 'application'
+  supplementItem.value = null
+  newSupplementName.value = null
   formTab.value = 'info'
   editing.value = value ?? null
   presalesFiles.value = [...(value?.presalesFiles ?? [])]
+  presalesItems.value = copyPresalesItems(value?.presalesItems)
+  presalesReviewed.value = false
   presalesChanged.value = false
   Object.assign(form, value ? copyApplicationDraft(value) : blank())
   if (!value) form.settlementLines = [newApplicationSettlementLine()]
   customerChoice.value = value?.data.input.customerId || value?.data.input.customerName || ''
   formOpen.value = true
+}
+function openPresalesEditor(item?: ProjectApplicationPresalesItem, newItem = false) {
+  const value = detail.value?.application
+  if (!value) return
+  editing.value = value
+  presalesMode.value = item ? 'supplement' : 'collaborate'
+  supplementItem.value = item ?? null
+  newSupplementName.value = newItem ? '' : null
+  presalesItems.value = copyPresalesItems(value.presalesItems)
+  presalesFiles.value = item ? [] : [...(value.presalesFiles ?? [])]
+  presalesChanged.value = false
+  formTab.value = 'presales'
+  formOpen.value = true
+}
+function addPresalesSupplement() {
+  openPresalesEditor({ key: createClientUuid(), name: '', status: 'unconfirmed', fileIds: [] }, true)
 }
 async function uploadPresalesFiles(event: Event) {
   const input = event.target as HTMLInputElement
@@ -142,6 +181,7 @@ async function uploadPresalesFiles(event: Event) {
     return ElMessage.warning(`售前资料最多上传 ${maxProjectApplicationPresalesFiles} 个文件，请减少本次选择。`)
   const controller = new AbortController()
   const token = props.token
+  const applicationId = editing.value?.id
   presalesUploadController = controller
   presalesBusy.value = true
   try {
@@ -149,7 +189,7 @@ async function uploadPresalesFiles(event: Event) {
       presalesUploadName.value = `${index + 1}/${files.length} · ${file.name}`
       presalesProgress.value = 0
       try {
-        const uploaded = await uploadProjectApplicationPresalesFile(file, token, percent => { presalesProgress.value = percent }, controller.signal)
+        const uploaded = await uploadProjectApplicationPresalesFile(file, token, percent => { presalesProgress.value = percent }, controller.signal, applicationId)
         presalesFiles.value.push(uploaded)
         unboundPresalesFiles.add(uploaded.id)
         presalesChanged.value = true
@@ -171,7 +211,7 @@ function cancelPresalesTransfer() {
   presalesCancelling.value = true
   presalesUploadController?.abort()
 }
-function warnOnFormTab(tab: 'info' | 'budget', message: string) {
+function warnOnFormTab(tab: 'info' | 'budget' | 'presales', message: string) {
   formTab.value = tab
   ElMessage.warning(message)
 }
@@ -180,10 +220,14 @@ async function removePresalesFile(file: ProjectApplicationPresalesFile) {
   presalesBusy.value = true
   try {
     if (unboundPresalesFiles.has(file.id)) {
-      await cancelProjectApplicationPresalesUpload(file.id, props.token)
+      await cancelProjectApplicationPresalesUpload(file.id, props.token, editing.value?.id)
       unboundPresalesFiles.delete(file.id)
     }
     presalesFiles.value = presalesFiles.value.filter(item => item.id !== file.id)
+    presalesItems.value = presalesItems.value.map(item => item.fileIds.includes(file.id) ? {
+      ...item, fileIds: item.fileIds.filter(id => id !== file.id),
+      status: item.status === 'provided' && item.fileIds.length === 1 ? 'unconfirmed' : item.status,
+    } : item)
     presalesChanged.value = true
   } catch (cause) { ElMessage.error(failure(cause, '售前资料移除失败，请重试。')) }
   finally { presalesBusy.value = false }
@@ -192,9 +236,62 @@ watch(formOpen, async (open) => {
   if (open) return
   const items = [...unboundPresalesFiles]
   const token = props.token
+  const applicationId = editing.value?.id
   unboundPresalesFiles.clear()
-  for (const id of items) await cancelProjectApplicationPresalesUpload(id, token).catch(() => undefined)
+  for (const id of items) await cancelProjectApplicationPresalesUpload(id, token, applicationId).catch(() => undefined)
 })
+watch([presalesItems, () => form.presalesUsernames, () => presalesFiles.value.length], () => { presalesReviewed.value = false }, { flush: 'sync' })
+function checkPresales(submit: boolean) {
+  for (const item of presalesItems.value) {
+    const title = item.name.trim()
+    const error = !title ? '请填写新增资料项的名称。'
+      : item.status === 'provided' && item.fileIds.length === 0 ? `请为「${title}」关联已上传文件。`
+      : item.status === 'pending' && (!item.note?.trim() || !item.responsible || !item.dueDate) ? `请填齐「${title}」的待补原因、补件人和预计日期。`
+      : item.status === 'notApplicable' && !item.note?.trim() ? `请填写「${title}」不适用的原因。`
+      : submit && item.status === 'unconfirmed' ? `请确认「${title}」是否提供。` : ''
+    if (!error) continue
+    warnOnFormTab('presales', error)
+    void nextTick(() => formSurface.value?.querySelector<HTMLElement>(`[data-presales-key="${item.key}"]`)?.focus())
+    return false
+  }
+  if (submit && !presalesReviewed.value) {
+    warnOnFormTab('presales', '请勾选「已核对售前资料」，再提交立项申请。')
+    return false
+  }
+  return true
+}
+async function savePresalesOnly() {
+  const application = editing.value
+  if (!application || formBusy.value) return
+  const item = supplementItem.value
+  if (newSupplementName.value !== null && !newSupplementName.value.trim()) return ElMessage.warning('请填写补充资料名称。')
+  if (item && presalesFiles.value.length === 0) return ElMessage.warning('请上传补充文件。')
+  if (!item && !checkPresales(false)) return
+  pending.value = true
+  try {
+    const value = item
+      ? await supplementProjectApplicationPresales(application.id, item.key, {
+        expectedRowVersion: application.rowVersion, fileIds: presalesFiles.value.map(file => file.id), newItemName: newSupplementName.value ?? undefined,
+      }, props.token)
+      : await saveProjectApplicationPresales(application.id, {
+        expectedRowVersion: application.rowVersion, items: presalesItems.value, addedFileIds: [...unboundPresalesFiles],
+      }, props.token)
+    unboundPresalesFiles.clear()
+    detail.value = value
+    detailPresalesItems.value = copyPresalesItems(value.application.presalesItems)
+    formOpen.value = false
+    detailTab.value = 'detail-presales'
+    ElMessage.success(item ? '资料已归档到主项目的售前资料目录。' : '售前资料确认已保存。')
+    await load()
+  } catch (cause) { ElMessage.error(failure(cause, '售前资料保存失败，请刷新核对。')) }
+  finally { pending.value = false }
+}
+async function downloadPresales(file: ProjectApplicationPresalesFile) {
+  const applicationId = detail.value?.application.id
+  if (!applicationId) return
+  try { await downloadProjectApplicationPresalesFile(applicationId, file, props.token) }
+  catch (cause) { ElMessage.error(failure(cause, '售前资料下载失败，请重试。')) }
+}
 async function save(submit: boolean) {
   if (formBusy.value) return
   submit ||= editing.value?.status === '待审批'
@@ -210,10 +307,12 @@ async function save(submit: boolean) {
   if (!canEditFormBudget.value) delete data.budgetAmounts
   if (submit && canEditFormBudget.value && formBudgetAccess.value?.requiresBudget === true && !completeApplicationBudget(form.budgetAmounts))
     return warnOnFormTab('budget', '请补齐物料成本和人工成本预算；无费用的项目请填写0，也可先保存草稿。')
+  if (!checkPresales(submit)) return
   pending.value = true
   try {
     const presalesFileIds = presalesChanged.value ? presalesFiles.value.map(file => file.id) : undefined
-    const saved = await saveProjectApplication(editing.value?.id, { data, expectedRowVersion: editing.value?.rowVersion ?? 0, submit, presalesFileIds }, props.token)
+    const saved = await saveProjectApplication(editing.value?.id, { data, expectedRowVersion: editing.value?.rowVersion ?? 0, submit,
+      presalesFileIds, presalesItems: presalesItems.value, presalesReviewed: submit && presalesReviewed.value }, props.token)
     unboundPresalesFiles.clear()
     formOpen.value = false
     ElMessage.success(submit ? '立项申请已提交，等待计划管理审批。' : '立项申请草稿已保存。')
@@ -319,11 +418,11 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
       </table>
     </div>
 
-    <el-dialog v-model="formOpen" :title="editing ? '修改立项申请' : '新建立项申请'" width="min(760px, 94vw)" :close-on-click-modal="!formBusy" :close-on-press-escape="!formBusy" :show-close="!formBusy" append-to-body>
-      <form aria-label="立项申请表单" @submit.prevent="save(true)">
-        <p v-if="editing?.status === '待审批'" class="application-hint">保存修改后将生成新的提交版本，原申请及历史记录保留，审批人需重新引用最新版本。</p>
+    <el-dialog v-model="formOpen" :title="formTitle" width="min(760px, 94vw)" :close-on-click-modal="!formBusy" :close-on-press-escape="!formBusy" :show-close="!formBusy" append-to-body>
+      <form ref="formSurface" aria-label="立项申请表单" @submit.prevent="presalesMode === 'application' ? save(true) : savePresalesOnly()">
+        <p v-if="presalesMode === 'application' && editing?.status === '待审批'" class="application-hint">保存修改后将生成新的提交版本，原申请及历史记录保留，审批人需重新引用最新版本。</p>
         <el-tabs v-model="formTab" class="application-tabs" aria-label="立项申请分组">
-          <el-tab-pane label="立项信息" name="info">
+          <el-tab-pane v-if="presalesMode === 'application'" label="立项信息" name="info">
             <div class="application-form application-create-form application-tab-scroll">
               <el-radio-group v-model="form.isSpecial" class="application-wide application-modes" aria-label="立项方式">
                 <el-radio :value="false" class="application-mode">
@@ -345,7 +444,7 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
               <label class="application-wide">备注<textarea v-model="form.remarks" aria-label="备注" maxlength="2000" rows="2" placeholder="特殊立项可在此说明提前启动原因"></textarea></label>
             </div>
           </el-tab-pane>
-          <el-tab-pane label="结算预算" name="budget">
+          <el-tab-pane v-if="presalesMode === 'application'" label="结算预算" name="budget">
             <div class="application-tab-scroll application-tab-budget">
               <ProjectApplicationSettlement v-model="form.settlementLines" :disabled="pending" />
               <ProjectApplicationBudget v-if="canViewFormBudget" v-model="form.budgetAmounts" :readonly="!canEditFormBudget" />
@@ -355,10 +454,15 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
           <el-tab-pane label="售前资料" name="presales">
             <section class="application-tab-scroll application-tab-files" aria-label="售前资料">
               <header class="pdm-folder-toolbar">
-                <p>创建主项目后，资料自动归入「文件 → 售前资料」。</p>
+                <p v-if="newSupplementName !== null">保存后归入主项目的售前资料目录。</p>
+                <p v-else-if="supplementItem">{{ supplementItem.name }} · 保存后归入主项目的售前资料目录。</p>
+                <p v-else>创建主项目后，资料自动归入「文件 → 售前资料」。</p>
                 <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="formBusy || presalesFiles.length >= maxProjectApplicationPresalesFiles" @click="presalesPicker?.click()"><Upload :size="15" />上传文件</button>
                 <input ref="presalesPicker" type="file" multiple hidden aria-label="上传售前资料" @change="uploadPresalesFiles">
               </header>
+              <label v-if="presalesMode === 'supplement' && newSupplementName !== null" class="pdm-folder-toolbar">
+                <el-input v-model="newSupplementName" :maxlength="100" :disabled="formBusy" aria-label="补充资料名称" placeholder="补充资料名称" />
+              </label>
               <div v-if="presalesUploadName" class="application-upload-strip" role="status">
                 <span :title="presalesUploadName">{{ presalesCancelling ? '正在取消上传' : `正在上传 ${presalesUploadName}` }}</span>
                 <el-progress :percentage="presalesProgress" aria-label="售前资料上传进度" />
@@ -372,24 +476,36 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
                     <tr v-for="file in presalesFiles" :key="file.id">
                       <td><span class="pdm-file-name" :title="file.fileName"><File :size="15" /><span>{{ file.fileName }}</span></span></td>
                       <td>{{ file.length.toLocaleString('zh-CN') }} B</td>
-                      <td><button type="button" class="pdm-danger-action" title="移除" :disabled="formBusy" :aria-label="`移除 ${file.fileName}`" @click="removePresalesFile(file)"><Trash2 :size="14" /></button></td>
+                      <td><button v-if="presalesMode !== 'collaborate' || unboundPresalesFiles.has(file.id)" type="button" class="pdm-danger-action" title="移除" :disabled="formBusy" :aria-label="`移除 ${file.fileName}`" @click="removePresalesFile(file)"><Trash2 :size="14" /></button></td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <div v-else class="pdm-folder-empty"><FolderCog :size="34" /><strong>暂无售前资料</strong></div>
+              <p v-else class="application-hint">暂无已上传文件</p>
+              <ProjectPresalesChecklist v-if="presalesMode !== 'supplement'" v-model="presalesItems" :files="presalesFiles"
+                :people="formPresalesPeople" :disabled="formBusy" editable />
+              <el-checkbox v-if="presalesMode === 'application'" v-model="presalesReviewed" :disabled="formBusy">已核对售前资料</el-checkbox>
             </section>
           </el-tab-pane>
         </el-tabs>
       </form>
-      <template #footer><button class="pdm-secondary-action" :disabled="formBusy" @click="formOpen = false">取消</button><button v-if="editing?.status !== '待审批'" class="pdm-secondary-action" :disabled="formBusy" @click="save(false)">保存草稿</button><button class="pdm-primary-action" :disabled="formBusy" @click="save(true)">{{ pending ? '正在保存…' : editing?.status === '待审批' ? '保存修改并重新提交' : '提交申请' }}</button></template>
+      <template #footer>
+        <button class="pdm-secondary-action" :disabled="formBusy" @click="formOpen = false">取消</button>
+        <template v-if="presalesMode === 'application'">
+          <button v-if="editing?.status !== '待审批'" class="pdm-secondary-action" :disabled="formBusy" @click="save(false)">保存草稿</button>
+          <button class="pdm-primary-action" :disabled="formBusy" @click="save(true)">{{ pending ? '正在保存…' : editing?.status === '待审批' ? '保存修改并重新提交' : '提交申请' }}</button>
+        </template>
+        <button v-else class="pdm-primary-action" :disabled="formBusy || (presalesMode === 'supplement' && !presalesFiles.length)" @click="savePresalesOnly">
+          {{ pending ? '正在保存…' : presalesMode === 'supplement' ? '保存并归档' : '保存确认' }}
+        </button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="detailOpen" title="立项申请详情" width="min(920px, 94vw)" :close-on-click-modal="!pending" :close-on-press-escape="!pending" :show-close="!pending" append-to-body>
       <template v-if="detail">
         <div class="application-detail-title"><strong>{{ detail.application.number }}</strong><span class="pdm-status is-warn">{{ detail.application.status }}</span><span v-if="detail.application.data.input.isSpecial" class="application-special">特殊立项</span><span>第 {{ detail.application.revision }} 次提交</span></div>
         <el-tabs v-model="detailTab" class="application-tabs application-detail-tabs" aria-label="立项申请详情分组">
-          <el-tab-pane label="立项信息" name="detail-info">
+          <el-tab-pane v-if="!detail.application.presalesOnly" label="立项信息" name="detail-info">
             <div class="application-tab-scroll">
               <h3>原申请资料</h3>
               <dl class="application-data"><dt>客户名称</dt><dd><CompanyName :name="detail.application.data.input.customerName || '—'" /></dd><dt>项目名称</dt><dd>{{ detail.application.data.input.projectName || '—' }}</dd><dt>申请人</dt><dd><PersonName :name="detail.application.applicantName" /></dd><dt>立项方式</dt><dd>{{ detail.application.data.input.isSpecial ? '特殊立项（合同未签，提前启动）' : '正常立项' }}</dd><dt>订单日期</dt><dd>{{ detail.application.data.input.orderDate || '未填写' }}</dd><dt>交货日期</dt><dd>{{ detail.application.data.input.deliveryDate || '未填写' }}</dd><dt>销售经理</dt><dd><PersonName :name="detail.application.data.salesName || '—'" /></dd><dt>售前工程师</dt><dd><PersonName :name="detail.application.data.presalesPeople.map(x => x.displayName).join('、') || '—'" /></dd><dt>备注</dt><dd class="application-wide">{{ detail.application.data.input.remarks || '—' }}</dd></dl>
@@ -434,10 +550,10 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
                 <div class="application-return"><label>退回原因（退回时必填）<textarea v-model="returnReason" aria-label="退回原因" rows="2" maxlength="2000"></textarea></label><button class="pdm-secondary-action" :disabled="pending" @click="act('return')">退回修改</button></div>
               </template>
               <h3>提交及审批记录 <small>按发生顺序保留，可展开查看每次内容</small></h3>
-              <div class="application-history"><details v-for="entry in detail.history" :key="entry.id"><summary>{{ entry.action }} · <PersonName :name="entry.actorName" /> · {{ formatTime(entry.at) }} <span>第 {{ entry.revision }} 次提交</span></summary><dl class="application-data"><dt>客户名称</dt><dd><CompanyName :name="entry.data.input.customerName || '—'" /></dd><dt>项目名称</dt><dd>{{ entry.data.input.projectName || '—' }}</dd><dt>立项方式</dt><dd>{{ entry.data.input.isSpecial ? '特殊立项' : '正常立项' }}</dd><dt>订单日期</dt><dd>{{ entry.data.input.orderDate || '未填写' }}</dd><dt>交货日期</dt><dd>{{ entry.data.input.deliveryDate || '—' }}</dd><dt>销售经理</dt><dd><PersonName :name="entry.data.salesName || '—'" /></dd><dt>售前工程师</dt><dd><PersonName :name="entry.data.presalesPeople.map(x => x.displayName).join('、') || '—'" /></dd><dt>备注</dt><dd>{{ entry.data.input.remarks || '—' }}</dd></dl><ProjectApplicationContractFields :model-value="entry.data.input.contract" readonly /><ProjectApplicationSettlement :model-value="entry.data.input.settlementLines" readonly /><ProjectApplicationBudget v-if="entry.data.canViewBudget === true" :model-value="entry.data.input.budgetAmounts" readonly /><ProjectApplicationContractFields v-if="entry.supplementedContract" :model-value="entry.supplementedContract" readonly /><p v-if="entry.comment">意见：{{ entry.comment }}</p><p v-if="entry.approval">建项资料：客户 <CompanyName v-if="entry.approvedCustomerName" :name="entry.approvedCustomerName" /><template v-else>{{ entry.approval.customerId }}</template>；项目类型 {{ entry.approval.projectTypeCode }}；设备类型 {{ entry.approval.equipmentTypeCode }}；BOM {{ entry.approval.bomItemCategoryCode }}；数量 {{ entry.approval.quantity }}；别名 {{ entry.approval.projectAlias || '—' }}</p><section v-if="entry.approvedData" aria-label="历史最终建项资料"><h3>最终建项资料</h3><ProjectApplicationSnapshot :data="entry.approvedData" /></section><p v-if="entry.projectCode">生成主项目：{{ entry.projectCode }}</p></details></div>
+              <div class="application-history"><details v-for="entry in detail.history" :key="entry.id"><summary>{{ entry.action }} · <PersonName :name="entry.actorName" /> · {{ formatTime(entry.at) }} <span>第 {{ entry.revision }} 次提交</span></summary><dl class="application-data"><dt>客户名称</dt><dd><CompanyName :name="entry.data.input.customerName || '—'" /></dd><dt>项目名称</dt><dd>{{ entry.data.input.projectName || '—' }}</dd><dt>立项方式</dt><dd>{{ entry.data.input.isSpecial ? '特殊立项' : '正常立项' }}</dd><dt>订单日期</dt><dd>{{ entry.data.input.orderDate || '未填写' }}</dd><dt>交货日期</dt><dd>{{ entry.data.input.deliveryDate || '—' }}</dd><dt>销售经理</dt><dd><PersonName :name="entry.data.salesName || '—'" /></dd><dt>售前工程师</dt><dd><PersonName :name="entry.data.presalesPeople.map(x => x.displayName).join('、') || '—'" /></dd><dt>备注</dt><dd>{{ entry.data.input.remarks || '—' }}</dd></dl><ProjectApplicationContractFields :model-value="entry.data.input.contract" readonly /><ProjectApplicationSettlement :model-value="entry.data.input.settlementLines" readonly /><ProjectApplicationBudget v-if="entry.data.canViewBudget === true" :model-value="entry.data.input.budgetAmounts" readonly /><ProjectApplicationContractFields v-if="entry.supplementedContract" :model-value="entry.supplementedContract" readonly /><p v-if="entry.comment">意见：{{ entry.comment }}</p><p v-if="entry.approval">建项资料：客户 <CompanyName v-if="entry.approvedCustomerName" :name="entry.approvedCustomerName" /><template v-else>{{ entry.approval.customerId }}</template>；项目类型 {{ entry.approval.projectTypeCode }}；设备类型 {{ entry.approval.equipmentTypeCode }}；BOM {{ entry.approval.bomItemCategoryCode }}；数量 {{ entry.approval.quantity }}；别名 {{ entry.approval.projectAlias || '—' }}</p><section v-if="entry.approvedData" aria-label="历史最终建项资料"><h3>最终建项资料</h3><ProjectApplicationSnapshot :data="entry.approvedData" /></section><details v-if="entry.presalesItems?.length"><summary>售前资料确认记录</summary><ProjectPresalesChecklist :model-value="entry.presalesItems" :files="detailPresalesFiles" @download="downloadPresales" /></details><p v-if="entry.projectCode">生成主项目：{{ entry.projectCode }}</p></details></div>
             </div>
           </el-tab-pane>
-          <el-tab-pane label="结算预算" name="detail-budget">
+          <el-tab-pane v-if="!detail.application.presalesOnly" label="结算预算" name="detail-budget">
             <div class="application-tab-scroll application-tab-budget">
               <p v-if="canOpenSupplement" class="application-hint">下方为立项快照。进入项目预算后，可按权限补录结算、填写预算或调整奖金比例。</p>
               <section aria-label="原申请结算预算">
@@ -460,20 +576,31 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
           </el-tab-pane>
           <el-tab-pane label="售前资料" name="detail-presales">
             <section class="application-tab-scroll application-tab-files" aria-label="售前资料">
-              <p v-if="canOpenSupplement" class="application-hint">下方保留申请时的文件。建项后请进入售前资料目录补录。</p>
-              <div v-if="detail.application.presalesFiles?.length" class="pdm-file-table-wrap">
+              <div class="pdm-folder-toolbar">
+                <p v-if="detail.application.presalesOnly">{{ detail.application.data.input.projectName || '未命名草稿' }}</p>
+                <p v-else-if="detail.application.presalesReviewedAt" class="application-hint">
+                  核对人 <PersonName :name="detail.application.presalesReviewerName || '姓名待补充'" /> · {{ formatTime(detail.application.presalesReviewedAt) }}
+                </p>
+                <p v-else class="application-hint">本申请尚无售前资料核对记录。</p>
+                <button v-if="detail.canConfirmPresales" type="button" class="pdm-primary-action" :disabled="pending" @click="openPresalesEditor()">确认清单</button>
+                <button v-if="detail.canSupplementPresales" type="button" class="pdm-primary-action" :disabled="pending || detailPresalesItems.length >= 40" @click="addPresalesSupplement">添加补充项</button>
+              </div>
+              <ProjectPresalesChecklist v-if="detail.application.presalesItems || detail.canSupplementPresales"
+                v-model="detailPresalesItems" :files="detailPresalesFiles" :supplementable="detail.canSupplementPresales" :disabled="pending"
+                @supplement="openPresalesEditor" @download="downloadPresales" />
+              <div v-if="detailPresalesFiles.length" class="pdm-file-table-wrap">
                 <table class="pdm-file-detail-table" aria-label="申请售前资料文件">
                   <colgroup><col><col class="application-file-size"></colgroup>
                   <thead><tr><th>文件名</th><th>大小</th></tr></thead>
                   <tbody>
-                    <tr v-for="file in detail.application.presalesFiles" :key="file.id">
-                      <td><span class="pdm-file-name" :title="file.fileName"><File :size="15" /><span>{{ file.fileName }}</span></span></td>
+                    <tr v-for="file in detailPresalesFiles" :key="file.id">
+                      <td><button type="button" class="pdm-text-action pdm-file-name" :title="file.fileName" @click="downloadPresales(file)"><File :size="15" /><span>{{ file.fileName }}</span></button></td>
                       <td>{{ file.length.toLocaleString('zh-CN') }} B</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <div v-else class="pdm-folder-empty"><FolderCog :size="34" /><strong>暂无售前资料</strong></div>
+              <p v-else class="application-hint">暂无已上传文件</p>
             </section>
           </el-tab-pane>
         </el-tabs>

@@ -4,27 +4,39 @@ export function companyStaffingUsers(directory: OrganizationDirectory, companyId
   return companyId ? directory.users.filter(user => user.isActive && user.companyId === companyId) : []
 }
 
-export function divisionStaffingUsers(directory: OrganizationDirectory, divisionId?: string) {
-  if (!divisionId) return []
-  const activeUnits = new Map(directory.units.filter(unit => unit.isActive).map(unit => [unit.id, unit]))
-  const membershipScope = new Map<string, boolean>()
-  function inDivision(id: string) {
+export function companyStaffingOptions(directory: OrganizationDirectory, companyId?: string, executionUnitId?: string) {
+  const activeUnits = new Map(directory.units.filter(unit => unit.isActive && unit.organizationId === companyId).map(unit => [unit.id, unit]))
+  const unitDivisions = new Map<string, string | undefined>()
+  function divisionFor(id: string) {
     const seen = new Set<string>()
     let current = activeUnits.get(id)
     while (current && !seen.has(current.id)) {
-      if (current.id === divisionId) return true
-      if (membershipScope.has(current.id)) return membershipScope.get(current.id)!
+      if (current.kind === 'BusinessDivision') return current.id
+      if (unitDivisions.has(current.id)) return unitDivisions.get(current.id)
       seen.add(current.id)
       current = current.parentUnitId ? activeUnits.get(current.parentUnitId) : undefined
     }
-    return false
   }
-  const members = new Set<string>()
+  const affiliations = new Map<string, { primary?: string; divisions: Set<string> }>()
   for (const item of directory.memberships) {
-    if (!membershipScope.has(item.unitId)) membershipScope.set(item.unitId, inDivision(item.unitId))
-    if (membershipScope.get(item.unitId)) members.add(item.username.toLowerCase())
+    if (!unitDivisions.has(item.unitId)) unitDivisions.set(item.unitId, divisionFor(item.unitId))
+    const division = unitDivisions.get(item.unitId)
+    if (!division) continue
+    const username = item.username.toLowerCase()
+    const affiliation = affiliations.get(username) ?? { primary: undefined, divisions: new Set<string>() }
+    affiliation.divisions.add(division)
+    if (item.isPrimary) affiliation.primary = division
+    affiliations.set(username, affiliation)
   }
-  return directory.users.filter(user => user.isActive && members.has(user.username.toLowerCase()))
+  return companyStaffingUsers(directory, companyId).map(user => {
+    const affiliation = affiliations.get(user.username.toLowerCase())
+    const divisionIds = [...(affiliation?.divisions ?? [])]
+    if (affiliation?.primary) divisionIds.sort((left, right) => Number(right === affiliation.primary) - Number(left === affiliation.primary))
+    const divisions = divisionIds.map(id => activeUnits.get(id)!.name).join('、')
+    const displayName = user.displayName?.trim()
+    const name = displayName && displayName.toLowerCase() !== user.username.toLowerCase() ? displayName : '姓名待补充'
+    return { ...user, label: `${name} · ${divisions || '事业部待补充'}`, inExecutionDivision: Boolean(executionUnitId && affiliation?.divisions.has(executionUnitId)) }
+  }).sort((left, right) => Number(right.inExecutionDivision) - Number(left.inExecutionDivision))
 }
 
 export function canChangeProjectManager(currentUsername: string, project: ProjectSummary | null) {
@@ -48,6 +60,10 @@ function canWriteProject(project: ProjectSummary) {
 
 export function canManageMainProjectStaffing(project: ProjectSummary) {
   return !project.parentProjectId && project.canManageMainStaffing && canWriteProject(project)
+}
+
+export function canAssignChildProjectManager(project: ProjectSummary) {
+  return Boolean(project.parentProjectId && project.canAssignChildProjectManager && canWriteProject(project))
 }
 
 export function canAssignProjectDesigners(project: ProjectSummary) {

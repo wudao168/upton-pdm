@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProjectOplManager from '../src/components/ProjectOplManager.vue'
 import type { ProjectSummary } from '../src/types'
 
-const api = vi.hoisted(() => ({ readProjectOpl: vi.fn(), markProjectOplViewed: vi.fn(), saveProjectOpl: vi.fn(), readOplAttachment: vi.fn(), completeProjectOpl: vi.fn(), getProjectExportMetadata: vi.fn() }))
+const api = vi.hoisted(() => ({ readProjectOpl: vi.fn(), markProjectOplViewed: vi.fn(), saveProjectOpl: vi.fn(), readOplAttachment: vi.fn(), completeProjectOpl: vi.fn(), getProjectExportMetadata: vi.fn(), previewProjectOplImport: vi.fn(), commitProjectOplImport: vi.fn() }))
 vi.mock('../src/api', () => ({ ...api, PdmApiError: class extends Error { status = 409 } }))
 const exporter = vi.hoisted(() => ({ downloadOplWorkbook: vi.fn() }))
 vi.mock('../src/oplWorkbook', () => exporter)
@@ -139,6 +139,38 @@ describe('OPL drawer', () => {
     await click('完成',wrapper.element)
     expect(api.completeProjectOpl).toHaveBeenCalledWith('p1','i1',3,'token',true)
   })
+  it('downloads the shared empty template and commits only after a valid preview', async () => {
+    api.readProjectOpl.mockResolvedValue({ rows: [], people: [] })
+    api.previewProjectOplImport.mockResolvedValueOnce({ previewId: 'invalid-preview', canCommit: false, rows: [
+      { line: 8, state: 'error', description: '未填写负责人', message: '负责人姓名不匹配' },
+    ] }).mockResolvedValueOnce({ previewId: 'valid-preview', canCommit: true, rows: [
+      { line: 8, state: 'skip', description: '已有问题', message: '已有序号 1，已跳过。' },
+      { line: 9, state: 'add', description: '新问题', message: '' },
+    ] })
+    api.commitProjectOplImport.mockResolvedValue({ added: 1, skipped: 1 })
+    await setup()
+    await click('导出', wrapper.element)
+    expect(exporter.downloadOplWorkbook).toHaveBeenCalledWith(expect.stringContaining('OPL模板'), [], expect.any(Object))
+    await click('导入', wrapper.element)
+    await click('下载模板')
+    expect(exporter.downloadOplWorkbook).toHaveBeenCalledTimes(2)
+    const file = new File(['test'], 'OPL.xlsx')
+    const input = document.body.querySelector('input[aria-label="选择 OPL 文件"]') as HTMLInputElement
+    Object.defineProperty(input, 'files', { value: [file], configurable: true })
+    input.dispatchEvent(new Event('change'))
+    await flushPromises()
+    const confirm = () => Array.from(document.body.querySelectorAll('button')).find(button => button.textContent?.trim() === '确认导入')!
+    expect(confirm().disabled).toBe(true)
+    expect(document.body.textContent).toContain('负责人姓名不匹配')
+    input.dispatchEvent(new Event('change'))
+    await flushPromises()
+    expect(api.commitProjectOplImport).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('新增 1 条 · 跳过 1 条 · 待修正 0 条')
+    await click('确认导入')
+    expect(api.commitProjectOplImport).toHaveBeenCalledWith('p1', 'valid-preview', 'token')
+    expect(api.readProjectOpl.mock.calls.length).toBeGreaterThan(1)
+  })
+
   it('exports every scoped issue regardless of filters or pagination, retaining complete content', async () => {
     const rows = Array.from({length:27}, (_, index) => ({issue:{...issue,id:`export-${index}`,number:index+1,description:`完整描述${index}\n第二行`,solution:'完整解决措施',priority:'高',relatedProjectId:'child-1',owner:'engineer',attachments:[{id:'a',name:'证据.txt',length:8}]},canEdit:true,canComplete:true}))
     api.readProjectOpl.mockResolvedValue({rows:[...rows,{issue:{...issue,id:'closed',status:'已完成'},canEdit:true,canComplete:false},{issue:{...issue,id:'low',priority:'低'},canEdit:true,canComplete:true},{issue:{...issue,id:'void',status:'已作废'},canEdit:true,canComplete:false}],people:[{username:'engineer',displayName:'王工'}],subprojects:[{id:'child-1',code:'P700012-1',name:'子设备'}]})
@@ -150,12 +182,12 @@ describe('OPL drawer', () => {
     wrapper.findAllComponents({name:'ElSelect'})[1]!.vm.$emit('update:modelValue','engineer')
     await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
-    await click('导出Excel')
+    await click('导出')
     expect(api.getProjectExportMetadata).toHaveBeenCalledWith('p1','token')
     const [file, exported, metadata] = exporter.downloadOplWorkbook.mock.calls[0]!
-    expect(file).toBe('P700012_OPL_202610141200.xlsx')
+    expect(file).toBe('P700012_OPL_2026-10-14.xlsx')
     expect(exported).toHaveLength(30)
-    expect(exported[26]).toEqual([27,'P700012-1','高','待处理','完整描述26\n第二行','证据.txt','完整解决措施','2020-01-01','王工','—','2026-10-12','姓名待补充'])
+    expect(exported[26]).toEqual([27,'P700012-1','高','待处理','完整描述26\n第二行','证据.txt','完整解决措施','2020-01-01','王工','—','2026-10-12','姓名待补充','—'])
     expect(metadata).toMatchObject({title:'OPL开口问题清单',scope:'当前主项目及子项目 · 全部30条',notes:'完整导出，包含全部状态，不受列表筛选与分页影响'})
   })
 
@@ -168,9 +200,9 @@ describe('OPL drawer', () => {
     ],people:[],subprojects:[{id:'child-1',code:'P700012-1',name:'子设备'}]})
     await setup({id:'child-1',parentProjectId:'p1',code:'P700012-1',name:'子设备'} as ProjectSummary)
     await wrapper.get('input[aria-label="搜索开口问题"]').setValue('没有匹配的问题')
-    const button=wrapper.findAll('button').find(button=>button.text()==='导出Excel')!
+    const button=wrapper.findAll('button').find(button=>button.text()==='导出')!
     expect(button.attributes('disabled')).toBeUndefined()
-    await click('导出Excel')
+    await click('导出')
     const [,rows,metadata]=exporter.downloadOplWorkbook.mock.calls[0]!
     expect(api.getProjectExportMetadata).toHaveBeenCalledWith('child-1','token')
     expect(rows).toHaveLength(2)
@@ -371,7 +403,7 @@ it('装配只读账号即使是问题负责人也不能新增、完成、编辑�
   expect(buttons).not.toContain('新增问题')
   expect(buttons).not.toContain('编辑')
   expect(buttons).not.toContain('完成')
-  expect(buttons).not.toContain('导出Excel')
+  expect(buttons).not.toContain('导出')
   await click('查看', wrapper.element)
   expect(document.body.textContent).toContain('查看开口问题')
   expect(Array.from(document.body.querySelectorAll('.opl-form input, .opl-form textarea')).every(control => (control as HTMLInputElement).disabled)).toBe(true)

@@ -704,18 +704,20 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         lock (gate)
         {
             if (!projects.TryGetValue(projectId, out var project) || project.ParentProjectId is not null) throw new PdmNotFoundException("主项目不存在。");
-            var previousPrimaryProjectManager = project.PrimaryProjectManager;
             project = project with { PrimaryProjectManager = command.PrimaryProjectManager, CollaborativeProjectManagers = command.CollaborativeProjectManagers.ToArray(), DesignLead = command.DesignLeads.FirstOrDefault(), DesignLeads = command.DesignLeads.ToArray() };
             projects[projectId] = project;
             foreach (var child in projects.Values.Where(item => item.RootProjectId == projectId && item.Id != projectId).ToArray())
+            {
+                var direct = ReadDirectStaffing(child);
                 projects[child.Id] = child with
                 {
-                    DirectStaffing = ReadDirectStaffing(child),
-                    PrimaryProjectManager = string.IsNullOrWhiteSpace(child.PrimaryProjectManager) || string.Equals(child.PrimaryProjectManager, previousPrimaryProjectManager, StringComparison.OrdinalIgnoreCase) ? command.PrimaryProjectManager : child.PrimaryProjectManager,
+                    DirectStaffing = direct,
+                    PrimaryProjectManager = direct.PrimaryManager ?? command.PrimaryProjectManager,
                     CollaborativeProjectManagers = command.CollaborativeProjectManagers.ToArray(),
                     DesignLead = command.DesignLeads.FirstOrDefault(),
                     DesignLeads = command.DesignLeads.ToArray(),
                 };
+            }
             return Task.FromResult(project);
         }
     }
@@ -3042,13 +3044,13 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
-    public Task<UserAccount> UpdateUserPasswordAsync(string username, string passwordHash, CancellationToken cancellationToken)
+    public Task<UserAccount> UpdateUserPasswordAsync(UserAccount account, string passwordHash, CancellationToken cancellationToken)
     {
         lock (gate)
         {
-            var user = users.Values.FirstOrDefault(item => string.Equals(item.Username, username, StringComparison.OrdinalIgnoreCase))
-                ?? throw new PdmNotFoundException("用户不存在。");
-            var updated = user with { PasswordHash = passwordHash, TokenVersion = user.TokenVersion + 1 };
+            if (!users.TryGetValue(account.Id, out var user) || !user.IsActive || user.TokenVersion != account.TokenVersion)
+                throw new PdmConflictException("账号状态已变化，请重新登录后修改密码。");
+            var updated = user with { PasswordHash = passwordHash, NextLoginPasswordChangeRequired = false, TokenVersion = user.TokenVersion + 1 };
             users[user.Id] = updated;
             return Task.FromResult(updated);
         }
@@ -3059,9 +3061,9 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         lock (gate)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!users.TryGetValue(userId, out var user) || !user.IsActive || !user.InitialPasswordChangeRequired || user.TokenVersion != expectedTokenVersion)
+            if (!users.TryGetValue(userId, out var user) || !user.IsActive || !user.RequiresPasswordChangeAtSignIn || user.TokenVersion != expectedTokenVersion)
                 return Task.FromResult(false);
-            users[userId] = user with { PasswordHash = passwordHash, InitialPasswordChangeRequired = false, TokenVersion = user.TokenVersion + 1 };
+            users[userId] = user with { PasswordHash = passwordHash, InitialPasswordChangeRequired = false, NextLoginPasswordChangeRequired = false, TokenVersion = user.TokenVersion + 1 };
             return Task.FromResult(true);
         }
     }
@@ -3069,15 +3071,21 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
     public async Task<UserAccount> ResetManagedPasswordAsync(string username, string passwordHash, ManagedUserEditActor actor, CancellationToken cancellationToken)
     {
         await GetAuthorizationSettingsAsync(cancellationToken);
-        Task<UserAccount> saved;
         lock (gate)
         {
             var accounts = users.Values.ToArray();
+            var target = ManagedAccountAccess.FindTarget(accounts, username);
             new ManagedAccountAccess(authorizationSettings!, accounts, actor.Username, actor.CompanyId)
-                .RequirePasswordReset(ManagedAccountAccess.FindTarget(accounts, username));
-            saved = UpdateUserPasswordAsync(username, passwordHash, cancellationToken);
+                .RequirePasswordReset(target);
+            return WriteResetPassword(target, passwordHash);
         }
-        return await saved;
+    }
+
+    private UserAccount WriteResetPassword(UserAccount target, string passwordHash)
+    {
+        var updated = target with { PasswordHash = passwordHash, TokenVersion = target.TokenVersion + 1 };
+        users[target.Id] = updated;
+        return updated;
     }
 
     public Task CreatePasswordResetRequestAsync(UserAccount user, DateTimeOffset requestedAt, CancellationToken cancellationToken)
@@ -3105,7 +3113,8 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         lock (gate)
         {
             if (!passwordResetTasks.TryRemove(taskId, out var task)) throw new PdmNotFoundException("密码重置申请不存在或已处理。");
-            return UpdateUserPasswordAsync(task.Username, passwordHash, cancellationToken);
+            WriteResetPassword(ManagedAccountAccess.FindTarget(users.Values.ToArray(), task.Username), passwordHash);
+            return Task.CompletedTask;
         }
     }
 

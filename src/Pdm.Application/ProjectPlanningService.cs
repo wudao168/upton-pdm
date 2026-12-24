@@ -2,6 +2,8 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
+public sealed record ProjectPlanAssignee(string Username, string DisplayName);
+
 public sealed partial class ProjectPlanningService(
     IProjectPlanningRepository plans,
     IPdmRepository repository,
@@ -259,7 +261,9 @@ public sealed partial class ProjectPlanningService(
 
     public async Task<ProjectPlan> SaveAsync(Guid projectId, SaveProjectPlanCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        var project = await RequireManageAsync(projectId, actor, ProjectPlanPermissions.Update, cancellationToken);
+        var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken, ProjectPlanPermissions.Update);
+        var project = access.Resource.Project;
+        await work.RequireRunningAsync(projectId, cancellationToken);
         var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         if (current.RowVersion != command.ExpectedRowVersion) throw new PdmConflictException("计划数据已更新，请重新确认后操作。");
         var editingChangeDraft = current.ApprovalStatus == ProjectPlanApprovalStatus.Approved && current.ChangeDraftSource is not null
@@ -312,6 +316,7 @@ public sealed partial class ProjectPlanningService(
             || item.ActualStart != current.Tasks.FirstOrDefault(old => old.Id == item.Id)?.ActualStart
             || item.ActualFinish != current.Tasks.FirstOrDefault(old => old.Id == item.Id)?.ActualFinish))
             throw new PdmRuleException("请在首版计划批准生效后，通过进度填报修改任务实际进度。");
+        await ValidateAssigneeChangesAsync(access.Resource, current.Tasks, tasks, cancellationToken);
         tasks = tasks.Select(item => current.Tasks.FirstOrDefault(old => old.Id == item.Id) is { } existing
             ? item with
             {
@@ -359,6 +364,45 @@ public sealed partial class ProjectPlanningService(
             : await SaveWithChildrenAsync(project, next, command.ExpectedRowVersion, null, actor, role, cancellationToken, command.CreateMissingFollowers);
         await AuditAsync(actor, "project-plan.update", nameof(ProjectPlan), saved.Id, $"{project.Code}；{reason}", cancellationToken);
         return editingChangeDraft ? FilterSyncResults(saved) : saved;
+    }
+
+    public async Task<IReadOnlyList<ProjectPlanAssignee>> ListAssigneesAsync(Guid projectId, string actor, CancellationToken ct)
+    {
+        var access = await RequirePlanAccessAsync(projectId, actor, ct, ProjectPlanPermissions.Update);
+        return await ReadAssigneesAsync(access.Resource, null, ct);
+    }
+
+    private async Task<IReadOnlyList<ProjectPlanAssignee>> ReadAssigneesAsync(AuthorizationPolicy.Context resource,
+        IReadOnlySet<string>? requested, CancellationToken ct)
+    {
+        var companyId = resource.Project.OrganizationId;
+        if (companyId is null) return [];
+        var settings = await repository.GetAuthorizationSettingsAsync(ct);
+        var candidates = new List<ProjectPlanAssignee>();
+        foreach (var user in await repository.ListUsersAsync(ct))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!user.IsActive || user.CompanyId != companyId || (requested is not null && !requested.Contains(user.Username))) continue;
+            var context = resource with { User = user };
+            var permissions = AuthorizationPolicy.Decisions(settings, context).Where(item => item.Allowed).Select(item => item.Permission).ToHashSet();
+            if (!CanWrite(new(context, permissions), ProjectPlanPermissions.Progress)) continue;
+            var displayName = user.DisplayName?.Trim();
+            candidates.Add(new(user.Username, string.IsNullOrEmpty(displayName) || string.Equals(displayName, user.Username, StringComparison.OrdinalIgnoreCase)
+                ? "姓名待补充" : displayName));
+        }
+        return candidates;
+    }
+
+    private async Task ValidateAssigneeChangesAsync(AuthorizationPolicy.Context resource, IReadOnlyList<ProjectPlanTask> previous,
+        IReadOnlyList<ProjectPlanTask> current, CancellationToken ct)
+    {
+        var old = previous.ToDictionary(item => item.Id, item => item.Assignee);
+        var requested = current.Where(task => !string.IsNullOrWhiteSpace(task.Assignee)
+                && !string.Equals(task.Assignee, old.GetValueOrDefault(task.Id), StringComparison.OrdinalIgnoreCase))
+            .Select(task => task.Assignee!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (requested.Count == 0) return;
+        var eligible = await ReadAssigneesAsync(resource, requested, ct);
+        if (eligible.Count != requested.Count) throw new PdmRuleException("请选择项目所属公司内有该项目计划进度填报权限的启用人员。");
     }
 
     private async Task<ProjectPlan> SaveWithChildrenAsync(Project project, ProjectPlan source, long? expectedRowVersion,

@@ -58,13 +58,14 @@ public sealed class MaterialService(
         string actor,
         UserRole role,
         CancellationToken cancellationToken,
-        string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null)
+        string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null,
+        MaterialPickerFilter? picker = null)
     {
         await RequireAnyPermissionAsync(actor, role, [PermissionCodes.MaterialView, PermissionCodes.BomEdit, PermissionCodes.StandardLibraryView], cancellationToken);
         if (createdAtOrder is not (null or "" or "asc" or "desc")) throw new PdmRuleException("创建时间排序仅支持asc或desc。");
         if (sortBy is not (null or "" or "materialCode" or "name" or "specification" or "brand" or "createdBy" or "createdAt")) throw new PdmRuleException("料品排序字段不受支持。");
         if (sortOrder is not (null or "" or "asc" or "desc")) throw new PdmRuleException("料品排序方向仅支持asc或desc。");
-        return await materials.ListMaterialPageAsync(query, categoryCode, brand, includeArchived, page, pageSize, cancellationToken, createdAtOrder, ordinaryOnly, sortBy, sortOrder);
+        return await materials.ListMaterialPageAsync(query, categoryCode, brand, includeArchived, page, pageSize, cancellationToken, createdAtOrder, ordinaryOnly, sortBy, sortOrder, picker);
     }
 
     public async Task<IReadOnlyList<PdmMaterial>> ListPendingMasterMaterialsAsync(string actor, UserRole role, CancellationToken cancellationToken)
@@ -1624,7 +1625,9 @@ public sealed class MaterialService(
     private static string? NormalizeComparisonText(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static decimal? NormalizeWeight(decimal? value) => value is null ? null : decimal.Round(value.Value, 6, MidpointRounding.AwayFromZero);
+    private static decimal? NormalizeWeight(decimal? value) => value is null or 0m
+        ? null
+        : decimal.Round(value.Value, 6, MidpointRounding.AwayFromZero);
 
     public async Task<MaterialRemovalResult> RemoveAsync(Guid materialId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
     {

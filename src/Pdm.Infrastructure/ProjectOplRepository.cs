@@ -31,6 +31,26 @@ public sealed class InMemoryProjectOplRepository(IPdmRepository? projects = null
             return Task.FromResult(saved);
         }
     }
+    public Task ImportAsync(Guid rootId, IReadOnlyList<OplImportWrite> rows, AuditEntry audit, CancellationToken ct)
+    {
+        lock (gate)
+        {
+            ct.ThrowIfCancellationRequested();
+            var existing = rows.Count(row => records.ContainsKey(row.Issue.Id));
+            if (existing == rows.Count) return Task.CompletedTask;
+            if (existing > 0) throw new PdmConflictException("导入记录已变化，请重新预览。");
+            var number = NextNumber(rootId);
+            foreach (var row in rows)
+            {
+                var saved = row.Issue with { Number = number++, RowVersion = 1 };
+                records.Add(saved.Id, saved);
+                if (row.Assignment is not null && projects is InMemoryPdmRepository memory)
+                    memory.SyncOplAssignment(saved, row.Assignment);
+            }
+            return projects?.AppendAuditAsync(audit, CancellationToken.None) ?? Task.CompletedTask;
+        }
+    }
+
     private int NextNumber(Guid projectId) => records.Values.Where(x => x.ProjectId == projectId)
         .Select(x => x.Number).DefaultIfEmpty().Max() + 1;
 
@@ -77,6 +97,49 @@ public sealed class MySqlProjectOplRepository(IOptions<PdmDatabaseOptions> optio
             await MySqlPdmRepository.UpsertNotificationsAsync(connection, [assignment with { Title = $"OPL #{saved.Number} 待回填" }], transaction, ct);
         await transaction.CommitAsync(ct);
         return saved;
+    }
+
+    public async Task ImportAsync(Guid rootId, IReadOnlyList<OplImportWrite> rows, AuditEntry audit, CancellationToken ct)
+    {
+        await using var connection = new MySqlConnection(options.Value.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var projectVersion = await connection.ExecuteScalarAsync<long?>(new CommandDefinition(
+            "SELECT row_version FROM project WHERE id=@RootId FOR UPDATE", new { RootId = rootId }, transaction, cancellationToken: ct));
+        if (projectVersion is null) throw new PdmNotFoundException("主项目不存在。");
+
+        var existing = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT COUNT(*) FROM project_opl_issue WHERE project_id=@RootId AND id IN @Ids",
+            new { RootId = rootId, Ids = rows.Select(row => row.Issue.Id).ToArray() }, transaction, cancellationToken: ct));
+        if (existing == rows.Count) return;
+        if (existing > 0) throw new PdmConflictException("导入记录已变化，请重新预览。");
+
+        var number = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT COALESCE(MAX(issue_number),0)+1 FROM project_opl_issue WHERE project_id=@RootId",
+            new { RootId = rootId }, transaction, cancellationToken: ct));
+        var parameters = new DynamicParameters(new { RootId = rootId });
+        var values = new List<string>();
+        var notifications = new List<UserNotification>();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            var saved = row.Issue with { Number = number++, RowVersion = 1 };
+            parameters.Add($"Id{i}", saved.Id);
+            parameters.Add($"Number{i}", saved.Number);
+            parameters.Add($"Payload{i}", JsonSerializer.Serialize(saved, JsonOptions));
+            values.Add($"(@Id{i},@RootId,@Number{i},1,@Payload{i})");
+            if (row.Assignment is not null) notifications.Add(row.Assignment with { Title = $"OPL #{saved.Number} 待回填" });
+        }
+        await connection.ExecuteAsync(new CommandDefinition(
+            "INSERT INTO project_opl_issue(id,project_id,issue_number,row_version,payload_json) VALUES " + string.Join(",", values),
+            parameters, transaction, cancellationToken: ct));
+        if (notifications.Count > 0) await MySqlPdmRepository.UpsertNotificationsAsync(connection, notifications, transaction, ct);
+        await MySqlPdmRepository.InsertAuditAsync(connection, transaction, new
+        {
+            audit.Id, OccurredAt = audit.OccurredAt.UtcDateTime, audit.Actor, audit.Action, audit.EntityType, audit.EntityId,
+            DetailJson = JsonSerializer.Serialize(new { detail = audit.Detail, projectId = audit.ProjectScopeId }, JsonOptions)
+        }, ct);
+        await transaction.CommitAsync(ct);
     }
 
     internal static async Task<OplIssue> WriteIssueAsync(MySqlConnection connection, MySqlTransaction transaction,

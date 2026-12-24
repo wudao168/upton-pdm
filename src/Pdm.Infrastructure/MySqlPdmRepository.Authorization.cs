@@ -63,8 +63,9 @@ public sealed partial class MySqlPdmRepository
             && stored.ProcessInspectionDefaultsApplied
             && stored.ApprovalNodePermissionsApplied
             && stored.IndependentStaffingApplied
-                && stored.WorkHoursSettingsDefaultsApplied && stored.ProjectMemberTodoDefaultsApplied
-                && stored.NotificationReminderDefaultsApplied) return stored;
+                && stored.WorkHoursSettingsDefaultsApplied && stored.ProjectMemberTodoDefaultsApplied && stored.StockPurchaseCycleViewDefaultsApplied
+                && stored.NotificationReminderDefaultsApplied && stored.BudgetPurchaseCorrectionDefaultsApplied
+                && stored.ProjectApplicationPresalesDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableHistoricalProjectImportDefaults(
                 AuthorizationMigration.EnableMaterialValidationDefaults(AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
@@ -85,6 +86,9 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableWorkHoursSettingsDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableNotificationReminderDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectMemberTodoDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableStockPurchaseCycleViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectApplicationPresalesDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableBudgetPurchaseCorrectionDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBomEntryOptionsDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionFlowControlDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionStatusViewDefaults(upgraded);
@@ -163,6 +167,9 @@ public sealed partial class MySqlPdmRepository
             WorkHoursSettingsDefaultsApplied = previous.WorkHoursSettingsDefaultsApplied || settings.WorkHoursSettingsDefaultsApplied,
             NotificationReminderDefaultsApplied = previous.NotificationReminderDefaultsApplied || settings.NotificationReminderDefaultsApplied,
             ProjectMemberTodoDefaultsApplied = previous.ProjectMemberTodoDefaultsApplied || settings.ProjectMemberTodoDefaultsApplied,
+            StockPurchaseCycleViewDefaultsApplied = previous.StockPurchaseCycleViewDefaultsApplied || settings.StockPurchaseCycleViewDefaultsApplied,
+            ProjectApplicationPresalesDefaultsApplied = previous.ProjectApplicationPresalesDefaultsApplied || settings.ProjectApplicationPresalesDefaultsApplied,
+            BudgetPurchaseCorrectionDefaultsApplied = previous.BudgetPurchaseCorrectionDefaultsApplied || settings.BudgetPurchaseCorrectionDefaultsApplied,
             BomEntryOptionsDefaultsApplied = previous.BomEntryOptionsDefaultsApplied || settings.BomEntryOptionsDefaultsApplied,
             ProductionFlowControlDefaultsApplied = previous.ProductionFlowControlDefaultsApplied || settings.ProductionFlowControlDefaultsApplied,
             ProductionStatusViewDefaultsApplied = previous.ProductionStatusViewDefaultsApplied || settings.ProductionStatusViewDefaultsApplied,

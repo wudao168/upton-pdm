@@ -5,7 +5,7 @@ import { cycleAdvice, cycleFilters, cycleInsufficientReason, cycleLabels, daysLa
 import SearchField from './SearchField.vue'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
-import { addStockedMaterials, listMaterialStockPlans, listMaterials, listStandardLibraryCategories, listStockedMaterials,
+import { addStockedMaterials, listMaterialPage, listMaterialStockPlans, listStandardLibraryCategories, listStockedMaterials,
   maintainStockedMaterial, materialAttachmentObjectUrl, readStockedMaterialPlan, refreshStockedMaterials, removeStockedMaterial } from '../api'
 import { refreshMaterialStockPlans } from '../materialStockPlans'
 import { ElMessage } from '../statusMessage'
@@ -132,33 +132,74 @@ async function remove() {
 
 const addOpen = ref(false), adding = ref(false), eligibleQuery = ref(''), eligibleBrand = ref(''), eligible = ref<PdmMaterial[]>([])
 const picked = ref<PdmMaterial[]>([]), targetIds = ref<string[]>([]), eligibleLoading = ref(false), addError = ref('')
+const eligiblePage = ref(1), eligiblePageSize = ref(20), eligibleTotal = ref(0), eligibleBrands = ref<string[]>([])
 const selectionTable = ref<SelectionTable | null>(null), addTree = ref<{ setCheckedKeys: (keys: string[]) => void } | null>(null)
 let searchTimer: ReturnType<typeof setTimeout> | undefined, searchController: AbortController | undefined
 let restoringSelection = false
-const eligibleBrands = computed(() => [...new Set(eligible.value.map(item => item.brand).filter((value): value is string => !!value))].sort())
-const eligibleRows = computed(() => eligible.value.filter(item => !eligibleBrand.value || item.brand === eligibleBrand.value))
+const visibleEligibleBrands = computed(() => [...new Set([...eligibleBrands.value, ...(eligibleBrand.value ? [eligibleBrand.value] : [])])])
 async function openAdd() {
   eligibleQuery.value = ''; eligibleBrand.value = ''; eligible.value = []; picked.value = []; targetIds.value = categoryId.value ? [categoryId.value] : []; addError.value = ''; addOpen.value = true
+  eligiblePage.value = 1; eligiblePageSize.value = 20; eligibleTotal.value = 0; eligibleBrands.value = []
   await nextTick(); selectionTable.value?.clearSelection(); addTree.value?.setCheckedKeys(targetIds.value)
 }
 function cancelSearch() { clearTimeout(searchTimer); searchController?.abort(); eligibleLoading.value = false }
-function queueSearch() {
-  cancelSearch(); eligible.value = []; eligibleBrand.value = ''; addError.value = ''
-  const keyword = eligibleQuery.value.trim(); if (!addOpen.value || keyword.length < 4) return
+async function showEligibleRows(rows: PdmMaterial[], signal: AbortSignal) {
+  restoringSelection = true
+  try {
+    eligible.value = rows
+    await nextTick()
+    if (signal.aborted) return
+    const selectedIds = new Set(picked.value.map(item => item.id))
+    for (const item of rows) {
+      if (selectedIds.has(item.id)) selectionTable.value?.toggleRowSelection(item, true)
+    }
+  } finally {
+    restoringSelection = false
+  }
+}
+async function loadEligiblePage() {
+  cancelSearch()
+  if (!addOpen.value || !props.token) return
+  addError.value = ''
   const controller = new AbortController(); searchController = controller; eligibleLoading.value = true
-  searchTimer = setTimeout(async () => {
-    try { const data = await listMaterials(props.token, keyword, false, 100, '', controller.signal)
-      if (!controller.signal.aborted) { restoringSelection = true; eligible.value = data.filter(item => !item.isArchived && item.approvalStatus === 'Approved' && item.u9SyncConfirmed)
-        await nextTick(); for (const item of eligible.value) if (picked.value.some(row => row.id === item.id)) selectionTable.value?.toggleRowSelection(item, true)
-        restoringSelection = false }
-    } catch (reason) { if (!controller.signal.aborted) addError.value = message(reason, '料品搜索失败，请重试。') }
-    finally { if (!controller.signal.aborted) eligibleLoading.value = false }
-  }, 300)
+  try {
+    const query = eligibleQuery.value.trim(), brand = eligibleBrand.value
+    if (!query && !brand) {
+      eligibleTotal.value = 0
+      eligibleBrands.value = []
+      await showEligibleRows([], controller.signal)
+      return
+    }
+    const data = await listMaterialPage(props.token, {
+      query, brand, page: eligiblePage.value, pageSize: eligiblePageSize.value, picker: { type: 'stockedMaterial' },
+    }, controller.signal)
+    if (controller.signal.aborted) return
+    eligibleTotal.value = data.total
+    eligibleBrands.value = data.brandOptions ?? []
+    await showEligibleRows(data.items, controller.signal)
+  } catch (reason) {
+    if (controller.signal.aborted) return
+    eligibleTotal.value = 0
+    addError.value = message(reason, '料品搜索失败，请重试。')
+    await showEligibleRows([], controller.signal)
+  } finally {
+    if (!controller.signal.aborted) eligibleLoading.value = false
+  }
+}
+function searchEligible() {
+  eligiblePage.value = 1
+  return loadEligiblePage()
+}
+function queueSearch() {
+  cancelSearch()
+  if (!addOpen.value) return
+  eligibleLoading.value = true
+  searchTimer = setTimeout(searchEligible, 300)
 }
 function updatePicked(selection: PdmMaterial[]) {
   if (restoringSelection) return
-  const visible = new Set(eligibleRows.value.map(row => row.id))
-  picked.value = [...picked.value.filter(item => !visible.has(item.id)), ...selection].filter((item, index, all) => all.findIndex(row => row.id === item.id) === index)
+  const visible = new Set(eligible.value.map(row => row.id))
+  picked.value = [...picked.value.filter(item => !visible.has(item.id)), ...selection.filter(item => visible.has(item.id))]
 }
 function unpick(row: PdmMaterial) { picked.value = picked.value.filter(item => item.id !== row.id); const visible = eligible.value.find(item => item.id === row.id); if (visible) selectionTable.value?.toggleRowSelection(visible, false) }
 async function add() {
@@ -168,7 +209,9 @@ async function add() {
   finally { adding.value = false }
 }
 watch(eligibleQuery, queueSearch)
+watch(eligibleBrand, queueSearch)
 watch(addOpen, value => { if (!value) cancelSearch() })
+watch(() => props.token, () => { addOpen.value = false; cancelSearch() })
 
 const editing = ref<StockedMaterialRow | null>(null), editorOpen = ref(false), saving = ref(false), editorError = ref('')
 const maintaining = ref(false)
@@ -214,14 +257,14 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
     <main class="stocked-content pdm-panel pdm-project-table-panel">
       <div class="stocked-toolbar"><el-button :loading="loading" :disabled="refreshing" @click="load()">刷新</el-button><el-button type="primary" :disabled="!canManage || refreshing" @click="openAdd">新增常备件</el-button><el-button :disabled="!canManage || selected.length !== 1 || refreshing || maintaining" :loading="maintaining" @click="maintain">维护</el-button><el-button type="danger" plain :disabled="!canManage || !selected.length || refreshing" :loading="removing" @click="remove">移除</el-button>
         <el-button v-if="canManage && result?.cycles" data-pdm-primary type="primary" :disabled="loading || refreshing" title="核算勾选项，未勾选时筛出待复核项并打开当前页" @click="optimize">库存参数优化</el-button>
-        <div class="stocked-filters"><el-select v-model="brand" aria-label="筛选常备件品牌" filterable clearable placeholder="品牌"><el-option v-for="item in brands" :key="item" :value="item" :label="item" /></el-select><SearchField @search="search"><input v-model="query" type="search" aria-label="搜索常备件" placeholder="名称/料号/型号/品牌" @keydown.enter.prevent="search" /></SearchField><el-button type="primary" :loading="refreshing" :disabled="!result?.canSynchronize || loading" :title="result?.canSynchronize ? '从U9C同步全部常备件及库存数据' : '当前账号没有立即同步权限'" @click="refresh(true)">{{ refreshing ? '同步中…' : '立即同步' }}</el-button></div>
+        <div class="stocked-filters"><el-select v-model="brand" aria-label="筛选常备件品牌" filterable clearable placeholder="品牌"><el-option v-for="item in brands" :key="item" :value="item" :label="item" /></el-select><SearchField @search="search"><input v-model="query" type="search" maxlength="128" aria-label="搜索常备件" placeholder="名称/料号/型号/品牌" @keydown.enter.prevent="search" /></SearchField><el-button type="primary" :loading="refreshing" :disabled="!result?.canSynchronize || loading" :title="result?.canSynchronize ? '从U9C同步全部常备件及库存数据' : '当前账号没有立即同步权限'" @click="refresh(true)">{{ refreshing ? '同步中…' : '立即同步' }}</el-button></div>
       </div>
       <p v-if="error || result?.lastError" class="stocked-error" role="alert">{{ error || result?.lastError }}</p>
       <template v-if="result?.cycles">
         <nav class="cycle-filters" aria-label="采购周期筛选">
           <button v-for="[key, label] in cycleFilters" :key="key" type="button" :aria-pressed="(cycleFilter || 'all') === key"
             :disabled="loading || refreshing" @click="selectCycle(key)">{{ label }} <b>{{ result.cycles.counts[key] }}</b></button>
-          <button v-if="canManage" type="button" :aria-pressed="cycleFilter === 'review'" :disabled="loading || refreshing" @click="selectCycle('review')">待复核 <b>{{ result.cycles.counts.review }}</b></button>
+          <button type="button" :aria-pressed="cycleFilter === 'review'" :disabled="loading || refreshing" @click="selectCycle('review')">待复核 <b>{{ result.cycles.counts.review }}</b></button>
           <span>采购截至 {{ result.cycles.through ?? '—' }} · 目标 {{ result.cycles.settings.minDays }}～{{ result.cycles.settings.maxDays }} 天 · {{ result.cycles.settings.idleDays }} 天未采购单独提醒</span>
         </nav>
         <p v-if="result.cycles.notice" class="cycle-notice" role="status">{{ result.cycles.notice }}</p>
@@ -272,8 +315,9 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
     <el-dialog v-model="addOpen" title="从料品加入常备件" width="min(1380px, calc(100vw - 32px))" :close-on-click-modal="!adding" :show-close="!adding">
       <p v-if="addError" role="alert" class="stocked-error">{{ addError }}</p>
       <div class="stocked-add-layout">
-        <section><header><strong>可选料品</strong><p>满4个字符后搜索，最多100项；仅显示已批准且U9C已确认的正式料品。</p><div class="eligible-filters"><SearchField @search="queueSearch"><el-input v-model="eligibleQuery" clearable placeholder="搜索料号/名称/型号/品牌" @keyup.enter="queueSearch" /></SearchField><el-select v-model="eligibleBrand" clearable filterable placeholder="品牌"><el-option v-for="item in eligibleBrands" :key="item" :label="item" :value="item" /></el-select></div></header>
-          <el-table ref="selectionTable" v-loading="eligibleLoading" :data="eligibleRows" row-key="id" height="100%" :empty-text="eligibleQuery.trim().length < 4 ? '请输入至少4个字符搜索' : '未找到符合条件的正式料品'" @selection-change="updatePicked"><el-table-column type="selection" width="38" /><el-table-column prop="materialCode" label="料号" width="115" show-overflow-tooltip /><el-table-column prop="name" label="名称" min-width="115" show-overflow-tooltip /><el-table-column prop="specification" label="型号" min-width="130" show-overflow-tooltip /><el-table-column prop="brand" label="品牌" width="66" show-overflow-tooltip /></el-table>
+        <section><header><strong>可选料品</strong><p>仅显示已批准且经 U9C 确认的正式料品。</p><div class="eligible-filters"><SearchField @search="searchEligible"><el-input v-model="eligibleQuery" clearable :maxlength="128" aria-label="搜索可选料品" placeholder="料号/名称/型号/品牌" @keyup.enter="searchEligible" /></SearchField><el-select v-model="eligibleBrand" clearable filterable aria-label="筛选可选料品品牌" placeholder="品牌"><el-option v-for="item in visibleEligibleBrands" :key="item" :label="item" :value="item" /></el-select></div></header>
+          <el-table ref="selectionTable" v-loading="eligibleLoading" :data="eligible" row-key="id" height="100%" :empty-text="eligibleLoading ? '查询中…' : !eligibleQuery.trim() && !eligibleBrand ? '请输入料品关键词' : '未找到符合条件的正式料品'" @selection-change="updatePicked"><el-table-column type="selection" width="38" /><el-table-column prop="materialCode" label="料号" width="115" show-overflow-tooltip /><el-table-column prop="name" label="名称" min-width="115" show-overflow-tooltip /><el-table-column prop="specification" label="型号" min-width="130" show-overflow-tooltip /><el-table-column prop="brand" label="品牌" width="66" show-overflow-tooltip /></el-table>
+          <el-pagination v-if="eligibleTotal > 0" class="eligible-pagination" v-model:current-page="eligiblePage" v-model:page-size="eligiblePageSize" :total="eligibleTotal" :page-sizes="[20, 50, 100]" :disabled="eligibleLoading" layout="total, sizes, prev, next" @current-change="loadEligiblePage" @size-change="searchEligible" />
         </section>
         <section><header><strong>已选料品（{{ picked.length }}）</strong></header><el-table :data="picked" height="100%" empty-text="请从左侧勾选料品"><el-table-column prop="materialCode" label="料号" width="115" show-overflow-tooltip /><el-table-column prop="name" label="名称" min-width="115" show-overflow-tooltip /><el-table-column prop="specification" label="型号" min-width="130" show-overflow-tooltip /><el-table-column label="操作" width="55"><template #default="{ row }"><el-button link type="danger" @click="unpick(row)">移除</el-button></template></el-table-column></el-table></section>
         <section><header><strong>目标标准分类（{{ targetIds.length }}）</strong><p>所选分类应用到全部已选料品；先加入常备草稿，正式生效后同步收录到标准库。</p></header><el-tree ref="addTree" :data="tree" node-key="id" show-checkbox check-strictly default-expand-all :props="{ label: 'name', children: 'children', disabled: 'disabled' }" @check="(_node: unknown, checked: { checkedKeys: string[] }) => targetIds = checked.checkedKeys" /></section>

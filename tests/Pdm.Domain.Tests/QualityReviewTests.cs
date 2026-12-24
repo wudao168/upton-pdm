@@ -501,6 +501,7 @@ public sealed class QualityReviewTests
         public Task<IReadOnlyList<OplIssue>> ListAsync(Guid projectId, CancellationToken ct)
         { ReadProjects.Add(projectId); return inner.ListAsync(projectId, ct); }
         public Task<IReadOnlyDictionary<Guid, int>> CountOpenAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct) => inner.CountOpenAsync(projectIds, ct);
+        public Task ImportAsync(Guid rootId, IReadOnlyList<OplImportWrite> rows, AuditEntry audit, CancellationToken ct) => inner.ImportAsync(rootId, rows, audit, ct);
         public Task<OplIssue> SaveAsync(OplIssue issue, long expectedVersion, CancellationToken ct, UserNotification? assignment = null) => inner.SaveAsync(issue, expectedVersion, ct, assignment);
     }
 

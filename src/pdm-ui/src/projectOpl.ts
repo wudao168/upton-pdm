@@ -18,6 +18,13 @@ export function oplProjectWorkLabel(stage?: string | null) {
   if (stage === 'Terminated') return '项目已终止'
   return ''
 }
+export interface OplImportPreview {
+  previewId: string
+  canCommit: boolean
+  rows: Array<{ line: number; state: 'add' | 'skip' | 'error'; project: string; description: string; owner: string; message: string }>
+}
+export interface OplImportResult { added: number; skipped: number }
+
 export interface OplInput {
   description: string; priority: string; status: string; owner: string; dueDate: string | null
   solution: string; expectedRowVersion: number; attachmentIds: string[]; relatedProjectId: string | null

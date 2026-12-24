@@ -10,6 +10,32 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class AuthorizationMigrationRegressionTests
 {
+    [Fact]
+    public async Task StockPurchaseCycleDefaultIsGrantedOnceOnlyToTheAdministrator()
+    {
+        const string permission = PermissionCodes.StockPurchaseCycleView;
+        var repository = new InMemoryPdmRepository(TimeProvider.System);
+        var initial = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.Contains(permission, RolePermissionCatalog.Defaults[UserRole.Administrator]);
+        Assert.Equal("company", RolePermissionCatalog.Permissions.Single(item => item.Code == permission).Scope);
+        Assert.Contains(PermissionCodes.StockView, RolePermissionCatalog.Permissions.Single(item => item.Code == permission).Dependencies);
+        var revoked = initial with
+        {
+            Templates = initial.Templates.Select(role => role with
+            {
+                Grants = role.Grants.Where(grant => grant.Permission != permission).ToArray()
+            }).ToArray()
+        };
+        var upgraded = AuthorizationMigration.EnableStockPurchaseCycleViewDefaults(revoked with { StockPurchaseCycleViewDefaultsApplied = false });
+        var grantedRole = Assert.Single(upgraded.Templates, role => role.Grants.Any(grant => grant.Permission == permission));
+        Assert.Equal(nameof(UserRole.Administrator), grantedRole.RoleCode);
+        Assert.Equal(new[] { "company" }, grantedRole.Grants.Single(grant => grant.Permission == permission).Scopes);
+        Assert.Same(revoked, AuthorizationMigration.EnableStockPurchaseCycleViewDefaults(revoked));
+        var saved = await repository.SaveAuthorizationSettingsAsync(revoked with { StockPurchaseCycleViewDefaultsApplied = false }, initial.Revision, default);
+        Assert.True(saved.StockPurchaseCycleViewDefaultsApplied);
+        Assert.DoesNotContain(saved.Templates.SelectMany(role => role.Grants), grant => grant.Permission == permission);
+    }
+
     // Both repository directory formats have already expanded legacy input before migration.
     private static AuthorizationSettings Migrate(IEnumerable<string> stored, bool includeCompatibilityAliases)
     {

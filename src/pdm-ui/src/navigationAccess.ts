@@ -58,7 +58,7 @@ export function canViewNavigation(key: NavigationKey | 'workspace', can: Permiss
       return can('project.view') && (!can('system.project-center-permissions.v1') ||
         can('project.summary.view') || ['overview', 'information', 'files', 'project-plan', 'opl', 'budget', 'validation-plan', 'documents', 'bom', 'release', 'procurement', 'records'].some(tab => can(`project.tab.${tab}.view`)))
     case 'project-applications':
-      return can('project.application.submit') || can('project.application.approve')
+      return can('project.application.submit') || can('project.application.approve') || can('project.application.presales.confirm')
     case 'standard-library': case 'standard-structure':
       return can('standard-library.view')
     case 'stocked-materials': return can('stock.view')

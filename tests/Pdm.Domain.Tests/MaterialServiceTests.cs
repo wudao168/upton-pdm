@@ -214,12 +214,12 @@ public sealed partial class MaterialServiceTests
     }
 
     [Fact]
-    public async Task MaterialPage_CompleteCodeUsesExactMatchAndMissingCodeFallsBackToKeyword()
+    public async Task MaterialPage_CompleteCodeSearchStaysExactWithinFilters()
     {
         var service = CreateService(out _);
         var exact = await service.CreateAsync(new(null, "精确料号", MaterialKind.Electrical, MaterialSupplyMode.Purchase,
             "001", "EXACT", null, null, "TEST", null, null, null, CategoryCode: "0101"), "admin", UserRole.Administrator, default);
-        var keyword = await service.CreateAsync(new(null, $"引用{exact.MaterialCode}及99999999999", MaterialKind.Electrical, MaterialSupplyMode.Purchase,
+        await service.CreateAsync(new(null, $"引用{exact.MaterialCode}及99999999999", MaterialKind.Electrical, MaterialSupplyMode.Purchase,
             "001", "KEYWORD", null, null, "OTHER", null, null, null, CategoryCode: "0101"), "admin", UserRole.Administrator, default);
         var result = await service.ListMaterialPageAsync($" {exact.MaterialCode} ", null, null, false, 1, 50, "admin", UserRole.Administrator, default);
         Assert.Equal(1, result.Total);
@@ -227,14 +227,14 @@ public sealed partial class MaterialServiceTests
         var laterPage = await service.ListMaterialPageAsync(exact.MaterialCode, null, null, false, 2, 50, "admin", UserRole.Administrator, default);
         Assert.Equal(1, laterPage.Total);
         Assert.Empty(laterPage.Items);
-        var fallback = await service.ListMaterialPageAsync("99999999999", null, null, false, 1, 50, "admin", UserRole.Administrator, default);
-        Assert.Equal(keyword.Id, Assert.Single(fallback.Items).Id);
+        var missing = await service.ListMaterialPageAsync("99999999999", null, null, false, 1, 50, "admin", UserRole.Administrator, default);
+        Assert.Empty(missing.Items);
         var filtered = await service.ListMaterialPageAsync(exact.MaterialCode, null, "OTHER", false, 1, 50, "admin", UserRole.Administrator, default);
-        Assert.Equal(keyword.Id, Assert.Single(filtered.Items).Id);
+        Assert.Empty(filtered.Items);
     }
 
     [Fact]
-    public async Task MaterialPage_KeywordSearchExcludesBrandButBrandFilterMatches()
+    public async Task MaterialPage_KeywordSearchAndBrandFilterCanBothMatchBrand()
     {
         var service = CreateService(out _);
         var material = await service.CreateAsync(new(
@@ -247,7 +247,7 @@ public sealed partial class MaterialServiceTests
         var brandPage = await service.ListMaterialPageAsync(
             null, null, "仅品牌筛选", false, 1, 50, "admin", UserRole.Administrator, default);
 
-        Assert.Empty(keywordPage.Items);
+        Assert.Equal(material.Id, Assert.Single(keywordPage.Items).Id);
         Assert.Equal(material.Id, Assert.Single(brandPage.Items).Id);
     }
 
@@ -1159,6 +1159,31 @@ public sealed partial class MaterialServiceTests
         Assert.Equal(125.50m, changed.Material.ReferencePrice);
         Assert.True(changed.Material.IsRecommended);
         Assert.Single(await materials.ListSyncTasksAsync(default));
+    }
+
+    [Fact]
+    public async Task ApprovedU9MaterialWithZeroWeight_ReferencePriceChangeDoesNotCreateU9Task()
+    {
+        var service = CreateService(out var materials);
+        var now = DateTimeOffset.UtcNow;
+        var existing = await materials.UpsertU9MaterialAsync(new(
+            Guid.NewGuid(), "01010000042", "历史传感器", MaterialKind.Electrical, MaterialSupplyMode.Purchase, "001",
+            "M18", null, "原备注", "SICK", null, 0m, "kg", null, MaterialApprovalStatus.Approved,
+            "admin", now, "0101", "u9-42", "01010000042", MaterialSyncStatus.Succeeded,
+            "admin", now, "admin", now, 1, CategoryCode: "0101", U9SyncConfirmed: true,
+            SourceSystem: MaterialDataSource.U9C, MasterOwner: MaterialMasterOwner.Pdm), default);
+
+        var changed = await service.ChangeApprovedAsync(existing.Id, new(
+            existing.MaterialCode, existing.Name, existing.Kind, existing.SupplyMode, existing.UnitCode,
+            existing.Specification, existing.Material, existing.Remark, existing.Brand, existing.SurfaceTreatment,
+            null, null, existing.RowVersion, existing.CategoryCode, ReferencePrice: 180m),
+            "admin", UserRole.Administrator, default);
+
+        Assert.Null(changed.Task);
+        Assert.Empty(await materials.ListSyncTasksAsync(default));
+        Assert.Equal(180m, changed.Material.ReferencePrice);
+        Assert.Equal(0m, changed.Material.Weight);
+        Assert.Equal(MaterialSyncStatus.Succeeded, changed.Material.SyncStatus);
     }
 
     [Fact]

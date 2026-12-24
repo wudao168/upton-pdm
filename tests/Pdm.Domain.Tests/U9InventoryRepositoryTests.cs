@@ -27,6 +27,35 @@ public sealed class U9InventoryRepositoryTests
     }
 
     [Fact]
+    public async Task KeywordRanksAllMatchingInventoryRowsBeforePagingAndKeepsFilters()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var masters = new InMemoryMaterialRepository(TimeProvider.System);
+        var category = (await masters.FindCategoryAsync("0102", default))!;
+        var exact = MaterialKeywordSearchTests.Material("01020000888", "ADN-32", now);
+        var prefix = MaterialKeywordSearchTests.Material("01020000777", "ADN-32-25", now);
+        await masters.CreateMaterialAsync(exact, category, default);
+        await masters.CreateMaterialAsync(prefix, category, default);
+        var repository = new InMemoryU9InventoryRepository(masters);
+        await repository.ReplaceSnapshotAsync(Guid.NewGuid(),
+        [
+            Row("01", "1号仓", prefix.MaterialCode, "P700005", "P700005-6"),
+            Row("02", "2号仓", exact.MaterialCode, "P700005", "P700005-6"),
+            Row("03", "3号仓", exact.MaterialCode, "P700006", "P700006-1"),
+            Row("04", "空仓", exact.MaterialCode, "P700005", "P700005-6") with { StockQuantity = 0 },
+        ], now, default);
+        var filters = new U9InventoryFilters(null, null, null, "FESTO", null, "P700005", "P700005-6", true, 1, 1, Query: "ADN-32");
+        var first = await repository.ListAsync(filters, default);
+        var second = await repository.ListAsync(filters with { Page = 2 }, default);
+        var warehouse = await repository.ListAsync(filters with { Warehouse = "1号仓" }, default);
+
+        Assert.Equal(2, first.Total);
+        Assert.Equal(exact.MaterialCode, Assert.Single(first.Items).MaterialCode);
+        Assert.Equal(prefix.MaterialCode, Assert.Single(second.Items).MaterialCode);
+        Assert.Equal(prefix.MaterialCode, Assert.Single(warehouse.Items).MaterialCode);
+    }
+
+    [Fact]
     public async Task List_FiltersProjectAndSubproject_AndReturnsAllIndexOptions()
     {
         var repository = new InMemoryU9InventoryRepository();

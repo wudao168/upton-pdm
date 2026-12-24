@@ -14,7 +14,7 @@ import ProjectContactInformation from './ProjectContactInformation.vue'
 import ProjectPersonnelAssignment from './ProjectPersonnelAssignment.vue'
 import ProjectStaffingDialog from './ProjectStaffingDialog.vue'
 import ProjectExecutionUnitDialog from './ProjectExecutionUnitDialog.vue'
-import { canAssignProjectDesigners, canEditCustomProjectPositions, canManageMainProjectStaffing, canManageProjectPhaseOwners } from '../projectStaffing'
+import { canAssignChildProjectManager, canAssignProjectDesigners, canEditCustomProjectPositions, canManageMainProjectStaffing, canManageProjectPhaseOwners } from '../projectStaffing'
 import { nameplateStatus, type ProjectNameplateView } from '../projectNameplate'
 
 const props = defineProps<{
@@ -28,6 +28,7 @@ const props = defineProps<{
   pending?: boolean
   onUpdateExecutionUnit?: (id: string, unitId: string) => Promise<ProjectSummary>
   onUpdateMainStaffing: (id: string, input: MainProjectStaffingInput) => Promise<ProjectSummary>
+  onUpdateChildManager?: (id: string, username: string) => Promise<ProjectSummary>
   onUpdateDesigners: (id: string, users: string[]) => Promise<ProjectSummary>
   onUpdatePhaseOwners: (id: string, owners: ProjectPhaseOwners, scope?: ProjectPhaseOwnerUpdateScope) => Promise<ProjectSummary>
   canEditApplicationOrderDate?: boolean
@@ -55,6 +56,7 @@ const familyProjects = computed(() => {
   return [root, ...props.projects.filter(project => project.id !== root.id && ids.has(project.id)).sort(compareProjectChildren)]
 })
 const rootProject = computed(() => familyProjects.value[0]!)
+const showChildManagers = computed(() => Boolean(props.onUpdateChildManager && familyProjects.value.some(item => item.parentProjectId)))
 const missingExecutionUnit = computed(() => !rootProject.value.parentProjectId && !rootProject.value.executionUnitId)
 const canMaintainOrderDate = computed(() => !!rootProject.value.sourceApplicationId && (
   props.canEditApplicationOrderDate || rootProject.value.effectiveProjectPermissions?.includes('project.edit')
@@ -206,14 +208,19 @@ defineExpose({ refresh: loadNameplateAccess, refreshIfStale: () => !nameplateLoa
       </el-dialog>
     <ProjectPersonnelAssignment :key="`${rootProject.id}:${currentUsername}`" :projects="familyProjects" :selected-project="project" :administrator="administrator" ref="assignment" :token="token" @phase-owners-updated="applyPhaseOwners" @positions-updated="saved => projects.filter(item => item.id === saved.id).forEach(item => Object.assign(item, saved))" :current-username="currentUsername" :commercial-staff="staff" :can-edit-commercial="canEdit" :on-save-commercial="async value => { Object.assign(staff, value); return await save() }" :root="rootProject" :directory="directory" :can-maintain-team="canMaintainTeam" :on-update-main-staffing="onUpdateMainStaffing" :on-update-designers="onUpdateDesigners" :on-update-phase-owners="onUpdatePhaseOwners" />
     </ProjectContactInformation>
-    <ProjectStaffingDialog :key="`${rootProject.id}:${currentUsername}:${token}`" :projects="familyProjects" ref="staffingDialog" :token="token" :directory="directory" :current-username="currentUsername" :administrator="Boolean(administrator)" :on-save="onUpdateMainStaffing" />
+    <ProjectStaffingDialog :key="`${rootProject.id}:${currentUsername}:${token}`" :projects="familyProjects" ref="staffingDialog" :token="token" :directory="directory" :current-username="currentUsername" :administrator="Boolean(administrator)" :on-save="onUpdateMainStaffing" :on-save-child="onUpdateChildManager" />
     <section class="pdm-panel project-information__panel" aria-label="项目基本信息列表">
       <header><h2>基本信息</h2><span>共 {{ familyProjects.length }} 个主、子项目</span><div v-if="selectableProjects.length" class="project-information__batch-actions"><span>已选 {{ selectedProjects.length }} 项</span><el-button aria-label="批量分配人员" :disabled="!canBatchAssignSelection" :title="selectedProjects.length && !canBatchAssignSelection ? '所选项目没有共同可分配的岗位，请调整选择。' : undefined" @click="assignment?.configureMany(selectedProjects)">批量分配人员</el-button></div></header>
       <div class="project-information__table-wrap">
         <table class="project-information__table">
-          <colgroup><col style="width:36px"><col style="width:8%"><col style="width:16%"><col><col style="width:16%"><col span="11"></colgroup>
-          <thead><tr><th><input type="checkbox" aria-label="全选可分配项目" :checked="allProjectsSelected" :indeterminate.prop="selectedProjects.length > 0 && !allProjectsSelected" :disabled="!selectableProjects.length" @change="selectedProjectIds = ($event.target as HTMLInputElement).checked ? selectableProjects.map(item => item.id) : []"></th><th>项目号</th><th>项目名称</th><th>别名</th><th>型号</th><th>序列号</th><th>事业部</th><th class="project-information__assignment">设计人员</th><th class="project-information__assignment">电气工程师</th><th class="project-information__assignment">硬件工程师</th><th class="project-information__assignment">机械装配</th><th class="project-information__assignment">电气装配</th><th>数量</th><th>状态</th><th>订单日期</th><th>铭牌</th></tr></thead>
+          <colgroup><col style="width:36px"><col style="width:8%"><col style="width:16%"><col><col style="width:16%"><col :span="showChildManagers ? 12 : 11"></colgroup>
+          <thead><tr><th><input type="checkbox" aria-label="全选可分配项目" :checked="allProjectsSelected" :indeterminate.prop="selectedProjects.length > 0 && !allProjectsSelected" :disabled="!selectableProjects.length" @change="selectedProjectIds = ($event.target as HTMLInputElement).checked ? selectableProjects.map(item => item.id) : []"></th><th>项目号</th><th>项目名称</th><th>别名</th><th>型号</th><th>序列号</th><th>事业部</th><th v-if="showChildManagers" class="project-information__assignment">子项目负责人</th><th class="project-information__assignment">设计人员</th><th class="project-information__assignment">电气工程师</th><th class="project-information__assignment">硬件工程师</th><th class="project-information__assignment">机械装配</th><th class="project-information__assignment">电气装配</th><th>数量</th><th>状态</th><th>订单日期</th><th>铭牌</th></tr></thead>
           <tbody><tr v-for="item in familyProjects" :key="item.id" :class="{ 'is-current': item.id === project.id }"><td><input type="checkbox" :aria-label="`选择项目 ${item.code}`" :checked="selectedProjectIds.includes(item.id)" :disabled="!canBatchAssignProjectPersonnel(item)" @change="selectProject(item.id, ($event.target as HTMLInputElement).checked)"></td><td>{{ item.code }}</td><td>{{ item.name }}</td><td>{{ item.projectAlias || '—' }}</td><td>{{ item.deviceModel || '—' }}</td><td>{{ item.serialNumbers.join('、') || '—' }}</td><td><DepartmentName :name="item.executionUnitName" /></td>
+            <td v-if="showChildManagers" class="project-information__assignment">
+              <ProjectStaffCell v-if="item.parentProjectId" :name="people([item.primaryProjectManager])" :label="'子项目负责人 ' + item.code"
+                :action="onUpdateChildManager && canAssignChildProjectManager(item) ? () => staffingDialog?.configure(item) : undefined" />
+              <span v-else>—</span>
+            </td>
             <td class="project-information__assignment">
               <ProjectStaffCell :name="people(item.designers)" :label="'设计人员 ' + item.code"
                 :action="canAssignProjectDesigners(item) ? () => assignment?.configure(item) : undefined" />

@@ -121,7 +121,7 @@ async function submitPasswordReset() {
           </label>
 
           <label class="pdm-login-field" for="pdm-login-password">
-            <span>{{ initialPasswordChangeRequired ? '初始密码' : '密码' }}</span>
+            <span>{{ initialPasswordChangeRequired ? '当前密码' : '密码' }}</span>
             <span class="pdm-login-input-frame pdm-login-password">
               <LockKeyhole class="pdm-login-input-icon" :size="19" aria-hidden="true" />
               <input
@@ -148,7 +148,7 @@ async function submitPasswordReset() {
           </label>
 
           <template v-if="initialPasswordChangeRequired">
-            <p class="pdm-login-warning" role="status">首次登录须修改密码。新密码至少 8 位，须同时包含字母和数字，不得包含 upton（不区分大小写）。</p>
+            <p class="pdm-login-warning" role="status">请修改当前密码后登录。新密码至少 8 位，须同时包含字母和数字，不得包含 upton（不区分大小写）。</p>
             <label class="pdm-login-field">
               <span>新密码</span>
               <span class="pdm-login-input-frame"><input ref="newPasswordInput" v-model="newPassword" class="pdm-login-input" type="password" autocomplete="new-password" :disabled="pending" @input="passwordMismatch = false"></span>

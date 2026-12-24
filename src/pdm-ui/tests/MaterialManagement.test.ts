@@ -111,7 +111,7 @@ describe('MaterialManagement', () => {
       const filtered = source
         .filter(item => !input.categoryCode || item.categoryCode?.startsWith(input.categoryCode))
         .filter(item => !input.brand || item.brand === input.brand)
-        .filter(item => !normalizedQuery || [item.materialCode, item.name, item.specification, item.categoryCode]
+        .filter(item => !normalizedQuery || [item.materialCode, item.name, item.specification, item.brand]
           .some(value => value?.toLocaleLowerCase().includes(normalizedQuery)))
       const page = input.page || 1
       const pageSize = input.pageSize || 50
@@ -279,7 +279,7 @@ describe('MaterialManagement', () => {
     await flushPromises()
     let finishOld!: (value: { items: PdmMaterial[]; total: number; page: number; pageSize: number }) => void
     api.listMaterialPage.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
-    const search = wrapper.get('input[placeholder="搜索编码、名称、规格或分类"]')
+    const search = wrapper.get('input[aria-label="搜索料品"]')
     await search.setValue('OLD')
     await wrapper.get('.material-toolbar__search-button').trigger('click')
     const signal = api.listMaterialPage.mock.lastCall![2] as AbortSignal
@@ -503,7 +503,7 @@ describe('MaterialManagement', () => {
     const wrapper = mount(MaterialManagement, { props: { token: 'token', canEdit: true, canApprove: true, canManageIntegration: false }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     const initialCalls = api.listMaterialPage.mock.calls.length
-    const search = wrapper.get('input[placeholder="搜索编码、名称、规格或分类"]')
+    const search = wrapper.get('input[aria-label="搜索料品"]')
 
     await search.setValue('EL-001')
     await flushPromises()
@@ -521,7 +521,7 @@ describe('MaterialManagement', () => {
     await search.setValue('欧姆龙')
     await wrapper.get('.material-toolbar__search-button').trigger('click')
     await flushPromises()
-    expect(wrapper.find('.material-table').text()).not.toContain('EL-001')
+    expect(wrapper.find('.material-table').text()).toContain('EL-001')
     wrapper.unmount()
   })
 
@@ -861,7 +861,7 @@ describe('MaterialManagement', () => {
     expect(toolbar.findAll('button').some(button => button.text() === '刷新')).toBe(true)
     expect(toolbar.findAll('button').some(button => button.text() === '新增料品')).toBe(true)
     expect(toolbar.text()).toContain('显示已停用')
-    expect(toolbar.get('input[placeholder="搜索编码、名称、规格或分类"]')).toBeTruthy()
+    expect(toolbar.get('input[aria-label="搜索料品"]')).toBeTruthy()
     expect(wrapper.text()).toContain('EL-001')
     expect(wrapper.text()).toContain('光电传感器')
     expect(wrapper.find('.material-table').text()).not.toContain('PLM业务类型')

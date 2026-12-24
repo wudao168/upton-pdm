@@ -1,9 +1,10 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'three/examples/jsm/libs/fflate.module.js'
 import { createProcurementWorkbook } from './procurementWorkbook'
 import type { ProjectExportMetadata } from './exportFormat'
+import columns from './data/oplWorkbookColumns.json'
 
-export const oplExportHeaders = ['序号', '子项目', '优先级', '实施状态', '问题描述', '附件', '解决措施', '需求日期', '负责人', '完成日期', '提交日期', '提交人']
-const widths = [10, 18, 10, 12, 50, 22, 50, 14, 12, 14, 14, 14]
+export const oplExportHeaders = Object.values(columns)
+const widths = [10, 18, 10, 12, 50, 22, 50, 14, 12, 14, 14, 14, 16]
 export function createOplWorkbook(rows: (string | number)[][], metadata: ProjectExportMetadata): Uint8Array {
   const files = unzipSync(createProcurementWorkbook(oplExportHeaders, rows, 'OPL开口问题清单', metadata))
   const parser = new DOMParser(), serializer = new XMLSerializer()

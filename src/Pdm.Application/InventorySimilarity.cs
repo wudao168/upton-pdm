@@ -13,6 +13,7 @@ public static class InventorySimilarity
 
     public static U9InventoryFilters Prepare(U9InventoryFilters filters)
     {
+        if (!string.IsNullOrWhiteSpace(filters.Query)) return filters with { SimilarSpecification = null };
         if (filters.SimilarSpecification is null) return filters;
         var specification = Normalize(filters.SimilarSpecification);
         if (specification.Count(char.IsLetterOrDigit) < 4)

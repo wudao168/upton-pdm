@@ -14,6 +14,52 @@ namespace Upton.Pdm.Api.Tests;
 public sealed class StockedMaterialApiTests
 {
     [Fact]
+    public async Task MaterialPickerPagesKeepReadPermissionAndApplyTheirOwnEligibility()
+    {
+        using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        const string bom = "/api/materials/page?picker=bomReference&bomKind=Standard&query=ADN-32";
+        const string stocked = "/api/materials/page?picker=stockedMaterial&query=ADN-32";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(bom)).StatusCode);
+
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var company = (await repository.GetOrganizationDirectoryAsync(default)).Organizations.First(item => item.IsActive).Id;
+        const string actor = "picker-engineer";
+        await repository.CreateUserAsync(new(Guid.NewGuid(), actor, "选料测试", "unused", UserRole.Engineer, true, CompanyId: company), default);
+        await repository.SetUserCompanyScopeAsync(actor, company, false, [], "admin", default);
+        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        Authenticate(client, actor, "Engineer");
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(template => template.RoleCode != "Engineer" ? template : template with
+            {
+                Grants = template.Grants.Where(grant => grant.Permission is not (PermissionCodes.MaterialView
+                    or PermissionCodes.BomEdit or PermissionCodes.StandardLibraryView)).ToArray()
+            }).ToArray()
+        }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(stocked)).StatusCode);
+
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", PermissionCodes.MaterialView);
+        var materials = factory.Services.GetRequiredService<IMaterialRepository>();
+        var category = (await materials.FindCategoryAsync("0102", default))!;
+        var now = DateTimeOffset.UtcNow;
+        const string prefixCode = "01020000991";
+        const string exactCode = "01020000992";
+        foreach (var (code, model, confirmed) in new[] { (prefixCode, "ADN-32-25", true), (exactCode, "ADN-32", false) })
+            await materials.CreateMaterialAsync(new(Guid.NewGuid(), code, "测试气缸", MaterialKind.Standard, MaterialSupplyMode.Purchase,
+                "001", model, null, null, "FESTO", null, null, null, null, MaterialApprovalStatus.Approved, actor, now,
+                "0102", null, code, MaterialSyncStatus.Succeeded, actor, now, actor, now, 1, "0102", U9SyncConfirmed: confirmed), category, default);
+        var bomPage = await client.GetFromJsonAsync<JsonElement>(bom + "&pageSize=1&sortBy=materialCode&sortOrder=asc&brand=FES");
+        Assert.Equal(2, bomPage.GetProperty("total").GetInt32());
+        Assert.Equal(exactCode, bomPage.GetProperty("items")[0].GetProperty("materialCode").GetString());
+        Assert.Equal("FESTO", bomPage.GetProperty("brandOptions")[0].GetString());
+        var stockedPage = await client.GetFromJsonAsync<JsonElement>(stocked + "&pageSize=1&brand=FESTO");
+        Assert.Equal(1, stockedPage.GetProperty("total").GetInt32());
+        Assert.Equal(prefixCode, stockedPage.GetProperty("items")[0].GetProperty("materialCode").GetString());
+    }
+
+    [Fact]
     public async Task RemovalDoesNotReturnSuccessOrDeleteMembershipWhenU9CannotBeReadBack()
     {
         using var factory = new PdmApiFactory(); using var client = factory.CreateClient();
@@ -71,7 +117,7 @@ public sealed class StockedMaterialApiTests
         Assert.Contains("回读间隔", await invalid.Content.ReadAsStringAsync());
     }
     [Fact]
-    public async Task CyclesRequireCompanyPurchaseAccessAndExcludeOtherScopesAndCosts()
+    public async Task CyclesRequireIndependentCompanyAccessAndExcludeOtherScopesAndCosts()
     {
         using var factory = new PdmApiFactory(); using var client = factory.CreateClient();
         var repo = factory.Services.GetRequiredService<IPdmRepository>();
@@ -79,7 +125,7 @@ public sealed class StockedMaterialApiTests
         const string actor = "stock-cycle-test";
         await repo.CreateUserAsync(new(Guid.NewGuid(), actor, "统计测试", "unused", UserRole.Engineer, true, CompanyId:company), default);
         await repo.SetUserCompanyScopeAsync(actor, company, false, [], "admin", default);
-        await ApiTestAuthorization.GrantRoleAsync(repo, "Engineer", PermissionCodes.StockView, PurchaseAnalysisPermissions.View);
+        await ApiTestAuthorization.GrantRoleAsync(repo, "Engineer", PermissionCodes.StockPurchaseCycleView);
         var config = await factory.Services.GetRequiredService<IMaterialRepository>().GetIntegrationConfigurationAsync(default);
         var scope = new StockedMaterialScope(company,config.EnterpriseCode,config.OrganizationCode);
         var store = factory.Services.GetRequiredService<IStockedMaterialStore>();
@@ -95,6 +141,8 @@ public sealed class StockedMaterialApiTests
         client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
         Authenticate(client,actor,"Engineer");
         const string listRoute = "/api/stocked-materials/?pageSize=1";
+        const string purchaseRoute = "/api/purchase-analysis/query";
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(purchaseRoute, new PurchaseAnalysisFilter())).StatusCode);
         async Task<JsonElement> ReadList() => await client.GetFromJsonAsync<JsonElement>(listRoute);
         async Task<string?> Reason() => (await ReadList()).GetProperty("cycles").GetProperty("insufficientReason").GetString();
         Assert.Contains("当前组织不在采购采集范围", await Reason());
@@ -113,8 +161,10 @@ public sealed class StockedMaterialApiTests
             "","姓名待补充","","","001","个",10,"CNY",99999))).ToArray();
         await purchases.ReplaceAsync(company,2,new(new(now,now,day.AddYears(-2),day),[..lines,lines[0] with {Organization="another",Quantity=1000}]),default);
         const string route = "/api/stocked-materials/?cycle=frequent&page=2&pageSize=50";
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         var response = await client.GetAsync(route);
         var text = await response.Content.ReadAsStringAsync();
+        Console.WriteLine($"607 个常备件，{lines.Length} 行采购明细，筛选与响应耗时 {timer.ElapsedMilliseconds} 毫秒，响应 {System.Text.Encoding.UTF8.GetByteCount(text)} 字节。");
         Assert.True(response.IsSuccessStatusCode,text[..Math.Min(text.Length,300)]);
         var page = JsonDocument.Parse(text).RootElement;
         Assert.Equal(607,page.GetProperty("total").GetInt32());
@@ -124,13 +174,20 @@ public sealed class StockedMaterialApiTests
         Assert.Equal(10,item.GetProperty("history")[0].GetProperty("quantity").GetInt32());
         Assert.DoesNotContain("netAmount",text); Assert.DoesNotContain("保密供应商",text);
         Assert.Equal(HttpStatusCode.Forbidden,(await client.PutAsJsonAsync($"/api/stocked-materials/{items[0].Id}/plan",new SaveStockedPlan(20,60,now))).StatusCode);
+        await ApiTestAuthorization.GrantRoleAsync(repo, "Engineer", PurchaseAnalysisPermissions.View);
         var settings = await repo.GetAuthorizationSettingsAsync(default);
         await repo.SaveAuthorizationSettingsAsync(settings with {Templates = settings.Templates.Select(t => t.RoleCode != "Engineer" ? t :
-            t with { Grants = t.Grants.Where(g => g.Permission != PurchaseAnalysisPermissions.View).ToArray() }).ToArray()},settings.Revision,default);
+            t with { Grants = t.Grants.Select(g => g.Permission == PermissionCodes.StockPurchaseCycleView
+                ? g with { Scopes = [AuthorizationActions.CompanyScope(Guid.NewGuid())] } : g).ToArray() }).ToArray()},settings.Revision,default);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(purchaseRoute, new PurchaseAnalysisFilter())).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(route)).StatusCode);
         var hidden = await client.GetFromJsonAsync<JsonElement>("/api/stocked-materials/");
         Assert.True(!hidden.TryGetProperty("cycles",out var metrics) || metrics.ValueKind == JsonValueKind.Null);
         Assert.DoesNotContain("monthlyEstimate",hidden.GetRawText());
+        settings = await repo.GetAuthorizationSettingsAsync(default);
+        await repo.SaveAuthorizationSettingsAsync(settings with {Templates = settings.Templates.Select(t => t.RoleCode != "Engineer" ? t :
+            t with { Grants = t.Grants.Where(g => g.Permission != PermissionCodes.StockPurchaseCycleView).ToArray() }).ToArray()},settings.Revision,default);
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(route)).StatusCode);
     }
 
     private static void Authenticate(HttpClient client, string actor, string role)

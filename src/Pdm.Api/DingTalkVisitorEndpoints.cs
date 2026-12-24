@@ -35,14 +35,10 @@ public static class DingTalkVisitorEndpoints
                 await RequireBoundProjectAsync(projectId, ticket, integration, repository, ct);
                 return await OplSpeechTranscription.ReadAndRecognizeAsync(context, speech, ct);
             }, ct));
-        api.MapGet("/projects/{projectId:guid}/people", (Guid projectId, HttpContext context, DingTalkVisitorSession sessions, DingTalkOplIntegration integration, IPdmRepository repository, CancellationToken ct) =>
+        api.MapGet("/projects/{projectId:guid}/people", (Guid projectId, Guid? relatedProjectId, HttpContext context, DingTalkVisitorSession sessions, DingTalkOplIntegration integration, IPdmRepository repository, ProjectOplService opl, CancellationToken ct) =>
             InSession(context, sessions, integration, async (ticket, _) => {
-                var root = await repository.FindProjectAsync(projectId, ct);
-                if (root is null || root.OrganizationId != ticket.CompanyId || root.ParentProjectId is not null || !root.IsActive || !IsBound(projectId, ticket, integration)) throw new PdmRuleException("请选择当前入口对应的项目。");
-                var people = new List<OplPerson>();
-                foreach (var user in await repository.ListUsersAsync(ct))
-                    if (user.IsActive && await repository.HasProjectContentReadAccessAsync(root.Id, user.Username, user.Role, ct)) people.Add(new(user.Username, user.DisplayName));
-                return Results.Ok(people);
+                var root = await RequireBoundProjectAsync(projectId, ticket, integration, repository, ct);
+                return Results.Ok(await opl.ListVisitorAssigneesAsync(root, relatedProjectId, ct));
             }, ct));
     }
     private static async Task<Project> RequireBoundProjectAsync(Guid projectId, DingTalkVisitorTicket ticket, DingTalkOplIntegration integration, IPdmRepository repository, CancellationToken ct)

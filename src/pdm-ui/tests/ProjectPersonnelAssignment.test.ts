@@ -160,7 +160,7 @@ it('只有子项目自定义岗位权限时，统一入口可用且切换项目�
   expect(updateStaffing).not.toHaveBeenCalled()
 })
 
-it('刷新后两个设计岗位均可选择同公司所有启用人员，项目经理仍按执行事业部筛选', async () => {
+it('刷新后项目经理和工程岗位可选择同公司的启用人员，执行事业部排在前面', async () => {
   const { assignment, updateDesigners, updateStaffing } = mountAssignment([write, information])
   const refreshed = {
     ...directory,
@@ -179,8 +179,8 @@ it('刷新后两个设计岗位均可选择同公司所有启用人员，项目�
   const options = (label: string) => assignment.get(`select[aria-label="${label}"]`).findAll('option').map(option => option.attributes('value'))
   expect(options('主设计')).toEqual(['existing', 'quality', 'unassigned'])
   expect(options('设计人员')).toEqual(options('主设计'))
-  expect(options('项目经理')).toEqual(['existing'])
-  expect(options('硬件工程师')).toEqual(['existing', 'quality'])
+  expect(options('项目经理')).toEqual(options('主设计'))
+  expect(options('硬件工程师')).toEqual(options('主设计'))
   await assignment.get('select[aria-label="主设计"]').setValue(['unassigned'])
   await assignment.get('select[aria-label="设计人员"]').setValue(['quality', 'unassigned'])
   await assignment.get('button[aria-label="保存人员分配"]').trigger('click')

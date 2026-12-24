@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { RotateCw as RefreshCw, Save } from '@lucide/vue'
 import { getProjectBudget, saveProjectBudget, getBudgetAssessments } from '../api'
-import { assessmentItemTotal, assessmentSum, budgetCategories, calculateBudgetRow, uppercaseMoney } from '../projectBudget'
+import { assessmentItemTotal, assessmentLineTotal, assessmentSum, budgetCategories, calculateBudgetRow, uppercaseMoney } from '../projectBudget'
 import type { BudgetLine, ProjectBudget, AssessmentDirectory } from '../projectBudget'
 import BudgetAssessmentManager from './BudgetAssessmentManager.vue'
 import BudgetNotesDialog from './BudgetNotesDialog.vue'
@@ -21,6 +21,9 @@ const bonusDirty = ref(false)
 const expenseDirty = ref(false)
 const assessmentDirty = ref(false)
 const assessments = ref<AssessmentDirectory>({ sheets: [], amounts: {} })
+const correctedCategories = computed(() => new Set(assessments.value.sheets.flatMap(sheet => sheet.groups
+  .filter(group => group.category !== 'Labor' && group.items.some(item => item.quantity != null && item.purchaseCorrection?.unitPrice != null))
+  .map(group => group.category))))
 const budget = ref<ProjectBudget | null>(null)
 const draft = ref<BudgetLine[]>([])
 const orderCategories = ref<Record<string, string>>({})
@@ -110,7 +113,7 @@ function assessmentsSaved(result: AssessmentDirectory) {
     if (category && amount != null) amounts[category] = (amounts[category] ?? 0) + amount
   }
   for (const sheet of sheets) for (const group of sheet.groups) {
-    if (group.category === 'Labor') for (const item of group.items) add(item.laborCategory ?? group.laborCategory, assessmentItemTotal(item))
+    if (group.category === 'Labor') for (const item of group.items) add(item.laborCategory ?? group.laborCategory, assessmentLineTotal(item.quantity, item.unitPrice))
     else add(group.category, assessmentSum(group.items.map(assessmentItemTotal)))
   }
   assessments.value = { ...assessments.value, sheets, amounts, laborRates: result.laborRates ?? assessments.value.laborRates, ratesRowVersion: result.ratesRowVersion ?? assessments.value.ratesRowVersion }
@@ -211,7 +214,9 @@ watch([canViewBudget, canViewExpenses, canViewBonus], ([summary, expenses, bonus
                 <th>{{ name(row.input.category) }}</th>
                 <td v-if="canViewOriginalBudget" class="pdm-budget__original-amount">{{ money(row.originalBudgetAmount) }}</td>
                 <td class="budget-plan"><span v-if="budget.canViewBudget === false && !group.canEditBudgetAmount">无权查看</span><el-input-number v-else v-model="row.input.budgetAmount" :controls="false" :min="0" :max="1000000000" :precision="2" :disabled="!editable || !group.canEditBudgetAmount" :aria-label="group.budgetLabel" /></td>
-                <td>{{ ['RiskReserve', 'Logistics', 'Other'].includes(row.input.category) ? '—' : money(assessments.amounts[row.input.category] ?? null) }}</td>
+                <td>{{ ['RiskReserve', 'Logistics', 'Other'].includes(row.input.category) ? '—' : money(assessments.amounts[row.input.category] ?? null) }}
+                  <small v-if="correctedCategories.has(row.input.category)" class="pdm-budget-correction-label">含采购纠偏</small>
+                </td>
                 <td class="budget-actual"><span v-if="budget.canViewActual === false && !group.canEditActualAmount">无权查看</span><el-input-number v-else v-model="row.input.actualAmount" :controls="false" :min="0" :max="1000000000" :precision="2" :disabled="!editable || !group.canEditActualAmount" :aria-label="group.actualLabel" /></td>
                 <td :class="{ 'is-overrun': (remaining(row) ?? 0) < 0 }">{{ money(remaining(row)) }}</td>
                 <td><span class="pdm-budget__alert" :data-status="usageAlert(row)">{{ alertName(usageAlert(row)) }}</span></td>
@@ -237,5 +242,6 @@ watch([canViewBudget, canViewExpenses, canViewBonus], ([summary, expenses, bonus
 <style scoped>
 .pdm-budget__costs .pdm-budget__group > header > h3 { font-size:13px; }
 .pdm-budget__costs .pdm-budget__note-preview { margin-inline: auto; }
+.pdm-budget-correction-label { display:block; color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); }
 .pdm-budget :is(th,td) { text-align:center; vertical-align:middle; }
 </style>

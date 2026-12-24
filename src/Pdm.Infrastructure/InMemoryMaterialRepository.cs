@@ -79,28 +79,42 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         int page,
         int pageSize,
         CancellationToken cancellationToken,
-        string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null)
+        string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null,
+        MaterialPickerFilter? picker = null)
     {
-        var normalizedQuery = query?.Trim();
+        var search = MaterialKeywordSearch.Parse(query);
         var normalizedCategory = categoryCode?.Trim();
         var normalizedBrand = brand?.Trim();
         var headers = ordinaryOnly ? (await ListBomHeaderMaterialLinksAsync(cancellationToken)).Select(link => link.MaterialId).ToHashSet() : [];
         var filtered = materials.Values
             .Where(item => !headers.Contains(item.Id))
-            .Where(item => includeArchived || !item.IsArchived)
+            .Where(item => (picker is null && includeArchived) || !item.IsArchived)
             .Where(item => string.IsNullOrWhiteSpace(normalizedCategory)
                 || (item.CategoryCode?.StartsWith(normalizedCategory, StringComparison.OrdinalIgnoreCase) ?? false))
-            .Where(item => string.IsNullOrWhiteSpace(normalizedBrand)
-                || string.Equals(item.Brand, normalizedBrand, StringComparison.OrdinalIgnoreCase))
-            .Where(item => string.IsNullOrWhiteSpace(normalizedQuery) || new[]
-            {
-                item.MaterialCode, item.Name, item.Specification, item.Material,
-                item.CategoryCode, item.U9CategoryCode, item.SurfaceTreatment, item.PurchaseLink, item.Remark
-            }.Any(value => value?.Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase) == true));
-        if (normalizedQuery is { Length: 11 } && normalizedQuery.All(char.IsAsciiDigit))
+            .Where(item => picker is not null || string.IsNullOrWhiteSpace(normalizedBrand)
+                || string.Equals(item.Brand, normalizedBrand, StringComparison.OrdinalIgnoreCase));
+        if (picker is not null) filtered = filtered.Where(item => item.ApprovalStatus == MaterialApprovalStatus.Approved
+            && (picker.BomKind is { } kind ? item.Kind == kind : item.U9SyncConfirmed));
+        Dictionary<Guid, int>? ranks = null;
+        if (!search.IsEmpty)
         {
-            var exact = filtered.FirstOrDefault(item => item.MaterialCode == normalizedQuery);
-            if (exact is not null) filtered = [exact];
+            ranks = new();
+            var matches = new List<PdmMaterial>();
+            foreach (var material in filtered)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var rank = search.Rank(material);
+                if (rank == MaterialKeywordSearch.NoMatch) continue;
+                ranks.Add(material.Id, rank);
+                matches.Add(material);
+            }
+            filtered = matches;
+        }
+        string[]? brands = null;
+        if (picker is not null)
+        {
+            brands = MaterialPickerFilter.SortBrandOptions(filtered.Select(item => item.Brand));
+            filtered = filtered.Where(item => picker.MatchesBrand(item.Brand, normalizedBrand));
         }
         var effectiveSortBy = string.IsNullOrWhiteSpace(sortBy) ? (string.IsNullOrWhiteSpace(createdAtOrder) ? null : "createdAt") : sortBy;
         var effectiveSortOrder = string.IsNullOrWhiteSpace(sortOrder) ? createdAtOrder : sortOrder;
@@ -124,15 +138,16 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
             .ThenByDescending(item => (item.SourceBomItemId is null ? 0 : 1) + bomLinks.Values.Count(value => value == item.Id))
             .ThenBy(item => item.MaterialCode, StringComparer.OrdinalIgnoreCase)
         };
-        var all = ordered.ToArray();
+        var all = (ranks is null ? ordered : ordered.OrderByDescending(item => ranks[item.Id])).ToArray();
         var normalizedPageSize = Math.Clamp(pageSize, 1, 200);
         var normalizedPage = Math.Max(page, 1);
+        var offset = (long)(normalizedPage - 1) * normalizedPageSize;
         var items = all
-            .Skip((normalizedPage - 1) * normalizedPageSize)
+            .Skip((int)Math.Min(offset, all.Length))
             .Take(normalizedPageSize)
             .Select(WithCounts)
             .ToArray();
-        return new MaterialPage(items, all.Length, normalizedPage, normalizedPageSize);
+        return new MaterialPage(items, all.Length, normalizedPage, normalizedPageSize, brands);
     }
 
     public async Task<IReadOnlyList<BomHeaderMaterialLink>> ListBomHeaderMaterialLinksAsync(CancellationToken cancellationToken)

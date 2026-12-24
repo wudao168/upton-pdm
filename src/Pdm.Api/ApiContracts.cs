@@ -29,6 +29,8 @@ public sealed record PasswordResetRequest(string Username, string DisplayName);
 
 public sealed record ChangePasswordRequest(string CurrentPassword, string Password);
 
+public sealed record SetCompanyPasswordChangeScheduleRequest(Guid CompanyId, bool Enabled, long ExpectedVersion);
+
 public sealed record UpdateProfileRequest(string? Landline, string? MobilePhone, string? Email, string? Gender, string? Nickname, string? Theme);
 
 public sealed record CreateManagedUserRequest(

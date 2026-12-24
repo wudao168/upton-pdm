@@ -55,6 +55,9 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool WorkHoursSettingsDefaultsApplied { get; init; }
     public bool NotificationReminderDefaultsApplied { get; init; }
     public bool ProjectMemberTodoDefaultsApplied { get; init; }
+    public bool StockPurchaseCycleViewDefaultsApplied { get; init; }
+    public bool ProjectApplicationPresalesDefaultsApplied { get; init; }
+    public bool BudgetPurchaseCorrectionDefaultsApplied { get; init; }
     public bool BomEntryOptionsDefaultsApplied { get; init; }
     public bool ProductionFlowControlDefaultsApplied { get; init; }
     public bool ProductionStatusViewDefaultsApplied { get; init; }

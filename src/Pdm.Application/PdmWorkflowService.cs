@@ -805,7 +805,7 @@ public sealed partial class PdmWorkflowService(
         var initialTokenVersion = ((BitConverter.ToInt64(userId.ToByteArray()) & long.MaxValue) >> 1) | 1L;
         var user = new UserAccount(userId, username, displayName, command.PasswordHash, targetRole.BaseRole, command.IsActive,
             TokenVersion: initialTokenVersion, RoleCode: targetRole.Role, CompanyId: companyId, CrossCompanyView: crossCompanyView,
-            RoleCodes: roleCodes, InitialPasswordChangeRequired: true);
+            RoleCodes: roleCodes);
         var managedActor = new ManagedUserEditActor(actor, UserAccountAdministration.ManagedCompanyId)
             { Scope = new(companyId, crossCompanyView, accessibleCompanyIds) };
         await repository.CreateManagedAccountAsync(user, managedActor, cancellationToken);
@@ -1089,9 +1089,8 @@ public sealed partial class PdmWorkflowService(
         var designLeads = NormalizeUsers(command.DesignLeads);
         var collaborators = NormalizeUsers(command.CollaborativeProjectManagers).Where(username => !string.Equals(username, primary, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (string.IsNullOrWhiteSpace(primary) || collaborators.Append(primary).Any(username =>
-            !IsActiveAccountInCompany(directory, username, project.OrganizationId)
-            || !IsActiveMemberOfDivision(directory, username, project.ExecutionUnitId.Value)))
-            throw new PdmRuleException("项目经理和协同项目经理必须是执行事业部内的启用账号。");
+            !IsActiveAccountInCompany(directory, username, project.OrganizationId)))
+            throw new PdmRuleException("项目经理和协同项目经理必须是项目所属公司内的启用账号。");
         if (designLeads.Any(username => !IsActiveAccountInCompany(directory, username, project.OrganizationId)))
             throw new PdmRuleException("主设计必须是项目所属公司内的启用账号。");
         var saved = await repository.SetMainProjectStaffingAsync(projectId, new(primary, collaborators, designLeads), actor, cancellationToken);
@@ -1142,8 +1141,15 @@ public sealed partial class PdmWorkflowService(
         }
         var normalized = requested.Where(item => item.Value.Length > 0)
             .ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase);
-        if (normalized.Values.SelectMany(value => value.Split('、')).Any(username => !IsActiveMemberOfOrganization(directory, username, root.OrganizationId!.Value)))
-            throw new PdmRuleException("阶段负责人必须是项目公司内的启用账号。");
+        foreach (var (key, value) in normalized)
+        {
+            var isEngineeringPosition = key is "ElectricalEngineer" or "ElectricalHardware" or "ElectricalCommissioning";
+            if (isEngineeringPosition && project.PhaseOwners.TryGetValue(key, out var previous) && string.Equals(value, previous, StringComparison.OrdinalIgnoreCase)) continue;
+            if (value.Split('、').Any(username => isEngineeringPosition
+                ? !IsActiveAccountInCompany(directory, username, root.OrganizationId)
+                : !IsActiveMemberOfOrganization(directory, username, root.OrganizationId!.Value)))
+                throw new PdmRuleException("阶段负责人必须是项目公司内的启用账号。");
+        }
         var selectedPhases = phase is not null || command.ModifySelected ? requested.Keys.ToArray() : null;
         var saved = await repository.SetProjectPhaseOwnersAsync(projectId, normalized, actor, cancellationToken, selectedPhases);
         var change = string.Join('；', requested.Select(item => $"{item.Key}:{(item.Value.Length == 0 ? "清空" : item.Value)}"));
@@ -1160,10 +1166,8 @@ public sealed partial class PdmWorkflowService(
         var (child, root) = (access.Resource.Project, access.Resource.Root);
 
         var normalized = projectManager?.Trim() ?? string.Empty;
-        var candidates = new[] { root.PrimaryProjectManager }.Concat(root.CollaborativeProjectManagers).Where(item => !string.IsNullOrWhiteSpace(item));
-        if (string.IsNullOrWhiteSpace(normalized) || !candidates.Contains(normalized, StringComparer.OrdinalIgnoreCase))
-            throw new PdmRuleException("子项目负责人只能选择主项目经理或协同项目经理。");
-        if (!IsActiveAccountInCompany(access.Resource.Directory, normalized, root.OrganizationId))
+        if (string.IsNullOrWhiteSpace(normalized) || child.OrganizationId != root.OrganizationId
+            || !IsActiveAccountInCompany(access.Resource.Directory, normalized, root.OrganizationId))
             throw new PdmRuleException("子项目负责人必须是项目所属公司内的启用账号。");
         var saved = await repository.SetChildProjectManagerAsync(projectId, normalized, actor, cancellationToken);
         await AuditAsync(actor, "project.manager.update", nameof(Project), child.Id.ToString(), $"{child.Code} · {normalized}", cancellationToken);
@@ -8282,11 +8286,6 @@ public sealed partial class PdmWorkflowService(
         var memberships = directory.Memberships.Where(membership => string.Equals(membership.Username, username, StringComparison.OrdinalIgnoreCase)).ToArray();
         return memberships.Length == 0 || memberships.All(membership => directory.Units.Any(unit => unit.Id == membership.UnitId && unit.OrganizationId == organizationId));
     }
-
-    private static bool IsActiveMemberOfDivision(OrganizationDirectory directory, string username, Guid divisionId) =>
-        directory.Users.Any(user => user.IsActive && string.Equals(user.Username, username, StringComparison.OrdinalIgnoreCase))
-        && directory.Memberships.Any(membership => string.Equals(membership.Username, username, StringComparison.OrdinalIgnoreCase)
-            && IsUnitWithin(directory.Units, membership.UnitId, divisionId));
 
     private static bool IsUnitWithin(IReadOnlyList<OrganizationUnit> units, Guid unitId, Guid ancestorId)
     {

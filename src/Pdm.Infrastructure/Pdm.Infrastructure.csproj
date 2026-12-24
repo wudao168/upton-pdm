@@ -19,6 +19,7 @@
     <EmbeddedResource Include="Assets\InitialOrganization.json" LogicalName="InitialOrganization.json" />
     <EmbeddedResource Include="Migrations\*.sql" />
     <EmbeddedResource Include="..\pdm-ui\src\data\globalStatusContent.json" LogicalName="WorkHoursCalendar.json" />
+    <EmbeddedResource Include="..\pdm-ui\src\data\oplWorkbookColumns.json" LogicalName="OplWorkbookColumns.json" />
     <EmbeddedResource Include="Assets\upton-company-logo.png" />
   </ItemGroup>
   <ItemGroup>

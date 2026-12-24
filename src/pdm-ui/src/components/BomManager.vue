@@ -43,7 +43,7 @@ import { userErrorMessage } from '../userErrorMessage'
 import { ElMessageBox, ElPopover } from 'element-plus'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from 'vue'
 import type { ComputedRef } from 'vue'
-import { applyForBomMaterialCodes, applyMaterialRelations, downloadDocumentPreviewFile, expandEngineeringKit, getMaterialRelationCompleteness, linkBomMaterial, linkBomMaterials, listCadPropertyWritebackVersions, listDocumentVersions, listDrawingReviewCandidates, listEngineeringKits, listMaterials, previewBomSourceReclassification, reclassifyBomItemsFromSource, resolveBomMaterialCodes, validateBomMaterialCodes, withdrawMaterialCodeApplication } from '../api'
+import { applyForBomMaterialCodes, applyMaterialRelations, downloadDocumentPreviewFile, expandEngineeringKit, getMaterialRelationCompleteness, linkBomMaterial, linkBomMaterials, listCadPropertyWritebackVersions, listDocumentVersions, listDrawingReviewCandidates, listEngineeringKits, listMaterialPage, previewBomSourceReclassification, reclassifyBomItemsFromSource, resolveBomMaterialCodes, validateBomMaterialCodes, withdrawMaterialCodeApplication } from '../api'
 import type { CadPropertyWritebackVersion, DocumentVersionSummary } from '../types'
 import type { EngineeringKitExpansion } from '../types'
 import type { BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomItem, BomKind, BomSourceReclassificationPreview, BomValidationField, BomValidationRules, BomVersion, CreateReleasePackageInput, DocumentModelDrawingRelation, DocumentNode, DrawingReviewCandidate, DrawingReviewPackage, EngineeringKit, FormalSupplementPolicies, ManagedDocument, ManufacturingBomBaseline, MaterialCodeResolution, MaterialRelationCompleteness, MaterialRelationGroupCheck, PdmMaterial, ProjectSummary, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
@@ -519,13 +519,18 @@ function applyInventoryRecommendation(original: InventoryBomRow, material: PdmMa
 const materialReferenceOpen = ref(false)
 const materialReferenceQuery = ref('')
 const materialReferenceBrandInput = ref('')
-const materialReferenceBrandFilter = ref('')
 const materialReferenceLoading = ref(false)
 const materialReferenceReason = ref('')
+const materialReferenceError = ref('')
 const materialReferenceResults = ref<PdmMaterial[]>([])
+const materialReferenceBrandOptions = ref<string[]>([])
+const materialReferenceTotal = ref(0)
 const materialReferencePage = ref(1)
 const materialReferencePageSize = ref(20)
 const materialReferenceMode = ref<'material' | 'kit'>('material')
+let materialReferenceSearch: AbortController | undefined
+let materialReferenceFilters = { query: '', brand: '' }
+let materialResolutionCandidates: PdmMaterial[] = []
 const kitReferenceLoading = ref(false)
 const kitReferenceApplying = ref(false)
 const kitReferenceQuery = ref('')
@@ -1516,27 +1521,7 @@ const preferredReleaseScope = computed<Exclude<ReleaseScope, 'LegacyCombined'> |
 const publishedLongLeadItems = computed(() => props.releasePackages
   .filter(item => item.scope === (kind.value === 'NonStandard' ? 'NonStandardLongLead' : kind.value === 'Electrical' ? 'ElectricalLongLead' : 'StandardLongLead') && item.state === '已发布')
   .flatMap(item => kind.value === 'NonStandard' ? item.nonStandardBomSnapshot : kind.value === 'Electrical' ? item.electricalBomSnapshot : item.standardBomSnapshot))
-const materialReferenceBrandOptions = computed(() => [...new Set(materialReferenceResults.value
-  .map(item => item.brand?.trim())
-  .filter((brand): brand is string => Boolean(brand)))]
-  .sort((left, right) => left.localeCompare(right, 'zh-CN')))
-const filteredMaterialReferenceResults = computed(() => {
-  const brand = materialReferenceBrandFilter.value.trim().toLocaleLowerCase()
-  return materialReferenceResults.value
-    .filter(item => !brand || item.brand?.toLocaleLowerCase().includes(brand))
-    .sort((left, right) => left.materialCode.localeCompare(right.materialCode, 'zh-CN', { numeric: true }))
-})
-const materialReferencePageCount = computed(() => Math.max(1, Math.ceil(filteredMaterialReferenceResults.value.length / materialReferencePageSize.value)))
-const pagedMaterialReferenceResults = computed(() => {
-  const start = (materialReferencePage.value - 1) * materialReferencePageSize.value
-  return filteredMaterialReferenceResults.value.slice(start, start + materialReferencePageSize.value)
-})
-watch([materialReferenceBrandFilter, materialReferencePageSize], () => {
-  materialReferencePage.value = 1
-})
-watch(materialReferencePageCount, pageCount => {
-  if (materialReferencePage.value > pageCount) materialReferencePage.value = pageCount
-})
+const materialReferencePageCount = computed(() => Math.max(1, Math.ceil(materialReferenceTotal.value / materialReferencePageSize.value)))
 const categoryReleasePackages = computed(() => props.releasePackages
   .filter(item => allowedReleaseScopes.value.includes(item.scope as Exclude<ReleaseScope, 'LegacyCombined'>) || kind.value === 'NonStandard' && item.scope === 'Nameplate')
   .sort((left, right) => (right.createdAt ?? '').localeCompare(left.createdAt ?? '')))
@@ -1889,17 +1874,11 @@ function openMaterialCandidates(row: BomItem) {
   if (!row.id) return
   const resolution = materialResolution(row)
   selectedIds.value = [row.id]
-  materialReferenceMode.value = 'material'
-  materialReferenceQuery.value = row.specification ?? ''
-  materialReferenceBrandInput.value = row.brand ?? ''
-  materialReferenceBrandFilter.value = row.brand ?? ''
-  materialReferenceReason.value = `同品牌“${row.brand || '未填写'}”、同型号“${row.specification || '未填写'}”匹配到多个正式料号，请选择本BOM应引用的料号。`
-  materialReferenceResults.value = (resolution?.status === 'Ambiguous' ? resolution.candidates : [])
-    .filter(item => !item.isArchived && item.approvalStatus === 'Approved' && item.kind === kind.value)
-  materialReferencePage.value = 1
-  materialReferencePageSize.value = 20
-  materialReferenceOpen.value = true
-  if (materialReferenceResults.value.length === 0) void searchMaterialReferences()
+  const candidates = (resolution?.status === 'Ambiguous' ? resolution.candidates : [])
+    .filter(item => !item.isArchived && item.approvalStatus === 'Approved' && item.kind === kind.value
+      && (!row.brand || item.brand?.toLocaleLowerCase().includes(row.brand.trim().toLocaleLowerCase())))
+  void showMaterialReference(row.specification ?? '', row.brand ?? '',
+    `同品牌“${row.brand || '未填写'}”、同型号“${row.specification || '未填写'}”匹配到多个正式料号，请选择本BOM应引用的料号。`, candidates)
 }
 
 function selectReleasePackage(releasePackageId: string) {
@@ -3754,33 +3733,86 @@ function applyBatchInputToRows(input: BatchUpdateBomItemsInput, targets = batchI
   })
 }
 
-async function searchMaterialReferences() {
-  if (!props.token || (kind.value !== 'Standard' && kind.value !== 'NonStandard' && kind.value !== 'Electrical')) return
-  materialReferenceBrandFilter.value = materialReferenceBrandInput.value.trim()
+function cancelMaterialReferenceSearch() {
+  materialReferenceSearch?.abort()
+  materialReferenceLoading.value = false
+}
+
+async function loadMaterialReferencePage(page: number) {
+  const bomKind = kind.value
+  if (!props.token || (bomKind !== 'Standard' && bomKind !== 'NonStandard' && bomKind !== 'Electrical')) return
+  cancelMaterialReferenceSearch()
+  materialReferenceError.value = ''
+  const pageSize = materialReferencePageSize.value
+  if (materialResolutionCandidates.length) {
+    materialReferencePage.value = page
+    materialReferenceTotal.value = materialResolutionCandidates.length
+    materialReferenceResults.value = materialResolutionCandidates.slice((page - 1) * pageSize, page * pageSize)
+    return
+  }
+  const controller = new AbortController()
+  materialReferenceSearch = controller
   materialReferenceLoading.value = true
   try {
-    const loaded = await listMaterials(props.token, materialReferenceQuery.value)
-    materialReferenceResults.value = loaded.filter(item => !item.isArchived && item.approvalStatus === 'Approved' && item.kind === kind.value)
-    materialReferencePage.value = 1
+    const loaded = await listMaterialPage(props.token, {
+      ...materialReferenceFilters, page, pageSize, sortBy: 'materialCode', sortOrder: 'asc',
+      picker: { type: 'bomReference', kind: bomKind },
+    }, controller.signal)
+    if (controller.signal.aborted) return
+    materialReferencePage.value = loaded.page
+    materialReferenceResults.value = loaded.items
+    materialReferenceTotal.value = loaded.total
+    materialReferenceBrandOptions.value = loaded.brandOptions ?? []
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '料品主档查询失败')
+    if (controller.signal.aborted) return
+    materialReferenceResults.value = []
+    materialReferenceTotal.value = 0
+    materialReferenceError.value = error instanceof Error ? error.message : '料品主档查询失败，请重试。'
   } finally {
-    materialReferenceLoading.value = false
+    if (!controller.signal.aborted) materialReferenceLoading.value = false
   }
+}
+
+function searchMaterialReferences() {
+  materialResolutionCandidates = []
+  materialReferenceFilters = { query: materialReferenceQuery.value, brand: materialReferenceBrandInput.value }
+  return loadMaterialReferencePage(1)
+}
+
+async function showMaterialReference(query: string, brand = '', reason = '', candidates: PdmMaterial[] = []) {
+  materialReferenceMode.value = 'material'
+  materialReferenceQuery.value = query
+  materialReferenceBrandInput.value = brand
+  materialReferenceFilters = { query, brand }
+  materialReferenceReason.value = reason
+  materialReferenceResults.value = []
+  materialReferenceTotal.value = 0
+  materialReferenceBrandOptions.value = [...new Set(candidates.map(item => item.brand?.trim()).filter((value): value is string => Boolean(value)))].sort()
+  materialResolutionCandidates = [...candidates].sort((left, right) => left.materialCode.localeCompare(right.materialCode, 'zh-CN', { numeric: true }))
+  materialReferencePageSize.value = 20
+  materialReferencePage.value = 1
+  materialReferenceOpen.value = true
+  await loadMaterialReferencePage(1)
 }
 
 async function openMaterialReference() {
   if (selectedRows.value.length > 1 || isSourceView.value || !props.projectId || !props.token) return
-  materialReferenceMode.value = 'material'
-  materialReferenceQuery.value = selectedRows.value[0]?.drawingNumber ?? ''
-  materialReferenceBrandInput.value = ''
-  materialReferenceBrandFilter.value = ''
-  materialReferenceReason.value = ''
-  materialReferencePage.value = 1
-  materialReferencePageSize.value = 20
-  materialReferenceOpen.value = true
-  await searchMaterialReferences()
+  await showMaterialReference(selectedRows.value[0]?.drawingNumber ?? '')
 }
+
+function switchToMaterialReference() {
+  if (materialReferenceMode.value === 'material') return
+  void openMaterialReference()
+}
+
+watch([materialReferenceOpen, materialReferenceMode], ([open, mode]) => {
+  if (!open || mode !== 'material') cancelMaterialReferenceSearch()
+})
+watch([() => props.projectId, () => props.token, kind], () => {
+  materialReferenceOpen.value = false
+  cancelMaterialReferenceSearch()
+})
+onBeforeUnmount(cancelMaterialReferenceSearch)
 
 async function applyMaterialReference(material: PdmMaterial) {
   if (!props.projectId || !props.token || (kind.value !== 'Standard' && kind.value !== 'NonStandard' && kind.value !== 'Electrical')) return
@@ -6483,12 +6515,13 @@ async function submitBatchUpdate() {
 
     <Transition name="pdm-drawer" appear><div v-if="materialReferenceOpen" class="pdm-dialog-backdrop" @click.self="materialReferenceOpen = false">
       <RawDrawerPanel class="pdm-bom-batch-dialog pdm-material-reference-dialog pdm-kit-reference-dialog" role="dialog" aria-modal="true" aria-labelledby="pdm-material-reference-title">
-        <template #header="{ setActionTarget }"><header><div class="pdm-panel-topbar"><div class="pdm-panel-topbar-title"><div><h3 id="pdm-material-reference-title">{{ materialReferenceMode === 'kit' ? '确认添加套件' : '引用物料' }}</h3><p>{{ materialReferenceMode === 'material' ? (materialReferenceReason || '可按物料编码、名称或规格搜索，并按品牌筛选；只显示与当前BOM分类一致的已批准料品。') : '请核对已发布套件、套数及子料明细，确认后再加入当前BOM。' }}</p></div></div><div class="pdm-panel-header-actions" :ref="setActionTarget"></div></div><button type="button" class="pdm-icon-button" aria-label="关闭物料引用" @click="materialReferenceOpen = false">×</button></header></template>
-        <div class="pdm-reference-kind-switch pdm-tabs" aria-label="选择引用类型"><button type="button" class="pdm-secondary-action" :class="{ 'is-active': materialReferenceMode === 'material' }" @click="materialReferenceMode = 'material'">普通料品</button><button type="button" class="pdm-secondary-action" :class="{ 'is-active': materialReferenceMode === 'kit' }" @click="openKitReference">UKIT套件</button></div>
+        <template #header="{ setActionTarget }"><header><div class="pdm-panel-topbar"><div class="pdm-panel-topbar-title"><div><h3 id="pdm-material-reference-title">{{ materialReferenceMode === 'kit' ? '确认添加套件' : '引用物料' }}</h3><p>{{ materialReferenceMode === 'material' ? (materialReferenceReason || '搜索料号、名称、型号或品牌。仅显示与当前 BOM 分类一致的已批准料品。') : '请核对已发布套件、套数及子料明细，确认后再加入当前BOM。' }}</p></div></div><div class="pdm-panel-header-actions" :ref="setActionTarget"></div></div><button type="button" class="pdm-icon-button" aria-label="关闭物料引用" @click="materialReferenceOpen = false">×</button></header></template>
+        <div class="pdm-reference-kind-switch pdm-tabs" aria-label="选择引用类型"><button type="button" class="pdm-secondary-action" :class="{ 'is-active': materialReferenceMode === 'material' }" @click="switchToMaterialReference">普通料品</button><button type="button" class="pdm-secondary-action" :class="{ 'is-active': materialReferenceMode === 'kit' }" @click="openKitReference">UKIT套件</button></div>
         <template v-if="materialReferenceMode === 'material'">
-          <div class="pdm-material-reference-search"><input v-model.trim="materialReferenceBrandInput" list="pdm-material-reference-brands" aria-label="筛选引用料品品牌" placeholder="输入或选择品牌" @keydown.enter.prevent="searchMaterialReferences"><datalist id="pdm-material-reference-brands"><option v-for="brand in materialReferenceBrandOptions" :key="brand" :value="brand" /></datalist><SearchField><input v-model.trim="materialReferenceQuery" type="search" aria-label="搜索料品主档" placeholder="搜索物料编码、名称或规格" @keydown.enter.prevent="searchMaterialReferences"><template #action><button type="button" class="pdm-primary-action" :disabled="materialReferenceLoading" @click="searchMaterialReferences">{{ materialReferenceLoading ? '查询中…' : '查询' }}</button></template></SearchField></div>
-          <div class="pdm-material-reference-table pdm-table-scroll"><table class="pdm-edit-table"><thead><tr><th>物料编码</th><th>名称</th><th>分类</th><th>引用次数</th><th>规格</th><th>品牌</th><th>备注</th><th>同步</th><th></th></tr></thead><tbody><tr v-for="materialItem in pagedMaterialReferenceResults" :key="materialItem.id"><td v-stocked-material.highlight="materialItem.materialCode">{{ materialItem.materialCode }}</td><td v-stocked-material="materialItem.materialCode">{{ materialItem.name }}</td><td>{{ materialItem.categoryCode }}</td><td>{{ materialItem.referenceCount ?? 0 }}</td><td>{{ materialItem.specification || '—' }}</td><td>{{ materialItem.brand || '—' }}</td><td>{{ materialItem.remark || '—' }}</td><td>{{ materialItem.syncStatus === 'Succeeded' ? '已同步' : '待同步' }}</td><td><button type="button" class="pdm-secondary-action" @click="applyMaterialReference(materialItem)">引用</button></td></tr><tr v-if="!materialReferenceLoading && filteredMaterialReferenceResults.length === 0"><td colspan="9" class="pdm-empty-info">没有符合条件的已批准料品。</td></tr></tbody></table></div>
-          <div v-if="filteredMaterialReferenceResults.length" class="pdm-material-reference-pagination"><span>共 {{ filteredMaterialReferenceResults.length }} 条</span><select v-model.number="materialReferencePageSize" aria-label="料品引用每页条数"><option :value="20">20条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option></select><button type="button" class="pdm-secondary-action" aria-label="料品引用上一页" :disabled="materialReferencePage <= 1" @click="materialReferencePage -= 1">‹</button><span>{{ materialReferencePage }} / {{ materialReferencePageCount }}</span><button type="button" class="pdm-secondary-action" aria-label="料品引用下一页" :disabled="materialReferencePage >= materialReferencePageCount" @click="materialReferencePage += 1">›</button></div>
+          <div class="pdm-material-reference-search"><input v-model.trim="materialReferenceBrandInput" list="pdm-material-reference-brands" aria-label="筛选引用料品品牌" placeholder="输入或选择品牌" @keydown.enter.prevent="searchMaterialReferences"><datalist id="pdm-material-reference-brands"><option v-for="brand in materialReferenceBrandOptions" :key="brand" :value="brand" /></datalist><SearchField><input v-model.trim="materialReferenceQuery" type="search" aria-label="搜索料品主档" maxlength="128" placeholder="料号/名称/型号/品牌" @keydown.enter.prevent="searchMaterialReferences"><template #action><button type="button" class="pdm-primary-action" :disabled="materialReferenceLoading" @click="searchMaterialReferences">{{ materialReferenceLoading ? '查询中…' : '查询' }}</button></template></SearchField></div>
+          <p v-if="materialReferenceError" role="alert">{{ materialReferenceError }}</p>
+          <div class="pdm-material-reference-table pdm-table-scroll" :aria-busy="materialReferenceLoading"><table class="pdm-edit-table"><thead><tr><th>物料编码</th><th>名称</th><th>分类</th><th>引用次数</th><th>规格</th><th>品牌</th><th>备注</th><th>同步</th><th></th></tr></thead><tbody><tr v-for="materialItem in materialReferenceResults" :key="materialItem.id"><td v-stocked-material.highlight="materialItem.materialCode">{{ materialItem.materialCode }}</td><td v-stocked-material="materialItem.materialCode">{{ materialItem.name }}</td><td>{{ materialItem.categoryCode }}</td><td>{{ materialItem.referenceCount ?? 0 }}</td><td>{{ materialItem.specification || '—' }}</td><td>{{ materialItem.brand || '—' }}</td><td>{{ materialItem.remark || '—' }}</td><td>{{ materialItem.syncStatus === 'Succeeded' ? '已同步' : '待同步' }}</td><td><button type="button" class="pdm-secondary-action" :disabled="materialReferenceLoading" @click="applyMaterialReference(materialItem)">引用</button></td></tr><tr v-if="!materialReferenceLoading && !materialReferenceError && materialReferenceResults.length === 0"><td colspan="9" class="pdm-empty-info">没有符合条件的已批准料品。</td></tr></tbody></table></div>
+          <div v-if="materialReferenceTotal > 0" class="pdm-material-reference-pagination"><span>共 {{ materialReferenceTotal }} 条</span><select v-model.number="materialReferencePageSize" aria-label="料品引用每页条数" :disabled="materialReferenceLoading" @change="loadMaterialReferencePage(1)"><option :value="20">20条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option></select><button type="button" class="pdm-secondary-action" aria-label="料品引用上一页" :disabled="materialReferenceLoading || materialReferencePage <= 1" @click="loadMaterialReferencePage(materialReferencePage - 1)">‹</button><span>{{ materialReferencePage }} / {{ materialReferencePageCount }}</span><button type="button" class="pdm-secondary-action" aria-label="料品引用下一页" :disabled="materialReferenceLoading || materialReferencePage >= materialReferencePageCount" @click="loadMaterialReferencePage(materialReferencePage + 1)">›</button></div>
         </template>
         <template v-else>
           <div class="pdm-material-reference-search"><SearchField><input v-model.trim="kitReferenceQuery" type="search" aria-label="搜索套件" placeholder="搜索套件编码、型号或名称"></SearchField><label class="pdm-kit-quantity">套件数量<input v-quantity="true" v-model.number="kitReferenceQuantity" type="number" min="0.0001" step="any" aria-label="套件数量"></label></div>

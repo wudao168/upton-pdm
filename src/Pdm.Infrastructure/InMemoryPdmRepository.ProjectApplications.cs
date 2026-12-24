@@ -20,10 +20,13 @@ public sealed partial class InMemoryPdmRepository : IProjectApplicationRepositor
             return Task.CompletedTask;
         }
     }
-    public Task<IReadOnlyList<ProjectApplication>> ListApplicationsAsync(Guid companyId, string? applicant, CancellationToken ct)
+    public Task<IReadOnlyList<ProjectApplication>> ListApplicationsAsync(Guid companyId, string? applicant, CancellationToken ct,
+        bool includeAssignedPresales = false, bool assignedPresalesOnly = false)
     {
         lock (gate) return Task.FromResult<IReadOnlyList<ProjectApplication>>(projectApplications.Values.Where(x => x.CompanyId == companyId &&
-            (applicant is null || x.Applicant.Equals(applicant, StringComparison.OrdinalIgnoreCase))).OrderByDescending(x => x.CreatedAt).ToArray());
+            ((!assignedPresalesOnly && (applicant is null || x.IsApplicant(applicant))) ||
+                (includeAssignedPresales && applicant is not null && ProjectApplicationPresalesChecklist.CanCollaborate(x, applicant))))
+            .OrderByDescending(x => x.CreatedAt).ToArray());
     }
     public Task<ProjectApplication?> FindApplicationAsync(Guid id, Guid companyId, CancellationToken ct)
     {
@@ -34,7 +37,7 @@ public sealed partial class InMemoryPdmRepository : IProjectApplicationRepositor
         lock (gate) return Task.FromResult<IReadOnlyList<ProjectApplicationEvent>>(applicationHistory.GetValueOrDefault(id)?.ToArray() ?? []);
     }
     public Task<ProjectApplication> SaveApplicationAsync(ProjectApplication value, ProjectApplicationEvent entry, long expectedRowVersion, CancellationToken ct,
-        IReadOnlyList<Guid>? presalesFileIds = null)
+        IReadOnlyList<Guid>? presalesFileIds = null, bool archivePresalesSupplement = false)
     {
         lock (gate)
         {
@@ -44,7 +47,20 @@ public sealed partial class InMemoryPdmRepository : IProjectApplicationRepositor
             if (presalesFileIds is not null)
             {
                 var uploads = ProjectApplicationPresales.Resolve(value, presalesFileIds, PresalesUploads(presalesFileIds));
-                value = value with { PresalesFiles = uploads.Select(upload => upload.Summary).ToArray() };
+                if (archivePresalesSupplement)
+                {
+                    if (current?.ProjectId is not Guid projectId || !current.HasApprovedProject() || uploads.Length == 0)
+                        throw new PdmConflictException("补充资料找不到原立项或主项目。");
+                    if (uploads.Any(upload => upload.StagedForApplication != value.Id))
+                        throw new PdmConflictException("请从本申请的补件入口重新上传。");
+                    var folder = projectFolders.Values.SingleOrDefault(item => item.RootProjectId == projectId
+                        && item.TemplateKey == ProjectApplicationPresales.FolderKey && item.IsSystem)
+                        ?? throw new PdmRuleException("主项目缺少售前资料目录，请检查标准目录模板后重试。");
+                    var archive = ProjectApplicationPresales.ArchiveFiles(uploads, projectId, folder.Id).ToArray();
+                    foreach (var file in archive) ProjectFiles.AddVersion(file, entry.Actor, $"立项申请 {value.Number} 补充资料");
+                    value = value with { PresalesSupplementFiles = [.. current.PresalesSupplementFiles, .. uploads.Select(upload => upload.Summary)] };
+                }
+                else value = value with { PresalesFiles = uploads.Select(upload => upload.Summary).ToArray() };
                 foreach (var upload in uploads)
                     presalesUploads[upload.File.VersionId] = upload with { ApplicationId = value.Id };
             }

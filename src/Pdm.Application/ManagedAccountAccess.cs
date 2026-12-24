@@ -8,7 +8,19 @@ public sealed record ManagedAccountAccessRow(string Username, bool CanViewAccoun
     public bool CanClearMemberships { get; init; }
 }
 public sealed record ManagedAccountAccessDirectory(Guid CompanyId, bool CanCreateAccount, IReadOnlyList<string> AssignableRoleCodes,
-    IReadOnlyList<ManagedAccountAccessRow> Accounts, IReadOnlyList<Guid> ManageableCompanyIds, IReadOnlyList<Guid> AdjustableScopeCompanyIds);
+    IReadOnlyList<ManagedAccountAccessRow> Accounts, IReadOnlyList<Guid> ManageableCompanyIds, IReadOnlyList<Guid> AdjustableScopeCompanyIds)
+{
+    public CompanyPasswordChangeSchedule? PasswordChangeSchedule { get; init; }
+}
+
+public sealed record CompanyPasswordChangeSchedule(long Version, long AccountCount, long PendingCount)
+{
+    public bool ShouldUpdate(bool enabled, long expectedVersion)
+    {
+        if (Version != expectedVersion) throw new PdmConflictException("改密要求已变化，请核对后重试。");
+        return AccountCount > 0 && enabled != (PendingCount > 0);
+    }
+}
 
 public sealed class ManagedAccountAccess
 {
@@ -50,6 +62,15 @@ public sealed class ManagedAccountAccess
         && AuthorizationPolicy.GlobalAllows(settings, actor, destination, AuthorizationActions.PlatformManage)
         && AuthorizationPolicy.GlobalAllows(settings, actor, destination, PermissionCodes.OrganizationSettingsManage)
         && AuthorizationPolicy.GlobalAllows(settings, actor, destination, PermissionCodes.RoleSettingsEdit));
+
+    public bool CanSchedulePasswordChange(IReadOnlyList<UserAccount> accounts) =>
+        edit && accounts.Where(account => account.CompanyId == company).All(account => For(account).CanEditAccount);
+
+    public void RequirePasswordChangeSchedule(IReadOnlyList<UserAccount> accounts)
+    {
+        if (!CanSchedulePasswordChange(accounts))
+            throw new UnauthorizedAccessException("当前账号无权设置公司全员下次登录改密。");
+    }
 
     public ManagedAccountAccessRow For(UserAccount target)
     {

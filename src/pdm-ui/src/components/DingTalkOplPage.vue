@@ -36,7 +36,21 @@ function resetInput() {
   description.value = ''; files.value = []; priority.value = '普通'; status.value = '待处理'; owner.value = ''; dueDate.value = ''; solution.value = ''
   const input = document.querySelector<HTMLInputElement>('#dingtalk-opl-files'); if (input) input.value = ''
 }
-async function loadPeople() { people.value = projectId.value ? await request(`/api/integrations/dingtalk/opl/guest/projects/${projectId.value}/people`) : [] }
+async function loadPeople() {
+  const subproject = relatedProjectId.value ? `?relatedProjectId=${encodeURIComponent(relatedProjectId.value)}` : ''
+  people.value = projectId.value ? await request(`/api/integrations/dingtalk/opl/guest/projects/${projectId.value}/people${subproject}`) : []
+}
+async function changeRelatedProject() {
+  pending.value = true
+  people.value = []
+  error.value = ''
+  try { await loadPeople() }
+  catch (cause) { error.value = message(cause, '负责人列表加载失败，可先保持待分派。') }
+  finally {
+    if (!people.value.some(person => person.username === owner.value)) owner.value = ''
+    pending.value = false
+  }
+}
 async function changeProject() {
   if ((description.value.trim() || solution.value.trim() || files.value.length) && !window.confirm('切换项目会清空尚未提交的问题，是否继续？')) { projectId.value = previousProject.value; return }
   resetInput(); relatedProjectId.value = null; error.value = ''; notice.value = ''; previousProject.value = projectId.value
@@ -110,7 +124,7 @@ onMounted(login)
     <p v-if="pending && !token" class="ding-message">正在识别钉钉姓名…</p>
     <div v-if="token" class="ding-fields ding-project-fields">
       <label>所属项目<select v-model="projectId" :disabled="pending || recordingBusy || projects.length === 1" @change="changeProject"><option v-if="projects.length !== 1" value="">请选择项目</option><option v-for="project in projects" :key="project.id" :value="project.id">{{ project.code }} · {{ project.name }}</option></select></label>
-      <label v-if="selected">子项目（非必填）<select v-model="relatedProjectId" :disabled="pending"><option :value="null">项目整体</option><option v-for="project in selected.subprojects" :key="project.id" :value="project.id">{{ project.code }} · {{ project.name }}</option></select></label>
+      <label v-if="selected">子项目（非必填）<select v-model="relatedProjectId" :disabled="pending" @change="changeRelatedProject"><option :value="null">项目整体</option><option v-for="project in selected.subprojects" :key="project.id" :value="project.id">{{ project.code }} · {{ project.name }}</option></select></label>
     </div>
     <p v-if="token && selected && query.get('groupId') && projects.length === 1" class="ding-message ding-hint">已自动关联当前群绑定的项目。</p>
     <p v-if="token && !pending && !projects.length" class="ding-message">当前入口尚未关联项目，请联系项目人员设置群绑定。</p>

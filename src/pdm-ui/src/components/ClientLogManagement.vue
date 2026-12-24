@@ -3,7 +3,7 @@ import PersonName from './PersonName.vue'
 import { useUserDisplayName as usePersonDisplayName } from '../userDisplay'
 const displayUserName = usePersonDisplayName()
 import { onMounted, ref, watch } from 'vue'
-import { ElDatePicker } from 'element-plus'
+import { PdmDatePicker as ElDatePicker } from '../datePickers'
 import { readClientLogs, downloadClientLogs, type ClientLogPage } from '../api'
 
 const props = defineProps<{ token: string }>()

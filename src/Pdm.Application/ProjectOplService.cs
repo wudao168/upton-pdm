@@ -43,6 +43,7 @@ public interface IProjectOplRepository
     Task<IReadOnlyList<OplIssue>> ListAsync(Guid projectId, CancellationToken ct);
     Task<IReadOnlyDictionary<Guid, int>> CountOpenAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct);
     Task<OplIssue> SaveAsync(OplIssue issue, long expectedVersion, CancellationToken ct, UserNotification? assignment = null);
+    Task ImportAsync(Guid rootId, IReadOnlyList<OplImportWrite> rows, AuditEntry audit, CancellationToken ct);
 }
 public interface IProjectOplStorage
 {
@@ -51,7 +52,7 @@ public interface IProjectOplStorage
     void Delete(string vaultRoot, Guid projectId, Guid attachmentId);
 }
 
-public sealed class ProjectOplService(IPdmRepository projects, IProjectOplRepository issues, IProjectOplStorage storage, TimeProvider clock, IServerStoragePaths? paths = null, IQualityIssueGate? qualityGate = null, ProjectWorkGate? workGate = null)
+public sealed partial class ProjectOplService(IPdmRepository projects, IProjectOplRepository issues, IProjectOplStorage storage, TimeProvider clock, IServerStoragePaths? paths = null, IQualityIssueGate? qualityGate = null, ProjectWorkGate? workGate = null)
 {
     public const int MaxFileLength = 10 * 1024 * 1024;
     public const string AssignmentCategory = "OplResponsePending";
@@ -64,7 +65,7 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
         if (!await CanViewAsync(projectId, actor, ct)) throw new UnauthorizedAccessException("无权查看该项目的开口问题。");
         var root = project.ParentProjectId is null ? project : await projects.FindProjectAsync(project.RootProjectId ?? project.ParentProjectId.Value, ct)
             ?? throw new PdmNotFoundException("主项目不存在。");
-        if (root.Id != projectId && !await projects.HasProjectContentReadAccessAsync(root.Id, actor, role, ct)) throw new UnauthorizedAccessException("无权查看该主项目的开口问题。");
+        if (root.OrganizationId != project.OrganizationId) throw new UnauthorizedAccessException("项目公司与主项目归属不一致。");
         return root;
     }
     private async Task<bool> CanViewAsync(Guid projectId, string actor, CancellationToken ct) =>
@@ -100,30 +101,97 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
     {
         bool Allows(AuthorizationPolicy.Context resource, string code) => AuthorizationPolicy.Decide(settings, resource, code).Allowed;
         return Allows(context, ProjectCenterPermissions.Tab("opl")) && Allows(context, "project.opl.view")
-            && Allows(context, ProjectCenterPermissions.Write) && Allows(context, "project.opl.edit")
-            && (context.Project.Id == context.Root.Id || Allows(context with { Project = context.Root }, PermissionCodes.ProjectContentView));
+            && Allows(context, ProjectCenterPermissions.Write) && Allows(context, "project.opl.edit");
+    }
+
+    private static bool CanReceiveAssignment(AuthorizationSettings settings, AuthorizationPolicy.Context context) =>
+        context.User.IsActive && context.Project.OrganizationId is not null && context.User.CompanyId == context.Project.OrganizationId
+        && CanRespond(settings, context)
+        && AuthorizationPolicy.GlobalAllows(settings, context.User, context.Project.OrganizationId, AuthorizationActions.BusinessNotifications);
+
+    private async Task<bool> CanReceiveAssignmentAsync(Guid target, string username, CancellationToken ct)
+    {
+        var context = await AuthorizationPolicy.CreateContextAsync(projects, target, username, ct);
+        return context is not null && CanReceiveAssignment(await projects.GetAuthorizationSettingsAsync(ct), context);
+    }
+
+    private async Task<IReadOnlyList<OplPerson>> ReadPeopleAsync(AuthorizationPolicy.Context resource,
+        IReadOnlyList<UserAccount> users, bool eligibleOnly, CancellationToken ct)
+    {
+        var settings = await projects.GetAuthorizationSettingsAsync(ct);
+        var result = new List<OplPerson>();
+        foreach (var user in users)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!user.IsActive || user.CompanyId != resource.Project.OrganizationId) continue;
+            var context = resource with { User = user };
+            if (!AuthorizationPolicy.Decide(settings, context, PermissionCodes.ProjectContentView).Allowed) continue;
+            var eligible = CanReceiveAssignment(settings, context);
+            if (eligibleOnly && !eligible) continue;
+            result.Add(new(user.Username, string.IsNullOrWhiteSpace(user.DisplayName) || Same(user.DisplayName, user.Username)
+                ? "姓名待补充" : user.DisplayName, eligible));
+        }
+        return result;
+    }
+
+    public async Task<IReadOnlyList<OplPerson>> ListAssigneesAsync(Guid projectId, string actor, CancellationToken ct)
+    {
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(projects, projectId, actor, ct);
+        if (access is null || !access.Allows("project.opl.view") || !access.Allows(ProjectCenterPermissions.Tab("opl"))
+            || !access.Allows(ProjectCenterPermissions.Write) || !(access.Allows("project.opl.create") || access.Allows("project.opl.edit")))
+            throw new UnauthorizedAccessException("当前账号无权在该项目分派OPL负责人。");
+        return await ReadPeopleAsync(access.Resource, await projects.ListUsersAsync(ct), true, ct);
+    }
+
+    public async Task<IReadOnlyList<OplPerson>> ListVisitorAssigneesAsync(Project root, Guid? relatedProjectId, CancellationToken ct)
+    {
+        var target = relatedProjectId ?? root.Id;
+        if (relatedProjectId is Guid childId)
+        {
+            var child = await projects.FindProjectAsync(childId, ct);
+            if (child is null || !child.IsActive || child.ParentProjectId is null || (child.RootProjectId ?? child.ParentProjectId) != root.Id || child.OrganizationId != root.OrganizationId)
+                throw new PdmRuleException("请选择当前项目下的有效子项目。");
+        }
+        var users = await projects.ListUsersAsync(ct);
+        var companyUser = users.FirstOrDefault(user => user.IsActive && user.CompanyId == root.OrganizationId);
+        if (companyUser is null) return [];
+        var resource = await AuthorizationPolicy.CreateContextAsync(projects, target, companyUser.Username, ct);
+        return resource is null ? [] : await ReadPeopleAsync(resource, users, true, ct);
     }
 
     internal static bool Open(OplIssue issue) => issue.Status is not ("已完成" or "已作废");
 
     private async Task<UserNotification?> AssignmentAsync(Project root, OplIssue issue, OplIssue? previous, CancellationToken ct)
     {
-        if (!Open(issue) || issue.Owner.Length == 0) return null;
+        if (issue.Owner.Length == 0) return null;
         var changed = previous is null || !Same(previous.Owner, issue.Owner) || previous.RelatedProjectId != issue.RelatedProjectId || !Open(previous);
+        if (!Open(issue) && (previous is not null && Same(previous.Owner, issue.Owner) && previous.RelatedProjectId == issue.RelatedProjectId)) return null;
         if (!changed && issue.ExpectedCompletionDate is not null && issue.Solution.Length > 0) return null;
         var target = issue.RelatedProjectId ?? root.Id;
-        if (!await CanRespondAsync(projects, target, issue.Owner, ct) || !await NotificationRecipientPolicy.CanReceiveAsync(projects, issue.Owner, ct))
+        if (!await CanReceiveAssignmentAsync(target, issue.Owner, ct))
         {
             if (changed) throw new PdmRuleException("请选择能编辑该项目OPL并接收业务待办的负责人。");
             return null;
         }
-        return new(Guid.NewGuid(), issue.Owner, AssignmentCategory, "OPL问题待回填",
+        return Open(issue) ? CreateAssignment(issue, target) : null;
+    }
+
+    private static UserNotification CreateAssignment(OplIssue issue, Guid target) =>
+        new(Guid.NewGuid(), issue.Owner, AssignmentCategory, "OPL问题待回填",
             "请填写解决措施和预计完成日期。", target, null, AssignmentKey(issue.Id), issue.UpdatedAt, null, issue.DueDate);
+
+    private static void ValidateDetails(string description, string priority, string status, string solution)
+    {
+        if (string.IsNullOrWhiteSpace(description) || description.Length > 2000) throw new PdmRuleException("请填写问题描述，最多2000个字符。");
+        if (!Priorities.Contains(priority) || !States.Contains(status)) throw new PdmRuleException("请选择有效的优先级和实施状态。");
+        if (solution is null || solution.Length > 4000) throw new PdmRuleException("解决措施最多4000个字符。");
+        if (status == "待确认" && string.IsNullOrWhiteSpace(solution)) throw new PdmRuleException("请先填写解决措施，再提交确认。");
     }
     public async Task<OplView> GetAsync(Guid projectId, string actor, UserRole role, CancellationToken ct, bool includePeople = true)
     {
         var root = await AccessAsync(projectId, actor, role, ct);
-        var candidates = (await issues.ListAsync(root.Id, ct)).ToArray();
+        var canSeeFamily = projectId == root.Id || await projects.HasProjectContentReadAccessAsync(root.Id, actor, role, ct);
+        var candidates = (await issues.ListAsync(root.Id, ct)).Where(issue => canSeeFamily || issue.RelatedProjectId == projectId).ToArray();
         var readableProjects = new HashSet<Guid>();
         foreach (var target in candidates.Select(x => x.RelatedProjectId ?? root.Id).Distinct())
             if (await CanViewAsync(target, actor, ct)) readableProjects.Add(target);
@@ -150,32 +218,23 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
                 ProjectWorkStage = Open(issue) ? stage : null
             };
         }
-        var people = new List<OplPerson>();
+        IReadOnlyList<OplPerson> people = [];
         if (includePeople)
         {
             // Project data is shared only for this request. Evaluate company and permissions per candidate.
             var resource = await AuthorizationPolicy.CreateContextAsync(projects, projectId, actor, ct)
                 ?? throw new UnauthorizedAccessException("无权查看该项目的开口问题。");
-            var settings = await projects.GetAuthorizationSettingsAsync(ct);
-            var rootContext = resource with { Project = root, Ancestors = new HashSet<Guid>() };
-            foreach (var user in await projects.ListUsersAsync(ct))
-            {
-                ct.ThrowIfCancellationRequested();
-                if (!user.IsActive || !await AuthorizationPolicy.CanAccessProjectCompanyAsync(projects, user, root.OrganizationId, ct)
-                    || !AuthorizationPolicy.Decide(settings, rootContext with { User = user }, PermissionCodes.ProjectContentView).Allowed) continue;
-                var receives = AuthorizationPolicy.GlobalAllows(settings, user, user.CompanyId, AuthorizationActions.BusinessNotifications);
-                people.Add(new(user.Username, string.IsNullOrWhiteSpace(user.DisplayName) || Same(user.DisplayName, user.Username)
-                    ? "姓名待补充" : user.DisplayName, receives && CanRespond(settings, resource with { User = user })));
-            }
+            people = await ReadPeopleAsync(resource, await projects.ListUsersAsync(ct), false, ct);
         }
         var subprojects = includePeople ? (await projects.ListProjectNavigationForUserAsync(actor, role, ct))
-            .Where(x => x.ParentProjectId is not null && (x.RootProjectId ?? x.ParentProjectId) == root.Id && x.CanReadContent)
+            .Where(x => x.ParentProjectId is not null && (x.RootProjectId ?? x.ParentProjectId) == root.Id && x.CanReadContent && (canSeeFamily || x.Id == projectId))
             .Select(x => new OplProject(x.Id, x.Code, x.Name)).ToArray() : [];
         if (includePeople && rows.Length > 0)
         {
             var histories = new Dictionary<Guid, List<OplReleaseRecord>>();
             var issueIds = rows.Select(row => row.Issue.Id).ToHashSet();
-            foreach (var id in subprojects.Select(item => item.Id).Prepend(root.Id))
+            var releaseProjects = canSeeFamily ? subprojects.Select(item => item.Id).Prepend(root.Id) : [projectId];
+            foreach (var id in releaseProjects)
             {
                 foreach (var package in (await projects.ListReleasePackagesAsync(id, ct))
                     .Where(item => item.State == ReleasePackageState.Published && item.PublishedAt.HasValue
@@ -243,17 +302,9 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
             if (existing is not null && existing.RelatedProjectId != input.RelatedProjectId)
                 await workGate.RequireRunningAsync(existing.RelatedProjectId ?? root.Id, ct);
         }
-        if (string.IsNullOrWhiteSpace(input.Description) || input.Description.Length > 2000) throw new PdmRuleException("请填写问题描述，最多2000个字符。");
-        if (!Priorities.Contains(input.Priority) || !States.Contains(input.Status)) throw new PdmRuleException("请选择有效的优先级和实施状态。");
+        ValidateDetails(input.Description, input.Priority, input.Status, input.Solution);
         if (input.Status == "已完成" && existing?.Status == "已作废") throw new PdmRuleException("已作废的问题不能标记为完成，请先重开问题。");
-        if (input.Solution is null || input.Solution.Length > 4000) throw new PdmRuleException("解决措施最多4000个字符。");
-        if (input.Status == "待确认" && string.IsNullOrWhiteSpace(input.Solution)) throw new PdmRuleException("请先填写解决措施，再提交确认。");
         var owner = input.Owner?.Trim() ?? "";
-        if (owner.Length > 0)
-        {
-            var user = await projects.FindUserAsync(owner, ct);
-            if (user is null || !user.IsActive || !await projects.HasProjectContentReadAccessAsync(root.Id, owner, user.Role, ct)) throw new PdmRuleException("请选择有该项目访问权限的在职负责人。");
-        }
         var retained = input.AttachmentIds?.Distinct().ToArray() ?? [];
         if (retained.Any(key => existing?.Attachments.Any(x => x.Id == key) != true)) throw new PdmRuleException("附件不属于当前问题，请刷新后重试。");
         if (retained.Length + uploads.Count > 10 || uploads.Any(x => x.Content.Length == 0 || x.Content.Length > MaxFileLength || string.IsNullOrWhiteSpace(x.Name) || x.Name.Length > 200)) throw new PdmRuleException("最多10个附件，单个附件应为1字节至10MB，文件名最多200个字符。");
@@ -327,11 +378,6 @@ public sealed class ProjectOplService(IPdmRepository projects, IProjectOplReposi
         if (input.Solution is null || input.Solution.Length > 4000) throw new PdmRuleException("解决措施最多4000个字符。");
         if (input.Status == "待确认" && string.IsNullOrWhiteSpace(input.Solution)) throw new PdmRuleException("请填写解决措施后再提交确认。");
         var owner = input.Owner?.Trim() ?? "";
-        if (owner.Length > 0)
-        {
-            var user = await projects.FindUserAsync(owner, ct);
-            if (user is null || !user.IsActive || !await projects.HasProjectContentReadAccessAsync(root.Id, user.Username, user.Role, ct)) throw new PdmRuleException("请选择当前项目的有效负责人。");
-        }
         if (input.RelatedProjectId is Guid childId)
         {
             var child = await projects.FindProjectAsync(childId, ct);

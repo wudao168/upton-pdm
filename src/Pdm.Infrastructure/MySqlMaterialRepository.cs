@@ -73,40 +73,61 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         int page,
         int pageSize,
         CancellationToken cancellationToken,
-        string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null)
+        string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null,
+        MaterialPickerFilter? picker = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        var normalizedQuery = string.IsNullOrWhiteSpace(query) ? null : $"%{query.Trim()}%";
+        var search = MaterialKeywordSearch.Parse(query);
         var normalizedCategory = string.IsNullOrWhiteSpace(categoryCode) ? null : $"{categoryCode.Trim()}%";
         var normalizedBrand = string.IsNullOrWhiteSpace(brand) ? null : brand.Trim();
         var normalizedPageSize = Math.Clamp(pageSize, 1, 200);
         var normalizedPage = Math.Max(page, 1);
-        var filters = includeArchived ? " WHERE 1=1" : " WHERE is_archived=0";
+        var filters = includeArchived && picker is null ? " WHERE 1=1" : " WHERE is_archived=0";
         if (normalizedCategory is not null) filters += " AND category_code LIKE @CategoryCode";
-        if (normalizedBrand is not null) filters += " AND brand=@Brand";
-        if (normalizedQuery is not null)
-            filters += " AND (material_code LIKE @Query OR name LIKE @Query OR specification LIKE @Query OR material LIKE @Query OR category_code LIKE @Query OR u9_category_code LIKE @Query OR surface_treatment LIKE @Query OR purchase_link LIKE @Query OR remark LIKE @Query)";
-        var parameters = new
+        if (normalizedBrand is not null && picker is null) filters += " AND brand=@Brand";
+        var parameters = new DynamicParameters(new
         {
-            Query = normalizedQuery,
             CategoryCode = normalizedCategory,
             Brand = normalizedBrand,
-            ExactCode = query?.Trim(),
-            Offset = (normalizedPage - 1) * normalizedPageSize,
+            Offset = (long)(normalizedPage - 1) * normalizedPageSize,
             PageSize = normalizedPageSize
-        };
+        });
         if (ordinaryOnly) filters +=
             " AND NOT EXISTS (SELECT 1 FROM project_bom_header h WHERE h.material_id=material_master.id)" +
             " AND NOT EXISTS (SELECT 1 FROM bom_version v WHERE v.mother_material_id=material_master.id AND v.bom_kind IN ('Standard','NonStandard','Electrical'))" +
             " AND NOT EXISTS (SELECT 1 FROM material_code_application a WHERE a.material_id=material_master.id AND a.bom_item_id IS NULL AND a.bom_header_kind IS NOT NULL)";
-        // A complete material code identifies one item; unmatched codes still use the broad search.
-        if (query?.Trim() is { Length: 11 } exactCode && exactCode.All(char.IsAsciiDigit))
+        if (picker is not null)
         {
+            filters += " AND approval_status='Approved'";
+            if (picker.BomKind is { } kind)
+            {
+                parameters.Add("BomKind", kind.ToString());
+                filters += " AND material_kind=@BomKind";
+            }
+            else filters += " AND u9_sync_confirmed=1";
+        }
+        // A complete official code uses the material_code index and has a single exact meaning.
+        if (search.ExactMaterialCode is { } exactCode)
+        {
+            parameters.Add("ExactCode", exactCode);
             var exact = await connection.QuerySingleOrDefaultAsync<MaterialRow>(new CommandDefinition(
                 MaterialSelect + filters + " AND material_code=@ExactCode", parameters, cancellationToken: cancellationToken));
-            if (exact is not null) return new(normalizedPage == 1 ? [MapMaterial(exact)] : [], 1, normalizedPage, normalizedPageSize);
+            var exactBrands = picker is null ? null : MaterialPickerFilter.SortBrandOptions([exact?.Brand]);
+            if (picker is not null && !picker.MatchesBrand(exact?.Brand, normalizedBrand)) exact = null;
+            return new(normalizedPage == 1 && exact is not null ? [MapMaterial(exact)] : [],
+                exact is null ? 0 : 1, normalizedPage, normalizedPageSize, exactBrands);
         }
-        var searching = normalizedQuery is not null;
+        var searching = !search.IsEmpty;
+        string[]? brands = null;
+        if (!searching && picker is not null)
+        {
+            var available = await connection.QueryAsync<string>(new CommandDefinition(
+                "SELECT DISTINCT TRIM(brand) FROM material_master" + filters + " AND NULLIF(TRIM(brand),'') IS NOT NULL",
+                parameters, cancellationToken: cancellationToken));
+            brands = MaterialPickerFilter.SortBrandOptions(available);
+            if (normalizedBrand is not null) filters += picker.BomKind.HasValue
+                ? " AND LOCATE(LOWER(@Brand),LOWER(brand))>0" : " AND brand=@Brand";
+        }
         var total = searching ? 0 : await connection.ExecuteScalarAsync<int>(new CommandDefinition(
             "SELECT COUNT(*) FROM material_master" + filters,
             parameters,
@@ -132,32 +153,39 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             " is_recommended DESC,reference_count DESC,material_code"
         };
         // Sort only identifiers and ranking values; load attachment counts and wide fields for this page.
-        var projection = searching ? "id,COUNT(*) OVER() AS Total" : "id";
-        // Substring filters must filter rows before sorting, rather than read the entire ordering index with random row lookups.
-        var searchHint = searching ? "/*+ NO_ORDER_INDEX(material_master) */ " : string.Empty;
-        var candidateSql = effectiveSortBy is not null
-            ? "SELECT " + searchHint + projection + " FROM material_master" + filters
-            : "SELECT " + projection + " FROM (SELECT material_master.id,material_code,name,specification,brand,created_by,created_at,approval_status,is_archived,is_recommended," +
-                " COALESCE(material_links.link_count,0) + CASE WHEN source_bom_item_id IS NULL THEN 0 ELSE 1 END AS reference_count" +
-                " FROM material_master LEFT JOIN (SELECT material_id,COUNT(*) AS link_count FROM bom_material_link GROUP BY material_id) material_links" +
-                " ON material_links.material_id=material_master.id" + filters + ") page_candidates";
+        if (searching)
+            filters += " AND " + MySqlMaterialKeywordSearch.CandidateFilter(search, parameters,
+                "material_code", "name", "specification", "brand");
+        const string pageColumns = "material_master.id,material_code,name,specification,brand,created_by,created_at,approval_status,is_archived,is_recommended";
+        const string referenceColumns = ",COALESCE(material_links.link_count,0) + CASE WHEN source_bom_item_id IS NULL THEN 0 ELSE 1 END AS reference_count";
+        const string referenceJoin = " LEFT JOIN (SELECT material_id,COUNT(*) AS link_count FROM bom_material_link GROUP BY material_id) material_links" +
+            " ON material_links.material_id=material_master.id";
+        var needsReferences = effectiveSortBy is null;
+        var projection = searching ? "id,material_code,name,specification,brand" : "id";
+        var candidateSql = !needsReferences ? "SELECT " + projection + " FROM material_master" + filters
+            : "SELECT " + projection + " FROM (SELECT " + pageColumns + referenceColumns
+                + " FROM material_master" + referenceJoin + filters + ") page_candidates";
         Guid[] ids;
-        var pageSql = candidateSql + orderBy + " LIMIT @PageSize OFFSET @Offset";
         if (searching)
         {
-            var candidates = (await connection.QueryAsync<MaterialPageCandidate>(new CommandDefinition(
-                pageSql, parameters, cancellationToken: cancellationToken))).ToArray();
-            ids = candidates.Select(candidate => candidate.Id).ToArray();
-            total = candidates.Length > 0 ? candidates[0].Total : normalizedPage == 1 ? 0
-                : await connection.ExecuteScalarAsync<int>(new CommandDefinition(
-                    "SELECT COUNT(*) FROM material_master" + filters, parameters, cancellationToken: cancellationToken));
+            var candidates = await connection.QueryAsync<MaterialKeywordCandidate<Guid>>(new CommandDefinition(
+                candidateSql + orderBy, parameters, cancellationToken: cancellationToken));
+            var matchedBrands = picker is null ? null : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            (ids, total) = MySqlMaterialKeywordSearch.Page(search, candidates, normalizedPage, normalizedPageSize, cancellationToken,
+                picker is null ? null : brand =>
+                {
+                    if (!string.IsNullOrWhiteSpace(brand)) matchedBrands!.Add(brand.Trim());
+                    return picker.MatchesBrand(brand, normalizedBrand);
+                });
+            if (matchedBrands is not null) brands = MaterialPickerFilter.SortBrandOptions(matchedBrands);
         }
-        else ids = (await connection.QueryAsync<Guid>(new CommandDefinition(pageSql, parameters, cancellationToken: cancellationToken))).ToArray();
-        if (ids.Length == 0) return new([], total, normalizedPage, normalizedPageSize);
+        else ids = (await connection.QueryAsync<Guid>(new CommandDefinition(candidateSql + orderBy
+            + " LIMIT @PageSize OFFSET @Offset", parameters, cancellationToken: cancellationToken))).ToArray();
+        if (ids.Length == 0) return new([], total, normalizedPage, normalizedPageSize, brands);
         var rows = await connection.QueryAsync<MaterialRow>(new CommandDefinition(
             MaterialSelect + " WHERE id IN @Ids", new { Ids = ids }, cancellationToken: cancellationToken));
         var byId = rows.ToDictionary(row => row.Id);
-        return new(ids.Where(byId.ContainsKey).Select(id => MapMaterial(byId[id])).ToArray(), total, normalizedPage, normalizedPageSize);
+        return new(ids.Where(byId.ContainsKey).Select(id => MapMaterial(byId[id])).ToArray(), total, normalizedPage, normalizedPageSize, brands);
     }
 
     public async Task<IReadOnlyList<PdmMaterial>> ListPendingMasterMaterialsAsync(CancellationToken cancellationToken)
@@ -2331,12 +2359,6 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     }
 
     private static DateTimeOffset? Utc(DateTime? value) => value is null ? null : new DateTimeOffset(DateTime.SpecifyKind(value.Value, DateTimeKind.Utc));
-
-    private sealed class MaterialPageCandidate
-    {
-        public Guid Id { get; init; }
-        public int Total { get; init; }
-    }
 
     private const string MaterialSelect = """
         SELECT id,material_code,name,material_kind,supply_mode,unit_code,specification,material,remark,brand,surface_treatment,purchase_link,selection_advice,reference_price,model_3d_link,document_link,is_recommended,cover_image_attachment_id,

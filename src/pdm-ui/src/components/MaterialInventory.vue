@@ -5,6 +5,7 @@ import type { TableColumnCtx } from 'element-plus'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { listMaterialInventory, refreshMaterialInventory } from '../api'
 import type { U9InventoryRow } from '../types'
+import SearchField from './SearchField.vue'
 import SquareLoader from './SquareLoader.vue'
 
 const props = withDefaults(defineProps<{
@@ -25,20 +26,17 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(50)
 const lastSuccessfulRefreshAt = ref<string | null>(null)
-const filters = reactive({
+const defaultFilters = {
+  query: '',
   warehouse: '',
-  materialCode: '',
-  itemName: '',
   brand: '',
-  specification: '',
   projectCode: '',
   subproject: '',
   positiveStockOnly: true,
-})
-const appliedFilters = reactive({ ...filters })
-const similarFilters = reactive({ specification: '', brand: '', positiveStockOnly: true })
-const appliedSimilarFilters = reactive({ ...similarFilters })
-const similarMode = ref(false)
+}
+const filters = reactive({ ...defaultFilters })
+const appliedFilters = reactive({ ...filters, materialCode: '' })
+let focusedMaterialCode = ''
 let loadVersion = 0
 const indexedSubprojectOptions = computed(() => {
   const projectCode = filters.projectCode.trim().toLocaleLowerCase()
@@ -50,15 +48,12 @@ const indexedSubprojectOptions = computed(() => {
 async function loadInventory(resetPage = false) {
   const version = ++loadVersion
   if (resetPage) page.value = 1
+  refreshing.value = false
   loading.value = true
   errorMessage.value = ''
   try {
     const result = await listMaterialInventory({
-      ...(similarMode.value ? {
-        similarSpecification: appliedSimilarFilters.specification,
-        brand: appliedSimilarFilters.brand,
-        positiveStockOnly: appliedSimilarFilters.positiveStockOnly,
-      } : appliedFilters),
+      ...appliedFilters,
       page: page.value,
       pageSize: pageSize.value,
     }, props.token)
@@ -84,18 +79,19 @@ async function loadInventory(resetPage = false) {
 
 async function refreshRequestedMaterial() {
   const materialCode = props.requestedMaterialCode.trim()
-  if (!materialCode || refreshing.value) return
-  ++loadVersion
+  if (!materialCode) return
+  const version = ++loadVersion
   loading.value = false
-  similarMode.value = false
-  filters.materialCode = materialCode
+  focusedMaterialCode = materialCode
+  filters.query = materialCode
   filters.positiveStockOnly = false
-  Object.assign(appliedFilters, filters)
+  Object.assign(appliedFilters, filters, { query: '', materialCode })
   page.value = 1
   refreshing.value = true
   errorMessage.value = ''
   try {
     const result = await refreshMaterialInventory(materialCode, props.token)
+    if (version !== loadVersion) return
     rows.value = result.items
     warehouseOptions.value = result.warehouseNames ?? []
     brandOptions.value = result.brandNames ?? []
@@ -107,31 +103,17 @@ async function refreshRequestedMaterial() {
     lastSuccessfulRefreshAt.value = result.lastSuccessfulRefreshAt ?? null
     ElMessage.success(`已实时刷新料号 ${materialCode} 的U9C库存`)
   } catch (error) {
+    if (version !== loadVersion) return
     errorMessage.value = error instanceof Error ? error.message : 'U9C库存实时查询失败'
   } finally {
-    refreshing.value = false
+    if (version === loadVersion) refreshing.value = false
   }
 }
 
 function applyFilters() {
-  similarMode.value = false
-  Object.assign(appliedFilters, filters)
-  void loadInventory(true)
-}
-
-function applySimilarFilters() {
-  const specification = similarFilters.specification.trim()
-  if ((specification.match(/[\p{L}\p{N}]/gu) ?? []).length < 4) {
-    ElMessage.warning('相似查询请至少输入4个有效字母、数字或汉字')
-    return
-  }
-  Object.assign(appliedSimilarFilters, similarFilters, { specification })
-  similarMode.value = true
-  void loadInventory(true)
-}
-
-function returnToNormal() {
-  similarMode.value = false
+  const keyword = filters.query.trim()
+  const exactCode = keyword.toUpperCase() === focusedMaterialCode.toUpperCase() ? focusedMaterialCode : ''
+  Object.assign(appliedFilters, filters, { query: exactCode ? '' : keyword, materialCode: exactCode })
   void loadInventory(true)
 }
 
@@ -140,20 +122,9 @@ function handleProjectChange() {
 }
 
 function resetFilters() {
-  similarMode.value = false
-  const defaults = {
-    warehouse: '',
-    materialCode: '',
-    itemName: '',
-    brand: '',
-    specification: '',
-    projectCode: '',
-    subproject: '',
-    positiveStockOnly: true,
-  }
-  Object.assign(filters, defaults)
-  Object.assign(appliedFilters, defaults)
-  void loadInventory(true)
+  focusedMaterialCode = ''
+  Object.assign(filters, defaultFilters)
+  applyFilters()
 }
 
 function formatQuantity(value: number) {
@@ -191,15 +162,16 @@ onMounted(() => {
       <aside class="material-inventory__search" aria-label="库存搜索">
         <h3>库存搜索</h3>
         <div class="material-inventory__filters">
+          <SearchField :disabled="refreshing" @search="applyFilters">
+            <el-input v-model="filters.query" type="text" maxlength="128" clearable :disabled="refreshing"
+              placeholder="名称/料号/型号/品牌" aria-label="搜索库存料品" @keyup.enter="applyFilters" />
+          </SearchField>
           <el-select v-model="filters.warehouse" clearable filterable placeholder="存储地点名称" aria-label="存储地点名称">
             <el-option v-for="warehouse in warehouseOptions" :key="warehouse" :label="warehouse" :value="warehouse" />
           </el-select>
-          <el-input v-model.trim="filters.materialCode" clearable placeholder="料号（精确）" aria-label="库存料号" />
-          <el-input v-model.trim="filters.itemName" clearable placeholder="品名（包含）" aria-label="库存品名" />
           <el-select v-model="filters.brand" clearable filterable placeholder="品牌（检索）" aria-label="库存品牌">
             <el-option v-for="brand in brandOptions" :key="brand" :label="brand" :value="brand" />
           </el-select>
-          <el-input v-model.trim="filters.specification" clearable placeholder="规格（包含）" aria-label="库存规格" />
           <el-select v-model="filters.projectCode" clearable filterable placeholder="项目号（检索）" aria-label="库存项目号" @change="handleProjectChange">
             <el-option v-for="projectCode in projectOptions" :key="projectCode" :label="projectCode" :value="projectCode" />
           </el-select>
@@ -209,24 +181,8 @@ onMounted(() => {
         </div>
         <div class="material-inventory__actions">
           <el-checkbox v-model="filters.positiveStockOnly">仅显示现存量大于0</el-checkbox>
-          <el-button type="primary" @click="applyFilters">查询</el-button>
-          <el-button @click="resetFilters">清空</el-button>
+          <el-button :disabled="refreshing" @click="resetFilters">清空</el-button>
         </div>
-        <section class="material-inventory__similar" aria-label="相似库存查询">
-          <h3>相似库存查询</h3>
-          <div class="material-inventory__filters">
-            <el-input v-model.trim="similarFilters.specification" maxlength="256" clearable placeholder="规格/型号（至少4个有效字符）" aria-label="相似库存规格" @keyup.enter="applySimilarFilters" />
-            <el-select v-model="similarFilters.brand" clearable filterable placeholder="品牌（可选，优先）" aria-label="相似库存品牌">
-              <el-option v-for="brand in brandOptions" :key="brand" :label="brand" :value="brand" />
-            </el-select>
-          </div>
-          <div class="material-inventory__actions">
-            <el-checkbox v-model="similarFilters.positiveStockOnly">仅显示现存量大于0</el-checkbox>
-            <el-button type="primary" :disabled="loading || refreshing" @click="applySimilarFilters">查询相似</el-button>
-            <el-button :disabled="!similarMode || loading || refreshing" @click="returnToNormal">普通查询</el-button>
-          </div>
-          <p>标准化型号后分层匹配，相似度≥80%；品牌一致仅提升排序，不单独命中。仅供查找，替代前需人工核对。</p>
-        </section>
       </aside>
       <div class="material-inventory__results">
         <div class="material-inventory__meta">
@@ -234,7 +190,6 @@ onMounted(() => {
           <span>最近全量刷新：{{ formatTime(lastSuccessfulRefreshAt) }}</span>
         </div>
         <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
-        <el-alert v-if="similarMode" :title="`相似查询中：${appliedSimilarFilters.specification}；品牌：${appliedSimilarFilters.brand || '不限'}${appliedSimilarFilters.brand ? '（一致品牌优先）' : ''}；相似度≥80%，由高到低排序。仅供查找，替代前需人工核对。`" type="info" :closable="false" show-icon />
         <div class="material-inventory__table">
           <el-table :data="rows" height="100%" stripe show-summary :summary-method="inventorySummary" empty-text="尚无符合条件的库存记录">
             <el-table-column align="center" prop="warehouseName" label="存储地点名称" min-width="150" show-overflow-tooltip />
@@ -242,8 +197,6 @@ onMounted(() => {
             <el-table-column align="center" prop="itemName" label="品名" min-width="150" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.itemName }}</span></template></el-table-column>
             <el-table-column align="center" label="品牌" min-width="110" show-overflow-tooltip><template #default="{ row }">{{ row.brand || '—' }}</template></el-table-column>
             <el-table-column align="center" label="规格" min-width="190" show-overflow-tooltip><template #default="{ row }">{{ row.specification || '—' }}</template></el-table-column>
-            <el-table-column v-if="similarMode" align="center" label="相似度" min-width="90"><template #default="{ row }">{{ row.similarityPercent == null ? '—' : `${Number(row.similarityPercent).toFixed(1)}%` }}</template></el-table-column>
-            <el-table-column v-if="similarMode" align="center" label="匹配依据" min-width="170" show-overflow-tooltip><template #default="{ row }">{{ row.similarityReason || '—' }}</template></el-table-column>
             <el-table-column align="center" label="项目号" min-width="120" show-overflow-tooltip><template #default="{ row }">{{ row.projectCode || '—' }}</template></el-table-column>
             <el-table-column align="center" label="项目名称" min-width="150" show-overflow-tooltip><template #default="{ row }">{{ row.projectName || '—' }}</template></el-table-column>
             <el-table-column align="center" label="子项目" min-width="110" show-overflow-tooltip><template #default="{ row }">{{ row.subproject || '—' }}</template></el-table-column>
@@ -263,6 +216,5 @@ onMounted(() => {
 
 <style scoped>
 .material-inventory__search { overflow-y: auto; }
-.material-inventory__similar { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--pdm-border); }
-.material-inventory__similar p { margin: 12px 0 0; color: var(--pdm-muted); font-size: 12px; line-height: 1.4; }
+.material-inventory__filters :deep(.pdm-search-field) { width: 100%; min-width: 0; }
 </style>

@@ -20,9 +20,10 @@ public static class FunctionPermissionCatalog
         or ElectricalDrawingReleasePermissions.View or ElectricalDrawingReleasePermissions.Submit or ElectricalDrawingReleasePermissions.Final
         or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign
         or PermissionCodes.ProductionFlowControl or PermissionCodes.ProductionStatusView or PermissionCodes.BomEntryOptionsManage
-        or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or AuthorizationActions.ProjectReporting
+        or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or PermissionCodes.ProjectApplicationPresalesConfirm or AuthorizationActions.ProjectReporting
         or PermissionCodes.ProjectBudgetExecutionEdit or ProjectMemberTodoView
         or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
+        or PermissionCodes.ProjectBudgetPurchaseCorrectionEdit
         or PermissionCodes.ProjectOriginalBudgetView
         or PermissionCodes.ProjectMaterialBudgetAmountEdit or PermissionCodes.ProjectMaterialActualAmountEdit
         or PermissionCodes.ProjectLaborBudgetAmountEdit or PermissionCodes.ProjectLaborActualAmountEdit
@@ -105,6 +106,8 @@ public static class FunctionPermissionCatalog
             new(PermissionCodes.ProjectBonusPay, "登记项目奖金发放", "项目奖金", "由当前发放节点的有效人员登记批准金额。", Sensitive: true)
                 { Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectBonusView, ProjectCenterPermissions.Write] },
             new(PermissionCodes.StockView, "查看常备物料", "常备物料") { Action = "view", Dependencies = [PermissionCodes.StandardLibraryView] },
+            new(PermissionCodes.StockPurchaseCycleView, "查看常备件采购周期", "常备物料",
+                "查看授权公司常备件的周期筛选、采购日期和次数、间隔及评价。") { Scope = "company", Action = "view", Dependencies = [PermissionCodes.StockView] },
             new(PermissionCodes.StockManage, "维护常备物料", "常备物料", "收录、取消常备及维护U9C库存规划。", Sensitive: true)
                 { Action = "edit", Dependencies = [PermissionCodes.StockView, PermissionCodes.StandardLibraryManage] },
             new(PermissionCodes.StockSettingsManage, "维护常备物料设置", "常备物料", "配置自动回读和低库存提醒。", Sensitive: true)
@@ -187,7 +190,12 @@ public static class FunctionPermissionCatalog
             var path = "/projects/{projectId}/opl" + item.Item4;
             var route = Route(item.Item3, path);
             Add("project.opl." + item.Item1, item.Item2, "项目OPL", PermissionCodes.ProjectContentView, true,
-                item.Item1 is "create" or "edit" ? [route, Route("POST", path + "/speech/transcribe")] : [route]);
+                item.Item1 switch
+                {
+                    "create" => [route, Route("POST", path + "/speech/transcribe"), Route("POST", path + "/import/preview"), Route("POST", path + "/import/{previewId}/commit")],
+                    "edit" => [route, Route("POST", path + "/speech/transcribe")],
+                    _ => [route]
+                });
         }
         foreach (var item in new[] { ("register", "登记图档", "POST", "/projects/{projectId}/documents/register"), ("checkout", "签出图档", "POST", "/documents/{documentId}/checkout"), ("archive", "存档图档", "POST", "/documents/{documentId}/checkin"), ("restore", "恢复图档历史版本", "POST", "/documents/{documentId}/versions/{versionId}/restore") })
             Add("document." + item.Item1, item.Item2, "项目图档", PermissionCodes.DocumentEdit, true, Route(item.Item3, item.Item4));
@@ -274,6 +282,8 @@ public static class FunctionPermissionCatalog
     private static PermissionDefinition Describe(PermissionDefinition item)
     {
         // 立项申请先于项目存在，按当前公司授权。项目清单仍是入口前置，立项预算单独授权。
+        if (item.Code == PermissionCodes.ProjectApplicationPresalesConfirm)
+            return item with { Action = Action(item.Code, item.Name) };
         if (item.Code is PermissionCodes.ProjectApplicationSubmit or PermissionCodes.ProjectApplicationApprove)
             return item with { Dependencies = [PermissionCodes.ProjectView], Action = Action(item.Code, item.Name) };
         var project = !PermissionCodes.IsProjectApplicationBudget(item.Code) &&
@@ -296,7 +306,7 @@ public static class FunctionPermissionCatalog
             dependencies.Add(AuthorizationActions.FinancialBudgetMaintain);
         if (item.Code == PermissionCodes.ProjectBudgetActualEdit)
             dependencies.Add(AuthorizationActions.FinancialActualMaintain);
-        if (item.Code == PermissionCodes.ProjectBudgetAssessmentEdit)
+        if (item.Code is PermissionCodes.ProjectBudgetAssessmentEdit or PermissionCodes.ProjectBudgetPurchaseCorrectionEdit)
             dependencies.AddRange([AuthorizationActions.FinancialBudgetRead, ProjectCenterPermissions.Tab("budget"), ProjectCenterPermissions.Write]);
         if (item.Code == PermissionCodes.ProjectOriginalBudgetView)
             dependencies.Add(ProjectCenterPermissions.Tab("budget"));

@@ -34,6 +34,9 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableWorkHoursSettingsDefaults(unified);
             unified = AuthorizationMigration.EnableNotificationReminderDefaults(unified);
             unified = AuthorizationMigration.EnableProjectMemberTodoDefaults(unified);
+            unified = AuthorizationMigration.EnableStockPurchaseCycleViewDefaults(unified);
+            unified = AuthorizationMigration.EnableProjectApplicationPresalesDefaults(unified);
+            unified = AuthorizationMigration.EnableBudgetPurchaseCorrectionDefaults(unified);
             unified = AuthorizationMigration.EnableBomEntryOptionsDefaults(unified);
             unified = AuthorizationMigration.EnableProductionFlowControlDefaults(unified);
             unified = AuthorizationMigration.EnableProductionStatusViewDefaults(unified);
@@ -91,6 +94,9 @@ public sealed partial class InMemoryPdmRepository
                 WorkHoursSettingsDefaultsApplied = authorizationSettings.WorkHoursSettingsDefaultsApplied,
                 NotificationReminderDefaultsApplied = authorizationSettings.NotificationReminderDefaultsApplied,
                 ProjectMemberTodoDefaultsApplied = authorizationSettings.ProjectMemberTodoDefaultsApplied,
+                StockPurchaseCycleViewDefaultsApplied = authorizationSettings.StockPurchaseCycleViewDefaultsApplied,
+                ProjectApplicationPresalesDefaultsApplied = authorizationSettings.ProjectApplicationPresalesDefaultsApplied,
+                BudgetPurchaseCorrectionDefaultsApplied = authorizationSettings.BudgetPurchaseCorrectionDefaultsApplied,
                 BomEntryOptionsDefaultsApplied = authorizationSettings.BomEntryOptionsDefaultsApplied,
                 ProductionFlowControlDefaultsApplied = authorizationSettings.ProductionFlowControlDefaultsApplied,
                 ProductionStatusViewDefaultsApplied = authorizationSettings.ProductionStatusViewDefaultsApplied,

@@ -46,6 +46,5 @@
   :root body :is(.pdm-main,.el-dialog,.el-drawer,.pdm-custom-drawer) .pdm-panel > header > button:last-child { margin-inline-start:auto !important; margin-inline-end:0 !important; }
   :root body :is(.el-dialog__footer,.el-drawer__footer,.pdm-custom-drawer > footer) { display:flex !important; align-items:center !important; justify-content:flex-end !important; gap:var(--pdm-control-gap,5px) !important; }
   :root body .procurement-tracking__heading > .procurement-tracking__actions { margin-inline-start:var(--pdm-control-gap,5px) !important; }
-  :root body .procurement-tracking__heading > .procurement-tracking__updated { margin-inline-start:auto !important; }
   :root body .pdm-preview-control-panel > .pdm-preview-toolbar { padding-inline-end:0 !important; }
 }

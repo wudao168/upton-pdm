@@ -754,6 +754,17 @@ it('发布历史比较使用上一发布包的冻结数量和倍率，即使多�
   wrapper.unmount()
 })
 
+function mockMaterialPickerPage<T extends { brand?: string }>(items: T[]) {
+  materialApi.listMaterialPage.mockReset().mockImplementation(async (_token, { brand, page = 1, pageSize = 20 }) => {
+    const matched = brand ? items.filter(item => item.brand?.toLowerCase().includes(brand.toLowerCase())) : items
+    return {
+      items: matched.slice((page - 1) * pageSize, page * pageSize),
+      total: matched.length, page, pageSize,
+      brandOptions: [...new Set(items.map(item => item.brand).filter(Boolean))],
+    }
+  })
+}
+
 function showDetailedColumns() {
   const visible = ['kind', 'wearPart', 'impact', 'unit', 'drawingNumber', 'name', 'parentDrawingNumber', 'specification', 'revision', 'remark', 'brand', 'material', 'surfaceTreatment', 'weight', 'quantity', 'quantityReference', 'drawing', 'issue', 'dataStatus']
   for (const view of ['Standard', 'NonStandard', 'Electrical', 'WearPart']) {
@@ -763,7 +774,7 @@ function showDetailedColumns() {
 
 const materialApi = vi.hoisted(() => ({
   listMaterialBrands: vi.fn().mockResolvedValue([]),
-  listMaterials: vi.fn(),
+  listMaterialPage: vi.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 }),
   listMaterialInventory: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   refreshMaterialInventory: vi.fn(),
   queryU9Material: vi.fn(),
@@ -1881,7 +1892,7 @@ describe('BomManager', () => {
     window.localStorage.clear()
     materialApi.matchApprovedMaterials.mockReset().mockResolvedValue([])
     materialApi.listMaterialBrands.mockReset().mockResolvedValue([])
-    materialApi.listMaterials.mockReset()
+    mockMaterialPickerPage([])
     materialApi.listMaterialInventory.mockReset().mockResolvedValue({ items: [], total: 0 })
     materialApi.refreshMaterialInventory.mockReset()
     materialApi.linkBomMaterials.mockReset().mockResolvedValue({})
@@ -4472,7 +4483,7 @@ describe('BomManager', () => {
   })
 
   it('does not rematch or stage an unchanged inline material-code edit', async () => {
-    materialApi.listMaterials.mockResolvedValue([])
+    mockMaterialPickerPage([])
     const wrapper = mount(BomManager, {
       props: {
         projectId: 'project-1', token: 'token',
@@ -4485,7 +4496,7 @@ describe('BomManager', () => {
 
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
     await flushPromises()
-    materialApi.listMaterials.mockClear()
+    materialApi.listMaterialPage.mockClear()
 
     await wrapper.get('button[aria-label="编辑物料编码"]').trigger('click')
     const editor = wrapper.get('input[aria-label="内联编辑物料编码"]')
@@ -4493,7 +4504,7 @@ describe('BomManager', () => {
     await editor.trigger('blur')
     await flushPromises()
 
-    expect(materialApi.listMaterials).not.toHaveBeenCalled()
+    expect(materialApi.listMaterialPage).not.toHaveBeenCalled()
     expect(wrapper.find('.pdm-bom-unsaved-count').exists()).toBe(false)
     expect(wrapper.get('button[aria-label="编辑物料编码"]').text()).toBe('01020014733')
   })
@@ -4637,7 +4648,7 @@ describe('BomManager', () => {
   })
 
   it('searches approved material masters by code and links the selected BOM row', async () => {
-    materialApi.listMaterials.mockResolvedValue([{
+    mockMaterialPickerPage([{
       id: 'material-2', materialCode: '01020000002', name: '备用轴承', kind: 'Standard', supplyMode: 'Purchase', unitCode: '001',
       specification: '6205', brand: 'FAG', remark: '备用', referenceCount: 2, approvalStatus: 'Approved', syncStatus: 'Succeeded', createdBy: 'admin', createdAt: '2026-08-19T00:00:00Z',
       updatedBy: 'admin', updatedAt: '2026-08-19T00:00:00Z', rowVersion: 2, categoryCode: '0102', isArchived: false,
@@ -4659,14 +4670,14 @@ describe('BomManager', () => {
     await wrapper.findAll('button').find(button => button.text().includes('引用物料'))!.trigger('click')
     await flushPromises()
 
-    expect(materialApi.listMaterials).toHaveBeenCalledWith('token', 'OLD-001')
+    expect(materialApi.listMaterialPage).toHaveBeenCalledWith('token', expect.objectContaining({ query: 'OLD-001', page: 1, pageSize: 20, picker: { type: 'bomReference', kind: 'Standard' } }), expect.any(AbortSignal))
     expect(wrapper.text()).toContain('01020000001')
     const dialog = wrapper.get('.pdm-material-reference-dialog')
     expect(dialog.findAll('th').map(cell => cell.text())).toEqual(['物料编码', '名称', '分类', '引用次数', '规格', '品牌', '备注', '同步', ''])
-    expect(dialog.findAll('tbody tr').map(row => row.findAll('td')[0].text())).toEqual(['01020000001', '01020000002'])
-    expect(dialog.findAll('tbody tr')[0].text()).toContain('SKF')
-    expect(dialog.findAll('tbody tr')[0].text()).toContain('优先选用')
-    expect(dialog.findAll('tbody tr')[0].text()).toContain('5')
+    expect(dialog.findAll('tbody tr').map(row => row.findAll('td')[0].text())).toEqual(['01020000002', '01020000001'])
+    expect(dialog.findAll('tbody tr')[1].text()).toContain('SKF')
+    expect(dialog.findAll('tbody tr')[1].text()).toContain('优先选用')
+    expect(dialog.findAll('tbody tr')[1].text()).toContain('5')
     await dialog.get('input[aria-label="筛选引用料品品牌"]').setValue('sk')
     expect(dialog.findAll('tbody tr')).toHaveLength(2)
     await dialog.findAll('button').find(button => button.text() === '查询')!.trigger('click')
@@ -4681,7 +4692,7 @@ describe('BomManager', () => {
 
   it('selects a newly inserted row and links its material after the save assigns a BOM id', async () => {
     vi.spyOn(ElMessage, 'success').mockImplementation(() => undefined as never)
-    materialApi.listMaterials.mockResolvedValue([{
+    mockMaterialPickerPage([{
       id: 'material-new', materialCode: '01020000999', name: '新增引用料品', kind: 'Standard', supplyMode: 'Purchase', unitCode: '001',
       specification: 'NEW-999', brand: 'UPTON', remark: '新增行引用', referenceCount: 0, approvalStatus: 'Approved', syncStatus: 'Succeeded',
       createdBy: 'admin', createdAt: '2026-08-21T00:00:00Z', updatedBy: 'admin', updatedAt: '2026-08-21T00:00:00Z', rowVersion: 1,
@@ -4726,7 +4737,7 @@ describe('BomManager', () => {
   })
 
   it('opens material references without a selected row and appends the chosen material at the bottom', async () => {
-    materialApi.listMaterials.mockResolvedValue([{
+    mockMaterialPickerPage([{
       id: 'material-new', materialCode: '01020000999', name: '新增引用料品', kind: 'Standard', supplyMode: 'Purchase', unitCode: '001',
       specification: 'NEW-999', brand: 'UPTON', remark: '新增行引用', referenceCount: 0, approvalStatus: 'Approved', syncStatus: 'Succeeded',
       createdBy: 'admin', createdAt: '2026-08-21T00:00:00Z', updatedBy: 'admin', updatedAt: '2026-08-21T00:00:00Z', rowVersion: 1,
@@ -4746,7 +4757,7 @@ describe('BomManager', () => {
 
     await referenceButton.trigger('click')
     await flushPromises()
-    expect(materialApi.listMaterials).toHaveBeenCalledWith('token', '')
+    expect(materialApi.listMaterialPage).toHaveBeenCalledWith('token', expect.objectContaining({ query: '', page: 1, picker: { type: 'bomReference', kind: 'Standard' } }), expect.any(AbortSignal))
 
     await wrapper.get('.pdm-material-reference-dialog tbody button').trigger('click')
     await flushPromises()
@@ -4764,7 +4775,7 @@ describe('BomManager', () => {
       { id: 'material-2', materialCode: '01020000002', name: '气缸B', kind: 'Standard' as const, supplyMode: 'Purchase' as const, unitCode: '001', specification: 'CP96', brand: 'SMC', approvalStatus: 'Approved' as const, syncStatus: 'Succeeded' as const, createdBy: 'admin', createdAt: '2026-09-02', updatedBy: 'admin', updatedAt: '2026-09-02', rowVersion: 1, isArchived: false },
     ]
     materialApi.resolveBomMaterialCodes.mockResolvedValue([{ bomItemId: 'bom-1', status: 'Ambiguous', material: null, candidates, application: null, issues: [] }])
-    materialApi.listMaterials.mockResolvedValue([{ ...candidates[0], id: 'unrelated', materialCode: '01020000999', name: '无关料品', specification: 'OTHER' }])
+    mockMaterialPickerPage([{ ...candidates[0], id: 'unrelated', materialCode: '01020000999', name: '无关料品', specification: 'OTHER' }])
     const wrapper = mount(BomManager, {
       props: {
         standard: [{ id: 'bom-1', sequence: 1, drawingNumber: '', name: '待核对气缸', specification: 'CP96', brand: 'SMC', quantity: 1, unit: '001', revision: 'W1', complete: false }],
@@ -4782,11 +4793,11 @@ describe('BomManager', () => {
     expect(dialog.text()).toContain('01020000001')
     expect(dialog.text()).toContain('01020000002')
     expect(dialog.text()).not.toContain('无关料品')
-    expect(materialApi.listMaterials).not.toHaveBeenCalled()
+    expect(materialApi.listMaterialPage).not.toHaveBeenCalled()
   })
 
   it('places brand first and only applies its filter after querying', async () => {
-    materialApi.listMaterials.mockResolvedValue([
+    mockMaterialPickerPage([
       { id: 'material-smc', materialCode: '01020000001', name: 'SMC气缸', kind: 'Standard', supplyMode: 'Purchase', unitCode: '001', specification: 'CP96', brand: 'SMC', approvalStatus: 'Approved', syncStatus: 'Succeeded', createdBy: 'admin', createdAt: '2026-08-19', updatedBy: 'admin', updatedAt: '2026-08-19', rowVersion: 1, isArchived: false },
       { id: 'material-festo', materialCode: '01020000002', name: 'FESTO气缸', kind: 'Standard', supplyMode: 'Purchase', unitCode: '001', specification: 'CP96', brand: 'FESTO', approvalStatus: 'Approved', syncStatus: 'Succeeded', createdBy: 'admin', createdAt: '2026-08-19', updatedBy: 'admin', updatedAt: '2026-08-19', rowVersion: 1, isArchived: false },
     ])
@@ -4805,22 +4816,22 @@ describe('BomManager', () => {
     const dialog = wrapper.get('.pdm-material-reference-dialog')
     expect(dialog.findAll('.pdm-material-reference-search input').map(input => input.attributes('aria-label'))).toEqual(['筛选引用料品品牌', '搜索料品主档'])
     expect(dialog.findAll('.pdm-material-reference-table tbody tr')).toHaveLength(2)
-    expect(materialApi.listMaterials).toHaveBeenCalledTimes(1)
+    expect(materialApi.listMaterialPage).toHaveBeenCalledTimes(1)
 
     await dialog.get('input[aria-label="筛选引用料品品牌"]').setValue('SMC')
     expect(dialog.findAll('.pdm-material-reference-table tbody tr')).toHaveLength(2)
-    expect(materialApi.listMaterials).toHaveBeenCalledTimes(1)
+    expect(materialApi.listMaterialPage).toHaveBeenCalledTimes(1)
 
     await dialog.findAll('button').find(button => button.text() === '查询')!.trigger('click')
     await flushPromises()
     expect(dialog.findAll('.pdm-material-reference-table tbody tr')).toHaveLength(1)
     expect(dialog.text()).toContain('SMC气缸')
     expect(dialog.text()).not.toContain('FESTO气缸')
-    expect(materialApi.listMaterials).toHaveBeenCalledTimes(2)
+    expect(materialApi.listMaterialPage).toHaveBeenCalledTimes(2)
   })
 
   it('paginates material references by 20 items by default and supports 50 or 100 items per page', async () => {
-    materialApi.listMaterials.mockResolvedValue(Array.from({ length: 60 }, (_, index) => ({
+    mockMaterialPickerPage(Array.from({ length: 60 }, (_, index) => ({
       id: `material-${index + 1}`,
       materialCode: `0102${String(index + 1).padStart(7, '0')}`,
       name: `料品${index + 1}`,

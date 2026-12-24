@@ -156,19 +156,31 @@ describe('工时填报与汇总', () => {
     await w.get(`[data-work-hours-date="${date}"]`).trigger('contextmenu',{clientX:300,clientY:300});await flushPromises()
     await w.get('.wh-calendar-menu').findAll('button').find(x=>x.text()===action)!.trigger('click');await flushPromises()
   }
-  const transfer = () => ({ setData: vi.fn(), effectAllowed: '', dropEffect: '' })
+  function calendarPointer(w: Wrapper, type: string, from: string, to?: string) {
+    const source = w.get(`[data-work-hours-date="${from}"]`).element
+    const target = to ? w.get(`[data-work-hours-date="${to}"]`).element : null
+    const hitTest = Object.getOwnPropertyDescriptor(document, 'elementFromPoint')
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => target })
+    try {
+      source.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX: type === 'pointerdown' ? 0 : 30 }),
+        { pointerId: 1, isPrimary: true, pointerType: 'mouse' }))
+    } finally {
+      if (hitTest) Object.defineProperty(document, 'elementFromPoint', hitTest)
+      else Reflect.deleteProperty(document, 'elementFromPoint')
+    }
+    return flushPromises()
+  }
 
   it('拖拽整日工时直接保存，源日期保留', async()=>{
-    const w=mountManager();await flushPromises();const data=transfer()
-    await w.get('[data-work-hours-date="2026-10-19"]').trigger('dragstart',{dataTransfer:data})
-    expect(data.setData).toHaveBeenCalledWith('application/x-uplm-work-hours','copy')
-    await w.get('[data-work-hours-date="2026-10-20"]').trigger('dragover',{dataTransfer:data})
+    const w=mountManager();await flushPromises()
+    await calendarPointer(w, 'pointerdown', '2026-10-19')
+    await calendarPointer(w, 'pointermove', '2026-10-19', '2026-10-20')
     const target=w.get('[data-work-hours-date="2026-10-20"]')
     expect(target.classes()).toContain('is-drop-target')
-    await target.trigger('dragleave')
+    await calendarPointer(w, 'pointermove', '2026-10-19')
     expect(target.classes()).not.toContain('is-drop-target')
-    await target.trigger('dragover',{dataTransfer:data})
-    await w.get('[data-work-hours-date="2026-10-20"]').trigger('drop',{dataTransfer:data});await flushPromises()
+    await calendarPointer(w, 'pointermove', '2026-10-19', '2026-10-20')
+    await calendarPointer(w, 'pointerup', '2026-10-19', '2026-10-20')
     expect(target.classes()).toContain('is-landing')
     expect(target.classes()).not.toContain('is-drop-target')
     expect(w.find('.wh-copy-row').exists()).toBe(false)
@@ -178,13 +190,15 @@ describe('工时填报与汇总', () => {
   })
 
   it('空白日、未来日期、同日及外来拖入不产生复制或保存', async()=>{
-    const w=mountManager();await flushPromises();const data=transfer()
-    expect(w.get('[data-work-hours-date="2026-10-18"]').attributes('draggable')).toBe('false')
-    await w.get('[data-work-hours-date="2026-10-20"]').trigger('drop',{dataTransfer:data});await flushPromises();expect(w.find('.wh-copy-row').exists()).toBe(false)
-    await w.get('[data-work-hours-date="2026-10-19"]').trigger('dragstart',{dataTransfer:data})
-    await w.get('[data-work-hours-date="2026-10-21"]').trigger('drop',{dataTransfer:data});await flushPromises();expect(w.find('.wh-copy-row').exists()).toBe(false)
-    await w.get('[data-work-hours-date="2026-10-19"]').trigger('dragstart',{dataTransfer:data})
-    await w.get('[data-work-hours-date="2026-10-19"]').trigger('drop',{dataTransfer:data});await flushPromises();expect(w.find('.wh-copy-row').exists()).toBe(false)
+    const w=mountManager();await flushPromises()
+    expect(w.get('[data-work-hours-date="2026-10-18"]').attributes('data-copyable')).toBeUndefined()
+    await calendarPointer(w, 'pointerup', '2026-10-20', '2026-10-20')
+    for (const [from, to] of [['2026-10-18', '2026-10-20'], ['2026-10-19', '2026-10-21'], ['2026-10-19', '2026-10-19']] as const) {
+      await calendarPointer(w, 'pointerdown', from)
+      await calendarPointer(w, 'pointermove', from, to)
+      await calendarPointer(w, 'pointerup', from, to)
+    }
+    expect(w.find('.wh-copy-row').exists()).toBe(false)
     expect(api.saveWorkHours).not.toHaveBeenCalled();w.unmount()
   })
 
@@ -229,7 +243,10 @@ describe('工时填报与汇总', () => {
     const w=mountManager();await flushPromises();await w.get('[aria-label="填报项目"]').setValue('child')
     await w.get('[data-work-hours-date="2026-10-19"]').trigger('contextmenu',{clientX:300,clientY:300});await flushPromises();expect(w.find('.wh-calendar-menu').exists()).toBe(false)
     await button(w,'取消修改').trigger('click');await calendarMenu(w,'2026-10-19','剪切')
-    await w.get('[data-work-hours-date="2026-10-19"]').trigger('dragstart',{dataTransfer:transfer()});await w.setProps({companyId:'other'});await flushPromises()
+    await calendarPointer(w, 'pointerdown', '2026-10-19')
+    await calendarPointer(w, 'pointermove', '2026-10-19', '2026-10-20')
+    expect(w.find('.is-drag-source').exists()).toBe(true)
+    await w.setProps({companyId:'other'});await flushPromises()
     expect(w.find('.is-cut').exists()).toBe(false);expect(w.find('.is-drag-source').exists()).toBe(false)
     await w.get('[data-work-hours-date="2026-10-20"]').trigger('contextmenu',{clientX:300,clientY:300});await flushPromises()
     expect(w.get('.wh-calendar-menu').findAll('button').find(x=>x.text()==='粘贴')!.attributes('disabled')).toBeDefined();w.unmount()

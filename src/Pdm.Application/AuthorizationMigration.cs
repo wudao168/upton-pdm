@@ -67,6 +67,29 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, FunctionPermissionCatalog.ProjectMemberTodoView)
         };
 
+    public static AuthorizationSettings EnableStockPurchaseCycleViewDefaults(AuthorizationSettings settings) =>
+        settings.StockPurchaseCycleViewDefaultsApplied ? settings : settings with
+        {
+            StockPurchaseCycleViewDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.StockPurchaseCycleView)
+        };
+
+    public static AuthorizationSettings EnableProjectApplicationPresalesDefaults(AuthorizationSettings settings) =>
+        settings.ProjectApplicationPresalesDefaultsApplied ? settings : settings with
+        {
+            ProjectApplicationPresalesDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode is "Administrator" or "PresalesEngineer" or "SalesManager"
+                ? AddCompanyDefaults(role, PermissionCodes.ProjectApplicationPresalesConfirm)
+                : role).ToArray()
+        };
+
+    public static AuthorizationSettings EnableBudgetPurchaseCorrectionDefaults(AuthorizationSettings settings) =>
+        settings.BudgetPurchaseCorrectionDefaultsApplied ? settings : settings with
+        {
+            BudgetPurchaseCorrectionDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectBudgetPurchaseCorrectionEdit)
+        };
+
     public static AuthorizationSettings EnableProjectDingTalkBindingDefaults(AuthorizationSettings settings) =>
         settings.ProjectDingTalkBindingDefaultsApplied ? settings : settings with
         {

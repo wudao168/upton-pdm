@@ -41,18 +41,21 @@ public sealed class StockedMaterialQueryService(IStockedMaterialStore store, IMa
         if (snapshot is null) return null;
         var material = await materials.FindMaterialAsync(snapshot.MaterialId, ct);
         if (material is null || material.IsArchived || StockedMaterialPolicy.ManagementOnlyCategory(material.CategoryCode)) return null;
+        var search = MaterialKeywordSearch.Parse(filters.Query);
         // 旧快照尚未补齐明细时也仅读取本地库存缓存，不发起U9请求。
         if (snapshot.InventoryRows is null) return await inventory.ListAsync(filters, ct);
         var all = snapshot.InventoryRows.Where(row => row.OrganizationCode == config.OrganizationCode
             && row.MaterialCode.Equals(material.MaterialCode, StringComparison.OrdinalIgnoreCase)).ToArray();
         bool Includes(string? value, string? query) => string.IsNullOrWhiteSpace(query) || value?.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) == true;
         bool EqualsFilter(string? value, string? query) => string.IsNullOrWhiteSpace(query) || string.Equals(value, query.Trim(), StringComparison.OrdinalIgnoreCase);
-        var scoped = all.Where(row => Includes(material.Name, filters.ItemName) && Includes(material.Specification, filters.Specification)
+        var matchesKeyword = search.Rank(material) != MaterialKeywordSearch.NoMatch;
+        var scoped = all.Where(row => matchesKeyword && Includes(material.Name, filters.ItemName) && Includes(material.Specification, filters.Specification)
             && EqualsFilter(material.Brand, filters.Brand) && EqualsFilter(row.WarehouseName, filters.Warehouse)
             && EqualsFilter(row.ProjectCode, filters.ProjectCode) && EqualsFilter(row.Subproject, filters.Subproject)
             && (!filters.PositiveStockOnly || row.StockQuantity > 0)).ToArray();
         var page = Math.Max(1, filters.Page); var size = Math.Clamp(filters.PageSize, 1, 200);
-        var rows = scoped.Skip((page - 1) * size).Take(size).Select(row => new U9InventorySnapshotRow(snapshot.MaterialId, row.OrganizationCode,
+        var offset = (int)Math.Min((long)(page - 1) * size, scoped.Length);
+        var rows = scoped.Skip(offset).Take(size).Select(row => new U9InventorySnapshotRow(snapshot.MaterialId, row.OrganizationCode,
             row.WarehouseCode ?? "", row.WarehouseName, row.MaterialCode, material.Name, material.Brand, material.Specification,
             row.ProjectCode, row.ProjectName, row.Subproject, row.StockQuantity, row.AvailableQuantity, row.ReservedQuantity,
             row.UnavailableQuantity, row.BinCode, row.BinName, row.StorageType, snapshot.InventorySyncedAt ?? snapshot.Plan!.SyncedAt)).ToArray();

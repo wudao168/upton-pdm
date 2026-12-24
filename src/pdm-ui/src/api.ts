@@ -127,8 +127,23 @@ export const readDingTalkBinding = (id: string, token: string) => requestJson<Di
 export const saveDingTalkBinding = (id: string, input: { groupId: string | null; expectedRowVersion: number }, token: string) => requestJson<DingTalkBinding>(`/api/projects/${id}/dingtalk`, { method: 'PUT', body: JSON.stringify(input) }, token)
 export const publishDingTalkEntry = (id: string, token: string) => requestJson<{ sent: boolean; message: string }>(`/api/projects/${id}/dingtalk/entry`, { method: 'POST' }, token)
 
+export function previewProjectOplImport(projectId: string, file: File, token: string, signal?: AbortSignal) {
+  const form = new FormData()
+  form.append('file', file)
+  return requestJson<import('./projectOpl').OplImportPreview>(`/api/projects/${projectId}/opl/import/preview`,
+    { method: 'POST', body: form, signal }, token, 60_000, '导入预览超时，请重新上传。')
+}
+
+export function commitProjectOplImport(projectId: string, previewId: string, token: string) {
+  return requestJson<import('./projectOpl').OplImportResult>(`/api/projects/${projectId}/opl/import/${previewId}/commit`,
+    { method: 'POST' }, token, 60_000, '导入结果暂未返回，请使用当前预览重试。')
+}
+
 export function readProjectOpl(projectId: string, token: string, includePeople = true) {
   return requestJson<OplView>(`/api/projects/${projectId}/opl${includePeople ? '' : '?includePeople=false'}`, {}, token)
+}
+export function readProjectOplAssignees(projectId: string, token: string, signal: AbortSignal) {
+  return requestJson<OplView['people']>(`/api/projects/${projectId}/opl/assignees`, { signal }, token)
 }
 export function markProjectOplViewed(projectId: string, id: string, token: string) {
   return requestJson<void>(`/api/projects/${projectId}/opl/${id}/view`, { method: 'POST' }, token)
@@ -173,12 +188,16 @@ import type { AppendProjectValidationPlanItemsInput, ConfirmValidationPlanExecut
 import { sha256Hex } from './fileHash'
 import type { ProjectNameplate, ProjectNameplateView } from './projectNameplate'
 import type { ProjectContactInformation, ProjectContactInformationView } from './projectContactInformation'
-import type { ProjectApplication, ProjectApplicationInput, ProjectApplicationDetail, ProjectApplicationView, ProjectApplicationApprovalInput, ProjectApplicationContract, ProjectApplicationPresalesFile } from './projectApplications'
+import type { ProjectApplication, ProjectApplicationInput, ProjectApplicationDetail, ProjectApplicationView, ProjectApplicationApprovalInput, ProjectApplicationContract, ProjectApplicationPresalesFile, ProjectApplicationPresalesItem } from './projectApplications'
 
 export const readProjectApplications = (token: string) => requestJson<ProjectApplicationView>('/api/project-applications', {}, token)
 export const saveApplicationProjectOrderDate = (id: string, input: { orderDate: string | null; expectedOrderDate: string | null }, token: string) => requestJson<{ id: string; signedDate: string | null }>(`/api/project-applications/projects/${id}/order-date`, { method: 'PUT', body: JSON.stringify(input) }, token)
 export const readProjectApplication = (id: string, token: string) => requestJson<ProjectApplicationDetail>(`/api/project-applications/${id}`, {}, token)
-export const saveProjectApplication = (id: string | undefined, input: { data: ProjectApplicationInput; expectedRowVersion: number; submit: boolean; presalesFileIds?: string[] }, token: string) => requestJson<ProjectApplication>(`/api/project-applications${id ? `/${id}` : ''}`, { method: id ? 'PUT' : 'POST', body: JSON.stringify(input) }, token)
+export const saveProjectApplication = (id: string | undefined, input: { data: ProjectApplicationInput; expectedRowVersion: number; submit: boolean; presalesFileIds?: string[]; presalesItems?: ProjectApplicationPresalesItem[]; presalesReviewed?: boolean }, token: string) => requestJson<ProjectApplication>(`/api/project-applications${id ? `/${id}` : ''}`, { method: id ? 'PUT' : 'POST', body: JSON.stringify(input) }, token)
+export const saveProjectApplicationPresales = (id: string, input: { expectedRowVersion: number; items: ProjectApplicationPresalesItem[]; addedFileIds: string[] }, token: string) =>
+  requestJson<ProjectApplicationDetail>(`/api/project-applications/${id}/presales`, { method: 'PUT', body: JSON.stringify(input) }, token)
+export const supplementProjectApplicationPresales = (id: string, key: string, input: { expectedRowVersion: number; fileIds: string[]; newItemName?: string }, token: string) =>
+  requestJson<ProjectApplicationDetail>(`/api/project-applications/${id}/presales/${encodeURIComponent(key)}/supplement`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const supplementProjectApplicationContract = (id: string, input: { expectedRowVersion: number; contract: ProjectApplicationContract }, token: string) => requestJson<ProjectApplication>(`/api/project-applications/${id}/contract`, { method: 'PUT', body: JSON.stringify(input) }, token)
 export const actProjectApplication = (id: string, action: 'withdraw' | 'return', input: { expectedRowVersion: number; comment?: string }, token: string) => requestJson<ProjectApplication>(`/api/project-applications/${id}/${action}`, { method: 'POST', body: JSON.stringify(input) }, token)
 export const approveProjectApplication = (id: string, input: ProjectApplicationApprovalInput, token: string) => requestJson<ProjectApplication>(`/api/project-applications/${id}/approve`, { method: 'POST', body: JSON.stringify(input) }, token)
@@ -930,7 +949,7 @@ export function listBomHeaderMaterialDirectory(token: string): Promise<import('.
   return requestJson('/api/materials/bom-headers', {}, token)
 }
 
-export function listMaterialPage(token: string, input: { query?: string; categoryCode?: string; brand?: string; includeArchived?: boolean; page?: number; pageSize?: number; createdAtOrder?: 'asc' | 'desc'; sortBy?: 'materialCode' | 'name' | 'specification' | 'brand' | 'createdBy' | 'createdAt'; sortOrder?: 'asc' | 'desc'; ordinaryOnly?: boolean }, signal?: AbortSignal): Promise<MaterialPage> {
+export function listMaterialPage(token: string, input: { query?: string; categoryCode?: string; brand?: string; includeArchived?: boolean; page?: number; pageSize?: number; createdAtOrder?: 'asc' | 'desc'; sortBy?: 'materialCode' | 'name' | 'specification' | 'brand' | 'createdBy' | 'createdAt'; sortOrder?: 'asc' | 'desc'; ordinaryOnly?: boolean; picker?: { type: 'bomReference'; kind: Exclude<PdmMaterial['kind'], 'Product'> } | { type: 'stockedMaterial' } }, signal?: AbortSignal): Promise<MaterialPage> {
   const parameters = new URLSearchParams()
   if (input.query?.trim()) parameters.set('query', input.query.trim())
   if (input.categoryCode?.trim()) parameters.set('categoryCode', input.categoryCode.trim())
@@ -942,6 +961,10 @@ export function listMaterialPage(token: string, input: { query?: string; categor
   if (input.sortBy) parameters.set('sortBy', input.sortBy)
   if (input.sortOrder) parameters.set('sortOrder', input.sortOrder)
   if (input.ordinaryOnly) parameters.set('ordinaryOnly', 'true')
+  if (input.picker) {
+    parameters.set('picker', input.picker.type)
+    if (input.picker.type === 'bomReference') parameters.set('bomKind', input.picker.kind)
+  }
   const suffix = parameters.size ? `?${parameters}` : ''
   return requestJson<MaterialPage>(`/api/materials/page${suffix}`, { signal }, token, 15_000, '料品主档查询超时，请重试或缩小查询范围。')
 }
@@ -1460,6 +1483,7 @@ export function updateU9MaterialFullSyncSettings(settings: U9MaterialFullSyncSta
 
 export function listMaterialInventory(filters: U9InventoryFilters, token: string, signal?: AbortSignal): Promise<U9InventoryPage> {
   const params = new URLSearchParams()
+  if (filters.query?.trim()) params.set('query', filters.query.trim())
   if (filters.similarSpecification !== undefined) params.set('similarSpecification', filters.similarSpecification.trim())
   if (filters.materialCode?.trim()) params.set('materialCode', filters.materialCode.trim())
   if (filters.itemName?.trim()) params.set('itemName', filters.itemName.trim())
@@ -1919,6 +1943,13 @@ export function readUserManagementAccess(token: string, companyId: string, signa
   const query = new URLSearchParams({ companyId })
   if (rolesOnly) query.set('rolesOnly', 'true')
   return requestJson<import('./types').UserManagementAccess>(`/api/users/management-access?${query}`, { signal }, token, 15000, '账号维护权限读取超时，请重试。')
+}
+
+export function setCompanyPasswordChangeSchedule(token: string, companyId: string, enabled: boolean, expectedVersion: number) {
+  return requestJson<import('./types').CompanyPasswordChangeSchedule>('/api/users/password-change-schedule', {
+    method: 'PUT',
+    body: JSON.stringify({ companyId, enabled, expectedVersion }),
+  }, token, 15000, '改密要求保存超时，请刷新后核对。')
 }
 
 export function listUserAccountOperations(token: string, checkDeleteReferences: boolean, signal: AbortSignal, username?: string): Promise<import('./types').ManagedPdmUser[]> {
@@ -2749,6 +2780,10 @@ export function readProjectPlan(projectId: string, token: string): Promise<impor
   return requestJson(`/api/projects/${projectId}/plan`, {}, token)
 }
 
+export function readProjectPlanAssignees(projectId: string, token: string, signal: AbortSignal): Promise<Array<{ username: string; displayName: string }>> {
+  return requestJson(`/api/projects/${projectId}/plan/assignees`, { signal }, token)
+}
+
 export function readProjectPlanPortfolio(projectId: string, token: string): Promise<import('./types').ProjectPlanPortfolio> {
   return requestJson(`/api/projects/${projectId}/plan/portfolio`, {}, token)
 }
@@ -3003,11 +3038,12 @@ export async function uploadProjectFile(projectId: string, folderId: string, fil
     '/api/project-file-uploads', comment, onProgress, signal)
 }
 
-const presalesUploadsPath = '/api/project-applications/presales-uploads'
+const presalesUploadsPath = (applicationId?: string) => `/api/project-applications${applicationId ? `/${applicationId}` : ''}/presales-uploads`
 
-export async function uploadProjectApplicationPresalesFile(file: File, token: string, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<ProjectApplicationPresalesFile> {
+export async function uploadProjectApplicationPresalesFile(file: File, token: string, onProgress?: (percent: number) => void, signal?: AbortSignal, applicationId?: string): Promise<ProjectApplicationPresalesFile> {
   try {
-    return await uploadChunkedProjectFile<ProjectApplicationPresalesFile>(file, token, presalesUploadsPath, presalesUploadsPath, '', onProgress, signal)
+    const path = presalesUploadsPath(applicationId)
+    return await uploadChunkedProjectFile<ProjectApplicationPresalesFile>(file, token, path, path, '', onProgress, signal)
   } catch (error) {
     if (error instanceof ProjectFileUploadReceiptUnknownError)
       throw new PdmApiError('暂未收到售前资料上传结果，请恢复网络后重新选择该文件。', 0)
@@ -3015,8 +3051,15 @@ export async function uploadProjectApplicationPresalesFile(file: File, token: st
   }
 }
 
-export const cancelProjectApplicationPresalesUpload = (id: string, token: string) =>
-  requestJson<void>(`${presalesUploadsPath}/${id}`, { method: 'DELETE' }, token)
+export const cancelProjectApplicationPresalesUpload = (id: string, token: string, applicationId?: string) =>
+  requestJson<void>(`${presalesUploadsPath(applicationId)}/${id}`, { method: 'DELETE' }, token)
+
+export async function downloadProjectApplicationPresalesFile(applicationId: string, file: ProjectApplicationPresalesFile, token: string) {
+  const target = await chooseDownloadFile(file.fileName)
+  const response = await fetch(`${apiBase}/api/project-applications/${applicationId}/presales/files/${file.id}`, { headers: authenticatedHeaders(token) })
+  if (!response.ok) throw new PdmApiError('售前资料下载失败，请核对访问权限或文件状态。', response.status)
+  await saveDownload(await response.blob(), file.fileName, target)
+}
 
 async function uploadChunkedProjectFile<T extends { id: string }>(file: File, token: string, startPath: string,
   uploadPath: string, comment: string, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<T> {
@@ -3845,7 +3888,7 @@ export async function readQualityInspectionFile(id: string, token: string, previ
 export function getBudgetAssessments(projectId: string, token: string): Promise<import('./projectBudget').AssessmentDirectory> {
   return requestJson(`/api/projects/${projectId}/budget/assessments`, {}, token)
 }
-export function saveBudgetAssessment(projectId: string, input: { groups: import('./projectBudget').AssessmentGroup[]; expectedRowVersion: number }, token: string): Promise<import('./projectBudget').AssessmentDirectory> {
+export function saveBudgetAssessment(projectId: string, input: import('./projectBudget').SaveBudgetAssessmentInput, token: string): Promise<import('./projectBudget').AssessmentDirectory> {
   return requestJson(`/api/projects/${projectId}/budget/assessments`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }
 

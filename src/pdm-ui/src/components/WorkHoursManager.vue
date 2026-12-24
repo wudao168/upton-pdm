@@ -209,10 +209,13 @@ async function saveWeek() {
 }
 function cancelChanges() { resetForm(); resetWeek() }
 const copyOpen = ref(false), copyEntries = ref<WorkHourInput[]>([]), copyDate = ref('')
+const copyingPrevious = ref(false)
 type DaySnapshot = { context: string; companyId: string; date: string; rowVersion: number; entries: WorkHourInput[]; projects: WorkHoursProject[]; mode: 'copy' | 'cut' }
 const dayClipboard = ref<DaySnapshot>(), transferSource = ref<DaySnapshot>()
 const copyMode = ref<'copy' | 'cut'>('copy'), copyTarget = ref('')
 const dragSource = ref<DaySnapshot>(), dropTarget = ref('')
+let calendarPointer: { id: number; button: HTMLButtonElement; date: string; x: number; y: number } | undefined
+let suppressDayClick = false
 const landingDay = ref('')
 const highlightedDrop = ref<DaySnapshot>()
 let landingTimer: ReturnType<typeof setTimeout>
@@ -227,6 +230,9 @@ onBeforeUnmount(resetDropFeedback)
 watch(() => [props.token, props.companyId, props.active], resetDropFeedback)
 const calendarMenu = ref<{ date: string; left: number; top: number }>()
 const copiedDayEntries = computed(() => appendWorkHoursDay(daily.value, copyEntries.value, selected.value))
+function persistCopiedDay(date: string, values: WorkHourInput[]) {
+  return persist(date, date, appendWorkHoursDay(daily.value, values, date))
+}
 function daySnapshot(date: string, mode: DaySnapshot['mode']): DaySnapshot {
   const values = entries.value.filter(entry => entry.date === date)
   return { context: operationContext(), companyId: props.companyId, date, mode,
@@ -245,10 +251,10 @@ async function prepareDayPaste(source: DaySnapshot, date: string, saveImmediatel
   if (date > today.value) return ElMessage.warning('实际工时不能填写未来日期。')
   if (date === source.date) return ElMessage.warning('请选择其他日期粘贴工时。')
   if (selected.value !== date) await selectDay(date)
-  if (source.context !== operationContext() || selected.value !== date || !own.value || loading.value || error.value || !mayLeave()) return
+  if (!props.active || source.context !== operationContext() || selected.value !== date || !own.value || loading.value || error.value || !mayLeave()) return
   const values = source.entries.map(entry => ({ ...entry, date }))
   if (saveImmediately) {
-    const saved = await persist(date, date, appendWorkHoursDay(daily.value, values, date))
+    const saved = await persistCopiedDay(date, values)
     if (saved && !error.value && source.context === operationContext() && selected.value === date) {
       highlightedDrop.value = { ...source, date }
       highlightTimer = setTimeout(() => { highlightedDrop.value = undefined }, 950)
@@ -268,29 +274,59 @@ async function removeCalendarDay(date: string) {
   if (source.rowVersion !== own.value?.sheets.find(sheet => sheet.month === date.slice(0, 7))?.rowVersion) return ElMessage.warning('工时已更新，请重新选择日期操作。')
   if (await persist(date, date, [])) { if (dayClipboard.value?.mode === 'cut' && dayClipboard.value.date === date) dayClipboard.value = undefined }
 }
-function clearDrag() { dragSource.value = undefined; dropTarget.value = '' }
-function startDayDrag(event: DragEvent, date: string) {
-  if (!mayLeave() || !canCopyDate(date) || copyOpen.value) { event.preventDefault(); return }
-  resetDropFeedback()
-  calendarMenu.value = undefined; dragSource.value = daySnapshot(date, 'copy')
-  event.dataTransfer?.setData('application/x-uplm-work-hours', 'copy')
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'copy'
+function clearDrag() {
+  const pointer = calendarPointer
+  calendarPointer = undefined
+  dragSource.value = undefined
+  dropTarget.value = ''
+  if (pointer?.button.hasPointerCapture?.(pointer.id)) pointer.button.releasePointerCapture(pointer.id)
+}
+onBeforeUnmount(clearDrag)
+function beginCalendarPointer(event: PointerEvent, date: string) {
+  if (!event.isPrimary || event.button !== 0) return
+  suppressDayClick = false
+  if (event.pointerType === 'touch' || !canCopyDate(date) || copyOpen.value) return
+  const button = event.currentTarget as HTMLButtonElement
+  calendarPointer = { id: event.pointerId, button, date, x: event.clientX, y: event.clientY }
+  button.setPointerCapture?.(event.pointerId)
+}
+function calendarDateAt(event: PointerEvent) {
+  const button = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLButtonElement>('button[data-work-hours-date]')
+  return button && (event.currentTarget as HTMLElement).contains(button) ? button.dataset.workHoursDate ?? '' : ''
 }
 function canDropDate(date: string) { return !!dragSource.value && dragSource.value.context === operationContext() && !saving.value && !loading.value && !dirty.value && !copyOpen.value && date <= today.value && date !== dragSource.value.date }
-function overDay(event: DragEvent, date: string) {
-  if (!canDropDate(date)) { dropTarget.value = ''; return }
-  event.preventDefault(); dropTarget.value = date
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+function moveCalendarPointer(event: PointerEvent) {
+  const pointer = calendarPointer
+  if (!pointer || pointer.id !== event.pointerId) return
+  if (!dragSource.value) {
+    if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 6) return
+    if (!canCopyDate(pointer.date) || copyOpen.value) { clearDrag(); return }
+    resetDropFeedback()
+    calendarMenu.value = undefined
+    dragSource.value = daySnapshot(pointer.date, 'copy')
+    suppressDayClick = true
+  }
+  event.preventDefault()
+  const date = calendarDateAt(event)
+  dropTarget.value = date && canDropDate(date) ? date : ''
 }
-function leaveDay(event: DragEvent, date: string) {
-  if (!(event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) && dropTarget.value === date) dropTarget.value = ''
+function cancelCalendarPointer(event: PointerEvent) {
+  if (calendarPointer?.id === event.pointerId) clearDrag()
 }
-function dropDay(event: DragEvent, date: string) {
-  event.preventDefault(); const source = dragSource.value, allowed = canDropDate(date); clearDrag()
+function finishCalendarPointer(event: PointerEvent) {
+  if (calendarPointer?.id !== event.pointerId) return
+  const source = dragSource.value
+  const date = source ? calendarDateAt(event) : ''
+  const allowed = date && canDropDate(date)
+  clearDrag()
   if (!source || !allowed) return
   landingDay.value = date
   landingTimer = setTimeout(() => { landingDay.value = '' }, 300)
   void prepareDayPaste(source, date, true)
+}
+function selectCalendarDay(event: MouseEvent, date: string) {
+  if (event.detail && suppressDayClick) { suppressDayClick = false; return }
+  void selectDay(date)
 }
 async function showCalendarMenu(event: MouseEvent, date: string) {
   event.preventDefault(); if (!mayLeave() || loading.value || !own.value || copyOpen.value) return
@@ -318,19 +354,22 @@ function calendarAction(action: 'copy' | 'cut' | 'paste' | 'delete') {
   else if (action === 'delete') void removeCalendarDay(date)
 }
 async function copyPreviousDay() {
-  if (!mayLeave()) return
-  const context = `${props.companyId}|${props.token}|${selected.value}`
-  let previous = addDays(selected.value, -1)
+  if (copyingPrevious.value || loading.value || !own.value || !mayLeave()) return
+  const context = operationContext(), date = selected.value
+  if (date > today.value) return ElMessage.warning('实际工时不能填写未来日期。')
+  let previous = addDays(date, -1)
   while (!workingDay(previous, holidays.value)) previous = addDays(previous, -1)
+  copyingPrevious.value = true
   try {
     const source = await readWorkHours(previous, previous, false, props.token)
-    if (context !== `${props.companyId}|${props.token}|${selected.value}`) return
-    copyEntries.value = source.sheets.flatMap(x => x.entries).filter(x => x.date === previous).map(x => ({ date: selected.value, projectId: x.projectId, location: x.location, hours: x.hours }))
-    if (!copyEntries.value.length) return ElMessage.warning('上一工作日没有可复制的工时记录。')
-    // 被复制的历史项目也保留可读的名称。
-    for (const item of source.projects) if (!own.value?.projects.some(x => x.id === item.id)) own.value?.projects.push(item)
-    copyDate.value = previous; copyTarget.value = selected.value; copyMode.value = 'copy'; transferSource.value = undefined; copyOpen.value = true
-  } catch (cause) { ElMessage.error(failure(cause, '上一工作日工时读取失败，请稍后重试。')) }
+    if (context !== operationContext() || date !== selected.value || !props.active || loading.value || !mayLeave()) return
+    const values = source.sheets.flatMap(sheet => sheet.entries).filter(entry => entry.date === previous)
+    if (!values.length) return ElMessage.warning('上一工作日没有可复制的工时记录。')
+    await persistCopiedDay(date, values)
+  } catch (cause) {
+    if (context === operationContext() && date === selected.value && props.active)
+      ElMessage.error(failure(cause, '上一工作日工时读取失败，请稍后重试。'))
+  } finally { copyingPrevious.value = false }
 }
 async function saveCopied() {
   if (!copyOpen.value || saving.value || !copyEntries.value.length || copyTarget.value !== selected.value) return
@@ -550,9 +589,9 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
                   </template>
                 </el-tree-select>
               </label>
-              <label>项目名称<input :value="projectName" readonly aria-label="自动带出项目名称" class="wh-project-name"></label><label>工时数<input v-model.number="form.hours" type="number" :min="workHourStep" :max="maxWorkHoursPerDay" :step="workHourStep" required aria-label="工时数"></label><WorkHoursPicker v-model="form.hours" /><div class="wh-controls"><button type="submit" class="pdm-primary-action">{{ editing ? '保存修改' : '保存并继续' }}</button><button type="button" class="pdm-primary-action wh-copy-previous-day" data-pdm-primary title="复制上一工作日的工时" :disabled="dirty || !calendarReady" @click="copyPreviousDay">复制前一天</button><button type="button" :disabled="!formDirty" @click="cancelDayEdit">取消修改</button></div></fieldset></form>
+              <label>项目名称<input :value="projectName" readonly aria-label="自动带出项目名称" class="wh-project-name"></label><label>工时数<input v-model.number="form.hours" type="number" :min="workHourStep" :max="maxWorkHoursPerDay" :step="workHourStep" required aria-label="工时数"></label><WorkHoursPicker v-model="form.hours" /><div class="wh-controls"><button type="submit" class="pdm-primary-action">{{ editing ? '保存修改' : '保存并继续' }}</button><button type="button" class="pdm-primary-action wh-copy-previous-day" data-pdm-primary title="复制上一工作日的工时" :disabled="dirty || !calendarReady || copyingPrevious || loading" :aria-busy="copyingPrevious" @click="copyPreviousDay">复制前一天</button><button type="button" :disabled="!formDirty" @click="cancelDayEdit">取消修改</button></div></fieldset></form>
           <p v-if="selected > today" class="wh-note">未来日期仅供查看，实际工时请在当天或之后填写。</p>
-          <div v-if="recent.length" class="wh-recent"><span>最近项目</span><button v-for="p in recent" :key="p.id" :disabled="saving || selected > today" @click="form.projectId = p.id">{{ p.code }} · {{ p.name }}</button></div>
+          <div v-if="recent.length" class="wh-recent"><span>最近项目</span><button v-for="p in recent" :key="p.id" :disabled="saving || selected > today" :title="`${p.code} · ${p.name}`" @click="form.projectId = p.id"><span>{{ p.code }} · {{ p.name }}</span></button></div>
           <h3>当日记录</h3><p v-if="!daily.length" class="wh-empty">暂无记录，填写后保存即可计入汇总。</p><div v-for="entry in daily" :key="entry.id" class="wh-entry">
             <button type="button" class="pdm-project-code-link wh-entry-project" :aria-pressed="editing === entry.id"
               :disabled="saving || loading || dirty || selected > today" @click="resetForm(entry)">
@@ -564,7 +603,7 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
         </aside>
         <div class="pdm-panel wh-calendar">
           <div class="wh-weekdays"><span v-for="(day,index) in ['周一','周二','周三','周四','周五','周六','周日']" :key="day" :class="{ 'wh-rest': index === 6 }">{{ day }}</span></div>
-          <div class="wh-day-grid"><button v-for="day in days" :key="day" class="wh-day" :class="{ outside: day.slice(0,7) !== month.slice(0,7), selected: day === selected, today: day === today, missed: visibleDayStatus(day) === '未填', rest: !workingDay(day, holidays), 'is-drag-source': dragSource?.date === day, 'is-drop-target': dropTarget === day && canDropDate(day), 'is-landing': landingDay === day, 'is-cut': dayClipboard?.mode === 'cut' && dayClipboard.date === day }" :aria-label="`${day} ${number(hoursOn(entries,day))}小时`" :aria-description="filledDates.has(day) ? '已填写工时' : day > today ? '日期未到' : '尚未填写工时'" :aria-pressed="day === selected" @click="selectDay(day)" :data-work-hours-date="day" :draggable="canCopyDate(day) && !copyOpen" @dragstart="startDayDrag($event, day)" @dragover="overDay($event, day)" @dragleave="leaveDay($event, day)" @drop="dropDay($event, day)" @dragend="clearDrag" @contextmenu="showCalendarMenu($event, day)"><span class="wh-day-heading"><span class="wh-date"><span class="wh-date-number">{{ Number(day.slice(8)) }}</span> <small v-if="day === today">今天</small><small v-else-if="holidays.get(day)">{{ holidays.get(day)?.isOffDay ? holidays.get(day)?.name : '补班' }}</small></span><b v-if="hoursOn(entries,day)">{{ number(hoursOn(entries,day)) }} 小时</b></span><span v-if="day <= today || filledDates.has(day)" class="wh-day-indicator" :class="{ 'is-filled': filledDates.has(day) }" aria-hidden="true"><span class="wh-day-indicator__flip"><span class="wh-day-indicator__front"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></span><span class="wh-day-indicator__back"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg></span></span></span><span v-if="hoursOn(entries,day)" class="wh-day-records"><span v-for="entry in entries.filter(x => x.date === day)" :key="entry.id" class="wh-day-record" :class="{ outside: entry.location === '厂外', 'is-added': highlightedDrop?.date === day && highlightedDrop.entries.some(item => item.projectId === entry.projectId && item.location === entry.location) }" :title="`${entry.projectCode} · ${entry.projectName} · ${entry.location} · ${number(entry.hours)}小时`"><span class="wh-day-project"><span class="wh-day-project-code">{{ entry.projectCode }}</span><span class="wh-day-project-name">{{ entry.projectName }}</span></span><span class="wh-day-record-hours">{{ number(entry.hours) }}小时</span></span></span><span v-if="visibleDayStatus(day)" class="wh-day-status" :class="{ warning: visibleDayStatus(day) === '待核对' }">{{ visibleDayStatus(day) }}</span></button></div>
+          <div class="wh-day-grid" @pointermove="moveCalendarPointer" @pointerup="finishCalendarPointer" @pointercancel="cancelCalendarPointer" @lostpointercapture="cancelCalendarPointer"><button v-for="day in days" :key="day" class="wh-day" :class="{ outside: day.slice(0,7) !== month.slice(0,7), selected: day === selected, today: day === today, missed: visibleDayStatus(day) === '未填', rest: !workingDay(day, holidays), 'is-drag-source': dragSource?.date === day, 'is-drop-target': dropTarget === day && canDropDate(day), 'is-landing': landingDay === day, 'is-cut': dayClipboard?.mode === 'cut' && dayClipboard.date === day }" :aria-label="`${day} ${number(hoursOn(entries,day))}小时`" :aria-description="filledDates.has(day) ? '已填写工时' : day > today ? '日期未到' : '尚未填写工时'" :aria-pressed="day === selected" @click="selectCalendarDay($event, day)" :data-work-hours-date="day" :data-copyable="canCopyDate(day) && !copyOpen ? '' : undefined" @pointerdown="beginCalendarPointer($event, day)" @contextmenu="showCalendarMenu($event, day)"><span class="wh-day-heading"><span class="wh-date"><span class="wh-date-number">{{ Number(day.slice(8)) }}</span> <small v-if="day === today">今天</small><small v-else-if="holidays.get(day)">{{ holidays.get(day)?.isOffDay ? holidays.get(day)?.name : '补班' }}</small></span><b v-if="hoursOn(entries,day)">{{ number(hoursOn(entries,day)) }} 小时</b></span><span v-if="day <= today || filledDates.has(day)" class="wh-day-indicator" :class="{ 'is-filled': filledDates.has(day) }" aria-hidden="true"><span class="wh-day-indicator__flip"><span class="wh-day-indicator__front"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></span><span class="wh-day-indicator__back"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg></span></span></span><span v-if="hoursOn(entries,day)" class="wh-day-records"><span v-for="entry in entries.filter(x => x.date === day)" :key="entry.id" class="wh-day-record" :class="{ outside: entry.location === '厂外', 'is-added': highlightedDrop?.date === day && highlightedDrop.entries.some(item => item.projectId === entry.projectId && item.location === entry.location) }" :title="`${entry.projectCode} · ${entry.projectName} · ${entry.location} · ${number(entry.hours)}小时`"><span class="wh-day-project"><span class="wh-day-project-code">{{ entry.projectCode }}</span><span class="wh-day-project-name">{{ entry.projectName }}</span></span><span class="wh-day-record-hours">{{ number(entry.hours) }}小时</span></span></span><span v-if="visibleDayStatus(day)" class="wh-day-status" :class="{ warning: visibleDayStatus(day) === '待核对' }">{{ visibleDayStatus(day) }}</span></button></div>
           <p class="wh-note">仅已生效名单参与完整性检查，默认周日休息，节假日按日历安排。未填不代表缺勤。</p>
         </div>
 
@@ -619,6 +658,10 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 </template>
 
 <style scoped>
+@layer pdm-button-sizing {
+  :global(:root body .wh-recent > button[data-pdm-button-size]) { justify-content: flex-start !important; }
+  :global(:root body .wh-recent > button[data-pdm-button-size] > span) { text-align: left !important; }
+}
 .wh-day-editor .wh-location-control{display:grid;grid-template-columns:65px minmax(0,1fr);align-items:center;gap:7px}
 .wh-location-options {
   --wh-location-inset: 2px;
@@ -735,7 +778,7 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 .work-hours .wh-entry > .wh-entry-project:focus-visible { outline: 2px solid var(--pdm-theme-accent); outline-offset: 1px; }
 .wh-entry small { display: block; color: var(--pdm-muted); margin-top: 4px; }
 .wh-entry > button:last-child { flex-shrink: 0; }
-.wh-recent{display:flex;flex-wrap:wrap;gap:4px}.wh-recent>span{flex-basis:100%;color:var(--pdm-muted)}.wh-recent button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px!important}.wh-empty{text-align:center;color:var(--pdm-muted);padding:20px 6px}.wh-error,.wh-warning{margin:0;padding:8px;background:var(--pdm-danger-soft);color:var(--pdm-danger)}.wh-warning{background:var(--pdm-surface-muted,var(--pdm-table-header));color:var(--pdm-orange)}.wh-week-panel{padding:10px}.wh-week-actions{margin-bottom:10px}.wh-week-actions>span{flex:1;color:var(--pdm-muted)}.wh-table-wrap{overflow:auto;min-width:0}.wh-table-wrap table{width:100%;border-collapse:collapse;font-size:12px;text-align:center}.wh-table-wrap th,.wh-table-wrap td{padding:8px;border-bottom:1px solid var(--pdm-border);white-space:nowrap}.wh-table-wrap th{background:var(--pdm-table-header);position:sticky;top:0}.wh-week-table{min-width:1000px;table-layout:fixed}.wh-week-table th:first-child{width:290px}.wh-week-table th:nth-child(2){width:85px}.wh-week-table th small{display:block;font-weight:400;margin-top:5px}.wh-week-table input{width:100%;min-width:60px;text-align:center}.wh-week-table .wh-rest{background:color-mix(in srgb,var(--pdm-text) 9%,var(--pdm-surface))}.wh-week-table tfoot{font-weight:600}.wh-report-filters{display:flex;gap:7px;flex-wrap:wrap;align-items:flex-end}.wh-report-filters label{display:flex;flex:0 0 120px;flex-direction:column;gap:4px;width:120px;min-width:0}.wh-report-filters .el-select,.wh-report-filters select{width:100%;box-sizing:border-box}.wh-report-filters .wh-date-range{flex-basis:280px;width:280px;max-width:100%}.wh-date-range :deep(.el-date-editor){width:100%;min-width:0;box-sizing:border-box}.wh-date-range :deep(.el-range-input){min-width:0}.wh-report-summary{justify-content:space-around;gap:12px}.wh-report-summary>span:last-of-type{margin:0;color:var(--pdm-text);font-size:12px}.wh-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;flex-shrink:0}.wh-charts section{min-width:0;padding:0 12px 10px}.wh-legend{font-size:11px;color:var(--pdm-muted);display:flex;align-items:center;gap:5px}.wh-legend i{width:9px;height:9px;background:var(--pdm-theme-accent)}.wh-legend i.outside{background:#f97316}.wh-bars{display:flex;gap:8px;height:190px;align-items:flex-end;overflow:auto;padding:8px 2px 0}.wh-bar-column{flex:1;min-width:35px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:4px;font-variant-numeric:tabular-nums}.wh-stack{width:75%;max-width:45px;display:flex;flex-direction:column;justify-content:flex-end;min-height:2px}.wh-bar-inside{background:var(--pdm-theme-accent)}.wh-bar-outside{background:#f97316}.wh-bar-column>small{font-size:10px;white-space:nowrap}.wh-report-table{flex:1;min-height:120px}.wh-report-table button{border:0!important; color:var(--pdm-text) !important;background:transparent!important}.wh-copy-row{display:flex;align-items:center;gap:6px;padding:8px;border-bottom:1px solid var(--pdm-border)}.wh-copy-row>span{flex:1}.wh-copy-row input{width:80px}.wh-history{padding:10px 0;border-bottom:1px solid var(--pdm-border)}.wh-history summary{cursor:pointer}.wh-history p{font-size:12px;overflow-wrap:anywhere}
+.wh-recent{display:flex;flex-wrap:wrap;gap:4px}.wh-recent>span{flex-basis:100%;color:var(--pdm-muted)}.wh-recent button{min-width:0;max-width:100%;font-size:11px!important}.wh-recent button>span{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}.wh-empty{text-align:center;color:var(--pdm-muted);padding:20px 6px}.wh-error,.wh-warning{margin:0;padding:8px;background:var(--pdm-danger-soft);color:var(--pdm-danger)}.wh-warning{background:var(--pdm-surface-muted,var(--pdm-table-header));color:var(--pdm-orange)}.wh-week-panel{padding:10px}.wh-week-actions{margin-bottom:10px}.wh-week-actions>span{flex:1;color:var(--pdm-muted)}.wh-table-wrap{overflow:auto;min-width:0}.wh-table-wrap table{width:100%;border-collapse:collapse;font-size:12px;text-align:center}.wh-table-wrap th,.wh-table-wrap td{padding:8px;border-bottom:1px solid var(--pdm-border);white-space:nowrap}.wh-table-wrap th{background:var(--pdm-table-header);position:sticky;top:0}.wh-week-table{min-width:1000px;table-layout:fixed}.wh-week-table th:first-child{width:290px}.wh-week-table th:nth-child(2){width:85px}.wh-week-table th small{display:block;font-weight:400;margin-top:5px}.wh-week-table input{width:100%;min-width:60px;text-align:center}.wh-week-table .wh-rest{background:color-mix(in srgb,var(--pdm-text) 9%,var(--pdm-surface))}.wh-week-table tfoot{font-weight:600}.wh-report-filters{display:flex;gap:7px;flex-wrap:wrap;align-items:flex-end}.wh-report-filters label{display:flex;flex:0 0 120px;flex-direction:column;gap:4px;width:120px;min-width:0}.wh-report-filters .el-select,.wh-report-filters select{width:100%;box-sizing:border-box}.wh-report-filters .wh-date-range{flex-basis:280px;width:280px;max-width:100%}.wh-date-range :deep(.el-date-editor){width:100%;min-width:0;box-sizing:border-box}.wh-date-range :deep(.el-range-input){min-width:0}.wh-report-summary{justify-content:space-around;gap:12px}.wh-report-summary>span:last-of-type{margin:0;color:var(--pdm-text);font-size:12px}.wh-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;flex-shrink:0}.wh-charts section{min-width:0;padding:0 12px 10px}.wh-legend{font-size:11px;color:var(--pdm-muted);display:flex;align-items:center;gap:5px}.wh-legend i{width:9px;height:9px;background:var(--pdm-theme-accent)}.wh-legend i.outside{background:#f97316}.wh-bars{display:flex;gap:8px;height:190px;align-items:flex-end;overflow:auto;padding:8px 2px 0}.wh-bar-column{flex:1;min-width:35px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:4px;font-variant-numeric:tabular-nums}.wh-stack{width:75%;max-width:45px;display:flex;flex-direction:column;justify-content:flex-end;min-height:2px}.wh-bar-inside{background:var(--pdm-theme-accent)}.wh-bar-outside{background:#f97316}.wh-bar-column>small{font-size:10px;white-space:nowrap}.wh-report-table{flex:1;min-height:120px}.wh-report-table button{border:0!important; color:var(--pdm-text) !important;background:transparent!important}.wh-copy-row{display:flex;align-items:center;gap:6px;padding:8px;border-bottom:1px solid var(--pdm-border)}.wh-copy-row>span{flex:1}.wh-copy-row input{width:80px}.wh-history{padding:10px 0;border-bottom:1px solid var(--pdm-border)}.wh-history summary{cursor:pointer}.wh-history p{font-size:12px;overflow-wrap:anywhere}
 .wh-report-overview{flex-shrink:0;min-width:0;padding:10px;display:flex;flex-direction:column;gap:8px}.wh-report-overview .wh-report-summary{margin:0;padding:8px 4px}.wh-project-empty{height:190px;box-sizing:border-box;margin:0;display:grid;place-items:center}.work-hours .wh-project-bars>.wh-bar-column{display:flex;justify-content:flex-end;min-width:90px;min-height:0;border:0;border-radius:0;background:transparent;padding:0}.wh-project-bars>.wh-bar-column:focus-visible{outline:2px solid var(--pdm-theme-accent);outline-offset:-2px}
 .wh-report-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:start}
 .wh-report-analysis{display:grid;gap:8px;min-width:0}
@@ -758,7 +801,7 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 .wh-day-records{display:flex;flex-direction:column;gap:3px;align-self:stretch;min-height:0;overflow-y:auto;flex:1 1 0;font-size:11px}.wh-day-record{display:flex;align-items:baseline;justify-content:space-between;gap:2px 6px;flex-shrink:0;line-height:1.4;min-width:0}.wh-day-project{display:flex;gap:4px;min-width:0;flex:1}.wh-day-project-code{white-space:nowrap;flex-shrink:0}.wh-day-project-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.wh-day-record-hours{white-space:nowrap;font-variant-numeric:tabular-nums;flex-shrink:0}.wh-day .wh-date,.wh-day>b,.wh-day .wh-day-status{flex-shrink:0}
 @media(max-width:1100px){.wh-day-record{flex-wrap:wrap}.wh-day-project{flex-basis:100%}.wh-day-record-hours{margin-left:auto}.wh-calendar-layout{display:flex;flex-direction:column;flex:none;min-height:0}.wh-calendar{min-height:720px}.wh-day-editor{overflow:visible;flex-shrink:0}.wh-summary{gap:10px}.wh-summary>span:last-of-type{margin-left:0}.wh-charts{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){.wh-calendar-layout{display:flex;flex-direction:column;min-height:0}.wh-calendar{min-height:720px}.wh-day-editor{overflow:visible}.wh-day-grid{grid-template-rows:repeat(6,minmax(60px,1fr))}.wh-toolbar{gap:8px}.wh-controls{gap:4px}.wh-day{padding:4px!important;gap:4px!important;font-size:11px}.wh-day .wh-muted{display:none}.wh-charts{display:block}.wh-charts section+section{margin-top:5px}.wh-report-table table{min-width:650px}.wh-summary b{font-size:15px}.wh-weekdays span{padding:6px 2px}.wh-copy-row{flex-wrap:wrap}.wh-copy-row>span{flex-basis:100%}}
-.wh-day[draggable="true"]{cursor:grab}.wh-day.is-drag-source,.wh-day.is-cut{opacity:.6}.wh-day.is-drop-target{box-shadow:inset 0 0 0 2px var(--pdm-theme-accent);background:var(--pdm-theme-accent-soft)}.wh-day.is-cut .wh-date::after{content:'待剪切';font-size:10px;color:var(--pdm-muted)}
+.wh-day[data-copyable]{cursor:grab;user-select:none}.wh-day.is-drag-source,.wh-day.is-cut{opacity:.6}.wh-day.is-drop-target{box-shadow:inset 0 0 0 2px var(--pdm-theme-accent);background:var(--pdm-theme-accent-soft)}.wh-day.is-cut .wh-date::after{content:'待剪切';font-size:10px;color:var(--pdm-muted)}
 .wh-calendar-menu{position:fixed;z-index:3000;width:156px;box-sizing:border-box;padding:5px;border:1px solid var(--pdm-container-border);border-radius:0;background:var(--pdm-surface);color:var(--pdm-text);box-shadow:0 4px 14px #0002;font:12px var(--pdm-font-ui)}.wh-calendar-menu>strong{display:block;padding:4px 8px;border-bottom:1px solid var(--pdm-container-border)}.wh-calendar-menu>button{display:block;width:100%;min-height:30px;padding:4px 8px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}.wh-calendar-menu>button:is(:hover,:focus-visible){background:var(--pdm-tabs-selected);outline:0}.wh-calendar-menu>button:disabled{opacity:.4;cursor:default}.wh-calendar-menu>button.is-danger{color:var(--pdm-danger)}
 </style>
 

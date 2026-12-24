@@ -1,10 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus, { ElMessageBox } from 'element-plus'
+import ElementPlus, { ElMessageBox, ElSelect } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import StockedMaterials from '../src/components/StockedMaterials.vue'
 import StockedMaterialSettings from '../src/components/StockedMaterialSettings.vue'
 
-const api = vi.hoisted(() => ({ listStandardLibraryCategories: vi.fn(), listStockedMaterials: vi.fn(), listMaterials: vi.fn(),
+const api = vi.hoisted(() => ({ listStandardLibraryCategories: vi.fn(), listStockedMaterials: vi.fn(), listMaterialPage: vi.fn(),
   addStockedMaterials: vi.fn(), removeStockedMaterial: vi.fn(), maintainStockedMaterial: vi.fn(), readStockedMaterialPlan: vi.fn(), refreshStockedMaterials: vi.fn(),
   materialAttachmentObjectUrl: vi.fn(), listMaterialStockPlans: vi.fn(), readStockedMaterialSettings: vi.fn(), saveStockedMaterialSettings: vi.fn(),
   saveStandardLibraryCategory: vi.fn(), deleteStandardLibraryCategory: vi.fn(), listMaterialAttachments: vi.fn() }))
@@ -26,6 +26,43 @@ describe('常备件', () => {
     api.readStockedMaterialSettings.mockReset().mockResolvedValue(settingsView())
   })
   afterEach(() => { wrapper?.unmount(); wrapper = undefined; document.body.innerHTML = ''; vi.restoreAllMocks() })
+  it('保留跨页选料和品牌筛选后的一次性提交', async () => {
+    const other = { ...material, id: 'item-2', materialCode: '01020014080', name: '键盘备用' }
+    api.listMaterialPage.mockImplementation(async (_token, { page, pageSize }) => ({
+      items: [page === 1 ? material : other], total: 21, page, pageSize, brandOptions: ['罗技', '联想'],
+    }))
+    api.addStockedMaterials.mockResolvedValue(undefined)
+    wrapper = mount(StockedMaterials, { attachTo: document.body, props: { token: 'token', active: true, canManage: true }, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    await wrapper.get('.stocked-tree .el-tree-node__content').trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '新增常备件')!.trigger('click')
+    await flushPromises()
+    const search = wrapper.get('input[aria-label="搜索可选料品"]')
+    await search.setValue('键盘')
+    await search.trigger('keyup.enter')
+    await flushPromises()
+
+    const brand = wrapper.findAllComponents(ElSelect).find(select => select.props('ariaLabel') === '筛选可选料品品牌')!
+    brand.vm.$emit('update:modelValue', '罗技')
+    await flushPromises()
+    await search.trigger('keyup.enter')
+    await flushPromises()
+    const eligible = () => wrapper!.get('.stocked-add-layout > section:first-child')
+    await eligible().get('.el-table__body tr input[type=checkbox]').setValue(true)
+    await eligible().get('button.btn-next').trigger('click')
+    await flushPromises()
+    expect(api.listMaterialPage).toHaveBeenLastCalledWith('token', {
+      query: '键盘', brand: '罗技', page: 2, pageSize: 20, picker: { type: 'stockedMaterial' },
+    }, expect.any(AbortSignal))
+    await eligible().get('.el-table__body tr input[type=checkbox]').setValue(true)
+    expect(wrapper.text()).toContain('已选料品（2）')
+    await eligible().get('button.btn-prev').trigger('click')
+    await flushPromises()
+    expect((eligible().get('.el-table__body tr input[type=checkbox]').element as HTMLInputElement).checked).toBe(true)
+    await wrapper.findAll('button').find(button => button.text() === '批量加入指定分类')!.trigger('click')
+    await flushPromises()
+    expect(api.addStockedMaterials).toHaveBeenCalledWith(['category'], ['item', 'item-2'], 'token')
+  })
   it('shows inventory while thumbnails load and limits simultaneous image requests', async () => {
     const thumbnails: ((url: string) => void)[] = []
     api.materialAttachmentObjectUrl.mockImplementation(() => new Promise<string>(resolve => thumbnails.push(resolve)))

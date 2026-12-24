@@ -69,6 +69,31 @@ describe('StandardLibrary', () => {
     api.listStandardLibraryMaterials.mockResolvedValue({ items: [{ material, categories: [{ id: 'child', name: '真空元器件', parentId: 'root', sortOrder: 1, isActive: true, createdBy: 'admin', createdAt: '', updatedBy: 'admin', updatedAt: '', rowVersion: 1 }], coverImage: null }], total: 1, page: 1, pageSize: 50 })
   })
 
+  it('只读标准物料列表显示参考价格并区分零值和空值', async () => {
+    const priced = [
+      { ...material, referencePrice: 1234.5 },
+      { ...secondMaterial, referencePrice: 0 },
+      { ...material, id: 'material-3', referencePrice: null },
+    ]
+    api.listStandardLibraryMaterials.mockResolvedValue({
+      items: priced.map(value => ({ material: value, categories: [], coverImage: null })),
+      total: priced.length, page: 1, pageSize: 50,
+    })
+    const wrapper = mount(StandardLibrary, {
+      props: { token: 'token', canManage: false, canEdit: false },
+      global: { plugins: [ElementPlus] },
+    })
+    try {
+      await flushPromises()
+      const table = wrapper.get('.material-list-table')
+      const priceIndex = table.findAll('.el-table__header-wrapper th').findIndex(cell => cell.text() === '参考价格')
+      expect(priceIndex).toBeGreaterThan(-1)
+      const cells = table.findAll('.el-table__body-wrapper tbody tr').map(row => row.findAll('td')[priceIndex].text())
+      expect(cells).toEqual(['1,234.50', '0.00', '—'])
+      expect(api.listStandardLibraryMaterials).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
   it('封面读取期间允许选择和切换列表，并释放迟到的旧封面', async () => {
     let finishOldCover!: (url: string) => void
     const revoke = vi.spyOn(URL, 'revokeObjectURL')

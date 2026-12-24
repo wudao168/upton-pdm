@@ -1924,7 +1924,9 @@ test('personnel initials search and bulk assignment keep selected projects, perm
     { username: 'hardware.01', displayName: '陈康', role: 'HardwareEngineer' },
     { username: 'engineer.02', displayName: '王一', role: 'Engineer' },
   ].map(user => ({ ...user, roles: [user.role], isActive: true, canBeDesigner: true, companyId: 'org-ks' }))
-  const directory = { ...organizationDirectory, users, memberships: users.map(user => ({ username: user.username, unitId: 'ks-department', isPrimary: true })), managers: [] }
+  const directory = { ...organizationDirectory, users,
+    units: [...organizationDirectory.units, { id: 'ks-assist-division', organizationId: 'org-ks', name: '协作事业部', code: 'ASSIST', kind: 'BusinessDivision', isActive: true, sortOrder: 3 }],
+    memberships: users.map(user => ({ username: user.username, unitId: user.username === 'engineer' ? 'ks-assist-division' : 'ks-department', isPrimary: true })), managers: [] }
   const root = { id: projectId, code: 'P700030', name: '人员搜索回归', owner: 'admin', isActive: true, organizationId: 'org-ks', projectTypeCode: 'P', executionUnitId: 'ks-division',
     vaultName: 'PDM', vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', primaryProjectManager: 'hardware.01', collaborativeProjectManagers: ['admin'],
     designLead: 'admin', designLeads: ['admin'], designers: [] as string[], quantity: 1, serialNumbers: ['70000120'], rootProjectId: projectId,
@@ -1932,7 +1934,7 @@ test('personnel initials search and bulk assignment keep selected projects, perm
     effectiveProjectPermissions: ['project.view', 'project.content.view', 'project.content.write', 'project.staffing.manage', 'project.tab.information.view', 'project.designer.assign', 'project.phase-owners.manage', 'project.edit'] }
   const secondDeviceName = '设备二自动装配、测试与下料工作站项目验收用长名称'
   let projects = [root,
-    { ...root, id: 'personnel-child-1', code: 'P700030-1', name: '设备一', parentProjectId: root.id, childSequence: 1, phaseOwners: { ...root.phaseOwners, ElectricalHardware: '' } },
+    { ...root, id: 'personnel-child-1', code: 'P700030-1', name: '设备一', parentProjectId: root.id, childSequence: 1, canAssignChildProjectManager: true, phaseOwners: { ...root.phaseOwners, ElectricalHardware: '' } },
     { ...root, id: 'personnel-child-2', code: 'P700030-2', name: secondDeviceName, parentProjectId: root.id, childSequence: 2, phaseOwners: { ...root.phaseOwners, ElectricalHardware: 'engineer.02' } },
     { ...root, id: 'personnel-readonly', code: 'P700030-3', name: '无分配权限的设备', parentProjectId: root.id, childSequence: 3, canAssignDesigners: false, canManagePhaseOwners: false },
     { ...root, id: 'personnel-other', code: 'P700029', name: '另一经理的项目', rootProjectId: 'personnel-other', primaryProjectManager: 'engineer.02' },
@@ -1947,6 +1949,11 @@ test('personnel initials search and bulk assignment keep selected projects, perm
     return found ? route.fulfill({ json: found }) : route.fallback()
   })
   await page.route('**/api/projects/*/position-members', route => route.fulfill({ json: { positions: [], members: {} } }))
+  await page.route('**/api/projects/personnel-child-1/manager', route => {
+    const { projectManager } = route.request().postDataJSON() as { projectManager: string }
+    projects = projects.map(project => project.id === 'personnel-child-1' ? { ...project, primaryProjectManager: projectManager } : project)
+    return route.fulfill({ json: projects.find(project => project.id === 'personnel-child-1') })
+  })
   const designerRequests: string[] = []
   await page.route('**/api/projects/*/designers', route => {
     const id = new URL(route.request().url()).pathname.split('/')[3]
@@ -1993,13 +2000,24 @@ test('personnel initials search and bulk assignment keep selected projects, perm
   await expect(page.getByLabel('项目列表', { exact: true }).locator('tbody')).not.toContainText('P700029')
   await enterProject(page)
   await page.getByRole('button', { name: '信息', exact: true }).click()
+  const childManager = page.getByRole('button', { name: '分配子项目负责人 P700030-1', exact: true })
+  await childManager.click()
+  const childDialog = page.getByRole('dialog', { name: '分配子项目负责人' })
+  const childSelector = childDialog.getByRole('combobox', { name: '子项目负责人', exact: true })
+  await childSelector.click()
+  await childSelector.fill('协作事业部')
+  await page.getByRole('option', { name: '钟先鲁 · 协作事业部', exact: true }).click()
+  await childDialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(childDialog).not.toBeVisible()
+  await expect(childManager).toContainText('钟先鲁')
+  expect(projects.find(project => project.id === root.id)?.primaryProjectManager).toBe('hardware.01')
   await page.getByRole('button', { name: '分配设计人员 P700030-1', exact: true }).click()
   let dialog = page.getByRole('dialog', { name: '分配设计人员 · P700030-1', exact: true })
   await expect(dialog.locator('.pdm-dialog-status')).toHaveCount(0)
   await dialog.locator('.pdm-user-select .el-select__wrapper').click()
   await dialog.getByRole('combobox', { name: '设计人员', exact: true }).fill('ZXL')
-  await expect(page.getByRole('option', { name: '王一', exact: true })).toHaveCount(0)
-  await page.getByRole('option', { name: '钟先鲁', exact: true }).click()
+  await expect(page.getByRole('option', { name: /^王一/ })).toHaveCount(0)
+  await page.getByRole('option', { name: '钟先鲁 · 协作事业部', exact: true }).click()
   await dialog.getByRole('button', { name: '保存人员分配', exact: true }).click()
   await expect(dialog).not.toBeVisible()
   await expect(page.locator('.pdm-global-status')).toContainText('人员分配已保存')
@@ -2011,10 +2029,10 @@ test('personnel initials search and bulk assignment keep selected projects, perm
   await page.screenshot({ path: testInfo.outputPath('personnel-dialog-reopened-clean.png') })
   await dialog.locator('.pdm-user-select .el-select__wrapper').click()
   await dialog.getByRole('combobox', { name: '设计人员', exact: true }).fill('CK')
-  await expect(page.getByRole('option', { name: '陈康', exact: true })).toBeVisible()
-  await expect(page.getByRole('option', { name: '钟先鲁', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('option', { name: /^陈康 · / })).toBeVisible()
+  await expect(page.getByRole('option', { name: /^钟先鲁/ })).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('personnel-initials-search.png') })
-  await page.getByRole('option', { name: '陈康', exact: true }).click()
+  await page.getByRole('option', { name: /^陈康 · / }).click()
   await dialog.getByRole('button', { name: '保存人员分配', exact: true }).click()
   await expect(dialog).not.toBeVisible()
   expect(projects.find(project => project.id === 'personnel-child-1')?.designers).toEqual(['engineer'])
@@ -2054,7 +2072,7 @@ test('personnel initials search and bulk assignment keep selected projects, perm
     await field.fill(search)
     const list = await field.getAttribute('aria-controls')
     expect(list).toBeTruthy()
-    await page.locator(`[id="${list}"]`).getByRole('option', { name, exact: true }).click()
+    await page.locator(`[id="${list}"]`).getByRole('option', { name: new RegExp(`^${name}(?: · |$)`) }).click()
   }
   await chooseBulkPerson('硬件工程师', 'CK', '陈康')
   await chooseBulkPerson('机械装配', 'WY', '王一')
@@ -2138,6 +2156,7 @@ test('procurement drawing attachment column opens published files read only over
   await expect(stockColors(panel)).toHaveText(['PUR-001'])
   for (const cell of await stockColors(panel).all()) await expect(cell).toHaveCSS('color', 'rgb(126, 34, 206)')
   await expect(panel.getByRole('columnheader',{name:'图纸附件',exact:true})).toHaveCount(0)
+  await panel.getByText('更多操作', { exact: true }).click()
   await panel.getByRole('button',{name:'列设置',exact:true}).click()
   const settings = page.getByRole('dialog',{name:'采购跟踪列设置',exact:true})
   await settings.getByText('图纸附件',{exact:true}).click()
@@ -2494,6 +2513,7 @@ test('folder template save refreshes existing project permissions on LAN HTTP', 
 test('table column settings follow the account after clearing browser storage', async ({ page }) => {
   test.setTimeout(90_000)
   await mockPlanCompanionPanels(page)
+  await page.route('**/api/projects/*/boms/planned-outside', route => route.fulfill({ json: [] }))
   await page.route('**/api/material-code/resolve', route => route.fulfill({ json: [] }))
   await page.route('**/api/projects/*/risk-overview', route => route.fulfill({ json: [] }))
   await page.setViewportSize({ width: 1959, height: 1080 })
@@ -2515,6 +2535,7 @@ test('table column settings follow the account after clearing browser storage', 
   let panel = await procurement()
   const projectNumberColumns = ['项目号', '子项目号']
   for (const name of projectNumberColumns) await expect(panel.getByRole('columnheader', { name, exact: true })).toHaveCount(0)
+  await panel.getByText('更多操作', { exact: true }).click()
   await panel.getByRole('button', { name: '列设置', exact: true }).click()
   let dialog = page.getByRole('dialog', { name: '采购跟踪列设置', exact: true })
   for (const name of projectNumberColumns) await dialog.getByText(name, { exact: true }).click()
@@ -2548,6 +2569,7 @@ test('table column settings follow the account after clearing browser storage', 
   await page.getByRole('button', { name: '退出', exact: true }).click(); await login('engineer')
   panel = await procurement()
   await expect(panel.getByRole('columnheader', { name: 'PR', exact: true })).toBeVisible()
+  await panel.getByText('更多操作', { exact: true }).click()
   await panel.getByRole('button', { name: '列设置', exact: true }).click()
   dialog = page.getByRole('dialog', { name: '采购跟踪列设置', exact: true })
   await expect(dialog.getByRole('checkbox', { name: 'PR', exact: true })).toBeChecked()
@@ -2773,6 +2795,7 @@ test('drawing published revisions stay distinct from working archive ids on LAN 
 
 test('nonstandard procurement uses manufacturing quantities, batches and exports on LAN HTTP',async({page})=>{
   await mockPlanCompanionPanels(page)
+  await page.clock.setFixedTime(new Date('2026-12-24T09:00:00+08:00'))
   await page.setViewportSize({width:1916,height:1080})
   const errors:string[]=[],inventoryRequests:string[]=[],refreshRequests:string[]=[]
   page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text())})
@@ -2780,7 +2803,7 @@ test('nonstandard procurement uses manufacturing quantities, batches and exports
   const base={projectCode:'PRJ-REAL-001',materialCode:'02040001',materialName:'非标底板',specification:'BASE-42',quantity:10,bomKind:'非标件',releasePackageNumber:'RP-MFG-0001',purchaseRequisitionNumbers:[],purchaseRequisitionStatus:'',purchaseOrderNumbers:[],purchaseOrderStatus:'',purchaseQuantity:999,arrivedQuantity:999,requestedQuantity:null,approvedQuantity:null,warehouseMovements:[],details:[]}
   const movement={id:'move',requestId:'req',lotId:'lot',kind:'QualityReceived',quantity:8,actor:'制造人员',occurredAt:'2026-10-21T10:00:00+08:00',note:'分批交检，待完成检验'}
   const manufacturing={releasePackageId:'release',lineId:'line',revision:'A',publishedAt:'2026-10-20T10:00:00+08:00',receivedAt:'2026-10-21T09:00:00+08:00',status:'质检',assignedQuantity:10,submittedQuantity:8,qualifiedQuantity:5,issuedQuantity:2,responsible:'制造负责人',suppliers:'外协厂',requiredOn:'2026-10-24',forecastOn:'2026-10-26',qualifiedAt:'2026-10-21',issuedAt:'2026-10-21',batches:[{id:'batch-external',route:'External',quantity:10,status:'质检',supplier:'外协厂',assignee:'制造负责人',promisedOn:'2026-10-26',deliveredQuantity:10,submittedQuantity:8,qualifiedQuantity:5,issuedQuantity:2,history:[movement]}]}
-  const response:any={projectId,projectCode:'PRJ-REAL-001',hasPublishedBom:true,manufacturingReadAt:'2026-10-22T10:00:00+08:00',items:[{...base,sequence:1,manufacturing},{...base,sequence:2,quantity:2,manufacturing:{...manufacturing,lineId:'line-b',revision:'B',receivedAt:null,status:'待生产接收',assignedQuantity:0,submittedQuantity:0,qualifiedQuantity:0,issuedQuantity:0,responsible:null,suppliers:null,forecastOn:null,batches:[]}}]}
+  const response:any={projectId,projectCode:'PRJ-REAL-001',hasPublishedBom:true,manufacturingReadAt:'2026-10-22T10:00:00+08:00',items:[{...base,sequence:1,impactStage:'Assembly',assemblyStartDate:'2026-10-25',manufacturing},{...base,sequence:2,quantity:2,impactStage:'Commissioning',manufacturing:{...manufacturing,lineId:'line-b',revision:'B',receivedAt:null,status:'待生产接收',assignedQuantity:0,submittedQuantity:0,qualifiedQuantity:0,issuedQuantity:0,responsible:null,suppliers:null,forecastOn:null,batches:[]}}]}
   await page.route(`**/api/projects/${projectId}/procurement-tracking`,r=>r.fulfill({json:response}))
   await page.route(`**/api/projects/${projectId}/export-metadata`,r=>r.fulfill({json:{title:'物料跟踪',company:'测试公司',scope:'当前项目',versionLabel:'版本',version:'测试',exportedAt:'2026-10-22T10:00:00+08:00',exportedBy:'测试人员',fields:[]}}))
   await page.route('**/api/material-inventory?*',r=>r.fulfill({json:{items:[],total:0,lastSuccessfulRefreshAt:'2026-10-22T10:00:00+08:00',warehouseNames:[]}}))
@@ -2797,11 +2820,68 @@ test('nonstandard procurement uses manufacturing quantities, batches and exports
     await expect(panel.getByRole('button',{name:'筛选采购员',exact:true})).toHaveText('全部采购员')
   }
   const stats = panel.locator('.procurement-stats-card')
-  const statsLabels = ['齐套率','超期物料','交期不符','缺料风险','关键物料','待落实物料']
+  const statsLabels = ['齐套进度','节点缺料风险','交期异常','待落实物料']
   await expect(rows).toHaveCount(2);await expect(stats.locator('.procurement-stats-card__label')).toHaveText(statsLabels);await expect(panel).not.toContainText('无PO')
   await expect(stats.first().locator('.procurement-stats-card__value')).toHaveText('0%')
   await expect(stats.last().locator('.procurement-stats-card__value')).toHaveText('1')
+  const readiness = panel.getByRole('button', { name: /^齐套进度/ })
+  await panel.getByRole('button', { name: '筛选已齐套 0 项' }).click()
+  await expect(panel.getByText('没有符合筛选条件的记录')).toBeVisible()
+  await panel.getByRole('button', { name: '筛选未齐套 2 项' }).press('Space')
+  await expect(rows).toHaveCount(2)
+  await readiness.press('Enter')
+  await expect(readiness).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveCount(2)
+  const risk = panel.getByRole('button', { name: /^节点缺料风险/ })
+  await risk.press('Enter')
+  await expect(risk).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.first()).toContainText('影响装配')
+  await expect(rows.last().locator('[title="缺少交期、缺少调试计划开始日期"]')).toHaveText('待确认')
+  const nodeCard = panel.locator('.procurement-stats-card[data-metric="risk"]')
+  const assemblyFilter = nodeCard.getByRole('button', { name: '筛选装配 1 项' })
+  const unconfirmedFilter = nodeCard.getByRole('button', { name: '筛选待确认 1 项' })
+  await assemblyFilter.click()
+  await expect(assemblyFilter).toHaveAttribute('aria-pressed', 'true')
+  await expect(risk).toHaveAttribute('aria-pressed', 'false')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('影响装配')
+  await unconfirmedFilter.press('Space')
+  await expect(unconfirmedFilter).toHaveAttribute('aria-pressed', 'true')
+  await expect(assemblyFilter).toHaveAttribute('aria-pressed', 'false')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first().locator('[title="缺少交期、缺少调试计划开始日期"]')).toHaveText('待确认')
+  await nodeCard.getByRole('button', { name: '筛选调试 0 项' }).click()
+  await expect(panel.getByText('没有符合筛选条件的记录')).toBeVisible()
+  await risk.press('Enter')
+  await expect(rows).toHaveCount(2)
+  const exception = panel.getByRole('button', { name: /^交期异常/ })
+  const overdueFilter = panel.getByRole('button', { name: '筛选已超期 1 项' })
+  const mismatchFilter = panel.getByRole('button', { name: '筛选晚于需求 1 项' })
+  await overdueFilter.click()
+  await expect(rows).toHaveCount(1)
+  await expect(overdueFilter).toHaveAttribute('aria-pressed', 'true')
+  await mismatchFilter.press('Space')
+  await expect(rows).toHaveCount(1)
+  await expect(mismatchFilter).toHaveAttribute('aria-pressed', 'true')
+  await expect(overdueFilter).toHaveAttribute('aria-pressed', 'false')
+  await exception.press('Enter')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('A')
+  const manufacturingFilter = panel.getByRole('button', { name: '筛选制造 1 项' })
+  await manufacturingFilter.click()
+  await expect(manufacturingFilter).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows.first()).toContainText('待生产接收')
+  const pending = panel.getByRole('button', { name: /^待落实物料/ })
+  await pending.click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('待生产接收')
+  await pending.click()
+  await expect(rows).toHaveCount(2)
   await expectOriginalHeaders()
+  await expect(panel.getByLabel('备料明细分页').locator('.procurement-tracking__updated')).toHaveText(/^制造读取：2026\/10\/22/)
+  await panel.getByText('更多操作', { exact: true }).click()
+  await expect(panel.getByRole('button',{name:'库存设置',exact:true})).toHaveCount(0)
   await panel.getByRole('button',{name:'列设置',exact:true}).click()
   const columnSettings=page.getByRole('dialog',{name:'采购跟踪列设置',exact:true})
   await columnSettings.getByText('PR',{exact:true}).click()
@@ -2809,7 +2889,6 @@ test('nonstandard procurement uses manufacturing quantities, batches and exports
   await columnSettings.getByRole('button',{name:'保存',exact:true}).click()
   await expect(panel.getByRole('columnheader',{name:'PR',exact:true})).toBeVisible()
   await expect(panel.getByRole('columnheader',{name:'PO',exact:true})).toBeVisible()
-  await expect(panel.getByRole('button',{name:'库存设置',exact:true})).toHaveCount(0)
   const first=rows.first();await expect(first).toContainText('制造中心');await expect(first).not.toContainText('999')
   expect(inventoryRequests).toEqual([])
   await panel.getByRole('button',{name:'查看非标底板制造明细',exact:true}).first().click()
@@ -2817,12 +2896,14 @@ test('nonstandard procurement uses manufacturing quantities, batches and exports
   await expect.poll(async()=>{const b=(await drawer.boundingBox())!;return b.x+b.width}).toBeLessThanOrEqual(1917)
   await page.screenshot({path:join(tmpdir(),'pdm-procurement-manufacturing-batches.png'),fullPage:false})
   await drawer.getByRole('button',{name:'关闭此对话框'}).click();await expect(drawer).not.toBeVisible()
+  await expect(panel.getByRole('button', { name: '导出 Excel', exact: true })).toBeHidden()
+  await panel.getByText('更多操作', { exact: true }).click()
   const downloaded=page.waitForEvent('download');await panel.getByRole('button',{name:'导出 Excel',exact:true}).click();expect((await downloaded).suggestedFilename()).toMatch(/物料状态清单.*xlsx$/)
   await panel.getByRole('button',{name:'刷新',exact:true}).click();expect(refreshRequests).toEqual([]);expect(inventoryRequests).toEqual([])
   await page.screenshot({path:join(tmpdir(),'pdm-procurement-manufacturing.png'),fullPage:false})
   await page.setViewportSize({width:1000,height:900});await expect(panel).toBeVisible();await panel.getByRole('button',{name:'查看非标底板制造明细',exact:true}).first().click();await expect(drawer).toContainText('外协厂');await expect.poll(async()=>{const b=(await drawer.boundingBox())!;return b.x+b.width}).toBeLessThanOrEqual(1001);await page.screenshot({path:join(tmpdir(),'pdm-procurement-manufacturing-narrow.png'),fullPage:false})
   await drawer.getByRole('button',{name:'关闭此对话框'}).click();await expect(drawer).not.toBeVisible();await page.setViewportSize({width:1916,height:1080})
-  response.items.push({...base,sequence:3,bomKind:'标准件',materialName:'标准紧固件',quantity:2,purchaseOrderNumbers:['PO-STD'],purchaseRequisitionNumbers:['PR-STD'],purchaseRequisitionStatus:'已核准',purchaseOrderStatus:'执行中',purchaseQuantity:2,arrivedQuantity:1})
+  response.items.push({...base,sequence:3,bomKind:'标准件',materialName:'标准紧固件',quantity:2,purchaseOrderNumbers:['PO-STD'],purchaseRequisitionNumbers:['PR-STD'],purchaseRequisitionStatus:'已核准',purchaseOrderStatus:'执行中',purchaseQuantity:1,arrivedQuantity:1,impactStage:'Commissioning',commissioningStartDate:'2099-01-02',latestDeliveryDate:'2099-01-03'})
   await panel.getByRole('button',{name:'刷新',exact:true}).click();await expect(rows).toHaveCount(3)
   await expectOriginalHeaders()
   await expect(stats.locator('.procurement-stats-card__label')).toHaveText(statsLabels);await expect(stats.first().locator('.procurement-stats-card__value')).toHaveText('0%');await expect(rows.last()).toContainText('PO-STD');await expect(rows.last()).toContainText('U9C')
@@ -2830,10 +2911,101 @@ test('nonstandard procurement uses manufacturing quantities, batches and exports
   await page.screenshot({path:join(tmpdir(),'pdm-procurement-mixed-sources.png'),fullPage:false})
   await panel.getByLabel('筛选物料分类').selectOption('标准件');await expect(rows).toHaveCount(1);await expectOriginalHeaders()
   await expect(stats.locator('.procurement-stats-card__label')).toHaveText(statsLabels);await expect(stats.first().locator('.procurement-stats-card__value')).toHaveText('0%')
+  const commissioningFilter = nodeCard.getByRole('button', { name: '筛选调试 1 项' })
+  await commissioningFilter.click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('影响调试')
+  await expect(panel.getByLabel('筛选物料分类')).toHaveValue('标准件')
+  const purchaseFilter = panel.getByRole('button', { name: '筛选采购 1 项' })
+  await purchaseFilter.click()
+  await expect(purchaseFilter).toHaveAttribute('aria-pressed', 'true')
+  await expect(commissioningFilter).toHaveAttribute('aria-pressed', 'false')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('标准紧固件')
+  await expect(panel.getByLabel('筛选物料分类')).toHaveValue('标准件')
+  await purchaseFilter.click()
   await panel.getByLabel('筛选物料分类').selectOption('非标件');await expect(rows).toHaveCount(2);await expectOriginalHeaders()
   await expect(stats.locator('.procurement-stats-card__label')).toHaveText(statsLabels);await expect(stats.first().locator('.procurement-stats-card__value')).toHaveText('0%')
   await panel.getByRole('button',{name:'筛选采购状态',exact:true}).click();await page.locator('.procurement-tracking__multi-options:visible').getByRole('checkbox',{name:'待生产接收',exact:true}).check();await expect(rows).toHaveCount(1);await expect(rows).toContainText('B')
+  await page.keyboard.press('Escape')
+  response.items[0].manufacturing = { ...manufacturing, qualifiedQuantity: 10 }
+  await panel.getByRole('button', { name: '刷新', exact: true }).click()
+  const completeFilter = panel.getByRole('button', { name: '筛选已齐套 1 项' })
+  await completeFilter.click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('A')
+  await panel.getByRole('button', { name: '筛选未齐套 1 项' }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('B')
+  await readiness.press('Enter')
+  await expect(rows).toHaveCount(2)
+  await expect(panel.getByLabel('筛选物料分类')).toHaveValue('非标件')
   expectNoRuntimeErrors(errors);await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+})
+
+test('work hours copy by pointer and previous weekday saves without another dialog', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-24T02:00:00Z'))
+  await page.setViewportSize({ width: 1787, height: 982 })
+  const project = { id: 'hours-copy', code: 'R700026', name: '自动化存档规则验收 20261011-032701 装配单元工时回归项目' }
+  const projectFields = { projectId: project.id, projectCode: project.code, projectName: project.name,
+    rootProjectId: project.id, rootProjectCode: project.code, rootProjectName: project.name }
+  const sheet: WorkHoursView['sheets'][number] = { companyId: 'org-ks', username: 'admin', month: '2026-12', rowVersion: 2, history: [],
+    entries: [{ ...projectFields, id: 'source', date: '2026-12-17', location: '厂内', hours: 8 },
+      { ...projectFields, id: 'existing', date: '2026-12-19', location: '厂内', hours: 2 }] }
+  const view: WorkHoursView = { today: '2026-12-24', startDate: '2026-12-01', username: 'admin', displayName: '系统管理员',
+    scope: '仅本人', people: [], projects: [{ ...project, ...projectFields }], sheets: [sheet] }
+  const writes: SaveWorkHours[] = []
+  await page.route(/\/api\/work-hours(?:\?.*)?$/, async route => {
+    if (route.request().method() === 'PUT') {
+      const input = route.request().postDataJSON() as SaveWorkHours
+      writes.push(input)
+      sheet.entries = [...sheet.entries.filter(entry => entry.date !== input.from),
+        ...input.entries.map((entry, index) => ({ ...projectFields, ...entry, id: `copy-${index}` }))]
+      sheet.rowVersion++
+    }
+    await route.fulfill({ json: view })
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号', exact: true }).fill('admin')
+  await login.getByPlaceholder('请输入密码').fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await page.locator('.pdm-sidebar').getByRole('button', { name: '工时管理', exact: true }).click()
+  const panel = page.getByRole('region', { name: '工时管理', exact: true })
+  const day = (date: string) => panel.locator(`[data-work-hours-date="${date}"]`)
+  const source = day('2026-12-17')
+  await expect(source).toHaveText(/8 小时/)
+  const label = panel.locator('.wh-recent > button > span').filter({ hasText: project.code })
+  await expect(label).toHaveCSS('text-align', 'left')
+  await expect(label).toHaveCSS('text-overflow', 'ellipsis')
+  await expect.poll(() => label.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true)
+  await expect(label).toHaveText(new RegExp(`^${project.code}`))
+
+  const dragToDay = async (targetDate: string, allowed: boolean) => {
+    const sourceBox = (await source.boundingBox())!
+    const release = day(targetDate)
+    const target = (await release.boundingBox())!
+    await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2)
+    await page.mouse.down()
+    try {
+      await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 8 })
+      if (allowed) await expect(release).toHaveClass(/is-drop-target/)
+      else await expect(release).not.toHaveClass(/is-drop-target/)
+    } finally { await page.mouse.up() }
+  }
+  await dragToDay('2026-12-25', false)
+  expect(writes).toHaveLength(0)
+  await dragToDay('2026-12-19', true)
+  await expect(day('2026-12-19')).toHaveText(/10 小时/)
+  await expect(source).toHaveText(/8 小时/)
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).toMatchObject({ from: '2026-12-19', entries: [{ projectId: project.id, hours: 10 }], versions: [{ month: '2026-12', rowVersion: 2 }] })
+  await day('2026-12-21').click()
+  await panel.getByRole('button', { name: '复制前一天', exact: true }).click()
+  await expect(day('2026-12-21')).toHaveText(/10 小时/)
+  await expect(page.getByRole('dialog', { name: /复制.*记录/ })).toHaveCount(0)
+  expect(writes).toHaveLength(2)
+  expect(writes[1]).toMatchObject({ from: '2026-12-21', entries: [{ projectId: project.id, hours: 10 }], versions: [{ month: '2026-12', rowVersion: 3 }] })
 })
 
 test('work hours organization tree scopes personnel, charts and completeness on LAN HTTP',async({page})=>{
@@ -3352,7 +3524,7 @@ test('stocked material cycle hints explain insufficient data on hover and focus'
   let loads = 0
   await page.route('**/api/auth/login', route => route.fulfill({ json: {
     accessToken: 'e2e-token', expiresAt: '2099-01-01T00:00:00Z', username: 'stock-cycle-qa', displayName: '采购周期测试',
-    role: 'ProductionViewer', permissions: ['standard-library.view', 'stock.view', 'purchase-analysis.view'],
+    role: 'Engineer', permissions: ['standard-library.view', 'stock.view', 'stock.purchase-cycle.view'],
     primaryCompanyId: 'org-ks', activeCompanyId: 'org-ks', activeCompanyName: '周期测试公司',
     accessibleCompanies: [{ id: 'org-ks', name: '周期测试公司', code: '7' }],
   } }))
@@ -3363,10 +3535,10 @@ test('stocked material cycle hints explain insufficient data on hover and focus'
     loads++
     return route.fulfill({ json: {
       scope: { organizationCode: '7' }, total: 1, page: 1, pageSize: 50, lowStockCount: 0,
-      cycles: { today: '2026-12-23', settings: { minDays: 60, maxDays: 120, idleDays: 180 }, counts: { all: 1, insufficient: 1 }, insufficientReason: reason },
+      cycles: { today: '2026-12-23', settings: { minDays: 60, maxDays: 120, idleDays: 180 }, counts: { all: 1, insufficient: 1, review: 1 }, insufficientReason: reason },
       items: [{ material: { id: 'stock-test', materialCode: '01020009211', name: '周期测试料号', unitCode: '001' },
         snapshot: { isFormal: true, plan: null }, cycle: { rating: 'insufficient', sampleMonths: 24, sampleCount: reason ? 0 : 2,
-          history: [], insufficientReason: reason ? null : fewRecords } }],
+          annualCount: 2, lastInterval: 70, daysSince: 421, history: [], insufficientReason: reason ? null : fewRecords } }],
     } })
   })
   await page.goto('/', { waitUntil: 'domcontentloaded' })
@@ -3377,6 +3549,12 @@ test('stocked material cycle hints explain insufficient data on hover and focus'
   await page.locator('.pdm-sidebar').getByRole('button', { name: '标准物料', exact: true }).click()
   await page.locator('.pdm-navigation-tabs').getByRole('tab', { name: '常备件', exact: true }).click()
   const stock = page.getByRole('region', { name: '常备件', exact: true })
+  await expect(page.locator('.pdm-sidebar').getByRole('button', { name: '采购分析', exact: true })).toHaveCount(0)
+  await expect(stock.getByRole('navigation', { name: '采购周期筛选' }).getByRole('button', { name: '待复核 1' })).toBeVisible()
+  for (const label of ['采购周期评价', '年采购次数', '上次间隔', '平均间隔', '距今未采购'])
+    await expect(stock.getByRole('columnheader', { name: label, exact: true })).toBeVisible()
+  await expect(stock.getByText('421天', { exact: true })).toBeVisible()
+  await expect(stock.getByRole('button', { name: '库存参数优化', exact: true })).toHaveCount(0)
   const evaluation = stock.getByRole('button', { name: '数据不足', exact: true })
   const tooltip = (message: string) => page.getByRole('tooltip').filter({ hasText: message })
   await evaluation.hover()
@@ -3562,6 +3740,7 @@ for (const canManageCategories of [true, false]) test(
 
 
 test('standard library shows nonempty asset icons and previews attachments before downloading', async ({ page }) => {
+  test.setTimeout(60_000)
   await mockPlanCompanionPanels(page)
   const errors: string[] = [], downloads: string[] = []
   page.on('pageerror', error => errors.push(error.message))
@@ -3571,15 +3750,41 @@ test('standard library shows nonempty asset icons and previews attachments befor
   await page.route('**/api/material-categories?*', route => route.fulfill({ json: [] }))
   await page.route('**/api/standard-library/categories*', route => route.fulfill({ json: [] }))
   await page.route('**/api/standard-library/materials?*', route => route.fulfill({ json: { items: [{ material, categories: [], coverImage: { id: 'cover1' } }, { material: { ...material, id: 'empty-material', materialCode: '01021000206', name: '暂无附件物料', model3DAttachmentCount: 0, documentAttachmentCount: 0 }, categories: [], coverImage: null }], total: 2, page: 1, pageSize: 50 } }))
-  const attachments = [{ id: 'manual', materialId: material.id, kind: 'Document', originalFileName: '产品说明.pdf', uploadedBy: '工程师' }, { id: 'photo', materialId: material.id, kind: 'Document', originalFileName: '产品外观.png', uploadedBy: '工程师' }, { id: 'word', materialId: material.id, kind: 'Document', originalFileName: '说明.docx', uploadedBy: '工程师' }]
-  await page.route('**/api/materials/asset-material/attachments?*', route => route.fulfill({ json: route.request().url().includes('CoverImage') ? ['cover1','cover2'].map(id => ({ id, materialId: material.id, kind: 'CoverImage', originalFileName: id + '.png' })) : attachments }))
+  const documents = [{ id: 'manual', materialId: material.id, kind: 'Document', originalFileName: '产品说明.pdf', uploadedBy: '工程师' }, { id: 'photo', materialId: material.id, kind: 'Document', originalFileName: '产品外观.png', uploadedBy: '工程师' }, { id: 'word', materialId: material.id, kind: 'Document', originalFileName: '说明.docx', uploadedBy: '工程师' }]
+  const covers = ['cover1', 'cover2'].map(id => ({ id, materialId: material.id, kind: 'CoverImage', originalFileName: id + '.png' }))
+  const drawings = [
+    { id: 'drawing', materialId: material.id, kind: 'Drawing2D', originalFileName: '外形图.dwg', versionNumber: 1 },
+    { id: 'model-now', materialId: material.id, kind: 'Model3D', originalFileName: '现用模型.step', versionNumber: 2, isEnabled: true },
+    { id: 'model-old', materialId: material.id, kind: 'Model3D', originalFileName: '历史模型.step', versionNumber: 1 },
+  ]
+  let attachmentLists = 0
+  await page.route(/\/api\/materials\/asset-material\/attachments(?:\?.*)?$/, route => {
+    attachmentLists++
+    const kind = new URL(route.request().url()).searchParams.get('kind')
+    return route.fulfill({ json: [...covers, ...drawings, ...documents].filter(file => !kind || file.kind === kind) })
+  })
   const pdfStream = 'BT /F1 20 Tf 50 250 Td (Product Manual / Preview) Tj ET\n50 80 400 100 re S\n'
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 350] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>', `<< /Length ${Buffer.byteLength(pdfStream)} >>\nstream\n${pdfStream}endstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
   let pdf = '%PDF-1.4\n'; const offsets = [0]
   objects.forEach((object, index) => { offsets.push(Buffer.byteLength(pdf)); pdf += `${index + 1} 0 obj\n${object}\nendobj\n` })
   const xref = Buffer.byteLength(pdf)
   pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`
-  await page.route('**/api/materials/asset-material/attachments/*/file', route => route.request().url().includes('/manual/') ? route.fulfill({ contentType: 'application/pdf', body: Buffer.from(pdf) }) : route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII=', 'base64') }))
+  const coverImages = await page.evaluate(() => [[960, 160], [160, 960]].map(([width, height]) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = width!
+    canvas.height = height!
+    const context = canvas.getContext('2d')!
+    context.fillStyle = '#1969a6'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/png').split(',')[1]!
+  }))
+  await page.route('**/api/materials/asset-material/attachments/*/file', route => {
+    const id = route.request().url().split('/').at(-2)
+    if (id === 'manual') return route.fulfill({ contentType: 'application/pdf', body: Buffer.from(pdf) })
+    if (id === 'cover1' || id === 'cover2') return route.fulfill({ contentType: 'image/png', body: Buffer.from(coverImages[id === 'cover1' ? 0 : 1]!, 'base64') })
+    if (drawings.some(file => file.id === id)) return route.fulfill({ contentType: 'application/octet-stream', body: 'drawing fixture' })
+    return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII=', 'base64') })
+  })
   await page.goto('/', { waitUntil: 'domcontentloaded' }); await expect(page).toHaveTitle(/PLM|UPLM|PDM/)
   const login = page.getByLabel('登录PLM')
   await login.getByRole('textbox', { name: '账号' }).fill('admin'); await login.getByRole('textbox', { name: '密码' }).fill('correct-password'); await login.getByRole('button', { name: '登录', exact: true }).click()
@@ -3588,11 +3793,40 @@ test('standard library shows nonempty asset icons and previews attachments befor
   await expect(rows).toHaveCount(2)
   await expect(rows.first().locator('td.pdm-name-column .cell')).toHaveCSS('text-align','left')
   await expect(library.locator('.material-list-table th.pdm-name-column .cell')).toHaveCSS('text-align','center')
-  await rows.first().locator('.cover-preview-button').click()
+  const cover = rows.first().locator('.cover-preview-button')
+  await expect(cover.locator('img')).toHaveCSS('object-fit', 'contain')
+  const totalBefore = attachmentLists
+  await cover.click()
   const previewDialog = page.getByRole('dialog', { name: '料品图片' })
   await expect(previewDialog).toContainText('cover1.png')
+  const previewImage = previewDialog.locator('.material-image-stage > img')
+  await expect.poll(() => previewImage.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(960)
+  await expect(previewImage).toHaveCSS('object-fit', 'contain')
+  const header = previewDialog.getByRole('group', { name: '料品附件下载' })
+  const drawing = page.waitForEvent('download')
+  await header.getByRole('button', { name: '下载 2D', exact: true }).click()
+  expect((await drawing).suggestedFilename()).toBe('外形图.dwg')
+  await header.getByRole('button', { name: '下载 3D', exact: true }).click()
+  const model = page.waitForEvent('download')
+  await page.getByRole('menuitem', { name: /现用模型\.step/ }).click()
+  expect((await model).suggestedFilename()).toBe('现用模型.step')
+  await header.getByRole('button', { name: '下载资料', exact: true }).click()
+  const documentDownload = page.waitForEvent('download')
+  await page.getByRole('menuitem', { name: '说明.docx', exact: true }).click()
+  expect((await documentDownload).suggestedFilename()).toBe('说明.docx')
+  expect(attachmentLists - totalBefore).toBe(1)
+  downloads.length = 0
   await previewDialog.getByText('下一张').click()
   await expect(previewDialog).toContainText('cover2.png')
+  const initialViewport = page.viewportSize()!
+  await page.setViewportSize({ width: 420, height: 455 })
+  await expect.poll(() => previewImage.evaluate(image => (image as HTMLImageElement).naturalHeight)).toBe(960)
+  const stageBox = (await previewDialog.locator('.material-image-stage').boundingBox())!
+  const imageBox = (await previewImage.boundingBox())!
+  expect(imageBox).toEqual(stageBox)
+  expect(imageBox.y + imageBox.height).toBeLessThan(455)
+  await expect(header.getByRole('button', { name: '下载资料', exact: true })).toBeInViewport()
+  await page.setViewportSize(initialViewport)
   const bottomGap = await previewDialog.locator('.material-image-dialog').evaluate(el => el.getBoundingClientRect().bottom - el.querySelector('.material-image-navigation')!.getBoundingClientRect().bottom)
   expect(bottomGap).toBeGreaterThanOrEqual(0)
   expect(bottomGap).toBeLessThanOrEqual(32)
@@ -4571,6 +4805,7 @@ async function expectAlignedBudgetCards(cards: Locator) {
 }
 
 test('project budget compares costs and saves manual amounts', async ({ page }, testInfo) => {
+  test.setTimeout(60_000)
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   const assessmentRootCode = 'PRJ-REAL-001'
@@ -4589,9 +4824,12 @@ test('project budget compares costs and saves manual amounts', async ({ page }, 
       expect(body.expectedRowVersion).toBe(assessmentVersion)
       assessmentVersion++
       expect(body.groups[0].category).toBe('Standard')
+      expect(body.groups[0].name).toBe('控制部分')
+      expect(body.groups[0].items.map((item: { quantity: number | null }) => item.quantity)).toEqual([2, 1, null])
       expect(body.groups[1].category).toBe('Labor')
+      expect(body.groups[1].name).toBe('机械设计评估')
       expect(body.groups[1].items[0].laborCategory).toBe('MechanicalDesign')
-      assessmentGroups = body.groups
+      assessmentGroups = (body.groups as AssessmentGroup[]).map(group => ({ ...group, items: group.items.filter(item => item.quantity != null || item.name.trim()) }))
       assessmentSaved = true
     }
     const amounts = Object.fromEntries(['Standard', 'MechanicalDesign'].map(category => [category, assessmentSum(assessmentGroups.flatMap(group => group.items.filter(item => (group.category === 'Labor' ? item.laborCategory : group.category) === category).map(assessmentItemTotal)))]))
@@ -4707,13 +4945,50 @@ test('project budget compares costs and saves manual amounts', async ({ page }, 
   await page.setViewportSize({ width: 1280, height: 720 })
   await assessmentList.locator('tbody tr td').nth(1).click()
   await budget.getByRole('button', { name: '添加分组' }).click()
-  await budget.getByLabel('分组名称').first().fill('标准件评估')
+  await page.setViewportSize({ width: 1787, height: 982 })
+  const groupHeader = budget.locator('.pdm-assessment-group > header').first()
+  const groupHeaderAlignment = () => groupHeader.evaluate(header => {
+    const bounds = (selector: string) => header.querySelector(selector)!.getBoundingClientRect()
+    const name = bounds('.el-autocomplete .el-input__wrapper')
+    const category = bounds('.el-select__wrapper')
+    const add = bounds('.pdm-budget__actions button:first-child')
+    const remove = bounds('.pdm-budget__actions button:last-child')
+    const center = (box: DOMRect) => box.y + box.height / 2
+    return {
+      adjacentFields: category.left >= name.right - 1 && category.left - name.right <= 12 && Math.abs(center(category) - center(name)) <= 1,
+      alignedButtons: Math.abs(add.top - remove.top) <= 1 && Math.abs(add.height - remove.height) <= 1 && Math.abs(add.width - remove.width) <= 1,
+      actionsAtRight: Math.abs(header.getBoundingClientRect().right - remove.right) <= 2,
+      actionsBelow: add.top >= category.bottom,
+    }
+  })
+  await expect.poll(groupHeaderAlignment).toEqual({ adjacentFields: true, alignedButtons: true, actionsAtRight: true, actionsBelow: false })
+  await groupHeader.evaluate(header => { (header as HTMLElement).style.maxWidth = '370px' })
+  await expect.poll(groupHeaderAlignment).toEqual({ adjacentFields: true, alignedButtons: true, actionsAtRight: true, actionsBelow: true })
+  await groupHeader.evaluate(header => { (header as HTMLElement).style.removeProperty('max-width') })
+  const groupName = budget.getByLabel('分组名称', { exact: true }).first()
+  await groupName.click()
+  const options = page.locator('.pdm-assessment-name-suggestions').getByRole('option')
+  await expect(options).toHaveText(['控制部分', '气动部分', '工装部分', '测试部分', '软件部分', '输送系统',
+    '送料单元', '拧紧单元', '压装单元', '涂胶单元', '焊接单元'])
+  await page.getByRole('option', { name: '气动部分', exact: true }).click()
+  await expect(groupName).toHaveValue('气动部分')
+  await groupName.fill('控制')
+  await expect(options).toHaveText(['控制部分'])
+  await groupName.press('ArrowDown')
+  await groupName.press('Enter')
+  await expect(groupName).toHaveValue('控制部分')
   await budget.getByRole('button', { name: '添加明细' }).first().click()
+  await expect(budget.getByLabel('评估数量').first()).toHaveValue('1')
   await budget.getByLabel('明细名称').first().fill('气缸')
   await budget.getByLabel('评估数量').fill('2')
   await budget.getByLabel('评估单价').first().fill('125')
   await budget.getByLabel('评估单价').first().blur()
   await expect(budget.locator('.pdm-assessment-group tfoot')).toContainText('250.00')
+  await budget.getByRole('button', { name: '添加明细' }).first().click()
+  await budget.getByLabel('明细名称').nth(1).fill('待询价接头')
+  await expect(budget.getByLabel('评估数量').nth(1)).toHaveValue('1')
+  await budget.getByRole('button', { name: '添加明细' }).first().click()
+  await expect(budget.getByLabel('评估数量').nth(2)).toHaveValue('1')
   await budget.getByRole('button', { name: '添加分组' }).click()
   await budget.getByLabel('分组名称').nth(1).fill('机械设计评估')
   await budget.locator('.pdm-assessment-group').nth(1).locator('.el-select__wrapper').first().click()
@@ -4721,11 +4996,12 @@ test('project budget compares costs and saves manual amounts', async ({ page }, 
   await budget.getByRole('button', { name: '添加明细' }).nth(1).click()
   await expect(budget.locator('.pdm-assessment-group').nth(1).getByRole('combobox', { name: '分组类型', exact: true })).toBeVisible()
   await expect(budget.locator('.pdm-assessment-group').nth(1).getByRole('combobox', { name: '人工类型', exact: true })).toBeVisible()
+  await expect(budget.getByLabel('评估工时')).toHaveValue('')
   await budget.locator('.pdm-assessment-group').nth(1).locator('tbody .el-select__wrapper').click()
   await page.getByRole('option', { name: '机械设计', exact: true }).click()
-  await budget.getByLabel('明细名称').nth(1).fill('设计工时')
+  await budget.locator('.pdm-assessment-group').nth(1).getByLabel('明细名称').fill('设计工时')
   await budget.getByLabel('评估工时').fill('3')
-  await expect(budget.getByLabel('评估单价')).toHaveCount(1)
+  await expect(budget.locator('.pdm-assessment-group').nth(1).getByLabel('评估单价')).toHaveCount(0)
   await expect(budget.getByRole('button', { name: '工时单价设置' })).toHaveCount(0)
   await expect(budget.locator('.pdm-budget-assessment > footer')).toContainText('550.00')
   await page.screenshot({ path: testInfo.outputPath('project-budget-assessment.png'), fullPage: false })
@@ -4735,10 +5011,12 @@ test('project budget compares costs and saves manual amounts', async ({ page }, 
   await assessmentNotesDialog.getByRole('button', { name: '添加备注', exact: true }).click()
   await expect(assessmentNotesDialog.locator('article')).toContainText('保留未保存的评估明细')
   await assessmentNotesDialog.getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(budget.getByLabel('分组名称').first()).toHaveValue('标准件评估')
+  await expect(budget.getByLabel('分组名称').first()).toHaveValue('控制部分')
   await expect(budget.getByLabel('评估工时')).toHaveValue('3.00')
   await budget.getByRole('button', { name: '保存评估' }).click()
   await expect.poll(() => assessmentSaved).toBe(true)
+  await expect(budget.getByLabel('评估数量')).toHaveCount(2)
+  await expect(budget.getByLabel('评估数量').nth(1)).toHaveValue('1')
   await budget.getByRole('tab', { name: '预算评估', exact: true }).click()
   await budget.getByRole('button', { name: '返回列表', exact: true }).click()
   await expect(assessmentList.locator('thead th')).toHaveText(['项目号', '项目名称', '主设计', '物料成本', '人工成本', '备注', '更新时间', '操作'])
@@ -4763,6 +5041,82 @@ test('project budget compares costs and saves manual amounts', async ({ page }, 
   await expect(budget.locator('.pdm-budget__cards article')).toHaveCount(5)
   await page.screenshot({ path: testInfo.outputPath('project-budget-compact.png'), fullPage: false })
   expectNoRuntimeErrors(errors)
+})
+
+test('project budget applies a tax-exclusive procurement correction and restores the original price', async ({ page }) => {
+  const code = 'PRJ-REAL-001'
+  const item = { id: 'assessment-item', name: '气缸', model: null, brand: null, note: null, quantity: 10, unitPrice: 100 }
+  const group = { id: 'assessment-group', name: '机构件', category: 'Standard', laborCategory: null, items: [item] }
+  let price: number | null = null, version = 1, canCorrect = true
+  const correctionWrites: Array<number | null> = []
+  const rows = [calculateBudgetRow({ category: 'Standard', budgetAmount: 1200, actualAmount: 600, remainingAmount: 0, plannedHours: null,
+    hourlyRate: null, actualHours: null, actualHourlyRate: null, remainingHours: null, note: null }, null)]
+  await page.route(`**/api/projects/${projectId}/budget`, route => route.fulfill({ json: { projectId, rows, orders: [], canEdit: false,
+    canViewBudget: true, canViewActual: true, canViewReserve: false, rowVersion: version } }))
+  await page.route(`**/api/projects/${projectId}/budget/assessments`, async route => {
+    let previous = price
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON()
+      expect(body).toEqual({ expectedRowVersion: version, purchaseCorrections: [{ groupId: group.id, itemId: item.id, unitPrice: version === 1 ? 85 : null }] })
+      price = body.purchaseCorrections[0].unitPrice
+      correctionWrites.push(price)
+      version++
+    }
+    const total = (price ?? item.unitPrice) * item.quantity
+    await route.fulfill({ json: { sheets: [{ projectId, projectCode: code, projectName: '真实装配项目', designLead: null, canEdit: false,
+      canCorrectPurchasePrices: canCorrect, rowVersion: version, total, groups: [{ ...group, items: [{ ...item,
+        purchaseCorrection: version > 1 ? { unitPrice: price, previousUnitPrice: previous, updatedBy: 'engineer', updatedAt: '2026-12-24T08:00:00Z' } : null }] }] }],
+    amounts: { Standard: total } } })
+  })
+  await page.setViewportSize({ width: 1659, height: 909 })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByPlaceholder('请输入密码').fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('navigation', { name: '项目功能' }).getByRole('button', { name: '预算', exact: true }).click()
+  const budget = page.locator('.pdm-budget')
+  const open = async (editable = true) => {
+    await budget.getByRole('tab', { name: '预算评估', exact: true }).click()
+    await budget.getByRole('button', { name: editable ? '编辑评估' : '查看评估', exact: true }).click()
+  }
+  const summary = () => budget.getByRole('tab', { name: '预算汇总', exact: true }).click()
+  const assessmentCell = budget.locator('.pdm-budget__costs table').first().locator('tbody tr').filter({ has: page.getByText('标准件', { exact: true }) })
+  await expect(assessmentCell).toContainText('1,000.00')
+  await open()
+  await expect(budget.getByText(/请填写未税单价（不含增值税）/)).toHaveCount(0)
+  for (const name of ['单价（未税）', '采购纠偏单价（未税）', '总价（未税）'])
+    await expect(budget.getByRole('columnheader', { name, exact: true })).toBeVisible()
+  await expect(budget.getByRole('rowheader', { name: '评估合计（未税）', exact: true })).toBeVisible()
+  await expect(budget.getByLabel('分组名称', { exact: true })).toBeDisabled()
+  await expect(budget.getByRole('spinbutton', { name: '评估单价', exact: true })).toBeDisabled()
+  const correction = budget.getByRole('spinbutton', { name: '采购纠偏未税单价' })
+  const save = budget.getByRole('button', { name: '保存评估', exact: true })
+  await correction.fill('85')
+  await correction.press('Tab')
+  await expect(budget.getByRole('table', { name: '评估合计（未税）' })).toContainText('850.00')
+  await save.click()
+  await expect(save).toBeDisabled()
+  await summary()
+  await expect(assessmentCell).toContainText('850.00')
+  await expect(assessmentCell.getByText('含采购纠偏')).toBeVisible()
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await open()
+  await correction.fill('')
+  await correction.press('Tab')
+  await save.click()
+  await expect(save).toBeDisabled()
+  await summary()
+  await expect(assessmentCell).toContainText('1,000.00')
+  await expect(budget.getByText('含采购纠偏')).toHaveCount(0)
+  expect(correctionWrites).toEqual([85, null])
+  canCorrect = false
+  await budget.getByRole('button', { name: '刷新', exact: true }).click()
+  await open(false)
+  await expect(budget.getByRole('columnheader', { name: '采购纠偏单价（未税）' })).toBeVisible()
+  await expect(correction).toHaveCount(0)
+  await expect(save).toHaveCount(0)
 })
 
 test('budget viewers append notes and inspect history without editing amounts', async ({ page }, testInfo) => {
@@ -6083,6 +6437,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     ...(/drawing review select all/.test(testInfo.title) ? ['drawing-review.submit'] : []),
   ]
   const scenarioProjectPermissions = [
+    ...(/project budget|budget viewers/.test(testInfo.title) ? ['project.budget.view'] : []),
     ...(/release/.test(testInfo.title) ? ['release.manage', 'release.mechanical'] : []),
     ...(/drawing review/.test(testInfo.title) ? ['drawing-review.decide'] : []),
   ]
@@ -7164,7 +7519,7 @@ test('project overview renders five-stage progress and shipping countdown', asyn
   expectNoRuntimeErrors(errors)
 })
 
-test('procurement summary cards use ten pixel vertical gaps without subtitles', async ({ page }, testInfo) => {
+test('procurement summary cards keep ten pixel vertical gaps and fit their details', async ({ page }, testInfo) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/api/projects/*/procurement-tracking', route => route.fulfill({
@@ -7182,21 +7537,38 @@ test('procurement summary cards use ten pixel vertical gaps without subtitles', 
   const panel = page.getByLabel('采购跟踪', { exact: true })
   const stats = panel.getByRole('group', { name: '采购跟踪统计' })
   await expect(panel.getByText(/当前项目尚无已发布/)).toBeVisible()
-  await expect(stats.locator('.procurement-stats-card__label')).toHaveText(['齐套率', '超期物料', '交期不符', '缺料风险', '关键物料', '待落实物料'])
-  await expect(stats.locator('.procurement-stats-card__value')).toHaveText(['—', '0', '0', '0', '0', '0'])
-  await expect(stats.locator('.procurement-stats-card__sub')).toHaveCount(0)
+  const pagination = panel.getByLabel('备料明细分页')
+  await expect(pagination).toContainText('共 0 条')
+  await expect(pagination.locator('.procurement-tracking__updated')).toHaveText('刷新：—')
+  const actions = panel.locator('.procurement-tracking__actions')
+  await expect(actions.locator(':scope > button')).toHaveText(['刷新'])
+  const moreActions = actions.locator('summary', { hasText: '更多操作' })
+  await moreActions.click()
+  await expect(actions.getByRole('button', { name: '导出 Excel', exact: true })).toBeDisabled()
+  await moreActions.press('Escape')
+  await expect(stats.locator('.procurement-stats-card__label')).toHaveText(['齐套进度', '节点缺料风险', '交期异常', '待落实物料'])
+  await expect(stats.locator('.procurement-stats-card__value')).toHaveText(['—', '0', '0', '0'])
+  await expect(stats.locator('.procurement-stats-card__detail')).toHaveCount(4)
 
   for (const width of [1707, 1000]) {
     await page.setViewportSize({ width, height: 974 })
     await expect.poll(() => stats.evaluate(element => {
-      const cards = Array.from(element.querySelectorAll('article')).map(card => card.getBoundingClientRect())
+      const cards = Array.from(element.querySelectorAll('.procurement-stats-card')).map(card => card.getBoundingClientRect())
       const previous = element.previousElementSibling!.getBoundingClientRect()
       const next = element.nextElementSibling!.getBoundingClientRect()
       return [
         Math.round(Math.min(...cards.map(card => card.top)) - previous.bottom),
         Math.round(next.top - Math.max(...cards.map(card => card.bottom))),
+        Math.round(Math.max(...cards.map(card => card.height)) - Math.min(...cards.map(card => card.height))),
       ]
-    })).toEqual([10, 10])
+    })).toEqual([10, 10, 0])
+    await expect.poll(() => stats.locator('.procurement-stats-card').evaluateAll(cards => cards.every(card => {
+      const box = card.getBoundingClientRect()
+      return [...card.querySelectorAll('.procurement-stats-card__detail > *, strong')].every(part => {
+        const text = part.getBoundingClientRect()
+        return text.left >= box.left && text.right <= box.right && text.top >= box.top && text.bottom <= box.bottom
+      })
+    }))).toBe(true)
   }
   await page.screenshot({ path: testInfo.outputPath('procurement-summary-gaps.png'), animations: 'disabled' })
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
@@ -7204,6 +7576,13 @@ test('procurement summary cards use ten pixel vertical gaps without subtitles', 
 })
 
 test('procurement BOM kind filter stays on one line and filters all three kinds', async ({ page }, testInfo) => {
+  await mockPlanCompanionPanels(page)
+  await page.route('**/api/material-inventory?*', route => route.fulfill({
+    json: { items: [], total: 0, warehouseNames: ['常备仓'], lastSuccessfulRefreshAt: '2026-09-17T12:00:00Z' },
+  }))
+  await page.route(`**/api/projects/${projectId}/export-metadata`, route => route.fulfill({
+    json: { title: '物料跟踪', company: '测试公司', exportedAt: '2026-09-17T12:00:00Z', exportedBy: '测试人员', fields: [] },
+  }))
   await page.route(`**/api/projects/${projectId}/procurement-tracking`, route => route.fulfill({ json: {
     projectId, projectCode: 'PRJ-REAL-001', hasPublishedBom: true, lastSuccessfulRefreshAt: '2026-09-17T12:00:00Z', items: [
       { sequence: 1, projectCode: 'PRJ-REAL-001', materialCode: 'STD-01', materialName: '标准紧固件', brand: 'UPTON', quantity: 1, bomKind: 'Standard', purchaseRequisitionNumbers: [], purchaseRequisitionStatus: '未请购', purchaseOrderNumbers: [], purchaseOrderStatus: '未采购', purchaseQuantity: 0, arrivedQuantity: 0, details: [] },
@@ -7236,7 +7615,7 @@ test('procurement BOM kind filter stays on one line and filters all three kinds'
   await expect(kindFilter.locator('option')).toHaveText(['全部分类', '标准件', '非标件', '电气件'])
   const layout = await page.locator('.procurement-tracking__heading').evaluate(heading => {
     const filters = heading.querySelector<HTMLElement>('.procurement-tracking__filters')!
-    const controls = [...heading.querySelectorAll<HTMLElement>('.procurement-tracking__filters > :not(datalist), .procurement-tracking__actions > *, .procurement-tracking__updated')]
+    const controls = [...heading.querySelectorAll<HTMLElement>('.procurement-tracking__filters > :not(datalist), .procurement-tracking__actions > *')]
       .filter(element => element.getBoundingClientRect().width > 0)
     const centers = controls.map(element => {
       const rect = element.getBoundingClientRect()
@@ -7252,6 +7631,19 @@ test('procurement BOM kind filter stays on one line and filters all three kinds'
   expect(layout.headingOverflow).toBeLessThanOrEqual(1)
   expect(layout.centerSpread).toBeLessThanOrEqual(1)
 
+  const pagination = procurement.getByLabel('备料明细分页')
+  const refreshedAt = pagination.locator('.procurement-tracking__updated')
+  const total = pagination.getByText('共 3 条', { exact: true })
+  await expect(refreshedAt).toHaveText(/^刷新：2026\/9\/17/)
+  const timestampBox = (await refreshedAt.boundingBox())!
+  const totalBox = (await total.boundingBox())!
+  expect(timestampBox.x + timestampBox.width).toBeLessThan(totalBox.x)
+  expect(Math.abs(timestampBox.y + (timestampBox.height - totalBox.height) / 2 - totalBox.y)).toBeLessThan(1)
+  await expect(procurement.locator('.procurement-tracking__heading .procurement-tracking__updated')).toHaveCount(0)
+  const moreActions = procurement.getByText('更多操作', { exact: true })
+  const inventorySettingsAction = procurement.getByRole('button', { name: '库存设置', exact: true })
+  await expect(inventorySettingsAction).toBeHidden()
+  await moreActions.click()
   await procurement.getByRole('button', { name: '列设置', exact: true }).click()
   const columnSettings = page.getByRole('dialog', { name: '采购跟踪列设置' })
   await expect(columnSettings).toBeVisible()
@@ -7262,6 +7654,20 @@ test('procurement BOM kind filter stays on one line and filters all three kinds'
   }
   await columnSettings.getByRole('button', { name: '取消', exact: true }).click()
   await expect(columnSettings).toBeHidden()
+  await moreActions.click()
+  await inventorySettingsAction.click()
+  const inventorySettings = page.getByRole('dialog', { name: '库存汇总设置' })
+  await expect(inventorySettings).toBeVisible()
+  await inventorySettings.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(inventorySettings).toBeHidden()
+  const exportAction = procurement.getByRole('button', { name: '导出 Excel', exact: true })
+  await expect(exportAction).toBeHidden()
+  await moreActions.click()
+  const download = page.waitForEvent('download')
+  await exportAction.click()
+  expect((await download).suggestedFilename()).toMatch(/^PRJ-REAL-001_物料状态清单_\d{8}_\d{2}\.xlsx$/)
+  await moreActions.press('Escape')
+  await expect(exportAction).toBeHidden()
   await kindFilter.selectOption('非标件')
   await expect(page.getByText('NONSTD-01', { exact: true })).toBeVisible()
   await expect(page.getByText('STD-01', { exact: true })).toHaveCount(0)
@@ -7270,6 +7676,12 @@ test('procurement BOM kind filter stays on one line and filters all three kinds'
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   await page.setViewportSize({ width: 1100, height: 760 })
   await expect(procurement.locator('.procurement-tracking__filters')).toHaveCSS('flex-wrap', 'nowrap')
+  await moreActions.click()
+  const narrowColumnSettings = procurement.getByRole('button', { name: '列设置', exact: true })
+  await expect(narrowColumnSettings).toBeInViewport()
+  await expect(inventorySettingsAction).toBeHidden()
+  await narrowColumnSettings.press('Escape')
+  await expect(moreActions).toBeFocused()
   await page.getByLabel('筛选出入库状态').selectOption('unissued')
   await expect(page.getByLabel('筛选出入库状态')).toHaveValue('unissued')
   expectNoRuntimeErrors(errors)
@@ -10365,6 +10777,26 @@ test('BOM save reuses returned draft rows without reloading all versions', async
 
 test('BOM duplicate candidates require confirmation and summary quantity is editable', async ({ page }, testInfo) => {
   await page.route('**/api/material-code/resolve', route => route.fulfill({ json: [] }))
+  await page.route('**/api/projects/*/member-workload', route => route.fulfill({ json: [] }))
+  await page.route('**/api/projects/*/boms/planned-outside', route => route.fulfill({ json: [] }))
+  await page.route('**/api/materials/page?**', async route => {
+    const search = new URL(route.request().url()).searchParams
+    if (search.get('picker') !== 'bomReference') return route.fallback()
+    expect(search.get('bomKind')).toBe('Standard')
+    const secondPage = search.get('page') === '2'
+    const filtered = search.get('brand') === 'FES' && search.get('query') === 'ADN-32'
+    if (secondPage) expect(filtered).toBe(true)
+    await route.fulfill({ json: {
+      items: filtered ? [{
+        id: secondPage ? 'reference-2' : 'reference-1',
+        materialCode: secondPage ? '01020000001' : '01020000099',
+        name: secondPage ? '前缀匹配气缸' : '完全匹配气缸',
+        specification: secondPage ? 'ADN-32-25' : 'ADN-32',
+        brand: 'FESTO', kind: 'Standard', approvalStatus: 'Approved',
+      }] : [],
+      total: filtered ? 21 : 0, page: secondPage ? 2 : 1, pageSize: 20, brandOptions: ['FESTO'],
+    } })
+  })
   const consoleMessages: string[] = []
   const failedResponses: string[] = []
   page.on('console', message => {
@@ -10401,6 +10833,12 @@ test('BOM duplicate candidates require confirmation and summary quantity is edit
   await expect(materialReferenceDialog.getByRole('button', { name: '普通料品', exact: true })).toBeVisible()
   await expect(materialReferenceDialog.getByRole('button', { name: 'UKIT套件', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '引用套件', exact: true })).toHaveCount(0)
+  await materialReferenceDialog.getByLabel('筛选引用料品品牌').fill('FES')
+  await materialReferenceDialog.getByLabel('搜索料品主档').fill('ADN-32')
+  await materialReferenceDialog.getByRole('button', { name: '查询', exact: true }).click()
+  await expect(materialReferenceDialog.getByText('完全匹配气缸')).toBeVisible()
+  await materialReferenceDialog.getByRole('button', { name: '料品引用下一页' }).click()
+  await expect(materialReferenceDialog.getByText('前缀匹配气缸')).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('bom-unified-material-reference.png'), fullPage: false })
   await materialReferenceDialog.getByRole('button', { name: '关闭物料引用' }).click()
 

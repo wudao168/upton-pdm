@@ -6,17 +6,20 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Api;
 
-public static class ProjectOplEndpointExtensions
+public static partial class ProjectOplEndpointExtensions
 {
     public static void MapProjectOplEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/projects/{projectId:guid}/opl").RequireAuthorization();
+        MapImports(api);
         api.MapGet("", async (Guid projectId, bool? includePeople, HttpContext context, ProjectOplService service, ProjectOplViewState viewed, CancellationToken ct) =>
         {
             var view = await service.GetAsync(projectId, Actor(context), Role(context), ct, includePeople ?? true);
             var unread = await viewed.UnreadAsync(view, Actor(context), ct);
-            return Results.Ok(new { Rows = view.Rows.Select(row => new { row.Issue, row.CanEdit, row.CanComplete, row.Releases, IsNew = unread.Contains(row.Issue.Id) }), view.People, view.RootProject, view.Subprojects });
+            return Results.Ok(new { Rows = view.Rows.Select(row => new { row.Issue, row.CanEdit, row.CanComplete, row.Releases, row.ProjectWorkStage, IsNew = unread.Contains(row.Issue.Id) }), view.People, view.RootProject, view.Subprojects, view.ProjectWorkStage });
         });
+        api.MapGet("/assignees", async (Guid projectId, HttpContext context, ProjectOplService service, CancellationToken ct) =>
+            Results.Ok(await service.ListAssigneesAsync(projectId, Actor(context), ct)));
         api.MapPost("", (Guid projectId, HttpContext context, ProjectOplService service, CancellationToken ct) => Save(projectId, null, context, service, ct));
         api.MapPost("/integrations/dingtalk/submit", async (Guid projectId, HttpContext context, ProjectOplService service, DingTalkOplIntegration integration, CancellationToken ct) =>
         {

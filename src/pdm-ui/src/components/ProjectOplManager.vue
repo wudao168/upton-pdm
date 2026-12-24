@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import PersonName from './PersonName.vue'
 import OplBoard from './OplBoard.vue'
+import ProjectOplImportDialog from './ProjectOplImportDialog.vue'
 import OplSpeechInput from './OplSpeechInput.vue'
 import OplVoiceAttachments from './OplVoiceAttachments.vue'
 import { appendOplFiles, oplAudioMime } from '../oplSpeech'
@@ -12,7 +13,7 @@ const projectAccess = useProjectCenterAccess()
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Download, Plus, RotateCw as RefreshCw } from '@lucide/vue'
-import { completeProjectOpl, getProjectExportMetadata, markProjectOplViewed, PdmApiError, readOplAttachment, readProjectOpl, saveProjectOpl, transcribeProjectOpl } from '../api'
+import { completeProjectOpl, getProjectExportMetadata, markProjectOplViewed, PdmApiError, readOplAttachment, readProjectOpl, readProjectOplAssignees, saveProjectOpl, transcribeProjectOpl } from '../api'
 import type { ProjectSummary } from '../types'
 import type { OplAttachment, OplInput, OplReleaseRecord, OplRow, OplView } from '../projectOpl'
 import { oplProjectWorkLabel } from '../projectOpl'
@@ -46,6 +47,7 @@ watch(() => props.embeddedView, source => {
 }, { immediate: true })
 const speechBusy = ref(false)
 const completing = ref<string | null>(null), exporting = ref(false)
+const importing = ref(false)
 const desktopView = ref<'list' | 'board'>('board')
 const viewMode = computed(() => props.mobile || props.embeddedView ? 'list' : desktopView.value)
 const listStatus = ref('未完成'), boardStatus = ref('')
@@ -62,7 +64,13 @@ const voiceAttachments = computed(() => retained.value.flatMap(file => {
 const empty = (): OplInput => ({ description: '', priority: '普通', status: '待处理', owner: '', dueDate: null, expectedCompletionDate: null, solution: '', expectedRowVersion: 0, attachmentIds: [], relatedProjectId: props.project.parentProjectId ? props.project.id : null })
 const draft = ref(empty()), baseline = ref(''), formError = ref('')
 const showAssignees = ref(false)
-const assignees = computed(() => showAssignees.value ? view.value.people : view.value.people.filter(person => person.username === draft.value.owner))
+const eligibleAssignees = ref<OplView['people']>([])
+const assigneesLoading = ref(false)
+const assignees = computed(() => {
+  const current = draft.value.owner
+  if (!current || eligibleAssignees.value.some(person => person.username === current)) return eligibleAssignees.value
+  return [{ username: current, displayName: name(current), canReceiveAssignment: false }, ...eligibleAssignees.value]
+})
 const drawerTab = ref<'issue' | 'quality'>('issue')
 const drawerTabs = ref<{ $el: HTMLElement }>()
 const canViewQuality = computed(() => !!editing.value && props.project.effectiveProjectPermissions?.includes('project.quality.view') === true)
@@ -78,6 +86,24 @@ const unsupportedPreview = ref<{ row: OplRow; file: OplAttachment }>()
 let previewGeneration = 0
 function closePreview() { previewGeneration++; if (previewKind.value !== 'image' && previewUrl.value) URL.revokeObjectURL(previewUrl.value); previewUrl.value = ''; unsupportedPreview.value = undefined }
 const rootProject = computed(() => view.value.rootProject ?? props.project)
+const assigneeProjectId = computed(() => showAssignees.value && drawer.value && !readonly.value
+  ? draft.value.relatedProjectId ?? rootProject.value.id : undefined)
+watch([assigneeProjectId, () => props.token], async ([projectId, token], _, onCleanup) => {
+  eligibleAssignees.value = []
+  assigneesLoading.value = false
+  if (!projectId) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  assigneesLoading.value = true
+  try {
+    const people = await readProjectOplAssignees(projectId, token, request.signal)
+    if (!request.signal.aborted) eligibleAssignees.value = people
+  } catch {
+    if (!request.signal.aborted) formError.value = '读取该项目的可分配负责人失败，请重新打开人员选项后重试。'
+  } finally {
+    if (!request.signal.aborted) assigneesLoading.value = false
+  }
+})
 const projectsById = computed(() => new Map((props.projects ?? []).map(project => [project.id, project])))
 function canCreateIn(projectId: string) {
   if (props.project.permissionSchemaVersion !== 2) return projectWritable.value
@@ -126,23 +152,41 @@ async function load(syncOrder = false) {
   finally { if (current === generation) loading.value = false }
 }
 async function exportExcel() {
-  if (!projectExport.value || loading.value || exporting.value || error.value || !scopedRows.value.length) return
+  if (!projectExport.value || loading.value || exporting.value || error.value) return
+  if (!scopedRows.value.length) { downloadTemplate(); return }
   const current = generation, projectId = props.project.id, projectCode = props.project.code, token = props.token
   const rows = scopedRows.value.map(({ issue }) => [issue.number, relatedProject(issue.relatedProjectId), issue.priority, issue.status,
     issue.description, issue.attachments.map(file => file.name).join('\n'), issue.solution, issue.dueDate || '—', name(issue.owner),
-    date(issue.completedAt), date(issue.createdAt), issue.createdByDisplayName || name(issue.createdBy)])
+    date(issue.completedAt), date(issue.createdAt), issue.createdByDisplayName || name(issue.createdBy), issue.expectedCompletionDate || '—'])
   const projectScope = props.project.parentProjectId ? '当前子项目' : '当前主项目及子项目'
   exporting.value = true
   try {
     const metadata = await getProjectExportMetadata(projectId, token)
     if (current !== generation || projectId !== props.project.id) return
-    downloadOplWorkbook(`${projectCode}_OPL_${metadata.exportedAt.slice(0, 16).replace(/[-:T ]/g, '')}.xlsx`, rows,
+    downloadOplWorkbook(`${projectCode}_OPL_${metadata.exportedAt.slice(0, 10)}.xlsx`, rows,
       { ...metadata, title: 'OPL开口问题清单', scope: `${projectScope} · 全部${rows.length}条`,
         versionLabel: '数据时间', version: metadata.exportedAt.replace('T', ' ').slice(0, 16), notes: '完整导出，包含全部状态，不受列表筛选与分页影响' })
     ElMessage.success(`已导出${rows.length}条开口问题`)
   } catch (cause) { ElMessage.error(message(cause, '开口问题导出失败，请检查网络后重试。')) }
   finally { exporting.value = false }
 }
+function downloadTemplate() {
+  const project = props.project
+  const businessDate = today()
+  downloadOplWorkbook(`${project.code}_OPL模板_${businessDate}.xlsx`, [], {
+    title: 'OPL开口问题清单', company: '', scope: project.parentProjectId ? '当前子项目 · 空白模板' : '当前主项目及子项目 · 空白模板',
+    exportedAt: businessDate, exportedBy: '', versionLabel: '模板', version: '空白',
+    notes: '新增问题请留空序号。子项目填写项目号，负责人填写姓名，日期填写 YYYY-MM-DD。',
+    fields: [{ key: '主项目号', value: rootProject.value.code }, { key: '主项目名称', value: rootProject.value.name },
+      { key: '子项目号', value: project.parentProjectId ? project.code : '—' }],
+  })
+}
+async function afterImport() {
+  importing.value = false
+  await load()
+  emit('saved')
+}
+
 async function thumbnail(row: OplRow, file: OplAttachment) {
   const type = imageType(file)
   if (!type || thumbnails.value[file.id]) return
@@ -396,7 +440,9 @@ void load()
 
 <template>
   <section class="pdm-panel pdm-manager-panel opl-manager" :class="{ 'opl-manager--embedded': embeddedView }" aria-label="开口问题清单">
-    <header v-if="!embeddedView" class="pdm-panel-header"><div><span v-if="project.parentProjectId" class="opl-scope">当前子项目：{{ project.code }} · {{ project.name }}</span><span class="opl-counts">全部 {{ scopedRows.length }} · 未完成 {{ activeCount }} · <span :class="{ 'opl-overdue': overdueCount > 0 }">已逾期 {{ overdueCount }}</span> · 已完成 {{ scopedRows.filter(row => row.issue.status === '已完成').length }}</span></div><div class="opl-actions"><div v-if="!mobile" class="opl-view-switch" aria-label="OPL显示方式"><button type="button" :aria-pressed="viewMode === 'list'" @click="desktopView = 'list'">列表</button><button type="button" :aria-pressed="viewMode === 'board'" @click="desktopView = 'board'">看板</button></div><el-button :disabled="loading || !!error || !scopedRows.length" :loading="exporting" title="导出当前项目范围的全部开口问题（不受筛选影响）" v-if="projectExport" @click="exportExcel"><Download v-if="!mobile && !exporting" :size="14" />导出Excel</el-button><el-button v-if="!mobile" :disabled="loading || !!moving" @click="load(true)"><RefreshCw :size="14" />刷新</el-button><el-button type="primary" :disabled="loading || !!error || !!moving" v-if="canCreate" @click="open()"><Plus v-if="!mobile" :size="14" />新增问题</el-button></div></header>
+    <header v-if="!embeddedView" class="pdm-panel-header"><div><span v-if="project.parentProjectId" class="opl-scope">当前子项目：{{ project.code }} · {{ project.name }}</span><span class="opl-counts">全部 {{ scopedRows.length }} · 未完成 {{ activeCount }} · <span :class="{ 'opl-overdue': overdueCount > 0 }">已逾期 {{ overdueCount }}</span> · 已完成 {{ scopedRows.filter(row => row.issue.status === '已完成').length }}</span></div><div class="opl-actions"><div v-if="!mobile" class="opl-view-switch" aria-label="OPL显示方式"><button type="button" :aria-pressed="viewMode === 'list'" @click="desktopView = 'list'">列表</button><button type="button" :aria-pressed="viewMode === 'board'" @click="desktopView = 'board'">看板</button></div><el-button v-if="projectExport" :disabled="loading || !!error" :loading="exporting" :title="scopedRows.length ? '导出当前项目范围的全部开口问题（不受筛选影响）' : '下载 OPL 空白模板'" @click="exportExcel"><Download v-if="!mobile && !exporting" :size="14" />导出</el-button><el-button v-if="canCreate" :disabled="loading || !!error || !!moving" @click="importing = true">导入</el-button><el-button v-if="!mobile" :disabled="loading || !!moving" @click="load(true)"><RefreshCw :size="14" />刷新</el-button><el-button type="primary" :disabled="loading || !!error || !!moving" v-if="canCreate" @click="open()"><Plus v-if="!mobile" :size="14" />新增问题</el-button></div></header>
+    <ProjectOplImportDialog v-if="importing && canCreate" :project-id="project.id" :token="token"
+      :download-template="downloadTemplate" @close="importing = false" @saved="afterImport" />
     <div v-if="!embeddedView" class="opl-filters"><SearchField><el-input v-model="query" aria-label="搜索开口问题" placeholder="搜索问题描述 / 编号" clearable /></SearchField><el-select v-model="status" aria-label="筛选实施状态" placeholder="全部状态"><el-option label="全部状态" value="" /><el-option label="未完成" value="未完成" /><el-option v-for="item in filterStates" :key="item" :label="item" :value="item" /></el-select><UserSelect v-model="owner" aria-label="筛选负责人" placeholder="全部负责人" clearable filterable><el-option v-for="person in view.people" :key="person.username" :label="person.displayName" :value="person.username" /></UserSelect><el-select v-model="priority" aria-label="筛选优先级" placeholder="全部优先级" multiple collapse-tags collapse-tags-tooltip clearable><el-option v-for="item in priorities" :key="item" :label="item" :value="item" /></el-select></div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <OplBoard :order="boardOrder" @reorder="reorder" v-if="viewMode === 'board'" :rows="filtered" :busy="loading || saving || !!completing || !!moving" :moving-id="moving" :name="name" :overdue="overdue" @open="open" @move="moveIssue" />
@@ -452,7 +498,7 @@ void load()
           <OplVoiceAttachments v-if="editing" :key="editing.issue.id" :files="voiceAttachments" :load="loadVoiceAttachment" :active="drawer && drawerTab === 'issue'" />
           <OplSpeechInput v-if="drawer && canUseSpeech" v-model:description="draft.description" v-model:files="files" :retained="retained.length" :disabled="saving || editorBlocked" :transcribe="recognizeSpeech" @busy="speechBusy = $event" />
         </el-form-item>
-        <div class="opl-form-grid"><el-form-item label="优先级"><el-select v-model="draft.priority" aria-label="优先级"><el-option v-for="item in priorities" :key="item" :label="item" :value="item" /></el-select></el-form-item><el-form-item label="实施状态"><el-select v-model="draft.status" aria-label="实施状态"><el-option v-for="item in oplBoardStates" :key="item" :label="item" :value="item" :disabled="item === '已完成' && editing !== null && !editing.canComplete && editing.issue.status !== '已完成'" /></el-select></el-form-item><el-form-item label="负责人"><UserSelect v-model="draft.owner" aria-label="负责人" clearable filterable placeholder="待分派" @visible-change="showAssignees ||= $event"><el-option v-for="person in assignees" :key="person.username" :label="person.displayName" :value="person.username" :disabled="person.canReceiveAssignment === false && person.username !== editing?.issue.owner" /></UserSelect></el-form-item><el-form-item label="需求完成日期"><el-date-picker v-model="draft.dueDate" aria-label="需求完成日期" type="date" value-format="YYYY-MM-DD" placeholder="请选择日期" style="width:100%" /></el-form-item></div>
+        <div class="opl-form-grid"><el-form-item label="优先级"><el-select v-model="draft.priority" aria-label="优先级"><el-option v-for="item in priorities" :key="item" :label="item" :value="item" /></el-select></el-form-item><el-form-item label="实施状态"><el-select v-model="draft.status" aria-label="实施状态"><el-option v-for="item in oplBoardStates" :key="item" :label="item" :value="item" :disabled="item === '已完成' && editing !== null && !editing.canComplete && editing.issue.status !== '已完成'" /></el-select></el-form-item><el-form-item label="负责人"><UserSelect v-model="draft.owner" aria-label="负责人" clearable filterable placeholder="待分派" :loading="assigneesLoading" @visible-change="showAssignees = $event"><el-option v-for="person in assignees" :key="person.username" :label="person.displayName" :value="person.username" :disabled="person.canReceiveAssignment === false" /></UserSelect></el-form-item><el-form-item label="需求完成日期"><el-date-picker v-model="draft.dueDate" aria-label="需求完成日期" type="date" value-format="YYYY-MM-DD" placeholder="请选择日期" style="width:100%" /></el-form-item></div>
         <el-form-item label="预计完成日期"><el-date-picker v-model="draft.expectedCompletionDate" aria-label="预计完成日期" type="date" value-format="YYYY-MM-DD" placeholder="请选择日期" /></el-form-item>
         <el-form-item label="解决措施"><el-input v-model="draft.solution" aria-label="解决措施" type="textarea" :rows="4" maxlength="4000" show-word-limit placeholder="请填写处理过程和解决结果" /></el-form-item>
       </el-form>

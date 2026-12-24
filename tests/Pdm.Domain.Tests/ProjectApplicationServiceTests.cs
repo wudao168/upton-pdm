@@ -6,6 +6,15 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class ProjectApplicationServiceTests
 {
+    private static SaveProjectApplicationInput ApplicationRequest(ProjectApplicationInput input, long version, bool submit = false) =>
+        new(input, version, submit)
+        {
+            PresalesReviewed = true,
+            PresalesItems = ProjectApplicationPresalesChecklist.NewItems()
+                .Select(item => new ProjectApplicationPresalesItemInput(item.Key, item.Name, ProjectApplicationPresalesChecklist.NotApplicable, "测试无此项资料"))
+                .ToArray()
+        };
+
     private static readonly Guid Customer = Guid.Parse("c0046500-0000-0000-0000-000000000001");
     private static ProjectApplicationInput Input(bool special = true) => new(null, "未签合同客户", "提前立项设备", null,
         new(2026, 12, 30), "sales", ["pre1", "pre2"], "合同未签，先启动设计", special)
@@ -47,7 +56,7 @@ public sealed class ProjectApplicationServiceTests
     {
         var (repository, service, _) = await Setup();
         await PermissionTestUsers.Grant(repository, "SalesAssistant", PermissionCodes.ProjectApplicationApprove, AuthorizationActions.BusinessNotifications);
-        var own = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var own = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         Assert.False(own.CanApprove);
         Assert.False(Assert.Single((await service.GetAsync("assistant", UserRole.ProductionViewer, default)).Applications).CanApprove);
         Assert.True(Assert.Single((await service.GetAsync("planner", UserRole.PlanningManager, default)).Applications).CanApprove);
@@ -81,11 +90,11 @@ public sealed class ProjectApplicationServiceTests
         var budgets = new InMemoryProjectBudgetRepository();
         var (repository, service, _) = await Setup(budgets: budgets, budgetLeaders: true);
         var partial = Input() with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 120.25m } };
-        var draft = await service.SaveAsync(null, new(partial, 0), "assistant", UserRole.ProductionViewer, default);
+        var draft = await service.SaveAsync(null, ApplicationRequest(partial, 0), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(120.25m, draft.Data.Input.BudgetAmounts!["Standard"]);
         Assert.Null(draft.Data.Input.BudgetAmounts.GetValueOrDefault("MechanicalDesign"));
         var planned = partial with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 120.25m, ["MechanicalDesign"] = 700m } };
-        var submitted = await service.SaveAsync(draft.Id, new(planned, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
+        var submitted = await service.SaveAsync(draft.Id, ApplicationRequest(planned, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(120.25m, submitted.Data.Input.BudgetAmounts!["Standard"]);
         Assert.Equal(700m, submitted.Data.Input.BudgetAmounts["MechanicalDesign"]);
         var final = submitted.Data.Input.BudgetAmounts.ToDictionary(pair => pair.Key, pair => pair.Value);
@@ -160,14 +169,14 @@ public sealed class ProjectApplicationServiceTests
     {
         var (_, service, _) = await Setup(budgetLeaders: true);
         var input = Input() with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = (decimal)invalid } };
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(null, new(input, 0), "assistant", UserRole.ProductionViewer, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(null, ApplicationRequest(input, 0), "assistant", UserRole.ProductionViewer, default));
     }
 
     [Fact]
     public async Task UnauthorizedApplicantCanCompleteLifecycleWithoutReadingOrErasingStoredBudget()
     {
         var (repository, service, _) = await Setup();
-        var draft = await service.SaveAsync(null, new(Input(), 0), "assistant", UserRole.ProductionViewer, default);
+        var draft = await service.SaveAsync(null, ApplicationRequest(Input(), 0), "assistant", UserRole.ProductionViewer, default);
         var secret = draft.Data with { Input = draft.Data.Input with { BudgetAmounts = ProjectBudgetCategories.All.ToDictionary(key => key, _ => (decimal?)125m) } };
         var stored = await repository.SaveApplicationAsync(draft with { Data = secret, RowVersion = draft.RowVersion + 1 },
             new(Guid.NewGuid(), 0, "历史预算", "old-leader", "历史负责人", DateTimeOffset.UtcNow, secret), draft.RowVersion, default);
@@ -175,12 +184,12 @@ public sealed class ProjectApplicationServiceTests
         Assert.False(detail.Application.Data.CanViewBudget);
         Assert.Null(detail.Application.Data.Input.BudgetAmounts);
         Assert.All(detail.History, entry => Assert.Null(entry.Data.Input.BudgetAmounts));
-        var submitted = await service.SaveAsync(draft.Id, new(Input(), stored.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
+        var submitted = await service.SaveAsync(draft.Id, ApplicationRequest(Input(), stored.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Null(submitted.Data.Input.BudgetAmounts);
         Assert.All((await repository.FindApplicationAsync(draft.Id, draft.CompanyId, default))!.Data.Input.BudgetAmounts!.Values, amount => Assert.Equal(125m, amount));
         var withdrawn = await service.WithdrawAsync(draft.Id, new(submitted.RowVersion), "assistant", UserRole.ProductionViewer, default);
         Assert.Null(withdrawn.Data.Input.BudgetAmounts);
-        submitted = await service.SaveAsync(draft.Id, new(Input(), withdrawn.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
+        submitted = await service.SaveAsync(draft.Id, ApplicationRequest(Input(), withdrawn.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
         var approved = await service.ApproveAsync(draft.Id, Approval(submitted), "planner", UserRole.PlanningManager, default);
         Assert.Null(approved.Data.Input.BudgetAmounts);
         await PermissionTestUsers.Scope(repository, "PlanningManager", AuthorizationActions.FinancialBudgetRead, "company");
@@ -201,8 +210,8 @@ public sealed class ProjectApplicationServiceTests
     {
         var (_, service, _) = await Setup();
         var secret = Input() with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 999m } };
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(null, new(secret, 0), "assistant", UserRole.ProductionViewer, default));
-        var submitted = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(null, ApplicationRequest(secret, 0), "assistant", UserRole.ProductionViewer, default));
+        var submitted = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ApproveAsync(submitted.Id, Approval(submitted) with { ProjectData = secret }, "planner", UserRole.PlanningManager, default));
         Assert.Equal(ProjectApplicationService.Pending, (await service.DetailAsync(submitted.Id, "assistant", UserRole.ProductionViewer, default)).Application.Status);
     }
@@ -212,14 +221,14 @@ public sealed class ProjectApplicationServiceTests
     {
         var (_, service, _) = await Setup();
         var partial = Input() with { SettlementLines = [new("  设备款  ", Quantity: 2), new("")] };
-        var draft = await service.SaveAsync(null, new(partial, 0), "assistant", UserRole.ProductionViewer, default);
+        var draft = await service.SaveAsync(null, ApplicationRequest(partial, 0), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(2, draft.Data.Input.SettlementLines!.Count);
         Assert.Equal("设备款", draft.Data.Input.SettlementLines[0].Content);
         Assert.Null(draft.Data.Input.SettlementAmount);
-        var error = await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(draft.Id, new(partial, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
+        var error = await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(draft.Id, ApplicationRequest(partial, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
         Assert.Contains("第1行", error.Message);
 
-        var submitted = await service.SaveAsync(draft.Id, new(Input() with { SettlementLines = [new("免费配件", Quantity: 1, UnitPrice: 0)] }, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
+        var submitted = await service.SaveAsync(draft.Id, ApplicationRequest(Input() with { SettlementLines = [new("免费配件", Quantity: 1, UnitPrice: 0)] }, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(0m, submitted.Data.Input.SettlementAmount);
         await Assert.ThrowsAsync<PdmRuleException>(() => service.ApproveAsync(submitted.Id, Approval(submitted) with { ProjectData = partial }, "planner", UserRole.PlanningManager, default));
         Assert.Equal(ProjectApplicationService.Pending, (await service.DetailAsync(submitted.Id, "assistant", UserRole.ProductionViewer, default)).Application.Status);
@@ -231,7 +240,7 @@ public sealed class ProjectApplicationServiceTests
         var budgets = new InMemoryProjectBudgetRepository();
         var (repository, service, _) = await Setup(budgets: budgets);
         var original = new[] { new ProjectSettlementLine("设备款", "台", 2, 123.45m, "申请明细"), new ProjectSettlementLine("免费配件", "套", 1, 0) };
-        var submitted = await service.SaveAsync(null, new(Input() with { SettlementLines = original }, 0, true), "assistant", UserRole.ProductionViewer, default);
+        var submitted = await service.SaveAsync(null, ApplicationRequest(Input() with { SettlementLines = original }, 0, true), "assistant", UserRole.ProductionViewer, default);
         original[0] = original[0] with { UnitPrice = 999m };
         Assert.Equal(246.90m, submitted.Data.Input.SettlementAmount);
         var final = new[] { new ProjectSettlementLine("最终设备款", "台", 3, 120.25m, "审批明细"), submitted.Data.Input.SettlementLines![1] };
@@ -276,20 +285,20 @@ public sealed class ProjectApplicationServiceTests
     {
         var clock = new NumberClock();
         var (repository, service, _) = await Setup(clock);
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(null, new(Input() with { ProjectName = "" }, 0, true), "assistant", UserRole.ProductionViewer, default));
-        var first = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
-        var second = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(null, ApplicationRequest(Input() with { ProjectName = "" }, 0, true), "assistant", UserRole.ProductionViewer, default));
+        var first = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var second = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal("LX20261019-0001", first.Number);
         Assert.Equal("LX20261019-0002", second.Number);
-        var edited = await service.SaveAsync(first.Id, new(Input() with { Remarks = "修改后重新提交" }, first.RowVersion), "assistant", UserRole.ProductionViewer, default);
+        var edited = await service.SaveAsync(first.Id, ApplicationRequest(Input() with { Remarks = "修改后重新提交" }, first.RowVersion), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(first.Number, edited.Number);
         Assert.Equal(2, (await service.DetailAsync(first.Id, "assistant", UserRole.ProductionViewer, default)).History.Count);
         var legacy = first with { Id = Guid.NewGuid(), Number = "LX20261019-AFCFEA92BA69", Status = ProjectApplicationService.Draft };
         await repository.SaveApplicationAsync(legacy, new(Guid.NewGuid(), legacy.Revision, "保存草稿", "assistant", "销售助理甲", clock.Now, legacy.Data), 0, default);
-        var oldEdited = await service.SaveAsync(legacy.Id, new(Input(), legacy.RowVersion), "assistant", UserRole.ProductionViewer, default);
+        var oldEdited = await service.SaveAsync(legacy.Id, ApplicationRequest(Input(), legacy.RowVersion), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(legacy.Number, oldEdited.Number);
         clock.Now = clock.Now.AddSeconds(2);
-        var nextDay = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var nextDay = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal("LX20261020-0001", nextDay.Number);
     }
 
@@ -299,7 +308,7 @@ public sealed class ProjectApplicationServiceTests
     public async Task OptionalOrderDateCreatesProjectAndChildrenWithoutInventingDate(bool special)
     {
         var (repository, service, contacts) = await Setup();
-        var app = await service.SaveAsync(null, new(Input(special), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var app = await service.SaveAsync(null, ApplicationRequest(Input(special), 0, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal("待审批", app.Status);
         Assert.Null(app.Data.Input.OrderDate);
         var approved = await service.ApproveAsync(app.Id, Approval(app), "planner", UserRole.PlanningManager, default);
@@ -328,7 +337,7 @@ public sealed class ProjectApplicationServiceTests
     public async Task HistoricalApprovalWithoutContractUsesTheApprovedInitiationType()
     {
         var (repository, service, _) = await Setup();
-        var application = await service.SaveAsync(null, new(Input(false), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var application = await service.SaveAsync(null, ApplicationRequest(Input(false), 0, true), "assistant", UserRole.ProductionViewer, default);
         var approved = await service.ApproveAsync(application.Id, Approval(application) with { ProjectData = Input() with { Contract = new("", "") } },
             "planner", UserRole.PlanningManager, default);
         var legacy = await repository.SaveApplicationAsync(approved with { Status = ProjectApplicationService.Approved, Contract = null, RowVersion = approved.RowVersion + 1 },
@@ -346,10 +355,10 @@ public sealed class ProjectApplicationServiceTests
     public async Task ReturnAndResubmitKeepEverySubmittedSnapshotAndDecision()
     {
         var (_, service, _) = await Setup();
-        var first = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var first = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         await Assert.ThrowsAsync<PdmRuleException>(() => service.ReturnAsync(first.Id, new(first.RowVersion, ""), "planner", UserRole.PlanningManager, default));
         var returned = await service.ReturnAsync(first.Id, new(first.RowVersion, "交货日期需延后"), "planner", UserRole.PlanningManager, default);
-        var second = await service.SaveAsync(first.Id, new(Input() with { ProjectName = "调整后的设备", DeliveryDate = new(2027, 1, 20) }, returned.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
+        var second = await service.SaveAsync(first.Id, ApplicationRequest(Input() with { ProjectName = "调整后的设备", DeliveryDate = new(2027, 1, 20) }, returned.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
         var approved = await service.ApproveAsync(first.Id, Approval(second), "planner", UserRole.PlanningManager, default);
         var detail = await service.DetailAsync(first.Id, "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(2, approved.Revision);
@@ -359,14 +368,14 @@ public sealed class ProjectApplicationServiceTests
         Assert.Equal("交货日期需延后", detail.History[1].Comment);
         Assert.Equal("调整后的设备", detail.History[2].Data.Input.ProjectName);
         Assert.False(detail.CanEdit);
-        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(first.Id, new(Input(), approved.RowVersion), "assistant", UserRole.ProductionViewer, default));
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(first.Id, ApplicationRequest(Input(), approved.RowVersion), "assistant", UserRole.ProductionViewer, default));
     }
 
     [Fact]
     public async Task RepeatedAndConcurrentApprovalsCreateExactlyOneProjectAndApprovalEvent()
     {
         var (repository, service, _) = await Setup();
-        var app = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var app = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         var command = Approval(app);
         var results = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Task.Run(() => service.ApproveAsync(app.Id, command, "planner", UserRole.PlanningManager, default))));
         Assert.Single(results.Select(x => x.ProjectId).Distinct());
@@ -378,7 +387,7 @@ public sealed class ProjectApplicationServiceTests
     public async Task InvalidApprovalDoesNotChangeApplicationOrAllocateProject()
     {
         var (repository, service, _) = await Setup();
-        var app = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var app = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         var before = (await repository.ListProjectsAsync(default)).Count;
         await Assert.ThrowsAsync<PdmRuleException>(() => service.ApproveAsync(app.Id, Approval(app) with { CustomerId = Guid.NewGuid() }, "planner", UserRole.PlanningManager, default));
         var detail = await service.DetailAsync(app.Id, "assistant", UserRole.ProductionViewer, default);
@@ -391,7 +400,7 @@ public sealed class ProjectApplicationServiceTests
     public async Task FillingOrderDateAndEditingProjectDoNotAlterOriginalApplication()
     {
         var (repository, service, _) = await Setup();
-        var app = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var app = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         var approved = await service.ApproveAsync(app.Id, Approval(app), "planner", UserRole.PlanningManager, default);
         var project = await service.UpdateOrderDateAsync(approved.ProjectId!.Value, new(new(2026, 11, 1), null), "planner", UserRole.PlanningManager, default);
         Assert.Equal(new DateOnly(2026, 11, 1), project.SignedDate);
@@ -408,17 +417,17 @@ public sealed class ProjectApplicationServiceTests
     public async Task ApplicantOwnershipRolesTenantIsolationAndStaleWritesAreEnforced()
     {
         var (repository, service, _) = await Setup();
-        var app = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var app = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Empty((await service.GetAsync("assistant2", UserRole.ProductionViewer, default)).Applications);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.DetailAsync(app.Id, "assistant2", UserRole.ProductionViewer, default));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ApproveAsync(app.Id, Approval(app), "assistant", UserRole.ProductionViewer, default));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(null, new(Input(), 0, true), "planner", UserRole.PlanningManager, default));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(app.Id, new(Input(), app.RowVersion), "assistant2", UserRole.ProductionViewer, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "planner", UserRole.PlanningManager, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(app.Id, ApplicationRequest(Input(), app.RowVersion), "assistant2", UserRole.ProductionViewer, default));
         var withdrawn = await service.WithdrawAsync(app.Id, new(app.RowVersion), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal("已撤回", withdrawn.Status);
         await Assert.ThrowsAsync<PdmConflictException>(() => service.ApproveAsync(app.Id, Approval(app), "planner", UserRole.PlanningManager, default));
-        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(app.Id, new(Input(), app.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
-        var second = await service.SaveAsync(app.Id, new(Input(), withdrawn.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(app.Id, ApplicationRequest(Input(), app.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
+        var second = await service.SaveAsync(app.Id, ApplicationRequest(Input(), withdrawn.RowVersion, true), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal(2, second.Revision);
         Assert.Null(await repository.FindApplicationAsync(app.Id, Guid.NewGuid(), default));
     }
@@ -427,22 +436,22 @@ public sealed class ProjectApplicationServiceTests
     public async Task DraftMayBeIncompleteButSubmittedDatesAndPeopleAreValidated()
     {
         var (_, service, _) = await Setup();
-        var draft = await service.SaveAsync(null, new(Input() with { ProjectName = "", CustomerName = "", DeliveryDate = null, SalesUsername = "", PresalesUsernames = [] }, 0), "assistant", UserRole.ProductionViewer, default);
+        var draft = await service.SaveAsync(null, ApplicationRequest(Input() with { ProjectName = "", CustomerName = "", DeliveryDate = null, SalesUsername = "", PresalesUsernames = [] }, 0), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal("草稿", draft.Status);
         Assert.Equal(0, draft.Revision);
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(draft.Id, new(draft.Data.Input, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(null, new(Input() with { OrderDate = new(2027, 1, 1) }, 0, true), "assistant", UserRole.ProductionViewer, default));
-        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(null, new(Input() with { PresalesUsernames = ["missing-person"] }, 0, true), "assistant", UserRole.ProductionViewer, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(draft.Id, ApplicationRequest(draft.Data.Input, draft.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(null, ApplicationRequest(Input() with { OrderDate = new(2027, 1, 1) }, 0, true), "assistant", UserRole.ProductionViewer, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveAsync(null, ApplicationRequest(Input() with { PresalesUsernames = ["missing-person"] }, 0, true), "assistant", UserRole.ProductionViewer, default));
     }
 
     [Fact]
     public async Task ApplicantCanRevisePendingApplicationWithoutLosingEarlierSubmissionOrApprovingStaleVersion()
     {
         var (_, service, _) = await Setup();
-        var first = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var first = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         Assert.True((await service.DetailAsync(first.Id, "assistant", UserRole.ProductionViewer, default)).CanEdit);
         var changed = Input() with { ProjectName = "申请人修改的项目", OrderDate = new(2026, 11, 1), SalesUsername = "sales2", PresalesUsernames = ["pre3"], Remarks = "更新交期及人员" };
-        var revised = await service.SaveAsync(first.Id, new(changed, first.RowVersion), "assistant", UserRole.ProductionViewer, default);
+        var revised = await service.SaveAsync(first.Id, ApplicationRequest(changed, first.RowVersion), "assistant", UserRole.ProductionViewer, default);
         Assert.Equal("待审批", revised.Status);
         Assert.Equal(2, revised.Revision);
         var history = (await service.DetailAsync(first.Id, "assistant", UserRole.ProductionViewer, default)).History;
@@ -452,17 +461,17 @@ public sealed class ProjectApplicationServiceTests
         Assert.Equal("申请人修改的项目", history[1].Data.Input.ProjectName);
         Assert.Equal("销售乙", history[1].Data.SalesName);
         await Assert.ThrowsAsync<PdmConflictException>(() => service.ApproveAsync(first.Id, Approval(first), "planner", UserRole.PlanningManager, default));
-        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(first.Id, new(changed, first.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(first.Id, ApplicationRequest(changed, first.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
         var approved = await service.ApproveAsync(first.Id, Approval(revised), "planner", UserRole.PlanningManager, default);
         Assert.Equal(ProjectApplicationService.PendingContract, approved.Status);
-        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(first.Id, new(changed, approved.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveAsync(first.Id, ApplicationRequest(changed, approved.RowVersion, true), "assistant", UserRole.ProductionViewer, default));
     }
 
     [Fact]
     public async Task ApproverCanEditProjectFieldsAndKeepsOriginalAndFinalSnapshotsSeparately()
     {
         var (repository, service, contacts) = await Setup();
-        var app = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var app = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         var finalInput = Input() with { ProjectName = "审批后确定的项目", OrderDate = new(2026, 11, 2), DeliveryDate = new(2027, 2, 1),
             SalesUsername = "sales2", PresalesUsernames = ["pre3", "pre1"], Remarks = "审批调整客户交期及人员", IsSpecial = false,
             Contract = new("HT-2026-02", "交付设备及现场调试") };
@@ -493,7 +502,7 @@ public sealed class ProjectApplicationServiceTests
     public async Task EditedApprovalFieldsAreValidatedBeforeProjectCreation()
     {
         var (repository, service, _) = await Setup();
-        var app = await service.SaveAsync(null, new(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
+        var app = await service.SaveAsync(null, ApplicationRequest(Input(), 0, true), "assistant", UserRole.ProductionViewer, default);
         foreach (var invalid in new[] { Input() with { ProjectName = "" }, Input() with { DeliveryDate = null }, Input() with { SalesUsername = "" },
             Input() with { SalesUsername = "missing-person" }, Input() with { OrderDate = new(2027, 1, 1) } })
             await Assert.ThrowsAsync<PdmRuleException>(() => service.ApproveAsync(app.Id, Approval(app) with { ProjectData = invalid }, "planner", UserRole.PlanningManager, default));

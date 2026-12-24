@@ -80,54 +80,82 @@ public sealed class InMemoryU9InventoryRepository(IMaterialRepository? materials
         return Task.CompletedTask;
     }
 
-    public Task<U9InventoryPage> ListAsync(U9InventoryFilters filters, CancellationToken cancellationToken)
+    public async Task<U9InventoryPage> ListAsync(U9InventoryFilters filters, CancellationToken cancellationToken)
     {
         filters = InventorySimilarity.Prepare(filters);
+        var search = MaterialKeywordSearch.Parse(filters.Query);
+        U9InventorySnapshotRow[] snapshot;
+        DateTimeOffset? lastSuccessfulRefreshAt;
         lock (gate)
         {
-            IEnumerable<U9InventorySnapshotRow> query = rows;
-            var warehouseNames = rows.Select(row => row.WarehouseName)
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            var brandNames = rows.Select(row => row.Brand)
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .Select(name => name!)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            var projectCodes = rows.Select(row => row.ProjectCode)
-                .Where(code => !string.IsNullOrWhiteSpace(code))
-                .Select(code => code!)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(code => code, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            var subprojectOptions = rows
-                .Where(row => !string.IsNullOrWhiteSpace(row.ProjectCode) && !string.IsNullOrWhiteSpace(row.Subproject))
-                .Select(row => new U9InventorySubprojectOption(row.ProjectCode!, row.Subproject!))
-                .Distinct()
-                .OrderBy(option => option.ProjectCode, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(option => option.Subproject, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            if (!string.IsNullOrWhiteSpace(filters.MaterialCode)) query = query.Where(row => string.Equals(row.MaterialCode, filters.MaterialCode.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (!string.IsNullOrWhiteSpace(filters.ItemName)) query = query.Where(row => row.ItemName.Contains(filters.ItemName.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (!string.IsNullOrWhiteSpace(filters.Specification)) query = query.Where(row => row.Specification?.Contains(filters.Specification.Trim(), StringComparison.OrdinalIgnoreCase) == true);
-            if (filters.SimilarSpecification is null && !string.IsNullOrWhiteSpace(filters.Brand)) query = query.Where(row => string.Equals(row.Brand, filters.Brand.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (!string.IsNullOrWhiteSpace(filters.Warehouse)) query = query.Where(row => row.WarehouseCode.Contains(filters.Warehouse.Trim(), StringComparison.OrdinalIgnoreCase) || row.WarehouseName.Contains(filters.Warehouse.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (!string.IsNullOrWhiteSpace(filters.ProjectCode)) query = query.Where(row => row.ProjectCode?.Contains(filters.ProjectCode.Trim(), StringComparison.OrdinalIgnoreCase) == true);
-            if (!string.IsNullOrWhiteSpace(filters.Subproject)) query = query.Where(row => row.Subproject?.Contains(filters.Subproject.Trim(), StringComparison.OrdinalIgnoreCase) == true);
-            if (filters.PositiveStockOnly) query = query.Where(row => row.StockQuantity > 0);
-            var filtered = query.OrderBy(row => row.WarehouseName).ThenBy(row => row.MaterialCode).ToArray();
-            if (filters.SimilarSpecification is not null)
-                filtered = InventorySimilarity.Match(filtered, filters.SimilarSpecification, cancellationToken, filters.Brand);
-            var page = Math.Max(1, filters.Page);
-            var pageSize = Math.Clamp(filters.PageSize, 1, 200);
-            var items = filtered.Skip((page - 1) * pageSize).Take(pageSize).ToArray();
-            return Task.FromResult(new U9InventoryPage(items, filtered.Length, page, pageSize, warehouseNames,
-                brandNames, projectCodes, subprojectOptions,
-                latestRun?.Status == U9InventorySyncStatus.Succeeded ? latestRun.CompletedAt : null));
+            snapshot = rows.ToArray();
+            lastSuccessfulRefreshAt = latestRun?.Status == U9InventorySyncStatus.Succeeded ? latestRun.CompletedAt : null;
         }
+        if (materials is not null && snapshot.Length > 0)
+        {
+            var codes = snapshot.Select(row => row.MaterialCode).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var masters = (await materials.FindMaterialsByCodesAsync(codes, cancellationToken))
+                .ToDictionary(material => material.MaterialCode, StringComparer.OrdinalIgnoreCase);
+            snapshot = snapshot.Select(row => masters.TryGetValue(row.MaterialCode, out var master)
+                ? row with { Brand = master.Brand, Specification = row.Specification ?? master.Specification } : row).ToArray();
+        }
+        return Filter(snapshot, filters, search, lastSuccessfulRefreshAt, cancellationToken);
+    }
+
+    private static U9InventoryPage Filter(U9InventorySnapshotRow[] rows, U9InventoryFilters filters,
+        MaterialKeywordSearch search, DateTimeOffset? lastSuccessfulRefreshAt, CancellationToken cancellationToken)
+    {
+        IEnumerable<U9InventorySnapshotRow> query = rows;
+        var warehouseNames = rows.Select(row => row.WarehouseName)
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var brandNames = rows.Select(row => row.Brand)
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var projectCodes = rows.Select(row => row.ProjectCode)
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .Select(code => code!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(code => code, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var subprojectOptions = rows
+            .Where(row => !string.IsNullOrWhiteSpace(row.ProjectCode) && !string.IsNullOrWhiteSpace(row.Subproject))
+            .Select(row => new U9InventorySubprojectOption(row.ProjectCode!, row.Subproject!))
+            .Distinct()
+            .OrderBy(option => option.ProjectCode, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(option => option.Subproject, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (!string.IsNullOrWhiteSpace(filters.MaterialCode)) query = query.Where(row => string.Equals(row.MaterialCode, filters.MaterialCode.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(filters.ItemName)) query = query.Where(row => row.ItemName.Contains(filters.ItemName.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(filters.Specification)) query = query.Where(row => row.Specification?.Contains(filters.Specification.Trim(), StringComparison.OrdinalIgnoreCase) == true);
+        if (filters.SimilarSpecification is null && !string.IsNullOrWhiteSpace(filters.Brand)) query = query.Where(row => string.Equals(row.Brand, filters.Brand.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(filters.Warehouse)) query = query.Where(row => row.WarehouseCode.Contains(filters.Warehouse.Trim(), StringComparison.OrdinalIgnoreCase) || row.WarehouseName.Contains(filters.Warehouse.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(filters.ProjectCode)) query = query.Where(row => row.ProjectCode?.Contains(filters.ProjectCode.Trim(), StringComparison.OrdinalIgnoreCase) == true);
+        if (!string.IsNullOrWhiteSpace(filters.Subproject)) query = query.Where(row => row.Subproject?.Contains(filters.Subproject.Trim(), StringComparison.OrdinalIgnoreCase) == true);
+        if (filters.PositiveStockOnly) query = query.Where(row => row.StockQuantity > 0);
+        var ordered = query.OrderBy(row => row.WarehouseName).ThenBy(row => row.MaterialCode)
+            .ThenBy(row => row.ProjectCode).ThenBy(row => row.Subproject);
+        var filtered = search.IsEmpty ? ordered.ToArray() : ordered
+            .Select(row =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return (Row: row, Rank: search.Rank(row.MaterialCode, row.ItemName, row.Specification, row.Brand));
+            })
+            .Where(result => result.Rank != MaterialKeywordSearch.NoMatch)
+            .OrderByDescending(result => result.Rank).Select(result => result.Row).ToArray();
+        if (filters.SimilarSpecification is not null)
+            filtered = InventorySimilarity.Match(filtered, filters.SimilarSpecification, cancellationToken, filters.Brand);
+        var page = Math.Max(1, filters.Page);
+        var pageSize = Math.Clamp(filters.PageSize, 1, 200);
+        var offset = (int)Math.Min((long)(page - 1) * pageSize, filtered.Length);
+        var items = filtered.Skip(offset).Take(pageSize).ToArray();
+        return new U9InventoryPage(items, filtered.Length, page, pageSize, warehouseNames,
+            brandNames, projectCodes, subprojectOptions, lastSuccessfulRefreshAt);
     }
 
     private static U9InventorySnapshotRow Map(Guid runId, U9InventorySourceRow row, DateTimeOffset refreshedAt) => new(

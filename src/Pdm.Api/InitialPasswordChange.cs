@@ -6,9 +6,9 @@ internal static class InitialPasswordChange
 {
     internal const string RequiredCode = "initial_password_change_required";
 
-    internal static IResult Required() => Results.Problem(
-        "首次登录须修改初始密码，请在网页版或桌面客户端完成。",
-        statusCode: StatusCodes.Status409Conflict, title: "首次登录须修改密码",
+    internal static IResult Required(bool scheduled = false, int statusCode = StatusCodes.Status409Conflict) => Results.Problem(
+        scheduled ? "此账号下次登录须修改密码，请使用当前密码在网页版或桌面客户端完成。" : "首次登录须修改初始密码，请在网页版或桌面客户端完成。",
+        statusCode: statusCode, title: scheduled ? "登录须修改密码" : "首次登录须修改密码",
         extensions: new Dictionary<string, object?> { ["code"] = RequiredCode });
 
     internal static void ValidateNewPassword(string? password)

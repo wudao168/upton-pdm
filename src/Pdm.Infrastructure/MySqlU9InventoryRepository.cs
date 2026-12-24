@@ -166,10 +166,11 @@ public sealed class MySqlU9InventoryRepository : IU9InventoryRepository
     public async Task<U9InventoryPage> ListAsync(U9InventoryFilters filters, CancellationToken cancellationToken)
     {
         filters = InventorySimilarity.Prepare(filters);
+        var search = MaterialKeywordSearch.Parse(filters.Query);
         await using var connection = await OpenAsync(cancellationToken);
         var page = Math.Max(1, filters.Page);
         var pageSize = Math.Clamp(filters.PageSize, 1, 200);
-        var parameters = new
+        var parameters = new DynamicParameters(new
         {
             MaterialCode = Clean(filters.MaterialCode),
             ItemName = Like(filters.ItemName),
@@ -180,10 +181,10 @@ public sealed class MySqlU9InventoryRepository : IU9InventoryRepository
             Subproject = Like(filters.Subproject),
             PositiveStockOnly = filters.PositiveStockOnly,
             SimilarSpecification = filters.SimilarSpecification,
-            Offset = (page - 1) * pageSize,
+            Offset = (long)(page - 1) * pageSize,
             PageSize = pageSize
-        };
-        const string fromAndFilters = """
+        });
+        var fromAndFilters = """
             FROM u9_inventory_snapshot inventory
             INNER JOIN u9_inventory_sync_setting setting
                 ON setting.id=1 AND setting.current_snapshot_run_id=inventory.snapshot_run_id
@@ -198,19 +199,44 @@ public sealed class MySqlU9InventoryRepository : IU9InventoryRepository
               AND (@Subproject IS NULL OR COALESCE(inventory.subproject,'') LIKE @Subproject)
               AND (@PositiveStockOnly=0 OR inventory.stock_quantity>0)
             """;
-        var total = filters.SimilarSpecification is null
-            ? await connection.ExecuteScalarAsync<int>(new CommandDefinition(
-                "SELECT COUNT(*) " + fromAndFilters, parameters, cancellationToken: cancellationToken)) : 0;
-        var rows = await connection.QueryAsync<SnapshotRow>(new CommandDefinition("""
-            SELECT inventory.snapshot_run_id,inventory.organization_code,inventory.warehouse_code,inventory.warehouse_name,
+        const string orderBy = " ORDER BY inventory.warehouse_name,inventory.material_code,inventory.project_code,inventory.subproject,inventory.id";
+        var total = 0;
+        ulong[]? rankedIds = null;
+        if (search.ExactMaterialCode is { } exactCode)
+        {
+            parameters.Add("KeywordCode", exactCode);
+            fromAndFilters += "\n AND inventory.material_code=@KeywordCode";
+        }
+        else if (!search.IsEmpty)
+        {
+            const string model = "COALESCE(inventory.specification,material.specification)";
+            var candidate = MySqlMaterialKeywordSearch.CandidateFilter(search, parameters,
+                "inventory.material_code", "inventory.item_name", model, "material.brand");
+            var candidates = await connection.QueryAsync<MaterialKeywordCandidate<ulong>>(new CommandDefinition(
+                $"SELECT inventory.id,inventory.material_code,inventory.item_name AS name,{model} AS specification,material.brand\n"
+                + fromAndFilters + $" AND {candidate}" + orderBy, parameters, cancellationToken: cancellationToken));
+            (rankedIds, total) = MySqlMaterialKeywordSearch.Page(search, candidates, page, pageSize, cancellationToken);
+            parameters.Add("SearchRowIds", rankedIds);
+            fromAndFilters += "\n AND inventory.id IN @SearchRowIds";
+        }
+        if (rankedIds is null && filters.SimilarSpecification is null)
+            total = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+                "SELECT COUNT(*) " + fromAndFilters, parameters, cancellationToken: cancellationToken));
+        var rows = rankedIds is { Length: 0 } ? [] : (await connection.QueryAsync<SnapshotRow>(new CommandDefinition("""
+            SELECT inventory.id,inventory.snapshot_run_id,inventory.organization_code,inventory.warehouse_code,inventory.warehouse_name,
                    inventory.material_code,inventory.item_name,material.brand,
                    COALESCE(inventory.specification,material.specification) specification,
                    inventory.project_code,COALESCE(NULLIF(inventory.project_name,''),project.name) project_name,
                    inventory.subproject,inventory.stock_quantity,inventory.available_quantity,inventory.reserved_quantity,
                    inventory.unavailable_quantity,inventory.bin_code,inventory.bin_name,inventory.storage_type,inventory.refreshed_at
-            """ + "\n" + fromAndFilters + "\n" + """
-            ORDER BY inventory.warehouse_name,inventory.material_code,inventory.project_code,inventory.subproject,inventory.id
-            """ + (filters.SimilarSpecification is null ? "\nLIMIT @Offset,@PageSize" : string.Empty), parameters, cancellationToken: cancellationToken));
+            """ + "\n" + fromAndFilters + orderBy
+            + (rankedIds is null && filters.SimilarSpecification is null ? "\nLIMIT @Offset,@PageSize" : string.Empty),
+            parameters, cancellationToken: cancellationToken))).ToArray();
+        if (rankedIds is not null)
+        {
+            var byId = rows.ToDictionary(row => row.Id);
+            rows = rankedIds.Where(byId.ContainsKey).Select(id => byId[id]).ToArray();
+        }
         var items = rows.Select(MapSnapshot).ToArray();
         if (filters.SimilarSpecification is not null)
         {
@@ -351,6 +377,7 @@ public sealed class MySqlU9InventoryRepository : IU9InventoryRepository
 
     private sealed class SnapshotRow
     {
+        public ulong Id { get; init; }
         public Guid SnapshotRunId { get; init; }
         public string OrganizationCode { get; init; } = string.Empty;
         public string WarehouseCode { get; init; } = string.Empty;

@@ -19,10 +19,15 @@ public sealed class ProjectStaffAssignmentApiTests
         var root = await repository.CreateNumberedProjectAsync(new(Guid.Parse("70000000-0000-0000-0000-000000000001"), "P", 2, Guid.Parse("c0046500-0000-0000-0000-000000000001"), "HTTP岗位独立分配", null, new(2026, 10, 19), 1, "admin", "D:/test", "D:/release"), default);
         var child = await repository.CreateSubprojectAsync(new(root.Id, "HTTP独立子项目", null, 1), default);
         var unit = await repository.SaveOrganizationUnitAsync(new(null, root.OrganizationId!.Value, null, "HTTP-STAFF", "HTTP岗位测试事业部", OrganizationUnitKind.BusinessDivision, true, 1, true), default);
+        var assistingUnit = await repository.SaveOrganizationUnitAsync(new(null, root.OrganizationId.Value, null, "HTTP-ASSIST", "HTTP协助事业部", OrganizationUnitKind.BusinessDivision, true, 2, true), default);
         foreach (var username in new[] { "staff-pm", "staff-worker", "staff-outsider" }) {
             await repository.CreateUserAsync(new(Guid.NewGuid(), username, username, "unused", UserRole.Engineer, true), default);
-            await repository.SetOrganizationMembershipsAsync(username, [unit.Id], unit.Id, default);
+            var memberUnit = username == "staff-pm" ? unit.Id : assistingUnit.Id;
+            await repository.SetOrganizationMembershipsAsync(username, [memberUnit], memberUnit, default);
         }
+        await repository.CreateUserAsync(new(Guid.NewGuid(), "staff-disabled", "停用人员", "unused", UserRole.Engineer, false, CompanyId: root.OrganizationId), default);
+        var otherCompany = (await repository.GetOrganizationDirectoryAsync(default)).Organizations.First(item => item.Id != root.OrganizationId);
+        await repository.CreateUserAsync(new(Guid.NewGuid(), "staff-other-company", "其他公司员工", "unused", UserRole.Engineer, true, CompanyId: otherCompany.Id), default);
         await repository.SetProjectExecutionUnitAsync(root.Id, unit.Id, "admin", default);
         await repository.SetMainProjectStaffingAsync(root.Id, new("staff-pm", [], ["staff-worker"]), "admin", default);
         await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ProjectDesignerAssign], default);
@@ -117,7 +122,11 @@ public sealed class ProjectStaffAssignmentApiTests
         Assert.Equal(["staff-outsider"], (await repository.FindProjectAsync(child.Id, default))!.Designers);
         var nonLeadChild = (await client.GetFromJsonAsync<Project>($"/api/projects/{child.Id}"))!;
         Assert.True(nonLeadChild.CanAssignChildProjectManager);
-        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/projects/{child.Id}/manager", new { projectManager = "staff-pm" })).StatusCode);
+        var childManagerUrl = $"/api/projects/{child.Id}/manager";
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(childManagerUrl, new { projectManager = "staff-disabled" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(childManagerUrl, new { projectManager = "staff-other-company" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(childManagerUrl, new { projectManager = "staff-outsider" })).StatusCode);
+        Assert.Equal("staff-outsider", (await repository.FindProjectAsync(child.Id, default))!.DirectStaffing!.PrimaryManager);
         Assert.True(nonLeadChild.CanAssignCustomProjectPositions);
         var assignedPositions = new Dictionary<string, string[]> { [customPosition] = ["staff-outsider"] };
         var positionReply = await client.PutAsJsonAsync($"/api/projects/{child.Id}/position-members", new { members = assignedPositions });
@@ -162,6 +171,7 @@ public sealed class ProjectStaffAssignmentApiTests
         Assert.True((await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!.CanReassignPrimaryManager);
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(staffing, transfer)).StatusCode);
         Assert.Equal("staff-worker", (await repository.FindProjectAsync(root.Id, default))!.PrimaryProjectManager);
+        Assert.Equal("staff-outsider", (await repository.FindProjectAsync(child.Id, default))!.PrimaryProjectManager);
         Assert.False((await client.GetFromJsonAsync<Project>($"/api/projects/{root.Id}"))!.CanReassignPrimaryManager);
 
         authorization = await repository.GetAuthorizationSettingsAsync(default);

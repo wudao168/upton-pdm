@@ -22,6 +22,7 @@ public sealed record ProjectFinancialAccess(bool Budget, bool Actual, IReadOnlyS
     public bool CanMaintainActual => ActualMaintenance ?? Actual;
     public bool CanAddNote { get; init; }
     public bool CanEditLaborRates { get; init; }
+    public bool CanCorrectPurchasePrices { get; init; }
     public bool HasDepartmentReadGrant { get; init; }
     public bool IsDepartmentScoped => !Budget && !Actual && Departments.Count > 0;
     public bool BudgetFor(Guid? department) => Budget || department.HasValue && Departments.Contains(department.Value);
@@ -145,6 +146,7 @@ public static class ProjectFinancialAccessPolicy
         return new(budget, actual, departments, canMaintainExecutionBudget, allowed.Contains(AuthorizationActions.FinancialActualMaintain), allowed.Contains(PermissionCodes.ProjectBudgetAssessmentEdit))
         {
             HasDepartmentReadGrant = hasDepartmentReadGrant,
+            CanCorrectPurchasePrices = allowed.Contains(PermissionCodes.ProjectBudgetPurchaseCorrectionEdit),
             CanAddNote = canWriteBudgetTab && (budget || actual),
             CanEditLaborRates = canWriteBudgetTab && canMaintainDesignBudget && allowed.Contains(AuthorizationActions.LaborRatesManage)
         };

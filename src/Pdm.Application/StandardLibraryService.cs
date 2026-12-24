@@ -134,14 +134,14 @@ public sealed class StandardLibraryService(
         CancellationToken cancellationToken)
     {
         await RequireAsync(actor, role, PermissionCodes.StandardLibraryView, cancellationToken);
+        var search = MaterialKeywordSearch.Parse(query.Query);
         var categories = await standardLibrary.ListCategoriesAsync(true, cancellationToken);
         var memberships = await standardLibrary.ListMembershipsAsync(cancellationToken);
         var scope = query.CategoryId is null ? null : DescendantIds(categories, query.CategoryId.Value);
         var scopedGroups = memberships.Where(item => scope is null || scope.Contains(item.CategoryId)).GroupBy(item => item.MaterialId).ToArray();
         var membershipByMaterial = memberships.ToLookup(item => item.MaterialId);
         var categoryById = categories.ToDictionary(item => item.Id);
-        var normalized = query.Query?.Trim();
-        var rows = new List<StandardLibraryMaterial>();
+        var rows = new List<(StandardLibraryMaterial Row, int Rank)>();
         MaterialRelationTemplate PublishedRelation(MaterialRelationTemplate template)
         {
             var mains = template.PublishedMainMaterials.Select(main => main with { StandardLibraryCategories = membershipByMaterial[main.MaterialId]
@@ -161,11 +161,11 @@ public sealed class StandardLibraryService(
             if (material is null || (!query.IncludeInactive && material.IsArchived) || material.ApprovalStatus != MaterialApprovalStatus.Approved || !material.U9SyncConfirmed) continue;
             if (query.RecommendedOnly && !material.IsRecommended) continue;
             if (!string.IsNullOrWhiteSpace(query.Brand) && !string.Equals(material.Brand?.Trim(), query.Brand.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
-            if (!string.IsNullOrWhiteSpace(normalized) && !new[] { material.Name, material.MaterialCode, material.Specification, material.Brand }
-                    .Any(value => value?.Contains(normalized, StringComparison.OrdinalIgnoreCase) == true)) continue;
+            var rank = search.Rank(material);
+            if (rank == MaterialKeywordSearch.NoMatch) continue;
             var rowCategories = group.Select(item => categoryById.GetValueOrDefault(item.CategoryId)).Where(item => item is not null).Cast<StandardLibraryCategory>()
                 .OrderBy(item => item.SortOrder).ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray();
-            rows.Add(new(material, rowCategories, null, Relation: publishedRelations.GetValueOrDefault(material.Id)));
+            rows.Add((new(material, rowCategories, null, Relation: publishedRelations.GetValueOrDefault(material.Id)), rank));
         }
 
         if (kits is not null)
@@ -176,8 +176,8 @@ public sealed class StandardLibraryService(
                 if (query.RecommendedOnly && !kit.IsRecommended) continue;
                 if (scope is not null && (kit.StandardLibraryCategoryId is not Guid categoryId || !scope.Contains(categoryId))) continue;
                 if (!string.IsNullOrWhiteSpace(query.Brand) && !string.Equals(kit.Brand.Trim(), query.Brand.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
-                if (!string.IsNullOrWhiteSpace(normalized) && !new[] { kit.Name, kit.Code, kit.Model, kit.Brand }
-                    .Any(value => value?.Contains(normalized, StringComparison.OrdinalIgnoreCase) == true)) continue;
+                var rank = search.Rank(kit.Code, kit.Name, kit.Model, kit.Brand);
+                if (rank == MaterialKeywordSearch.NoMatch) continue;
                 // 仅用于统一列表的字段投影；套件及其组成仍由套件仓储管理。
                 var material = new PdmMaterial(kit.Id, kit.Code!, kit.Name, MaterialKind.Standard, MaterialSupplyMode.Purchase, "001",
                     kit.Model, null, kit.Description, kit.Brand, null, null, null, null, MaterialApprovalStatus.Approved,
@@ -187,13 +187,16 @@ public sealed class StandardLibraryService(
                 { Model3DAttachmentCount = kit.Model3DAttachmentCount, DocumentAttachmentCount = kit.DocumentAttachmentCount };
                 var kitCategories = kit.StandardLibraryCategoryId is Guid id && categoryById.TryGetValue(id, out var category)
                     ? new[] { category } : Array.Empty<StandardLibraryCategory>();
-                rows.Add(new(material, kitCategories, null, kit with { Revisions = kit.Revisions.Where(item => item.State == EngineeringKitRevisionState.Released).ToArray() }, Relation: publishedRelations.GetValueOrDefault(kit.Id)));
+                rows.Add((new(material, kitCategories, null, kit with { Revisions = kit.Revisions.Where(item => item.State == EngineeringKitRevisionState.Released).ToArray() }, Relation: publishedRelations.GetValueOrDefault(kit.Id)), rank));
             }
         }
 
-        var ordered = rows.OrderByDescending(item => item.Material.IsRecommended)
-            .ThenByDescending(item => item.Material.ReferenceCount)
-            .ThenBy(item => item.Material.MaterialCode, StringComparer.OrdinalIgnoreCase)
+        var ordered = rows.OrderByDescending(item => item.Rank)
+            .ThenByDescending(item => item.Row.Material.IsRecommended)
+            .ThenByDescending(item => item.Row.Material.ReferenceCount)
+            .ThenBy(item => item.Row.Material.MaterialCode, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Row.Material.Id)
+            .Select(item => item.Row)
             .ToArray();
         var page = Math.Max(1, query.Page);
         var pageSize = Math.Clamp(query.PageSize, 1, 100);

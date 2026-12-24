@@ -15,11 +15,143 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class ProjectApplicationApiTests
 {
+    private static SaveProjectApplicationInput ApplicationRequest(ProjectApplicationInput input, long version, bool submit = false) =>
+        new(input, version, submit)
+        {
+            PresalesReviewed = true,
+            PresalesItems = ProjectApplicationPresalesChecklist.NewItems()
+                .Select(item => new ProjectApplicationPresalesItemInput(item.Key, item.Name, ProjectApplicationPresalesChecklist.NotApplicable, "测试无此项资料"))
+                .ToArray()
+        };
+
     private static void Authenticate(HttpClient client, string username = "admin", string role = "Administrator")
     {
         var jwt = new JwtSecurityToken("upton-pdm", "upton-pdm-clients", [new(ClaimTypes.Name, username), new(ClaimTypes.Role, role)],
             expires: DateTime.UtcNow.AddMinutes(10), signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")), SecurityAlgorithms.HmacSha256));
         client.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(jwt));
+    }
+
+    [Fact]
+    public async Task AssignedSalesManagerConfirmsAndSupplementsOnlyTheDesignatedApplication()
+    {
+        using var factory = new PdmApiFactory();
+        using var applicant = factory.CreateClient();
+        using var collaborator = factory.CreateClient();
+        using var unrelated = factory.CreateClient();
+        using var approver = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var company = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.First().Id;
+        foreach (var (client, name, role, roleCode) in new[]
+        {
+            (applicant, "checklist-applicant", UserRole.ProductionViewer, "SalesAssistant"),
+            (collaborator, "checklist-collaborator", UserRole.ProductionViewer, "SalesManager"),
+            (unrelated, "checklist-unrelated", UserRole.ProductionViewer, "PresalesEngineer"),
+            (approver, "checklist-approver", UserRole.PlanningManager, "PlanningManager")
+        })
+        {
+            await ApiTestAuthorization.EnsureUserAsync(repository, new(Guid.NewGuid(), name, "测试人员", "unused", role, true, RoleCode: roleCode, CompanyId: company), default);
+            client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+            Authenticate(client, name, role.ToString());
+        }
+
+        const string path = "/api/project-applications";
+        var customer = (await applicant.GetFromJsonAsync<ProjectApplicationView>(path))!.Customers.First();
+        var input = new ProjectApplicationInput(customer.Id, customer.Name, "售前清单端到端", null, new(2027, 2, 20),
+            "checklist-collaborator", ["checklist-collaborator"], "内部备注", false) { Contract = new("HT-001", "交付设备"), SettlementLines = [new("设备", "套", 1, 10)] };
+        Assert.Equal(HttpStatusCode.BadRequest, (await applicant.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0, true))).StatusCode);
+        var created = await applicant.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0));
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var draft = (await created.Content.ReadFromJsonAsync<ProjectApplication>())!;
+        var route = $"{path}/{draft.Id}";
+        Assert.Equal(HttpStatusCode.Forbidden, (await unrelated.GetAsync(route)).StatusCode);
+        Assert.Empty((await unrelated.GetFromJsonAsync<ProjectApplicationView>(path))!.Applications);
+        Assert.Single((await collaborator.GetFromJsonAsync<ProjectApplicationView>(path))!.Applications);
+        var visible = (await collaborator.GetFromJsonAsync<ProjectApplicationDetail>(route))!;
+        Assert.True(visible.CanConfirmPresales);
+        Assert.True(visible.Application.PresalesOnly);
+        Assert.Null(visible.Application.Data.Input.Contract);
+        Assert.Null(visible.Application.Data.Input.SettlementLines);
+        Assert.Empty(visible.History);
+        Assert.Equal(HttpStatusCode.Forbidden, (await collaborator.PutAsJsonAsync(route, ApplicationRequest(input, draft.RowVersion, true))).StatusCode);
+
+        var uploads = route + "/presales-uploads";
+        async Task<Guid> Upload(string name, byte[] content)
+        {
+            var begun = await collaborator.PostAsJsonAsync(uploads, new { fileName = name, totalLength = content.Length, sha256 = Convert.ToHexString(SHA256.HashData(content)) });
+            Assert.True(begun.IsSuccessStatusCode, await begun.Content.ReadAsStringAsync());
+            var id = (await begun.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            Assert.Equal(HttpStatusCode.Forbidden, (await unrelated.PutAsync($"{uploads}/{id}/chunks/0", new ByteArrayContent(content))).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await collaborator.PutAsync($"{uploads}/{id}/chunks/0", new ByteArrayContent(content))).StatusCode);
+            var completed = await collaborator.PostAsync($"{uploads}/{id}/complete", null);
+            Assert.True(completed.IsSuccessStatusCode, await completed.Content.ReadAsStringAsync());
+            return id;
+        }
+
+        var timer = Stopwatch.StartNew();
+        var original = await Upload("品牌清单.txt", "品牌资料"u8.ToArray());
+        var rows = ApplicationRequest(input, draft.RowVersion).PresalesItems!.Select(item => item.Key switch
+        {
+            "technical-agreement" => item with { Status = "pending", Note = "等客户签回", Responsible = "checklist-collaborator", DueDate = new(2027, 1, 15) },
+            "brand-list" => item with { Status = "provided", Note = null, FileIds = [original] },
+            _ => item
+        }).ToArray();
+        var one = await collaborator.PutAsJsonAsync(route + "/presales", new SaveProjectApplicationPresalesChecklist(draft.RowVersion, rows, [original]));
+        Assert.True(one.IsSuccessStatusCode, await one.Content.ReadAsStringAsync());
+        var stage = (await one.Content.ReadFromJsonAsync<ProjectApplicationDetail>())!.Application;
+        Assert.Equal("checklist-collaborator", stage.PresalesItems![0].ConfirmedBy);
+        var checksElapsed = timer.ElapsedMilliseconds;
+        Assert.Equal(HttpStatusCode.BadRequest, (await applicant.PutAsJsonAsync(route, new SaveProjectApplicationInput(input, stage.RowVersion, true))).StatusCode);
+        var submit = await applicant.PutAsJsonAsync(route, new SaveProjectApplicationInput(input, stage.RowVersion, true) { PresalesReviewed = true });
+        Assert.True(submit.IsSuccessStatusCode, await submit.Content.ReadAsStringAsync());
+        var submitted = (await submit.Content.ReadFromJsonAsync<ProjectApplication>())!;
+        Assert.Equal("checklist-applicant", submitted.PresalesReviewedBy);
+        Assert.Equal("pending", submitted.PresalesItems![0].Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await collaborator.PutAsJsonAsync(route + "/presales", new SaveProjectApplicationPresalesChecklist(submitted.RowVersion, rows, []))).StatusCode);
+        var approvedResponse = await approver.PostAsJsonAsync(route + "/approve", new ProjectApplicationApprovalInput(submitted.RowVersion, customer.Id, "P", 2, 1, "0301", null, "接受待补技术协议"));
+        Assert.True(approvedResponse.IsSuccessStatusCode, await approvedResponse.Content.ReadAsStringAsync());
+        var approved = (await approvedResponse.Content.ReadFromJsonAsync<ProjectApplication>())!;
+
+        timer.Restart();
+        var supplementBytes = "技术协议"u8.ToArray();
+        var added = await Upload("技术协议.txt", supplementBytes);
+        var request = new SupplementProjectApplicationPresalesItem(approved.RowVersion, [added]);
+        var supplementPath = route + "/presales/technical-agreement/supplement";
+        var replacement = await collaborator.PostAsJsonAsync(supplementPath, request);
+        Assert.True(replacement.IsSuccessStatusCode, await replacement.Content.ReadAsStringAsync());
+        var supplemented = (await replacement.Content.ReadFromJsonAsync<ProjectApplicationDetail>())!.Application;
+        Assert.Equal(HttpStatusCode.Conflict, (await collaborator.PostAsJsonAsync(supplementPath, request)).StatusCode);
+        Assert.Equal(approved.ProjectId, supplemented.ProjectId);
+        Assert.Equal(approved.Status, supplemented.Status);
+        Assert.Equal(submitted.Revision, supplemented.Revision);
+        Assert.Equal("provided", supplemented.PresalesItems![0].Status);
+        Assert.Equal(original, Assert.Single(supplemented.PresalesFiles).Id);
+        Assert.Equal(added, Assert.Single(supplemented.PresalesSupplementFiles).Id);
+        Assert.Equal(supplementBytes, await collaborator.GetByteArrayAsync(route + $"/presales/files/{added}"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await unrelated.GetAsync(route + $"/presales/files/{added}")).StatusCode);
+        var final = (await applicant.GetFromJsonAsync<ProjectApplicationDetail>(route))!;
+        Assert.Equal("pending", final.History.Single(entry => entry.Action == "提交申请").PresalesItems![0].Status);
+        var projectFiles = factory.Services.GetRequiredService<IProjectFileRepository>();
+        var stored = await projectFiles.ListAsync(approved.ProjectId!.Value, null, false, default);
+        Assert.Contains(stored, file => file.CurrentVersion?.Id == added && file.CurrentVersion.DownloadOnly);
+        Console.WriteLine($"4 项售前资料，文件 12 字节，上传和协同确认 {checksElapsed} 毫秒，补件、归档及回读 {timer.ElapsedMilliseconds} 毫秒。");
+
+        var extra = await Upload("验收标准.txt", "客户验收标准"u8.ToArray());
+        var custom = await collaborator.PostAsJsonAsync(route + $"/presales/{Guid.NewGuid():D}/supplement",
+            new SupplementProjectApplicationPresalesItem(supplemented.RowVersion, [extra], "验收标准"));
+        Assert.True(custom.IsSuccessStatusCode, await custom.Content.ReadAsStringAsync());
+        var withExtra = (await custom.Content.ReadFromJsonAsync<ProjectApplicationDetail>())!.Application;
+        Assert.Contains(withExtra.PresalesItems!, item => item.Name == "验收标准" && item.FileIds.Single() == extra);
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.True(settings.ProjectApplicationPresalesDefaultsApplied);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(template => template.RoleCode != "SalesManager" ? template : template with
+            {
+                Grants = template.Grants.Where(grant => grant.Permission != PermissionCodes.ProjectApplicationPresalesConfirm).ToArray()
+            }).ToArray()
+        }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await collaborator.GetAsync(route)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await collaborator.GetAsync(route + $"/presales/files/{added}")).StatusCode);
     }
 
     [Fact]
@@ -74,7 +206,7 @@ public sealed class ProjectApplicationApiTests
         }
         var uploadElapsed = clock.ElapsedMilliseconds;
         var draftInput = new ProjectApplicationInput(null, "", "", null, null, "", [], "", true);
-        var selected = new SaveProjectApplicationInput(draftInput, 0) { PresalesFileIds = uploadIds };
+        var selected = ApplicationRequest(draftInput, 0) with { PresalesFileIds = uploadIds };
         using var peer = factory.CreateClient();
         Authenticate(peer, "presales-peer", nameof(UserRole.Engineer));
         Assert.Equal(HttpStatusCode.Conflict, (await peer.PostAsJsonAsync(applications, selected)).StatusCode);
@@ -88,7 +220,7 @@ public sealed class ProjectApplicationApiTests
         var customer = view.Customers.First();
         var data = draftInput with { CustomerId = customer.Id, CustomerName = customer.Name, ProjectName = "售前归档验证", DeliveryDate = new(2027, 1, 15),
             SalesUsername = "admin", PresalesUsernames = ["admin"], IsSpecial = false, Contract = new("HT-PRESALES", "一套设备") };
-        var submitted = (await (await client.PutAsJsonAsync($"{applications}/{draft.Id}", new SaveProjectApplicationInput(data, draft.RowVersion, true)))
+        var submitted = (await (await client.PutAsJsonAsync($"{applications}/{draft.Id}", ApplicationRequest(data, draft.RowVersion, true)))
             .Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.Equal(uploadIds, submitted.PresalesFiles.Select(file => file.Id));
         var approval = new ProjectApplicationApprovalInput(submitted.RowVersion, customer.Id, "P", 2, 1, "0301", null, "通过");
@@ -192,13 +324,13 @@ public sealed class ProjectApplicationApiTests
         Assert.False(defaultAccess.RequiresBudget);
         var firstPerson = defaultAccess.People.First().Username;
         var withoutBudget = new ProjectApplicationInput(null, "新客户", "预算另行补充", null, new(2026, 12, 30), firstPerson, [firstPerson], "", true);
-        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(withoutBudget, 0, true))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(path, ApplicationRequest(withoutBudget, 0, true))).StatusCode);
         var division = await repository.SaveOrganizationUnitAsync(new(null, company, null, "QA-BUDGET", "测试事业部", OrganizationUnitKind.BusinessDivision, true, 0), default);
         await repository.SetOrganizationUnitManagersAsync(division.Id, "admin", [], default);
         var view = (await client.GetFromJsonAsync<ProjectApplicationView>(path))!;
         Assert.True(view.CanApply); Assert.True(view.CanApprove);
         Assert.False(view.RequiresBudget);
-        var missingBudget = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(withoutBudget, 0, true));
+        var missingBudget = await client.PostAsJsonAsync(path, ApplicationRequest(withoutBudget, 0, true));
         Assert.Equal(HttpStatusCode.OK, missingBudget.StatusCode);
         var deferred = (await missingBudget.Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.Empty(deferred.Data.Input.SettlementLines ?? []);
@@ -210,7 +342,7 @@ public sealed class ProjectApplicationApiTests
                 category => (decimal?)(category == "Standard" ? 123.45m : category == ProjectBudgetCategories.Reserve ? 10m : 0m)),
             SettlementLines = [new("申请设备款", "台", 2, 123.45m), new("免费配件", "套", 1, 0)]
         };
-        var request = JsonSerializer.SerializeToNode(new SaveProjectApplicationInput(input, 0, true), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var request = JsonSerializer.SerializeToNode(ApplicationRequest(input, 0, true), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         request["data"]!.AsObject().Remove("presalesUsernames");
         request["data"]!["settlementAmount"] = 999999m;
         request["data"]!["settlementLines"]![0]!["subtotal"] = 999999m;
@@ -225,7 +357,7 @@ public sealed class ProjectApplicationApiTests
             Assert.Equal(246.90m, responseJson.RootElement.GetProperty("data").GetProperty("input").GetProperty("settlementAmount").GetDecimal());
         Assert.True((await client.GetFromJsonAsync<ProjectApplicationDetail>($"{path}/{created.Id}"))!.CanEdit);
         var revisedInput = input with { ProjectName = "HTTP申请人修改后", DeliveryDate = new(2027, 1, 20) };
-        var revisedResponse = await client.PutAsJsonAsync($"{path}/{created.Id}", new SaveProjectApplicationInput(revisedInput, created.RowVersion));
+        var revisedResponse = await client.PutAsJsonAsync($"{path}/{created.Id}", ApplicationRequest(revisedInput, created.RowVersion));
         Assert.Equal(HttpStatusCode.OK, revisedResponse.StatusCode);
         var revised = (await revisedResponse.Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.Equal(created.Number, revised.Number);
@@ -308,7 +440,7 @@ public sealed class ProjectApplicationApiTests
         Assert.Equal(approved.ProjectId, repeated.ProjectId);
         Authenticate(client);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"{path}/{created.Id}/approve", approval)).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"{path}/{created.Id}", new SaveProjectApplicationInput(input with { ProjectName = "非法覆盖" }, approved.RowVersion))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"{path}/{created.Id}", ApplicationRequest(input with { ProjectName = "非法覆盖" }, approved.RowVersion))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"{path}/projects/{approved.ProjectId}/order-date", new ProjectOrderDateInput(new(2026, 11, 3), finalInput.OrderDate))).StatusCode);
         var detail = (await client.GetFromJsonAsync<ProjectApplicationDetail>($"{path}/{created.Id}"))!;
         Assert.Equal(3, detail.History.Count);
@@ -354,9 +486,9 @@ public sealed class ProjectApplicationApiTests
             BudgetAmounts = null,
             SettlementLines = [new("设备款", Quantity: 2), new("")]
         };
-        var forbidden = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(input with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 999m } }, 0));
+        var forbidden = await client.PostAsJsonAsync(path, ApplicationRequest(input with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 999m } }, 0));
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
-        var response = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0));
+        var response = await client.PostAsJsonAsync(path, ApplicationRequest(input, 0));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var draft = (await response.Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.False(draft.Data.CanViewBudget);
@@ -364,11 +496,11 @@ public sealed class ProjectApplicationApiTests
         var detail = (await client.GetFromJsonAsync<ProjectApplicationDetail>($"{path}/{draft.Id}"))!;
         Assert.Equal(2, detail.Application.Data.Input.SettlementLines!.Count);
         Assert.Null(detail.Application.Data.Input.SettlementAmount);
-        var invalid = await client.PutAsJsonAsync($"{path}/{draft.Id}", new SaveProjectApplicationInput(input, draft.RowVersion, true));
+        var invalid = await client.PutAsJsonAsync($"{path}/{draft.Id}", ApplicationRequest(input, draft.RowVersion, true));
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         using var invalidJson = JsonDocument.Parse(await invalid.Content.ReadAsStringAsync());
         Assert.Contains("请补齐项目结算第1行", invalidJson.RootElement.GetProperty("detail").GetString());
-        var fraction = await client.PutAsJsonAsync($"{path}/{draft.Id}", new SaveProjectApplicationInput(input with { SettlementLines = [new("设备款", Quantity: 1.5m, UnitPrice: 1)] }, draft.RowVersion));
+        var fraction = await client.PutAsJsonAsync($"{path}/{draft.Id}", ApplicationRequest(input with { SettlementLines = [new("设备款", Quantity: 1.5m, UnitPrice: 1)] }, draft.RowVersion));
         Assert.Equal(HttpStatusCode.BadRequest, fraction.StatusCode);
         using var fractionJson = JsonDocument.Parse(await fraction.Content.ReadAsStringAsync());
         Assert.Contains("整数", fractionJson.RootElement.GetProperty("detail").GetString());
@@ -411,7 +543,7 @@ public sealed class ProjectApplicationApiTests
         Assert.True(options.CanViewBudget);
         Assert.True(options.CanEditBudget);
         Assert.False(options.RequiresBudget);
-        var create = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0, true));
+        var create = await client.PostAsJsonAsync(path, ApplicationRequest(input, 0, true));
         Assert.Equal(HttpStatusCode.OK, create.StatusCode);
         var application = (await create.Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.Equal(42m, application.Data.Input.BudgetAmounts!["Standard"]);
@@ -423,19 +555,19 @@ public sealed class ProjectApplicationApiTests
         Assert.False(own.Application.Data.CanEditBudget);
         Assert.Equal(42m, own.History.Single().Data.Input.BudgetAmounts!["Standard"]);
         var changedBudget = input with { BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 1m } };
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(detailPath, new SaveProjectApplicationInput(changedBudget, application.RowVersion))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(detailPath, ApplicationRequest(changedBudget, application.RowVersion))).StatusCode);
 
         await ConfigureReviewer(submit);
         var unreadable = (await client.GetFromJsonAsync<ProjectApplicationDetail>(detailPath))!;
         Assert.False(unreadable.Application.Data.CanViewBudget);
         Assert.Null(unreadable.Application.Data.Input.BudgetAmounts);
         Assert.All(unreadable.History, entry => Assert.Null(entry.Data.Input.BudgetAmounts));
-        var revise = await client.PutAsJsonAsync(detailPath, new SaveProjectApplicationInput(input with { BudgetAmounts = null, Remarks = "只修改备注" }, application.RowVersion));
+        var revise = await client.PutAsJsonAsync(detailPath, ApplicationRequest(input with { BudgetAmounts = null, Remarks = "只修改备注" }, application.RowVersion));
         Assert.Equal(HttpStatusCode.OK, revise.StatusCode);
         var revised = (await revise.Content.ReadFromJsonAsync<ProjectApplication>())!;
 
         Authenticate(client);
-        var adminCreate = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0, true));
+        var adminCreate = await client.PostAsJsonAsync(path, ApplicationRequest(input, 0, true));
         Assert.Equal(HttpStatusCode.OK, adminCreate.StatusCode);
         var adminApplication = (await adminCreate.Content.ReadFromJsonAsync<ProjectApplication>())!;
         var adminPath = $"{path}/{adminApplication.Id}";
@@ -489,7 +621,7 @@ public sealed class ProjectApplicationApiTests
         const string path = "/api/project-applications";
         Authenticate(client, "contract-owner", "ProductionViewer");
         var input = new ProjectApplicationInput(customer.Id, customer.Name, "特殊立项合同测试", null, new(2026, 12, 30), "contract-owner", ["contract-owner"], "提前准备", false);
-        var normal = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0, true));
+        var normal = await client.PostAsJsonAsync(path, ApplicationRequest(input, 0, true));
         Assert.Equal(HttpStatusCode.BadRequest, normal.StatusCode);
         Assert.Contains("请填写合同编号和合同明细", (await normal.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
         var incomplete = new ProjectApplicationContract(" HT-01 ", "")
@@ -497,15 +629,15 @@ public sealed class ProjectApplicationApiTests
             Groups = [new(new(" 第一组设备 ", "A", 1, "先准备"), [new("第一组配件", "A-1", 2, "")]),
                 new(new("第二组设备", "B", 3, "合同附件B"), [new("第二组配件", "B-1", null, "待确认")])]
         };
-        var draft = await client.PostAsJsonAsync(path, new SaveProjectApplicationInput(input with { Contract = incomplete }, 0));
+        var draft = await client.PostAsJsonAsync(path, ApplicationRequest(input with { Contract = incomplete }, 0));
         Assert.Equal(HttpStatusCode.OK, draft.StatusCode);
         var draftValue = (await draft.Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.Equal(input.ProjectName, draftValue.Data.Input.ProjectName);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"{path}/{draftValue.Id}", new SaveProjectApplicationInput(input with { Contract = incomplete }, draftValue.RowVersion, true))).StatusCode);
-        var missingProjectName = await client.PutAsJsonAsync($"{path}/{draftValue.Id}", new SaveProjectApplicationInput(input with { IsSpecial = true, ProjectName = "", Contract = incomplete }, draftValue.RowVersion, true));
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"{path}/{draftValue.Id}", ApplicationRequest(input with { Contract = incomplete }, draftValue.RowVersion, true))).StatusCode);
+        var missingProjectName = await client.PutAsJsonAsync($"{path}/{draftValue.Id}", ApplicationRequest(input with { IsSpecial = true, ProjectName = "", Contract = incomplete }, draftValue.RowVersion, true));
         Assert.Equal(HttpStatusCode.BadRequest, missingProjectName.StatusCode);
         Assert.Contains("项目名称", (await missingProjectName.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
-        var submitted = await client.PutAsJsonAsync($"{path}/{draftValue.Id}", new SaveProjectApplicationInput(input with { IsSpecial = true, Contract = incomplete }, draftValue.RowVersion, true));
+        var submitted = await client.PutAsJsonAsync($"{path}/{draftValue.Id}", ApplicationRequest(input with { IsSpecial = true, Contract = incomplete }, draftValue.RowVersion, true));
         Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
         var application = (await submitted.Content.ReadFromJsonAsync<ProjectApplication>())!;
         Assert.Equal(input.ProjectName, application.Data.Input.ProjectName);

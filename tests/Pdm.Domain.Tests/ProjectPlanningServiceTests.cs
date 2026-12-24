@@ -261,8 +261,9 @@ public sealed class ProjectPlanningServiceTests
         var editable = progressed;
         Assert.NotNull(editable.ChangeDraftSource);
         Assert.Equal(progressed.Tasks, editable.ChangeDraftSource.Tasks);
+        await PermissionTestUsers.Ensure(pdm, ("plan-assignee", UserRole.Administrator));
         var draftTasks = editable.Tasks.Select(item => item.Id == task.Id
-            ? item with { PlannedStart = item.PlannedStart.AddDays(2), PlannedFinish = item.PlannedFinish.AddDays(4), Assignee = "engineer" }
+            ? item with { PlannedStart = item.PlannedStart.AddDays(2), PlannedFinish = item.PlannedFinish.AddDays(4), Assignee = "plan-assignee" }
             : item).ToArray();
         var changed = await service.SaveAsync(project.Id, new(draftTasks, "草稿保存", editable.RowVersion), "admin", UserRole.Administrator, default);
         Assert.Equal(approved.Tasks[0].PlannedStart, changed.ChangeDraftSource!.Tasks[0].PlannedStart);
@@ -462,7 +463,8 @@ public sealed class ProjectPlanningServiceTests
         var follower = (await planning.FindPlanAsync(children[0].Id, default))!;
         Assert.True(follower.FollowsParentPlan);
         Assert.Equal(master.Tasks.Select(task => task.PlannedStart), follower.Tasks.Select(task => task.PlannedStart));
-        follower = await service.SaveAsync(children[0].Id, new(follower.Tasks.Select(task => task with { Assignee = "设备专属责任人" }).ToArray(), "", follower.RowVersion), "admin", UserRole.Administrator, default);
+        await PermissionTestUsers.Ensure(pdm, ("plan-assignee", UserRole.Administrator));
+        follower = await service.SaveAsync(children[0].Id, new(follower.Tasks.Select(task => task with { Assignee = "plan-assignee" }).ToArray(), "", follower.RowVersion), "admin", UserRole.Administrator, default);
         Assert.True(follower.FollowsParentPlan);
         follower = await planning.SavePlanAsync(follower with { Tasks = follower.Tasks.Select((task, i) => i == 0 ? task with { ActualStart = new DateOnly(2026, 9, 10), CompletionPercent = 20, Status = ProjectPlanTaskStatus.InProgress } : task).ToArray() }, follower.RowVersion, null, default);
         var independent = (await planning.FindPlanAsync(children[1].Id, default))!;
@@ -477,7 +479,7 @@ public sealed class ProjectPlanningServiceTests
         Assert.Equal(saved.RowVersion, updated.ParentPlanRowVersion);
         Assert.Equal(saved.Tasks.Select(task => task.PlannedStart), updated.Tasks.Select(task => task.PlannedStart));
         Assert.Equal(follower.Tasks.Select(task => task.Id), updated.Tasks.Select(task => task.Id));
-        Assert.All(updated.Tasks, task => Assert.Equal("设备专属责任人", task.Assignee));
+        Assert.All(updated.Tasks, task => Assert.Equal("plan-assignee", task.Assignee));
         Assert.Equal(follower.Tasks[0].ActualStart, updated.Tasks[0].ActualStart);
         Assert.Equal(20, updated.Tasks[0].CompletionPercent);
         Assert.Equal(independent, await planning.FindPlanAsync(children[1].Id, default));
@@ -571,7 +573,8 @@ public sealed class ProjectPlanningServiceTests
             Assert.Equal(draft.StageSchedules[i - 1].StartDate.AddDays(draft.StageSchedules[i - 1].DurationDays), draft.StageSchedules[i].StartDate);
         var shifted = await service.SaveAsync(project.Id, new(draft.Tasks.Select(task => task with { PlannedStart = task.PlannedStart.AddDays(2), PlannedFinish = task.PlannedFinish.AddDays(2) }).ToArray(), "", draft.RowVersion), "admin", UserRole.Administrator, default);
         Assert.Equal(draft.StageSchedules.Select(stage => stage.StartDate.AddDays(2)), shifted.StageSchedules.Select(stage => stage.StartDate));
-        var edited = await service.SaveAsync(project.Id, new(shifted.Tasks.Select((task, index) => index == 0 ? task with { Assignee = "负责人" } : task).ToArray(), "", shifted.RowVersion), "admin", UserRole.Administrator, default);
+        await PermissionTestUsers.Ensure(pdm, ("plan-assignee", UserRole.Administrator));
+        var edited = await service.SaveAsync(project.Id, new(shifted.Tasks.Select((task, index) => index == 0 ? task with { Assignee = "plan-assignee" } : task).ToArray(), "", shifted.RowVersion), "admin", UserRole.Administrator, default);
         Assert.Equal(shifted.StageSchedules, edited.StageSchedules);
     }
 
@@ -712,8 +715,9 @@ public sealed class ProjectPlanningServiceTests
         var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
         var source = await service.GenerateAsync(sourceProject.Id, new(template.Id, new DateOnly(2026, 9, 1), 100, false, null), "admin", UserRole.Administrator, default);
         var target = Assert.Single(await service.ReuseAsync(root.Id, new(sourceProject.Id, [targetProject.Id], false, "复制"), "admin", UserRole.Administrator, default));
-        target = await service.SaveAsync(targetProject.Id, new(target.Tasks.Select((task, index) => index == 0 ? task with { Assignee = "独立责任人" } : task).ToArray(), "", target.RowVersion), "admin", UserRole.Administrator, default);
-        Assert.Equal("独立责任人", target.Tasks[0].Assignee);
+        await PermissionTestUsers.Ensure(pdm, ("plan-assignee", UserRole.Administrator));
+        target = await service.SaveAsync(targetProject.Id, new(target.Tasks.Select((task, index) => index == 0 ? task with { Assignee = "plan-assignee" } : task).ToArray(), "", target.RowVersion), "admin", UserRole.Administrator, default);
+        Assert.Equal("plan-assignee", target.Tasks[0].Assignee);
         Assert.NotEqual(target.Tasks[0].Assignee, (await service.GetPlanAsync(sourceProject.Id, "admin", UserRole.Administrator, default))!.Tasks[0].Assignee);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.DeleteDraftAsync(targetProject.Id, target.RowVersion, "outsider", UserRole.Engineer, default));
         await Assert.ThrowsAsync<PdmConflictException>(() => service.DeleteDraftAsync(targetProject.Id, target.RowVersion - 1, "admin", UserRole.Administrator, default));
@@ -1183,7 +1187,7 @@ public sealed class ProjectPlanningServiceTests
         var pdm = BusinessTestRepository.Create(TimeProvider.System);
         var planning = new InMemoryProjectPlanningRepository();
         var service = new ProjectPlanningService(planning, pdm, TimeProvider.System);
-        var project = await AssignProjectManager(pdm, Assert.Single(await pdm.ListProjectsAsync(default)));
+        var project = await CreatePlanningRoot(pdm);
         var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
         var draft = await service.GenerateAsync(project.Id, new(template.Id, new DateOnly(2025, 1, 1), 10, false, null), "admin", UserRole.Administrator, default);
         Assert.Equal(ProjectPlanApprovalStatus.Draft, draft.ApprovalStatus);
@@ -1195,8 +1199,9 @@ public sealed class ProjectPlanningServiceTests
         var portfolio = await service.GetPortfolioAsync(project.Id, "admin", UserRole.Administrator, default);
         Assert.Equal(0, portfolio.LaggingProjectCount);
         Assert.Null(portfolio.PlannedStart);
-        var edited = await service.SaveAsync(project.Id, new(draft.Tasks.Select((task, index) => index == 0 ? task with { Assignee = "调整责任人" } : task).ToArray(), "", draft.RowVersion), "admin", UserRole.Administrator, default);
-        Assert.Equal("调整责任人", edited.Tasks[0].Assignee);
+        await PermissionTestUsers.Ensure(pdm, ("plan-assignee", UserRole.Administrator));
+        var edited = await service.SaveAsync(project.Id, new(draft.Tasks.Select((task, index) => index == 0 ? task with { Assignee = "plan-assignee" } : task).ToArray(), "", draft.RowVersion), "admin", UserRole.Administrator, default);
+        Assert.Equal("plan-assignee", edited.Tasks[0].Assignee);
         Assert.Equal(ProjectPlanApprovalStatus.Draft, edited.ApprovalStatus);
     }
 
@@ -1211,7 +1216,7 @@ public sealed class ProjectPlanningServiceTests
         var draft = await service.GenerateAsync(project.Id, new(template.Id, new DateOnly(2026, 9, 10), 10, false, null), "admin", UserRole.Administrator, default);
         var custom = draft.Tasks[0] with
         {
-            Id = Guid.NewGuid(), Name = "现场复核", TemplateTaskId = null, SourceTaskId = null, WorkflowKey = null,
+            Id = Guid.NewGuid(), Name = "现场复核", Assignee = null, TemplateTaskId = null, SourceTaskId = null, WorkflowKey = null,
             IsCustom = true, IsRequired = false, SortOrder = draft.Tasks.Max(task => task.SortOrder) + 10,
             PredecessorTaskIds = [], ActualStart = null, ActualFinish = null, CompletionPercent = 0, Status = ProjectPlanTaskStatus.NotStarted,
         };

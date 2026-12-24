@@ -21,6 +21,7 @@ import {
   listProjectPlanTemplates,
   listProjectPlanVersions,
   readProjectPlan,
+  readProjectPlanAssignees,
   readProjectPlanPortfolio,
   reuseProjectPlan,
   saveProjectPlan as requestPlanSave,
@@ -173,15 +174,6 @@ const rootProject = computed(() => props.project.parentProjectId
 const childProjects = computed(() => props.projects.filter(item => item.parentProjectId === rootProject.value.id))
 const isMasterWithChildren = computed(() => props.project.id === rootProject.value.id && childProjects.value.length > 0)
 const portfolioMode = computed(() => isMasterWithChildren.value && !masterPlanMode.value)
-const assigneeOptions = computed(() => {
-  const values = [rootProject.value, ...childProjects.value].flatMap(item => [
-    item.owner, item.primaryProjectManager, ...item.collaborativeProjectManagers,
-    item.designLead, ...(item.designLeads ?? []), ...item.designers,
-  ]).filter((item): item is string => Boolean(item?.trim()))
-  if (taskForm.assignee) values.push(taskForm.assignee)
-  if (inlineEdit.value?.assignee) values.push(inlineEdit.value.assignee)
-  return [...new Set(values)].sort((left, right) => displayUserName(left).localeCompare(displayUserName(right), 'zh-CN'))
-})
 const sourceProjectOptions = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.hasPlan && canManageProject(item.projectId, 'reuse')))
 const targetProjectOptions = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.projectId !== reuseForm.sourceProjectId))
 const managedChildPlans = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot))
@@ -443,6 +435,33 @@ function invalidActualDates(start: string, finish: string) {
   return [start, finish].some(value => value && futureActualDate(new Date(`${value}T00:00:00`)))
 }
 const inlineEdit = ref<{ row: TimelineRow; field: 'assignee' | 'dates' | 'duration' | 'actualFinish'; assignee: string; dates: [string, string]; duration: number; actualStart: string; actualFinish: string } | null>(null)
+const assignmentProjectId = computed(() => taskDialogOpen.value && canEditSelectedPlan.value
+  ? selectedOwnerPlan.value?.projectId : inlineEdit.value?.field === 'assignee' ? inlineEdit.value.row.plan?.projectId : undefined)
+const eligibleAssignees = shallowRef<Array<{ username: string; displayName: string }>>([])
+const assigneesLoading = ref(false)
+watch([assignmentProjectId, () => props.token], async ([projectId, token], _, onCleanup) => {
+  eligibleAssignees.value = []
+  assigneesLoading.value = false
+  if (!projectId) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  assigneesLoading.value = true
+  try {
+    const people = await readProjectPlanAssignees(projectId, token, request.signal)
+    if (!request.signal.aborted) eligibleAssignees.value = people.sort((left, right) => left.displayName.localeCompare(right.displayName, 'zh-CN'))
+  } catch {
+    if (!request.signal.aborted) ElMessage.error('读取该项目的可分配责任人失败，请重新打开任务后重试。')
+  } finally {
+    if (!request.signal.aborted) assigneesLoading.value = false
+  }
+})
+function assigneeOptions(current: string) {
+  const candidates = eligibleAssignees.value.map(person => ({ ...person, disabled: false }))
+  if (current && !candidates.some(person => person.username.toLowerCase() === current.toLowerCase())) {
+    candidates.unshift({ username: current, displayName: displayUserName(current), disabled: true })
+  }
+  return candidates
+}
 function rowDuration(row: TimelineRow) {
   return row.isMilestone ? 0 : row.start && row.finish ? dayDiff(row.start, row.finish) + 1 : null
 }
@@ -1861,7 +1880,7 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
                   <button v-if="row.task && canEditSchedule(row.plan)" type="button" class="pdm-gantt-cell-edit" :aria-label="`编辑${row.name}责任人`" :disabled="saving" @click="beginInlineEdit(row, 'assignee')"><PersonName :name="displayUserName(row.task.assignee, '待分配')" /></button>
                   <span v-else><PersonName :name="row.task ? displayUserName(row.task.assignee, '待分配') : '—'" /></span>
                   <div v-if="inlineEdit?.row.key === row.key && inlineEdit.field === 'assignee'" class="pdm-gantt-inline-editor" @keydown.stop>
-                    <UserSelect v-model="inlineEdit.assignee" aria-label="行内责任人" filterable clearable><el-option v-for="username in assigneeOptions" :key="username" :label="displayUserName(username)" :value="username" /></UserSelect>
+                    <UserSelect v-model="inlineEdit.assignee" aria-label="行内责任人" filterable clearable :loading="assigneesLoading"><el-option v-for="person in assigneeOptions(inlineEdit.assignee)" :key="person.username" :label="person.displayName" :value="person.username" :disabled="person.disabled" /></UserSelect>
                     <div><button type="button" :disabled="saving" @click="inlineEdit = null">取消</button><button type="button" :disabled="saving" @click="saveInlineEdit">保存责任人</button></div>
                   </div>
                 </span>
@@ -2024,7 +2043,7 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
       <div class="pdm-plan-form">
         <label>任务名称<el-input v-model="taskForm.name" aria-label="任务名称" :readonly="!selectedTask?.isCustom || !canEditSelectedPlan" /></label>
         <p v-if="selectedTask?.workflowKey" class="pdm-plan-workflow-lock">流程必需任务沿用模板配置；在计划编辑态删除后，系统会自动重算前置关系和排期。</p>
-        <div class="pdm-plan-form__grid"><label>阶段<el-input :model-value="stageLabel(taskForm.stage, selectedOwnerPlan)" aria-label="阶段" readonly /></label><label>责任人<UserSelect v-model="taskForm.assignee" :disabled="!canEditSelectedPlan" filterable clearable placeholder="选择责任人"><el-option v-for="username in assigneeOptions" :key="username" :label="displayUserName(username)" :value="username" /></UserSelect></label></div>
+        <div class="pdm-plan-form__grid"><label>阶段<el-input :model-value="stageLabel(taskForm.stage, selectedOwnerPlan)" aria-label="阶段" readonly /></label><label>责任人<UserSelect v-model="taskForm.assignee" :disabled="!canEditSelectedPlan" :loading="assigneesLoading" filterable clearable placeholder="选择责任人"><el-option v-for="person in assigneeOptions(taskForm.assignee)" :key="person.username" :label="person.displayName" :value="person.username" :disabled="person.disabled" /></UserSelect></label></div>
         <label>计划日期<el-date-picker v-model="taskDateRange" class="pdm-plan-date-range" aria-label="计划日期区间" value-format="YYYY-MM-DD" type="daterange" range-separator="-" start-placeholder="开始日期" end-placeholder="完成日期" :clearable="false" :disabled="!canEditSelectedPlan" /></label>
         <p v-if="!isEffective(selectedOwnerPlan)">当前为{{ approvalLabel(selectedOwnerPlan) }}，可修改安排并保存草稿；批准生效后才可填报实际进度。</p>
         <label class="pdm-progress-ruler">实际完成比例 <strong>{{ taskForm.completionPercent }}%</strong><el-slider v-model="taskForm.completionPercent" aria-label="实际完成比例" :min="0" :max="100" :step="10" show-stops :marks="completionMarks" :format-tooltip="(value: number) => `${value}%`" :disabled="!canReportSelectedProgress" /></label>

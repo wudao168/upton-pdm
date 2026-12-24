@@ -3,10 +3,10 @@ import ElementPlus, { ElMessageBox } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import UserSettings from '../src/components/UserSettings.vue'
 import type { OrganizationDirectory, RolePermissionDirectory, UserManagementAccess } from '../src/types'
-import { listUserAccountOperations, PdmApiError, readUserManagementAccess } from '../src/api'
+import { listUserAccountOperations, PdmApiError, readUserManagementAccess, setCompanyPasswordChangeSchedule } from '../src/api'
 import { userAccountPermissions } from '../src/navigationAccess'
 
-vi.mock('../src/api', async importOriginal => ({ ...await importOriginal<typeof import('../src/api')>(), listUserAccountOperations: vi.fn(), readUserManagementAccess: vi.fn() }))
+vi.mock('../src/api', async importOriginal => ({ ...await importOriginal<typeof import('../src/api')>(), listUserAccountOperations: vi.fn(), readUserManagementAccess: vi.fn(), setCompanyPasswordChangeSchedule: vi.fn() }))
 
 const directory: OrganizationDirectory = {
   organizations: [{ id: 'org-1', name: '昆山阿普顿自动化系统有限公司', projectCompanyCode: '7', modelCompanyCode: 'AK', crmCompanyName: '', isActive: true, currentProjectSequence: 1, currentSerialSequence: 1 }],
@@ -52,6 +52,39 @@ describe('UserSettings', () => {
       global: { plugins: [ElementPlus] },
     })
   }
+
+  it('公司改密默认关闭，确认后保存，取消时只清除待改要求', async () => {
+    const status = { version: 0, accountCount: 6, pendingCount: 0 }
+    vi.mocked(readUserManagementAccess).mockResolvedValue({ ...accessFor('org-1'), passwordChangeSchedule: status })
+    const save = vi.mocked(setCompanyPasswordChangeSchedule).mockReset()
+      .mockResolvedValueOnce({ ...status, version: 1, pendingCount: 6 })
+      .mockResolvedValueOnce({ ...status, version: 2 })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    const wrapper = mountForAccess()
+    try {
+      await flushPromises()
+      const checkbox = wrapper.get('input[type="checkbox"]').element as HTMLInputElement
+      expect(checkbox.checked).toBe(false)
+      checkbox.click()
+      await flushPromises()
+      expect(save).not.toHaveBeenCalled()
+      expect(checkbox.checked).toBe(false)
+
+      checkbox.click()
+      await flushPromises()
+      expect(save).toHaveBeenLastCalledWith('test-session', 'org-1', true, 0)
+      expect(wrapper.text()).toContain('待改 6')
+      expect(checkbox.checked).toBe(true)
+
+      checkbox.click()
+      await flushPromises()
+      expect(save).toHaveBeenLastCalledWith('test-session', 'org-1', false, 1)
+      expect(checkbox.checked).toBe(false)
+    } finally {
+      confirm.mockRestore()
+      wrapper.unmount()
+    }
+  })
 
   it('使用用户清单中的中文角色名，角色目录未就绪时仍可按角色名称查找', async () => {
     const target = { ...directory.users[0], companyId: 'org-1', role: 'GeneralManager', roles: ['GeneralManager', 'SalesManager'] }
@@ -271,11 +304,14 @@ describe('UserSettings', () => {
     const inputs = Array.from(dialog.querySelectorAll<HTMLInputElement>('input'))
     inputs[0].value = 'new-user'; inputs[0].dispatchEvent(new Event('input'))
     inputs[1].value = '新用户'; inputs[1].dispatchEvent(new Event('input'))
+    const password = dialog.querySelector<HTMLInputElement>('input[type="password"]')!
+    password.value = 'FirstPass123'
+    password.dispatchEvent(new Event('input'))
     const save = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent?.trim() === '保存')!
     save.click()
     await flushPromises()
 
-    expect(saveUser).toHaveBeenCalledWith(expect.objectContaining({ username: 'new-user', displayName: '新用户', role: 'Engineer', roles: ['Engineer', 'PlanningManager'], password: '11111111' }), true)
+    expect(saveUser).toHaveBeenCalledWith(expect.objectContaining({ username: 'new-user', displayName: '新用户', role: 'Engineer', roles: ['Engineer', 'PlanningManager'], password: 'FirstPass123' }), true)
   })
 
   it('停用账号可清除归属，删除确认列出预检所核对的部门', async () => {

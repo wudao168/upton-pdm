@@ -81,18 +81,20 @@ describe('MaterialInventory', () => {
     const searchPanel = wrapper.get('[aria-label="库存搜索"]')
     expect(searchPanel.text()).toContain('库存搜索')
     const indexedSelects = searchPanel.findAllComponents({ name: 'ElSelect' })
-    expect(indexedSelects).toHaveLength(5)
+    expect(indexedSelects).toHaveLength(4)
     expect(indexedSelects[0].props('filterable')).toBe(true)
     expect(indexedSelects[1].props('filterable')).toBe(true)
     expect(indexedSelects[2].props('filterable')).toBe(true)
     expect(indexedSelects[3].props('filterable')).toBe(true)
     expect(searchPanel.find('input[aria-label="库存项目号"]').exists()).toBe(true)
     expect(searchPanel.find('input[aria-label="库存子项目号"]').exists()).toBe(true)
+    expect(searchPanel.findAll('input[aria-label="搜索库存料品"]')).toHaveLength(1)
+    expect(searchPanel.find('[aria-label="相似库存查询"]').exists()).toBe(false)
     expect(searchPanel.find('.el-table').exists()).toBe(false)
     expect(wrapper.get('.material-inventory__results').find('.el-table').exists()).toBe(true)
   })
 
-  it('修改筛选条件后只有点击查询才请求库存', async () => {
+  it('修改筛选条件后应用搜索时才请求库存', async () => {
     const wrapper = mount(MaterialInventory, {
       props: { token: 'token' },
       global: { plugins: [ElementPlus] },
@@ -126,7 +128,7 @@ describe('MaterialInventory', () => {
       subproject: '',
     }), 'token')
 
-    await wrapper.findAll('button').find(button => button.text().trim() === '查询')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text().trim() === '搜索')!.trigger('click')
     await flushPromises()
 
     expect(api.listMaterialInventory).toHaveBeenCalledTimes(callsAfterInitialLoad + 2)
@@ -165,45 +167,43 @@ describe('MaterialInventory', () => {
     expect(api.listMaterialInventory).toHaveBeenCalledTimes(callsAfterInitialLoad)
   })
 
-  it('相似查询独立于普通筛选，分页沿用已查询条件，返回普通查询恢复条件', async () => {
+  it('在同一个入口提交型号和筛选，分页沿用已提交的关键词，清空时恢复默认', async () => {
     const wrapper = mount(MaterialInventory, { props: { token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
-    await wrapper.get('input[aria-label="库存料号"]').setValue('OLD')
-    await wrapper.findAll('button').find(button => button.text() === '查询')!.trigger('click')
-    await flushPromises()
-    const result = { ...(await api.listMaterialInventory()), items: [{ ...inventoryRow, similarityPercent: 82, similarityReason: '型号近似；品牌一致' }], total: 60 }
+    const result = { ...(await api.listMaterialInventory()), total: 60 }
     api.listMaterialInventory.mockResolvedValue(result)
-    await wrapper.get('input[aria-label="相似库存规格"]').setValue('60W5')
-    wrapper.get('[aria-label="相似库存查询"]').findComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', '国优')
-    await wrapper.findAll('button').find(button => button.text() === '查询相似')!.trigger('click')
+    const keyword = wrapper.get('input[aria-label="搜索库存料品"]')
+    await keyword.setValue('60W5')
+    const [warehouseSelect, brandSelect] = wrapper.get('[aria-label="库存搜索"]').findAllComponents({ name: 'ElSelect' })
+    warehouseSelect.vm.$emit('update:modelValue', '1号常备仓')
+    brandSelect.vm.$emit('update:modelValue', '国优')
+    await keyword.trigger('keyup.enter')
     await flushPromises()
-    expect(api.listMaterialInventory).toHaveBeenLastCalledWith({ similarSpecification: '60W5', brand: '国优', positiveStockOnly: true, page: 1, pageSize: 50 }, 'token')
-    expect(wrapper.text()).toContain('相似查询中')
-    expect(wrapper.text()).toContain('82.0%')
-    expect(wrapper.text()).toContain('匹配依据')
-    expect(wrapper.text()).toContain('型号近似；品牌一致')
-    await wrapper.get('input[aria-label="相似库存规格"]').setValue('OTHER')
+    expect(api.listMaterialInventory).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: '60W5', warehouse: '1号常备仓', brand: '国优', positiveStockOnly: true, page: 1,
+    }), 'token')
+    expect(api.listMaterialInventory.mock.lastCall?.[0]).not.toHaveProperty('similarSpecification')
+    await keyword.setValue('OTHER')
     const pagination = wrapper.findComponent({ name: 'ElPagination' })
     pagination.vm.$emit('update:current-page', 2)
     pagination.vm.$emit('current-change', 2)
     await flushPromises()
-    expect(api.listMaterialInventory).toHaveBeenLastCalledWith(expect.objectContaining({ similarSpecification: '60W5', page: 2 }), 'token')
-    await wrapper.findAll('button').find(button => button.text() === '普通查询')!.trigger('click')
+    expect(api.listMaterialInventory).toHaveBeenLastCalledWith(expect.objectContaining({ query: '60W5', page: 2 }), 'token')
+    await wrapper.findAll('button').find(button => button.text() === '清空')!.trigger('click')
     await flushPromises()
-    expect(api.listMaterialInventory).toHaveBeenLastCalledWith(expect.objectContaining({ materialCode: 'OLD', page: 1 }), 'token')
+    expect(api.listMaterialInventory).toHaveBeenLastCalledWith(expect.objectContaining({ query: '', materialCode: '', page: 1 }), 'token')
     expect(wrapper.find('.el-table__header-wrapper').text()).not.toContain('相似度')
     expect(api.refreshMaterialInventory).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
-  it('短型号不发起相似查询', async () => {
+  it('短型号仍可提交给服务端进行完整匹配', async () => {
     const wrapper = mount(MaterialInventory, { props: { token: 'token' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
-    const calls = api.listMaterialInventory.mock.calls.length
-    await wrapper.get('input[aria-label="相似库存规格"]').setValue('A-1')
-    await wrapper.findAll('button').find(button => button.text() === '查询相似')!.trigger('click')
+    await wrapper.get('input[aria-label="搜索库存料品"]').setValue('A-1')
+    await wrapper.findAll('button').find(button => button.text() === '搜索')!.trigger('click')
     await flushPromises()
-    expect(api.listMaterialInventory).toHaveBeenCalledTimes(calls)
+    expect(api.listMaterialInventory).toHaveBeenLastCalledWith(expect.objectContaining({ query: 'A-1' }), 'token')
     wrapper.unmount()
   })
 
@@ -218,6 +218,12 @@ describe('MaterialInventory', () => {
     await flushPromises()
 
     expect(api.refreshMaterialInventory).toHaveBeenCalledWith('01020141559', 'token')
-    expect(wrapper.get('input[aria-label="库存料号"]').element).toHaveProperty('value', '01020141559')
+    const keyword = wrapper.get('input[aria-label="搜索库存料品"]')
+    expect(keyword.element).toHaveProperty('value', '01020141559')
+    await keyword.trigger('keyup.enter')
+    await flushPromises()
+    expect(api.listMaterialInventory).toHaveBeenLastCalledWith(expect.objectContaining({
+      materialCode: '01020141559', query: '', positiveStockOnly: false,
+    }), 'token')
   })
 })

@@ -16,6 +16,7 @@ const props = defineProps<{
   releaseNote?: string
   releaseHistory?: SystemReleaseHistoryEntry[]
   desktopVersion?: string
+  desktopUiVersion?: string
   publishedDesktopVersion?: string
   solidWorksAddinVersion?: string
 }>()
@@ -96,6 +97,7 @@ onMounted(async () => {
       <h2>当前版本</h2>
       <dl>
         <div><dt>服务器 / 网页端</dt><dd>{{ displayVersion }}</dd></div>
+        <div v-if="desktopUiVersion"><dt>当前窗口界面</dt><dd>{{ displayReleaseVersion(desktopUiVersion) }}</dd></div>
         <div><dt>发布标识</dt><dd>{{ fullVersion || '—' }}</dd></div>
         <div><dt>发布时间</dt><dd>{{ releaseTime }}</dd></div>
         <div><dt>Windows 客户端发布版本</dt><dd>{{ publishedDesktopVersion ? displayReleaseVersion(publishedDesktopVersion) : '—' }}</dd></div>
@@ -103,6 +105,9 @@ onMounted(async () => {
         <div><dt>SolidWorks 插件发布版本</dt><dd>{{ solidWorksAddinVersion ? displayReleaseVersion(solidWorksAddinVersion) : '—' }}</dd></div>
         <div><dt>数据库</dt><dd>{{ runtimeDatabase }}</dd></div>
       </dl>
+      <p v-if="desktopUiVersion && fullVersion && desktopUiVersion !== fullVersion" role="status">
+        服务器界面版本已更新。保存当前操作后，从托盘正常退出并重新打开客户端即可更新界面。
+      </p>
       <section>
         <h3>版本说明</h3>
         <ol v-if="releaseNoteList.length > 1" class="pdm-system-version-note">

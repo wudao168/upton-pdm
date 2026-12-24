@@ -1592,14 +1592,15 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         var row = await connection.QuerySingleOrDefaultAsync<UserRow>(new CommandDefinition(
-            "SELECT id,username,display_name,password_hash,role,assigned_role_code RoleCode,company_id CompanyId,cross_company_view CrossCompanyView,is_active,token_version,initial_password_change_required InitialPasswordChangeRequired FROM pdm_user WHERE username=@Username LIMIT 1",
+            "SELECT id,username,display_name,password_hash,role,assigned_role_code RoleCode,company_id CompanyId,cross_company_view CrossCompanyView,is_active,token_version,initial_password_change_required InitialPasswordChangeRequired,next_login_password_change_required NextLoginPasswordChangeRequired FROM pdm_user WHERE username=@Username LIMIT 1",
             new { Username = username },
             cancellationToken: cancellationToken));
         if (row is null) return null;
         var roleCodes = (await connection.QueryAsync<string>(new CommandDefinition(
             "SELECT role_code FROM pdm_user_role WHERE user_id=@UserId ORDER BY is_primary DESC,created_at,role_code",
             new { UserId = row.Id }, cancellationToken: cancellationToken))).ToArray();
-        return new UserAccount(row.Id, row.Username, row.DisplayName, row.PasswordHash, Enum.Parse<UserRole>(row.Role), row.IsActive, row.TokenVersion, row.RoleCode, row.CompanyId, row.CrossCompanyView, roleCodes, row.InitialPasswordChangeRequired);
+        return new UserAccount(row.Id, row.Username, row.DisplayName, row.PasswordHash, Enum.Parse<UserRole>(row.Role), row.IsActive, row.TokenVersion, row.RoleCode, row.CompanyId, row.CrossCompanyView, roleCodes, row.InitialPasswordChangeRequired)
+        { NextLoginPasswordChangeRequired = row.NextLoginPasswordChangeRequired };
     }
 
     public async Task<UserProfile?> FindUserProfileAsync(string username, CancellationToken cancellationToken)
@@ -1621,37 +1622,42 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return await FindUserProfileAsync(username, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
     }
 
-    public Task<UserAccount> UpdateUserPasswordAsync(string username, string passwordHash, CancellationToken cancellationToken) =>
-        WriteUserPasswordAsync(username, passwordHash, null, cancellationToken);
+    public async Task<UserAccount> UpdateUserPasswordAsync(UserAccount account, string passwordHash, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        var affected = await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE pdm_user SET password_hash=@PasswordHash,next_login_password_change_required=0,
+                token_version=token_version+1,row_version=row_version+1
+            WHERE id=@Id AND is_active=1 AND token_version=@TokenVersion
+            """, new { account.Id, account.TokenVersion, PasswordHash = passwordHash }, cancellationToken: cancellationToken));
+        if (affected != 1) throw new PdmConflictException("账号状态已变化，请重新登录后修改密码。");
+        return account with { PasswordHash = passwordHash, NextLoginPasswordChangeRequired = false, TokenVersion = account.TokenVersion + 1 };
+    }
 
     public async Task<bool> CompleteInitialPasswordChangeAsync(Guid userId, long expectedTokenVersion, string passwordHash, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
         var affected = await connection.ExecuteAsync(new CommandDefinition("""
-            UPDATE pdm_user SET password_hash=@PasswordHash,initial_password_change_required=0,token_version=token_version+1,row_version=row_version+1
-            WHERE id=@UserId AND is_active=1 AND initial_password_change_required=1 AND token_version=@ExpectedTokenVersion
+            UPDATE pdm_user SET password_hash=@PasswordHash,initial_password_change_required=0,next_login_password_change_required=0,
+                token_version=token_version+1,row_version=row_version+1
+            WHERE id=@UserId AND is_active=1 AND token_version=@ExpectedTokenVersion
+                AND (initial_password_change_required=1 OR next_login_password_change_required=1)
             """, new { UserId = userId, ExpectedTokenVersion = expectedTokenVersion, PasswordHash = passwordHash }, cancellationToken: cancellationToken));
         return affected == 1;
     }
 
-    public Task<UserAccount> ResetManagedPasswordAsync(string username, string passwordHash, ManagedUserEditActor actor, CancellationToken cancellationToken) =>
-        WriteUserPasswordAsync(username, passwordHash, actor, cancellationToken);
-
-    private async Task<UserAccount> WriteUserPasswordAsync(string username, string passwordHash, ManagedUserEditActor? actor, CancellationToken cancellationToken)
+    public async Task<UserAccount> ResetManagedPasswordAsync(string username, string passwordHash, ManagedUserEditActor actor, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        await using var transaction = actor is null ? null : await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
-        if (actor is not null)
-        {
-            var (settings, accounts) = await ReadUserAdministrationStateAsync(connection, transaction!, cancellationToken);
-            new ManagedAccountAccess(settings, accounts, actor.Username, actor.CompanyId)
-                .RequirePasswordReset(ManagedAccountAccess.FindTarget(accounts, username));
-        }
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+        var (settings, accounts) = await ReadUserAdministrationStateAsync(connection, transaction, cancellationToken);
+        new ManagedAccountAccess(settings, accounts, actor.Username, actor.CompanyId)
+            .RequirePasswordReset(ManagedAccountAccess.FindTarget(accounts, username));
         var affected = await connection.ExecuteAsync(new CommandDefinition(
             "UPDATE pdm_user SET password_hash=@PasswordHash,token_version=token_version+1,row_version=row_version+1 WHERE username=@Username",
             new { Username = username, PasswordHash = passwordHash }, transaction, cancellationToken: cancellationToken));
         if (affected != 1) throw new PdmNotFoundException("用户不存在。");
-        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return await FindUserAsync(username, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
     }
 
@@ -2882,6 +2888,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         public bool IsActive { get; init; }
         public long TokenVersion { get; init; }
         public bool InitialPasswordChangeRequired { get; init; }
+        public bool NextLoginPasswordChangeRequired { get; init; }
     }
 
     private sealed class AuditRow

@@ -22,23 +22,17 @@ public static class ProjectApplicationEndpoints
             Results.Ok(await service.SaveAsync(null, input, Actor(context), Role(context), ct)));
         api.MapPut("/{id:guid}", async (Guid id, SaveProjectApplicationInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
             Results.Ok(await service.SaveAsync(id, input, Actor(context), Role(context), ct)));
-        var uploads = api.MapGroup("/presales-uploads");
-        uploads.MapPost("", async (StartProjectFileUploadRequest input, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
+        MapPresalesUploads(api.MapGroup("/presales-uploads"));
+        MapPresalesUploads(api.MapGroup("/{applicationId:guid}/presales-uploads"));
+        api.MapPut("/{id:guid}/presales", async (Guid id, SaveProjectApplicationPresalesChecklist input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
+            Results.Ok(await service.SavePresalesChecklistAsync(id, input, Actor(context), Role(context), ct)));
+        api.MapPost("/{id:guid}/presales/{key}/supplement", async (Guid id, string key, SupplementProjectApplicationPresalesItem input,
+            HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
+            Results.Ok(await service.SupplementPresalesItemAsync(id, key, input, Actor(context), Role(context), ct)));
+        api.MapGet("/{id:guid}/presales/files/{fileId:guid}", async (Guid id, Guid fileId, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
         {
-            var session = await service.StartAsync(input.FileName, input.TotalLength, input.Sha256, Actor(context), Role(context), ct);
-            return Results.Ok(new { session.Id, session.ChunkSize });
-        });
-        uploads.MapPut("/{id:guid}/chunks/{index:int}", async (Guid id, int index, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
-        {
-            await service.WriteAsync(id, index, context.Request.Body, Actor(context), Role(context), ct);
-            return Results.NoContent();
-        });
-        uploads.MapPost("/{id:guid}/complete", async (Guid id, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
-            Results.Ok(await service.CompleteAsync(id, Actor(context), Role(context), ct)));
-        uploads.MapDelete("/{id:guid}", async (Guid id, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
-        {
-            await service.CancelAsync(id, Actor(context), Role(context), ct);
-            return Results.NoContent();
+            var file = await service.DownloadAsync(id, fileId, Actor(context), Role(context), ct);
+            return Results.File(file.Content, "application/octet-stream", file.FileName);
         });
         api.MapPut("/{id:guid}/contract", async (Guid id, SupplementProjectApplicationContractInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
             Results.Ok(await service.SupplementContractAsync(id, input, Actor(context), Role(context), ct)));
@@ -54,6 +48,27 @@ public static class ProjectApplicationEndpoints
             var result = await service.ApproveAsync(id, input, actor, role, ct);
             if (result.ProjectId is Guid projectId) await dingTalk.EnsureProjectBindingCommandAsync(projectId, ct);
             return Results.Ok(result);
+        });
+    }
+
+    private static void MapPresalesUploads(RouteGroupBuilder uploads)
+    {
+        uploads.MapPost("", async (Guid? applicationId, StartProjectFileUploadRequest input, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
+        {
+            var session = await service.StartAsync(input.FileName, input.TotalLength, input.Sha256, Actor(context), Role(context), ct, applicationId);
+            return Results.Ok(new { session.Id, session.ChunkSize });
+        });
+        uploads.MapPut("/{id:guid}/chunks/{index:int}", async (Guid? applicationId, Guid id, int index, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
+        {
+            await service.WriteAsync(id, index, context.Request.Body, Actor(context), Role(context), ct, applicationId);
+            return Results.NoContent();
+        });
+        uploads.MapPost("/{id:guid}/complete", async (Guid? applicationId, Guid id, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
+            Results.Ok(await service.CompleteAsync(id, Actor(context), Role(context), ct, applicationId)));
+        uploads.MapDelete("/{id:guid}", async (Guid? applicationId, Guid id, HttpContext context, ProjectApplicationPresalesService service, CancellationToken ct) =>
+        {
+            await service.CancelAsync(id, Actor(context), Role(context), ct, applicationId);
+            return Results.NoContent();
         });
     }
     private static string Actor(HttpContext context) => context.User.Identity?.Name ?? throw new UnauthorizedAccessException("登录信息无效。");

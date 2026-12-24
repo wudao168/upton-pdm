@@ -69,11 +69,19 @@ export function calculateBudgetRow(input: BudgetLine, orderAmount: number | null
   return { input, budgetAmount, actualAmount, orderAmount, estimatedAmount, variance, alert }
 }
 
-export interface AssessmentItem { id: string; name: string; model: string | null; brand: string | null; note: string | null; quantity: number | null; unitPrice: number | null; laborCategory?: string | null }
+export interface BudgetPurchaseCorrection { unitPrice: number | null; previousUnitPrice: number | null; updatedBy: string; updatedAt: string }
+export interface BudgetPurchaseCorrectionInput { groupId: string; itemId: string; unitPrice: number | null }
+export interface AssessmentItem { id: string; name: string; model: string | null; brand: string | null; note: string | null; quantity: number | null; unitPrice: number | null; laborCategory?: string | null; purchaseCorrection?: BudgetPurchaseCorrection | null }
 export interface AssessmentGroup { id: string; name: string; category: string; laborCategory: string | null; items: AssessmentItem[]; departmentId?: string | null }
-export interface AssessmentSheet { projectId: string; projectCode: string; projectName: string; designLead: string | null; canEdit: boolean; rowVersion: number; groups: AssessmentGroup[]; total: number | null; updatedBy: string | null; updatedAt: string | null; notes?: BudgetNote[]; canAddNote?: boolean }
+export interface SaveBudgetAssessmentInput { groups?: AssessmentGroup[]; expectedRowVersion: number; purchaseCorrections?: BudgetPurchaseCorrectionInput[] }
+export interface AssessmentSheet { projectId: string; projectCode: string; projectName: string; designLead: string | null; canEdit: boolean; canCorrectPurchasePrices?: boolean; rowVersion: number; groups: AssessmentGroup[]; total: number | null; updatedBy: string | null; updatedAt: string | null; notes?: BudgetNote[]; canAddNote?: boolean }
 export interface AssessmentDirectory { sheets: AssessmentSheet[]; amounts: Record<string, number | null>; ratesProjectId?: string; ratesRowVersion?: number; canEditLaborRates?: boolean; laborRates?: Record<string, number | null>; departments?: Array<{ id: string; name: string }> }
-export const assessmentItemTotal = (item: AssessmentItem) => item.quantity == null || item.unitPrice == null ? null : Math.round((item.quantity * item.unitPrice + Number.EPSILON) * 100) / 100
+export function assessmentLineTotal(quantity: number | null, unitPrice: number | null) {
+  if (quantity == null || unitPrice == null) return null
+  const cents = quantity * unitPrice * 100
+  return Math.round(cents + Number.EPSILON * cents) / 100
+}
+export const assessmentItemTotal = (item: AssessmentItem) => assessmentLineTotal(item.quantity, item.purchaseCorrection?.unitPrice ?? item.unitPrice)
 export const assessmentSum = (values: Array<number | null>) => values.some(value => value != null) ? values.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null
 export function uppercaseMoney(amount: number | null): string {
   if (amount == null || !Number.isFinite(amount) || amount < 0) return '—'

@@ -16,6 +16,7 @@ public static class PermissionCodes
     public const string ProjectBudgetEdit = "project.budget.edit";
     public const string ProjectBudgetExecutionEdit = "project.budget.execution.edit";
     public const string ProjectBudgetAssessmentEdit = "project.budget.assessment.edit";
+    public const string ProjectBudgetPurchaseCorrectionEdit = "project.budget.assessment.purchase-correction.edit";
     public const string ProjectExpenseView = "project.expense.view";
     public const string ProjectExpenseSubmit = "project.expense.submit";
     public const string ProjectExpenseApprove = "project.expense.approve";
@@ -26,6 +27,7 @@ public static class PermissionCodes
     public const string ProjectBonusApprove = "project.bonus.approve";
     public const string ProjectBonusPay = "project.bonus.pay";
     public const string StockView = "stock.view";
+    public const string StockPurchaseCycleView = "stock.purchase-cycle.view";
     public const string StockManage = "stock.manage";
     public const string StockSettingsManage = "stock.settings.manage";
     public const string StockLowInventoryNotify = "stock.low-inventory.notify";
@@ -47,6 +49,7 @@ public static class PermissionCodes
     public const string ProjectCreate = "project.create";
     public const string ProjectHistoricalImport = "project.history.import";
     public const string ProjectApplicationSubmit = "project.application.submit";
+    public const string ProjectApplicationPresalesConfirm = "project.application.presales.confirm";
     public const string ProjectApplicationApprove = "project.application.approve";
     public const string ProjectApplicationBudgetView = "project.application.budget.view";
     public const string ProjectApplicationBudgetEdit = "project.application.budget.edit";
@@ -144,6 +147,7 @@ public static class RolePermissionCatalog
         new(PermissionCodes.ProjectBudgetEdit, "预算汇总 · 修改并保存", "项目预算", "修改「预算汇总」里的预算金额和剩余成本预估。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetExecutionEdit, "维护执行预算", "项目预算", "允许在授权项目的预算汇总中维护执行预算。具体可编辑的分类由预算汇总和金额编辑权限决定。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetAssessmentEdit, "维护预算评估", "项目预算", "新增及保存项目预算评估明细，需要在当前项目范围内获得预算金额查看和维护权限。", Sensitive: true),
+        new(PermissionCodes.ProjectBudgetPurchaseCorrectionEdit, "维护采购纠偏价", "项目预算", "在授权项目内填写或清除物料评估的采购纠偏未税单价。", Sensitive: true),
         new(PermissionCodes.ProjectOriginalBudgetView, "查看立项申请金额", "项目预算", "按授权项目和财务数据范围查看立项申请时填写的各项金额。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetReserve, "查看及维护风险预留", "项目预算", Sensitive: true) { ReadOnlyOverride = false },
         new(PermissionCodes.ProjectBudgetSettlementView, "查看项目结算", "项目预算"),
@@ -168,6 +172,8 @@ public static class RolePermissionCatalog
         },
         new(PermissionCodes.ProjectApplicationApprove, "审批立项申请", "立项申请", "查看本公司申请，批准他人申请并创建主项目，或退回修改。本人发起的申请不得自行批准或退回。", Sensitive: true)
             { Scope = "company" },
+        new(PermissionCodes.ProjectApplicationPresalesConfirm, "协同确认售前资料", "立项申请",
+            "在本人被指定协同的立项申请中逐项确认、上传资料，并在建项后补件。仅可访问对应清单和附件。", Sensitive: true) { Scope = "company" },
         new(PermissionCodes.ProjectApplicationBudgetView, "查看立项预算", "立项申请", "在有权访问的立项申请及历史记录中查看预算。", Sensitive: true),
         new(PermissionCodes.ProjectApplicationBudgetEdit, "维护立项预算", "立项申请", "在申请可填写或可审批时维护预算金额。", Sensitive: true),
         new(PermissionCodes.ProjectEdit, "编辑项目基本信息", "项目管理", "可修改创建项目时填写的业务信息；涉及编号字段时由系统校验并重新生成。"),
@@ -268,7 +274,7 @@ public static class RolePermissionCatalog
             [UserRole.BusinessUnitManager] = Set(PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.ValidationPlanEdit, PermissionCodes.DrawingReviewAnnotate, PermissionCodes.DrawingReviewDecide, PermissionCodes.ApprovalDecide, PermissionCodes.ApprovalEmergencySubstitute, PermissionCodes.ProgramTemplateView, PermissionCodes.ProgramTemplateReview),
             [UserRole.Administrator] = Set(Permissions.Select(permission => permission.Code)
                 .Where(code => code != PermissionCodes.ProjectBudgetSettlementEdit && !FunctionPermissionCatalog.RequiresExplicitGrant(code))
-                .Append(FunctionPermissionCatalog.ProjectMemberTodoView).ToArray()),
+                .Concat([FunctionPermissionCatalog.ProjectMemberTodoView, PermissionCodes.StockPurchaseCycleView]).ToArray()),
             [UserRole.PlatformAdministrator] = Set(
                 PermissionCodes.ProjectPlanTemplateManage,
                 PermissionCodes.CustomerSettingsManage,

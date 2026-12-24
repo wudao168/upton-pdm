@@ -71,7 +71,7 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
   ['关联物料', ['material-relation.']],
   ['料品验证关联', ['material.validation-links.']],
   ['料品套件', ['engineering-kit.']],
-  ['常备物料', ['stock.manage', 'stock.synchronize']],
+  ['常备物料', ['stock.purchase-cycle.view', 'stock.manage', 'stock.synchronize']],
   ['常备物料设置', ['stock.settings.']],
   ['库存提醒', ['stock.low-inventory.']],
   ['采购报表', ['purchase-analysis.export', 'purchase-analysis.cost.']],

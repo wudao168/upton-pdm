@@ -6,7 +6,7 @@ import { clearGlobalStatus, ElMessage } from '../statusMessage'
 import { getProjectPositionMembers, updateProjectPositionMembers, PdmApiError } from '../api'
 import { useProjectStaffingDirectory } from '../composables/useProjectStaffingDirectory'
 import type { MainProjectStaffingInput, OrganizationDirectory, ProjectPhaseOwners, ProjectPhaseOwnerUpdateScope, ProjectPositionDefinition, ProjectSummary } from '../types'
-import { canAssignProjectDesigners, canChangeProjectManager, canEditCustomProjectPositions, canManageMainProjectStaffing, canManageProjectPhaseOwners, staffingChangeError, companyStaffingUsers, divisionStaffingUsers } from '../projectStaffing'
+import { canAssignProjectDesigners, canChangeProjectManager, canEditCustomProjectPositions, canManageMainProjectStaffing, canManageProjectPhaseOwners, staffingChangeError, companyStaffingOptions } from '../projectStaffing'
 import { useUserDisplayName } from '../userDisplay'
 
 const props = defineProps<{
@@ -115,20 +115,24 @@ const willClearBatchMembers = computed(() => batchUpdates.value.designers?.lengt
 const allowMainStaffing = computed(() => canManageMainProjectStaffing(props.root))
 const allowRootDesigners = computed(() => canAssignProjectDesigners(props.root))
 const allowRootPhaseOwners = computed(() => canManageProjectPhaseOwners(props.root))
-const divisionUsers = computed(() => divisionStaffingUsers(directory.value, props.root.executionUnitId))
-const designCandidates = computed(() => companyStaffingUsers(directory.value, props.root.organizationId))
+const engineeringCandidates = computed(() => companyStaffingOptions(directory.value, props.root.organizationId, props.root.executionUnitId))
 const companyUsers = computed(() => {
   const units = new Set(directory.value.units.filter(unit => unit.organizationId === props.root.organizationId && unit.isActive).map(unit => unit.id))
   const members = new Set(directory.value.memberships.filter(item => units.has(item.unitId)).map(item => item.username))
   return directory.value.users.filter(user => user.isActive && members.has(user.username))
 })
-const hardwareUsers = computed(() => companyUsers.value)
-const electricalUsers = computed(() => companyUsers.value)
+function phaseCandidates(key: keyof ProjectPhaseOwners | 'designers') {
+  if (key === 'designers' || key === 'ElectricalEngineer' || key === 'ElectricalHardware' || key === 'ElectricalCommissioning') return engineeringCandidates.value
+  return companyUsers.value.map(user => ({ ...user, label: user.displayName }))
+}
 const positionCandidates = computed(() => {
-  const candidates = position.value === 'ElectricalEngineer' ? electricalUsers.value : position.value === 'ElectricalHardware' ? hardwareUsers.value : companyUsers.value
+  if (!position.value) return []
+  const candidates = phaseCandidates(position.value)
   const selected = position.value ? phases[position.value] ?? [] : []
-  const usernames = new Set([...candidates.map(user => user.username), ...selected])
-  return directory.value.users.filter(user => usernames.has(user.username))
+  const usernames = new Set(candidates.map(user => user.username.toLowerCase()))
+  const historical = new Set(selected.map(username => username.toLowerCase()).filter(username => !usernames.has(username)))
+  return [...candidates.map(user => ({ ...user, disabled: false })), ...directory.value.users.filter(user => historical.has(user.username.toLowerCase()))
+    .map(user => ({ ...user, label: user.displayName, disabled: true }))]
 })
 
 async function refreshCandidates() {
@@ -377,29 +381,29 @@ defineExpose({ configure, configureMany })
               <UserSelect v-model="batchSelections[role.key]" :aria-label="role.label"
                 :placeholder="batchMismatches[role.key] ? '人员不一致' : '请选择人员'" multiple filterable clearable
                 :disabled="saving || batchLocked" @visible-change="setBatchPickerOpen(role.key, $event)" @update:model-value="error = ''">
-                <el-option v-for="user in role.key === 'designers' ? designCandidates : companyUsers"
-                  :key="user.username" :label="user.displayName" :value="user.username" />
+                <el-option v-for="user in phaseCandidates(role.key)"
+                  :key="user.username" :label="user.label" :value="user.username" />
               </UserSelect>
             </el-tooltip>
           </label>
           <small v-if="willClearBatchMembers">保存后将清空已移除全部人员的岗位。</small>
         </template>
       </template>
-      <label v-else-if="position">{{ definitions.find(item => item.key === position)?.label }}<UserSelect v-model="phases[position]" :aria-label="definitions.find(item => item.key === position)?.label" multiple filterable clearable :disabled="saving"><el-option v-for="user in positionCandidates" :key="user.username" :label="user.displayName" :value="user.username" :disabled="!user.isActive" /></UserSelect></label>
+      <label v-else-if="position">{{ definitions.find(item => item.key === position)?.label }}<UserSelect v-model="phases[position]" :aria-label="definitions.find(item => item.key === position)?.label" multiple filterable clearable :disabled="saving"><el-option v-for="user in positionCandidates" :key="user.username" :label="user.label" :value="user.username" :disabled="user.disabled" /></UserSelect></label>
       <template v-else-if="!target && showRootTeam">
         <strong v-if="teamProject?.id !== root.id">主项目团队 · {{ root.code }}</strong>
 
-          <label>项目经理<UserSelect v-model="staffing.primaryProjectManager" aria-label="项目经理" filterable :disabled="saving || !allowMainStaffing || !canChangeProjectManager(currentUsername, root)"><el-option v-for="user in divisionUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
-          <label>协同项目经理<UserSelect v-model="staffing.collaborativeProjectManagers" aria-label="协同项目经理" multiple filterable :disabled="saving || !allowMainStaffing"><el-option v-for="user in divisionUsers.filter(item => item.username !== staffing.primaryProjectManager)" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
-          <label>主设计<UserSelect v-model="staffing.designLeads" aria-label="主设计" multiple filterable :disabled="saving || !allowMainStaffing"><el-option v-for="user in designCandidates" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
+          <label>项目经理<UserSelect v-model="staffing.primaryProjectManager" aria-label="项目经理" filterable :disabled="saving || !allowMainStaffing || !canChangeProjectManager(currentUsername, root)"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
+          <label>协同项目经理<UserSelect v-model="staffing.collaborativeProjectManagers" aria-label="协同项目经理" multiple filterable :disabled="saving || !allowMainStaffing"><el-option v-for="user in engineeringCandidates.filter(item => item.username.toLowerCase() !== staffing.primaryProjectManager.toLowerCase())" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
+          <label>主设计<UserSelect v-model="staffing.designLeads" aria-label="主设计" multiple filterable :disabled="saving || !allowMainStaffing"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
 
-        <label>硬件工程师<UserSelect v-model="phases.ElectricalHardware" aria-label="硬件工程师" multiple filterable clearable :disabled="saving || !allowRootPhaseOwners"><el-option v-for="user in hardwareUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
-        <label>设计人员<UserSelect v-model="engineers" aria-label="设计人员" multiple filterable clearable :disabled="saving || !allowRootDesigners"><el-option v-for="user in designCandidates" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
+        <label>硬件工程师<UserSelect v-model="phases.ElectricalHardware" aria-label="硬件工程师" multiple filterable clearable :disabled="saving || !allowRootPhaseOwners"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
+        <label>设计人员<UserSelect v-model="engineers" aria-label="设计人员" multiple filterable clearable :disabled="saving || !allowRootDesigners"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
         <label>销售经理<UserSelect v-model="commercial.salesPeople" aria-label="团队销售经理" multiple filterable :disabled="saving || !canEditCommercial"><el-option v-for="user in companyUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
         <label>售前工程师<UserSelect v-model="commercial.presalesPeople" aria-label="团队售前工程师" multiple filterable :disabled="saving || !canEditCommercial"><el-option v-for="user in companyUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
-        <label v-for="phase in definitions.filter(item => item.key !== 'ElectricalHardware')" :key="phase.key">{{ phase.label }}<UserSelect v-model="phases[phase.key]" :aria-label="phase.label" multiple filterable clearable :disabled="saving || !allowRootPhaseOwners"><el-option v-for="user in phase.key === 'ElectricalEngineer' ? electricalUsers : companyUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
+        <label v-for="phase in definitions.filter(item => item.key !== 'ElectricalHardware')" :key="phase.key">{{ phase.label }}<UserSelect v-model="phases[phase.key]" :aria-label="phase.label" multiple filterable clearable :disabled="saving || !allowRootPhaseOwners"><el-option v-for="user in phaseCandidates(phase.key)" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
       </template>
-      <label v-else-if="target">设计人员<UserSelect v-model="engineers" aria-label="设计人员" multiple filterable clearable :disabled="saving || !canAssignProjectDesigners(target)"><el-option v-for="user in designCandidates" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
+      <label v-else-if="target">设计人员<UserSelect v-model="engineers" aria-label="设计人员" multiple filterable clearable :disabled="saving || !canAssignProjectDesigners(target)"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
       <strong v-if="teamProject && (customPositions.length || teamProject.id !== root.id)">自定义岗位 · {{ teamProject.code }}</strong>
       <p v-if="positionsLoading" role="status">正在读取自定义岗位…</p>
       <span v-else-if="teamProject && allowCustomPositions && !customPositions.length && !error">当前项目暂无自定义岗位。</span>

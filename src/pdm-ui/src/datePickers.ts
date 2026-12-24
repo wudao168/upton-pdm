@@ -1,8 +1,34 @@
-import type { App } from 'vue'
+import { ElDatePicker, datePickerProps, type DatePickerInstance, type DatePickerProps } from 'element-plus'
+import { defineComponent, h, ref, type App } from 'vue'
 
 const dateTypes = new Set(['date', 'datetime-local', 'month', 'week', 'time'])
 
+export const PdmDatePicker = defineComponent({
+  name: 'PdmDatePicker',
+  inheritAttrs: false,
+  props: {
+    ...datePickerProps,
+    placement: { ...datePickerProps.placement, default: 'bottom-start' as const },
+    // 视口边缘优先换对齐边，垂直空间不足时再向上展开。
+    fallbackPlacements: {
+      ...datePickerProps.fallbackPlacements,
+      default: (): DatePickerProps['fallbackPlacements'] => ['bottom-end', 'top-start', 'top-end'],
+    },
+  },
+  setup(props, { attrs, slots, expose }) {
+    const picker = ref<DatePickerInstance>()
+    expose({
+      focus: () => picker.value?.focus(),
+      blur: () => picker.value?.blur(),
+      handleOpen: () => picker.value?.handleOpen(),
+      handleClose: () => picker.value?.handleClose(),
+    })
+    return () => h(ElDatePicker, { ...attrs, ...props, ref: picker }, slots)
+  },
+})
+
 export function installDatePickers(app: App, owner: Document = document) {
+  app.component('ElDatePicker', PdmDatePicker)
   function openPicker(event: MouseEvent) {
     const input = event.target
     if (!(input instanceof HTMLInputElement) || !dateTypes.has(input.type)

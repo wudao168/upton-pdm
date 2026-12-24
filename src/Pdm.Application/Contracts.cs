@@ -16,6 +16,9 @@ public sealed record UserAccount(
     IReadOnlyList<string>? RoleCodes = null,
     bool InitialPasswordChangeRequired = false)
 {
+    public bool NextLoginPasswordChangeRequired { get; init; }
+    public bool RequiresPasswordChangeAtSignIn => InitialPasswordChangeRequired || NextLoginPasswordChangeRequired;
+
     public string EffectiveRoleCode => string.IsNullOrWhiteSpace(RoleCode) ? Role.ToString() : RoleCode;
     public IReadOnlyList<string> EffectiveRoleCodes => (RoleCodes ?? [])
         .Prepend(EffectiveRoleCode)
@@ -1047,8 +1050,10 @@ public interface IPdmRepository : IGageRecords
     Task<UserAccount?> FindUserAsync(string username, CancellationToken cancellationToken);
     Task<UserProfile?> FindUserProfileAsync(string username, CancellationToken cancellationToken);
     Task<UserProfile> UpdateUserProfileAsync(string username, string? nickname, string gender, string? landline, string? mobilePhone, string? email, string? theme, CancellationToken cancellationToken);
-    Task<UserAccount> UpdateUserPasswordAsync(string username, string passwordHash, CancellationToken cancellationToken);
+    Task<UserAccount> UpdateUserPasswordAsync(UserAccount account, string passwordHash, CancellationToken cancellationToken);
     Task<bool> CompleteInitialPasswordChangeAsync(Guid userId, long expectedTokenVersion, string passwordHash, CancellationToken cancellationToken);
+    Task<CompanyPasswordChangeSchedule> GetCompanyPasswordChangeScheduleAsync(Guid companyId, CancellationToken ct);
+    Task<CompanyPasswordChangeSchedule> SetCompanyPasswordChangeScheduleAsync(Guid companyId, string actor, bool enabled, long expectedVersion, CancellationToken ct);
     Task<UserAccount> ResetManagedPasswordAsync(string username, string passwordHash, ManagedUserEditActor actor, CancellationToken cancellationToken);
     Task CreatePasswordResetRequestAsync(UserAccount user, DateTimeOffset requestedAt, CancellationToken cancellationToken);
     Task<IReadOnlyList<PasswordResetTask>> ListPasswordResetTasksAsync(CancellationToken cancellationToken);

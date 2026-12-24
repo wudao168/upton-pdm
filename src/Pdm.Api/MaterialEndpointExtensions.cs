@@ -47,16 +47,26 @@ public static class MaterialEndpointExtensions
             return Results.Ok(await service.ListMaterialBrandsAsync(query, actor, role, cancellationToken));
         });
 
-        api.MapGet("/materials/page", async (string? query, string? categoryCode, string? brand, bool? includeArchived, int? page, int? pageSize, string? createdAtOrder, bool? ordinaryOnly, string? sortBy, string? sortOrder, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
+        api.MapGet("/materials/page", async (string? query, string? categoryCode, string? brand, bool? includeArchived, int? page, int? pageSize, string? createdAtOrder, bool? ordinaryOnly, string? sortBy, string? sortOrder, string? picker, string? bomKind, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            var result = await service.ListMaterialPageAsync(query, categoryCode, brand, includeArchived ?? false, page ?? 1, pageSize ?? 50, actor, role, cancellationToken, createdAtOrder, ordinaryOnly ?? false, sortBy, sortOrder);
+            MaterialPickerFilter? filter = (picker, bomKind) switch
+            {
+                (null, null) => null,
+                ("stockedMaterial", null) => new(null),
+                ("bomReference", "Standard") => new(MaterialKind.Standard),
+                ("bomReference", "NonStandard") => new(MaterialKind.NonStandard),
+                ("bomReference", "Electrical") => new(MaterialKind.Electrical),
+                _ => throw new PdmRuleException("选料范围或 BOM 分类不受支持。")
+            };
+            var result = await service.ListMaterialPageAsync(query, categoryCode, brand, includeArchived ?? false, page ?? 1, pageSize ?? 50, actor, role, cancellationToken, createdAtOrder, ordinaryOnly ?? false, sortBy, sortOrder, filter);
             return Results.Ok(new
             {
                 Items = result.Items.Select(MapMaterial),
                 result.Total,
                 result.Page,
-                result.PageSize
+                result.PageSize,
+                result.BrandOptions
             });
         });
 

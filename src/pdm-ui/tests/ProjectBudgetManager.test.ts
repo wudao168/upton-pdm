@@ -143,6 +143,46 @@ describe('project budget', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('lets a purchaser independently save and clear a tax-exclusive price and updates the summary', async () => {
+    const item = { id: 'i1', name: '模块', model: null, brand: null, note: null, quantity: 10, unitPrice: 100 }
+    const group = { id: 'g1', name: '控制部分', category: 'Standard', laborCategory: null, items: [item] }
+    const root = { projectId: 'p1', projectCode: 'P1', projectName: '主项目', designLead: null,
+      canEdit: false, canCorrectPurchasePrices: true, rowVersion: 1, total: 1000, updatedBy: null, updatedAt: null, groups: [group] }
+    api.getBudgetAssessments.mockResolvedValue({ sheets: [root], amounts: { Standard: 1000 } })
+    api.saveBudgetAssessment.mockImplementation(async (_id, input) => {
+      const unitPrice = input.purchaseCorrections[0].unitPrice
+      return { sheets: [{ ...root, rowVersion: input.expectedRowVersion + 1, groups: [{ ...group, items: [{ ...item,
+        purchaseCorrection: { unitPrice, previousUnitPrice: null, updatedBy: 'purchaser', updatedAt: '2026-12-24T08:00:00Z' } }] }] }],
+      amounts: { Standard: (unitPrice ?? 100) * 10 } }
+    })
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
+    const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!
+    const tab = (label: string) => wrapper.findAll('[role="tab"]').find(item => item.text() === label)!
+    try {
+      await flushPromises()
+      await tab('预算评估').trigger('click')
+      await button('编辑评估').trigger('click')
+      expect(wrapper.text()).not.toContain('请填写未税单价（不含增值税）')
+      expect(wrapper.findAll('.pdm-assessment-group thead th').map(heading => heading.text()))
+        .toEqual(expect.arrayContaining(['单价（未税）', '采购纠偏单价（未税）', '总价（未税）']))
+      expect(wrapper.get('input[aria-label="评估单价"]').attributes('disabled')).toBeDefined()
+      const correction = () => wrapper.get('input[aria-label="采购纠偏未税单价"]')
+      await correction().setValue('85'); await correction().trigger('change')
+      expect(wrapper.get('[aria-label="评估合计（未税）"]').text()).toContain('850.00')
+      await button('保存评估').trigger('click'); await flushPromises()
+      expect(api.saveBudgetAssessment).toHaveBeenLastCalledWith('p1', { expectedRowVersion: 1, groups: undefined, purchaseCorrections: [{ groupId: 'g1', itemId: 'i1', unitPrice: 85 }] }, 'token')
+      await tab('预算汇总').trigger('click')
+      expect(wrapper.get('.pdm-budget-correction-label').element.parentElement?.textContent).toContain('850.00')
+      await tab('预算评估').trigger('click'); await button('编辑评估').trigger('click')
+      await correction().setValue(''); await correction().trigger('change')
+      expect(wrapper.get('[aria-label="评估合计（未税）"]').text()).toContain('1,000.00')
+      await button('保存评估').trigger('click'); await flushPromises()
+      expect(api.saveBudgetAssessment).toHaveBeenLastCalledWith('p1', { expectedRowVersion: 2, groups: undefined, purchaseCorrections: [{ groupId: 'g1', itemId: 'i1', unitPrice: null }] }, 'token')
+      await tab('预算汇总').trigger('click')
+      expect(wrapper.find('.pdm-budget-correction-label').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('keeps summary edits when the same project refreshes and the login token renews', async () => {
     const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
     try {

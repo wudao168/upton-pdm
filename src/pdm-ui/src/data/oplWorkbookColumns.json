@@ -1,0 +1,15 @@
+{
+  "number": "序号",
+  "project": "子项目",
+  "priority": "优先级",
+  "status": "实施状态",
+  "description": "问题描述",
+  "attachments": "附件",
+  "solution": "解决措施",
+  "dueDate": "需求日期",
+  "owner": "负责人",
+  "completedAt": "完成日期",
+  "createdAt": "提交日期",
+  "createdBy": "提交人",
+  "expectedCompletionDate": "预计完成日期"
+}

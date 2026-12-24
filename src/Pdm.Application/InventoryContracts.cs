@@ -113,7 +113,8 @@ public sealed record U9InventoryFilters(
     bool PositiveStockOnly,
     int Page,
     int PageSize,
-    string? SimilarSpecification = null);
+    string? SimilarSpecification = null,
+    string? Query = null);
 
 public interface IU9InventoryRepository
 {

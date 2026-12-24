@@ -46,6 +46,9 @@ public static class ProjectPlanningEndpointExtensions
             return Results.Ok(await service.GetPortfolioAsync(projectId, actor, role, cancellationToken));
         });
 
+        api.MapGet("/projects/{projectId:guid}/plan/assignees", async (Guid projectId, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+            Results.Ok(await service.ListAssigneesAsync(projectId, CurrentUser(context.User).Actor, ct)));
+
         api.MapGet("/projects/{projectId:guid}/plan/versions", async (Guid projectId, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);

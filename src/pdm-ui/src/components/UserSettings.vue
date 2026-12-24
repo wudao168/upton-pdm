@@ -8,7 +8,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from '../statusMessage'
 import { matchesUserSearch } from '../userSearch'
 import { ElMessageBox } from 'element-plus'
-import { listUserAccountOperations, PdmApiError, readUserManagementAccess } from '../api'
+import { listUserAccountOperations, PdmApiError, readUserManagementAccess, setCompanyPasswordChangeSchedule } from '../api'
 import type { UserManagementAccess } from '../types'
 import { userAccountPermissions } from '../navigationAccess'
 import { compareRoleNames } from '../roleOrder'
@@ -52,7 +52,7 @@ const editingUsername = ref('')
 const selectedUser = ref<PdmUser | null>(null)
 const membershipUnits = ref<string[]>([])
 const primaryUnitId = ref('')
-const userForm = reactive<SavePdmUserInput>({ username: '', displayName: '', role: '', roles: [], isActive: true, companyId: '', crossCompanyView: false, accessibleCompanyIds: [], password: '11111111' })
+const userForm = reactive<SavePdmUserInput>({ username: '', displayName: '', role: '', roles: [], isActive: true, companyId: '', crossCompanyView: false, accessibleCompanyIds: [], password: '' })
 const userCapabilities = ref(new Map<string, ManagedPdmUser>())
 const statusActionPending = ref(false)
 const statusRefresh = ref(0)
@@ -106,6 +106,8 @@ const assignableRoles = computed(() => props.roleDirectory.roles
   .sort(compareRoleNames))
 const unavailableFormRoles = computed(() => formAccess.value
   ? userForm.roles.filter(role => !assignableCodes.value.has(role.toLowerCase())).map(roleName) : [])
+const passwordChangeSchedule = computed(() => managementAccess.value?.passwordChangeSchedule)
+const savingPasswordChangeSchedule = ref(false)
 const canCreateAccount = computed(() => canManageUsers.value && managementAccess.value?.canCreateAccount === true)
 const canSaveEditedAccount = computed(() => editingUsername.value
   ? canManageUsers.value && accountAccess.value.get(editingUsername.value.toLowerCase())?.canEditAccount === true
@@ -302,12 +304,44 @@ function primaryUnitName(username: string) { const item = primaryMembership(user
 function otherMemberships(username: string) { return memberships(username).filter(item => !item.isPrimary) }
 function isCurrentUser(user: PdmUser) { return user.username.toLocaleLowerCase('zh-CN') === props.currentUsername.toLocaleLowerCase('zh-CN') }
 
+async function changeCompanyPasswordSchedule(enabled: boolean) {
+  const { token, activeOrganizationId } = props
+  const access = managementAccess.value
+  const status = access?.passwordChangeSchedule
+  if (!token || access?.companyId !== activeOrganizationId || !status?.accountCount || savingPasswordChangeSchedule.value) return
+  if (enabled === (status.pendingCount > 0)) return
+
+  savingPasswordChangeSchedule.value = true
+  try {
+    try {
+      const company = companyName(activeOrganizationId)
+      const message = enabled
+        ? `“${company}”当前已有 ${status.accountCount} 个账号。确认要求这些账号在下次登录时修改密码？当前会话可继续使用。`
+        : `确认取消“${company}”尚有 ${status.pendingCount} 个账号待完成的改密要求？`
+      await ElMessageBox.confirm(message, enabled ? '启用下次登录改密' : '取消下次登录改密', {
+        type: 'warning', confirmButtonText: enabled ? '确认启用' : '确认取消', cancelButtonText: '返回',
+      })
+    } catch { return }
+
+    if (props.token !== token || props.activeOrganizationId !== activeOrganizationId || managementAccess.value !== access) return
+    const result = await setCompanyPasswordChangeSchedule(token, activeOrganizationId, enabled, status.version)
+    if (props.token === token && props.activeOrganizationId === activeOrganizationId && managementAccess.value === access)
+      managementAccess.value = { ...access, passwordChangeSchedule: result }
+    ElMessage.success(enabled ? `已设置 ${result.pendingCount} 个账号下次登录改密` : '已取消本次尚未完成的改密要求')
+  } catch (error) {
+    if (props.token === token && props.activeOrganizationId === activeOrganizationId) refreshManagementAccess()
+    ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '保存改密要求失败，请重试。'))
+  } finally {
+    savingPasswordChangeSchedule.value = false
+  }
+}
+
 function openUser(user?: PdmUser) {
   if (user ? !canManageUsers.value || !accountAccess.value.get(user.username.toLowerCase())?.canEditAccount : !canCreateAccount.value) return
   editingUsername.value = user?.username ?? ''
   Object.assign(userForm, user
     ? { username: user.username, displayName: user.displayName, role: user.role, roles: [...(user.roles ?? [user.role])], isActive: user.isActive, companyId: user.companyId ?? props.activeOrganizationId, crossCompanyView: Boolean(user.crossCompanyView), accessibleCompanyIds: [...(user.accessibleCompanyIds ?? [])], password: '' }
-    : { username: '', displayName: '', role: '', roles: [], isActive: true, companyId: props.activeOrganizationId, crossCompanyView: false, accessibleCompanyIds: [], password: '11111111' })
+    : { username: '', displayName: '', role: '', roles: [], isActive: true, companyId: props.activeOrganizationId, crossCompanyView: false, accessibleCompanyIds: [], password: '' })
   userDialog.value = true
 }
 
@@ -317,7 +351,7 @@ async function saveUser() {
   if (!userForm.username.trim() || !userForm.displayName.trim()) return ElMessage.warning('请填写账号和姓名')
   if (!userForm.roles.length) return ElMessage.warning('请至少选择一个系统角色')
   if (!userForm.companyId) return ElMessage.warning('请选择主公司')
-  if (!editingUsername.value && (!userForm.password || userForm.password.length < 8)) return ElMessage.warning('初始密码至少需要8位')
+  if (!editingUsername.value && !userForm.password) return ElMessage.warning('请为新账号设置密码。')
   try {
     const updatedScope = userForm.crossCompanyView ? [...new Set(userForm.accessibleCompanyIds.filter(id => id !== userForm.companyId))] : []
     const accessibleCompanyIds = props.platformAdministrator ? updatedScope : [...savedScope.value]
@@ -468,7 +502,11 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
         <div class="user-directory-actions">
           <SearchField><input v-model="query" type="search" placeholder="搜索账号、姓名、角色或部门" aria-label="搜索用户"></SearchField>
           <template v-if="canCreateAccount">
-            <el-checkbox :model-value="true" disabled>新用户首次登录须改密</el-checkbox>
+            <el-checkbox v-if="passwordChangeSchedule" :model-value="passwordChangeSchedule.pendingCount > 0"
+              :disabled="savingPasswordChangeSchedule || !passwordChangeSchedule.accountCount"
+              @click.capture.prevent="changeCompanyPasswordSchedule(passwordChangeSchedule.pendingCount === 0)">
+              当前公司账号下次登录须改密<span v-if="passwordChangeSchedule.pendingCount">（待改 {{ passwordChangeSchedule.pendingCount }}）</span>
+            </el-checkbox>
             <button type="button" class="pdm-primary-action" @click="openUser()">新建用户</button>
           </template>
         </div>
@@ -543,7 +581,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
         </template>
         <label v-if="!editingUsername">初始密码<input v-model="userForm.password" type="password" minlength="8" autocomplete="new-password"></label>
         <label class="user-checkbox"><input v-model="userForm.isActive" type="checkbox" :disabled="!canToggleUserActive"> 启用账号</label>
-        <small v-if="!editingUsername">默认初始密码为 11111111，账号首次登录须设置新密码。</small>
+        <small v-if="!editingUsername">请单独设置密码。至少 8 位，须包含字母和数字，不得包含 upton（不区分大小写）。</small>
       </div>
       <template #footer><button type="button" class="pdm-secondary-action" @click="userDialog=false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending || !canSubmitUser" @click="saveUser">{{ pending ? '保存中…' : '保存' }}</button></template>
     </el-dialog>

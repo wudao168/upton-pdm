@@ -57,12 +57,31 @@ interface ProjectApplicationBudgetAccess {
 export interface ProjectApplicationData extends ProjectApplicationBudgetAccess { input: ProjectApplicationInput; salesName: string; presalesPeople: ProjectApplicationPerson[] }
 export interface ProjectApplicationPresalesFile { id: string; fileName: string; length: number }
 export const maxProjectApplicationPresalesFiles = 20
+export type ProjectApplicationPresalesStatus = 'unconfirmed' | 'provided' | 'pending' | 'notApplicable'
+export interface ProjectApplicationPresalesItem {
+  key: string; name: string; status: ProjectApplicationPresalesStatus
+  note?: string | null; responsible?: string | null; responsibleName?: string | null; dueDate?: string | null
+  fileIds: string[]; confirmedByName?: string | null; confirmedAt?: string | null
+}
+const defaultPresalesNames = {
+  'technical-agreement': '技术协议', 'brand-list': '品牌清单', '3d-drawings': '3D 图纸', '2d-drawings': '2D 图纸',
+}
+export function isDefaultPresalesItem(key: string) { return Object.hasOwn(defaultPresalesNames, key) }
+export function copyPresalesItems(items?: ProjectApplicationPresalesItem[] | null): ProjectApplicationPresalesItem[] {
+  return items?.map(item => ({ ...item, fileIds: [...item.fileIds] })) ??
+    Object.entries(defaultPresalesNames).map(([key, name]) => ({ key, name, status: 'unconfirmed', fileIds: [] }))
+}
 export interface ProjectApplication {
   id: string; number: string; companyId: string; applicant: string; applicantName: string; status: string; revision: number
   canApprove?: boolean
   data: ProjectApplicationData; rowVersion: number; createdAt: string; updatedAt: string; projectId: string | null; projectCode: string | null
   contract?: ProjectApplicationContract | null
   presalesFiles?: ProjectApplicationPresalesFile[]
+  presalesItems?: ProjectApplicationPresalesItem[] | null
+  presalesSupplementFiles?: ProjectApplicationPresalesFile[]
+  presalesOnly?: boolean
+  presalesReviewerName?: string | null
+  presalesReviewedAt?: string | null
 }
 export interface ProjectApplicationApprovalInput {
   expectedRowVersion: number; customerId: string; projectTypeCode: string; equipmentTypeCode: number; quantity: number
@@ -75,8 +94,14 @@ export interface ProjectApplicationEvent {
   approvedCustomerName?: string | null
   approvedData?: ProjectApplicationData | null
   supplementedContract?: ProjectApplicationContract | null
+  presalesItems?: ProjectApplicationPresalesItem[] | null
+  presalesReviewerName?: string | null
+  presalesReviewedAt?: string | null
 }
-export interface ProjectApplicationDetail { application: ProjectApplication; history: ProjectApplicationEvent[]; canEdit: boolean; canWithdraw: boolean; canApprove: boolean; canSupplementContract?: boolean }
+export interface ProjectApplicationDetail {
+  application: ProjectApplication; history: ProjectApplicationEvent[]; canEdit: boolean; canWithdraw: boolean; canApprove: boolean
+  canSupplementContract?: boolean; canConfirmPresales?: boolean; canSupplementPresales?: boolean; presalesPeople?: ProjectApplicationPerson[]
+}
 export interface ProjectApplicationView extends ProjectApplicationBudgetAccess {
   applications: ProjectApplication[]; canApply: boolean; canApprove: boolean; people: ProjectApplicationPerson[]
   customers: PdmCustomer[]; numberingOptions: ProjectNumberingOptions

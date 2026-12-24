@@ -21,12 +21,18 @@ public sealed partial class MySqlPdmRepository : IProjectApplicationRepository
             new { project.Id, current.OrganizationId, Date = input.OrderDate?.ToDateTime(TimeOnly.MinValue), Now = timeProvider.GetUtcNow().UtcDateTime }, transaction, cancellationToken: ct));
         await transaction.CommitAsync(ct);
     }
-    public async Task<IReadOnlyList<ProjectApplication>> ListApplicationsAsync(Guid companyId, string? applicant, CancellationToken ct)
+    public async Task<IReadOnlyList<ProjectApplication>> ListApplicationsAsync(Guid companyId, string? applicant, CancellationToken ct,
+        bool includeAssignedPresales = false, bool assignedPresalesOnly = false)
     {
         await using var connection = await OpenAsync(ct);
-        var rows = await connection.QueryAsync<string>(new CommandDefinition(
-            "SELECT payload_json FROM project_application WHERE company_id=@companyId AND (@applicant IS NULL OR applicant=@applicant) ORDER BY number DESC",
-            new { companyId, applicant }, cancellationToken: ct));
+        var rows = await connection.QueryAsync<string>(new CommandDefinition("""
+            SELECT payload_json FROM project_application WHERE company_id=@companyId AND
+              ((@assignedPresalesOnly=0 AND (@applicant IS NULL OR applicant=@applicant)) OR
+               (@includeAssignedPresales=1 AND JSON_TYPE(JSON_EXTRACT(payload_json,'$.presalesItems'))='ARRAY' AND
+                JSON_CONTAINS(LOWER(COALESCE(NULLIF(JSON_EXTRACT(payload_json,'$.approvedPresalesAssignees'),CAST('null' AS JSON)),
+                    JSON_EXTRACT(payload_json,'$.data.input.presalesUsernames'))),JSON_QUOTE(LOWER(@applicant)))))
+            ORDER BY number DESC
+            """, new { companyId, applicant, includeAssignedPresales, assignedPresalesOnly }, cancellationToken: ct));
         return rows.Select(x => JsonSerializer.Deserialize<ProjectApplication>(x, jsonOptions)!).ToArray();
     }
     public async Task<ProjectApplication?> FindApplicationAsync(Guid id, Guid companyId, CancellationToken ct)
@@ -83,14 +89,21 @@ public sealed partial class MySqlPdmRepository : IProjectApplicationRepository
         return json is null ? null : JsonSerializer.Deserialize<ProjectApplication>(json, jsonOptions);
     }
     public async Task<ProjectApplication> SaveApplicationAsync(ProjectApplication value, ProjectApplicationEvent entry, long expectedRowVersion, CancellationToken ct,
-        IReadOnlyList<Guid>? presalesFileIds = null)
+        IReadOnlyList<Guid>? presalesFileIds = null, bool archivePresalesSupplement = false)
     {
         await using var connection = await OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         var current = await ReadApplication(connection, transaction, value.Id, value.CompanyId, true, ct);
         if ((current?.RowVersion ?? 0) != expectedRowVersion) throw new PdmConflictException("立项申请已被修改或审批，请刷新后重试。");
         var uploads = presalesFileIds is null ? null : await LockPresalesUploadsAsync(connection, transaction, value, presalesFileIds, ct);
-        value = value with { PresalesFiles = uploads?.Select(upload => upload.Summary).ToArray() ?? current?.PresalesFiles ?? [] };
+        if (archivePresalesSupplement)
+        {
+            if (current?.ProjectId is not Guid projectId || !current.HasApprovedProject() || uploads is not { Length: > 0 })
+                throw new PdmConflictException("补充资料找不到原立项或主项目。");
+            await WriteApplicationPresalesFilesAsync(connection, transaction, current, projectId, uploads, entry.Actor, ct, isSupplement: true);
+            value = value with { PresalesSupplementFiles = [.. current.PresalesSupplementFiles, .. uploads.Select(upload => upload.Summary)] };
+        }
+        else value = value with { PresalesFiles = uploads?.Select(upload => upload.Summary).ToArray() ?? current?.PresalesFiles ?? [] };
         await WriteApplication(connection, transaction, value, entry, current is null, ct);
         var unbound = uploads?.Where(upload => upload.ApplicationId is null).Select(upload => upload.File.VersionId).ToArray();
         if (unbound is { Length: > 0 })

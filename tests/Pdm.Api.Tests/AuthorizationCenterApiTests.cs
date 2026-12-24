@@ -504,6 +504,90 @@ public sealed class AuthorizationCenterApiTests
     }
 
     [Fact]
+    public async Task PurchaseCorrectionUsesIndependentProjectGrantAndPreservesOriginalAssessment()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repo = factory.Services.GetRequiredService<IPdmRepository>();
+        var store = factory.Services.GetRequiredService<IProjectBudgetRepository>();
+        var companies = (await repo.GetOrganizationDirectoryAsync(default)).Organizations.Where(company => company.IsActive).ToArray();
+        var company = companies[0].Id;
+        const string purchaser = "purchase-price-reviewer";
+        const string permission = PermissionCodes.ProjectBudgetPurchaseCorrectionEdit;
+        await repo.CreateUserAsync(new(Guid.NewGuid(), purchaser, "采购纠偏测试", "unused", UserRole.Administrator, true, CompanyId: company), default);
+        var customer = (await repo.ListCustomersAsync(false, default)).First();
+        Task<Project> Create(Guid org, string name) => repo.CreateNumberedProjectAsync(new(org, "P", 2, customer.Id, name, null, null, 1,
+            purchaser, @"C:\PDM\Vault", @"C:\PDM\Release"), default);
+        var project = await Create(company, "采购纠偏评估项目");
+        var other = await Create(company, "项目权限外");
+        var foreign = await Create(companies[1].Id, "公司权限外");
+        var line = new BudgetAssessmentItem(Guid.NewGuid(), "机构", Quantity: 10, UnitPrice: 100m);
+        var group = new BudgetAssessmentGroup(Guid.NewGuid(), "标准件", "Standard", null, [line]);
+        var laborLine = new BudgetAssessmentItem(Guid.NewGuid(), "设计", Quantity: 1, UnitPrice: 50m, LaborCategory: "MechanicalDesign");
+        var labor = new BudgetAssessmentGroup(Guid.NewGuid(), "设计工时", "Labor", null, [laborLine]);
+        await store.SaveAsync(new(project.Id, [], AssessmentGroups: [group, labor]), 0, default);
+        Login(client, purchaser, "Administrator");
+        var settings = await repo.GetAuthorizationSettingsAsync(default);
+        Assert.True(settings.BudgetPurchaseCorrectionDefaultsApplied);
+        Assert.Contains(settings.Templates.Single(role => role.RoleCode == "Administrator").Grants, grant => grant.Permission == permission);
+        Assert.DoesNotContain(settings.Templates.Where(role => role.RoleCode != "Administrator").SelectMany(role => role.Grants), grant => grant.Permission == permission);
+
+        var correctionRole = Template("purchase-price-scope", permission) with { ProjectAssignable = true };
+        var designRole = Template("purchase-design-scope", PermissionCodes.ProjectBudgetAssessmentEdit) with { ProjectAssignable = true };
+        var correctionAssignment = new AuthorizationAssignment(Guid.NewGuid(), purchaser, correctionRole.Key, company, "project", project.Id);
+        var designAssignment = correctionAssignment with { Id = Guid.NewGuid(), TemplateKey = designRole.Key };
+        var templates = settings.Templates.Select(role => role.RoleCode != "Administrator" ? role : role with {
+            Grants = role.Grants.Where(grant => grant.Permission != permission).Select(grant => grant.Permission is AuthorizationActions.FinancialBudgetRead or AuthorizationActions.FinancialBudgetMaintain
+                ? grant with { Scopes = ["company"] } : grant).ToArray()
+        }).ToArray();
+        settings = await repo.SaveAuthorizationSettingsAsync(settings with { Templates = [..templates, correctionRole, designRole], Assignments = [designAssignment] }, settings.Revision, default);
+        var path = $"/api/projects/{project.Id}/budget/assessments";
+        var input = new SaveBudgetAssessmentCommand(null, 1, [new(group.Id, line.Id, 85m)]);
+        var view = (await client.GetFromJsonAsync<BudgetAssessmentDirectory>(path))!;
+        Assert.True(view.Sheets.Single().CanEdit);
+        Assert.False(view.Sheets.Single().CanCorrectPurchasePrices);
+        Assert.Equal(1000m, view.Amounts["Standard"]);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(path, input)).StatusCode);
+        var forgedGroup = group with { Items = [line with { PurchaseCorrection = new(1m, null, "伪造", DateTimeOffset.UtcNow) }] };
+        Assert.True((await client.PutAsJsonAsync(path, new SaveBudgetAssessmentCommand([forgedGroup, labor], 1))).IsSuccessStatusCode);
+        Assert.Null((await store.FindAsync(project.Id, default))!.AssessmentGroups![0].Items[0].PurchaseCorrection);
+
+        settings = await repo.SaveAuthorizationSettingsAsync(settings with { Assignments = [correctionAssignment] }, settings.Revision, default);
+        view = (await client.GetFromJsonAsync<BudgetAssessmentDirectory>(path))!;
+        Assert.False(view.Sheets.Single().CanEdit);
+        Assert.True(view.Sheets.Single().CanCorrectPurchasePrices);
+        input = input with { ExpectedRowVersion = 2 };
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(path, input with { Groups = [group] })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{other.Id}/budget/assessments", input)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{foreign.Id}/budget/assessments", input)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(path, input with { PurchaseCorrections = [new(labor.Id, laborLine.Id, 1m)] })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(path, input with { PurchaseCorrections = [new(group.Id, line.Id, 1.001m)] })).StatusCode);
+        var changed = await client.PutAsJsonAsync(path, input);
+        Assert.True(changed.IsSuccessStatusCode, await changed.Content.ReadAsStringAsync());
+        view = (await changed.Content.ReadFromJsonAsync<BudgetAssessmentDirectory>())!;
+        Assert.Equal(850m, view.Amounts["Standard"]);
+        Assert.Equal(50m, view.Amounts["MechanicalDesign"]);
+        var savedLine = view.Sheets.Single().Groups[0].Items[0];
+        Assert.Equal(100m, savedLine.UnitPrice);
+        Assert.Equal(85m, savedLine.PurchaseCorrection!.UnitPrice);
+        Assert.Equal(purchaser, savedLine.PurchaseCorrection.UpdatedBy);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(path, input)).StatusCode);
+        var zero = await client.PutAsJsonAsync(path, new SaveBudgetAssessmentCommand(null, 3, [new(group.Id, line.Id, 0m)]));
+        Assert.Equal(0m, (await zero.Content.ReadFromJsonAsync<BudgetAssessmentDirectory>())!.Amounts["Standard"]);
+        var clear = new SaveBudgetAssessmentCommand(null, 4, [new(group.Id, line.Id, null)]);
+        view = (await (await client.PutAsJsonAsync(path, clear)).Content.ReadFromJsonAsync<BudgetAssessmentDirectory>())!;
+        Assert.Equal(1000m, view.Amounts["Standard"]);
+        Assert.Equal(0m, view.Sheets.Single().Groups[0].Items[0].PurchaseCorrection!.PreviousUnitPrice);
+        Assert.Null(view.Sheets.Single().Groups[0].Items[0].PurchaseCorrection!.UnitPrice);
+        var unchanged = await client.PutAsJsonAsync(path, clear with { ExpectedRowVersion = 5 });
+        Assert.Equal(5, (await unchanged.Content.ReadFromJsonAsync<BudgetAssessmentDirectory>())!.Sheets.Single().RowVersion);
+
+        await repo.SaveAuthorizationSettingsAsync(settings with { Assignments = [] }, settings.Revision, default);
+        Assert.False((await client.GetFromJsonAsync<BudgetAssessmentDirectory>(path))!.Sheets.Single().CanCorrectPurchasePrices);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(path, clear with { ExpectedRowVersion = 5 })).StatusCode);
+    }
+
+    [Fact]
     public async Task ExpenseBonusAndStockEndpointsHonorProjectAndCompanyGrants()
     {
         await using var factory = new PdmApiFactory();
@@ -610,7 +694,7 @@ public sealed class AuthorizationCenterApiTests
         client.DefaultRequestHeaders.Authorization = null;
         using var firstLogin = await client.PostAsJsonAsync("/api/auth/login", new
         {
-            username = "new-role-reader", password = "test1234", newPassword = "RoleReaderTest42"
+            username = "new-role-reader", password = "test1234"
         });
         Assert.True(firstLogin.IsSuccessStatusCode, await firstLogin.Content.ReadAsStringAsync());
         var session = await firstLogin.Content.ReadFromJsonAsync<JsonElement>();

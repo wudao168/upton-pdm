@@ -445,7 +445,13 @@ export interface UserManagementAccountAccess {
   canClearMemberships?: boolean
   roleNames?: string[]
 }
+export interface CompanyPasswordChangeSchedule {
+  version: number
+  accountCount: number
+  pendingCount: number
+}
 export interface UserManagementAccess {
+  passwordChangeSchedule?: CompanyPasswordChangeSchedule
   companyId: string
   canCreateAccount: boolean
   manageableCompanyIds: string[]
@@ -1726,6 +1732,7 @@ export interface MaterialPage {
   total: number
   page: number
   pageSize: number
+  brandOptions?: string[] | null
 }
 
 export interface MaterialImportRowPreview {
@@ -2576,6 +2583,7 @@ export interface U9InventorySyncStatusResponse {
 }
 
 export interface U9InventoryFilters {
+  query?: string
   similarSpecification?: string
   materialCode?: string
   itemName?: string

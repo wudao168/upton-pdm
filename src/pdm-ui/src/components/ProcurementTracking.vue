@@ -6,6 +6,7 @@ import { orderColumns, useColumnSettings } from '../columnSettings'
 import { useUserDisplayName as usePersonDisplayName } from '../userDisplay'
 const displayUserName = usePersonDisplayName()
 import SearchField from './SearchField.vue'
+import MoreActions from './MoreActions.vue'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const { export: projectExport, write: projectWritable } = useProjectCenterAccess()
 import { ElMessage } from '../statusMessage'
@@ -17,6 +18,7 @@ import SquareLoader from './SquareLoader.vue'
 import BomFilesDialog from './BomFilesDialog.vue'
 import { downloadProcurementWorkbook } from '../procurementWorkbook'
 import { isManufacturing, manufacturingValue, manufacturingStats } from '../procurementManufacturing'
+import { deliveryDay, isProcurementRiskMetric, matchesProcurementMetric, summarizeProcurementTracking, type ProcurementMetric } from '../procurementMetrics'
 import { productionMovementLabels } from '../productionTracking'
 import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../plmTablePreferences'
 import { materialStockPlan } from '../materialStockPlans'
@@ -217,9 +219,17 @@ const filterFields = [
 ] as const
 type FilterKey = typeof filterFields[number]['key']
 const multiFilterFields = filterFields.filter((field): field is Exclude<typeof filterFields[number], { key: 'brand' }> => field.key !== 'brand')
-const filters = reactive({ keyword: '', brand: '', bomKind: '', purchaseRequisitionStatus: [] as string[], purchaseOrderStatus: [] as string[], buyerName: [] as string[], delayedOnly: false, movement: '' })
-function resetFilters() {
-  Object.assign(filters, { keyword: '', brand: '', bomKind: '', purchaseRequisitionStatus: [], purchaseOrderStatus: [], buyerName: [], delayedOnly: false, movement: '' })
+const filters = reactive({ keyword: '', brand: '', bomKind: '', purchaseRequisitionStatus: [] as string[], purchaseOrderStatus: [] as string[], buyerName: [] as string[], delayedOnly: false, movement: '', metric: '' as ProcurementMetric | '' })
+function resetFilters(keepBomKind = false) {
+  Object.assign(filters, { keyword: '', brand: '', bomKind: keepBomKind ? filters.bomKind : '', purchaseRequisitionStatus: [], purchaseOrderStatus: [], buyerName: [], delayedOnly: false, movement: '', metric: '' })
+}
+function selectMetric(metric: ProcurementMetric) {
+  if (filters.metric === metric && metric !== 'ready') {
+    filters.metric = ''
+    return
+  }
+  resetFilters(true)
+  filters.metric = metric
 }
 function filterValues(row: ProjectProcurementTrackingItem, key: FilterKey) {
   if (key === 'purchaseRequisitionStatus' && row.isDemandCanceled) return ['已取消']
@@ -241,6 +251,11 @@ function matchesBomKind(row: ProjectProcurementTrackingItem) {
   if (!filters.bomKind) return true
   return (row.bomKind ?? '').split(/[、，,;；]/).some(kind => (bomKindLabels[kind.trim()] ?? kind.trim()) === filters.bomKind)
 }
+// 卡片及其明细共用同一批需求行，统计范围跟随物料分类。
+const procurementStats = computed(() => summarizeProcurementTracking(
+  (result.value?.items ?? []).filter(matchesBomKind),
+  deliveryDay(new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })),
+))
 function multiFilterSummary(field: typeof multiFilterFields[number]) {
   const selected = filters[field.key]
   if (field.key === 'buyerName' && selected.length) return selected.join('、')
@@ -252,6 +267,7 @@ const filteredItems = computed(() => {
     (!keyword || [row.materialCode, row.materialName, row.specification].some(value => value?.toLocaleLowerCase().includes(keyword)))
     && (!filters.brand || filterValues(row, 'brand').some(value => value.toLocaleLowerCase().includes(filters.brand.trim().toLocaleLowerCase())))
     && matchesBomKind(row)
+    && (!filters.metric || matchesProcurementMetric(procurementStats.value.followUp.get(row), filters.metric))
     && multiFilterFields.every(({ key }) => !filters[key].length || filterValues(row, key).some(value => filters[key].includes(value)))
     && (!filters.delayedOnly || hasDeliveryDelay(row))
     && (!['unreceived', 'both'].includes(filters.movement) || (isManufacturing(row) ? !isFullyReceived(row) : !movementFor(row, 'receiptQuantity')))
@@ -446,12 +462,6 @@ function rowClassName({ row }: { row: ProjectProcurementTrackingItem }) {
   return ''
 }
 
-function deliveryDay(value?: string | null) {
-  if (!value) return Number.NaN
-  const date = new Date(value)
-  return date.setHours(0, 0, 0, 0)
-}
-
 function cellClassName({ row, column }: { row: ProjectProcurementTrackingItem; column: { property: string } }) {
   if (row.isWarehouseMovementRow || isFullyReceived(row)) return ''
   const required = deliveryDay(manufacturingValue(row,'purchaseRequisitionDeliveryDate') as string | null)
@@ -500,67 +510,60 @@ function hasDeliveryDelay(row: ProjectProcurementTrackingItem) {
   return row.hasDeliveryDelay ?? (deliveryDay(row.purchaseDeliveryDate) > deliveryDay(row.purchaseRequisitionDeliveryDate))
 }
 
-/** 统计覆盖当前项目所选BOM类别的有效需求行，不受其他列表筛选影响。 */
-const procurementStats = computed(() => {
-  const items = (result.value?.items ?? []).filter((row): row is ProjectProcurementTrackingItem & { quantity: number } => !row.isWarehouseMovementRow && matchesBomKind(row) && row.quantity !== null && row.quantity > 0)
-  const today = deliveryDay(new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }))
-  let complete = 0, overdue = 0, mismatch = 0, shortage = 0, critical = 0, criticalComplete = 0, pending = 0
-  for (const row of items) {
-    const manufacturing = isManufacturing(row)
-    const available = manufacturing ? row.manufacturing?.qualifiedQuantity ?? 0 : row.arrivedQuantity
-    const ready = available >= row.quantity
-    const dates = manufacturing
-      ? [row.manufacturing?.forecastOn, ...(row.manufacturing?.batches ?? []).filter(batch => batch.qualifiedQuantity < batch.quantity).map(batch => batch.promisedOn)]
-      : [row.latestDeliveryDate || row.purchaseDeliveryDate]
-    const dueDays = dates.map(deliveryDay).filter(Number.isFinite)
-    const required = deliveryDay(manufacturing ? row.manufacturing?.requiredOn : row.purchaseRequisitionDeliveryDate)
-    const isCritical = row.impactStage === 'Assembly' || row.impactStage === 'Commissioning'
-    const stage = deliveryDay(row.impactStage === 'Assembly' ? row.assemblyStartDate : row.impactStage === 'Commissioning' ? row.commissioningStartDate : null)
-    if (ready) complete++
-    if (!ready && dueDays.some(day => day < today)) overdue++
-    if (dueDays.some(day => day > required)) mismatch++
-    if (!ready && isCritical && dueDays.some(day => day > stage)) shortage++
-    if (isCritical) { critical++; if (ready) criticalComplete++ }
-    const unarranged = manufacturing
-      ? !row.manufacturing?.receivedAt || (row.manufacturing?.assignedQuantity ?? 0) < row.quantity
-      : !row.purchaseOrderNumbers.length || row.purchaseQuantity < row.quantity
-    if (unarranged) pending++
-  }
-  return { total: items.length, complete, overdue, mismatch, shortage, critical, criticalComplete, pending }
-})
-
 function percentText(rate: number | null) {
   return rate === null ? '—' : `${Math.round(rate * 1000) / 10}%`
 }
 
-const statsCards = computed(() => {
+interface ProcurementSummaryCard {
+  key: 'ready' | 'risk' | 'exception' | 'pending'
+  label: string
+  value: string
+  tone: string
+  detail: { text: string; metric?: ProcurementMetric }[]
+  title: string
+}
+
+const statsCards = computed<ProcurementSummaryCard[]>(() => {
   const stats = procurementStats.value
   const tone = (value: number) => value > 0 ? 'is-danger' : 'is-success'
+  const nodeRisk = stats.assembly + stats.commissioning
+  const pending = stats.pendingPurchase + stats.pendingManufacturing
   return [
     {
-      key: 'ready', label: '齐套率', value: percentText(stats.total ? stats.complete / stats.total : null),
-      tone: stats.complete === stats.total ? 'is-success' : 'is-warning',
-      title: '已齐套物料行数÷有效需求物料行数。采购件按有效到货数、制造件按检验合格数满足需求判断；交检、返工、报废不计为合格。仅统计当前项目所选BOM类别，排除出入库明细及无有效需求的行。',
+      key: 'ready', label: '齐套进度', value: percentText(stats.total ? stats.complete / stats.total : null),
+      tone: !stats.total ? '' : stats.complete === stats.total ? 'is-success' : 'is-warning',
+      detail: [
+        { text: `已齐套 ${stats.complete} 项`, metric: 'ready-complete' },
+        { text: `未齐套 ${stats.total - stats.complete} 项`, metric: 'ready-incomplete' },
+        { text: `需求 ${stats.total} 项` },
+      ],
+      title: '齐套率按有效需求行计算。采购件按有效到货数，制造件按检验合格数。点击卡片主体查看全部有效需求。',
     },
     {
-      key: 'overdue', label: '超期物料', value: String(stats.overdue), tone: tone(stats.overdue),
-      title: '最新交期（无则取预计交期）或未完成任务的承诺交期已过今天、仍未齐套的物料行数。同一行只计一次；未维护交期的不计入。',
+      key: 'risk', label: '节点缺料风险', value: !nodeRisk && stats.unconfirmed ? '待确认' : String(nodeRisk),
+      tone: nodeRisk ? 'is-danger' : stats.unconfirmed ? 'is-warning' : tone(0),
+      detail: [
+        { text: `装配 ${stats.assembly} 项`, metric: 'risk-assembly' },
+        { text: `调试 ${stats.commissioning} 项`, metric: 'risk-commissioning' },
+        { text: `待确认 ${stats.unconfirmed} 项`, metric: 'risk-unconfirmed' },
+      ],
+      title: '预计赶不上装配或调试的未齐套关键物料计入风险，缺交期或计划开始日期的列为待确认。点击小项可单独查看。',
     },
     {
-      key: 'mismatch', label: '交期不符', value: String(stats.mismatch), tone: tone(stats.mismatch),
-      title: '预计交期晚于需求日期的物料行数。采用最新交期（无则取预计交期）及未完成任务的承诺交期；缺少日期的不计入。',
+      key: 'exception', label: '交期异常', value: String(stats.exceptions), tone: tone(stats.exceptions),
+      detail: [
+        { text: `已超期 ${stats.overdue} 项`, metric: 'overdue' },
+        { text: `晚于需求 ${stats.mismatch} 项`, metric: 'mismatch' },
+      ],
+      title: '未齐套且已过承诺交期，或预计交期晚于需求日。同一物料行只计一次。点击查看明细。',
     },
     {
-      key: 'shortage', label: '缺料风险', value: String(stats.shortage), tone: tone(stats.shortage),
-      title: '尚未齐套且预计交期晚于装配或调试计划开始日期的物料行数；未维护相关日期的不计入。',
-    },
-    {
-      key: 'critical', label: '关键物料', value: String(stats.critical), tone: stats.critical && stats.criticalComplete < stats.critical ? 'is-warning' : 'is-success',
-      title: '影响装配或调试的有效需求物料行数，及其中已齐套物料行数占比。',
-    },
-    {
-      key: 'pending', label: '待落实物料', value: String(stats.pending), tone: tone(stats.pending),
-      title: '尚无采购订单或购买数未覆盖需求，以及尚未生产接收或任务分配未覆盖需求的物料行数。同一物料行只计一次，不将不同待办状态相加。',
+      key: 'pending', label: '待落实物料', value: String(pending), tone: tone(pending),
+      detail: [
+        { text: `采购 ${stats.pendingPurchase} 项`, metric: 'pending-purchase' },
+        { text: `制造 ${stats.pendingManufacturing} 项`, metric: 'pending-manufacturing' },
+      ],
+      title: '未齐套且采购订单未覆盖，或制造未接收、分配未覆盖的物料。点击查看明细。',
     },
   ]
 })
@@ -708,25 +711,38 @@ onBeforeUnmount(() => {
         </select>
       </label>
       <label class="procurement-tracking__delay-filter"><input v-model="filters.delayedOnly" type="checkbox" aria-label="延期">延期</label>
-      <el-button @click="resetFilters">重置筛选</el-button>
+      <el-button @click="resetFilters()">重置筛选</el-button>
       </div>
-      <span class="procurement-tracking__updated" :title="hasManufacturing ? `制造数据读取：${formatDate(result?.manufacturingReadAt,true)}` : ''">{{ manufacturingOnly ? '制造读取' : '刷新' }}：{{ formatDate(manufacturingOnly ? result?.manufacturingReadAt : result?.lastSuccessfulRefreshAt, true) }}</span>
       <div class="procurement-tracking__actions">
-        <el-button @click="columnSettings.openDraft(); settingsVisible = true">列设置</el-button>
         <el-button type="primary" :loading="refreshStarting" :disabled="refreshCoolingDown" @click="refreshFromU9">刷新</el-button>
-        <el-button v-if="projectWritable && !manufacturingOnly" @click="openInventorySettings">库存设置</el-button>
-        <el-button v-if="projectExport" :loading="exporting" :disabled="loading || !filteredItems.length || !columns.length" @click="exportExcel">导出 Excel</el-button>
+        <MoreActions>
+          <button type="button" class="pdm-secondary-action" @click="columnSettings.openDraft(); settingsVisible = true">列设置</button>
+          <button v-if="projectWritable && !manufacturingOnly" type="button" class="pdm-secondary-action" @click="openInventorySettings">库存设置</button>
+          <button v-if="projectExport" type="button" class="pdm-secondary-action"
+            :aria-busy="exporting" :disabled="exporting || loading || !filteredItems.length || !columns.length" @click="exportExcel">{{ exporting ? '导出中…' : '导出 Excel' }}</button>
+        </MoreActions>
       </div>
     </header>
 
     <el-alert v-if="result?.lastRefreshError && !manufacturingOnly" :title="`U9C最近一次刷新失败，采购数据继续显示上次完整快照：${result.lastRefreshError}`" type="warning" :closable="false" show-icon />
 
     <div class="procurement-tracking__stats" role="group" aria-label="采购跟踪统计">
-      <article v-for="card in statsCards" :key="card.key" class="procurement-stats-card" :class="card.tone" :data-metric="card.key" :title="card.title" :aria-label="`${card.label}：${card.value}`">
+      <article v-for="card in statsCards" :key="card.key" class="pdm-stat-card procurement-stats-card"
+        :class="card.tone" :data-metric="card.key" :title="card.title">
+        <button type="button" class="pdm-chart-row-button procurement-stats-card__action"
+          :aria-label="`${card.label}：${card.value}。${card.detail.map(line => line.text).join('，')}`"
+          :aria-pressed="filters.metric === card.key" @click="selectMetric(card.key)"></button>
         <span class="procurement-stats-card__text">
           <span class="procurement-stats-card__label">{{ card.label }}</span>
+          <small class="procurement-stats-card__detail">
+            <template v-for="line in card.detail" :key="line.text">
+              <button v-if="line.metric" type="button" class="pdm-chart-row-button procurement-stats-card__filter"
+                :aria-label="`筛选${line.text}`" :aria-pressed="filters.metric === line.metric" @click="selectMetric(line.metric)">{{ line.text }}</button>
+              <span v-else>{{ line.text }}</span>
+            </template>
+          </small>
         </span>
-        <strong class="procurement-stats-card__value" :class="{ 'is-compact': 'compactValue' in card && card.compactValue }">{{ card.value }}</strong>
+        <strong class="procurement-stats-card__value" :class="{ 'is-compact': card.value === '待确认' }">{{ card.value }}</strong>
       </article>
     </div>
 
@@ -748,6 +764,14 @@ onBeforeUnmount(() => {
             : result?.items.length ? '没有符合筛选条件的记录' : '暂无采购跟踪数据' }}
         </div>
       </template>
+      <el-table-column v-if="isProcurementRiskMetric(filters.metric)" key="material-risk" label="节点风险" width="112" align="center">
+        <template #default="{ row }">
+          <el-tag v-if="procurementStats.followUp.get(row)?.risk" :title="procurementStats.followUp.get(row)?.risk?.reason"
+            :type="procurementStats.followUp.get(row)?.risk?.metric === 'risk-unconfirmed' ? 'warning' : 'danger'" size="small">
+            {{ procurementStats.followUp.get(row)?.risk?.label }}
+          </el-tag>
+        </template>
+      </el-table-column>
       <el-table-column
         v-for="column in columns"
         :key="column.key"
@@ -777,12 +801,15 @@ onBeforeUnmount(() => {
       </el-table-column>
     </el-table>
 
-    <div v-if="result?.items.length" class="procurement-tracking__pagination" aria-label="备料明细分页">
-      <span>共 {{ filteredItems.length }} 条<span v-if="filteredItems.length !== result.items.length">（全部 {{ result.items.length }} 条）</span></span>
-      <select v-model.number="pageSize" aria-label="备料明细每页条数"><option :value="30">30条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option><option :value="200">200条/页</option></select>
-      <button type="button" class="pdm-secondary-action" aria-label="备料明细上一页" :disabled="page <= 1" @click="page -= 1">‹</button>
-      <span>{{ page }} / {{ pageCount }}</span>
-      <button type="button" class="pdm-secondary-action" aria-label="备料明细下一页" :disabled="page >= pageCount" @click="page += 1">›</button>
+    <div class="procurement-tracking__pagination" aria-label="备料明细分页">
+      <span class="procurement-tracking__updated" :title="hasManufacturing ? `制造数据读取：${formatDate(result?.manufacturingReadAt, true)}` : ''">{{ manufacturingOnly ? '制造读取' : '刷新' }}：{{ formatDate(manufacturingOnly ? result?.manufacturingReadAt : result?.lastSuccessfulRefreshAt, true) }}</span>
+      <span>共 {{ filteredItems.length }} 条<span v-if="result && filteredItems.length !== result.items.length">（全部 {{ result.items.length }} 条）</span></span>
+      <template v-if="result?.items.length">
+        <select v-model.number="pageSize" aria-label="备料明细每页条数"><option :value="30">30条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option><option :value="200">200条/页</option></select>
+        <button type="button" class="pdm-secondary-action" aria-label="备料明细上一页" :disabled="page <= 1" @click="page -= 1">‹</button>
+        <span>{{ page }} / {{ pageCount }}</span>
+        <button type="button" class="pdm-secondary-action" aria-label="备料明细下一页" :disabled="page >= pageCount" @click="page += 1">›</button>
+      </template>
     </div>
 
     <el-dialog class="procurement-tracking-dialog" v-model="inventorySettingsVisible" title="库存汇总设置" width="520px" append-to-body>
@@ -870,10 +897,10 @@ onBeforeUnmount(() => {
 .procurement-tracking__delay-filter{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--pdm-text);white-space:nowrap}
 .procurement-tracking__filters .el-button{height:30px;margin:0;white-space:nowrap}
 .procurement-tracking__warehouse-list{display:flex;flex-direction:column;max-height:60vh;overflow:auto}
-.procurement-tracking__pagination{display:flex;flex:0 0 auto;align-items:center;justify-content:flex-end;gap:8px;padding:8px 10px;color:var(--pdm-muted);font-size:11px}
+.procurement-tracking__pagination{display:flex;flex:0 0 auto;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:8px 10px;color:var(--pdm-muted);font-size:var(--pdm-font-size-caption);white-space:nowrap}
 .procurement-tracking__pagination select{height:28px;padding:0 24px 0 8px;border:1px solid var(--pdm-border);border-radius:5px;background:var(--pdm-surface);color:var(--pdm-text)}
 .procurement-tracking__pagination .pdm-secondary-action{width:60px;min-width:60px;height:var(--pdm-symbol-compact);min-height:var(--pdm-symbol-compact);padding:0}
-.procurement-tracking{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;padding:8px 18px 18px}.procurement-tracking__heading{display:flex;overflow-x:auto;overflow-y:hidden;align-items:center;justify-content:flex-start;gap:5px;min-height:30px;flex-shrink:0;margin-bottom:6px;white-space:nowrap}.procurement-tracking__actions{display:flex;align-items:center;gap:5px;flex-shrink:0;white-space:nowrap}.procurement-tracking__actions :deep(.el-button){box-sizing:border-box;width:auto;min-width:60px;height:var(--pdm-button-default);min-height:var(--pdm-button-default);flex:0 0 60px;margin:0;padding:0 5px;white-space:nowrap}.procurement-tracking__updated{margin-left:auto;flex-shrink:0;white-space:nowrap;color:var(--pdm-muted);font-size:11px}.procurement-tracking__table{min-height:0;flex:1 1 auto;margin-top:0}.procurement-tracking__settings-note{margin:0 0 12px;color:var(--pdm-muted);line-height:1.4}.procurement-tracking__column-list{display:grid;max-height:calc(100vh - 190px);grid-template-columns:repeat(2,minmax(0,1fr));gap:0;overflow:auto;border:1px solid var(--pdm-border-soft);border-radius:8px}.procurement-tracking__column-list :deep(.el-checkbox){box-sizing:border-box;width:100%;min-height:36px;margin:0;padding:7px 12px;border-bottom:1px solid var(--pdm-surface-muted)}.procurement-tracking__column-list :deep(.el-checkbox:nth-child(odd)){border-right:1px solid var(--pdm-surface-muted)}.procurement-tracking :deep(.is-procurement-late td.el-table__cell){background:var(--pdm-orange-soft)!important}@media(max-width:1000px){.procurement-tracking__heading{flex-wrap:nowrap}}
+.procurement-tracking{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;padding:8px 18px 18px}.procurement-tracking__heading{display:flex;overflow-x:auto;overflow-y:hidden;align-items:center;justify-content:flex-start;gap:5px;min-height:30px;flex-shrink:0;margin-bottom:6px;white-space:nowrap}.procurement-tracking__actions{display:flex;align-items:center;gap:5px;flex-shrink:0;white-space:nowrap}.procurement-tracking__actions :deep(.el-button){box-sizing:border-box;width:auto;min-width:60px;height:var(--pdm-button-default);min-height:var(--pdm-button-default);flex:0 0 60px;margin:0;padding:0 5px;white-space:nowrap}.procurement-tracking__table{min-height:0;flex:1 1 auto;margin-top:0}.procurement-tracking__settings-note{margin:0 0 12px;color:var(--pdm-muted);line-height:1.4}.procurement-tracking__column-list{display:grid;max-height:calc(100vh - 190px);grid-template-columns:repeat(2,minmax(0,1fr));gap:0;overflow:auto;border:1px solid var(--pdm-border-soft);border-radius:8px}.procurement-tracking__column-list :deep(.el-checkbox){box-sizing:border-box;width:100%;min-height:36px;margin:0;padding:7px 12px;border-bottom:1px solid var(--pdm-surface-muted)}.procurement-tracking__column-list :deep(.el-checkbox:nth-child(odd)){border-right:1px solid var(--pdm-surface-muted)}.procurement-tracking :deep(.is-procurement-late td.el-table__cell){background:var(--pdm-orange-soft)!important}@media(max-width:1000px){.procurement-tracking__heading{flex-wrap:nowrap}}
 
 .procurement-tracking :deep(.el-button:not(.is-link):not(.is-circle):not(.el-button--text):not([aria-label])),:global(.procurement-tracking-dialog .el-button:not(.is-link):not(.is-circle):not(.el-button--text):not([aria-label])){box-sizing:border-box;width:60px;min-width:60px!important;flex:0 0 60px;padding-inline:3px!important;font-size:11px}
 .procurement-tracking__multi-options>button{width:60px;min-width:60px}
@@ -897,20 +924,37 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .procurement-tracking :deep(td.el-table__cell.is-delivery-delay) { animation: none; }
 }
+.procurement-tracking { container: procurement / inline-size; }
 .procurement-tracking__heading:has(+ .procurement-tracking__stats) { margin-bottom: 0; }
-/* 统计卡：单行自适应铺满，高度控制在约 52px（≈1.7 行明细）。 */
-.procurement-tracking__stats { display: flex; flex-shrink: 0; align-items: stretch; gap: 6px; margin: 0 0 6px; overflow-x: auto; overflow-y: hidden; }
-.procurement-stats-card { display: flex; min-width: 96px; flex: 1 1 0; align-items: center; justify-content: space-between; gap: 8px; height: 54px; padding: 4px 8px; border: 1px solid var(--pdm-border-soft); border-left: 3px solid var(--pdm-muted); border-radius: 6px; background: var(--pdm-surface-muted); line-height: 1.25; }
-.procurement-stats-card__text { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
-.procurement-stats-card__label { overflow: hidden; color: var(--pdm-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.procurement-stats-card__value { flex: 0 0 auto; color: var(--pdm-text); font-size: 24px; line-height: 1.1; white-space: nowrap; }
-.procurement-stats-card__value.is-compact { font-size: 18px; }
-.procurement-stats-card.is-success { border-left-color: var(--pdm-green); }
-.procurement-stats-card.is-success .procurement-stats-card__value { color: var(--pdm-green); }
-.procurement-stats-card.is-warning { border-left-color: var(--pdm-orange); }
-.procurement-stats-card.is-warning .procurement-stats-card__value { color: var(--pdm-orange); }
-.procurement-stats-card.is-danger { border-left-color: var(--pdm-danger); }
-.procurement-stats-card.is-danger .procurement-stats-card__value { color: var(--pdm-danger); }
+.procurement-tracking .procurement-tracking__stats[role="group"] { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: 1fr; }
+@container procurement (max-width: 860px) {
+  .procurement-tracking .procurement-tracking__stats[role="group"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container procurement (max-width: 430px) {
+  .procurement-tracking .procurement-tracking__stats[role="group"] { grid-template-columns: minmax(0, 1fr); }
+}
+.procurement-tracking .procurement-tracking__stats > .procurement-stats-card { position: relative; height: auto; min-height: 56px; max-height: none; font-family: inherit; }
+.procurement-stats-card__action {
+  position: absolute; inset: 0; z-index: 1; border: 0; border-radius: inherit; padding: 0; background: transparent; cursor: pointer;
+}
+.procurement-stats-card__action:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  outline: 1px solid var(--pdm-theme-accent); outline-offset: -2px;
+}
+.procurement-tracking__stats .procurement-stats-card > .procurement-stats-card__text {
+  flex-direction: column; align-items: flex-start; gap: 2px;
+}
+.procurement-tracking__stats .procurement-stats-card__text::before { content: none; }
+.procurement-stats-card__detail { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; color: var(--pdm-muted); font-size: var(--pdm-font-size-caption); line-height: 15px; }
+.procurement-stats-card__detail > span { white-space: nowrap; }
+.procurement-stats-card__filter {
+  position: relative; z-index: 2; min-height: 24px; padding: 0 6px; border: 0; border-radius: 999px;
+  background: var(--pdm-surface-muted); color: var(--pdm-text); font: inherit; white-space: nowrap; cursor: pointer;
+}
+.procurement-stats-card__filter:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background: var(--pdm-theme-accent-soft); outline: 1px solid var(--pdm-theme-accent); outline-offset: -1px;
+}
+.procurement-stats-card > .procurement-stats-card__value { flex: 0 0 auto; }
+.procurement-tracking__stats .procurement-stats-card > .procurement-stats-card__value.is-compact { font-size: var(--pdm-font-size-heading); }
 </style>
 
 <style scoped>

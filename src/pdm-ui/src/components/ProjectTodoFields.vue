@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import UserSelect from './UserSelect'
-import { ElDatePicker, ElOption } from 'element-plus'
+import { ElOption } from 'element-plus'
+import { PdmDatePicker as ElDatePicker } from '../datePickers'
 import type { PdmUser } from '../types'
 withDefaults(defineProps<{ users: PdmUser[]; pending?: boolean; description?: string }>(), { description: '保存时将上述内容推送给指定人员' })
 const dueDate = defineModel<string | undefined>('dueDate')

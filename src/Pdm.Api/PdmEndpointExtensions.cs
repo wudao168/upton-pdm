@@ -60,16 +60,16 @@ public static class PdmEndpointExtensions
                 return Results.Unauthorized();
             }
 
-            if (account.InitialPasswordChangeRequired)
+            if (account.RequiresPasswordChangeAtSignIn)
             {
-                if (request.NewPassword is null) return InitialPasswordChange.Required();
+                if (request.NewPassword is null) return InitialPasswordChange.Required(account.NextLoginPasswordChangeRequired);
                 InitialPasswordChange.ValidateNewPassword(request.NewPassword);
                 if (string.Equals(request.Password, request.NewPassword, StringComparison.Ordinal))
-                    throw new PdmRuleException("新密码必须与初始密码不同。");
+                    throw new PdmRuleException("新密码必须与当前密码不同。");
             }
             else if (request.NewPassword is not null)
             {
-                return Results.Problem("该账号已完成首次改密，请直接使用当前密码登录。", statusCode: StatusCodes.Status409Conflict);
+                return Results.Problem("该账号当前无需在登录时改密，请直接使用当前密码登录。", statusCode: StatusCodes.Status409Conflict);
             }
 
             var lifetime = TimeSpan.FromHours(authenticationOptions.Value.TokenLifetimeHours);
@@ -83,9 +83,12 @@ public static class PdmEndpointExtensions
                 var hash = passwords.Hash(request.NewPassword);
                 if (!await repository.CompleteInitialPasswordChangeAsync(account.Id, account.TokenVersion, hash, cancellationToken))
                     return Results.Problem("账号状态已变化，请重新登录。", statusCode: StatusCodes.Status409Conflict);
-                account = account with { PasswordHash = hash, InitialPasswordChangeRequired = false, TokenVersion = account.TokenVersion + 1 };
+                var scheduled = account.NextLoginPasswordChangeRequired;
+                account = account with { PasswordHash = hash, InitialPasswordChangeRequired = false,
+                    NextLoginPasswordChangeRequired = false, TokenVersion = account.TokenVersion + 1 };
                 await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), account.Username,
-                    "user.password.initial-change", nameof(UserAccount), account.Id.ToString(), "用户完成首次登录改密"), cancellationToken);
+                    scheduled ? "user.password.scheduled-change" : "user.password.initial-change", nameof(UserAccount), account.Id.ToString(),
+                    scheduled ? "用户完成下次登录改密" : "用户完成首次登录改密"), cancellationToken);
             }
             return Results.Ok(new LoginResponse(
                 tokenIssuer.Issue(account, lifetime, login.SessionId),
@@ -118,7 +121,9 @@ public static class PdmEndpointExtensions
             if (!persistentSessions.TryRead(request.ResumeToken, out var ticket)) return Results.Unauthorized();
             var account = await repository.FindUserAsync(ticket.Username, cancellationToken);
             if (account is null || !account.IsActive || account.TokenVersion != ticket.TokenVersion) return Results.Unauthorized();
-            if (account.InitialPasswordChangeRequired) return InitialPasswordChange.Required();
+            if (account.InitialPasswordChangeRequired) return InitialPasswordChange.Required(account.NextLoginPasswordChangeRequired, StatusCodes.Status401Unauthorized);
+            if (account.NextLoginPasswordChangeRequired && (request.DesktopHandoff || ticket.SessionId is null))
+                return InitialPasswordChange.Required(true, StatusCodes.Status401Unauthorized);
 
             var lifetime = TimeSpan.FromHours(authenticationOptions.Value.TokenLifetimeHours);
             var expiresAt = timeProvider.GetUtcNow().Add(lifetime);
@@ -136,7 +141,8 @@ public static class PdmEndpointExtensions
                     return Results.Problem("登录安全规则已启用，请重新输入账号密码登录。", statusCode: 401, title: "请重新登录");
                 login = await loginSecurity.OpenAsync(account with { CompanyId = company.PrimaryCompanyId }, peer, null, false, cancellationToken);
             }
-            else login = await loginSecurity.OpenAsync(account with { CompanyId = company.PrimaryCompanyId }, peer, ticket.SessionId, true, cancellationToken);
+            else login = await loginSecurity.OpenAsync(account with { CompanyId = company.PrimaryCompanyId }, peer, ticket.SessionId, true, cancellationToken,
+                requireLiveSession: account.NextLoginPasswordChangeRequired);
             if (login.Error is not null) return Results.Problem(login.Error, statusCode: StatusCodes.Status401Unauthorized, title: "请重新登录");
             return Results.Ok(new LoginResponse(
                 tokenIssuer.Issue(account, lifetime, login.SessionId),
@@ -218,7 +224,9 @@ public static class PdmEndpointExtensions
             var account = await repository.FindUserAsync(actor, cancellationToken) ?? throw new PdmNotFoundException("用户不存在。");
             if (!passwords.Verify(request.CurrentPassword, account.PasswordHash)) throw new PdmRuleException("当前密码错误。");
             InitialPasswordChange.ValidateNewPassword(request.Password);
-            var updatedAccount = await repository.UpdateUserPasswordAsync(actor, passwords.Hash(request.Password), cancellationToken);
+            if (string.Equals(request.CurrentPassword, request.Password, StringComparison.Ordinal))
+                throw new PdmRuleException("新密码必须与当前密码不同。");
+            var updatedAccount = await repository.UpdateUserPasswordAsync(account, passwords.Hash(request.Password), cancellationToken);
             await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "user.password.change", nameof(UserAccount), account.Id.ToString(), "用户修改登录密码"), cancellationToken);
             var lifetime = TimeSpan.FromHours(authenticationOptions.Value.TokenLifetimeHours);
             var company = await companySessions.ResolveAsync(updatedAccount, TenantContext.CompanyId?.ToString(), cancellationToken);
@@ -323,7 +331,19 @@ public static class PdmEndpointExtensions
             var roles = access.CanCreateAccount ? (await repository.GetRolePermissionDirectoryAsync(ct)).Roles : [];
             var companies = companiesTask is null ? [companyId] : (await companiesTask).Select(company => company.Id).ToArray();
             if (!companies.Contains(companyId)) throw new PdmRuleException("所属公司不存在或已停用。");
-            return Results.Ok(access.Directory(accounts, roles, rolesOnly == true, companies));
+            var directory = access.Directory(accounts, roles, rolesOnly == true, companies);
+            if (rolesOnly != true && access.CanSchedulePasswordChange(accounts))
+                directory = directory with { PasswordChangeSchedule = await repository.GetCompanyPasswordChangeScheduleAsync(companyId, ct) };
+            return Results.Ok(directory);
+        });
+
+        api.MapPut("/users/password-change-schedule", async (SetCompanyPasswordChangeScheduleRequest request,
+            HttpContext context, IPdmRepository repository, CancellationToken ct) =>
+        {
+            if (request.CompanyId == Guid.Empty || TenantContext.CompanyId != request.CompanyId) return Results.Forbid();
+            var (actor, _) = CurrentUser(context.User);
+            return Results.Ok(await repository.SetCompanyPasswordChangeScheduleAsync(request.CompanyId, actor,
+                request.Enabled, request.ExpectedVersion, ct));
         });
 
         api.MapGet("/users", async (bool? includeAccountOperations, bool? checkDeleteReferences, string? deletionUsername, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
@@ -356,7 +376,7 @@ public static class PdmEndpointExtensions
 
         api.MapPost("/users", async (CreateManagedUserRequest request, HttpContext context, PdmWorkflowService workflow, IPdmRepository repository, IPasswordService passwords, CancellationToken cancellationToken) =>
         {
-            if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 8) throw new PdmRuleException("初始密码至少需要8位。");
+            InitialPasswordChange.ValidateNewPassword(request.Password);
             var (actor, role) = CurrentUser(context.User);
             var saved = await workflow.CreateManagedUserAsync(new(request.Username, request.DisplayName, passwords.Hash(request.Password), request.Role, request.IsActive,
                 request.CompanyId, request.CrossCompanyView, request.AccessibleCompanyIds, request.Roles), actor, role, cancellationToken);
