@@ -2080,15 +2080,27 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
                 primaryProjectManager = "project-manager", collaborativeProjectManagers = Array.Empty<string>(), designLeads = new[] { candidate }
             });
             Assert.Equal(HttpStatusCode.BadRequest, invalidLead.StatusCode);
+
+            var invalidManager = await client.PutAsJsonAsync($"/api/projects/{project.Id}/staffing", new
+            {
+                primaryProjectManager = candidate, collaborativeProjectManagers = Array.Empty<string>()
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, invalidManager.StatusCode);
+
+            var invalidCollaborator = await client.PutAsJsonAsync($"/api/projects/{project.Id}/staffing", new
+            {
+                primaryProjectManager = "project-manager", collaborativeProjectManagers = new[] { candidate }
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, invalidCollaborator.StatusCode);
         }
-        foreach (var staffing in new[]
+        var companyStaffing = await client.PutAsJsonAsync($"/api/projects/{project.Id}/staffing", new
         {
-            new { primaryProjectManager = "designer-other", collaborativeProjectManagers = Array.Empty<string>() },
-            new { primaryProjectManager = "project-manager", collaborativeProjectManagers = new[] { "staffing-no-membership" } }
-        })
-        {
-            Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"/api/projects/{project.Id}/staffing", staffing)).StatusCode);
-        }
+            primaryProjectManager = "designer-other", collaborativeProjectManagers = new[] { "staffing-no-membership" }
+        });
+        Assert.Equal(HttpStatusCode.OK, companyStaffing.StatusCode);
+        var companyStaffingProject = (await companyStaffing.Content.ReadFromJsonAsync<Project>())!;
+        Assert.Equal("designer-other", companyStaffingProject.PrimaryProjectManager);
+        Assert.Equal(new[] { "staffing-no-membership" }, companyStaffingProject.CollaborativeProjectManagers);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("plan-user", "PlanningManager"));
         var planningProjects = await client.GetFromJsonAsync<List<ProjectResponse>>("/api/projects");
