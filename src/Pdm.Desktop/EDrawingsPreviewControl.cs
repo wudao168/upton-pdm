@@ -24,6 +24,8 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         "client-edrawings.log");
 
     private readonly EDrawingsAxHost viewer = new();
+    private readonly EDrawingsComponentMenu componentMenu;
+    private string contextHighlightedComponent = string.Empty;
     private readonly RecoveryToolStrip toolbar = new();
     private readonly Forms.TextBox measureResultBox = new();
     private readonly Forms.Timer repaintTimer = new();
@@ -52,6 +54,8 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
     internal event Action<string>? UserMessageRequested;
     internal event Action<bool>? MarkupModifiedChanged;
     internal event Action<string, string, string>? ComponentSelectionChanged;
+    internal event Action<string, string, string, int>? ComponentMenuRequested;
+    internal event Action<string, string, string, string>? ComponentActionRequested;
 
     internal void ApplyTheme(string theme)
     {
@@ -86,10 +90,22 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         viewer.EndInit();
         viewer.DocumentLoaded += OnDocumentLoaded;
         viewer.DocumentFailed += OnDocumentFailed;
+        componentMenu = new EDrawingsComponentMenu(viewer, () => CanUseDocument && modeButtons["select"].Checked);
+        viewer.ComponentMouseOver += componentMenu.OnMouseOver;
+        componentMenu.Requested += (name, configuration, id) =>
+        {
+            SetContextHighlight(name);
+            ComponentMenuRequested?.Invoke(currentDocumentPath, name, configuration, id);
+        };
+        componentMenu.Invoked += (name, configuration, command) =>
+            ComponentActionRequested?.Invoke(currentDocumentPath, name, configuration, command);
         viewer.ComponentSelected += (name, configuration) =>
         {
             if (documentReady && !documentTransitioning)
+            {
+                SetContextHighlight(string.Empty);
                 ComponentSelectionChanged?.Invoke(currentDocumentPath, name, configuration);
+            }
         };
         var configuredSeconds = ConfigurationManager.AppSettings["EDrawingsLoadTimeoutSeconds"];
         var timeoutSeconds = int.TryParse(configuredSeconds, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds)
@@ -136,11 +152,13 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         markupStateTimer.Tick += OnMarkupStateTimerTick;
         Resize += (_, _) =>
         {
+            componentMenu.Reset();
             LayoutOverlays();
             ScheduleRefresh(1);
         };
         VisibleChanged += (_, _) =>
         {
+            if (!Visible) componentMenu.Reset();
             if (Visible)
             {
                 LayoutOverlays();
@@ -157,6 +175,28 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         && string.Equals(currentDocumentPath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
 
     internal void PrepareViewer() => viewer.PrepareViewer();
+
+    internal void EnableComponentMenu(bool enabled) => componentMenu.SetEnabled(enabled);
+
+    internal void ShowComponentMenu(int id, string title, bool open, bool bom) =>
+        componentMenu.Show(id, title, open, bom);
+
+    private void SetContextHighlight(string name)
+    {
+        if (contextHighlightedComponent == name) return;
+        try
+        {
+            dynamic control = viewer.ActiveControl;
+            const int highlight = 2; // eMVHighlight
+            if (contextHighlightedComponent.Length > 0) control.ComponentState[contextHighlightedComponent, highlight] = false;
+            if (name.Length > 0) control.ComponentState[name, highlight] = true;
+        }
+        catch (Exception error)
+        {
+            WriteDiagnostic("组件高亮失败", error.ToString());
+        }
+        contextHighlightedComponent = name;
+    }
 
     internal Task OpenDocumentAsync(string path, string? markupPath = null)
     {
@@ -300,6 +340,7 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
             return;
         }
 
+        componentMenu.Reset();
         try
         {
             dynamic control = viewer.ActiveControl;
@@ -319,6 +360,7 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         {
             return;
         }
+        componentMenu.Reset();
 
         if (TryGetMarkupOperator(command, out var markupOperator))
         {
@@ -515,6 +557,8 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         }
 
         repaintTimer.Stop();
+        componentMenu.SetEnabled(false);
+        contextHighlightedComponent = string.Empty;
         documentLoadTimer.Stop();
         documentLoadCompletion?.TrySetCanceled();
         documentLoadCompletion = null;
@@ -558,6 +602,7 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         if (disposing && !disposed)
         {
             CloseDocument();
+            componentMenu.Dispose();
             repaintTimer.Dispose();
             documentLoadTimer.Dispose();
             markupDisplayTimer.Dispose();
@@ -1269,10 +1314,12 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
     {
         private static readonly Guid ModelViewEventsId = new("2EA4AE0F-494C-4554-97AE-F02F3076A90D");
         private const int ComponentSelectionEventId = 10; // OnComponentSelectionNotify2
+        private const int ComponentMouseOverEventId = 11; // OnComponentMouseOverNotify2
         private object? eventSource;
         private Action<string>? documentLoadedHandler;
         private Action<string, int, string>? documentFailedHandler;
         private Action<string, string, int, int>? componentSelectedHandler;
+        private Action<string, string, int, int>? componentMouseOverHandler;
         private bool interfacePrepared;
 
         internal EDrawingsAxHost() : base("{C59EEF21-0223-4C39-A708-A3BE9008C67E}")
@@ -1282,6 +1329,7 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         internal event Action<string>? DocumentLoaded;
         internal event Action<string, int, string>? DocumentFailed;
         internal event Action<string, string>? ComponentSelected;
+        internal event Action<string, string, int, int>? ComponentMouseOver;
 
         internal dynamic ActiveControl
         {
@@ -1369,6 +1417,16 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
                 componentSelectedHandler = null;
                 WriteDiagnostic("组件选择事件订阅失败", error.ToString());
             }
+            try
+            {
+                componentMouseOverHandler = (name, configuration, x, y) => ComponentMouseOver?.Invoke(name, configuration, x, y);
+                ComEventsHelper.Combine(eventSource, ModelViewEventsId, ComponentMouseOverEventId, componentMouseOverHandler);
+            }
+            catch (COMException error)
+            {
+                componentMouseOverHandler = null;
+                WriteDiagnostic("组件悬停事件订阅失败", error.ToString());
+            }
         }
 
         protected override void DetachSink()
@@ -1382,6 +1440,8 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
                         ComEventsHelper.Remove(eventSource, ModelViewEventsId, 5, documentFailedHandler);
                     if (componentSelectedHandler != null)
                         ComEventsHelper.Remove(eventSource, ModelViewEventsId, ComponentSelectionEventId, componentSelectedHandler);
+                    if (componentMouseOverHandler != null)
+                        ComEventsHelper.Remove(eventSource, ModelViewEventsId, ComponentMouseOverEventId, componentMouseOverHandler);
                 }
                 catch
                 {
@@ -1392,6 +1452,7 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
             documentLoadedHandler = null;
             documentFailedHandler = null;
             componentSelectedHandler = null;
+            componentMouseOverHandler = null;
             base.DetachSink();
         }
 

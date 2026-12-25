@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import PreviewWorkspace from '../src/components/PreviewWorkspace.vue'
+import { findComponentBomMatches } from '../src/previewComponent'
 import type { BomItem, DocumentNode } from '../src/types'
 
 const selected: DocumentNode = {
@@ -35,6 +36,50 @@ const bomItem: BomItem = {
 }
 
 describe('PreviewWorkspace', () => {
+  it('原生右键与左键属性栏传递同一受控零件，权限变化后禁止再次操作', async () => {
+    const child = { ...selected, instancePath: 'left-1/SHF20-20211227114217544-3' }
+    const assembly = { ...selected, documentId: 'assembly', kind: 'Assembly' as const, fileName: 'ROOT.SLDASM', children: [child] }
+    const postMessage = vi.fn()
+    vi.stubGlobal('chrome', { webview: { postMessage } })
+    const wrapper = mount(PreviewWorkspace, { props: { selected: assembly, related: [], desktopAvailable: true,
+      canLocateComponentBom: true, readableDocumentIds: new Set([child.documentId!]) } })
+    try {
+      const name = 'ROOT/Default/left-1~Default/SHF20-20211227114217544-3~Default'
+      const send = (extra: object = {}) => window.dispatchEvent(new CustomEvent('pdm-preview-component', {
+        detail: { documentId: 'assembly', versionId: 'version-1', name, configuration: 'Default', ...extra },
+      }))
+      const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)
+      await button('加载交互预览')!.trigger('click')
+      window.dispatchEvent(new CustomEvent('pdm-preview-status', { detail: { state: 'ready' } }))
+      window.dispatchEvent(new CustomEvent('pdm-solidworks-capability', { detail: { available: true } }))
+      send({ menuId: 7 })
+      await nextTick()
+      expect(postMessage).toHaveBeenCalledWith({ type: 'preview-component-menu', payload: {
+        id: '7', title: child.drawingNumber, documentId: 'assembly', versionId: 'version-1', open: true, bom: true,
+      } })
+      send({ action: 'open' })
+      expect(wrapper.emitted('open')).toEqual([[child, 'LatestReadOnly', undefined]])
+      await button('转到 BOM')!.trigger('click')
+      expect(wrapper.emitted('locateComponentBom')).toEqual([[child, name, 'assembly']])
+      await wrapper.setProps({ readableDocumentIds: new Set() })
+      send({ action: 'bom' })
+      expect(wrapper.emitted('locateComponentBom')).toHaveLength(1)
+      expect(button('只读打开最新受控版')).toBeUndefined()
+    } finally {
+      wrapper.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('BOM 按实际装配实例和配置匹配，保留无法区分的候选', () => {
+    const other = { kind: 'Standard' as const, item: { ...bomItem, id: 'other', sourceConfiguration: 'Default', sourceInstancePath: 'roots/b/branch-1/shf-3' } }
+    const exact = { kind: 'Standard' as const, item: { ...other.item, id: 'exact', sourceInstancePath: 'roots/a/branch-1/shf-3' } }
+    const variant = { kind: 'Standard' as const, item: { ...other.item, id: 'variant', sourceConfiguration: 'Variant' } }
+    expect(findComponentBomMatches([other, exact, variant], selected, 'root/Default/branch-1~Default/shf-3~Default', 'a')).toEqual([exact])
+    expect(findComponentBomMatches([other, exact, variant], selected, 'shf', 'a')).toEqual([other, exact])
+    expect(findComponentBomMatches([variant], selected, 'shf', 'a')).toEqual([])
+  })
+
   it('按原生组件事件显示已授权的零件属性，保持总装预览及操作对象', async () => {
     const child = { ...selected, instancePath: 'ROOT/SHF20-20211227114217544-3', drawingVersion: 'V4' }
     const branch = (id: string, part: DocumentNode): DocumentNode => ({

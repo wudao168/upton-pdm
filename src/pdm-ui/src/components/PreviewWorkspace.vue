@@ -23,6 +23,7 @@ const props = withDefaults(defineProps<{
   bomItem?: BomItem
   readableDocumentIds?: ReadonlySet<string>
   bomItemForNode?: (node: DocumentNode) => BomItem | undefined
+  canLocateComponentBom?: boolean
   currentUsername?: string
   canManageLifecycle?: boolean
   canEditDocuments?: boolean
@@ -58,6 +59,7 @@ const props = withDefaults(defineProps<{
 })
 const emit = defineEmits<{
   open: [node: DocumentNode, mode: SolidWorksOpenMode, versionId?: string]
+  locateComponentBom: [node: DocumentNode, occurrence: string, assemblyDocumentId: string]
   preview: [node: DocumentNode, versionId?: string, revision?: string]
   previewReady: [state: {documentId?:string;versionId?:string;ready:boolean}]
   related: [node: DocumentNode]
@@ -108,6 +110,10 @@ const componentNode = computed(() => {
   const node = findPreviewComponent(props.selected, selection.name, selection.configuration)
   return node?.documentId && props.readableDocumentIds?.has(node.documentId) ? node : undefined
 })
+const canUseComponentActions = computed(() => !!componentNode.value && !props.nativeOnlyReview && !props.reviewVersionId && props.active && !props.obscured)
+const canOpenComponent = computed(() => canUseComponentActions.value && projectDownload.value
+  && solidWorksAvailable.value && !solidWorksPending.value)
+const canLocateComponent = computed(() => canUseComponentActions.value && props.canLocateComponentBom)
 const propertyNode = computed(() => componentSelection.value ? componentNode.value : props.selected)
 const propertyBomItem = computed(() => componentSelection.value
   ? componentNode.value && props.bomItemForNode?.(componentNode.value)
@@ -392,12 +398,25 @@ function onPreviewStatus(event: Event) {
 }
 
 function onPreviewComponent(event: Event) {
-  const detail = (event as CustomEvent<{ documentId?: string; versionId?: string; name?: string; configuration?: string }>).detail
+  const detail = (event as CustomEvent<{ documentId?: string; versionId?: string; name?: string; configuration?: string; menuId?: number; action?: string }>).detail
   if (!props.active || !props.desktopAvailable || previewState.value !== 'ready' || props.selected.kind !== 'Assembly'
     || !detail?.documentId || detail.documentId !== props.selected.documentId
     || (props.reviewVersionId && detail.versionId !== props.reviewVersionId)) return
   const name = detail.name?.trim()
-  componentSelection.value = name ? { name, configuration: detail.configuration ?? '' } : undefined
+  const configuration = detail.configuration ?? ''
+  if (componentSelection.value?.name !== name || componentSelection.value?.configuration !== configuration)
+    componentSelection.value = name ? { name, configuration } : undefined
+  if (detail.menuId != null && detail.versionId && componentNode.value && (canOpenComponent.value || canLocateComponent.value)) {
+    const { drawingNumber, fileName, name: label } = componentNode.value
+    const identity = drawingNumber || fileName
+    postDesktopMessage('preview-component-menu', {
+      id: String(detail.menuId), documentId: detail.documentId, versionId: detail.versionId,
+      title: label && label !== identity ? `${identity} · ${label}` : identity,
+      open: canOpenComponent.value, bom: !!canLocateComponent.value,
+    })
+  }
+  if (detail.action === 'open') openSelectedComponent()
+  if (detail.action === 'bom') locateSelectedComponent()
 }
 
 function onLightweightPreviewStatus(event: Event) {
@@ -419,16 +438,25 @@ function onMarkupStatus(event: Event) {
   if (detail.state === 'error') ElMessage.error(detail.message || '批注保存失败。')
 }
 
-function openInSolidWorks(mode: SolidWorksOpenMode, versionId?: string) {
-  if (!props.selected.documentId || !solidWorksAvailable.value || solidWorksPending.value) return
+function openInSolidWorks(mode: SolidWorksOpenMode, versionId?: string, node = props.selected) {
+  if (!node.documentId || !solidWorksAvailable.value || solidWorksPending.value) return
   solidWorksPending.value = true
   solidWorksError.value = false
   solidWorksMessage.value = mode === 'PropertyWriteback'
     ? '正在打开当前工作版并定位到属性回写…'
     : versionId
       ? '正在准备审核冻结版本（只读）…'
-      : '正在准备最新受控文件，不获取编辑权限…'
-  emit('open', props.selected, mode, versionId)
+      : '正在准备最新受控文件（只读）…'
+  emit('open', node, mode, versionId)
+}
+
+function openSelectedComponent() {
+  if (canOpenComponent.value && componentNode.value) openInSolidWorks('LatestReadOnly', undefined, componentNode.value)
+}
+
+function locateSelectedComponent() {
+  if (!canLocateComponent.value || !componentNode.value || !componentSelection.value || !props.selected.documentId) return
+  emit('locateComponentBom', componentNode.value, componentSelection.value.name, props.selected.documentId)
 }
 
 function onSolidWorksCapability(event: Event) {
@@ -582,6 +610,10 @@ onBeforeUnmount(() => {
             </div>
           </dl>
           <button v-if="!componentSelection || componentNode" type="button" class="pdm-inspect-link pdm-text-action" :aria-expanded="propertiesExpanded" @click="propertiesExpanded = !propertiesExpanded">{{ propertiesExpanded ? '收起属性' : '更多属性' }}</button>
+          <template v-if="canUseComponentActions">
+            <button v-if="projectDownload" type="button" class="pdm-preview-command" :disabled="!canOpenComponent" @click="openSelectedComponent">只读打开最新受控版</button>
+            <button v-if="canLocateComponent" type="button" class="pdm-preview-command" @click="locateSelectedComponent">转到 BOM</button>
+          </template>
         </section>
         <div class="pdm-solidworks-actions">
           <button type="button" class="pdm-preview-command pdm-preview-maximize" :aria-label="previewMaximized ? '还原预览' : '全屏预览'" :aria-pressed="previewMaximized" :title="previewMaximized ? '还原预览（Esc）' : '全屏显示预览区'" @click="togglePreviewMaximized"><Minimize2 v-if="previewMaximized" :size="15" /><Maximize2 v-else :size="15" />{{ previewMaximized ? '还原' : '全屏' }}</button>

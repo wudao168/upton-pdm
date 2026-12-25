@@ -27,6 +27,8 @@ internal sealed class ThreadedEDrawingsPreview : IDisposable
     internal event Action<string>? UserMessageRequested;
     internal event Action<bool>? MarkupModifiedChanged;
     internal event Action<string, string, string>? ComponentSelectionChanged;
+    internal event Action<string, string, string, int>? ComponentMenuRequested;
+    internal event Action<string, string, string, string>? ComponentActionRequested;
     internal string CurrentDocumentPath => Volatile.Read(ref showingPath) ?? string.Empty;
 
     internal ThreadedEDrawingsPreview()
@@ -55,6 +57,8 @@ internal sealed class ThreadedEDrawingsPreview : IDisposable
                 window.Preview.UserMessageRequested += message => UserMessageRequested?.Invoke(message);
                 window.Preview.MarkupModifiedChanged += modified => MarkupModifiedChanged?.Invoke(modified);
                 window.Preview.ComponentSelectionChanged += (path, name, configuration) => ComponentSelectionChanged?.Invoke(path, name, configuration);
+                window.Preview.ComponentMenuRequested += (path, name, configuration, id) => ComponentMenuRequested?.Invoke(path, name, configuration, id);
+                window.Preview.ComponentActionRequested += (path, name, configuration, command) => ComponentActionRequested?.Invoke(path, name, configuration, command);
                 window.Shown += (_, _) => {
                     SetParent(window.Handle, parent);
                     if (GetParent(window.Handle) != parent)
@@ -142,6 +146,9 @@ internal sealed class ThreadedEDrawingsPreview : IDisposable
     }
     internal void FitDocument() => Post(window => window.Preview.FitDocument());
     internal void ExecuteCommand(string command) => Post(window => window.Preview.ExecuteCommand(command));
+    internal void EnableComponentMenu(bool enabled) => Post(window => window.Preview.EnableComponentMenu(enabled));
+    internal void ShowComponentMenu(int id, string title, bool open, bool bom) =>
+        Post(window => window.Preview.ShowComponentMenu(id, title, open, bom));
     internal void RefreshPreview() => Post(window => window.Preview.RefreshPreview());
     internal void CloseDocument()
     {

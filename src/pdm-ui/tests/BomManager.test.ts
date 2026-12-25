@@ -9,6 +9,23 @@ import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCente
 import BomManager from '../src/components/BomManager.vue'
 import type { BomGenerationResult, BomItem, BomVersion, DocumentNode, DocumentVersionSummary, DrawingReviewCandidate, ManagedDocument, MaterialRelationCompleteness, PdmMaterial, ProjectSummary, ReleasePackageSummary } from '../src/types'
 
+it('从图档定位到工作 BOM 的第二页，且不会勾选或保存目标行', async () => {
+  const rows = Array.from({ length: 65 }, (_, index) => ({
+    id: 'part-' + index, sequence: index + 1, drawingNumber: 'M-' + index, name: '零件 ' + index,
+    quantity: 1, unit: '001', revision: 'W1', complete: true, kind: 'NonStandard' as const,
+  }))
+  const wrapper = mount(BomManager, { props: { standard: [], nonStandard: rows, electrical: [],
+    declarations: [], pending: false, projectId: 'test-project' }, global: { plugins: [ElementPlus] } })
+  try {
+    await wrapper.setProps({ requestedComponentBom: { projectId: 'test-project', matches: [{ kind: 'NonStandard', item: rows[63]! }] } })
+    await flushPromises()
+    const row = wrapper.get('tr[data-component-bom-current]')
+    expect(row.text()).toContain(rows[63]!.name)
+    expect(row.find('input[type=checkbox]:checked').exists()).toBe(false)
+    expect(wrapper.emitted('save')).toBeUndefined()
+  } finally { wrapper.unmount() }
+})
+
 it('在当前汇总BOM状态显示本次计划外数量，并可查看各次发布记录', async () => {
   const row: BomItem = { id: 'material-1', summaryItemIds: ['material-1', 'material-2'], kind: 'Standard',
     sequence: 1, drawingNumber: 'STD-1', name: '定位件', quantity: 12, unit: '001', revision: 'A', complete: true }

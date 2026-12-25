@@ -93,7 +93,7 @@ onBeforeUnmount(clearPreview)
     <div v-if="kind === 'step' && stepBytes && !error" class="material-attachment-preview__views" aria-label="三维视图">
       <el-button v-for="view in views" :key="view.value" :disabled="loading" @click="stepViewer?.setView(view.value)">{{ view.label }}</el-button>
     </div>
-    <div class="material-attachment-preview__viewport" :class="{ 'has-error': error }">
+    <div class="material-attachment-preview__viewport">
       <p v-if="loading" class="material-attachment-preview__message" role="status">正在加载附件预览…</p>
       <div v-if="error" class="material-attachment-preview__message" role="alert">
         <p>{{ error }}</p>
@@ -107,14 +107,30 @@ onBeforeUnmount(clearPreview)
 </template>
 
 <style scoped>
-.material-attachment-preview{margin-top:12px;min-width:0;border:1px solid var(--pdm-container-border,var(--pdm-border));border-radius:8px;overflow:hidden}
-.material-attachment-preview__header,.material-attachment-preview__views{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 10px;border-bottom:1px solid var(--pdm-border-soft,var(--pdm-border))}
+:global(.el-dialog__body:has(> .material-attachment-preview)) {
+  display: flex;
+  flex-direction: column;
+}
+:global(.el-dialog__body:has(> .material-attachment-preview) > :not(.material-attachment-preview)) {
+  flex-shrink: 0;
+}
+.material-attachment-preview {
+  display: flex;
+  flex: 1 0 0;
+  flex-direction: column;
+  margin-top: 12px;
+  min-width: 0;
+  min-height: min(180px, 36dvh);
+  border: 1px solid var(--pdm-container-border, var(--pdm-border));
+  border-radius: 8px;
+  overflow: hidden;
+}
+.material-attachment-preview__header,.material-attachment-preview__views{display:flex;flex-shrink:0;align-items:center;gap:8px;min-width:0;padding:5px 10px;border-bottom:1px solid var(--pdm-border-soft,var(--pdm-border))}
 .material-attachment-preview__header strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--pdm-text)}
 .material-attachment-preview__header :is(.el-button,button){flex-shrink:0;margin-left:0}
 .material-attachment-preview__views{flex-wrap:wrap}
 .material-attachment-preview__views :deep(.el-button){margin-left:0}
-.material-attachment-preview__viewport{position:relative;display:flex;height:clamp(240px,54dvh,620px);min-width:0;align-items:stretch;justify-content:center;background:var(--pdm-surface-muted,var(--pdm-surface));overflow:hidden}
-.material-attachment-preview__viewport.has-error{height:auto;min-height:96px}
+.material-attachment-preview__viewport{position:relative;display:flex;flex:1;min-width:0;min-height:0;align-items:stretch;justify-content:center;background:var(--pdm-surface-muted,var(--pdm-surface));overflow:hidden}
 .material-attachment-preview__viewport>img{max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}
 .material-attachment-preview__viewport :deep(.pdf-drawing-viewer){padding:6px 8px 0}
 .material-attachment-preview__message{align-self:center;text-align:center;max-width:100%;box-sizing:border-box;margin:0;padding:8px 12px;color:var(--pdm-muted)}

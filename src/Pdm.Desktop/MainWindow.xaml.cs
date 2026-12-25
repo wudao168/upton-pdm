@@ -807,6 +807,22 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (type == "preview-component-menu")
+        {
+            if (previewDocumentReady && !previewHostSuspended
+                && TryReadPayloadString(message, "documentId", out var menuDocument) && Guid.TryParse(menuDocument, out var menuDocumentId)
+                && menuDocumentId == previewDocumentId
+                && TryReadPayloadString(message, "versionId", out var menuVersion) && Guid.TryParse(menuVersion, out var menuVersionId)
+                && menuVersionId == previewVersionId
+                && TryReadPayloadString(message, "id", out var menuRequest) && int.TryParse(menuRequest, out var menuRequestId)
+                && TryReadPayloadString(message, "title", out var menuTitle)
+                && message.TryGetValue("payload", out var value) && value is Dictionary<string, object> menuPayload)
+                embeddedPreview?.ShowComponentMenu(menuRequestId, menuTitle,
+                    menuPayload.TryGetValue("open", out var open) && open is true,
+                    menuPayload.TryGetValue("bom", out var bom) && bom is true);
+            return;
+        }
+
         if (type == "preview-host-command" && TryReadPayloadString(message, "command", out var previewCommand))
         {
             embeddedPreview?.ExecuteCommand(previewCommand);
@@ -1803,6 +1819,9 @@ public partial class MainWindow : Window
             previewVersionId = version.Id;
             previewMarkupDirectory = cacheDirectory;
             previewMarkupFingerprint = markupFingerprint;
+            embeddedPreview?.EnableComponentMenu(requestedVersionId == null
+                && (Path.GetExtension(fileName).Equals(".sldasm", StringComparison.OrdinalIgnoreCase)
+                    || Path.GetExtension(fileName).Equals(".easm", StringComparison.OrdinalIgnoreCase)));
             ApplyPreviewBounds();
             await PublishPreviewStatusAsync("ready", Path.GetFileName(cachedFile), string.Empty);
             AppendClientDiagnostic($"原图预览完成：document={documentId} version={version.Id} cache={(cacheHit ? "hit" : "miss")} nativeReused={nativeReused} metadataMs={metadataMs} fileMs={fileMs} markupWaitMs={markupMs} nativeMs={nativeMs} totalMs={elapsed.ElapsedMilliseconds}");
@@ -1981,6 +2000,18 @@ public partial class MainWindow : Window
             var generation = Volatile.Read(ref previewRequestGeneration);
             Dispatcher.BeginInvoke(new Action(() =>
                 _ = PublishPreviewComponentAsync(generation, path, name, configuration)));
+        };
+        embeddedPreview.ComponentMenuRequested += (path, name, configuration, id) =>
+        {
+            var generation = Volatile.Read(ref previewRequestGeneration);
+            Dispatcher.BeginInvoke(new Action(() =>
+                _ = PublishPreviewComponentAsync(generation, path, name, configuration, menuId: id)));
+        };
+        embeddedPreview.ComponentActionRequested += (path, name, configuration, action) =>
+        {
+            var generation = Volatile.Read(ref previewRequestGeneration);
+            Dispatcher.BeginInvoke(new Action(() =>
+                _ = PublishPreviewComponentAsync(generation, path, name, configuration, action: action)));
         };
         EmbeddedPreviewHost.Child = embeddedPreview.HostControl;
         embeddedPreview.ApplyTheme(currentTheme);
@@ -2215,13 +2246,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task PublishPreviewComponentAsync(int generation, string path, string name, string configuration)
+    private async Task PublishPreviewComponentAsync(int generation, string path, string name, string configuration, int? menuId = null, string? action = null)
     {
         if (generation != previewRequestGeneration || !previewDocumentReady || previewHostSuspended
             || previewDocumentId is not Guid documentId || embeddedPreview?.IsShowingDocument(path) != true
             || WorkspaceView.CoreWebView2 == null) return;
 
-        var detail = new { documentId, versionId = previewVersionId, name, configuration };
+        var detail = new { documentId, versionId = previewVersionId, name, configuration, menuId, action };
         try
         {
             await WorkspaceView.CoreWebView2.ExecuteScriptAsync(

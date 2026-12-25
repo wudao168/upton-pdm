@@ -34,6 +34,7 @@ import type { BomFileReference } from '../bomFiles'
 import BomReleaseComparison from './BomReleaseComparison.vue'
 import { compareSnapshotTime, releaseComparisonSnapshots } from '../bomReleaseComparison'
 import { bomRemovalHistory } from '../bomRemovalHistory'
+import type { ComponentBomMatch } from '../previewComponent'
 import BomInventoryRecommendations from './BomInventoryRecommendations.vue'
 import { inventoryBomSignature } from '../bomInventoryRecommendations'
 import type { InventoryBomRow } from '../bomInventoryRecommendations'
@@ -124,6 +125,7 @@ const props = withDefaults(defineProps<{
   canEmergencyDecide?: boolean
   requestedReleasePackageId?: string
   requestedBomKind?: BomView
+  requestedComponentBom?: { projectId: string; matches: ComponentBomMatch[] }
   previewReconciliation?: () => Promise<BomGenerationResult>
 }>(), {
   editable: false,
@@ -158,6 +160,7 @@ const props = withDefaults(defineProps<{
   formalSupplementPolicies: () => ({ standard: { maximumCount: 2, validDays: null }, electrical: { maximumCount: 2, validDays: null } }),
 })
 const emit = defineEmits<{
+  componentBomHandled: []
   releaseReviewDocuments: [releasePackageId: string, documentId?: string]
   viewPublishedDrawings: [drawings: import('../types').PublishedElectricalDrawings]
   releasePreviewAttention: [projectId: string, hasIssue: boolean]
@@ -1318,6 +1321,103 @@ const windowSummaryPage = computed(() => windowFlatPage.value || displayMode.val
   && pagedRows.value.length > minimumWindowedRows && pagedRows.value.some(entry => entry.kitGroup || entry.relationGroup))
 const rowWindow = useTableRowWindow(bomViewport, bomTable, pagedRows, windowSummaryPage)
 watch([bomPage, bomPageSize, kind], rowWindow.resume)
+const componentBomChoices = shallowRef<ComponentBomMatch[]>([])
+const componentBomHighlight = ref('')
+const sourceComponentTarget = shallowRef<ComponentBomMatch>()
+const componentBomLabels: Record<BomKind, string> = { Standard: '标准件', NonStandard: '非标件', Unclassified: '源数据', Electrical: '电气件' }
+let componentBomResize: ResizeObserver | undefined
+
+function stopComponentBomAutoScroll() {
+  componentBomResize?.disconnect()
+  componentBomResize = undefined
+}
+
+watch([componentBomHighlight, bomViewport, bomTable], ([key, host, table]) => {
+  stopComponentBomAutoScroll()
+  if (!key || !host || !table) return
+  const reveal = () => {
+    const row = table.querySelector('tr[data-component-bom-current]')
+    if (!row) return
+    const bounds = row.getBoundingClientRect()
+    const viewport = host.getBoundingClientRect()
+    if (bounds.top < viewport.top || bounds.bottom > viewport.top + host.clientHeight)
+      host.scrollTop += bounds.top - viewport.top - (host.clientHeight - bounds.height) / 2
+  }
+  reveal()
+  if (typeof ResizeObserver === 'undefined') return
+  componentBomResize = new ResizeObserver(reveal)
+  componentBomResize.observe(host)
+  componentBomResize.observe(table)
+}, { flush: 'post' })
+onBeforeUnmount(stopComponentBomAutoScroll)
+
+watch([() => props.active, () => props.projectId, kind, selectedVersionId], () => {
+  componentBomHighlight.value = ''
+  componentBomChoices.value = []
+  if (!props.active || kind.value !== 'Source') sourceComponentTarget.value = undefined
+})
+watch(() => props.requestedComponentBom, async request => {
+  if (!request) return
+  await nextTick()
+  if (props.requestedComponentBom !== request) return
+  emit('componentBomHandled')
+  if (!props.active || request.projectId !== props.projectId) return
+  if (request.matches.length === 1) void locateComponentBomRow(request.matches[0]!)
+  else componentBomChoices.value = request.matches
+}, { immediate: true, flush: 'post' })
+watch([sourceComponentTarget, () => props.sourceDataLoaded, () => props.sourceDataError], ([target, loaded, error]) => {
+  if (!props.active || kind.value !== 'Source' || !target || (!loaded && !error)) return
+  sourceComponentTarget.value = undefined
+  if (!error) void revealComponentBomRow(target)
+}, { flush: 'post' })
+
+async function locateComponentBomRow(target: ComponentBomMatch) {
+  componentBomChoices.value = []
+  const projectId = props.projectId
+  const view = target.kind === 'Unclassified' ? 'Source' : target.kind
+  await requestKind(view)
+  if (!props.active || projectId !== props.projectId || kind.value !== view) return
+  if (view === 'Source') {
+    sourceComponentTarget.value = target
+    return
+  }
+  await revealComponentBomRow(target)
+}
+
+async function revealComponentBomRow({ item }: ComponentBomMatch) {
+  const projectId = props.projectId
+  const view = kind.value
+  closeReleaseComparison()
+  selectedVersionId.value = 'current'
+  if (view === 'Source') {
+    assemblyScope.value = ''
+    displayMode.value = 'Structure'
+  }
+  clearFilters()
+  await nextTick()
+  if (!props.active || projectId !== props.projectId || kind.value !== view) return
+  if (view === 'Source') {
+    const source = rows.value.find(row => row.id === item.id) ?? item
+    const parts = normalizedStructurePath(source).split('/')
+    expandedStructurePaths.value = new Set([...expandedStructurePaths.value, ...parts.map((_, i) => parts.slice(0, i).join('/'))])
+  }
+  const matches = (row: EditableBomRow) => row.id === item.id || operationItemIds(row).includes(item.id)
+  if (displayMode.value === 'Summary') {
+    const groups = summaryMaterials.value.groups.filter(group => group.children.some(matches))
+    if (groups.length) expandedBomGroups.value = new Set([...expandedBomGroups.value, ...groups.map(group => 'configuration:' + group.key)])
+  }
+  const entries = displayEntries.value
+  const index = [entries.findIndex(entry => entry.row.id === item.id && !entry.hasChildren),
+    entries.findIndex(entry => entry.row.id === item.id),
+    entries.findIndex(entry => matches(entry.row))].find(position => position >= 0) ?? -1
+  if (index < 0) {
+    ElMessage.warning('工作 BOM 已更新，当前列表中找不到对应行，请返回图档重新定位。')
+    return
+  }
+  const entry = entries[index]!
+  componentBomHighlight.value = entry.structureKey
+  bomPage.value = Math.floor(index / bomPageSize.value) + 1
+}
 
 const flatPageScope = computed(() => [props.projectId, props.token, kind.value, selectedVersionId.value] as const)
 type FlatPageKeys = { page: number; scope: typeof flatPageScope.value; keys: Map<string, symbol> }
@@ -5882,6 +5982,16 @@ async function submitBatchUpdate() {
 
 <template>
   <section class="pdm-panel pdm-manager-panel pdm-bom-manager-panel" data-pdm-native-scroll aria-label="BOM维护">
+    <el-dialog v-if="componentBomChoices.length" :model-value="true" title="选择要定位的 BOM 行" width="min(640px, 92vw)"
+      @update:model-value="(value: boolean) => { if (!value) componentBomChoices = [] }">
+      <div class="pdm-component-bom-choices">
+        <button v-for="match in componentBomChoices" :key="match.kind + ':' + match.item.id" type="button"
+          class="pdm-secondary-action" @click="locateComponentBomRow(match)">
+          {{ [componentBomLabels[match.kind], '第 ' + match.item.sequence + ' 行', match.item.drawingNumber, match.item.name,
+            match.item.sourceConfiguration, match.item.parentDrawingNumber && '上级 ' + match.item.parentDrawingNumber].filter(Boolean).join(' · ') }}
+        </button>
+      </div>
+    </el-dialog>
     <ObjectInspector v-model="inspectionOpen" :title="inspection?.name || '物料详情'" :fields="inspectionFields" :issues="inspection ? dataStatusIssues(inspection) : []" />
     <input ref="fileInput" class="pdm-visually-hidden" type="file" accept=".xlsx" @change="importSelected">
     <div class="pdm-bom-detail-toolbar">
@@ -6100,7 +6210,7 @@ async function submitBatchUpdate() {
       <button type="button" class="pdm-secondary-action" :aria-pressed="removedScope === 'History'" @click="removedScope = 'History'">历史已移除 {{ removalHistory.length }}</button>
       <span>{{ removedScope === 'History' ? '按历次发布记录只读展示；移除前总量包含当时的整套倍率，同一物料再次移除分别记录。' : '与当前发布基线对比；发布完成后，可在历史已移除中继续查看。' }}</span>
     </div>
-    <div v-show="!releaseComparisonActive" ref="bomViewport" class="pdm-table-scroll" :inert="automaticSavePending" @contextmenu="rowWindow.revealAll" @selectstart="rowWindow.onTextSelection" @focusin="rowWindow.rememberFocus" @focusout="rowWindow.forgetFocus">
+    <div v-show="!releaseComparisonActive" ref="bomViewport" class="pdm-table-scroll" :inert="automaticSavePending" @wheel.passive="stopComponentBomAutoScroll" @pointerdown="stopComponentBomAutoScroll" @keydown="stopComponentBomAutoScroll" @contextmenu="rowWindow.revealAll" @selectstart="rowWindow.onTextSelection" @focusin="rowWindow.rememberFocus" @focusout="rowWindow.forgetFocus">
       <table v-if="comparisonFilter === 'Removed' && !isSourceView" class="pdm-edit-table pdm-bom-removed-table pdm-fit-columns" :aria-label="removedScope === 'History' ? '历史已移除物料' : '本轮已移除物料'">
         <thead><tr><th>序号</th><th>物料编码</th><th>物料名称</th><th>型号</th><th>品牌</th><th>{{ removedScope === 'History' ? '移除前总量' : '基线数量' }}</th><th>单位</th><th>对比基线</th><th v-if="removedScope === 'History'">移除发布单</th><th v-if="removedScope === 'History'">移除时间</th></tr></thead>
         <tbody>
@@ -6121,7 +6231,7 @@ async function submitBatchUpdate() {
           <thead><tr><th><input type="checkbox" :aria-label="isSourceView ? '选择全部源数据物料' : '选择当前分类全部物料'" :checked="allRowsSelected" :disabled="!canSelectCurrentView || selectableIds.length === 0" @change="toggleAllRows"></th><th aria-label="行排序与插入操作"></th><th>序号</th><template v-for="column in displayedBomColumns" :key="column.key"><th v-if="column.key === 'kind'">物料分类</th><th v-else-if="column.key === 'wearPart'" aria-label="易损件" title="易损件，在正式BOM中明确选择是或否；图档来源行保存后会生成属性写回任务">易损</th><th v-else-if="column.key === 'impact'">关键</th><th v-else-if="column.key === 'unit'">单位</th><th v-else-if="column.key === 'drawingNumber'">物料编码</th><th v-else-if="column.key === 'name'">物料名称</th><th v-else-if="column.key === 'parentDrawingNumber'">上级物料编码</th><th v-else-if="column.key === 'specification'">型号</th><th v-else-if="column.key === 'revision'">发布版本</th><th v-else-if="column.key === 'remark'">备注信息</th><th v-else-if="column.key === 'brand'">品牌</th><th v-else-if="column.key === 'material'">材质</th><th v-else-if="column.key === 'surfaceTreatment'">表面处理</th><th v-else-if="column.key === 'heatTreatment'">热处理</th><th v-else-if="column.key === 'weight'">重量</th><th v-else-if="column.key === 'quantity'">{{ isSourceView ? '源数量' : column.label }}</th><th v-else-if="column.key === 'quantityReference'" :title="isWearPartView ? '易损件统计视图不参与发布' : '已发布冻结基线总量 / 当前BOM单套合计 / 源数据合计；不是本次新增需求'">{{ isWearPartView ? '发布状态' : '发布  总/源' }}</th><th v-else-if="column.key === 'attachments'">图纸附件</th><th v-else-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-header" :title="shouldShowDrawingApprovalStatus ? '非标件BOM正式发布前显示图纸审批状态；正式发布后显示2D/3D图纸。' : undefined">{{ shouldShowDrawingApprovalStatus ? '图纸审批' : '图纸' }}</th><th v-else-if="column.key === 'issue'" class="pdm-bom-reconciliation-header">{{ isWearPartView ? '数据来源' : usesMergedBomStatus() ? '状态' : '信息' }}</th><th v-else-if="column.key === 'dataStatus'">资料状态</th></template></tr></thead>
         <tbody @keydown.esc="hideFieldTooltip">
           <template v-for="({ row, index, depth, hasChildren, expanded, structureKey, kitGroup, relationGroup, childCount }, pageIndex) in pagedRows" :key="kitGroup || relationGroup || row._configurationChild ? structureKey : (row.id && flatPageKeys.keys.get(row.id)) || row.id || row._clientKey">
-          <tr v-if="windowSummaryPage && (kitGroup || relationGroup || windowFlatPage && row.id) && !rowWindow.visible(pageIndex, kitGroup || relationGroup ? structureKey : index)"
+          <tr v-if="windowSummaryPage && componentBomHighlight !== structureKey && (kitGroup || relationGroup || windowFlatPage && row.id) && !rowWindow.visible(pageIndex, kitGroup || relationGroup ? structureKey : index)"
               :data-row-index="kitGroup || relationGroup ? undefined : index" :data-bom-group-key="kitGroup || relationGroup ? structureKey : undefined"
               :data-group-row-index="kitGroup || relationGroup ? groupActionIndex(row) : undefined" :data-configuration="row._configurationName"
               class="pdm-bom-deferred-row" :class="{ 'pdm-bom-kit-group is-group-parent': kitGroup || relationGroup, 'pdm-bom-relation-group': relationGroup }">
@@ -6154,7 +6264,7 @@ async function submitBatchUpdate() {
               <span v-else v-stocked-material="column.key === 'name' || column.key === 'specification' ? row.drawingNumber : undefined" class="pdm-bom-cell-value">{{ groupParentValue(row, column.key, !!kitGroup, childCount ?? 0) }}</span>
             </td>
           </tr>
-          <tr v-else @click="clickBomGroupRow($event, hasChildren, structureKey)" :data-row-index="index" :title="comparisonRowTitle(row)" :class="{ 'is-group-parent': displayMode === 'Summary' && hasChildren, 'is-group-child': displayMode === 'Summary' && depth > 0, 'is-inspected': inspectionOpen && inspection === row, 'is-inserted-row': insertedRowKeys.has(rowSelectionKey(row) ?? ''), 'is-quick-entry': row._quickEntry, 'is-entry-pending': !row.id && !row._quickEntry && matchedDraftSignatures.get(row) !== materialCodeSignature(row), 'is-entry-matched': !row.id && matchedDraftSignatures.get(row) === materialCodeSignature(row), 'is-pending-removal': row.pendingRemoval, 'is-release-excluded': row.releaseExcluded, 'is-bom-unresolved': !row._quickEntry && (rowNeedsClassification(row) || row.manualUnmatched), 'is-data-exception': !row._quickEntry && dataStatusIssues(row).length > 0, 'is-reconciliation-issue': !row._quickEntry && shouldShowReconciliation(row), 'is-release-unchanged': comparisonRowStatus(row) === 'Released', 'is-release-added': comparisonRowStatus(row) === 'Added', 'is-release-version-updated': comparisonRowStatus(row) === 'VersionUpdated', 'is-release-property-updated': comparisonRowStatus(row) === 'PropertyUpdated', 'is-release-modified': comparisonRowStatus(row) === 'Modified', 'is-row-dragging': draggedRowIndex === index, 'is-drag-over-before': dragOverRowIndex === index && dragOverPosition === 'before', 'is-drag-over-after': dragOverRowIndex === index && dragOverPosition === 'after' }">
+          <tr v-else :data-component-bom-current="componentBomHighlight === structureKey ? true : undefined" @click="clickBomGroupRow($event, hasChildren, structureKey)" :data-row-index="index" :title="comparisonRowTitle(row)" :class="{ 'is-group-parent': displayMode === 'Summary' && hasChildren, 'is-group-child': displayMode === 'Summary' && depth > 0, 'is-inspected': inspectionOpen && inspection === row, 'is-inserted-row': insertedRowKeys.has(rowSelectionKey(row) ?? ''), 'is-quick-entry': row._quickEntry, 'is-entry-pending': !row.id && !row._quickEntry && matchedDraftSignatures.get(row) !== materialCodeSignature(row), 'is-entry-matched': !row.id && matchedDraftSignatures.get(row) === materialCodeSignature(row), 'is-pending-removal': row.pendingRemoval, 'is-release-excluded': row.releaseExcluded, 'is-bom-unresolved': !row._quickEntry && (rowNeedsClassification(row) || row.manualUnmatched), 'is-data-exception': !row._quickEntry && dataStatusIssues(row).length > 0, 'is-reconciliation-issue': !row._quickEntry && shouldShowReconciliation(row), 'is-release-unchanged': comparisonRowStatus(row) === 'Released', 'is-release-added': comparisonRowStatus(row) === 'Added', 'is-release-version-updated': comparisonRowStatus(row) === 'VersionUpdated', 'is-release-property-updated': comparisonRowStatus(row) === 'PropertyUpdated', 'is-release-modified': comparisonRowStatus(row) === 'Modified', 'is-row-dragging': draggedRowIndex === index, 'is-drag-over-before': dragOverRowIndex === index && dragOverPosition === 'before', 'is-drag-over-after': dragOverRowIndex === index && dragOverPosition === 'after' }">
             <td><input v-if="!row._quickEntry && !row._configurationChild" type="checkbox" aria-label="选择物料" :checked="selectedIds.includes(rowSelectionKey(row) ?? '')" :disabled="!canSelectCurrentView || !rowSelectionKey(row)" @change="toggleRow(rowSelectionKey(row), $event)"></td>
             <td>
               <span v-if="isSourceView" class="pdm-bom-classification-indicator" :class="rowIsClassified(row) ? 'is-classified' : 'is-unclassified'" :aria-label="rowIsClassified(row) ? '已归类' : '未归类'" :title="rowIsClassified(row) ? '已归类' : '未归类'">{{ rowIsClassified(row) ? '✓' : '!' }}</span>
@@ -6973,6 +7083,10 @@ async function submitBatchUpdate() {
 .pdm-bom-manager-panel :deep(.pdm-bom-table.is-category-bom-table tr.is-group-child .pdm-bom-code-text) {
   background: var(--pdm-theme-accent-soft);
 }
+
+.pdm-component-bom-choices{display:grid;gap:6px}
+.pdm-component-bom-choices .pdm-secondary-action{width:100%;justify-content:flex-start;text-align:left}
+.pdm-bom-manager-panel .pdm-bom-table tbody tr[data-component-bom-current]>td{background:var(--pdm-theme-accent-soft);box-shadow:inset 0 -1px var(--shell-accent-border),inset 0 1px var(--shell-accent-border)}
 
 /* 相对最近正式发布版的变更标记放在序号数字后。 */
 .pdm-bom-manager-panel :deep(.pdm-bom-table:is(.is-current-bom, .is-category-bom-table) tbody tr:is(.is-release-added, .is-release-version-updated, .is-release-property-updated, .is-release-modified) .pdm-bom-sequence-number) {

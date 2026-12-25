@@ -21,7 +21,7 @@ describe('MaterialImagePreview', () => {
   it('loads original images and starts at the selected cover, then browses all pictures', async () => {
     const revoke = vi.spyOn(URL, 'revokeObjectURL')
     open({ initialId: 'second' }); await flushPromises()
-    expect(api.listMaterialAttachments).toHaveBeenCalledWith('material', 'token', 'CoverImage')
+    expect(api.listMaterialAttachments).toHaveBeenCalledWith('material', 'token')
     expect(api.materialAttachmentObjectUrl).toHaveBeenCalledWith('material', 'second', 'token')
     expect(document.querySelector('.material-image-stage img')?.getAttribute('src')).toBe('blob:second')
     expect(document.querySelector('.material-image-navigation')?.textContent).toContain('2 / 2')

@@ -3753,7 +3753,7 @@ test('standard library shows nonempty asset icons and previews attachments befor
   const documents = [{ id: 'manual', materialId: material.id, kind: 'Document', originalFileName: '产品说明.pdf', uploadedBy: '工程师' }, { id: 'photo', materialId: material.id, kind: 'Document', originalFileName: '产品外观.png', uploadedBy: '工程师' }, { id: 'word', materialId: material.id, kind: 'Document', originalFileName: '说明.docx', uploadedBy: '工程师' }]
   const covers = ['cover1', 'cover2'].map(id => ({ id, materialId: material.id, kind: 'CoverImage', originalFileName: id + '.png' }))
   const drawings = [
-    { id: 'drawing', materialId: material.id, kind: 'Drawing2D', originalFileName: '外形图.dwg', versionNumber: 1 },
+    { id: 'drawing', materialId: material.id, kind: 'Drawing2D', originalFileName: '外形图.pdf', versionNumber: 1 },
     { id: 'model-now', materialId: material.id, kind: 'Model3D', originalFileName: '现用模型.step', versionNumber: 2, isEnabled: true },
     { id: 'model-old', materialId: material.id, kind: 'Model3D', originalFileName: '历史模型.step', versionNumber: 1 },
   ]
@@ -3780,7 +3780,7 @@ test('standard library shows nonempty asset icons and previews attachments befor
   }))
   await page.route('**/api/materials/asset-material/attachments/*/file', route => {
     const id = route.request().url().split('/').at(-2)
-    if (id === 'manual') return route.fulfill({ contentType: 'application/pdf', body: Buffer.from(pdf) })
+    if (id === 'manual' || id === 'drawing') return route.fulfill({ contentType: 'application/pdf', body: Buffer.from(pdf) })
     if (id === 'cover1' || id === 'cover2') return route.fulfill({ contentType: 'image/png', body: Buffer.from(coverImages[id === 'cover1' ? 0 : 1]!, 'base64') })
     if (drawings.some(file => file.id === id)) return route.fulfill({ contentType: 'application/octet-stream', body: 'drawing fixture' })
     return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII=', 'base64') })
@@ -3805,7 +3805,7 @@ test('standard library shows nonempty asset icons and previews attachments befor
   const header = previewDialog.getByRole('group', { name: '料品附件下载' })
   const drawing = page.waitForEvent('download')
   await header.getByRole('button', { name: '下载 2D', exact: true }).click()
-  expect((await drawing).suggestedFilename()).toBe('外形图.dwg')
+  expect((await drawing).suggestedFilename()).toBe('外形图.pdf')
   await header.getByRole('button', { name: '下载 3D', exact: true }).click()
   const model = page.waitForEvent('download')
   await page.getByRole('menuitem', { name: /现用模型\.step/ }).click()
@@ -3845,14 +3845,42 @@ test('standard library shows nonempty asset icons and previews attachments befor
   const preview = list.getByRole('region', { name: '附件预览', exact: true })
   await expect(preview.locator('canvas')).toBeVisible(); expect(downloads).toEqual([])
   await page.screenshot({ path: join(screenshotRoot, 'standard-library-attachment-pdf.png'), fullPage: false })
-  await page.setViewportSize({ width: 1000, height: 900 }); await expect(preview.locator('canvas')).toBeVisible()
-  const box = (await preview.boundingBox())!; expect(box.x + box.width).toBeLessThanOrEqual(1001)
+  const measurePreview = (panel = preview) => panel.evaluate(el => {
+    const body = el.closest('.el-dialog__body')!
+    const stage = el.querySelector('.material-attachment-preview__viewport')!
+    const box = el.getBoundingClientRect()
+    return {
+      bottomGap: body.getBoundingClientRect().bottom - parseFloat(getComputedStyle(body).paddingBottom) - box.bottom,
+      right: box.right,
+      stageHeight: stage.getBoundingClientRect().height,
+    }
+  })
+  await page.setViewportSize({ width: 1787, height: 982 })
+  await expect.poll(async () => Math.abs((await measurePreview()).bottomGap)).toBeLessThan(2)
+  const tallStage = (await measurePreview()).stageHeight
+  await page.setViewportSize({ width: 1000, height: 520 })
+  await expect.poll(async () => Math.abs((await measurePreview()).bottomGap)).toBeLessThan(2)
+  const shortPreview = await measurePreview()
+  expect(shortPreview.right).toBeLessThanOrEqual(1001)
+  expect(shortPreview.stageHeight).toBeGreaterThan(140)
+  expect(shortPreview.stageHeight).toBeLessThan(tallStage)
+  await expect(preview.getByRole('button', { name: '适应窗口' })).toBeEnabled()
+  await expect(preview.locator('canvas')).toBeInViewport()
   await preview.getByRole('button', { name: '关闭预览', exact: true }).click(); await expect(preview).toBeHidden()
   await list.getByRole('row').filter({ hasText: '产品外观.png' }).getByRole('button', { name: '预览', exact: true }).click()
   const imagePreview = list.getByRole('region', { name: '附件预览', exact: true }); await expect(imagePreview.getByRole('img', { name: '产品外观.png', exact: true })).toBeVisible()
   await expect.poll(() => imagePreview.getByRole('img', { name: '产品外观.png', exact: true }).evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(1)
   await imagePreview.getByRole('button', { name: '关闭预览', exact: true }).click()
   const download = page.waitForEvent('download'); await pdfRow.getByRole('button', { name: '下载', exact: true }).click(); expect((await download).suggestedFilename()).toBe('产品说明.pdf')
+  await page.keyboard.press('Escape')
+  await expect(list).toBeHidden()
+  await library.getByRole('button', { name: '01021000205 · 2D图纸版本', exact: true }).click()
+  const drawingDialog = page.getByRole('dialog', { name: '01021000205 · 2D图纸版本', exact: true })
+  await drawingDialog.getByRole('button', { name: '预览', exact: true }).click()
+  const drawingPreview = drawingDialog.getByRole('region', { name: '附件预览', exact: true })
+  await expect(drawingPreview.locator('canvas')).toBeInViewport()
+  await expect.poll(async () => Math.abs((await measurePreview(drawingPreview)).bottomGap)).toBeLessThan(2)
+  await expect(drawingDialog.getByRole('button', { name: '关闭', exact: true }).last()).toBeInViewport()
   await expect(page.locator('vite-error-overlay')).toHaveCount(0); expectNoRuntimeErrors(errors)
 })
 
@@ -9016,6 +9044,47 @@ test('project plan stages can overlap and moving one stage keeps unrelated stage
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   expectNoRuntimeErrors(errors)
   await page.screenshot({ path: testInfo.outputPath('project-plan-overlapping-stages.png'), fullPage: false })
+})
+
+test('desktop preview component opens read-only and navigates to the matching work BOM row', async ({ page }) => {
+  const component = { documentId: 'doc-root', versionId: 'preview-version', name: 'REAL-ASM-001/默认/REAL-PRT-001', configuration: '默认' }
+  const target = { id: 'component-bom', kind: 'NonStandard', sequence: 60, sourceDocumentId: 'doc-part',
+    sourceConfiguration: '默认', drawingNumber: 'REAL-PRT-001', name: '真实底板', quantity: 2, unit: '件', revision: 'A', isComplete: true }
+  await page.route('**/api/projects/*/boms/NonStandard**', route => route.fulfill({ json: [
+    ...Array.from({ length: 59 }, (_, index) => ({ ...target, id: `filler-${index}`, sequence: index + 1,
+      drawingNumber: `FILL-${index}`, name: `其他零件 ${index}`, sourceDocumentId: undefined })),
+    target,
+  ] }))
+  await page.addInitScript(() => {
+    const messages: unknown[] = []
+    Object.defineProperty(window, 'componentTestMessages', { value: messages })
+    Object.defineProperty(window.chrome, 'webview', { configurable: true,
+      value: { postMessage: (message: unknown) => messages.push(message), addEventListener() {} } })
+  })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('button', { name: '图档', exact: true }).click()
+  await page.getByRole('button', { name: '加载交互预览' }).click()
+  await page.evaluate(detail => {
+    window.dispatchEvent(new CustomEvent('pdm-preview-status', { detail: { state: 'ready', documentId: detail.documentId, fileName: 'REAL-ASM-001.SLDASM' } }))
+    window.dispatchEvent(new CustomEvent('pdm-solidworks-capability', { detail: { available: true } }))
+    window.dispatchEvent(new CustomEvent('pdm-preview-component', { detail: { ...detail, menuId: 1 } }))
+  }, component)
+  const lastHostMessage = (type: string) => page.evaluate(eventType =>
+    (window as unknown as { componentTestMessages: Array<{ type?: string }> }).componentTestMessages.filter(message => message.type === eventType).at(-1), type)
+  await expect.poll(() => lastHostMessage('preview-component-menu')).toMatchObject({ payload: { title: 'REAL-PRT-001 · 真实底板', open: true, bom: true } })
+  await page.getByRole('button', { name: '只读打开最新受控版' }).click()
+  await expect.poll(() => lastHostMessage('open-document')).toMatchObject({ payload: { documentId: 'doc-part', mode: 'LatestReadOnly' } })
+  const start = Date.now()
+  await page.evaluate(detail => window.dispatchEvent(new CustomEvent('pdm-preview-component', { detail: { ...detail, action: 'bom' } })), component)
+  const row = page.locator('tr[data-component-bom-current]')
+  await expect(row).toContainText('真实底板')
+  await expect(row).toBeInViewport()
+  console.info(`工作 BOM 定位耗时 ${Date.now() - start} 毫秒`)
 })
 
 test('engineer logs in and reads the API-backed PLM workspace', async ({ page }, testInfo) => {

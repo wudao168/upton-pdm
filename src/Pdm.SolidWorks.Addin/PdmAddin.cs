@@ -1235,8 +1235,11 @@ public sealed partial class PdmAddin : ISwAddin
             }
             catch (Exception exception)
             {
+                LogDiagnostic("手动登录插件", exception);
                 taskPaneControl.SetConnectionState(false, "登录失败");
-                ShowError(exception.Message);
+                ShowError(exception is HttpRequestException
+                    ? "SolidWorks 插件访问 PLM 失败，请到插件设置测试连接或导出诊断日志。"
+                    : exception.Message);
             }
         }
     }
@@ -1491,8 +1494,9 @@ public sealed partial class PdmAddin : ISwAddin
         {
             // SolidWorks is closing while the automatic login is still running.
         }
-        catch
+        catch (Exception exception)
         {
+            LogDiagnostic("自动登录插件", exception);
             taskPaneControl?.SetConnectionState(false, "自动登录失败");
         }
     }
@@ -2186,17 +2190,21 @@ public sealed partial class PdmAddin : ISwAddin
 
     private async Task<PluginConnectionResult> TestPluginConnectionAsync(string serverAddress)
     {
-        var normalizedAddress = PluginSettingsStore.NormalizeServerAddress(serverAddress);
+        var bootstrapUrl = PluginSettingsStore.BuildBootstrapUrl(serverAddress);
+        var cancellationToken = lifetime.Token;
+        var endpoint = bootstrapUrl;
+        var step = "读取服务器配置";
+        var elapsed = Stopwatch.StartNew();
         try
         {
             var bootstrap = await ClientBootstrapLoader.LoadAsync(
-                PluginSettingsStore.BuildBootstrapUrl(normalizedAddress),
-                lifetime.Token,
+                bootstrapUrl,
+                cancellationToken,
                 false).ConfigureAwait(false);
+            step = "检查 PLM 服务状态";
+            endpoint = new Uri(new Uri(bootstrap.ApiBaseUrl), "health");
             using (var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) })
-            using (var response = await client.GetAsync(
-                new Uri(new Uri(bootstrap.ApiBaseUrl), "health"),
-                lifetime.Token).ConfigureAwait(false))
+            using (var response = await client.GetAsync(endpoint, cancellationToken).ConfigureAwait(false))
             {
                 response.EnsureSuccessStatusCode();
             }
@@ -2206,9 +2214,13 @@ public sealed partial class PdmAddin : ISwAddin
                 Message = "连接成功，PLM服务正常"
             };
         }
-        catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
+        catch (Exception exception) when (!(exception is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
-            throw new TimeoutException("连接服务器超时，请检查服务器地址和网络连接后重试。");
+            var resource = endpoint.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped);
+            LogDiagnostic($"插件测试连接：{step}，地址={resource}，耗时={elapsed.ElapsedMilliseconds}毫秒", exception);
+            if (exception is OperationCanceledException)
+                throw new TimeoutException($"{step}超时，请检查服务器地址和网络连接后重试。", exception);
+            throw new InvalidOperationException($"{step}失败，请检查插件的服务器地址，或导出诊断日志查看具体原因。", exception);
         }
     }
 
