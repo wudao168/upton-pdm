@@ -24,7 +24,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $webRoot 'index.html'))) {
 New-Item -ItemType Directory -Path $updatesTarget -Force | Out-Null
 $bootstrap = Get-Content -LiteralPath $bootstrapSource -Raw -Encoding UTF8 | ConvertFrom-Json
 $manifest = Join-Path $webRoot 'client-bootstrap.json'
-$previous = if (Test-Path -LiteralPath $manifest) { Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 }
+$previous = if ([IO.File]::Exists($manifest)) { [IO.File]::ReadAllText($manifest) }
 $previousRelease = if ($previous) { $previous | ConvertFrom-Json }
 foreach ($component in @('Desktop', 'SolidWorksAddin')) {
     $release = $bootstrap.$component
@@ -51,10 +51,7 @@ foreach ($component in @('Desktop', 'SolidWorksAddin')) {
 $temporary = "$manifest.$([guid]::NewGuid().ToString('N')).tmp"
 try {
     [IO.File]::Copy($bootstrapSource, $temporary)
-    if (Test-Path -LiteralPath $manifest) {
-        if ([IO.File]::ReadAllText($manifest) -cne $previous) { throw '检测到其他发布，请重新检查服务器版本。' }
-        [IO.File]::Replace($temporary, $manifest, [NullString]::Value)
-    }
+    if ($null -ne $previous) { Set-UplmPublishedManifest $temporary $manifest $previous }
     else { [IO.File]::Move($temporary, $manifest) }
 } finally { if (Test-Path -LiteralPath $temporary) { [IO.File]::Delete($temporary) } }
 Write-Host "客户端自动升级文件已发布：$($bootstrap.ConfigurationVersion)" -ForegroundColor Green

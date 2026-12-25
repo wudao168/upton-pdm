@@ -13,6 +13,26 @@ function Resolve-UplmServerRoot([string]$InstallRoot) {
     return $defaultRoots[0]
 }
 
+function Set-UplmPublishedManifest([string]$PreparedPath, [string]$ManifestPath, [string]$ExpectedText) {
+    $retryDelays = @(150, 250, 500, 1000, 1500, 2000)
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            if ([IO.File]::ReadAllText($ManifestPath) -cne $ExpectedText) {
+                throw '检测到其他发布，已保留当前版本清单。'
+            }
+            [IO.File]::Replace($PreparedPath, $ManifestPath, [NullString]::Value)
+            return
+        } catch {
+            $errorCode = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($errorCode -notin @(32, 33, 1175) -or ![IO.File]::Exists($PreparedPath)) { throw }
+            if ($attempt -ge $retryDelays.Count) {
+                throw [IO.IOException]::new("无法替换发布清单（Windows 错误 $errorCode）。请检查文件占用与属性：$ManifestPath", $_.Exception)
+            }
+            Start-Sleep -Milliseconds $retryDelays[$attempt]
+        }
+    }
+}
+
 function Resolve-UplmSecretsFile([string]$LocalRoot) {
     $current = Join-Path $LocalRoot 'secrets\plm-secrets.json'
     $previous = Join-Path $LocalRoot 'secrets\pdm-secrets.json'

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][ValidatePattern('^\d{4}\.\d{2}\.\d{2}\.\d{6}$')][string]$Version,
@@ -15,6 +15,7 @@ try {
     if (!$releaseLockHeld) { throw '其他本机发布仍在进行，未更改插件发布清单。' }
 . (Join-Path $PSScriptRoot 'SystemReleaseHistory.ps1')
 . (Join-Path $PSScriptRoot 'ClientUpdateSigning.ps1')
+. (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repo = Split-Path -Parent $PSScriptRoot
 $web = Join-Path $repo '.local/api/wwwroot'
@@ -70,8 +71,7 @@ $newJson = $config | ConvertTo-Json -Depth 12
 $pending = "$manifest.$([guid]::NewGuid().ToString('N')).tmp"
 try {
     [IO.File]::WriteAllText($pending,$newJson,[Text.UTF8Encoding]::new($false))
-    if ([IO.File]::ReadAllText($manifest) -cne $baseline) { throw '检测到其他发布，未覆盖版本清单。' }
-    [IO.File]::Replace($pending,$manifest,[NullString]::Value)
+    Set-UplmPublishedManifest $pending $manifest $baseline
 } finally { if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending } }
 try {
     & (Join-Path $PSScriptRoot 'Sync-LocalUiManifest.ps1') -ProjectRoot $repo | Out-Null
@@ -80,8 +80,10 @@ try {
     if ($online.SolidWorksAddin.Version -ne $Version -or $online.SolidWorksAddin.Sha256 -ne $hash -or $online.SolidWorksAddin.PackageUrl -ne $relative -or $online.SolidWorksAddin.Signature -ne $signature) { throw '在线插件清单与已校验更新包不一致' }
 } catch {
     if ([IO.File]::ReadAllText($manifest) -ceq $newJson) {
-        [IO.File]::WriteAllText($pending,$baseline,[Text.UTF8Encoding]::new($false))
-        [IO.File]::Replace($pending,$manifest,[NullString]::Value)
+        try {
+            [IO.File]::WriteAllText($pending,$baseline,[Text.UTF8Encoding]::new($false))
+            Set-UplmPublishedManifest $pending $manifest $newJson
+        } finally { if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending } }
         & (Join-Path $PSScriptRoot 'Sync-LocalUiManifest.ps1') -ProjectRoot $repo | Out-Null
         & (Join-Path $PSScriptRoot 'Sync-LocalUiManifest.ps1') -ProjectRoot $repo -VerifyOnly | Out-Null
     }
